@@ -219,9 +219,15 @@ pub struct PlaybackOut {
     /// Whether the last silence was because the playout thread was late, and not this one.
     by_engine: bool,
     filled: Arc<Filled>,
-    /// How long after the device took a round the playout thread is called, and how much of that is
-    /// left for the present round.
-    hold: Duration,
+    /// Frames in the buffer of the device when this thread last left it, and those that the device
+    /// took since its last call.
+    standing: usize,
+    took: usize,
+    /// What the device took in its last rounds. The next call comes that much later.
+    rounds_taken: [usize; 3],
+    /// Whether the playout thread may be called later than the device took a round, and how much
+    /// later for the present round.
+    may_hold: bool,
     left: Duration,
     /// The round that it will be told about then.
     held: Option<Round>,
@@ -242,7 +248,8 @@ impl PlaybackOut {
     /// Frames of silence to put in the buffer of the device before it starts.
     pub fn before_start(&mut self) -> usize {
         self.written = self.fill.device() as u64;
-        self.fill.device()
+        self.standing = self.fill.device();
+        self.standing
     }
 
     /// `call` will be called by the playout thread each time that it has delivered. It has to make
@@ -255,10 +262,7 @@ impl PlaybackOut {
 
     /// Says that the backend has a precise timer, and asks [`PlaybackOut::hold`] after every round.
     pub fn allow_hold(&mut self) {
-        let ready = frames_to_time(self.fill.target as u64, self.rate);
-        if self.fill.target == self.fill.period && ready >= SLACK + SHORTEST_HOLD {
-            self.hold = ready - SLACK;
-        }
+        self.may_hold = true;
     }
 
     /// After [`PlaybackOut::write`]: call [`PlaybackOut::release`] this much later. Nothing if the
@@ -295,13 +299,14 @@ impl PlaybackOut {
         now: Time,
     ) -> usize {
         self.call = Some(call);
+        self.took += self.standing.saturating_sub(queued);
         if call == Call::Round {
             self.look(queued, playing, now);
         } else if let Some(called) = self.called {
             let took = now.saturating_sub(called);
             most(&self.counters.slowest, took.as_nanos() as u64);
             let ready = frames_to_time(self.fill.device() as u64, self.rate);
-            let tight = took > ready.saturating_sub(self.hold) / 2;
+            let tight = took > ready.saturating_sub(self.left) / 2;
             add(&self.counters.tight, u64::from(tight));
         }
         let room = self.fill.device().saturating_sub(queued);
@@ -331,7 +336,13 @@ impl PlaybackOut {
         let found = self
             .starvation
             .note(at, playing.is_some(), queued == 0, least);
-        self.left = self.hold.saturating_sub(late);
+        // This call should have come when the device had played what it took before.
+        let expected = frames_to_time(self.rounds_taken[0] as u64, self.rate);
+        let late = now.saturating_sub(last).saturating_sub(expected);
+        let took = std::mem::take(&mut self.took);
+        self.rounds_taken.rotate_right(1);
+        self.rounds_taken[0] = took;
+        self.left = self.time_left_over(late);
         let Some((frames, new)) = found.filter(|_| self.begun) else {
             return;
         };
@@ -347,15 +358,34 @@ impl PlaybackOut {
         add(amount, frames);
         if new {
             add(times, 1);
-            if self.hold.is_zero() {
-                self.fill.grow();
-            } else {
-                self.hold = Duration::ZERO;
+            if self.may_hold && self.fill.target == self.fill.period {
+                self.may_hold = false;
                 self.left = Duration::ZERO;
+            } else {
+                self.fill.grow();
             }
             if !self.by_engine {
                 self.trouble.call();
             }
+        }
+    }
+
+    /// How much later than now the playout thread can be called, if this thread is `late` already.
+    ///
+    /// The next call of the device can want a whole period of ours, also if another program made its
+    /// rounds shorter until now. So by then everything has to be ready. It comes after what the
+    /// device took in this round. The shortest of the last rounds counts, because one call can stand
+    /// for two rounds.
+    fn time_left_over(&self, late: Duration) -> Duration {
+        if !self.may_hold || self.fill.target != self.fill.period {
+            return Duration::ZERO;
+        }
+        let shortest = self.rounds_taken.into_iter().min().unwrap_or(0);
+        let left = frames_to_time(shortest as u64, self.rate).saturating_sub(SLACK + late);
+        if left < SHORTEST_HOLD {
+            Duration::ZERO
+        } else {
+            left
         }
     }
 
@@ -381,6 +411,7 @@ impl PlaybackOut {
         self.taken += found as u64;
         self.begun |= found > 0;
         self.written += frames as u64;
+        self.standing = queued + frames;
         add(&self.counters.frames, frames as u64);
         if self.call == Some(Call::Filled) {
             return;
@@ -483,7 +514,10 @@ pub(crate) fn connect(
         since_missed: u32::MAX,
         by_engine: false,
         filled,
-        hold: Duration::ZERO,
+        standing: 0,
+        took: 0,
+        rounds_taken: [0; 3],
+        may_hold: false,
         left: Duration::ZERO,
         held: None,
         called: None,

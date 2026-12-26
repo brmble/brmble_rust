@@ -625,6 +625,46 @@ fn the_period_that_another_program_causes_is_reported_and_does_no_harm() {
     assert_eq!(rig.finish(&device).remove(0).starved, 0);
 }
 
+/// Another program can do this at any moment: between two rounds, and while the playout thread is not
+/// called yet. As long as both threads are on time, no sound may be missing.
+#[test]
+fn a_change_of_the_period_at_any_moment_does_no_harm() {
+    let mut wrong = Vec::new();
+    for asked in [480, 384, 336] {
+        for other in [144, 240, 336, 400] {
+            if other >= asked {
+                continue;
+            }
+            // Each step is a bit longer than whole rounds of both lengths, so it moves through them.
+            for quarter in 0..48 {
+                let fake = Fake::new(31);
+                let mut spec = Spec {
+                    jitter: Duration::from_micros(300),
+                    ..Spec::default()
+                };
+                spec.periods.shortest = asked;
+                let device = speaker(&fake, spec);
+                let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+                rig.engine_late = ms(1);
+                rig.run_for(ms(500) + Duration::from_micros(quarter * 250));
+                for _ in 0..3 {
+                    fake.fix_period(&device, Some(other));
+                    rig.run_for(ms(200));
+                    fake.fix_period(&device, None);
+                    rig.run_for(ms(200));
+                }
+                let stats = rig.stream.stats();
+                let starved = rig.finish(&device).remove(0).starved;
+                if starved > 0 || !stats.is_clean() {
+                    wrong.push((asked, other, quarter, starved, stats.late, stats.underruns));
+                }
+            }
+        }
+    }
+    let few = &wrong[..wrong.len().min(5)];
+    assert!(wrong.is_empty(), "{} wrong: {few:?}", wrong.len());
+}
+
 /// This should not happen, because our own request counts too. If it does, it must not last.
 #[test]
 fn a_period_that_gets_longer_than_agreed_is_survived() {

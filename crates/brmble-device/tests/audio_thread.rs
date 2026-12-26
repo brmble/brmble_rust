@@ -204,12 +204,24 @@ fn playback_uses_no_memory() {
                 // The device takes what it gets, and once this thread is 30 ms late.
                 let late = u64::from(round >= 90) * 30;
                 let now = Time::from_micros(taken * 1_000_000 / u64::from(rate) + late * 1_000);
-                let queued = (round % 3) as usize * 100;
+                // First as a device does it: a round, and then what the engine delivers. After that
+                // anything.
+                let orderly = round < 60;
+                let queued = if orderly {
+                    0
+                } else {
+                    (round % 3) as usize * 100
+                };
                 let playing = Playing {
                     frame: position,
                     time: now,
                 };
-                let call = [Call::Round, Call::Filled][round as usize % 11 / 10];
+                let filled = if orderly {
+                    round % 2 == 1
+                } else {
+                    round % 11 == 10
+                };
+                let call = if filled { Call::Filled } else { Call::Round };
                 // Half of the time like a device with a buffer, half like one with callbacks.
                 let frames = match round {
                     0..125 => half.plan(call, queued, None, now),
