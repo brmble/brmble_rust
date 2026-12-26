@@ -13,6 +13,7 @@ A Windows client that connects to the existing Mumble server and sends and recei
 | Scope | Audio first. Everything else waits until audio passes |
 | Server | Stays as it is: stock Mumble server for voice |
 | Proof | Automated and objective, compared with the official Mumble client |
+| Quality bar | Official Mumble tuned for low latency, not its default settings (decided 2026-12-26) |
 | Platform | Windows first. Android and iPhone later, so the core must not depend on Windows or on a UI framework |
 | UI | Native Rust, most likely GPUI 0.3.0 |
 | Design | Letterbox (mockup 3) is the base for the first version. Console (mockup 4) stays open |
@@ -78,7 +79,6 @@ Proposed values, to be calibrated in milestone 1. The full list is in [03, secti
 
 | Question | Proposal | Needed by |
 |---|---|---|
-| Is tuned Mumble the bar, or default Mumble? | Tuned | Milestone 1 |
 | Is Brmble strictly non-commercial? | Avoid non-commercial models and datasets, so the answer does not matter | Milestone 0 |
 | Which bitrate does the production server allow? | Look it up | Milestone 1 |
 | May a virtual audio cable be used on a test PC? | Yes; try the Voicemeeter already present first | Milestone 4 |
