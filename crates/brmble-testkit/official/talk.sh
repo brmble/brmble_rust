@@ -26,7 +26,7 @@ record speaker.monitor 1 there.wav
 recording=$!
 brmble talk --server server:64738 --name brmble --mode continuous --from speech.wav --to back.wav \
   < /dev/null | tee brmble.txt
-kill -INT "$recording"
+kill "$recording"
 wait "$recording" || true
 begins=$(sed -n 's/^the input begins at \([0-9.]*\) s.*/\1/p' brmble.txt)
 
@@ -43,7 +43,7 @@ recordings="$recording $!"
 sleep 1
 paplay --device=voice --latency-msec=50 speech.wav
 sleep 1.5
-kill -INT $recordings
+kill $recordings
 wait $recordings || true
 
 {
