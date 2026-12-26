@@ -1,0 +1,946 @@
+//! Playout of whole talkers, from packets to samples.
+
+use std::time::Duration;
+
+use brmble_engine::codec::{
+    Application, Decoder, EncoderConfig, FRAME_SAMPLES, MAX_PACKET_SAMPLES, Packet,
+};
+use brmble_engine::output::output_queue;
+use brmble_engine::playout::{
+    Arrived, Budget, Costs, Counters, Event, Level, Playout, PlayoutConfig, Received, Source, Stop,
+};
+use proptest::prelude::*;
+
+mod common;
+
+use common::{DURATIONS, Noise, encode, speech};
+
+const FRAME: usize = FRAME_SAMPLES;
+
+/// Packets of `units` times 10 ms, numbered from 0 in units of 10 ms.
+fn packets(audio: &[f32], units: usize) -> Vec<(u64, Vec<u8>)> {
+    let packets = encode(EncoderConfig::mumble(40_000), audio, units * FRAME);
+    let number = |(n, packet)| ((n * units) as u64, packet);
+    packets.into_iter().enumerate().map(number).collect()
+}
+
+/// A playout with a clock of its own, in rounds of 10 ms.
+struct Rig {
+    playout: Playout,
+    round: u64,
+    budget: Budget,
+    sound: Vec<f32>,
+    events: Vec<(u64, Event)>,
+}
+
+impl Rig {
+    fn new(config: PlayoutConfig) -> Rig {
+        Rig {
+            playout: Playout::new(config).unwrap(),
+            round: 0,
+            budget: Budget::UNLIMITED,
+            sound: Vec::new(),
+            events: Vec::new(),
+        }
+    }
+
+    fn small() -> Rig {
+        Rig::new(PlayoutConfig {
+            talkers: 4,
+            ..PlayoutConfig::default()
+        })
+    }
+
+    /// 5 ms before the next round.
+    fn insert(&mut self, talker: u32, sequence: u64, last: bool, opus: &[u8]) -> Arrived {
+        self.playout.insert(&Received {
+            talker,
+            sequence,
+            last,
+            opus,
+            arrival: Duration::from_millis(self.round * 10),
+        })
+    }
+
+    fn round(&mut self) -> &[f32] {
+        let start = self.sound.len();
+        self.sound.resize(start + FRAME, 0.0);
+        let now = Duration::from_millis(self.round * 10 + 5);
+        let (round, events) = (self.round, &mut self.events);
+        let out = &mut self.sound[start..];
+        self.playout
+            .render_with(out, now, self.budget, &mut |event| {
+                events.push((round, event))
+            });
+        self.round += 1;
+        &self.sound[start..]
+    }
+
+    fn rounds(&mut self, count: usize) {
+        for _ in 0..count {
+            self.round();
+        }
+    }
+
+    fn counters(&self) -> Counters {
+        *self.playout.counters()
+    }
+
+    fn stops(&self) -> Vec<Stop> {
+        let stop = |(_, event): &(u64, Event)| match event {
+            Event::Stopped { why, .. } => Some(*why),
+            _ => None,
+        };
+        self.events.iter().filter_map(stop).collect()
+    }
+}
+
+fn concealed(counters: &Counters) -> u64 {
+    counters.deep + counters.plain
+}
+
+fn power(samples: &[f32]) -> f32 {
+    samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32
+}
+
+#[test]
+fn on_a_steady_network_the_sound_is_exactly_what_the_decoder_makes() {
+    for units in DURATIONS {
+        let packets = packets(&speech(3.0), units);
+        let mut decoder = Decoder::new().unwrap();
+        let mut expected = Vec::new();
+        let mut buffer = [0.0; MAX_PACKET_SAMPLES];
+        for (_, opus) in &packets {
+            let packet = Packet::parse(opus).unwrap();
+            let count = decoder.decode(&packet, &mut buffer).unwrap();
+            expected.extend_from_slice(&buffer[..count]);
+        }
+        let mut config = PlayoutConfig {
+            talkers: 1,
+            ..PlayoutConfig::default()
+        };
+        config.delay.start = Duration::ZERO;
+        let mut rig = Rig::new(config);
+        for (n, (sequence, opus)) in packets.iter().enumerate() {
+            assert_eq!(
+                rig.insert(1, *sequence, n + 1 == packets.len(), opus),
+                Arrived::Stored
+            );
+            rig.rounds(units);
+        }
+        rig.rounds(5);
+        assert_eq!(concealed(&rig.counters()), 0, "{units}");
+        assert_eq!(rig.counters().stretched, 0, "{units}");
+        assert_eq!(rig.stops(), [Stop::Terminator]);
+        // Only the fades at both ends differ.
+        let middle = &expected[FRAME..expected.len() - FRAME];
+        let start = (0..rig.sound.len() - expected.len() + 1)
+            .find(|start| rig.sound[start + FRAME..][..middle.len()] == *middle);
+        assert!(start.is_some_and(|start| start <= 48), "{units}: {start:?}");
+    }
+}
+
+#[test]
+fn order_and_copies_do_not_matter_if_there_is_time() {
+    let packets = packets(&speech(4.0), 1);
+    let mut rig = Rig::small();
+    // Every pair comes in the wrong order, 10 ms late, and every packet twice.
+    for pair in packets.as_chunks::<2>().0 {
+        rig.round();
+        for (sequence, opus) in pair.iter().rev() {
+            assert_ne!(rig.insert(1, *sequence, false, opus), Arrived::Duplicate);
+            assert_eq!(rig.insert(1, *sequence, false, opus), Arrived::Duplicate);
+        }
+        rig.round();
+    }
+    assert_eq!(rig.counters().duplicates, packets.len() as u64);
+    let concealed_at = |(round, event): &(u64, Event)| match event {
+        Event::Frame { source, .. } if *source != Source::Packet => Some(*round),
+        _ => None,
+    };
+    let last = rig.events.iter().filter_map(concealed_at).max();
+    assert!(last.unwrap_or(0) < 50, "{last:?}");
+}
+
+#[test]
+fn numbers_can_wrap_jump_and_start_again() {
+    let packets = packets(&speech(3.0), 1);
+    let mut rig = Rig::small();
+    let starts = [u64::MAX - 49, 7_000_000, 0, u64::MAX / 2 + 3, 1 << 40];
+    for (n, start) in starts.into_iter().enumerate() {
+        for (sequence, opus) in &packets[n * 50..(n + 1) * 50] {
+            rig.insert(1, start.wrapping_add(sequence - n as u64 * 50), false, opus);
+            rig.round();
+        }
+    }
+    let counters = rig.counters();
+    // The first packet of every new numbering is not trusted yet.
+    assert_eq!(counters.strays, 4);
+    assert_eq!(rig.stops(), [Stop::Jump; 4]);
+    assert!(concealed(&counters) <= 4 * 3 * FRAME as u64, "{counters:?}");
+    assert!(counters.from_packets >= 240 * FRAME as u64, "{counters:?}");
+}
+
+#[test]
+fn one_absurd_number_changes_nothing() {
+    let packets = packets(&speech(1.0), 1);
+    let mut rig = Rig::small();
+    for (sequence, opus) in &packets {
+        rig.insert(1, *sequence, false, opus);
+        if *sequence == 50 {
+            for number in [u64::MAX - 999, u64::MAX / 2, 1 << 62, 1_000_000] {
+                assert_eq!(rig.insert(1, number, true, opus), Arrived::Stray);
+            }
+        }
+        rig.round();
+    }
+    assert_eq!(concealed(&rig.counters()), 0);
+    assert_eq!(rig.stops(), []);
+}
+
+#[test]
+fn speech_ends_with_and_without_its_last_packet() {
+    let packets = packets(&speech(2.0), 1);
+    let mut rig = Rig::small();
+    let spurt = |rig: &mut Rig, from: usize, last: bool| {
+        for (sequence, opus) in &packets[from..from + 40] {
+            rig.insert(1, *sequence, last && *sequence == from as u64 + 39, opus);
+            rig.round();
+        }
+        rig.rounds(30);
+    };
+    spurt(&mut rig, 0, true);
+    assert_eq!(concealed(&rig.counters()), 0);
+    assert_eq!(rig.round(), [0.0; FRAME]);
+    // The numbers run on through silence.
+    spurt(&mut rig, 70, false);
+    let fade = PlayoutConfig::default().conceal.fade_to.as_millis() as u64 * 48;
+    assert_eq!(concealed(&rig.counters()), fade);
+    assert_eq!(rig.round(), [0.0; FRAME]);
+    spurt(&mut rig, 140, true);
+    assert_eq!(
+        rig.stops(),
+        [Stop::Terminator, Stop::Lost, Stop::Terminator]
+    );
+    assert_eq!(rig.counters().from_packets, 120 * FRAME as u64);
+}
+
+#[test]
+fn an_old_last_packet_does_not_end_new_speech() {
+    let packets = packets(&speech(2.0), 1);
+    let mut rig = Rig::small();
+    for (sequence, opus) in &packets {
+        if (40..70).contains(sequence) {
+            rig.round();
+            continue;
+        }
+        rig.insert(1, *sequence, *sequence == 39, opus);
+        if *sequence == 90 {
+            rig.insert(1, 39, true, &packets[39].1);
+        }
+        rig.round();
+    }
+    assert_eq!(rig.stops(), [Stop::Terminator]);
+    assert_eq!(concealed(&rig.counters()), 0);
+}
+
+#[test]
+fn two_ends_of_speech_can_wait_at_the_same_time() {
+    let packets = packets(&speech(1.0), 1);
+    let mut rig = Rig::small();
+    // The network stood still, and two whole pieces of speech come at once.
+    for (first, last) in [(0, 19), (35, 54)] {
+        for sequence in first..=last {
+            let opus = &packets[sequence as usize].1;
+            rig.insert(1, sequence, sequence == last, opus);
+        }
+    }
+    rig.rounds(100);
+    assert_eq!(rig.stops(), [Stop::Terminator; 2]);
+    assert_eq!(concealed(&rig.counters()), 0);
+}
+
+#[test]
+fn a_last_packet_that_comes_too_late_does_not_end_the_next_speech() {
+    let packets = packets(&speech(1.0), 1);
+    let mut rig = Rig::small();
+    // Speech ends with 39, which comes when the next piece, from 45 on, is playing.
+    for (sequence, opus) in &packets[..80] {
+        if !(39..45).contains(sequence) {
+            rig.insert(1, *sequence, *sequence == 79, opus);
+        }
+        if *sequence == 60 {
+            rig.insert(1, 39, true, &packets[39].1);
+        }
+        rig.round();
+    }
+    rig.rounds(20);
+    assert_eq!(rig.stops(), [Stop::Terminator]);
+    assert_eq!(rig.counters().spurts, 1);
+}
+
+#[test]
+fn a_talker_can_count_from_0_again_at_any_time() {
+    let packets = packets(&speech(2.0), 1);
+    // Official Mumble does so when its sound input restarts. The new numbers were used less than a
+    // second ago, so they look like copies.
+    for (before, pause) in [(50, 0), (90, 0), (50, 20)] {
+        let mut rig = Rig::small();
+        for (sequence, opus) in &packets[..before] {
+            let last = pause > 0 && *sequence == before as u64 - 1;
+            rig.insert(1, *sequence, last, opus);
+            rig.round();
+        }
+        rig.rounds(pause);
+        let old = rig.counters().from_packets;
+        for (sequence, opus) in &packets[100..200] {
+            rig.insert(1, sequence - 100, false, opus);
+            rig.round();
+            if let Some(playhead) = rig.playout.playhead(1) {
+                let sequence = playhead.sequence as i64;
+                assert!((-1..200).contains(&sequence), "{playhead:?}");
+            }
+        }
+        let counters = rig.counters();
+        let frames = (counters.from_packets - old) / FRAME as u64;
+        assert!(frames >= 95, "{before} {pause}: {counters:?}");
+        assert_eq!(counters.duplicates, 0);
+        // Only in the middle of speech, one number is not enough to be sure.
+        assert_eq!(counters.strays, u64::from(pause == 0));
+    }
+}
+
+#[test]
+fn speech_that_comes_twice_plays_once() {
+    let packets = packets(&speech(1.0), 1);
+    let mut rig = Rig::small();
+    for (sequence, opus) in &packets[..50] {
+        rig.insert(1, *sequence, *sequence == 49, opus);
+        rig.round();
+    }
+    // The same packets on a second path, 300 ms later and at the pace of speech.
+    for (sequence, opus) in &packets[20..50] {
+        let arrived = rig.insert(1, *sequence, *sequence == 49, opus);
+        assert_eq!(arrived, Arrived::Duplicate);
+        rig.round();
+    }
+    rig.rounds(20);
+    assert_eq!(rig.counters().from_packets, 50 * FRAME as u64);
+    assert_eq!(rig.stops(), [Stop::Terminator]);
+}
+
+#[test]
+fn who_is_muted_stays_silent_when_everybody_goes() {
+    let packets = packets(&speech(1.0), 1);
+    let mut rig = Rig::small();
+    let level = Level {
+        muted: true,
+        ..Level::default()
+    };
+    rig.playout.set_level(1, level).unwrap();
+    for (sequence, opus) in &packets[..50] {
+        rig.insert(1, *sequence, false, opus);
+        rig.round();
+    }
+    rig.playout.clear();
+    rig.rounds(5);
+    assert_eq!(rig.playout.talkers(), 0);
+    assert!(rig.sound.iter().all(|sample| *sample == 0.0));
+}
+
+/// A talker whose clock runs 0.4% fast, so playback is fast too and now and then needs two frames in
+/// one round. Returns for every round how many deep gaps began, the deep frames, and all concealed
+/// ones.
+fn fast_talker(
+    rounds: u64,
+    lost: impl Fn(u64) -> bool,
+    budget: impl Fn(u64) -> Budget,
+) -> Vec<(usize, usize, usize)> {
+    let packets = packets(&speech(4.0), 1);
+    let mut rig = Rig::small();
+    let mut sequence = 0;
+    for round in 0..rounds {
+        while sequence * 996 / 1000 <= round {
+            if !lost(sequence) {
+                let opus = &packets[sequence as usize % packets.len()].1;
+                rig.insert(1, sequence, false, opus);
+            }
+            sequence += 1;
+        }
+        rig.budget = budget(round);
+        rig.round();
+    }
+    let mut used = vec![(0, 0, 0); rounds as usize];
+    let mut before = Source::Packet;
+    for (round, event) in &rig.events {
+        let Event::Frame { source, .. } = event else {
+            continue;
+        };
+        let used = &mut used[*round as usize];
+        if *source == Source::Deep {
+            used.0 += usize::from(before != Source::Deep);
+            used.1 += 1;
+        }
+        used.2 += usize::from(*source != Source::Packet);
+        before = *source;
+    }
+    used
+}
+
+#[test]
+fn every_deep_frame_is_paid_for() {
+    let budget = Budget {
+        starts: 1,
+        frames: 1,
+    };
+    let used = fast_talker(3000, |sequence| sequence % 20 >= 10, |_| budget);
+    assert!(used.iter().any(|(_, _, all)| *all == 2), "nothing to test");
+    assert_eq!(used.iter().map(|(_, deep, _)| *deep).max(), Some(1));
+}
+
+#[test]
+fn a_packet_in_between_makes_it_a_new_gap() {
+    let packets = packets(&speech(3.0), 1);
+    let mut rig = Rig::small();
+    for (sequence, opus) in &packets[..250] {
+        rig.insert(1, *sequence, false, opus);
+        rig.round();
+    }
+    let (mut sources, mut taken_back) = (Vec::new(), Vec::new());
+    let mut render = |rig: &mut Rig, count: usize, budget: Budget| {
+        let now = Duration::from_millis(rig.round * 10 + 5);
+        let mut note = |event| match event {
+            Event::Frame {
+                source, samples, ..
+            } => sources.push((source, samples)),
+            Event::TakenBack { samples, .. } => taken_back.push(samples),
+            _ => {}
+        };
+        let mut out = [0.0; FRAME];
+        rig.playout
+            .render_with(&mut out[..count], now, budget, &mut note);
+    };
+    // 250 comes when half of its concealment has played, and 251 is lost.
+    render(&mut rig, FRAME / 2, Budget::UNLIMITED);
+    rig.insert(1, 250, false, &packets[250].1);
+    let budget = Budget {
+        starts: 0,
+        frames: 5,
+    };
+    render(&mut rig, FRAME, budget);
+    let [replaced] = taken_back[..] else {
+        panic!("{taken_back:?}");
+    };
+    assert!((FRAME / 4..FRAME).contains(&replaced), "{replaced}");
+    let expected = [
+        (Source::Deep, FRAME),
+        (Source::Packet, replaced),
+        (Source::Plain, FRAME),
+    ];
+    assert_eq!(sources, expected);
+}
+
+#[test]
+fn with_enough_budget_every_gap_is_deep() {
+    let used = fast_talker(3000, |sequence| sequence % 2 == 1, |_| Budget::UNLIMITED);
+    for (round, (_, deep, all)) in used.iter().enumerate() {
+        assert_eq!(deep, all, "round {round}");
+    }
+}
+
+#[test]
+fn a_removed_talker_fades_out_and_can_come_back() {
+    let packets = packets(&speech(1.0), 1);
+    let mut rig = Rig::small();
+    for (sequence, opus) in &packets {
+        if *sequence == 50 {
+            rig.playout.remove(1);
+        }
+        // From here on it is a new session with the same id.
+        rig.insert(1, sequence % 50, false, opus);
+        rig.round();
+    }
+    assert_eq!(rig.stops(), [Stop::Removed]);
+    assert_eq!(rig.playout.talkers(), 1);
+    rig.playout.clear();
+    rig.rounds(3);
+    assert_eq!(rig.playout.talkers(), 0);
+    assert_eq!(rig.playout.playhead(1), None);
+}
+
+#[test]
+fn a_thousand_people_come_and_go_in_a_few_places() {
+    let packets = packets(&speech(0.5), 1);
+    let mut rig = Rig::small();
+    for talker in 0..1000 {
+        for (sequence, opus) in &packets[..5] {
+            rig.insert(talker, *sequence, *sequence == 4, opus);
+            rig.round();
+        }
+        if talker % 3 == 0 {
+            rig.round();
+            rig.playout.remove(talker);
+        }
+        assert!(rig.playout.talkers() <= 4);
+    }
+    let counters = rig.counters();
+    assert_eq!(counters.no_room, 0, "{counters:?}");
+    assert_eq!(counters.from_packets, 5000 * FRAME as u64);
+}
+
+#[test]
+fn who_is_talking_keeps_the_place() {
+    let packets = packets(&speech(0.5), 1);
+    let mut rig = Rig::small();
+    for (sequence, opus) in &packets {
+        for talker in 0..6 {
+            let expected = if talker < 4 {
+                Arrived::Stored
+            } else {
+                Arrived::NoRoom
+            };
+            assert_eq!(rig.insert(talker, *sequence, false, opus), expected);
+        }
+        rig.round();
+    }
+    rig.rounds(6100);
+    assert_eq!(
+        rig.playout.talkers(),
+        0,
+        "silence for a minute frees the places"
+    );
+}
+
+#[test]
+fn volume_mute_and_deafen() {
+    let packets = packets(&speech(4.0), 1);
+    let sound = |change: &dyn Fn(&mut Playout)| {
+        let mut rig = Rig::small();
+        change(&mut rig.playout);
+        for (sequence, opus) in &packets {
+            rig.insert(1, *sequence, false, opus);
+            rig.round();
+        }
+        rig.sound
+    };
+    let level = |volume: f32, muted: bool| Level { volume, muted };
+    let normal = sound(&|_| {});
+    let half = sound(&|playout| playout.set_level(1, level(0.5, false)).unwrap());
+    let master = sound(&|playout| playout.set_volume(0.5));
+    // The volume of everything glides from its default at the start.
+    for (n, sample) in normal.iter().enumerate().skip(4800) {
+        assert_eq!(half[n], sample * 0.5);
+        assert_eq!(master[n], sample * 0.5);
+    }
+    let muted = sound(&|playout| playout.set_level(1, level(1.0, true)).unwrap());
+    assert!(muted.iter().all(|sample| *sample == 0.0));
+    let deafened = sound(&|playout| playout.set_deafened(true));
+    assert!(deafened[4800..].iter().all(|sample| *sample == 0.0));
+    let other = sound(&|playout| playout.set_level(2, level(0.0, true)).unwrap());
+    assert_eq!(other, normal);
+}
+
+/// Ten talkers all lose the same three packets.
+fn shared_loss(budget: Budget) -> Rig {
+    let packets = packets(&speech(1.0), 1);
+    let mut rig = Rig::new(PlayoutConfig {
+        talkers: 10,
+        ..PlayoutConfig::default()
+    });
+    rig.budget = budget;
+    for (sequence, opus) in &packets {
+        for talker in 0..10 {
+            if !(50..53).contains(sequence) {
+                rig.insert(talker, *sequence, false, opus);
+            }
+        }
+        rig.round();
+    }
+    rig
+}
+
+#[test]
+fn deep_concealment_starts_a_few_at_a_time_and_goes_on() {
+    let rig = shared_loss(Budget {
+        starts: 2,
+        frames: 10,
+    });
+    let mut deep: Vec<(u64, usize)> = Vec::new();
+    for (round, event) in &rig.events {
+        if let Event::Frame { source, .. } = event
+            && *source == Source::Deep
+        {
+            match deep.last_mut() {
+                Some((last, count)) if last == round => *count += 1,
+                _ => deep.push((*round, 1)),
+            }
+        }
+    }
+    let counts: Vec<usize> = deep.iter().map(|(_, count)| *count).collect();
+    assert_eq!(counts, [2, 4, 6]);
+    assert_eq!(concealed(&rig.counters()), 30 * FRAME as u64);
+    assert_eq!(rig.counters().over_budget, 3);
+    assert_eq!(shared_loss(Budget::NONE).counters().deep, 0);
+    assert_eq!(shared_loss(Budget::UNLIMITED).counters().plain, 0);
+}
+
+#[test]
+fn nobody_spends_time_on_a_muted_talker() {
+    let packets = packets(&speech(1.0), 1);
+    let mut rig = Rig::small();
+    let muted = Level {
+        muted: true,
+        ..Level::default()
+    };
+    rig.playout.set_level(1, muted).unwrap();
+    for (sequence, opus) in packets.iter().filter(|(sequence, _)| sequence % 10 != 9) {
+        while rig.round < *sequence {
+            rig.round();
+        }
+        rig.insert(1, *sequence, false, opus);
+        rig.round();
+    }
+    assert_eq!(rig.counters().deep, 0);
+    assert!(rig.counters().plain > 0);
+}
+
+#[test]
+fn the_budget_fits_in_the_time() {
+    let us = Duration::from_micros;
+    let costs = Costs {
+        talker: us(60),
+        deep_start: us(2000),
+        deep_next: us(150),
+    };
+    for (time, talkers) in [
+        (3000, 1),
+        (3000, 10),
+        (5000, 10),
+        (5000, 40),
+        (100, 3),
+        (0, 0),
+    ] {
+        let budget = Budget::fit(us(time), talkers, &costs);
+        let going_on = budget.frames - budget.starts;
+        let spent = costs.talker * talkers as u32
+            + costs.deep_start * budget.starts as u32
+            + costs.deep_next * going_on as u32;
+        assert!(
+            budget == Budget::NONE || spent <= us(time),
+            "{time} {talkers} {budget:?}"
+        );
+    }
+    // The advice in the README.
+    let costs_here = Costs {
+        talker: us(70),
+        deep_start: us(1400),
+        deep_next: us(150),
+    };
+    assert_eq!(
+        Budget::fit(us(5000), 10, &costs_here),
+        Budget {
+            starts: 2,
+            frames: 12
+        }
+    );
+    assert_eq!(
+        Budget::fit(us(3000), 1, &costs),
+        Budget {
+            starts: 1,
+            frames: 2
+        }
+    );
+}
+
+#[test]
+fn a_gap_is_filled_with_something_like_the_speech_around_it() {
+    let packets = packets(&speech(2.0), 1);
+    let play = |lost: std::ops::Range<u64>| {
+        let mut rig = Rig::small();
+        for (sequence, opus) in &packets {
+            if !lost.contains(sequence) {
+                rig.insert(1, *sequence, false, opus);
+            }
+            rig.round();
+        }
+        rig
+    };
+    let (whole, gap) = (play(0..0), play(100..103));
+    let range = 100 * FRAME + 600..102 * FRAME + 600;
+    let ratio = power(&gap.sound[range.clone()]) / power(&whole.sound[range]);
+    assert!((0.1..4.0).contains(&ratio), "{ratio}");
+    // The gap did not change the delay.
+    let after = 110 * FRAME..180 * FRAME;
+    let error: Vec<f32> = gap.sound[after.clone()]
+        .iter()
+        .zip(&whole.sound[after.clone()])
+        .map(|(a, b)| a - b)
+        .collect();
+    assert!(power(&error) < 0.01 * power(&whole.sound[after]));
+}
+
+#[test]
+fn the_copy_in_the_next_packet_is_used_if_playback_waits_for_it() {
+    let config = EncoderConfig {
+        application: Application::Voip,
+        fec: true,
+        expected_loss: 20,
+        ..EncoderConfig::new(32_000)
+    };
+    let packets = encode(config, &speech(6.0), FRAME);
+    let play = |wait_for_fec: bool| {
+        let mut config = PlayoutConfig {
+            talkers: 1,
+            ..PlayoutConfig::default()
+        };
+        config.delay.wait_for_fec = wait_for_fec;
+        let mut rig = Rig::new(config);
+        for (n, opus) in packets.iter().enumerate() {
+            if n % 12 != 11 {
+                rig.insert(1, n as u64, false, opus);
+            }
+            rig.round();
+        }
+        rig.counters()
+    };
+    let (without, with) = (play(false), play(true));
+    // Both have some delay to spare in the first seconds.
+    assert!(with.from_fec > 2 * without.from_fec, "{with:?} {without:?}");
+    assert!(
+        with.deep + with.plain < without.deep / 2,
+        "{with:?} {without:?}"
+    );
+}
+
+#[test]
+fn the_queue_is_filled_to_its_level_and_no_further() {
+    let packets = packets(&speech(0.5), 1);
+    let config = PlayoutConfig {
+        talkers: 1,
+        ..PlayoutConfig::default()
+    };
+    let mut playout = Playout::new(config).unwrap();
+    let (mut writer, mut reader) = output_queue(2048);
+    let mut out = [0.0; 441];
+    for (sequence, opus) in &packets {
+        let now = Duration::from_millis(sequence * 10 + 5);
+        playout.insert(&Received {
+            talker: 1,
+            sequence: *sequence,
+            last: false,
+            opus,
+            arrival: now - Duration::from_millis(5),
+        });
+        playout.fill(&mut writer, 700, now, Budget::UNLIMITED);
+        assert_eq!(writer.queued(), 700);
+        assert_eq!(reader.read(&mut out), 441);
+    }
+    playout.fill(
+        &mut writer,
+        usize::MAX,
+        Duration::from_secs(1),
+        Budget::NONE,
+    );
+    assert_eq!(writer.queued(), writer.capacity());
+    assert_eq!(writer.missed(), 0);
+}
+
+/// Something that comes from outside.
+#[derive(Debug, Clone)]
+enum Step {
+    Packet {
+        talker: u32,
+        sequence: u64,
+        last: bool,
+        opus: Vec<u8>,
+    },
+    /// A packet of real speech, some units after the one before it.
+    Speech {
+        talker: u32,
+        step: i64,
+        last: bool,
+        which: usize,
+    },
+    Render(usize),
+    Remove(u32),
+    Clear,
+    Volume(u32, f32, bool),
+    Deafen(bool),
+    /// The network delivers nothing for a while.
+    Wait(usize),
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    let talker = 0..5u32;
+    let sequence = prop_oneof![
+        any::<u64>(),
+        0..100u64,
+        (0..100u64).prop_map(|n| u64::MAX - n)
+    ];
+    let opus = prop::collection::vec(any::<u8>(), 0..1100);
+    let speech = (
+        talker.clone(),
+        prop_oneof![8 => 1..2i64, 2 => -8..12i64, 1 => any::<i64>()],
+        prop::bool::weighted(0.05),
+        any::<usize>(),
+    );
+    prop_oneof![
+        1 => (talker.clone(), sequence, any::<bool>(), opus).prop_map(
+            |(talker, sequence, last, opus)| Step::Packet { talker, sequence, last, opus }
+        ),
+        12 => speech.prop_map(
+            |(talker, step, last, which)| Step::Speech { talker, step, last, which }
+        ),
+        6 => (1..4097usize).prop_map(Step::Render),
+        1 => talker.clone().prop_map(Step::Remove),
+        1 => Just(Step::Clear),
+        1 => (talker, any::<f32>(), any::<bool>()).prop_map(|(t, v, m)| Step::Volume(t, v, m)),
+        1 => any::<bool>().prop_map(Step::Deafen),
+        1 => (0..100usize).prop_map(Step::Wait),
+    ]
+}
+
+/// Plays the steps and returns all sound.
+fn run(steps: &[Step], real: &[Vec<u8>]) -> (Vec<f32>, Counters) {
+    let mut config = PlayoutConfig {
+        talkers: 3,
+        ..PlayoutConfig::default()
+    };
+    config.delay.wait_for_fec = steps.len().is_multiple_of(2);
+    let mut playout = Playout::new(config).unwrap();
+    let mut now = Duration::ZERO;
+    let mut next = [0u64; 5];
+    let mut sound = Vec::new();
+    let mut out = vec![0.0; 4096];
+    for (n, step) in steps.iter().enumerate() {
+        let mut render = |playout: &mut Playout, now: &mut Duration, count: usize| {
+            *now += Duration::from_micros(count as u64 * 125 / 6);
+            let budget = Budget {
+                starts: n % 3,
+                frames: n % 5,
+            };
+            let mut made = 0;
+            playout.render_with(&mut out[..count], *now, budget, &mut |_| made += 1);
+            assert!(made < 2000, "{made} events in one round");
+            assert!(out[..count].iter().all(|sample| sample.abs() <= 1.0));
+            sound.extend_from_slice(&out[..count]);
+        };
+        match step {
+            Step::Packet {
+                talker,
+                sequence,
+                last,
+                opus,
+            } => {
+                playout.insert(&Received {
+                    talker: *talker,
+                    sequence: *sequence,
+                    last: *last,
+                    opus,
+                    arrival: now,
+                });
+            }
+            Step::Speech {
+                talker,
+                step,
+                last,
+                which,
+            } => {
+                let next = &mut next[*talker as usize];
+                *next = next.wrapping_add_signed(*step);
+                playout.insert(&Received {
+                    talker: *talker,
+                    sequence: *next,
+                    last: *last,
+                    opus: &real[which % real.len()],
+                    arrival: now,
+                });
+            }
+            Step::Render(count) => render(&mut playout, &mut now, *count),
+            Step::Wait(count) => {
+                for _ in 0..*count {
+                    render(&mut playout, &mut now, FRAME);
+                }
+            }
+            Step::Remove(talker) => playout.remove(*talker),
+            Step::Clear => playout.clear(),
+            Step::Volume(talker, volume, muted) => {
+                let level = Level {
+                    volume: *volume,
+                    muted: *muted,
+                };
+                playout.set_level(*talker, level).unwrap();
+            }
+            Step::Deafen(deafened) => playout.set_deafened(*deafened),
+        }
+        for talker in 0..5 {
+            playout.playhead(talker);
+        }
+        assert!(playout.talkers() <= 3);
+    }
+    let counters = *playout.counters();
+    (sound, counters)
+}
+
+/// Packets of every length, with and without copies of the one before.
+fn real_packets() -> Vec<Vec<u8>> {
+    let mut real = Vec::new();
+    for units in DURATIONS {
+        let few = packets(&speech(0.5), units).into_iter().skip(1).take(4);
+        real.extend(few.map(|(_, opus)| opus));
+        let config = EncoderConfig {
+            application: Application::Voip,
+            fec: true,
+            expected_loss: 20,
+            ..EncoderConfig::new(32_000)
+        };
+        let few = encode(config, &speech(0.5), units * FRAME).into_iter();
+        real.extend(few.skip(1).take(4));
+    }
+    real
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 200, ..ProptestConfig::default() })]
+
+    /// Whatever comes in: no panic, no sound beyond full scale, never more talkers than places,
+    /// and the same again from the same input.
+    #[test]
+    fn nothing_from_the_network_breaks_it(steps in prop::collection::vec(step(), 1..150)) {
+        thread_local!(static REAL: Vec<Vec<u8>> = real_packets());
+        REAL.with(|real| {
+            let first = run(&steps, real);
+            assert_eq!(first, run(&steps, real));
+        });
+    }
+
+    /// Every sample of sound comes from somewhere: nothing is lost or made twice in the buffers.
+    #[test]
+    fn all_that_was_said_is_played(seed in any::<u32>(), most_late in 0..60u64) {
+        let mut noise = Noise::new(seed);
+        thread_local!(static REAL: Vec<(u64, Vec<u8>)> = packets(&speech(2.0), 1));
+        REAL.with(|real| {
+            let mut random = |limit: u64| ((noise.next() * 0.5 + 0.5) * limit as f32) as u64;
+            let mut arrivals: Vec<(u64, usize)> =
+                (0..real.len()).map(|n| (n as u64 * 10 + random(most_late + 1), n)).collect();
+            arrivals.sort_unstable();
+            let mut rig = Rig::small();
+            let mut waiting = arrivals.into_iter().peekable();
+            for _ in 0..real.len() + 30 {
+                while let Some((_, n)) = waiting.next_if(|(at, _)| *at <= rig.round * 10) {
+                    rig.insert(1, n as u64, n + 1 == real.len(), &real[n].1);
+                }
+                rig.round();
+            }
+            let counters = rig.counters();
+            let played = counters.from_packets + counters.discarded * FRAME as u64;
+            let all = (real.len() * FRAME) as u64;
+            prop_assert!(played <= all + counters.late * FRAME as u64, "{counters:?}");
+            prop_assert_eq!(counters.packets + counters.late, real.len() as u64);
+            if most_late < 5 {
+                prop_assert_eq!(counters.from_packets, all, "{:?}", counters);
+            }
+            Ok(())
+        })?;
+    }
+}

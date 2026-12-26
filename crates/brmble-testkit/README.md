@@ -214,3 +214,40 @@ Runs the official client, a server and `brmble-peer` in containers. Both sides s
 ## fake_server and relay: for tests of the client
 
 `FakeServer` is a small Mumble server on localhost, and `Relay` a router that can change ports, cut connections and block UDP. The tests of `brmble-client` use both.
+
+## The simulator: an hour of a call in seconds
+
+`brmble_testkit::sim` plays speech through a trace to a receiver, on a virtual clock. It uses the same traces and the same network code as the proxy. The same input always gives the same output, to the sample.
+
+```text
+speech ─► talkers ─► network ─► receiver ─► device ─► sound, log, report
+          encoder    trace      engine      callbacks
+```
+
+It has any number of talkers, packets of 10 to 60 ms, a listener whose clock drifts, and callbacks of any size that come late. The log holds every concealed piece, every change of the delay and the delay over time.
+
+Audio counts as played when the mixer takes it, not when it is decoded: a receiver can decode ahead and throw that away. The delay runs from the mouth to the device of the listener, without the look-ahead of the encoder, which the report gives apart as `codec_ms`: 6.5 ms for Mumble below 64 kb/s and 2.5 ms from there on.
+
+### Gates of milestone 3
+
+`tests/gates.rs` runs them on the engine. A short version runs in CI. The versions of an hour take about 1.5 minutes:
+
+```bash
+cargo test --release -p brmble-testkit --test gates -- --ignored
+```
+
+| Gate (`docs/research/03`, 7.2) | Short, in CI | Long |
+|---|---|---|
+| Drift ±200 ppm: delay within ±10 ms, no dropouts | 150 s | 1 h each way |
+| Recovery within 5 s after a stall of 200 ms and after the steps of N9: lowest and highest delay | Yes | - |
+| No dropouts on N0 and N1 | 60 s, at 3 phases | 1 h, at 3 phases |
+| Gain ±0.5 dB; response ±1 dB from 100 Hz to 12 kHz at 64 kb/s | Yes | - |
+| No clipping with one talker at -3 dBFS | Yes | - |
+| No allocation | `tests/no_alloc.rs` of the engine | - |
+| Playout round with 10 talkers who lose the same packet: p99.9 below half a period | - | `cargo bench -p brmble-engine --bench playout`, by hand |
+
+A delay only counts if all speech of that time was played from its packets and is in the sound, within 3 dB per half second.
+
+Deliberate faults must make them fail: a receiver that goes silent, a buffer that never waits, no concealment, no drift correction, another resampler. Only `margin` at zero is not noticed, because the virtual threads always wake in time. Those tests are in the same file. The feature `faults` of the engine exists only for them.
+
+**Not possible yet:** the cells of section 7.3, because they need the real client against real Mumble on the rig, and N5 and N6, whose traces do not exist yet. Dropouts are counted by the engine itself; the detector of the harness does not listen along yet.

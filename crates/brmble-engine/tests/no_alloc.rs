@@ -1,4 +1,4 @@
-//! After construction, encoding and decoding never allocate.
+//! After construction, encoding, decoding and playout never allocate.
 //!
 //! The global allocator counts what Rust does on every platform. Allocations by libopus itself do
 //! not pass through it. On Linux this file therefore also replaces `malloc` and its family for the
@@ -6,15 +6,18 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::time::Duration;
 
 use brmble_engine::codec::{
     Application, Concealment, Decoder, Encoder, EncoderConfig, FRAME_SAMPLES, MAX_PACKET_BYTES,
     MAX_PACKET_SAMPLES, Packet,
 };
+use brmble_engine::output::output_queue;
+use brmble_engine::playout::{Budget, Level, Playout, PlayoutConfig, Received};
 
 mod common;
 
-use common::{DURATIONS, speech};
+use common::{DURATIONS, encode, speech};
 
 thread_local! {
     /// Calls to an allocator on this thread. Its type needs no allocation and no destructor.
@@ -155,5 +158,77 @@ fn codec_does_not_allocate() {
         assert!(decoder.conceal(Concealment::Deep, &mut out[..1]).is_err());
     });
     assert!(restored > 0);
+    assert_eq!(in_use, 0);
+}
+
+/// The whole way from a packet to the device, with everything that can go wrong with packets.
+#[test]
+fn playout_does_not_allocate() {
+    let pcm = speech(3.0);
+    let config = EncoderConfig {
+        application: Application::Voip,
+        fec: true,
+        expected_loss: 20,
+        ..EncoderConfig::new(32_000)
+    };
+    let packets = encode(config, &pcm, FRAME_SAMPLES);
+
+    let mut playout = Playout::new(PlayoutConfig {
+        talkers: 8,
+        ..PlayoutConfig::default()
+    })
+    .unwrap();
+    let (mut writer, mut reader) = output_queue(4096);
+    let mut out = [0.0; 1024];
+    let in_use = calls(|| {
+        for (n, opus) in packets.iter().enumerate() {
+            let n = n as u64;
+            let now = Duration::from_millis(n * 10);
+            for talker in 0..12u32 {
+                // Single losses for the copies, longer gaps, and packets that come far too late.
+                let sequence = match n {
+                    _ if n % 9 == u64::from(talker) % 9 => continue,
+                    100..108 => continue,
+                    150..170 => n - 15,
+                    200.. => n + 1_000_000,
+                    _ => n,
+                };
+                playout.insert(&Received {
+                    talker,
+                    sequence,
+                    last: n % 40 == 39,
+                    opus,
+                    arrival: now,
+                });
+            }
+            let garbage = Received {
+                talker: 1,
+                sequence: u64::MAX - n,
+                last: false,
+                opus: &[n as u8; 30],
+                arrival: now,
+            };
+            playout.insert(&garbage);
+            let volume = n as f32 / 100.0;
+            let muted = n.is_multiple_of(7);
+            playout.set_level(2, Level { volume, muted }).unwrap();
+            playout.set_deafened(n.is_multiple_of(50));
+            if n.is_multiple_of(90) {
+                playout.remove(3);
+            }
+            let budget = Budget {
+                starts: 2,
+                frames: 5,
+            };
+            playout.fill(&mut writer, 960, now, budget);
+            reader.read(&mut out[..1 + (n as usize * 37) % 960]);
+        }
+        playout.clear();
+        playout.render(&mut out, Duration::from_secs(9), Budget::NONE);
+    });
+    let counters = playout.counters();
+    assert!(counters.from_fec > 0 && counters.deep > 0 && counters.plain > 0);
+    assert!(counters.late > 0 && counters.strays > 0 && counters.no_room > 0);
+    assert!(counters.stretched > 0, "{counters:?}");
     assert_eq!(in_use, 0);
 }
