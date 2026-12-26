@@ -18,6 +18,7 @@ A Windows client that connects to the existing Mumble server and sends and recei
 | UI | Native Rust, most likely GPUI |
 | Design | Letterbox (mockup 3) is the base for the first version. Console (mockup 4) stays open |
 | Logo | The existing Brmble logo, unchanged |
+| Latency tolerance | On Windows, at most 5 ms slower than tuned Mumble, with 95% confidence, on a good network and with Wi-Fi jitter. Under burst loss at most 15 ms, and only if speech is then clearly better, because recovering a lost packet means waiting for the next one. Faster stays the target (2026-12-26) |
 | Licence | Apache-2.0 for this repository (2026-12-26) |
 
 Everything below is a proposal, including the choice of crates and the exact settings of tuned Mumble. Those are the files in `spikes/audio-research/rig/settings/`, and they are frozen in milestone 1.
@@ -26,14 +27,13 @@ Everything below is a proposal, including the choice of crates and the exact set
 
 | # | Question | Recommendation | Blocks |
 |---|---|---|---|
-| 1 | What counts as "equal" latency? | Not more than 5 ms slower than tuned Mumble on Windows, with 95% confidence, on a good network and with Wi-Fi jitter. Under burst loss up to 15 ms, only if speech is then clearly better: recovering a lost packet means waiting for the next one. Faster stays the target | Freezing thresholds, milestone 1 |
-| 2 | May the official Mumble client and a virtual audio cable be used on a Windows test PC? | Yes. Try the Voicemeeter already present first; VB-CABLE needs a paid licence for professional use | Windows part of milestone 1 |
-| 3 | Production server: Mumble version, `bandwidth` value, and is port 6502 (Ice, server control) reachable from outside? | Look all three up. Port 6502 must be closed or protected by a secret | Milestone 1 (bitrate); check port 6502 now |
-| 4 | May old and new client use one account at the same time? | No. The server removes the older session. The new client imports the account and leaves the old files unchanged | Import in milestone 2 |
-| 5 | A thin test app before the audio work is finished? | Yes, after milestone 4. It finds problems with real microphones and Bluetooth that automated tests cannot. It does not replace any gate | Milestone 4b |
-| 6 | Is Brmble strictly non-commercial? | Avoid non-commercial models and datasets, so the answer does not matter | Nothing, if followed |
-| 7 | Noise suppression and automatic gain on by default? | Off until milestone 6 has measured them | Milestone 6 |
-| 8 | Mobile UI: Rust everywhere, or native per platform? | Decide when mobile starts | Milestone 10 |
+| 1 | May the official Mumble client and a virtual audio cable be used on a Windows test PC? | Yes. Try the Voicemeeter already present first; VB-CABLE needs a paid licence for professional use | Windows part of milestone 1 |
+| 2 | Production server: Mumble version, `bandwidth` value, and is port 6502 (Ice, server control) reachable from outside? | Look all three up. Port 6502 must be closed or protected by a secret | Milestone 1 (bitrate); check port 6502 now |
+| 3 | May old and new client use one account at the same time? | No. The server removes the older session. The new client imports the account and leaves the old files unchanged | Import in milestone 2 |
+| 4 | A thin test app before the audio work is finished? | Yes, after milestone 4. It finds problems with real microphones and Bluetooth that automated tests cannot. It does not replace any gate | Milestone 4b |
+| 5 | Is Brmble strictly non-commercial? | Avoid non-commercial models and datasets, so the answer does not matter | Nothing, if followed |
+| 6 | Noise suppression and automatic gain on by default? | Off until milestone 6 has measured them | Milestone 6 |
+| 7 | Mobile UI: Rust everywhere, or native per platform? | Decide when mobile starts | Milestone 10 |
 
 ## What we know
 
@@ -117,7 +117,7 @@ The rules and their negative tests are in [01, sections 3.4 and 3.5](research/01
 - Never reconnect automatically after a `Reject`, a kick, a ban or a login elsewhere. The only exceptions are "server full" and "authenticator unavailable", with a limit.
 - Mute, deafen and transmit mode survive a reconnect. The microphone stays closed until they are restored.
 - Check the size and form of everything the server sends before using it.
-- Keep port 6502 closed to the outside, see question 3.
+- Keep port 6502 closed to the outside, see question 2.
 
 ## Main risks
 
