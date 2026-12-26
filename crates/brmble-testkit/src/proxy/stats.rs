@@ -4,7 +4,9 @@
 
 use std::fmt::Write as _;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicI64, AtomicU64, Ordering::Acquire, Ordering::Relaxed, Ordering::Release,
+};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread;
 use std::time::Duration;
@@ -102,6 +104,8 @@ impl Default for Counters {
 #[derive(Serialize)]
 pub(super) struct CounterReport {
     received: u64,
+    /// Received, but no outcome yet. Zero means that this report is complete.
+    waiting: u64,
     forwarded: u64,
     lost: u64,
     dropped: u64,
@@ -159,7 +163,8 @@ impl Counters {
         if phase != Phase::Running {
             return;
         }
-        let count = |counter: &AtomicU64, yes: bool| counter.fetch_add(u64::from(yes), Relaxed);
+        // `report` depends on the order: the outcome is counted after everything else.
+        let count = |counter: &AtomicU64, yes: bool| counter.fetch_add(u64::from(yes), Release);
         match record.fate {
             Fate::Lost => count(&self.lost, true),
             Fate::Dropped => count(&self.dropped, true),
@@ -176,16 +181,21 @@ impl Counters {
     }
 
     pub(super) fn report(&self) -> CounterReport {
-        let get = |counter: &AtomicU64| counter.load(Relaxed);
+        let get = |counter: &AtomicU64| counter.load(Acquire);
+        // Outcomes first and arrivals last. A packet that comes in between then shows up as
+        // waiting, and never as missing.
+        let (forwarded, lost, dropped) =
+            (get(&self.forwarded), get(&self.lost), get(&self.dropped));
         let time = |value: &AtomicI64| {
             let value = value.load(Relaxed);
             (value != i64::MAX && value != i64::MIN).then_some(value as f64 / 1000.0)
         };
-        CounterReport {
-            received: get(&self.received),
-            forwarded: get(&self.forwarded),
-            lost: get(&self.lost),
-            dropped: get(&self.dropped),
+        let mut report = CounterReport {
+            received: 0,
+            waiting: 0,
+            forwarded,
+            lost,
+            dropped,
             delayed: get(&self.delayed),
             reordered: get(&self.reordered),
             duplicated: get(&self.duplicated),
@@ -195,7 +205,10 @@ impl Counters {
             last_ms: time(&self.last_us),
             late_max_ms: self.late_max_us.load(Relaxed) as f64 / 1000.0,
             late_over_1ms: get(&self.late_over_1ms),
-        }
+        };
+        report.received = get(&self.received);
+        report.waiting = report.received - forwarded - lost - dropped;
+        report
     }
 }
 

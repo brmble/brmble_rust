@@ -48,11 +48,11 @@ impl Config {
     }
 }
 
-/// Addresses of a running proxy. It keeps running until the process ends.
-#[derive(Debug, Clone, Copy)]
+/// A running proxy. It keeps running until the process ends.
 pub struct Proxy {
     pub listen: SocketAddr,
     pub control: SocketAddr,
+    shared: Arc<Shared>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,10 +103,7 @@ impl Proxy {
         }
         let (tcp, socket) = bind_same_port(config.listen)?;
         let control = TcpListener::bind(config.control)?;
-        let proxy = Proxy {
-            listen: tcp.local_addr()?,
-            control: control.local_addr()?,
-        };
+        let (listen, control_address) = (tcp.local_addr()?, control.local_addr()?);
 
         let (up_sender, up_queue) = sync_channel(udp::QUEUE_LIMIT);
         let (down_sender, down_queue) = sync_channel(udp::QUEUE_LIMIT);
@@ -143,18 +140,29 @@ impl Proxy {
             "control",
             Box::new(move |s| control::serve_forever(&s, &control)),
         )?;
-        Ok(proxy)
+        Ok(Proxy {
+            listen,
+            control: control_address,
+            shared,
+        })
+    }
+
+    /// The same as `GET /stats`.
+    pub fn stats(&self) -> serde_json::Value {
+        serde_json::to_value(control::stats(&self.shared)).expect("reports are plain data")
     }
 }
 
-/// Mumble uses one port number for TCP and UDP.
+/// Mumble uses one port number for TCP and UDP. With port 0 this asks for a free UDP port and tries
+/// it for TCP. Windows gives out ports in sequence and reserves rows of a hundred for only one of
+/// the two, so it takes many tries to get past them.
 fn bind_same_port(address: SocketAddr) -> io::Result<(TcpListener, UdpSocket)> {
-    let mut attempts = if address.port() == 0 { 50 } else { 1 };
+    let mut attempts = if address.port() == 0 { 1000 } else { 1 };
     loop {
-        let tcp = TcpListener::bind(address)?;
+        let udp = UdpSocket::bind(address)?;
         attempts -= 1;
-        match UdpSocket::bind(tcp.local_addr()?) {
-            Ok(udp) => return Ok((tcp, udp)),
+        match TcpListener::bind(udp.local_addr()?) {
+            Ok(tcp) => return Ok((tcp, udp)),
             Err(e) if attempts == 0 => return Err(e),
             Err(_) => {}
         }

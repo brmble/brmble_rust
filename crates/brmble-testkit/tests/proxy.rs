@@ -97,7 +97,11 @@ fn start(proxy: &Proxy) {
 }
 
 fn stats(proxy: &Proxy) -> Value {
-    serde_json::from_str(&http(proxy, "GET /stats").1).unwrap()
+    let stats = serde_json::from_str(&http(proxy, "GET /stats").1).unwrap();
+    // Both ways to ask have the same fields.
+    let fields = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(fields(&stats), fields(&proxy.stats()));
+    stats
 }
 
 fn problems(stats: &Value) -> String {
@@ -120,9 +124,14 @@ fn number(packet: &[u8]) -> u32 {
 
 #[test]
 fn tcp_and_udp_pass_through_the_same_port() {
-    let listener = TcpListener::bind(LOCAL).unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = UdpSocket::bind(address).unwrap();
+    // Not every free UDP port is free for TCP.
+    let (server, listener) = (0..1000)
+        .find_map(|_| {
+            let server = socket();
+            let listener = TcpListener::bind(server.local_addr().unwrap()).ok()?;
+            Some((server, listener))
+        })
+        .unwrap();
     let proxy = proxy(&server, None);
 
     thread::spawn(move || {
@@ -520,9 +529,35 @@ fn clients_and_waiting_packets_are_limited() {
     let stats = stats(&proxy);
     assert_eq!(stats["clients"].as_array().unwrap().len(), 256);
     assert_eq!(stats["refused_packets"], 4);
-    assert_eq!(stats["waiting_packets"], 16_384);
+    let waiting = stats["clients"].as_array().unwrap().iter();
+    let waiting: u64 = waiting.map(|c| c["up"]["waiting"].as_u64().unwrap()).sum();
+    assert_eq!(waiting, 16_384);
     assert!(problems(&stats).contains("too many clients"));
     assert!(problems(&stats).contains("client 1 up: the proxy dropped packets"));
+}
+
+/// Once nothing waits, every packet that arrived has an outcome in the same report.
+#[test]
+fn nothing_waiting_means_everything_is_counted() {
+    let server = socket();
+    let delay = Period {
+        delay_ms: 1.0,
+        ..Period::default()
+    };
+    let proxy = proxy(&server, Some(network(60_000, delay)));
+    let client = socket();
+    start(&proxy);
+    for sent in 1..=1000 {
+        client.send_to(b"x", proxy.listen).unwrap();
+        loop {
+            let stats = proxy.stats();
+            let up = &stats["clients"][0]["up"];
+            if up["received"] == sent && up["waiting"] == 0 {
+                assert_eq!(up["forwarded"], sent, "{stats}");
+                break;
+            }
+        }
+    }
 }
 
 #[test]
@@ -559,7 +594,8 @@ fn the_control_interface_refuses_mistakes() {
     };
     assert!(
         Proxy::start(public)
-            .unwrap_err()
+            .err()
+            .unwrap()
             .to_string()
             .contains("loopback")
     );

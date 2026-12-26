@@ -66,10 +66,6 @@ impl Route {
         }
     }
 
-    pub(super) fn waiting(&self) -> usize {
-        self.waiting.load(Relaxed)
-    }
-
     fn decide(&self, time_us: i64) -> Decision {
         match &self.network {
             Some(network) => network.decide(time_us),
@@ -331,6 +327,7 @@ fn send(
     }
 }
 
+/// Records what became of a packet. Every packet ends here once.
 fn finish(
     shared: &Shared,
     direction: Direction,
@@ -349,6 +346,7 @@ fn finish(
         reordered: decision.reordered,
         fate,
     };
-    client.counters(direction).finished(decision.phase, &record);
+    // The log first: a packet that is counted is then also in the log.
     shared.log.add(record);
+    client.counters(direction).finished(decision.phase, &record);
 }

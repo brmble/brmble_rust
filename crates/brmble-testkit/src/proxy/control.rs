@@ -144,7 +144,7 @@ fn start(shared: &Shared, query: &str) -> Response {
 }
 
 #[derive(Serialize)]
-struct Stats {
+pub(super) struct Stats {
     /// Why the results of this run cannot be used. Empty if they can.
     problems: Vec<String>,
     /// `waiting`, `running`, or `ended` as soon as one of the traces has ended.
@@ -154,7 +154,6 @@ struct Stats {
     up: Option<TraceReport>,
     down: Option<TraceReport>,
     clients: Vec<ClientReport>,
-    waiting_packets: usize,
     refused_packets: u64,
     receive_errors: u64,
     log_missed: u64,
@@ -177,7 +176,7 @@ struct ClientReport {
     down: CounterReport,
 }
 
-fn stats(shared: &Shared) -> Stats {
+pub(super) fn stats(shared: &Shared) -> Stats {
     let time_us = shared.clock.trace_time_us(shared.clock.now_us());
     let network = |direction| -> Option<&Network> {
         let route: &Route = shared.route(direction);
@@ -217,7 +216,6 @@ fn stats(shared: &Shared) -> Stats {
                 down: client.down.report(),
             })
             .collect(),
-        waiting_packets: shared.up.waiting() + shared.down.waiting(),
         refused_packets: shared.totals.refused_packets.load(Relaxed),
         receive_errors: shared.totals.receive_errors.load(Relaxed),
         log_missed: shared.log.missed(),
