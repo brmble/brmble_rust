@@ -596,7 +596,7 @@ impl PlaybackWriter {
         converter.map_or(Duration::ZERO, Converter::delay)
     }
 
-    /// How far the clock of the device is off. Known after about 5 s, precise after a minute.
+    /// How far the clock of the device is off. Known after 8 s, but only precise after some minutes.
     pub fn clock(&self) -> Option<ClockRate> {
         self.inbox.current.as_ref()?.clock.rate()
     }

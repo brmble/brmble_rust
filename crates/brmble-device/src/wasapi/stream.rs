@@ -87,9 +87,29 @@ impl Event {
 }
 
 /// What ended the wait of the audio thread.
+#[derive(Debug, PartialEq)]
 enum Woken {
     Call(Call),
     Timer,
+}
+
+/// Waits for the device, for the playout thread and for the timer, as far as there are any.
+fn wait(device: &Event, filled: Option<&Event>, timer: Option<&Event>) -> Result<Woken, Failure> {
+    let mut events = [device.0; 3];
+    let mut count = 1;
+    for more in [filled, timer].into_iter().flatten() {
+        events[count] = more.0;
+        count += 1;
+    }
+    // SAFETY: the events live as long as this call. If several are set, the first one counts.
+    let result = unsafe { WaitForMultipleObjects(&events[..count], false, QUIET_MS) };
+    match result.0.wrapping_sub(WAIT_OBJECT_0.0) {
+        0 => Ok(Woken::Call(Call::Round)),
+        1 => Ok(Woken::Call(Call::Filled)),
+        2 => Ok(Woken::Timer),
+        _ if result == WAIT_TIMEOUT => Err(Failure::Stalled),
+        _ => Err(failure(Error::from_thread())),
+    }
 }
 
 impl Drop for Event {
@@ -406,32 +426,18 @@ impl Client {
         })
     }
 
-    /// Waits for the device, for the playout thread and for the timer, as far as there are any.
-    /// Returns nothing when the stream has to end.
+    /// Like the function [`wait`], but returns nothing when the stream has to end.
     fn wait(
         &self,
         life: &Life,
         filled: Option<&Event>,
         timer: Option<&Event>,
     ) -> Result<Option<Woken>, Failure> {
-        let mut events = [self.event.0; 3];
-        let mut count = 1;
-        for more in [filled, timer].into_iter().flatten() {
-            events[count] = more.0;
-            count += 1;
-        }
-        // SAFETY: the events live as long as this call. If several are set, the first one counts.
-        let result = unsafe { WaitForMultipleObjects(&events[..count], false, QUIET_MS) };
+        let woken = wait(&self.event, filled, timer);
         if life.must_stop() {
             return Ok(None);
         }
-        match result.0.wrapping_sub(WAIT_OBJECT_0.0) {
-            0 => Ok(Some(Woken::Call(Call::Round))),
-            1 => Ok(Some(Woken::Call(Call::Filled))),
-            2 => Ok(Some(Woken::Timer)),
-            _ if result == WAIT_TIMEOUT => Err(Failure::Stalled),
-            _ => Err(failure(Error::from_thread())),
-        }
+        woken.map(Some)
     }
 }
 
@@ -673,6 +679,9 @@ impl End for PlaybackOut {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+    use std::time::Instant;
+
     use super::*;
     use crate::backend::{DeviceId, Period};
 
@@ -684,6 +693,45 @@ mod tests {
             processing,
             duck_others,
         }
+    }
+
+    fn set(event: &Event) {
+        // SAFETY: a plain call with a handle that lives.
+        unsafe { SetEvent(event.0) }.unwrap();
+    }
+
+    #[test]
+    fn the_device_goes_before_the_playout_thread_and_the_timer() {
+        let (device, filled) = (Event::new().unwrap(), Event::new().unwrap());
+        let timer = Event::timer().expect("this Windows is new enough");
+        assert!(timer.start(Duration::from_millis(1)));
+        thread::sleep(Duration::from_millis(50));
+        set(&filled);
+        set(&device);
+        let next = || wait(&device, Some(&filled), Some(&timer));
+        assert_eq!(next().unwrap(), Woken::Call(Call::Round));
+        assert_eq!(next().unwrap(), Woken::Call(Call::Filled));
+        assert_eq!(next().unwrap(), Woken::Timer);
+        // Each of them only once.
+        assert!(matches!(next(), Err(Failure::Stalled)));
+    }
+
+    #[test]
+    fn the_timer_never_ends_much_too_early() {
+        let device = Event::new().unwrap();
+        let (filled, timer) = (Event::new().unwrap(), Event::timer().unwrap());
+        for pause in [1, 2, 5].map(Duration::from_millis) {
+            for _ in 0..20 {
+                let begin = Instant::now();
+                assert!(timer.start(pause));
+                let woken = wait(&device, Some(&filled), Some(&timer)).unwrap();
+                assert_eq!(woken, Woken::Timer);
+                // How late it can be depends on what else the computer does.
+                assert!(begin.elapsed() + TIMER_LATE + Duration::from_micros(100) >= pause);
+            }
+        }
+        // An event is no timer.
+        assert!(!filled.start(Duration::from_millis(1)));
     }
 
     #[test]

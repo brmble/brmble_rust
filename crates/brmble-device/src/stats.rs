@@ -17,8 +17,8 @@ pub struct Stats {
     /// Times that the device itself lost sound, and how much. Capture only.
     pub gaps: u64,
     pub lost: u64,
-    /// Rounds in which the engine had not delivered in time, and how many frames of silence took
-    /// the place. Playback only.
+    /// Times that the engine had not delivered in time, and how many frames of silence took the
+    /// place. Playback only.
     pub underruns: u64,
     pub missed: u64,
     /// Rounds in which more than half of the time was gone before the sound of the engine was in the
