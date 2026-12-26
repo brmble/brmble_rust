@@ -51,9 +51,6 @@ const MAX_FRAMES: usize = 6;
 const HISTORY: usize = (BACK + 1) * FRAME_SAMPLES;
 /// Longest piece of lost sound that is filled in: 100 ms. After more, a new utterance begins.
 const LONGEST_GAP: u64 = 4800;
-/// A clock may be this much earlier than the sound before it says: devices are never exactly as
-/// fast as they should be. If it is more, the clock is wrong, and the sound just goes on.
-const CLOCK: Nanos = 1_000_000;
 /// Longest time before the key that belongs to it: 100 ms.
 const LONGEST_LEAD: usize = 4800;
 /// Mumble starts to count from 0 again after this many frames without speech.
@@ -369,11 +366,8 @@ impl Capture {
         self.counters.lost = self.counters.lost.saturating_add(input.lost);
         let gap = if input.first { 0 } else { input.lost };
         let gap = nanos(usize::try_from(gap).unwrap_or(usize::MAX));
-        let after = self.line.ends().saturating_add(gap);
-        let mut start = in_nanos(input.time);
-        if start.saturating_add(CLOCK) < after {
-            start = after;
-        }
+        // Sound follows on what came before, also if the clock went back.
+        let start = in_nanos(input.time).max(self.line.ends().saturating_add(gap));
         if input.first {
             let away = samples(input.time.saturating_sub(self.recorded));
             self.interrupt(away.unsigned_abs(), send);
@@ -915,4 +909,37 @@ fn shortest(frames: usize) -> usize {
 
 fn decibels(power: f32) -> f32 {
     10.0 * power.log10()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Permission` would keep it here as well. This holds without it.
+    #[test]
+    fn sound_that_comes_in_while_muted_is_not_kept() {
+        let mut capture = Capture::new(CaptureConfig {
+            transmit: Transmit::Continuous,
+            ..CaptureConfig::default()
+        })
+        .unwrap();
+        let push = |capture: &mut Capture, n: u32, level: f32| {
+            let input = Input {
+                samples: &[level; 700],
+                time: Time::from_millis(10) * n,
+                lost: 0,
+                first: n == 0,
+            };
+            capture.push(&input, &mut |_| ());
+        };
+        push(&mut capture, 0, 0.25);
+        capture.mute(&mut |_| ());
+        push(&mut capture, 1, 0.5);
+        assert_eq!(capture.meter().peak, 0.5);
+        capture.unmute(Time::ZERO);
+        push(&mut capture, 2, 0.25);
+        let kept = capture.line.passed().iter().chain(capture.line.passing());
+        let levels: Vec<f32> = kept.map(|recorded| recorded.sample).collect();
+        assert!(levels.contains(&0.25) && levels.contains(&0.0) && !levels.contains(&0.5));
+    }
 }

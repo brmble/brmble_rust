@@ -220,13 +220,9 @@ impl Series {
                 ..
             } = *step
             {
-                // A clock that goes back by more than 1 ms is wrong, and does not count.
-                let mut start = time.as_nanos() as u64;
-                if start + 1_000_000 < end + nanos(lost) {
-                    start = end + nanos(lost);
-                }
+                let start = (time.as_nanos() as u64).max(end + nanos(lost));
                 for (n, time) in times[from..to].iter_mut().enumerate() {
-                    *time = end.max(start + nanos(n));
+                    *time = start + nanos(n);
                     end = *time + 1;
                 }
             }
