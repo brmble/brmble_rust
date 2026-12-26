@@ -20,6 +20,7 @@ A Windows client that connects to the existing Mumble server and sends and recei
 | Logo | The existing Brmble logo, unchanged |
 | Latency tolerance | On Windows, at most 5 ms slower than tuned Mumble, with 95% confidence, on a good network and with Wi-Fi jitter. Under burst loss at most 15 ms, and only if speech is then clearly better, because recovering a lost packet means waiting for the next one. Faster stays the target (2026-12-26) |
 | Licence | Apache-2.0 for this repository (2026-12-26) |
+| Windows test PC | The owner's Windows PC may be used for testing, including the official Mumble client and the virtual audio devices already on it (2026-12-26) |
 
 Everything below is a proposal, including the choice of crates and the exact settings of tuned Mumble. Those are the files in `spikes/audio-research/rig/settings/`, and they are frozen in milestone 1.
 
@@ -27,13 +28,12 @@ Everything below is a proposal, including the choice of crates and the exact set
 
 | # | Question | Recommendation | Blocks |
 |---|---|---|---|
-| 1 | May the official Mumble client and a virtual audio cable be used on a Windows test PC? | Yes. Try the Voicemeeter already present first; VB-CABLE needs a paid licence for professional use | Windows part of milestone 1 |
-| 2 | Production server: Mumble version, `bandwidth` value, and is port 6502 (Ice, server control) reachable from outside? | Look all three up. Port 6502 must be closed or protected by a secret | Milestone 1 (bitrate); check port 6502 now |
-| 3 | May old and new client use one account at the same time? | No. The server removes the older session. The new client imports the account and leaves the old files unchanged | Import in milestone 2 |
-| 4 | A thin test app before the audio work is finished? | Yes, after milestone 4. It finds problems with real microphones and Bluetooth that automated tests cannot. It does not replace any gate | Milestone 4b |
-| 5 | Is Brmble strictly non-commercial? | Avoid non-commercial models and datasets, so the answer does not matter | Nothing, if followed |
-| 6 | Noise suppression and automatic gain on by default? | Off until milestone 6 has measured them | Milestone 6 |
-| 7 | Mobile UI: Rust everywhere, or native per platform? | Decide when mobile starts | Milestone 10 |
+| 1 | Production server: Mumble version and `bandwidth` value | Look both up when possible. Until then the client reads the limit from `ServerSync`, and we test with the default limit and with a low one (72 kb/s) | Milestone 7 |
+| 2 | May old and new client use one account at the same time? | No. The server removes the older session. The new client imports the account and leaves the old files unchanged | Import in milestone 2 |
+| 3 | A thin test app before the audio work is finished? | Yes, after milestone 4. It finds problems with real microphones and Bluetooth that automated tests cannot. It does not replace any gate | Milestone 4b |
+| 4 | Is Brmble strictly non-commercial? | Avoid non-commercial models and datasets, so the answer does not matter | Nothing, if followed |
+| 5 | Noise suppression and automatic gain on by default? | Off until milestone 6 has measured them | Milestone 6 |
+| 6 | Mobile UI: Rust everywhere, or native per platform? | Decide when mobile starts | Milestone 10 |
 
 ## What we know
 
@@ -42,6 +42,7 @@ Everything below is a proposal, including the choice of crates and the exact set
 - Hiding lost packets with deep PLC took about 3 ms (elapsed time) per talker at the start of a burst, on a fast PC. It cannot run unguarded in the device callback.
 - A session can be linked to a UDP address only once. After a new port or IP address voice must go through TCP until the client reconnects.
 - The server silently drops voice above its bandwidth limit, and small packets count heavily towards it.
+- On the production server, UDP for voice is open to the outside and the Ice port (6502) is not. Stated by the owner on 2026-12-26, not checked by us.
 - Perceptual scores missed extra delay, clock drift and single gaps in our fault trial. Direct signal measurements found them, so both are needed.
 - The current client splices out lost packets, never uses FEC on receive, does not shrink its buffer after a stall, and clips at its default volume. These become regression tests.
 
@@ -117,7 +118,7 @@ The rules and their negative tests are in [01, sections 3.4 and 3.5](research/01
 - Never reconnect automatically after a `Reject`, a kick, a ban or a login elsewhere. The only exceptions are "server full" and "authenticator unavailable", with a limit.
 - Mute, deafen and transmit mode survive a reconnect. The microphone stays closed until they are restored.
 - Check the size and form of everything the server sends before using it.
-- Keep port 6502 closed to the outside, see question 2.
+- Keep port 6502 (Ice, server control) closed to the outside.
 
 ## Main risks
 
