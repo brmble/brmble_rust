@@ -344,6 +344,56 @@ fn who_is_muted_stays_silent_when_everybody_goes() {
     assert!(rig.sound.iter().all(|sample| *sample == 0.0));
 }
 
+/// A talker whose clock runs 0.4% fast, so playback is fast too and now and then needs two frames in
+/// one round. Returns for every round how many deep gaps began, the deep frames, and all concealed
+/// ones.
+fn fast_talker(
+    rounds: u64,
+    lost: impl Fn(u64) -> bool,
+    budget: impl Fn(u64) -> Budget,
+) -> Vec<(usize, usize, usize)> {
+    let packets = packets(&speech(4.0), 1);
+    let mut rig = Rig::small();
+    let mut sequence = 0;
+    for round in 0..rounds {
+        while sequence * 996 / 1000 <= round {
+            if !lost(sequence) {
+                let opus = &packets[sequence as usize % packets.len()].1;
+                rig.insert(1, sequence, false, opus);
+            }
+            sequence += 1;
+        }
+        rig.budget = budget(round);
+        rig.round();
+    }
+    let mut used = vec![(0, 0, 0); rounds as usize];
+    let mut before = Source::Packet;
+    for (round, event) in &rig.events {
+        let Event::Frame { source, .. } = event else {
+            continue;
+        };
+        let used = &mut used[*round as usize];
+        if *source == Source::Deep {
+            used.0 += usize::from(before != Source::Deep);
+            used.1 += 1;
+        }
+        used.2 += usize::from(*source != Source::Packet);
+        before = *source;
+    }
+    used
+}
+
+#[test]
+fn every_deep_frame_is_paid_for() {
+    let budget = Budget {
+        starts: 1,
+        frames: 1,
+    };
+    let used = fast_talker(3000, |sequence| sequence % 20 >= 10, |_| budget);
+    assert!(used.iter().any(|(_, _, all)| *all == 2), "nothing to test");
+    assert_eq!(used.iter().map(|(_, deep, _)| *deep).max(), Some(1));
+}
+
 #[test]
 fn a_removed_talker_fades_out_and_can_come_back() {
     let packets = packets(&speech(1.0), 1);

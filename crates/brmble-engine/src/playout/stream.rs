@@ -6,7 +6,7 @@
 
 use super::delay::Arrivals;
 use super::store::{Ends, Span, Store};
-use super::{Counters, Event, Playhead, PlayoutConfig, Received, Source, Stop};
+use super::{Budget, Counters, Event, Playhead, PlayoutConfig, Received, Source, Stop};
 use crate::codec::{Concealment, Decoder, Error, FRAME_SAMPLES, MAX_PACKET_SAMPLES, Packet};
 use crate::dsp::{Fifo, HALF, Kernel, MAX_PERIOD, MIN_PERIOD, rise};
 use crate::{Time, samples};
@@ -45,6 +45,17 @@ pub(super) struct Round<'a> {
     pub counters: &'a mut Counters,
     pub events: &'a mut dyn FnMut(Event),
     pub scratch: &'a mut [f32; MAX_PACKET_SAMPLES],
+    /// What is left for deep concealment in this round.
+    pub budget: &'a mut Budget,
+    /// A talker wanted deep concealment and there was nothing left.
+    pub refused: bool,
+}
+
+/// A frame of deep concealment. The first one after other audio takes much longer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Deep {
+    Start,
+    Next,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,8 +75,10 @@ pub(super) struct Stream {
     pub heard: i64,
     /// Power of the recent audio, to conceal the loudest talkers best.
     pub loudness: f32,
-    /// The next concealed frame may use the neural network.
-    pub deep_allowed: bool,
+    /// Somebody hears this talker, so good concealment is of use.
+    pub may_be_deep: bool,
+    /// Deep concealment that this part of the round has paid already.
+    pub reserved: Option<Deep>,
     state: State,
     decoder: Decoder,
     store: Store,
@@ -131,7 +144,8 @@ impl Stream {
             leaving: false,
             heard: 0,
             loudness: 0.0,
-            deep_allowed: false,
+            may_be_deep: false,
+            reserved: None,
             state: State::Idle,
             decoder: Decoder::new()?,
             store: Store::new(),
@@ -470,29 +484,44 @@ impl Stream {
         }
     }
 
-    /// Whether the next `count` samples need concealment. Asked between the two halves, to divide
-    /// the time for deep concealment.
-    pub fn will_conceal(&self, count: usize) -> bool {
-        if self.state != State::Playing || !self.fifo.lacks(count, self.speed) {
-            return false;
+    /// The first deep concealment that the next `count` samples need. Asked between the two halves,
+    /// to divide the time for it.
+    pub fn deep_need(&self, count: usize) -> Option<Deep> {
+        if !self.may_be_deep || self.state != State::Playing {
+            return None;
         }
+        let needs = self.fifo.needs(count, self.speed);
         let (mut at, mut ahead) = (self.decode_at, self.fifo.ahead());
-        while ahead < count {
+        while ahead < needs {
             if self.is_over(at) {
-                return false;
+                return None;
             }
             let Some(packet) = self.store.covering(at) else {
-                return self.copy_of(at).is_none();
+                return self.copy_of(at).is_none().then(|| self.next_deep());
             };
             ahead += (packet.end() - at) as usize;
             at = packet.end();
         }
-        false
+        None
     }
 
-    /// The gap that is being filled already uses the neural network, so going on is cheap.
-    pub fn is_deep(&self) -> bool {
-        self.deep_running
+    /// Deep concealment right behind the audio so far.
+    fn next_deep(&self) -> Deep {
+        if self.deep_running {
+            Deep::Next
+        } else {
+            Deep::Start
+        }
+    }
+
+    /// Whether the next concealed frame is a deep one. Pays for it.
+    fn pay_deep(&mut self, round: &mut Round) -> bool {
+        if !self.may_be_deep {
+            return false;
+        }
+        let paid = self.reserved.take().is_some() || round.budget.pay(self.next_deep());
+        round.refused |= !paid;
+        paid
     }
 
     /// Second half: fills `out`. Returns false, and leaves `out` alone, if this talker is silent.
@@ -612,7 +641,7 @@ impl Stream {
         if short >= NEAR && self.go_back(short, round) {
             return;
         }
-        let deep = config.deep && self.deep_allowed;
+        let deep = self.pay_deep(round);
         let how = if deep {
             Concealment::Deep
         } else {

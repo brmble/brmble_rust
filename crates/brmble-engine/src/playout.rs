@@ -22,7 +22,7 @@ use crate::dsp::Kernel;
 use crate::mixer::{Levels, Smooth, finish};
 use crate::output::OutputWriter;
 use crate::{Time, samples};
-use stream::{Round, Stream};
+use stream::{Deep, Round, Stream};
 
 pub use crate::mixer::{Level, TooManyLevels};
 
@@ -147,6 +147,17 @@ impl Budget {
         starts: usize::MAX,
         frames: usize::MAX,
     };
+
+    /// Pays for one deep frame, if there is enough left.
+    fn pay(&mut self, deep: Deep) -> bool {
+        let starts = usize::from(deep == Deep::Start);
+        let enough = self.frames > 0 && self.starts >= starts;
+        if enough {
+            self.frames -= 1;
+            self.starts -= starts;
+        }
+        enough
+    }
 
     /// The budget for `talkers` at once that keeps a round within `time`.
     pub fn fit(time: Duration, talkers: usize, costs: &Costs) -> Budget {
@@ -432,17 +443,13 @@ impl Playout {
             counters: &mut self.counters,
             events,
             scratch: &mut self.scratch,
+            budget,
+            refused: false,
         };
         for stream in self.streams.iter_mut().filter(|s| s.talker.is_some()) {
             stream.prepare(&mut round);
         }
-        divide(
-            &mut self.streams,
-            &self.gains,
-            out.len(),
-            budget,
-            &mut round,
-        );
+        divide(&mut self.streams, &self.gains, out.len(), &mut round);
 
         let voice = &mut self.voice[..out.len()];
         for (stream, gain) in self.streams.iter_mut().zip(&mut self.gains) {
@@ -460,6 +467,7 @@ impl Playout {
                 gain.arrive();
             }
         }
+        self.counters.over_budget += u64::from(round.refused);
         self.master
             .aim(if self.deafened { 0.0 } else { self.volume });
         self.counters.clipped += finish(out, &mut self.master);
@@ -536,31 +544,18 @@ impl Playout {
     }
 }
 
-/// Decides who may use deep concealment in this part of a round.
+/// Reserves deep concealment for this part of a round.
 ///
 /// Whoever uses it already goes on, because that is cheap and the sound stays the same. New gaps
 /// come after that, the loudest first. Who gets nothing now can begin in the next round: that is
-/// how gaps of many talkers at once are spread over time.
-fn divide(
-    streams: &mut [Stream],
-    gains: &[Smooth],
-    count: usize,
-    budget: &mut Budget,
-    round: &mut Round,
-) {
-    for stream in streams.iter_mut() {
-        stream.deep_allowed = false;
-    }
-    if !round.config.conceal.deep {
-        return;
-    }
-    let wants = |stream: &Stream, gain: &Smooth| {
-        stream.talker.is_some() && gain.goal() > 0.0 && stream.will_conceal(count)
-    };
+/// how gaps of many talkers at once are spread over time. A talker who needs a second frame in the
+/// same part pays for it from what is left.
+fn divide(streams: &mut [Stream], gains: &[Smooth], count: usize, round: &mut Round) {
     for (stream, gain) in streams.iter_mut().zip(gains) {
-        if budget.frames > 0 && stream.is_deep() && wants(stream, gain) {
-            stream.deep_allowed = true;
-            budget.frames -= 1;
+        stream.may_be_deep = round.config.conceal.deep && gain.goal() > 0.0;
+        stream.reserved = None;
+        if stream.deep_need(count) == Some(Deep::Next) && round.budget.pay(Deep::Next) {
+            stream.reserved = Some(Deep::Next);
         }
     }
     loop {
@@ -568,17 +563,14 @@ fn divide(
         let next = streams
             .iter_mut()
             .zip(gains)
-            .filter(|(stream, gain)| !stream.deep_allowed && wants(stream, gain))
+            .filter(|(s, _)| s.reserved.is_none() && s.deep_need(count) == Some(Deep::Start))
             .max_by(|a, b| loudness(a).total_cmp(&loudness(b)));
         let Some((stream, _)) = next else {
             return;
         };
-        if budget.starts == 0 || budget.frames == 0 {
-            round.counters.over_budget += 1;
+        if !round.budget.pay(Deep::Start) {
             return;
         }
-        stream.deep_allowed = true;
-        budget.starts -= 1;
-        budget.frames -= 1;
+        stream.reserved = Some(Deep::Start);
     }
 }

@@ -53,12 +53,16 @@ impl Fifo {
         (self.end - self.read).saturating_sub(HALF)
     }
 
-    /// Whether `count` samples of output at `speed` need more than there is.
-    pub(crate) fn lacks(&self, count: usize, speed: f64) -> bool {
+    /// How many samples have to be ahead for `count` samples of output at `speed`.
+    pub(crate) fn needs(&self, count: usize, speed: f64) -> usize {
         // `read` adds up its steps, so it can end one sample further than this when it rounds the
         // other way at a whole sample. There the filter gives that last sample no weight.
         let last = self.fraction + count.saturating_sub(1) as f64 * speed;
-        self.read + last as usize + HALF >= self.end
+        last as usize + 1
+    }
+
+    pub(crate) fn lacks(&self, count: usize, speed: f64) -> bool {
+        self.ahead() < self.needs(count, speed)
     }
 
     /// Room at the end for `count` samples. The caller writes all of them.
