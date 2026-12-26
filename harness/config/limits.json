@@ -66,40 +66,28 @@
    "noise_max_dbfs": -77.3
   },
   "rig-default": {
-   "runs": 8,
-   "events_may_be_real": true,
-   "delay_max_ms": 131.4,
-   "drift_ppm": 21.6,
-   "stopband_max_db": -79.6,
-   "treble_min_db": -6.4,
-   "clips_per_minute": 2.0,
-   "gain_min_db": 3.1,
-   "gain_max_db": 6.3,
-   "noise_max_dbfs": -76.8
-  },
-  "rig-tuned": {
    "runs": 12,
    "events_may_be_real": true,
-   "delay_max_ms": 71.4,
-   "drift_ppm": 22.0,
-   "stopband_max_db": -78.8,
-   "treble_min_db": -4.7,
-   "clips_per_minute": 2.0,
-   "gain_min_db": 3.1,
+   "delay_max_ms": 131.4,
+   "drift_ppm": 21.7,
+   "stopband_max_db": -79.0,
+   "treble_min_db": -6.3,
+   "clips_per_minute": 6.6,
+   "gain_min_db": 3.0,
    "gain_max_db": 7.9,
-   "noise_max_dbfs": -73.6
+   "noise_max_dbfs": -75.5
   },
-  "rig-tuned-72k": {
-   "runs": 8,
+  "rig-tuned": {
+   "runs": 17,
    "events_may_be_real": true,
-   "delay_max_ms": 67.5,
-   "drift_ppm": 20.1,
-   "stopband_max_db": -81.6,
-   "treble_min_db": -4.8,
-   "clips_per_minute": 2.0,
-   "gain_min_db": 3.4,
-   "gain_max_db": 7.1,
-   "noise_max_dbfs": -74.8
+   "delay_max_ms": 71.4,
+   "drift_ppm": 21.9,
+   "stopband_max_db": -76.4,
+   "treble_min_db": -4.7,
+   "clips_per_minute": 6.6,
+   "gain_min_db": 2.5,
+   "gain_max_db": 8.0,
+   "noise_max_dbfs": -67.7
   }
  },
  "calibration": {
@@ -122,9 +110,8 @@
   },
   "talker_spread_ms_max": 0.1,
   "recordings": {
-   "default": 2,
-   "tuned": 3,
-   "tuned-72k": 2
+   "default": 3,
+   "tuned": 4
   }
  }
 }
