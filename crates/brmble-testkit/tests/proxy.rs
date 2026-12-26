@@ -189,7 +189,9 @@ fn tcp_and_udp_pass_through_the_same_port() {
 #[test]
 fn a_tcp_connection_closes_when_the_server_is_away() {
     let _alone = alone();
-    let server = socket();
+    // Only the UDP port of this server is taken. On its own address, because TCP can give the same
+    // number to the control interface of the proxy. The proxy would then reach that one.
+    let server = UdpSocket::bind((Ipv4Addr::new(127, 0, 0, 2), 0)).unwrap();
     let proxy = proxy(&server, None);
     let mut stream = TcpStream::connect(proxy.listen).unwrap();
     stream
