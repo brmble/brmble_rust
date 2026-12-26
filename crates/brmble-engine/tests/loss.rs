@@ -127,7 +127,15 @@ fn fec_is_refused_where_there_is_none() {
         }
     }
 
-    // libopus would conceal without telling after a packet of the low-delay coder.
+    // The flag is there, but libopus conceals without telling when the first frame has one byte.
+    let packet = Packet::parse(&[0x00, 0x40]).unwrap();
+    let mut decoder = Decoder::new().unwrap();
+    assert_eq!(decoder.fec_samples(&packet), 0);
+    assert_eq!(decoder.decode_fec(&packet, &mut out), Err(Error::NoFec));
+    let packet = Packet::parse(&[0x00, 0x40, 0x00]).unwrap();
+    assert_eq!(decoder.fec_samples(&packet), 480);
+
+    // It also does so after a packet of the low-delay coder.
     let speech_coder = encode(protected(40_000), &pcm, 480);
     let next = Packet::parse(&speech_coder[20]).unwrap();
     let mut decoder = Decoder::new().unwrap();

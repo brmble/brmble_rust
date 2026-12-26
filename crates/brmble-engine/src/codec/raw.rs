@@ -179,7 +179,7 @@ pub(super) struct PacketInfo {
     pub(super) samples: usize,
     /// Samples in each Opus frame of the packet.
     pub(super) frame_samples: usize,
-    /// The packet carries a copy of audio before it.
+    /// The packet carries a copy of audio before it that libopus will use.
     pub(super) has_fec: bool,
 }
 
@@ -215,7 +215,8 @@ pub(super) fn inspect(packet: &[u8]) -> Result<PacketInfo, Error> {
         (Some(_), Some(samples), Some(frame_samples)) => Ok(PacketInfo {
             samples,
             frame_samples,
-            has_fec: has_fec == 1,
+            // libopus conceals, without telling, when the first frame has fewer than 2 bytes.
+            has_fec: has_fec == 1 && sizes[0] >= 2,
         }),
         _ => Err(Error::InvalidPacket),
     }
