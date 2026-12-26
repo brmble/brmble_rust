@@ -91,7 +91,7 @@ ViSQOL and PLCMOS must drop for a bad resampler and for noise. For clipping they
 | `ranges` of the three codec settings | Final for this proposal. 151 pieces of the ten calibration speakers per codec |
 | `ranges` of `rig-tuned` and `rig-default` | **Not final.** Made from 7 recordings with an older rig |
 | `talker_peak_db`, `talker_spread_ms` | **Not final.** Recordings also count for these |
-| `false_alarms` | **Not final** |
+| `false_alarms` | Final for this proposal. Counted with the detector settings above |
 
 ### Faults found, calibration speech, offline
 
@@ -115,6 +115,21 @@ Measured on 2026-12-26 on the speakers that the limits come from, so this says t
 
 So one single swap of two packets is **not** detected reliably, and `mismatch` cannot tell correct concealment from a fault.
 
+### False alarms
+
+Counted on 2026-12-27 in speech of 28 speakers that no limit comes from, through Opus without loss: 10.4 hours per codec setting. The same speech goes through each codec, so the columns may not be added up.
+
+| Detector | 40 kb/s, 10 ms | 72 kb/s, 10 ms | 40 kb/s, 20 ms | Highest 95% limit per hour |
+|---|---|---|---|---|
+| Clipping | 2 | 0 | 3 | 0.7 |
+| Gap | 3 | 4 | 3 | 1.4 |
+| Discontinuity, delay jump, delay that stays, lost onset | 0 each | 0 each | 0 each | 0.3 |
+| Mismatch | 50 | 3 | 54 | 7.0 |
+
+The clipping detector gave 1.2 per hour on such speech before it was changed. The change was made on calibration speech.
+
+`mismatch` got a budget of one per hour on calibration speech and gives about five at 40 kb/s on other speakers. It is reported only, and does not count in the events per minute.
+
 ### Clipping
 
 Only the detector decides about clipping. What it can see, in words of calibration speech with a ceiling on their highest peaks (measured, 530 words through each of the three codecs, nine ceilings each):
@@ -124,8 +139,6 @@ Only the detector decides about clipping. What it can see, in words of calibrati
 | Found | 0% | 18% | 77% | 98% | 100% |
 
 A ceiling 2 dB below the peak of the word is found in 100% (rounded), 1 dB in 98%, 0.5 dB in 85%. In a hiss each peak is only one or two samples wide, and there clipping can stay unseen.
-
-False alarms on calibration speech: none in 3.1 hours. Before the change the detector gave 1.2 per hour on other speech.
 
 The two alarms in the earlier calibration recordings of Mumble were real: Mumble amplifies the first word after a pause about four times and reaches full scale for three samples, in both variants at the same word. The input is at 24% of full scale there.
 
