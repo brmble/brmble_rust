@@ -1,0 +1,264 @@
+//! What happened to the packets: counters per client and direction, and a log with one line per
+//! packet. The forwarding threads only add to atomics and offer records to a bounded channel; a
+//! separate thread collects them.
+
+use std::fmt::Write as _;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::thread;
+use std::time::Duration;
+
+use serde::Serialize;
+
+use super::Direction;
+use crate::network::Phase;
+
+/// Records that may wait for the log thread, which empties the channel every 20 ms.
+const LOG_CHANNEL: usize = 65_536;
+/// About 100 MB, or an hour of voice at 10 ms for five clients in one direction.
+const LOG_LIMIT: usize = 2_000_000;
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Fate {
+    Sent {
+        at_us: i64,
+        copies: u8,
+    },
+    /// The trace said so.
+    Lost,
+    /// The proxy could not forward it: too large, the queue was full or sending failed.
+    Dropped,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Record {
+    pub(super) received_us: i64,
+    /// The delay that the trace asked for.
+    pub(super) delay_us: i64,
+    pub(super) client: u32,
+    pub(super) bytes: u32,
+    pub(super) direction: Direction,
+    pub(super) reordered: bool,
+    pub(super) fate: Fate,
+}
+
+impl Record {
+    /// How much later than planned the packet left.
+    fn late_us(&self) -> Option<i64> {
+        match self.fate {
+            Fate::Sent { at_us, .. } => Some(at_us - self.received_us - self.delay_us),
+            _ => None,
+        }
+    }
+}
+
+/// Counts over the whole proxy.
+#[derive(Default)]
+pub(super) struct Totals {
+    /// Packets from new addresses after the client table was full.
+    pub(super) refused_packets: AtomicU64,
+    pub(super) receive_errors: AtomicU64,
+}
+
+/// All fields except the first two cover only packets that arrived while the trace ran.
+pub(super) struct Counters {
+    before_start: AtomicU64,
+    after_end: AtomicU64,
+    received: AtomicU64,
+    forwarded: AtomicU64,
+    lost: AtomicU64,
+    dropped: AtomicU64,
+    delayed: AtomicU64,
+    reordered: AtomicU64,
+    duplicated: AtomicU64,
+    first_us: AtomicI64,
+    last_us: AtomicI64,
+    late_max_us: AtomicI64,
+    late_over_1ms: AtomicU64,
+}
+
+impl Default for Counters {
+    fn default() -> Counters {
+        let zero = || AtomicU64::new(0);
+        Counters {
+            before_start: zero(),
+            after_end: zero(),
+            received: zero(),
+            forwarded: zero(),
+            lost: zero(),
+            dropped: zero(),
+            delayed: zero(),
+            reordered: zero(),
+            duplicated: zero(),
+            first_us: AtomicI64::new(i64::MAX),
+            last_us: AtomicI64::new(i64::MIN),
+            late_max_us: AtomicI64::new(0),
+            late_over_1ms: zero(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(super) struct CounterReport {
+    received: u64,
+    forwarded: u64,
+    lost: u64,
+    dropped: u64,
+    delayed: u64,
+    reordered: u64,
+    duplicated: u64,
+    before_start: u64,
+    after_end: u64,
+    first_ms: Option<f64>,
+    last_ms: Option<f64>,
+    late_max_ms: f64,
+    late_over_1ms: u64,
+}
+
+impl Counters {
+    pub(super) fn arrived(&self, phase: Phase, time_us: i64) {
+        match phase {
+            Phase::Before => &self.before_start,
+            Phase::Ended => &self.after_end,
+            Phase::Running => {
+                self.first_us.fetch_min(time_us, Relaxed);
+                self.last_us.fetch_max(time_us, Relaxed);
+                &self.received
+            }
+        }
+        .fetch_add(1, Relaxed);
+    }
+
+    pub(super) fn finished(&self, phase: Phase, record: &Record) {
+        if phase != Phase::Running {
+            return;
+        }
+        let count = |counter: &AtomicU64, yes: bool| counter.fetch_add(u64::from(yes), Relaxed);
+        match record.fate {
+            Fate::Lost => count(&self.lost, true),
+            Fate::Dropped => count(&self.dropped, true),
+            Fate::Sent { copies, .. } => {
+                let late_us = record.late_us().unwrap_or(0);
+                self.late_max_us.fetch_max(late_us, Relaxed);
+                count(&self.late_over_1ms, late_us > 1000);
+                count(&self.delayed, record.delay_us > 0);
+                count(&self.reordered, record.reordered);
+                count(&self.duplicated, copies > 1);
+                count(&self.forwarded, true)
+            }
+        };
+    }
+
+    pub(super) fn report(&self) -> CounterReport {
+        let get = |counter: &AtomicU64| counter.load(Relaxed);
+        let time = |value: &AtomicI64| {
+            let value = value.load(Relaxed);
+            (value != i64::MAX && value != i64::MIN).then_some(value as f64 / 1000.0)
+        };
+        CounterReport {
+            received: get(&self.received),
+            forwarded: get(&self.forwarded),
+            lost: get(&self.lost),
+            dropped: get(&self.dropped),
+            delayed: get(&self.delayed),
+            reordered: get(&self.reordered),
+            duplicated: get(&self.duplicated),
+            before_start: get(&self.before_start),
+            after_end: get(&self.after_end),
+            first_ms: time(&self.first_us),
+            last_ms: time(&self.last_us),
+            late_max_ms: self.late_max_us.load(Relaxed) as f64 / 1000.0,
+            late_over_1ms: get(&self.late_over_1ms),
+        }
+    }
+}
+
+pub(super) struct Log {
+    sender: SyncSender<Record>,
+    collected: Mutex<Collected>,
+    missed: AtomicU64,
+}
+
+struct Collected {
+    incoming: Receiver<Record>,
+    records: Vec<Record>,
+}
+
+impl Log {
+    pub(super) fn new() -> Log {
+        let (sender, incoming) = sync_channel(LOG_CHANNEL);
+        Log {
+            sender,
+            collected: Mutex::new(Collected {
+                incoming,
+                records: Vec::new(),
+            }),
+            missed: AtomicU64::new(0),
+        }
+    }
+
+    /// Never waits. A record that does not fit is counted as missed.
+    pub(super) fn add(&self, record: Record) {
+        if self.sender.try_send(record).is_err() {
+            self.missed.fetch_add(1, Relaxed);
+        }
+    }
+
+    pub(super) fn missed(&self) -> u64 {
+        self.missed.load(Relaxed)
+    }
+
+    /// Looks regularly instead of waiting for a record, because waking this thread would cost the
+    /// forwarding thread time for every packet.
+    pub(super) fn collect_forever(&self) {
+        loop {
+            self.collect(|_| ());
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn collect<T>(&self, then: impl FnOnce(&Vec<Record>) -> T) -> T {
+        let mut collected = self.collected.lock().unwrap();
+        let Collected { incoming, records } = &mut *collected;
+        for record in incoming.try_iter() {
+            if records.len() < LOG_LIMIT {
+                records.push(record);
+            } else {
+                self.missed.fetch_add(1, Relaxed);
+            }
+        }
+        then(records)
+    }
+
+    /// One line per packet, in order of arrival, with times relative to `start_us`.
+    pub(super) fn csv(&self, start_us: i64) -> String {
+        let mut records = self.collect(Vec::clone);
+        records.sort_by_key(|r| r.received_us);
+        let mut out =
+            String::from("time_ms,direction,client,bytes,fate,reordered,copies,delay_ms,late_ms\n");
+        let ms = |us: i64| us as f64 / 1000.0;
+        for r in &records {
+            let (fate, copies) = match r.fate {
+                Fate::Sent { copies, .. } => ("sent", copies),
+                Fate::Lost => ("lost", 0),
+                Fate::Dropped => ("dropped", 0),
+            };
+            let _ = write!(
+                out,
+                "{:.3},{},{},{},{fate},{},{copies},{:.3},",
+                ms(r.received_us - start_us),
+                r.direction.name(),
+                r.client,
+                r.bytes,
+                u8::from(r.reordered),
+                ms(r.delay_us),
+            );
+            if let Some(late_us) = r.late_us() {
+                let _ = write!(out, "{:.3}", ms(late_us));
+            }
+            out.push('\n');
+        }
+        out
+    }
+}

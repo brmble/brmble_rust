@@ -4,4 +4,5 @@
 
 pub mod network;
 pub mod profiles;
+pub mod proxy;
 pub mod trace;

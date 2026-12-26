@@ -1,0 +1,354 @@
+//! UDP forwarding: receive, ask the network for a decision, send now or later.
+//!
+//! One thread receives from all clients and one per client receives from the server. A packet
+//! without delay is sent by the thread that received it. The others go to one release thread per
+//! direction.
+
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
+use std::io::{self, ErrorKind};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed, Ordering::SeqCst};
+use std::sync::mpsc::{Receiver, SyncSender};
+use std::thread;
+use std::time::Duration;
+
+use super::stats::{Counters, Fate, Record};
+use super::{Direction, Shared};
+use crate::network::{Decision, Network, Phase};
+
+/// Packets that may wait in one direction. More are dropped and counted.
+pub(super) const QUEUE_LIMIT: usize = 16_384;
+/// Different client addresses in one run. More are refused and counted.
+const MAX_CLIENTS: usize = 256;
+/// Mumble never sends more than 1024 bytes. Larger packets are dropped and counted.
+const MAX_DATAGRAM: usize = 2048;
+/// While packets wait, a new one that must leave earlier is noticed within this time.
+const LONGEST_SLEEP_US: i64 = 1000;
+
+pub(super) struct Client {
+    pub(super) id: u32,
+    pub(super) address: SocketAddr,
+    /// Connected to the server, so the server sees each client on its own port. Changing the
+    /// source port (N12, milestone 2) means replacing this socket during the run.
+    socket: UdpSocket,
+    pub(super) up: Counters,
+    pub(super) down: Counters,
+}
+
+impl Client {
+    fn counters(&self, direction: Direction) -> &Counters {
+        match direction {
+            Direction::Up => &self.up,
+            Direction::Down => &self.down,
+        }
+    }
+}
+
+pub(super) struct Route {
+    pub(super) network: Option<Network>,
+    queue: SyncSender<Waiting>,
+    waiting: AtomicUsize,
+    /// Waiting packets that later ones may not overtake.
+    waiting_in_order: AtomicUsize,
+    arrivals: AtomicU64,
+}
+
+impl Route {
+    pub(super) fn new(network: Option<Network>, queue: SyncSender<Waiting>) -> Route {
+        Route {
+            network,
+            queue,
+            waiting: AtomicUsize::new(0),
+            waiting_in_order: AtomicUsize::new(0),
+            arrivals: AtomicU64::new(0),
+        }
+    }
+
+    pub(super) fn waiting(&self) -> usize {
+        self.waiting.load(Relaxed)
+    }
+
+    fn decide(&self, time_us: i64) -> Decision {
+        match &self.network {
+            Some(network) => network.decide(time_us),
+            None => Decision {
+                phase: if time_us < 0 {
+                    Phase::Before
+                } else {
+                    Phase::Running
+                },
+                lost: false,
+                delay_us: 0,
+                reordered: false,
+                duplicated: false,
+            },
+        }
+    }
+}
+
+pub(super) struct Waiting {
+    release_us: i64,
+    /// Keeps packets with the same release time in order of arrival.
+    arrival: u64,
+    in_order: bool,
+    received_us: i64,
+    decision: Decision,
+    client: Arc<Client>,
+    data: Box<[u8]>,
+}
+
+impl Waiting {
+    fn key(&self) -> (i64, u64) {
+        (self.release_us, self.arrival)
+    }
+}
+
+impl PartialEq for Waiting {
+    fn eq(&self, other: &Waiting) -> bool {
+        self.key() == other.key()
+    }
+}
+impl Eq for Waiting {}
+impl PartialOrd for Waiting {
+    fn partial_cmp(&self, other: &Waiting) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Waiting {
+    fn cmp(&self, other: &Waiting) -> std::cmp::Ordering {
+        self.key().cmp(&other.key())
+    }
+}
+
+pub(super) fn receive_from_clients(shared: &Arc<Shared>) {
+    let mut clients: HashMap<SocketAddr, Arc<Client>> = HashMap::new();
+    // Large enough for any datagram, so none is cut off or gives an error on Windows.
+    let mut buffer = vec![0; 65_536];
+    loop {
+        let (length, from) = match shared.socket.recv_from(&mut buffer) {
+            Ok(received) => received,
+            Err(e) => {
+                after_receive_error(shared, &e);
+                continue;
+            }
+        };
+        let now_us = shared.clock.now_us();
+        if !clients.contains_key(&from) {
+            match add_client(shared, from, clients.len()) {
+                Ok(client) => {
+                    clients.insert(from, client);
+                }
+                Err(_) => {
+                    shared.totals.refused_packets.fetch_add(1, Relaxed);
+                    continue;
+                }
+            }
+        }
+        forward(
+            shared,
+            Direction::Up,
+            &clients[&from],
+            &buffer[..length],
+            now_us,
+        );
+    }
+}
+
+fn add_client(shared: &Arc<Shared>, address: SocketAddr, known: usize) -> io::Result<Arc<Client>> {
+    if known >= MAX_CLIENTS {
+        return Err(ErrorKind::QuotaExceeded.into());
+    }
+    let server = shared.server;
+    let local: IpAddr = if server.ip().is_loopback() {
+        server.ip()
+    } else if server.is_ipv4() {
+        Ipv4Addr::UNSPECIFIED.into()
+    } else {
+        Ipv6Addr::UNSPECIFIED.into()
+    };
+    let socket = UdpSocket::bind((local, 0))?;
+    // Connected, so packets from any other address than the server's never arrive here.
+    socket.connect(server)?;
+    let client = Arc::new(Client {
+        id: known as u32 + 1,
+        address,
+        socket,
+        up: Counters::default(),
+        down: Counters::default(),
+    });
+    let (for_thread, their_client) = (shared.clone(), client.clone());
+    thread::Builder::new()
+        .name(format!("server-to-{}", client.id))
+        .spawn(move || receive_from_server(&for_thread, &their_client))?;
+    shared.clients.lock().unwrap().push(client.clone());
+    Ok(client)
+}
+
+fn receive_from_server(shared: &Arc<Shared>, client: &Arc<Client>) {
+    let mut buffer = vec![0; 65_536];
+    loop {
+        match client.socket.recv(&mut buffer) {
+            Ok(length) => {
+                let now_us = shared.clock.now_us();
+                forward(shared, Direction::Down, client, &buffer[..length], now_us);
+            }
+            Err(e) => after_receive_error(shared, &e),
+        }
+    }
+}
+
+/// An earlier packet that nobody listened for comes back as an error on the next receive. That is
+/// normal when a client or the server stops. Anything else may repeat at once, so slow down.
+fn after_receive_error(shared: &Shared, error: &io::Error) {
+    if !matches!(
+        error.kind(),
+        ErrorKind::ConnectionReset | ErrorKind::ConnectionRefused | ErrorKind::Interrupted
+    ) {
+        shared.totals.receive_errors.fetch_add(1, Relaxed);
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn forward(
+    shared: &Shared,
+    direction: Direction,
+    client: &Arc<Client>,
+    data: &[u8],
+    received_us: i64,
+) {
+    // Blocking UDP (N10, milestone 2) can be a check here.
+    let route = shared.route(direction);
+    let time_us = shared.clock.trace_time_us(received_us);
+    let decision = route.decide(time_us);
+    client.counters(direction).arrived(decision.phase, time_us);
+    let finish = |fate| {
+        finish(
+            shared,
+            direction,
+            client,
+            &decision,
+            data.len(),
+            received_us,
+            fate,
+        );
+    };
+    if data.len() > MAX_DATAGRAM {
+        return finish(Fate::Dropped);
+    }
+    if decision.lost {
+        return finish(Fate::Lost);
+    }
+
+    let in_order = !decision.reordered && route.network.as_ref().is_none_or(Network::keeps_order);
+    let would_overtake = in_order && route.waiting_in_order.load(SeqCst) > 0;
+    if decision.delay_us == 0 && !would_overtake {
+        return finish(send(shared, direction, client, &decision, data));
+    }
+
+    if route.waiting.fetch_add(1, SeqCst) >= QUEUE_LIMIT {
+        route.waiting.fetch_sub(1, SeqCst);
+        return finish(Fate::Dropped);
+    }
+    if in_order {
+        route.waiting_in_order.fetch_add(1, SeqCst);
+    }
+    // The channel has room for QUEUE_LIMIT packets, so this neither blocks nor fails.
+    let _ = route.queue.try_send(Waiting {
+        release_us: received_us + decision.delay_us,
+        arrival: route.arrivals.fetch_add(1, Relaxed),
+        in_order,
+        received_us,
+        decision,
+        client: client.clone(),
+        data: data.into(),
+    });
+}
+
+/// Sends waiting packets when their time has come.
+pub(super) fn release_forever(shared: &Shared, direction: Direction, queue: Receiver<Waiting>) {
+    let route = shared.route(direction);
+    let mut waiting = BinaryHeap::new();
+    loop {
+        if waiting.is_empty() {
+            match queue.recv() {
+                Ok(packet) => waiting.push(Reverse(packet)),
+                Err(_) => return,
+            }
+        }
+        waiting.extend(queue.try_iter().map(Reverse));
+        let next_us = waiting.peek().map_or(0, |packet| packet.0.release_us);
+        let early_us = next_us - shared.clock.now_us();
+        if early_us > 0 {
+            // Rust uses a high-resolution timer for this on Windows. Waiting on the channel with
+            // a timeout would wake up with steps of up to 15.6 ms there.
+            thread::sleep(Duration::from_micros(early_us.min(LONGEST_SLEEP_US) as u64));
+            continue;
+        }
+        let Some(Reverse(packet)) = waiting.pop() else {
+            continue;
+        };
+        let (client, decision) = (&packet.client, &packet.decision);
+        let fate = send(shared, direction, client, decision, &packet.data);
+        if packet.in_order {
+            route.waiting_in_order.fetch_sub(1, SeqCst);
+        }
+        route.waiting.fetch_sub(1, SeqCst);
+        let size = packet.data.len();
+        finish(
+            shared,
+            direction,
+            client,
+            decision,
+            size,
+            packet.received_us,
+            fate,
+        );
+    }
+}
+
+fn send(
+    shared: &Shared,
+    direction: Direction,
+    client: &Client,
+    decision: &Decision,
+    data: &[u8],
+) -> Fate {
+    let once = || match direction {
+        Direction::Up => client.socket.send(data),
+        Direction::Down => shared.socket.send_to(data, client.address),
+    };
+    let copies = 1 + u8::from(decision.duplicated);
+    // The first try can fail with an error that belongs to an earlier packet.
+    let sent = (0..copies).filter(|_| once().or_else(|_| once()).is_ok());
+    match sent.count() {
+        0 => Fate::Dropped,
+        copies => Fate::Sent {
+            at_us: shared.clock.now_us(),
+            copies: copies as u8,
+        },
+    }
+}
+
+fn finish(
+    shared: &Shared,
+    direction: Direction,
+    client: &Client,
+    decision: &Decision,
+    bytes: usize,
+    received_us: i64,
+    fate: Fate,
+) {
+    let record = Record {
+        received_us,
+        delay_us: decision.delay_us,
+        client: client.id,
+        bytes: bytes as u32,
+        direction,
+        reordered: decision.reordered,
+        fate,
+    };
+    client.counters(direction).finished(decision.phase, &record);
+    shared.log.add(record);
+}
