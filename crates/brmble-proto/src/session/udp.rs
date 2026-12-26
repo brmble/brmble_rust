@@ -34,9 +34,8 @@ const DEAD_AFTER: Duration = Duration::from_millis(800);
 /// A ping that leaves this much too late means that the program or the computer stood still. The
 /// answers of that time may still wait in the socket, so silence only counts from here on.
 const STOOD_STILL: Duration = Duration::from_millis(100);
-/// More than this is not a round trip but a queue.
-const LONGEST_ROUND_TRIP: Duration = Duration::from_secs(1);
-/// An answer that took longer does not count. The way is too slow for voice.
+/// An answer that took longer does not count, whichever way voice takes. This is the only limit for
+/// the round trip: two of them could call the same network good and dead in turn.
 const TOO_LATE: Duration = Duration::from_secs(3);
 
 /// Time between pings after UDP died.
@@ -177,10 +176,9 @@ impl UdpLink {
             .fold(last + regular, Time::min)
     }
 
-    /// When the first ping without an answer was sent, plus a round trip.
+    /// When the first ping without an answer was sent, plus a round trip, which is below [`TOO_LATE`].
     fn first_unanswered(&self) -> Option<Time> {
-        let round_trip = self.round_trip.unwrap_or_default().min(LONGEST_ROUND_TRIP);
-        Some(*self.unanswered.front()? + round_trip)
+        Some(*self.unanswered.front()? + self.round_trip.unwrap_or_default())
     }
 
     fn answered_at(&self) -> Time {

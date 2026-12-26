@@ -16,7 +16,7 @@ use brmble_proto::packet::{Legacy, Packet, PacketFormat, Voice};
 use brmble_proto::*;
 use brmble_testkit::network::Network;
 use brmble_testkit::profiles::{self, NAMES};
-use brmble_testkit::trace::Trace;
+use brmble_testkit::trace::{Period, Trace};
 
 const US: u32 = 5;
 const BOB: u32 = 9;
@@ -417,6 +417,38 @@ fn no_network_that_only_loses_packets_makes_voice_leave_udp() {
             });
         }
     });
+}
+
+/// A way that is slow and loses nothing. Voice may take either route, but it has to stay there.
+#[test]
+fn a_steady_slow_network_does_not_make_voice_swing() {
+    for (round_trip, on_udp) in [
+        (800, true),
+        (1900, true),
+        (2500, true),
+        (2900, true),
+        (3100, false),
+    ] {
+        let slow = || {
+            let trace = Trace {
+                name: "slow".into(),
+                periods: vec![Period {
+                    duration_ms: 900_000,
+                    delay_ms: f64::from(round_trip) / 2.0,
+                    ..Period::default()
+                }],
+                ..committed("N0")
+            };
+            Network::new(&trace, 0).unwrap()
+        };
+        let mut call = Call::new(slow(), slow(), None);
+        call.run(START + Duration::from_secs(600), true, true);
+        println!("round trip {round_trip} ms: {} changes", call.routes.len());
+        // Voice starts in the tunnel. One change at most, and none back.
+        let routes: Vec<Route> = call.routes.iter().map(|(_, route)| *route).collect();
+        let expected: &[Route] = if on_udp { &[Route::Udp] } else { &[] };
+        assert_eq!(routes, expected, "{round_trip} ms");
+    }
 }
 
 /// How much of the speech after a failure never arrived.
