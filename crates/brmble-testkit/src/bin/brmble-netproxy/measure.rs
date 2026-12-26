@@ -115,7 +115,10 @@ impl Path<'_> {
             scope.spawn(|| self.receive(began, sender));
             for n in 0..count {
                 let wait = (INTERVAL * n as u32).saturating_sub(began.elapsed());
-                thread::sleep(wait);
+                // Even a sleep of nothing gives the CPU away on Windows.
+                if !wait.is_zero() {
+                    thread::sleep(wait);
+                }
                 let target = if n % 2 == 0 {
                     self.direct
                 } else {

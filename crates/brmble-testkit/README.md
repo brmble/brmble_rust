@@ -22,8 +22,9 @@ brmble-netproxy run --listen 127.0.0.1:64737 --server 127.0.0.1:64738 \
 1. Start the proxy. It prints one line when it is ready: `{"control":"127.0.0.1:64780","listen":"127.0.0.1:64737","server":"127.0.0.1:64738"}`. Port 0 picks a free port, and that line then says which.
 2. Start the clients and let them connect to the `listen` address.
 3. Wait until `GET /stats` shows every client with `before_start` above zero. Until then its voice does not use UDP.
-4. `POST /start` when the audio starts.
-5. Afterwards read `GET /stats`, and `GET /packets` for details. Then stop the process.
+4. `POST /start` just before the audio starts. The answer says exactly when trace time 0 is.
+5. Afterwards read `GET /stats`, and `GET /packets` for details, **while the clients and the server still run**. If `problems` is not empty, the run is invalid.
+6. Stop the process.
 
 One process is one run: a second start is refused, and nothing is reset.
 
@@ -37,12 +38,14 @@ HTTP on a loopback address; any other address is refused at start. No body, no a
 
 | Request | Answer |
 |---|---|
-| `POST /start` | Trace time 0 is now. JSON with `start_unix_ms` |
+| `POST /start` | Trace time 0 is 20 ms from now, the shortest lead possible. JSON, see below |
 | `POST /start?in_ms=500` | Trace time 0 is half a second from now, so the caller can prepare playback |
 | `GET /stats` | JSON, see below |
 | `GET /packets` | CSV with one line per packet; only after the start |
 
-Errors have status 400, 404, 405 or 409 and a JSON body with `error`.
+Errors have status 400, 404, 405, 409 or 503 and a JSON body with `error`. 503 means that the machine was too busy to start in time; use a new process.
+
+The answer to `/start` has `start_unix_ms`, trace time 0 on the wall clock, and `uncertainty_ms`, how far off that can be because two clocks cannot be read at the same moment. The lead exists so that no packet can arrive after trace time 0 without the forwarding threads knowing about it.
 
 ```python
 import json, urllib.request
@@ -56,18 +59,33 @@ stats = json.loads(call("/stats"))
 
 In a container without Python or curl: `docker exec NAME /brmble-netproxy start --control 127.0.0.1:64780`, and the same with `stats` or `packets`.
 
-**`/stats`**: `phase` (`waiting`, `running`, `ended`), `time_ms` on the scale of the trace, the traces in use, TCP totals, and per client and direction:
+**`/stats`**: `problems`, `phase` (`waiting`, `running`, `ended`), `time_ms` on the scale of the trace, the traces in use, `receive_lag` (below), TCP totals, and:
 
 | Field | Meaning |
 |---|---|
-| `received` | Arrived while the trace ran. Equals `forwarded + lost + dropped` once nothing is waiting |
+| `server_gone`, `client_gone` | Reports during the trace that nobody listens there. The packets count as `forwarded`, but are lost outside the trace |
+| `refused_packets`, `receive_errors`, `log_missed` | Clients above the limit of 256, failed receives, packets missing from `/packets` |
+
+Per client and direction:
+
+| Field | Meaning |
+|---|---|
+| `received` | Arrived while the trace ran. Always equals `forwarded + lost + dropped + waiting` |
 | `forwarded`, `lost`, `delayed`, `reordered`, `duplicated` | What was done to them. `reordered` means held back; if nothing was sent meanwhile, nothing overtook it |
-| `dropped` | Not in the trace: packet above 2048 bytes, more than 16,384 waiting, or sending failed. Must be 0 |
+| `dropped` | Not in the trace: packet above 2048 bytes, more than 16,384 waiting, or sending failed |
+| `missing_copies` | Duplicates of which only one copy could be sent |
 | `before_start`, `after_end` | Packets outside the trace. Not part of the other counts |
 | `first_ms`, `last_ms` | First and last arrival, relative to the start |
 | `late_max_ms`, `late_over_1ms` | How much later than planned packets left the proxy |
 
-**A run is only valid if** `phase` is still `running`, `dropped`, `refused_packets` and `log_missed` are 0, and `late_over_1ms` is a small share of `forwarded`.
+**A run is valid if `problems` is empty.** It lists every reason in words:
+
+- the start signal came too late, or the trace has ended;
+- `dropped`, `missing_copies`, `server_gone`, `client_gone`, `refused_packets`, `receive_errors` or `log_missed` is not 0;
+- more than 1% of the packets left over 1 ms late, or one over 10 ms, half a slot;
+- outside Linux: the same limits for the receive lag, or fewer than 50 probes per second.
+
+Also check that `received` is what the client should have sent: voice through TCP is not in it. The limits are a [proposal].
 
 **`/packets`** columns: `time_ms` (arrival, relative to the start), `direction`, `client`, `bytes`, `fate` (`sent`, `lost`, `dropped`), `reordered`, `copies`, `delay_ms` (asked by the trace), `late_ms` (added by the proxy). The log holds 2 million packets; `log_missed` counts the rest.
 
@@ -125,22 +143,39 @@ A slot is 20 ms, the longest packet of the clients that are compared. A lost slo
 | N2 | 20 ± 8 ms, 0.5% loss, every 10 s one slot with 60 ms extra | 0.51%, 20 ms |
 | N3-2, N3-5, N3-10 | Random loss | 2.05%, 5.00%, 9.95%; 20-22 ms |
 | N4 | Gilbert-Elliott **per slot**, enter 2%, leave 30% | 6.34%, 67 ms |
-| N8 | 2% held back 20-80 ms (1 to 3 packets of 20 ms pass), 1% duplicated | 0 |
+| N8 | 2% held back 20-80 ms, 1% duplicated. 1 to 3 packets of 20 ms, or 1 to 7 of 10 ms, pass a held one | 0 |
 
-The plan does not say what "jitter 8 ms" or a Gilbert-Elliott step means. These are choices: jitter is even within ±8 ms, as `tc netem` does without a distribution, and a step is one slot of 20 ms, not one packet.
+The exact definitions are in [document 03, section 5](../../docs/research/03-automated-audio-testing.md#5-network-profiles).
 
 ### Delay of the proxy itself
 
-`brmble-netproxy measure [--delay-ms 10]` sends packets directly and through the proxy in turn and compares them. Measured 2026-12-26 on a Ryzen 7 9850X3D while other work used 20-50% of the CPU; 6000 packets per direction, worst direction shown. Milliseconds on top of the planned delay:
+`brmble-netproxy measure [--delay-ms 10] [--load-threads N]` sends packets directly and through the proxy in turn and compares them. Measured 2026-12-26 on a Ryzen 7 9850X3D while other work used about half of the CPU; 6000 packets per direction, worst direction shown. Milliseconds on top of the planned delay:
 
 | | Median | p99 | Maximum |
 |---|---|---|---|
-| Windows 11, N0 | 0.03 | 0.06 | 0.39 |
-| Linux container (WSL2), N0 | 0.04 | 0.09 | 0.50 |
-| Windows 11, 10 ms delay | 0.22 | 0.57 | 1.14 |
-| Linux container (WSL2), 10 ms delay | 0.11 | 0.18 | 1.16 |
+| Windows 11, N0 | 0.03 | 0.06 | 0.50 |
+| Linux container (WSL2), N0 | 0.04 | 0.10 | 0.66 |
+| Windows 11, 10 ms delay | 0.49 | 0.58 | 1.13 |
+| Linux container (WSL2), 10 ms delay | 0.08 | 0.14 | 1.88 |
 
-Without delay the receiving thread sends the packet itself. With delay a separate thread sleeps until it is due; Rust sleeps with a high-resolution timer on Windows, so the 15.6 ms system tick plays no part. When packets already wait, one that must leave earlier can be up to 1 ms late. The forwarding threads never print, write files or wait for the statistics.
+Without delay the receiving thread sends the packet itself. With delay a separate thread sleeps until it is due. Rust sleeps with a high-resolution timer on Windows, so the 15.6 ms system tick plays no part, but it still fires in steps of about 0.5 ms: an earlier measurement had a median of 0.22. When packets already wait, one that must leave earlier can be up to 1 ms late. The forwarding threads never print, write files or wait for the statistics.
+
+### Receive lag
+
+The arrival time decides which slot a packet meets. A receiving thread that gets the CPU too late would therefore change what happens to a packet, so `receive_lag` in `/stats` shows how long packets wait for it.
+
+- **Linux** (`"method": "kernel"`): the kernel stamps every packet, and that time is used. The lag is corrected, and only reported. What it does to the sending shows up in `late_max_ms`.
+- **Elsewhere** (`"method": "probes"`): the time after receiving is used. Every 5 ms a small packet with the time inside goes into each receiving socket and waits for the same thread. The lag is measured, not corrected; too much of it makes the run invalid. A single stall that falls between two probes goes unnoticed.
+
+Measured with `measure`, worst direction, in ms. The load is busy threads in the same process, all limited to two CPUs:
+
+| | Median | p99 | Maximum | Run |
+|---|---|---|---|---|
+| Windows 11 | 0.04 | 0.07 | 1.14 | Valid |
+| Windows 11, 4 busy threads | 0.01 | 0.04 | 0.25 | Valid |
+| Windows 11, 12 busy threads | 0.04 | above 10 | 45 | Invalid |
+| Linux container | 0.04 | 0.08 | 0.50 | Valid |
+| Linux container, 4 busy threads | 0.02 | 4.6 | 10.6 | Corrected; invalid because packets left too late |
 
 ### In the container rig
 

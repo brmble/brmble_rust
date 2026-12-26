@@ -19,6 +19,7 @@ use crate::network::{Network, Phase};
 
 const MAX_REQUEST: usize = 8 * 1024;
 const MAX_START_IN_MS: u64 = 3_600_000;
+const MIN_PROBES_PER_SECOND: f64 = 50.0;
 
 pub(super) fn serve_forever(shared: &Shared, listener: &TcpListener) {
     for stream in listener.incoming().flatten() {
@@ -264,21 +265,16 @@ fn problems(shared: &Shared, stats: &Stats) -> Vec<String> {
     // With a time from the kernel, a late thread changes no decision. What it does to the sending
     // shows up in the lateness below.
     if TimedSocket::NEEDS_PROBES {
-        let lag = &stats.receive_lag;
-        for (direction, lag) in [("up", &lag.up), ("down", &lag.down)] {
-            let received = stats.clients.iter().any(|client| match direction {
-                "up" => client.up.received > 0,
-                _ => client.down.received > 0,
-            });
-            check(
-                received && lag.samples == 0,
-                &format!("{direction}: the receive lag was not measured"),
-            );
-            check(
-                lag.too_much(),
-                &format!("{direction}: packets were received too late"),
-            );
-        }
+        let ReceiveLag { up, down, .. } = &stats.receive_lag;
+        // The thread that sends the probes suffers from a busy machine too. It aims at one every
+        // 5 ms for each socket.
+        let seconds = stats.time_ms.unwrap_or(0.0) / 1000.0;
+        check(
+            seconds > 1.0 && (up.samples as f64) < seconds * MIN_PROBES_PER_SECOND,
+            "the receive lag was measured too rarely",
+        );
+        check(up.too_much(), "up: packets were received too late");
+        check(down.too_much(), "down: packets were received too late");
     }
     for client in &stats.clients {
         for (direction, counters) in [("up", &client.up), ("down", &client.down)] {

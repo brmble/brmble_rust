@@ -174,7 +174,7 @@ impl Default for Counters {
 
 #[derive(Serialize)]
 pub(super) struct CounterReport {
-    pub(super) received: u64,
+    received: u64,
     /// Received, but no outcome yet. Zero means that this report is complete.
     waiting: u64,
     forwarded: u64,
