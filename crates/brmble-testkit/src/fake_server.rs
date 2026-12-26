@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use brmble_client::{Fingerprint, Route};
 use brmble_proto::control::messages::{self, reject::RejectType};
@@ -123,6 +123,7 @@ struct State {
     password: String,
     /// Ignores all datagrams.
     udp_blocked: bool,
+    tcp_delay: Duration,
     clients: BTreeMap<u32, Client>,
     next_session: u32,
     seen: Vec<(Instant, Seen)>,
@@ -155,6 +156,7 @@ impl FakeServer {
                 certificate: ServerCertificate::create(),
                 password: password.into(),
                 udp_blocked: false,
+                tcp_delay: Duration::ZERO,
                 clients: BTreeMap::new(),
                 next_session: 1,
                 seen: Vec::new(),
@@ -185,6 +187,12 @@ impl FakeServer {
 
     pub fn block_udp(&self, blocked: bool) {
         self.shared.lock().udp_blocked = blocked;
+    }
+
+    /// Handles what comes over TCP this much later. The real server handles UDP on another thread, so
+    /// the order between the two is not certain there either.
+    pub fn delay_tcp(&self, delay: Duration) {
+        self.shared.lock().tcp_delay = delay;
     }
 
     /// Everything the server noticed so far.
@@ -338,6 +346,8 @@ async fn serve(stream: TcpStream, address: SocketAddr, shared: Arc<Shared>) {
             received = stream.read(&mut buffer) => {
                 let Ok(length @ 1..) = received else { break };
                 input.extend_from_slice(&buffer[..length]);
+                let delay = shared.lock().tcp_delay;
+                tokio::time::sleep(delay).await;
                 while let Some((kind, content)) = next_frame(&mut input) {
                     on_frame(&shared, &mut session, address.ip(), &to_client, kind, &content);
                 }

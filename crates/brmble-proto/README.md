@@ -58,7 +58,7 @@ What needs sockets is tested in `brmble-client`, in `tests/fake_server.rs` again
 | 1 Nothing leaves after the handshake | `item_01_another_certificate_gets_nothing`, `item_01_a_stolen_certificate_gets_nothing` | |
 | 4 One attempt after a wrong password | `item_04_a_wrong_password_is_final` | `wrong_password` |
 | 5 UDP on the port of TCP | `voice_goes_both_ways_over_udp` | The test of the same name |
-| 6 Tunnel | `item_06_voice_goes_both_ways_without_udp` | `voice_goes_both_ways_without_udp` |
+| 6 Tunnel | `item_06_voice_goes_both_ways_without_udp`, `item_06_voice_gets_back_to_udp_when_tcp_was_late` | `voice_goes_both_ways_without_udp` |
 | 7 New source port, `Close` before `Connect` on the wire | `item_07_survives_a_new_udp_port` | `survives_a_new_port` |
 | 8 Datagrams from other addresses | `item_08_datagrams_from_other_addresses_are_ignored` | |
 | 9 No voice of a muted or deaf user after a reconnect | `item_09_muted_user_stays_silent_after_a_reconnect`, `item_09_deaf_user_stays_silent_after_a_reconnect` | `muted_user_stays_silent_after_a_reconnect`, `deaf_user_stays_silent_after_a_reconnect` |
