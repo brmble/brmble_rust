@@ -92,6 +92,8 @@ pub enum Seen {
         sequence: u64,
         last: bool,
     },
+    /// A user went to another channel.
+    Moved { session: u32, channel: u32 },
     /// The client asked for our nonce because it could not decrypt.
     ResyncRequest(u32),
     /// The TCP connection of a session ended.
@@ -254,12 +256,22 @@ impl Drop for FakeServer {
 }
 
 /// TCP and UDP on the same free port.
+///
+/// They take turns in choosing it. Windows gives out ports in order, so with one side choosing, a
+/// program that holds hundreds of ports of the other kind would block every attempt.
 pub(crate) async fn bind_both() -> io::Result<(TcpListener, UdpSocket)> {
+    const ANY: (Ipv4Addr, u16) = (Ipv4Addr::LOCALHOST, 0);
     let mut result = Err(io::ErrorKind::AddrInUse.into());
-    for _ in 0..20 {
-        let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-        let udp = UdpSocket::bind(tcp.local_addr()?).await;
-        result = udp.map(|udp| (tcp, udp));
+    for attempt in 0..100 {
+        result = if attempt % 2 == 0 {
+            let tcp = TcpListener::bind(ANY).await?;
+            let udp = UdpSocket::bind(tcp.local_addr()?).await;
+            udp.map(|udp| (tcp, udp))
+        } else {
+            let udp = UdpSocket::bind(ANY).await?;
+            let tcp = TcpListener::bind(udp.local_addr()?).await;
+            tcp.map(|tcp| (tcp, udp))
+        };
         if result.is_ok() {
             break;
         }
@@ -515,6 +527,9 @@ fn on_message(state: &mut State, session: u32, message: ControlMessage) {
             client.channel = change.channel_id.unwrap_or(client.channel);
             client.self_mute = change.self_mute.unwrap_or(client.self_mute);
             client.self_deaf = change.self_deaf.unwrap_or(client.self_deaf);
+            if let Some(channel) = change.channel_id {
+                state.note(Seen::Moved { session, channel });
+            }
             state.send_to_all(change);
         }
         ControlMessage::CryptSetup(setup) => match setup.client_nonce {
