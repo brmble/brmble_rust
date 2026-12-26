@@ -1,0 +1,122 @@
+"""One recording in, one JSON-ready report out."""
+
+import numpy as np
+
+from . import delay, detect
+from .config import limits
+from .signals import SR
+
+
+def analyse(ref, deg, lim=None):
+    """All signal measures of one output against its input, both 48 kHz and on one clock."""
+    lim = lim or limits()["detectors"]
+    a = detect.prepare(ref, deg, lim["jump_cost"])
+    return a, measures(a, lim)
+
+
+def measures(a, lim):
+    events = (
+        detect.gaps(a, lim["gap_db"], lim["gap_active_db"])
+        + detect.discontinuities(a, lim)
+        + detect.mismatches(a, lim)
+        + jump_events(a, lim)
+        + recovery_events(a, lim)
+    )
+    clips = detect.clipping(a)
+    lost = [o for o in detect.onsets(a) if o["lost_ms"] > lim["onset_lost_ms"]]
+    events += [{"kind": "onset_lost", "at_s": o["at_s"], "ms": o["lost_ms"]} for o in lost]
+    events.sort(key=lambda e: e["at_s"])
+    ppm, evidence = delay.drift_ppm(a.ref16, a.deg16, a.segs)
+    kinds = {
+        k: sum(e["kind"] == k for e in events)
+        for k in ("gap", "discontinuity", "delay_jump", "mismatch", "delay_stays", "onset_lost")
+    }
+    minutes = a.seconds / 60
+    return {
+        "seconds_judged": round(a.seconds, 2),
+        "delay_ms": {
+            "chirps": _spread([d for _, d in a.chirps if d is not None]),
+            "chirps_sent": len(a.chirps),
+            "chirps_lost": sum(d is None for _, d in a.chirps),
+            "speech": _spread(_path_delays(a.segs)),
+            "per_chirp": [[round(t, 3), None if d is None else round(d, 2)] for t, d in a.chirps],
+            "over_time": [[round(t, 2), round(d, 2), round(c, 2)] for t, d, c in a.sliding],
+        },
+        "drift_ppm": None if ppm is None else round(ppm, 1),
+        "drift_evidence_s": round(float(evidence), 1),
+        "counts": kinds,
+        "events_per_minute": round((kinds["gap"] + kinds["discontinuity"] + kinds["delay_jump"]) / minutes, 3)
+        if minutes
+        else None,
+        "clip_runs": len(clips),
+        "clip_first": clips[:20],
+        **detect.levels(a),
+        "events": events,
+    }
+
+
+def _path_delays(segs):
+    """The speech delay every 10 ms of input time, so long stretches weigh more than short ones."""
+    parts = [np.linspace(s.first_ms, s.last_ms, max(1, int((s.end - s.start) * 100))) for s in segs]
+    return np.concatenate(parts) if parts else []
+
+
+def _spread(v):
+    if not len(v):
+        return None
+    q = np.percentile(v, [50, 5, 95])
+    return {k: round(float(x), 2) for k, x in zip(("median", "p5", "p95", "max"), [*q, np.max(v)], strict=True)}
+
+
+def jump_events(a, lim):
+    return [
+        {"kind": "delay_jump", "at_s": round(float(t), 3), "ms": round(float(j), 1)}
+        for t, j in a.jumps
+        if abs(j) >= lim["jump_ms"]
+    ]
+
+
+def recovery_events(a, lim):
+    """Delay that went up and is not back within 10 ms of normal after 5 s (document 03, section 7.2).
+
+    Normal is the median before the jump. A jump with less than 5 s of speech after it is not judged.
+    """
+    out = []
+    for i in range(1, len(a.segs)):
+        s, before = a.segs[i], _path_delays(a.segs[:i])
+        rise = s.first_ms - a.segs[i - 1].last_ms
+        if rise < lim["stall_ms"] or not len(before):
+            continue
+        normal = float(np.median(before))
+        later = [q for q in a.segs[i:] if q.end > s.start + 5]
+        if later and max(_at(q, max(q.start, s.start + 5)) for q in later[:1]) > normal + 10:
+            extra = _at(later[0], max(later[0].start, s.start + 5)) - normal
+            out.append({"kind": "delay_stays", "at_s": round(s.start + s.first_ms / 1000, 3), "ms": round(extra, 1)})
+            break  # the rest of the recording is judged against a delay that is already wrong
+    return out
+
+
+def _at(s, t):
+    f = min(1.0, max(0.0, (t - s.start) / max(1e-6, s.end - s.start)))
+    return s.first_ms + f * (s.last_ms - s.first_ms)
+
+
+def split(recording):
+    """The two sides of a rig recording: input left, output right."""
+    if recording.ndim != 2 or recording.shape[1] != 2:
+        raise ValueError("a rig recording has two channels")
+    return recording[:, 0], recording[:, 1]
+
+
+def input_offset(ref, meta):
+    """Seconds between the start of the recording and the start of its input, from the chirps."""
+    found = [t for t, _ in delay.chirp_delays(ref, ref)]
+    if not found or not meta["chirps"]:
+        raise ValueError("no chirp found in the input channel")
+    # The first chirp found belongs to the first one sent, unless playback started before the recording.
+    offsets = [f - s for f in found[:3] for s in meta["chirps"][:3]]
+    best = max(offsets, key=lambda o: sum(min(abs(f - s - o) for f in found) < 0.002 for s in meta["chirps"]))
+    return float(best)
+
+
+__all__ = ["SR", "analyse", "input_offset", "measures", "split"]
