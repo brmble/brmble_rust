@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 import tomllib
+import traceback
 from pathlib import Path
 
 import numpy as np
@@ -336,6 +337,7 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
+    sys.stdout.reconfigure(line_buffering=True)  # nothing is lost when the time limit ends us
     ca.initialise_com()
     accept_ctrl_c()
     try:
@@ -351,12 +353,15 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if check(config) else 2
         with_sound(config, arguments)
         return 0
-    except (Refused, ServerError, pywintypes.error, OSError) as error:
+    except (Refused, Invalid, ServerError, pywintypes.error, OSError) as error:
         print(f"refused: {error}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         print("stopped by Ctrl+C; everything we started is closed", file=sys.stderr)
         return 130
+    except Exception:  # noqa: BLE001 - code 1 means a failed gate in this project, never a broken harness
+        traceback.print_exc()
+        return 2
 
 
 if __name__ == "__main__":

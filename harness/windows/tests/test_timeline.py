@@ -1,5 +1,7 @@
 """Two devices with their own clocks, packet sizes and late time stamps must land on one time line."""
 
+import dataclasses
+
 import numpy as np
 import pytest
 import soundfile as sf
@@ -47,6 +49,22 @@ def test_missing_audio_is_a_gap_and_does_not_shift_what_follows():
     assert broken.gaps == 1
     assert np.array_equal(broken.samples[-RATE:], whole.samples[-RATE:])
     assert len(broken.samples) == len(whole.samples)
+
+
+def test_a_late_time_stamp_is_not_missing_audio():
+    """Loss moves every later stamp. A stamp that is only late says nothing about the audio."""
+    blocks = recorded(heard(0), 1000.0)
+    whole = place(blocks)
+    for index in range(50, 750, 60):
+        blocks[index] = dataclasses.replace(
+            blocks[index], time=blocks[index].time + 0.045, discontinuity=True
+        )
+    late = place(blocks)
+    assert late.gaps == 0
+    assert np.array_equal(late.samples, whole.samples)
+    assert late.start == pytest.approx(whole.start, abs=1e-5)
+    del blocks[300:310]
+    assert place(blocks).gaps == 1
 
 
 def test_unusable_clock_is_refused():

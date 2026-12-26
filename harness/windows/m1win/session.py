@@ -198,6 +198,11 @@ def run_once(
 
 
 def _store(folder: Path, left: list[Block], right: list[Block], quality: bool = False) -> dict:
+    stamps = {
+        name: [(b.time, len(b.samples), b.discontinuity, b.bad_time) for b in blocks]
+        for name, blocks in (("left", left), ("right", right))
+    }
+    np.savez_compressed(folder / "stamps.npz", **stamps)  # the raw evidence for every clock decision
     try:
         stereo, clock = align(left, right)
     except ClockError as error:

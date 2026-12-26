@@ -13,6 +13,7 @@ import numpy as np
 
 RATE = 48000
 _TAPS = 32
+_NEAR = 10  # blocks
 FLAGGED_GAP, UNFLAGGED_GAP = 0.003, 0.02  # seconds of missing audio that count as a gap
 
 
@@ -54,15 +55,19 @@ def place(blocks: list[Block]) -> Placement:
         raise ClockError(f"only {len(blocks)} blocks recorded")
     if sum(block.bad_time for block in blocks) > len(blocks) / 100:
         raise ClockError("the device reports unreliable times")
-    parts, index, times, positions, gaps = [], 0, [], [], 0
     offset = blocks[0].time
+    # How much later each block came than the audio before it accounts for. A late stamp raises one value,
+    # missing audio raises all that follow; so compare the lowest values before and after.
+    expected = np.cumsum([0, *(len(block.samples) for block in blocks[:-1])])
+    late = np.array([(block.time - offset) * RATE for block in blocks]) - expected
+    parts, index, times, positions, gaps = [], 0, [], [], 0
     for number, block in enumerate(blocks):
-        if number:  # the first block is always marked as a discontinuity; that is not a gap
-            previous = blocks[number - 1]
-            missing = round((block.time - previous.time) * RATE) - len(previous.samples)
+        if 0 < number <= len(blocks) - 3:
+            missing = round(late[number : number + _NEAR].min() - late[max(0, number - _NEAR) : number].min())
             if missing > (FLAGGED_GAP if block.discontinuity else UNFLAGGED_GAP) * RATE:
                 parts.append(np.zeros(missing, np.float32))
                 index += missing
+                late[number:] -= missing
                 gaps += 1
         if not block.bad_time:
             times.append(block.time)
@@ -102,7 +107,13 @@ def read_at(placement: Placement, start: float, count: int) -> np.ndarray:
 
 def align(left: list[Block], right: list[Block]) -> tuple[np.ndarray, dict]:
     """Stereo recording (left, right) on one clock, plus what is known about its quality."""
-    a, b = place(left), place(right)
+    placed = []
+    for name, blocks in (("left", left), ("right", right)):
+        try:
+            placed.append(place(blocks))
+        except ClockError as error:
+            raise ClockError(f"{name} stream: {error}") from error
+    a, b = placed
     start, end = max(a.start, b.start), min(a.end, b.end)
     count = int((end - start) * RATE)
     if count < RATE:

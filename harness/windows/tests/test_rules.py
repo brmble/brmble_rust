@@ -9,10 +9,10 @@ import pytest
 from cryptography.hazmat.primitives.serialization import pkcs12
 
 from m1win import coreaudio as ca
-from m1win import mumble
+from m1win import measure, mumble
 from m1win.guard import OwnerState, Refused, Route, route_problems
 from m1win.measure import Repeats, current_route_problems, main, schedule
-from m1win.session import unexpected_windows
+from m1win.session import Invalid, unexpected_windows
 
 MIX = {"mix_format": "48000 Hz, 2 ch, 32 bit ext", "volume": 1.0, "muted": False}
 CABLE_IN = ca.Endpoint("feed", ca.RENDER, "active", "in", "Cable", "ROOT", **MIX)
@@ -157,3 +157,13 @@ def test_too_many_invalid_runs_end_the_session():
     spread.add("b", "busy")
     with pytest.raises(Refused, match="more than 2 invalid"):
         spread.add("c", "busy")
+
+
+@pytest.mark.parametrize("failure", [Invalid("clock"), Refused("no"), ValueError("a bug")])
+def test_a_broken_harness_never_looks_like_a_failed_gate(monkeypatch, tmp_path, failure):
+    def fail(_):
+        raise failure
+
+    monkeypatch.setattr(measure, "check", fail)
+    ids = ["--feed", "x", "--mic", "y", "--sink", "z", "--client", "c", "--speech", "s", "--results", "r"]
+    assert main(["check", "--config", str(tmp_path / "none.toml"), *ids]) == 2

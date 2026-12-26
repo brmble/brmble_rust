@@ -52,7 +52,8 @@ During a run:
 - Nothing is audible and no window appears. The clients run on a hidden desktop.
 - The microphone icon in the taskbar will probably show that a program uses a microphone. It is the virtual one.
 - Do not plug in, unplug or change audio devices, do not start Mumble or open a `mumble://` link, and do not run
-  heavy programs. Above 50% load of the PC a run is invalid.
+  heavy programs. Above 50% load of the PC a run is invalid. That includes **builds and tests of other agents**: on
+  2026-12-26 they kept this PC at 100%.
 - Other calls and games keep working. No volume, default device or Voicemeeter setting is changed.
 
 ## Setting up
@@ -149,4 +150,7 @@ tests use no audio.
 ## Rehearsal
 
 `rehearsal/rehearse.py` runs the harness and the real `mumble.exe` under Wine, in a container with silent devices
-only. It tests the code without touching the audio of the PC. **Its numbers say nothing about Windows.**
+only. It tests the code without touching the audio of the PC: device calls, profiles, both clients, playing,
+recording and analysis. **It is not a measurement and its numbers say nothing about Windows**, because the audio
+path is not real WASAPI. It does not test two things, which `tests/` covers instead: the time stamps, which Wine
+gives when a block is read, and the hidden desktop, which Wine does not have.
