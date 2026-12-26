@@ -31,3 +31,11 @@ debug = true
 [profile.dev.package.opusic-sys]
 opt-level = 3
 debug = true
+
+# The tests of the device crate simulate hours of sound, sample by sample. Without this they take
+# minutes. Assertions and overflow checks stay on.
+[profile.dev.package.brmble-device]
+opt-level = 1
+
+[profile.dev.package.rubato]
+opt-level = 3
