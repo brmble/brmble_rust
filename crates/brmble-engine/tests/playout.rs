@@ -225,6 +225,29 @@ fn speech_ends_with_and_without_its_last_packet() {
     assert_eq!(rig.counters().from_packets, 120 * FRAME as u64);
 }
 
+/// Brmble before this one counts what it sends, so after silence its numbers go on where they were.
+#[test]
+fn speech_after_silence_without_numbers_is_complete() {
+    for units in [1, 2] {
+        let packets = packets(&speech(2.0), units);
+        // Less than 40 ms could be the network, and nobody pauses for so short.
+        for pause in (4..=130).step_by(units) {
+            let mut rig = Rig::small();
+            for spurt in packets.chunks(40 / units) {
+                for (n, (sequence, opus)) in spurt.iter().enumerate() {
+                    rig.insert(1, *sequence, n + 1 == spurt.len(), opus);
+                    rig.rounds(units);
+                }
+                rig.rounds(pause);
+            }
+            rig.rounds(10);
+            let counters = rig.counters();
+            assert_eq!(counters.from_packets, 200 * FRAME as u64, "{pause}");
+            assert_eq!(concealed(&counters), 0, "{pause}");
+        }
+    }
+}
+
 #[test]
 fn an_old_last_packet_does_not_end_new_speech() {
     let packets = packets(&speech(2.0), 1);
