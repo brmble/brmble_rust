@@ -3,6 +3,7 @@
 // Every test file uses another part of this.
 #![allow(dead_code)]
 
+pub mod call;
 #[path = "../../../brmble-engine/tests/common/mod.rs"]
 pub mod sound;
 

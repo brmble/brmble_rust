@@ -51,6 +51,54 @@ fn item_09_muted_user_stays_silent_after_a_reconnect() {
     }
 }
 
+/// The server shows us to the others as soon as it has the login, so the mute goes along. If it
+/// waited for the answer, they would see us without it for a round trip.
+#[test]
+fn item_09_mute_goes_along_with_the_login() {
+    for deaf in [false, true] {
+        let mut rig = Rig::online();
+        rig.session.set_self_mute(rig.now, true);
+        rig.session.set_self_deaf(rig.now, deaf);
+        rig.run(secs(1));
+        rig.server.ignores_login = true;
+        lose_connection(&mut rig);
+        rig.run(secs(3));
+        let login = rig.sent.iter().rev().take(2).map(|(_, sent)| sent);
+        let [Sent::Message(last), Sent::Message(before)] = login.collect::<Vec<_>>()[..] else {
+            panic!("{:?}", rig.sent);
+        };
+        assert!(matches!(before, ControlMessage::Authenticate(_)));
+        let wanted = UserState {
+            self_mute: Some(true),
+            self_deaf: Some(deaf),
+            ..Default::default()
+        };
+        assert_eq!(*last, ControlMessage::UserState(wanted));
+
+        // Once is enough.
+        rig.server.ignores_login = false;
+        lose_connection(&mut rig);
+        rig.run(secs(10));
+        assert_eq!(rig.session.own_session(), Some(US));
+        assert_eq!((rig.server.self_mute, rig.server.self_deaf), (true, deaf));
+        assert_eq!(changes(&rig).len(), 1);
+    }
+}
+
+/// If the server drops it, it comes again.
+#[test]
+fn item_09_a_mute_lost_at_the_login_is_sent_again() {
+    let mut rig = Rig::new(config());
+    rig.session.set_self_mute(rig.now, true);
+    rig.server.ignores_changes = true;
+    rig.connect();
+    rig.run(secs(1));
+    rig.server.ignores_changes = false;
+    rig.run(secs(5));
+    assert!(rig.server.self_mute);
+    assert_eq!(rig.voice_sent(), 0);
+}
+
 #[test]
 fn item_09_changes_while_offline_count() {
     let mut rig = Rig::online();

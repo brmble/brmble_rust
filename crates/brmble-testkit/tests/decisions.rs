@@ -3,9 +3,9 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use brmble_testkit::network::{Network, Phase, Summary};
+use brmble_testkit::network::{Network, Phase, Source, Summary};
 use brmble_testkit::profiles::{self, DURATION_MS, NAMES, SEED};
-use brmble_testkit::trace::{FORMAT, Period, Trace, VERSION};
+use brmble_testkit::trace::{FORMAT, NewSource, Period, Trace, VERSION};
 
 const SECOND: i64 = 1_000_000;
 const HOUR: i64 = 3600 * SECOND;
@@ -313,4 +313,63 @@ fn the_format_holds_recorded_traces() {
             None => assert!(decision.lost),
         }
     }
+}
+
+/// N12: where the server sees a client is a function of time as well.
+#[test]
+fn a_new_source_holds_from_its_period_on() {
+    let period = |start_ms, new_source| Period {
+        start_ms,
+        duration_ms: 1000,
+        new_source,
+        ..Period::default()
+    };
+    let trace = custom(
+        10_000,
+        vec![
+            period(2000, Some(NewSource::Port)),
+            period(3000, None),
+            Period {
+                tcp_stalled: true,
+                loss: 1.0,
+                ..period(5000, None)
+            },
+            period(6000, Some(NewSource::Address)),
+        ],
+    );
+    let source = |ports, addresses| Source { ports, addresses };
+    let network = Network::new(&trace, 0).unwrap();
+    for (ms, expected) in [
+        (-100_000, source(0, 0)),
+        (1999, source(0, 0)),
+        (2000, source(1, 0)),
+        (5999, source(1, 0)),
+        (6000, source(2, 1)),
+        (100_000, source(2, 1)),
+    ] {
+        assert_eq!(network.source(ms * 1000), expected, "at {ms} ms");
+    }
+    let stalled = [4999, 5000, 5999, 6000].map(|ms| network.tcp_stalled(ms * 1000));
+    assert_eq!(stalled, [false, true, true, false]);
+    assert_eq!(network.new_addresses(), 1);
+
+    // What happened before the offset does not count.
+    let later = Network::new(&trace, 4000).unwrap();
+    assert_eq!(later.source(0), source(0, 0));
+    assert_eq!(later.source(2 * SECOND), source(1, 1));
+    assert!(later.tcp_stalled(SECOND) && !later.tcp_stalled(-1));
+}
+
+/// N10: blocked from the first packet, long before the start signal.
+#[test]
+fn before_start_blocks_what_comes_before_the_trace() {
+    let blocked = Period {
+        duration_ms: 1000,
+        loss: 1.0,
+        before_start: true,
+        ..Period::default()
+    };
+    let network = Network::new(&custom(2000, vec![blocked]), 0).unwrap();
+    let lost = [i64::MIN / 4, -1, 0, 999_999, 1_000_000].map(|time| network.decide(time).lost);
+    assert_eq!(lost, [true, true, true, true, false]);
 }

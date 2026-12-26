@@ -210,6 +210,10 @@ fn compare(options: &Options) -> Result<()> {
     let audio = read_wav(path)?;
     let traces: Result<Vec<Trace>> = options.traces.iter().map(|p| Ok(Trace::read(p)?)).collect();
     let traces = traces?;
+    if let Some(trace) = traces.iter().find(|t| t.changes_connection()) {
+        let name = &trace.name;
+        return Err(format!("{name} changes the connection, and there is none here").into());
+    }
     if let Some(out) = &options.out {
         std::fs::create_dir_all(out)?;
     }

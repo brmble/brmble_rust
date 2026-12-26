@@ -1,7 +1,7 @@
 //! The time scale of the proxy, the start signal on it, and how it relates to the wall clock.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Shortest time between the start signal and trace time 0.
 pub(super) const MIN_LEAD_MS: u64 = 20;
@@ -47,6 +47,11 @@ impl Clock {
 
     fn now_ns(&self) -> i64 {
         self.began.elapsed().as_nanos() as i64
+    }
+
+    /// The moment that is this long after the proxy began.
+    pub(super) fn instant(&self, at_us: i64) -> Instant {
+        self.began + Duration::from_micros(at_us.max(0) as u64)
     }
 
     pub(super) fn start_us(&self) -> Option<i64> {

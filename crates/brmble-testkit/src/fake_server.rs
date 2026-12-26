@@ -4,6 +4,7 @@
 //! does (v1.5.939, `src/murmur`): it links a session to an address once, and answers over UDP or
 //! the tunnel depending on where the last voice came from. It has no permissions and no channels
 //! besides three fixed ones, and it does not limit rates; `brmble-proto` tests those against a model.
+//! It never ends a session by itself, also not when the same user logs in again.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -92,6 +93,8 @@ pub enum Seen {
         sequence: u64,
         last: bool,
     },
+    /// The first datagram of a session that could be decrypted, and where it came from.
+    Linked { name: String, address: SocketAddr },
     /// A user went to another channel.
     Moved { session: u32, channel: u32 },
     /// The client asked for our nonce because it could not decrypt.
@@ -105,6 +108,9 @@ struct Client {
     ip: IpAddr,
     to_client: mpsc::UnboundedSender<ToClient>,
     crypt: CryptState,
+    /// The last datagram that could be decrypted, and the last question for the nonce.
+    last_good: Instant,
+    last_request: Instant,
     /// `None` until the first datagram. Never changes after that.
     udp: Option<SocketAddr>,
     use_udp: bool,
@@ -486,6 +492,8 @@ fn log_in(
             ip,
             to_client: to_client.clone(),
             crypt: CryptState::new(&key, ours, theirs),
+            last_good: Instant::now(),
+            last_request: Instant::now(),
             udp: None,
             use_udp: true,
             channel: 0,
@@ -557,8 +565,9 @@ fn on_message(state: &mut State, session: u32, message: ControlMessage) {
             };
             state.send_to(session, answer);
         }
-        ControlMessage::UserState(change) => {
-            assert_eq!(change.session, Some(session));
+        ControlMessage::UserState(mut change) => {
+            // Without a session it is about the sender.
+            assert_eq!(*change.session.get_or_insert(session), session);
             client.channel = change.channel_id.unwrap_or(client.channel);
             client.self_mute = change.self_mute.unwrap_or(client.self_mute);
             client.self_deaf = change.self_deaf.unwrap_or(client.self_deaf);
@@ -606,17 +615,23 @@ fn on_datagram(shared: &Shared, state: &mut State, sender: SocketAddr, datagram:
         .clients
         .iter()
         .find_map(|(id, client)| (client.udp == Some(sender)).then_some(*id));
-    let mut found = None;
+    let (mut found, mut linked) = (None, None);
     for (id, client) in &mut state.clients {
         let candidate = match known {
             Some(known) => known == *id,
             None => client.udp.is_none() && client.ip == sender.ip(),
         };
-        if candidate && let Ok(packet) = client.crypt.decrypt(datagram) {
-            client.udp = Some(sender);
+        if candidate && let Some(packet) = client.check_decrypt(datagram) {
+            if client.udp.replace(sender).is_none() {
+                let (name, address) = (client.name.clone(), sender);
+                linked = Some(Seen::Linked { name, address });
+            }
             found = Some((*id, packet));
             break;
         }
+    }
+    if let Some(linked) = linked {
+        state.note(linked);
     }
     if let Some((session, packet)) = found
         && !misread
@@ -667,6 +682,21 @@ fn on_packet(shared: &Shared, state: &mut State, session: u32, packet: &[u8], ro
 }
 
 impl Client {
+    /// `Server::checkDecrypt`: after 5 s without a good datagram, the first bad one makes the server
+    /// ask for the nonce. It does not ask again within 5 s.
+    fn check_decrypt(&mut self, datagram: &[u8]) -> Option<Vec<u8>> {
+        if let Ok(packet) = self.crypt.decrypt(datagram) {
+            self.last_good = Instant::now();
+            return Some(packet);
+        }
+        if self.last_good.max(self.last_request).elapsed() > Duration::from_secs(5) {
+            self.last_request = Instant::now();
+            let question = ControlMessage::from(messages::CryptSetup::default());
+            let _ = self.to_client.send(ToClient::Frame(question.to_frame()));
+        }
+        None
+    }
+
     fn send_datagram(&mut self, shared: &Shared, packet: &[u8]) {
         if let Some(address) = self.udp {
             let datagram = self.crypt.encrypt(packet);

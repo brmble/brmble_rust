@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use brmble_testkit::network::Network;
 use brmble_testkit::proxy::{Config, Proxy};
-use brmble_testkit::trace::{FORMAT, Period, Trace, VERSION};
+use brmble_testkit::trace::{FORMAT, NewSource, Period, Trace, VERSION};
 use serde_json::Value;
 
 const LOCAL: (Ipv4Addr, u16) = (Ipv4Addr::LOCALHOST, 0);
@@ -678,4 +678,245 @@ fn the_control_interface_refuses_mistakes() {
             .to_string()
             .contains("loopback")
     );
+}
+
+/// The addresses that the server saw, of each client.
+fn sources(proxy: &Proxy) -> Vec<Vec<SocketAddr>> {
+    let address = |value: &serde_json::Value| value.as_str().unwrap().parse().unwrap();
+    let stats = stats(proxy);
+    let clients = stats["clients"].as_array().unwrap().iter();
+    clients
+        .map(|client| {
+            let sources = client["sources"].as_array().unwrap();
+            sources.iter().map(address).collect()
+        })
+        .collect()
+}
+
+fn connection_trace(periods: Vec<Period>) -> Network {
+    let trace = Trace {
+        format: FORMAT.into(),
+        version: VERSION,
+        name: "connection".into(),
+        description: String::new(),
+        seed: 1,
+        slot_ms: 20,
+        duration_ms: 60_000,
+        keep_order: true,
+        periods,
+    };
+    Network::new(&trace, 0).unwrap()
+}
+
+#[test]
+fn udp_can_be_blocked_from_the_first_packet() {
+    let _alone = alone();
+    let server = socket();
+    let blocked = Period {
+        duration_ms: 1000,
+        loss: 1.0,
+        before_start: true,
+        ..Period::default()
+    };
+    let proxy = proxy(&server, Some(connection_trace(vec![blocked])));
+    let client = socket();
+    talk(&client, proxy.listen, 5, 10);
+    assert_eq!(received(&server).len(), 0);
+    let start = proxy.begin(Duration::from_millis(100)).unwrap();
+    talk(&client, proxy.listen, 5, 10);
+    thread::sleep((start + Duration::from_millis(1050)).duration_since(Instant::now()));
+    talk(&client, proxy.listen, 5, 10);
+    assert_eq!(received(&server).len(), 10);
+}
+
+/// The server sees another port. What it sends to the old one is lost, and it does not hear that.
+#[test]
+fn a_new_port_replaces_the_old_one_at_its_time() {
+    let _alone = alone();
+    let server = socket();
+    let change = Period {
+        start_ms: 200,
+        duration_ms: 20,
+        new_source: Some(NewSource::Port),
+        ..Period::default()
+    };
+    let proxy = proxy(&server, Some(connection_trace(vec![change])));
+    let clients = [socket(), socket()];
+    let start = proxy.begin(Duration::from_millis(100)).unwrap();
+    let sent = received_during(&server, || {
+        thread::scope(|scope| {
+            for client in &clients {
+                scope.spawn(|| talk(client, proxy.listen, 5, 80));
+            }
+        });
+    });
+    assert_eq!(sent.len(), 160, "no packet is lost on the way up");
+    let ports: BTreeSet<SocketAddr> = sent.iter().map(|(_, from)| *from).collect();
+    assert_eq!(ports.len(), 4);
+    assert!(start.elapsed() > Duration::from_millis(220));
+
+    for sources in sources(&proxy) {
+        let [old, new] = sources[..] else {
+            panic!("{sources:?}");
+        };
+        server.send_to(b"old", old).unwrap();
+        server.send_to(b"new", new).unwrap();
+    }
+    let heard: Vec<_> = clients.iter().flat_map(received).collect();
+    assert_eq!(heard.len(), 2);
+    assert!(heard.iter().all(|(packet, _)| packet == b"new"));
+    let (_, csv) = http(&proxy, "GET /packets");
+    assert_eq!(csv.matches(",lost,").count(), 2);
+    assert_eq!(csv, proxy.packets());
+    assert_eq!(stats(&proxy)["server_gone"], 0);
+}
+
+/// Outside loopback the system chooses the address when a packet leaves, so the socket does not know
+/// it.
+#[test]
+fn sources_are_real_addresses_outside_loopback() {
+    let _alone = alone();
+    let any = UdpSocket::bind("0.0.0.0:0").unwrap();
+    // Asks for the way to a documentation address. Nothing is sent.
+    let Ok(()) = any.connect("192.0.2.1:9") else {
+        return println!("skipped: this machine has no network");
+    };
+    let server = UdpSocket::bind((any.local_addr().unwrap().ip(), 0)).unwrap();
+    server
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    let proxy = proxy(&server, None);
+    talk(&socket(), proxy.listen, 5, 1);
+    let [(_, from)] = received(&server)[..] else {
+        panic!("one packet");
+    };
+    assert_eq!(sources(&proxy), [[from]]);
+}
+
+/// TCP waits during the outage. After it the server sees another address: the old connection is
+/// broken as soon as the client uses it, and the server does not notice.
+#[test]
+fn an_outage_and_a_new_address_break_tcp_for_the_client_only() {
+    let _alone = alone();
+    let listener = TcpListener::bind(LOCAL).unwrap();
+    let outage = Period {
+        start_ms: 200,
+        duration_ms: 400,
+        loss: 1.0,
+        tcp_stalled: true,
+        ..Period::default()
+    };
+    let moved = Period {
+        start_ms: 600,
+        duration_ms: 20,
+        new_source: Some(NewSource::Address),
+        ..Period::default()
+    };
+    let proxy = Proxy::start(Config {
+        up: Some(connection_trace(vec![outage, moved])),
+        ..Config::local(listener.local_addr().unwrap())
+    })
+    .unwrap();
+    let connect = || {
+        let client = TcpStream::connect(proxy.listen).unwrap();
+        let (server, from) = listener.accept().unwrap();
+        for side in [&client, &server] {
+            side.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        }
+        (client, server, from.ip().to_string())
+    };
+    let mut buffer = [0; 10];
+    let (mut client, mut server, from) = connect();
+    let (mut quiet, mut quiet_server, _) = connect();
+    assert_eq!(from, "127.0.0.1");
+    let start = proxy.begin(Duration::from_millis(100)).unwrap();
+    let at = |ms| (start + Duration::from_millis(ms)).saturating_duration_since(Instant::now());
+    client.write_all(b"a").unwrap();
+    assert_eq!(server.read(&mut buffer).unwrap(), 1);
+
+    thread::sleep(at(250));
+    client.write_all(b"b").unwrap();
+    quiet_server.write_all(b"c").unwrap();
+    let error = client.read(&mut buffer).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
+    assert!(start.elapsed() >= Duration::from_millis(600));
+
+    let short = Some(Duration::from_millis(300));
+    quiet.set_read_timeout(short).unwrap();
+    server.set_read_timeout(short).unwrap();
+    let waits = |result: std::io::Result<usize>| {
+        use std::io::ErrorKind::{TimedOut, WouldBlock};
+        matches!(result, Err(e) if matches!(e.kind(), TimedOut | WouldBlock))
+    };
+    assert!(waits(quiet.read(&mut buffer)), "it does not know yet");
+    assert!(waits(server.read(&mut buffer)), "the server never hears it");
+
+    let (mut client, mut server, from) = connect();
+    assert_eq!(from, "127.0.0.2");
+    client.write_all(b"d").unwrap();
+    assert_eq!(server.read(&mut buffer).unwrap(), 1);
+    assert_eq!(stats(&proxy)["tcp"]["moved"], 1);
+}
+
+/// The connection has no direction, so either trace can change it, but not in two ways.
+#[test]
+fn the_two_traces_agree_about_the_connection() {
+    let at = |start_ms| {
+        connection_trace(vec![Period {
+            start_ms,
+            duration_ms: 20,
+            new_source: Some(NewSource::Port),
+            ..Period::default()
+        }])
+    };
+    let still = connection_trace(vec![]);
+    for (up, down, works) in [
+        (Some(at(40)), Some(at(40)), true),
+        (Some(still.clone()), Some(at(40)), true),
+        (None, Some(at(40)), true),
+        (Some(at(40)), Some(still), true),
+        (Some(at(40)), Some(at(60)), false),
+    ] {
+        let _alone = alone();
+        let server = socket();
+        let config = Config {
+            up,
+            down,
+            ..Config::local(server.local_addr().unwrap())
+        };
+        let Ok(proxy) = Proxy::start(config) else {
+            assert!(!works);
+            continue;
+        };
+        assert!(works);
+        let client = socket();
+        talk(&client, proxy.listen, 5, 1);
+        assert_eq!(received(&server).len(), 1);
+        proxy.begin(Duration::from_millis(20)).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        talk(&client, proxy.listen, 5, 1);
+        assert_eq!(received(&server).len(), 1);
+        assert_eq!(sources(&proxy)[0].len(), 2);
+    }
+}
+
+#[test]
+fn a_new_address_needs_a_server_on_loopback() {
+    let moved = Period {
+        duration_ms: 20,
+        new_source: Some(NewSource::Address),
+        ..Period::default()
+    };
+    for (server, works) in [
+        ("192.0.2.1:64738", false),
+        ("[::1]:64738", false),
+        ("127.255.255.255:64738", false),
+        ("127.0.0.1:64738", true),
+    ] {
+        let config = Config {
+            down: Some(connection_trace(vec![moved])),
+            ..Config::local(server.parse().unwrap())
+        };
+        assert_eq!(Proxy::start(config).is_ok(), works, "{server}");
+    }
 }
