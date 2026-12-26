@@ -162,7 +162,7 @@ def fake_session(root, tries):
             out = root / f"tuned_evaluation_{i:03d}_r1" / f"try{k}"
             out.mkdir(parents=True)
             run = {"invalid": ["host CPU 80% on average"] if state == "x" else [], "variant": "tuned",
-                   "split": "evaluation", "seed": i, "repeat": 1}  # fmt: skip
+                   "split": "evaluation", "seed": i, "repeat": 1, **rig.conditions("tuned")}  # fmt: skip
             (out / "run.json").write_text(json.dumps(run))
 
 
@@ -184,6 +184,36 @@ def test_a_session_that_the_machine_spoilt_gives_no_verdict(tmp_path, monkeypatc
     else:
         with pytest.raises(rig.RigError, match="invalid"):
             rig.session(tmp_path)
+
+
+def test_a_good_session_cannot_hide_a_spoilt_one(tmp_path, monkeypatch):
+    """Together 2 of 44 runs are invalid, but both are in the small session."""
+    monkeypatch.setattr(rig, "check_recording", lambda *a: None)
+    fake_session(tmp_path / "large", ["."] * 40)
+    fake_session(tmp_path / "small", ["x.", "x."])
+    assert len(rig.session(tmp_path / "large")[0]) == 40
+    with pytest.raises(rig.RigError, match="small"):
+        rig.session(tmp_path)
+
+
+@pytest.mark.parametrize("change", ["settings_sha256", "image", "netem", "env", "floor_ms", "material_sha256"])
+def test_old_recordings_of_another_recipe_are_refused(tmp_path, monkeypatch, change):
+    fake_docker(monkeypatch)
+    folder = record(tmp_path)[0]
+    assert len(rig.session(tmp_path)[0]) == 2
+    run = json.loads((folder / "run.json").read_text())
+    run[change] = {"env": {"PROXY_CMD": "x"}, "netem": "delay 5ms", "floor_ms": 20}.get(change, "0" * 64)
+    (folder / "run.json").write_text(json.dumps(run))
+    with pytest.raises(rig.RigError, match=change):
+        rig.session(tmp_path)
+
+
+def test_a_report_may_be_about_a_network_but_a_selftest_not(tmp_path, monkeypatch):
+    fake_docker(monkeypatch)
+    record(tmp_path, netem="delay 5ms")
+    assert len(rig.session(tmp_path, any_network=True)[0]) == 2
+    with pytest.raises(rig.RigError, match="netem"):
+        rig.session(tmp_path)
 
 
 @pytest.mark.parametrize("command", [["report"], ["selftest", "--split", "calibration", "--recordings"], ["calibrate"]])

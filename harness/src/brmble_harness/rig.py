@@ -32,6 +32,10 @@ class RigError(RuntimeError):
     """The rig did not produce a usable recording: a broken harness, not a failed gate."""
 
 
+class SpoiltSession(RigError):
+    """The machine was too busy for a verdict. The one reason to make a session again."""
+
+
 def variants():
     return sorted(p.stem for p in (RIG / "settings").glob("*.json"))
 
@@ -159,6 +163,11 @@ def recipe(mat, variant="tuned", netem=None, env=None, floor_ms=None):
     foreign = sorted(set(env or {}) - set(PROXY_HOOK))
     if foreign:
         raise RigError(f"{', '.join(foreign)} may not be set from outside. Only the proxy hook can: {PROXY_HOOK}")
+    return conditions(variant, netem, env, floor_ms) | {"material_sha256": _material_sha256(mat)}
+
+
+def conditions(variant, netem=None, env=None, floor_ms=None):
+    """The part of a recipe that does not depend on the speech."""
     return {
         "variant": "pulse-only" if floor_ms is not None else variant,
         "settings_sha256": _sha256(settings(variant).encode()),
@@ -166,8 +175,11 @@ def recipe(mat, variant="tuned", netem=None, env=None, floor_ms=None):
         "netem": netem,
         "env": env or {},
         "image": image(),
-        "material_sha256": _sha256(np.round(mat.audio * 32768).astype("<i4").tobytes()),
     }
+
+
+def _material_sha256(mat):
+    return _sha256(np.round(mat.audio * 32768).astype("<i4").tobytes())
 
 
 def record(out, mat, variant="tuned", seed=0, warm=None, netem=None, env=None, floor_ms=None):
@@ -294,6 +306,8 @@ def check_recording(folder, run):
     path = folder / "rec.wav"
     if not path.exists() or run.get("recording_sha256") != _sha256(path.read_bytes()):
         raise RigError(f"{path} does not have the hash that its run.json gives")
+    if run["material_sha256"] != _material_sha256(material.rebuild(run["material"])):
+        raise RigError(f"{path}: material_sha256 is not that of the speech in its run.json")
     problems = input_problems(sf.read(path, always_2d=True)[0][:, 0], run["material"])
     if problems:
         raise RigError(f"{path}: {problems[0]}")
@@ -368,7 +382,7 @@ def record_plan(root, runs, seconds=60, parallel=1, **kw):
         batch, todo = todo[:size], todo[size:]
         for folder, *_, tried in batch:
             if tried >= MAX_TRIES:
-                raise RigError(f"{folder.name} was invalid {tried} times: the machine is too busy")
+                raise SpoiltSession(f"{folder.name} was invalid {tried} times: the machine is too busy")
         with ThreadPoolExecutor(size) as pool:
             done = list(pool.map(one, batch, [0.7 * i for i in range(len(batch))]))
         again = []
@@ -382,32 +396,43 @@ def record_plan(root, runs, seconds=60, parallel=1, **kw):
             if run["invalid"]:
                 again.append((*job[:-1], job[-1] + 1))
         todo = again + todo
-    _require_fit(root, invalid_share(root))
+    _require_fit(root, invalid_share(_all_runs(root)))
     return [sorted(f.glob("try*"))[-1] for f in folders]
 
 
 def _require_fit(root, share):
     if not share["fit_for_a_verdict"]:
-        raise RigError(
+        raise SpoiltSession(
             f"{share['invalid']} of {share['runs']} runs in {root} were invalid ({share['share']:.1%}, limit "
             f"{share['allowed']:.0%}), and one run had {share['most_tries']} tries (limit {MAX_TRIES}). "
             f"The machine was too busy, so there is no verdict. {share['reasons']}"
         )
 
 
-def session(root, split=None, workers=None):
-    """The recordings of one session, checked. Every command that judges recordings gets them here.
+def session(root, split=None, workers=None, any_network=False):
+    """The recordings below a folder, checked. Every command that judges recordings gets them here.
 
-    Returns ([(folder, run.json)], how often the machine spoilt a run). A session with too many invalid runs, or
-    a recording that is not what its run.json says, gives no verdict at all: RigError, exit code 2.
+    Returns ([(folder, run.json)], {session: how often the machine spoilt a run}). A session with too many
+    invalid runs, or a recording that is not what its run.json says, gives no verdict at all: RigError, exit
+    code 2. The same goes for recordings made with other settings or another image than the present ones, and for
+    those over a damaged network or a proxy, unless `any_network`.
     """
-    share = invalid_share(root)
-    _require_fit(root, share)
+    sessions = {}
+    for p, run in _all_runs(root):
+        sessions.setdefault(p.parents[2], []).append((p, run))
+    shares = {folder: invalid_share(runs) for folder, runs in sessions.items()}
+    for folder, share in shares.items():
+        _require_fit(folder, share)
     found = [(f, r) for f, r in find_runs(root) if split in (None, r["split"])]
     if not found:
         raise RigError(f"no valid {split or ''} recordings in {root}")
+    for folder, run in found:
+        network = {k: run.get(k) for k in ("netem", "env")} if any_network else {}
+        want = conditions(run["variant"], **network)
+        if other := [k for k in want if k not in run or run[k] != want[k]]:
+            raise RigError(f"{folder} was not made by the present recipe: other {', '.join(other)}")
     run_all(check_recording, found, workers, "checking recordings")
-    return found, share
+    return found, {folder.name: share for folder, share in shares.items()}
 
 
 def find_runs(root):
@@ -415,10 +440,10 @@ def find_runs(root):
     return [(p.parent, run) for p, run in _all_runs(root) if not run["invalid"]]
 
 
-def invalid_share(root):
-    """How often the machine spoilt a run. Above the limit a session may not give a verdict."""
+def invalid_share(found):
+    """How often the machine spoilt a run of one session. Above the limit it may not give a verdict."""
     tries = {}
-    for p, run in _all_runs(root):
+    for p, run in found:
         tries.setdefault(p.parent.parent, []).append(run)
     runs = [r for t in tries.values() for r in t]
     bad = [r for r in runs if r["invalid"]]

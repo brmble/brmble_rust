@@ -82,9 +82,9 @@ def baseline(args):
     from . import baseline, proof, report, rig
 
     proof.allow(args.split)
-    found, share = rig.session(args.recordings, args.split, args.workers)
+    found, shares = rig.session(args.recordings, args.split, args.workers, any_network=True)
     r = report.rounded(baseline.report(found, args.workers))
-    r["session"] = share
+    r["sessions"] = shares
     out = report.write(args.out or _stamp("baseline"), r, report.baseline_md(r))
     print(out / "report.md")
     return PASS if r["status"] == "pass" else FAILED

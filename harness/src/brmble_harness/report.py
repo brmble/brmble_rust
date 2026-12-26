@@ -102,8 +102,11 @@ def baseline_md(r):
     parts = [
         "# Mumble against Mumble",
         "Measured in the container rig with client and server 1.5.939. Delay is indicative; Windows decides.",
-        "{invalid} of {runs} runs were invalid because of the machine ({share:.0%}, a session with a verdict may have "
-        "{allowed:.0%}).".format(**r["session"]),
+        *(
+            "Session {0}: {invalid} of {runs} runs were invalid because of the machine ({share:.0%}, a session with a "
+            "verdict may have {allowed:.0%}).".format(name, **s)
+            for name, s in r["sessions"].items()
+        ),
     ]
     rows = []
     for v, x in r["variants"].items():
