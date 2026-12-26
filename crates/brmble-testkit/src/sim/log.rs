@@ -330,6 +330,8 @@ impl Log {
             writeln!(file, "{time:.4}\t{}\t{}", entry.talker, entry.text)?;
         }
         for (talker, track) in self.tracks.iter().enumerate() {
+            let codec = track.codec.as_secs_f64() * 1e3;
+            writeln!(file, "0.0000\t{talker}\tCodec {codec:.2}")?;
             for (time, delay) in &track.delays {
                 writeln!(file, "{time:.4}\t{talker}\tDelay {:.2}", delay * 1e3)?;
             }
@@ -346,13 +348,22 @@ impl Log {
         let mut report = Report::default();
         let mut delays = Vec::new();
         for track in logs.iter().flat_map(|log| &log.tracks) {
-            let mut gap = 0;
+            let (mut gap, mut said) = (0, 0);
             for (sent, made) in track.sent.iter().zip(&track.made) {
                 if !sent {
-                    gap = 0;
+                    (gap, said) = (0, 0);
                     continue;
                 }
                 report.speech_ms += 1;
+                report.spurts += u64::from(said == 0);
+                said += 1;
+                if made.is_missing() {
+                    match said {
+                        1..=10 => report.first_ms += 1,
+                        11..=20 => report.second_ms += 1,
+                        _ => {}
+                    }
+                }
                 *match made {
                     Kind::Nothing => &mut report.silent_ms,
                     Kind::Cut => &mut report.cut_ms,
@@ -437,6 +448,10 @@ pub struct Report {
     /// Places where speech was concealed or missing, and the longest.
     pub gaps: u64,
     pub longest_gap_ms: u64,
+    /// Pieces of speech, and what is missing of the first 10 ms and the second 10 ms of all of them.
+    pub spurts: u64,
+    pub first_ms: u64,
+    pub second_ms: u64,
     /// Changes of the delay by 4 ms or more within speech, between two callbacks.
     pub jumps: u64,
 }
@@ -468,11 +483,13 @@ mod tests {
     #[test]
     fn only_what_was_mixed_counts() {
         let report = report(|log| {
-            log.made(0, Kind::Packet, 0, 1920);
+            log.made(0, Kind::Packet, 0, 480);
+            log.made(0, Kind::Deep, 480, 480);
+            log.made(0, Kind::Packet, 960, 960);
             log.mixed(0, 480);
-            log.mixed_all_but(0, 960);
+            log.mixed_all_but(0, 480);
             log.taken_back(0, 480);
-            log.made(0, Kind::Deep, 1440, 480);
+            log.made(0, Kind::Packet, 1440, 480);
             log.mixed_all_but(0, 0);
             log.made(0, Kind::Packet, 1920, 2880);
         });
@@ -480,6 +497,10 @@ mod tests {
         assert_eq!(report.deep_ms, 10);
         assert_eq!(report.silent_ms, 60);
         assert_eq!(report.speech_ms, 100);
+        assert_eq!(
+            (report.spurts, report.first_ms, report.second_ms),
+            (1, 0, 10)
+        );
     }
 
     #[test]

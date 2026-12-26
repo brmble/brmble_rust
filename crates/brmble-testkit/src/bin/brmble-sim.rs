@@ -12,8 +12,8 @@ use brmble_engine::codec::EncoderConfig;
 use brmble_engine::playout::PlayoutConfig;
 use brmble_testkit::network::Network;
 use brmble_testkit::sim::{
-    Brmble, Call, Device, Log, Mumble, NetEq, Percentiles, Receiver, Speech, Talker, read_wav,
-    write_wav,
+    Blocks, Brmble, Call, Device, Log, Mumble, NetEq, Percentiles, Receiver, Report, Speech,
+    Talker, read_wav, write_wav,
 };
 use brmble_testkit::trace::Trace;
 use lexopt::prelude::*;
@@ -43,10 +43,12 @@ brmble-sim --speech FILE [options] TRACE...
     --set NAME=MS       Change a setting of our jitter buffer: margin, start, loss-cost, window, max,
                         fade-from or fade-to
     --drift-ppm N       How much faster the clock of the listener runs
+    --block N           Samples for each callback of the device, 480 by default
     --threads N         4 by default
     --out DIR           Write the sound of every call (left what was said, right what was heard)
                         and its log
-    --json              Print lines of JSON and no table";
+    --json              Print lines of JSON and no table: one for each call, and one with `run` null
+                        for all calls of a receiver on a trace together";
 
 struct Options {
     speech: Option<PathBuf>,
@@ -60,6 +62,7 @@ struct Options {
     lead: Duration,
     config: PlayoutConfig,
     drift_ppm: f64,
+    block: usize,
     threads: usize,
     out: Option<PathBuf>,
     json: bool,
@@ -88,6 +91,7 @@ fn options() -> Result<Option<Options>> {
         lead: Duration::ZERO,
         config: PlayoutConfig::default(),
         drift_ppm: 0.0,
+        block: 480,
         threads: 4,
         out: None,
         json: false,
@@ -124,6 +128,7 @@ fn options() -> Result<Option<Options>> {
                 *value = milliseconds(ms.parse()?)?;
             }
             Long("drift-ppm") => o.drift_ppm = parser.value()?.parse()?,
+            Long("block") => o.block = parser.value()?.parse::<NonZero<usize>>()?.get(),
             Long("threads") => o.threads = parser.value()?.parse()?,
             Long("out") => o.out = Some(parser.value()?.into()),
             Long("json") => o.json = true,
@@ -235,8 +240,22 @@ fn compare(options: &Options) -> Result<()> {
     print(options, &traces, cells)
 }
 
+fn length(options: &Options) -> Duration {
+    Duration::from_secs_f64(options.minutes * 60.0 / options.runs as f64)
+}
+
+/// When the first callback of a call comes. Spread evenly over the 10 ms between two packets.
+fn phase(options: &Options, run: usize) -> Duration {
+    Duration::from_micros((run as u64 * 2 + 1) * 5000 / options.runs as u64)
+}
+
+/// Where in the trace a call starts.
+fn offset_ms(options: &Options, run: usize) -> u64 {
+    run as u64 * length(options).as_millis() as u64
+}
+
 fn play(options: &Options, audio: &[f32], traces: &[Trace], run: usize) -> Result<Vec<Cell>> {
-    let length = Duration::from_secs_f64(options.minutes * 60.0 / options.runs as f64);
+    let length = length(options);
     let talkers = |units: usize| -> Result<Vec<Talker>> {
         let mut speech = Speech::new(audio.to_vec(), length);
         speech.config = EncoderConfig::mumble(options.bitrate);
@@ -246,15 +265,14 @@ fn play(options: &Options, audio: &[f32], traces: &[Trace], run: usize) -> Resul
     };
     let mut said = [None, None];
     let mut cells = Vec::new();
-    // Spread evenly over the 10 ms between two packets.
-    let phase = Duration::from_micros((run as u64 * 2 + 1) * 5000 / options.runs as u64);
     let device = Device {
+        blocks: Blocks::Fixed(options.block),
         drift_ppm: options.drift_ppm,
-        phase,
+        phase: phase(options, run),
         ..Device::default()
     };
     for (trace, file) in traces.iter().enumerate() {
-        let network = Network::new(file, run as u64 * length.as_millis() as u64)?;
+        let network = Network::new(file, offset_ms(options, run))?;
         for (number, name) in options.receivers.iter().enumerate() {
             let units = units(name);
             let said = &mut said[units - 1];
@@ -286,10 +304,11 @@ fn play(options: &Options, audio: &[f32], traces: &[Trace], run: usize) -> Resul
 fn print(options: &Options, traces: &[Trace], mut cells: Vec<Cell>) -> Result<()> {
     if !options.json {
         println!(
-            "| Trace | Receiver | Delay p50 | p95 | p99 | max | Run medians | Missing % \
-             | FEC % | Extra ms/min | Gaps/min | Longest ms | Jumps/min |"
+            "| Trace | Receiver | Codec | Delay without it p50 | p95 | p99 | max | Run medians \
+             | Missing % | FEC % | Cut ms/min | Repeated | Extra | Gaps/min | Longest ms \
+             | Jumps/min |"
         );
-        println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+        println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
     }
     while !cells.is_empty() {
         let (trace, receiver) = (cells[0].trace, cells[0].receiver);
@@ -303,18 +322,32 @@ fn print(options: &Options, traces: &[Trace], mut cells: Vec<Cell>) -> Result<()
         let runs = Percentiles::of(&mut medians);
         let (trace, receiver) = (&traces[trace].name, &options.receivers[receiver]);
         if options.json {
-            let line = serde_json::json!({
-                "trace": trace, "receiver": receiver, "report": report, "medians": medians,
-            });
-            println!("{line}");
+            let line = |run: Option<usize>, report: &Report| {
+                let line = serde_json::json!({
+                    "trace": trace,
+                    "receiver": receiver,
+                    "voice_activity": options.voice_activity,
+                    "block": options.block,
+                    "run": run,
+                    "phase_us": run.map(|run| phase(options, run).as_micros() as u64),
+                    "offset_ms": run.map(|run| offset_ms(options, run)),
+                    "report": report,
+                });
+                println!("{line}");
+            };
+            for (run, log) in logs.iter().enumerate() {
+                line(Some(run), &log.report());
+            }
+            line(None, &report);
             continue;
         }
         let d = report.delay_without_codec;
         let minutes = report.speech_ms as f64 / 60_000.0;
         let per_minute = |count: u64| count as f64 / minutes;
         println!(
-            "| {trace} | {receiver} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1}-{:.1} | {:.2} | {:.2} \
-             | {:.0} | {:.1} | {} | {:.1} |",
+            "| {trace} | {receiver} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1}-{:.1} | {:.2} \
+             | {:.2} | {:.0} | {:.0} | {:.0} | {:.1} | {} | {:.1} |",
+            report.codec_ms,
             d.p50,
             d.p95,
             d.p99,
@@ -323,6 +356,8 @@ fn print(options: &Options, traces: &[Trace], mut cells: Vec<Cell>) -> Result<()
             runs.max,
             report.missing(),
             report.fec_ms as f64 * 100.0 / report.speech_ms.max(1) as f64,
+            per_minute(report.cut_ms),
+            per_minute(report.repeated_ms),
             per_minute(report.extra_ms),
             per_minute(report.gaps),
             report.longest_gap_ms,
