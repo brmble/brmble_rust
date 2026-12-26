@@ -31,7 +31,7 @@ For a lost packet the caller chooses per frame, in the order of the audio:
 | `conceal(Concealment::Plain, out)` | Cheap. What Mumble does. |
 | `conceal(Concealment::Deep, out)` | Better in short gaps, but the first frame is expensive, see [below](#the-first-deep-frame). |
 
-- **Threads:** `new` allocates. After that no call allocates, locks or logs, so audio threads may make them. Encoder and decoder can move between threads.
+- **Threads:** `new` allocates. After that no call allocates, locks or logs, so audio threads may make them. ARM with Linux or Android is an exception for now, see [below](#required-before-android). Encoder and decoder can move between threads.
 - **Talk spurts:** Mumble resets its encoder at the start of each one. Call `Encoder::reset` there.
 - **Delay:** encoder and decoder together delay the audio by `Encoder::look_ahead`: 6.5 ms, or 2.5 ms with `Application::LowDelay`.
 - **Broken packets:** `Packet::parse` refuses what has a wrong structure or lasts no multiple of 10 ms. Any other content gives audio within ±4. libopus stops the program if one of its internal checks fails; that did not happen in a trial with 100,000 series of up to 39 packets, most of them random or damaged.

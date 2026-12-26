@@ -4,8 +4,8 @@
 //! a [`Decoder`]. For a missing packet the caller chooses per frame: the copy in the next packet
 //! ([`Decoder::decode_fec`]) or [`Concealment`], cheap or good.
 //!
-//! After construction nothing here allocates, locks or logs. Every value owns its state and may move
-//! to another thread.
+//! After construction nothing here allocates, locks or logs, except on ARM with Linux or Android (see
+//! the README). Every value owns its state and may move to another thread.
 
 mod decoder;
 mod encoder;
