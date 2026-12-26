@@ -31,8 +31,9 @@ const PROBE: Duration = Duration::from_millis(50);
 /// UDP counts as dead when a ping and all after it were not answered for this long, on top of the
 /// round trip.
 const DEAD_AFTER: Duration = Duration::from_millis(800);
-/// And at least this many of them. A computer that slept or stalled did not ask.
-const MIN_PROBES: usize = 8;
+/// A ping that leaves this much too late means that the program or the computer stood still. The
+/// answers of that time may still wait in the socket, so silence only counts from here on.
+const STOOD_STILL: Duration = Duration::from_millis(100);
 /// More than this is not a round trip but a queue.
 const LONGEST_ROUND_TRIP: Duration = Duration::from_secs(1);
 /// An answer that took longer does not count. The way is too slow for voice.
@@ -200,6 +201,9 @@ impl UdpLink {
 
     /// Books the ping that is sent now, and whether the ones before were answered.
     pub fn ping_sent(&mut self, now: Time) -> Fallback {
+        if now > self.next_ping() + STOOD_STILL {
+            self.unanswered.clear();
+        }
         self.last_ping = Some(now);
         if self.route == Route::Tunnel {
             return Fallback::None;
@@ -207,7 +211,7 @@ impl UdpLink {
         let dead = self
             .first_unanswered()
             .is_some_and(|first| now >= first + DEAD_AFTER);
-        if !dead || self.unanswered.len() < MIN_PROBES {
+        if !dead {
             self.unanswered.push_back(now);
             return Fallback::None;
         }

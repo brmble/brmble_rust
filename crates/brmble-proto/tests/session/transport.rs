@@ -286,6 +286,55 @@ fn item_06_a_pause_of_the_client_changes_nothing() {
     assert_eq!(rig.events.iter().filter(is_route).count(), 0);
 }
 
+/// The same when it stands still in the middle of a burst of losses. The answers that came in that
+/// time are still in the socket.
+#[test]
+fn item_06_a_pause_in_the_middle_of_losses_is_no_silence() {
+    for lost in [300, 450, 600, 740] {
+        for pause in [160, 250, 500, 3000] {
+            let mut rig = Rig::online();
+            talk(&mut rig, 5);
+            rig.forget();
+            rig.server.uplink = false;
+            for _ in 0..lost / 10 {
+                rig.speak().unwrap();
+                rig.run(ms(10));
+            }
+            rig.server.uplink = true;
+            rig.now += ms(pause);
+            rig.session.on_timeout(rig.now);
+            rig.settle();
+            talk(&mut rig, 5);
+            assert_eq!(
+                rig.events.iter().filter(is_route).count(),
+                0,
+                "{lost} ms without an answer, then {pause} ms without us"
+            );
+        }
+    }
+}
+
+/// After such a pause a dead UDP is still found, with fresh pings.
+#[test]
+fn item_06_dead_udp_is_noticed_after_a_pause() {
+    let mut rig = Rig::online();
+    talk(&mut rig, 5);
+    rig.server.uplink = false;
+    rig.server.downlink = false;
+    for _ in 0..50 {
+        rig.speak().unwrap();
+        rig.run(ms(10));
+    }
+    rig.now += ms(500);
+    let woke = rig.now;
+    while rig.route() == Route::Udp {
+        rig.speak().unwrap();
+        rig.run(ms(10));
+    }
+    let took = rig.now - woke;
+    assert!((ms(800)..=ms(860)).contains(&took), "{took:?}");
+}
+
 fn is_route(event: &&Event) -> bool {
     matches!(event, Event::Route(_))
 }
