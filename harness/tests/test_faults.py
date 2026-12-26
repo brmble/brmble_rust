@@ -63,6 +63,23 @@ def test_unmeasurable_is_an_alarm(case):
     assert {"delay_ms", "drift_ppm", "gain_db"} <= set(trials.run_alarms(m, RANGES))
 
 
+@pytest.mark.parametrize("name", list(trials.RUN_FAULTS))
+def test_only_a_value_on_the_right_side_finds_a_fault(case, name):
+    """No measurement, or one that is wrong the other way, does not show that the fault was seen."""
+    _, m = analysis.analyse(case.ref, 0 * case.deg, LIM["detectors"])
+    m["bands"]["20400-24000"]["output_db"] = m["bands"]["9000-12000"]["change_db"] = None
+    m["noise_floor_dbfs"] = m["seconds_judged"] = None
+    assert not trials.judge(name, [], m | {"seconds_judged": 0, "clip_runs": None}, RANGES)[0]
+    wrong = {
+        "delay_20ms": {"delay_ms": m["delay_ms"] | {"speech": {"median": -50}}},
+        "drift_plus_200ppm": {"drift_ppm": -200},
+        "drift_minus_200ppm": {"drift_ppm": 200},
+        "quiet_6db": {"gain_db": 20},
+    }.get(name)
+    if wrong:
+        assert not trials.judge(name, [], m | {"seconds_judged": 20, "clip_runs": 0} | wrong, RANGES)[0]
+
+
 def test_event_at_another_time_is_a_miss(case):
     case.rng = trials.rng_for("elsewhere")
     y, marks = faults.gap_10ms(case)

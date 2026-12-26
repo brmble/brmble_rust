@@ -21,6 +21,8 @@ EARLIEST = -0.025
 # with 10 ms packets, and to 0.7 ms in 99% with 20 ms packets. Weaker ones were up to 5.7 ms off, or worse.
 # Few chirps are clear with 20 ms packets, so speech gives the main delay and chirps confirm it.
 CLEAR_CHIRP = 0.5
+SPEECH_FOUND = 0.3  # correlation of a 2 s window above which its own input is in the output
+WINDOW = 2.0
 
 
 @dataclass
@@ -82,7 +84,7 @@ def _correlation(ref, deg, starts, win, lo, hi):
     return num / np.sqrt(er * ed + 1e-7)
 
 
-def sliding_delay(ref16, deg16, window=2.0, step=0.5, active_dbfs=-60.0):
+def sliding_delay(ref16, deg16, window=WINDOW, step=0.5, active_dbfs=-60.0):
     """[(input time of the window centre, delay ms, correlation)] on speech, 2 s windows every 0.5 s."""
     a, b = _emphasis(ref16), _emphasis(deg16)
     win = int(window * R)
@@ -117,9 +119,10 @@ def path(ref16, deg16, coarse, jump_cost, active_db=25.0, margin=0.1, also=()):
     delays that were seen, so that a short stretch with its own delay lies inside the search range.
     Returns (delay per step in samples at R, correlation per step, active per step).
     """
-    found = [d for _, d, c in coarse if c > 0.3] + [d for d in also if d is not None]
+    found = [d for _, d, c in coarse if c > SPEECH_FOUND]
     if not found:
-        return None
+        return None  # chirps can come through while all speech is gone, so they are no evidence of speech
+    found += [d for d in also if d is not None]
     lo = int(max(min(found) / 1000 - margin, EARLIEST) * R)
     hi = int((max(found) / 1000 + margin) * R)
     a, b = _emphasis(ref16), _emphasis(deg16)

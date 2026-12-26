@@ -21,6 +21,7 @@ MS = SR // 1000
 STOPBAND = 20400  # decoded Opus holds nothing above 20 kHz
 # Digital silence is not a level to compare with: below these, rounding to 16 bits decides.
 RESIDUAL_FLOOR, STOPBAND_FLOOR = -80.0, -105.0
+SILENCE = -90.0  # dBFS. Rounding to 16 bits alone gives about -101
 
 
 @dataclass
@@ -51,8 +52,9 @@ class Aligned:
 
 
 def prepare(ref, deg, jump_cost=6.0):
-    n = min(len(ref), len(deg))
-    ref, deg = np.asarray(ref[:n], np.float64), np.asarray(deg[:n], np.float64)
+    # An output that stops early is silent from there on. Cutting the input to the same length would hide that.
+    n = max(len(ref), len(deg))
+    ref, deg = (np.pad(np.asarray(x, np.float64), (0, n - len(x))) for x in (ref, deg))
     chirps = delay.chirp_delays(ref, deg)
     speech = delay.chirp_free(ref, [t for t, _ in chirps])
     ref16, deg16 = delay.coarse_16k(speech, deg)
@@ -352,7 +354,9 @@ def levels(a):
     size = 5 * MS
     want, have = db(frame_power(a.near, size, size)), db(frame_power(a.deg, size, size))
     active = want > a.level - 20
-    out = {"gain_db": round(float(np.median((have - want)[active])), 2) if active.any() else None}
+    # Without output there is no gain and no spectrum to judge, only missing speech.
+    heard = active.any() and db(np.mean(10 ** (have[active] / 10))) > SILENCE
+    out = {"gain_db": round(float(np.median((have - want)[active])), 2) if heard else None}
     speech = np.array(a.deg)
     for s, e in a.ignore:
         speech[max(0, int(s * SR)) : int(e * SR)] = 0
@@ -364,8 +368,8 @@ def levels(a):
         m = (f >= lo) & (f < hi)
         # Relative to all energy of the same signal, so gain does not show here.
         bands[f"{lo}-{hi}"] = {
-            "output_db": round(float(db(pd[m].sum() / pd.sum())), 1),
-            "change_db": round(float(db(pd[m].sum() / pd.sum()) - db(pr[m].sum() / pr.sum())), 1),
+            "output_db": round(float(db(pd[m].sum() / pd.sum())), 1) if heard else None,
+            "change_db": round(float(db(pd[m].sum() / pd.sum()) - db(pr[m].sum() / pr.sum())), 1) if heard else None,
         }
     out["bands"] = bands
     out["noise_floor_dbfs"] = _noise_floor(a)

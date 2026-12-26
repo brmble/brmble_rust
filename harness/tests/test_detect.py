@@ -47,6 +47,17 @@ def test_gap_is_found_with_its_time_and_length(clean, ms):
     assert found[0]["ms"] == pytest.approx(ms, abs=2)
 
 
+def test_output_that_stops_early_is_missing_speech(clean):
+    """The end that is not in the file must count, and not be cut from the input as well."""
+    x, y, clips = clean
+    whole = analysis.analyse(x, y, LIM)[1]
+    k = int((clips[1][0] + 2) * SR)
+    m = analysis.analyse(x, y[:k], LIM)[1]
+    late = [e for e in m["events"] if e["kind"] == "gap" and e["at_s"] > k / SR - 0.05]
+    assert sum(e["ms"] for e in late) > 1000
+    assert m["seconds_judged"] == pytest.approx(whole["seconds_judged"], abs=0.2)
+
+
 def test_silence_in_the_input_is_not_a_gap():
     x, _ = recording(seed=3)
     x[int(2 * SR) : int(2.3 * SR)] = 0

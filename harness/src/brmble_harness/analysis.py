@@ -39,7 +39,7 @@ def measures(a, lim):
             "chirps": _spread([d for _, d in a.chirps if d is not None]),
             "chirps_sent": len(a.chirps),
             "chirps_unclear": sum(d is None for _, d in a.chirps),
-            "speech": _spread(_path_delays(a.segs)),
+            "speech": _spread(_path_delays(a.segs, a.sliding)),
             "per_chirp": [[round(t, 3), None if d is None else round(d, 2)] for t, d in a.chirps],
             "over_time": [[round(t, 2), round(d, 2), round(c, 2)] for t, d, c in a.sliding],
         },
@@ -59,10 +59,23 @@ def measures(a, lim):
     }
 
 
-def _path_delays(segs):
-    """The speech delay every 10 ms of input time, so long stretches weigh more than short ones."""
-    parts = [np.linspace(s.first_ms, s.last_ms, max(1, int((s.end - s.start) * 100))) for s in segs]
-    return np.concatenate(parts) if parts else []
+def _path_delays(segs, sliding=None):
+    """The speech delay every 10 ms of input time, so long stretches weigh more than short ones.
+
+    With `sliding`, only the times where the speech itself was found in the output.
+    """
+    sizes = [max(1, int((s.end - s.start) * 100)) for s in segs]
+    if not sizes:
+        return []
+    ms = np.concatenate([np.linspace(s.first_ms, s.last_ms, n) for s, n in zip(segs, sizes, strict=True)])
+    if sliding is None:
+        return ms
+    t = np.concatenate([np.linspace(s.start, s.end, n) for s, n in zip(segs, sizes, strict=True)])
+    heard = np.zeros(len(t), bool)
+    for middle, _, c in sliding:
+        if c > delay.SPEECH_FOUND:
+            heard |= abs(t - middle) <= delay.WINDOW / 2
+    return ms[heard]
 
 
 def _spread(v):

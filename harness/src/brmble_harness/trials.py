@@ -86,7 +86,7 @@ def run_alarms(m, kind):
         "drift_ppm": (ppm, -kind["drift_ppm"], kind["drift_ppm"]),
         "stopband_db": (m["bands"]["20400-24000"]["output_db"], None, kind["stopband_max_db"]),
         "treble_change_db": (m["bands"]["9000-12000"]["change_db"], kind["treble_min_db"], None),
-        "clip_runs_per_minute": (m["clip_runs"] / minutes, None, kind["clips_per_minute"]),
+        "clip_runs_per_minute": (m["clip_runs"] and m["clip_runs"] / minutes, None, kind["clips_per_minute"]),
         "gain_db": (m["gain_db"], kind["gain_min_db"], kind["gain_max_db"]),
         "noise_floor_dbfs": (noise, None, kind["noise_max_dbfs"]),
     }
@@ -97,16 +97,16 @@ def run_alarms(m, kind):
     return out
 
 
-# Which run measure must notice a fault that has no time.
+# Which run measure must notice a fault that has no time, and on which side of its range.
 RUN_FAULTS = {
-    "delay_20ms": "delay_ms",
-    "drift_plus_200ppm": "drift_ppm",
-    "drift_minus_200ppm": "drift_ppm",
-    "bad_resampler": "stopband_db",
-    "treble_lost": "treble_change_db",
-    "clipping": "clip_runs_per_minute",
-    "quiet_6db": "gain_db",
-    "noise_minus_50dbfs": "noise_floor_dbfs",
+    "delay_20ms": ("delay_ms", "high"),
+    "drift_plus_200ppm": ("drift_ppm", "high"),
+    "drift_minus_200ppm": ("drift_ppm", "low"),
+    "bad_resampler": ("stopband_db", "high"),
+    "treble_lost": ("treble_change_db", "low"),
+    "clipping": ("clip_runs_per_minute", "high"),
+    "quiet_6db": ("gain_db", "low"),
+    "noise_minus_50dbfs": ("noise_floor_dbfs", "high"),
 }
 
 
@@ -121,10 +121,11 @@ def judge(name, marks, m, kind):
         alarms = run_alarms(m, kind)
         return bool(bad or alarms), {"events": bad[:3], "run": alarms}
     if name in RUN_FAULTS:
-        alarm = run_alarms(m, kind).get(RUN_FAULTS[name])
-        if alarm and name.startswith("drift_"):
-            alarm = alarm if alarm["value"] is not None and (alarm["value"] > 0) == ("plus" in name) else None
-        return bool(alarm), alarm
+        measure, side = RUN_FAULTS[name]
+        alarm = run_alarms(m, kind).get(measure)
+        if not alarm or alarm["value"] is None:
+            return False, alarm  # not measured is not the same as noticed
+        return alarm["value"] > alarm["high"] if side == "high" else alarm["value"] < alarm["low"], alarm
     if name in ("gap_10ms", "gap_10ms_x5"):
         hits = [[e for e in _near(m, ("gap",), k["at_s"], 0.012, 0.012) if 5 <= e["ms"] <= 20] for k in marks]
         return all(hits), {"found": sum(map(bool, hits)), "of": len(marks)}
