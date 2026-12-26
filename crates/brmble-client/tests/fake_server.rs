@@ -281,7 +281,7 @@ fn dropping_the_client_ends_the_connection() {
     assert_eq!(left, 1);
 }
 
-/// The network thread is anywhere when the calls come, because nobody waits for it.
+/// Somebody mutes at another moment after each packet, so the network thread is anywhere.
 #[test]
 fn item_09_nothing_leaves_once_muting_returned() {
     const ROUNDS: u64 = 500;
@@ -289,6 +289,9 @@ fn item_09_nothing_leaves_once_muting_returned() {
     let mut anna = TestUser::online(&server, "anna");
     let mut sender = anna.take_sender();
     let client = &anna.client;
+    let heard = |wanted: &dyn Fn(u64) -> bool| {
+        fake.count(|seen| matches!(seen, Seen::Voice { sequence, .. } if wanted(*sequence)))
+    };
     for round in 0..ROUNDS {
         let silence = |on| match round % 2 {
             0 => client.set_self_mute(on),
@@ -299,37 +302,25 @@ fn item_09_nothing_leaves_once_muting_returned() {
             sender.send(sequence, b"speech", false).unwrap();
         };
         say(0);
+        let moment = Instant::now() + Duration::from_micros(round % 50);
+        while Instant::now() < moment {
+            std::hint::spin_loop();
+        }
         silence(true);
         say(1);
         say(2);
         silence(false);
         client.snapshot(); // knows of all calls before it
         say(3);
+        // The next mute would drop it if it still waited.
+        let deadline = Instant::now() + SOON;
+        while heard(&|sequence| sequence == 10 * round + 3) == 0 {
+            assert!(Instant::now() < deadline, "no speech after unmuting");
+            thread::sleep(Duration::from_micros(100));
+        }
     }
-
-    let heard = || -> Vec<u64> {
-        let seen = fake.seen().into_iter();
-        seen.filter_map(|(_, seen)| match seen {
-            Seen::Voice { sequence, .. } => Some(sequence),
-            _ => None,
-        })
-        .collect()
-    };
-    let last = 10 * (ROUNDS - 1) + 3;
-    let deadline = Instant::now() + SOON;
-    while heard().last() != Some(&last) {
-        assert!(Instant::now() < deadline, "{:?}", heard().last());
-        thread::sleep(Duration::from_millis(5));
-    }
-    let heard = heard();
-    let count = |numbers: &[u64]| {
-        let wanted = heard
-            .iter()
-            .filter(|heard| numbers.contains(&(*heard % 10)));
-        wanted.count() as u64
-    };
-    assert_eq!(count(&[1, 2]), 0, "speech of a muted user");
-    assert_eq!(count(&[3]), ROUNDS, "speech after unmuting");
+    let muted = |sequence| matches!(sequence % 10, 1 | 2);
+    assert_eq!(heard(&muted), 0, "speech of a muted user");
 }
 
 /// Every question of 6 bytes asks for an answer of 24. Without a limit they fill our memory.
