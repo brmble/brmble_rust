@@ -18,6 +18,7 @@
 //!
 //! When either thread is late, more is kept.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -39,6 +40,8 @@ const SHORTEST_HOLD: Duration = Duration::from_millis(1);
 /// What waits grows by one round after each time that sound was missing. This much more than one
 /// round, or than the buffer of the device, is the most.
 const MOST_EXTRA: Duration = Duration::from_millis(20);
+/// Calls of the playout thread that can be open at the same time and are still measured.
+const MOST_OPEN: usize = 8;
 /// Rounds after which a very long one no longer counts. Phones ask for much more at once while
 /// their screen is off.
 const FORGET: u32 = 64;
@@ -288,6 +291,15 @@ struct Round {
     playing: Option<Playing>,
 }
 
+/// A call of the playout thread that is waiting for its sound.
+struct Open {
+    since: Time,
+    /// It is done when this many frames were written to the device since the start.
+    written: u64,
+    /// The time until the device runs out of sound.
+    room: Duration,
+}
+
 /// Calls the audio thread.
 type Filled = OnceLock<Box<dyn Fn() + Send + Sync>>;
 
@@ -325,8 +337,8 @@ pub struct PlaybackOut {
     left: Duration,
     /// The round that it will be told about then, and when that should be.
     held: Option<(Round, Time)>,
-    /// When it was called last.
-    called: Option<Time>,
+    /// The calls that are not done, the oldest first. Never longer than it was made.
+    open: VecDeque<Open>,
     /// Frames written to the device since the start, and those of them that came from the ring.
     written: u64,
     taken: u64,
@@ -382,7 +394,18 @@ impl PlaybackOut {
     }
 
     fn pass_on(&mut self, round: Round, now: Time) {
-        self.called = Some(now);
+        // Before its first sound it may not even run yet. That is no slow round.
+        let wanted = self.fill.device().saturating_sub(self.standing);
+        let measured = self.begun && self.call.is_some();
+        if measured && wanted > 0 && self.open.len() < MOST_OPEN {
+            let ready = frames_to_time(self.fill.device() as u64, self.rate);
+            let empty = self.last.unwrap_or(now) + ready;
+            self.open.push_back(Open {
+                since: now,
+                written: self.written + wanted as u64,
+                room: empty.saturating_sub(now),
+            });
+        }
         // If this ring is full, the playout thread is far behind and the next one will do.
         let _ = self.rounds.push(round);
         self.wake.call();
@@ -405,12 +428,6 @@ impl PlaybackOut {
         self.took += self.standing.saturating_sub(queued);
         if call == Call::Round {
             self.look(queued, playing, now);
-        } else if let Some(called) = self.called {
-            let took = now.saturating_sub(called);
-            most(&self.counters.slowest, took.as_nanos() as u64);
-            let ready = frames_to_time(self.fill.device() as u64, self.rate);
-            let tight = took > ready.saturating_sub(self.left) / 2;
-            add(&self.counters.tight, u64::from(tight));
         }
         let room = self.fill.device().saturating_sub(queued);
         let count = self.samples.slots().min(room);
@@ -474,6 +491,19 @@ impl PlaybackOut {
             if !self.by_engine {
                 self.trouble.call();
             }
+        }
+    }
+
+    /// After [`PlaybackOut::write`], once the device has the buffer. For the time that everything
+    /// took since the playout thread was called.
+    pub fn done(&mut self, now: Time) {
+        while let Some(open) = self.open.front()
+            && self.written >= open.written
+        {
+            let took = now.saturating_sub(open.since);
+            most(&self.counters.slowest, took.as_nanos() as u64);
+            add(&self.counters.tight, u64::from(took > open.room / 2));
+            self.open.pop_front();
         }
     }
 
@@ -630,7 +660,7 @@ pub(crate) fn connect(
         may_hold: false,
         left: Duration::ZERO,
         held: None,
-        called: None,
+        open: VecDeque::with_capacity(MOST_OPEN),
         written: 0,
         taken: 0,
         begun: false,
@@ -895,6 +925,7 @@ mod tests {
             for call in [Call::Round, Call::Filled] {
                 let count = half.plan(call, queue, playing, time);
                 half.write(&mut vec![0; count * 8], queue, playing, time);
+                half.done(time);
                 queue += count;
                 if call == Call::Round {
                     let missing = (period as usize).saturating_sub(queue);
@@ -905,6 +936,35 @@ mod tests {
             }
         }
         counters.read()
+    }
+
+    #[test]
+    fn the_hand_over_ends_when_the_device_has_the_buffer() {
+        let counters = Arc::new(Counters::default());
+        let (mut outbox, mut inbox) = crate::link::mailbox();
+        let wake = || Arc::new(Wake::new());
+        let info = info(336, 1056);
+        let mut half = connect(&info, counters.clone(), wake(), wake(), &mut outbox).unwrap();
+        assert!(inbox.advance());
+        let link = inbox.current.as_mut().unwrap();
+        half.before_start();
+        for round in 0..10 {
+            let start = Duration::from_secs(1) + info.time(round * 336);
+            for (call, wakes, ends) in [(Call::Round, 0, 100), (Call::Filled, 1_500, 4_000)] {
+                let count = half.plan(call, 0, None, start + Duration::from_micros(wakes));
+                half.write(&mut vec![0; count * 8], 0, None, start);
+                half.done(start + Duration::from_micros(ends));
+                if call == Call::Round {
+                    for _ in 0..336 {
+                        link.samples.push(0.5).unwrap();
+                    }
+                }
+            }
+        }
+        let stats = counters.read();
+        assert_eq!(stats.slowest, Duration::from_micros(4_000));
+        // More than half of 7 ms. The first round does not count, because nothing ran before it.
+        assert_eq!(stats.tight, 9);
     }
 
     #[test]

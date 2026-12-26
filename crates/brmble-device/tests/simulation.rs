@@ -483,6 +483,26 @@ fn both_threads_share_the_time_of_one_round() {
     }
 }
 
+/// A call that is still open must not be forgotten when the next one comes.
+#[test]
+fn the_slowest_time_counts_from_the_oldest_open_call() {
+    for engine in [3, 8, 16, 30] {
+        let fake = Fake::new(8);
+        let mut spec = Spec::default();
+        spec.periods.shortest = 336;
+        speaker(&fake, spec);
+        let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+        rig.run_for(ms(500));
+        rig.engine_late = ms(engine);
+        rig.run_for(ms(8));
+        rig.engine_late = Duration::ZERO;
+        rig.run_for(ms(200));
+        let slowest = rig.stream.stats().slowest;
+        assert!(slowest >= ms(engine), "{engine}: {slowest:?}");
+        assert!(slowest < ms(engine + 1), "{engine}: {slowest:?}");
+    }
+}
+
 /// The one who was too late gets the blame, because each has another cure.
 #[test]
 fn a_late_timer_is_no_fault_of_the_engine() {

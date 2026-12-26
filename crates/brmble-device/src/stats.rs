@@ -21,9 +21,9 @@ pub struct Stats {
     /// place. Playback only.
     pub underruns: u64,
     pub missed: u64,
-    /// Rounds in which more than half of the time was gone before the sound of the engine was in the
-    /// buffer of the device, and the longest time that this ever took, since the engine was called.
-    /// No fault, but the way to see how close it is. Only for a device with a buffer.
+    /// Rounds in which more than half of the time was gone before the device had the sound of the
+    /// engine, and the longest time that this ever took. It counts from the moment that the engine
+    /// was called until the buffer was given back to the device. No fault, but the way to see how close it is. Only for a device with a buffer.
     pub tight: u64,
     pub slowest: Duration,
     /// Frames that did not fit in the ring because the engine did not read. Capture only.

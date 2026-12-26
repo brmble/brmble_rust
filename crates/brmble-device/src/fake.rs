@@ -677,6 +677,7 @@ impl Stream {
                 };
                 self.bytes.resize(count * size, 0);
                 half.write(&mut self.bytes, queue.len(), playing, now);
+                half.done(now);
                 if call == Call::Round {
                     self.held = half.hold().map(|hold| now + hold + late);
                 }

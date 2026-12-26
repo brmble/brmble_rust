@@ -667,6 +667,7 @@ impl End for PlaybackOut {
                     device.ReleaseBuffer(count as u32, 0).map_err(failure)?;
                 }
             }
+            self.done(clock.now());
             if let (Call::Round, Some(pause)) = (call, self.hold())
                 && !timer.as_ref().is_some_and(|timer| timer.start(pause))
             {

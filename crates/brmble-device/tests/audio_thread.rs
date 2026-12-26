@@ -229,6 +229,7 @@ fn playback_uses_no_memory() {
                     _ => [1, 480, 5000, 7][round as usize % 4],
                 };
                 half.write(&mut bytes[..frames * 4], queued, Some(playing), now);
+                half.done(now);
                 holds += u32::from(half.hold().is_some());
                 half.release(now);
                 position += frames as u64;

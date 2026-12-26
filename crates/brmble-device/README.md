@@ -84,9 +84,10 @@ table is 7 or 8 ms, and that can differ between two starts. Once it changed 1.8 
 round in 6 ms instead of 7 (*measured*). No sound was lost.
 
 **Both threads share one deadline.** The device takes a round, the audio thread calls the playout thread, that one
-renders, and the audio thread puts the sound in the buffer of the device. That took 1.2 ms at most, of which 1 ms was
-the engine (*measured*, with and without load). A shortage only comes if it takes a whole period. `Stats::slowest` and
-`Stats::tight` say how close it was. Less than a whole period in the buffer is not possible, because the device takes a
+renders, and the audio thread puts the sound in the buffer of the device. In the runs above it took 1.2 ms at most from
+the call until the audio thread ran again, of which 1 ms was the engine (*measured*, with and without load). Filling the
+buffer and giving it back came after that and was *not measured*. `Stats::slowest` includes it now, and `Stats::tight`
+says how often more than half of the time was gone. A shortage only comes if it takes a whole period. Less than a whole period in the buffer is not possible, because the device takes a
 whole one. A part of a period more would be delay without any use.
 
 **A long period leaves time over.** So on a device with 7 or 10 ms the playout thread is not called at once, but when
