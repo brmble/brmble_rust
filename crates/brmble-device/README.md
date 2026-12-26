@@ -3,8 +3,9 @@
 Microphone and loudspeaker for the engine: one interface, a backend for each platform, and an imagined computer for
 tests. Part of milestone 4 in [docs/PLAN.md](../../docs/PLAN.md).
 
-**Status: the Windows backend has not run on a real device yet.** Everything above it is tested on the imagined
-computer. Numbers below are marked *read* (documentation or source), *inferred* (follows from the design) or
+**Status: the Windows backend has run on one PC, with one USB playback device and one USB microphone.** One small
+change came after the last run, see [below](#where-the-delay-is). Everything above the backend is tested on the
+imagined computer. Numbers below are marked *read* (documentation or source), *inferred* (follows from the design) or
 *measured*.
 
 | Platform | Backend |
@@ -53,35 +54,110 @@ The interface can be measured at the same points as official Mumble in `harness/
 
 ## Where the delay is
 
-For a device with a period of 3 ms, such as the playback device of the Mumble baseline, and for one that only offers
-10 ms. All *inferred* from the design unless marked.
+The normal case for a USB device is a period of 7 ms, see [below](#choices-for-windows). Some devices offer 3 ms, some
+only 10 ms. All *inferred* from the design unless marked.
 
-| Part | 3 ms | 10 ms only | Tuned Mumble 1.5.939 |
-|---|---|---|---|
-| Microphone: a period has to be complete | its period, 7 ms for 336 frames | 10 ms | 10 ms (*read*) |
-| Capture ring | 0, the thread runs at once | 0 | 0 |
-| Converter, only if the device is not at 48 kHz | 0.7 ms at 44.1 and 96 kHz (*measured* on the filter alone) | same | Speex, not compared |
-| Playback ring | one period: 3 ms | 10 ms | 0, it decodes in the audio thread (*read*) |
-| Buffer of the device | two periods: 6 ms | one period: 10 ms | full buffer, 1056 frames = 22 ms (*measured* in PR #6) |
-| Windows engine and driver | the same for both | the same | |
+| Part | USB, 7 ms | 10 ms only | 3 ms | Tuned Mumble 1.5.939 |
+|---|---|---|---|---|
+| Microphone: a period has to be complete | 7 ms, and 0.3 ms until we have it (*measured*) | 10 ms | 3 ms | 10 ms (*read*) |
+| Capture ring | 0, the thread runs at once | 0 | 0 | 0 |
+| Converter, only if the device is not at 48 kHz | 0.7 ms at 44.1 and 96 kHz (*measured* on the filter alone) | same | same | Speex, not compared |
+| Playback ring | 0, it only passes the sound on | 0 | 0 | 0, it decodes in the audio thread (*read*) |
+| Buffer of the device | one period: 7 ms (*measured*), 5 ms with the timer | 10 ms, 5 ms with the timer | two periods: 6 ms | full buffer, 1056 frames = 22 ms (*measured* in PR #6) |
+| Windows engine and driver | 7 ms, or 15 ms if the stream started before the period had changed (*measured*) | 10 or 11 ms | 3 or 4 ms | that of a period of 10 ms |
 
-So playback should win about 13 ms on the first device and 2 ms on the second. That is a prediction to test, not a
-result.
+**From written until heard** is `PlaybackWriter::heard_at()` minus the present time. It is the sum of the last three
+rows: what waits in the ring, what waits in the buffer of the device, and what `IAudioClock` says that Windows and the
+driver still hold. It ends at the position that the driver reports. What the device does after that is **not** in it:
+the USB transfer, the filter of its converter and the amplifier. The median of each run on the USB device, with an
+engine that is busy for 1 ms each round (*measured*, 2026-12-26, runs of 8 to 62 s, most of them in random order):
+
+| Version | Start with the engine at 480 frames: a normal start | Start at 336: right after another stream |
+|---|---|---|
+| With a round of 7 ms in the ring, before | 35.94, 35.95 and 35.95 ms, each with 7 ms of silence at the start. Earlier 21.95 and 21.83 ms without | 20.90, 20.92 and 20.93 ms |
+| Straight into the buffer of the device, and the later call | 20.20, 20.18, 20.18, 20.16 and 20.13 ms | 12.09, 12.16, 12.14 and 12.13 ms |
+| The same, after a stream that plays nothing: **now** | 12.17, 12.12, 12.12 and 12.11 ms | 12.16 and 12.12 ms |
+
+Both after a start at 336, sound straight into the buffer and the later call save 8.8 ms.
+
+**The state at the start would cost 8 ms.** When no program asks for less, the engine of Windows works with 480 frames,
+so that is a normal start. A stream that asks for 336 changes it, and about 10 s after its end the engine goes back. A
+stream that starts before the change is heard 8.0 ms later for as long as it runs (*measured*, 5 of 5 starts, and none
+of 4 at 336). That is not in our buffers: every call gave one whole round to an empty buffer. By its position Windows
+holds more. Whether the sound is really heard later or the position is wrong can only be told by a measurement of the
+sound itself.
+
+So [a stream that plays nothing goes first](#choices-for-windows), and the real one starts when the period has changed.
+A normal start then has the delay of a second one: 12.1 ms instead of 20.2 (*measured*, 4 of 4 starts, with a game and
+a voice client running). From the moment that the caller asks until the stream runs takes 81 to 92 ms instead of 59 to
+67, and 21 to 26 ms at 336. In those runs the silent stream was on the audio thread. It has a thread of its own since
+then, and that is *not measured* yet.
+
+- *Inferred*: in the runs with 35.9 ms Windows took one round more during the change. The ring had only one, so 7 ms of
+  silence came in between, and both stayed as delay: 20.9 + 8 + 7 = 35.9. Without the ring there was no shortage.
+- *Not explained*: four earlier starts from 480 did not have the extra round: two of the version with the ring and two
+  recordings (the state of one follows from the order). During the later runs a game and a voice client were running.
+
+**Both threads share one deadline.** The device takes a round, the audio thread calls the playout thread, that one
+renders, and the audio thread puts the sound in the buffer of the device. In runs of 60 s it took 1.3 ms at most on the
+quiet PC and 1.4 ms under load, from the call until the device had the buffer. Of that, 1 ms was the engine
+(*measured*). `Stats::slowest` tells it, and `Stats::tight` how often more than half of the time was gone. A shortage
+only comes if it takes a whole period. Less than a whole period in the buffer is not possible, because the device takes
+a whole one. A part of a period more would be delay without any use.
+
+**A long period leaves time over.** So on a device with 7 or 10 ms the playout thread is not called at once, but when
+5 ms are left. Until then it can still use the packets that arrive. This needs a precise timer, which wakes a thread
+0.5 ms too late, or 1.1 ms at most (*measured*, also under load, without sound). Without that timer, before Windows 10
+version 1803, the thread is called at once.
 
 **The phase between the two devices.** The delay of official Mumble moved by up to 10 ms between runs with the phase
 between the clocks of the two devices (*measured* in PR #6). A packet waits for the next round of the loudspeaker, so
-here that is at most one short period plus one of the microphone. The test
+here that is at most one period plus one of the microphone. The test
 `the_phase_between_two_devices_matters_little` checks it on the imagined computer.
 
 **When a computer is too slow for this**, the delay grows step by step, and only there:
 
-1. Each time that the device runs out of sound, its buffer is filled one period deeper.
-2. An engine that is too late makes the ring one period deeper, up to 20 ms in total.
-3. Three bad moments within 10 s make the driver open the device with twice the period, up to the default.
+1. The first time that the device runs out of sound, the playout thread is called at once again, if it was called later.
+2. Each time after that, one period more is kept ready. A long silence is one time. What does not fit in the buffer of
+   the device waits in the ring, up to 20 ms.
+3. If the audio thread itself was too late three times within 10 s, the driver opens the device with twice the period,
+   up to the default.
 
-Each fault is counted in `Stats`. Whether the device ran out of sound does not follow from how late a thread was. It
-follows from the position of the device, which stands still during silence: `Stats::starved` is the number of frames
-that it fell behind. On the imagined computer that is right to within the error of the time stamps.
+Each fault is counted in `Stats`: `underruns` if the playout thread was too late, `late` if it was the audio thread,
+also when that was because its timer ended late. `Stats::missed` and `Stats::starved` are the frames of silence that go
+with it.
+
+**The shortest silence that is counted.** The device takes a whole round, or what is there. So if its buffer is empty
+after less than a round, the rest was silence, to the frame, and very short ones add up. The steps of 1 ms in the
+position do not matter for that. The position is needed for the rest:
+
+| Situation | Shortest silence that is counted |
+|---|---|
+| Normal, with a period of 7 or 10 ms | 1 frame |
+| The audio thread was so late that it saw several rounds as one | half a round, and usually whole rounds are missing then |
+| Another program made the rounds shorter, and longer again while sound was missing | 0.35 ms |
+
+What remains: in the last row less than 0.35 ms is not seen, and a step of the USB driver within 3 rounds of it can
+count as 1 ms of silence. If the rounds get shorter at the very moment that sound is missing, too much is counted, but
+never nothing. On the imagined computer the count was right to within the error of the time stamps in 9,000 cases. That
+Windows takes a whole round or what is there is *inferred*. It fits all rounds that were recorded, but none of those had
+a shortage.
+
+**What the lower delay costs.** Less sound waits, so a stall of the audio thread is noticed a little earlier. On the
+imagined computer, with wake-ups that are normally up to 0.4 ms late, these parts of the stalls caused silence, with a
+round in the ring and without:
+
+| Length of the stall | Period 3 ms | Period 7 ms | Period 10 ms |
+|---|---|---|---|
+| 0-4 ms | 0%, 0% | 0%, 0% | 0%, 0% |
+| 4-6 ms | 5%, 9% | 0%, 0% | 0%, 0% |
+| 6-8 ms | 100%, 100% | 56%, 59% | 0%, 0% |
+| 8-12 ms | 100%, 100% | 100%, 100% | 52%, 56% |
+| 12-28 ms | 100%, 100% | 100%, 100% | 100%, 100% |
+
+The timer has a price on a computer that wakes every thread late. If each wake-up is up to 2 ms late or more, three of
+them can use the 5 ms that were left on a device with 10 ms. Then one round is missing, once for each stream, because
+the timer is not used after that.
 
 A new stream or another device starts at the lowest delay again.
 
@@ -125,9 +201,24 @@ Known limits:
 ## Clock drift
 
 Every device has its own clock. `clock()` of both halves gives how far it is off from the clock of the computer, in
-ppm with an error, from the time stamps of the last minute. `ClockRate::relative_to` gives the drift between two
-devices, for echo cancellation. The device layer does not correct drift: the jitter buffer of the engine absorbs that
-between sender and loudspeaker.
+ppm with an error, from the time stamps of the last 16 minutes. `ClockRate::relative_to` gives the drift between two
+devices. The device layer does not correct drift.
+
+**It takes minutes to know.** On both USB devices the position ran along a straight line to about 0.01 ms, with the
+same slope of -16.6 ppm, and one of them made a step of 1 ms after 29 s (*measured*). So that slope belongs to the USB
+clock of the computer, and the clock of the device only shows in the steps (*inferred*). A short measurement cannot
+know when the next step comes, so the error is never smaller than 1 ms over the time that was measured:
+
+| After | 10 s | 20 s | 1 minute | 2 minutes | 10 minutes | 16 minutes |
+|---|---|---|---|---|---|---|
+| Error, ppm | 143 | 59 | 18 | 9 | 1.7 | 1.0 |
+
+There is no result in the first 8 s. The first 3 s do not count, because the position can still move then.
+
+**Nothing waits for this number.** The jitter buffer of the engine learns the drift between a sender and the
+loudspeaker from the arrival of the packets, and does not use `ClockRate` (*read*). It is
+meant for echo cancellation, later. That should begin at 0 ppm and adapt by itself, count samples rather than trust
+single time stamps, which can be 1 ms off, and use this number only once its error is small enough.
 
 ## Choices for Windows
 
@@ -138,6 +229,26 @@ would save about ten calls. The price is more `unsafe` code of our own, all in `
 **Shared mode with `IAudioClient3`.** Other programs keep their sound. The period is the shortest that the device
 offers. If that fails, the default way of Windows Vista and later is used. The stream takes the format of the device, so
 Windows does not convert.
+
+**A stream that plays nothing goes first**, if the device works with a longer period than we want. It asks for the same
+period and gets one round of silence. When Windows reports the short period and the position of that stream moves, the
+real stream is opened. This happens at every opening of a loudspeaker, so also after a change of device or format. If
+another program holds a period that is short enough, there is nothing to wait for. The code is in `src/prepare.rs` and
+`src/wasapi/silence.rs`. The microphone does not do this: whether it has the same effect was not looked at.
+
+The start waits 90 ms at most for this, also when Windows hangs while it opens the silent stream. Then it goes on as it
+would without. The time that Windows needs for the real stream comes on top, as always. The silent stream has a thread
+of its own, which ends it when the real one is ready, or after 1 s. So the short period does not stay for all programs
+when the real stream hangs. Only if Windows hangs in the silent stream itself, nobody can end that.
+
+Every start with a short period changes the period for all programs on that device, with or without the silent stream.
+Microsoft documents that change and the way back (*read*), but not whether other programs can be heard to stop for a
+moment. That is not known.
+
+**USB devices get no shorter than 7 ms.** Both USB devices offer 336 to 480 frames at 48 kHz (*measured*: asked from
+`IAudioClient3`). The category, raw mode and other programs make no difference, and the other formats that were tried
+are refused. Both use the driver of Windows itself for USB audio, `usbaudio2`. The 3 ms that `GetDevicePeriod` reports
+for them is for exclusive mode (*read*).
 
 The shortest period that any program asks for counts for every program on that device (*read*). So the period can get
 shorter than what we asked for at any moment, and longer again. `StreamInfo::period` is what Windows really uses. It is

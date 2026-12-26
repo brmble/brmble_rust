@@ -40,6 +40,7 @@ use crate::capture::CaptureIn;
 use crate::playback::PlaybackOut;
 use crate::wake::Wake;
 
+mod silence;
 mod stream;
 
 /// `RPC_S_SERVER_UNAVAILABLE`: the audio service went away during a call.

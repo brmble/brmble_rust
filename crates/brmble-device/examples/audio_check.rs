@@ -17,9 +17,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use brmble_device::{
-    Backend, CaptureReader, ClockRate, Connection, DeviceInfo, Direction, Period, PlaybackWriter,
-    Processing, Role, Selection, Stats, Status, Stream, StreamConfig, capture, playback,
-    raise_priority, system,
+    Backend, CaptureReader, ClockRate, Connection, DeviceInfo, Direction, Event, Period,
+    PlaybackWriter, Processing, Role, Selection, Stats, Status, Stream, StreamConfig, capture,
+    playback, raise_priority, system,
 };
 
 const HELP: &str = "\
@@ -36,6 +36,8 @@ audio_check: what does a real audio device do?
   --seconds N         how long, 1 to 600 (default 10)
   --default-period    do not ask for the shortest period
   --raw               ask for sound without effects of Windows and the driver
+  --work N            let the thread that makes the sound be busy for N
+                      microseconds each round, like an engine (default 0)
   --tone              play a very soft tone of 440 Hz (-50 dBFS). THIS CAN BE HEARD
 ";
 
@@ -48,6 +50,7 @@ struct Options {
     period: Period,
     processing: Processing,
     tone: bool,
+    work: Duration,
 }
 
 fn options() -> Result<Option<Options>, lexopt::Error> {
@@ -62,6 +65,7 @@ fn options() -> Result<Option<Options>, lexopt::Error> {
         period: Period::Shortest,
         processing: Processing::System,
         tone: false,
+        work: Duration::ZERO,
     };
     let mut parser = lexopt::Parser::from_env();
     while let Some(argument) = parser.next()? {
@@ -74,6 +78,7 @@ fn options() -> Result<Option<Options>, lexopt::Error> {
             Long("default-period") => options.period = Period::Default,
             Long("raw") => options.processing = Processing::Raw,
             Long("tone") => options.tone = true,
+            Long("work") => options.work = Duration::from_micros(parser.value()?.parse()?),
             Long("help") | Short('h') => return Ok(None),
             other => return Err(other.unexpected()),
         }
@@ -161,6 +166,8 @@ fn in_ms(duration: Duration) -> f64 {
 /// What a thread of the engine side measured.
 struct Measured {
     clock: Option<ClockRate>,
+    /// How much sound waits for a loudspeaker, at the end.
+    ready: Option<Duration>,
     converter: Duration,
     /// For a microphone from the first sample of a packet until we have it, for a loudspeaker from
     /// the moment that a sample is written until it is heard. In ms, sorted.
@@ -183,6 +190,7 @@ fn listen(mut reader: CaptureReader, backend: &dyn Backend, stop: &AtomicBool) -
     }
     Measured {
         clock: reader.clock(),
+        ready: None,
         converter: reader.converter_delay(),
         delays,
     }
@@ -193,6 +201,7 @@ fn play(
     backend: &dyn Backend,
     stop: &AtomicBool,
     tone: bool,
+    work: Duration,
 ) -> Measured {
     let _priority = raise_priority();
     let mut delays = Vec::with_capacity(1 << 20);
@@ -206,6 +215,10 @@ fn play(
         }
         writer.fill(|out| {
             out.fill(0.0);
+            let begin = Instant::now();
+            while begin.elapsed() < work {
+                std::hint::spin_loop();
+            }
             if tone {
                 for sample in out {
                     phase = (phase + 440.0 / 48_000.0).fract();
@@ -216,6 +229,7 @@ fn play(
     }
     Measured {
         clock: writer.clock(),
+        ready: Some(Duration::from_secs_f64(writer.level() as f64 / 48_000.0)),
         converter: writer.converter_delay(),
         delays,
     }
@@ -246,6 +260,15 @@ fn report(name: &str, status: &Status, stats: Stats, mut measured: Measured) {
     );
     println!("  system     {:.2} ms, says Windows", in_ms(info.latency));
     println!("  converter  {:.2} ms", in_ms(measured.converter));
+    if let Some(ready) = measured.ready {
+        println!(
+            "  ready      {:.2} ms before each round, slowest {:.2} ms, tight {} of {} rounds",
+            in_ms(ready),
+            in_ms(stats.slowest),
+            stats.tight,
+            stats.rounds
+        );
+    }
     println!("  raw        {}", info.raw);
     println!("  realtime   {}", info.realtime);
     measured.delays.sort_by(f64::total_cmp);
@@ -310,25 +333,35 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut parts = Vec::new();
     for device in chosen {
         if device.direction == Direction::Capture {
+            let asked = Instant::now();
             let (driver, reader) = capture(backend.clone(), config(device), move |event| {
                 println!(
                     "{:8.3} s capture   {event:?}",
                     begin.elapsed().as_secs_f64()
                 );
+                if matches!(event, Event::Started(_)) {
+                    let took = in_ms(asked.elapsed());
+                    println!("           capture   runs {took:.1} ms after it was asked for");
+                }
             });
             let (stream, backend, stop) = (driver.spawn()?, backend.clone(), stop.clone());
             let thread = thread::spawn(move || listen(reader, &*backend, &stop));
             parts.push(("capture", stream, thread));
         } else {
+            let asked = Instant::now();
             let (driver, writer) = playback(backend.clone(), config(device), move |event| {
                 println!(
                     "{:8.3} s playback  {event:?}",
                     begin.elapsed().as_secs_f64()
                 );
+                if matches!(event, Event::Started(_)) {
+                    let took = in_ms(asked.elapsed());
+                    println!("           playback  runs {took:.1} ms after it was asked for");
+                }
             });
             let (stream, backend, stop) = (driver.spawn()?, backend.clone(), stop.clone());
-            let tone = options.tone;
-            let thread = thread::spawn(move || play(writer, &*backend, &stop, tone));
+            let (tone, work) = (options.tone, options.work);
+            let thread = thread::spawn(move || play(writer, &*backend, &stop, tone, work));
             parts.push(("playback", stream, thread));
         }
     }
@@ -361,6 +394,7 @@ mod tests {
             period: Period::Shortest,
             processing: Processing::System,
             tone: false,
+            work: Duration::ZERO,
         }
     }
 
