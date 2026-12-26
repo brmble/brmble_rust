@@ -4,9 +4,9 @@ Microphone and loudspeaker for the engine: one interface, a backend for each pla
 tests. Part of milestone 4 in [docs/PLAN.md](../../docs/PLAN.md).
 
 **Status: the Windows backend has run on one PC, with one USB playback device and one USB microphone.** How much delay
-playback has there after a normal start is still open, see [below](#where-the-delay-is). Everything above the backend is
-tested on the imagined computer. Numbers below are marked *read* (documentation or source), *inferred* (follows from the design) or
-*measured*.
+playback has there after a normal start is still open, see [below](#where-the-delay-is). Everything above the backend
+is tested on the imagined computer. Numbers below are marked *read* (documentation or source), *inferred* (follows from
+the design) or *measured*.
 
 | Platform | Backend |
 |---|---|
@@ -85,12 +85,13 @@ for 1 ms each round (*measured*, 2026-12-26):
 the engine works with 480 frames. Our start changes that to 336, and it goes back some seconds after our end. So a user
 normally starts from 480, and the runs from 336 followed right after another run.
 
-- *Measured*, in recordings without our ring or threads: Windows held 14.97 ms at each call after two starts from 480,
-  and 13.95 ms after seven from 336. So the state at the start costs 1.0 ms, and that stays.
-- *Measured*: the run with 20.18 ms has 7.0 ms more than that explains, exactly one round. It is not in our buffers: each
-  of its 8,564 calls gave one whole round to an empty buffer. By its position Windows holds one round more.
-- *Not known*: whether one start in several does this with any version, or only the present one, and whether that sound is
-  really heard later or the position is off by a round.
+- *Measured*, in recordings without our ring or threads: Windows held 14.97 ms at each call after two starts from 480
+  (the state of the second one follows from the order of the runs), and 13.95 ms after seven from 336. So the state at
+  the start costs 1.0 ms, and that stays.
+- *Measured*: the run with 20.18 ms has 7.0 ms more than that explains, exactly one round. It is not in our buffers:
+  each of its 8,564 calls gave one whole round to an empty buffer. By its position Windows holds one round more.
+- *Not known*: whether one start in several does this with any version, or only the present one, and whether that sound
+  is really heard later or the position is off by a round.
 - A guess: the engine holds two rounds of 10 ms before the change, and that becomes two or three of 7 ms.
 
 In the last two runs not one frame was missing. The counter of the versions before that only saw 3.5 ms of silence or
