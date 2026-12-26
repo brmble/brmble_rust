@@ -24,23 +24,25 @@ def _table(head, rows):
 def _rate(t):
     if not t or not t["trials"]:
         return "-"
-    low, high = t["interval_95"]
-    each = f", {t['each'][0]}/{t['each'][1]} events" if t["each"][1] else ""
-    return f"{t['found']}/{t['trials']} ({low:.0%}-{high:.0%}){each}"
+    return f"{t['found']}/{t['trials']}" + (f" ({t['each'][0]}/{t['each'][1]} events)" if t["each"][1] else "")
 
 
-def fault_table(faults):
+ROLES = ("must be found", "must stay quiet", "reported only")
+
+
+def fault_table(rows, failed=()):
+    """One column per profile. A result that fails its gate is bold."""
     from .trials import CONTROLS, INFORMATION
 
-    by = {}
-    for t in faults:
-        by.setdefault(t["fault"], {})[t["where"]] = t
-    rows = []
+    profiles, by = list(dict.fromkeys(t["profile"] for t in rows)), {}
+    for t in rows:
+        by.setdefault(t["fault"], {})[t["profile"]] = t
+    out = []
     for name, w in by.items():
-        role = "must stay quiet" if name in CONTROLS else "reported only" if name in INFORMATION else "must be found"
-        rows.append((name, role, _rate(w.get("offline")), _rate(w.get("rig"))))
-    rows.sort(key=lambda r: ("must be found", "must stay quiet", "reported only").index(r[1]))
-    return _table(("Fault", "Role", "Offline, found (95% interval)", "In recordings"), rows)
+        role = ROLES[1] if name in CONTROLS else ROLES[2] if name in INFORMATION else ROLES[0]
+        bad = {p for p in profiles for word in ("found", "quiet") if f"{word}.{p}.{name}" in failed}
+        out.append((name, role, *(f"**{_rate(w.get(p))}**" if p in bad else _rate(w.get(p)) for p in profiles)))
+    return _table(("Fault", "Role", *profiles), sorted(out, key=lambda r: ROLES.index(r[1])))
 
 
 def selftest_md(r):
@@ -48,30 +50,46 @@ def selftest_md(r):
     parts = [
         f"# Self-test: {r['status']}",
         f"{len(r['gates']) - len(failed)} of {len(r['gates'])} gates passed in {r['seconds']:.0f} s. "
-        f"Recordings: {len(r['recordings'])}. Audio for false alarms: {r['false_alarms']['hours']} hours.",
+        f"Mode: {r['mode']}. Speech: {r['speakers']} speakers of the {r['split']} split. "
+        f"Recordings: {len(r['recordings'])}.",
     ]
     if failed:
         rows = [(g["id"], g["value"], g["limit"], f"`{g['repro'][0]}`" if g["repro"] else "") for g in failed]
         parts += ["## Failed gates", _table(("Gate", "Value", "Limit", "Repeat one case"), rows)]
-    parts += ["## Faults", fault_table(r["faults"])]
+    parts += [
+        "## Faults found, per profile",
+        fault_table(r["faults"], {g["id"] for g in failed}),
+        "A profile passes a row when at least 95% right is proven with 95% confidence, counted per speaker: with 64 "
+        "speakers that allows two misses in 128 trials. Mixes of talkers share speakers, so for them only the share "
+        "is judged.",
+    ]
+    ladder = r["clipping_ladder"]
+    if ladder["found_of"]:
+        head = [f"{low}-{high}" if high else f"{low} or more" for low, high in ladder["samples"]]
+        rows = [(p, *(f"{a}/{n}" if n else "-" for a, n in v)) for p, v in ladder["found_of"].items()]
+        parts += ["## Weakest clipping that is found, by samples cut in one word", _table(("Profile", *head), rows)]
     parts += ["## Not covered yet", "\n".join(f"- {k}: {v}." for k, v in r["not_covered"].items())]
-    parts += ["## False alarms on audio that is good by construction", false_alarm_table(r["false_alarms"])]
-    if r["clean_mumble"]:
-        kinds = list(next(iter(r["clean_mumble"].values()))["counts"])
-        rows = [(v, round(x["hours"], 2), *(x["counts"][k] for k in kinds)) for v, x in r["clean_mumble"].items()]
-        parts += ["The same counts in the untouched recordings of Mumble. These may be real:"]
-        parts += [_table(("Variant", "Hours", *kinds), rows)]
-    rows = [(f, v["visqol"], v["plcmos"]) for f, v in r["perceptual"].items()]
-    parts += ["## Perceptual scores, mean per fault", _table(("Fault", "ViSQOL", "PLCMOS"), rows)]
+    if r["clean"]:
+        kinds = list(next(iter(r["clean"].values()))["counts"])
+        rows = [(p, round(x["hours"], 2), *(x["counts"][k] for k in kinds)) for p, x in r["clean"].items()]
+        parts += ["## Events in audio without a fault", _table(("Profile", "Hours", *kinds), rows)]
+        parts += ["Those of a codec are false alarms. Those in recordings of Mumble may be real."]
+    if r["perceptual"]:
+        faults = list(next(iter(r["perceptual"].values())))
+        rows = [(p, *(f"{v[f]['visqol']} / {v[f]['plcmos']}" for f in faults)) for p, v in r["perceptual"].items()]
+        parts += ["## ViSQOL / PLCMOS, mean per fault", _table(("Profile", *faults), rows)]
+        parts += ["The scores for clipping are information: only the detector decides about it."]
     return "\n\n".join(parts) + "\n"
 
 
 def false_alarm_table(heard):
     rows = [
-        (k, v["count"], v["per_hour"], v["upper_95_per_hour"], v["allowed_in_one_hour"])
-        for k, v in heard["kinds"].items()
+        (c, k, v["count"], v["per_hour"], v["speakers_with_one"], v["upper_95_per_hour"], v["allowed_in_one_hour"])
+        for c, x in heard.items()
+        for k, v in x["kinds"].items()
     ]
-    return _table(("Detector", "Count", "Per hour", "Upper 95% limit", "Allowance per hour"), rows)
+    head = "Codec|Detector|Count|Per hour|Speakers with one|Upper 95% limit|Allowance per hour".split("|")
+    return _table(head, rows)
 
 
 def baseline_md(r):

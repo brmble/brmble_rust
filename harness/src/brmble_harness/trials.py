@@ -13,12 +13,14 @@ from . import analysis, detect, faults, material, opus
 from .signals import SR
 
 # Faults that must stay unnoticed. If one is found, the injector or a detector is wrong.
-CONTROLS = {"none", "stall_delay_recovers", "plc_procedure_only"}
+CONTROLS = {"none", "stall_delay_recovers", "plc_procedure_only", "talker_control"}
 # Reported only. Whether correct concealment is audible depends on the speech, so there is no right answer.
 # One swap in voiced speech can leave the wave as it was, when the pitch period fits into the packet.
 # The two weakest clippings of one word lie around the limit of what the detector can see. They show where it is.
 INFORMATION = {"plc_correct", "swapped_packets_once", "clipping_word_1db", "clipping_word_half_db"}
 TALKER_FAULTS = ("talker_missing", "packets_buffered_by_count")
+TALKERS = (*TALKER_FAULTS, "talker_control")
+VARIANTS = ("tuned", "default")  # of official Mumble, in the rig
 OFFLINE = {"codec-40k-10ms": (40000, 10), "codec-72k-10ms": (72000, 10), "codec-40k-20ms": (40000, 20)}
 
 
@@ -30,21 +32,18 @@ def rng_for(*key):
 # --- cases ---------------------------------------------------------------------------------------------
 
 
-def offline_case(split, seed, codec, seconds=20):
+def offline_case(split, speaker, piece, codec):
     rate, frame = OFFLINE[codec]
-    m = material.build(split, seconds, seed)
+    m = material.assemble(material.speaker_piece(split, speaker, piece))
     deg = opus.roundtrip(m.audio, rate, frame)
     lag = opus.lookahead(rate) / SR
     clips = [(c.start + lag, c.end + lag) for c in m.clips]
     return faults.Case(m.audio, deg, clips, None, rate, frame)
 
 
-CLIPS_PER_PART = 2
-
-
 def parts(run):
-    """How many separate pieces of about 20 s a recording holds, each with two clips and three chirps."""
-    return len(run["material"]["clips"]) // CLIPS_PER_PART
+    """How many separate pieces of about 14 s a recording holds, each with two clips and three chirps."""
+    return len(run["material"]["clips"]) // material.CLIPS_PER_PIECE
 
 
 def rig_case(folder, run, part=None):
@@ -61,13 +60,13 @@ def rig_case(folder, run, part=None):
         clips.append((c["start"] + shift, c["end"] + shift))
     frame = 10 if run["variant"].startswith("tuned") else 20
     if part is not None:
-        i = CLIPS_PER_PART * part
-        mine = run["material"]["clips"][i : i + CLIPS_PER_PART]
+        i, n = material.CLIPS_PER_PIECE * part, material.CLIPS_PER_PIECE
+        mine = run["material"]["clips"][i : i + n]
         first = max(0.0, mine[0]["start"] + offset - 0.7)  # from just before the chirp in front
         last = mine[-1]["end"] + offset + 0.9  # to after the closing chirp, with its delay
         cut = slice(int(first * SR), int(last * SR))
         ref, deg = ref[cut], deg[cut]
-        clips = [(s - first, e - first) for s, e in clips[i : i + CLIPS_PER_PART]]
+        clips = [(s - first, e - first) for s, e in clips[i : i + n]]
     return faults.Case(ref, deg, clips, None, frame_ms=frame, live=True)
 
 
@@ -225,8 +224,14 @@ def talker_trial(pairs, key, lim):
         control = (
             any(t["peak_ratio_db"] < lim["talker_peak_db"] for t in good) or _spread(good) > lim["talker_spread_ms"]
         )
-        out["control"] = {"found": control, "evidence": [t["peak_ratio_db"] for t in good] + [_spread(good)]}
+        out["talker_control"] = {"found": control, "evidence": [t["peak_ratio_db"] for t in good] + [_spread(good)]}
     return out
+
+
+def talker_rows(got, profile):
+    """The three verdicts about one mix, as rows like those of other faults."""
+    who = {"profile": profile, "unit": "/".join(map(str, got["key"])), "key": got["key"], "marks": []}
+    return [who | {"fault": name, **got[name]} for name in TALKERS]
 
 
 def _spread(talkers):

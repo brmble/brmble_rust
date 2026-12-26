@@ -1,228 +1,289 @@
 """Does the harness see what it must see, and stay quiet otherwise? docs/research/03, section 8.2, items 1 and 2.
 
-Offline audio and rig recordings come from the "evaluation" speakers, which no limit was made from.
+Every codec setting and every variant of Mumble is a profile, and every profile is judged on its own. The
+speakers of the "proof" split are used nowhere else. Each gives two pieces of speech to every profile.
 """
 
 import time
 
 import numpy as np
 
-from . import analysis, calibrate, faults, material, metrics, opus, stats, trials
+from . import analysis, calibrate, corpus, faults, metrics, opus, stats, trials
 from .config import limits
 from .pool import run_all
 
-# A fault that is found less often than this is not "found" (one-off misses are listed in the report).
+# A fault counts as found when at least this share is proven with 95% confidence, and seen (section 7.1).
 MIN_FOUND = 0.95
+MIN_TRIALS = 59  # so many trials without a miss prove 95%, when they are independent
 # ViSQOL and PLCMOS must drop by this much for the faults they revealed in the first trial (section 8.1).
 MIN_DROP = {"visqol": 0.1, "plcmos": 0.05}
-METRIC_FAULTS = ("bad_resampler", "clipping", "noise_minus_50dbfs")
-# A fault may find no suitable place in a recording. If that happens often, nothing was proven.
+METRIC_FAULTS = ("bad_resampler", "noise_minus_50dbfs")
+# Clipping is scored for information. Only the detector decides about it: owner decision of 2026-12-26.
+SCORED = (*METRIC_FAULTS, "clipping")
+# A fault may find no suitable place in a piece. If that happens often, nothing was proven.
 MAX_SKIPPED = 0.25
-MATERIAL_SEED = 100  # evaluation material of the self-test starts here; false-alarm material starts at 0
+PIECES = 2  # per speaker
 
 
-def _offline_trials(codec, seed, names):
+def profiles(with_rig):
+    return [*trials.OFFLINE, *(f"rig-{v}" for v in trials.VARIANTS)] if with_rig else list(trials.OFFLINE)
+
+
+def expected(with_rig):
+    """[(id, sort, profile, what)]: every gate of this mode. One without a result fails, so none can vanish."""
+    out = []
+    for p in profiles(with_rig):
+        for f in (*faults.FAULTS, *trials.TALKERS):
+            if f not in trials.INFORMATION:
+                out.append((f"{'quiet' if f in trials.CONTROLS else 'found'}.{p}.{f}", "fault", p, f))
+        if p in trials.OFFLINE:
+            out += [(f"false_alarms.{p}.{k}", "alarms", p, k) for k in calibrate.KINDS]
+        out += [(f"{m}.drops_for.{p}.{f}", "drop", p, (m, f)) for f in METRIC_FAULTS for m in MIN_DROP]
+    return out
+
+
+def cases(split, speakers=None):
+    """[(speaker, piece)]. Fewer speakers are for trying things out: they cannot prove enough to pass."""
+    return [(s, n) for n in range(PIECES) for s in corpus.speakers(split)[:speakers]]
+
+
+# --- jobs ----------------------------------------------------------------------------------------------
+
+
+def _offline_trials(split, codec, speaker, piece, names):
     lim = limits()
-    case = trials.offline_case("evaluation", MATERIAL_SEED + seed, codec)
-    base = analysis.analyse(case.ref, case.deg, lim["detectors"])[1]["events"]
-    return [
-        trials.fault_trial(case, n, (codec, seed), lim["detectors"], lim["ranges"][codec], base) | {"where": "offline"}
+    case = trials.offline_case(split, speaker, piece, codec)
+    m = analysis.analyse(case.ref, case.deg, lim["detectors"])[1]
+    who = {"profile": codec, "unit": speaker}
+    rows = [
+        who | trials.fault_trial(case, n, (codec, speaker, piece), lim["detectors"], lim["ranges"][codec], m["events"])
         for n in names
     ]
+    return rows, clean_row(codec, m)
 
 
-def _rig_trials(folder, run, repeat, names):
-    lim = limits()
-    case = trials.rig_case(folder, run, repeat % trials.parts(run))
-    base = analysis.analyse(case.ref, case.deg, lim["detectors"])[1]["events"]
-    kind = lim["ranges"][f"rig-{run['variant']}"]
-    key = (folder.parent.name, repeat)
-    return [trials.fault_trial(case, n, key, lim["detectors"], kind, base) | {"where": "rig"} for n in names]
+def _rig_trials(folder, run, part, names):
+    lim, profile = limits(), f"rig-{run['variant']}"
+    case = trials.rig_case(folder, run, part)
+    m = analysis.analyse(case.ref, case.deg, lim["detectors"])[1]
+    who = {"profile": profile, "unit": run["material"]["clips"][0]["speaker"]}
+    key = (folder.parent.name, part)
+    rows = [
+        who | trials.fault_trial(case, n, key, lim["detectors"], lim["ranges"][profile], m["events"]) for n in names
+    ]
+    return rows, clean_row(profile, m)
 
 
-def _offline_talkers(codec, seed):
-    cases = [trials.offline_case("evaluation", 5000 + 4 * seed + i, codec, 8) for i in range(4)]
-    return trials.talker_trial(trials.talker_pairs(cases), (codec, seed), limits()["detectors"]) | {"where": "offline"}
+def clean_row(profile, m):
+    """What the detectors say about audio without any fault."""
+    counts = m["counts"] | {"clip": m["clip_runs"]}
+    return {
+        "profile": profile,
+        "hours": m["seconds_judged"] / 3600,
+        "counts": counts,
+        "events": m["events"] + m["clip_all"],
+    }
+
+
+def _offline_talkers(split, codec, speakers, number):
+    mixed = [trials.offline_case(split, s, 0, codec) for s in speakers]
+    got = trials.talker_trial(trials.talker_pairs(mixed), (codec, "mix", number), limits()["detectors"])
+    return trials.talker_rows(got, codec)
 
 
 def _rig_talkers(group, key):
-    cases = [trials.rig_case(f, r) for f, r in group]
-    return trials.talker_trial(trials.talker_pairs(cases), key, limits()["detectors"]) | {"where": "rig"}
+    mixed = [trials.rig_case(f, r, 0) for f, r in group]
+    got = trials.talker_trial(trials.talker_pairs(mixed), key, limits()["detectors"])
+    return trials.talker_rows(got, f"rig-{key[0]}")
 
 
-def _metric_drop(seed):
-    """Both perceptual scores of one evaluation clip, clean and with the faults they must notice."""
-    m = material.build("evaluation", 8, MATERIAL_SEED + 500 + seed)
-    rate = 40000
-    deg = opus.roundtrip(m.audio, rate)
-    c = m.clips[0]
-    lag = 1000 * opus.lookahead(rate) / trials.SR
-    case = faults.Case(m.audio, deg, [(c.start, c.end)], None)
-    out = {}
-    for name in ("none", *METRIC_FAULTS):
-        case.rng = trials.rng_for("metric", name, seed)
+def _drops(profile, case, key):
+    """Both perceptual scores of the first clip, clean and with the faults they are asked about."""
+    a = analysis.detect.prepare(case.ref, case.deg)
+    s, e = case.clips[0]
+    lag = analysis.detect._delay_at(a.segs, s + 1)
+    out = {"profile": profile, "key": key}
+    for name in ("none", *SCORED):
+        case.rng = trials.rng_for("metric", name, *key)
         y, _ = faults.FAULTS[name](case)
-        out[name] = metrics.score_clip(*metrics.cut_clip(m.audio, y, c.start, c.end, lag))
+        out[name] = metrics.score_clip(*metrics.cut_clip(case.ref, y, s - lag / 1000, e - lag / 1000, lag))
     return out
 
 
-def _clean_counts(folder, run):
-    case = trials.rig_case(folder, run)
-    m = analysis.analyse(case.ref, case.deg, limits()["detectors"])[1]
-    return run["variant"], m["seconds_judged"] / 3600, m["counts"] | {"clip": m["clip_runs"]}
+def _offline_drops(split, codec, speaker):
+    return _drops(codec, trials.offline_case(split, speaker, 0, codec), (codec, speaker, 0))
 
 
-def clean_mumble(rows):
-    """Events per hour in the untouched recordings. They may be real, so no gate depends on them."""
-    out = {}
-    for variant, hours, counts in rows:
-        t = out.setdefault(variant, {"hours": 0.0, "counts": dict.fromkeys(calibrate.KINDS, 0)})
-        t["hours"] = round(t["hours"] + hours, 3)
-        for k in t["counts"]:
-            t["counts"][k] += counts[k]
-    return out
+def _rig_drops(folder, run):
+    return _drops(f"rig-{run['variant']}", trials.rig_case(folder, run, 0), (folder.parent.name, 0))
+
+
+# --- results ------------------------------------------------------------------------------------------
 
 
 def tabulate(results):
-    """{(where, fault): {found, trials, rate, interval, misses}}"""
+    """{(profile, fault): counts, what they prove, and the first misses}"""
     table = {}
     for r in results:
-        t = table.setdefault(
-            (r["where"], r["fault"]), {"found": 0, "trials": 0, "skipped": 0, "misses": [], "each": [0, 0]}
-        )
+        new = {"found": 0, "trials": 0, "skipped": 0, "units": {}, "each": [0, 0], "misses": []}
+        t = table.setdefault((r["profile"], r["fault"]), new)
         if "skipped" in r:
             t["skipped"] += 1
             continue
         t["trials"] += 1
-        t["found"] += r["found"]
+        t["found"] += bool(r["found"])
+        right = r["found"] != (r["fault"] in trials.CONTROLS)
+        hits, n = t["units"].get(r["unit"], (0, 0))
+        t["units"][r["unit"]] = (hits + right, n + 1)
         if isinstance(r["evidence"], dict) and "of" in r["evidence"]:
-            t["each"][0] += r["evidence"]["found"]
-            t["each"][1] += r["evidence"]["of"]
-        if r["found"] == (r["fault"] in trials.CONTROLS) and len(t["misses"]) < 5:
+            t["each"] = [t["each"][0] + r["evidence"]["found"], t["each"][1] + r["evidence"]["of"]]
+        if not right and len(t["misses"]) < 5:
             t["misses"].append({k: r[k] for k in ("key", "marks", "evidence")})
-    for t in table.values():
-        t["rate"] = round(t["found"] / t["trials"], 3) if t["trials"] else None
-        t["interval_95"] = [round(x, 3) for x in stats.share_interval(t["found"], t["trials"])]
+    for (_, fault), t in table.items():
+        units = list(t.pop("units").values())
+        t["speakers"] = len(units)
+        # Mixes share their speakers, so their trials are not independent and an interval would be wrong.
+        t["proven"] = None if fault in trials.TALKERS else round(stats.lower_limit(units), 4)
+        t["enough"] = t["trials"] >= MIN_TRIALS if fault in trials.TALKERS else stats.proven(units, MIN_FOUND)
+        right = sum(h for h, _ in units)
+        t["share_ok"] = stats.at_least(right, t["trials"], MIN_FOUND)
+        t["skipped_ok"] = stats.at_least(t["trials"], t["trials"] + t["skipped"], 1 - MAX_SKIPPED)
     return table
 
 
-def talker_rows(rows):
-    return [
-        {"where": r["where"], "fault": name, "key": r["key"], "marks": [], **r[kind]}
-        for r in rows
-        for name, kind in (*((n, n) for n in trials.TALKER_FAULTS), ("none", "control"))
-    ]
+def _missing(gate):
+    return gate | {"pass": False, "value": "no result", "limit": "a result"}
 
 
-def run(recordings=(), offline_seeds=4, rig_repeats=3, hours=0.5, workers=None):
-    """All gates of the self-test. `recordings` are (folder, run.json) pairs of evaluation recordings."""
-    start, lim = time.time(), limits()
+def _fault_gate(gate, t, fault, repro):
+    if not t or not t["trials"]:
+        return _missing(gate)
+    value = f"{t['found']}/{t['trials']}"
+    if t["proven"] is not None:
+        value += f", {t['proven']:.1%} right is proven"
+    if not t["skipped_ok"]:
+        value += f", {t['skipped']} more found no place"
+    return gate | {
+        "pass": bool(t["enough"] and t["share_ok"] and t["skipped_ok"]),
+        "value": value,
+        "limit": f"{MIN_FOUND:.0%}" + (f" of {MIN_TRIALS} or more" if t["proven"] is None else " proven"),
+        "evidence": t["misses"],
+        "repro": [repro(gate["profile"], fault, m["key"]) for m in t["misses"][:2] if fault in faults.FAULTS],
+    }
+
+
+def _alarm_gate(gate, heard, kind, frozen):
+    """The frozen limit is a rate per hour. This audio may use its share of it, exceeded by chance in 1%."""
+    from scipy.stats import poisson
+
+    if not heard:
+        return _missing(gate)
+    hours, count = sum(c["hours"] for c in heard), sum(c["counts"][kind] for c in heard)
+    allowed = int(poisson.ppf(0.99, frozen["kinds"][kind]["upper_95_per_hour"] * hours))
+    events = [e for c in heard for e in c["events"] if e["kind"] == kind]
+    return gate | {"pass": count <= allowed, "value": count, "limit": allowed, "hours": hours, "evidence": events[:5]}
+
+
+def _drop_gate(gate, scores, metric, fault):
+    if not scores:
+        return _missing(gate)
+    drop = float(np.mean([d["none"][metric] - d[fault][metric] for d in scores]))
+    return gate | {"pass": drop >= MIN_DROP[metric], "value": round(drop, 3), "limit": MIN_DROP[metric]}
+
+
+def gates(results, clean, drops, with_rig, repro=lambda *a: ""):
+    table, frozen, out = tabulate(results), limits()["false_alarms"], []
+    for name, sort, profile, what in expected(with_rig):
+        gate = {"id": name, "profile": profile, "evidence": [], "repro": []}
+        if sort == "fault":
+            out.append(_fault_gate(gate, table.get((profile, what)), what, repro))
+        elif sort == "alarms":
+            out.append(_alarm_gate(gate, [c for c in clean if c["profile"] == profile], what, frozen[profile]))
+        else:
+            out.append(_drop_gate(gate, [d for d in drops if d["profile"] == profile], *what))
+    return out
+
+
+def clean_table(rows):
+    """Events in audio without a fault. Those in recordings of Mumble may be real, so no gate uses them."""
+    out = {}
+    for r in rows:
+        t = out.setdefault(r["profile"], {"hours": 0.0, "counts": dict.fromkeys(calibrate.KINDS, 0)})
+        t["hours"] += r["hours"]
+        for k in t["counts"]:
+            t["counts"][k] += r["counts"][k]
+    return out
+
+
+CUT = ((1, 5), (6, 10), (11, 20), (21, 50), (51, None))
+
+
+def clipping_ladder(results):
+    """How often clipping of one word is found, by the number of samples that it cut."""
+    out = {}
+    for r in results:
+        if r["fault"].startswith("clipping_word") and "skipped" not in r:
+            n = r["marks"][0]["samples"]
+            i = next(i for i, (_, high) in enumerate(CUT) if high is None or n <= high)
+            row = out.setdefault(r["profile"], [[0, 0] for _ in CUT])[i]
+            row[0] += bool(r["found"])
+            row[1] += 1
+    return out
+
+
+def run(recordings=(), split="proof", speakers=None, workers=None):
+    """All gates. `recordings` are (folder, run.json) pairs; without them only the offline gates apply."""
+    start = time.time()
     versions = {"models": metrics.check_models(), "libopus": opus.version()}
     if opus.version() != opus.EXPECTED_VERSION:
         raise RuntimeError(f"{opus.version()} instead of {opus.EXPECTED_VERSION}")
     names = list(faults.FAULTS)
-    # Few faults per job keeps all processors busy until the end.
+    # Few faults per job keeps all processors busy until the end. The clean counts come with the first.
     parts = [names[i::4] for i in range(4)]
-    jobs = [(c, s, p) for s in range(offline_seeds) for c in trials.OFFLINE for p in parts]
-    results = [r for x in run_all(_offline_trials, jobs, workers, "offline faults") for r in x]
-    talk = run_all(_offline_talkers, [(c, s) for s in range(offline_seeds) for c in trials.OFFLINE], workers, "talkers")
+    todo, who = cases(split, speakers), corpus.speakers(split)[:speakers]
+    jobs = [(split, c, s, n, p) for s, n in todo for c in trials.OFFLINE for p in parts]
+    done = run_all(_offline_trials, jobs, workers, "offline faults")
+    mixes = [[who[(i + k) % len(who)] for k in range(4)] for i in range(len(who))] if len(who) >= 4 else []
+    talk = run_all(_offline_talkers, [(split, c, m, i) for i, m in enumerate(mixes) for c in trials.OFFLINE],
+                   workers, "talkers")  # fmt: skip
+    drops = run_all(_offline_drops, [(split, c, s) for s in who for c in trials.OFFLINE], workers, "perceptual scores")
     if recordings:
-        jobs = [(f, r, k, p) for f, r in recordings for k in range(rig_repeats) for p in parts]
-        results += [r for x in run_all(_rig_trials, jobs, workers, "faults in recordings") for r in x]
+        jobs = [(f, r, k, p) for f, r in recordings for k in range(trials.parts(r)) for p in parts]
+        done += run_all(_rig_trials, jobs, workers, "faults in recordings")
         talk += run_all(_rig_talkers, calibrate.talker_groups(recordings), workers, "talkers in recordings")
-    clean = run_all(_clean_counts, recordings, workers, "clean recordings") if recordings else []
-    results += talker_rows(talk)
-    table = tabulate(results)
-    heard = calibrate.false_alarms(lim["detectors"], hours, workers, first_seed=MATERIAL_SEED + 1000)
-    drops = run_all(_metric_drop, [(s,) for s in range(max(4, offline_seeds // 2))], workers, "perceptual scores")
+        drops += run_all(_rig_drops, recordings, workers, "perceptual scores of recordings")
+    results = [r for rows, _ in done for r in rows] + [r for rows in talk for r in rows]
+    clean = [c for i, (_, c) in enumerate(done) if i % len(parts) == 0]
     folder = recordings[0][0].parents[1] if recordings else None
-    gates = [*_fault_gates(table, folder), *_false_alarm_gates(heard, lim), *_metric_gates(drops)]
+
+    def repro(profile, fault, key):
+        where = f" --recordings {folder.as_posix()}" if profile.startswith("rig-") and folder else ""
+        return f"uv run harness trial {fault} {'/'.join(map(str, key))} --split {split}{where}"
+
+    judged = gates(results, clean, drops, bool(recordings), repro)
     return {
-        "status": "pass" if all(g["pass"] for g in gates) else "fail",
+        "status": "pass" if all(g["pass"] for g in judged) else "fail",
+        "mode": "offline and recordings" if recordings else "offline only",
+        "split": split,
+        "speakers": len(who),
         "seconds": round(time.time() - start, 1),
         "versions": versions,
         "recordings": [f.parent.name for f, _ in recordings],
-        "gates": gates,
-        "faults": [{"where": w, "fault": f, **t} for (w, f), t in table.items()],
+        "gates": judged,
+        "faults": [{"profile": p, "fault": f, **t} for (p, f), t in tabulate(results).items()],
         "not_covered": faults.NOT_COVERED,
-        "false_alarms": heard,
-        "clean_mumble": clean_mumble(clean),
+        "clean": clean_table(clean),
+        "clipping_ladder": {"samples": CUT, "found_of": clipping_ladder(results)},
         "perceptual": _metric_table(drops),
     }
 
 
-def _fault_gates(table, folder=None):
-    gates = []
-    for (where, name), t in table.items():
-        if name in trials.INFORMATION:
-            continue
-        skipped = t["skipped"] / (t["skipped"] + t["trials"])
-        if skipped > MAX_SKIPPED:
-            gates.append({"id": f"enough_trials.{where}.{name}", "pass": False, "value": round(skipped, 2),
-                          "limit": MAX_SKIPPED, "evidence": [], "repro": []})  # fmt: skip
-        if not t["trials"]:
-            continue
-        control = name in trials.CONTROLS
-        gates.append(
-            {
-                "id": f"{'quiet' if control else 'found'}.{where}.{name}",
-                "pass": t["rate"] <= 1 - MIN_FOUND if control else t["rate"] >= MIN_FOUND,
-                "value": t["rate"],
-                "limit": round(1 - MIN_FOUND, 2) if control else MIN_FOUND,
-                "trials": t["trials"],
-                "evidence": t["misses"],
-                "repro": [repro(where, name, m["key"], folder) for m in t["misses"][:2] if name in faults.FAULTS],
-            }
-        )
-    return gates
-
-
-def repro(where, name, key, folder=None):
-    """The command that repeats one case."""
-    command = f"uv run harness trial {where} {name} {' '.join(map(str, key))}"
-    return f"{command} --recordings {folder.as_posix()}" if where == "rig" and folder else command
-
-
-def _false_alarm_gates(heard, lim):
-    """The frozen allowance is per hour. A shorter check gets the share of the frozen upper rate it may use."""
-    from scipy.stats import poisson
-
-    gates = []
-    for kind, got in heard["kinds"].items():
-        frozen = lim["false_alarms"]["kinds"][kind]["upper_95_per_hour"]
-        allowed = int(poisson.ppf(0.99, frozen * heard["hours"]))
-        gates.append(
-            {
-                "id": f"false_alarms.{kind}",
-                "pass": got["count"] <= allowed,
-                "value": got["count"],
-                "limit": allowed,
-                "hours": heard["hours"],
-                "evidence": [e for e in heard["events"] if e["kind"] == kind][:5],
-                "repro": [],
-            }
-        )
-    return gates
-
-
 def _metric_table(drops):
-    return {f: {m: round(float(np.mean([d[f][m] for d in drops])), 3) for m in ("visqol", "plcmos")} for f in drops[0]}
-
-
-def _metric_gates(drops):
-    gates = []
-    for f in METRIC_FAULTS:
-        for m, need in MIN_DROP.items():
-            drop = float(np.mean([d["none"][m] - d[f][m] for d in drops]))
-            gates.append(
-                {
-                    "id": f"{m}.drops_for.{f}",
-                    "pass": drop >= need,
-                    "value": round(drop, 3),
-                    "limit": need,
-                    "clips": len(drops),
-                    "evidence": [],
-                    "repro": [],
-                }
-            )
-    return gates
+    """{profile: {fault: mean score}}"""
+    out = {}
+    for p in dict.fromkeys(d["profile"] for d in drops):
+        mine = [d for d in drops if d["profile"] == p]
+        out[p] = {
+            f: {m: round(float(np.mean([d[f][m] for d in mine])), 3) for m in MIN_DROP} for f in ("none", *SCORED)
+        }
+    return out

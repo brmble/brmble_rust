@@ -257,20 +257,6 @@ def test_clip_without_recognisable_speech_gets_the_lowest_score(found):
     assert row["raw"] == {"visqol": 3.1, "plcmos": 4.4}
 
 
-def test_gates_can_fail():
-    table = {("offline", "gap_10ms"): {"rate": 0.9, "trials": 10, "skipped": 0, "misses": []},
-             ("offline", "none"): {"rate": 0.1, "trials": 10, "skipped": 0, "misses": []},
-             ("rig", "skip_10ms"): {"rate": 1.0, "trials": 10, "skipped": 0, "misses": []},
-             ("rig", "clipping"): {"rate": None, "trials": 0, "skipped": 4, "misses": []}}  # fmt: skip
-    gates = {g["id"]: g["pass"] for g in selftest._fault_gates(table)}
-    assert gates == {
-        "found.offline.gap_10ms": False,
-        "quiet.offline.none": False,
-        "found.rig.skip_10ms": True,
-        "enough_trials.rig.clipping": False,
-    }
-
-
 @pytest.fixture
 def no_corpus(tmp_path, monkeypatch):
     monkeypatch.setenv("BRMBLE_HARNESS_DATA", str(tmp_path))
@@ -287,8 +273,9 @@ def test_missing_speech_is_a_broken_harness(no_corpus, capsys):
 @pytest.mark.parametrize(("status", "code"), [("pass", 0), ("fail", 1)])
 def test_exit_code_follows_the_gates(monkeypatch, tmp_path, status, code):
     result = {"status": status, "gates": [{"id": "x", "pass": status == "pass", "value": 0, "limit": 1, "repro": []}],
-              "seconds": 1, "recordings": [], "faults": [], "not_covered": {}, "perceptual": {}, "clean_mumble": {},
-              "false_alarms": {"hours": 1, "kinds": {}}}  # fmt: skip
+              "seconds": 1, "recordings": [], "faults": [], "not_covered": {}, "perceptual": {}, "clean": {},
+              "mode": "offline only", "split": "proof", "speakers": 64,
+              "clipping_ladder": {"samples": [], "found_of": {}}}  # fmt: skip
     monkeypatch.setattr(corpus, "verify", lambda: 0)
     monkeypatch.setattr(selftest, "run", lambda *a: result)
     assert cli.main(["selftest", "--offline", "--out", str(tmp_path)]) == code

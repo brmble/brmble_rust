@@ -292,9 +292,12 @@ def plan(variant, split, seeds, repeats=1, first_seed=0):
     return [(variant, split, first_seed + s, r) for s in range(seeds) for r in range(1, repeats + 1)]
 
 
-def speaker_plan(variant, split):
-    """One recording for every speaker, so that recordings are independent in speech as well."""
-    return [(variant, split, s, 1) for s in corpus.speakers(split)]
+PIECES = 2  # in one recording of one speaker
+
+
+def speaker_plan(variant, split, recordings=1):
+    """Recordings of one speaker each, all with other sentences. Their source is "speaker.number"."""
+    return [(variant, split, f"{s}.{n}", 1) for n in range(recordings) for s in corpus.speakers(split)]
 
 
 def interleave(*plans):
@@ -305,9 +308,12 @@ def interleave(*plans):
 
 
 def make_material(split, source, seconds):
-    """`source` is a seed for material with many speakers, or the name of one speaker."""
+    """`source` is a seed for material with many speakers, or a "speaker.number" of speaker_plan."""
     if isinstance(source, str):
-        return material.assemble(material.speaker_piece(split, source, 0))
+        speaker, number = source.split(".")
+        first = PIECES * int(number)
+        pieces = [material.speaker_piece(split, speaker, first + i) for i in range(PIECES)]
+        return material.assemble([group for piece in pieces for group in piece])
     return material.build(split, seconds, source)
 
 

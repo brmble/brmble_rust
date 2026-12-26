@@ -1,19 +1,43 @@
 """The statistics of docs/research/03, section 7.1."""
 
 import math
+from fractions import Fraction
 
 import numpy as np
-from scipy.stats import beta, chi2, poisson
+from scipy.stats import beta, chi2, poisson, t
 
 
-def share_interval(hits, trials, confidence=0.95):
-    """Exact (Clopper-Pearson) interval for a detection rate."""
-    if not trials:
-        return 0.0, 1.0
-    a = (1 - confidence) / 2
-    low = beta.ppf(a, hits, trials - hits + 1) if hits else 0.0
-    high = beta.ppf(1 - a, hits + 1, trials - hits) if hits < trials else 1.0
-    return float(low), float(high)
+def at_least(hits, trials, share):
+    """hits / trials >= share, without rounding."""
+    return trials > 0 and hits >= Fraction(str(round(share, 6))) * trials
+
+
+def lower_limit(units, confidence=0.95):
+    """One-sided lower limit of a detection rate, from (hits, trials) per independent unit: a speaker.
+
+    Trials within a unit are not independent. Without a miss nothing shows how much they have in common, so
+    then only the units count. With misses the spread between units gives the effective number of trials
+    (Korn and Graubard), and the limit is that of Clopper and Pearson. A miss never raises the limit.
+    """
+    units = [(h, n) for h, n in units if n]
+    m, hits, n = len(units), sum(h for h, _ in units), sum(n for _, n in units)
+    if not hits:
+        return 0.0
+    without_a_miss = (1 - confidence) ** (1 / m)
+    if hits == n:
+        return without_a_miss
+    if m < 2:
+        return 0.0
+    rate = hits / n
+    spread = m / (m - 1) * sum((h - rate * k) ** 2 for h, k in units) / n**2
+    independent = rate * (1 - rate) / (n - 1)
+    size = n * independent / spread * (t.ppf(0.975, n - 1) / t.ppf(0.975, m - 1)) ** 2 if spread else n
+    size = min(size, n)
+    return min(without_a_miss, float(beta.ppf(1 - confidence, rate * size, (1 - rate) * size + 1)))
+
+
+def proven(units, share=0.95):
+    return lower_limit(units) >= share
 
 
 def rate_upper(count, hours, confidence=0.95):
@@ -21,9 +45,24 @@ def rate_upper(count, hours, confidence=0.95):
     return float(chi2.ppf(confidence, 2 * (count + 1)) / 2 / hours)
 
 
-def allowance(count, hours):
+def grouped_rate_upper(counts, hours):
+    """(upper limit of the rate per hour, dispersion) from the events and hours of every speaker.
+
+    Events that come in clusters say less than their number. Their variance between speakers, relative to that of
+    independent events, shrinks both the count and the hours.
+    """
+    counts, hours = np.asarray(counts, float), np.asarray(hours, float)
+    total = counts.sum()
+    if not total or len(counts) < 2:
+        return rate_upper(total, hours.sum()), 1.0
+    want = total * hours / hours.sum()
+    dispersion = max(1.0, float(((counts - want) ** 2 / want).sum() / (len(counts) - 1)))
+    return rate_upper(total / dispersion, hours.sum() / dispersion), dispersion
+
+
+def allowance(count, hours, rate=None):
     """Smallest count that a one-hour run exceeds with a chance of at most 1% (section 7.2)."""
-    rate = rate_upper(count, hours)
+    rate = rate_upper(count, hours) if rate is None else rate
     n = 0
     while poisson.sf(n, rate) > 0.01:
         n += 1

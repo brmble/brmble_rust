@@ -1,4 +1,4 @@
-"""harness: fetch, selftest, record, report, analyse, trial, calibrate.
+"""harness: fetch, selftest, record, report, analyse, trial, calibrate, false-alarms.
 
 Exit codes: 0 pass, 1 a gate failed, 2 the harness itself is broken or its input is invalid.
 After a 2 there is no verdict about the audio at all.
@@ -29,19 +29,19 @@ def fetch(args):
 
 
 def selftest(args):
-    from . import corpus, report, rig
+    from . import corpus, report, rig, trials
     from . import selftest as test
 
     corpus.verify()
     out = Path(args.out) if args.out else _stamp("selftest")
     found = []
     if args.recordings:
-        found, _ = rig.session(args.recordings, "evaluation", args.workers)
+        found, _ = rig.session(args.recordings, args.split, args.workers)
     elif not args.offline:
-        plan = rig.plan("tuned", "evaluation", args.record, first_seed=900)
-        rig.record_plan(out / "recordings", plan)
-        found, _ = rig.session(out / "recordings", "evaluation", args.workers)
-    r = test.run(found, args.seeds, args.repeats, args.hours, args.workers)
+        plans = [rig.speaker_plan(v, args.split) for v in trials.VARIANTS]
+        rig.record_plan(out / "recordings", rig.interleave(*plans), parallel=args.parallel)
+        found, _ = rig.session(out / "recordings", args.split, args.workers)
+    r = test.run(found, args.split, args.speakers, args.workers)
     report.write(out, r, report.selftest_md(r))
     for g in r["gates"]:
         if not g["pass"]:
@@ -55,7 +55,10 @@ def record(args):
 
     corpus.verify()
     env = dict(e.partition("=")[::2] for e in args.env)
-    plans = [rig.plan(v, args.split, args.seeds, args.repeats, args.first_seed) for v in args.variant]
+    if args.per_speaker:
+        plans = [rig.speaker_plan(v, args.split, args.per_speaker) for v in args.variant]
+    else:
+        plans = [rig.plan(v, args.split, args.seeds, args.repeats, args.first_seed) for v in args.variant]
     out = args.out or _stamp("recordings")
     done = rig.record_plan(out, rig.interleave(*plans), args.seconds, args.parallel, netem=args.netem, env=env)
     print(f"{len(done)} valid recordings in {done[0].parents[1]}")
@@ -93,24 +96,27 @@ def analyse(args):
 
 
 def trial(args):
-    """Repeat one case of the self-test and keep its audio."""
+    """Repeat one case of the self-test and keep its audio. The key is the one in the report."""
     import soundfile as sf
 
     from . import faults, rig, trials
     from .analysis import analyse as run
     from .config import limits
-    from .selftest import MATERIAL_SEED
 
     lim = limits()
-    if args.where == "offline":
-        case, kind = trials.offline_case("evaluation", MATERIAL_SEED + args.number, args.case), args.case
+    name, *rest = args.key.split("/")
+    if name in trials.OFFLINE:
+        speaker, piece = rest[0], int(rest[1])
+        case, kind, key = trials.offline_case(args.split, speaker, piece, name), name, (name, speaker, piece)
     else:
         runs = {f.parent.name: (f, r) for f, r in rig.find_runs(args.recordings)}
-        folder, r = runs[args.case]
+        if name not in runs:
+            raise rig.RigError(f"no valid recording {name} in {args.recordings}")
+        folder, r = runs[name]
         rig.check_recording(folder, r)
-        case, kind = trials.rig_case(folder, r, args.number % trials.parts(r)), f"rig-{r['variant']}"
+        key = (name, int(rest[0]))
+        case, kind = trials.rig_case(folder, r, key[1]), f"rig-{r['variant']}"
     base = run(case.ref, case.deg, lim["detectors"])[1]["events"]
-    key = (args.case, args.number)
     got = trials.fault_trial(case, args.fault, key, lim["detectors"], lim["ranges"][kind], base)
     case.rng = trials.rng_for(args.fault, *key)
     y, marks = faults.FAULTS[args.fault](case, avoid=[e["at_s"] for e in base])
@@ -128,17 +134,34 @@ def trial(args):
 
 def calibrate(args):
     from . import calibrate as cal
+    from . import config, corpus, rig, trials
+
+    corpus.verify()
+    found, _ = rig.session(args.recordings, "calibration", args.workers)
+    if {r["variant"] for _, r in found} != set(trials.VARIANTS):
+        raise rig.RigError(f"calibration needs recordings of {trials.VARIANTS}")
+    new = json.loads(config.PATH.read_text()) | cal.calibrate(found, args.workers)
+    print(json.dumps({k: new[k] for k in ("detectors", "calibration")}, indent=1))
+    return _write_limits(args, new)
+
+
+def false_alarms(args):
+    """Limits come first and are then judged on other speakers: never the other way round."""
+    from . import calibrate as cal
     from . import config, corpus
 
     corpus.verify(false_alarms=True)
-    old = json.loads(config.PATH.read_text())
-    new = old | cal.calibrate(args.recordings, args.hours, args.workers)
-    print(json.dumps({k: new[k] for k in ("detectors", "calibration")}, indent=1))
-    # Limits come first and are then judged on other speakers: never the other way round.
-    new["false_alarms"] = cal.false_alarms(new["detectors"], args.false_alarm_hours, args.workers)
-    print(json.dumps(new["false_alarms"]["kinds"], indent=1))
+    new = json.loads(config.PATH.read_text())
+    new["false_alarms"] = cal.false_alarms(new["detectors"], args.workers)
+    print(json.dumps({c: v["kinds"] for c, v in new["false_alarms"].items()}, indent=1))
+    return _write_limits(args, new)
+
+
+def _write_limits(args, new):
+    from . import config
+
     if args.write:
-        config.PATH.write_text(json.dumps(new, indent=1) + "\n", newline="\n")
+        config.PATH.write_text(json.dumps(new, indent=1, default=float) + "\n", newline="\n")
         print(f"written: {config.PATH}. Freezing limits is an owner decision.")
     return PASS
 
@@ -156,22 +179,22 @@ def parser():
         return s
 
     s = add("fetch", fetch, "download the speech material, 800 MB once")
-    s.add_argument("--false-alarms", action="store_true", help="900 MB more, only needed for `calibrate`")
+    s.add_argument("--false-alarms", action="store_true", help="900 MB more, only needed for `false-alarms`")
     s.add_argument("--plc-archive", help="use a downloaded blind_set_reference.tar.gz")
 
     s = add("selftest", selftest, "prove that the harness finds every fault")
     how = s.add_mutually_exclusive_group()
-    how.add_argument("--offline", action="store_true", help="without the rig, about a minute")
-    how.add_argument("--recordings", help="use evaluation recordings that exist already")
-    s.add_argument("--record", type=int, default=4, help="fresh recordings to make, about 80 s each")
-    s.add_argument("--seeds", type=int, default=4, help="offline cases per codec setting")
-    s.add_argument("--repeats", type=int, default=3, help="trials per fault in each recording, each in another part")
-    s.add_argument("--hours", type=float, default=0.5, help="good audio for the false-alarm check")
+    how.add_argument("--offline", action="store_true", help="without the rig, so only the offline gates")
+    how.add_argument("--recordings", help="use recordings that exist already, one per speaker and variant")
+    s.add_argument("--split", choices=("calibration", "proof"), default="proof", help="calibration while developing")
+    s.add_argument("--speakers", type=int, help="use fewer. That is quicker, but too little to pass")
+    s.add_argument("--parallel", type=int, default=4, help="recordings at the same time")
     s.add_argument("--out")
 
     s = add("record", record, "record official Mumble in the rig, in real time")
     s.add_argument("--variant", nargs="+", default=["tuned"])
-    s.add_argument("--split", choices=("calibration", "evaluation"), default="evaluation")
+    s.add_argument("--split", choices=("calibration", "evaluation", "proof"), default="evaluation")
+    s.add_argument("--per-speaker", type=int, metavar="N", help="N recordings of every speaker, not mixed speech")
     s.add_argument("--seeds", type=int, default=10, help="different inputs per variant")
     s.add_argument("--repeats", type=int, default=2, help="runs per input")
     s.add_argument("--first-seed", type=int, default=0)
@@ -191,17 +214,17 @@ def parser():
     s.add_argument("--reference")
 
     s = add("trial", trial, "repeat one case of the self-test and keep its audio")
-    s.add_argument("where", choices=("offline", "rig"))
     s.add_argument("fault")
-    s.add_argument("case", help="codec setting, or the name of a recording")
-    s.add_argument("number", type=int)
-    s.add_argument("--recordings", default="out/baseline")
+    s.add_argument("key", help="codec/speaker/piece, or recording/part")
+    s.add_argument("--split", default="proof")
+    s.add_argument("--recordings", default="out/proof")
     s.add_argument("--out")
 
     s = add("calibrate", calibrate, "make new detector limits from calibration speakers")
     s.add_argument("recordings", help="folder with calibration recordings")
-    s.add_argument("--hours", type=float, default=3.0)
-    s.add_argument("--false-alarm-hours", type=float, default=10.0)
+    s.add_argument("--write", action="store_true")
+
+    s = add("false-alarms", false_alarms, "count false alarms of the present limits in ten hours of unused speech")
     s.add_argument("--write", action="store_true")
     return p
 
