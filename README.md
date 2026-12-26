@@ -12,3 +12,5 @@ There is no application code yet. This repository currently holds the research, 
 | [docs/research/02-audio-stack.md](docs/research/02-audio-stack.md) | How Mumble does audio, chosen crates, architecture |
 | [docs/research/03-automated-audio-testing.md](docs/research/03-automated-audio-testing.md) | How audio quality is measured without human listeners |
 | [spikes/audio-research](spikes/audio-research/README.md) | Throwaway scripts behind the research numbers |
+
+Licence: [Apache-2.0](LICENSE). Code and fonts taken from elsewhere keep their own licence notice.

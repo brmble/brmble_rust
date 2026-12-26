@@ -6,10 +6,11 @@ Marks: **[ran]** executed here, **[read]** read in the source, **[inferred]** re
 
 ## Summary
 
-- **It works without people.** Two unmodified official Mumble clients ran unattended in a container and gave repeatable numbers: median delay 116.5, 116.5 and 116.7 ms, ViSQOL 3.89, 3.90 and 3.89 over three runs. [ran]
+- **It works without people.** Two unmodified official Mumble clients ran unattended in a container and gave usable numbers. With default settings the median delay was 116.5-116.7 ms in five runs. Tuned Mumble is less stable: its median moves by 10 ms between runs: 56.5 or 66.5 ms at 40 kb/s, 52.5 or 62.5 ms at 72 kb/s. [ran] A reference is therefore a **distribution over many runs**, not one number.
 - **Quality scores alone are not enough.** In my fault test, ViSQOL, PLCMOS and DNSMOS did not notice 20 ms extra delay, 200 ppm drift, or (for DNSMOS) almost any fault. Direct signal measurements caught them. Both kinds are needed.
 - **"As good as Mumble" becomes a statistical A/B test**: same audio, same network trace, same analysis. We pass when the confidence interval excludes being worse by more than an agreed margin.
-- Compare against **two** Mumbles: default settings and low-latency settings. Beating only the default would be too easy.
+- The bar is Mumble **tuned for low latency** (decided by the owner). Default Mumble is measured too, as context.
+- Container delay is indicative. **The binding latency comparison runs on Windows.**
 
 ---
 
@@ -42,6 +43,7 @@ Sources: [ViSQOL v3 paper](https://ar5iv.labs.arxiv.org/html/2004.09584), [visqo
 | **Gate** | PLCMOS | Bad concealment | Delay, level, content above 8 kHz |
 | **Gate** | Word error rate, relative to Mumble | Lost words, swallowed starts of speech | Mild quality loss |
 | **Gate** | Signal measures (section 2) | Delay, drift, gaps, clipping, level, bandwidth | "Does it sound nice" |
+| **Gate**, per release of the codec path | Response and band energy at 48 kHz: VCTK speech for both clients, sweeps for Brmble alone | Lost treble, which every metric above misses | Subtle fullband damage |
 | Report only | ViSQOL audio mode, 48 kHz | Large fullband problems | Small ones |
 | With processing on | DNSMOS and AECMOS | Noise suppression, echo | Dropouts |
 
@@ -53,6 +55,7 @@ Rules for use:
 - Pin versions and model hashes. Never compare scores across versions.
 - Score clips of 5 to 10 seconds, each aligned on its own, so delay changes between sentences do not count as damage.
 - Never judge by the absolute score. Only paired differences count.
+- **Bring the active speech level to the same value before PLCMOS.** Turning clean speech down by 6 dB cost 0.05 PLCMOS, and by 12 dB 0.15, on 12 clips; ViSQOL moved at most 0.04. [ran, `spikes/audio-research/level.py`] Mumble's AGC is always on, so its level differs from ours. Report the level difference separately, and test at three input levels.
 
 ---
 
@@ -75,7 +78,7 @@ These carry the most weight, because they are exact and explain *what* is wrong.
 | Several speakers | 4, 8 and 16 synchronised talkers; clipping and per-talker error | Counts |
 | Start of speech | Level of the first 100 ms compared with the input | dB, ms lost |
 
-Tone tests such as sweeps must run with noise suppression and AGC off, because those remove tones.
+Tone tests such as sweeps must run with noise suppression and AGC off, because those remove tones. Mumble's AGC cannot be switched off, so these tests run on Brmble alone, against fixed limits.
 
 **Counters from our own engine**, on every run: underruns, late, lost, duplicate and reordered packets, concealed ms by type (PLC, FEC, DRED), stretched ms, jitter buffer level and target, callback time (p50, p99, maximum), allocations in the audio threads, clipped samples. Official Mumble offers no such counters, so comparisons use only the recorded audio.
 
@@ -99,6 +102,10 @@ Recommendation: A now, B before release, C only on demand.
 
 ### 3.2 How the container rig works [ran]
 
+**The reference clients are defined by files**, in `spikes/audio-research/rig/settings/`: `default`, `tuned` (output delay 1, 10 ms packets, noise suppression off, 40 kb/s), `tuned-ns-on` and `tuned-72k`. From 64 kb/s Mumble switches to Opus low-delay mode, which removes 4 ms of look-ahead, so the high-bitrate variant is an opponent too. After the baseline these files are frozen.
+
+**Version.** The rig installs from Debian unstable without a pin and gave 1.5.857. Milestone 0 pins it, preferably on 1.5.939, the version of the server image. The two versions have identical capture, output and WASAPI code, but conceal lost packets differently (02, section A.1), so loss results from 1.5.857 may not be used as the baseline.
+
 - One Debian container with two clients, one server, PulseAudio and a virtual display (Xvfb).
 - One stereo null sink is both sides of the call: **left is the talker's microphone, right is the listener's speaker**. Client A records left, client B plays into right. One recording of that sink is aligned to the sample, so delay needs no clock synchronisation.
 - `tc netem` works in this machine's WSL2 kernel. It applies to each hop, so loopback traffic passes it **twice**.
@@ -118,7 +125,7 @@ What is needed to start without any dialog, from `src/mumble/main.cpp` and my ru
 
 ### 3.3 Results so far
 
-One English speaker, about 40 s per run, ViSQOL speech mode with lattice. All on client 1.5.857, some while other work used the CPU.
+One English speaker, about 40 s per run, ViSQOL speech mode with lattice. All on client 1.5.857, some while other work used the CPU. "Tuned" is `settings/tuned.json`.
 
 | Condition | Delay median (range) ms | ViSQOL | Silent 10 ms frames |
 |---|---|---|---|
@@ -126,22 +133,36 @@ One English speaker, about 40 s per run, ViSQOL speech mode with lattice. All on
 | Default, run 2 | 116.5 (97-133) | 3.90 | 1 |
 | Default, run 3 | 116.7 (97-121) | 3.89 | 4 |
 | Noise suppression off | 116.5 (107-119) | 4.19 | 0 |
-| Low latency: output delay 1, 10 ms packets, NS off | 56.5 (56-67) | 4.17 | 0 |
+| Default, 2 more runs | 116.5, 116.5 | 3.89, 3.89 | 0, 3 |
+| **Tuned**, 6 runs with 3 s warm-up | 56.5 in five, 63.0 in one | 4.17-4.19, and 4.04 | 0-1, and 6 |
+| **Tuned**, warm-up 5.5 s and 7.3 s | 66.5, 66.5 | 4.19, 4.18 | 0, 0 |
+| Tuned at 72 kb/s, 3 runs | 52.5, 52.5, 62.5 | 4.41-4.44 | 0-1 |
+| Tuned with noise suppression on, 3 runs | 56.5 in all three | 3.90-3.94 | 1-3 |
 | 10 ms and 2.5% loss per hop, seed 1 | 136.5 (136-139) | 3.80 | 5 |
 | Same, seed 2 | 136.5 (136-141) | 3.74 | 2 |
 | 30 ± 10 ms jitter per hop | 206.5 (197-211) | 3.90 | 1 |
 | Burst loss, Gilbert-Elliott 2%/30% per hop | 136.5 (117-146) | 3.36 | 19 |
 
-These show that the method works. They are **not** the baseline yet: that needs version 1.5.939, more speakers and more seeds. The delay includes a few unknown milliseconds from PulseAudio.
+What this shows:
+
+- **Tuned Mumble moves in 10 ms steps**, within a run and between runs. The warm-up time does not explain it: 3.51 s and 3.50 s gave 62.5 and 52.5 ms, and 5.4 s and 6.2 s gave the lower value where 5.5 s and 7.3 s had given the higher one. The cause is unknown. A 5 ms difference cannot be judged from one run.
+- **The strongest opponent is tuned Mumble at 72 kb/s:** 4 ms faster in the lower state (52.5 ms) and clearly better on ViSQOL (4.41-4.44 against 4.17-4.19). It uses more bandwidth, so it is the bar for latency, and for quality only when Brmble gets the same bandwidth.
+- Noise suppression costs quality on this clean recording and no delay.
+- One clean tuned run was worse on everything: delay up to 101 ms, six silent frames, ViSQOL 0.14 lower. The PC was busy with other work, so its cause is unknown. A real-time rig needs a quiet machine and a rule for such runs (section 7).
+- **PulseAudio's share depends on what the client asks for.** The path without Mumble measured about 7 ms when asked for 1 ms and about 20 ms when asked for 20 ms, from only 1-3 chirps. [ran, thin] Log the buffer request of both clients.
+
+These are **not** the baseline yet: that needs the pinned version, more speakers and more runs.
 
 ### 3.4 Fair comparison rules
 
-1. Two references: **Mumble default** and **Mumble tuned**.
-2. Same bitrate and packet size in at least one comparison, so we do not win by using more bandwidth.
-3. Processing off on both sides, and separately each client's defaults.
+1. The bar is **tuned Mumble**, in the best of its frozen variants per measure. Default Mumble is reported as context.
+2. **Equal total bandwidth on every quality gate**, headers and FEC included, so we do not win by using more.
+3. **There is no "processing off" comparison with Mumble**: its AGC and dereverberation are always on (`AudioInput.cpp:752-765`). [read] Against tuned Mumble, Brmble runs with its own processing off, and the speech level is made equal before scoring. Tests that need processing off, such as gain, response and sweeps, run on Brmble alone. Each client's processing is compared separately in milestone 6 (section 7.5).
 4. Test all four pairs: Mumble→Mumble, Mumble→Brmble, Brmble→Mumble, Brmble→Brmble. FEC and DRED can only help in the last one.
 5. For delay inside the container, Brmble must also play through PulseAudio there. That needs a small development-only Linux device backend (`cpal` can serve). A headless peer with a virtual device is fine for quality, but not for a delay comparison.
 6. Interleave the runs (A, B, A, B), so machine load affects both equally.
+7. Start every run fresh, with random timing, for both clients. That samples the 10 ms steps instead of hiding them.
+8. **Windows decides on latency.** Tuned Mumble is measured there in milestone 1, through the same virtual cable that Brmble will use. Container delay only warns.
 
 ---
 
@@ -159,11 +180,11 @@ These show that the method works. They are **not** the baseline yet: that needs 
 
 | Tool | Use |
 |---|---|
-| **Our own UDP proxy** (recommended) | Listens on TCP and UDP. Applies a trace by *packet number*, so packet 517 is lost in every run and for both clients. Can block UDP, change address, reorder and duplicate. It cannot read the encrypted packets and does not need to |
+| **Our own UDP proxy** (recommended) | Listens on TCP and UDP. Applies a trace by **time since the start of the audio**, which the harness signals. Can block UDP, change its source port towards the server as a router does, reorder and duplicate. It cannot read the encrypted packets and does not need to |
 | `tc netem` in the container | Quick checks. A seed does not give the same losses when timing differs |
 | `clumsy` on Windows | Manual checks only. Needs administrator rights and a driver |
 
-Offline (L1) and live (L2) use the same trace files.
+**Why time and not packet number:** a 10 ms client sends twice as many packets as a 20 ms client, and pings count too. By number, the same trace would hit different speech. A trace is a list of periods with loss and delay in milliseconds, plus a seed. The same bad moments then hit the same words for both clients; within a period, the exact packets still differ slightly. Offline (L1) and live (L2) use the same trace files.
 
 ### L3 without buying hardware
 
@@ -192,9 +213,11 @@ L0, L1 and nearly all of L2 carry over unchanged, because they test the portable
 | N7 | Mobile jitter | Six delay and error profiles, 7500 packets each, 0 to 5.9% loss | [3GPP TS 26.114](https://www.etsi.org/deliver/etsi_ts/126100_126199/126114/16.07.00_60/ts_126114v160700p.pdf), table 8.1, attached files |
 | N8 | Reorder and duplicate | 2% reordered by 1-3 packets, 1% duplicated | [proposal] |
 | N9 | Delay step | 20 to 80 to 20 ms | [proposal] |
-| N10 | No UDP | UDP blocked, then restored | Mumble's TCP fallback |
+| N10 | No UDP | Blocked from the start; and blocked during a call, then restored on the same port | [proposal] |
 | N11 | Clock drift | ±50, ±100, ±200 ppm | [proposal] |
-| N12 | Network change | 2 s outage, then a new source address | [proposal], also for mobile |
+| N12 | Network change | New source port during a call; and a 2 s outage followed by a new source address | [proposal], also for mobile |
+
+N10 and N12 are function tests for the rules in 01, section 3.4, items 6 and 7: voice continues through TCP, and UDP returns after at most one reconnect. Mumble is no reference there, because it does not fall back once UDP has worked in a connection (`ServerHandler.cpp:659`). [read]
 
 About the Teams traces: I downloaded the 2022 blind set, 194 MB. It holds 966 traces with 20 ms per entry. Median loss is 11% and median longest burst 110 ms. [ran] The set was deliberately balanced over loss levels, so it is **harder than normal use** and contains **no jitter**. The repository is MIT; no separate data licence is stated.
 
@@ -226,38 +249,111 @@ Also record our own traces: a small probe that sends numbered packets every 10 m
 ### 7.1 Method
 
 - The unit is a **pair**: the same clip and the same trace through Mumble and through Brmble. We analyse the difference.
-- **Non-inferior** means: the lower end of the 95% bootstrap interval of the mean difference is above minus the margin. **Better** means it is above zero.
-- Resample by clip *and* by trace seed, because clips that share a trace are not independent.
-- All gates must pass. Report each profile separately; never average them together.
+- **Non-inferior** means: the lower end of the 95% bootstrap interval of the mean difference is above minus the margin. **Better by at least x** means two things: the mean difference itself is at least x, and the lower end of its interval is above zero. For delay and counts, where lower is better, the signs are reversed.
+- Resample by speaker, trace and run together. Clips that share one of these are not independent.
+- Report each profile separately; never average them together.
+- Gates are split. **Blocking gates** decide pass or fail; everything else is reported. Fewer blocking gates means fewer false alarms.
 
-**Sample size.** In my trial the paired standard deviation was 0.39-0.59. For a margin of 0.1 with 90% power that gives about **130-300 pairs per profile**. [ran] For live tests, start with 60 pairs nightly and 300 before a release. L1 has no such limit.
+**Sample size.** `n = ((z_interval + z_power) × sd / margin)²`, for an engine that is exactly equal to Mumble, a margin of 0.10 and a two-sided 95% interval:
+
+| Chance that an equal engine passes one gate | n at sd 0.39 | n at sd 0.59 |
+|---|---|---|
+| 90% | 160 | 366 |
+| 99% | 280 | 640 |
+| 99.84%, so at least 95% over the 32 gates of section 7.3 | 368 | 841 |
+
+- All gates must pass, so power per gate matters. At 90% per gate, an equal engine would pass all 32 gates only 3% of the time if they were independent, and at most 90% if they moved together. The last row holds for any correlation.
+- The sd of 0.39-0.59 comes from FEC with deep PLC and speech enhancement against plain PLC, offline, at 11-28% loss. It is a placeholder. Between seven identical tuned runs on a clean link it was 0.17 per clip. Milestone 1 measures the real value from Mumble against Mumble per profile, and n follows from that.
+- These n assume independent pairs and a normally distributed mean. Shared speakers, traces and runs raise the number.
+- **"Better" gates** need an engine that really is better. With n from the last row, a true gain of 0.20 passes in 99% of cases, and a true gain of exactly 0.15 in half of them.
+- **Delay** is counted in runs, not pairs. If half of the runs sit 10 ms higher, as tuned Mumble does, the standard deviation is 5 ms, and the last row asks for 49 runs per client for a tolerance of 5 ms. Twenty runs are enough to measure the spread, not to decide.
+- **Mumble against itself** needs its own size, see section 8.2.
+- All these numbers come from `spikes/audio-research/samplesize.py`.
+
+**Reruns.** Decided before the run, equal for both clients: a run is invalid only for a cause outside the client, namely the PC load above a limit, a failed recording or a clock error in the harness. An invalid run is repeated for both clients, **at most 3 times per cell and for at most 10% of all runs in a session** [proposal]. Beyond that the session stops with exit code 2, broken harness. A bad result is never a reason to repeat. Report the number of invalid runs.
 
 ### 7.2 Proposed thresholds
 
-Compared with the **better** of Mumble default and tuned, unless stated.
+Compared with **tuned** Mumble, unless stated. "Blocking" gates decide; the others report until milestone 1 shows they are stable. Section 7.3 says for which profiles and client pairs a gate blocks, section 7.4 from which milestone.
 
 | Measure | Pass | Origin |
 |---|---|---|
-| Delay, N0-N1, container rig | Median no more than 5 ms above *tuned* Mumble and at least 40 ms below *default* | [proposal] |
-| Delay, Windows device path, no network | Median ≤ 60 ms, p95 ≤ 75 ms | [proposal] |
-| Delay under jitter (N2, N7) | Median no higher than Mumble, at equal or better quality | [proposal] |
-| ViSQOL and PLCMOS, every profile | Non-inferior, margin **0.10** | [proposal] |
-| PLCMOS, N4-N6, Brmble to Brmble | **Better** by at least 0.15 | [proposal], trial showed +0.36 to +0.43 |
-| Word error rate | No more than 1 percentage point above Mumble | [proposal] |
+| **Delay on Windows, N1** (blocking) | Upper end of the 95% interval of (Brmble − tuned Mumble) for the run medians at most +5 ms; random starts, number of runs from 7.1 | [proposal], tolerance is an owner decision |
+| **Delay on Windows under jitter, N2** (blocking) | The same +5 ms, for the median **and** the 95th percentile of each run | [proposal], owner decision |
+| **Delay on Windows under burst loss, N4** (blocking) | The same rule with at most +15 ms. The extra 10 ms is one packet that FEC has to wait for (02, section B.2); it is only allowed if the PLCMOS gain on N4 is reached | [proposal], owner decision |
+| Delay on Windows without network, absolute | Median ≤ 60 ms, p95 ≤ 75 ms | [proposal], provisional until tuned Mumble is measured on Windows |
+| Delay in the container rig | Report the same interval | Indicative only |
+| Delay under N3, N5, N6 and N7 | Report the same interval | Indicative only |
+| **ViSQOL and PLCMOS**, cells of 7.3 (blocking) | Non-inferior, margin **0.10** | [proposal] |
+| PLCMOS, N4-N6, Brmble to Brmble (blocking) | **Better by at least 0.15** as defined in 7.1: the mean difference, not the lower end of the interval, must reach 0.15. A mean of 0.18 with interval [0.04, 0.32] passes | [proposal]. The trial showed +0.24 to +0.28 for FEC with deep PLC, with 20 ms packets and no jitter (02, section A.5) |
+| Word error rate, N1 and N4 | No more than 1 percentage point above Mumble. Reported | [proposal] |
+| **Events per minute**: gaps, discontinuities and delay jumps together, cells of 7.3 (blocking) | Upper end of the 95% interval of (Brmble − Mumble) at most 0.5 per minute, or 10% of Mumble's rate if that is more. The three kinds are also reported apart | [proposal] |
+| Dropouts, one hour on N0 and one on N1 (blocking) | Our own counters for underruns and concealed audio are **0**, and the detector reports no more than its frozen allowance (below) | [proposal] |
 | Concealment caused by jitter, N7 | **Below 1%** of active frames per profile | 3GPP TS 26.114, 8.2.3.2.3 |
 | Jitter buffer delay, N7 | At least 90% of frames within the reference curve + 60 ms | 3GPP TS 26.114, 8.2.3.2.2 |
-| Dropouts, N0-N1, one hour | **0** | [proposal] |
-| Underruns on Windows, one hour, 80% CPU load | 0 at normal, at most 1 with load | [proposal] |
-| Drift, ±200 ppm, one hour | Delay stays within ±10 ms, no dropouts | [proposal] |
-| Clipping | 0 added samples for one talker at -3 dBFS peak | [proposal] |
-| Gain, processing off | ±0.5 dB | [proposal] |
-| Response, processing off, 64 kb/s | ±1 dB, 100 Hz to 12 kHz | [proposal] |
-| Allocations in audio threads | 0 | [proposal] |
-| Callback time | p99.9 below 50% of the period | [proposal] |
+| Recovery after a 200 ms stall, and after the delay step of N9 (blocking) | Delay back within 10 ms of normal in 5 s | [proposal] |
+| Underruns on Windows, one hour, 80% CPU load (blocking) | 0 at normal, at most 1 with load | [proposal] |
+| Drift, N11 up to ±200 ppm, one hour (blocking) | Delay stays within ±10 ms, no dropouts | [proposal] |
+| Clipping (blocking) | 0 clipped samples added, for one talker at -3 dBFS peak and, once the limiter exists, for 8 such talkers at once | [proposal] |
+| Gain, processing off, Brmble alone (blocking) | ±0.5 dB | [proposal] |
+| Response at 48 kHz, processing off, 64 kb/s, Brmble alone (blocking) | ±1 dB, 100 Hz to 12 kHz | [proposal] |
+| Allocations in audio threads (blocking) | 0 | [proposal] |
+| Render callback and playout round, 10 talkers losing the same packet (blocking) | p99.9 below 50% of the period | [proposal] |
+
+Average scores hide rare faults: one 10 ms gap per clip costs only 0.02 ViSQOL and 0.09 PLCMOS (section 8.1) and would pass. That is why events are counted and block on their own.
+
+**Allowance for the dropout detector.** Recordings of Mumble may contain real dropouts, so they cannot show how often the detector is wrong. Calibrate on audio that is good by construction: at least 10 hours of the test material, encoded and decoded offline without loss. Every detection there is false. Take the upper 95% limit of that rate; the allowance is the smallest count that a one-hour run exceeds with a chance of at most 1%. Example: no false alarm in 10 hours gives at most 0.30 per hour and an allowance of 2. The allowance is frozen with the other thresholds. It never excuses a real fault, because the engine's own counters must be zero as well.
 
 For context, [ITU-T G.114](https://www.itu.int/rec/T-REC-G.114/en) sets 400 ms one way as a planning limit; earlier versions called delays under 150 ms unproblematic for most uses. The network needs its share of that, so every client millisecond counts.
 
-After the first complete baseline: check the spread between identical Mumble runs (A against A). The margin must be larger than that spread. Then **freeze** the numbers in a file under version control. Changing a threshold is a decision for the owner, never for the coding agent.
+After the first complete baseline: check the spread between identical Mumble runs (A against A). The margin must be larger than the uncertainty that this spread leaves in the mean. Then **freeze** the numbers in a file under version control. Changing a threshold is a decision for the owner, never for the coding agent.
+
+### 7.3 Which cells block
+
+All cells are a [proposal], frozen with the thresholds. "M" is official Mumble, "B" is Brmble, and the first letter is the sender. The reference is always M→M on the same profile at the same total bandwidth: M→B tests our receiver, B→M our sender.
+
+| Profile | ViSQOL | PLCMOS | Events per minute | Delay on Windows, B→B |
+|---|---|---|---|---|
+| N1 good wired | B→B, M→B, B→M | - | B→B, M→B, B→M | Median |
+| N2 home Wi-Fi | B→B, M→B | B→B, M→B | B→B, M→B | Median, p95 |
+| N3 random loss, 5% only | Report | B→B, M→B | B→B, M→B | Report |
+| N4 burst loss | Report | **B→B better by 0.15**; M→B, B→M | B→B, M→B, B→M | Median, p95 (+15 ms) |
+| N5 real, short bursts | Report | **B→B better by 0.15**; M→B | B→B, M→B | Report |
+| N6 real, long bursts | Report | **B→B better by 0.15**; M→B | B→B, M→B | Report |
+
+- That makes **32 non-inferiority gates** (5 ViSQOL, 8 PLCMOS, 14 events, 5 delay) and 3 "better" gates.
+- ViSQOL only reports under loss, because it penalises generated concealment.
+- The other blocking rows of 7.2 have absolute limits and need no comparison with Mumble; they use N0, N1, N9 and N11. N10 and N12 are function tests. N3 at 2% and 10%, N7 and N8 report.
+- A failed cell is a failed session. A gain in one cell never makes up for a loss in another.
+
+### 7.4 Which gates apply when
+
+A milestone is judged only on what it has built. From then on its gates stay active.
+
+| Milestone | Gates that must pass | Engine mutations that must be caught |
+|---|---|---|
+| 0 | Self-test items 1 and 2 (section 8.2) | None, there is no engine yet |
+| 1 | Self-test item 3, Mumble against Mumble | None |
+| 2 | Units, and the connection checklist including N10 and N12 | None |
+| 3 | Drift, recovery, dropout counters, gain, response, clipping for one talker, allocations and time budget in the simulator. The cells of 7.3 with the headless client, except delay; N4-N6 only as non-inferior | Buffer margin 0, concealment off, drift correction off, resampler replaced |
+| 4 | Delay on N1 and N2; dropouts and underruns in one hour on the Windows device path | The same |
+| 5 | The three "better" cells; delay on N4; clipping with 8 talkers at once | Also FEC off (seen on N4) and limiter removed (seen with 8 loud talkers) |
+| 6 | Section 7.5 | Also noise suppression off and echo cancellation off |
+| 7 | Everything, on Windows, at full sample size | All |
+
+### 7.5 Noise, echo and level (milestone 6)
+
+All numbers are a [proposal]. Both clients run with their processing on; Mumble with its defaults, including echo cancellation, which needs its own settings file because the rig switches it off now. The harness mixes the signals into the virtual microphone. For echo it feeds each client's own output back through a room response.
+
+| Condition | Material | Blocking measure, against Mumble |
+|---|---|---|
+| Clean speech | The normal speech set | ViSQOL non-inferior, margin 0.10 |
+| Noise | Speech with fan, keyboard and babble noise at 5 and 15 dB | DNSMOS overall **and** speech quality non-inferior, margin 0.10 each; word error rate at most 1 percentage point higher |
+| Echo, only the far end talks | Three room responses, delay 20, 80 and 200 ms | AECMOS echo score non-inferior, margin 0.10 |
+| Double talk | The same rooms, both ends talk | AECMOS echo score **and** degradation score non-inferior, margin 0.10 each |
+| Level | Speech at -40, -26 and -12 dBFS | Spread of the output level over the three inputs at most 1 dB more than Mumble; 0 clipped samples; noise in pauses at most 1 dB louder |
+
+**Decision:** milestone 6 is done when every row passes. Better noise suppression does not make up for more echo or damaged speech. Sample sizes follow section 7.1, with the spread measured from Mumble against Mumble under the same conditions and the number of gates in this table. AECMOS and DNSMOS have not been tried on the rig, so their spread is unknown, and the margins may change before they are frozen.
 
 ---
 
@@ -289,15 +385,33 @@ Lessons:
 - Delay, drift and level are invisible to the quality scores.
 - The gap detector needs a better version: it reported 4.7 where 5 gaps of two frames each should give up to 10, because some fell in weak passages.
 - The clean delay of 6.5 ms equals the known Opus look-ahead, so the delay method is accurate.
+- **This was offline**, with an exact reference. In the live rig tuned Mumble itself shows 10 ms steps, and four of eight clean runs contained one frame counted as a dropout and one contained six. A 20 ms delay and a single gap must be shown to stand out there too.
 
 ### 8.2 Required self-test
 
-Runs before every full session. The session is invalid if one of these is missed:
+Items 1, 2, 4 and 5 run before every full session, as far as the parts exist (section 7.4). The session is invalid if one of these fails:
 
-1. All faults in the table, plus: swapped packets, FEC switched off, frozen jitter buffer, one speaker missing, first 60 ms of speech lost.
-2. **A against A**: two identical runs must report "no difference".
-3. **Known better and worse**: 64 kb/s must beat 24 kb/s on a clean link, and deep PLC must beat plain PLC.
-4. **Mutations in the engine** (margin set to 0, resampler replaced, limiter removed): at least one gate must fail per mutation.
+1. **Every fault is found**, offline and injected into rig recordings:
+   - all faults in the table above;
+   - swapped packets, one speaker missing, first 60 ms of speech lost;
+   - from the defects in document 01: delay that stays high after a stall (D2), odd callback sizes that insert silence (D5), concealment that is not continuous (D6), speech lost when push-to-talk is pressed again (D7) or at its start (D13), a mix of 10, 20, 40 and 60 ms senders (D15), clock drift (D11).
+   D6 needs a discontinuity detector, and D7 and D13 need a rig that switches transmission on and off. Neither exists yet.
+2. **False alarms are known**, measured on audio that is good by construction (section 7.2). Counts on clean Mumble recordings are reported beside it, because those may contain real faults.
+3. **A against A**: two sets of identical Mumble runs must pass the *non-inferiority* gates in both directions. Do not test for "no difference": by design that fails one time in twenty per measure. With one client pair there are 18 gates (7 quality, 6 events, 5 delay). To let a sound harness pass all of them in both directions at least 95% of the time, the quality gates need **373 pairs at sd 0.39 and 854 at sd 0.59**, slightly more than a release run; same assumptions as in 7.1. This is done when the baseline is made and after every change to the harness, the reference or a metric, not before every session.
+4. **Known better and worse**: 64 kb/s must beat 24 kb/s on a clean link, and FEC must beat plain PLC under burst loss.
+5. **Mutations in the engine**: at least one gate must fail per mutation. A mutation counts only from the milestone that builds the part, with a signal that uses it (section 7.4).
+
+### 8.3 Smallest useful first version
+
+Milestone 0 builds only this:
+
+- an analysis library: chirp and sliding delay, gaps, discontinuities, delay jumps, clipping, gain, band energy, and level-corrected ViSQOL and PLCMOS;
+- a fault injector for offline files and rig recordings;
+- the container rig, pinned, with the frozen settings files;
+- the UDP proxy with time-based traces for N0, N3, N4 and a jitter profile;
+- a report over repeated runs, Mumble against Mumble.
+
+**Later:** the engine simulator (milestone 3), Windows devices (milestone 1 for Mumble, 4 for Brmble), N10 and N12 (blocking UDP and changing the port are added to the proxy in milestone 2), N7, 16 talkers, DNSMOS and AECMOS (milestone 6), Dutch, the hidden test set, and L4.
 
 ---
 
@@ -308,12 +422,13 @@ One command, three sizes. [proposal]
 ```text
 cargo xtask audio --quick      # L0 + L1, every edit
 cargo xtask audio --full       # adds L2 with cached Mumble results
-cargo xtask audio --release    # adds L3, 300 pairs, fresh Mumble runs
+cargo xtask audio --release    # adds L3, full sample size, fresh Mumble runs
 ```
 
 - Exit code 0 is a pass, 1 a failed gate, 2 a broken or invalid harness. The agent must not "fix" the engine after a 2.
 - Results go to `target/audio/<run>/report.json` with a short `report.md`.
-- Mumble recordings are cached by client version, settings, clip and trace.
+- Mumble recordings are cached by client version, settings, clip and trace. Cached runs serve for quality only; delay is always measured side by side.
+- Cost: 300 pairs of 10 s is about 50 minutes of audio per client, profile and direction, when run one after another. Quality runs can go in parallel containers; delay runs cannot.
 
 ```json
 {
@@ -321,8 +436,8 @@ cargo xtask audio --release    # adds L3, 300 pairs, fresh Mumble runs
   "engine_commit": "abc123",
   "self_test": "pass",
   "gates": [{
-    "id": "dropouts.N2", "pass": false, "value": 3, "limit": 0,
-    "mumble": 0, "first_seen_in": "L1",
+    "id": "events.N2.B-B", "pass": false, "value": 3.1, "limit": 0.5,
+    "mumble": 0.2, "first_seen_in": "L1",
     "evidence": [{
       "clip": "vctk_p226_014", "trace": "N2_s07", "at_ms": 4210,
       "wav": "clips/17_out.wav", "spectrogram": "clips/17.png",
@@ -356,7 +471,7 @@ Protection against gaming the test: thresholds, corpus and baseline are read-onl
 | Taste | Metrics predict averages. ViSQOL and PLCMOS were trained mainly on English | Use several independent metrics; include Dutch word error rate |
 | Annoyance of rare events | One click per ten minutes hardly moves a score | Hard limits on counts instead of averages |
 
-What a pass does allow us to say: *under these network conditions, with this material, Brmble is measurably no worse than official Mumble within the agreed margin, and has lower delay and no dropouts.* It does not prove that every person will prefer it.
+What a pass does allow us to say: *under these network conditions, with this material, Brmble is measurably no worse than tuned official Mumble within the agreed margins, and has no dropouts.* It does not prove that every person will prefer it.
 
 ---
 
@@ -375,6 +490,8 @@ The scripts are throwaway code, kept in `spikes/audio-research/` as a starting p
 
 - Official Mumble on Windows with a virtual cable.
 - Any test through the proposed UDP proxy, which does not exist yet.
+- The cause of the 10 ms steps in tuned Mumble.
+- Loss results with client 1.5.939.
 - Word error rate and AECMOS in practice.
 - The 3GPP profile files: I read their description, not the files.
 - Dutch material with any metric.
