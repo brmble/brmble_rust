@@ -1,6 +1,7 @@
 //! What the audio threads count.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 /// Totals of one stream since it was made, over all devices it has used. Frames are those of the
 /// device.
@@ -20,6 +21,11 @@ pub struct Stats {
     /// the place. Playback only.
     pub underruns: u64,
     pub missed: u64,
+    /// Rounds in which more than half of the time was gone before the sound of the engine was in the
+    /// buffer of the device, and the longest time that this ever took, since the engine was called.
+    /// No fault, but the way to see how close it is. Only for a device with a buffer.
+    pub tight: u64,
+    pub slowest: Duration,
     /// Frames that did not fit in the ring because the engine did not read. Capture only.
     pub dropped: u64,
     /// Times that a device was opened.
@@ -50,6 +56,9 @@ pub(crate) struct Counters {
     pub(crate) lost: AtomicU64,
     pub(crate) underruns: AtomicU64,
     pub(crate) missed: AtomicU64,
+    pub(crate) tight: AtomicU64,
+    /// In nanoseconds.
+    pub(crate) slowest: AtomicU64,
     pub(crate) dropped: AtomicU64,
     pub(crate) opened: AtomicU64,
 }
@@ -58,6 +67,10 @@ pub(crate) fn add(counter: &AtomicU64, count: u64) {
     if count > 0 {
         counter.fetch_add(count, Ordering::Relaxed);
     }
+}
+
+pub(crate) fn most(counter: &AtomicU64, value: u64) {
+    counter.fetch_max(value, Ordering::Relaxed);
 }
 
 pub(crate) fn get(counter: &AtomicU64) -> u64 {
@@ -75,6 +88,8 @@ impl Counters {
             lost: get(&self.lost),
             underruns: get(&self.underruns),
             missed: get(&self.missed),
+            tight: get(&self.tight),
+            slowest: Duration::from_nanos(get(&self.slowest)),
             dropped: get(&self.dropped),
             opened: get(&self.opened),
         }

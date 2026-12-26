@@ -51,7 +51,7 @@ pub use backend::{
 };
 pub use capture::{CaptureIn, CaptureReader, Captured};
 pub use clock::ClockRate;
-pub use playback::{PlaybackOut, PlaybackWriter, Playing};
+pub use playback::{Call, PlaybackOut, PlaybackWriter, Playing};
 pub use sample::{Layout, SampleFormat};
 pub use stats::Stats;
 pub use stream::{

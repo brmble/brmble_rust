@@ -5,13 +5,20 @@
 //! PlaybackWriter::fill, from 48 kHz      ring    PlaybackOut::write
 //! ```
 //!
-//! Two places hold sound, and both are delay:
+//! Sound that waits is delay. Where it waits depends on the device:
 //!
-//! - **The ring** holds what the device takes in one round. The playout thread wakes just after a
-//!   round and has until the next one to fill it. When it is late, the ring gets deeper.
-//! - **The buffer of the device** is only filled as far as needed, see [`Fill`].
+//! - **A device with a buffer of its own**, as on Windows. It takes a round, the audio thread wakes
+//!   the playout thread, that one renders, and calls the audio thread again to put the sound in the
+//!   buffer at once ([`Call::Filled`]). So the ring only passes it on. Both threads together have
+//!   until the device takes the next round, or longer if the buffer holds more, see [`Fill`]. If
+//!   that is more than they need, the playout thread is called later, so that it can still use what
+//!   comes in from the network until then, see [`PlaybackOut::allow_hold`].
+//! - **A device that calls and wants its sound now**, as on phones. There the ring holds what the
+//!   device takes in one round. The playout thread has until the next call to fill it again.
+//!
+//! When either thread is late, more is kept.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -21,13 +28,16 @@ use crate::clock::{ClockMeter, ClockRate};
 use crate::convert::{Converter, Fixed};
 use crate::link::{Inbox, Outbox};
 use crate::sample::Layout;
-use crate::stats::{Counters, add, get};
+use crate::stats::{Counters, add, get, most};
 use crate::wake::Wake;
 use crate::{RATE, Time};
 
-/// How late the audio thread may be before the device runs out of sound, at the start.
+/// How late both threads together may be before the device runs out of sound, at the start.
 const SLACK: Duration = Duration::from_millis(5);
-/// The ring grows by one round after an underrun, but by no more than this in total.
+/// Calling the playout thread later by less than this is not worth a timer.
+const SHORTEST_HOLD: Duration = Duration::from_millis(1);
+/// What waits grows by one round after each time that sound was missing. This much more than one
+/// round, or than the buffer of the device, is the most.
 const MOST_EXTRA: Duration = Duration::from_millis(20);
 /// Rounds after which a very long one no longer counts. Phones ask for much more at once while
 /// their screen is off.
@@ -42,16 +52,27 @@ pub struct Playing {
     pub time: Time,
 }
 
-/// How far to fill the buffer of a device that has one of its own.
+/// Why the audio thread of a device with a buffer of its own runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Call {
+    /// The device took a round.
+    Round,
+    /// The playout thread has delivered, see [`PlaybackOut::when_filled`].
+    Filled,
+}
+
+/// How much sound to keep ready for a device that has a buffer of its own.
 ///
-/// The device takes one period at a time. If the buffer holds `n` periods, the audio thread may be
-/// almost `n` periods late. So it is filled with the smallest number of periods that covers
-/// [`SLACK`]: two of 2.7 ms, or one of 10 ms. Each time that the device ran out of sound it holds
-/// one more, as long as it fits.
+/// The device takes one period at a time. If `n` periods are ready after that, the next sound may
+/// come almost `n` periods later. Less than a whole period more would only be delay, because the
+/// device would still find too little. So it is the smallest number of periods that covers
+/// [`SLACK`]: two of 3 ms, or one of 7 or 10 ms. Each time that the device ran out of sound it is
+/// one more. What does not fit in the buffer of the device waits in the ring.
 struct Fill {
     period: usize,
     buffer: usize,
     target: usize,
+    most: usize,
 }
 
 impl Fill {
@@ -66,11 +87,17 @@ impl Fill {
             period,
             buffer,
             target,
+            most: buffer + (MOST_EXTRA.as_secs_f64() * f64::from(info.rate)) as usize,
         }
     }
 
+    /// The part that is in the buffer of the device.
+    fn device(&self) -> usize {
+        self.target.min(self.buffer)
+    }
+
     fn grow(&mut self) {
-        if self.target + self.period <= self.buffer {
+        if self.target + self.period <= self.most {
             self.target += self.period;
         }
     }
@@ -160,14 +187,18 @@ impl Starvation {
 struct Round {
     /// Frames that the device takes at a time.
     unit: usize,
-    /// Frames that still fit in the buffer of the device and that the ring did not have.
-    short: usize,
+    /// For a device with a buffer: frames that are missing until everything is ready that should
+    /// be, and how much that is.
+    missing: Option<(usize, usize)>,
     /// Frames taken from the ring since the start.
     taken: u64,
     /// When the frame after those of this round will be heard.
     end: Time,
     playing: Option<Playing>,
 }
+
+/// Calls the audio thread.
+type Filled = OnceLock<Box<dyn Fn() + Send + Sync>>;
 
 /// The half of the audio thread. A backend gets it from [`Connect`](crate::Connect).
 pub struct PlaybackOut {
@@ -178,8 +209,24 @@ pub struct PlaybackOut {
     latency: Duration,
     fill: Fill,
     starvation: Starvation,
-    unit: Option<usize>,
-    short: usize,
+    /// Why this thread runs, for a device with a buffer.
+    call: Option<Call>,
+    /// For the round that is being written, see [`Round`].
+    missing: usize,
+    /// The last round, and how many there were since this thread missed one.
+    last: Option<Time>,
+    since_missed: u32,
+    /// Whether the last silence was because the playout thread was late, and not this one.
+    by_engine: bool,
+    filled: Arc<Filled>,
+    /// How long after the device took a round the playout thread is called, and how much of that is
+    /// left for the present round.
+    hold: Duration,
+    left: Duration,
+    /// The round that it will be told about then.
+    held: Option<Round>,
+    /// When it was called last.
+    called: Option<Time>,
     /// Frames written to the device since the start, and those of them that came from the ring.
     written: u64,
     taken: u64,
@@ -194,14 +241,86 @@ pub struct PlaybackOut {
 impl PlaybackOut {
     /// Frames of silence to put in the buffer of the device before it starts.
     pub fn before_start(&mut self) -> usize {
-        self.written = self.fill.target as u64;
-        self.fill.target
+        self.written = self.fill.device() as u64;
+        self.fill.device()
+    }
+
+    /// `call` will be called by the playout thread each time that it has delivered. It has to make
+    /// the audio thread run soon, with [`Call::Filled`], and may not allocate, lock or wait. Needed
+    /// for a device with a buffer of its own, before it starts.
+    pub fn when_filled(&mut self, call: impl Fn() + Send + Sync + 'static) {
+        let set = self.filled.set(Box::new(call));
+        debug_assert!(set.is_ok(), "called twice");
+    }
+
+    /// Says that the backend has a precise timer, and asks [`PlaybackOut::hold`] after every round.
+    pub fn allow_hold(&mut self) {
+        let ready = frames_to_time(self.fill.target as u64, self.rate);
+        if self.fill.target == self.fill.period && ready >= SLACK + SHORTEST_HOLD {
+            self.hold = ready - SLACK;
+        }
+    }
+
+    /// After [`PlaybackOut::write`]: call [`PlaybackOut::release`] this much later. Nothing if the
+    /// playout thread has been called already.
+    pub fn hold(&self) -> Option<Duration> {
+        self.held.is_some().then_some(self.left)
+    }
+
+    /// Calls the playout thread now, if it still waits for that.
+    pub fn release(&mut self, now: Time) {
+        if let Some(round) = self.held.take() {
+            self.pass_on(round, now);
+        }
+    }
+
+    fn pass_on(&mut self, round: Round, now: Time) {
+        self.called = Some(now);
+        // If this ring is full, the playout thread is far behind and the next one will do.
+        let _ = self.rounds.push(round);
+        self.wake.call();
     }
 
     /// For a device with a buffer of its own that still holds `queued` frames: how many to
     /// [`write`](PlaybackOut::write) now. `playing` is where the device is, if it can tell. Do not
     /// call it for a device that asks for a fixed number.
-    pub fn plan(&mut self, queued: usize, playing: Option<Playing>, now: Time) -> usize {
+    ///
+    /// The result can be less than what the device needs. The rest follows with [`Call::Filled`],
+    /// and if it comes too late the device plays silence by itself.
+    pub fn plan(
+        &mut self,
+        call: Call,
+        queued: usize,
+        playing: Option<Playing>,
+        now: Time,
+    ) -> usize {
+        self.call = Some(call);
+        if call == Call::Round {
+            self.look(queued, playing, now);
+        } else if let Some(called) = self.called {
+            let took = now.saturating_sub(called);
+            most(&self.counters.slowest, took.as_nanos() as u64);
+            let ready = frames_to_time(self.fill.device() as u64, self.rate);
+            let tight = took > ready.saturating_sub(self.hold) / 2;
+            add(&self.counters.tight, u64::from(tight));
+        }
+        let room = self.fill.device().saturating_sub(queued);
+        let count = self.samples.slots().min(room);
+        self.missing = self.fill.target.saturating_sub(queued + count);
+        count
+    }
+
+    /// Finds out whether the device ran out of sound, and which thread was too late.
+    fn look(&mut self, queued: usize, playing: Option<Playing>, now: Time) {
+        // When this thread is late, the playout thread is too, because this one calls it.
+        let period = frames_to_time(self.fill.period as u64, self.rate);
+        let last = self.last.replace(now).unwrap_or(now);
+        let late = now.saturating_sub(last).saturating_sub(period);
+        self.since_missed = if late > period / 2 {
+            0
+        } else {
+            self.since_missed.saturating_add(1)
+        };
         // Without a position, take what the device took from its buffer. That is less precise: a
         // late round without any silence can count too.
         let at = playing.unwrap_or(Playing {
@@ -212,24 +331,36 @@ impl PlaybackOut {
         let found = self
             .starvation
             .note(at, playing.is_some(), queued == 0, least);
-        if let Some((frames, new)) = found {
-            add(&self.counters.starved, frames);
-            if new {
-                add(&self.counters.late, 1);
+        self.left = self.hold.saturating_sub(late);
+        let Some((frames, new)) = found.filter(|_| self.begun) else {
+            return;
+        };
+        if new {
+            self.by_engine = self.since_missed > Starvation::ROUNDS;
+        }
+        let counters = &self.counters;
+        let (times, amount) = if self.by_engine {
+            (&counters.underruns, &counters.missed)
+        } else {
+            (&counters.late, &counters.starved)
+        };
+        add(amount, frames);
+        if new {
+            add(times, 1);
+            if self.hold.is_zero() {
                 self.fill.grow();
+            } else {
+                self.hold = Duration::ZERO;
+                self.left = Duration::ZERO;
+            }
+            if !self.by_engine {
                 self.trouble.call();
             }
         }
-        let room = self.fill.target.saturating_sub(queued);
-        // Without this the device runs out before the next round.
-        let needed = self.fill.period.saturating_sub(queued).min(room);
-        let count = self.samples.slots().min(room).max(needed);
-        self.unit = Some(self.fill.period);
-        self.short = room - count;
-        count
     }
 
-    /// Fills `out`, in the format of the device and of any length, and wakes the playout thread.
+    /// Fills `out`, in the format of the device and of any length, and wakes the playout thread if
+    /// that has something to do.
     ///
     /// `queued` is what the buffer of the device held before, and `playing` where it is, if the
     /// device can tell.
@@ -249,28 +380,34 @@ impl PlaybackOut {
         }
         self.taken += found as u64;
         self.begun |= found > 0;
-        add(&self.counters.rounds, 1);
+        self.written += frames as u64;
         add(&self.counters.frames, frames as u64);
+        if self.call == Some(Call::Filled) {
+            return;
+        }
+        add(&self.counters.rounds, 1);
         if self.begun && found < frames {
             add(&self.counters.underruns, 1);
             add(&self.counters.missed, (frames - found) as u64);
         }
 
-        self.written += frames as u64;
         let end = match playing {
             Some(at) => at.time + frames_to_time(self.written.saturating_sub(at.frame), self.rate),
             None => now + frames_to_time((queued + frames) as u64, self.rate) + self.latency,
         };
         let round = Round {
-            unit: self.unit.unwrap_or(frames),
-            short: self.short,
+            unit: frames,
+            missing: self.call.map(|_| (self.missing, self.fill.target)),
             taken: self.taken,
             end,
             playing,
         };
-        // If this ring is full, the playout thread is far behind and the next one will do.
-        let _ = self.rounds.push(round);
-        self.wake.call();
+        // A round that is still held means that the timer is late, so do not wait for it again.
+        if self.held.take().is_some() || self.left.is_zero() {
+            self.pass_on(round, now);
+        } else {
+            self.held = Some(round);
+        }
     }
 }
 
@@ -288,7 +425,7 @@ pub(crate) struct PlaybackLink {
     /// Frames that the ring holds on top of one unit, after underruns.
     extra: usize,
     missed: u64,
-    short: usize,
+    filled: Arc<Filled>,
     /// Frames put in the ring since the start.
     sent: u64,
     last: Option<Round>,
@@ -309,6 +446,7 @@ pub(crate) fn connect(
         .max(4 * info.buffer as usize)
         .max(16_384);
     let converter = Converter::new(RATE, info.rate, capacity, Fixed::Output)?;
+    let filled = Arc::new(Filled::new());
     let (samples_in, samples_out) = RingBuffer::new(capacity);
     let (rounds_in, rounds_out) = RingBuffer::new(256);
     let input = converter.as_ref().map_or(capacity, |c| c.most().0);
@@ -324,7 +462,7 @@ pub(crate) fn connect(
         counted: 0,
         extra: 0,
         missed: get(&counters.missed),
-        short: 0,
+        filled: filled.clone(),
         sent: 0,
         last: None,
         clock: ClockMeter::new(info.rate),
@@ -339,8 +477,16 @@ pub(crate) fn connect(
         latency: info.latency,
         fill: Fill::new(info),
         starvation: Starvation::new(info.rate),
-        unit: None,
-        short: 0,
+        call: None,
+        missing: 0,
+        last: None,
+        since_missed: u32::MAX,
+        by_engine: false,
+        filled,
+        hold: Duration::ZERO,
+        left: Duration::ZERO,
+        held: None,
+        called: None,
         written: 0,
         taken: 0,
         begun: false,
@@ -413,8 +559,9 @@ impl PlaybackWriter {
         (!link.samples.is_abandoned()).then_some(link)
     }
 
-    /// Samples at 48 kHz that wait for the device after [`PlaybackWriter::fill`], usually. This is
-    /// the delay of the ring, and also the time that the playout thread has for one round.
+    /// Samples at 48 kHz that wait for the device after [`PlaybackWriter::fill`], usually, in the
+    /// ring and in the buffer that the device may have. This is delay, and also the time until the
+    /// next sound has to be there.
     pub fn level(&self) -> usize {
         self.inbox.current.as_ref().map_or(0, |link| {
             let level = link.level() as u64 * u64::from(RATE) / u64::from(link.info.rate);
@@ -456,8 +603,11 @@ impl PlaybackWriter {
 }
 
 impl PlaybackLink {
-    /// Frames that the ring holds after a fill.
+    /// Frames that wait for the device after a fill.
     fn level(&self) -> usize {
+        if let Some((_, level)) = self.last.as_ref().and_then(|round| round.missing) {
+            return level;
+        }
         // Never less than the device announced, also after a series of small rounds.
         let period = self.info.longest as usize;
         self.units[0].max(self.units[1]).max(period) + self.extra
@@ -470,7 +620,6 @@ impl PlaybackLink {
             self.units = [round.unit, self.units[0]];
             self.counted = 0;
         }
-        self.short = round.short;
         if let Some(at) = round.playing
             && at.frame > 0
         {
@@ -487,15 +636,20 @@ impl PlaybackLink {
         }
         let free = self.samples.slots();
         let waiting = self.samples.buffer().capacity() - free;
-        // The device may have room for more than one round, after a late one.
-        let wanted = self.level() + std::mem::take(&mut self.short);
-        let count = wanted.saturating_sub(waiting).min(free);
+        let wanted = match &self.last {
+            // What was sent since that round is still on its way.
+            Some(round) if let Some((missing, _)) = round.missing => {
+                missing.saturating_sub(self.sent.saturating_sub(round.taken) as usize)
+            }
+            _ => self.level().saturating_sub(waiting),
+        };
+        let count = wanted.min(free);
         if count == 0 {
             return 0;
         }
         self.sent += count as u64;
         // Below, everything fits: `count` is no more than what is free.
-        match &mut self.converter {
+        let made = match &mut self.converter {
             None => {
                 let samples = &mut self.input[..count];
                 render(samples);
@@ -513,7 +667,11 @@ impl PlaybackLink {
                 let _ = self.samples.push_partial_slice(output);
                 needed
             }
+        };
+        if let Some(call) = self.filled.get() {
+            call();
         }
+        made
     }
 }
 
@@ -556,11 +714,15 @@ mod tests {
 
     #[test]
     fn the_buffer_grows_as_far_as_it_can() {
-        let mut fill = Fill::new(&info(480, 1056));
+        let mut fill = Fill::new(&info(336, 738));
+        assert_eq!((fill.target, fill.device()), (336, 336));
         fill.grow();
-        assert_eq!(fill.target, 960);
-        fill.grow();
-        assert_eq!(fill.target, 960);
+        assert_eq!((fill.target, fill.device()), (672, 672));
+        // The rest waits in the ring, up to 20 ms more than the buffer.
+        for _ in 0..10 {
+            fill.grow();
+        }
+        assert_eq!((fill.target, fill.device()), (1680, 738));
     }
 
     /// Plays 10 ms rounds. `position` gives the frame and the time in ms for each. The buffer is

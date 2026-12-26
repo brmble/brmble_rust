@@ -26,7 +26,10 @@ use windows::Win32::Media::KernelStreaming::{KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORM
 use windows::Win32::Media::Multimedia::{KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, WAVE_FORMAT_IEEE_FLOAT};
 use windows::Win32::Storage::EnhancedStorage::PKEY_Devices_AudioDevice_RawProcessingSupported;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoTaskMemFree};
-use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateEventW, CreateWaitableTimerExW, SetEvent,
+    SetWaitableTimer, TIMER_ALL_ACCESS, WaitForMultipleObjects,
+};
 use windows::core::{Error, Interface, PCWSTR};
 
 use super::{Boost, Clock, failure, find, property};
@@ -35,7 +38,7 @@ use crate::backend::{
     Connect, Direction, Failure, OpenRequest, Periods, Processing, Running, StreamInfo,
 };
 use crate::capture::CaptureIn;
-use crate::playback::{PlaybackOut, Playing};
+use crate::playback::{Call, PlaybackOut, Playing};
 use crate::sample::{Layout, SampleFormat};
 use crate::wake::Wake;
 
@@ -44,7 +47,11 @@ const QUIET_MS: u32 = 1_000;
 /// Opening a device should take less. After this the caller gets an answer anyway.
 const OPENING: Duration = Duration::from_secs(10);
 
-/// An event of Windows that starts unset and resets itself.
+/// A timer of Windows wakes a thread this much too late, usually: 0.5 ms, at most 1.1 ms, also with
+/// more busy threads than processors (measured on one PC).
+const TIMER_LATE: Duration = Duration::from_micros(500);
+
+/// An event or a timer of Windows that starts unset and resets itself.
 struct Event(HANDLE);
 
 // SAFETY: a handle is a number for the whole process, and every thread may use it.
@@ -58,6 +65,31 @@ impl Event {
         let handle = unsafe { CreateEventW(None, false, false, PCWSTR::null()) };
         handle.map(Self).map_err(failure)
     }
+
+    /// A timer that is precise enough for a part of a round. Older versions of Windows have none.
+    fn timer() -> Option<Self> {
+        let flags = CREATE_WAITABLE_TIMER_HIGH_RESOLUTION;
+        let access = TIMER_ALL_ACCESS.0;
+        // SAFETY: a plain call without attributes or name.
+        let handle = unsafe { CreateWaitableTimerExW(None, PCWSTR::null(), flags, access) };
+        handle.map(Self).ok()
+    }
+
+    /// Starts a timer. If that fails, it was no timer or something is very wrong. Returns whether it
+    /// runs.
+    fn start(&self, pause: Duration) -> bool {
+        let pause = pause.saturating_sub(TIMER_LATE).as_nanos() / 100;
+        // Below 0 means from now on. 0 would be a date.
+        let due = -(pause.max(1) as i64);
+        // SAFETY: a plain call with a pointer to a local.
+        unsafe { SetWaitableTimer(self.0, &due, 0, None, None, false) }.is_ok()
+    }
+}
+
+/// What ended the wait of the audio thread.
+enum Woken {
+    Call(Call),
+    Timer,
 }
 
 impl Drop for Event {
@@ -374,16 +406,30 @@ impl Client {
         })
     }
 
-    /// Waits for the device. Returns false when the stream has to end.
-    fn wait(&self, life: &Life) -> Result<bool, Failure> {
-        // SAFETY: the event lives as long as `self`.
-        let result = unsafe { WaitForSingleObject(self.event.0, QUIET_MS) };
-        if life.must_stop() {
-            return Ok(false);
+    /// Waits for the device, for the playout thread and for the timer, as far as there are any.
+    /// Returns nothing when the stream has to end.
+    fn wait(
+        &self,
+        life: &Life,
+        filled: Option<&Event>,
+        timer: Option<&Event>,
+    ) -> Result<Option<Woken>, Failure> {
+        let mut events = [self.event.0; 3];
+        let mut count = 1;
+        for more in [filled, timer].into_iter().flatten() {
+            events[count] = more.0;
+            count += 1;
         }
-        match result {
-            WAIT_OBJECT_0 => Ok(true),
-            WAIT_TIMEOUT => Err(Failure::Stalled),
+        // SAFETY: the events live as long as this call. If several are set, the first one counts.
+        let result = unsafe { WaitForMultipleObjects(&events[..count], false, QUIET_MS) };
+        if life.must_stop() {
+            return Ok(None);
+        }
+        match result.0.wrapping_sub(WAIT_OBJECT_0.0) {
+            0 => Ok(Some(Woken::Call(Call::Round))),
+            1 => Ok(Some(Woken::Call(Call::Filled))),
+            2 => Ok(Some(Woken::Timer)),
+            _ if result == WAIT_TIMEOUT => Err(Failure::Stalled),
             _ => Err(failure(Error::from_thread())),
         }
     }
@@ -490,7 +536,7 @@ impl End for CaptureIn {
 
         // Where the next packet should begin, once there was one.
         let mut expected: Option<u64> = None;
-        while client.wait(life)? {
+        while client.wait(life, None, None)?.is_some() {
             // SAFETY: a plain call.
             while unsafe { device.GetNextPacketSize() }.map_err(failure)? > 0 {
                 let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
@@ -555,6 +601,14 @@ impl End for PlaybackOut {
         let info = &client.info;
         let frame_bytes = info.layout.frame_bytes();
         let silence = (self.before_start() as u32).min(info.buffer);
+        let filled = Arc::new(Event::new()?);
+        let theirs = filled.clone();
+        // SAFETY: the event lives as long as this closure.
+        self.when_filled(move || drop(unsafe { SetEvent(theirs.0) }));
+        let timer = Event::timer();
+        if timer.is_some() {
+            self.allow_hold();
+        }
         // SAFETY: plain calls on an initialised client. The silence is no longer than the buffer,
         // which is empty, and the flag says that its content does not matter.
         let (device, place, frequency) = unsafe {
@@ -574,7 +628,11 @@ impl End for PlaybackOut {
         unsafe { client.client.Start() }.map_err(failure)?;
         life.has_started();
 
-        while client.wait(life)? {
+        while let Some(woken) = client.wait(life, Some(&filled), timer.as_ref())? {
+            let Woken::Call(call) = woken else {
+                self.release(clock.now());
+                continue;
+            };
             // SAFETY: plain calls with pointers to locals.
             let (queued, playing) = unsafe {
                 let queued = client.client.GetCurrentPadding().map_err(failure)?;
@@ -590,18 +648,23 @@ impl End for PlaybackOut {
             };
             let now = clock.now();
             let room = info.buffer.saturating_sub(queued) as usize;
-            let count = self.plan(queued as usize, playing, now).min(room);
+            let count = self.plan(call, queued as usize, playing, now).min(room);
             if count == 0 {
                 self.write(&mut [], queued as usize, playing, now);
-                continue;
+            } else {
+                // SAFETY: no more than what is free. WASAPI promises that many frames of the format
+                // that the client was opened with, until `ReleaseBuffer`, and nobody else has them.
+                unsafe {
+                    let data = device.GetBuffer(count as u32).map_err(failure)?;
+                    let bytes = slice::from_raw_parts_mut(data, count * frame_bytes);
+                    self.write(bytes, queued as usize, playing, now);
+                    device.ReleaseBuffer(count as u32, 0).map_err(failure)?;
+                }
             }
-            // SAFETY: no more than what is free. WASAPI promises that many frames of the format
-            // that the client was opened with, until `ReleaseBuffer`, and nobody else has them.
-            unsafe {
-                let data = device.GetBuffer(count as u32).map_err(failure)?;
-                let bytes = slice::from_raw_parts_mut(data, count * frame_bytes);
-                self.write(bytes, queued as usize, playing, now);
-                device.ReleaseBuffer(count as u32, 0).map_err(failure)?;
+            if let (Call::Round, Some(pause)) = (call, self.hold())
+                && !timer.as_ref().is_some_and(|timer| timer.start(pause))
+            {
+                self.release(now);
             }
         }
         Ok(())

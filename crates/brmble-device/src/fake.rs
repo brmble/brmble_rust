@@ -18,7 +18,7 @@ use crate::backend::{
     Periods, Role, Running, StreamInfo,
 };
 use crate::capture::CaptureIn;
-use crate::playback::{PlaybackOut, Playing};
+use crate::playback::{Call, PlaybackOut, Playing};
 use crate::sample::{Layout, SampleFormat};
 use crate::wake::Wake;
 
@@ -124,7 +124,7 @@ enum End {
         lost: u64,
     },
     Playback {
-        half: PlaybackOut,
+        half: Box<PlaybackOut>,
         queue: VecDeque<f32>,
         /// Frames of the stream that the device took before this round, and in it.
         taken: (u64, u64),
@@ -146,6 +146,10 @@ struct Stream {
     round: u32,
     /// When the audio thread runs, if the device has called it.
     wakes: Option<Time>,
+    /// When it runs because the playout thread has delivered.
+    filled: Option<Time>,
+    /// When its timer ends.
+    held: Option<Time>,
     end: End,
     failure: Option<Failure>,
     wake: Arc<Wake>,
@@ -311,6 +315,8 @@ impl Fake {
         for stream in &mut inner.streams {
             stream.start += duration;
             stream.wakes = stream.wakes.map(|time| time + duration);
+            stream.filled = stream.filled.map(|time| time + duration);
+            stream.held = stream.held.map(|time| time + duration);
         }
         if let Some(why) = then {
             for index in 0..inner.devices.len() {
@@ -391,6 +397,17 @@ impl Inner {
         }
     }
 
+    /// The playout thread has delivered sound for this stream.
+    fn filled(&mut self, number: u64) {
+        let random = self.random();
+        let now = self.now;
+        let mut streams = self.streams.iter_mut();
+        if let Some(stream) = streams.find(|stream| stream.number == number) {
+            let late = self.devices[stream.device].spec.jitter.mul_f64(random);
+            stream.filled = stream.filled.or(Some(now + late));
+        }
+    }
+
     /// From 0 to 1, without 1.
     fn random(&mut self) -> f64 {
         // SplitMix64.
@@ -416,8 +433,16 @@ impl Inner {
         running
             .filter(|(_, stream)| stream.failure.is_none())
             .map(|(index, stream)| {
-                let round = stream.round_ends();
-                (stream.wakes.map_or(round, |wakes| wakes.min(round)), index)
+                let times = [
+                    Some(stream.round_ends()),
+                    stream.wakes,
+                    stream.filled,
+                    stream.held,
+                ];
+                (
+                    times.into_iter().flatten().min().unwrap_or(Time::MAX),
+                    index,
+                )
             })
             .min()
     }
@@ -442,9 +467,10 @@ impl Inner {
         } else {
             let device = &self.devices[stream.device];
             let (rounds, room) = (device.spec.rounds, device.room);
-            let wobble = device.spec.wobble;
+            let (wobble, jitter) = (device.spec.wobble, device.spec.jitter);
             let wobble = wobble.mul_f64(self.random());
-            self.streams[index].run(now, rounds, room, wobble);
+            let late = jitter.mul_f64(self.random());
+            self.streams[index].run(now, rounds, room, wobble, late);
         }
     }
 
@@ -517,6 +543,8 @@ impl Inner {
             frames: 0,
             round,
             wakes: None,
+            filled: None,
+            held: None,
             end,
             failure: None,
             wake,
@@ -576,8 +604,21 @@ impl Stream {
     }
 
     /// The audio thread runs.
-    fn run(&mut self, now: Time, rounds: Rounds, room: Room, wobble: Duration) {
-        self.wakes = None;
+    fn run(&mut self, now: Time, rounds: Rounds, room: Room, wobble: Duration, late: Duration) {
+        // Both can be due. Then the round comes first, as on Windows.
+        let call = if self.wakes.is_some_and(|time| time <= now) {
+            self.wakes = None;
+            Call::Round
+        } else if self.filled.is_some_and(|time| time <= now) {
+            self.filled = None;
+            Call::Filled
+        } else {
+            self.held = None;
+            if let End::Playback { half, .. } = &mut self.end {
+                half.release(now);
+            }
+            return;
+        };
         let (start, rate) = (self.start, self.rate);
         let layout = self.info.layout;
         let size = layout.frame_bytes();
@@ -615,12 +656,15 @@ impl Stream {
                 let count = match rounds {
                     Rounds::Period => {
                         let room = self.info.buffer as usize - queue.len();
-                        half.plan(queue.len(), playing, now).min(room)
+                        half.plan(call, queue.len(), playing, now).min(room)
                     }
                     Rounds::Any(..) => self.round as usize,
                 };
                 self.bytes.resize(count * size, 0);
                 half.write(&mut self.bytes, queue.len(), playing, now);
+                if call == Call::Round {
+                    self.held = half.hold().map(|hold| now + hold + late);
+                }
                 for frame in self.bytes.chunks_exact(size) {
                     // Any other channel must be equal or silent, but a test for that is elsewhere.
                     let mut sample = [0.0];
@@ -763,6 +807,14 @@ impl Backend for Fake {
         connect: Connect<PlaybackOut>,
         wake: Arc<Wake>,
     ) -> Result<Box<dyn Running>, Failure> {
+        // The number that the stream is about to get.
+        let number = self.inner().numbers + 1;
+        let theirs = Arc::downgrade(&self.inner);
+        let filled = move || {
+            if let Some(inner) = theirs.upgrade() {
+                lock(&inner).filled(number);
+            }
+        };
         let number =
             self.inner()
                 .open(Direction::Playback, request, wake, |info, device, now| {
@@ -770,6 +822,8 @@ impl Backend for Fake {
                     let mut queue = VecDeque::new();
                     if device.spec.rounds == Rounds::Period {
                         queue.resize(half.before_start().min(info.buffer as usize), 0.0);
+                        half.when_filled(filled);
+                        half.allow_hold();
                     }
                     device.played.push(Played {
                         start: now + info.latency,
@@ -778,7 +832,7 @@ impl Backend for Fake {
                         starved: 0,
                     });
                     Ok(End::Playback {
-                        half,
+                        half: Box::new(half),
                         queue,
                         taken: (0, 0),
                         played: device.played.len() - 1,
