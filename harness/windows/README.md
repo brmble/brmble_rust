@@ -10,28 +10,51 @@ in [docs/PLAN.md](../../docs/PLAN.md). There are two routes:
 
 ## Results of the plugin route, 2026-12-26
 
-| Variant | Runs | Without output | Median | sd | Min - max | p95 of the runs |
-|---|---|---|---|---|---|---|
-| `tuned` | 20 | 0 | 74.9 ms | 3.2 | 71.7 - 81.2 | 80.7 |
-| `tuned-72k` | 20 | 0 | 70.6 ms | 3.0 | 67.7 - 77.1 | 76.7 |
-| `tuned-ns-on` | 14 | 0 | 76.9 ms | 3.3 | 72.7 - 80.9 | 80.8 |
-| `default` | 15 | 0 | 134.7 ms | 3.2 | 130.6 - 139.7 | 139.7 |
+| Variant | Runs | Without output | Median | sd | Min - max | p95 of the runs | Loopback offset |
+|---|---|---|---|---|---|---|---|
+| `tuned` | 20 | 0 | 74.9 ms | 3.2 | 71.7 - 81.2 | 80.7 | +2.4 ms |
+| `tuned-72k` | 20 | 0 | 70.6 ms | 3.0 | 67.7 - 77.1 | 76.7 | +2.4 ms |
+| `tuned-ns-on` | 14 | 0 | 76.9 ms | 3.3 | 72.7 - 80.9 | 80.8 | +2.4 ms |
+| `default` | 15 | 0 | 134.7 ms | 3.2 | 130.6 - 139.7 | 139.7 | +2.4 ms |
 
 Every number is the measured delay (packet of the microphone to loopback) **plus 10.0 ms** of Mumble's own
 processing, which was measured separately. So it is a sum of two measurements, not one end-to-end measurement.
 
+- **A constant error of one packet, 10 ms up or down, is possible.** The harness matched packets and frames by time
+  only. If Mumble had always been one packet behind, nothing in this series would show it. The time between packet
+  and frame, a median of 0.01-0.02 ms in every run, makes it unlikely. The next session checks it with the sound itself.
 - One PC, one afternoon, one microphone (USB) and one playback device (USB), shared mode, engine period 10 ms, own
   server on the same PC. 9 or 10 bursts per run, all clear. The PC was 17-26% busy.
 - **The runs are not independent.** The delay depends on the phase between the clocks of the two devices, and that
-  phase carries over from run to run. The relay without Mumble also moved, between 16.2 and 22.2 ms. This is an
-  explanation that fits the numbers, not something we tested. Do not read the sd as the spread between sessions.
-- Neighbouring runs hardly differ in phase, so compare variants there: `tuned` is 4.0 ms (24 pairs, 3.0 to 5.0) ms slower than
-  `tuned-72k`.
+  phase carries over from run to run. The relay without Mumble also moved: 22.2 ms before
+  this series and 16.5 ms after it. This is an explanation that fits the numbers, not something we tested. Do not
+  read the sd as the spread between sessions, and do not compare a later session with these numbers.
+- Neighbouring runs hardly differ in phase, so compare variants there: `tuned` is 4.0 ms slower than `tuned-72k` (24
+  pairs, 3.0 to 5.0).
 - Within a run the delay stays the same, except in 3 of 69 runs, where it jumped by about 10 ms, one packet.
-- Known errors, not corrected: the loopback time stamps are 2.3 ms later than the clock of the playback device, and
-  time stamps that Windows shifts can move a run by about 0.6 ms.
+- Known errors, not corrected: the loopback time stamps are 2.4 ms later than the clock of the playback device (2.37
+  before and 2.33 after the series), and time stamps that Windows shifts can move a run by about 0.6 ms.
 - The series stopped after 69 of 80 planned runs because time was up. One attempt was invalid: its time stamps were
   over the fixed limit of 1 ms. An earlier series ended without a valid run, because the PC was more than 80% busy.
+
+### Did sound of the real microphone leave the client?
+
+The first version of the plugin left a frame alone when it could not replace it, and the talker sent all the time.
+What the logs say about 2026-12-26:
+
+| Starts of the talker | Real sound sent to our local server? |
+|---|---|
+| Trial at 17:45:25 | **Yes**, for at least 3 s. The plugin replaced no frame, and the talker was logged in |
+| Three starts at 17:44, same plugin, stopped because of an unexpected window | Cannot be determined: nobody noted if the talker had logged in |
+| Trial at 17:45:53, and four runs rejected because the PC was busy | Cannot be determined. The plugin worked, but the numbers do not show that it replaced every frame |
+| 71 valid runs, and one rejected for its time stamps | Not during the 20 s of recording: a missed frame would have shown. Before and after it: no sign of it, no proof either |
+
+The server ran in a container on this PC and keeps no sound. It was removed after each session, and the harness made
+no recording in the two trials. The listener did play what it got on the playback device. The microphone was nearly
+silent when we measured it that afternoon: mostly below -160 dBFS, at most -85 dBFS in the loudest 0.1 s. What could
+be heard in the 3 s is unknown.
+
+Since then two independent rules prevent it, see "The microphone stays inside".
 
 ## The plugin route
 
@@ -53,9 +76,13 @@ This route is for a PC where the harness cannot play into a recording device.
 - Mumble's own processing comes before the plugin, so its delay is **not** in that number. It is measured on
   `speexdsp.dll` of the released client, with Mumble's settings: 10.0 ms, with and without noise suppression.
   **Add it to the reported delay.**
+- **The packet check.** Just before it replaces a frame, the plugin notes how loud the frame was. The harness notes the
+  same for every packet. Both go up and down together at exactly one shift. That shows which packet is in which
+  frame, and measures the 10 ms of processing inside Mumble. If the first run does not show it, the session stops.
+  The microphone must hear something for this, so it may not be muted. Only the shift is stored.
 - `calibrate` proves the route without Mumble. A relay does what the plugin does, but knows which packet it really
   had. Limits, fixed before the first measurement: no frame with a wrong packet, a known step of 37 ms measured
-  within 0.5 ms, and a loopback that is steady within 1 ms.
+  within 0.5 ms, and a loopback that is steady within 1 ms. Added after it: the loopback may be at most 5 ms off.
 
 What this route does not tell:
 
@@ -69,7 +96,7 @@ Rules, because it uses the devices of the owner:
   and no other program uses audio, except a mixer named in `away.py`.
 - It stops at once at keyboard or mouse input, a new audio session, or a changed default or list of devices.
 - **Assume that everything played on `injected_sink` can be heard.** The bursts are very quiet, not silent.
-- No sound of the microphone is kept, and none reaches the server: the plugin overwrites it.
+- No sound of the microphone is kept. See the next section for what is done to keep it from being sent.
 - The time limits are absolute, so they also count while the PC sleeps.
 - `--quiet-file` names a file that exists while we measure, so that other agents can wait with builds.
 
@@ -81,7 +108,53 @@ uv run python -m m1win.injected run --owner-agreed --runs 20 --minutes 50
 ```
 
 A playback device must have loopback time stamps that agree with its own clock. The virtual input of a software
-mixer was 146 ms off in our test and is useless as `injected_sink`; a USB converter was 2.3 ms off.
+mixer was 146 ms off in our test and is useless as `injected_sink`; a USB converter was 2.4 ms off.
+
+### The microphone stays inside
+
+1. **The plugin fails closed.** Every frame first becomes silence. The test signal follows only if everything is right.
+   The plugin also loads when its setup is broken, because without it Mumble would send the real sound.
+2. **No connection without proof.** A gate holds back the TCP connection of the talker until the harness has seen the
+   plugin replace 50 frames and refuse none. Mumble sends frames through the plugin before it is connected too.
+3. **Cut off at the first problem.** If the plugin refuses a frame, or gets no frame for 0.1 s, the gate closes and the
+   client is ended. If Mumble restarted its audio in the middle of a run, it could send up to about 0.1 s of real sound
+   before that happens. We have not seen a restart.
+
+The plugin and the harness share memory. No level, time or sound goes to disk.
+
+`rehearsal/privacy.py` tests this with the real client under Wine and a null microphone that hears loud, known noise.
+Result on 2026-12-26, as the highest correlation of what the listener played:
+
+| Case | With the microphone | With the test signal |
+|---|---|---|
+| No plugin, gate opened by force (control) | **0.48**: the test can see a leak | 0.03 |
+| Plugin works | 0.02 | 0.79 |
+| Plugin without its shared memory, gate opened by force | Digital silence | Digital silence |
+| No plugin, the harness decides | The talker never logged in | - |
+
+The packet check cannot be tested this way, because packet times under Wine are unusable. Its tests use synthetic
+microphone sound and the real `speexdsp.dll`.
+
+### Next session
+
+**The owner must agree first.** The agreement of 2026-12-26 was for that day only. Ask for: about 40 minutes away from
+the PC (the harness starts only after 10 untouched minutes), no other use of it, and a microphone that is **not muted** and hears something steady, such as a fan. The
+harness looks only at how loud each packet is.
+
+| Step | Command (each with `--owner-agreed`) | Time | Why |
+|---|---|---|---|
+| 1 | `check` (without the flag) | 5 s | Nothing is opened. Devices, other programs, client version |
+| 2 | `run --variants tuned tuned-72k --runs 10` | about 14 min | The packet check in every run, and the delay again in another session |
+| 3 | `run --variants tuned tuned --runs 10` | about 14 min | Mumble against itself: the spread of the method, needed for the number of pairs in the gate |
+
+The times are estimates from the first series: 35 s per run, and two calibrations of 1 minute per command.
+
+**Audible:** noise bursts of 0.4 s every 2 s at -70 dBFS on the playback device, about 24 minutes in total. Nobody was
+there to say if they can be heard. Nothing is played on other devices.
+
+Stop and do not use the numbers if the packet check gives another shift than 1. The later gate, Mumble against Brmble,
+uses the same `--variants` pairs once Brmble can play and record on Windows. Its rules are in
+[03, section 7.1](../../docs/research/03-automated-audio-testing.md).
 
 ### Side effects of running Mumble
 

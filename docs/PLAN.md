@@ -37,7 +37,9 @@ Everything below is a proposal, including the choice of crates and the exact set
 
 ## What we know
 
-- Default Mumble measured 116.5-116.7 ms. Tuned Mumble measured 52-67 ms and moves in 10 ms steps between runs, for a reason we do not know yet. The fastest variant is the one at 72 kb/s. All of this was on Linux with one speaker. **Windows has not been measured.**
+- Default Mumble measured 116.5-116.7 ms. Tuned Mumble measured 52-67 ms and moves in 10 ms steps between runs, for a reason we do not know yet. The fastest variant is the one at 72 kb/s. All of this was on Linux with one speaker.
+- **On Windows, tuned Mumble measured 74.9 ms, and 70.6 ms at 72 kb/s. Default Mumble measured 134.7 ms** (measured on one PC in one session, 2026-12-26, delay only). All three may still be wrong by the same packet of 10 ms, up or down, until the check described in [`harness/windows`](../harness/windows/README.md) has run. The measuring points differ from those on Linux, so the two sets do not compare directly.
+- The delay on Windows also depends on the phase between the clocks of the microphone and the playback device. It moved by about 6 ms in one series. Numbers from different sessions therefore cannot decide about 5 ms; only neighbouring runs can ([03, section 7.1](research/03-automated-audio-testing.md)).
 - Our own budget, an estimate for Windows, is about 45-60 ms in low-latency mode. Matching tuned Mumble is possible, but the margin is small.
 - Hiding lost packets with deep PLC takes about 0.6 ms per talker at the start of a burst, and took up to 2.1 ms on a fast PC under full load (measured in PR #7). Several talkers can lose packets at the same moment, so the times add up. It cannot run unguarded in the device callback.
 - A session can be linked to a UDP address only once. After a new port or IP address voice must go through TCP until the client reconnects.
@@ -82,7 +84,9 @@ Five crates to start: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-
 
 **Compatibility check** (milestone 2): on a schedule, connect to `mumblevoip/mumble-server:latest`, send voice both ways and reconnect, so that we notice a new server version before users do. A failure warns; it does not change the baseline.
 
-If milestone 1 shows that tuned Mumble on Windows is much faster or slower than on Linux, revise the latency budget before milestone 3 starts.
+If milestone 1 shows that tuned Mumble on Windows is much faster or slower than on Linux, revise the latency budget before milestone 3 starts. The first measurement says slower. Decide after the packet check of the next session.
+
+**Next session on the Windows PC.** The owner has to agree first; the agreement of 2026-12-26 was for that day only. It takes about 40 minutes, with very quiet noise bursts on the playback device. The steps are in [`harness/windows/README.md`](../harness/windows/README.md), "Next session".
 
 ## Pass criteria
 
@@ -127,7 +131,7 @@ The rules and their negative tests are in [01, sections 3.4 and 3.5](research/01
 
 | Risk | Response |
 |---|---|
-| Tuned Mumble on Windows is faster than our budget allows | Measure it in milestone 1, before the engine design is fixed |
+| Tuned Mumble on Windows is faster than our budget allows | Measured once at 70.6-74.9 ms, which is slower than our low-latency budget of 45-60 ms. Confirm it in the next session |
 | Low latency needs small Windows buffers, which can cause dropouts on weak drivers | Start small and grow the buffer after an underrun |
 | The production server updates itself, so it can change without a release from us | The scheduled compatibility check; the client ignores unknown messages and fields |
 | Concealment is too slow on older PCs | Time budget with plain PLC as fallback; test with limited CPU |
