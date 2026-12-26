@@ -98,7 +98,7 @@ impl Format {
     }
 
     /// Always with the least look-ahead. Mumble uses the speech coder below 64 kb/s, which takes 4 ms
-    /// more and did not score better at any bitrate, see the README.
+    /// more and never scored measurably better without loss, see the README.
     fn coding(self) -> EncoderConfig {
         // As far as Opus and the longest packet allow.
         let most = (MAX_PACKET_BYTES * 8 * 100 / self.frames()) as u32;
