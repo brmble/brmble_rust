@@ -46,6 +46,11 @@ def parts(run):
     return len(run["material"]["clips"]) // material.CLIPS_PER_PIECE
 
 
+def part_clips(run, part):
+    n = material.CLIPS_PER_PIECE
+    return run["material"]["clips"][n * part : n * (part + 1)]
+
+
 def rig_case(folder, run, part=None):
     """A recording as a case for fault injection: all of it, or one of its parts."""
     rec, sr = sf.read(folder / "rec.wav")
@@ -61,7 +66,7 @@ def rig_case(folder, run, part=None):
     frame = 10 if run["variant"].startswith("tuned") else 20
     if part is not None:
         i, n = material.CLIPS_PER_PIECE * part, material.CLIPS_PER_PIECE
-        mine = run["material"]["clips"][i : i + n]
+        mine = part_clips(run, part)
         first = max(0.0, mine[0]["start"] + offset - 0.7)  # from just before the chirp in front
         last = mine[-1]["end"] + offset + 0.9  # to after the closing chirp, with its delay
         cut = slice(int(first * SR), int(last * SR))

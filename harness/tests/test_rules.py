@@ -282,6 +282,21 @@ def test_mixed_recordings_have_different_speakers():
         assert len({r["seed"].split(".")[0] for _, r in group}) == 4
 
 
+@pytest.mark.parametrize("without", ["tuned", "default", "both"])
+def test_calibration_without_recorded_mixes_fails(monkeypatch, without):
+    """The talker limits would then come from offline speech alone, and nothing would say so."""
+
+    def started(*a, **k):
+        raise AssertionError("the work was started")
+
+    monkeypatch.setattr(calibrate, "run_all", started)
+    found = [
+        ("f", {"variant": v, "seed": s}) for v in trials.VARIANTS for s in range(2 if without in (v, "both") else 5)
+    ]
+    with pytest.raises(rig.RigError, match="talkers"):
+        calibrate.calibrate(found)
+
+
 @pytest.fixture
 def no_corpus(tmp_path, monkeypatch):
     monkeypatch.setenv("BRMBLE_HARNESS_DATA", str(tmp_path))

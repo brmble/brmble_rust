@@ -11,6 +11,7 @@ import numpy as np
 from . import analysis, calibrate, corpus, faults, metrics, opus, stats, trials
 from .config import limits
 from .pool import run_all
+from .rig import RigError
 
 # A fault counts as found when at least this share is proven with 95% confidence, and seen (section 7.1).
 MIN_FOUND = 0.95
@@ -61,11 +62,29 @@ def _offline_trials(split, codec, speaker, piece, names):
     return rows, clean_row(codec, m)
 
 
+def recorded_parts(recordings):
+    """[(folder, run, part)]: the same speech once per variant, however often it was played.
+
+    The first run in the order of the session counts, so no result plays a part in the choice.
+    """
+    seen, out = set(), []
+    for folder, run in recordings:
+        for k in range(trials.parts(run)):
+            what = (run["variant"], *(name for c in trials.part_clips(run, k) for name in c["files"]))
+            if what not in seen:
+                seen.add(what)
+                out.append((folder, run, k))
+    return out
+
+
 def _rig_trials(folder, run, part, names):
     lim, profile = limits(), f"rig-{run['variant']}"
     case = trials.rig_case(folder, run, part)
     m = analysis.analyse(case.ref, case.deg, lim["detectors"])[1]
-    who = {"profile": profile, "unit": run["material"]["clips"][0]["speaker"]}
+    speakers = {c["speaker"] for c in trials.part_clips(run, part)}
+    if len(speakers) != 1:
+        raise RigError(f"{folder}, part {part}: a trial counts for one speaker, but this part has {sorted(speakers)}")
+    who = {"profile": profile, "unit": speakers.pop()}
     key = (folder.parent.name, part)
     context = lim["detectors"], lim["ranges"][profile], m["events"], trials.has_output(m)
     rows = [who | trials.fault_trial(case, n, key, *context) for n in names]
@@ -249,10 +268,12 @@ def run(recordings=(), split="proof", speakers=None, workers=None):
                    workers, "talkers")  # fmt: skip
     drops = run_all(_offline_drops, [(split, c, s) for s in who for c in trials.OFFLINE], workers, "perceptual scores")
     if recordings:
-        jobs = [(f, r, k, p) for f, r in recordings for k in range(trials.parts(r)) for p in parts]
+        pieces = recorded_parts(recordings)
+        jobs = [(f, r, k, p) for f, r, k in pieces for p in parts]
         done += run_all(_rig_trials, jobs, workers, "faults in recordings")
         talk += run_all(_rig_talkers, calibrate.talker_groups(recordings), workers, "talkers in recordings")
-        drops += run_all(_rig_drops, recordings, workers, "perceptual scores of recordings")
+        firsts = [(f, r) for f, r, k in pieces if k == 0]
+        drops += run_all(_rig_drops, firsts, workers, "perceptual scores of recordings")
     results = [r for rows, _ in done for r in rows] + [r for rows in talk for r in rows]
     clean = [c for i, (_, c) in enumerate(done) if i % len(parts) == 0]
     folder = recordings[0][0].parents[1] if recordings else None

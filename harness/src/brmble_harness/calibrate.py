@@ -15,6 +15,7 @@ import numpy as np
 
 from . import analysis, corpus, delay, detect, material, opus, stats, trials
 from .pool import run_all
+from .rig import RigError
 
 # Fixed by the specification or chosen before any evaluation. Not derived from data.
 FIXED = {
@@ -179,6 +180,9 @@ def ranges(rows, delay_margin, events_may_be_real):
 
 def calibrate(found, workers=None, hours=3.0):
     """Everything config/limits.json holds about detectors. `found` are calibration recordings."""
+    mixes = talker_groups(found)
+    if lacking := [v for v in trials.VARIANTS if not any(key[0] == v for _, key in mixes)]:
+        raise RigError(f"no mix of talkers can be made from the recordings of {', '.join(lacking)}")
     per = 60
     count = math.ceil(hours * 3600 / per / len(trials.OFFLINE))
     keys = [(seed, codec, per) for codec in trials.OFFLINE for seed in range(count)]
@@ -191,8 +195,8 @@ def calibrate(found, workers=None, hours=3.0):
     pieces = [(f, r, k) for f, r in found for k in range(trials.parts(r))]
     recorded = list(zip(pieces, run_all(_recording, pieces, workers, "recordings"), strict=True))
     if silent := sorted({f.parent.name for (f, _, _), r in recorded if r["delay_ms"] is None}):
-        raise ValueError(f"no limits can come from recordings without output: {', '.join(silent)}")
-    talk_rig = run_all(_rig_talkers, talker_groups(found), workers, "talkers in recordings")
+        raise RigError(f"no limits can come from recordings without output: {', '.join(silent)}")
+    talk_rig = run_all(_rig_talkers, mixes, workers, "talkers in recordings")
 
     heard = sum(r["seconds"] for r in rows) / 3600
     worst = {
