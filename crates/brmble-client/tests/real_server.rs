@@ -37,17 +37,14 @@ impl Container {
         let variable = |name: &str, default: &str| std::env::var(name).unwrap_or(default.into());
         // Nobody else knows this password. Getting in with it therefore also proves that the port
         // leads to this container; Docker Desktop has mixed them up before.
-        let password: String = Identity::create()
+        let random: String = Identity::create()
             .unwrap()
             .hash()
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        let name = format!(
-            "{}-{}",
-            variable("BRMBLE_TEST_PREFIX", "brmble-test"),
-            &password[..12]
-        );
+        let (id, password) = random.split_at(12);
+        let name = format!("{}-{id}", variable("BRMBLE_TEST_PREFIX", "brmble-test"));
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, free_port()));
         let mut docker = Command::new("docker");
         docker.args(["run", "--detach", "--rm", "--name", &name]);
@@ -58,14 +55,17 @@ impl Container {
             docker.args(["--publish", &format!("{address}:64738/{protocol}")]);
         }
         docker
-            .env("MUMBLE_CONFIG_SERVERPASSWORD", &password)
+            .env("MUMBLE_CONFIG_SERVERPASSWORD", password)
             .args(["--env", "MUMBLE_CONFIG_SERVERPASSWORD"])
             .args(["--env", &format!("MUMBLE_CONFIG_BANDWIDTH={BANDWIDTH}")])
             .arg(variable("BRMBLE_TEST_IMAGE", IMAGE));
         let output = docker.output().expect("these tests need Docker");
         let container = Self {
             name,
-            server: Server { address, password },
+            server: Server {
+                address,
+                password: password.into(),
+            },
         };
         let errors = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{errors}");
@@ -81,12 +81,16 @@ impl Container {
         }
     }
 
+    /// Without the password that the server makes for its administrator.
     fn log(&self) -> String {
         let output = Command::new("docker").args(["logs", &self.name]).output();
         let output = output.expect("docker logs");
         [output.stdout, output.stderr]
-            .map(|text| String::from_utf8_lossy(&text).into_owned())
-            .concat()
+            .iter()
+            .flat_map(|text| text.split_inclusive(|byte| *byte == b'\n'))
+            .map(String::from_utf8_lossy)
+            .filter(|line| !line.contains("SuperUser"))
+            .collect()
     }
 }
 

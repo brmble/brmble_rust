@@ -285,6 +285,9 @@ pub fn voice_both_ways(server: &Server, route: Route, names: [&str; 2]) {
     let [a, b] = &mut users;
     a.sees(&b.name, |_| true);
     b.sees(&a.name, |_| true);
+    // The server divides what it got by the age of the connection (`BandwidthRecord::addFrame`), so
+    // it refuses a packet in the first milliseconds.
+    thread::sleep(Duration::from_millis(100));
 
     let start = Instant::now();
     let mut sent = [vec![], vec![]];
