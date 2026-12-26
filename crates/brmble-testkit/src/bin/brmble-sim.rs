@@ -40,8 +40,8 @@ brmble-sim --speech FILE [options] TRACE...
     --voice-activity    Send only during speech
     --bitrate N         40000 by default
     --lead-ms N         Time that our playout thread gets for its work, 0 by default
-    --set NAME=MS       Change a setting of our jitter buffer: margin, start, loss-cost, window, max,
-                        fade-from or fade-to
+    --set NAME=MS       Change a setting of our jitter buffer: margin, start, loss-cost, reorder-cost,
+                        window, max, fade-from or fade-to
     --drift-ppm N       How much faster the clock of the listener runs
     --block N           Samples for each callback of the device, 480 by default
     --threads N         4 by default
@@ -119,6 +119,7 @@ fn options() -> Result<Option<Options>> {
                     "margin" => &mut delay.margin,
                     "start" => &mut delay.start,
                     "loss-cost" => &mut delay.loss_cost,
+                    "reorder-cost" => &mut delay.reorder_cost,
                     "window" => &mut delay.window,
                     "max" => &mut delay.max,
                     "fade-from" => &mut conceal.fade_from,
