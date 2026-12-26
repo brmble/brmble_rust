@@ -276,7 +276,7 @@ mod with_dotnet {
         let open = || Secrets::new(EncryptedFolder::new(&own, Dpapi).unwrap());
         let profile = old.profile_for(home).unwrap();
         let identity = profile.identity.as_ref().unwrap();
-        open().save_identity(&profile.id, identity).unwrap();
+        open().save_first_identity(&profile.id, identity).unwrap();
         open()
             .save_password(&address, home.password.as_ref())
             .unwrap();

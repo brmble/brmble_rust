@@ -5,6 +5,7 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -39,10 +40,15 @@ fn files(folder: &Path) -> Vec<PathBuf> {
 fn save_everything(secrets: &Secrets, identity: &Identity) {
     let server = address();
     let certificate = Fingerprint([7; 32]);
-    secrets.save_identity("anna", identity).unwrap();
-    secrets
-        .save_server_certificate(&server, certificate)
-        .unwrap();
+    let kept = secrets.save_first_identity("anna", identity).unwrap();
+    assert_eq!(kept.hash(), identity.hash());
+    let kept = secrets.pin_server_certificate(&server, certificate);
+    assert_eq!(kept, Ok(certificate));
+    save_passwords(secrets);
+}
+
+fn save_passwords(secrets: &Secrets) {
+    let server = address();
     secrets
         .save_password(&server, Some(&Secret::new(PASSWORD)))
         .unwrap();
@@ -137,8 +143,20 @@ fn encrypted_folder_works<P: Protector + Copy + 'static>(protector: P) {
         all_unreadable();
     }
 
+    // Who we are and whom we trust is not replaced by the way, also not when it is damaged.
+    let other = Fingerprint([8; 32]);
+    let first = open().save_first_identity("anna", &identity);
+    assert!(matches!(first, Err(StorageError::Unreadable(_))));
+    let first = open().pin_server_certificate(&address(), other);
+    assert!(matches!(first, Err(StorageError::Unreadable(_))));
+    all_unreadable();
+
     // A damaged entry can be replaced, and removed.
-    save_everything(&open(), &identity);
+    open().replace_identity("anna", &identity).unwrap();
+    open()
+        .replace_server_certificate(&address(), Fingerprint([7; 32]))
+        .unwrap();
+    save_passwords(&open());
     check_everything(&open(), &identity);
     open().forget_server(&address()).unwrap();
     open().forget_server(&address()).unwrap();
@@ -192,6 +210,75 @@ fn programs_that_save_at_the_same_time_do_not_damage_each_other() {
         }
     });
     assert_eq!(files(folder.path()).len(), 1, "no temporary files");
+}
+
+/// The first one wins, everybody goes on with what it saved, and only an explicit call replaces it.
+fn first_one_wins(stores: [Secrets; 4]) {
+    for round in 0..20 {
+        let profile = format!("profile {round}");
+        let server = ServerAddress {
+            port: round,
+            ..address()
+        };
+        let start = Barrier::new(stores.len());
+        let results = thread::scope(|scope| {
+            let programs = [1, 2, 3, 4].map(|number| {
+                let secrets = &stores[usize::from(number) - 1];
+                let (start, profile, server) = (&start, &profile, &server);
+                scope.spawn(move || {
+                    let identity = Identity::create().unwrap();
+                    start.wait();
+                    let kept = secrets.save_first_identity(profile, &identity).unwrap();
+                    let pin = secrets.pin_server_certificate(server, Fingerprint([number; 32]));
+                    (kept.hash(), pin.unwrap())
+                })
+            });
+            programs.map(|program| program.join().unwrap())
+        });
+        let identity = stores[0].identity(&profile).unwrap().unwrap().hash();
+        let certificate = stores[0].server_certificate(&server).unwrap().unwrap();
+        assert_eq!(results, [(identity, certificate); 4]);
+
+        let (other, trusted) = (Identity::create().unwrap(), Fingerprint([9; 32]));
+        stores[1].replace_identity(&profile, &other).unwrap();
+        stores[1]
+            .replace_server_certificate(&server, trusted)
+            .unwrap();
+        let identity = stores[0].identity(&profile).unwrap().unwrap();
+        assert_eq!(identity.hash(), other.hash());
+        assert_eq!(stores[0].server_certificate(&server), Ok(Some(trusted)));
+    }
+}
+
+#[test]
+fn programs_that_start_at_the_same_time_are_one_user() {
+    let folder = TemporaryFolder::new("storage");
+    first_one_wins(std::array::from_fn(|_| {
+        Secrets::new(EncryptedFolder::new(folder.path(), TestProtector).unwrap())
+    }));
+    assert_eq!(files(folder.path()).len(), 40, "no temporary files");
+}
+
+#[test]
+fn threads_that_share_the_memory_are_one_user() {
+    #[derive(Clone, Default)]
+    struct Shared(Arc<MemoryStore>);
+    impl SecretStore for Shared {
+        fn load(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, StorageError> {
+            self.0.load(name)
+        }
+        fn save(&self, name: &str, content: &[u8]) -> Result<(), StorageError> {
+            self.0.save(name, content)
+        }
+        fn save_new(&self, name: &str, content: &[u8]) -> Result<bool, StorageError> {
+            self.0.save_new(name, content)
+        }
+        fn remove(&self, name: &str) -> Result<(), StorageError> {
+            self.0.remove(name)
+        }
+    }
+    let shared = Shared::default();
+    first_one_wins(std::array::from_fn(|_| Secrets::new(shared.clone())));
 }
 
 #[test]
@@ -254,7 +341,9 @@ fn without_encryption_nothing_is_written() {
     let refused = Err(StorageError::NotEncrypted("no key".into()));
     assert_eq!(broken.save_password(&address(), Some(&password)), refused);
     let identity = Identity::create().unwrap();
-    assert_eq!(broken.save_identity("anna", &identity), refused);
+    assert_eq!(broken.replace_identity("anna", &identity), refused);
+    let first = broken.save_first_identity("anna", &identity);
+    assert_eq!(first.map(|_| ()), refused);
     assert_eq!(files(folder.path()).len(), 0);
 
     // What was there stays.
@@ -285,13 +374,14 @@ fn a_restart_remembers_the_server_and_the_user() {
 
     let first = config(&server, "anna");
     let address = first.server.clone();
-    open().save_identity("anna", &first.identity).unwrap();
+    open().save_first_identity("anna", &first.identity).unwrap();
     let mut anna = TestUser::start(first);
     let pinned = fake.certificate().fingerprint();
     anna.wait("pin", SOON, |event| {
         *event == Event::CertificatePinned(pinned)
     });
-    open().save_server_certificate(&address, pinned).unwrap();
+    let kept = open().pin_server_certificate(&address, pinned);
+    assert_eq!(kept, Ok(pinned));
     drop(anna);
 
     fake.set_certificate(ServerCertificate::create());

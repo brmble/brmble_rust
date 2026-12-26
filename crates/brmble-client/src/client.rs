@@ -58,7 +58,8 @@ pub struct ClientConfig {
 pub enum Event {
     /// A connection attempt starts, by the user or by itself.
     Connecting,
-    /// First connection to this server. Store the certificate for [`ClientConfig::certificate`].
+    /// First connection to this server. Store the certificate for [`ClientConfig::certificate`], with
+    /// [`Secrets::pin_server_certificate`](crate::storage::Secrets::pin_server_certificate).
     CertificatePinned(Fingerprint),
     /// Logged in. Every user and channel had an event before this one.
     Online {

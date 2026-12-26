@@ -95,6 +95,9 @@ pub trait SecretStore: Send + Sync {
     fn load(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, StorageError>;
     /// Replaces the entry, or leaves it as it was and fails.
     fn save(&self, name: &str, content: &[u8]) -> Result<(), StorageError>;
+    /// Saves only if there is no such entry. `false` if there is one, readable or not. Of several
+    /// programs that do this at the same time, one gets `true`.
+    fn save_new(&self, name: &str, content: &[u8]) -> Result<bool, StorageError>;
     /// Succeeds as well if there is no such entry.
     fn remove(&self, name: &str) -> Result<(), StorageError>;
 }
@@ -128,7 +131,28 @@ impl Secrets {
             .map_err(|error| StorageError::Unreadable(error.to_string()))
     }
 
-    pub fn save_identity(&self, profile: &str, identity: &Identity) -> Result<(), StorageError> {
+    /// Keeps the identity of a new profile, and returns the one to use.
+    ///
+    /// If the profile has one already, that one stays and comes back. Two programs that both start for
+    /// the first time are then the same user, whoever was first.
+    pub fn save_first_identity(
+        &self,
+        profile: &str,
+        identity: &Identity,
+    ) -> Result<Identity, StorageError> {
+        let content = identity.to_bytes();
+        while !self.0.save_new(&identity_name(profile), &content)? {
+            // Nothing there means that somebody removed it at this moment.
+            if let Some(existing) = self.identity(profile)? {
+                return Ok(existing);
+            }
+        }
+        Ok(identity.clone())
+    }
+
+    /// Only when the user chose to be somebody else in this profile. Like
+    /// [`remove_identity`](Self::remove_identity), it takes away the old one for good.
+    pub fn replace_identity(&self, profile: &str, identity: &Identity) -> Result<(), StorageError> {
         self.0.save(&identity_name(profile), &identity.to_bytes())
     }
 
@@ -151,9 +175,29 @@ impl Secrets {
             .map_err(|_| StorageError::Unreadable("not a fingerprint".into()))
     }
 
-    /// Call it at [`Event::CertificatePinned`](crate::Event::CertificatePinned), and when the user
-    /// accepts another certificate.
-    pub fn save_server_certificate(
+    /// Call it at [`Event::CertificatePinned`](crate::Event::CertificatePinned). Returns the
+    /// certificate that is trusted from now on.
+    ///
+    /// If that is not `certificate`, another program connected to this server first and got another
+    /// one. Then disconnect and ask the user, as after
+    /// [`OfflineReason::CertificateChanged`](crate::OfflineReason::CertificateChanged).
+    pub fn pin_server_certificate(
+        &self,
+        server: &ServerAddress,
+        certificate: Fingerprint,
+    ) -> Result<Fingerprint, StorageError> {
+        let name = server_name("certificate", server);
+        while !self.0.save_new(&name, &certificate.0)? {
+            if let Some(existing) = self.server_certificate(server)? {
+                return Ok(existing);
+            }
+        }
+        Ok(certificate)
+    }
+
+    /// Only when the user accepts another certificate, together with
+    /// [`Client::trust_certificate`](crate::Client::trust_certificate).
+    pub fn replace_server_certificate(
         &self,
         server: &ServerAddress,
         certificate: Fingerprint,
@@ -266,6 +310,15 @@ impl SecretStore for MemoryStore {
         Ok(())
     }
 
+    fn save_new(&self, name: &str, content: &[u8]) -> Result<bool, StorageError> {
+        let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_new = !entries.contains_key(name);
+        if is_new {
+            entries.insert(name.into(), Zeroizing::new(content.to_vec()));
+        }
+        Ok(is_new)
+    }
+
     fn remove(&self, name: &str) -> Result<(), StorageError> {
         let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         entries.remove(name);
@@ -280,7 +333,7 @@ impl SecretStore for MemoryStore {
 /// cannot be read.
 ///
 /// Several programs may use the same folder at the same time. Whoever reads an entry gets all of what
-/// one of them saved.
+/// one of them saved. That needs a file system with hard links, such as NTFS or ext4.
 pub struct EncryptedFolder<P> {
     folder: PathBuf,
     protector: P,
@@ -305,6 +358,12 @@ impl<P: Protector> EncryptedFolder<P> {
     fn path(&self, name: &str) -> PathBuf {
         let hash = digest::digest(&digest::SHA256, name.as_bytes());
         self.folder.join(hex(hash.as_ref()) + ".secret")
+    }
+
+    fn write(&self, name: &str, content: &[u8]) -> Result<Temporary, StorageError> {
+        let encrypted = self.protector.protect(content, &purpose(name));
+        let encrypted = encrypted.map_err(StorageError::NotEncrypted)?;
+        Ok(Temporary::write(&self.folder, &encrypted)?)
     }
 }
 
@@ -363,11 +422,18 @@ impl<P: Protector> SecretStore for EncryptedFolder<P> {
     }
 
     fn save(&self, name: &str, content: &[u8]) -> Result<(), StorageError> {
-        let encrypted = self.protector.protect(content, &purpose(name));
-        let encrypted = encrypted.map_err(StorageError::NotEncrypted)?;
         // The old entry stays whole until the new one is on the disk.
-        let new = Temporary::write(&self.folder, &encrypted)?;
+        let new = self.write(name, content)?;
         Ok(fs::rename(&new.0, self.path(name))?)
+    }
+
+    fn save_new(&self, name: &str, content: &[u8]) -> Result<bool, StorageError> {
+        let new = self.write(name, content)?;
+        // Renaming replaces what is there. A second name for the same file does not.
+        match fs::hard_link(&new.0, self.path(name)) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(false),
+            result => Ok(result.map(|()| true)?),
+        }
     }
 
     fn remove(&self, name: &str) -> Result<(), StorageError> {
