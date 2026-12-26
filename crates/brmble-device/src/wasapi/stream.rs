@@ -663,8 +663,7 @@ mod tests {
         /// As WASAPI gives it, in memory that COM can free.
         fn format(tag: u32, bits: u16, channels: u16, block: u16, kind: usize) -> Format {
             use windows::Win32::System::Com::CoTaskMemAlloc;
-            let mut long = WAVEFORMATEXTENSIBLE::default();
-            long.Format = WAVEFORMATEX {
+            let format = WAVEFORMATEX {
                 wFormatTag: tag as u16,
                 nChannels: channels,
                 nSamplesPerSec: 44_100,
@@ -673,11 +672,16 @@ mod tests {
                 wBitsPerSample: bits,
                 cbSize: 22,
             };
-            long.SubFormat = [
+            let kinds = [
                 KSDATAFORMAT_SUBTYPE_PCM,
                 KSDATAFORMAT_SUBTYPE_IEEE_FLOAT,
                 windows::core::GUID::zeroed(),
-            ][kind];
+            ];
+            let long = WAVEFORMATEXTENSIBLE {
+                Format: format,
+                SubFormat: kinds[kind],
+                ..Default::default()
+            };
             // SAFETY: the memory is as large as what is written to it.
             unsafe {
                 let memory = CoTaskMemAlloc(size_of::<WAVEFORMATEXTENSIBLE>());

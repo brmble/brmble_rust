@@ -239,18 +239,19 @@ impl CaptureLink {
             let filled = self.samples.pop_entire_slice(input);
             debug_assert!(filled.is_ok(), "a block without samples");
             let lost = block.lost * u64::from(RATE) / u64::from(self.info.rate);
-            let (samples, delay) = match &mut self.converter {
+            let (samples, lag) = match &mut self.converter {
                 None => (input, Duration::ZERO),
                 Some(converter) => {
                     let (_, count) = converter.plan(block.frames);
                     let output = &mut self.output[..count];
+                    let lag = converter.lag();
                     converter.run(input, output);
-                    (output, converter.delay())
+                    (output, lag)
                 }
             };
             take(Captured {
                 samples,
-                time: block.time.saturating_sub(delay),
+                time: block.time.saturating_sub(lag),
                 lost,
                 first,
             });

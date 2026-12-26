@@ -93,6 +93,8 @@ struct Round {
     unit: usize,
     /// Frames that still fit in the buffer of the device and that the ring did not have.
     short: usize,
+    /// Frames taken from the ring since the start.
+    taken: u64,
     /// When the frame after those of this round will be heard.
     end: Time,
     playing: Option<Playing>,
@@ -108,7 +110,9 @@ pub struct PlaybackOut {
     fill: Fill,
     unit: Option<usize>,
     short: usize,
+    /// Frames written to the device since the start, and those of them that came from the ring.
     written: u64,
+    taken: u64,
     /// The engine has delivered before. Until then silence is no fault.
     begun: bool,
     counters: Arc<Counters>,
@@ -158,6 +162,7 @@ impl PlaybackOut {
             silence.fill(0);
             chunk.commit_all();
         }
+        self.taken += found as u64;
         self.begun |= found > 0;
         add(&self.counters.rounds, 1);
         add(&self.counters.frames, frames as u64);
@@ -174,6 +179,7 @@ impl PlaybackOut {
         let round = Round {
             unit: self.unit.unwrap_or(frames),
             short: self.short,
+            taken: self.taken,
             end,
             playing,
         };
@@ -198,6 +204,8 @@ pub(crate) struct PlaybackLink {
     extra: usize,
     missed: u64,
     short: usize,
+    /// Frames put in the ring since the start.
+    sent: u64,
     last: Option<Round>,
     clock: ClockMeter,
 }
@@ -227,11 +235,12 @@ pub(crate) fn connect(
         converter,
         input: vec![0.0; input],
         output: vec![0.0; output],
-        units: [info.period as usize; 2],
+        units: [0; 2],
         counted: 0,
         extra: 0,
         missed: get(&counters.missed),
         short: 0,
+        sent: 0,
         last: None,
         clock: ClockMeter::new(info.rate),
     });
@@ -247,6 +256,7 @@ pub(crate) fn connect(
         unit: None,
         short: 0,
         written: 0,
+        taken: 0,
         begun: false,
         counters,
         wake,
@@ -299,13 +309,22 @@ impl PlaybackWriter {
     ///
     /// Returns the length of that slice.
     pub fn fill(&mut self, render: impl FnOnce(&mut [f32])) -> usize {
-        // What an earlier device did not play is too old by now.
-        while self.inbox.advance() {}
         let missed = get(&self.counters.missed);
-        match &mut self.inbox.current {
+        match self.link() {
             Some(link) => link.fill(missed, render),
             None => 0,
         }
+    }
+
+    /// The newest device, with everything that its audio thread has said, if it still runs.
+    fn link(&mut self) -> Option<&mut PlaybackLink> {
+        // What an earlier device did not play is too old by now.
+        while self.inbox.advance() {}
+        let link = self.inbox.current.as_deref_mut()?;
+        while let Ok(round) = link.rounds.pop() {
+            link.note(round);
+        }
+        (!link.samples.is_abandoned()).then_some(link)
     }
 
     /// Samples at 48 kHz that wait for the device after [`PlaybackWriter::fill`], usually. This is
@@ -318,12 +337,15 @@ impl PlaybackWriter {
     }
 
     /// When the next sample that goes into [`PlaybackWriter::fill`] will be heard, on the clock
-    /// of the backend.
-    pub fn heard_at(&self) -> Option<Time> {
-        let link = self.inbox.current.as_ref()?;
+    /// of the backend. Nothing until the device has asked for sound.
+    pub fn heard_at(&mut self) -> Option<Time> {
+        let link = self.link()?;
         let last = link.last.as_ref()?;
-        let waiting = link.samples.buffer().capacity() - link.samples.slots();
-        Some(last.end + link.info.time(waiting) + self.converter_delay())
+        // What was in the ring at the end of that round. It does not matter if the audio thread is
+        // already busy with the next one.
+        let waiting = link.sent.saturating_sub(last.taken) as usize;
+        let lag = link.converter.as_ref().map(Converter::lag);
+        Some(last.end + link.info.time(waiting) + lag.unwrap_or_default())
     }
 
     /// The device that was used last.
@@ -350,7 +372,9 @@ impl PlaybackWriter {
 impl PlaybackLink {
     /// Frames that the ring holds after a fill.
     fn level(&self) -> usize {
-        self.units[0].max(self.units[1]) + self.extra
+        // Never less than the device announced, also after a series of small rounds.
+        let period = self.info.period as usize;
+        self.units[0].max(self.units[1]).max(period) + self.extra
     }
 
     fn note(&mut self, round: Round) {
@@ -370,16 +394,10 @@ impl PlaybackLink {
     }
 
     fn fill(&mut self, missed: u64, render: impl FnOnce(&mut [f32])) -> usize {
-        if self.samples.is_abandoned() {
-            return 0;
-        }
-        while let Ok(round) = self.rounds.pop() {
-            self.note(round);
-        }
         if missed != self.missed {
             self.missed = missed;
             let most = (MOST_EXTRA.as_secs_f64() * f64::from(self.info.rate)) as usize;
-            self.extra = (self.extra + self.units[0]).min(most);
+            self.extra = (self.extra + self.units[0].max(self.units[1])).min(most);
         }
         let free = self.samples.slots();
         let waiting = self.samples.buffer().capacity() - free;
@@ -389,6 +407,7 @@ impl PlaybackLink {
         if count == 0 {
             return 0;
         }
+        self.sent += count as u64;
         // Below, everything fits: `count` is no more than what is free.
         match &mut self.converter {
             None => {

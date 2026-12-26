@@ -27,6 +27,11 @@ pub(crate) enum Fixed {
 pub(crate) struct Converter {
     inner: Async<f32>,
     delay: Duration,
+    from: u32,
+    to: u32,
+    /// Samples that went in and came out since the start.
+    taken: u64,
+    made: u64,
 }
 
 impl Converter {
@@ -55,12 +60,23 @@ impl Converter {
         Ok(Some(Self {
             inner,
             delay: frames_to_time(taps as u64 / 2, from),
+            from,
+            to,
+            taken: 0,
+            made: 0,
         }))
     }
 
     /// How long the filter holds back the sound.
     pub(crate) fn delay(&self) -> Duration {
         self.delay
+    }
+
+    /// How much older the next sample that comes out is than the next one that goes in. That is the
+    /// delay, and a part of a sample that changes with every run.
+    pub(crate) fn lag(&self) -> Duration {
+        let input = self.delay + frames_to_time(self.taken, self.from);
+        input.saturating_sub(frames_to_time(self.made, self.to))
     }
 
     /// The longest input and output of one [`Converter::run`].
@@ -91,6 +107,8 @@ impl Converter {
                 self.inner.process_into_buffer(&from, &mut to, None).ok()
             });
         debug_assert_eq!(done, Some((inputs, outputs)));
+        self.taken += inputs as u64;
+        self.made += outputs as u64;
         if done.is_none() {
             output.fill(0.0);
         }

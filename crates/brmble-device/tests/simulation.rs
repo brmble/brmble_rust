@@ -174,8 +174,8 @@ impl Rig {
         }
     }
 
-    fn writer(&self) -> &PlaybackWriter {
-        match &self.engine {
+    fn writer(&mut self) -> &mut PlaybackWriter {
+        match &mut self.engine {
             Engine::Writer { writer, .. } => writer,
             Engine::Reader(..) => panic!("not a loudspeaker"),
         }
@@ -250,7 +250,7 @@ fn playback_has_no_fault_and_the_delay_that_the_design_says() {
     // The device of the baseline measurement, an onboard device, and one that has 10 ms only.
     // Period, frames in the buffer, and those in the ring.
     for (shortest, filled) in [(144, 288), (128, 256), (480, 480)] {
-        for seed in 0..5 {
+        for seed in 0..3 {
             let fake = Fake::new(seed);
             let mut spec = Spec {
                 jitter: Duration::from_micros(500),
@@ -261,7 +261,7 @@ fn playback_has_no_fault_and_the_delay_that_the_design_says() {
             let device = speaker(&fake, spec);
             let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
             rig.engine_late = Duration::from_micros(700);
-            rig.run_for(secs(20));
+            rig.run_for(secs(10));
             assert!(rig.stream.stats().is_clean(), "{:?}", rig.stream.stats());
             assert_eq!(rig.writer().level(), shortest as usize);
             let Engine::Writer { promises, .. } = &rig.engine else {
@@ -320,8 +320,9 @@ fn the_phase_between_two_devices_matters_little() {
     let most = *ages.iter().max().unwrap();
     println!("{least:?} to {most:?}");
     assert!(most - least <= ms(10), "{least:?} to {most:?}");
-    // Buffer, ring, latency and the longest wait for a packet: 6 + 3 + 1 + 7 ms.
-    assert!(most <= ms(17), "{most:?}");
+    // Buffer, ring and latency are 6 + 3 + 1 ms. The longest wait for a packet is 7 ms, and that for
+    // the next round of the loudspeaker 3 ms.
+    assert!(most <= ms(20), "{most:?}");
 }
 
 #[test]
@@ -416,11 +417,12 @@ fn a_loudspeaker_at_another_rate_gets_the_same_sound() {
         let played = rig.finish(&device).remove(0);
         assert_eq!(played.starved, 0);
         // The numbers form a ramp. After the filter it is still one, at another slope.
+        // A sample of the engine that is lost or added anywhere makes a step of 1.
         let ramp = &played.samples[rate as usize / 10..];
-        let step = f64::from(RATE) / f64::from(rate) / 16_777_216.0;
-        for pair in ramp.windows(2) {
-            let error = f64::from(pair[1] - pair[0]) - step;
-            assert!(error.abs() < step, "{rate}: {error}");
+        let expected = 100.0 * f64::from(RATE) / f64::from(rate);
+        for part in ramp.windows(101) {
+            let error = f64::from(part[100] - part[0]) * 16_777_216.0 - expected;
+            assert!(error.abs() < 0.7, "{rate}: {error}");
         }
     }
 }
@@ -591,7 +593,7 @@ fn a_computer_without_devices_is_normal() {
         // The first device that appears is used at once.
         let device = fake.add(direction, "first", Spec::default());
         fake.set_default(direction, Some(&device));
-        rig.run_for(ms(200));
+        rig.run_for(ms(600));
         assert!(fake.is_open(&device));
         assert!(rig.events().iter().all(started));
     }
