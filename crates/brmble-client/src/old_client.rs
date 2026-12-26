@@ -2,9 +2,11 @@
 //!
 //! It only reads. The old client can still be used afterwards, and importing twice is harmless.
 //!
-//! One damaged entry does not stop the rest; [`OldSettings::problems`] tells what is missing. Files of
-//! versions so old that they had no `config.json` are not read. The old client converts those itself
-//! when it starts.
+//! One damaged entry does not stop the rest; [`OldSettings::problems`] tells what is missing.
+//!
+//! The first versions had other files: `servers.json` instead of `config.json`, and one certificate
+//! for everything in `identity.pfx`. They are read under the same conditions as in the old client,
+//! which converts them when it starts (`Load` and `MigrateIdentityPfx` in `AppConfigService.cs`).
 
 use std::fmt;
 use std::fs;
@@ -14,7 +16,7 @@ use std::path::{Path, PathBuf};
 use base64ct::{Base64, Encoding};
 use ring::digest;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::storage::{ChannelPassword, Protector, Secret, read_limited};
 use crate::{Identity, ServerAddress};
@@ -28,6 +30,10 @@ const ENTROPY: &[u8] = b"Brmble.SecureStorage.v1";
 
 /// The name that the old client uses without a profile.
 const DEFAULT_NAME: &str = "Brmble User";
+
+/// The profile for `identity.pfx`. The old client gives it a random id. Ours is always the same, so
+/// that importing twice does not make two of it.
+const FIRST_PROFILE: (&str, &str) = ("default", "Default");
 
 #[derive(Debug, Clone, Default)]
 pub struct OldSettings {
@@ -99,11 +105,12 @@ impl fmt::Display for ImportProblem {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportError {
-    /// There is no `config.json`, so the old client was never used here.
+    /// There is no `config.json`, `servers.json` or `identity.pfx`.
     NotFound,
     Io(ErrorKind),
-    /// `config.json` is damaged as a whole, at this line.
+    /// The file with the settings is damaged as a whole, at this line.
     Damaged {
+        file: &'static str,
         line: usize,
     },
 }
@@ -113,11 +120,8 @@ impl fmt::Display for ImportError {
         match self {
             Self::NotFound => f.write_str("there are no settings of the old client"),
             Self::Io(kind) => write!(f, "cannot read the settings of the old client: {kind}"),
-            Self::Damaged { line } => {
-                write!(
-                    f,
-                    "the settings of the old client are damaged at line {line}"
-                )
+            Self::Damaged { file, line } => {
+                write!(f, "{file} of the old client is damaged at line {line}")
             }
         }
     }
@@ -135,11 +139,18 @@ impl OldSettings {
     /// Reads the folder of the old client, which is `Brmble` in the roaming application data of the
     /// user. The passwords need `Dpapi` of the same Windows user.
     pub fn read(folder: &Path, protector: &dyn Protector) -> Result<Self, ImportError> {
-        let file = read_limited(&folder.join("config.json"), MAX_SETTINGS)?;
-        let file = file.ok_or(ImportError::NotFound)?;
-        let text = file.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&file);
-        let settings: Value = serde_json::from_slice(text)
-            .map_err(|error| ImportError::Damaged { line: error.line() })?;
+        let mut settings = read_json(folder, "config.json")?;
+        if settings.is_none()
+            && let Some(mut old) = read_json(folder, "servers.json")?
+        {
+            let servers = old.get_mut("Servers").map(Value::take);
+            settings = Some(json!({ "servers": servers }));
+        }
+        let first_certificate = first_certificate(folder);
+        if settings.is_none() && matches!(first_certificate, Ok(None)) {
+            return Err(ImportError::NotFound);
+        }
+        let settings = settings.unwrap_or_default();
 
         let mut result = Self {
             active_profile: text_of(&settings, "activeProfileId"),
@@ -161,7 +172,28 @@ impl OldSettings {
                 .ok();
             result.profiles.push(OldProfile { id, name, identity });
         }
+        if result.profiles.is_empty() {
+            result.first_profile(first_certificate);
+        }
         Ok(result)
+    }
+
+    fn first_profile(&mut self, certificate: Result<Option<Identity>, ImportProblem>) {
+        let identity = match certificate {
+            Ok(None) => return,
+            Ok(identity) => identity,
+            Err(problem) => {
+                self.problems.push(problem);
+                None
+            }
+        };
+        let (id, name) = FIRST_PROFILE;
+        self.active_profile = Some(id.into());
+        self.profiles.push(OldProfile {
+            id: id.into(),
+            name: name.into(),
+            identity,
+        });
     }
 
     /// The profile that the old client uses on a server.
@@ -261,18 +293,40 @@ fn decrypt(encoded: &str, protector: &dyn Protector) -> Option<Secret> {
     std::str::from_utf8(text).ok().map(Secret::new)
 }
 
+/// `None` if there is no such file.
+fn read_json(folder: &Path, file: &'static str) -> Result<Option<Value>, ImportError> {
+    let Some(content) = read_limited(&folder.join(file), MAX_SETTINGS)? else {
+        return Ok(None);
+    };
+    let text = content.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&content);
+    let settings = serde_json::from_slice(text).map_err(|error| ImportError::Damaged {
+        file,
+        line: error.line(),
+    })?;
+    Ok(Some(settings))
+}
+
+/// The other names are those of `servers.json`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ServerEntry {
+    #[serde(alias = "Id")]
     id: String,
+    #[serde(alias = "Label")]
     label: Option<String>,
+    #[serde(alias = "ApiUrl")]
     api_url: Option<String>,
+    #[serde(alias = "Host")]
     host: Option<String>,
+    #[serde(alias = "Port")]
     port: Option<u16>,
+    #[serde(alias = "Password")]
     password: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "Registered")]
     registered: bool,
+    #[serde(alias = "RegisteredName")]
     registered_name: Option<String>,
+    #[serde(alias = "DefaultProfileId")]
     default_profile_id: Option<String>,
 }
 
@@ -354,6 +408,24 @@ fn certificate_files(folder: &Path) -> io::Result<Vec<(String, PathBuf)>> {
     Ok(found)
 }
 
+/// The certificate from before there were profiles, if there is one.
+fn first_certificate(folder: &Path) -> Result<Option<Identity>, ImportProblem> {
+    read_certificate(&folder.join("identity.pfx"), FIRST_PROFILE.1)
+}
+
+/// `None` if there is no such file.
+fn read_certificate(path: &Path, profile: &str) -> Result<Option<Identity>, ImportProblem> {
+    let unreadable = |reason: String| ImportProblem::UnreadableCertificate {
+        profile: profile.into(),
+        reason,
+    };
+    let file = read_limited(path, MAX_CERTIFICATE);
+    let file = file.map_err(|error| unreadable(error.kind().to_string()))?;
+    file.map(|file| Identity::from_pfx(&file, ""))
+        .transpose()
+        .map_err(|error| unreadable(error.to_string()))
+}
+
 /// The old client calls the file `NAME_ID.pfx`, and `ID.pfx` in older versions (`FindCertPath` in
 /// `CertificateService.cs`). The id is enough, because it is unique, and only names of files that are
 /// in the folder are compared with it.
@@ -362,21 +434,15 @@ fn identity(
     id: &str,
     profile: &str,
 ) -> Result<Identity, ImportProblem> {
-    let unreadable = |reason: String| ImportProblem::UnreadableCertificate {
-        profile: profile.into(),
-        reason,
-    };
     let belongs = |name: &str| {
         let before = name.strip_suffix(id);
         !id.is_empty() && before.is_some_and(|before| before.is_empty() || before.ends_with('_'))
     };
     let mut result: Option<Identity> = None;
     for (_, path) in files.iter().filter(|(name, _)| belongs(name)) {
-        let file = read_limited(path, MAX_CERTIFICATE)
-            .and_then(|file| file.ok_or(ErrorKind::NotFound.into()))
-            .map_err(|error| unreadable(error.kind().to_string()))?;
-        let identity =
-            Identity::from_pfx(&file, "").map_err(|error| unreadable(error.to_string()))?;
+        let Some(identity) = read_certificate(path, profile)? else {
+            continue; // removed just now
+        };
         if result.is_some_and(|other| other.hash() != identity.hash()) {
             return Err(ImportProblem::SeveralCertificates(profile.into()));
         }

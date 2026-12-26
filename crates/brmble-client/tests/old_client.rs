@@ -133,16 +133,98 @@ fn damaged_files_are_errors() {
     let folder = TemporaryFolder::new("import");
     let read = || OldSettings::read(folder.path(), &TestProtector).map(|_| ());
     assert_eq!(read(), Err(ImportError::NotFound));
-    let file = folder.path().join("config.json");
-    for (content, line) in [("", 1), ("{\n\"servers\": [", 2), ("{\n\n\"password", 3)] {
-        fs::write(&file, content).unwrap();
-        assert_eq!(read(), Err(ImportError::Damaged { line }), "{content:?}");
+    for name in ["servers.json", "config.json"] {
+        for (content, line) in [("", 1), ("{\n\"servers\": [", 2), ("{\n\n\"password", 3)] {
+            fs::write(folder.path().join(name), content).unwrap();
+            let damaged = ImportError::Damaged { file: name, line };
+            assert_eq!(read(), Err(damaged), "{content:?}");
+        }
     }
+    let file = folder.path().join("config.json");
     // Files without anything for us are fine, also with a byte order mark.
     for content in ["{}", "null", "[]", "\u{feff}{\"servers\": null}"] {
         fs::write(&file, content).unwrap();
         assert_eq!(read(), Ok(()), "{content:?}");
     }
+}
+
+/// The oldest file of the existing client, with the user name that every server had then.
+#[test]
+fn servers_from_before_config_json_are_read() {
+    let folder = TemporaryFolder::new("import");
+    let old = json!({"Servers": [
+        {"Id": "1", "Label": "Oldest", "Host": "voice.example", "Port": 64738, "Username": "ben"},
+        {
+            "Id": "2", "Label": "Later", "ApiUrl": "https://brmble.example", "Host": null,
+            "Port": null, "Password": encrypted("secret"), "Registered": true,
+            "RegisteredName": "Anna", "DefaultProfileId": null,
+        },
+        {"Id": 3, "Password": "do-not-show"},
+    ]});
+    fs::write(folder.path().join("servers.json"), old.to_string()).unwrap();
+    let settings = OldSettings::read(folder.path(), &TestProtector).unwrap();
+    let [oldest, later] = &settings.servers[..] else {
+        panic!("{settings:?}");
+    };
+    assert_eq!((&oldest.id[..], &oldest.label[..]), ("1", "Oldest"));
+    let address = oldest.address.as_ref().unwrap().to_string();
+    assert_eq!(
+        (&address[..], &oldest.password),
+        ("voice.example:64738", &None)
+    );
+    assert_eq!(later.api_url.as_deref(), Some("https://brmble.example"));
+    assert_eq!(later.password.as_ref().unwrap().expose(), "secret");
+    assert_eq!(settings.username_for(later), "Anna");
+    assert!(settings.profiles.is_empty());
+    let damaged = ImportProblem::DamagedEntry {
+        list: "servers",
+        index: 2,
+    };
+    assert_eq!(settings.problems, [damaged]);
+
+    // The old client looks at it only while there is no `config.json`.
+    fs::write(folder.path().join("config.json"), "{}").unwrap();
+    let settings = OldSettings::read(folder.path(), &TestProtector).unwrap();
+    assert!(settings.servers.is_empty());
+}
+
+/// It is the only certificate of this user, so silence would cost them their registrations.
+#[test]
+fn an_unreadable_first_certificate_is_reported() {
+    for settings in [
+        None,
+        Some("{}"),
+        Some("{\"servers\": [], \"profiles\": []}"),
+    ] {
+        let folder = TemporaryFolder::new("import");
+        fs::write(folder.path().join("identity.pfx"), "no certificate").unwrap();
+        if let Some(settings) = settings {
+            fs::write(folder.path().join("config.json"), settings).unwrap();
+        }
+        let old = OldSettings::read(folder.path(), &TestProtector).unwrap();
+        let [profile] = &old.profiles[..] else {
+            panic!("{old:?}");
+        };
+        assert_eq!(profile.name, "Default");
+        assert!(profile.identity.is_none());
+        assert!(matches!(
+            &old.problems[..],
+            [ImportProblem::UnreadableCertificate { profile, .. }] if profile == "Default"
+        ));
+    }
+}
+
+/// With profiles the old client leaves this file alone, and so do we.
+#[test]
+fn the_first_certificate_does_not_count_next_to_profiles() {
+    let folder = TemporaryFolder::new("import");
+    let settings = json!({"profiles": [{"id": "1", "name": "Anna"}]});
+    fs::write(folder.path().join("config.json"), settings.to_string()).unwrap();
+    fs::write(folder.path().join("identity.pfx"), "no certificate").unwrap();
+    let old = OldSettings::read(folder.path(), &TestProtector).unwrap();
+    assert_eq!(old.profiles.len(), 1);
+    assert_eq!(old.active_profile, None);
+    assert_eq!(old.problems, [ImportProblem::NoCertificate("Anna".into())]);
 }
 
 #[test]
@@ -226,6 +308,44 @@ mod with_dotnet {
             }
         }
         files
+    }
+
+    /// A certificate made with the .NET calls of the existing client, in a folder from before profiles.
+    #[test]
+    fn a_user_from_before_profiles_keeps_the_certificate() {
+        for settings in [
+            None,
+            Some(("servers.json", "{\"Servers\": []}")),
+            Some(("config.json", "{\"servers\": []}")),
+        ] {
+            let folder = TemporaryFolder::new("import");
+            let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/old-client.ps1");
+            let output = std::process::Command::new("pwsh")
+                .args(["-NoProfile", "-File"])
+                .args([script.as_path(), folder.path()])
+                .output()
+                .expect("this test needs PowerShell 7 (pwsh)");
+            assert!(output.status.success());
+            let thumbprint = String::from_utf8(output.stdout).unwrap();
+            if let Some((name, content)) = settings {
+                fs::write(folder.path().join(name), content).unwrap();
+            }
+
+            let before = snapshot(folder.path());
+            let read = || OldSettings::read(folder.path(), &Dpapi).unwrap();
+            let (old, again) = (read(), read());
+            assert_eq!(snapshot(folder.path()), before);
+            assert_eq!(old.problems, []);
+            let [profile] = &old.profiles[..] else {
+                panic!("{old:?}");
+            };
+            assert_eq!(profile.name, "Default");
+            assert_eq!(old.active_profile.as_ref(), Some(&profile.id));
+            assert_eq!(again.profiles[0].id, profile.id, "the same one every time");
+            let hash = profile.identity.as_ref().unwrap().hash();
+            let hash: String = hash.iter().map(|b| format!("{b:02X}")).collect();
+            assert_eq!(hash, thumbprint.trim());
+        }
     }
 
     /// Settings made with the .NET calls of the existing client: import, store, start again and log in.
