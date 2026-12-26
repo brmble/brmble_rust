@@ -175,14 +175,18 @@ fn capture_does_not_allocate() {
     let mut capture = Capture::new(CaptureConfig::default()).unwrap();
     let (mut packets, mut ends) = (0, 0);
     let in_use = calls(|| {
-        for transmit in [
+        for (part, transmit) in [
             Transmit::VoiceActivation,
             Transmit::PushToTalk,
             Transmit::Continuous,
-        ] {
-            capture.set_transmit(transmit);
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let begin = Duration::from_secs(20 * part as u64);
+            capture.set_transmit(transmit, begin);
             for (n, block) in sound.chunks(336).enumerate() {
-                let now = Duration::from_millis(n as u64 * 7);
+                let now = begin + Duration::from_millis(n as u64 * 7);
                 let send = &mut |packet: brmble_engine::capture::Outgoing<'_>| {
                     packets += 1;
                     ends += usize::from(packet.last);

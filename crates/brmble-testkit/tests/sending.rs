@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use brmble_engine::capture::{CaptureConfig, Format, Transmit};
+use brmble_engine::codec::Packet;
 use brmble_engine::playout::PlayoutConfig;
 use brmble_proto::bandwidth::AudioFormat;
 use brmble_testkit::network::Network;
@@ -242,8 +243,53 @@ fn another_bitrate_costs_nothing() {
     assert_eq!(heard.concealed, 0);
 }
 
-/// The server lowers its limit during a word and raises it again. What the server counts stays
-/// below it, and the listener misses nothing.
+/// Bits per second of packets like this one, as a server counts them.
+fn rate(opus: &[u8]) -> u32 {
+    let samples = Packet::parse(opus).unwrap().samples();
+    ((opus.len() + 32) * 8 * 48_000 / samples) as u32
+}
+
+/// The calculation and the sending side mean the same format, and what leaves fits.
+#[test]
+fn every_format_is_sent_as_it_was_calculated() {
+    let sound = common::speech(0.3);
+    for frames_per_packet in 0..=13 {
+        for bitrate in [0, 8_000, 24_000, 72_000, 510_000] {
+            for limit in [
+                13_500, 15_800, 20_000, 24_000, 30_000, 48_000, 130_000, 558_000,
+            ] {
+                let wanted = AudioFormat {
+                    bitrate,
+                    frames_per_packet,
+                };
+                let format = wanted.quickest_within(limit);
+                let config = CaptureConfig {
+                    transmit: Transmit::Continuous,
+                    format: Format {
+                        bitrate: format.bitrate,
+                        frames_per_packet: format.frames_per_packet,
+                    },
+                    ..CaptureConfig::default()
+                };
+                let sent = record(sound.clone(), &Microphone::default(), config, &[]);
+                let packets = sent.unwrap().talker.packets;
+                assert!(packets.len() >= 5);
+                for packet in packets {
+                    let samples = Packet::parse(&packet.opus).unwrap().samples();
+                    assert_eq!(samples, 480 * format.frames_per_packet as usize);
+                    let rate = rate(&packet.opus);
+                    assert!(
+                        rate <= limit,
+                        "{rate} at {limit} for {wanted:?}: {format:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The server lowers its limit during a word and raises it again. Every packet after that fits, and
+/// the listener misses nothing.
 #[test]
 fn the_format_follows_the_limit_of_the_server() {
     let wanted = AudioFormat {
@@ -278,13 +324,13 @@ fn the_format_follows_the_limit_of_the_server() {
     assert!(heard.concealed <= 40 * 48, "{}", heard.concealed);
     for (n, (from, limit)) in limits.iter().enumerate() {
         let to = limits.get(n + 1).map_or(11_900, |next| next.0);
-        // The packet that was begun may still have the old format.
-        let range = ms(from + 60)..ms(to);
-        let packets = heard.recording.talker.packets.iter();
-        let inside = packets.filter(|packet| range.contains(&packet.sent));
-        let bytes: usize = inside.map(|packet| packet.opus.len() + 32).sum();
-        let rate = bytes as f64 * 8e3 / (to - from - 60) as f64;
-        assert!(rate <= f64::from(*limit), "{rate} at {limit}");
+        let range = ms(*from)..ms(to);
+        for packet in &heard.recording.talker.packets {
+            if range.contains(&packet.sent) {
+                let rate = rate(&packet.opus);
+                assert!(rate <= *limit, "{rate} at {limit}, {:?}", packet.sent);
+            }
+        }
     }
     for (start, end) in WORDS {
         assert!(heard.find(end - 20).1 > 0.8, "word at {start}");

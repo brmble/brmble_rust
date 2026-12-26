@@ -119,6 +119,20 @@ The values marked as a proposal are for the owner to decide, see questions 7 and
 
 `mute` is for everything that keeps the user from being heard: also deafen, suppression by the server and no connection. It takes effect in the call: one packet that fades out ends the utterance, and nothing that is recorded later leaves. After `unmute(now)` only sound from `now` on is used.
 
+### What may leave
+
+Nothing leaves that the user did not allow, to the sample. `capture/permission.rs` is the only place that decides it. It keeps what the user did with the time of it, on the clock of the microphone, and answers for the moment that a sample was recorded:
+
+- not before `unmute`, and not after `mute`;
+- under push-to-talk only from 20 ms before a press until its release, or until the end of the word after it;
+- by the rule that held then: what was said with the key up does not leave after a change to voice activation.
+
+Each sample is asked about once, when it goes from the time line of the recording (`line.rs`) to the sound that waits for the encoder (`tape.rs`). Looking back, catching up, filling long packets and fading over gaps all come after that, so they have nothing else to work with. A piece that may not leave is silence, and the sound around it fades out and in.
+
+Blocks can come after the key press that belongs to their time. That is why `press`, `release`, `unmute` and `set_transmit` take a time. `mute` takes none: it holds for all that has not left.
+
+`tests/permission.rs` puts a tone of 15 kHz in every moment that a model of these rules forbids, in random series of blocks, gaps, keys, mutes, rules and formats. It looks for that tone in windows of 1 ms before the encoder, and in the decoded packets.
+
 Every utterance ends with a packet that is marked as the last and has real sound in it. The encoder starts fresh with the next one. Numbers count frames of 10 ms, on through silence, and start again after 5 s of it, as in Mumble.
 
 ### Voice activation
@@ -131,7 +145,7 @@ Share of the words that lost more than 20 ms at their start, and noise that was 
 
 | Noise (SNR) | Ours: cut starts | opened by noise, per minute | Mumble, -48 dBFS | | Mumble, -36 dBFS | |
 |---|---|---|---|---|---|---|
-| Quiet room (40 dB) | **0.9%** | 2.0 | 21.7% | 1.9 | 63.5% | 0.0 |
+| Quiet room (40 dB) | **1.3%** | 2.0 | 21.7% | 1.9 | 63.5% | 0.0 |
 | Fan (20 dB) | **23.0%** | 0.0 | 0% | always open | 65.2% | 0.0 |
 | Fan (10 dB) | **57.8%** | 0.0 | 0% | always open | 0% | always open |
 | Office (20 dB) | **7.0%** | 14.3 | 0% | always open | 67.0% | 4.3 |
@@ -150,7 +164,7 @@ Share of the words that lost more than 20 ms at their start, and noise that was 
 
 ### Format
 
-The default is **72 kb/s in packets of 10 ms**, always with the low-delay coding of Opus. `AudioFormat::quickest_within` in `brmble-proto` gives the format for the limit of the server; pass it to `set_format`, at any time. It takes effect with the next packet and does not click. Longer packets make the listener wait 10 ms more once, and the receiver has to bridge that.
+The default is **72 kb/s in packets of 10 ms**, always with the low-delay coding of Opus. `AudioFormat::quickest_within` in `brmble-proto` gives the format for the limit of the server; pass it to `set_format`, at any time. It takes effect with the next packet that is encoded, also if that was begun before, and does not click. A packet that already holds more than the new length gets the shortest one that fits. Longer packets make the listener wait 10 ms more once, and the receiver has to bridge that.
 
 | Limit of the server | Ours | ViSQOL, PLCMOS | Mumble's rule | ViSQOL, PLCMOS | Mumble's extra delay |
 |---|---|---|---|---|---|

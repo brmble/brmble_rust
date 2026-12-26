@@ -1,8 +1,8 @@
-//! Recorded sound that has not left yet.
+//! Sound that may leave and has not left yet.
 //!
-//! While nothing is sent it holds the last moments, because the start of a word is only recognised
-//! after it. When sending starts there, everything runs that much behind, and [`Tape::cut`] takes
-//! the delay out again: pitch periods in a voice, any length where there is only noise.
+//! The start of a word is only recognised after it. When sending starts there, everything runs that
+//! much behind, and [`Tape::cut`] takes the delay out again: pitch periods in a voice, any length
+//! where there is only noise.
 
 use crate::dsp::{FADE, MAX_PERIOD, best_period, power, rise};
 
@@ -44,11 +44,6 @@ impl Tape {
         }
         self.samples[self.end..self.end + sound.len()].copy_from_slice(sound);
         self.end += sound.len();
-    }
-
-    /// Forgets all but the last `count` samples.
-    pub(super) fn keep(&mut self, count: usize) {
-        self.start = self.start.max(self.end.saturating_sub(count));
     }
 
     /// Moves the oldest samples to `out` and returns how many there were.
@@ -121,9 +116,8 @@ mod tests {
             assert_eq!(out[..count], sound);
         }
         tape.push(&[1.0, 2.0, 3.0]);
-        tape.keep(2);
-        assert_eq!(tape.take(&mut out), 2);
-        assert_eq!(out[..2], [2.0, 3.0]);
+        tape.clear();
+        assert_eq!(tape.take(&mut out), 0);
     }
 
     #[test]
@@ -148,7 +142,8 @@ mod tests {
         assert_eq!(tape.cut(50, 1e-3, false), 50);
         assert_eq!(tape.len(), 950);
         // It never looks beyond the end.
-        tape.keep(FADE + 10);
+        let mut out = [0.0; 2000];
+        tape.take(&mut out[..950 - FADE - 10]);
         assert_eq!(tape.cut(500, 1e-3, false), 10);
         assert_eq!(tape.cut(500, 1e-3, false), 0);
     }

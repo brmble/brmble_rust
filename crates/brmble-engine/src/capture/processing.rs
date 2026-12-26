@@ -12,6 +12,12 @@
 //!
 //! It works on whole frames before the detector, which then judges the cleaned sound. Delay in here
 //! counts for every word, so each part has to earn it. The README has what the candidates cost.
+//!
+//! **It hears everything, also what may not leave**, because it has to know the noise before somebody
+//! speaks. So nothing in here may give sound out later than it came in: what was said while muted
+//! would then stand at a time that is allowed. A part with a delay has to give that delay to
+//! [`Line`](super::line::Line), so that every sample keeps its own time, and needs a case in
+//! `tests/permission.rs`.
 
 use crate::codec::FRAME_SAMPLES;
 

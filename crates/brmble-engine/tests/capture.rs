@@ -167,7 +167,9 @@ fn config(transmit: Transmit) -> CaptureConfig {
 
 #[test]
 fn continuous_sends_what_the_encoder_makes_of_the_same_sound() {
-    let sound = speech(2.0);
+    let mut sound = speech(2.0);
+    // Every utterance fades in for 2.5 ms, and silence hides that here.
+    sound[..120].fill(0.0);
     let direct = encode(EncoderConfig::new(72_000), &sound, FRAME_SAMPLES);
     for block in [480, 336, 144, 128, 1024, 7] {
         let mut rig = Rig::new(config(Transmit::Continuous));
@@ -403,7 +405,8 @@ fn mute_ends_at_once_and_nothing_after_it_leaves() {
             rig.capture.unmute(open);
             blocks.for_each(|b| rig.push(b));
             let after = &rig.sent[before + 1];
-            assert!(after.recorded >= open && after.recorded < open + ms(10));
+            // It may start in the middle of a frame, with silence before it.
+            assert!(after.recorded + ms(10) > open && after.recorded < open + ms(10));
             assert!(after.sequence > rig.sent[before].sequence);
             assert!(rig.sent[..before].iter().all(|p| p.end() <= muted));
         }
@@ -419,7 +422,7 @@ fn sound_from_before_unmute_does_not_leave_through_the_look_back() {
     // Two blocks are still under way when the user unmutes.
     rig.capture.unmute(ms(1720));
     rig.play(&sound[1700 * 48..]);
-    assert!(rig.sent[0].recorded >= ms(1720), "{:?}", rig.sent[0]);
+    assert!(rig.sent[0].recorded + NEAR >= ms(1720), "{:?}", rig.sent[0]);
     assert!(rig.sent[0].recorded < ms(1800));
 }
 
@@ -499,6 +502,107 @@ fn a_new_format_comes_with_the_next_packet_and_without_a_click() {
     assert!(ratio < 1.5, "{ratio}");
 }
 
+/// A server that lowers its limit throws away what is too much from then on.
+#[test]
+fn a_smaller_format_counts_for_the_packet_that_is_being_filled() {
+    for filled in 1..6 {
+        let mut settings = config(Transmit::Continuous);
+        settings.format = Format {
+            bitrate: 128_000,
+            frames_per_packet: 6,
+        };
+        let mut rig = Rig::new(settings);
+        let sound = speech(1.0);
+        rig.play(&sound[..(12 + filled) * FRAME_SAMPLES]);
+        assert_eq!(rig.sent.len(), 2);
+        rig.capture.set_format(Format {
+            bitrate: 24_000,
+            frames_per_packet: 2,
+        });
+        rig.play(&sound[(12 + filled) * FRAME_SAMPLES..][..5 * FRAME_SAMPLES]);
+        let next = &rig.sent[2];
+        // The shortest length with room for what was there and the frame that came.
+        assert_eq!(next.frames, [2, 4, 4, 6, 6][filled - 1]);
+        assert!(next.opus.len() <= 30 * next.frames + 1, "{next:?}");
+        assert_eq!(rig.sent[3].frames, 2);
+    }
+}
+
+/// Everything runs behind at the start of a word. When speech is over after a short hold, all that
+/// was recorded until then still has to leave.
+#[test]
+fn a_short_hold_does_not_cut_what_was_not_sent_yet() {
+    for length in [60, 120, 200, 300] {
+        let sound = room(3000, &[(1500, 1500 + length)]);
+        for frames_per_packet in [1, 2, 4, 6] {
+            for hold in [0, 10, 50, 300] {
+                let mut settings = config(Transmit::VoiceActivation);
+                settings.format.frames_per_packet = frames_per_packet;
+                settings.voice.hold = ms(hold);
+                let mut rig = Rig::new(settings);
+                let (mut spoke, mut over) = (false, None);
+                for block in sound.chunks(FRAME_SAMPLES) {
+                    rig.push(block);
+                    let speaks = rig.capture.meter().speech;
+                    if spoke && !speaks {
+                        over = Some(rig.now());
+                    }
+                    spoke = speaks;
+                }
+                let (last, over) = (rig.sent.last().unwrap(), over.unwrap());
+                assert!(last.last);
+                // Only here is the end exact. In a longer packet, sound can be taken out between
+                // its start and its end.
+                if frames_per_packet == 1 {
+                    assert!(last.end() + 5 * NEAR >= over, "{last:?} {over:?}");
+                }
+                assert!(last.end() <= over + ms(60), "{last:?} {over:?}");
+            }
+        }
+    }
+}
+
+/// A driver may say anything.
+#[test]
+fn absurd_numbers_are_no_reason_to_panic() {
+    let times = [Duration::ZERO, ms(1000), Duration::MAX, ms(10)];
+    let lost = [0, u64::MAX, 1, u64::MAX - 1, 4800, 4801];
+    let sound = speech(0.1);
+    for transmit in [
+        Transmit::Continuous,
+        Transmit::PushToTalk,
+        Transmit::VoiceActivation,
+    ] {
+        for limit in [Duration::ZERO, Duration::MAX] {
+            let mut settings = config(transmit);
+            settings.voice.hold = limit;
+            settings.key.lead = limit;
+            settings.key.tail = limit;
+            let mut rig = Rig::new(settings);
+            for n in 0..500 {
+                let time = times[n % times.len()];
+                let input = Input {
+                    samples: &sound[..n * 37 % 1000],
+                    time,
+                    lost: lost[n % lost.len()],
+                    first: n % 7 == 0,
+                };
+                match n % 5 {
+                    0 => rig.capture.press(time),
+                    1 => rig.capture.release(time),
+                    2 => rig.capture.set_transmit(transmit, time),
+                    3 if n % 3 == 0 => rig.mute(),
+                    _ => rig.capture.unmute(time),
+                }
+                let sent = &mut rig.sent;
+                rig.capture
+                    .push(&input, &mut |packet| sent.push(keep(packet, time)));
+            }
+            assert_eq!(rig.capture.counters().failed, 0);
+        }
+    }
+}
+
 #[test]
 fn the_look_ahead_is_short_at_every_bitrate() {
     for bitrate in [0, 8_000, 24_000, 43_000, 72_000, 510_000, u32::MAX] {
@@ -548,7 +652,8 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(200))]
 
     /// Whatever happens in whatever order: numbers only go up, every utterance ends once, nothing
-    /// leaves that was recorded while muted, and the delay stays within its bounds.
+    /// leaves that was recorded while muted, and the delay stays within its bounds. What is in
+    /// the packets is checked in `permission.rs`.
     #[test]
     fn any_order_of_events_keeps_the_rules(steps in prop::collection::vec(step(), 1..300)) {
         let sound = room(3000, &[(300, 900), (1200, 1300), (1700, 2800)]);
@@ -575,7 +680,7 @@ proptest! {
                 }
                 Step::Press => rig.capture.press(rig.now()),
                 Step::Release => rig.capture.release(rig.now()),
-                Step::Transmit(transmit) => rig.capture.set_transmit(transmit),
+                Step::Transmit(transmit) => rig.capture.set_transmit(transmit, rig.now()),
                 Step::Format(bitrate, frames_per_packet) => {
                     rig.capture.set_format(Format { bitrate, frames_per_packet });
                 }
@@ -598,9 +703,10 @@ proptest! {
             prop_assert!(packet.last || packet.behind() < ms(200), "{packet:?}");
             prop_assert!(Packet::parse(&packet.opus).is_ok());
             for range in &closed {
-                // What left before the mute cannot hold anything that came after it.
+                // What left before the mute cannot hold anything that came after it. The first
+                // packet after it may start with silence, for less than a frame.
                 let before = packet.at <= range.start;
-                let after = packet.recorded + 5 * NEAR >= range.end;
+                let after = packet.recorded + ms(10) > range.end;
                 prop_assert!(before || after, "{packet:?} {range:?}");
             }
         }
