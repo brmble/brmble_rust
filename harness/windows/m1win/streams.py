@@ -1,0 +1,259 @@
+"""Playing and recording through WASAPI. This is the only module that opens audio devices.
+
+The recorder and the player use large buffers and simple polling. Their own latency does not matter: every
+block carries the time at which the audio engine handled it, on the clock that all devices share (QPC).
+Only `Relay` has to be fast, because it stands in for a client.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import threading
+import time
+from ctypes import HRESULT, POINTER, byref, c_uint64
+from ctypes import wintypes as w
+
+import numpy as np
+import win32event
+from comtypes import COMMETHOD, GUID, IUnknown
+
+from . import coreaudio as ca
+from .timeline import RATE, Block
+
+BUFFER_SECONDS = 1.0
+
+
+class IAudioClock(IUnknown):
+    _iid_ = GUID("{CD63314F-3FBA-4a1b-812C-EF96358728E7}")
+    _methods_ = [
+        COMMETHOD([], HRESULT, "GetFrequency", (["out"], POINTER(c_uint64))),
+        COMMETHOD([], HRESULT, "GetPosition", (["out"], POINTER(c_uint64)), (["out"], POINTER(c_uint64))),
+        COMMETHOD([], HRESULT, "GetCharacteristics", (["out"], POINTER(w.DWORD))),
+    ]
+
+
+def _open(device_id: str, flags: int, buffer_seconds: float):
+    """A shared-mode stream in the device's mix format. Returns client, channels and buffer frames."""
+    client = ca.activate(ca.device(device_id), ca.IAudioClient)
+    mix = client.GetMixFormat()
+    channels, rate, bits = mix.contents.channels, mix.contents.rate, mix.contents.bits
+    if rate != RATE or bits != 32:
+        raise RuntimeError(f"unexpected mix format {ca.describe_format(mix.contents)}")
+    client.Initialize(ca.SHARED, flags, int(buffer_seconds * 1e7), 0, mix, None)
+    return client, channels, client.GetBufferSize()
+
+
+def _service(client, interface):
+    return client.GetService(byref(interface._iid_)).QueryInterface(interface)
+
+
+def _read_blocks(capture, channels: int) -> list[Block]:
+    blocks = []
+    while capture.GetNextPacketSize() > 0:
+        data, frames, flags, _, clock = capture.GetBuffer()
+        if flags & ca.BUFFERFLAGS_SILENT:
+            samples = np.zeros(frames, np.float32)
+        else:
+            raw = np.ctypeslib.as_array(ctypes.cast(data, POINTER(ctypes.c_float)), (frames * channels,))
+            samples = raw.reshape(frames, channels).mean(axis=1)
+        capture.ReleaseBuffer(frames)
+        blocks.append(
+            Block(
+                clock / 1e7,
+                samples,
+                bool(flags & ca.BUFFERFLAGS_DISCONTINUITY),
+                bool(flags & ca.BUFFERFLAGS_TIMESTAMP_ERROR),
+            )
+        )
+    return blocks
+
+
+class _Worker:
+    """A thread with its own COM apartment that reports its failure to whoever stops it."""
+
+    def __init__(self) -> None:
+        self._stop, self.ready = threading.Event(), threading.Event()
+        self.failure: BaseException | None = None
+        self._thread = threading.Thread(target=self._guarded, name=type(self).__name__, daemon=True)
+
+    def start(self):
+        self._thread.start()
+        self.ready.wait(5)
+        if self.failure is not None:
+            raise self.failure
+        return self
+
+    def __enter__(self):
+        return self.start()
+
+    def __exit__(self, kind, *_: object) -> None:
+        try:
+            self.stop()
+        except Exception:
+            if kind is None:  # do not hide the failure that brought us here
+                raise
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(5)
+        if self._thread.is_alive():
+            raise RuntimeError(f"{type(self).__name__} did not stop")
+        if self.failure is not None:
+            raise self.failure
+
+    def _guarded(self) -> None:
+        try:
+            ca.initialise_com()
+            self._run()
+        except BaseException as error:  # noqa: BLE001 - handed to the caller
+            self.failure = error
+        finally:
+            self.ready.set()
+
+    def _run(self) -> None:
+        raise NotImplementedError
+
+
+class Recorder(_Worker):
+    """Records one endpoint as mono: a recording device, or with `loopback` what a playback device plays."""
+
+    def __init__(self, device_id: str, loopback: bool = False) -> None:
+        super().__init__()
+        self._device, self._flags = device_id, ca.FLAG_LOOPBACK if loopback else 0
+        self.blocks: list[Block] = []
+
+    def _run(self) -> None:
+        client, channels, _ = _open(self._device, self._flags, BUFFER_SECONDS)
+        capture = _service(client, ca.IAudioCaptureClient)
+        client.Start()
+        try:
+            self.ready.set()
+            while not self._stop.is_set():
+                self.blocks += _read_blocks(capture, channels)
+                time.sleep(0.01)
+            self.blocks += _read_blocks(capture, channels)
+        finally:
+            client.Stop()
+
+
+class Line(_Worker):
+    """Keeps a playback device running: silence, or the mono samples given to `play`, on every channel.
+
+    The silence matters: without it a virtual cable may stop delivering, and the talker would warm up on
+    nothing.
+    """
+
+    def __init__(self, device_id: str) -> None:
+        super().__init__()
+        self._device, self._lock = device_id, threading.Lock()
+        self._pending = np.zeros(0, np.float32)
+        self._last = -1  # position just after the last queued sample, once it is written
+        self._written: list[np.ndarray] = []
+        self._clock: list[tuple[float, float]] = []
+        self.starved = 0
+        self.finished = threading.Event()
+
+    def play(self, samples: np.ndarray) -> None:
+        self.finished.clear()
+        with self._lock:
+            self._pending, self._last = np.asarray(samples, np.float32), -1
+
+    def blocks(self, shift: float = 0) -> list[Block]:
+        """What was played, timed by the device's own clock: when each sample left, plus `shift` seconds."""
+        moments, positions = np.array(self._clock).T
+        moving = np.concatenate([[False], np.diff(positions) > 0])
+        slope, start = np.polyfit(positions[moving], moments[moving] - moments[0], 1)
+        played, first = np.concatenate(self._written), int(positions[moving][0])
+        return [
+            Block(moments[0] + start + slope * index + shift, played[index : index + 480])
+            for index in range(first, int(positions[-1]) - 480, 480)
+        ]
+
+    def _run(self) -> None:
+        client, channels, size = _open(self._device, 0, BUFFER_SECONDS / 2)
+        render, clock = _service(client, ca.IAudioRenderClient), _service(client, IAudioClock)
+        frequency = clock.GetFrequency()
+        total = self._fill(render, channels, 0, size)
+        client.Start()
+        self.ready.set()
+        try:
+            while not self._stop.is_set():
+                padding = client.GetCurrentPadding()
+                self.starved += padding == 0
+                position, moment = clock.GetPosition()
+                now = position / frequency * RATE
+                self._clock.append((moment / 1e7, now))
+                if 0 <= self._last <= now:
+                    self.finished.set()
+                total = self._fill(render, channels, total, size - padding)
+                time.sleep(0.02)
+        finally:
+            client.Stop()
+            self.finished.set()
+
+    def _fill(self, render, channels: int, total: int, room: int) -> int:
+        if room == 0:
+            return total
+        with self._lock:
+            part, self._pending = self._pending[:room], self._pending[room:]
+            if len(part) and not len(self._pending):
+                self._last = total + len(part)
+        part = np.concatenate([part, np.zeros(room - len(part), np.float32)])
+        target = render.GetBuffer(room)
+        block = np.repeat(part, channels)
+        ctypes.memmove(target, block.ctypes.data, block.nbytes)
+        render.ReleaseBuffer(room, 0)
+        self._written.append(part)
+        return total + room
+
+
+class Relay(_Worker):
+    """The shortest path a client could have: microphone to output, event driven, with Windows' own buffers.
+
+    It opens its streams exactly as tuned Mumble does (WASAPI.cpp:499 and :1019 with output delay 1:
+    shared, event driven, duration 0). What it measures is the share of Windows
+    and the cable in the delay.
+    """
+
+    def __init__(self, mic_id: str, sink_id: str) -> None:
+        super().__init__()
+        self._mic, self._sink = mic_id, sink_id
+        self.input_buffer = self.output_buffer = self.underruns = 0
+
+    def _run(self) -> None:
+        avrt = ctypes.windll.avrt
+        avrt.AvSetMmThreadCharacteristicsW.restype = w.HANDLE
+        task = w.DWORD()
+        priority = avrt.AvSetMmThreadCharacteristicsW("Pro Audio", byref(task))
+        source, source_channels, self.input_buffer = _open(self._mic, ca.FLAG_EVENT, 0)
+        output, output_channels, self.output_buffer = _open(self._sink, ca.FLAG_EVENT, 0)
+        capture, render = _service(source, ca.IAudioCaptureClient), _service(output, ca.IAudioRenderClient)
+        events = [win32event.CreateEvent(None, False, False, None) for _ in range(2)]
+        source.SetEventHandle(int(events[0]))
+        output.SetEventHandle(int(events[1]))
+        waiting = np.zeros(0, np.float32)
+        playing = False
+        source.Start()
+        output.Start()
+        self.ready.set()
+        try:
+            while not self._stop.is_set():
+                win32event.WaitForMultipleObjects(events, False, 100)
+                for block in _read_blocks(capture, source_channels):
+                    waiting = np.concatenate([waiting, block.samples])
+                room = self.output_buffer - output.GetCurrentPadding()
+                count = min(room, len(waiting))
+                if count == 0:
+                    self.underruns += playing and room == self.output_buffer
+                    continue
+                playing = True
+                target = render.GetBuffer(count)
+                block = np.repeat(waiting[:count], output_channels)
+                ctypes.memmove(target, block.ctypes.data, block.nbytes)
+                render.ReleaseBuffer(count, 0)
+                waiting = waiting[count:]
+        finally:
+            source.Stop()
+            output.Stop()
+            if priority:
+                avrt.AvRevertMmThreadCharacteristics(w.HANDLE(priority))
