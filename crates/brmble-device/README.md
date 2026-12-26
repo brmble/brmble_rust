@@ -106,6 +106,8 @@ A new stream or another device starts at the lowest delay again.
 | Another program takes the device for itself | Tries again after 50 ms, then twice as long each time, up to 5 s |
 | Audio service restarted | Same, and it registers for reports again |
 | Sleep | If the device does nothing for 1 s after waking up, it is opened again |
+| Opening hangs in the system | After 10 s it says `Stalled` and tries again. What hung can never start later |
+| The stream is closed, or another device chosen, while one opens | The device does not start, or stops at once |
 | No device at all | A look every 5 s and at every report. The first default device is used |
 
 Known limits:
