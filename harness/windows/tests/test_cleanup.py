@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -139,6 +140,7 @@ def test_another_server_on_our_port_is_noticed(monkeypatch):
     with server.Server() as ours, server.Server() as other:
         ours.verify()
         monkeypatch.setattr(ours, "port", other.port)
+        monkeypatch.setattr(ours, "tcp_port", other.tcp_port)
         with pytest.raises(server.WrongServer, match="TCP"):
             ours.verify()
         monkeypatch.setattr(server, "presented_certificate", lambda *_: ours.certificate_sha1)
@@ -151,3 +153,21 @@ def test_a_stranger_on_our_server_is_noticed(monkeypatch):
         monkeypatch.setattr(ours, "joined", lambda: {"m1win-talker": 1, "a1": 1})
         with pytest.raises(server.WrongServer, match="not ours"):
             ours.verify()
+
+
+def test_clients_reach_a_gated_server_only_after_the_gate_opens():
+    with server.Server(limit_seconds=120, gated=True) as real:
+        real.verify()  # the harness itself goes around the gate
+        answers = []
+        look = threading.Thread(
+            target=lambda: answers.append(server.presented_certificate(server.HOST, real.port)), daemon=True
+        )
+        look.start()
+        look.join(1)
+        assert answers == []
+        real.gate.open()
+        look.join(5)
+        assert answers == [real.certificate_sha1]
+        real.gate.shut()
+        with pytest.raises(OSError):
+            server.presented_certificate(server.HOST, real.port)

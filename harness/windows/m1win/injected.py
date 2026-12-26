@@ -2,18 +2,20 @@
 
 `python -m m1win.injected check|calibrate|run`. For a PC without a recording device that we can play into.
 The talker's client records the real microphone. Our plugin replaces that sound by quiet noise bursts, right
-before the encoder, and logs when. We record when each packet of the microphone was taken, and by loopback
+before the encoder, and notes when. We record when each packet of the microphone was taken, and by loopback
 what the listener's client plays. The delay runs from the time of the packet to the time of the loopback.
 
 The plugin sits after Mumble's own sound processing. That part of the delay is measured separately, on the
 library of the released client, and added (`processing_ms`).
 
-No sound of the microphone is kept or sent. This route measures delay and nothing else.
+The talker cannot connect before the plugin demonstrably replaces every frame, and is cut off when it stops
+doing so (`link.py`). No sound of the microphone is kept. This route measures delay and nothing else.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import datetime
 import json
@@ -27,6 +29,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
+import pywintypes
+import win32process
 
 from . import coreaudio as ca
 from . import mumble, voicemeeter
@@ -40,8 +44,20 @@ from .away import (
     program,
     wait_for_quiet,
 )
-from .bursts import Found, Unclear, as_recorded, delays, describe, match, processing_delay, signal
-from .guard import OwnerState, Refused, Route, Sandbox, TimeLimit, accept_ctrl_c, refuse_store_python
+from .bursts import (
+    PROCESSING_PACKETS,
+    Found,
+    Unclear,
+    as_recorded,
+    delays,
+    describe,
+    match,
+    packets_between,
+    processing_delay,
+    signal,
+)
+from .guard import Child, OwnerState, Refused, Route, Sandbox, TimeLimit, accept_ctrl_c, refuse_store_python
+from .link import PluginMemory, PluginWatch, wait_for_proof
 from .measure import CLIENT_VERSION, CONFIG, Repeats, client_version, only_one, reporting_failures
 from .server import Server
 from .session import (
@@ -62,6 +78,7 @@ from .timeline import RATE, TIMING_BUDGET_MS, Block, ClockError, align
 RECORD_SECONDS = 20
 KNOWN_STEP = 1776  # samples, 37 ms: not a multiple of the 10 ms engine period
 HIGHEST_START_LOAD = 0.25
+LOOPBACK_LIMIT_MS = 5.0  # between the loopback and the playback clock: half a packet
 
 
 @dataclasses.dataclass(frozen=True)
@@ -84,13 +101,9 @@ def aligned(left: list[Block], right: list[Block]) -> tuple[np.ndarray, np.ndarr
 
 
 @contextmanager
-def plugin_environment(plugin: Path, sound: Path, log: Path) -> Iterator[None]:
+def plugin_environment(plugin: Path, shared: str) -> Iterator[None]:
     """What the clients inherit. The first one lets Mumble find our plugin outside its own folder."""
-    values = {
-        "MUMBLE_VERSION_ROOT": str(plugin.parents[1]),
-        "M1WIN_SIGNAL": str(sound),
-        "M1WIN_LOG": str(log),
-    }
+    values = {"MUMBLE_VERSION_ROOT": str(plugin.parents[1]), "M1WIN_SHARED": shared}
     os.environ.update(values)
     try:
         yield
@@ -163,7 +176,33 @@ def calibration_problems(report: dict) -> list[str]:
         problems.append(f"a known step of 37 ms was measured as {relay['measured_step_ms']}")
     if "delay_ms" not in loopback or loopback["max"] - loopback["min"] > TIMING_BUDGET_MS:
         problems.append("the loopback has no steady delay")
+    elif abs(loopback["delay_ms"]) > LOOPBACK_LIMIT_MS:
+        problems.append(f"the loopback is {loopback['delay_ms']} ms off, more than {LOOPBACK_LIMIT_MS} ms")
     return problems
+
+
+def cut_off(server: Server, talker: Child) -> None:
+    """Stop the voice of the talker at once: end the login and the process."""
+    server.gate.shut()
+    with contextlib.suppress(pywintypes.error):  # it has ended already
+        win32process.TerminateProcess(talker.handle, 1)
+
+
+def without_suppression(variant: str) -> bool:
+    return mumble.variant_settings(variant).get("audio", {}).get("noise_cancel_mode") == "Off"
+
+
+def sound_shift(
+    processed: np.ndarray, clock: PacketClock, frames: np.ndarray, packets: np.ndarray, variant: str
+) -> int | None:
+    """Which packet is in which frame, from the sound itself. None if the sound does not show it."""
+    try:
+        older = packets_between(processed, np.array(clock.levels), frames, packets)
+    except Unclear:
+        return None
+    if older != PROCESSING_PACKETS and without_suppression(variant):
+        raise Refused(f"the sound in a frame is {older} packets old instead of {PROCESSING_PACKETS}")
+    return older
 
 
 def run_once(
@@ -177,52 +216,72 @@ def run_once(
     """Fresh clients, random warm-up, 20 s of bursts in memory. Returns numbers only."""
     verify_server(server)
     route, profiles, warm_up = setup.route, temporary_folder(), float(rng.uniform(*WARM_UP_SECONDS))
-    recording = False
-    try:
-        sound, log = profiles / "signal.raw", profiles / "frames.bin"
-        sound.write_bytes(samples.tobytes())
-        with plugin_environment(setup.plugin, sound, log), Sandbox() as sandbox:
-            children = start_clients(setup, server, variant, sandbox, profiles, watch)
-            watch.pause(warm_up)
-            watch_clients(sandbox, children, route, watch)
-            voice, cpu = VoiceMeter(server, variant), CpuMeter(children)
-            with PacketClock(route.mic) as clock, Recorder(route.sink, loopback=True) as out:
-                recording = True
-                for second in range(1, RECORD_SECONDS + 1):
-                    watch.pause(1.0)
-                    watch_clients(sandbox, children, route, watch)
-                    if second % 5 == 0 and second < RECORD_SECONDS:
-                        voice.check()
-            load, packets = cpu.read(), voice.finish()
-            verify_server(server)
-            engine = {
-                name: ca.endpoint(device).current_frames
-                for name, device in (("mic", route.mic), ("sink", route.sink))
+    recording, guards = False, []
+
+    def admit(role: str, child: Child) -> None:
+        """Give the talker a connection, but only once its microphone demonstrably stays inside."""
+        if role != mumble.TALKER:
+            return
+        if why := wait_for_proof(memory, watch.pause):
+            raise Invalid(f"{why}; the talker was not connected")
+        guards.append(PluginWatch(memory, lambda: cut_off(server, child)))
+        server.gate.open()
+
+    def look() -> None:
+        if guards[0].alarm:
+            raise Invalid(f"{guards[0].alarm}; the talker was cut off")
+        watch_clients(sandbox, children, route, watch)
+
+    with PluginMemory(samples) as memory:
+        try:
+            with plugin_environment(setup.plugin, memory.name), Sandbox() as sandbox:
+                try:
+                    children = start_clients(setup, server, variant, sandbox, profiles, watch, admit)
+                    watch.pause(warm_up)
+                    look()
+                    voice, cpu = VoiceMeter(server, variant), CpuMeter(children)
+                    with PacketClock(route.mic) as clock, Recorder(route.sink, loopback=True) as out:
+                        recording = True
+                        for second in range(1, RECORD_SECONDS + 1):
+                            watch.pause(1.0)
+                            look()
+                            if second % 5 == 0 and second < RECORD_SECONDS:
+                                voice.check()
+                    load, packets = cpu.read(), voice.finish()
+                    verify_server(server)
+                    look()
+                    engine = {
+                        name: ca.endpoint(device).current_frames
+                        for name, device in (("mic", route.mic), ("sink", route.sink))
+                    }
+                    handled, processed = memory.handled() / COUNTER_FREQUENCY, memory.levels()
+                finally:
+                    server.gate.shut()  # before anything else ends
+                    for guard in guards:
+                        guard.close()
+            logs = {
+                role: mumble.parse_log((profiles / role / "Console.txt").read_text("utf-8", errors="replace"))
+                for role in children
             }
-        if not log.exists():
-            raise Invalid("the client did not load the plugin")
-        handled = np.fromfile(log, "<i8") / COUNTER_FREQUENCY
-        logs = {
-            role: mumble.parse_log((profiles / role / "Console.txt").read_text("utf-8", errors="replace"))
-            for role in children
-        }
-    except ClientFailed as failure:
-        if not recording:
-            raise
-        return {"variant": variant, "failed": str(failure), "own_server_verified": True}
-    finally:
-        shutil.rmtree(profiles, ignore_errors=True)
+        except ClientFailed as failure:
+            if not recording:
+                raise
+            return {"variant": variant, "failed": str(failure), "own_server_verified": True}
+        finally:
+            shutil.rmtree(profiles, ignore_errors=True)
     if any(log["fell_back_to_default_device"] for log in logs.values()):
         raise Refused("a client fell back to the default device; stopped")
     if load["system_share"] > MAX_SYSTEM_LOAD:
         raise Invalid(f"the PC was busy ({load['system_share']:.0%})")
     frames, packets_used, lag = matched(handled, clock)
+    older = sound_shift(processed, clock, frames, packets_used, variant)
     source, result, quality = aligned(as_recorded(frames, packets_used, clock.packets, samples), out.blocks)
     return (
         {"variant": variant}
         | describe(delays(source, result))
         | {
             "lag": lag,
+            "processing_in_place_packets": older,
             "clock": quality,
             "warm_up_s": round(warm_up, 3),
             "cpu": load,
@@ -247,6 +306,32 @@ def schedule(rounds: int, rng: np.random.Generator) -> list[str]:
     return plan
 
 
+def paired(results: list[dict], variants: list[str], rng: np.random.Generator) -> str:
+    """The first variant minus the second one, per pair of neighbouring runs.
+
+    The phase between the clocks of two devices moves the delay by up to a packet, but slowly. Neighbours
+    share it, so only their difference says something about the clients. With the same variant twice, this
+    shows the spread of the method itself.
+    """
+    differences, incomplete = [], 0
+    for first in range(0, len(results) - 1, 2):
+        pair = results[first : first + 2]
+        if any("delay_ms" not in result for result in pair):
+            incomplete += 1
+            continue
+        a, b = pair if pair[0]["variant"] == variants[0] else pair[::-1]
+        differences.append(a["delay_ms"] - b["delay_ms"])
+    if len(differences) < 2:
+        return f"pairs: {len(differences)}, too few to compare; without a delay: {incomplete}"
+    values = np.array(differences)
+    medians = np.median(rng.choice(values, (4000, len(values))), axis=1)
+    low, high = np.percentile(medians, (2.5, 97.5))
+    return (
+        f"{variants[0]} minus {variants[1]}: median {np.median(values):.1f} ms, 95% interval"
+        f" {low:.1f} to {high:.1f}, {len(values)} pairs, without a delay: {incomplete}"
+    )
+
+
 def summary(results: list[dict]) -> str:
     lines = [f"{'variant':<12} runs  no delay   median    sd   min - max     p95   largest change in a run"]
     for variant in mumble.VARIANTS:
@@ -265,12 +350,16 @@ def summary(results: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def series(setup: InjectedSetup, arguments: argparse.Namespace, watch: AwayWatch, keep: Callable) -> None:
+def series(
+    setup: InjectedSetup, arguments: argparse.Namespace, watch: AwayWatch, keep: Callable, offset: float
+) -> None:
     rng = np.random.default_rng(arguments.seed)
     plan = schedule(arguments.runs, rng)
+    if arguments.variants:
+        plan = [str(name) for _ in range(arguments.runs) for name in rng.permutation(arguments.variants)]
     end, repeats, results = arguments.end, Repeats(max(20, len(plan))), []
     try:
-        with Server(limit_seconds=7200) as server:
+        with Server(limit_seconds=7200, gated=True) as server:
             for number, variant in enumerate(plan):
                 if time.monotonic() > end:
                     print(f"time is up after {number} of {len(plan)} runs")
@@ -284,8 +373,14 @@ def series(setup: InjectedSetup, arguments: argparse.Namespace, watch: AwayWatch
                         print(f"{number:>3} {variant}: INVALID, {reason}")
                         keep({"variant": variant, "invalid": str(reason)})
                         repeats.add(variant, str(reason))
+                result["loopback_offset_ms"] = offset
                 results.append(result)
                 keep(result)
+                if number == 0 and result.get("processing_in_place_packets") is None:
+                    raise Refused(
+                        "the first run does not show which packet is in which frame, so every delay could be"
+                        " 10 ms wrong. The microphone must hear something: is it muted?"
+                    )
                 shown = {
                     key: result[key]
                     for key in (
@@ -303,6 +398,9 @@ def series(setup: InjectedSetup, arguments: argparse.Namespace, watch: AwayWatch
                 print(f"{number:>3} {variant}: {shown} load {result.get('cpu', {}).get('system_share')}")
     finally:
         print(summary(results))
+        if arguments.variants:
+            print(paired(results, arguments.variants, rng))
+        print(f"not in these numbers: 10 ms of processing, and the loopback is {offset} ms late")
         print(f"invalid runs: {len(repeats.reasons)}")
 
 
@@ -310,6 +408,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m m1win.injected", description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=("check", "calibrate", "run"))
     parser.add_argument("--runs", type=int, default=20, help="per variant")
+    parser.add_argument(
+        "--variants", nargs=2, choices=mumble.VARIANTS, help="only these two, as neighbouring runs"
+    )
     parser.add_argument(
         "--minutes", type=float, default=50, help="counted from now; start no new run after this time"
     )
@@ -371,11 +472,11 @@ def _measure(arguments: argparse.Namespace, setup: InjectedSetup, folder: Path, 
         with (folder / "runs.jsonl").open("a", encoding="utf-8") as file:
             file.write(json.dumps(entry) + "\n")
 
-    def proof(seed: int) -> list[str]:
+    def proof(seed: int) -> tuple[list[str], float | None]:
         report = calibrate(setup.route, watch, signal(np.random.default_rng(seed)))
         print("calibration", json.dumps(report))
         keep({"calibration": report})
-        return calibration_problems(report)
+        return calibration_problems(report), report["loopback"].get("delay_ms")
 
     for name, suppression in (("without", False), ("with", True)):
         delay = processing_delay(setup.client, suppression, np.random.default_rng(1))
@@ -383,11 +484,13 @@ def _measure(arguments: argparse.Namespace, setup: InjectedSetup, folder: Path, 
         keep({"processing_ms": delay, "noise_suppression": suppression})
         if delay["contrast"] < 2:
             raise Refused("the delay of the processing library is not clear")
-    if problems := proof(arguments.seed):
+    problems, offset = proof(arguments.seed)
+    if problems:
         raise Refused("the method is not proven here: " + "; ".join(problems))
     if arguments.command == "run":
-        series(setup, arguments, watch, keep)
-        if problems := proof(arguments.seed + 1):
+        series(setup, arguments, watch, keep, offset)
+        problems, _ = proof(arguments.seed + 1)
+        if problems:
             raise Refused("the method failed after the series: " + "; ".join(problems))
     return 0
 

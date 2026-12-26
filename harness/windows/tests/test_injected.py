@@ -108,6 +108,9 @@ def test_calibration_must_prove_itself():
     }
     assert injected.calibration_problems(good) == []
     assert injected.calibration_problems(good | {"loopback": {}})
+    steady_but_far = {"delay_ms": 145.88, "min": 145.88, "max": 145.89}  # seen on a virtual device
+    problems = injected.calibration_problems(good | {"loopback": steady_but_far})
+    assert "145.88 ms off" in problems[0]
     assert injected.calibration_problems(good | {"relay": good["relay"] | {"frames_with_wrong_packet": 1}})
     assert injected.calibration_problems(good | {"relay": good["relay"] | {"measured_step_ms": 40.0}})
     assert injected.calibration_problems(good | {"relay": good["relay"] | {"measured_step_ms": None}})
@@ -189,6 +192,20 @@ def test_the_plan_is_balanced_and_starts_with_tuned():
     assert {variant: plan.count(variant) for variant in set(plan)} == dict.fromkeys(plan, 20)
     assert set(plan[:4]) == set(mumble.VARIANTS)
     assert set(plan[4:20]) == {"tuned", "tuned-72k"}
+
+
+def test_neighbouring_runs_are_compared_as_pairs():
+    rng, results = np.random.default_rng(1), []
+    for number in range(20):  # the phase of the devices moves both by 9 ms during the session
+        pair = [
+            {"variant": "tuned", "delay_ms": 64 + number / 2},
+            {"variant": "tuned-72k", "delay_ms": 60 + number / 2},
+        ]
+        results += pair if number % 3 else pair[::-1]
+    text = injected.paired(results, ["tuned", "tuned-72k"], rng)
+    assert "median 4.0 ms, 95% interval 4.0 to 4.0, 20 pairs, without a delay: 0" in text
+    del results[7]["delay_ms"]
+    assert "19 pairs, without a delay: 1" in injected.paired(results, ["tuned", "tuned-72k"], rng)
 
 
 def test_a_run_without_delay_stays_visible():

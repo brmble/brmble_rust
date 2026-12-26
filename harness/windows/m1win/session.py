@@ -9,6 +9,7 @@ import os
 import shutil
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -132,8 +133,15 @@ def verify_server(server: Server) -> None:
 
 
 def start_clients(
-    setup: Setup, server: Server, variant: str, sandbox: Sandbox, profiles: Path, watch: DefaultsWatch
+    setup: Setup,
+    server: Server,
+    variant: str,
+    sandbox: Sandbox,
+    profiles: Path,
+    watch: DefaultsWatch,
+    started: Callable[[str, Child], None] = lambda role, child: None,
 ) -> dict[str, Child]:
+    """Start both clients and wait until they are on the server. `started` runs right after each start."""
     route, before, children = setup.route, server.joined(), {}
     for role in (mumble.TALKER, mumble.LISTENER):
         folder = profiles / role
@@ -153,6 +161,7 @@ def start_clients(
         children[role] = sandbox.start(command, setup.client.parent, profiles / f"{role}.out")
         watch.ours.add(children[role].pid)
         watch_clients(sandbox, children, route, watch)
+        started(role, children[role])
     deadline = time.monotonic() + START_LIMIT_SECONDS
     while any(server.joined()[role] <= before[role] for role in children):
         watch_clients(sandbox, children, route, watch)

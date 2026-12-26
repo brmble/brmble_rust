@@ -155,16 +155,21 @@ class Recorder(_Worker):
 
 
 class PacketClock(_Worker):
-    """When each packet of a microphone was recorded and when it became available. It keeps no sound."""
+    """When each packet of a microphone was recorded and when it became available. It keeps no sound.
+
+    It does keep one number per packet, the mean square as Mumble would see it: mono, in 16 bits. That
+    stays in memory and shows which packet Mumble put in which frame (`bursts.packets_between`).
+    """
 
     def __init__(self, device_id: str) -> None:
         super().__init__()
         self._device = device_id
         self.packets: list[Block] = []  # silent
+        self.levels: list[float] = []
         self.arrived: list[float] = []
 
     def _run(self) -> None:
-        client, _, _ = _open(self._device, ca.FLAG_EVENT, 0)  # as Mumble does (WASAPI.cpp:499)
+        client, channels, _ = _open(self._device, ca.FLAG_EVENT, 0)  # as Mumble does (WASAPI.cpp:499)
         capture, silence = _service(client, ca.IAudioCaptureClient), np.zeros(480, np.float32)
         event = win32event.CreateEvent(None, False, False, None)
         client.SetEventHandle(int(event))
@@ -174,8 +179,16 @@ class PacketClock(_Worker):
             while not self._stop.is_set():
                 win32event.WaitForSingleObject(event, 100)
                 while capture.GetNextPacketSize() > 0:
-                    _, frames, flags, position, clock = capture.GetBuffer()
+                    data, frames, flags, position, clock = capture.GetBuffer()
+                    level = 0.0
+                    if not flags & ca.BUFFERFLAGS_SILENT:
+                        sound = np.ctypeslib.as_array(
+                            ctypes.cast(data, POINTER(ctypes.c_float)), (frames * channels,)
+                        )
+                        mono = np.trunc(sound.reshape(frames, channels).mean(axis=1) * 32768)
+                        level = float(np.mean(mono**2))
                     capture.ReleaseBuffer(frames)
+                    self.levels.append(level)
                     if frames != len(silence):
                         raise RuntimeError(f"a packet of {frames} samples instead of {len(silence)}")
                     self.arrived.append(performance_counter())

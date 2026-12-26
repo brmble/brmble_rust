@@ -11,6 +11,7 @@ import dataclasses
 from pathlib import Path
 
 import numpy as np
+from scipy.ndimage import uniform_filter1d
 from scipy.signal import butter, correlate, sosfilt
 
 from .timeline import RATE, Block
@@ -23,6 +24,10 @@ EARLIEST, LATEST = -0.06, 0.6  # seconds
 SAME_PEAK = 0.0015  # seconds around the best delay that belong to the same peak
 CLEAR = 2.0  # how much higher the best delay must be than any other
 CLEAR_SHARE = 0.75  # of the bursts that must have a clear delay
+PROCESSING_PACKETS = 1  # Mumble's own processing holds the sound back by 10 ms (`processing_delay`)
+SMOOTHING = 5  # packets; only faster changes count, since slow ones look the same one packet later
+QUIET = 2.0  # mean square in 16 bits; below this Mumble hears hardly more than rounding noise
+SAME_SHAPE, MARGIN = 0.6, 0.2  # correlation that the best shift needs, and its lead over the second
 MOST_LAG = 0.004  # seconds between a packet and its frame; more could mean the packet before it
 
 
@@ -90,6 +95,38 @@ def match(handled: np.ndarray, arrived: np.ndarray) -> tuple[np.ndarray, np.ndar
     return frames, packets, facts
 
 
+def packets_between(
+    processed: np.ndarray, observed: np.ndarray, frames: np.ndarray, packets: np.ndarray
+) -> int:
+    """How many packets older the sound in a frame is than the packet that `match` gave it.
+
+    `match` works with times only. If Mumble always were one packet behind, every delay would be 10 ms wrong,
+    and no time could show it. The sound can: `processed` is the level of each frame in Mumble just before the
+    plugin replaces it, `observed` that of each packet as we saw it. Both go up and down together at exactly
+    one shift. That shift is the processing of Mumble itself plus any error of `match`, so whatever it is,
+    adding it to the measured delay gives the delay of real sound.
+
+    It needs a microphone that hears something, and works best without noise suppression.
+    """
+    if len(frames) < 200 or np.median(observed[packets]) < QUIET:
+        raise Unclear("the microphone is too quiet to show which packet is in which frame")
+
+    def shape(levels: np.ndarray) -> np.ndarray:
+        logs = np.log(levels + 1)
+        return logs - uniform_filter1d(logs, SMOOTHING, mode="nearest")
+
+    ours, theirs, alike = shape(observed), shape(processed[frames]), {}
+    for older in range(-5, 6):
+        index = packets - older
+        inside = (index >= 0) & (index < len(ours))
+        a, b = theirs[inside], ours[index[inside]]
+        alike[older] = float(np.corrcoef(a, b)[0, 1]) if a.std() > 0 and b.std() > 0 else 0.0
+    second, best = sorted(alike, key=alike.get)[-2:]
+    if alike[best] < SAME_SHAPE or alike[best] - alike[second] < MARGIN:
+        raise Unclear("the sound of the microphone does not show which packet is in which frame")
+    return best
+
+
 def as_recorded(
     frames: np.ndarray, packets: np.ndarray, recorded: list[Block], samples: np.ndarray
 ) -> list[Block]:
@@ -145,8 +182,8 @@ def describe(found: list[Found]) -> dict:
     }
 
 
-def processing_delay(client: Path, suppression: bool, rng: np.random.Generator) -> dict:
-    """Delay of the sound processing that Mumble does before the plugin, measured on its own library.
+def through_processing(client: Path, sound: np.ndarray, suppression: bool) -> np.ndarray:
+    """What Mumble makes of 16-bit microphone sound before the plugin and the encoder get it.
 
     Uses speexdsp.dll of the released client with the settings of `AudioInput::resetAudioProcessor`.
     """
@@ -163,15 +200,21 @@ def processing_delay(client: Path, suppression: bool, rng: np.random.Generator) 
     # denoise, VAD, AGC, dereverb, AGC target, AGC highest gain, AGC decrement (speex_preprocess.h)
     for request, value in ((0, int(suppression)), (4, 1), (2, 1), (8, 1), (46, 30000), (30, 29), (28, -60)):
         control(request, value)
+    result = sound.astype(np.int16)
+    for first in range(0, len(result) - FRAME + 1, FRAME):
+        if suppression:
+            control(18, -30 - control(35, 0))  # strength minus the present gain, as in AudioInput.cpp:898
+        library.speex_preprocess_run(state, result[first:].ctypes.data_as(ctypes.POINTER(ctypes.c_int16)))
+    library.speex_preprocess_state_destroy(state)
+    return result
+
+
+def processing_delay(client: Path, suppression: bool, rng: np.random.Generator) -> dict:
+    """Delay of the sound processing that Mumble does before the plugin, measured on its own library."""
     noise = sosfilt(butter(4, BAND, "bandpass", fs=RATE, output="sos"), rng.standard_normal(6 * RATE))
     loudness = 1000 * (1 + np.sin(2 * np.pi * 3 * np.arange(len(noise)) / RATE))  # comes and goes, as speech
     sound = np.round(noise / noise.std() * loudness).astype(np.int16)
-    result = sound.copy()
-    for first in range(0, len(sound), FRAME):
-        if suppression:
-            control(18, -30 - control(33, 0))  # strength minus the present gain, as Mumble does each frame
-        library.speex_preprocess_run(state, result[first:].ctypes.data_as(ctypes.POINTER(ctypes.c_int16)))
-    library.speex_preprocess_state_destroy(state)
+    result = through_processing(client, sound, suppression)
     piece = sound[2 * RATE : 4 * RATE].astype(float)
     strength = np.abs(correlate(result[2 * RATE - 480 : 4 * RATE + 2400].astype(float), piece, "valid"))
     best = int(np.argmax(strength))

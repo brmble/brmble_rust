@@ -17,6 +17,7 @@ import time
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 
+from .link import Gate
 from .mumble import LISTENER, TALKER, self_signed
 
 IMAGE = "mumblevoip/mumble-server:v1.5.939"
@@ -98,11 +99,12 @@ def remove_leftovers(owner_alive) -> list[str]:
 class Server:
     """Context manager around the container. `--rm` and the label make it removable after a crash too."""
 
-    def __init__(self, bandwidth: int = 558000, limit_seconds: float = 4 * 3600) -> None:
+    def __init__(self, bandwidth: int = 558000, limit_seconds: float = 4 * 3600, gated: bool = False) -> None:
         self._bandwidth, self._limit = bandwidth, limit_seconds
         self._process: subprocess.Popen | None = None
         self.name = f"{PREFIX}server-{secrets.token_hex(4)}"
-        self.port = 0
+        self.port = self.tcp_port = 0
+        self._gated, self.gate = gated, None
         key, certificate = self_signed(self.name)
         self._certificate = certificate.public_bytes(Encoding.PEM).decode()
         self._key = key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()).decode()
@@ -110,7 +112,9 @@ class Server:
         self.password = secrets.token_urlsafe(16)  # so that no other test program can join by accident
 
     def __enter__(self) -> Server:
-        self.port = _free_port()
+        self.port = self.tcp_port = _free_port()
+        if self._gated:  # clients come to `port`, where a gate decides if TCP goes on to the server
+            self.tcp_port = _free_port()
         self._process = subprocess.Popen(
             [
                 "docker",
@@ -126,7 +130,7 @@ class Server:
                 "--memory",
                 "256m",
                 "-p",
-                f"{HOST}:{self.port}:64738/tcp",
+                f"{HOST}:{self.tcp_port}:64738/tcp",
                 "-p",
                 f"{HOST}:{self.port}:64738/udp",
                 "-e",
@@ -163,6 +167,8 @@ class Server:
         )  # its own console, so Ctrl+C reaches only us
         try:
             self._wait_until_ready()
+            if self._gated:
+                self.gate = Gate(HOST, self.port, (HOST, self.tcp_port))
         except BaseException:
             self.close()
             raise
@@ -172,6 +178,8 @@ class Server:
         self.close()
 
     def close(self) -> None:
+        if self.gate is not None:
+            self.gate.close()
         if self._process is None:
             return
         self._process.stdin.close()
@@ -210,7 +218,7 @@ class Server:
         Docker's port forwarding has led to the container of another test on this PC, more than once. We made
         the certificate ourselves, and the UDP counter is read inside our own container.
         """
-        if presented_certificate(HOST, self.port) != self.certificate_sha1:
+        if presented_certificate(HOST, self.tcp_port) != self.certificate_sha1:
             raise WrongServer("another server answers on our TCP port")
         before = self.udp_datagrams()[0]
         pings = self.udp_round_trips(20)
@@ -223,7 +231,7 @@ class Server:
         deadline = time.monotonic() + limit
         while time.monotonic() < deadline:
             try:
-                presented_certificate(HOST, self.port)
+                presented_certificate(HOST, self.tcp_port)
                 return self.verify()
             except OSError:
                 time.sleep(0.3)
