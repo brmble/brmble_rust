@@ -12,9 +12,11 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use brmble_proto::Fingerprint;
 use ring::digest;
+use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 pub use zeroize::Zeroizing;
 
@@ -25,6 +27,8 @@ pub use crate::windows::Dpapi;
 
 /// Larger than any entry of ours.
 const MAX_FILE: u64 = 1024 * 1024;
+/// A temporary file this old belongs to a save that never ended. A save takes milliseconds.
+const LEFT_BEHIND: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// A password. Never shows itself in logs, and clears its memory.
 #[derive(Clone, PartialEq, Eq)]
@@ -274,29 +278,74 @@ impl SecretStore for MemoryStore {
 /// The name of a file is a hash, so that a list of files does not tell which servers somebody uses.
 /// The name of the entry is part of the encryption: a file that was put in the place of another one
 /// cannot be read.
+///
+/// Several programs may use the same folder at the same time. Whoever reads an entry gets all of what
+/// one of them saved.
 pub struct EncryptedFolder<P> {
     folder: PathBuf,
     protector: P,
-    /// Two saves at the same time would use the same temporary file.
-    writing: Mutex<()>,
 }
 
 impl<P: Protector> EncryptedFolder<P> {
-    /// Creates the folder if needed.
+    /// Creates the folder if needed, and removes what a crash left behind in it.
     pub fn new(folder: impl Into<PathBuf>, protector: P) -> io::Result<Self> {
         let folder = folder.into();
         fs::create_dir_all(&folder)?;
-        Ok(Self {
-            folder,
-            protector,
-            writing: Mutex::new(()),
-        })
+        for file in fs::read_dir(&folder)?.flatten() {
+            let changed = || file.metadata().ok()?.modified().ok()?.elapsed().ok();
+            if Temporary::is_name(&file.file_name().to_string_lossy())
+                && changed().is_some_and(|age| age > LEFT_BEHIND)
+            {
+                let _ = fs::remove_file(file.path());
+            }
+        }
+        Ok(Self { folder, protector })
     }
 
     fn path(&self, name: &str) -> PathBuf {
         let hash = digest::digest(&digest::SHA256, name.as_bytes());
-        let hash: String = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
-        self.folder.join(hash + ".secret")
+        self.folder.join(hex(hash.as_ref()) + ".secret")
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A complete new file under a name that nobody else uses. Dropping it removes that name.
+struct Temporary(PathBuf);
+
+impl Temporary {
+    const START: &str = "new-";
+    const RANDOM: usize = 16;
+
+    fn write(folder: &Path, content: &[u8]) -> io::Result<Self> {
+        let mut random = [0; Self::RANDOM];
+        SystemRandom::new()
+            .fill(&mut random)
+            .map_err(|_| io::Error::other("no random numbers"))?;
+        let path = folder.join(Self::START.to_owned() + &hex(&random));
+        let mut file = File::create_new(&path)?;
+        let temporary = Self(path);
+        file.write_all(content)?;
+        file.sync_all()?;
+        Ok(temporary)
+    }
+
+    /// Whether [`write`](Self::write) makes such names.
+    fn is_name(name: &str) -> bool {
+        let is_random = |random: &str| {
+            let digit = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+            random.len() == 2 * Self::RANDOM && random.bytes().all(digit)
+        };
+        name.strip_prefix(Self::START).is_some_and(is_random)
+    }
+}
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        // After a rename nothing is there any more.
+        let _ = fs::remove_file(&self.0);
     }
 }
 
@@ -316,20 +365,9 @@ impl<P: Protector> SecretStore for EncryptedFolder<P> {
     fn save(&self, name: &str, content: &[u8]) -> Result<(), StorageError> {
         let encrypted = self.protector.protect(content, &purpose(name));
         let encrypted = encrypted.map_err(StorageError::NotEncrypted)?;
-        let path = self.path(name);
-        let new = path.with_extension("new");
-        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
         // The old entry stays whole until the new one is on the disk.
-        let result = File::create(&new)
-            .and_then(|mut file| {
-                file.write_all(&encrypted)?;
-                file.sync_all()
-            })
-            .and_then(|()| fs::rename(&new, &path));
-        if result.is_err() {
-            let _ = fs::remove_file(&new);
-        }
-        Ok(result?)
+        let new = Temporary::write(&self.folder, &encrypted)?;
+        Ok(fs::rename(&new.0, self.path(name))?)
     }
 
     fn remove(&self, name: &str) -> Result<(), StorageError> {

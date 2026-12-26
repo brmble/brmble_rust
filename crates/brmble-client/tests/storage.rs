@@ -4,6 +4,9 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::{Duration, SystemTime};
 
 use brmble_client::storage::*;
 use brmble_client::*;
@@ -154,6 +157,72 @@ fn encrypted_folder_keeps_everything() {
 #[test]
 fn encrypted_folder_keeps_everything_with_dpapi() {
     encrypted_folder_works(Dpapi);
+}
+
+/// Every program has an object of its own, as here. Nobody may see half a file or lose one.
+#[test]
+fn programs_that_save_at_the_same_time_do_not_damage_each_other() {
+    const SAVES: usize = 100;
+    let folder = TemporaryFolder::new("storage");
+    let open = || Secrets::new(EncryptedFolder::new(folder.path(), TestProtector).unwrap());
+    // Of different length, so that a mix of two is noticed.
+    let passwords: Vec<_> = (1..=3)
+        .map(|n| Secret::new(format!("{n}").repeat(n * 5000)))
+        .collect();
+    open()
+        .save_password(&address(), Some(&passwords[0]))
+        .unwrap();
+    let working = AtomicUsize::new(passwords.len());
+    thread::scope(|scope| {
+        for password in &passwords {
+            let (open, working) = (&open, &working);
+            scope.spawn(move || {
+                let program = open();
+                let results: Vec<_> = (0..SAVES)
+                    .map(|_| program.save_password(&address(), Some(password)))
+                    .collect();
+                working.fetch_sub(1, Ordering::Relaxed);
+                assert_eq!(results, vec![Ok(()); SAVES]);
+            });
+        }
+        let program = open();
+        while working.load(Ordering::Relaxed) > 0 {
+            let password = program.password(&address()).unwrap().unwrap();
+            assert!(passwords.contains(&password));
+        }
+    });
+    assert_eq!(files(folder.path()).len(), 1, "no temporary files");
+}
+
+#[test]
+fn only_our_own_old_leftovers_are_removed() {
+    let folder = TemporaryFolder::new("storage");
+    let random = "0123456789abcdef0123456789abcdef";
+    let create = |name: &str, age: Duration| {
+        let file = fs::File::create(folder.path().join(name)).unwrap();
+        file.set_modified(SystemTime::now() - age).unwrap();
+    };
+    let day = secs(24 * 60 * 60);
+    create(&format!("new-{random}"), day + secs(60));
+    let kept = [
+        (format!("new-{}", random.replace('0', "f")), secs(0)), // somebody saves right now
+        (format!("new-{}", &random[1..]), day * 2),
+        (format!("new-{}", random.to_uppercase()), day * 2),
+        (format!("{random}.new"), day * 2),
+        ("notes.txt".into(), day * 2),
+    ];
+    for (name, age) in &kept {
+        create(name, *age);
+    }
+    EncryptedFolder::new(folder.path(), TestProtector).unwrap();
+    let mut left: Vec<_> = files(folder.path())
+        .iter()
+        .map(|file| file.file_name().unwrap().to_str().unwrap().to_owned())
+        .collect();
+    let mut kept = kept.map(|(name, _)| name);
+    left.sort();
+    kept.sort();
+    assert_eq!(left, kept);
 }
 
 #[test]
