@@ -3,11 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use brmble_client::call::{Call, CallConfig, Level, StartedCall, Transmit};
+use brmble_client::call::{Call, CallConfig, Level, Microphone, StartedCall, Transmit};
 use brmble_client::{
     ClientConfig, Credentials, Event, Events, Fingerprint, Identity, OfflineReason, TransmitMode,
     VoiceSettings,
@@ -40,14 +40,7 @@ const COMMANDS: &str = "\
   quit";
 
 pub fn talk(options: Options, backend: Arc<dyn Backend>) -> Result<(), Error> {
-    if let Some(time) = options.time {
-        // Whatever hangs, the microphone does not stay open.
-        thread::spawn(move || {
-            thread::sleep(time + GRACE);
-            eprintln!("brmble: did not end in time, stopped");
-            std::process::exit(2);
-        });
-    }
+    let _limit = options.time.map(stop_after);
     let mut files = None;
     let (backend, microphone, loudspeaker) = match &options.sound {
         Sound::Files { from, to } => {
@@ -116,6 +109,19 @@ pub fn talk(options: Options, backend: Arc<dyn Backend>) -> Result<(), Error> {
         files.close()?;
     }
     ended
+}
+
+/// Whatever hangs, the microphone does not stay open: the process ends if this is not dropped soon
+/// after `time`.
+fn stop_after(time: Duration) -> Sender<()> {
+    let (done, wait) = channel();
+    thread::spawn(move || {
+        if wait.recv_timeout(time + GRACE) == Err(RecvTimeoutError::Timeout) {
+            eprintln!("brmble: did not end in time, stopped");
+            std::process::exit(2);
+        }
+    });
+    done
 }
 
 /// The same device, unless it is the microphone of a Bluetooth headset. The default device is named
@@ -397,11 +403,15 @@ fn converse(
         }
         if options.check && round % 50 == 0 {
             println!(
-                "    {} level {:4.0} dB, noise {:4.0} dB, {:?}",
+                "    {} level {:4.0} dB, noise {:4.0} dB{}",
                 if meter.sending { "SENDING" } else { "silent " },
                 meter.level.max(-99.0),
                 meter.noise.max(-99.0),
-                meter.microphone
+                match meter.microphone {
+                    Microphone::Unknown | Microphone::Good => "",
+                    Microphone::Weak => ", others will hardly hear this",
+                    Microphone::Dead => ", the microphone gives nothing",
+                }
             );
         }
 

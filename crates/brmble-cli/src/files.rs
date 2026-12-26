@@ -41,8 +41,8 @@ impl Files {
         };
         let fake = Fake::new(1);
         let add = |direction, name| fake.add(direction, name, Spec::default());
-        let microphone = from.map(|_| add(Direction::Capture, "file"));
-        let loudspeaker = to.map(|_| add(Direction::Playback, "file"));
+        let microphone = from.map(|_| add(Direction::Capture, "input"));
+        let loudspeaker = to.map(|_| add(Direction::Playback, "output"));
         let clock = fake.follow_real_time()?;
         let output = match to {
             Some(path) => Some(Output {

@@ -106,7 +106,9 @@ fn a_file_goes_to_the_file_of_somebody_else() {
     assert!(ben.contains("anna speaks"), "{ben}");
     // Anna hears nobody, and knows where her own file was in that silence.
     assert!(begins(&anna) > 0.0);
-    assert!(read_wav(&echo).unwrap().iter().all(|sample| *sample == 0.0));
+    let echo = read_wav(&echo).unwrap();
+    assert!(echo.iter().all(|sample| *sample == 0.0));
+    assert!(echo.len() as f64 / 48_000.0 > begins(&anna) + 4.0);
 
     let heard = read_wav(&heard).unwrap();
     let first = heard.iter().position(|sample| sample.abs() > 1e-3).unwrap();
