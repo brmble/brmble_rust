@@ -75,7 +75,7 @@ fn on_a_perfect_network_everybody_plays_nearly_everything() {
                 };
                 let report = play(receiver.as_mut(), &condition);
                 assert!(report.missing() < 1.0, "{name} {units}: {report:?}");
-                assert!(report.delay.p95 < 80.0, "{name} {units}: {report:?}");
+                assert!(report.delay_without_codec.p95 < 80.0, "{name} {units}: {report:?}");
             }
         }
     }
@@ -89,7 +89,7 @@ fn mumble_plays_two_packets_later_than_it_could() {
     let report = play(&mut Mumble::new(1, 1), &QUIET_NETWORK);
     // The packet itself, the wait for the callback, and those two.
     let expected = 10.0 + 5.0 + 20.0;
-    assert!((report.delay.p50 - expected).abs() < 1.0, "{report:?}");
+    assert!((report.delay_without_codec.p50 - expected).abs() < 1.0, "{report:?}");
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn a_larger_margin_makes_mumble_slower() {
             trace: "N1",
             ..QUIET_NETWORK
         };
-        play(&mut Mumble::new(1, margin), &condition).delay.p50
+        play(&mut Mumble::new(1, margin), &condition).delay_without_codec.p50
     };
     let (small, large) = (delay(1), delay(4));
     assert!(large > small + 15.0, "{small} {large}");

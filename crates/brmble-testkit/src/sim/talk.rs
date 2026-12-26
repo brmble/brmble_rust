@@ -32,6 +32,8 @@ pub struct Talker {
     pub packets: Vec<Packet>,
     /// What they said, for comparison. As long as the call.
     pub speech: Vec<f32>,
+    /// How far the encoder looks ahead, so how much later than its packets the sound is.
+    pub codec_delay: Duration,
 }
 
 impl Talker {
@@ -63,7 +65,12 @@ impl Talker {
                 });
             }
         }
-        Ok(Talker { packets, speech })
+        let look_ahead = encoder.look_ahead() as u64;
+        Ok(Talker {
+            packets,
+            speech,
+            codec_delay: Duration::from_nanos(look_ahead * 1_000_000_000 / u64::from(SAMPLE_RATE)),
+        })
     }
 }
 

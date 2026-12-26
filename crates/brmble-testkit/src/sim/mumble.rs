@@ -101,6 +101,7 @@ impl Receiver for Mumble {
                     None => log.made_extra(talker, count),
                 },
             );
+            log.mixed_all_but(talker, 0);
             if !alive {
                 continue;
             }

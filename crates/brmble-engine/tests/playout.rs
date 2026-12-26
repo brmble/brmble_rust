@@ -245,6 +245,210 @@ fn an_old_last_packet_does_not_end_new_speech() {
 }
 
 #[test]
+fn two_ends_of_speech_can_wait_at_the_same_time() {
+    let packets = packets(&speech(1.0), 1);
+    let mut rig = Rig::small();
+    // The network stood still, and two whole pieces of speech come at once.
+    for (first, last) in [(0, 19), (35, 54)] {
+        for sequence in first..=last {
+            let opus = &packets[sequence as usize].1;
+            rig.insert(1, sequence, sequence == last, opus);
+        }
+    }
+    rig.rounds(100);
+    assert_eq!(rig.stops(), [Stop::Terminator; 2]);
+    assert_eq!(concealed(&rig.counters()), 0);
+}
+
+#[test]
+fn a_last_packet_that_comes_too_late_does_not_end_the_next_speech() {
+    let packets = packets(&speech(1.0), 1);
+    let mut rig = Rig::small();
+    // Speech ends with 39, which comes when the next piece, from 45 on, is playing.
+    for (sequence, opus) in &packets[..80] {
+        if !(39..45).contains(sequence) {
+            rig.insert(1, *sequence, *sequence == 79, opus);
+        }
+        if *sequence == 60 {
+            rig.insert(1, 39, true, &packets[39].1);
+        }
+        rig.round();
+    }
+    rig.rounds(20);
+    assert_eq!(rig.stops(), [Stop::Terminator]);
+    assert_eq!(rig.counters().spurts, 1);
+}
+
+#[test]
+fn a_talker_can_count_from_0_again_at_any_time() {
+    let packets = packets(&speech(2.0), 1);
+    // Official Mumble does so when its sound input restarts. The new numbers were used less than a
+    // second ago, so they look like copies.
+    for (before, pause) in [(50, 0), (90, 0), (50, 20)] {
+        let mut rig = Rig::small();
+        for (sequence, opus) in &packets[..before] {
+            let last = pause > 0 && *sequence == before as u64 - 1;
+            rig.insert(1, *sequence, last, opus);
+            rig.round();
+        }
+        rig.rounds(pause);
+        let old = rig.counters().from_packets;
+        for (sequence, opus) in &packets[100..200] {
+            rig.insert(1, sequence - 100, false, opus);
+            rig.round();
+            if let Some(playhead) = rig.playout.playhead(1) {
+                let sequence = playhead.sequence as i64;
+                assert!((-1..200).contains(&sequence), "{playhead:?}");
+            }
+        }
+        let counters = rig.counters();
+        let frames = (counters.from_packets - old) / FRAME as u64;
+        assert!(frames >= 95, "{before} {pause}: {counters:?}");
+        assert_eq!(counters.duplicates, 0);
+        // Only in the middle of speech, one number is not enough to be sure.
+        assert_eq!(counters.strays, u64::from(pause == 0));
+    }
+}
+
+#[test]
+fn speech_that_comes_twice_plays_once() {
+    let packets = packets(&speech(1.0), 1);
+    let mut rig = Rig::small();
+    for (sequence, opus) in &packets[..50] {
+        rig.insert(1, *sequence, *sequence == 49, opus);
+        rig.round();
+    }
+    // The same packets on a second path, 300 ms later and at the pace of speech.
+    for (sequence, opus) in &packets[20..50] {
+        let arrived = rig.insert(1, *sequence, *sequence == 49, opus);
+        assert_eq!(arrived, Arrived::Duplicate);
+        rig.round();
+    }
+    rig.rounds(20);
+    assert_eq!(rig.counters().from_packets, 50 * FRAME as u64);
+    assert_eq!(rig.stops(), [Stop::Terminator]);
+}
+
+#[test]
+fn who_is_muted_stays_silent_when_everybody_goes() {
+    let packets = packets(&speech(1.0), 1);
+    let mut rig = Rig::small();
+    let level = Level {
+        muted: true,
+        ..Level::default()
+    };
+    rig.playout.set_level(1, level).unwrap();
+    for (sequence, opus) in &packets[..50] {
+        rig.insert(1, *sequence, false, opus);
+        rig.round();
+    }
+    rig.playout.clear();
+    rig.rounds(5);
+    assert_eq!(rig.playout.talkers(), 0);
+    assert!(rig.sound.iter().all(|sample| *sample == 0.0));
+}
+
+/// A talker whose clock runs 0.4% fast, so playback is fast too and now and then needs two frames in
+/// one round. Returns for every round how many deep gaps began, the deep frames, and all concealed
+/// ones.
+fn fast_talker(
+    rounds: u64,
+    lost: impl Fn(u64) -> bool,
+    budget: impl Fn(u64) -> Budget,
+) -> Vec<(usize, usize, usize)> {
+    let packets = packets(&speech(4.0), 1);
+    let mut rig = Rig::small();
+    let mut sequence = 0;
+    for round in 0..rounds {
+        while sequence * 996 / 1000 <= round {
+            if !lost(sequence) {
+                let opus = &packets[sequence as usize % packets.len()].1;
+                rig.insert(1, sequence, false, opus);
+            }
+            sequence += 1;
+        }
+        rig.budget = budget(round);
+        rig.round();
+    }
+    let mut used = vec![(0, 0, 0); rounds as usize];
+    let mut before = Source::Packet;
+    for (round, event) in &rig.events {
+        let Event::Frame { source, .. } = event else {
+            continue;
+        };
+        let used = &mut used[*round as usize];
+        if *source == Source::Deep {
+            used.0 += usize::from(before != Source::Deep);
+            used.1 += 1;
+        }
+        used.2 += usize::from(*source != Source::Packet);
+        before = *source;
+    }
+    used
+}
+
+#[test]
+fn every_deep_frame_is_paid_for() {
+    let budget = Budget {
+        starts: 1,
+        frames: 1,
+    };
+    let used = fast_talker(3000, |sequence| sequence % 20 >= 10, |_| budget);
+    assert!(used.iter().any(|(_, _, all)| *all == 2), "nothing to test");
+    assert_eq!(used.iter().map(|(_, deep, _)| *deep).max(), Some(1));
+}
+
+#[test]
+fn a_packet_in_between_makes_it_a_new_gap() {
+    let packets = packets(&speech(3.0), 1);
+    let mut rig = Rig::small();
+    for (sequence, opus) in &packets[..250] {
+        rig.insert(1, *sequence, false, opus);
+        rig.round();
+    }
+    let (mut sources, mut taken_back) = (Vec::new(), Vec::new());
+    let mut render = |rig: &mut Rig, count: usize, budget: Budget| {
+        let now = Duration::from_millis(rig.round * 10 + 5);
+        let mut note = |event| match event {
+            Event::Frame {
+                source, samples, ..
+            } => sources.push((source, samples)),
+            Event::TakenBack { samples, .. } => taken_back.push(samples),
+            _ => {}
+        };
+        let mut out = [0.0; FRAME];
+        rig.playout
+            .render_with(&mut out[..count], now, budget, &mut note);
+    };
+    // 250 comes when half of its concealment has played, and 251 is lost.
+    render(&mut rig, FRAME / 2, Budget::UNLIMITED);
+    rig.insert(1, 250, false, &packets[250].1);
+    let budget = Budget {
+        starts: 0,
+        frames: 5,
+    };
+    render(&mut rig, FRAME, budget);
+    let [replaced] = taken_back[..] else {
+        panic!("{taken_back:?}");
+    };
+    assert!((FRAME / 4..FRAME).contains(&replaced), "{replaced}");
+    let expected = [
+        (Source::Deep, FRAME),
+        (Source::Packet, replaced),
+        (Source::Plain, FRAME),
+    ];
+    assert_eq!(sources, expected);
+}
+
+#[test]
+fn with_enough_budget_every_gap_is_deep() {
+    let used = fast_talker(3000, |sequence| sequence % 2 == 1, |_| Budget::UNLIMITED);
+    for (round, (_, deep, all)) in used.iter().enumerate() {
+        assert_eq!(deep, all, "round {round}");
+    }
+}
+
+#[test]
 fn a_removed_talker_fades_out_and_can_come_back() {
     let packets = packets(&speech(1.0), 1);
     let mut rig = Rig::small();

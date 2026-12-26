@@ -5,8 +5,8 @@
 //! them, and changing the delay means changing that offset.
 
 use super::delay::Arrivals;
-use super::store::{Span, Store};
-use super::{Counters, Event, Playhead, PlayoutConfig, Received, Source, Stop};
+use super::store::{Ends, Span, Store};
+use super::{Budget, Counters, Event, Playhead, PlayoutConfig, Received, Source, Stop};
 use crate::codec::{Concealment, Decoder, Error, FRAME_SAMPLES, MAX_PACKET_SAMPLES, Packet};
 use crate::dsp::{Fifo, HALF, Kernel, MAX_PERIOD, MIN_PERIOD, rise};
 use crate::{Time, samples};
@@ -45,6 +45,17 @@ pub(super) struct Round<'a> {
     pub counters: &'a mut Counters,
     pub events: &'a mut dyn FnMut(Event),
     pub scratch: &'a mut [f32; MAX_PACKET_SAMPLES],
+    /// What is left for deep concealment in this round.
+    pub budget: &'a mut Budget,
+    /// A talker wanted deep concealment and there was nothing left.
+    pub refused: bool,
+}
+
+/// A frame of deep concealment. The first one after other audio takes much longer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Deep {
+    Start,
+    Next,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,8 +75,12 @@ pub(super) struct Stream {
     pub heard: i64,
     /// Power of the recent audio, to conceal the loudest talkers best.
     pub loudness: f32,
-    /// The next concealed frame may use the neural network.
-    pub deep_allowed: bool,
+    /// Somebody hears this talker, so good concealment is of use.
+    pub may_be_deep: bool,
+    /// Samples that [`stop`](Self::stop) took back, to be told in the next round.
+    taken_back: usize,
+    /// Deep concealment that this part of the round has paid already.
+    pub reserved: Option<Deep>,
     state: State,
     decoder: Decoder,
     store: Store,
@@ -80,10 +95,10 @@ pub(super) struct Stream {
     decode_at: i64,
     /// Position of the next sample that is needed, minus the clock. Kept while idle.
     offset: i64,
-    /// Where this speech started. Older packets say nothing about its end.
-    started: i64,
-    /// Where speech ends, once the packet that says so has come.
-    end: Option<i64>,
+    /// An end up to here has passed or comes too late: speech from after it was played.
+    passed: i64,
+    /// Where speech ends, from the packets that say so.
+    ends: Ends,
     /// The encoder of the talker starts afresh with the next speech.
     fresh: bool,
 
@@ -131,7 +146,9 @@ impl Stream {
             leaving: false,
             heard: 0,
             loudness: 0.0,
-            deep_allowed: false,
+            may_be_deep: false,
+            taken_back: 0,
+            reserved: None,
             state: State::Idle,
             decoder: Decoder::new()?,
             store: Store::new(),
@@ -141,8 +158,8 @@ impl Stream {
             stray: None,
             decode_at: 0,
             offset: 0,
-            started: i64::MIN,
-            end: None,
+            passed: i64::MIN,
+            ends: Ends::new(),
             fresh: true,
             concealed: 0,
             deep_running: false,
@@ -172,8 +189,8 @@ impl Stream {
         self.arrivals.restart();
         self.arrivals.set_spread(spread);
         self.fifo.restart();
-        self.started = i64::MIN;
-        self.end = None;
+        self.passed = i64::MIN;
+        self.ends.clear();
         self.fresh = true;
         self.loss = 0.0;
         self.fec = 0;
@@ -196,7 +213,9 @@ impl Stream {
 
     /// What is playing right now, or nothing in silence.
     pub fn playhead(&self) -> Option<Playhead> {
-        let base = self.base.filter(|_| self.state != State::Idle)?;
+        // After a jump the numbers of what still fades out are gone.
+        let silent = matches!(self.state, State::Idle | State::Ending(Stop::Jump));
+        let base = self.base.filter(|_| !silent)?;
         let position = self.needed() - HALF as i64;
         Some(Playhead {
             sequence: base.wrapping_add_signed(position.div_euclid(FRAME)),
@@ -206,7 +225,15 @@ impl Stream {
 
     /// Takes a packet whose Opus data has been checked. `length` is 0 for a packet without sound.
     pub fn insert(&mut self, packet: &Received, length: i64, clock: i64) -> Arrived {
-        let start = match self.base.and_then(|base| self.place(base, packet, clock)) {
+        let place = self.base.and_then(|base| self.place(base, packet, clock));
+        let fits = |start: &i64| {
+            let span = Span {
+                start: *start,
+                length,
+            };
+            !self.store.is_reused(span, packet.opus)
+        };
+        let start = match place.filter(fits) {
             Some(start) => start,
             None => {
                 let busy = self.state != State::Idle && clock - self.heard < SECOND / 10;
@@ -220,15 +247,13 @@ impl Stream {
         };
         self.stray = None;
         let span = Span { start, length };
-        if packet.last && span.end() > self.started {
-            // After a stall two pieces of speech can be waiting. The first end comes first.
-            let end = self.end.filter(|end| *end > self.decode_at);
-            self.end = Some(end.map_or(span.end(), |end| end.min(span.end())));
+        if packet.last && span.end() > self.passed {
+            self.ends.add(span.end());
         }
         if length == 0 {
             return Arrived::Stored;
         }
-        if !self.store.first_time(span) {
+        if !self.store.first_time(span, packet.opus) {
             return Arrived::Duplicate;
         }
         self.heard = clock;
@@ -280,8 +305,8 @@ impl Stream {
         self.offset = due * FRAME - clock;
         self.store.clear();
         self.arrivals.restart();
-        self.started = i64::MIN;
-        self.end = None;
+        self.passed = i64::MIN;
+        self.ends.clear();
         self.fresh = true;
         self.decode_at = i64::MIN / 2;
         self.stop(Stop::Jump);
@@ -291,6 +316,7 @@ impl Stream {
     pub fn stop(&mut self, why: Stop) {
         if self.state == State::Playing {
             let ready = self.fifo.ahead();
+            self.taken_back += ready.saturating_sub(FADE);
             self.fifo.unpush(ready.saturating_sub(FADE));
             fade_out(self.fifo.tail(FADE));
             self.state = State::Ending(why);
@@ -299,11 +325,15 @@ impl Stream {
 
     /// First half of a part of a round: starts speech and corrects the delay.
     pub fn prepare(&mut self, round: &mut Round) {
+        let samples = std::mem::take(&mut self.taken_back);
+        if samples > 0 {
+            self.tell(round, |talker| Event::TakenBack { talker, samples });
+        }
         if self.state == State::Idle && !self.begin(round) {
             return;
         }
         if self.state == State::Playing {
-            self.replace_concealment();
+            self.replace_concealment(round);
             self.steer(round);
         }
     }
@@ -342,8 +372,7 @@ impl Stream {
         self.fifo.restart();
         self.fifo.push(wait as usize).fill(0.0);
         self.decode_at = start;
-        self.started = start;
-        self.end = self.end.filter(|end| *end > start);
+        self.pass(start);
         self.fresh = false;
         self.fade_in = true;
         self.old_count = None;
@@ -360,8 +389,18 @@ impl Stream {
         true
     }
 
+    fn pass(&mut self, position: i64) {
+        self.passed = self.passed.max(position);
+        self.ends.drop_until(self.passed);
+    }
+
+    /// Whether speech ends at `position`, or before it.
+    fn is_over(&self, position: i64) -> bool {
+        self.ends.next().is_some_and(|end| position >= end)
+    }
+
     /// A packet that is late can still replace the part of its concealment that was not played.
-    fn replace_concealment(&mut self) {
+    fn replace_concealment(&mut self, round: &mut Round) {
         const WORTH_IT: i64 = MIN_PERIOD as i64;
         let needed = self.needed();
         if self.concealed == 0 || self.decode_at - needed < WORTH_IT {
@@ -382,6 +421,10 @@ impl Stream {
         self.old_count = Some(count);
         self.fifo.unpush(unplayed as usize);
         self.decode_at = from;
+        self.tell(round, |talker| Event::TakenBack {
+            talker,
+            samples: unplayed as usize,
+        });
     }
 
     /// Brings the delay closer to what it should be.
@@ -447,7 +490,7 @@ impl Stream {
 
     /// Decodes packets that have come before they are needed.
     fn prefetch(&mut self, count: usize, round: &mut Round) {
-        while self.fifo.ahead() < count && self.end.is_none_or(|end| self.decode_at < end) {
+        while self.fifo.ahead() < count && !self.is_over(self.decode_at) {
             let Some(packet) = self.store.covering(self.decode_at) else {
                 return;
             };
@@ -455,29 +498,48 @@ impl Stream {
         }
     }
 
-    /// Whether the next `count` samples need concealment. Asked between the two halves, to divide
-    /// the time for deep concealment.
-    pub fn will_conceal(&self, count: usize) -> bool {
-        if self.state != State::Playing || !self.fifo.lacks(count, self.speed) {
-            return false;
+    /// The first deep concealment that the next `count` samples need. Asked between the two halves,
+    /// to divide the time for it.
+    pub fn deep_need(&self, count: usize) -> Option<Deep> {
+        if !self.may_be_deep || self.state != State::Playing {
+            return None;
         }
+        let needs = self.fifo.needs(count, self.speed);
         let (mut at, mut ahead) = (self.decode_at, self.fifo.ahead());
-        while ahead < count {
-            if self.end.is_some_and(|end| at >= end) {
-                return false;
+        // Only until other audio comes in between.
+        let mut deep = self.next_deep();
+        while ahead < needs {
+            if self.is_over(at) {
+                return None;
             }
             let Some(packet) = self.store.covering(at) else {
-                return self.copy_of(at).is_none();
+                return self.copy_of(at).is_none().then_some(deep);
             };
+            deep = Deep::Start;
             ahead += (packet.end() - at) as usize;
             at = packet.end();
         }
-        false
+        None
     }
 
-    /// The gap that is being filled already uses the neural network, so going on is cheap.
-    pub fn is_deep(&self) -> bool {
-        self.deep_running
+    /// Deep concealment right behind the audio so far.
+    fn next_deep(&self) -> Deep {
+        if self.deep_running {
+            Deep::Next
+        } else {
+            Deep::Start
+        }
+    }
+
+    /// Whether the next concealed frame is a deep one. Pays for it.
+    fn pay_deep(&mut self, round: &mut Round) -> bool {
+        if !self.may_be_deep {
+            return false;
+        }
+        let deep = self.next_deep();
+        let paid = self.reserved.take() == Some(deep) || round.budget.pay(deep);
+        round.refused |= !paid;
+        paid
     }
 
     /// Second half: fills `out`. Returns false, and leaves `out` alone, if this talker is silent.
@@ -511,9 +573,9 @@ impl Stream {
 
     /// Adds the next piece of audio, from the best source there is.
     fn advance(&mut self, round: &mut Round) {
-        if self.end.is_some_and(|end| self.decode_at >= end) {
+        if self.is_over(self.decode_at) {
             self.fresh = true;
-            self.started = self.decode_at;
+            self.pass(self.decode_at);
             self.state = State::Ending(Stop::Terminator);
         } else if let Some(packet) = self.store.covering(self.decode_at) {
             self.decode(packet, round);
@@ -535,7 +597,8 @@ impl Stream {
         }
         self.append(skip, count, round);
         self.decode_at = span.end();
-        if self.end == Some(span.end()) {
+        self.pass(span.start);
+        if self.is_over(span.end()) {
             fade_out(self.fifo.tail(FADE.min(count)));
         }
         self.finish_gap(Source::Packet, span, skip, round);
@@ -596,7 +659,7 @@ impl Stream {
         if short >= NEAR && self.go_back(short, round) {
             return;
         }
-        let deep = config.deep && self.deep_allowed;
+        let deep = self.pay_deep(round);
         let how = if deep {
             Concealment::Deep
         } else {

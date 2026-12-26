@@ -427,6 +427,13 @@ impl Rig {
                     self.server.linked_port = None;
                 }
                 Output::Udp(datagram) => self.server_receives_datagram(&datagram),
+                Output::TunnelVoice(frame) => {
+                    assert_eq!(frame[..2], [0, 1], "the type of the tunnel");
+                    self.server.use_udp = false;
+                    self.record_packet(&frame[6..], Route::Tunnel);
+                    let last = &self.sent.last().unwrap().1;
+                    assert!(matches!(last, Sent::Voice { .. }), "{last:?}");
+                }
                 Output::Tcp(bytes) => {
                     let ([0, kind, length @ ..], content) = bytes.split_first_chunk::<6>().unwrap()
                     else {
@@ -438,6 +445,8 @@ impl Rig {
                         assert!((2..=MAX_UDP_PACKET).contains(&length));
                         self.server.use_udp = false;
                         self.record_packet(content, Route::Tunnel);
+                        let last = &self.sent.last().unwrap().1;
+                        assert_eq!(*last, Sent::Ping(Route::Tunnel), "voice is marked");
                         continue;
                     }
                     let message = match kind {

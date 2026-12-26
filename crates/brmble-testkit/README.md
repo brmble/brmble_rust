@@ -192,6 +192,29 @@ The image holds one static binary and `/traces`. A rig that runs everything in o
 - **N12, another source port** (milestone 2): replace `Client::socket` during the run. An outage of 2 s is a period with `loss` 1.
 - N5, N6 and N7 need a converter for the original files.
 
+## brmble-peer: a user without a screen
+
+Joins a channel, sends given Opus packets at exact times and records what it hears.
+
+```bash
+BRMBLE_PASSWORD=... brmble-peer --server 127.0.0.1:64738 --name anna --channel Team --wait-for ben \
+                                --send speech.jsonl --record heard.jsonl
+```
+
+It connects, joins, and waits until everybody in `--wait-for` is in the same channel. Then it prints one line with `unix_us`: time 0 on the wall clock, which is 200 ms ahead at that moment. `--help` lists the other options.
+
+Both files have one JSON object per line. A packet to send is `{"at_us": 20000, "sequence": 2, "last": false, "opus": "hex"}`, with the sequence in units of 10 ms. The record has a line for every packet that was sent or received, for everything else that happened, and with the counters at the end. `at_us` of a received packet is when it came out of the socket.
+
+Without real-time priority a packet can leave late when the computer is busy, so look at the `sent` lines before trusting a measurement. The place for the Opus codec is described in `src/peer.rs`; until then a script has to encode and decode, as `official/tones.py` does.
+
+## official/check.sh: our client with the official one
+
+Runs the official client, a server and `brmble-peer` in containers. Both sides send a row of tones at the same time, and a script checks that every tone arrived at the right moment. Then a muted user of ours loses the network and comes back; look at `after.png` to see how the official client shows that user. It needs an image with the official client, see the script.
+
+## fake_server and relay: for tests of the client
+
+`FakeServer` is a small Mumble server on localhost, and `Relay` a router that can change ports, cut connections and block UDP. The tests of `brmble-client` use both.
+
 ## The simulator: an hour of a call in seconds
 
 `brmble_testkit::sim` plays speech through a trace to a receiver, on a virtual clock. It uses the same traces and the same network code as the proxy. The same input always gives the same output, to the sample.
@@ -202,6 +225,8 @@ speech ─► talkers ─► network ─► receiver ─► device ─► sound,
 ```
 
 It has any number of talkers, packets of 10 to 60 ms, a listener whose clock drifts, and callbacks of any size that come late. The log holds every concealed piece, every change of the delay and the delay over time.
+
+Audio counts as played when the mixer takes it, not when it is decoded: a receiver can decode ahead and throw that away. The delay runs from the mouth to the device of the listener, without the look-ahead of the encoder, which the report gives apart as `codec_ms`: 6.5 ms for Mumble below 64 kb/s and 2.5 ms from there on.
 
 ### Gates of milestone 3
 
@@ -214,14 +239,16 @@ cargo test --release -p brmble-testkit --test gates -- --ignored
 | Gate (`docs/research/03`, 7.2) | Short, in CI | Long |
 |---|---|---|
 | Drift ±200 ppm: delay within ±10 ms, no dropouts | 150 s | 1 h each way |
-| Recovery within 5 s after a stall of 200 ms and after the steps of N9 | Yes | - |
+| Recovery within 5 s after a stall of 200 ms and after the steps of N9: lowest and highest delay | Yes | - |
 | No dropouts on N0 and N1 | 60 s, at 3 phases | 1 h, at 3 phases |
 | Gain ±0.5 dB; response ±1 dB from 100 Hz to 12 kHz at 64 kb/s | Yes | - |
 | No clipping with one talker at -3 dBFS | Yes | - |
 | No allocation | `tests/no_alloc.rs` of the engine | - |
 | Playout round with 10 talkers who lose the same packet: p99.9 below half a period | - | `cargo bench -p brmble-engine --bench playout`, by hand |
 
-Deliberate faults must make them fail: a buffer that never waits, no concealment, no drift correction, another resampler. Only `margin` at zero is not noticed, because the virtual threads always wake in time. Those tests are in the same file. The feature `faults` of the engine exists only for them.
+A delay only counts if all speech of that time was played from its packets and is in the sound, within 3 dB per half second.
+
+Deliberate faults must make them fail: a receiver that goes silent, a buffer that never waits, no concealment, no drift correction, another resampler. Only `margin` at zero is not noticed, because the virtual threads always wake in time. Those tests are in the same file. The feature `faults` of the engine exists only for them.
 
 **Not possible yet:** the cells of section 7.3, because they need the real client against real Mumble on the rig, and N5 and N6, whose traces do not exist yet. Dropouts are counted by the engine itself; the detector of the harness does not listen along yet.
 
