@@ -38,8 +38,17 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout "$WORK/server.key" -out "$WORK
 docker run --detach --name "$NAME-server" --network "$NAME" --network-alias server --volume "$WORK:/work" \
   --env MUMBLE_CONFIG_SERVERPASSWORD --env MUMBLE_CONFIG_SSLCERT=/work/server.pem \
   --env MUMBLE_CONFIG_SSLKEY=/work/server.key --env PUID=0 --env PGID=0 "$SERVER" > /dev/null
+# Without the password that the server makes for its administrator.
+server_log() {
+  docker logs "$NAME-server" 2>&1 | grep -v SuperUser
+}
+end=$((SECONDS + 60))
+until server_log | grep "Server listening on" > /dev/null; do
+  ((SECONDS < end)) || { server_log; echo "the server did not start" >&2; exit 1; }
+  sleep 0.2
+done
 status=0
 docker run --name "$NAME-client" --network "$NAME" --volume "$WORK:/work" --env BRMBLE_PASSWORD "$NAME" || status=$?
-docker logs "$NAME-server" > "$WORK/server.log" 2>&1
+server_log > "$WORK/server.log"
 rm -f "$WORK/server.key"
 exit $status
