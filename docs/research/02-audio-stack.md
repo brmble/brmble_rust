@@ -15,7 +15,7 @@ How claims are marked:
 - Mumble uses no Opus FEC, no DRED, no deep PLC, no time stretching and no explicit drift compensation. That is where quality under loss and jitter can be won.
 - Forward error correction only helps when **both** ends are Brmble. Against an official Mumble peer we can only improve our own receive side.
 - Extra protection costs quality on a clean link at a fixed bitrate. It must be switched on by observed loss.
-- Deep PLC costs about 3 ms of CPU time for the first lost frame of a burst, per talker, on a fast PC. [ran] It must not run unguarded in the device callback.
+- Deep PLC takes about 3 ms (elapsed time) for the first lost frame of a burst, per talker, on a fast PC. [ran] It must not run unguarded in the device callback.
 - Every recommended component except WASAPI built for Android. The pure Rust ones also type-check for iOS. [ran]
 
 ---
@@ -97,8 +97,8 @@ With echo cancellation on, the resynchroniser can add up to about 20 ms more. [i
 | Weakness | Improvement | Evidence |
 |---|---|---|
 | 60 ms render buffer | Two periods, at a small engine period | [ran] 60 ms gap between default and tuned |
-| Plain PLC only | Deep PLC within a CPU budget, also for speech from Mumble senders | [ran] PLCMOS +0.19 [0.14, 0.24] |
-| No FEC | In-band FEC between Brmble clients | [ran] PLCMOS +0.43 at bursts up to 120 ms, +0.36 at 120-320 ms |
+| Plain PLC only | Deep PLC within a time budget, also for speech from Mumble senders | [ran] PLCMOS +0.13 [0.08, 0.19] at bursts up to 120 ms; not shown for longer bursts |
+| No FEC | In-band FEC between Brmble clients | [ran] PLCMOS +0.27 at bursts up to 120 ms, +0.29 at 120-320 ms, with plain PLC |
 | Jitter steps of 10 ms by insertion or skipping | Time stretching | [inferred] |
 | Default noise suppression | Less destructive, or off | [ran] ViSQOL 3.89 to 4.19 with it off. One clean speaker only, so an indication |
 | No drift compensation | Controlled resampling or time stretching | [read]; effect not measured |
@@ -112,26 +112,32 @@ Not a weakness: on a clean link Mumble's codec quality is simply libopus. We can
 
 libopus 1.6.1 from Rust, 40 clips per group, packet loss traces from Teams calls, paired per clip. The `Mumble-like` row uses Mumble's codec settings with plain PLC. It is **not** Mumble's own code and has no jitter. Differences are against that row, with 95% bootstrap intervals.
 
-| Strategy | kb/s | PLCMOS diff, burst ≤120 ms (mean loss 11%) | PLCMOS diff, burst 120-320 ms (mean loss 28%) | ViSQOL diff, clean link |
+| Strategy (decoder complexity) | kb/s | PLCMOS diff, burst ≤120 ms (mean loss 11%) | PLCMOS diff, burst 120-320 ms (mean loss 28%) | ViSQOL diff, clean link |
 |---|---|---|---|---|
 | Mumble-like | 40 | 0 (3.49) | 0 (2.94) | 0 (4.25) |
-| Deep PLC | 40 | +0.19 [0.14, 0.24] | +0.07 [0.00, 0.14] | -0.03 ± 0.05 |
-| FEC + deep PLC | 40 | +0.43 [0.26, 0.61] | +0.36 [0.22, 0.51] | **-0.11 ± 0.09** |
-| DRED | 40 | +0.24 [0.14, 0.35] | +0.12 [0.03, 0.21] | **-0.30 ± 0.08** |
-| DRED | 64 | +0.31 [0.21, 0.43] | +0.19 [0.10, 0.28] | -0.14 ± 0.06 |
-| DRED, 80 ms look-ahead | 64 | +0.42 [0.27, 0.58] | +0.65 [0.49, 0.82] | same as above |
-| Mumble-like | 64 | -0.07 [-0.14, 0.00] | -0.42 [-0.56, -0.29] | **+0.25 ± 0.07** |
+| Deep PLC (5) | 40 | +0.13 [0.08, 0.19] | +0.03 [-0.03, 0.10] | 0, identical |
+| Deep PLC + speech enhancement (10) | 40 | +0.19 [0.14, 0.24] | +0.07 [0.00, 0.14] | -0.03 ± 0.05 |
+| FEC, plain PLC (0) | 40 | +0.27 [0.11, 0.43] | +0.29 [0.16, 0.42] | **-0.05 ± 0.04** |
+| FEC + deep PLC (5) | 40 | +0.28 [0.12, 0.46] | +0.24 [0.11, 0.38] | **-0.05 ± 0.04** |
+| FEC + deep PLC + speech enhancement (10) | 40 | +0.43 [0.26, 0.61] | +0.36 [0.22, 0.51] | **-0.11 ± 0.09** |
+| DRED (10) | 40 | +0.24 [0.14, 0.35] | +0.12 [0.03, 0.21] | **-0.30 ± 0.08** |
+| DRED (10) | 64 | +0.31 [0.21, 0.43] | +0.19 [0.10, 0.28] | -0.14 ± 0.06 |
+| DRED, 80 ms look-ahead (10) | 64 | +0.42 [0.27, 0.57] | +0.65 [0.49, 0.82] | same as above |
+| Mumble-like, low-delay mode as Mumble uses at 64 kb/s | 64 | -0.12 [-0.20, -0.04] | -0.42 [-0.55, -0.29] | **+0.25 ± 0.08** |
+| Not Mumble: AUDIO mode, plain PLC | 64 | -0.07 [-0.14, 0.00] | -0.41 [-0.54, -0.29] | **+0.25 ± 0.07** |
+
+**The number in brackets matters.** Complexity 5 switches on deep PLC alone. From 6 the decoder adds LACE and from 7 NoLACE, which enhance *all* speech, also without loss (`opus_decoder.c:443-450`). [read] The rows at 10 are therefore a combination, and the two enhancers need 20 ms packets, so at 10 ms packets the rows at 0 and 5 are the ones to expect.
 
 What this suggests:
 
-1. Deep PLC costs no bits and helps with every sender, but its CPU cost comes in peaks (see below). Use it by default, with plain PLC as fallback.
+1. Deep PLC alone gives a small gain at short bursts, costs no bits and works with every sender, but its time cost comes in peaks (see below). On top of FEC it added nothing measurable here. Use it when there is no FEC data, with plain PLC as fallback, and let milestone 3 decide whether it is worth its cost.
 2. FEC gives most of the gain at normal buffer depth. DRED only pays off when the buffer is already deep.
-3. On a clean link, spend bits on quality, not on protection. At 64 kb/s the encoder switches mode and long bursts sound worse, so "more bitrate" is not a fix for loss.
+3. On a clean link, spend bits on quality, not on protection. At 64 kb/s long bursts sound worse, in Mumble's low-delay mode and in AUDIO mode alike, so "more bitrate" is not a fix for loss.
 4. ViSQOL can score deep PLC and speech enhancement lower because the waveform changes. Do not judge those by ViSQOL alone.
 
-Limits: English, 16 kHz material, one encoder complexity, one seed, 80 clips, and **20 ms packets**. The plan uses 10 ms packets, so the FEC and DRED gains are not shown for that configuration. Repeat the trial at 10 ms before milestone 5.
+Limits: English, 16 kHz material, one encoder complexity, one seed, 80 clips (20 for the clean link), DRED only at complexity 10, and **20 ms packets**. The plan uses 10 ms packets, so the FEC and DRED gains are not shown for that configuration. Repeat the trial at 10 ms before milestone 5.
 
-**Cost per 10 ms frame** [ran, `spikes/audio-research/decbench`]. Ryzen 7 9850X3D, libopus 1.6.1, 40 kb/s, decoder complexity 5, bursts of 40 ms, two runs:
+**Elapsed time per 10 ms frame** [ran, `spikes/audio-research/decbench`]. This is wall-clock time, so it includes moments when Windows gave the core to something else; pure CPU time was not measured. Ryzen 7 9850X3D, libopus 1.6.1, 40 kb/s, decoder complexity 5, bursts of 40 ms, two runs:
 
 | Frame | Median | Maximum |
 |---|---|---|
@@ -155,7 +161,7 @@ Versions and dates were read from crates.io and GitHub on 2026-12-26. "Builds" c
 | Real-time priority | MMCSS "Pro Audio" through `windows` | Same class as Mumble | `audio_thread_priority` 0.38.0 (MPL-2.0) |
 | Opus | **`opusic-sys` 0.7.9** (BSD-3-Clause, bundles libopus 1.6.1), features `dred`, `osce`, behind our own small safe wrapper | Current libopus, DRED bindings present, MSVC build in seconds. [ran] | `opus` 0.4.0, a safe wrapper on the same sys crate |
 | Jitter buffer | **Our own**, modelled on the Speex algorithm that Mumble uses, in float, behind our own trait | Works in 10 ms steps, allocation-free, and can hand the next packet to FEC and DRED | `neteq` 1.0.4 as comparison in milestone 3, see below |
-| Clock drift | Variable-ratio resampling per talker, steered by the average buffer level | Small, continuous corrections without skips | Time stretching; skipping or inserting 10 ms in quiet passages, as Mumble does |
+| Clock drift | Variable-ratio resampling per talker, steered by the average buffer level. Built together with the jitter buffer in milestone 3 | Small, continuous corrections without skips | Time stretching; skipping or inserting 10 ms in quiet passages, as Mumble does |
 | Resampler | **`rubato` 5.1.1** (MIT/Apache-2.0) | Active, pure Rust, no allocation while processing [memory] | `soxr` 0.6.0: LGPL and last updated in January 2024 |
 | AEC, NS, AGC | **`sonora` 0.3.0** (BSD-3-Clause), pure Rust port of WebRTC audio processing. All off by default in phase 1 except a limiter | AEC3 and AGC2 without a C++ toolchain | `webrtc-audio-processing` 2.1.0 (C++ binding, Windows build not tested); `nnnoiseless` 0.5.2 for noise only |
 | OCB2 | Own implementation on **`aes` 0.9.4**, ported from `CryptStateOCB2.cpp` including the XEX* countermeasure and late-packet window | No maintained OCB2 crate found; `ocb3` is a different mode. Mumble's `src/tests/TestCrypt` gives test vectors | None worth using. `mumble-protocol` 0.4.1 dates from January 2021 |
@@ -190,7 +196,7 @@ In its favour: real time stretching, and 408 unit tests that pass here. [ran] Th
 - DRED is still an Internet-Draft, [draft-07, in working group last call](https://datatracker.ietf.org/doc/draft-ietf-mlcodec-opus-dred/). The format may still change, so negotiate a version between Brmble clients.
 - **FEC and the lowest look-ahead exclude each other.** In-band FEC does not exist in CELT-only mode (`opus_encoder.c`, `decide_fec`), and only that mode, used by RESTRICTED_LOWDELAY, has the 2.5 ms look-ahead. With FEC the look-ahead is 6.5 ms. [read]
 - **FEC needs the next packet.** With a buffer target of 10 ms the next packet has often not arrived when its FEC data is needed. Adapting to loss therefore means FEC on *and* a deeper buffer, and costs delay. [inferred]
-- Deep PLC needs decoder complexity 5 or higher. LACE and NoLACE need 20 ms frames (`dnn/osce.c`).
+- Deep PLC needs decoder complexity 5 or higher; 6 adds LACE and 7 NoLACE, which need 20 ms frames (`dnn/osce.c`).
 - In a mixed channel, one packet goes to everybody. FEC should follow the loss that Brmble receivers report; that needs a side channel. Without one, use a fixed modest setting or the client's own UDP statistics.
 
 ### B.3 Android and iOS [ran]
@@ -282,6 +288,13 @@ A pause in speech is not packet loss. The jitter buffer needs explicit states, o
 
 As sender we behave exactly like Mumble here, so official clients understand us.
 
+**Limits, so state never piles up** [proposal]:
+
+- State belongs to a session id and is created by the first valid voice packet from a user the server has announced. Packets with an unknown session id are dropped.
+- At most 64 talkers keep state (decoder, resampler, jitter buffer), allocated in advance. When all are taken, the talker who has been silent longest gives up its place. If all 64 are talking, a new one is not played and is counted.
+- State is released after 60 s of silence, at `UserRemove` after a short fade, and for everyone when the session ends or is replaced. The delay estimate is then learned again.
+- *Test in the simulator:* 1,000 users join, speak briefly and leave. Memory stays level, and a talker who returns is heard from the first word.
+
 ### D.5 Latency budget
 
 Targets, not measurements. This PC reports an engine period of 128-480 frames for playback and 336-480 for the microphone. [ran] The smallest is 2.7 ms and 7 ms. Many devices may only offer 10 ms. [memory]
@@ -316,7 +329,7 @@ Targets, not measurements. This PC reports an engine period of 128-480 frames fo
 | **Network switch, Wi-Fi to mobile.** Address changes, TCP breaks, UDP stalls | The session can reconnect without resetting playout. Test this on Windows as "change network" |
 | **Battery** | No polling and no 1 ms wake-ups. Packet duration, buffer mode, complexity and deep PLC are run-time settings, not constants |
 
-The Mumble server matches an unknown UDP address to a user by trying keys, but only for users connected from **the same IP address** (`murmur/Server.cpp`, "Unknown peer"). [read] A new port works without a new login. A new IP address, as in a switch from Wi-Fi to mobile, needs a reconnect.
+The Mumble server matches an unknown UDP address to a user by trying keys, but only for users connected from **the same IP address** (`murmur/Server.cpp`, "Unknown peer"). [read] It does so only once per session, so a new port or a new IP address, as in a switch from Wi-Fi to mobile, ends UDP for that session. Voice continues through TCP as long as that connection lives, and a reconnect brings UDP back. The rules are in 01, section 3.4, items 6 and 7.
 
 ### D.7 UI on mobile
 
