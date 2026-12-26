@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, BufRead};
+use std::ops::Range;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -82,7 +83,7 @@ pub struct PeerConfig {
     pub channel: Option<String>,
     /// Users who must be in our channel before the start.
     pub wait_for: Vec<String>,
-    /// Time from the start to the end.
+    /// Time from the start to the end. Packets for later are not sent.
     pub duration: Duration,
 }
 
@@ -153,16 +154,16 @@ pub fn run(
     // Speech from before the start is not part of the test.
     while voice_receiver.recv().is_some() {}
 
+    let end = start + config.duration;
     let (sent, sent_records) = std::sync::mpsc::channel();
     let packets = packets.into_iter();
     let sender = thread::Builder::new()
         .name("peer-voice".into())
         .spawn(move || {
-            send_all(packets, voice_sender, clock, start, |record| {
+            send_all(packets, voice_sender, clock, start..end, |record| {
                 sent.send(record).is_ok()
             });
         })?;
-    let end = start + config.duration;
     while clock.now() < end {
         for event in std::iter::from_fn(|| room.next()) {
             let at_us = micros_since(start, clock.now());
@@ -175,7 +176,11 @@ pub fn run(
         }
         thread::sleep(POLL);
     }
-    drop(sent_records);
+    // It sent its last packet before the end.
+    let _ = sender.join();
+    for sent in sent_records.try_iter() {
+        record(sent)?;
+    }
 
     let statistics = client.snapshot().statistics;
     let dropped = statistics.dropped;
@@ -188,8 +193,6 @@ pub fn run(
             + dropped.undecryptable
             + dropped.unknown_speaker,
     })?;
-    drop(client);
-    let _ = sender.join();
     Ok(())
 }
 
@@ -214,15 +217,20 @@ fn record_voice(
     Ok(())
 }
 
+/// Sends what is due before the end.
 fn send_all(
     packets: impl Iterator<Item = TimedPacket>,
     mut voice: VoiceSender,
     clock: Clock,
-    start: Time,
+    Range { start, end }: Range<Time>,
     mut record: impl FnMut(Record) -> bool,
 ) {
     for packet in packets {
-        wait_until(clock, start + Duration::from_micros(packet.at_us));
+        let due = start.saturating_add(Duration::from_micros(packet.at_us));
+        if due >= end {
+            return;
+        }
+        wait_until(clock, due);
         let at = clock.now();
         let result = voice.send(packet.sequence, &packet.opus, packet.last);
         let sent = Record::Sent {
@@ -231,7 +239,7 @@ fn send_all(
             error: result.err().map(|error| error.to_string()),
         };
         if !record(sent) {
-            return; // The test is over.
+            return; // The test broke off.
         }
     }
 }
