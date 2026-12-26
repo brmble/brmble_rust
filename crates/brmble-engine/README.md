@@ -70,7 +70,7 @@ On ARM with Linux or Android, libopus reads the file `/proc/cpuinfo` on the audi
 
 The feature `no-runtime-feature-detection` of `opusic-sys` removes the file access, but also the NEON code of both coders, on aarch64 as well. It takes away `OPUS_ARM_MAY_HAVE_NEON_INTR`, without which libopus does not include that code (`celt/pitch.h:49`, `celt/mathops.h:43`, `silk/main.h:45`, `silk/SigProc_FIX.h:46`), although `OPUS_ARM_PRESUME_NEON_INTR` stays. Only the neural networks keep NEON (`dnn/vec.h:40`). So the feature is not turned on.
 
-Read in the source, not built or measured: with that feature for ARM only, plus `-DOPUS_ARM_MAY_HAVE_NEON -DOPUS_ARM_MAY_HAVE_NEON_INTR` for the C compiler, libopus should call the NEON code directly. A 32-bit target also needs NEON in its Rust target features. The Android milestone must build this and measure it on a phone.
+The way out is that feature for ARM only, plus `-DOPUS_ARM_MAY_HAVE_NEON -DOPUS_ARM_MAY_HAVE_NEON_INTR` for the C compiler. libopus then calls the NEON code directly. Nine of its files, compiled for aarch64 with clang, confirm this: with the feature alone the calls to NEON functions are gone, with the two macros they are back, and in both cases nothing calls `opus_select_arch`. A 32-bit target also needs NEON in its Rust target features. The Android milestone must build all of it this way and measure it on a phone.
 
 ## Cost
 
