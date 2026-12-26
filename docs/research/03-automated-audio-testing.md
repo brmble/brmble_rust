@@ -286,9 +286,9 @@ Compared with **tuned** Mumble, unless stated. "Blocking" gates decide; the othe
 
 | Measure | Pass | Origin |
 |---|---|---|
-| **Delay on Windows, N1** (blocking) | Upper end of the 95% interval of (Brmble − tuned Mumble) for the run medians at most +5 ms; random starts, number of runs from 7.1 | [proposal], tolerance is an owner decision |
-| **Delay on Windows under jitter, N2** (blocking) | The same +5 ms, for the median **and** the 95th percentile of each run | [proposal], owner decision |
-| **Delay on Windows under burst loss, N4** (blocking) | The same rule with at most +15 ms. The extra 10 ms is one packet that FEC has to wait for (02, section B.2); it is only allowed if the PLCMOS gain on N4 is reached | [proposal], owner decision |
+| **Delay on Windows, N1** (blocking) | Upper end of the 95% interval of (Brmble − tuned Mumble) for the run medians at most +5 ms; random starts, number of runs from 7.1 | Tolerance decided by the owner, 2026-12-26 |
+| **Delay on Windows under jitter, N2** (blocking) | The same +5 ms, for the median **and** the 95th percentile of each run | Tolerance decided by the owner, 2026-12-26 |
+| **Delay on Windows under burst loss, N4** (blocking) | The same rule with at most +15 ms. The extra 10 ms is one packet that FEC has to wait for (02, section B.2); it is only allowed if the PLCMOS gain on N4 is reached | Tolerance decided by the owner, 2026-12-26 |
 | Delay on Windows without network, absolute | Median ≤ 60 ms, p95 ≤ 75 ms | [proposal], provisional until tuned Mumble is measured on Windows |
 | Delay in the container rig | Report the same interval | Indicative only |
 | Delay under N3, N5, N6 and N7 | Report the same interval | Indicative only |
