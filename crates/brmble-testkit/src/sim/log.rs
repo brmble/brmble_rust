@@ -1,8 +1,9 @@
 //! What a receiver played, and what that is worth.
 //!
 //! Every receiver reports the same few things, so their numbers can be compared: which part of the
-//! speech it made from what, what of that reached the mixer, and which sample is playing. Only what
-//! was mixed counts as played: a receiver can decode ahead and then throw that away.
+//! speech it made from what, and what of that reached the mixer. The log keeps a queue of what was
+//! made, and all numbers come from what leaves that queue, the delay too. So a receiver that decodes
+//! ahead and then throws that away gets no credit for it.
 
 use std::collections::VecDeque;
 use std::io::{BufWriter, Write};
@@ -40,8 +41,8 @@ enum Origin {
     Speech(Kind, i64),
     /// Concealment on top of the speech.
     Extra,
-    /// A piece that plays once more, to play slower.
-    Repeat,
+    /// A piece that plays once more, to play slower. It ends before this position.
+    Repeat(i64),
     Silence,
 }
 
@@ -49,6 +50,29 @@ enum Origin {
 struct Piece {
     origin: Origin,
     count: usize,
+}
+
+impl Piece {
+    /// Takes off the first `count` samples, or all there are.
+    fn split(&mut self, count: usize) -> Piece {
+        let mut part = *self;
+        part.count = self.count.min(count);
+        self.count -= part.count;
+        match (&mut self.origin, &mut part.origin) {
+            (Origin::Speech(_, position), _) => *position += part.count as i64,
+            (_, Origin::Repeat(position)) => *position -= self.count as i64,
+            _ => {}
+        }
+        part
+    }
+
+    fn end(&self) -> Option<i64> {
+        match self.origin {
+            Origin::Speech(_, position) => Some(position + self.count as i64),
+            Origin::Repeat(position) => Some(position),
+            Origin::Extra | Origin::Silence => None,
+        }
+    }
 }
 
 /// Parts of the speech are remembered per millisecond.
@@ -77,28 +101,36 @@ struct Entry {
 
 pub struct Log {
     now: Duration,
+    /// Samples of this callback.
+    block: usize,
     tracks: Vec<Track>,
     entries: Vec<Entry>,
 }
 
 impl Track {
-    /// Moves on by `count` samples, which were mixed or `cut` out.
-    fn advance(&mut self, mut count: usize, cut: bool) {
+    /// Takes the first `count` waiting samples off.
+    fn split(&mut self, mut count: usize) -> VecDeque<Piece> {
+        let mut taken = VecDeque::new();
         while let Some(first) = self.waiting.front_mut().filter(|_| count > 0) {
-            let part = Piece {
-                count: first.count.min(count),
-                ..*first
-            };
-            count -= part.count;
-            first.count -= part.count;
-            if let Origin::Speech(_, position) = &mut first.origin {
-                *position += part.count as i64;
-            }
+            let part = first.split(count);
             if first.count == 0 {
                 self.waiting.pop_front();
             }
-            self.count(part, cut);
+            count -= part.count;
+            taken.push_back(part);
         }
+        taken
+    }
+
+    /// Moves on by `count` samples, which were mixed or `cut` out. Returns where in the speech the
+    /// last one ends, if it belongs somewhere.
+    fn advance(&mut self, count: usize, cut: bool) -> Option<i64> {
+        let mut end = None;
+        for piece in self.split(count) {
+            end = piece.end();
+            self.count(piece, cut);
+        }
+        end
     }
 
     fn count(&mut self, piece: Piece, cut: bool) {
@@ -108,7 +140,7 @@ impl Track {
                 self.extra += piece.count as u64;
                 return;
             }
-            Origin::Repeat if !cut => {
+            Origin::Repeat(_) if !cut => {
                 self.repeated += piece.count as u64;
                 return;
             }
@@ -154,6 +186,7 @@ impl Log {
         };
         Log {
             now: Duration::ZERO,
+            block: 0,
             tracks: talkers.iter().map(track).collect(),
             entries: Vec::new(),
         }
@@ -163,8 +196,10 @@ impl Log {
         self.tracks.len()
     }
 
-    pub(super) fn at(&mut self, now: Duration) {
+    /// A callback for `block` samples begins.
+    pub(super) fn at(&mut self, now: Duration, block: usize) {
         self.now = now;
+        self.block = block;
     }
 
     /// Something worth a line in the log.
@@ -213,23 +248,46 @@ impl Log {
         }
     }
 
-    /// The receiver changed the length of what is mixed next: it repeated samples (above 0) or took
-    /// them out (below 0).
-    pub fn stretched(&mut self, talker: usize, samples: i64) {
+    /// The receiver changed the length of what comes after the next `ahead` samples: it repeated
+    /// samples (above 0) or took them out (below 0).
+    pub fn stretched(&mut self, talker: usize, ahead: usize, samples: i64) {
         let track = &mut self.tracks[talker];
         let count = samples.unsigned_abs() as usize;
+        let mut first = track.split(ahead);
         if samples > 0 {
-            let origin = Origin::Repeat;
+            let last = first.back().and_then(Piece::end);
+            let origin = match track.waiting.front().map(|piece| piece.origin) {
+                Some(Origin::Speech(_, next)) => Origin::Repeat(next),
+                _ => last.map_or(Origin::Silence, Origin::Repeat),
+            };
             track.waiting.push_front(Piece { origin, count });
         } else {
             track.advance(count, true);
         }
+        first.append(&mut track.waiting);
+        track.waiting = first;
         self.note(talker, format!("Stretched {samples}"));
     }
 
-    /// The next `count` samples of those that were made went to the mixer.
+    /// The next `count` samples of those that were made went to the mixer, the last one at the end
+    /// of this callback.
     pub fn mixed(&mut self, talker: usize, count: usize) {
-        self.tracks[talker].advance(count, false);
+        let track = &mut self.tracks[talker];
+        if let Some(position) = track.advance(count, false) {
+            let time = self.now.as_secs_f64() + self.block as f64 / 48e3;
+            let delay = (time - position as f64 / 48e3) as f32;
+            track.delays.push((time, delay));
+        }
+    }
+
+    /// Everything that was made went to the mixer, and nothing comes after it.
+    pub fn finished(&mut self, talker: usize) {
+        self.tracks[talker].advance(usize::MAX, false);
+    }
+
+    /// The receiver throws away what it made and did not mix.
+    pub fn dropped(&mut self, talker: usize) {
+        self.tracks[talker].waiting.clear();
     }
 
     /// Everything went to the mixer, except the last `count` samples.
@@ -247,13 +305,6 @@ impl Log {
         self.tracks[talker]
             .waiting
             .push_back(Piece { origin, count });
-    }
-
-    /// The sample at `position` plays `after` samples past the start of this callback.
-    pub fn playing(&mut self, talker: usize, position: f64, after: usize) {
-        let time = self.now.as_secs_f64() + after as f64 / 48_000.0;
-        let delay = (time - position / 48_000.0) as f32;
-        self.tracks[talker].delays.push((time, delay));
     }
 
     /// Delay over time of one talker, in seconds: the packet, the network and the receiver. The
@@ -279,6 +330,8 @@ impl Log {
             writeln!(file, "{time:.4}\t{}\t{}", entry.talker, entry.text)?;
         }
         for (talker, track) in self.tracks.iter().enumerate() {
+            let codec = track.codec.as_secs_f64() * 1e3;
+            writeln!(file, "0.0000\t{talker}\tCodec {codec:.2}")?;
             for (time, delay) in &track.delays {
                 writeln!(file, "{time:.4}\t{talker}\tDelay {:.2}", delay * 1e3)?;
             }
@@ -295,13 +348,22 @@ impl Log {
         let mut report = Report::default();
         let mut delays = Vec::new();
         for track in logs.iter().flat_map(|log| &log.tracks) {
-            let mut gap = 0;
+            let (mut gap, mut said) = (0, 0);
             for (sent, made) in track.sent.iter().zip(&track.made) {
                 if !sent {
-                    gap = 0;
+                    (gap, said) = (0, 0);
                     continue;
                 }
                 report.speech_ms += 1;
+                report.spurts += u64::from(said == 0);
+                said += 1;
+                if made.is_missing() {
+                    match said {
+                        1..=10 => report.first_ms += 1,
+                        11..=20 => report.second_ms += 1,
+                        _ => {}
+                    }
+                }
                 *match made {
                     Kind::Nothing => &mut report.silent_ms,
                     Kind::Cut => &mut report.cut_ms,
@@ -386,6 +448,10 @@ pub struct Report {
     /// Places where speech was concealed or missing, and the longest.
     pub gaps: u64,
     pub longest_gap_ms: u64,
+    /// Pieces of speech, and what is missing of the first 10 ms and the second 10 ms of all of them.
+    pub spurts: u64,
+    pub first_ms: u64,
+    pub second_ms: u64,
     /// Changes of the delay by 4 ms or more within speech, between two callbacks.
     pub jumps: u64,
 }
@@ -417,11 +483,13 @@ mod tests {
     #[test]
     fn only_what_was_mixed_counts() {
         let report = report(|log| {
-            log.made(0, Kind::Packet, 0, 1920);
+            log.made(0, Kind::Packet, 0, 480);
+            log.made(0, Kind::Deep, 480, 480);
+            log.made(0, Kind::Packet, 960, 960);
             log.mixed(0, 480);
-            log.mixed_all_but(0, 960);
+            log.mixed_all_but(0, 480);
             log.taken_back(0, 480);
-            log.made(0, Kind::Deep, 1440, 480);
+            log.made(0, Kind::Packet, 1440, 480);
             log.mixed_all_but(0, 0);
             log.made(0, Kind::Packet, 1920, 2880);
         });
@@ -429,6 +497,40 @@ mod tests {
         assert_eq!(report.deep_ms, 10);
         assert_eq!(report.silent_ms, 60);
         assert_eq!(report.speech_ms, 100);
+        assert_eq!(
+            (report.spurts, report.first_ms, report.second_ms),
+            (1, 0, 10)
+        );
+    }
+
+    #[test]
+    fn the_delay_is_that_of_the_last_sample_of_the_callback() {
+        let mut delays = Vec::new();
+        report(|log| {
+            let mut callback = |log: &mut Log, ms: u64, count| {
+                log.at(Duration::from_millis(ms), 480);
+                log.mixed(0, count);
+                let last = log.delays_without_codec(0).last();
+                delays.push(last.map(|(time, delay)| (time * 1e3, delay * 1e3)));
+            };
+            log.made_silence(0, 240);
+            log.made(0, Kind::Packet, 0, 960);
+            // Waits 5 ms, plays 5 ms. Then plays 5 ms, leaves out 5, and plays the last 10 again.
+            callback(log, 30, 480);
+            log.stretched(0, 240, -240);
+            log.stretched(0, 240, 480);
+            callback(log, 40, 480);
+            callback(log, 50, 240);
+            // Concealment with no place of its own says nothing about the delay.
+            log.made_extra(0, 480);
+            callback(log, 60, 720);
+        });
+        let expected = [(40.0, 35.0), (50.0, 40.0), (60.0, 45.0), (60.0, 45.0)];
+        for (n, (time, delay)) in expected.into_iter().enumerate() {
+            let (t, d) = delays[n].unwrap();
+            assert!((t - time).abs() < 0.01, "{n}: {delays:?}");
+            assert!((f64::from(d) - delay).abs() < 0.01, "{n}: {delays:?}");
+        }
     }
 
     #[test]
@@ -438,8 +540,8 @@ mod tests {
             log.made(0, Kind::Packet, 0, 960);
             log.mixed(0, 480);
             // 5 ms go, and 10 ms are played again.
-            log.stretched(0, -240);
-            log.stretched(0, 480);
+            log.stretched(0, 0, -240);
+            log.stretched(0, 0, 480);
             log.mixed(0, 480 + 720);
             // 10 ms before their place, 10 ms in their place, and then the packet after all.
             log.made_extra(0, 480);
@@ -448,7 +550,7 @@ mod tests {
             // Of concealment, taking out makes no speech.
             log.made(0, Kind::Deep, 1440, 480);
             log.mixed(0, 1440);
-            log.stretched(0, -480);
+            log.stretched(0, 0, -480);
         });
         assert_eq!(report.cut_ms, 5);
         assert_eq!(report.packet_ms, 25);

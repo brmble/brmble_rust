@@ -1,0 +1,369 @@
+//! Compares jitter buffers on the same packets. See the README of this crate.
+
+use std::error::Error;
+use std::num::NonZero;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use brmble_engine::codec::EncoderConfig;
+use brmble_engine::playout::PlayoutConfig;
+use brmble_testkit::network::Network;
+use brmble_testkit::sim::{
+    Blocks, Brmble, Call, Device, Log, Mumble, NetEq, Percentiles, Receiver, Report, Speech,
+    Talker, read_wav, write_wav,
+};
+use brmble_testkit::trace::Trace;
+use lexopt::prelude::*;
+
+type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+
+const USAGE: &str = "\
+brmble-sim --speech FILE [options] TRACE...
+    Play speech through each trace to each receiver, and compare them.
+
+    --speech FILE       WAV, 48 kHz, one channel. Repeated until it is long enough
+    --receivers LIST    Separated by commas. All of them by default:
+                        brmble          our engine, packets of 10 ms
+                        brmble-20       the same with packets of 20 ms
+                        brmble-late     deep concealment from the second lost packet on
+                        brmble-plain    without deep concealment
+                        mumble-default  model of official Mumble, packets of 20 ms
+                        mumble-tuned    the same with packets of 10 ms
+                        neteq           WebRTC, packets of 10 ms
+    --minutes N         Length for each trace, 60 by default
+    --runs N            Divide that over N calls, 5 by default. Each has its own part of the trace
+                        and its own phase between packets and callbacks
+    --talkers N         1 by default
+    --voice-activity    Send only during speech
+    --bitrate N         40000 by default
+    --lead-ms N         Time that our playout thread gets for its work, 0 by default
+    --set NAME=MS       Change a setting of our jitter buffer: margin, start, loss-cost, reorder-cost,
+                        window, max, fade-from or fade-to
+    --drift-ppm N       How much faster the clock of the listener runs
+    --block N           Samples for each callback of the device, 480 by default
+    --threads N         4 by default
+    --out DIR           Write the sound of every call (left what was said, right what was heard)
+                        and its log
+    --json              Print lines of JSON and no table: one for each call, and one with `run` null
+                        for all calls of a receiver on a trace together";
+
+struct Options {
+    speech: Option<PathBuf>,
+    receivers: Vec<String>,
+    traces: Vec<PathBuf>,
+    minutes: f64,
+    runs: usize,
+    talkers: usize,
+    voice_activity: bool,
+    bitrate: u32,
+    lead: Duration,
+    config: PlayoutConfig,
+    drift_ppm: f64,
+    block: usize,
+    threads: usize,
+    out: Option<PathBuf>,
+    json: bool,
+}
+
+fn main() -> ExitCode {
+    match options().and_then(|options| options.map_or(Ok(()), |options| compare(&options))) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("brmble-sim: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn options() -> Result<Option<Options>> {
+    let mut o = Options {
+        speech: None,
+        receivers: Vec::new(),
+        traces: Vec::new(),
+        minutes: 60.0,
+        runs: 5,
+        talkers: 1,
+        voice_activity: false,
+        bitrate: 40_000,
+        lead: Duration::ZERO,
+        config: PlayoutConfig::default(),
+        drift_ppm: 0.0,
+        block: 480,
+        threads: 4,
+        out: None,
+        json: false,
+    };
+    let mut parser = lexopt::Parser::from_env();
+    while let Some(argument) = parser.next()? {
+        match argument {
+            Value(trace) => o.traces.push(trace.into()),
+            Long("speech") => o.speech = Some(parser.value()?.into()),
+            Long("receivers") => {
+                let list = parser.value()?.string()?;
+                o.receivers = list.split(',').map(str::to_owned).collect();
+            }
+            Long("minutes") => o.minutes = parser.value()?.parse()?,
+            Long("runs") => o.runs = parser.value()?.parse::<NonZero<usize>>()?.get(),
+            Long("talkers") => o.talkers = parser.value()?.parse()?,
+            Long("voice-activity") => o.voice_activity = true,
+            Long("bitrate") => o.bitrate = parser.value()?.parse()?,
+            Long("lead-ms") => o.lead = milliseconds(parser.value()?.parse()?)?,
+            Long("set") => {
+                let setting = parser.value()?.string()?;
+                let (name, ms) = setting.split_once('=').ok_or("--set wants NAME=MS")?;
+                let (delay, conceal) = (&mut o.config.delay, &mut o.config.conceal);
+                let value = match name {
+                    "margin" => &mut delay.margin,
+                    "start" => &mut delay.start,
+                    "loss-cost" => &mut delay.loss_cost,
+                    "reorder-cost" => &mut delay.reorder_cost,
+                    "window" => &mut delay.window,
+                    "max" => &mut delay.max,
+                    "fade-from" => &mut conceal.fade_from,
+                    "fade-to" => &mut conceal.fade_to,
+                    _ => return Err(format!("no setting is called {name}").into()),
+                };
+                *value = milliseconds(ms.parse()?)?;
+            }
+            Long("drift-ppm") => o.drift_ppm = parser.value()?.parse()?,
+            Long("block") => o.block = parser.value()?.parse::<NonZero<usize>>()?.get(),
+            Long("threads") => o.threads = parser.value()?.parse()?,
+            Long("out") => o.out = Some(parser.value()?.into()),
+            Long("json") => o.json = true,
+            Short('h') | Long("help") => {
+                println!("{USAGE}");
+                return Ok(None);
+            }
+            _ => return Err(argument.unexpected().into()),
+        }
+    }
+    if o.receivers.is_empty() {
+        o.receivers = NAMES.map(str::to_owned).into();
+    }
+    if let Some(name) = o
+        .receivers
+        .iter()
+        .find(|name| !NAMES.contains(&name.as_str()))
+    {
+        return Err(format!("no receiver is called {name}").into());
+    }
+    Ok(Some(o))
+}
+
+fn milliseconds(ms: f64) -> Result<Duration> {
+    Ok(Duration::try_from_secs_f64(ms / 1e3)?)
+}
+
+const NAMES: [&str; 7] = [
+    "brmble",
+    "brmble-20",
+    "brmble-late",
+    "brmble-plain",
+    "mumble-default",
+    "mumble-tuned",
+    "neteq",
+];
+
+/// Length of the packets for this receiver, in units of 10 ms.
+fn units(name: &str) -> usize {
+    match name {
+        "brmble-20" | "mumble-default" => 2,
+        _ => 1,
+    }
+}
+
+fn receiver(name: &str, options: &Options) -> Result<Box<dyn Receiver>> {
+    let brmble = |config: PlayoutConfig| -> Result<Box<dyn Receiver>> {
+        let mut brmble = Brmble::new(config)?;
+        brmble.lead = options.lead;
+        brmble.start_late = name == "brmble-late";
+        Ok(Box::new(brmble))
+    };
+    let mut config = PlayoutConfig {
+        talkers: options.talkers,
+        ..options.config
+    };
+    match name {
+        "brmble-plain" => {
+            config.conceal.deep = false;
+            brmble(config)
+        }
+        "mumble-default" | "mumble-tuned" => Ok(Box::new(Mumble::new(options.talkers, 1))),
+        "neteq" => Ok(Box::new(NetEq::new(options.talkers))),
+        _ => brmble(config),
+    }
+}
+
+/// The results of all runs of one receiver on one trace.
+struct Cell {
+    trace: usize,
+    receiver: usize,
+    run: usize,
+    log: Log,
+}
+
+fn compare(options: &Options) -> Result<()> {
+    let path = options.speech.as_ref().ok_or("--speech is missing")?;
+    let audio = read_wav(path)?;
+    let traces: Result<Vec<Trace>> = options.traces.iter().map(|p| Ok(Trace::read(p)?)).collect();
+    let traces = traces?;
+    if let Some(out) = &options.out {
+        std::fs::create_dir_all(out)?;
+    }
+    // One run on one thread, with all traces, so that it encodes the speech only once.
+    let next = AtomicUsize::new(0);
+    let cells = Mutex::new(Vec::new());
+    let failed = Mutex::new(None);
+    std::thread::scope(|scope| {
+        for _ in 0..options.threads.min(options.runs) {
+            scope.spawn(|| {
+                loop {
+                    let run = next.fetch_add(1, Ordering::Relaxed);
+                    if run >= options.runs {
+                        return;
+                    }
+                    match play(options, &audio, &traces, run) {
+                        Ok(new) => cells.lock().expect("no panic").extend(new),
+                        Err(error) => *failed.lock().expect("no panic") = Some(error),
+                    }
+                }
+            });
+        }
+    });
+    if let Some(error) = failed.into_inner()? {
+        return Err(error);
+    }
+    let mut cells = cells.into_inner()?;
+    cells.sort_by_key(|cell| (cell.trace, cell.receiver, cell.run));
+    print(options, &traces, cells)
+}
+
+fn length(options: &Options) -> Duration {
+    Duration::from_secs_f64(options.minutes * 60.0 / options.runs as f64)
+}
+
+/// When the first callback of a call comes. Spread evenly over the 10 ms between two packets.
+fn phase(options: &Options, run: usize) -> Duration {
+    Duration::from_micros((run as u64 * 2 + 1) * 5000 / options.runs as u64)
+}
+
+/// Where in the trace a call starts.
+fn offset_ms(options: &Options, run: usize) -> u64 {
+    run as u64 * length(options).as_millis() as u64
+}
+
+fn play(options: &Options, audio: &[f32], traces: &[Trace], run: usize) -> Result<Vec<Cell>> {
+    let length = length(options);
+    let talkers = |units: usize| -> Result<Vec<Talker>> {
+        let mut speech = Speech::new(audio.to_vec(), length);
+        speech.config = EncoderConfig::mumble(options.bitrate);
+        speech.units = units;
+        speech.voice_activity = options.voice_activity;
+        Ok(speech.talkers(options.talkers)?)
+    };
+    let mut said = [None, None];
+    let mut cells = Vec::new();
+    let device = Device {
+        blocks: Blocks::Fixed(options.block),
+        drift_ppm: options.drift_ppm,
+        phase: phase(options, run),
+        ..Device::default()
+    };
+    for (trace, file) in traces.iter().enumerate() {
+        let network = Network::new(file, offset_ms(options, run))?;
+        for (number, name) in options.receivers.iter().enumerate() {
+            let units = units(name);
+            let said = &mut said[units - 1];
+            if said.is_none() {
+                *said = Some(talkers(units)?);
+            }
+            let talkers = said.as_ref().ok_or("no speech")?;
+            let call = Call::new(talkers, &network);
+            let (sound, log) = call.play(receiver(name, options)?.as_mut(), &device);
+            if let Some(out) = &options.out {
+                let file = format!("{}.{name}.{run}", file.name);
+                write_wav(
+                    &out.join(format!("{file}.wav")),
+                    &[&talkers[0].speech, &sound],
+                )?;
+                log.write(&out.join(format!("{file}.log")))?;
+            }
+            cells.push(Cell {
+                trace,
+                receiver: number,
+                run,
+                log,
+            });
+        }
+    }
+    Ok(cells)
+}
+
+fn print(options: &Options, traces: &[Trace], mut cells: Vec<Cell>) -> Result<()> {
+    if !options.json {
+        println!(
+            "| Trace | Receiver | Codec | Delay without it p50 | p95 | p99 | max | Run medians \
+             | Missing % | FEC % | Cut ms/min | Repeated | Extra | Gaps/min | Longest ms \
+             | Jumps/min |"
+        );
+        println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    }
+    while !cells.is_empty() {
+        let (trace, receiver) = (cells[0].trace, cells[0].receiver);
+        let same = cells.partition_point(|cell| (cell.trace, cell.receiver) == (trace, receiver));
+        let logs: Vec<Log> = cells.drain(..same).map(|cell| cell.log).collect();
+        let report = Log::report_all(&logs);
+        let mut medians: Vec<f32> = logs
+            .iter()
+            .map(|l| l.report().delay_without_codec.p50 as f32)
+            .collect();
+        let runs = Percentiles::of(&mut medians);
+        let (trace, receiver) = (&traces[trace].name, &options.receivers[receiver]);
+        if options.json {
+            let line = |run: Option<usize>, report: &Report| {
+                let line = serde_json::json!({
+                    "trace": trace,
+                    "receiver": receiver,
+                    "voice_activity": options.voice_activity,
+                    "block": options.block,
+                    "run": run,
+                    "phase_us": run.map(|run| phase(options, run).as_micros() as u64),
+                    "offset_ms": run.map(|run| offset_ms(options, run)),
+                    "report": report,
+                });
+                println!("{line}");
+            };
+            for (run, log) in logs.iter().enumerate() {
+                line(Some(run), &log.report());
+            }
+            line(None, &report);
+            continue;
+        }
+        let d = report.delay_without_codec;
+        let minutes = report.speech_ms as f64 / 60_000.0;
+        let per_minute = |count: u64| count as f64 / minutes;
+        println!(
+            "| {trace} | {receiver} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1}-{:.1} | {:.2} \
+             | {:.2} | {:.0} | {:.0} | {:.0} | {:.1} | {} | {:.1} |",
+            report.codec_ms,
+            d.p50,
+            d.p95,
+            d.p99,
+            d.max,
+            medians.first().unwrap_or(&0.0),
+            runs.max,
+            report.missing(),
+            report.fec_ms as f64 * 100.0 / report.speech_ms.max(1) as f64,
+            per_minute(report.cut_ms),
+            per_minute(report.repeated_ms),
+            per_minute(report.extra_ms),
+            per_minute(report.gaps),
+            report.longest_gap_ms,
+            per_minute(report.jumps),
+        );
+    }
+    Ok(())
+}

@@ -31,12 +31,15 @@ struct Arrival {
     /// Samples played when it came.
     clock: i64,
     length: i64,
+    /// A later packet came first.
+    overtaken: bool,
 }
 
 #[derive(Clone, Copy, Default)]
 struct Waiting {
     position: i64,
     length: i64,
+    overtaken: bool,
     arrival: Time,
 }
 
@@ -49,6 +52,10 @@ pub(super) struct Arrivals {
     sorted: Box<[i64; CAPACITY]>,
     /// Audio in all packets of `recent`.
     audio: i64,
+    /// Packets in `recent` that were overtaken.
+    overtaken: usize,
+    /// The furthest position that came.
+    furthest: i64,
     waiting: [Waiting; WAITING],
     waiting_count: usize,
     /// How far the best offset lies below a typical packet. Survives [`restart`](Self::restart).
@@ -63,6 +70,8 @@ impl Arrivals {
             count: 0,
             sorted: Box::new([0; CAPACITY]),
             audio: 0,
+            overtaken: 0,
+            furthest: i64::MIN,
             waiting: [Waiting::default(); WAITING],
             waiting_count: 0,
             spread: 0,
@@ -73,6 +82,7 @@ impl Arrivals {
     /// much the network varies stays.
     pub(super) fn restart(&mut self) {
         (self.first, self.count, self.audio) = (0, 0, 0);
+        (self.overtaken, self.furthest) = (0, i64::MIN);
         self.waiting_count = 0;
     }
 
@@ -86,10 +96,13 @@ impl Arrivals {
 
     /// Notes a packet. It counts from the next call of [`settle`](Self::settle).
     pub(super) fn arrived(&mut self, position: i64, length: i64, arrival: Time) {
+        let overtaken = position < self.furthest;
+        self.furthest = self.furthest.max(position);
         if let Some(slot) = self.waiting.get_mut(self.waiting_count) {
             *slot = Waiting {
                 position,
                 length,
+                overtaken,
                 arrival,
             };
             self.waiting_count += 1;
@@ -111,6 +124,7 @@ impl Arrivals {
                     room: packet.position - clock,
                     clock,
                     length: packet.length,
+                    overtaken: packet.overtaken,
                 },
                 samples(config.window),
             );
@@ -130,6 +144,7 @@ impl Arrivals {
             self.first = (self.first + 1) % CAPACITY;
             self.count -= 1;
             self.audio -= oldest.length;
+            self.overtaken -= usize::from(oldest.overtaken);
         }
         let at = self.sorted[..self.count].partition_point(|room| *room < new.room);
         self.sorted.copy_within(at..self.count, at + 1);
@@ -137,6 +152,7 @@ impl Arrivals {
         self.recent[(self.first + self.count) % CAPACITY] = new;
         self.count += 1;
         self.audio += new.length;
+        self.overtaken += usize::from(new.overtaken);
     }
 
     /// The best offset, if any packet came since the last [`restart`](Self::restart).
@@ -144,7 +160,13 @@ impl Arrivals {
         let rooms = &self.sorted[..self.count];
         let typical = *rooms.get(self.count / 2)?;
         // Being late costs as much as waiting longer: one percent of the packets against `loss_cost`.
-        let cost = samples(config.loss_cost) * 100 / self.count as i64;
+        // One packet that was overtaken can be chance, two are a habit of this network.
+        let cost = if self.overtaken > 1 {
+            config.reorder_cost
+        } else {
+            config.loss_cost
+        };
+        let cost = samples(cost) * 100 / self.count as i64;
         let worth = |late: usize| rooms[late] - late as i64 * cost;
         let most = self.count / 10;
         let late = (0..=most).rev().max_by_key(|late| worth(*late))?;
@@ -195,8 +217,12 @@ mod tests {
     fn learn(delays: impl IntoIterator<Item = i64>) -> Arrivals {
         let config = DelayConfig::default();
         let mut arrivals = Arrivals::new();
-        for (n, delay) in delays.into_iter().enumerate() {
-            let sent = 1000 + 10 * n as i64;
+        let packets = delays.into_iter().enumerate();
+        let mut packets: Vec<_> = packets
+            .map(|(n, delay)| (n, 1000 + 10 * n as i64, delay))
+            .collect();
+        packets.sort_by_key(|(_, sent, delay)| sent + delay);
+        for (n, sent, delay) in packets {
             let round = (sent + delay + 4) / 10;
             arrivals.arrived(
                 n as i64 * PACKET,
@@ -224,6 +250,24 @@ mod tests {
         let every = |n: i64| target((0..500).map(|i| if i % n == 0 { 30 } else { 0 }));
         assert_eq!(every(20), -3 * PACKET);
         assert_eq!(every(200), 0);
+    }
+
+    #[test]
+    fn overtaken_packets_can_have_their_own_price() {
+        let config = DelayConfig {
+            reorder_cost: Duration::from_millis(40),
+            ..DelayConfig::default()
+        };
+        // One in 50 comes 30 ms late, after the next two.
+        let delays = |late| (0..500).map(move |i| if i % 50 == 0 { late } else { 0 });
+        let target = |delays| learn(delays).target(&config).unwrap();
+        assert_eq!(target(delays(30)), -3 * PACKET);
+        assert_eq!(learn(delays(30)).target(&DelayConfig::default()), Some(0));
+        // The next ones wait behind the late one, so nothing is overtaken.
+        let queue = (0..500).map(|i| (30 - i % 50 * 10).max(0));
+        let mut arrivals = learn(queue);
+        let normal = arrivals.target(&DelayConfig::default());
+        assert_eq!(arrivals.target(&config), normal);
     }
 
     #[test]
@@ -291,6 +335,7 @@ mod tests {
                 room: i64::from(noise >> 20),
                 clock: n * 480,
                 length: [480, 960, 2880][n as usize % 3],
+                overtaken: false,
             };
             arrivals.add(new, 4 * 48_000);
             let mut rooms: Vec<i64> = (0..arrivals.count)
