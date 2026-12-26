@@ -123,7 +123,6 @@ impl UdpLink {
         };
         self.round_trip = Some(age);
         self.unanswered = false;
-        self.misses = 0;
         self.next_ping = self.last_ping + PING_INTERVAL;
         self.came_up(now)
     }
@@ -136,6 +135,7 @@ impl UdpLink {
 
     fn came_up(&mut self, now: Time) -> bool {
         self.down_since = None;
+        self.misses = 0;
         if self.route == Route::Udp {
             return false;
         }

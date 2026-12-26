@@ -99,6 +99,24 @@ fn item_06_voice_over_udp_also_proves_it() {
     assert_eq!(rig.route(), Route::Udp);
 }
 
+/// UDP counted as dead already when the first voice proved it. It must be able to die again.
+#[test]
+fn item_06_udp_proven_late_by_voice_can_still_die() {
+    let mut rig = Rig::new(config());
+    rig.server.drops_ping_echoes = true;
+    rig.connect();
+    rig.run(secs(10));
+    rig.server.use_udp = true;
+    assert!(rig.bob_speaks());
+    assert_eq!(rig.route(), Route::Udp);
+
+    rig.server.uplink = false;
+    rig.server.downlink = false;
+    rig.run(secs(9));
+    assert_eq!(rig.route(), Route::Tunnel);
+    assert!(rig.bob_speaks());
+}
+
 #[test]
 fn item_06_dead_udp_is_noticed_after_three_missed_pings() {
     let mut rig = Rig::online();
