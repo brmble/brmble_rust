@@ -771,6 +771,28 @@ fn a_new_port_replaces_the_old_one_at_its_time() {
     assert_eq!(stats(&proxy)["server_gone"], 0);
 }
 
+/// Outside loopback the system chooses the address when a packet leaves, so the socket does not know
+/// it.
+#[test]
+fn sources_are_real_addresses_outside_loopback() {
+    let _alone = alone();
+    let any = UdpSocket::bind("0.0.0.0:0").unwrap();
+    // Asks for the way to a documentation address. Nothing is sent.
+    let Ok(()) = any.connect("192.0.2.1:9") else {
+        return println!("skipped: this machine has no network");
+    };
+    let server = UdpSocket::bind((any.local_addr().unwrap().ip(), 0)).unwrap();
+    server
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    let proxy = proxy(&server, None);
+    talk(&socket(), proxy.listen, 5, 1);
+    let [(_, from)] = received(&server)[..] else {
+        panic!("one packet");
+    };
+    assert_eq!(sources(&proxy), [[from]]);
+}
+
 /// TCP waits during the outage. After it the server sees another address: the old connection is
 /// broken as soon as the client uses it, and the server does not notice.
 #[test]

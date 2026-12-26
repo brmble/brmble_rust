@@ -145,7 +145,7 @@ The last three fields are for N10 and N12, and only work in the proxy: `brmble-s
 - `loss` and `before_start` work in one direction, so give `--up` and `--down` the same file. `tcp_stalled` and `new_source` change the connection as a whole: one of the two files is enough, and two that differ are an error.
 - **A new port** only applies to UDP. The next packet of every client leaves from another port. The old one stays open: what the server still sends there counts as `lost`, and the server does not hear about it.
 - **A new address** applies to TCP as well. A connection from before gets a reset as soon as the client sends something. The server is not told: for it, that connection is still open and just silent, as after a real change of network. The clients come from `127.0.0.2`, then `127.0.0.3`, so the server has to be on `127.0.0.0/8`. macOS only has `127.0.0.1` by default.
-- `sources` per client in `/stats` lists where the server saw it. `moved` in the TCP totals counts the connections that broke.
+- `sources` per client in `/stats` lists where the server saw it, or `null` without a route to the server. `moved` in the TCP totals counts the connections that broke.
 
 ### How chance depends on time and seed
 

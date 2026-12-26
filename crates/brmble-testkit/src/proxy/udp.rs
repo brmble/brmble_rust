@@ -48,13 +48,14 @@ pub(super) struct Client {
 /// router: the server hears nothing about it, and nobody else gets the port.
 struct Link {
     source: Source,
-    address: SocketAddr,
+    /// Where the server sees it, if this machine has a route to the server.
+    address: Option<SocketAddr>,
     socket: TimedSocket,
 }
 
 impl Client {
     /// Addresses that the server saw, oldest first.
-    pub(super) fn sources(&self) -> Vec<SocketAddr> {
+    pub(super) fn sources(&self) -> Vec<Option<SocketAddr>> {
         let links = self.links.lock().unwrap();
         links.iter().map(|link| link.address).collect()
     }
@@ -222,9 +223,14 @@ fn add_client(
 
 fn open_link(shared: &Arc<Shared>, client: &Arc<Client>, source: Source) -> io::Result<Arc<Link>> {
     let socket = UdpSocket::bind((source_ip(shared.server, source), 0))?;
+    let mut address = Some(socket.local_addr()?);
+    if address.is_some_and(|address| address.ip().is_unspecified()) {
+        let port = socket.local_addr()?.port();
+        address = route_ip(shared.server).map(|ip| SocketAddr::new(ip, port));
+    }
     let link = Arc::new(Link {
         source,
-        address: socket.local_addr()?,
+        address,
         socket: TimedSocket::new(socket, Some(shared.server))?,
     });
     let (for_thread, their_client, their_link) = (shared.clone(), client.clone(), link.clone());
@@ -245,6 +251,14 @@ pub(super) fn source_ip(server: SocketAddr, source: Source) -> IpAddr {
         IpAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
         IpAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
     }
+}
+
+/// The address of this machine on the way to the server. Connecting a UDP socket sends nothing.
+fn route_ip(server: SocketAddr) -> Option<IpAddr> {
+    let socket = UdpSocket::bind((source_ip(server, Source::default()), 0)).ok()?;
+    socket.connect(server).ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    (!ip.is_unspecified()).then_some(ip)
 }
 
 fn receive_from_server(shared: &Arc<Shared>, client: &Arc<Client>, link: &Arc<Link>) {
