@@ -145,7 +145,9 @@ def talker_groups(recordings):
     out = []
     for v in sorted({r["variant"] for _, r in recordings}):
         # Runs of one seed carry the same speech, so a mix takes one run per seed.
-        mine = list({r["seed"]: (f, r) for f, r in recordings if r["variant"] == v}.values())
+        by_source = {r["seed"]: (f, r) for f, r in recordings if r["variant"] == v}
+        # "speaker.number" in the order of the number, so neighbours are different speakers.
+        mine = [by_source[s] for s in sorted(by_source, key=lambda s: str(s).split(".")[::-1])]
         n = min(4, len(mine))
         if n >= 3:
             out += [([mine[(i + k) % len(mine)] for k in range(n)], (v, i)) for i in range(len(mine))]

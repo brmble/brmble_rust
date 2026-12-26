@@ -257,6 +257,17 @@ def test_clip_without_recognisable_speech_gets_the_lowest_score(found):
     assert row["raw"] == {"visqol": 3.1, "plcmos": 4.4}
 
 
+def test_mixed_recordings_have_different_speakers():
+    """Several recordings of one speaker lie next to each other on disk, and must not end up in one mix."""
+    plan = [(f"{v}_{s}", {"variant": v, "seed": s}) for v in ("default", "tuned") for s in
+            sorted(source for _, _, source, _ in rig.speaker_plan("x", "calibration", 3))]  # fmt: skip
+    groups = calibrate.talker_groups(plan)
+    assert len(groups) == 60
+    for group, (variant, _) in groups:
+        assert {r["variant"] for _, r in group} == {variant}
+        assert len({r["seed"].split(".")[0] for _, r in group}) == 4
+
+
 @pytest.fixture
 def no_corpus(tmp_path, monkeypatch):
     monkeypatch.setenv("BRMBLE_HARNESS_DATA", str(tmp_path))

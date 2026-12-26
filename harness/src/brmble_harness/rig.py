@@ -109,16 +109,28 @@ class HostLoad:
 
 
 def wait_for_quiet(patience_s=1800):
-    """Hold a run until other work on the machine pauses. Nothing about earlier results plays a part."""
+    """Hold a run until other work on the machine pauses, and return the load that is left.
+
+    Nothing about earlier results plays a part.
+    """
     wait_while_paused()
     limit, end = limits()["run_validity"]["start_below_cpu"], time.monotonic() + patience_s
     while True:
         with HostLoad() as load:
             time.sleep(8.5)
-        if load.summary()["mean"] <= limit:
-            return
+        if (mean := load.summary()["mean"]) <= limit:
+            return mean
         if time.monotonic() > end:
             raise RigError(f"host CPU stayed above {limit:.0%} for {patience_s / 60:.0f} minutes")
+
+
+LOAD_PER_RUN = 0.04  # of a PC with 16 threads: one recording gave 35%, six gave 54%, beside the same other work
+
+
+def batch_size(most, load):
+    """How many recordings fit beside the present load without breaking the validity limit."""
+    room = limits()["run_validity"]["host_cpu_mean"] - 0.03 - load
+    return min(most, max(1, int(room / LOAD_PER_RUN + 1e-9)))
 
 
 PROXY_HOOK = ("CLIENT_A_PORT", "CLIENT_B_PORT", "PROXY_CMD", "PROXY_READY_PORT", "AUDIO_START_CMD")
@@ -324,8 +336,8 @@ def record_plan(root, runs, seconds=60, parallel=1, **kw):
     """Record every planned run once. Invalid runs are repeated right away, bad results never are.
 
     A stopped session can be continued: a valid run that is present is kept, if it was made by the same recipe.
-    With `parallel` above 1 runs share the machine. That is for material in which faults are injected, not for
-    comparing delay (docs/research/03, section 9).
+    With `parallel` above 1 up to so many runs share the machine. That is for material in which faults are
+    injected, not for comparing delay (docs/research/03, section 9).
     """
     root, todo, folders = Path(root), [], []
     for variant, split, source, repeat in runs:
@@ -352,13 +364,13 @@ def record_plan(root, runs, seconds=60, parallel=1, **kw):
 
     left = len(todo)
     while todo:
-        batch, todo = todo[:parallel], todo[parallel:]
+        size = batch_size(parallel, wait_for_quiet())
+        batch, todo = todo[:size], todo[size:]
         for folder, *_, tried in batch:
             if tried >= MAX_TRIES:
                 raise RigError(f"{folder.name} was invalid {tried} times: the machine is too busy")
-        wait_for_quiet()
-        with ThreadPoolExecutor(parallel) as pool:
-            done = list(pool.map(one, batch, [0.7 * i if parallel > 1 else 0 for i in range(len(batch))]))
+        with ThreadPoolExecutor(size) as pool:
+            done = list(pool.map(one, batch, [0.7 * i for i in range(len(batch))]))
         again = []
         for job, run in zip(batch, done, strict=True):
             left -= not run["invalid"]

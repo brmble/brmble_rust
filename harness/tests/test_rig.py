@@ -52,7 +52,7 @@ def fake_docker(monkeypatch, left=None, output=True, settings=None):
         return subprocess.CompletedProcess(args, 0, "", "")
 
     monkeypatch.setattr(rig, "docker", docker)
-    monkeypatch.setattr(rig, "wait_for_quiet", lambda *a: None)
+    monkeypatch.setattr(rig, "wait_for_quiet", lambda *a: 0.1)
     monkeypatch.setattr(rig.HostLoad, "summary", lambda self: {"mean": 0.1, "max_1s": 0.2, "start": 0.1})
     return calls
 
@@ -143,6 +143,13 @@ def test_only_the_same_recording_is_used_again(tmp_path, monkeypatch, change):
         monkeypatch.setattr(material, "CHIRP_PEAK", 0.4)
     with pytest.raises(rig.RigError, match="other"):
         rig.record_plan(tmp_path, PLAN, **({"seconds": 12} | kw.get(change, {})))
+
+
+@pytest.mark.parametrize(("load", "size"), [(0.05, 8), (0.30, 4), (0.39, 2), (0.47, 1)])
+def test_a_busy_machine_gets_fewer_recordings_side_by_side(load, size):
+    """The limit of 50% stays what it is, so recordings that would break it are not started."""
+    assert rig.batch_size(8, load) == size
+    assert rig.batch_size(1, load) == 1
 
 
 # --- one rule for every session (9) ---------------------------------------------------------------------
