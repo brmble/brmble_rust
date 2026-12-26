@@ -1,0 +1,6 @@
+# Holds the ids of the audio devices of one PC.
+/local.toml
+/results/
+.venv/
+*.wav
+*.sqlite
