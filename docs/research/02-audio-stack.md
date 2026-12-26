@@ -15,7 +15,7 @@ How claims are marked:
 - Mumble uses no Opus FEC, no DRED, no deep PLC, no time stretching and no explicit drift compensation. That is where quality under loss and jitter can be won.
 - Forward error correction only helps when **both** ends are Brmble. Against an official Mumble peer we can only improve our own receive side.
 - Extra protection costs quality on a clean link at a fixed bitrate. It must be switched on by observed loss.
-- Deep PLC takes about 3 ms (elapsed time) for the first lost frame of a burst, per talker, on a fast PC. [ran] It must not run unguarded in the device callback.
+- Deep PLC takes about 0.6 ms (median elapsed time, at most 2.1 ms on a fully loaded PC) for the first lost frame of a burst, per talker, on a fast PC. [ran] It adds up when several talkers lose the same packet, so it must not run unguarded in the device callback.
 - Every recommended component except WASAPI built for Android. The pure Rust ones also type-check for iOS. [ran]
 
 ---
@@ -137,15 +137,18 @@ What this suggests:
 
 Limits: English, 16 kHz material, one encoder complexity, one seed, 80 clips (20 for the clean link), DRED only at complexity 10, and **20 ms packets**. The plan uses 10 ms packets, so the FEC and DRED gains are not shown for that configuration. Repeat the trial at 10 ms before milestone 5.
 
-**Elapsed time per 10 ms frame** [ran, `spikes/audio-research/decbench`]. This is wall-clock time, so it includes moments when Windows gave the core to something else; pure CPU time was not measured. Ryzen 7 9850X3D, libopus 1.6.1, 40 kb/s, decoder complexity 5, bursts of 40 ms, two runs:
+**Elapsed time per 10 ms frame** [ran, `cargo bench -p brmble-engine --bench codec`]. This is wall-clock time, so it includes moments when Windows gave the core to something else; pure CPU time was not measured. Ryzen 7 9850X3D, libopus 1.6.1, 40 kb/s with the speech coder, 10 s of recorded speech, bursts of 40 ms, one run while other work kept all processors at 100%:
 
-| Frame | Median | Maximum |
-|---|---|---|
-| Normal decode | 25-34 µs | about 50 µs at p99; one unexplained outlier near 3 ms per run |
-| First concealed frame of a burst, deep PLC | **2.7-3.4 ms** | **3.8 ms** |
-| Next concealed frames, deep PLC | about 0.5 ms | 0.9 ms |
+| Frame | Median | p99 | Maximum |
+|---|---|---|---|
+| Normal decode | 16 µs | 32 µs | 0.4 ms |
+| Plain PLC | 14 µs | 26 µs | 0.1 ms |
+| First concealed frame of a burst, deep PLC | **0.57 ms** | 1.2 ms | **2.1 ms** |
+| Next concealed frames, deep PLC | 71 µs | 0.2 ms | 0.6 ms |
 
-Plain PLC was reported at 23 µs in an earlier run of the same benchmark. A lost packet on our own downlink can hit all talkers at once: with four talkers that is 11-15 ms in one go, and slower PCs need more. [inferred]
+A lost packet on our own downlink can hit all talkers at once: with four talkers that is about 2.3 ms in one go, with ten about 5.7 ms, and slower PCs need more. [inferred]
+
+**Correction.** This section first gave 2.7-3.4 ms for the first concealed frame, 3.8 ms at most, from `spikes/audio-research/decbench`. That libopus was most likely not optimised. With the Visual Studio generator, the `cmake` crate drops `/O2` from a plain release build. [read, in the compiler log of `brmble-engine`; inferred for the spike, whose log is gone] The new benchmark took 4.1 ms without `/O2`. [ran] A profile override in the root `Cargo.toml` now keeps libopus optimised. The table is from a libopus with DRED. Without DRED, and with other work on about half of the processors, the first concealed frame took 0.51 ms, 1.4 ms at most. [ran] The README of `brmble-engine` has more numbers.
 
 ---
 
@@ -159,7 +162,7 @@ Versions and dates were read from crates.io and GitHub on 2026-12-26. "Builds" c
 |---|---|---|---|
 | Windows audio | **`wasapi` 0.28.0** (MIT, 2026-11-28) | Exposes `IAudioClient3` periods, event mode, loopback and stream properties, and gives raw COM access. I built it and queried this PC | `windows` 0.101.0 directly. `cpal` 0.18.2 has no `IAudioClient3` in its source |
 | Real-time priority | MMCSS "Pro Audio" through `windows` | Same class as Mumble | `audio_thread_priority` 0.38.0 (MPL-2.0) |
-| Opus | **`opusic-sys` 0.7.9** (BSD-3-Clause, bundles libopus 1.6.1), features `dred`, `osce`, behind our own small safe wrapper | Current libopus, DRED bindings present, MSVC build in seconds. [ran] | `opus` 0.4.0, a safe wrapper on the same sys crate |
+| Opus | **`opusic-sys` 0.7.9** (BSD-3-Clause, bundles libopus 1.6.1), feature `osce`, behind our own small safe wrapper | Current libopus, MSVC build in seconds. [ran] | `opus` 0.4.0, a safe wrapper on the same sys crate |
 | Jitter buffer | **Our own**, modelled on the Speex algorithm that Mumble uses, in float, behind our own trait | Works in 10 ms steps, allocation-free, and can hand the next packet to FEC and DRED | `neteq` 1.0.4 as comparison in milestone 3, see below |
 | Clock drift | Variable-ratio resampling per talker, steered by the average buffer level. Built together with the jitter buffer in milestone 3 | Small, continuous corrections without skips | Time stretching; skipping or inserting 10 ms in quiet passages, as Mumble does |
 | Resampler | **`rubato` 5.1.1** (MIT/Apache-2.0) | Active, pure Rust, no allocation while processing [memory] | `soxr` 0.6.0: LGPL and last updated in January 2024 |
@@ -193,7 +196,7 @@ In its favour: real time stretching, and 408 unit tests that pass here. [ran] Th
 | Packets of 2.5 or 5 ms | **Dropped** by Mumble's frame-size check | Not sent | Avoid |
 
 - DRED travels in Opus padding, which older decoders skip. The 1.5 and 1.6 formats are incompatible with each other but cause no noise. Sources: [Opus 1.5](https://opus-codec.org/demo/opus-1.5), [Opus 1.6](https://opus-codec.org/demo/opus-1.6).
-- DRED is still an Internet-Draft, [draft-07, in working group last call](https://datatracker.ietf.org/doc/draft-ietf-mlcodec-opus-dred/). The format may still change, so negotiate a version between Brmble clients.
+- DRED is left out for now: the encoder of libopus 1.6.1 can read outside its history (see `crates/brmble-engine/README.md`). It is also still an Internet-Draft, [draft-07, in working group last call](https://datatracker.ietf.org/doc/draft-ietf-mlcodec-opus-dred/). The format may still change, so negotiate a version between Brmble clients.
 - **FEC and the lowest look-ahead exclude each other.** In-band FEC does not exist in CELT-only mode (`opus_encoder.c`, `decide_fec`), and only that mode, used by RESTRICTED_LOWDELAY, has the 2.5 ms look-ahead. With FEC the look-ahead is 6.5 ms. [read]
 - **FEC needs the next packet.** With a buffer target of 10 ms the next packet has often not arrived when its FEC data is needed. Adapting to loss therefore means FEC on *and* a deeper buffer, and costs delay. [inferred]
 - Deep PLC needs decoder complexity 5 or higher; 6 adds LACE and 7 NoLACE, which need 20 ms frames (`dnn/osce.c`).
@@ -267,7 +270,7 @@ Rules: no `windows` dependency outside the `wasapi` module and marked parts of `
 | Render | MMCSS Pro Audio | Copy from the ring to WASAPI, count underruns | Anything else |
 | Control | Normal (tokio) | Name lookup, TLS | |
 
-Mumble decodes in the render callback. We do not, because of the concealment peaks in A.5: one talker already exceeds a 2.7 ms device period. A separate playout thread costs some extra buffering, about one device period.
+Mumble decodes in the render callback. We do not, because of the concealment peaks in A.5: five talkers that lose the same packet already exceed a 2.7 ms device period. [inferred] A separate playout thread costs some extra buffering, about one device period.
 
 Concealment also has a **time budget** per round. Talkers that do not fit get plain PLC for that frame. The budget is counted in talkers per round and set from a measurement at start-up, not from a clock inside the engine, so the simulator stays repeatable.
 
