@@ -1,0 +1,498 @@
+//! Users for tests, and what must work with the fake server and the real one alike.
+
+// Every test file uses another part of this.
+#![allow(dead_code)]
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use brmble_client::*;
+use brmble_testkit::relay::{Passed, Relay};
+
+/// Time between two packets of our speakers.
+pub const PACKET: Duration = Duration::from_millis(20);
+/// Our speech is this long, so that a datagram with speech differs in size from a ping.
+const SPEECH: usize = 80;
+const LONGEST_PING: usize = 20;
+/// Enough for everything that happens at once, also on a busy machine.
+pub const SOON: Duration = Duration::from_secs(20);
+
+pub fn secs(seconds: u64) -> Duration {
+    Duration::from_secs(seconds)
+}
+
+#[derive(Clone)]
+pub struct Server {
+    pub address: SocketAddr,
+    pub password: String,
+}
+
+impl Server {
+    /// The same server behind a relay.
+    fn behind(&self, relay: &Relay) -> Self {
+        Self {
+            address: relay.address(),
+            password: self.password.clone(),
+        }
+    }
+}
+
+pub fn config(server: &Server, name: &str) -> ClientConfig {
+    ClientConfig {
+        server: ServerAddress {
+            host: server.address.ip().to_string(),
+            port: server.address.port(),
+        },
+        identity: Identity::create().unwrap(),
+        credentials: Credentials {
+            username: name.into(),
+            password: Some(server.password.clone()),
+            tokens: vec![],
+        },
+        certificate: None,
+        release: "Brmble test".into(),
+        voice: VoiceSettings {
+            self_mute: false,
+            self_deaf: false,
+            transmit_mode: TransmitMode::Continuous,
+            channel: None,
+        },
+    }
+}
+
+/// A client with everything it reported.
+pub struct TestUser {
+    pub name: String,
+    pub client: Client,
+    pub events: Events,
+    pub receiver: VoiceReceiver,
+    /// `None` while a [`Talker`] has it.
+    sender: Option<VoiceSender>,
+    pub seen: Vec<Event>,
+    /// Users by session, from the events.
+    pub users: BTreeMap<u32, User>,
+}
+
+impl TestUser {
+    pub fn start(config: ClientConfig) -> Self {
+        let name = config.credentials.username.clone();
+        let started = Client::start(config).unwrap();
+        started.client.connect();
+        Self {
+            name,
+            client: started.client,
+            events: started.events,
+            receiver: started.voice_receiver,
+            sender: Some(started.voice_sender),
+            seen: vec![],
+            users: BTreeMap::new(),
+        }
+    }
+
+    /// Logged in, with UDP working and voice possible.
+    pub fn online(server: &Server, name: &str) -> Self {
+        let mut user = Self::start(config(server, name));
+        user.wait_for_voice(Route::Udp);
+        user
+    }
+
+    /// Waits for an event, counting from the last one that was waited for.
+    pub fn wait(&mut self, what: &str, time: Duration, wanted: impl Fn(&Event) -> bool) -> Event {
+        let deadline = Instant::now() + time;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Some(event) = self.events.recv_timeout(left) else {
+                panic!("{}: no {what}. Before: {:?}", self.name, self.seen);
+            };
+            self.remember(&event);
+            if wanted(&event) {
+                return event;
+            }
+        }
+    }
+
+    fn remember(&mut self, event: &Event) {
+        match event {
+            Event::User { session, user } => {
+                self.users.insert(*session, user.clone());
+            }
+            Event::UserLeft(session) => {
+                self.users.remove(session);
+            }
+            Event::Offline { .. } => self.users.clear(),
+            _ => {}
+        }
+        self.seen.push(event.clone());
+    }
+
+    /// Reads what is there, without waiting.
+    pub fn catch_up(&mut self) {
+        while let Some(event) = self.events.try_recv() {
+            self.remember(&event);
+        }
+    }
+
+    pub fn wait_for_voice(&mut self, route: Route) {
+        let deadline = Instant::now() + SOON;
+        loop {
+            self.catch_up();
+            let now = self.client.snapshot();
+            if now.voice_blocked.is_none() && now.statistics.route == route {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{}: {:?} {:?}, events {:?}",
+                self.name,
+                now.voice_blocked,
+                now.statistics,
+                self.seen
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    pub fn offline(&mut self, time: Duration) -> (OfflineReason, Option<ConnectionError>, bool) {
+        let event = self.wait("end of the connection", time, |event| {
+            matches!(event, Event::Offline { .. })
+        });
+        let Event::Offline {
+            reason,
+            error,
+            retry_at,
+        } = event
+        else {
+            unreachable!()
+        };
+        (reason, error, retry_at.is_some())
+    }
+
+    /// Waits until this user knows somebody of that name for whom `wanted` is true.
+    pub fn sees(&mut self, name: &str, wanted: impl Fn(&User) -> bool) -> u32 {
+        let deadline = Instant::now() + SOON;
+        loop {
+            self.catch_up();
+            let mut users = self.users.iter();
+            if let Some((id, _)) = users.find(|(_, user)| user.name == name && wanted(user)) {
+                return *id;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{} sees {:?}",
+                self.name,
+                self.users
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Sends one packet of speech.
+    pub fn say(&mut self, sequence: u64, last: bool) {
+        let sender = self.sender.as_mut().expect("nobody else is talking");
+        sender
+            .send(sequence, &speech(&self.name, sequence), last)
+            .unwrap();
+    }
+
+    pub fn take_sender(&mut self) -> VoiceSender {
+        self.sender.take().expect("nobody else is talking")
+    }
+
+    pub fn talk(&mut self) -> Talker {
+        let sender = self.take_sender();
+        Talker::start(self.name.clone(), sender)
+    }
+
+    pub fn stop(&mut self, talker: Talker) {
+        self.sender = Some(talker.stop());
+    }
+
+    pub fn forget_voice(&mut self) {
+        while self.receiver.recv().is_some() {}
+    }
+
+    /// Waits for speech of `name`, and checks that it is intact.
+    pub fn hears(&mut self, name: &str) -> VoicePacket {
+        let deadline = Instant::now() + SOON;
+        loop {
+            if let Some(packet) = self.receiver.recv()
+                && packet.opus() == speech(name, packet.sequence)
+            {
+                return packet;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{} does not hear {name}",
+                self.name
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// Bytes that tell who said it and when. The first one makes it 20 ms of Opus.
+fn speech(name: &str, sequence: u64) -> Vec<u8> {
+    let mut opus = vec![0x78];
+    opus.extend(sequence.to_be_bytes());
+    opus.extend(name.bytes());
+    opus.resize(SPEECH, 0x55);
+    opus
+}
+
+/// Speaks in the background until it is stopped, whatever happens to the connection.
+pub struct Talker {
+    stopped: Arc<AtomicBool>,
+    thread: JoinHandle<VoiceSender>,
+}
+
+impl Talker {
+    fn start(name: String, mut sender: VoiceSender) -> Self {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stop = stopped.clone();
+        let thread = thread::spawn(move || {
+            let mut sequence = 0;
+            let mut next = Instant::now();
+            while !stop.load(Ordering::Relaxed) {
+                let _ = sender.send(sequence, &speech(&name, sequence), false);
+                sequence += 2;
+                next += PACKET;
+                thread::sleep(next.saturating_duration_since(Instant::now()));
+            }
+            sender
+        });
+        Self { stopped, thread }
+    }
+
+    fn stop(self) -> VoiceSender {
+        self.stopped.store(true, Ordering::Relaxed);
+        self.thread.join().unwrap()
+    }
+}
+
+/// Two users talk at the same time for two seconds. Everything arrives, intact and in order.
+pub fn voice_both_ways(server: &Server, route: Route, names: [&str; 2]) {
+    const PACKETS: u64 = 100;
+    let mut users = names.map(|name| {
+        let mut user = TestUser::start(config(server, name));
+        user.wait_for_voice(route);
+        user
+    });
+    let [a, b] = &mut users;
+    a.sees(&b.name, |_| true);
+    b.sees(&a.name, |_| true);
+
+    let start = Instant::now();
+    let mut sent = [vec![], vec![]];
+    for index in 0..PACKETS {
+        thread::sleep((start + PACKET * index as u32).saturating_duration_since(Instant::now()));
+        for (user, sent) in users.iter_mut().zip(&mut sent) {
+            sent.push(user.client.clock().now());
+            user.say(2 * index, index + 1 == PACKETS);
+        }
+    }
+    thread::sleep(Duration::from_millis(500));
+
+    // The clocks of two clients differ by the time between their starts.
+    let offset =
+        users[0].client.clock().now().as_secs_f64() - users[1].client.clock().now().as_secs_f64();
+    for (listener, speaker) in [(0, 1), (1, 0)] {
+        let name = users[speaker].name.clone();
+        let sign = if speaker == 0 { 1.0 } else { -1.0 };
+        let mut previous = Time::ZERO;
+        for index in 0..PACKETS {
+            let packet = users[listener].receiver.recv();
+            let packet = packet.unwrap_or_else(|| panic!("{name}: packet {index} is missing"));
+            assert_eq!(packet.sequence, 2 * index, "{name}");
+            assert_eq!(packet.last, index + 1 == PACKETS);
+            assert_eq!(packet.opus(), speech(&name, packet.sequence));
+            assert_eq!(packet.route, route);
+            assert!(packet.arrival >= previous);
+            previous = packet.arrival;
+            let sent = sent[speaker][index as usize].as_secs_f64() - sign * offset;
+            let travelled = packet.arrival.as_secs_f64() - sent;
+            assert!((-0.005..1.0).contains(&travelled), "took {travelled} s");
+        }
+        assert!(users[listener].receiver.recv().is_none());
+    }
+}
+
+/// The connection breaks during a conversation. It comes back by itself, and so does voice.
+pub fn reconnects(server: &Server) {
+    let relay = Relay::start(server.address).unwrap();
+    let mut anna = TestUser::online(&server.behind(&relay), "anna");
+    let mut ben = TestUser::online(server, "ben");
+    let talkers = (anna.talk(), ben.talk());
+    ben.hears("anna");
+    let before = anna.hears("ben").connection;
+
+    relay.cut();
+    let (reason, error, retries) = anna.offline(secs(5));
+    assert_eq!(reason, OfflineReason::ConnectionLost);
+    assert!(error.is_some() && retries);
+    ben.wait("goodbye of anna", SOON, |e| matches!(e, Event::UserLeft(_)));
+    anna.forget_voice();
+    ben.forget_voice();
+
+    anna.wait("return", SOON, |event| {
+        matches!(event, Event::Online { .. })
+    });
+    anna.wait_for_voice(Route::Udp);
+    ben.hears("anna");
+    assert_eq!(anna.hears("ben").connection, before + 1);
+    anna.stop(talkers.0);
+    ben.stop(talkers.1);
+}
+
+/// Items 5 to 7: the router gives us another UDP port. The server never accepts a second address for
+/// a session, so voice takes the tunnel until one reconnect.
+pub fn survives_a_new_udp_port(server: &Server) {
+    let relay = Relay::start(server.address).unwrap();
+    let mut anna = TestUser::online(&server.behind(&relay), "anna");
+    let mut ben = TestUser::online(server, "ben");
+    let talkers = (anna.talk(), ben.talk());
+    ben.hears("anna");
+    assert_eq!(anna.hears("ben").route, Route::Udp);
+
+    let changed = Instant::now();
+    relay.change_udp_ports();
+    anna.wait("tunnel", secs(8), |e| *e == Event::Route(Route::Tunnel));
+    anna.forget_voice();
+    ben.forget_voice();
+    ben.hears("anna");
+    assert_eq!(anna.hears("ben").route, Route::Tunnel);
+    anna.stop(talkers.0);
+    ben.stop(talkers.1);
+
+    // In the silence that follows.
+    let (reason, _, retries) = anna.offline(secs(45));
+    assert_eq!((reason, retries), (OfflineReason::RestoringUdp, true));
+    assert!(changed.elapsed() >= secs(30));
+    anna.wait_for_voice(Route::Udp);
+    let talkers = (anna.talk(), ben.talk());
+    ben.forget_voice();
+    ben.hears("anna");
+    let heard = Instant::now() + secs(1);
+    while Instant::now() < heard {
+        anna.hears("ben");
+    }
+    assert_eq!(anna.hears("ben").route, Route::Udp);
+    anna.stop(talkers.0);
+    ben.stop(talkers.1);
+
+    let connections: Vec<_> = relay
+        .passed()
+        .into_iter()
+        .map(|(_, passed)| passed)
+        .filter(|passed| !matches!(passed, Passed::Datagram(_)))
+        .collect();
+    assert_eq!(
+        connections,
+        [
+            Passed::TcpOpened(1),
+            Passed::TcpClosed(1),
+            Passed::TcpOpened(2)
+        ],
+        "the old connection closes before the new one opens"
+    );
+}
+
+/// Item 9: a muted or deafened user with an open microphone loses the network. No speech leaves
+/// after that either, and others keep seeing the mute.
+pub fn stays_silent_after_a_reconnect(server: &Server, deaf: bool) {
+    let [talker, listener] = if deaf {
+        ["dora", "emil"]
+    } else {
+        ["anna", "ben"]
+    };
+    let relay = Relay::start(server.address).unwrap();
+    let mut anna = TestUser::online(&server.behind(&relay), talker);
+    let mut ben = TestUser::online(server, listener);
+    let microphone = anna.talk();
+    ben.hears(talker);
+
+    if deaf {
+        anna.client.set_self_deaf(true);
+    } else {
+        anna.client.set_self_mute(true);
+    }
+    let first = ben.sees(talker, |user| user.self_mute && user.self_deaf == deaf);
+    thread::sleep(Duration::from_millis(200)); // for what was on its way
+    ben.forget_voice();
+    let muted = Instant::now();
+
+    relay.cut();
+    anna.offline(secs(5));
+    anna.wait("return", SOON, |event| {
+        matches!(event, Event::Online { .. })
+    });
+    let second = ben.sees(talker, |user| user.self_mute && user.self_deaf == deaf);
+    assert_ne!(first, second);
+    thread::sleep(secs(2));
+
+    assert_eq!(
+        anna.client.snapshot().voice_blocked,
+        Some(VoiceBlocked::SelfMuted)
+    );
+    anna.stop(microphone);
+    assert!(ben.receiver.recv().is_none(), "speech of a muted user");
+    let speech = relay.passed().into_iter().find(|(time, passed)| {
+        *time > muted && matches!(passed, Passed::Datagram(n) if *n > LONGEST_PING)
+    });
+    assert_eq!(speech, None, "the relay saw something longer than a ping");
+}
+
+/// Item 4: one attempt, whatever the user does not do.
+pub fn wrong_password_is_final(server: &Server) {
+    let wrong = Server {
+        password: "not the password".into(),
+        ..server.clone()
+    };
+    let mut anna = TestUser::start(config(&wrong, "anna"));
+    let (reason, _, retries) = anna.offline(SOON);
+    let OfflineReason::Rejected { kind, .. } = reason else {
+        panic!("{reason:?}");
+    };
+    assert_eq!((kind, retries), (RejectType::WrongServerPw, false));
+    thread::sleep(secs(3));
+    anna.catch_up();
+    let attempts = anna.seen.iter().filter(|e| **e == Event::Connecting);
+    assert_eq!(attempts.count(), 1);
+
+    // It is about the password: with the right one the same user gets in.
+    anna.client.set_credentials(Credentials {
+        username: "anna".into(),
+        password: Some(server.password.clone()),
+        tokens: vec![],
+    });
+    anna.client.connect();
+    anna.wait("login", SOON, |event| matches!(event, Event::Online { .. }));
+}
+
+/// An empty folder that disappears again.
+pub struct TemporaryFolder(PathBuf);
+
+impl TemporaryFolder {
+    pub fn new(name: &str) -> Self {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let number = COUNT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("brmble-test-{name}-{}-{number}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TemporaryFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}

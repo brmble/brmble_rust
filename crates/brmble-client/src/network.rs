@@ -1,0 +1,406 @@
+//! The network thread. It owns the [`Session`] and is the only one that calls it.
+//!
+//! Everything that happens comes in through queues, and whoever fills one wakes the thread with
+//! `unpark`. Voice from the encoder goes first in every round.
+
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
+use std::thread::{self, Thread};
+use std::time::Duration;
+
+use brmble_proto::{
+    Config, Credentials, Event as SessionEvent, Fingerprint, OfflineReason, Output, Route, Session,
+    Time, TransmitMode, VoiceBlocked,
+};
+use rtrb::{Consumer, Producer};
+use tokio::runtime::Runtime;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+
+use crate::tls::{Target, TcpEvent, TcpLink};
+use crate::udp::UdpLink;
+use crate::voice::{OutgoingPacket, VoicePacket};
+use crate::{Clock, ConnectionError, Event, Identity, ServerAddress, Snapshot};
+
+/// Events that may wait for the application.
+pub(crate) const EVENTS: usize = 16 * 1024;
+/// Most events that one chunk from the server can cause: a frame has at least 6 bytes.
+const EVENTS_PER_CHUNK: usize = 4 * 1024;
+/// Time before looking again whether the application read its events.
+const EVENTS_PAUSE: Duration = Duration::from_millis(50);
+/// Most datagrams and chunks in one round, so that voice from the encoder gets its turn.
+const DATAGRAMS_PER_ROUND: usize = 64;
+const CHUNKS_PER_ROUND: usize = 4;
+/// Bytes on their way into the tunnel after which new voice is dropped: at least a second. Speech
+/// that waits longer only makes the delay grow.
+const MAX_BACKLOG: usize = 16 * 1024;
+/// Time for the sockets to close when the client ends.
+const SHUTDOWN: Duration = Duration::from_millis(200);
+
+pub(crate) enum Command {
+    Connect,
+    Disconnect,
+    SetCredentials(Credentials),
+    TrustCertificate(Fingerprint),
+    SetSelfMute(bool),
+    SetSelfDeaf(bool),
+    SetTransmitMode(TransmitMode),
+    SetPushToTalk(bool),
+    JoinChannel(u32),
+    Snapshot(SyncSender<Snapshot>),
+}
+
+/// The sockets of one connection. Dropping it is what `Output::Close` asks for: its queues go with
+/// it, so nothing from the old sockets reaches the session any more.
+struct Link {
+    tcp: TcpLink,
+    /// Opened when TCP is up. Without it voice stays in the tunnel.
+    udp: Option<UdpLink>,
+}
+
+pub(crate) struct Network {
+    pub server: ServerAddress,
+    pub identity: Identity,
+    pub clock: Clock,
+    pub commands: Receiver<Command>,
+    pub outgoing: Consumer<OutgoingPacket>,
+    pub incoming: Producer<VoicePacket>,
+    pub events: mpsc::Sender<Event>,
+    pub runtime: Runtime,
+}
+
+struct State {
+    network: Network,
+    thread: Thread,
+    session: Session,
+    link: Option<Link>,
+    /// The connection before, until its socket is closed.
+    closing: Option<JoinHandle<()>>,
+    /// Counts the connections.
+    connection: u32,
+    /// Why the connection was lost, for the event about it.
+    error: Option<ConnectionError>,
+    voice_blocked: Option<VoiceBlocked>,
+    voice_overflow: u64,
+    voice_late: u64,
+}
+
+enum Round {
+    /// Nothing left to do until somebody wakes us, or for this long at most.
+    Idle(Option<Duration>),
+    Busy,
+    Stop,
+}
+
+impl Network {
+    /// Runs until the [`Client`](crate::Client) is dropped.
+    pub fn run(self, config: Config) {
+        #[cfg(windows)]
+        crate::windows::raise_thread_priority();
+        let mut state = State {
+            network: self,
+            thread: thread::current(),
+            session: Session::new(config),
+            link: None,
+            closing: None,
+            connection: 0,
+            error: None,
+            voice_blocked: Some(VoiceBlocked::Offline),
+            voice_overflow: 0,
+            voice_late: 0,
+        };
+        loop {
+            match state.round() {
+                Round::Busy => {}
+                Round::Idle(None) => thread::park(),
+                Round::Idle(Some(time)) => thread::park_timeout(time),
+                Round::Stop => break,
+            }
+        }
+        let now = state.network.clock.now();
+        state.session.disconnect(now);
+        state.handle_outputs(None);
+        state.network.runtime.shutdown_timeout(SHUTDOWN);
+    }
+}
+
+impl State {
+    fn now(&self) -> Time {
+        self.network.clock.now()
+    }
+
+    fn round(&mut self) -> Round {
+        self.send_voice();
+        let mut busy = self.receive_datagrams();
+        if self.obey_commands().is_err() {
+            return Round::Stop;
+        }
+        let tcp = self.receive_tcp();
+        busy |= tcp == Tcp::More;
+
+        self.session.on_timeout(self.now());
+        self.handle_outputs(None);
+        self.report_voice_blocked();
+        if busy {
+            return Round::Busy;
+        }
+        let timeout = self.session.next_timeout();
+        let timeout = timeout.map(|time| time.saturating_sub(self.now()));
+        Round::Idle(match tcp {
+            Tcp::Waits => Some(timeout.unwrap_or(EVENTS_PAUSE).min(EVENTS_PAUSE)),
+            _ => timeout,
+        })
+    }
+
+    fn send_voice(&mut self) {
+        while let Ok(packet) = self.network.outgoing.pop() {
+            let backlog = self.link.as_ref().map_or(0, |link| link.tcp.backlog());
+            if backlog > MAX_BACKLOG {
+                self.voice_late += 1;
+                continue;
+            }
+            // Why voice is blocked goes to the application as `Event::VoiceBlocked`.
+            let _ = self.session.send_voice(
+                self.network.clock.now(),
+                packet.sequence,
+                packet.opus(),
+                packet.last,
+            );
+            self.handle_outputs(None);
+        }
+    }
+
+    fn receive_datagrams(&mut self) -> bool {
+        for _ in 0..DATAGRAMS_PER_ROUND {
+            let udp = self.link.as_ref().and_then(|link| link.udp.as_ref());
+            let Some((arrival, datagram)) = udp.and_then(UdpLink::try_recv) else {
+                return false;
+            };
+            // The session gets the time of now, because its clock must not run backwards.
+            self.session.on_udp(self.now(), &datagram);
+            self.handle_outputs(Some((arrival, Route::Udp)));
+        }
+        true
+    }
+
+    fn receive_tcp(&mut self) -> Tcp {
+        for _ in 0..CHUNKS_PER_ROUND {
+            // If the application does not read its events, the server has to wait. Otherwise it could
+            // fill the memory.
+            if self.network.events.capacity() < EVENTS_PER_CHUNK {
+                return Tcp::Waits;
+            }
+            let Some(link) = &mut self.link else {
+                return Tcp::Nothing;
+            };
+            let Some(event) = link.tcp.try_recv() else {
+                return Tcp::Nothing;
+            };
+            self.on_tcp_event(event);
+        }
+        Tcp::More
+    }
+
+    fn on_tcp_event(&mut self, event: TcpEvent) {
+        match event {
+            TcpEvent::Connected {
+                certificate,
+                local,
+                server,
+            } => {
+                let udp = UdpLink::open(local, server, self.network.clock, self.thread.clone());
+                if let Some(link) = &mut self.link {
+                    link.udp = udp.ok();
+                }
+                self.session.on_connected(self.now(), certificate);
+                self.handle_outputs(None);
+            }
+            TcpEvent::OtherCertificate(certificate) => {
+                self.session.on_connected(self.now(), certificate);
+                self.handle_outputs(None);
+                // Still there if the user accepted this certificate in the meantime. This attempt
+                // is over all the same.
+                if self.link.is_some() {
+                    self.lost(ConnectionError::Closed);
+                }
+            }
+            TcpEvent::Data { arrival, bytes } => {
+                self.session.on_tcp(self.now(), &bytes);
+                self.handle_outputs(Some((arrival, Route::Tunnel)));
+            }
+            TcpEvent::Lost(error) => self.lost(error),
+        }
+    }
+
+    fn lost(&mut self, error: ConnectionError) {
+        self.error = Some(error);
+        self.session.on_connection_lost(self.now());
+        self.handle_outputs(None);
+        self.error = None;
+    }
+
+    fn obey_commands(&mut self) -> Result<(), ClientGone> {
+        loop {
+            let command = match self.network.commands.try_recv() {
+                Ok(command) => command,
+                Err(TryRecvError::Empty) => return Ok(()),
+                Err(TryRecvError::Disconnected) => return Err(ClientGone),
+            };
+            let now = self.now();
+            match command {
+                Command::Connect => self.session.connect(now),
+                Command::Disconnect => self.session.disconnect(now),
+                Command::SetCredentials(credentials) => self.session.set_credentials(credentials),
+                Command::TrustCertificate(certificate) => {
+                    self.session.trust_certificate(certificate);
+                }
+                Command::SetSelfMute(mute) => self.session.set_self_mute(now, mute),
+                Command::SetSelfDeaf(deaf) => self.session.set_self_deaf(now, deaf),
+                Command::SetTransmitMode(mode) => self.session.set_transmit_mode(mode),
+                Command::SetPushToTalk(down) => self.session.set_push_to_talk(down),
+                Command::JoinChannel(channel) => self.session.join_channel(now, channel),
+                Command::Snapshot(answer) => {
+                    let _ = answer.try_send(self.snapshot());
+                }
+            }
+            self.handle_outputs(None);
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            own_session: self.session.own_session(),
+            users: self.session.users().clone(),
+            channels: self.session.channels().clone(),
+            voice: self.session.voice_settings(),
+            voice_blocked: self.session.voice_blocked(),
+            certificate: self.session.certificate(),
+            statistics: self.session.statistics(),
+            voice_overflow: self.voice_overflow,
+            voice_late: self.voice_late,
+        }
+    }
+
+    /// Does what the session wants. `source` is where and when the bytes arrived that it just got.
+    fn handle_outputs(&mut self, source: Option<(Time, Route)>) {
+        while let Some(output) = self.session.poll_output() {
+            match output {
+                Output::Connect => self.connect(),
+                Output::Close => {
+                    if let Some(link) = self.link.take() {
+                        self.closing = Some(link.tcp.close());
+                    }
+                }
+                Output::Tcp(bytes) => {
+                    if let Some(link) = &self.link {
+                        link.tcp.send(bytes);
+                    }
+                }
+                Output::Udp(datagram) => {
+                    if let Some(udp) = self.link.as_ref().and_then(|link| link.udp.as_ref()) {
+                        udp.send(&datagram);
+                    }
+                }
+                Output::Event(event) => self.on_session_event(event, source),
+            }
+        }
+    }
+
+    fn connect(&mut self) {
+        self.connection = self.connection.wrapping_add(1);
+        let target = Target {
+            server: self.network.server.clone(),
+            identity: self.network.identity.clone(),
+            certificate: self.session.certificate(),
+        };
+        let tcp = TcpLink::open(
+            self.network.runtime.handle(),
+            target,
+            self.network.clock,
+            self.thread.clone(),
+            self.closing.take(),
+        );
+        self.link = Some(Link { tcp, udp: None });
+        self.event(Event::Connecting);
+    }
+
+    fn on_session_event(&mut self, event: SessionEvent, source: Option<(Time, Route)>) {
+        let event = match event {
+            SessionEvent::Voice(voice) => {
+                let Some((arrival, route)) = source else {
+                    return;
+                };
+                let packet = VoicePacket::new(&voice, self.connection, route, arrival);
+                if packet.is_some_and(|packet| self.network.incoming.push(packet).is_err()) {
+                    self.voice_overflow += 1;
+                }
+                return;
+            }
+            // Somebody who already left again has an event of their own.
+            SessionEvent::User(session) => match self.session.users().get(&session) {
+                Some(user) => Event::User {
+                    session,
+                    user: user.clone(),
+                },
+                None => return,
+            },
+            SessionEvent::Channel(id) => match self.session.channels().get(&id) {
+                Some(channel) => Event::Channel {
+                    id,
+                    channel: channel.clone(),
+                },
+                None => return,
+            },
+            SessionEvent::Offline { reason, retry_at } => Event::Offline {
+                error: match reason {
+                    OfflineReason::ConnectionLost => self.error.take(),
+                    _ => None,
+                },
+                reason,
+                retry_at,
+            },
+            SessionEvent::CertificatePinned(certificate) => Event::CertificatePinned(certificate),
+            SessionEvent::Online { session } => Event::Online { session },
+            SessionEvent::Route(route) => Event::Route(route),
+            SessionEvent::BandwidthLimit(limit) => Event::BandwidthLimit(limit),
+            SessionEvent::UserLeft(session) => Event::UserLeft(session),
+            SessionEvent::ChannelRemoved(channel) => Event::ChannelRemoved(channel),
+            SessionEvent::JoinFailed { channel, error } => Event::JoinFailed { channel, error },
+            SessionEvent::PermissionDenied {
+                kind,
+                permission,
+                channel,
+                reason,
+            } => Event::PermissionDenied {
+                kind,
+                permission,
+                channel,
+                reason,
+            },
+        };
+        self.event(event);
+    }
+
+    fn report_voice_blocked(&mut self) {
+        let blocked = self.session.voice_blocked();
+        if blocked != self.voice_blocked {
+            self.voice_blocked = blocked;
+            self.event(Event::VoiceBlocked(blocked));
+        }
+    }
+
+    fn event(&mut self, event: Event) {
+        // `receive_tcp` keeps room, and nothing else causes many events. If the application stopped
+        // listening, nobody misses them.
+        let _ = self.network.events.try_send(event);
+    }
+}
+
+#[derive(PartialEq)]
+enum Tcp {
+    Nothing,
+    More,
+    /// There may be more, but the application first has to read its events.
+    Waits,
+}
+
+struct ClientGone;
