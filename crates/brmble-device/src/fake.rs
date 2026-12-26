@@ -19,6 +19,7 @@ use crate::backend::{
 };
 use crate::capture::CaptureIn;
 use crate::playback::{Call, PlaybackOut, Playing};
+use crate::prepare::{Shorten, shorten};
 use crate::sample::{Layout, SampleFormat};
 use crate::wake::Wake;
 
@@ -48,6 +49,14 @@ pub struct Spec {
     pub latency: Duration,
     /// The time that a loudspeaker gives with its position is off by a random time up to this.
     pub wobble: Duration,
+    /// How long a device with a period needs to change it, after a stream starts that asks for less.
+    pub changes: Duration,
+    /// The sound of a stream that starts before that change is complete is heard this much later, for
+    /// as long as it runs. Windows did this with 8 ms (measured on a USB device).
+    pub extra: Duration,
+    /// How long it keeps the short period after the last stream that asked for it. On Windows about
+    /// 10 s (seen in the times of the runs).
+    pub lingers: Duration,
     pub connection: Connection,
 }
 
@@ -73,6 +82,9 @@ impl Default for Spec {
             jitter: Duration::ZERO,
             latency: Duration::from_millis(1),
             wobble: Duration::ZERO,
+            changes: Duration::ZERO,
+            extra: Duration::ZERO,
+            lingers: Duration::from_secs(10),
             connection: Connection::BuiltIn,
         }
     }
@@ -101,6 +113,15 @@ impl Played {
 /// The sound in the room of a microphone at a time in seconds.
 pub type Room = fn(f64) -> f32;
 
+/// A period below the default that streams have asked for.
+#[derive(Clone, Copy)]
+struct Short {
+    period: u32,
+    from: Time,
+    /// Known when nobody needs it any more.
+    until: Option<Time>,
+}
+
 struct Device {
     info: DeviceInfo,
     spec: Spec,
@@ -108,6 +129,9 @@ struct Device {
     refuses: Option<Failure>,
     /// Another program has fixed this period.
     fixed: Option<u32>,
+    short: Option<Short>,
+    /// Silent streams that are open, and all that ever were.
+    silences: (u32, u64),
     opening: Option<Box<dyn FnOnce() + Send>>,
     room: Room,
     /// The next wake-up of the audio thread is late by this much more.
@@ -115,6 +139,38 @@ struct Device {
     timer_late: Duration,
     opened: u64,
     played: Vec<Played>,
+}
+
+impl Device {
+    /// The period that the device works with, in frames.
+    fn period(&self, now: Time) -> u32 {
+        let short = self
+            .short
+            .filter(|short| short.from <= now && short.until.is_none_or(|until| now < until));
+        let usual = short.map_or(self.spec.periods.default, |short| short.period);
+        self.fixed.unwrap_or(usual)
+    }
+
+    /// A stream starts that asks for this period. Returns whether the device still has to change.
+    fn ask(&mut self, period: u32, now: Time) -> bool {
+        let changes = period < self.period(now);
+        let known = self
+            .short
+            .filter(|short| short.until.is_none_or(|until| now < until));
+        let from = match known {
+            Some(short) if short.period <= period => short.from,
+            _ => now + self.spec.changes,
+        };
+        if period < self.spec.periods.default {
+            let period = known.map_or(period, |short| short.period.min(period));
+            self.short = Some(Short {
+                period,
+                from,
+                until: None,
+            });
+        }
+        changes
+    }
 }
 
 enum End {
@@ -145,6 +201,8 @@ struct Stream {
     frames: u64,
     /// Length of the next round.
     round: u32,
+    /// How much later everything is heard, because of the moment that the stream started.
+    extra: Duration,
     /// When the audio thread runs, if the device has called it.
     wakes: Option<Time>,
     /// When it runs because the playout thread has delivered.
@@ -216,6 +274,8 @@ impl Fake {
             present: true,
             refuses: None,
             fixed: None,
+            short: None,
+            silences: (0, 0),
             opening: None,
             room: |_| 0.0,
             late: Duration::ZERO,
@@ -359,6 +419,12 @@ impl Fake {
         inner.devices[inner.index(device)].opened
     }
 
+    /// How often a silent stream went first to change the period.
+    pub fn silences(&self, device: &DeviceId) -> u64 {
+        let inner = self.inner();
+        inner.devices[inner.index(device)].silences.1
+    }
+
     /// Whether a stream is open on this device now.
     pub fn is_open(&self, device: &DeviceId) -> bool {
         let inner = self.inner();
@@ -389,6 +455,16 @@ impl Inner {
         devices
             .position(|known| known.info.id == *device)
             .expect("no such device")
+    }
+
+    /// A stream on this device has ended.
+    fn leave(&mut self, device: usize) {
+        let used = self.streams.iter().any(|stream| stream.device == device);
+        let used = used || self.devices[device].silences.0 > 0;
+        let until = (!used).then_some(self.now + self.devices[device].spec.lingers);
+        if let Some(short) = &mut self.devices[device].short {
+            short.until = until;
+        }
     }
 
     fn report(&self) {
@@ -546,6 +622,13 @@ impl Inner {
             realtime: true,
         };
         let end = connect(&info, device, self.now)?;
+        let mut extra = Duration::ZERO;
+        if spec.rounds == Rounds::Period && device.ask(info.period, self.now) {
+            extra = spec.extra;
+        }
+        if let End::Playback { played, .. } = &end {
+            device.played[*played].start += extra;
+        }
         let fixed = self.devices[index].fixed;
         let round = self.round(&info, spec.rounds, fixed);
         self.numbers += 1;
@@ -557,6 +640,7 @@ impl Inner {
             begun: 0,
             frames: 0,
             round,
+            extra,
             wakes: None,
             filled: None,
             held: None,
@@ -666,7 +750,7 @@ impl Stream {
                 let begun = Duration::from_secs_f64(self.begun as f64 / rate);
                 let playing = (taken.0 + taken.1 > 0).then_some(Playing {
                     frame: taken.0,
-                    time: start + begun + self.info.latency + wobble,
+                    time: start + begun + self.info.latency + self.extra + wobble,
                 });
                 let count = match rounds {
                     Rounds::Period => {
@@ -697,6 +781,82 @@ impl Stream {
     }
 }
 
+/// A loudspeaker that is about to be opened.
+struct Prepared<'a> {
+    fake: &'a Fake,
+    request: &'a OpenRequest,
+}
+
+/// A stream that plays nothing, on the device with this index, and when it is heard.
+struct Silence {
+    inner: Arc<Mutex<Inner>>,
+    device: usize,
+    heard: Time,
+}
+
+impl Drop for Silence {
+    fn drop(&mut self) {
+        let mut inner = lock(&self.inner);
+        inner.devices[self.device].silences.0 -= 1;
+        inner.leave(self.device);
+    }
+}
+
+impl Prepared<'_> {
+    /// The device with its index, if a stream could open on it, and the period that it would get.
+    fn find(&self, inner: &Inner) -> Option<(usize, u32)> {
+        let mut devices = inner.devices.iter();
+        let index = devices.position(|device| {
+            let info = &device.info;
+            info.id == self.request.device
+                && info.direction == Direction::Playback
+                && device.spec.rounds == Rounds::Period
+                && device.present
+                && device.refuses.is_none()
+        })?;
+        let period = inner.devices[index].spec.periods.choose(self.request);
+        inner.service.then_some((index, period))
+    }
+}
+
+impl Shorten for Prepared<'_> {
+    type Silence = Silence;
+
+    fn now(&self) -> Time {
+        self.fake.inner().now
+    }
+
+    /// Everything else goes on, as on a real computer.
+    fn pause(&self, duration: Duration) {
+        let end = self.now() + duration;
+        self.fake.advance(end);
+    }
+
+    fn period(&self) -> Option<u32> {
+        let inner = self.fake.inner();
+        let (index, _) = self.find(&inner)?;
+        Some(inner.devices[index].period(inner.now))
+    }
+
+    fn play_nothing(&self) -> Result<Silence, Failure> {
+        let mut inner = self.fake.inner();
+        let (index, period) = self.find(&inner).ok_or(Failure::NoDevice)?;
+        let now = inner.now;
+        let device = &mut inner.devices[index];
+        device.ask(period, now);
+        device.silences = (device.silences.0 + 1, device.silences.1 + 1);
+        Ok(Silence {
+            inner: self.fake.inner.clone(),
+            device: index,
+            heard: now + device.spec.latency,
+        })
+    }
+
+    fn is_playing(&self, silence: &Silence) -> bool {
+        silence.heard <= self.now()
+    }
+}
+
 struct Open {
     inner: Arc<Mutex<Inner>>,
     number: u64,
@@ -724,7 +884,11 @@ impl Running for Open {
 impl Drop for Open {
     fn drop(&mut self) {
         let mut inner = lock(&self.inner);
-        inner.streams.retain(|stream| stream.number != self.number);
+        let mut streams = inner.streams.iter();
+        if let Some(index) = streams.position(|stream| stream.number == self.number) {
+            let stream = inner.streams.remove(index);
+            inner.leave(stream.device);
+        }
     }
 }
 
@@ -823,6 +987,12 @@ impl Backend for Fake {
         connect: Connect<PlaybackOut>,
         wake: Arc<Wake>,
     ) -> Result<Box<dyn Running>, Failure> {
+        let prepared = Prepared {
+            fake: self,
+            request,
+        };
+        let wanted = prepared.find(&self.inner()).map(|(_, period)| period);
+        let _silence = wanted.and_then(|wanted| shorten(&prepared, wanted));
         // The number that the stream is about to get.
         let number = self.inner().numbers + 1;
         let theirs = Arc::downgrade(&self.inner);

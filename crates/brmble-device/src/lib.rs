@@ -37,6 +37,7 @@ mod convert;
 pub mod fake;
 mod link;
 mod playback;
+mod prepare;
 mod sample;
 mod stats;
 mod stream;

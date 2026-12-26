@@ -314,17 +314,17 @@ Targets, unless a line says that it was measured.
 | Jitter buffer, clean network, own buffer | 10-20 | 10-15 |
 | Ring between playout and render | 0 | 0 |
 | Render, one period, or 5 ms with a timer | 5-10 | 5-7 |
-| Engine and driver, until the position that the driver reports | 10-11 | 7-8, once 15 |
+| Engine and driver, until the position that the driver reports | 10-11 | 7, or 15 after a start during the change of the period |
 | Converter, only for a device that is not at 48 kHz | 0-1 | 0-1 |
-| **Total without network** | **about 53-70** | **about 47-56, or 7 more** |
+| **Total without network** | **about 53-70** | **about 47-55, or 8 more** |
 
 - **Measured in this table:** both periods of 7 ms, the render buffer, and the engine and driver, on the USB devices above. The other numbers are inferred, among them all of safe mode.
-- **How much playback gains by leaving out the ring is not measured yet.** From written until heard, the version with the ring took 21.8-22.0 ms and the present one 20.2 ms after a start with the engine at 480 frames, and 12.1 ms after a start at 336. One round of 7 ms stayed behind in Windows after that one start from 480, and the reason is not known. A user normally starts from 480. [ran, `audio_check`, 2026-12-26; the table with all runs is in the README of `crates/brmble-device`]
+- **Leaving out the ring and calling the playout thread later saves 8.8 ms on playback**, from the same state: 12.1 ms from written until heard against 20.9 ms, both after a start with the engine at 336 frames. After a normal start, with the engine at 480, it was 20.2 ms against 35.9 ms with a shortage, or 21.9 ms in two earlier runs. So the state at the start costs 8 ms for the whole stream. A stream that plays nothing now goes first to change the period; whether that saves the 8 ms on a real device is not measured yet. [ran, `audio_check`, 2026-12-26; the table is in the README of `crates/brmble-device`]
 
 - With `neteq` at 20-40 ms the low-latency total would be about 55-85 ms.
 - Devices that do not run at 48 kHz add resampler delay on top.
-- Microsoft says that Windows' own engine adds about 1.3 ms on playback and about 0 ms on capture. On the USB playback device the engine and driver together held 7-8 ms, and 15 ms after one start. [ran] The inbox HD Audio driver supports 128-480 frames. ([Microsoft](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/low-latency-audio))
-- **The gain over tuned Mumble should come from the render buffer.** Mumble keeps it full, 22 ms on the playback device of the Windows baseline [ran, PR #6], where we keep 7 ms or less. Windows may take a part of that back when we change the period (above). Whether the whole chain is faster has to be measured from end to end. Tuned Mumble measured 52-67 ms on Linux.
+- Microsoft says that Windows' own engine adds about 1.3 ms on playback and about 0 ms on capture. On the USB playback device the engine and driver together held 7 ms, or 15 ms after a start before the period had changed. [ran] The inbox HD Audio driver supports 128-480 frames. ([Microsoft](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/low-latency-audio))
+- **The gain over tuned Mumble comes from the render buffer.** Mumble keeps it full, 22 ms on the playback device of the Windows baseline [ran, PR #6], where we keep 7 ms or less. Windows takes 8 ms of that back if the stream starts before the period has changed (above). Whether the whole chain is faster has to be measured from end to end. Tuned Mumble measured 52-67 ms on Linux.
 - **Official Mumble 1.5.939 on Windows** [ran, `harness/windows`, 2026-12-26]. One PC, one session, USB microphone and USB playback device, shared mode, 10 ms engine period, server on the same PC. **Delay only.** Medians over runs:
 
   | Settings | Runs | Median | Range |

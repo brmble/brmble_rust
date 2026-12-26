@@ -513,6 +513,160 @@ fn no_start_leaves_delay_behind() {
     }
 }
 
+/// The device of the measurement: 7 ms at best, and a stream that starts before the device has
+/// changed to that period is heard 8 ms later for as long as it runs.
+fn slow_to_change(changes: Duration) -> Spec {
+    let mut spec = Spec {
+        jitter: Duration::from_micros(50),
+        changes,
+        extra: ms(8),
+        ..Spec::default()
+    };
+    spec.periods.shortest = 336;
+    spec
+}
+
+/// Opens the loudspeaker and lets it play. Returns how long it took to start and the delay from
+/// written until heard, after a check that `heard_at` was right about it.
+fn delay_of_a_start(fake: &Arc<Fake>, device: &DeviceId) -> (Duration, Duration) {
+    let begin = fake.now();
+    let mut rig = Rig::new(fake, PLAYBACK, StreamConfig::default());
+    rig.run_for(secs(1));
+    let started = rig.events.lock().unwrap()[0].0 - begin;
+    assert!(rig.stream.stats().is_clean(), "{:?}", rig.stream.stats());
+    let Engine::Writer {
+        promises, delays, ..
+    } = &rig.engine
+    else {
+        unreachable!()
+    };
+    let (promise, delay) = (promises[promises.len() - 30], delays[delays.len() - 30]);
+    let played = rig.finish(device).pop().unwrap();
+    let heard = played.samples.iter().position(|s| *s == code(promise.0));
+    let off = played.time(heard.unwrap()).as_secs_f64() - promise.1.as_secs_f64();
+    assert!(off.abs() < 0.000_1, "{off}");
+    (started, delay)
+}
+
+/// A user starts when the device works with its default period, a second start follows on the first.
+#[test]
+fn a_normal_start_has_the_delay_of_a_second_one() {
+    for changes in [0, 5, 20, 40, 80].map(ms) {
+        let fake = Fake::new(3);
+        let device = speaker(&fake, slow_to_change(changes));
+        let (waited, first) = delay_of_a_start(&fake, &device);
+        assert_eq!(fake.silences(&device), 1);
+        assert!(waited <= changes + ms(3), "{waited:?}");
+        let (at_once, second) = delay_of_a_start(&fake, &device);
+        assert_eq!((at_once, fake.silences(&device)), (ms(0), 1));
+        println!("{changes:?}: {first:?}, then {second:?}");
+        assert!(
+            first.abs_diff(second) < Duration::from_micros(200),
+            "{changes:?}: {first:?}, then {second:?}"
+        );
+        // The device is back at its default some time later, so it is a normal start again.
+        let later = fake.now() + secs(20);
+        fake.advance(later);
+        let (_, third) = delay_of_a_start(&fake, &device);
+        assert_eq!(fake.silences(&device), 2);
+        assert!(first.abs_diff(third) < Duration::from_micros(200));
+    }
+}
+
+/// The silent stream has to stay until the real one is there.
+#[test]
+fn a_device_that_changes_back_at_once_has_no_time_to() {
+    let mut found = Vec::new();
+    for lingers in [0, 10_000].map(ms) {
+        let fake = Fake::new(3);
+        let mut spec = slow_to_change(ms(20));
+        spec.lingers = lingers;
+        let device = speaker(&fake, spec);
+        found.push(delay_of_a_start(&fake, &device));
+    }
+    assert_eq!(found[0], found[1]);
+}
+
+/// Without an end to the waiting there would be no sound. With it there is sound, but later.
+#[test]
+fn a_device_that_does_not_change_in_time_plays_anyway() {
+    let fake = Fake::new(3);
+    let device = speaker(&fake, slow_to_change(secs(3)));
+    let (waited, first) = delay_of_a_start(&fake, &device);
+    assert_eq!(waited, ms(90));
+    let later = fake.now() + secs(5);
+    fake.advance(later);
+    let (_, second) = delay_of_a_start(&fake, &device);
+    let more = first - second;
+    assert!(
+        more.abs_diff(ms(8)) < Duration::from_micros(200),
+        "{more:?}"
+    );
+}
+
+/// Another device or format is a normal start too, also when the stream runs already.
+#[test]
+fn a_change_of_device_or_format_leaves_no_delay_behind() {
+    let fake = Fake::new(4);
+    let one = speaker(&fake, slow_to_change(ms(20)));
+    let two = fake.add(PLAYBACK, "headset", slow_to_change(ms(20)));
+    let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+    let mut found = Vec::new();
+    for step in 0..3 {
+        match step {
+            0 => {}
+            1 => fake.set_default(PLAYBACK, Some(&two)),
+            _ => {
+                // The format changes after the device had no stream for a while.
+                fake.refuse(&two, Some(Failure::Busy));
+                rig.run_for(secs(20));
+                fake.refuse(&two, None);
+                fake.change(&two, |spec| spec.layout.format = SampleFormat::I16);
+            }
+        }
+        rig.run_for(secs(10));
+        let Engine::Writer { delays, .. } = &rig.engine else {
+            unreachable!()
+        };
+        found.push(delays[delays.len() - 1]);
+    }
+    assert_eq!((fake.silences(&one), fake.silences(&two)), (1, 2));
+    println!("{found:?}");
+    let (least, most) = (found.iter().min().unwrap(), found.iter().max().unwrap());
+    assert!(*most - *least < Duration::from_micros(300), "{found:?}");
+}
+
+/// What another program holds is taken as it is, and costs no time.
+#[test]
+fn a_period_that_another_program_holds_is_no_reason_to_wait_long() {
+    for (fixed, silences, waited) in [(144, 0, 0), (336, 0, 0), (480, 1, 90)] {
+        let fake = Fake::new(5);
+        let device = speaker(&fake, slow_to_change(ms(20)));
+        fake.fix_period(&device, Some(fixed));
+        let begin = fake.now();
+        let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+        rig.run_for(ms(200));
+        assert_eq!(
+            rig.events.lock().unwrap()[0].0 - begin,
+            ms(waited),
+            "{fixed}"
+        );
+        assert_eq!(fake.silences(&device), silences, "{fixed}");
+        rig.finish(&device);
+    }
+    // Nor does anything go first for a stream that wants the default period.
+    let fake = Fake::new(5);
+    let device = speaker(&fake, slow_to_change(ms(20)));
+    let config = StreamConfig {
+        period: Period::Default,
+        ..StreamConfig::default()
+    };
+    let mut rig = Rig::new(&fake, PLAYBACK, config);
+    rig.run_for(ms(200));
+    assert_eq!(fake.silences(&device), 0);
+    assert!(rig.stream.stats().is_clean());
+}
+
 /// Both threads together have 5 ms, however long a round is.
 #[test]
 fn both_threads_share_the_time_of_one_round() {
