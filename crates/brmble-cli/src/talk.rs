@@ -1,0 +1,584 @@
+//! The program while it is connected.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use brmble_client::call::{Call, CallConfig, Level, StartedCall, Transmit};
+use brmble_client::{
+    ClientConfig, Credentials, Event, Events, Fingerprint, Identity, OfflineReason, TransmitMode,
+    VoiceSettings,
+};
+use brmble_device::{Backend, Connection, DeviceId, Direction, NoDevices, Selection, StreamConfig};
+
+use crate::files::Files;
+use crate::options::{Error, Options, Sound, parse_mode};
+use crate::show::{clean, report};
+
+/// Time between two looks at everything.
+const LOOK: Duration = Duration::from_millis(20);
+/// After the time that was asked for, the process gets this long to end by itself.
+const GRACE: Duration = Duration::from_secs(5);
+/// Time for the end of a file to arrive.
+const AFTER_FILE: Duration = Duration::from_millis(1500);
+
+const COMMANDS: &str = "\
+  (empty)        moves the key, or mutes if there is no key
+  down, up       the key
+  mute, unmute   our own voice
+  deafen, hear   all voices
+  mode MODE      voice, key or continuous
+  join CHANNEL   goes to a channel
+  volume N       of everybody, 1 is unchanged
+  level NAME N   volume of one user
+  who            who is here
+  stats          delays and counters
+  wait N         reads the next command after so many seconds
+  quit";
+
+pub fn talk(options: Options, backend: Arc<dyn Backend>) -> Result<(), Error> {
+    if let Some(time) = options.time {
+        // Whatever hangs, the microphone does not stay open.
+        thread::spawn(move || {
+            thread::sleep(time + GRACE);
+            eprintln!("brmble: did not end in time, stopped");
+            std::process::exit(2);
+        });
+    }
+    let mut files = None;
+    let (backend, microphone, loudspeaker) = match &options.sound {
+        Sound::Files { from, to } => {
+            let opened = files.insert(Files::open(from.as_deref(), to.as_deref())?);
+            let fixed = |device: &Option<DeviceId>| device.clone().map(Selection::Fixed);
+            let backend: Arc<dyn Backend> = opened.fake.clone();
+            (
+                backend,
+                fixed(&opened.microphone),
+                fixed(&opened.loudspeaker),
+            )
+        }
+        Sound::Devices {
+            microphone,
+            loudspeaker,
+            allow_bluetooth,
+        } => {
+            let microphone = match microphone {
+                Some(microphone) if !allow_bluetooth => {
+                    Some(without_bluetooth(&*backend, microphone)?)
+                }
+                microphone => microphone.clone(),
+            };
+            (backend, microphone, loudspeaker.clone())
+        }
+    };
+
+    let mut config = CallConfig::default();
+    let choose = |stream: Option<StreamConfig>, device: Option<Selection>| {
+        let (stream, device) = (stream?, device?);
+        Some(StreamConfig { device, ..stream })
+    };
+    config.microphone = choose(config.microphone, microphone);
+    config.loudspeaker = choose(config.loudspeaker, loudspeaker);
+    config.capture.transmit = options.transmit;
+    let mut me = Peer::start(
+        &options,
+        options.name.clone(),
+        options.mute,
+        backend,
+        config,
+    )?;
+    let mut listener = match options.check {
+        true => {
+            let name = format!("{}-listener", options.name);
+            let nothing = CallConfig {
+                microphone: None,
+                loudspeaker: None,
+                ..CallConfig::default()
+            };
+            let nowhere = Arc::new(NoDevices::default());
+            Some(Peer::start(&options, name, true, nowhere, nothing)?)
+        }
+        false => None,
+    };
+
+    let ended = converse(&options, &mut me, &mut listener, &mut files);
+    // Before the counters, so that nothing is said while they are read.
+    me.call.set_muted(true);
+    println!("\n{}", me.report());
+    if let Some(listener) = &listener {
+        println!("What arrived at the other user\n{}", listener.report());
+    }
+    drop(me);
+    if let Some(files) = files {
+        files.close()?;
+    }
+    ended
+}
+
+/// The same device, unless it is the microphone of a Bluetooth headset. The default device is named
+/// here, because it could become such a headset later.
+fn without_bluetooth(backend: &dyn Backend, wanted: &Selection) -> Result<Selection, Error> {
+    let id = match wanted {
+        Selection::Fixed(id) => id.clone(),
+        Selection::Default(role) => backend
+            .default_device(Direction::Capture, *role)?
+            .ok_or("there is no default microphone")?,
+    };
+    let devices = backend.devices(Direction::Capture)?;
+    let device = devices.iter().find(|device| device.id == id);
+    let device = device.ok_or_else(|| format!("there is no microphone {id}"))?;
+    let name = clean(&device.name);
+    match device.connection {
+        Connection::Bluetooth => Err(format!(
+            "{name} is a Bluetooth headset. Its microphone puts all sound of the headset in the \
+             quality of a telephone. Add --allow-bluetooth if you want that"
+        )
+        .into()),
+        connection => {
+            println!("microphone: {name} ({connection:?})");
+            Ok(Selection::Fixed(id))
+        }
+    }
+}
+
+/// One user with a call.
+struct Peer {
+    name: String,
+    call: Call,
+    events: Events,
+    devices: Receiver<(Direction, brmble_device::Event)>,
+    /// Names by session and by number.
+    users: BTreeMap<u32, String>,
+    channels: BTreeMap<u32, String>,
+    /// The channel to go to after the login.
+    channel: Option<String>,
+    trusts_anybody: bool,
+}
+
+impl Peer {
+    fn start(
+        options: &Options,
+        name: String,
+        mute: bool,
+        backend: Arc<dyn Backend>,
+        config: CallConfig,
+    ) -> Result<Self, Error> {
+        let identity = match &options.identity {
+            // Two users cannot have the same one.
+            Some(file) if name == options.name => Identity::from_pfx(&std::fs::read(file)?, "")?,
+            _ => Identity::create()?,
+        };
+        let client = ClientConfig {
+            server: options.server.clone(),
+            identity,
+            credentials: Credentials {
+                username: name.clone(),
+                password: std::env::var("BRMBLE_PASSWORD").ok(),
+                tokens: vec![],
+            },
+            certificate: options.certificate.map(Fingerprint),
+            release: format!("Brmble {}", env!("CARGO_PKG_VERSION")),
+            voice: VoiceSettings {
+                self_mute: mute,
+                self_deaf: false,
+                transmit_mode: TransmitMode::VoiceActivity,
+                channel: None,
+            },
+        };
+        let StartedCall {
+            call,
+            events,
+            devices,
+        } = Call::start(backend, client, config)?;
+        call.connect();
+        Ok(Self {
+            name,
+            call,
+            events,
+            devices,
+            users: BTreeMap::new(),
+            channels: BTreeMap::new(),
+            channel: options.channel.clone(),
+            trusts_anybody: options.certificate.is_none(),
+        })
+    }
+
+    fn report(&self) -> String {
+        report(&self.call.report(), &self.call.client().snapshot())
+    }
+
+    fn who(&self, session: u32) -> String {
+        let name = self.users.get(&session);
+        name.map_or_else(|| format!("user {session}"), |name| clean(name))
+    }
+
+    /// Follows what happens, and tells it if `aloud`.
+    fn look(&mut self, aloud: bool) -> Result<(), Error> {
+        while let Some(event) = self.events.try_recv() {
+            let text = self.follow(event)?;
+            if let Some(text) = text.filter(|_| aloud) {
+                println!("{text}");
+            }
+        }
+        while let Ok((direction, event)) = self.devices.try_recv() {
+            use brmble_device::Event as Device;
+            let what = match direction {
+                Direction::Capture => "microphone",
+                Direction::Playback => "loudspeaker",
+            };
+            println!(
+                "{what}: {}",
+                match event {
+                    Device::Started(info) | Device::Period(info) => format!(
+                        "{} Hz, {:.1} ms at a time",
+                        info.rate,
+                        info.time(info.period as usize).as_secs_f64() * 1e3
+                    ),
+                    Device::Stopped { why, .. } => format!("no sound, {why}"),
+                    Device::Moving { to, .. } => format!("moves to {to}"),
+                    Device::Slower { stretch } => format!("{stretch} times longer periods"),
+                }
+            );
+        }
+        Ok(())
+    }
+
+    fn follow(&mut self, event: Event) -> Result<Option<String>, Error> {
+        Ok(Some(match event {
+            Event::Connecting => "connecting".into(),
+            Event::CertificatePinned(certificate) => {
+                if !self.trusts_anybody {
+                    return Ok(None);
+                }
+                let hex = certificate.0.map(|byte| format!("{byte:02x}")).concat();
+                format!("the certificate of the server: {hex}")
+            }
+            Event::Online { .. } => {
+                if let Some(wanted) = &self.channel {
+                    self.join(wanted)?;
+                }
+                format!("connected as {}", self.name)
+            }
+            Event::Offline {
+                reason,
+                error,
+                retry_at,
+            } => {
+                self.users.clear();
+                self.channels.clear();
+                let why = match (reason, error) {
+                    (OfflineReason::ConnectionLost, Some(error)) => error.to_string(),
+                    (reason, _) => format!("{reason:?}"),
+                };
+                let why = clean(&why);
+                if retry_at.is_none() {
+                    return Err(format!("the connection ended: {why}").into());
+                }
+                format!("the connection was lost: {why}. Trying again")
+            }
+            Event::VoiceBlocked(Some(why)) => format!("others cannot hear you: {why}"),
+            Event::VoiceBlocked(None) => "others can hear you".into(),
+            Event::Route(route) => format!("voice goes over {route:?}"),
+            Event::BandwidthLimit(limit) => {
+                format!("the server allows {} kb/s", limit / 1000)
+            }
+            Event::User { session, user } => {
+                let new = self.users.insert(session, user.name).is_none();
+                if !new {
+                    return Ok(None);
+                }
+                format!("{} is on the server", self.who(session))
+            }
+            Event::UserLeft(session) => {
+                let text = format!("{} left", self.who(session));
+                self.users.remove(&session);
+                text
+            }
+            Event::Channel { id, channel } => {
+                self.channels.insert(id, channel.name);
+                return Ok(None);
+            }
+            Event::ChannelRemoved(id) => {
+                self.channels.remove(&id);
+                return Ok(None);
+            }
+            Event::JoinFailed { error, .. } => format!("could not enter the channel: {error:?}"),
+            Event::PermissionDenied { kind, reason, .. } => {
+                let reason = clean(&reason.unwrap_or_default());
+                format!("the server refused: {kind:?} {reason}")
+            }
+        }))
+    }
+
+    fn join(&self, wanted: &str) -> Result<(), Error> {
+        let mut channels = self.channels.iter();
+        let channel = channels.find(|(_, name)| *name == wanted);
+        let (id, _) = channel.ok_or_else(|| format!("there is no channel {}", clean(wanted)))?;
+        self.call.client().join_channel(*id);
+        Ok(())
+    }
+}
+
+/// What was told about a peer last.
+#[derive(Default, PartialEq, Clone)]
+struct Shown {
+    sending: bool,
+    muted: bool,
+    talking: BTreeSet<u32>,
+}
+
+impl Shown {
+    fn of(call: &Call, sending: bool) -> Self {
+        Self {
+            sending,
+            muted: call.is_muted(),
+            talking: call.talking().into_iter().collect(),
+        }
+    }
+}
+
+/// The key, as this program holds it.
+struct Keys {
+    transmit: Transmit,
+    down: bool,
+    muted: bool,
+}
+
+/// Runs until the user quits, the time is over, or the file is.
+fn converse(
+    options: &Options,
+    me: &mut Peer,
+    listener: &mut Option<Peer>,
+    files: &mut Option<Files>,
+) -> Result<(), Error> {
+    let start = Instant::now();
+    let mut end = options.time.map(|time| start + time);
+    let typed = commands();
+    let mut waiting = VecDeque::new();
+    let mut paused_until = start;
+    let mut keys = Keys {
+        transmit: options.transmit,
+        down: false,
+        muted: options.mute,
+    };
+    if let Some(time) = options.time {
+        println!("this ends by itself after {} s", time.as_secs_f64());
+    }
+    println!("type `help` for the commands");
+
+    let mut shown = Shown {
+        muted: true,
+        ..Shown::default()
+    };
+    let mut heard_by_listener = false;
+    let mut spoken = false;
+    for round in 0u64.. {
+        me.look(true)?;
+        if let Some(listener) = listener {
+            listener.look(false)?;
+            let hears = !listener.call.talking().is_empty();
+            if hears != heard_by_listener {
+                heard_by_listener = hears;
+                println!(
+                    "    the other user {} you",
+                    if hears { "hears" } else { "no longer hears" }
+                );
+            }
+        }
+
+        let meter = me.call.meter();
+        let now = Shown::of(&me.call, meter.sending);
+        if now != shown {
+            tell(me, &shown, &now);
+            shown = now;
+        }
+        if options.check && round % 50 == 0 {
+            println!(
+                "    {} level {:4.0} dB, noise {:4.0} dB, {:?}",
+                if meter.sending { "SENDING" } else { "silent " },
+                meter.level.max(-99.0),
+                meter.noise.max(-99.0),
+                meter.microphone
+            );
+        }
+
+        if let Some(files) = files {
+            if round % 10 == 0 {
+                files.write()?;
+            }
+            // As soon as others can hear it. Somebody who is muted waits for that.
+            if !spoken && !shown.muted {
+                spoken = true;
+                let length = files.speak();
+                if end.is_none() && !length.is_zero() {
+                    end = Some(Instant::now() + length + AFTER_FILE);
+                }
+            }
+        }
+
+        waiting.extend(typed.try_iter());
+        while Instant::now() >= paused_until
+            && let Some(line) = waiting.pop_front()
+        {
+            match obey(&line, me, &mut keys) {
+                Ok(Then::Go) => {}
+                Ok(Then::Wait(time)) => paused_until = Instant::now() + time,
+                Ok(Then::Quit) => return Ok(()),
+                Err(error) => println!("{error}"),
+            }
+        }
+        if end.is_some_and(|end| Instant::now() >= end) {
+            return Ok(());
+        }
+        thread::sleep(LOOK);
+    }
+    Ok(())
+}
+
+fn tell(me: &Peer, before: &Shown, now: &Shown) {
+    if now.muted != before.muted {
+        println!("{}", if now.muted { "--- muted" } else { "--- open" });
+    }
+    if now.sending != before.sending {
+        println!(
+            "{}",
+            if now.sending {
+                ">>> SENDING"
+            } else {
+                "<<< silent"
+            }
+        );
+    }
+    for session in now.talking.difference(&before.talking) {
+        println!("    {} speaks", me.who(*session));
+    }
+    for session in before.talking.difference(&now.talking) {
+        println!("    {} is done", me.who(*session));
+    }
+}
+
+enum Then {
+    Go,
+    Wait(Duration),
+    Quit,
+}
+
+/// What the user types, line by line. After the end of the input the program just goes on.
+fn commands() -> Receiver<String> {
+    let (sender, lines) = channel();
+    thread::spawn(move || {
+        for line in io::stdin().lines() {
+            let Ok(line) = line else { return };
+            if sender.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    lines
+}
+
+fn obey(line: &str, me: &Peer, keys: &mut Keys) -> Result<Then, Error> {
+    let line = line.trim();
+    let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
+    let rest = rest.trim();
+    let call = &me.call;
+    let command = match command {
+        "" if keys.transmit == Transmit::PushToTalk => match keys.down {
+            true => "up",
+            false => "down",
+        },
+        "" if keys.muted => "unmute",
+        "" => "mute",
+        command => command,
+    };
+    match command {
+        "down" => {
+            keys.down = true;
+            call.press();
+        }
+        "up" => {
+            keys.down = false;
+            call.release();
+        }
+        "mute" | "unmute" => {
+            keys.muted = command == "mute";
+            call.set_muted(keys.muted);
+        }
+        "deafen" => call.set_deafened(true),
+        "hear" => call.set_deafened(false),
+        "mode" => {
+            let transmit = parse_mode(rest)?;
+            keys.transmit = transmit;
+            call.set_transmit(transmit);
+        }
+        "join" => me.join(rest)?,
+        "volume" => call.set_volume(rest.parse()?),
+        "level" => {
+            let (name, volume) = rest.rsplit_once(' ').ok_or("level NAME N")?;
+            let mut users = me.users.iter();
+            let user = users.find(|(_, known)| *known == name.trim());
+            let (session, _) = user.ok_or("there is nobody with that name")?;
+            let level = Level {
+                volume: volume.parse()?,
+                ..Level::default()
+            };
+            call.set_level(*session, level);
+        }
+        "who" => {
+            let snapshot = call.client().snapshot();
+            for (session, user) in &snapshot.users {
+                let channel = me.channels.get(&user.channel);
+                let state = match (user.deaf || user.self_deaf, user.mute || user.self_mute) {
+                    (true, _) => ", deafened",
+                    (_, true) => ", muted",
+                    _ => "",
+                };
+                let channel = channel.map_or_else(String::new, |name| clean(name));
+                println!("  {} in {channel}{state}", me.who(*session));
+            }
+        }
+        "stats" => println!("{}", me.report()),
+        "wait" => return Ok(Then::Wait(Duration::try_from_secs_f64(rest.parse()?)?)),
+        "help" => println!("{COMMANDS}"),
+        "quit" => return Ok(Then::Quit),
+        _ => return Err("not a command, see `help`".into()),
+    }
+    Ok(Then::Go)
+}
+
+#[cfg(test)]
+mod tests {
+    use brmble_device::Role;
+    use brmble_device::fake::{Fake, Spec};
+
+    use super::*;
+
+    #[test]
+    fn a_bluetooth_microphone_is_only_opened_on_request() {
+        let fake = Fake::new(1);
+        let add = |name, connection| {
+            let spec = Spec {
+                connection,
+                ..Spec::default()
+            };
+            fake.add(Direction::Capture, name, spec)
+        };
+        let headset = add("headset", Connection::Bluetooth);
+        let usb = add("usb", Connection::Usb);
+        let default = Selection::Default(Role::Voice);
+        assert!(without_bluetooth(&*fake, &default).is_err());
+        fake.set_default(Direction::Capture, Some(&headset));
+        assert!(without_bluetooth(&*fake, &default).is_err());
+        assert!(without_bluetooth(&*fake, &Selection::Fixed(headset)).is_err());
+        fake.set_default(Direction::Capture, Some(&usb));
+        // By name, so that it does not follow the default to the headset.
+        let fixed = Selection::Fixed(usb);
+        assert_eq!(without_bluetooth(&*fake, &default).unwrap(), fixed);
+        let unknown = Selection::Fixed(DeviceId("gone".into()));
+        assert!(without_bluetooth(&*fake, &unknown).is_err());
+        assert_eq!(fake.opened(&DeviceId("fake:usb".into())), 0);
+    }
+}

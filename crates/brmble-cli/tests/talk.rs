@@ -1,0 +1,137 @@
+//! The program itself, with files for the sound, against the fake server.
+
+#[path = "../../brmble-engine/tests/common/mod.rs"]
+mod sound;
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use brmble_testkit::fake_server::FakeServer;
+use brmble_testkit::path::compare;
+use brmble_testkit::sim::{read_wav, write_wav};
+
+/// A folder that is removed again.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("brmble-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        Self(folder)
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn brmble(fake: &FakeServer, name: &str, arguments: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_brmble"));
+    command
+        .args(["talk", "--server", &fake.address().to_string()])
+        .args(["--name", name])
+        .args(arguments)
+        .env("BRMBLE_PASSWORD", "secret")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+fn text(path: &Path) -> &str {
+    path.to_str().unwrap()
+}
+
+/// What it printed, after it ended by itself.
+fn finish(child: Child) -> String {
+    let output = child.wait_with_output().unwrap();
+    let printed = String::from_utf8_lossy(&output.stdout).into_owned();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{printed}\n{errors}");
+    printed
+}
+
+/// Where the file of somebody begins in the output of the same program.
+fn begins(printed: &str) -> f64 {
+    let after = printed.split("the input begins at ").nth(1).unwrap();
+    after.split(' ').next().unwrap().parse().unwrap()
+}
+
+#[test]
+fn a_file_goes_to_the_file_of_somebody_else() {
+    let folder = Folder::new("files");
+    let fake = FakeServer::start("secret").unwrap();
+    let said = sound::speech(4.0);
+    write_wav(&folder.file("said.wav"), &[&said]).unwrap();
+    let heard = folder.file("heard.wav");
+    let ben = brmble(&fake, "ben", &["--to", text(&heard), "--seconds", "12"])
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while fake.session_of("ben").is_none() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let file = folder.file("said.wav");
+    let echo = folder.file("nothing.wav");
+    let mut anna = brmble(
+        &fake,
+        "anna",
+        &["--from", text(&file), "--to", text(&echo), "--mode", "key"],
+    )
+    .spawn()
+    .unwrap();
+    // Down for a part of the file, and a name that nobody has.
+    let mut keys = anna.stdin.take().unwrap();
+    writeln!(keys, "down\nlevel nobody 1\nwait 30\nquit").unwrap();
+    let anna = finish(anna);
+    let ben = finish(ben);
+
+    for expected in [
+        "connected as anna",
+        ">>> SENDING",
+        "nobody with that name",
+        "Sending: ",
+    ] {
+        assert!(anna.contains(expected), "{expected}: {anna}");
+    }
+    assert!(ben.contains("anna speaks"), "{ben}");
+    // Anna hears nobody, and knows where her own file was in that silence.
+    assert!(begins(&anna) > 0.0);
+    assert!(read_wav(&echo).unwrap().iter().all(|sample| *sample == 0.0));
+
+    let heard = read_wav(&heard).unwrap();
+    let first = heard.iter().position(|sample| sample.abs() > 1e-3).unwrap();
+    let from = first.saturating_sub(9600);
+    let found = compare(&said, &heard[from..], 9600, 19_200);
+    let alike = found.iter().filter(|piece| piece.likeness > 0.7).count();
+    assert!(alike * 10 >= found.len() * 7, "{found:?}");
+}
+
+#[test]
+fn it_ends_by_itself_and_says_what_is_wrong() {
+    let folder = Folder::new("wrong");
+    let fake = FakeServer::start("another").unwrap();
+    let to = folder.file("heard.wav");
+    let output = brmble(&fake, "anna", &["--to", text(&to), "--seconds", "20"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(errors.contains("the connection ended"), "{errors}");
+
+    let fake = FakeServer::start("secret").unwrap();
+    let start = Instant::now();
+    let child = brmble(&fake, "anna", &["--to", text(&to), "--seconds", "1"]);
+    finish({ child }.spawn().unwrap());
+    let took = start.elapsed();
+    assert!((1.0..5.0).contains(&took.as_secs_f64()), "{took:?}");
+}
