@@ -852,8 +852,8 @@ impl Shorten for Prepared<'_> {
         })
     }
 
-    fn is_playing(&self, silence: &Silence) -> bool {
-        silence.heard <= self.now()
+    fn is_playing(&self, silence: &Silence) -> Result<bool, Failure> {
+        Ok(silence.heard <= self.now())
     }
 }
 

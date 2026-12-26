@@ -8,7 +8,6 @@
 
 use std::slice;
 use std::sync::Arc;
-use std::thread;
 use std::time::Duration;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
@@ -33,15 +32,15 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{Error, Interface, PCWSTR};
 
+use super::silence::Prepared;
 use super::{Boost, Clock, failure, find, property};
-use crate::Time;
 use crate::audio_thread::{AudioThread, Life};
 use crate::backend::{
     Connect, Direction, Failure, OpenRequest, Periods, Processing, Running, StreamInfo,
 };
 use crate::capture::CaptureIn;
 use crate::playback::{Call, PlaybackOut, Playing};
-use crate::prepare::{Shorten, shorten};
+use crate::prepare::shorten;
 use crate::sample::{Layout, SampleFormat};
 use crate::wake::Wake;
 
@@ -55,7 +54,7 @@ const OPENING: Duration = Duration::from_secs(10);
 const TIMER_LATE: Duration = Duration::from_micros(500);
 
 /// An event or a timer of Windows that starts unset and resets itself.
-struct Event(HANDLE);
+pub(super) struct Event(pub(super) HANDLE);
 
 // SAFETY: a handle is a number for the whole process, and every thread may use it.
 unsafe impl Send for Event {}
@@ -63,7 +62,7 @@ unsafe impl Send for Event {}
 unsafe impl Sync for Event {}
 
 impl Event {
-    fn new() -> Result<Self, Failure> {
+    pub(super) fn new() -> Result<Self, Failure> {
         // SAFETY: a plain call without attributes or name.
         let handle = unsafe { CreateEventW(None, false, false, PCWSTR::null()) };
         handle.map(Self).map_err(failure)
@@ -200,7 +199,7 @@ fn activate(
 }
 
 /// The period that Windows uses at this moment, in frames.
-fn current_period(client: &IAudioClient3) -> Result<u32, Failure> {
+pub(super) fn current_period(client: &IAudioClient3) -> Result<u32, Failure> {
     let (mut format, mut period) = (std::ptr::null_mut(), 0);
     // SAFETY: a plain call with pointers to locals. The format is ours to free.
     unsafe {
@@ -261,14 +260,14 @@ impl Format {
 
 /// A client that knows its device but is not initialised. After an error in one of the `start`
 /// functions WASAPI wants a new one.
-struct Fresh {
-    client: IAudioClient,
+pub(super) struct Fresh {
+    pub(super) client: IAudioClient,
     format: Format,
-    info: StreamInfo,
+    pub(super) info: StreamInfo,
 }
 
 impl Fresh {
-    fn new(
+    pub(super) fn new(
         device: &IMMDevice,
         request: &OpenRequest,
         direction: Direction,
@@ -305,7 +304,7 @@ impl Fresh {
     }
 
     /// The period below the default that the device has and `request` wants, if there is one.
-    fn short(&mut self, request: &OpenRequest) -> Result<Option<Short>, Failure> {
+    pub(super) fn short(&mut self, request: &OpenRequest) -> Result<Option<Short>, Failure> {
         let Ok(client) = self.client.cast::<IAudioClient3>() else {
             return Ok(None);
         };
@@ -336,7 +335,7 @@ impl Fresh {
     }
 
     /// Initialises the client with that period. Returns whether there was one.
-    fn start_short(&mut self, short: &Option<Short>) -> Result<bool, Failure> {
+    pub(super) fn start_short(&mut self, short: &Option<Short>) -> Result<bool, Failure> {
         match short {
             Some(short) => self.start_with(&short.client, short.period).map(|()| true),
             None => Ok(false),
@@ -385,87 +384,9 @@ impl Fresh {
 }
 
 /// The same client as in [`Fresh`], by the interface that can ask for a period.
-struct Short {
+pub(super) struct Short {
     client: IAudioClient3,
     period: u32,
-}
-
-/// A loudspeaker that is about to be opened. `client` is not initialised yet, so it can only ask.
-struct Prepared<'a> {
-    device: &'a IMMDevice,
-    request: &'a OpenRequest,
-    client: &'a IAudioClient3,
-    clock: Clock,
-}
-
-/// A stream that plays nothing. It runs without an owner, but only within
-/// [`LIMIT`](crate::prepare::LIMIT), and it has no sound.
-struct Silence {
-    client: IAudioClient,
-    place: IAudioClock,
-    /// Windows wants one. Nobody waits for it.
-    _event: Event,
-}
-
-impl Drop for Silence {
-    fn drop(&mut self) {
-        // SAFETY: a plain call.
-        let _ = unsafe { self.client.Stop() };
-    }
-}
-
-impl Shorten for Prepared<'_> {
-    type Silence = Silence;
-
-    fn now(&self) -> Time {
-        self.clock.now()
-    }
-
-    fn pause(&self, duration: Duration) {
-        thread::sleep(duration);
-    }
-
-    fn period(&self) -> Option<u32> {
-        current_period(self.client).ok()
-    }
-
-    fn play_nothing(&self) -> Result<Silence, Failure> {
-        let mut fresh = Fresh::new(self.device, self.request, Direction::Playback)?;
-        let short = fresh.short(self.request)?;
-        if !fresh.start_short(&short)? {
-            return Err(Failure::Unsupported);
-        }
-        let client = fresh.client;
-        if !self.request.duck_others {
-            keep_others(&client);
-        }
-        let event = Event::new()?;
-        // SAFETY: plain calls on an initialised client. The buffer is empty and holds more than one
-        // period, and the flag says that its content does not matter. `Silence` keeps the event for
-        // as long as the client.
-        unsafe {
-            client.SetEventHandle(event.0).map_err(failure)?;
-            let place: IAudioClock = client.GetService().map_err(failure)?;
-            let device: IAudioRenderClient = client.GetService().map_err(failure)?;
-            device.GetBuffer(fresh.info.period).map_err(failure)?;
-            device
-                .ReleaseBuffer(fresh.info.period, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)
-                .map_err(failure)?;
-            client.Start().map_err(failure)?;
-            Ok(Silence {
-                client,
-                place,
-                _event: event,
-            })
-        }
-    }
-
-    fn is_playing(&self, silence: &Silence) -> bool {
-        let mut position = 0;
-        // SAFETY: a plain call with a pointer to a local.
-        let known = unsafe { silence.place.GetPosition(&mut position, None) };
-        known.is_ok() && position > 0
-    }
 }
 
 /// A client that is initialised but silent. Dropping it stops the sound.
@@ -491,11 +412,11 @@ impl Client {
         }
         let mut fresh = Fresh::new(&device, request, direction)?;
         let short = fresh.short(request);
-        // Until the real client is initialised. Then that one keeps the period.
+        // Until the real client is initialised. Then that one keeps the period. If that hangs, the
+        // silent stream ends by itself.
         let _silence = match &short {
             Ok(Some(Short { client, period })) if direction == Direction::Playback => shorten(
                 &Prepared {
-                    device: &device,
                     request,
                     client,
                     clock,
@@ -621,7 +542,7 @@ fn keep_level(device: &IMMDevice) {
 
 /// Asks Windows not to turn others down because of this stream. Only newer versions know this, so the
 /// category says the same.
-fn keep_others(client: &IAudioClient) {
+pub(super) fn keep_others(client: &IAudioClient) {
     // SAFETY: plain calls on an initialised client.
     let _ = unsafe {
         client

@@ -3,10 +3,10 @@
 Microphone and loudspeaker for the engine: one interface, a backend for each platform, and an imagined computer for
 tests. Part of milestone 4 in [docs/PLAN.md](../../docs/PLAN.md).
 
-**Status: the Windows backend has run on one PC, with one USB playback device and one USB microphone.** One part has
-not: the stream that goes first for a [low delay after a normal start](#where-the-delay-is). Everything above the
-backend is tested on the imagined computer. Numbers below are marked *read* (documentation or source), *inferred*
-(follows from the design) or *measured*.
+**Status: the Windows backend has run on one PC, with one USB playback device and one USB microphone.** One small
+change came after the last run, see [below](#where-the-delay-is). Everything above the backend is tested on the
+imagined computer. Numbers below are marked *read* (documentation or source), *inferred* (follows from the design) or
+*measured*.
 
 | Platform | Backend |
 |---|---|
@@ -75,18 +75,23 @@ engine that is busy for 1 ms each round (*measured*, 2026-12-26, runs of 8 to 62
 | Version | Start with the engine at 480 frames: a normal start | Start at 336: right after another stream |
 |---|---|---|
 | With a round of 7 ms in the ring, before | 35.94, 35.95 and 35.95 ms, each with 7 ms of silence at the start. Earlier 21.95 and 21.83 ms without | 20.90, 20.92 and 20.93 ms |
-| Straight into the buffer of the device, and the later call | 20.20, 20.18 and 20.18 ms | 12.09, 12.16, 12.14 and 12.13 ms |
-| The same, after a stream that plays nothing: **now** | *not measured*, about 12 ms expected | *not measured*, about 12 ms expected |
+| Straight into the buffer of the device, and the later call | 20.20, 20.18, 20.18, 20.16 and 20.13 ms | 12.09, 12.16, 12.14 and 12.13 ms |
+| The same, after a stream that plays nothing: **now** | 12.17, 12.12, 12.12 and 12.11 ms | 12.16 and 12.12 ms |
 
 Both after a start at 336, sound straight into the buffer and the later call save 8.8 ms.
 
-**The state at the start costs 8 ms.** When no program asks for less, the engine of Windows works with 480 frames. A
-stream that asks for 336 changes that, and about 10 s after its end the engine goes back. A stream that starts before
-the change is heard 8.0 ms later for as long as it runs (*measured*, 3 of 3 starts, and none of 4 at 336). That is not
-in our buffers: every call gave one whole round to an empty buffer. By its position Windows holds more. Whether the
-sound is really heard later or the position is wrong can only be told by a measurement of the sound itself.
+**The state at the start would cost 8 ms.** When no program asks for less, the engine of Windows works with 480 frames,
+so that is a normal start. A stream that asks for 336 changes it, and about 10 s after its end the engine goes back. A
+stream that starts before the change is heard 8.0 ms later for as long as it runs (*measured*, 5 of 5 starts, and none
+of 4 at 336). That is not in our buffers: every call gave one whole round to an empty buffer. By its position Windows
+holds more. Whether the sound is really heard later or the position is wrong can only be told by a measurement of the
+sound itself.
 
 So [a stream that plays nothing goes first](#choices-for-windows), and the real one starts when the period has changed.
+A normal start then has the delay of a second one: 12.1 ms instead of 20.2 (*measured*, 4 of 4 starts, with a game and
+a voice client running). From the moment that the caller asks until the stream runs takes 81 to 92 ms instead of 59 to
+67, and 21 to 26 ms at 336. In those runs the silent stream was on the audio thread. It has a thread of its own since
+then, and that is *not measured* yet.
 
 - *Inferred*: in the runs with 35.9 ms Windows took one round more during the change. The ring had only one, so 7 ms of
   silence came in between, and both stayed as delay: 20.9 + 8 + 7 = 35.9. Without the ring there was no shortage.
@@ -113,8 +118,8 @@ here that is at most one period plus one of the microphone. The test
 **When a computer is too slow for this**, the delay grows step by step, and only there:
 
 1. The first time that the device runs out of sound, the playout thread is called at once again, if it was called later.
-2. Each time after that, one period more is kept ready. What does not fit in the buffer of the device waits in the
-   ring, up to 20 ms.
+2. Each time after that, one period more is kept ready. A long silence is one time. What does not fit in the buffer of
+   the device waits in the ring, up to 20 ms.
 3. If the audio thread itself was too late three times within 10 s, the driver opens the device with twice the period,
    up to the default.
 
@@ -227,11 +232,14 @@ Windows does not convert.
 
 **A stream that plays nothing goes first**, if the device works with a longer period than we want. It asks for the same
 period and gets one round of silence. When Windows reports the short period and the position of that stream moves, the
-real stream is opened, and the silent one ends just before the real one starts. This happens at every opening of a
-loudspeaker, so also after a change of device or format. The start waits 90 ms at most, and then goes on as it would
-without this. If another program holds a period that is short enough, there is nothing to wait for. On the imagined
-computer a normal start then has the delay of a second one. On a real device this is *not measured*. The code is in
-`src/prepare.rs`. The microphone does not do this: whether it has the same effect was not looked at.
+real stream is opened. This happens at every opening of a loudspeaker, so also after a change of device or format. If
+another program holds a period that is short enough, there is nothing to wait for. The code is in `src/prepare.rs` and
+`src/wasapi/silence.rs`. The microphone does not do this: whether it has the same effect was not looked at.
+
+The start waits 90 ms at most for this, also when Windows hangs while it opens the silent stream. Then it goes on as it
+would without. The time that Windows needs for the real stream comes on top, as always. The silent stream has a thread
+of its own, which ends it when the real one is ready, or after 1 s. So the short period does not stay for all programs
+when the real stream hangs. Only if Windows hangs in the silent stream itself, nobody can end that.
 
 Every start with a short period changes the period for all programs on that device, with or without the silent stream.
 Microsoft documents that change and the way back (*read*), but not whether other programs can be heard to stop for a

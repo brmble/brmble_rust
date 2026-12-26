@@ -587,6 +587,91 @@ fn a_device_that_changes_back_at_once_has_no_time_to() {
     assert_eq!(found[0], found[1]);
 }
 
+/// Runs until the playout thread has delivered once more, and then makes its next call this late.
+fn next_call_is_late(rig: &mut Rig, late: Duration) {
+    let fills = |rig: &Rig| match &rig.engine {
+        Engine::Writer { fills, .. } => fills.len(),
+        Engine::Reader(..) => unreachable!(),
+    };
+    for late in [Duration::ZERO, late] {
+        let before = fills(rig);
+        rig.engine_late = late;
+        while fills(rig) == before {
+            rig.run_for(Duration::from_micros(50));
+        }
+    }
+    rig.engine_late = Duration::ZERO;
+}
+
+fn last_delay(rig: &Rig) -> Duration {
+    match &rig.engine {
+        Engine::Writer { delays, .. } => delays[delays.len() - 1],
+        Engine::Reader(..) => unreachable!(),
+    }
+}
+
+/// The silence before the first sound is no fault, but it may not hide one that follows.
+#[test]
+fn a_shortage_right_after_the_first_sound_is_counted_and_repaired() {
+    for begin in 0..80 {
+        for more in 0..3 {
+            let fake = Fake::new(begin);
+            let mut spec = Spec::default();
+            spec.periods.shortest = 336;
+            let device = speaker(&fake, spec);
+            let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+            rig.engine_due = Some(fake.now() + Duration::from_micros(30_000 + begin * 350));
+            for _ in 0..more {
+                next_call_is_late(&mut rig, Duration::ZERO);
+            }
+            next_call_is_late(&mut rig, ms(12));
+            rig.run_for(ms(500));
+            let stats = rig.stream.stats();
+            assert_eq!(
+                (stats.underruns, stats.late),
+                (1, 0),
+                "{begin} {more}: {stats:?}"
+            );
+            // The playout thread is called at once from now on, so there is a whole round.
+            let delay = last_delay(&rig);
+            assert!(
+                delay > Duration::from_micros(7_900),
+                "{begin} {more}: {delay:?}"
+            );
+            let played = rig.finish(&device).remove(0);
+            assert_eq!(check(&played).0, stats.missed, "{begin} {more}");
+        }
+    }
+}
+
+/// However long it takes, it is one fault, and the delay grows by one step for it.
+#[test]
+fn one_long_shortage_counts_once() {
+    for late in [20, 50, 100, 1_000].map(ms) {
+        let fake = Fake::new(1);
+        let mut spec = Spec::default();
+        spec.periods.shortest = 336;
+        let device = speaker(&fake, spec);
+        let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+        rig.run_for(ms(500));
+        for count in 1..=2 {
+            next_call_is_late(&mut rig, late);
+            rig.run_for(ms(500));
+            let stats = rig.stream.stats();
+            assert_eq!(
+                (stats.underruns, stats.late),
+                (count, 0),
+                "{late:?}: {stats:?}"
+            );
+            // First the time that was left over, then one period more.
+            assert_eq!(rig.writer().level(), 336 * count as usize, "{late:?}");
+        }
+        let stats = rig.stream.stats();
+        let played = rig.finish(&device).remove(0);
+        assert_eq!(check(&played).0, stats.missed);
+    }
+}
+
 /// Without an end to the waiting there would be no sound. With it there is sound, but later.
 #[test]
 fn a_device_that_does_not_change_in_time_plays_anyway() {

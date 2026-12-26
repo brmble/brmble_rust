@@ -113,6 +113,8 @@ struct Lack {
     silence: usize,
     /// The device took everything that was there.
     drained: bool,
+    /// There was nothing to take.
+    nothing: bool,
     /// That was less than a period of ours, and the device may have wanted more than in the rounds
     /// before.
     unsure: bool,
@@ -169,6 +171,7 @@ impl Taken {
                 0
             },
             drained,
+            nothing: took == 0,
             unsure: drained && seen < self.period && round < self.period,
         }
     }
@@ -188,11 +191,14 @@ struct Starvation {
     /// Frames that the device was behind until now, for reasons that are no silence.
     behind: f64,
     /// Rounds since the buffer was drained, since a round of unknown length, since the position
-    /// showed silence, and since any silence.
+    /// showed silence, since any silence, and since a new one.
     empty: u32,
     unsure: u32,
     rest: u32,
-    found: u32,
+    silent: u32,
+    new: u32,
+    /// The device has played something since the last silence.
+    played: bool,
 }
 
 impl Starvation {
@@ -212,15 +218,25 @@ impl Starvation {
             empty: u32::MAX,
             unsure: u32::MAX,
             rest: u32::MAX,
-            found: u32::MAX,
+            silent: u32::MAX,
+            new: u32::MAX,
+            played: true,
         }
+    }
+
+    /// The first sound that matters was written. Silence from before it does not count, but the
+    /// position may still show a rest of that.
+    fn begin(&mut self) {
+        self.new = u32::MAX;
+        self.played = false;
     }
 
     /// Notes that the device was `at` this place, and what its buffer told. `told` says that the
     /// device gave that place. Less than `least` frames is an error of the time stamps or a step,
     /// unless there is a reason to look closer.
     ///
-    /// Returns the frames of silence, and whether they are the first after a time without.
+    /// Returns the frames of silence, and whether it is a new one: after sound, and not so soon after
+    /// the last new one that it has the same reason.
     fn note(&mut self, at: Playing, told: bool, lack: Lack, least: usize) -> Option<(u64, bool)> {
         let count = |rounds: &mut u32, now: bool| {
             *rounds = if now { 0 } else { rounds.saturating_add(1) };
@@ -228,8 +244,12 @@ impl Starvation {
         count(&mut self.empty, lack.drained);
         count(&mut self.unsure, lack.unsure);
         count(&mut self.rest, false);
-        self.found = self.found.saturating_add(1);
-        let new = self.found > Self::ROUNDS;
+        count(&mut self.silent, false);
+        count(&mut self.new, false);
+        self.played |= !lack.nothing;
+        // What only the position shows can be the rest of the last one.
+        let rest = lack.silence == 0 && self.silent <= Self::ROUNDS;
+        let new = self.played && self.new > Self::ROUNDS && !rest;
         let mut frames = lack.silence as f64;
 
         let since = at.time.saturating_sub(self.last).as_secs_f64();
@@ -264,8 +284,10 @@ impl Starvation {
             self.rest = 0;
         }
         if frames > 0.0 {
+            self.silent = 0;
+            self.played = false;
             if new {
-                self.found = 0;
+                self.new = 0;
             }
             return Some((frames as u64, new));
         }
@@ -546,7 +568,10 @@ impl PlaybackOut {
             chunk.commit_all();
         }
         self.taken += found as u64;
-        self.begun |= found > 0;
+        if found > 0 && !self.begun {
+            self.begun = true;
+            self.starvation.begin();
+        }
         self.written += frames as u64;
         self.standing = queued + frames;
         self.refilled = if queued == 0 { frames } else { 0 };
@@ -988,6 +1013,7 @@ mod tests {
 
     /// The buffer was drained, but by a whole round.
     const EMPTY: Lack = Lack {
+        nothing: false,
         silence: 0,
         drained: true,
         unsure: false,

@@ -17,9 +17,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use brmble_device::{
-    Backend, CaptureReader, ClockRate, Connection, DeviceInfo, Direction, Period, PlaybackWriter,
-    Processing, Role, Selection, Stats, Status, Stream, StreamConfig, capture, playback,
-    raise_priority, system,
+    Backend, CaptureReader, ClockRate, Connection, DeviceInfo, Direction, Event, Period,
+    PlaybackWriter, Processing, Role, Selection, Stats, Status, Stream, StreamConfig, capture,
+    playback, raise_priority, system,
 };
 
 const HELP: &str = "\
@@ -333,21 +333,31 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut parts = Vec::new();
     for device in chosen {
         if device.direction == Direction::Capture {
+            let asked = Instant::now();
             let (driver, reader) = capture(backend.clone(), config(device), move |event| {
                 println!(
                     "{:8.3} s capture   {event:?}",
                     begin.elapsed().as_secs_f64()
                 );
+                if matches!(event, Event::Started(_)) {
+                    let took = in_ms(asked.elapsed());
+                    println!("           capture   runs {took:.1} ms after it was asked for");
+                }
             });
             let (stream, backend, stop) = (driver.spawn()?, backend.clone(), stop.clone());
             let thread = thread::spawn(move || listen(reader, &*backend, &stop));
             parts.push(("capture", stream, thread));
         } else {
+            let asked = Instant::now();
             let (driver, writer) = playback(backend.clone(), config(device), move |event| {
                 println!(
                     "{:8.3} s playback  {event:?}",
                     begin.elapsed().as_secs_f64()
                 );
+                if matches!(event, Event::Started(_)) {
+                    let took = in_ms(asked.elapsed());
+                    println!("           playback  runs {took:.1} ms after it was asked for");
+                }
             });
             let (stream, backend, stop) = (driver.spawn()?, backend.clone(), stop.clone());
             let (tone, work) = (options.tone, options.work);
