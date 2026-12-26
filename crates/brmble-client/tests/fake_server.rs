@@ -164,13 +164,13 @@ fn item_07_survives_a_new_udp_port() {
 #[test]
 fn item_08_datagrams_from_other_addresses_are_ignored() {
     let (fake, server) = start();
-    let mut anna = TestUser::online(&server, "anna");
-    let mut ben = TestUser::online(&server, "ben");
+    let mut users = ["anna", "ben"].map(|name| TestUser::online(&server, name));
+    warm_up(&mut users, Route::Udp);
+    let [anna, ben] = &mut users;
     let (us, speaker) = (
         fake.session_of("anna").unwrap(),
         fake.session_of("ben").unwrap(),
     );
-    anna.sees("ben", |_| true);
     let address = fake.udp_address_of(us).unwrap();
 
     let stranger = UdpSocket::bind("127.0.0.1:0").unwrap();

@@ -137,17 +137,14 @@ impl TestUser {
         }
     }
 
-    /// Waits until voice of this user takes this route, in both directions.
+    /// Waits until our own voice takes this route. The other direction can take longer, see
+    /// [`warm_up`].
     pub fn wait_for_voice(&mut self, route: Route) {
         let deadline = Instant::now() + SOON;
         loop {
             self.catch_up();
             let now = self.client.snapshot();
             if now.voice_blocked.is_none() && now.statistics.route == route {
-                // The server may need a moment more. It answers over UDP only after a datagram that we
-                // sent just now. And it divides what it got by the age of the connection
-                // (`BandwidthRecord::addFrame`), so it refuses a packet in the first milliseconds.
-                thread::sleep(Duration::from_millis(100));
                 return;
             }
             assert!(
@@ -221,6 +218,14 @@ impl TestUser {
         while self.receiver.recv().is_some() {}
     }
 
+    /// Waits until speech of `name` comes over UDP. The first packets can still take the tunnel.
+    pub fn hears_over_udp(&mut self, name: &str) {
+        let deadline = Instant::now() + SOON;
+        while self.hears(name).route != Route::Udp {
+            assert!(Instant::now() < deadline, "{name} stays in the tunnel");
+        }
+    }
+
     /// Waits for speech of `name`, and checks that it is intact.
     pub fn hears(&mut self, name: &str) -> VoicePacket {
         let deadline = Instant::now() + SOON;
@@ -238,6 +243,37 @@ impl TestUser {
             thread::sleep(Duration::from_millis(1));
         }
     }
+}
+
+/// Both talk until each hears the other over `route`. After that no packet may be lost or go astray.
+///
+/// Right after a login two things in the server can prevent that:
+/// - It divides what it got by the age of the connection (`BandwidthRecord::addFrame`), so it refuses
+///   a packet in the first milliseconds.
+/// - It handles TCP and UDP apart from each other. When a ping of ours through the tunnel comes after
+///   our first datagram, it uses the tunnel until the client corrects it.
+pub fn warm_up(users: &mut [TestUser; 2], route: Route) {
+    let [a, b] = &mut *users;
+    a.sees(&b.name, |_| true);
+    b.sees(&a.name, |_| true);
+
+    let deadline = Instant::now() + SOON;
+    let mut heard = [None; 2];
+    for round in 0.. {
+        for (user, heard) in users.iter_mut().zip(&mut heard) {
+            user.say(2 * round, false);
+            while let Some(packet) = user.receiver.recv() {
+                *heard = Some(packet.route);
+            }
+        }
+        if round >= 10 && heard == [Some(route); 2] {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{heard:?} instead of {route:?}");
+        thread::sleep(PACKET);
+    }
+    thread::sleep(Duration::from_millis(300));
+    users.iter_mut().for_each(TestUser::forget_voice);
 }
 
 /// Bytes that tell who said it and when. The first one makes it 20 ms of Opus.
@@ -287,9 +323,7 @@ pub fn voice_both_ways(server: &Server, route: Route, names: [&str; 2]) {
         user.wait_for_voice(route);
         user
     });
-    let [a, b] = &mut users;
-    a.sees(&b.name, |_| true);
-    b.sees(&a.name, |_| true);
+    warm_up(&mut users, route);
 
     let start = Instant::now();
     let mut sent = [vec![], vec![]];
@@ -361,7 +395,7 @@ pub fn survives_a_new_udp_port(server: &Server) {
     let mut ben = TestUser::online(server, "ben");
     let talkers = (anna.talk(), ben.talk());
     ben.hears("anna");
-    assert_eq!(anna.hears("ben").route, Route::Udp);
+    anna.hears_over_udp("ben");
 
     let changed = Instant::now();
     relay.change_udp_ports();
@@ -385,7 +419,7 @@ pub fn survives_a_new_udp_port(server: &Server) {
     while Instant::now() < heard {
         anna.hears("ben");
     }
-    assert_eq!(anna.hears("ben").route, Route::Udp);
+    anna.hears_over_udp("ben");
     anna.stop(talkers.0);
     ben.stop(talkers.1);
 
