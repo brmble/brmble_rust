@@ -112,8 +112,10 @@ A packet is made in the call that brings its last sample. Nothing waits for a cl
 | | Starts | Ends |
 |---|---|---|
 | `Continuous` | At once | Only by `mute` |
-| `PushToTalk` | 20 ms before the key was pressed | At the release. Who still speaks then has until the end of the word, at most 200 ms |
-| `VoiceActivation` | At the first sound of the word, up to 100 ms before it was recognised | 300 ms after the last speech |
+| `PushToTalk` | 20 ms before the key was pressed [proposal] | At the release. Who still speaks then has until the end of the word, at most 200 ms [proposal] |
+| `VoiceActivation` | At the first sound of the word, up to 100 ms before it was recognised | 300 ms after the last speech [proposal] |
+
+The values marked as a proposal are for the owner to decide, see questions 7 and 8 in [PLAN.md](../../docs/PLAN.md#open-questions-for-the-owner).
 
 `mute` is for everything that keeps the user from being heard: also deafen, suppression by the server and no connection. It takes effect in the call: one packet that fades out ends the utterance, and nothing that is recorded later leaves. After `unmute(now)` only sound from `now` on is used.
 

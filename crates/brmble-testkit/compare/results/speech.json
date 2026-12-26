@@ -1,0 +1,990 @@
+{
+ "corpus": "VCTK 0.92, CC BY 4.0",
+ "split": "evaluation",
+ "seed": 0,
+ "seconds": 720.0,
+ "gap_s": 0.8,
+ "hashes": "SHA-256 of the samples as 32-bit floats, little endian, 48 kHz",
+ "sha256": "8cdc5bbbfd311f07161c2ea1486c60d2b5c0e2226eaffc3096b943569c147316",
+ "clips": [
+  {
+   "start_s": 0.8,
+   "end_s": 8.292270833333333,
+   "speaker": "p302",
+   "sentences": [
+    "p302_046_mic2.flac",
+    "p302_259_mic2.flac"
+   ],
+   "sha256": "862fa4e342444e2a41e80bd2f0f82132dc589b1a05a1ed7130b84544c42a0ed1"
+  },
+  {
+   "start_s": 9.092270833333334,
+   "end_s": 14.771875,
+   "speaker": "p263",
+   "sentences": [
+    "p263_143_mic2.flac",
+    "p263_380_mic2.flac"
+   ],
+   "sha256": "338b7b9026721566843a2b625c66ba6a6223ae986d0567f4de035139747068d8"
+  },
+  {
+   "start_s": 15.571875,
+   "end_s": 20.739145833333332,
+   "speaker": "p236",
+   "sentences": [
+    "p236_321_mic2.flac",
+    "p236_448_mic2.flac"
+   ],
+   "sha256": "dfabbe5918a7ca5e63d4a6d5283df911ffad00335d9ec8f736732d2a797b59f0"
+  },
+  {
+   "start_s": 21.539145833333333,
+   "end_s": 30.187125,
+   "speaker": "p249",
+   "sentences": [
+    "p249_295_mic2.flac",
+    "p249_090_mic2.flac"
+   ],
+   "sha256": "076c6cd5106593f8aff6b52097eff90e302d3c3e8540047377df483e27dd900e"
+  },
+  {
+   "start_s": 30.987125,
+   "end_s": 36.766083333333334,
+   "speaker": "p232",
+   "sentences": [
+    "p232_311_mic2.flac",
+    "p232_185_mic2.flac"
+   ],
+   "sha256": "ff0d6175d216093be16fb4fb2157c7bb9d9ed1ccdb5c42d4c9f03b7dfa857100"
+  },
+  {
+   "start_s": 37.56608333333333,
+   "end_s": 43.09385416666667,
+   "speaker": "p260",
+   "sentences": [
+    "p260_296_mic2.flac",
+    "p260_094_mic2.flac"
+   ],
+   "sha256": "c8a24afb9f420c45c2f90292a543537053f6e2bca62d6398b04590d1a98ddd3a"
+  },
+  {
+   "start_s": 43.893854166666664,
+   "end_s": 51.89333333333333,
+   "speaker": "p269",
+   "sentences": [
+    "p269_228_mic2.flac",
+    "p269_384_mic2.flac"
+   ],
+   "sha256": "ffa077c4443abc295da116e74ee71163b7a7c64e3971e7fb09757eddc3be79c5"
+  },
+  {
+   "start_s": 52.693333333333335,
+   "end_s": 59.0560625,
+   "speaker": "p251",
+   "sentences": [
+    "p251_096_mic2.flac",
+    "p251_356_mic2.flac"
+   ],
+   "sha256": "d56181a4ea5dc1b2781947da1ad47fb807be74703116a3f6e4f0552b280fdcd6"
+  },
+  {
+   "start_s": 59.8560625,
+   "end_s": 66.0829375,
+   "speaker": "p351",
+   "sentences": [
+    "p351_384_mic2.flac",
+    "p351_296_mic2.flac"
+   ],
+   "sha256": "84d797de16f82788b2915c6d66fc0d040972205e80470253f7b2a25388a7b1f3"
+  },
+  {
+   "start_s": 66.8829375,
+   "end_s": 73.24758333333334,
+   "speaker": "p264",
+   "sentences": [
+    "p264_205_mic2.flac",
+    "p264_297_mic2.flac"
+   ],
+   "sha256": "bc6d069dc8b475461b94ccc1da494defc9b5dce41960edc4e6151bc643d98bea"
+  },
+  {
+   "start_s": 74.04758333333334,
+   "end_s": 81.6961875,
+   "speaker": "p305",
+   "sentences": [
+    "p305_325_mic2.flac",
+    "p305_239_mic2.flac"
+   ],
+   "sha256": "4925609ff1d918615ee1d6866fd418c7f46185ec6bca19327ba9c9b325033cb2"
+  },
+  {
+   "start_s": 82.4961875,
+   "end_s": 87.70972916666666,
+   "speaker": "p285",
+   "sentences": [
+    "p285_308_mic2.flac",
+    "p285_220_mic2.flac"
+   ],
+   "sha256": "c9eccbf30bde80593cd353b0d2fb54d5bd7d3cc9f931b81271f370dd82cba941"
+  },
+  {
+   "start_s": 88.50972916666667,
+   "end_s": 95.93135416666667,
+   "speaker": "p297",
+   "sentences": [
+    "p297_046_mic2.flac",
+    "p297_296_mic2.flac"
+   ],
+   "sha256": "bac500714d2504ff07c119f94e36081dd6da58911328944222ae153cc0e62334"
+  },
+  {
+   "start_s": 96.73135416666666,
+   "end_s": 103.31002083333334,
+   "speaker": "p304",
+   "sentences": [
+    "p304_060_mic2.flac",
+    "p304_255_mic2.flac"
+   ],
+   "sha256": "db10fe766638b08859483f69e0b9f454682ebf3aef5dafd63b6e5b6b59cdb1d4"
+  },
+  {
+   "start_s": 104.11002083333334,
+   "end_s": 111.2304375,
+   "speaker": "p298",
+   "sentences": [
+    "p298_363_mic2.flac",
+    "p298_038_mic2.flac"
+   ],
+   "sha256": "89adf8803eba1d9e5966fa4a603f0b2ecde4e715816c7526dbb7fba2f8c2fc5f"
+  },
+  {
+   "start_s": 112.0304375,
+   "end_s": 118.83104166666666,
+   "speaker": "p231",
+   "sentences": [
+    "p231_082_mic2.flac",
+    "p231_376_mic2.flac",
+    "p231_365_mic2.flac"
+   ],
+   "sha256": "73f02f21f2c15575b6e7ed18d79ed27fd209648537191cf63925790528a9ae2c"
+  },
+  {
+   "start_s": 119.63104166666666,
+   "end_s": 126.801625,
+   "speaker": "p287",
+   "sentences": [
+    "p287_233_mic2.flac",
+    "p287_306_mic2.flac"
+   ],
+   "sha256": "e49b339ac80da8bac3ae546ed90197caeafb4560c4dab1782cf8799066d0024e"
+  },
+  {
+   "start_s": 127.601625,
+   "end_s": 134.64608333333334,
+   "speaker": "p292",
+   "sentences": [
+    "p292_264_mic2.flac",
+    "p292_040_mic2.flac"
+   ],
+   "sha256": "4c896840e25efd3029711d1fc84fa82163e151c271425a947d6dd99111d9e8a7"
+  },
+  {
+   "start_s": 135.44608333333332,
+   "end_s": 142.72366666666667,
+   "speaker": "p282",
+   "sentences": [
+    "p282_071_mic2.flac",
+    "p282_237_mic2.flac"
+   ],
+   "sha256": "b250f904d1e2682914fc5839bb96d5711c142a80a6e2c0d7425541340cf0ca9a"
+  },
+  {
+   "start_s": 143.52366666666666,
+   "end_s": 151.12972916666666,
+   "speaker": "p270",
+   "sentences": [
+    "p270_442_mic2.flac",
+    "p270_312_mic2.flac",
+    "p270_311_mic2.flac"
+   ],
+   "sha256": "5402f1053ed33a45420a277c3f52929650737036f60810f3824d428f42a26d17"
+  },
+  {
+   "start_s": 151.92972916666668,
+   "end_s": 159.465,
+   "speaker": "p234",
+   "sentences": [
+    "p234_056_mic2.flac",
+    "p234_260_mic2.flac"
+   ],
+   "sha256": "fb69c558b6d7fca16e75afcea6e1dd0638a055feaa913117ad433df192357792"
+  },
+  {
+   "start_s": 160.265,
+   "end_s": 166.85033333333334,
+   "speaker": "p276",
+   "sentences": [
+    "p276_432_mic2.flac",
+    "p276_103_mic2.flac"
+   ],
+   "sha256": "1b6ecdcb3e8c0caa664ac947d6a497ec964351c5b388fc3b22d0bac519e4a89e"
+  },
+  {
+   "start_s": 167.65033333333332,
+   "end_s": 173.71835416666667,
+   "speaker": "p333",
+   "sentences": [
+    "p333_312_mic2.flac",
+    "p333_292_mic2.flac"
+   ],
+   "sha256": "27711a46afcd54269e403c6826b13801e82e08f6cb1cc5f08e5130e28f279582"
+  },
+  {
+   "start_s": 174.51835416666665,
+   "end_s": 180.92710416666668,
+   "speaker": "p284",
+   "sentences": [
+    "p284_365_mic2.flac",
+    "p284_154_mic2.flac"
+   ],
+   "sha256": "6dfe35fcdd3f645c146175787f61a3fbeb77e6200bdf3382b1c3870664e3cf1f"
+  },
+  {
+   "start_s": 181.72710416666666,
+   "end_s": 187.0571875,
+   "speaker": "p231",
+   "sentences": [
+    "p231_208_mic2.flac",
+    "p231_312_mic2.flac"
+   ],
+   "sha256": "bc5f44c7ce6459785bcf3ca9234f15864998b15a64ac301d7d38e9c1d55a6db4"
+  },
+  {
+   "start_s": 187.8571875,
+   "end_s": 194.04883333333333,
+   "speaker": "p263",
+   "sentences": [
+    "p263_346_mic2.flac",
+    "p263_423_mic2.flac"
+   ],
+   "sha256": "2388aa5a5859e3a752cad0a9c12812c26541dea0e2de1da2cef61e9231f69c57"
+  },
+  {
+   "start_s": 194.84883333333335,
+   "end_s": 202.75247916666666,
+   "speaker": "p333",
+   "sentences": [
+    "p333_388_mic2.flac",
+    "p333_151_mic2.flac"
+   ],
+   "sha256": "7c192c449046616719c7bbbb618f058ea933e6da118efab57846249e123187f9"
+  },
+  {
+   "start_s": 203.55247916666667,
+   "end_s": 209.81345833333333,
+   "speaker": "p249",
+   "sentences": [
+    "p249_219_mic2.flac",
+    "p249_133_mic2.flac"
+   ],
+   "sha256": "930d2b410695eadd2ceff2951cb0edb35c0dc9fbc6e1598f84787a5cf91ce7d6"
+  },
+  {
+   "start_s": 210.61345833333334,
+   "end_s": 217.49616666666665,
+   "speaker": "p282",
+   "sentences": [
+    "p282_082_mic2.flac",
+    "p282_108_mic2.flac"
+   ],
+   "sha256": "1b30f0e78f6cfb438cf481b2121d46aaba000e29fe1dcb02ba09831fff608520"
+  },
+  {
+   "start_s": 218.29616666666666,
+   "end_s": 225.80760416666666,
+   "speaker": "p264",
+   "sentences": [
+    "p264_463_mic2.flac",
+    "p264_208_mic2.flac"
+   ],
+   "sha256": "7e7532fd33e3978de0ebe691b35cb3c5f401636e18b27981ccc2e703f8ca7ab9"
+  },
+  {
+   "start_s": 226.60760416666668,
+   "end_s": 232.822375,
+   "speaker": "p284",
+   "sentences": [
+    "p284_116_mic2.flac",
+    "p284_140_mic2.flac"
+   ],
+   "sha256": "3451172f469a16288e61de9ac0230fae6d922bbc8f7ff13554fa8b52b011f4fb"
+  },
+  {
+   "start_s": 233.622375,
+   "end_s": 238.53422916666668,
+   "speaker": "p234",
+   "sentences": [
+    "p234_033_mic2.flac",
+    "p234_359_mic2.flac"
+   ],
+   "sha256": "03b2da7951cc1e4cbc632e3ffaf6854d1158b72347fcac425579cdf662bb08a8"
+  },
+  {
+   "start_s": 239.33422916666666,
+   "end_s": 244.23247916666668,
+   "speaker": "p269",
+   "sentences": [
+    "p269_322_mic2.flac",
+    "p269_331_mic2.flac"
+   ],
+   "sha256": "3907286d8b689811d07ae163406c09833233ab7874f74986b47756f5e5c353e6"
+  },
+  {
+   "start_s": 245.03247916666666,
+   "end_s": 249.81272916666666,
+   "speaker": "p351",
+   "sentences": [
+    "p351_423_mic2.flac",
+    "p351_130_mic2.flac"
+   ],
+   "sha256": "48c3df80227d8556b69830dda98d3106e701859553abf292e31f6260c5577f9e"
+  },
+  {
+   "start_s": 250.61272916666667,
+   "end_s": 257.1443541666667,
+   "speaker": "p302",
+   "sentences": [
+    "p302_077_mic2.flac",
+    "p302_048_mic2.flac"
+   ],
+   "sha256": "ffba64511b0034c4a5edd12d81c1c02e2f90398d866570ce82f46cd1dac9219a"
+  },
+  {
+   "start_s": 257.94435416666664,
+   "end_s": 264.7741458333333,
+   "speaker": "p304",
+   "sentences": [
+    "p304_309_mic2.flac",
+    "p304_363_mic2.flac"
+   ],
+   "sha256": "936ea24212646a22f2e52663f50798716db64a327c4f753f1abf1f7b88d91673"
+  },
+  {
+   "start_s": 265.5741458333333,
+   "end_s": 271.63702083333334,
+   "speaker": "p305",
+   "sentences": [
+    "p305_257_mic2.flac",
+    "p305_116_mic2.flac"
+   ],
+   "sha256": "80660a8164d4d3c4e61285fa32d551579e140b851150a73ef2fd7d3373cfefcd"
+  },
+  {
+   "start_s": 272.43702083333335,
+   "end_s": 278.45964583333335,
+   "speaker": "p285",
+   "sentences": [
+    "p285_077_mic2.flac",
+    "p285_259_mic2.flac"
+   ],
+   "sha256": "a9cadf45e91d50c2f8dfc65ef2c70db0a05322962e850be954f72d9265e9088a"
+  },
+  {
+   "start_s": 279.2596458333333,
+   "end_s": 287.08204166666667,
+   "speaker": "p287",
+   "sentences": [
+    "p287_350_mic2.flac",
+    "p287_323_mic2.flac"
+   ],
+   "sha256": "0df21f36c7dd8e17485128db624b01246c93ac47f533d0dd79bfa35fc89cacb8"
+  },
+  {
+   "start_s": 287.8820416666667,
+   "end_s": 292.90622916666666,
+   "speaker": "p232",
+   "sentences": [
+    "p232_115_mic2.flac",
+    "p232_034_mic2.flac"
+   ],
+   "sha256": "b960548bb1ab8bdab375f8c8ce44b338bded6a5460d033a6dbbcf29db7a08a7d"
+  },
+  {
+   "start_s": 293.7062291666667,
+   "end_s": 299.15285416666666,
+   "speaker": "p251",
+   "sentences": [
+    "p251_075_mic2.flac",
+    "p251_227_mic2.flac"
+   ],
+   "sha256": "b5d04408d7d614d02b2e7f5002c7700ead4b748c9cc866b38f04981d3e6e827d"
+  },
+  {
+   "start_s": 299.95285416666667,
+   "end_s": 305.1176041666667,
+   "speaker": "p297",
+   "sentences": [
+    "p297_096_mic2.flac"
+   ],
+   "sha256": "dbe9f885a32e1a49a91990dfa98365fb8b4693dadd11e747266f73f4a973fee6"
+  },
+  {
+   "start_s": 305.91760416666665,
+   "end_s": 313.813375,
+   "speaker": "p270",
+   "sentences": [
+    "p270_334_mic2.flac",
+    "p270_296_mic2.flac"
+   ],
+   "sha256": "f095afc6625ebe6c73cfcc1a8affdf83466a047a95c91733b147ef16e3371752"
+  },
+  {
+   "start_s": 314.613375,
+   "end_s": 321.2228333333333,
+   "speaker": "p298",
+   "sentences": [
+    "p298_350_mic2.flac"
+   ],
+   "sha256": "8f36582b39e0e32e43db7982c2778f82245a6e5956e14ac92747122af8967125"
+  },
+  {
+   "start_s": 322.0228333333333,
+   "end_s": 327.74160416666666,
+   "speaker": "p260",
+   "sentences": [
+    "p260_236_mic2.flac",
+    "p260_344_mic2.flac"
+   ],
+   "sha256": "6cfec4455a2e0ba58063bc51d22c237e882fcc2cd5bf6f8363197b7cd4c05588"
+  },
+  {
+   "start_s": 328.5416041666667,
+   "end_s": 334.5709166666667,
+   "speaker": "p276",
+   "sentences": [
+    "p276_163_mic2.flac",
+    "p276_295_mic2.flac"
+   ],
+   "sha256": "983868a0d4ba149dec8db3cd6cb680f6db2a29cb18780dde7efdda0c30f8222f"
+  },
+  {
+   "start_s": 335.3709166666667,
+   "end_s": 340.15575,
+   "speaker": "p236",
+   "sentences": [
+    "p236_158_mic2.flac",
+    "p236_349_mic2.flac"
+   ],
+   "sha256": "9327f9f68b0916e138da6175a4458aeadbaea250075e60f2d62369586015eed9"
+  },
+  {
+   "start_s": 340.95575,
+   "end_s": 346.5009375,
+   "speaker": "p292",
+   "sentences": [
+    "p292_267_mic2.flac",
+    "p292_046_mic2.flac"
+   ],
+   "sha256": "97c9a18129df912822524a4577062c0536a8966e19d86b9521608b0d59122dfc"
+  },
+  {
+   "start_s": 347.3009375,
+   "end_s": 353.7946875,
+   "speaker": "p333",
+   "sentences": [
+    "p333_382_mic2.flac",
+    "p333_276_mic2.flac"
+   ],
+   "sha256": "a63658b484f1faf58d6b2d187d496c3199c8f6563b1e792b7682f446fa0ada4a"
+  },
+  {
+   "start_s": 354.5946875,
+   "end_s": 361.1278541666667,
+   "speaker": "p270",
+   "sentences": [
+    "p270_124_mic2.flac",
+    "p270_050_mic2.flac"
+   ],
+   "sha256": "fe48d5b539784e758f1db11b5fa9768d877465a83c9cce7bdfd52e207a32ad64"
+  },
+  {
+   "start_s": 361.9278541666667,
+   "end_s": 368.0205,
+   "speaker": "p284",
+   "sentences": [
+    "p284_280_mic2.flac",
+    "p284_101_mic2.flac"
+   ],
+   "sha256": "3a08858fda73a9ae22a36f8da679cfac06b35a1c23e8bcff85d227381328786f"
+  },
+  {
+   "start_s": 368.8205,
+   "end_s": 375.2683333333333,
+   "speaker": "p304",
+   "sentences": [
+    "p304_163_mic2.flac",
+    "p304_308_mic2.flac"
+   ],
+   "sha256": "23ed3883709f7ccf0e257e4fe8de6bec4e3b72e4b82d8a7fcabc26949e661335"
+  },
+  {
+   "start_s": 376.0683333333333,
+   "end_s": 382.8140833333333,
+   "speaker": "p260",
+   "sentences": [
+    "p260_283_mic2.flac",
+    "p260_241_mic2.flac"
+   ],
+   "sha256": "d275afee7da6e5d03ad025a156d7a1778f64e9448159e03f8c0db3a5a770b2b1"
+  },
+  {
+   "start_s": 383.6140833333333,
+   "end_s": 392.26925,
+   "speaker": "p234",
+   "sentences": [
+    "p234_261_mic2.flac",
+    "p234_314_mic2.flac"
+   ],
+   "sha256": "fdaf73abd86c128543590b470d4e11b119b8af2b48666a31268698f8f1cb06fe"
+  },
+  {
+   "start_s": 393.06925,
+   "end_s": 398.80797916666666,
+   "speaker": "p282",
+   "sentences": [
+    "p282_227_mic2.flac"
+   ],
+   "sha256": "a65fd54b81394e4c70f413c0c7339dcde4c77b92203a2355828a8eaea631af8c"
+  },
+  {
+   "start_s": 399.60797916666667,
+   "end_s": 406.924875,
+   "speaker": "p249",
+   "sentences": [
+    "p249_173_mic2.flac",
+    "p249_344_mic2.flac"
+   ],
+   "sha256": "f7716d60a3cd28004c3ad3571466e9ca3a678e638ed5f8713df80e894620870a"
+  },
+  {
+   "start_s": 407.724875,
+   "end_s": 412.94810416666667,
+   "speaker": "p351",
+   "sentences": [
+    "p351_354_mic2.flac",
+    "p351_109_mic2.flac"
+   ],
+   "sha256": "faea15105ef4d93656b937fba5952f8c47dbfa970a1ea20c22cf311e1f79e78a"
+  },
+  {
+   "start_s": 413.7481041666667,
+   "end_s": 419.559,
+   "speaker": "p264",
+   "sentences": [
+    "p264_078_mic2.flac",
+    "p264_260_mic2.flac"
+   ],
+   "sha256": "52c1b9df19af06e88730fb926ef6a38fef319957955f45b4011b096f879e981f"
+  },
+  {
+   "start_s": 420.359,
+   "end_s": 426.3402708333333,
+   "speaker": "p263",
+   "sentences": [
+    "p263_152_mic2.flac",
+    "p263_096_mic2.flac"
+   ],
+   "sha256": "f1d8a2555d1b8947d8c6aa6261f67f5ec336c906ea3be116fc34beaa8afd02fe"
+  },
+  {
+   "start_s": 427.1402708333333,
+   "end_s": 433.998375,
+   "speaker": "p276",
+   "sentences": [
+    "p276_376_mic2.flac",
+    "p276_066_mic2.flac"
+   ],
+   "sha256": "c60f8b63640778ec2b49694f0720cbb103cd666bf982cfcdf58a0a25e85d3aab"
+  },
+  {
+   "start_s": 434.798375,
+   "end_s": 440.74125,
+   "speaker": "p251",
+   "sentences": [
+    "p251_175_mic2.flac",
+    "p251_043_mic2.flac"
+   ],
+   "sha256": "0af1c6c6dd674ec1034bfdbfbaf31670bdeb04f3580ce7025a1cd42d41c1fa40"
+  },
+  {
+   "start_s": 441.54125,
+   "end_s": 446.28085416666664,
+   "speaker": "p298",
+   "sentences": [
+    "p298_360_mic2.flac"
+   ],
+   "sha256": "5c4483a0ed79859501ca0b65e8427aa23a6f4c2694b51eb5d527959bf096a235"
+  },
+  {
+   "start_s": 447.08085416666665,
+   "end_s": 452.93275,
+   "speaker": "p305",
+   "sentences": [
+    "p305_127_mic2.flac",
+    "p305_072_mic2.flac"
+   ],
+   "sha256": "6b7a553c6bbe3c2a9c6e8832fda194a1e2018b65fd0fc702ec9688cb9ba3014d"
+  },
+  {
+   "start_s": 453.73275,
+   "end_s": 461.0452291666667,
+   "speaker": "p292",
+   "sentences": [
+    "p292_259_mic2.flac",
+    "p292_395_mic2.flac"
+   ],
+   "sha256": "2219727cdccd582c73eb667297ce4d43cbd87a028c885cc85f425c3800daf4bb"
+  },
+  {
+   "start_s": 461.8452291666667,
+   "end_s": 468.0183333333333,
+   "speaker": "p231",
+   "sentences": [
+    "p231_258_mic2.flac",
+    "p231_326_mic2.flac"
+   ],
+   "sha256": "9b56c0b71bde4cb92e340464dd658ebe3f3e2d6b947f4e3c3dc6e025360a2629"
+  },
+  {
+   "start_s": 468.8183333333333,
+   "end_s": 475.8460625,
+   "speaker": "p232",
+   "sentences": [
+    "p232_062_mic2.flac",
+    "p232_118_mic2.flac"
+   ],
+   "sha256": "4b78b63f3cc97a665d9c078bb32e608451edfeee7b6a8e20004b487f6abbcec3"
+  },
+  {
+   "start_s": 476.6460625,
+   "end_s": 482.1898958333333,
+   "speaker": "p287",
+   "sentences": [
+    "p287_181_mic2.flac",
+    "p287_123_mic2.flac"
+   ],
+   "sha256": "9ade57c6bd2bf0ebe195d26a9628527f70d08f5da6db4e6e49d973581d21a04e"
+  },
+  {
+   "start_s": 482.9898958333333,
+   "end_s": 493.01395833333333,
+   "speaker": "p297",
+   "sentences": [
+    "p297_164_mic2.flac",
+    "p297_294_mic2.flac"
+   ],
+   "sha256": "f23f0b13252b4c0a63cd49a625e3d0ac6c6baadf5729446a180c56b5548b0784"
+  },
+  {
+   "start_s": 493.81395833333335,
+   "end_s": 501.3352291666667,
+   "speaker": "p302",
+   "sentences": [
+    "p302_255_mic2.flac",
+    "p302_132_mic2.flac"
+   ],
+   "sha256": "6ab0739bec7350bf13ff06f5f2896ee25776571e406b0c4d8f055ded749dc0f7"
+  },
+  {
+   "start_s": 502.13522916666665,
+   "end_s": 507.0910416666667,
+   "speaker": "p236",
+   "sentences": [
+    "p236_259_mic2.flac",
+    "p236_102_mic2.flac"
+   ],
+   "sha256": "3606d87b4ead1051eb302de7cbafd43748aefa57f4e667da08e7b133a695eb60"
+  },
+  {
+   "start_s": 507.8910416666667,
+   "end_s": 513.4014583333334,
+   "speaker": "p285",
+   "sentences": [
+    "p285_205_mic2.flac",
+    "p285_174_mic2.flac"
+   ],
+   "sha256": "6af10aba2a30360105c27058842ea3de31fad139a7c60ba3d35a09d636b75f87"
+  },
+  {
+   "start_s": 514.2014583333333,
+   "end_s": 521.8952291666667,
+   "speaker": "p269",
+   "sentences": [
+    "p269_114_mic2.flac",
+    "p269_158_mic2.flac"
+   ],
+   "sha256": "d0b164952bc08430e48cf0fccbdecd5efc257325e2e4d774cf6f9fd02b89dd80"
+  },
+  {
+   "start_s": 522.6952291666666,
+   "end_s": 527.9520833333333,
+   "speaker": "p231",
+   "sentences": [
+    "p231_046_mic2.flac",
+    "p231_396_mic2.flac"
+   ],
+   "sha256": "81c6f815a2cedf1e6792ae0e18a915eb0fdaba9284e9bf9ad18f725da3593827"
+  },
+  {
+   "start_s": 528.7520833333333,
+   "end_s": 535.0872916666667,
+   "speaker": "p276",
+   "sentences": [
+    "p276_402_mic2.flac",
+    "p276_233_mic2.flac"
+   ],
+   "sha256": "9050b8c845fa5e7c975925cc39fab7b470e8deab375cd8d802c53a2b40b1526b"
+  },
+  {
+   "start_s": 535.8872916666667,
+   "end_s": 544.674375,
+   "speaker": "p302",
+   "sentences": [
+    "p302_116_mic2.flac",
+    "p302_138_mic2.flac"
+   ],
+   "sha256": "97b0114e5a158f7e5e33c52700cd0be539294efc2c92a0a5927f716ddc67b091"
+  },
+  {
+   "start_s": 545.474375,
+   "end_s": 550.25125,
+   "speaker": "p287",
+   "sentences": [
+    "p287_300_mic2.flac",
+    "p287_321_mic2.flac"
+   ],
+   "sha256": "9367e103b4f1465374c2cda6173cdaaae6e3412383ee81b5c23b1b64a45a7629"
+  },
+  {
+   "start_s": 551.05125,
+   "end_s": 559.2063541666666,
+   "speaker": "p264",
+   "sentences": [
+    "p264_400_mic2.flac",
+    "p264_026_mic2.flac"
+   ],
+   "sha256": "3f28967dfd88371fd3667f45d7d818a1aa9924ce8df68baf7bc24b573a934933"
+  },
+  {
+   "start_s": 560.0063541666667,
+   "end_s": 567.057375,
+   "speaker": "p284",
+   "sentences": [
+    "p284_148_mic2.flac",
+    "p284_216_mic2.flac"
+   ],
+   "sha256": "d51222242236a7b45536e9e10247cf285661ef553f25758af73faf49c3141ea2"
+  },
+  {
+   "start_s": 567.857375,
+   "end_s": 572.72275,
+   "speaker": "p260",
+   "sentences": [
+    "p260_048_mic2.flac",
+    "p260_066_mic2.flac"
+   ],
+   "sha256": "48ae79bbb49085fb257902eebb25409ab30814bf894a3f2fbfc62b87af4c16bc"
+  },
+  {
+   "start_s": 573.52275,
+   "end_s": 579.7179166666666,
+   "speaker": "p270",
+   "sentences": [
+    "p270_044_mic2.flac",
+    "p270_135_mic2.flac"
+   ],
+   "sha256": "78f6518da46cb0fb8fc9bfaa2dda3878c7683f549f80330924dedde5c567ab87"
+  },
+  {
+   "start_s": 580.5179166666667,
+   "end_s": 588.9180833333334,
+   "speaker": "p249",
+   "sentences": [
+    "p249_320_mic2.flac",
+    "p249_026_mic2.flac"
+   ],
+   "sha256": "e48fe83ba86c075097ed82b90a0b5d1e1b04528fe228837b611499d419732ba2"
+  },
+  {
+   "start_s": 589.7180833333333,
+   "end_s": 594.4317291666666,
+   "speaker": "p232",
+   "sentences": [
+    "p232_313_mic2.flac",
+    "p232_077_mic2.flac"
+   ],
+   "sha256": "3821072b4405bfac6720bb5e6d92cef17328431b7fccd909afeb7adafee10108"
+  },
+  {
+   "start_s": 595.2317291666667,
+   "end_s": 601.3858125,
+   "speaker": "p236",
+   "sentences": [
+    "p236_221_mic2.flac",
+    "p236_367_mic2.flac"
+   ],
+   "sha256": "57d9ab87d1653411dd4bf074b743859a8615e779d259d3efb5606c596b67a714"
+  },
+  {
+   "start_s": 602.1858125,
+   "end_s": 608.0352916666667,
+   "speaker": "p333",
+   "sentences": [
+    "p333_065_mic2.flac",
+    "p333_273_mic2.flac"
+   ],
+   "sha256": "33d9ef0806a3fee3339e38cbcdd1f70e8ef8c621d5674b4fcfffab5c251152c7"
+  },
+  {
+   "start_s": 608.8352916666666,
+   "end_s": 614.0456041666666,
+   "speaker": "p285",
+   "sentences": [
+    "p285_061_mic2.flac",
+    "p285_144_mic2.flac"
+   ],
+   "sha256": "612673035d5abd3eeecdd089ffe4f66c5a52b66ddb49f3ea17d0274acc370720"
+  },
+  {
+   "start_s": 614.8456041666667,
+   "end_s": 624.6479375,
+   "speaker": "p297",
+   "sentences": [
+    "p297_360_mic2.flac",
+    "p297_034_mic2.flac"
+   ],
+   "sha256": "d786fbb7dc11d937066088e824c81684319a7a6430972a52fdb2b95488334980"
+  },
+  {
+   "start_s": 625.4479375,
+   "end_s": 632.5898125,
+   "speaker": "p304",
+   "sentences": [
+    "p304_179_mic2.flac",
+    "p304_070_mic2.flac"
+   ],
+   "sha256": "1684b40136282851311cc87f8484bb5570fc9516d398a3698f181d1a990ee637"
+  },
+  {
+   "start_s": 633.3898125,
+   "end_s": 639.5224583333334,
+   "speaker": "p305",
+   "sentences": [
+    "p305_245_mic2.flac",
+    "p305_177_mic2.flac"
+   ],
+   "sha256": "eec89c86f61e8409d0712586284d9075101e738d1c1312514745eb95748e5b62"
+  },
+  {
+   "start_s": 640.3224583333333,
+   "end_s": 646.3510208333333,
+   "speaker": "p251",
+   "sentences": [
+    "p251_322_mic2.flac",
+    "p251_232_mic2.flac"
+   ],
+   "sha256": "19b9c22528a64a462855649a1d096eb932e38c113e1a5c24273fe90a86674060"
+  },
+  {
+   "start_s": 647.1510208333333,
+   "end_s": 652.4329166666666,
+   "speaker": "p298",
+   "sentences": [
+    "p298_339_mic2.flac"
+   ],
+   "sha256": "5ff3fc9f6cfdb34dd786c115167ec2b3520dbb3118267774c708f2bf77455c44"
+  },
+  {
+   "start_s": 653.2329166666667,
+   "end_s": 659.39075,
+   "speaker": "p351",
+   "sentences": [
+    "p351_063_mic2.flac",
+    "p351_031_mic2.flac"
+   ],
+   "sha256": "6931109a2bfffc0335527cd2bad255a8e73e3ca0278def1bce9e49e511958854"
+  },
+  {
+   "start_s": 660.19075,
+   "end_s": 665.7066458333334,
+   "speaker": "p234",
+   "sentences": [
+    "p234_245_mic2.flac",
+    "p234_313_mic2.flac"
+   ],
+   "sha256": "78afcf89e874934a73889d559e8c1000d640c61150ac8557a573fb8fdce760e0"
+  },
+  {
+   "start_s": 666.5066458333333,
+   "end_s": 672.6605625,
+   "speaker": "p282",
+   "sentences": [
+    "p282_305_mic2.flac",
+    "p282_223_mic2.flac"
+   ],
+   "sha256": "bbbad9ef4dfbb90ba3dd7d6f034ea71883113b5b64238a790e82223dbd9e88d8"
+  },
+  {
+   "start_s": 673.4605625,
+   "end_s": 680.767375,
+   "speaker": "p263",
+   "sentences": [
+    "p263_160_mic2.flac",
+    "p263_471_mic2.flac",
+    "p263_243_mic2.flac"
+   ],
+   "sha256": "5ccbbb87c55da089bc902df99873fdafc2c1aa257b82764c68d42560ccc7f627"
+  },
+  {
+   "start_s": 681.567375,
+   "end_s": 687.401875,
+   "speaker": "p269",
+   "sentences": [
+    "p269_196_mic2.flac",
+    "p269_366_mic2.flac"
+   ],
+   "sha256": "286d4083ee25377e7e2c694ad89f9ebf57f1587af4c332400d9f977520f3e1e9"
+  },
+  {
+   "start_s": 688.201875,
+   "end_s": 694.2706875,
+   "speaker": "p292",
+   "sentences": [
+    "p292_402_mic2.flac",
+    "p292_214_mic2.flac"
+   ],
+   "sha256": "93d3992959058b4fac8b3235f57ab52499c24ca41ea1aa8e34f3db00c33ce2ef"
+  },
+  {
+   "start_s": 695.0706875,
+   "end_s": 702.5712291666666,
+   "speaker": "p297",
+   "sentences": [
+    "p297_052_mic2.flac",
+    "p297_303_mic2.flac"
+   ],
+   "sha256": "0ecbbe456019cb3c131b90b238fc18dd7dee6fffcb2f181f2f256e5c3593c23e"
+  },
+  {
+   "start_s": 703.3712291666667,
+   "end_s": 713.1921666666667,
+   "speaker": "p284",
+   "sentences": [
+    "p284_066_mic2.flac",
+    "p284_095_mic2.flac",
+    "p284_337_mic2.flac"
+   ],
+   "sha256": "28050c67c2e0f0d4bd08da560e892a8c62a36b30a5840a5cf1b79dd5b69a4d2a"
+  }
+ ]
+}

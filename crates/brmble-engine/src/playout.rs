@@ -39,6 +39,9 @@ pub struct DelayConfig {
     pub start: Duration,
     /// Extra delay that is worth it to save one percent of the packets from being late.
     pub loss_cost: Duration,
+    /// The same while packets overtake each other on the way. By default no different: waiting for
+    /// those costs much more delay than it saves in speech, see the README of `brmble-testkit`.
+    pub reorder_cost: Duration,
     /// How much audio the choice is based on. Longer is steadier, shorter gives up delay sooner.
     pub window: Duration,
     /// Longest wait for a packet that is later than usual.
@@ -54,6 +57,7 @@ impl Default for DelayConfig {
             margin: Duration::from_millis(2),
             start: Duration::from_millis(10),
             loss_cost: Duration::from_millis(10),
+            reorder_cost: Duration::from_millis(10),
             window: Duration::from_secs(4),
             max: Duration::from_millis(200),
             wait_for_fec: false,

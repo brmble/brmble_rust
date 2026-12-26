@@ -65,7 +65,6 @@ impl Receiver for Brmble {
             if let Some(playhead) = self.playout.playhead(talker as u32) {
                 let start = playhead.sequence as i64 * FRAME_SAMPLES as i64;
                 let position = start + playhead.samples as i64;
-                log.playing(talker, position as f64, out.len());
                 log.mixed_all_but(talker, (made_to - position).max(0) as usize);
             }
         }
@@ -106,10 +105,10 @@ fn note(log: &mut Log, made_to: &mut [i64], event: Event) {
         }
         Event::Stopped { talker, why } => {
             log.note(talker as usize, format!("Stopped {why:?}"));
-            log.mixed_all_but(talker as usize, 0);
+            log.finished(talker as usize);
         }
         Event::Stretched { talker, samples } => {
-            log.stretched(talker as usize, i64::from(samples));
+            log.stretched(talker as usize, 0, i64::from(samples));
         }
     }
 }

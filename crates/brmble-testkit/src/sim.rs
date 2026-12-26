@@ -18,6 +18,10 @@ mod brmble;
 mod device;
 mod log;
 mod microphone;
+mod mumble;
+mod neteq;
+mod sound;
+mod speex;
 mod talk;
 
 use std::time::Duration;
@@ -30,6 +34,9 @@ pub use brmble::Brmble;
 pub use device::{Blocks, Device};
 pub use log::{Kind, Log, Percentiles, Report};
 pub use microphone::{Act, Microphone, Recording, Sent, record};
+pub use mumble::Mumble;
+pub use neteq::NetEq;
+pub use sound::{read_wav, write_wav};
 pub use talk::{Packet, Speech, Talker, spurts};
 
 /// Something that turns packets into sound: a jitter buffer with a decoder, for any number of
@@ -107,7 +114,7 @@ impl<'a> Call<'a> {
             if now > end {
                 break;
             }
-            log.at(now);
+            log.at(now, count);
             let now = now.saturating_sub(receiver.lead());
             while let Some(delivery) = waiting.next_if(|delivery| delivery.arrival <= now) {
                 let packet = &self.talkers[delivery.talker].packets[delivery.packet];
