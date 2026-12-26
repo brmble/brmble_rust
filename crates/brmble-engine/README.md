@@ -1,0 +1,110 @@
+# brmble-engine
+
+The audio engine without I/O. The crate opens no device or socket, reads no clock and starts no thread.
+
+| Module | Content |
+|---|---|
+| `codec` | Opus for one talker: mono, 48 kHz, `f32` samples with full scale at ±1 |
+
+## codec
+
+```rust
+use brmble_engine::codec::*;
+
+// Sending: 480, 960, 1920 or 2880 samples in, one packet out.
+let mut encoder = Encoder::new(EncoderConfig::mumble(40_000))?;
+let mut buffer = [0; MAX_PACKET_BYTES];
+let packet: &[u8] = encoder.encode(&samples, &mut buffer)?;
+
+// Receiving: one decoder per talker.
+let mut decoder = Decoder::new()?;
+let mut out = [0.0; MAX_PACKET_SAMPLES];
+let packet = Packet::parse(received)?; // the only check of untrusted bytes
+let n = decoder.decode(&packet, &mut out)?;
+```
+
+For a lost packet the caller chooses per frame, in the order of the audio:
+
+| Call | When |
+|---|---|
+| `decode_fec(&next, out)` | The next packet is there and `fec_samples(&next)` is not 0. Then `decode(&next, ..)` as usual. |
+| `conceal(Concealment::Plain, out)` | Cheap. What Mumble does. |
+| `conceal(Concealment::Deep, out)` | Better in short gaps, but the first frame is expensive, see [below](#the-first-deep-frame). |
+
+- **Threads:** `new` allocates. After that no call allocates, locks or logs, so audio threads may make them. Encoder and decoder can move between threads.
+- **Talk spurts:** Mumble resets its encoder at the start of each one. Call `Encoder::reset` there.
+- **Delay:** encoder and decoder together delay the audio by `Encoder::look_ahead`: 6.5 ms, or 2.5 ms with `Application::LowDelay`.
+- **Broken packets:** `Packet::parse` refuses what has a wrong structure or lasts no multiple of 10 ms. Any other content gives audio within ±4. libopus stops the program if one of its internal checks fails; that did not happen in a trial with 1.7 million packets, most of them random or damaged.
+
+### Settings
+
+`EncoderConfig::mumble(bitrate)` gives the same bytes as official Mumble. `EncoderConfig::new(bitrate)` is the same without rounding the input to 16 bits. Change fields from there, and pass the result to `configure` at any time:
+
+| Setting | During speech |
+|---|---|
+| Bitrate, VBR, complexity, FEC, expected loss, DRED, packet duration | No click |
+| `application` | Clicks, because the delay changes and libopus demands a reset. Do it in a silence. |
+
+Mumble does not change the application when the server lowers the bitrate. Neither does `configure`, unless the caller changes that field.
+
+### Limits of FEC
+
+- It needs `fec`, an `expected_loss` above 0 and the speech coder. `LowDelay`, which Mumble uses from 64 kb/s, never has it.
+- It restores one Opus frame. Packets of 40 and 60 ms mostly consist of 20 ms frames, so only their last 20 ms come back. Conceal the part before it.
+- The copy costs bandwidth. At 24 kb/s with 10 ms packets, libopus drops to 6 kHz of audio, where deep concealment also does not work. From 32 kb/s on, 8 kHz or more remains.
+
+### Known edge after a gap
+
+Concealment joins the audio before a gap without an edge, and frames of both kinds can alternate. After a gap in `LowDelay` packets the audio also continues smoothly. After a gap in packets of the speech coder there is a small jump, 2 to 6 times the sharpest edge in a held vowel; leaving the gap silent gives 36 to 54 times. libopus does this itself, after plain and deep concealment and after FEC, also when it is built without deep PLC. The jitter buffer could fade there.
+
+### Left out
+
+- **Decoding DRED.** The encoder can add it. In libopus 1.6.1, one use of it in the decoder makes all later plain concealment of speech packets run the neural network until a reset (26 µs became 736 µs), and nothing documented prevents that. Milestone 5 must solve this first.
+- **LACE and NoLACE**, which change speech that was not lost. They start at decoder complexity 6; this module uses 0, and 5 only during deep concealment.
+
+## Cost
+
+Elapsed time per packet in µs, measured on the 16-thread development PC while other work kept all its processors busy. The input was 10 s of recorded speech.
+
+| Call | 10 ms: median | p99 | max | 20 ms: median | p99 | max |
+|---|---|---|---|---|---|---|
+| **Speech coder, 40 kb/s** | | | | | | |
+| Encode | 102 | 210 | 1126 | 170 | 476 | 1192 |
+| Decode | 16 | 32 | 435 | 44 | 125 | 3754 |
+| Plain PLC | 14 | 26 | 117 | 24 | 91 | 2185 |
+| Deep PLC, first frame | 567 | 1171 | 2112 | 655 | 1041 | 1612 |
+| Deep PLC, following | 71 | 180 | 607 | 140 | 252 | 701 |
+| FEC decode | 12 | 30 | 160 | 38 | 60 | 85 |
+| **Low delay, 72 kb/s** | | | | | | |
+| Encode | 40 | 70 | 89 | 64 | 178 | 820 |
+| Decode | 12 | 24 | 588 | 22 | 37 | 754 |
+| Plain PLC | 7 | 22 | 34 | 11 | 26 | 82 |
+| Deep PLC, first frame | 448 | 721 | 1350 | 618 | 1142 | 1372 |
+| Deep PLC, following | 69 | 160 | 308 | 136 | 295 | 413 |
+
+Repeat it with `cargo bench -p brmble-engine --bench codec [-- speech.s16]`.
+
+**libopus must be optimised.** On Windows, the crate `opusic-sys` builds it without optimisation in a plain release build. The profile override in the root `Cargo.toml` prevents that. Without it, the first deep frame takes 3 to 4 ms and each following one about 650 µs.
+
+### The first deep frame
+
+Its cost cannot be spread or avoided through the documented interface of libopus 1.6.1.
+
+- **Read in the source:** decoding a good packet only stores its samples (`lpcnet_plc_update`). The first concealment then analyses the stored audio: up to 15 frames of 10 ms after speech packets, 4 or 5 after low-delay packets. No request exists to do this earlier. `PLC_SKIP_UPDATES` in `lpcnet_plc.c` looks like a switch for it, but nothing uses it.
+- **Measured:** with the speech coder the frame costs 0.2 ms after a single good packet, and 0.5 to 0.7 ms after 8 or more. With low delay it costs 0.3 to 0.45 ms in every case. Filling the first lost frame with plain concealment does not help: the first deep frame after it costs the same.
+
+What milestone 3 can do:
+
+- Use FEC when the next packet is there.
+- Let only some talkers start deep concealment in one round, and give the others plain concealment until the next. Switching is free of edges.
+- Conceal before it is needed, on a copy of the decoder outside the audio thread. libopus allows copying its state (192 kB, 5 to 8 µs), and the result was identical to the sample. The full price is then paid for every prediction, also when the packet still arrives. The module does not offer this yet.
+
+## Tests
+
+| File | Content |
+|---|---|
+| `tests/codec.rs` | Round trip at every packet duration and bitrate step, delay, changes of settings, reset, equal output on any thread, wrong use |
+| `tests/mumble.rs` | Packets equal to those of libopus, called as Mumble 1.5.939 calls it. It uses the libopus of this workspace, so a Mumble release with another version can still differ. |
+| `tests/loss.rs` | FEC against concealment, edges, choice per frame, fading out |
+| `tests/packets.rs` | Broken, unusual and stereo packets |
+| `tests/no_alloc.rs` | No allocation after construction. Only the Linux build also counts allocations inside libopus. |
