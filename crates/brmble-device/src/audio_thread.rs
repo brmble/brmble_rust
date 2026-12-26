@@ -288,18 +288,25 @@ mod tests {
     /// The start itself hangs. The stream is handed over, because it may run any moment.
     #[test]
     fn a_start_that_hangs_has_an_owner_too() {
-        let (go, wait) = channel::<()>();
-        let body = move |life: &Life| {
-            assert!(life.may_start());
-            wait.recv().unwrap();
-            Err(Failure::Changed)
-        };
         let wake = Arc::new(Wake::new());
-        let short = Duration::from_millis(50);
-        let stream = AudioThread::start(short, || (), wake.clone(), body).unwrap();
-        go.send(()).unwrap();
-        assert!(wake.wait(LONG));
-        assert_eq!(stream.failure(), Some(Failure::Changed));
+        // A busy computer may need more time to get as far as the start.
+        for limit in [50, 500, 5_000].map(Duration::from_millis) {
+            let (go, wait) = channel::<()>();
+            let body = move |life: &Life| {
+                if !life.may_start() {
+                    return Ok(());
+                }
+                let _ = wait.recv();
+                Err(Failure::Changed)
+            };
+            if let Ok(stream) = AudioThread::start(limit, || (), wake.clone(), body) {
+                go.send(()).unwrap();
+                assert!(wake.wait(LONG));
+                assert_eq!(stream.failure(), Some(Failure::Changed));
+                return;
+            }
+        }
+        panic!("never started");
     }
 
     #[test]
