@@ -28,7 +28,7 @@ Everything below is a proposal, including the choice of crates and the exact set
 
 | # | Question | Recommendation | Blocks |
 |---|---|---|---|
-| 1 | Production server: Mumble version and `bandwidth` value | Look both up when possible. Until then the client reads the limit from `ServerSync`, and we test with the default limit and with a low one (72 kb/s) | Milestone 7 |
+| 1 | Production server: `bandwidth` value | Look it up when possible. Until then the client reads the limit from `ServerSync`, and we test with the default limit and with a low one (72 kb/s) | Milestone 7 |
 | 2 | May old and new client use one account at the same time? | No. The server removes the older session. The new client imports the account and leaves the old files unchanged | Import in milestone 2 |
 | 3 | A thin test app before the audio work is finished? | Yes, after milestone 4. It finds problems with real microphones and Bluetooth that automated tests cannot. It does not replace any gate | Milestone 4b |
 | 4 | Is Brmble strictly non-commercial? | Avoid non-commercial models and datasets, so the answer does not matter | Nothing, if followed |
@@ -43,6 +43,7 @@ Everything below is a proposal, including the choice of crates and the exact set
 - A session can be linked to a UDP address only once. After a new port or IP address voice must go through TCP until the client reconnects.
 - The server silently drops voice above its bandwidth limit, and small packets count heavily towards it.
 - On the production server, UDP for voice is open to the outside and the Ice port (6502) is not. Stated by the owner on 2026-12-26, not checked by us.
+- The production server is a container that updates itself to the latest version (owner, 2026-12-26). On that day `mumblevoip/mumble-server:latest` was 1.5.939. Measurements use the pinned server 1.5.939, so an update never moves the baseline.
 - Perceptual scores missed extra delay, clock drift and single gaps in our fault trial. Direct signal measurements found them, so both are needed.
 - The current client splices out lost packets, never uses FEC on receive, does not shrink its buffer after a stall, and clips at its default volume. These become regression tests.
 
@@ -65,7 +66,7 @@ Five crates to start: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-
 | # | Deliverable | Done when | Needs |
 |---|---|---|---|
 | 0 | **First test harness**: analysis, fault injection, pinned Mumble rig, UDP proxy with time-based traces, repeated-run report ([03, section 8.3](research/03-automated-audio-testing.md)) | Every applicable fault is detected offline and in rig recordings; false alarms are counted | Nothing |
-| 2 | **Protocol**: TLS, legacy UDP announced as 1.4.x, encryption, Opus, bandwidth limit; headless client | Mumble's crypto vectors pass; every item of the connection checklist ([01, section 3.4](research/01-existing-brmble.md)) has a test, including the refusals: other certificate, `Reject`, oversized and broken packets, mute kept after a reconnect, a changed UDP port; voice works both ways with the official client; a PFX and passwords from the old client are read without changing them | Nothing |
+| 2 | **Protocol**: TLS, legacy UDP announced as 1.4.x, encryption, Opus, bandwidth limit; headless client | Mumble's crypto vectors pass; every item of the connection checklist ([01, section 3.4](research/01-existing-brmble.md)) has a test, including the refusals: other certificate, `Reject`, oversized and broken packets, mute kept after a reconnect, a changed UDP port; voice works both ways with the official client; a PFX and passwords from the old client are read without changing them; a scheduled compatibility check runs against `mumblevoip/mumble-server:latest` (below) | Nothing |
 | 1 | **Mumble baseline**: all frozen variants in the rig, at least 20 runs each with random start; **tuned Mumble on Windows** | Spread and sample size known per profile; thresholds frozen by the owner | 0 |
 | 3 | **Engine on a virtual clock**: own jitter buffer with drift correction, stream states and limits, concealment, simulator | The gates for milestone 3 pass ([03, section 7.4](research/03-automated-audio-testing.md)); own buffer and `neteq` compared on the same traces; 10 talkers losing the same packet stay within the time budget | 0, 2 (codec part) |
 | 4 | **Windows audio devices**, including device changes | One hour without dropouts on the real device path; latency gates pass on a good network and with Wi-Fi jitter | 1 for the comparison, 3 to pass |
@@ -78,6 +79,8 @@ Five crates to start: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-
 | 10 | Android and iPhone | Planned separately | 7 |
 
 **In parallel:** 0 with 2, and 3 with 4. UI work can start after milestone 2, because the UI only uses the public API of `brmble-client`.
+
+**Compatibility check** (milestone 2): on a schedule, connect to `mumblevoip/mumble-server:latest`, send voice both ways and reconnect, so that we notice a new server version before users do. A failure warns; it does not change the baseline.
 
 If milestone 1 shows that tuned Mumble on Windows is much faster or slower than on Linux, revise the latency budget before milestone 3 starts.
 
@@ -126,6 +129,7 @@ The rules and their negative tests are in [01, sections 3.4 and 3.5](research/01
 |---|---|
 | Tuned Mumble on Windows is faster than our budget allows | Measure it in milestone 1, before the engine design is fixed |
 | Low latency needs small Windows buffers, which can cause dropouts on weak drivers | Start small and grow the buffer after an underrun |
+| The production server updates itself, so it can change without a release from us | The scheduled compatibility check; the client ignores unknown messages and fields |
 | Concealment is too slow on older PCs | Time budget with plain PLC as fallback; test with limited CPU |
 | Our own jitter buffer is worse than a mature one | Compare with `neteq` and with Mumble on the same traces |
 | The tests fail a good engine, or pass a bad one | Blocking and reporting gates kept apart, sample size from real spread, counts beside averages |

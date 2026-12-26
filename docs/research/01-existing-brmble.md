@@ -160,7 +160,7 @@ All [code]; audible effect [inferred].
 | LiveKit | v1.9.11, inside the Brmble container; **screen share only, not voice** | [code] same file |
 | Link to Mumble | ZeroC Ice on TCP 6502: callbacks, user registration, ACL. No Ice authenticator is installed | [code] `src/Brmble.Server/Mumble/MumbleIceService.cs:128-170`; authenticator [searched] |
 
-`:latest` is not pinned, so the voice server can change underneath the tests. Pin a version or digest in the Rust test setup. The version running in production is unknown; a February commit message mentions 1.5.857.
+`:latest` is not pinned, so the voice server can change underneath the tests. Pin a version or digest in the Rust test setup. Production follows `:latest` too and updates itself, according to the owner; on 2026-12-26 that was 1.5.939.
 
 Local Mumble settings: port 1911 (not the default 64738), HTML allowed, no message length limits, Ice on all interfaces, and a `brmble` marker in the welcome text. No bandwidth or Opus setting is configured, and no server password key is present in the files I read. [code]
 
@@ -300,7 +300,7 @@ Derived from bridge message names, component folders and server endpoints; not r
 
 ## 6. Not determined
 
-- Production server version and configuration. I did not connect to it. That UDP is open and the Ice port is closed to the outside comes from the owner, not from a check.
+- Production server configuration, such as `bandwidth`. I did not connect to it. That UDP is open and the Ice port is closed to the outside comes from the owner, not from a check.
 - Whether 48 kHz mono at 72 kbit/s sounds equal to the official client; no perceptual comparison was made.
 - Real mouth-to-ear latency, for Brmble or for Mumble.
 - Whether FEC data is really present in the packets (D3), and how the official client uses it.
