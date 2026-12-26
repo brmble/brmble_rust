@@ -20,7 +20,7 @@ use tokio::task::JoinHandle;
 use crate::gate::Gate;
 use crate::tls::{Target, TcpEvent, TcpLink};
 use crate::udp::UdpLink;
-use crate::voice::{OutgoingPacket, VoicePacket};
+use crate::voice::{Incoming, OutgoingPacket, Standing, VoicePacket};
 use crate::{Clock, ConnectionError, Event, Identity, ServerAddress, Snapshot};
 
 /// Events that may wait for the application.
@@ -48,6 +48,11 @@ pub(crate) enum Command {
     TrustCertificate(Fingerprint),
     SetSelfMute(bool),
     SetSelfDeaf(bool),
+    /// Mutes or deafens after what the encoder sent before, which did not start a new period.
+    EndVoice {
+        mute: bool,
+        deaf: bool,
+    },
     SetTransmitMode(TransmitMode),
     SetPushToTalk(bool),
     JoinChannel(u32),
@@ -67,9 +72,10 @@ pub(crate) struct Network {
     pub identity: Identity,
     pub clock: Clock,
     pub gate: Arc<Gate>,
+    pub standing: Arc<Standing>,
     pub commands: Receiver<Command>,
     pub outgoing: Consumer<OutgoingPacket>,
-    pub incoming: Producer<VoicePacket>,
+    pub incoming: Producer<Incoming>,
     pub events: mpsc::Sender<Event>,
     pub runtime: Runtime,
 }
@@ -185,6 +191,7 @@ impl State {
                 packet.last,
             );
             self.handle_outputs(None);
+            self.network.standing.queued.note(packet.handed.elapsed());
         }
     }
 
@@ -267,7 +274,7 @@ impl State {
                     return Err(ClientGone);
                 }
             };
-            if matches!(command, Command::Disconnect) {
+            if matches!(command, Command::Disconnect | Command::EndVoice { .. }) {
                 // The encoder can have sent the end of an utterance since this round began.
                 self.send_voice();
             }
@@ -286,6 +293,14 @@ impl State {
                 Command::SetSelfDeaf(deaf) => {
                     self.session.set_self_deaf(now, deaf);
                     self.period += 1;
+                }
+                Command::EndVoice { mute, deaf } => {
+                    if mute {
+                        self.session.set_self_mute(now, true);
+                    }
+                    if deaf {
+                        self.session.set_self_deaf(now, true);
+                    }
                 }
                 Command::SetTransmitMode(mode) => self.session.set_transmit_mode(mode),
                 Command::SetPushToTalk(down) => self.session.set_push_to_talk(down),
@@ -373,6 +388,7 @@ impl State {
                     return;
                 };
                 let packet = VoicePacket::new(&voice, self.connection, route, arrival);
+                let packet = packet.map(Incoming::Voice);
                 if packet.is_some_and(|packet| self.network.incoming.push(packet).is_err()) {
                     self.voice_overflow += 1;
                 }
@@ -393,19 +409,28 @@ impl State {
                 },
                 None => return,
             },
-            SessionEvent::Offline { reason, retry_at } => Event::Offline {
-                error: match reason {
-                    OfflineReason::ConnectionLost => self.error.take(),
-                    _ => None,
-                },
-                reason,
-                retry_at,
-            },
+            SessionEvent::Offline { reason, retry_at } => {
+                let _ = self.network.incoming.push(Incoming::Ended);
+                Event::Offline {
+                    error: match reason {
+                        OfflineReason::ConnectionLost => self.error.take(),
+                        _ => None,
+                    },
+                    reason,
+                    retry_at,
+                }
+            }
             SessionEvent::CertificatePinned(certificate) => Event::CertificatePinned(certificate),
             SessionEvent::Online { session } => Event::Online { session },
             SessionEvent::Route(route) => Event::Route(route),
-            SessionEvent::BandwidthLimit(limit) => Event::BandwidthLimit(limit),
-            SessionEvent::UserLeft(session) => Event::UserLeft(session),
+            SessionEvent::BandwidthLimit(limit) => {
+                self.network.standing.set_limit(limit);
+                Event::BandwidthLimit(limit)
+            }
+            SessionEvent::UserLeft(session) => {
+                let _ = self.network.incoming.push(Incoming::Left(session));
+                Event::UserLeft(session)
+            }
             SessionEvent::ChannelRemoved(channel) => Event::ChannelRemoved(channel),
             SessionEvent::JoinFailed { channel, error } => Event::JoinFailed { channel, error },
             SessionEvent::PermissionDenied {
@@ -427,6 +452,7 @@ impl State {
         let blocked = self.session.voice_blocked();
         if blocked != self.voice_blocked {
             self.voice_blocked = blocked;
+            self.network.standing.set_open(blocked.is_none());
             self.event(Event::VoiceBlocked(blocked));
         }
     }
@@ -472,6 +498,7 @@ mod tests {
         /// Logged in, with voice over UDP.
         fn online(fake: &FakeServer) -> Self {
             let gate = Arc::new(Gate::default());
+            let standing = Arc::new(Standing::default());
             let (commands, received_commands) = channel();
             let (outgoing, to_network) = outgoing_queue();
             let (incoming, receiver) = incoming_queue();
@@ -484,6 +511,7 @@ mod tests {
                 identity: Identity::create().unwrap(),
                 clock: Clock::start(),
                 gate: gate.clone(),
+                standing: standing.clone(),
                 commands: received_commands,
                 outgoing: to_network,
                 incoming,
@@ -519,7 +547,7 @@ mod tests {
             Self {
                 state,
                 commands,
-                voice: VoiceSender::new(outgoing, thread::current(), gate),
+                voice: VoiceSender::new(outgoing, thread::current(), gate, standing),
                 _events: events,
                 _receiver: receiver,
             }

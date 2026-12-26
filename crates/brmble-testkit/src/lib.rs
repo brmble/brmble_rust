@@ -5,6 +5,7 @@
 
 pub mod fake_server;
 pub mod network;
+pub mod path;
 pub mod peer;
 pub mod profiles;
 pub mod proxy;

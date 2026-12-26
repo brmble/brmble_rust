@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 
 use crate::gate::Gate;
 use crate::network::{Command, EVENTS, Network};
-use crate::voice::{VoiceReceiver, VoiceSender, incoming_queue, outgoing_queue};
+use crate::voice::{Standing, VoiceReceiver, VoiceSender, incoming_queue, outgoing_queue};
 use crate::{Clock, ConnectionError, Identity};
 
 /// Where a server is. TCP and UDP use the same port.
@@ -155,6 +155,7 @@ impl Client {
     pub fn start(config: ClientConfig) -> io::Result<Started> {
         let clock = Clock::start();
         let gate = Arc::new(Gate::default());
+        let standing = Arc::new(Standing::default());
         let (commands, received_commands) = channel();
         let (outgoing, to_network) = outgoing_queue();
         let (from_network, voice_receiver) = incoming_queue();
@@ -164,6 +165,7 @@ impl Client {
             identity: config.identity,
             clock,
             gate: gate.clone(),
+            standing: standing.clone(),
             commands: received_commands,
             outgoing: to_network,
             incoming: from_network,
@@ -193,7 +195,7 @@ impl Client {
                 gate: gate.clone(),
             },
             events: Events(events),
-            voice_sender: VoiceSender::new(outgoing, thread, gate),
+            voice_sender: VoiceSender::new(outgoing, thread, gate, standing),
             voice_receiver,
         })
     }
@@ -237,6 +239,12 @@ impl Client {
     pub fn set_self_deaf(&self, deaf: bool) {
         self.gate.start_period();
         self.command(Command::SetSelfDeaf(deaf));
+    }
+
+    /// Mutes, deafens or both, after everything that the encoder has sent so far. For a caller that
+    /// has made sure that it sends nothing more.
+    pub(crate) fn end_voice(&self, mute: bool, deaf: bool) {
+        self.command(Command::EndVoice { mute, deaf });
     }
 
     pub fn set_transmit_mode(&self, mode: TransmitMode) {

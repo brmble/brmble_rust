@@ -1,0 +1,290 @@
+//! Complete calls with all their threads and real sockets, against the fake server. Only the sound
+//! cards are imagined.
+//!
+//! These run in real time next to other tests, so the limits are wide. `src/call/whole.rs` has the
+//! strict ones, with a clock of its own.
+
+mod common;
+#[path = "../../brmble-engine/tests/common/mod.rs"]
+mod sound;
+
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use brmble_client::call::*;
+use brmble_client::*;
+use brmble_device::Backend;
+use brmble_device::fake::Spec;
+use brmble_testkit::fake_server::{FakeServer, Seen};
+use brmble_testkit::path::{Person, Stage, compare, line_up};
+use brmble_testkit::relay::Relay;
+use common::{SOON, Server, config};
+
+fn ms(count: u64) -> Duration {
+    Duration::from_millis(count)
+}
+
+fn start() -> (FakeServer, Server) {
+    let fake = FakeServer::start("secret").unwrap();
+    let server = Server {
+        address: fake.address(),
+        password: "secret".into(),
+    };
+    (fake, server)
+}
+
+fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + SOON;
+    while !ready() {
+        assert!(Instant::now() < deadline, "{what}");
+        thread::sleep(ms(2));
+    }
+}
+
+fn call_config(transmit: Transmit) -> CallConfig {
+    let mut config = CallConfig::default();
+    config.capture.transmit = transmit;
+    config.playout.talkers = 8;
+    config
+}
+
+fn enter(stage: &Stage, server: &Server, name: &str, transmit: Transmit) -> Person {
+    let (microphone, speaker) = (Spec::default(), Spec::default());
+    let person = stage.enter(
+        config(server, name),
+        call_config(transmit),
+        microphone,
+        speaker,
+    );
+    let person = person.unwrap();
+    wait_until("voice over UDP", || {
+        let now = person.call.client().snapshot();
+        now.voice_blocked.is_none() && now.statistics.route == Route::Udp
+    });
+    person
+}
+
+/// Until each hears the other. The first packets after a login can get lost in the server.
+fn warm_up(a: &Person, b: &Person) {
+    for person in [a, b] {
+        person.say(sound::speech(5.0), true);
+    }
+    wait_until("both are heard", || {
+        !a.call.talking().is_empty() && !b.call.talking().is_empty()
+    });
+}
+
+/// Voice that the server got, with the end of each utterance.
+fn voice(fake: &FakeServer) -> Vec<bool> {
+    let seen = fake.seen().into_iter();
+    seen.filter_map(|(_, seen)| match seen {
+        Seen::Voice { last, .. } => Some(last),
+        _ => None,
+    })
+    .collect()
+}
+
+/// Nothing more arrives at the server, and the last that did was the end of an utterance.
+fn is_silent(fake: &FakeServer) {
+    // What left just now is still on its way.
+    thread::sleep(ms(50));
+    let before = voice(fake);
+    thread::sleep(ms(200));
+    assert_eq!(voice(fake).len(), before.len(), "still sending");
+    assert_eq!(before.last(), Some(&true), "no clean end");
+}
+
+#[test]
+fn two_people_hear_each_other() {
+    let (_fake, server) = start();
+    let stage = Stage::new().unwrap();
+    let anna = enter(&stage, &server, "anna", Transmit::Continuous);
+    let ben = enter(&stage, &server, "ben", Transmit::Continuous);
+    warm_up(&anna, &ben);
+    assert!(!anna.call.is_muted() && anna.call.meter().sending);
+
+    let said = sound::speech(4.0);
+    let other: Vec<f32> = said.iter().rev().copied().collect();
+    let starts = [anna.say(said.clone(), false), ben.say(other.clone(), false)];
+    thread::sleep(ms(4300));
+    for (sound, start, listener) in [(said, starts[0], &ben), (other, starts[1], &anna)] {
+        let heard = line_up(&listener.heard(), start, sound.len() + 9600);
+        let found = compare(&sound, &heard, 9600, 9600);
+        let alike: Vec<_> = found.iter().filter(|piece| piece.likeness > 0.7).collect();
+        assert!(alike.len() * 10 >= found.len() * 8, "{found:?}");
+        let mut delays: Vec<usize> = alike.iter().map(|piece| piece.delay / 48).collect();
+        delays.sort();
+        let usual = delays[delays.len() / 2];
+        assert!((15..120).contains(&usual), "{delays:?}");
+    }
+
+    let report = anna.call.report();
+    assert!(report.sending.counters.packets > 400, "{report:?}");
+    assert!(report.receiving.buffered.count > 100, "{report:?}");
+    assert!(report.sending.queued.p50 < ms(5), "{report:?}");
+    assert_eq!(report.sending.format.bitrate, 72_000);
+}
+
+#[test]
+fn mute_is_complete_when_it_returns() {
+    let (fake, server) = start();
+    let stage = Stage::new().unwrap();
+    let anna = enter(&stage, &server, "anna", Transmit::Continuous);
+    let ben = enter(&stage, &server, "ben", Transmit::Continuous);
+    ben.call.set_muted(true);
+    for round in 0..3 {
+        anna.say(sound::speech(5.0), true);
+        wait_until("anna is heard", || !ben.call.talking().is_empty());
+        thread::sleep(ms(30 * round));
+        match round {
+            0 => anna.call.set_muted(true),
+            1 => anna.call.set_deafened(true),
+            _ => anna.call.disconnect(),
+        }
+        assert!(anna.call.is_muted());
+        assert_eq!(anna.call.is_deafened(), round == 1);
+        assert!(!anna.call.meter().sending);
+        is_silent(&fake);
+        // The others heard an end and not a loss.
+        wait_until("the end is heard", || ben.call.talking().is_empty());
+
+        match round {
+            0 => anna.call.set_muted(false),
+            1 => anna.call.set_deafened(false),
+            _ => anna.call.connect(),
+        }
+        wait_until("open again", || !anna.call.is_muted());
+    }
+    wait_until("anna is heard", || !ben.call.talking().is_empty());
+    assert!(ben.call.is_muted());
+}
+
+/// The server mutes: the program shows it, although the user did nothing.
+#[test]
+fn what_is_shown_follows_the_server() {
+    let (_fake, server) = start();
+    let stage = Stage::new().unwrap();
+    let anna = enter(&stage, &server, "anna", Transmit::Continuous);
+    wait_until("open", || !anna.call.is_muted());
+    // The session closes by itself. Nobody asked the engine.
+    anna.call.client().disconnect();
+    wait_until("closed", || anna.call.is_muted());
+}
+
+#[test]
+fn only_what_was_said_with_the_key_down_is_heard() {
+    let (fake, server) = start();
+    let stage = Stage::new().unwrap();
+    let anna = enter(&stage, &server, "anna", Transmit::PushToTalk);
+    let ben = enter(&stage, &server, "ben", Transmit::PushToTalk);
+    anna.say(sound::speech(5.0), true);
+    thread::sleep(ms(300));
+    assert!(voice(&fake).is_empty());
+
+    // The first packets after a login can get lost in the server.
+    anna.call.press();
+    wait_until("anna is heard", || !ben.call.talking().is_empty());
+    anna.call.release();
+    wait_until("the end", || ben.call.talking().is_empty());
+    is_silent(&fake);
+
+    ben.heard();
+    let down = stage.fake.now();
+    anna.call.press();
+    thread::sleep(ms(600));
+    anna.call.release();
+    let up = stage.fake.now();
+    thread::sleep(ms(600));
+    is_silent(&fake);
+    let line = line_up(&ben.heard(), down, 48 * 1300);
+    let loud = |sample: &f32| sample.abs() > 1e-3;
+    let first = line.iter().position(loud).unwrap() / 48;
+    let last = line.iter().rposition(loud).unwrap() / 48;
+    let held = (up - down).as_millis() as usize;
+    assert!(first < 150, "{first}");
+    assert!((held..held + 200 + 150).contains(&last), "{last} of {held}");
+}
+
+#[test]
+fn a_call_goes_on_after_the_connection_was_lost() {
+    let (_fake, server) = start();
+    let relay = Relay::start(server.address).unwrap();
+    let stage = Stage::new().unwrap();
+    let behind = Server {
+        address: relay.address(),
+        ..server.clone()
+    };
+    let anna = enter(&stage, &behind, "anna", Transmit::Continuous);
+    let ben = enter(&stage, &server, "ben", Transmit::Continuous);
+    warm_up(&anna, &ben);
+    relay.cut();
+    wait_until("closed", || anna.call.is_muted());
+    wait_until("anna is gone", || ben.call.talking().is_empty());
+    wait_until("open again", || !anna.call.is_muted());
+    wait_until("both are heard", || {
+        !anna.call.talking().is_empty() && !ben.call.talking().is_empty()
+    });
+}
+
+#[test]
+fn a_microphone_that_disappears_ends_the_utterance() {
+    let (_fake, server) = start();
+    let stage = Stage::new().unwrap();
+    let anna = enter(&stage, &server, "anna", Transmit::Continuous);
+    let ben = enter(&stage, &server, "ben", Transmit::Continuous);
+    warm_up(&anna, &ben);
+    stage.fake.unplug(&anna.microphone);
+    stage.fake.unplug(&ben.speaker);
+    // Shown although ben has no loudspeaker any more.
+    wait_until("the end", || ben.call.talking().is_empty());
+    assert_eq!(anna.call.report().sending.broken_off, 1);
+    let is_lost = |(_, event): (_, brmble_device::Event)| {
+        matches!(event, brmble_device::Event::Stopped { .. })
+    };
+    assert!(anna.devices.try_iter().any(is_lost));
+    stage.fake.plug_in(&anna.microphone);
+    stage.fake.plug_in(&ben.speaker);
+    wait_until("anna is back", || !ben.call.talking().is_empty());
+    ben.heard();
+    wait_until("the loudspeaker is back", || !ben.heard().is_empty());
+}
+
+/// Dropping a call in the middle of a word: a clean end, and it does not take long.
+#[test]
+fn the_end_of_a_call_is_clean_and_quick() {
+    let (fake, server) = start();
+    let stage = Stage::new().unwrap();
+    let anna = enter(&stage, &server, "anna", Transmit::Continuous);
+    anna.say(sound::speech(5.0), true);
+    wait_until("anna is sent", || voice(&fake).len() > 20);
+    // The real server also handles UDP before the end of the connection, usually.
+    fake.delay_tcp(ms(100));
+    let microphone = anna.microphone.clone();
+    let start = Instant::now();
+    drop(anna.call);
+    assert!(start.elapsed() < ms(1500), "{:?}", start.elapsed());
+    assert!(!stage.fake.is_open(&microphone));
+    is_silent(&fake);
+}
+
+/// A call without devices still connects, and the loudspeaker of somebody else works.
+#[test]
+fn a_call_can_be_without_devices() {
+    let (_fake, server) = start();
+    let stage = Stage::new().unwrap();
+    let anna = enter(&stage, &server, "anna", Transmit::Continuous);
+    anna.say(sound::speech(5.0), true);
+    let backend: Arc<dyn Backend> = Arc::new(brmble_device::NoDevices::default());
+    let nobody = CallConfig {
+        microphone: None,
+        loudspeaker: None,
+        ..call_config(Transmit::Continuous)
+    };
+    let started = Call::start(backend, config(&server, "ben"), nobody).unwrap();
+    started.call.connect();
+    wait_until("anna is shown", || !started.call.talking().is_empty());
+    let report = started.call.report();
+    assert_eq!((report.microphone, report.loudspeaker), (None, None));
+    assert_eq!(report.sending.counters.packets, 0);
+}

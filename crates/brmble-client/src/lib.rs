@@ -4,6 +4,9 @@
 //! interface, its [`Events`], a [`VoiceSender`] for the encoder and a [`VoiceReceiver`] for playout.
 //! The last two never lock, allocate or wait.
 //!
+//! [`call`] is one level higher: it also has the audio devices and the engine, so a program for people
+//! only needs [`Call`](call::Call).
+//!
 //! | Thread | Work |
 //! |---|---|
 //! | `brmble-net` | Owns the session: encryption, protocol, timers, and sending over UDP |
@@ -14,6 +17,7 @@
 //! what the existing client had stored. Both read and write files, so do not call them from audio
 //! threads.
 
+pub mod call;
 mod client;
 mod clock;
 mod gate;
@@ -37,4 +41,4 @@ pub use client::{Client, ClientConfig, Event, Events, ServerAddress, Snapshot, S
 pub use clock::Clock;
 pub use identity::{Identity, IdentityError};
 pub use tls::ConnectionError;
-pub use voice::{SendError, VoicePacket, VoiceReceiver, VoiceSender};
+pub use voice::{Incoming, SendError, VoicePacket, VoiceReceiver, VoiceSender};

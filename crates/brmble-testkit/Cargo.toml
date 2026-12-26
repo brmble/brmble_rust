@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 brmble-client.workspace = true
+brmble-device.workspace = true
 brmble-engine = { workspace = true, features = ["faults"] }
 brmble-proto.workspace = true
 hound = "3.5"
