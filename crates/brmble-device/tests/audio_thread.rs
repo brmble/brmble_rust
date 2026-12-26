@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use brmble_device::{
-    AudioThread, Backend, CaptureIn, Connect, DeviceId, DeviceInfo, Direction, Failure, Layout,
-    Life, OpenRequest, PlaybackOut, Playing, Role, Running, SampleFormat, Selection, StreamConfig,
-    StreamInfo, Time, Wake, capture, playback,
+    AudioThread, Backend, Call, CaptureIn, Connect, DeviceId, DeviceInfo, Direction, Failure,
+    Layout, Life, OpenRequest, PlaybackOut, Playing, Role, Running, SampleFormat, Selection,
+    StreamConfig, StreamInfo, Time, Wake, capture, playback,
 };
 
 struct Counting;
@@ -81,8 +81,9 @@ impl Bare {
                 format: SampleFormat::I16,
                 channels: 2,
             },
-            period: rate / 200,
-            longest: rate / 200,
+            // Long enough for a timer in playback.
+            period: rate / 125,
+            longest: rate / 125,
             default_period: rate / 100,
             buffer: rate / 50,
             latency: Time::ZERO,
@@ -186,9 +187,12 @@ fn playback_uses_no_memory() {
         stream.select(Selection::Default(Role::Voice));
         driver.step(Time::from_secs(turn as u64 * 10));
         let mut half = backend.playback.lock().unwrap().take().unwrap();
-        let mut samples = 0;
+        let (mut samples, mut holds) = (0, 0);
+        half.when_filled(|| ());
+        half.allow_hold();
         without_memory(|| {
             let mut position = half.before_start() as u64;
+            let mut taken = 0;
             for round in 0..500u64 {
                 // Now and then the engine is late, so that sound is missing.
                 if round % 7 != 0 {
@@ -197,26 +201,45 @@ fn playback_uses_no_memory() {
                         samples += out.len();
                     });
                 }
-                let now = Time::from_millis(round * 5 + u64::from(round == 90) * 30);
-                let queued = (round % 3) as usize * 100;
+                // The device takes what it gets, and once this thread is 30 ms late.
+                let late = u64::from(round >= 90) * 30;
+                let now = Time::from_micros(taken * 1_000_000 / u64::from(rate) + late * 1_000);
+                // First as a device does it: a round, and then what the engine delivers. After that
+                // anything.
+                let orderly = round < 60;
+                let queued = if orderly {
+                    0
+                } else {
+                    (round % 3) as usize * 100
+                };
                 let playing = Playing {
                     frame: position,
                     time: now,
                 };
+                let filled = if orderly {
+                    round % 2 == 1
+                } else {
+                    round % 11 == 10
+                };
+                let call = if filled { Call::Filled } else { Call::Round };
                 // Half of the time like a device with a buffer, half like one with callbacks.
                 let frames = match round {
-                    0..125 => half.plan(queued, None, now),
-                    125..250 => half.plan(queued, Some(playing), now),
+                    0..125 => half.plan(call, queued, None, now),
+                    125..250 => half.plan(call, queued, Some(playing), now),
                     _ => [1, 480, 5000, 7][round as usize % 4],
                 };
                 half.write(&mut bytes[..frames * 4], queued, Some(playing), now);
+                half.done(now);
+                holds += u32::from(half.hold().is_some());
+                half.release(now);
                 position += frames as u64;
-                assert!(writer.is_awake());
+                taken += frames as u64;
+                assert!(writer.is_awake() || call == Call::Filled);
                 let _ = writer.heard_at();
                 let _ = (writer.clock(), writer.info(), writer.level());
             }
         });
-        assert!(samples > 0);
+        assert!(samples > 0 && holds > 0);
     }
     assert!(stream.stats().missed > 0 && stream.stats().late > 0);
 }

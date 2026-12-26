@@ -18,13 +18,8 @@ pub struct Packet {
     pub units: usize,
     pub last: bool,
     pub opus: Vec<u8>,
-}
-
-impl Packet {
-    /// When its last sample was recorded.
-    pub fn sent(&self) -> Duration {
-        Duration::from_millis(10 * (self.sequence + self.units as u64))
-    }
+    /// When it leaves.
+    pub sent: Duration,
 }
 
 /// One talker with everything they sent.
@@ -40,7 +35,7 @@ impl Talker {
     /// Encodes `speech`, but only the parts in `spurts`, which count units of 10 ms.
     ///
     /// Like official Mumble, every part starts with a fresh encoder and ends with a packet that is
-    /// marked as the last.
+    /// marked as the last. A packet leaves at the moment its last sample was recorded.
     pub fn new(
         speech: Vec<f32>,
         spurts: &[Range<usize>],
@@ -56,12 +51,14 @@ impl Talker {
             let parts = audio.chunks_exact(units * FRAME_SAMPLES);
             let count = parts.len();
             for (n, part) in parts.enumerate() {
+                let end = spurt.start + (n + 1) * units;
                 packets.push(Packet {
                     number: packets.len() as u64,
                     sequence: (spurt.start + n * units) as u64,
                     units,
                     last: n + 1 == count,
                     opus: encoder.encode(part, &mut buffer)?.to_vec(),
+                    sent: Duration::from_millis(10 * end as u64),
                 });
             }
         }
@@ -167,6 +164,6 @@ mod tests {
             .map(|p| (p.sequence, p.last))
             .collect();
         assert_eq!(places, [(0, true), (6, false), (8, true)]);
-        assert_eq!(talker.packets[1].sent(), Duration::from_millis(80));
+        assert_eq!(talker.packets[1].sent, Duration::from_millis(80));
     }
 }

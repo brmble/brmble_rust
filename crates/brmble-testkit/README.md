@@ -313,6 +313,14 @@ speech ─► talkers ─► network ─► receiver ─► device ─► sound,
           encoder    trace      engine      callbacks
 ```
 
+The talkers are perfect, for tests of the receiving side. With `record`, speech goes through a virtual microphone and our own sending side instead:
+
+```text
+speech ─► microphone ─► sending side ─► packets with the time they left
+          blocks,       engine
+          late, gaps
+```
+
 It has any number of talkers, packets of 10 to 60 ms, a listener whose clock drifts, and callbacks of any size that come late. The log holds every concealed piece, every change of the delay and the delay over time.
 
 Audio counts as played when the mixer takes it, not when it is decoded: a receiver can decode ahead and throw that away. The delay runs from the mouth to the device of the listener, without the look-ahead of the encoder, which the report gives apart as `codec_ms`: 6.5 ms for Mumble below 64 kb/s and 2.5 ms from there on.
@@ -338,6 +346,20 @@ cargo test --release -p brmble-testkit --test gates -- --ignored
 A delay only counts if all speech of that time was played from its packets and is in the sound, within 3 dB per half second.
 
 Deliberate faults must make them fail: a receiver that goes silent, a buffer that never waits, no concealment, no drift correction, another resampler. Only `margin` at zero is not noticed, because the virtual threads always wake in time. Those tests are in the same file. The feature `faults` of the engine exists only for them.
+
+### Both sides together
+
+`tests/sending.rs` plays words in a quiet room through both sides, over N0 and N1, and looks for them in the sound of the listener. The start and the end of every word must be there, nothing may be concealed, every packet must leave at the time of its number, and 1 s into a word the delay of its start must be gone. Deliberate faults make these fail: sending starts where speech was recognised, no packet is the last, no hold time, silence takes no numbers, the delay stays.
+
+The other tests are about the key, mute, a new limit of the server and sound that the microphone lost.
+
+`cargo run --release -p brmble-testkit --example sending -- SPEECH.f32` prints how long packets wait on the sending side for several kinds of microphone, and the delay from mouth to ear per part. With 73 s of one speaker in a quiet room, continuous transmission and blocks of 10 ms, without the devices [measured, means in ms]:
+
+| Trace | Packet | Look-ahead | Network | Receiver | Sum | With packets of 20 ms |
+|---|---|---|---|---|---|---|
+| N0 | 10 | 2.5 | 0.0 | 5.7 | 18.2 | 28.2 |
+| N1 | 10 | 2.5 | 10.2 | 5.6 | 28.2 | 38.2 |
+| N2 | 10 | 2.5 | 21.7 | 14.1 | 48.3 | 58.4 |
 
 **Not possible yet:** the cells of section 7.3, because they need the real client against real Mumble on the rig, and N5 and N6, whose traces do not exist yet. Dropouts are counted by the engine itself; the detector of the harness does not listen along yet.
 
