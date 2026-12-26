@@ -12,3 +12,6 @@ workspace = true
 
 [dependencies]
 opusic-sys = { version = "0.7.9", features = ["dred", "osce"] }
+
+[dev-dependencies]
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }

@@ -54,6 +54,7 @@ name = "brmble-engine"
 version = "0.1.0"
 dependencies = [
  "opusic-sys",
+ "proptest",
 ]
 
 [[package]]
