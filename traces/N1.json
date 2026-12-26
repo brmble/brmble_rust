@@ -1,0 +1,12 @@
+{
+  "format": "brmble-net-trace",
+  "version": 1,
+  "name": "N1",
+  "description": "Good wired network: 10 ms delay, jitter 1 ms, no loss.",
+  "seed": 1,
+  "slot_ms": 20,
+  "duration_ms": 3600000,
+  "periods": [
+    {"start_ms":0,"duration_ms":3600000,"delay_ms":10.0,"jitter_ms":1.0}
+  ]
+}

@@ -39,7 +39,7 @@ Everything below is a proposal, including the choice of crates and the exact set
 
 - Default Mumble measured 116.5-116.7 ms. Tuned Mumble measured 52-67 ms and moves in 10 ms steps between runs, for a reason we do not know yet. The fastest variant is the one at 72 kb/s. All of this was on Linux with one speaker. **Windows has not been measured.**
 - Our own budget, an estimate for Windows, is about 45-60 ms in low-latency mode. Matching tuned Mumble is possible, but the margin is small.
-- Hiding lost packets with deep PLC took about 3 ms (elapsed time) per talker at the start of a burst, on a fast PC. It cannot run unguarded in the device callback.
+- Hiding lost packets with deep PLC takes about 0.6 ms per talker at the start of a burst, and took up to 2.1 ms on a fast PC under full load (measured in PR #7). Several talkers can lose packets at the same moment, so the times add up. It cannot run unguarded in the device callback.
 - A session can be linked to a UDP address only once. After a new port or IP address voice must go through TCP until the client reconnects.
 - The server silently drops voice above its bandwidth limit, and small packets count heavily towards it.
 - On the production server, UDP for voice is open to the outside and the Ice port (6502) is not. Stated by the owner on 2026-12-26, not checked by us.
@@ -76,7 +76,7 @@ Five crates to start: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-
 | 7 | **Final comparison** with the official client on Windows | All blocking gates pass; phase 1 accepted | 1-6 |
 | 8 | **First app**: Letterbox UI with connect, channels and voice controls | UI flows pass with `gpui-driver`; muting is confirmed by the audio harness | 7 to release |
 | 9 | Chat, direct messages, screen share and the other existing features | Planned separately | 8 |
-| 10 | Android and iPhone | Planned separately | 7 |
+| 10 | Android and iPhone | Planned separately. Build libopus for ARM without its runtime CPU detection first: that reads a file on the audio thread (see `crates/brmble-engine/README.md`) | 7 |
 
 **In parallel:** 0 with 2, and 3 with 4. UI work can start after milestone 2, because the UI only uses the public API of `brmble-client`.
 
