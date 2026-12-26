@@ -10,8 +10,6 @@ use super::{Error, FRAME_SAMPLES, MAX_PACKET_BYTES};
 
 /// Longest packet that the encoder makes: 60 ms.
 const MAX_SAMPLES: usize = 6 * FRAME_SAMPLES;
-/// `DRED_MAX_FRAMES` in libopus.
-const MAX_DRED_FRAMES: u8 = 104;
 
 /// What Opus tunes itself for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,10 +61,6 @@ pub struct EncoderConfig {
     /// Loss that the receivers see, in percent. More makes the stream more robust and, without
     /// loss, a little worse.
     pub expected_loss: u8,
-    /// Longest DRED redundancy in units of 10 ms, 0 (off) to 104. Paid from the same bitrate, and
-    /// libopus only adds it with an `expected_loss` above 0. [`Decoder`](super::Decoder) does not
-    /// use it yet.
-    pub dred_frames: u8,
     /// Rounds the input to 16 bits, as Mumble does.
     pub sixteen_bit: bool,
 }
@@ -82,7 +76,6 @@ impl EncoderConfig {
             complexity: 9,
             fec: false,
             expected_loss: 0,
-            dred_frames: 0,
             sixteen_bit: true,
         }
     }
@@ -98,8 +91,7 @@ impl EncoderConfig {
     fn check(&self) -> Result<(), Error> {
         let valid = (8_000..=510_000).contains(&self.bitrate)
             && self.complexity <= 10
-            && self.expected_loss <= 100
-            && self.dred_frames <= MAX_DRED_FRAMES;
+            && self.expected_loss <= 100;
         if valid {
             Ok(())
         } else {
@@ -157,9 +149,7 @@ impl Encoder {
     /// Forgets the audio so far and keeps the settings. Mumble does this at the start of every talk
     /// spurt.
     pub fn reset(&mut self) -> Result<(), Error> {
-        self.raw.reset()?;
-        // The reset of libopus 1.6.1 also clears the DRED duration.
-        self.apply()
+        self.raw.reset()
     }
 
     /// Encodes 10, 20, 40 or 60 ms: `pcm` holds 480, 960, 1920 or 2880 samples.
@@ -194,7 +184,6 @@ impl Encoder {
             (EncoderSetting::Complexity, config.complexity.into()),
             (EncoderSetting::InbandFec, config.fec.into()),
             (EncoderSetting::ExpectedLoss, config.expected_loss.into()),
-            (EncoderSetting::DredDuration, config.dred_frames.into()),
         ] {
             self.raw.set(setting, value)?;
         }

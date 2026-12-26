@@ -42,7 +42,7 @@ For a lost packet the caller chooses per frame, in the order of the audio:
 
 | Setting | During speech |
 |---|---|
-| Bitrate, VBR, complexity, FEC, expected loss, DRED, packet duration | No click |
+| Bitrate, VBR, complexity, FEC, expected loss, packet duration | No click |
 | `application` | Clicks, because the delay changes and libopus demands a reset. Do it in a silence. |
 
 Mumble does not change the application when the server lowers the bitrate. Neither does `configure`, unless the caller changes that field.
@@ -59,7 +59,9 @@ Concealment joins the audio before a gap without an edge, and frames of both kin
 
 ### Left out
 
-- **Decoding DRED.** The encoder can add it. In libopus 1.6.1, one use of it in the decoder makes all later plain concealment of speech packets run the neural network until a reset (26 µs became 736 µs), and nothing documented prevents that. Milestone 5 must solve this first.
+- **DRED**, in both directions, and libopus is built without it. Milestone 5 can bring it back once libopus is fixed. Both faults are in 1.6.1:
+  - *Encoder, read in the source:* it reads outside an array. `activity_mem` holds 416 bytes (`src/opus_encoder.c:140`). `latents_buffer_fill` grows to 52 (`dnn/dred_encoder.c:110`), so the search for the end of a silence (`dnn/dred_encoder.c:303`) reaches offset 51, where `dred_voice_active` reads the bytes 408 to 423 (`dnn/dred_encoder.c:271-275`). About a second of silence is enough, at any DRED duration.
+  - *Decoder, measured:* after one use of DRED, all later plain concealment of speech packets runs the neural network until a reset. 26 µs became 736 µs, and nothing documented prevents that.
 - **LACE and NoLACE**, which change speech that was not lost. They start at decoder complexity 6; this module uses 0, and 5 only during deep concealment.
 
 ## Cost

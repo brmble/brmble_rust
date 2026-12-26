@@ -119,7 +119,6 @@ fn codec_does_not_allocate() {
             complexity: 10,
             fec: true,
             expected_loss: 20,
-            dred_frames: 100,
             ..EncoderConfig::new(64_000)
         },
     ];

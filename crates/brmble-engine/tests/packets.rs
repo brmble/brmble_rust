@@ -13,27 +13,26 @@ mod common;
 
 use common::{decode, encode, snr, speech};
 
-/// Real packets of every coder and duration, with and without FEC and DRED.
+/// Real packets of every coder and duration, with and without FEC.
 fn real_packets() -> &'static [Vec<u8>] {
     static PACKETS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
     PACKETS.get_or_init(|| {
         use Application::{Audio, LowDelay, Voip};
         let pcm = speech(1.2);
         let streams = [
-            (Voip, 12_000, 1, false, 0),
-            (Voip, 24_000, 6, true, 0),
-            (Voip, 40_000, 4, true, 0),
-            (Audio, 40_000, 1, true, 0),
-            (Audio, 40_000, 2, true, 50),
-            (LowDelay, 96_000, 1, false, 0),
-            (LowDelay, 64_000, 4, false, 30),
+            (Voip, 12_000, 1, false),
+            (Voip, 24_000, 6, true),
+            (Voip, 40_000, 4, true),
+            (Audio, 40_000, 1, true),
+            (Audio, 40_000, 2, true),
+            (LowDelay, 96_000, 1, false),
+            (LowDelay, 64_000, 4, false),
         ];
-        let streams = streams.map(|(application, bitrate, frames, fec, dred_frames)| {
+        let streams = streams.map(|(application, bitrate, frames, fec)| {
             let config = EncoderConfig {
                 application,
                 fec,
                 expected_loss: 10,
-                dred_frames,
                 ..EncoderConfig::new(bitrate)
             };
             encode(config, &pcm, frames * FRAME_SAMPLES)

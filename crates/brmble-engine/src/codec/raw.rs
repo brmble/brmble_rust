@@ -23,7 +23,6 @@ pub(super) enum EncoderSetting {
     Complexity = opus::OPUS_SET_COMPLEXITY_REQUEST,
     InbandFec = opus::OPUS_SET_INBAND_FEC_REQUEST,
     ExpectedLoss = opus::OPUS_SET_PACKET_LOSS_PERC_REQUEST,
-    DredDuration = opus::OPUS_SET_DRED_DURATION_REQUEST,
 }
 
 /// An encoder state that this value alone owns.

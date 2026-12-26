@@ -130,11 +130,6 @@ fn settings_change_without_a_click() {
         expected_loss: 10,
         ..config
     };
-    let dred = EncoderConfig {
-        dred_frames: 50,
-        expected_loss: 10,
-        ..base
-    };
     let vbr = EncoderConfig { vbr: true, ..base };
     let simple = EncoderConfig {
         complexity: 0,
@@ -163,7 +158,6 @@ fn settings_change_without_a_click() {
         ("complexity", (base, 1), (simple, 1)),
         ("FEC", (base, 1), (protected(base), 1)),
         ("FEC, VOIP", (voip, 1), (protected(voip), 1)),
-        ("DRED", (base, 1), (dred, 1)),
         ("10 and 20 ms", (base, 1), (base, 2)),
         ("10 and 60 ms", (protected(voip), 1), (protected(voip), 6)),
         ("10 and 20 ms, low delay", (low_delay, 1), (low_delay, 2)),
@@ -190,7 +184,6 @@ fn application_change_does_click() {
     assert!(edges.iter().all(|&edge| edge > 3.0));
 }
 
-/// DRED included, because the reset of libopus switches it off.
 #[test]
 fn reset_gives_a_fresh_start_with_the_same_settings() {
     let pcm = speech(0.6);
@@ -200,7 +193,6 @@ fn reset_gives_a_fresh_start_with_the_same_settings() {
         EncoderConfig {
             fec: true,
             expected_loss: 10,
-            dred_frames: 20,
             ..EncoderConfig::new(48_000)
         },
     ] {
@@ -307,10 +299,6 @@ fn wrong_use_is_refused() {
         },
         EncoderConfig {
             expected_loss: 101,
-            ..good
-        },
-        EncoderConfig {
-            dred_frames: 105,
             ..good
         },
     ] {

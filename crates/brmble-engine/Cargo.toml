@@ -11,7 +11,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-opusic-sys = { version = "0.7.9", features = ["dred", "osce"] }
+# `osce` is here for deep PLC, which has no feature of its own. Not `dred`: see the README.
+opusic-sys = { version = "0.7.9", features = ["osce"] }
 
 [dev-dependencies]
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
