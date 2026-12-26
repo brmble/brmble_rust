@@ -6,7 +6,9 @@ use std::net::UdpSocket;
 use std::os::windows::io::AsRawSocket;
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{FreeLibrary, HANDLE, HMODULE, LocalFree};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, FreeLibrary, HANDLE, HMODULE, LocalFree,
+};
 use windows_sys::Win32::NetworkManagement::QoS::{
     QOS_NON_ADAPTIVE_FLOW, QOS_TRAFFIC_TYPE, QOS_VERSION, QOSTrafficTypeVoice,
 };
@@ -132,6 +134,13 @@ impl Drop for VoiceFlow {
             FreeLibrary(self.library);
         }
     }
+}
+
+/// Whether a file could not be used because another program does. Windows gives the first error also
+/// when the user has no right to the file.
+pub fn is_in_use(error: &io::Error) -> bool {
+    let code = error.raw_os_error().map(i32::cast_unsigned);
+    matches!(code, Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION))
 }
 
 /// Encryption with DPAPI, for the current user on this computer. The existing client uses it too.

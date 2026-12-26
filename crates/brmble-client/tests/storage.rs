@@ -281,6 +281,37 @@ fn threads_that_share_the_memory_are_one_user() {
     first_one_wins(std::array::from_fn(|_| Secrets::new(shared.clone())));
 }
 
+/// A virus scanner opens a new file and shares it with nobody. Windows then refuses everything.
+#[cfg(windows)]
+#[test]
+fn a_file_that_is_in_use_for_a_moment_is_no_error() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let folder = TemporaryFolder::new("storage");
+    let secrets = Secrets::new(EncryptedFolder::new(folder.path(), TestProtector).unwrap());
+    let password = Secret::new(PASSWORD);
+    secrets.save_password(&address(), Some(&password)).unwrap();
+    let file = files(folder.path()).remove(0);
+    let while_in_use = |action: &dyn Fn()| {
+        let mut options = fs::OpenOptions::new();
+        let scanner = options.read(true).share_mode(0).open(&file).unwrap();
+        assert!(fs::read(&file).is_err(), "otherwise this proves nothing");
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                thread::sleep(Duration::from_millis(30));
+                drop(scanner);
+            });
+            action();
+        });
+    };
+    while_in_use(&|| assert_eq!(secrets.password(&address()), Ok(Some(password.clone()))));
+    let other = Secret::new("another");
+    while_in_use(&|| assert_eq!(secrets.save_password(&address(), Some(&other)), Ok(())));
+    assert_eq!(secrets.password(&address()), Ok(Some(other)));
+    while_in_use(&|| assert_eq!(secrets.save_password(&address(), None), Ok(())));
+    assert_eq!(files(folder.path()).len(), 0);
+}
+
 #[test]
 fn only_our_own_old_leftovers_are_removed() {
     let folder = TemporaryFolder::new("storage");

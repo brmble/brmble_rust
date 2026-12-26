@@ -434,8 +434,24 @@ impl Temporary {
 impl Drop for Temporary {
     fn drop(&mut self) {
         // After a rename nothing is there any more.
-        let _ = fs::remove_file(&self.0);
+        let _ = when_free(|| fs::remove_file(&self.0));
     }
+}
+
+/// On Windows nobody can open or replace a file at the moment that another program replaces it, or
+/// while one that does not share has it open, such as a virus scanner. That is over in milliseconds,
+/// so this tries again for a fifth of a second.
+fn when_free<T>(action: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    #[cfg(windows)]
+    for _ in 0..100 {
+        match action() {
+            Err(error) if crate::windows::is_in_use(&error) => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            result => return result,
+        }
+    }
+    action()
 }
 
 fn purpose(name: &str) -> Vec<u8> {
@@ -454,20 +470,20 @@ impl<P: Protector> SecretStore for EncryptedFolder<P> {
     fn save(&self, name: &str, content: &[u8]) -> Result<(), StorageError> {
         // The old entry stays whole until the new one is on the disk.
         let new = self.write(name, content)?;
-        Ok(fs::rename(&new.0, self.path(name))?)
+        Ok(when_free(|| fs::rename(&new.0, self.path(name)))?)
     }
 
     fn save_new(&self, name: &str, content: &[u8]) -> Result<bool, StorageError> {
         let new = self.write(name, content)?;
         // Renaming replaces what is there. A second name for the same file does not.
-        match fs::hard_link(&new.0, self.path(name)) {
+        match when_free(|| fs::hard_link(&new.0, self.path(name))) {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(false),
             result => Ok(result.map(|()| true)?),
         }
     }
 
     fn remove(&self, name: &str) -> Result<(), StorageError> {
-        match fs::remove_file(self.path(name)) {
+        match when_free(|| fs::remove_file(self.path(name))) {
             Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
             _ => Ok(()),
         }
@@ -476,7 +492,7 @@ impl<P: Protector> SecretStore for EncryptedFolder<P> {
 
 /// `None` if there is no such file. A file above the limit is an error.
 pub(crate) fn read_limited(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
-    let file = match File::open(path) {
+    let file = match when_free(|| File::open(path)) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         file => file?,
     };
