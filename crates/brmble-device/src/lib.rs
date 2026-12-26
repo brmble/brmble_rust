@@ -33,6 +33,7 @@ mod backend;
 mod capture;
 mod clock;
 mod convert;
+pub mod fake;
 mod link;
 mod playback;
 mod sample;

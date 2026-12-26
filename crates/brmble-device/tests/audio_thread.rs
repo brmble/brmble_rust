@@ -1,0 +1,230 @@
+//! The rules of an audio thread: after the start nothing is allocated or freed, on either side of the
+//! rings. Also when a device is replaced by another one.
+
+use std::alloc::{GlobalAlloc, Layout as Memory, System};
+use std::cell::Cell;
+use std::sync::{Arc, Mutex};
+
+use brmble_device::{
+    Backend, CaptureIn, Connect, DeviceId, DeviceInfo, Direction, Failure, Layout, OpenRequest,
+    PlaybackOut, Playing, Role, Running, SampleFormat, Selection, StreamConfig, StreamInfo, Time,
+    Wake, capture, playback,
+};
+
+struct Counting;
+
+thread_local! {
+    /// Uses of the memory of this program by the current thread.
+    static USES: Cell<u64> = const { Cell::new(0) };
+}
+
+fn count() {
+    let _ = USES.try_with(|uses| uses.set(uses.get() + 1));
+}
+
+// SAFETY: everything is passed on to the allocator of the system. Counting uses no memory.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Memory) -> *mut u8 {
+        count();
+        // SAFETY: the caller keeps the rules for this function, which are the same.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, memory: *mut u8, layout: Memory) {
+        count();
+        // SAFETY: as above.
+        unsafe { System.dealloc(memory, layout) }
+    }
+
+    unsafe fn realloc(&self, memory: *mut u8, layout: Memory, size: usize) -> *mut u8 {
+        count();
+        // SAFETY: as above.
+        unsafe { System.realloc(memory, layout, size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// Runs `work` and fails if it used the allocator.
+fn without_memory<T>(work: impl FnOnce() -> T) -> T {
+    let before = USES.get();
+    let result = work();
+    assert_eq!(USES.get(), before, "an audio thread used the allocator");
+    result
+}
+
+/// A backend that hands the halves of the audio thread to the test.
+#[derive(Default)]
+struct Bare {
+    rate: Mutex<u32>,
+    capture: Mutex<Option<CaptureIn>>,
+    playback: Mutex<Option<PlaybackOut>>,
+}
+
+struct Silent;
+
+impl Running for Silent {
+    fn failure(&self) -> Option<Failure> {
+        None
+    }
+}
+
+impl Bare {
+    fn info(&self, device: &DeviceId) -> StreamInfo {
+        let rate = *self.rate.lock().unwrap();
+        StreamInfo {
+            device: device.clone(),
+            rate,
+            layout: Layout {
+                format: SampleFormat::I16,
+                channels: 2,
+            },
+            period: rate / 200,
+            default_period: rate / 100,
+            buffer: rate / 50,
+            latency: Time::ZERO,
+            raw: false,
+            realtime: false,
+        }
+    }
+}
+
+impl Backend for Bare {
+    fn now(&self) -> Time {
+        Time::ZERO
+    }
+
+    fn stamp(&self, time: Time) -> u64 {
+        time.as_nanos() as u64
+    }
+
+    fn devices(&self, _: Direction) -> Result<Vec<DeviceInfo>, Failure> {
+        Ok(Vec::new())
+    }
+
+    fn default_device(&self, _: Direction, _: Role) -> Result<Option<DeviceId>, Failure> {
+        Ok(Some(DeviceId("bare".into())))
+    }
+
+    fn is_present(&self, _: &DeviceId) -> Result<bool, Failure> {
+        Ok(true)
+    }
+
+    fn watch(&self, _: Arc<Wake>) -> Result<Box<dyn Send>, Failure> {
+        Ok(Box::new(()))
+    }
+
+    fn open_capture(
+        &self,
+        request: &OpenRequest,
+        connect: Connect<CaptureIn>,
+        _: Arc<Wake>,
+    ) -> Result<Box<dyn Running>, Failure> {
+        *self.capture.lock().unwrap() = Some(connect(&self.info(&request.device))?);
+        Ok(Box::new(Silent))
+    }
+
+    fn open_playback(
+        &self,
+        request: &OpenRequest,
+        connect: Connect<PlaybackOut>,
+        _: Arc<Wake>,
+    ) -> Result<Box<dyn Running>, Failure> {
+        *self.playback.lock().unwrap() = Some(connect(&self.info(&request.device))?);
+        Ok(Box::new(Silent))
+    }
+}
+
+/// Rates with and without a converter.
+const RATES: [u32; 3] = [48_000, 44_100, 96_000];
+
+#[test]
+fn capture_uses_no_memory() {
+    let backend = Arc::new(Bare::default());
+    let (mut driver, mut reader) = capture(backend.clone(), StreamConfig::default(), |_| ());
+    let stream = driver.handle();
+    let bytes = vec![1; 4 * 5000];
+    for (turn, rate) in RATES.into_iter().cycle().take(12).enumerate() {
+        *backend.rate.lock().unwrap() = rate;
+        stream.select(Selection::Default(Role::Voice));
+        driver.step(Time::from_secs(turn as u64 * 10), true);
+        let mut half = backend.capture.lock().unwrap().take().unwrap();
+        let mut samples = 0;
+        without_memory(|| {
+            for round in 0..500 {
+                let frames = [1, 48, 480, 1024, 1025, 5000][round % 6];
+                let time = Time::from_millis(round as u64 * 5);
+                let sound = (round % 5 != 0).then_some(&bytes[..frames * 4]);
+                half.push(sound, frames, time, u64::from(round == 100));
+                assert!(reader.is_awake());
+                reader.read(|piece| samples += piece.samples.len());
+                let _ = (reader.clock(), reader.info(), reader.converter_delay());
+            }
+        });
+        assert!(samples > 0);
+        // More than fits, so that sound is lost.
+        without_memory(|| {
+            for _ in 0..100 {
+                half.push(Some(&bytes), 5000, Time::from_secs(5), 0);
+            }
+        });
+    }
+    assert!(stream.stats().dropped > 0);
+}
+
+#[test]
+fn playback_uses_no_memory() {
+    let backend = Arc::new(Bare::default());
+    let (mut driver, mut writer) = playback(backend.clone(), StreamConfig::default(), |_| ());
+    let stream = driver.handle();
+    let mut bytes = vec![0; 4 * 5000];
+    for (turn, rate) in RATES.into_iter().cycle().take(12).enumerate() {
+        *backend.rate.lock().unwrap() = rate;
+        stream.select(Selection::Default(Role::Voice));
+        driver.step(Time::from_secs(turn as u64 * 10), true);
+        let mut half = backend.playback.lock().unwrap().take().unwrap();
+        let mut samples = 0;
+        without_memory(|| {
+            let mut position = half.before_start() as u64;
+            for round in 0..500u64 {
+                // Now and then the engine is late, so that sound is missing.
+                if round % 7 != 0 {
+                    writer.fill(|out| {
+                        out.fill(0.1);
+                        samples += out.len();
+                    });
+                }
+                let now = Time::from_millis(round * 5 + u64::from(round == 90) * 30);
+                let queued = (round % 3) as usize * 100;
+                // Half of the time like a device with a buffer, half like one with callbacks.
+                let frames = match round {
+                    0..250 => half.plan(queued, now),
+                    _ => [1, 480, 5000, 7][round as usize % 4],
+                };
+                let playing = Playing {
+                    frame: position,
+                    time: now,
+                };
+                half.write(&mut bytes[..frames * 4], queued, Some(playing), now);
+                position += frames as u64;
+                assert!(writer.is_awake());
+                let _ = (
+                    writer.clock(),
+                    writer.info(),
+                    writer.heard_at(),
+                    writer.level(),
+                );
+            }
+        });
+        assert!(samples > 0);
+    }
+    assert!(stream.stats().missed > 0 && stream.stats().late > 0);
+}
+
+/// Without this the two tests above could pass because nothing is counted.
+#[test]
+#[should_panic(expected = "an audio thread used the allocator")]
+fn the_count_works() {
+    without_memory(|| drop(std::hint::black_box(Box::new(1))));
+}

@@ -1,0 +1,887 @@
+//! Whole streams on an imagined computer: sound, delay, faults and recovery.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use brmble_device::fake::{Fake, Played, Rounds, Spec};
+use brmble_device::{
+    Backend, CaptureReader, DeviceId, Direction, Driver, Event, Failure, Layout, Next, Period,
+    PlaybackWriter, RATE, SampleFormat, Selection, Status, Stream, StreamConfig, Time, WhenLost,
+    capture, playback,
+};
+
+const PLAYBACK: Direction = Direction::Playback;
+const CAPTURE: Direction = Direction::Capture;
+
+fn ms(ms: u64) -> Duration {
+    Duration::from_millis(ms)
+}
+
+fn secs(secs: u64) -> Duration {
+    Duration::from_secs(secs)
+}
+
+/// The sample with this number, for sound that only carries its own position. An `f32` holds it
+/// exactly for almost six minutes. Never 0, so silence stands out.
+fn code(number: u64) -> f32 {
+    (number + 1) as f32 / 16_777_216.0
+}
+
+fn number(sample: f32) -> Option<u64> {
+    let number = (sample * 16_777_216.0) as u64;
+    number.checked_sub(1)
+}
+
+/// A piece of the recording: samples, time, lost before, first of a device.
+type Piece = (Vec<f32>, Time, u64, bool);
+
+enum Engine {
+    /// Reads at once.
+    Reader(CaptureReader, Vec<Piece>),
+    /// Writes numbered samples. Also notes when each fill said that its first sample is heard.
+    Writer {
+        writer: PlaybackWriter,
+        sent: u64,
+        promises: Vec<(u64, Time)>,
+        fills: Vec<usize>,
+    },
+}
+
+struct Rig {
+    fake: Arc<Fake>,
+    driver: Driver,
+    stream: Stream,
+    events: Arc<Mutex<Vec<(Time, Event)>>>,
+    /// When the driver wants to run again.
+    due: Time,
+    engine: Engine,
+    /// The thread of the engine runs this much after it is called.
+    engine_late: Duration,
+    engine_due: Option<Time>,
+    steps: u64,
+}
+
+impl Rig {
+    fn new(fake: &Arc<Fake>, direction: Direction, config: StreamConfig) -> Self {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let on_event = {
+            let (events, fake) = (events.clone(), fake.clone());
+            move |event| events.lock().unwrap().push((fake.now(), event))
+        };
+        let (driver, engine) = match direction {
+            Direction::Capture => {
+                let (driver, reader) = capture(fake.clone(), config, on_event);
+                (driver, Engine::Reader(reader, Vec::new()))
+            }
+            Direction::Playback => {
+                let (driver, writer) = playback(fake.clone(), config, on_event);
+                let engine = Engine::Writer {
+                    writer,
+                    sent: 0,
+                    promises: Vec::new(),
+                    fills: Vec::new(),
+                };
+                (driver, engine)
+            }
+        };
+        Self {
+            fake: fake.clone(),
+            stream: driver.handle(),
+            driver,
+            events,
+            due: Time::ZERO,
+            engine,
+            engine_late: Duration::ZERO,
+            engine_due: None,
+            steps: 0,
+        }
+    }
+
+    fn run_for(&mut self, duration: Duration) {
+        let end = self.fake.now() + duration;
+        loop {
+            self.settle();
+            let wanted = [self.fake.next(), self.engine_due, Some(self.due)];
+            let next = wanted.into_iter().flatten().min().unwrap_or(end);
+            if next >= end {
+                self.fake.advance(end);
+                self.settle();
+                return;
+            }
+            self.fake.advance(next);
+        }
+    }
+
+    /// Lets both other threads do what is due now.
+    fn settle(&mut self) {
+        let now = self.fake.now();
+        let woken = self.driver.is_awake();
+        if woken || now >= self.due {
+            self.steps += 1;
+            self.due = self.driver.step(now, woken).unwrap_or(Time::MAX);
+        }
+        let awake = match &self.engine {
+            Engine::Reader(reader, _) => reader.is_awake(),
+            Engine::Writer { writer, .. } => writer.is_awake(),
+        };
+        if awake && self.engine_due.is_none() {
+            self.engine_due = Some(now + self.engine_late);
+        }
+        if self.engine_due.is_some_and(|due| due <= now) {
+            self.engine_due = None;
+            self.engine_runs();
+        }
+    }
+
+    fn engine_runs(&mut self) {
+        match &mut self.engine {
+            Engine::Reader(reader, pieces) => reader.read(|piece| {
+                let samples = piece.samples.to_vec();
+                pieces.push((samples, piece.time, piece.lost, piece.first));
+            }),
+            Engine::Writer {
+                writer,
+                sent,
+                promises,
+                fills,
+            } => {
+                let promise = writer.heard_at();
+                let first = *sent;
+                let count = writer.fill(|out| {
+                    for sample in out {
+                        *sample = code(*sent);
+                        *sent += 1;
+                    }
+                });
+                assert_eq!(count as u64, *sent - first);
+                if count > 0 {
+                    fills.push(count);
+                    promises.extend(promise.map(|time| (first, time)));
+                }
+            }
+        }
+    }
+
+    fn events(&self) -> Vec<Event> {
+        let mut events = self.events.lock().unwrap();
+        events.drain(..).map(|(_, event)| event).collect()
+    }
+
+    fn pieces(&mut self) -> Vec<Piece> {
+        match &mut self.engine {
+            Engine::Reader(_, pieces) => std::mem::take(pieces),
+            Engine::Writer { .. } => panic!("not a microphone"),
+        }
+    }
+
+    fn writer(&self) -> &PlaybackWriter {
+        match &self.engine {
+            Engine::Writer { writer, .. } => writer,
+            Engine::Reader(..) => panic!("not a loudspeaker"),
+        }
+    }
+
+    /// Closes the stream and returns what was heard.
+    fn finish(&mut self, device: &DeviceId) -> Vec<Played> {
+        self.due = Time::ZERO;
+        // The rig keeps a handle, so close by its command.
+        let handle = std::mem::replace(&mut self.stream, self.driver.handle());
+        handle.close();
+        self.settle();
+        assert_eq!(self.stream.status(), Status::Closed);
+        self.fake.take_played(device)
+    }
+}
+
+/// Checks that the numbered samples come in order. Returns how many silent frames there are after
+/// the first sound, and how many samples were skipped.
+fn check(played: &Played) -> (u64, u64) {
+    let start = played.samples.iter().position(|sample| *sample != 0.0);
+    let sound = &played.samples[start.expect("no sound at all")..];
+    let (mut silent, mut skipped, mut last) = (0, 0, None);
+    for sample in sound {
+        let Some(number) = number(*sample) else {
+            silent += 1;
+            continue;
+        };
+        if let Some(last) = last {
+            assert!(number > last, "sound was repeated");
+            skipped += number - last - 1;
+        }
+        last = Some(number);
+    }
+    (silent, skipped)
+}
+
+fn speaker(fake: &Fake, spec: Spec) -> DeviceId {
+    let id = fake.add(PLAYBACK, "speaker", spec);
+    fake.set_default(PLAYBACK, Some(&id));
+    id
+}
+
+fn microphone(fake: &Fake, spec: Spec) -> DeviceId {
+    let id = fake.add(CAPTURE, "microphone", spec);
+    fake.set_default(CAPTURE, Some(&id));
+    fake.set_room(&id, room);
+    id
+}
+
+/// 440 Hz, so that a wrong time shows as a wrong phase.
+fn room(time: f64) -> f32 {
+    (std::f64::consts::TAU * 440.0 * time).sin() as f32 * 0.5
+}
+
+fn started(event: &Event) -> bool {
+    matches!(event, Event::Started(_))
+}
+
+fn stopped(device: Option<&DeviceId>, why: Failure, next: Next) -> Event {
+    Event::Stopped {
+        device: device.cloned(),
+        why,
+        next,
+    }
+}
+
+// Sound and delay
+
+#[test]
+fn playback_has_no_fault_and_the_delay_that_the_design_says() {
+    // The device of the baseline measurement, an onboard device, and one that has 10 ms only.
+    // Period, frames in the buffer, and those in the ring.
+    for (shortest, filled) in [(144, 288), (128, 256), (480, 480)] {
+        for seed in 0..5 {
+            let fake = Fake::new(seed);
+            let mut spec = Spec {
+                jitter: Duration::from_micros(500),
+                ppm: 100.0,
+                ..Spec::default()
+            };
+            spec.periods.shortest = shortest;
+            let device = speaker(&fake, spec);
+            let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+            rig.engine_late = Duration::from_micros(700);
+            rig.run_for(secs(20));
+            assert!(rig.stream.stats().is_clean(), "{:?}", rig.stream.stats());
+            assert_eq!(rig.writer().level(), shortest as usize);
+            let Engine::Writer { promises, .. } = &rig.engine else {
+                unreachable!()
+            };
+            let promises = promises.clone();
+
+            let played = rig.finish(&device).remove(0);
+            assert_eq!(check(&played), (0, 0));
+            assert_eq!(played.starved, 0);
+            // The first sample of a fill is heard after what is in the buffer and the ring, less the
+            // round that the device has just taken, and one latency.
+            let first = played.samples.iter().position(|s| *s != 0.0).unwrap();
+            for (sent, promise) in &promises[10..] {
+                let heard = played.time(first + *sent as usize);
+                let error = heard.as_secs_f64() - promise.as_secs_f64();
+                assert!(error.abs() < 0.000_05, "{error}");
+            }
+            let total = filled + shortest as usize;
+            assert!(first <= total, "{first} frames before the first sound");
+        }
+    }
+}
+
+/// Official Mumble's delay moved by up to 10 ms with the phase between the clocks of the two devices
+/// (measured in PR #6). Here it may only move by the two short periods.
+#[test]
+fn the_phase_between_two_devices_matters_little() {
+    let mut ages = Vec::new();
+    for phase in 0..40 {
+        let fake = Fake::new(phase);
+        let mut spec = Spec::default();
+        speaker(&fake, spec.clone());
+        spec.periods.shortest = 336;
+        microphone(&fake, spec);
+        let mut input = Rig::new(&fake, CAPTURE, StreamConfig::default());
+        let mut output = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+        input.run_for(Duration::from_micros(phase * 251));
+        // One step at a time for both, because they share the clock.
+        let end = fake.now() + ms(300);
+        while fake.now() < end {
+            input.settle();
+            output.settle();
+            fake.advance(fake.next().unwrap_or(end).min(end));
+        }
+        input.settle();
+        output.settle();
+        // How old the newest recorded sound is when the next sample is heard.
+        let newest = input.pieces().last().map(|piece| {
+            let length = piece.0.len() as f64 / f64::from(RATE);
+            piece.1 + Duration::from_secs_f64(length)
+        });
+        ages.push(output.writer().heard_at().unwrap() - newest.unwrap());
+    }
+    let least = *ages.iter().min().unwrap();
+    let most = *ages.iter().max().unwrap();
+    println!("{least:?} to {most:?}");
+    assert!(most - least <= ms(10), "{least:?} to {most:?}");
+    // Buffer, ring, latency and the longest wait for a packet: 6 + 3 + 1 + 7 ms.
+    assert!(most <= ms(17), "{most:?}");
+}
+
+#[test]
+fn a_microphone_gives_the_sound_with_the_right_time() {
+    for (rate, format, channels) in [
+        (48_000, SampleFormat::F32, 2),
+        (48_000, SampleFormat::I16, 1),
+        (44_100, SampleFormat::I24, 2),
+        (96_000, SampleFormat::I32, 4),
+        (16_000, SampleFormat::I16, 1),
+    ] {
+        let fake = Fake::new(1);
+        let mut spec = Spec {
+            rate,
+            layout: Layout { format, channels },
+            jitter: Duration::from_micros(500),
+            ppm: -80.0,
+            ..Spec::default()
+        };
+        spec.periods.default = rate / 100;
+        spec.periods.longest = rate / 100;
+        microphone(&fake, spec);
+        let mut rig = Rig::new(&fake, CAPTURE, StreamConfig::default());
+        rig.run_for(secs(10));
+        assert!(rig.stream.stats().is_clean());
+
+        let pieces = rig.pieces();
+        let total: usize = pieces.iter().map(|piece| piece.0.len()).sum();
+        assert!((total as f64 / 480_000.0 - 1.0).abs() < 0.002, "{total}");
+        assert!(pieces[0].3 && pieces[1..].iter().all(|piece| !piece.3));
+        let mut worst = 0.0f64;
+        // The filter of the converter needs a moment.
+        for (samples, time, lost, _) in &pieces[5..] {
+            assert_eq!(*lost, 0);
+            for (index, sample) in samples.iter().enumerate() {
+                let time = time.as_secs_f64() + index as f64 / f64::from(RATE);
+                worst = worst.max(f64::from((sample - room(time)).abs()));
+            }
+        }
+        // One sample at 48 kHz is 0.029 here.
+        println!("{rate}: {worst}");
+        assert!(worst < 0.04, "{rate}: {worst}");
+    }
+}
+
+#[test]
+fn any_size_of_callback_works() {
+    for (least, most) in [(1, 96), (96, 96), (1, 4096), (4096, 4096)] {
+        for seed in 0..4 {
+            let fake = Fake::new(seed);
+            let spec = Spec {
+                rounds: Rounds::Any(least, most),
+                buffer: 8192,
+                ..Spec::default()
+            };
+            let device = speaker(&fake, spec.clone());
+            microphone(&fake, spec);
+            let mut output = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+            output.run_for(secs(5));
+            let stats = output.stream.stats();
+            let played = output.finish(&device).remove(0);
+            assert_eq!(check(&played), (0, 0), "{least} to {most}");
+            assert!(stats.is_clean(), "{least} to {most}: {stats:?}");
+
+            let mut input = Rig::new(&fake, CAPTURE, StreamConfig::default());
+            input.run_for(secs(5));
+            assert!(input.stream.stats().is_clean());
+            let frames: usize = input.pieces().iter().map(|piece| piece.0.len()).sum();
+            assert!(frames + 4096 >= 240_000, "{frames}");
+        }
+    }
+}
+
+#[test]
+fn a_loudspeaker_at_another_rate_gets_the_same_sound() {
+    for rate in [44_100, 96_000, 192_000, 16_000] {
+        let fake = Fake::new(2);
+        let mut spec = Spec {
+            rate,
+            jitter: Duration::from_micros(300),
+            buffer: rate / 40,
+            ..Spec::default()
+        };
+        spec.periods.default = rate / 100;
+        spec.periods.longest = rate / 100;
+        spec.periods.shortest = rate / 400;
+        spec.periods.step = 1;
+        let device = speaker(&fake, spec);
+        let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+        rig.run_for(secs(10));
+        assert!(rig.stream.stats().is_clean());
+        let played = rig.finish(&device).remove(0);
+        assert_eq!(played.starved, 0);
+        // The numbers form a ramp. After the filter it is still one, at another slope.
+        let ramp = &played.samples[rate as usize / 10..];
+        let step = f64::from(RATE) / f64::from(rate) / 16_777_216.0;
+        for pair in ramp.windows(2) {
+            let error = f64::from(pair[1] - pair[0]) - step;
+            assert!(error.abs() < step, "{rate}: {error}");
+        }
+    }
+}
+
+// Faults
+
+#[test]
+fn an_audio_thread_that_is_late_is_counted_and_gets_more_time() {
+    let fake = Fake::new(3);
+    let device = speaker(&fake, Spec::default());
+    let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+    rig.run_for(secs(2));
+    // Within the 6 ms in the buffer.
+    fake.delay(&device, ms(4));
+    rig.run_for(secs(2));
+    assert!(rig.stream.stats().is_clean(), "{:?}", rig.stream.stats());
+    fake.delay(&device, ms(8));
+    rig.run_for(secs(2));
+    let stats = rig.stream.stats();
+    assert_eq!(stats.late, 1);
+    // The same again is no longer too late, because the buffer now holds one period more.
+    fake.delay(&device, ms(7));
+    rig.run_for(secs(2));
+    assert_eq!(rig.stream.stats().late, 1);
+    let played = rig.finish(&device).remove(0);
+    // What was missing is about what the thread was late by, and nothing was thrown away.
+    assert!(
+        played.starved > 0 && played.starved < 480,
+        "{}",
+        played.starved
+    );
+    assert_eq!(check(&played).1, 0);
+}
+
+#[test]
+fn an_engine_that_is_late_is_counted_and_gets_more_time() {
+    let fake = Fake::new(3);
+    let device = speaker(&fake, Spec::default());
+    let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+    rig.run_for(secs(2));
+    // One period in the ring and one in the buffer: 5 ms is no problem.
+    rig.engine_late = ms(5);
+    rig.run_for(ms(3));
+    rig.engine_late = Duration::ZERO;
+    rig.run_for(secs(2));
+    assert!(rig.stream.stats().is_clean(), "{:?}", rig.stream.stats());
+
+    rig.engine_late = ms(12);
+    rig.run_for(secs(5));
+    let stats = rig.stream.stats();
+    assert!(stats.underruns > 0 && stats.missed > 0, "{stats:?}");
+    assert_eq!(stats.late, 0);
+    let level = rig.writer().level();
+    assert!(level > 144 && level <= 144 + 960, "{level}");
+    // It is still that late, but the ring is now deep enough.
+    rig.run_for(secs(5));
+    assert_eq!(rig.stream.stats().underruns, stats.underruns);
+    let played = rig.finish(&device).remove(0);
+    assert_eq!(played.starved, 0);
+    let (silent, skipped) = check(&played);
+    assert_eq!((silent, skipped), (stats.missed, 0));
+}
+
+#[test]
+fn too_many_late_rounds_lead_to_a_longer_period() {
+    let fake = Fake::new(4);
+    let device = speaker(&fake, Spec::default());
+    let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+    let mut periods = Vec::new();
+    for _ in 0..40 {
+        fake.delay(&device, ms(60));
+        rig.run_for(ms(500));
+        for event in rig.events() {
+            if let Event::Started(info) = event {
+                periods.push(info.period);
+            }
+        }
+    }
+    // Twice as long each time, up to the default of Windows, and then no further.
+    assert_eq!(periods, [144, 288, 480]);
+}
+
+#[test]
+fn a_microphone_that_loses_sound_says_how_much() {
+    let fake = Fake::new(5);
+    let device = microphone(&fake, Spec::default());
+    let mut rig = Rig::new(&fake, CAPTURE, StreamConfig::default());
+    rig.run_for(secs(1));
+    // The buffer holds 22 ms.
+    fake.delay(&device, ms(50));
+    rig.run_for(secs(1));
+    let stats = rig.stream.stats();
+    assert_eq!(stats.gaps, 1);
+    assert!(stats.lost > 480 && stats.lost < 2_400, "{stats:?}");
+    let pieces = rig.pieces();
+    let lost: u64 = pieces.iter().map(|piece| piece.2).sum();
+    assert_eq!(lost, stats.lost);
+    // Time and length still fit together, with the loss.
+    let mut expected: Option<Time> = None;
+    for (samples, time, lost, _) in pieces {
+        if let Some(expected) = expected {
+            let gap = Duration::from_secs_f64(lost as f64 / f64::from(RATE));
+            assert!(time.abs_diff(expected + gap) < Duration::from_micros(2));
+        }
+        expected = Some(time + Duration::from_secs_f64(samples.len() as f64 / f64::from(RATE)));
+    }
+}
+
+#[test]
+fn an_engine_that_does_not_read_loses_sound_and_learns_how_much() {
+    let fake = Fake::new(5);
+    microphone(&fake, Spec::default());
+    let mut rig = Rig::new(&fake, CAPTURE, StreamConfig::default());
+    rig.run_for(secs(1));
+    let before: usize = rig.pieces().iter().map(|piece| piece.0.len()).sum();
+    rig.engine_late = secs(1);
+    rig.run_for(secs(2));
+    rig.engine_late = Duration::ZERO;
+    rig.run_for(secs(2));
+    let stats = rig.stream.stats();
+    assert!(stats.dropped > 24_000, "{stats:?}");
+    let after = rig.pieces();
+    let lost: u64 = after.iter().map(|piece| piece.2).sum();
+    assert_eq!(lost, stats.dropped);
+    let read: usize = after.iter().map(|piece| piece.0.len()).sum();
+    // The last round may still be under way.
+    assert!((before + read) as u64 + lost + 480 >= stats.frames);
+}
+
+#[test]
+fn the_drift_between_two_devices_is_measured() {
+    let fake = Fake::new(6);
+    let spec = |ppm| Spec {
+        ppm,
+        jitter: ms(1),
+        ..Spec::default()
+    };
+    speaker(&fake, spec(-60.0));
+    microphone(&fake, spec(90.0));
+    let mut input = Rig::new(&fake, CAPTURE, StreamConfig::default());
+    input.run_for(secs(60));
+    let mut output = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+    output.run_for(secs(60));
+    let Engine::Reader(reader, _) = &input.engine else {
+        unreachable!()
+    };
+    let microphone = reader.clock().unwrap();
+    let speaker = output.writer().clock().unwrap();
+    assert!((microphone.ppm - 90.0).abs() < 1.0, "{microphone:?}");
+    assert!((speaker.ppm + 60.0).abs() < 1.0, "{speaker:?}");
+    assert!((microphone.relative_to(speaker).ppm - 150.0).abs() < 2.0);
+}
+
+// Devices that come and go
+
+#[test]
+fn a_computer_without_devices_is_normal() {
+    for direction in [CAPTURE, PLAYBACK] {
+        let fake = Fake::new(7);
+        let mut rig = Rig::new(&fake, direction, StreamConfig::default());
+        rig.run_for(secs(600));
+        let events = rig.events();
+        assert_eq!(events, [stopped(None, Failure::NoDevice, Next::Retry)]);
+        // About once every 5 s, not a busy loop.
+        assert!(rig.steps < 200, "{} steps", rig.steps);
+        assert!(matches!(rig.stream.status(), Status::Stopped { .. }));
+
+        // The first device that appears is used at once.
+        let device = fake.add(direction, "first", Spec::default());
+        fake.set_default(direction, Some(&device));
+        rig.run_for(ms(200));
+        assert!(fake.is_open(&device));
+        assert!(rig.events().iter().all(started));
+    }
+}
+
+/// The most important rule: a headset that disappears never leads to sound from the loudspeakers.
+#[test]
+fn a_lost_headset_never_makes_the_loudspeakers_play() {
+    // How long the system takes between the two messages, and which comes first.
+    for (default_first, between) in [
+        (false, 0),
+        (true, 0),
+        (true, 100),
+        (true, 900),
+        (false, 900),
+    ] {
+        for fixed in [false, true] {
+            let fake = Fake::new(8);
+            let headset = fake.add(PLAYBACK, "headset", Spec::default());
+            let speakers = fake.add(PLAYBACK, "speakers", Spec::default());
+            fake.set_default(PLAYBACK, Some(&headset));
+            let mut config = StreamConfig::default();
+            if fixed {
+                config.device = Selection::Fixed(headset.clone());
+            }
+            let mut rig = Rig::new(&fake, PLAYBACK, config);
+            rig.run_for(secs(10));
+            assert!(rig.events().iter().all(started));
+
+            if default_first {
+                fake.set_default(PLAYBACK, Some(&speakers));
+                rig.run_for(ms(between));
+                fake.unplug(&headset);
+            } else {
+                fake.unplug(&headset);
+                rig.run_for(ms(between));
+                fake.set_default(PLAYBACK, Some(&speakers));
+            }
+            rig.run_for(secs(120));
+            assert_eq!(fake.opened(&speakers), 0);
+            let last = stopped(Some(&headset), Failure::NoDevice, Next::WaitForDevice);
+            assert_eq!(rig.events().last(), Some(&last));
+
+            // Back in its plug, while the loudspeakers are still the default for a moment.
+            fake.plug_in(&headset);
+            rig.run_for(ms(500));
+            fake.set_default(PLAYBACK, Some(&headset));
+            rig.run_for(secs(10));
+            assert!(fake.is_open(&headset));
+            assert_eq!(fake.opened(&speakers), 0);
+            assert!(rig.events().iter().all(started));
+            for played in rig.finish(&headset) {
+                assert_eq!(check(&played), (0, 0));
+            }
+        }
+    }
+}
+
+#[test]
+fn after_a_loss_the_caller_decides() {
+    let fake = Fake::new(9);
+    let headset = speaker(&fake, Spec::default());
+    let speakers = fake.add(PLAYBACK, "speakers", Spec::default());
+    let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+    rig.run_for(secs(1));
+    fake.unplug(&headset);
+    fake.set_default(PLAYBACK, Some(&speakers));
+    rig.run_for(secs(1));
+    assert!(!fake.is_open(&speakers));
+    rig.stream.select(Selection::Fixed(speakers.clone()));
+    rig.run_for(ms(20));
+    assert!(fake.is_open(&speakers));
+    // A chosen device stays, whatever the default does.
+    fake.plug_in(&headset);
+    fake.set_default(PLAYBACK, Some(&headset));
+    rig.run_for(secs(60));
+    assert!(fake.is_open(&speakers));
+
+    // Or the caller agreed beforehand. Then it still says what it does.
+    let config = StreamConfig {
+        when_lost: WhenLost::Follow,
+        ..StreamConfig::default()
+    };
+    let mut rig = Rig::new(&fake, PLAYBACK, config);
+    rig.run_for(secs(1));
+    assert!(fake.is_open(&headset));
+    rig.events();
+    fake.unplug(&headset);
+    fake.set_default(PLAYBACK, Some(&speakers));
+    rig.run_for(secs(1));
+    let events = rig.events();
+    let moving = Event::Moving {
+        from: headset,
+        to: speakers.clone(),
+    };
+    let position = events.iter().position(|event| *event == moving).unwrap();
+    assert!(started(&events[position + 1]), "{events:?}");
+    assert_eq!(fake.opened(&speakers), 2);
+}
+
+#[test]
+fn a_new_default_is_followed_and_announced() {
+    let fake = Fake::new(10);
+    let first = speaker(&fake, Spec::default());
+    let second = fake.add(PLAYBACK, "second", Spec::default());
+    let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+    rig.run_for(secs(5));
+    rig.events();
+    fake.set_default(PLAYBACK, Some(&second));
+    rig.run_for(ms(900));
+    assert!(fake.is_open(&first));
+    rig.run_for(ms(300));
+    assert!(!fake.is_open(&first) && fake.is_open(&second));
+    let events = rig.events();
+    let moving = Event::Moving {
+        from: first.clone(),
+        to: second.clone(),
+    };
+    assert_eq!(events[0], moving);
+    assert!(events.len() == 2 && started(&events[1]));
+    // Back and forth within a second changes nothing.
+    fake.set_default(PLAYBACK, Some(&first));
+    rig.run_for(ms(500));
+    fake.set_default(PLAYBACK, Some(&second));
+    rig.run_for(secs(10));
+    assert_eq!(rig.events(), []);
+}
+
+#[test]
+fn another_format_is_picked_up_within_a_tenth_of_a_second() {
+    for direction in [CAPTURE, PLAYBACK] {
+        let fake = Fake::new(11);
+        let device = match direction {
+            Direction::Capture => microphone(&fake, Spec::default()),
+            Direction::Playback => speaker(&fake, Spec::default()),
+        };
+        let mut rig = Rig::new(&fake, direction, StreamConfig::default());
+        rig.run_for(secs(2));
+        rig.events();
+        fake.change(&device, |spec| {
+            spec.rate = 44_100;
+            spec.layout.format = SampleFormat::I16;
+            spec.periods.default = 441;
+            spec.periods.longest = 441;
+        });
+        rig.run_for(ms(100));
+        let events = rig.events();
+        assert_eq!(
+            events[0],
+            stopped(Some(&device), Failure::Changed, Next::Retry)
+        );
+        assert!(matches!(&events[1], Event::Started(info) if info.rate == 44_100));
+        rig.run_for(secs(2));
+        assert_eq!(rig.events(), []);
+        assert!(rig.stream.stats().is_clean());
+        if direction == CAPTURE {
+            // The engine can see where the old sound ends.
+            let firsts = rig.pieces().iter().filter(|piece| piece.3).count();
+            assert_eq!(firsts, 2);
+        }
+    }
+}
+
+#[test]
+fn a_device_that_another_program_took_comes_back() {
+    let fake = Fake::new(12);
+    let device = speaker(&fake, Spec::default());
+    let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+    rig.run_for(secs(10));
+    rig.events();
+    fake.refuse(&device, Some(Failure::Busy));
+    let before = fake.opened(&device);
+    rig.run_for(secs(600));
+    // One report for the end of the stream, one for the reason, and few attempts.
+    let expected = [Failure::Changed, Failure::Busy];
+    let expected = expected.map(|why| stopped(Some(&device), why, Next::Retry));
+    assert_eq!(rig.events(), expected);
+    assert!(fake.opened(&device) - before < 135);
+    fake.refuse(&device, None);
+    rig.run_for(secs(6));
+    assert!(fake.is_open(&device));
+}
+
+#[test]
+fn a_restart_of_the_audio_service_is_survived() {
+    let fake = Fake::new(13);
+    let device = speaker(&fake, Spec::default());
+    let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+    rig.run_for(secs(10));
+    fake.set_service(false);
+    rig.run_for(secs(8));
+    assert!(matches!(
+        rig.stream.status(),
+        Status::Stopped {
+            why: Failure::NoService,
+            next: Next::Retry
+        }
+    ));
+    fake.set_service(true);
+    rig.run_for(secs(6));
+    assert!(fake.is_open(&device));
+    // Changes are reported again, so the loss of the device is noticed and so is its return.
+    fake.unplug(&device);
+    rig.run_for(secs(60));
+    fake.plug_in(&device);
+    rig.run_for(ms(600));
+    assert!(fake.is_open(&device));
+}
+
+#[test]
+fn sleep_ends_in_sound() {
+    for then in [None, Some(Failure::Stalled), Some(Failure::Changed)] {
+        let fake = Fake::new(14);
+        let device = speaker(&fake, Spec::default());
+        let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+        rig.run_for(secs(10));
+        fake.sleep(secs(3_600 * 8), then);
+        rig.run_for(ms(200));
+        assert!(fake.is_open(&device), "{then:?}");
+        let rounds = rig.stream.stats().rounds;
+        rig.run_for(secs(10));
+        assert!(rig.stream.stats().rounds > rounds + 3_000);
+        let clock = rig.writer().clock();
+        assert!(clock.is_none_or(|clock| clock.ppm.abs() < 5.0), "{clock:?}");
+    }
+}
+
+/// Anything can happen at any time. Afterwards the stream runs, on the right device.
+#[test]
+fn a_thousand_random_accidents() {
+    for seed in 0..40 {
+        let fake = Fake::new(seed);
+        let direction = [CAPTURE, PLAYBACK][seed as usize % 2];
+        let one = fake.add(direction, "one", Spec::default());
+        let two = fake.add(direction, "two", Spec::default());
+        fake.set_default(direction, Some(&one));
+        let mut rig = Rig::new(&fake, direction, StreamConfig::default());
+        let mut random = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut pick = |most: u64| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            random % most
+        };
+        for _ in 0..25 {
+            let device = [&one, &two][pick(2) as usize].clone();
+            match pick(9) {
+                0 => fake.unplug(&device),
+                1 | 2 => fake.plug_in(&device),
+                3 => fake.set_default(direction, Some(&device)),
+                4 => fake.refuse(&device, [None, Some(Failure::Busy)][pick(2) as usize]),
+                5 => fake.set_service(pick(2) == 0),
+                6 => fake.delay(&device, ms(pick(300))),
+                7 => fake.sleep(secs(pick(100)), None),
+                _ => fake.change(&device, |spec| {
+                    spec.rate = [44_100, 48_000][pick(2) as usize]
+                }),
+            }
+            rig.run_for(ms(pick(3_000)));
+        }
+        fake.set_service(true);
+        for device in [&one, &two] {
+            fake.refuse(device, None);
+            fake.plug_in(device);
+        }
+        fake.set_default(direction, Some(&two));
+        rig.run_for(secs(12));
+        assert!(fake.is_open(&two) && !fake.is_open(&one), "seed {seed}");
+        assert!(matches!(rig.stream.status(), Status::Running(_)));
+        // Every start is announced, and nothing is announced twice in a row.
+        let events = rig.events();
+        assert!(
+            events.windows(2).all(|pair| pair[0] != pair[1]),
+            "seed {seed}"
+        );
+    }
+}
+
+#[test]
+fn the_default_period_can_be_asked_for() {
+    let fake = Fake::new(15);
+    speaker(&fake, Spec::default());
+    let config = StreamConfig {
+        period: Period::Default,
+        ..StreamConfig::default()
+    };
+    let mut rig = Rig::new(&fake, PLAYBACK, config);
+    rig.run_for(secs(1));
+    let Status::Running(info) = rig.stream.status() else {
+        panic!("not running")
+    };
+    assert_eq!((info.period, info.default_period), (480, 480));
+}
