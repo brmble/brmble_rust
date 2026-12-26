@@ -64,6 +64,14 @@ Concealment joins the audio before a gap without an edge, and frames of both kin
   - *Decoder, measured:* after one use of DRED, all later plain concealment of speech packets runs the neural network until a reset. 26 µs became 736 µs, and nothing documented prevents that.
 - **LACE and NoLACE**, which change speech that was not lost. They start at decoder complexity 6; this module uses 0, and 5 only during deep concealment.
 
+### Required before Android
+
+On ARM with Linux or Android, libopus reads the file `/proc/cpuinfo` on the audio thread: at every change from a low-delay packet to a speech packet, and in `Decoder::reset`. There `silk_reset_decoder` calls `opus_select_arch` (`silk/init_decoder.c:53`), which opens the file (`celt/arm/armcpu.c:106-113`). On x86 it asks the processor.
+
+The feature `no-runtime-feature-detection` of `opusic-sys` removes the file access, but also the NEON code of both coders, on aarch64 as well. It takes away `OPUS_ARM_MAY_HAVE_NEON_INTR`, without which libopus does not include that code (`celt/pitch.h:49`, `celt/mathops.h:43`, `silk/main.h:45`, `silk/SigProc_FIX.h:46`), although `OPUS_ARM_PRESUME_NEON_INTR` stays. Only the neural networks keep NEON (`dnn/vec.h:40`). So the feature is not turned on.
+
+Read in the source, not built or measured: with that feature for ARM only, plus `-DOPUS_ARM_MAY_HAVE_NEON -DOPUS_ARM_MAY_HAVE_NEON_INTR` for the C compiler, libopus should call the NEON code directly. A 32-bit target also needs NEON in its Rust target features. The Android milestone must build this and measure it on a phone.
+
 ## Cost
 
 Elapsed time per packet in µs, measured on the 16-thread development PC while other work kept all its processors busy. The input was 10 s of recorded speech.
