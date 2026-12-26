@@ -449,7 +449,10 @@ impl Playout {
             let Some(talker) = stream.talker else {
                 continue;
             };
-            gain.aim(self.levels.get(talker).factor());
+            // Who is leaving keeps the last gain: the levels may be those of somebody else by now.
+            if !stream.leaving {
+                gain.aim(self.levels.get(talker).factor());
+            }
             if stream.produce(voice, &mut round) {
                 gain.add(voice, out);
                 self.spread = stream.spread();
@@ -508,9 +511,12 @@ impl Playout {
     /// Lets everybody go, because the session ended or was replaced. The ids of a new session have
     /// nothing to do with the old ones, so the levels are forgotten too.
     pub fn clear(&mut self) {
-        for stream in self.streams.iter_mut().filter(|s| s.talker.is_some()) {
-            stream.stop(Stop::Removed);
-            stream.leaving = true;
+        for (stream, gain) in self.streams.iter_mut().zip(&mut self.gains) {
+            if let Some(talker) = stream.talker.filter(|_| !stream.leaving) {
+                gain.aim(self.levels.get(talker).factor());
+                stream.stop(Stop::Removed);
+                stream.leaving = true;
+            }
         }
         self.levels.forget();
     }

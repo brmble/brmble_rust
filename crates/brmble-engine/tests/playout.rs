@@ -326,6 +326,25 @@ fn speech_that_comes_twice_plays_once() {
 }
 
 #[test]
+fn who_is_muted_stays_silent_when_everybody_goes() {
+    let packets = packets(&speech(1.0), 1);
+    let mut rig = Rig::small();
+    let level = Level {
+        muted: true,
+        ..Level::default()
+    };
+    rig.playout.set_level(1, level).unwrap();
+    for (sequence, opus) in &packets[..50] {
+        rig.insert(1, *sequence, false, opus);
+        rig.round();
+    }
+    rig.playout.clear();
+    rig.rounds(5);
+    assert_eq!(rig.playout.talkers(), 0);
+    assert!(rig.sound.iter().all(|sample| *sample == 0.0));
+}
+
+#[test]
 fn a_removed_talker_fades_out_and_can_come_back() {
     let packets = packets(&speech(1.0), 1);
     let mut rig = Rig::small();
