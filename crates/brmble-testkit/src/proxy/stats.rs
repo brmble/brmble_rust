@@ -127,6 +127,9 @@ pub(super) struct Totals {
     /// Packets from new addresses after the client table was full.
     pub(super) refused_packets: AtomicU64,
     pub(super) receive_errors: AtomicU64,
+    /// Reports that nobody listens at the other end, while the trace ran.
+    pub(super) server_gone: AtomicU64,
+    pub(super) client_gone: AtomicU64,
 }
 
 /// All fields except the first two cover only packets that arrived while the trace ran.

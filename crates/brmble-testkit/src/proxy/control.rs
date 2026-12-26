@@ -158,6 +158,8 @@ pub(super) struct Stats {
     clients: Vec<ClientReport>,
     refused_packets: u64,
     receive_errors: u64,
+    server_gone: u64,
+    client_gone: u64,
     log_missed: u64,
     tcp: TcpReport,
 }
@@ -233,6 +235,8 @@ pub(super) fn stats(shared: &Shared) -> Stats {
         },
         refused_packets: shared.totals.refused_packets.load(Relaxed),
         receive_errors: shared.totals.receive_errors.load(Relaxed),
+        server_gone: shared.totals.server_gone.load(Relaxed),
+        client_gone: shared.totals.client_gone.load(Relaxed),
         log_missed: shared.log.missed(),
         tcp: shared.tcp.report(),
     };
@@ -254,6 +258,8 @@ fn problems(shared: &Shared, stats: &Stats) -> Vec<String> {
     check(stats.phase == "ended", "the trace ended during the run");
     check(stats.refused_packets > 0, "there were too many clients");
     check(stats.receive_errors > 0, "receiving failed");
+    check(stats.server_gone > 0, "the server was gone for a while");
+    check(stats.client_gone > 0, "a client was gone for a while");
     check(stats.log_missed > 0, "the packet log is incomplete");
     // With a time from the kernel, a late thread changes no decision. What it does to the sending
     // shows up in the lateness below.

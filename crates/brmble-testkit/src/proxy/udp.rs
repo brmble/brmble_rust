@@ -137,7 +137,7 @@ pub(super) fn receive_from_clients(shared: &Arc<Shared>) {
         } = match received {
             Ok(received) => received,
             Err(e) => {
-                after_receive_error(shared, &e);
+                after_receive_error(shared, Peer::Clients, &e);
                 continue;
             }
         };
@@ -200,7 +200,7 @@ fn receive_from_server(shared: &Arc<Shared>, client: &Arc<Client>) {
             Ok(Arrival { length, at_us, .. }) => {
                 forward(shared, Direction::Down, client, &buffer[..length], at_us);
             }
-            Err(e) => after_receive_error(shared, &e),
+            Err(e) => after_receive_error(shared, Peer::Server(client), &e),
         }
     }
 }
@@ -218,14 +218,41 @@ pub(super) fn probe_forever(shared: &Shared) {
     }
 }
 
-/// An earlier packet that nobody listened for comes back as an error on the next receive. That is
-/// normal when a client or the server stops. Anything else may repeat at once, so slow down.
-fn after_receive_error(shared: &Shared, error: &io::Error) {
+/// Whoever is at the other end of a socket of the proxy.
+#[derive(Clone, Copy)]
+enum Peer<'a> {
+    Clients,
+    Server(&'a Client),
+}
+
+/// An earlier packet that nobody listened for comes back as an error on a later receive or send.
+/// That happens when a client or the server stops. It is no reason to stop forwarding, but the
+/// packets are gone and the trace is not to blame, so it is counted. Returns false for other errors.
+fn is_gone(shared: &Shared, peer: Peer, error: &io::Error) -> bool {
     if !matches!(
         error.kind(),
-        ErrorKind::ConnectionReset | ErrorKind::ConnectionRefused | ErrorKind::Interrupted
+        ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionRefused
+            | ErrorKind::HostUnreachable
+            | ErrorKind::NetworkUnreachable
     ) {
+        return false;
+    }
+    let (socket, count) = match peer {
+        Peer::Clients => (&shared.socket, &shared.totals.client_gone),
+        Peer::Server(client) => (&client.socket, &shared.totals.server_gone),
+    };
+    socket.clear_errors();
+    if shared.clock.trace_time_us(shared.clock.now_us()) >= 0 {
+        count.fetch_add(1, Relaxed);
+    }
+    true
+}
+
+fn after_receive_error(shared: &Shared, peer: Peer, error: &io::Error) {
+    if !is_gone(shared, peer, error) && error.kind() != ErrorKind::Interrupted {
         shared.totals.receive_errors.fetch_add(1, Relaxed);
+        // This may repeat at once, so slow down.
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -335,9 +362,17 @@ fn send(
     data: &[u8],
 ) -> Fate {
     let wanted = 1 + u8::from(decision.duplicated);
-    let copies = send_copies(wanted, || match direction {
-        Direction::Up => client.socket.send(data, shared.server),
-        Direction::Down => shared.socket.send(data, client.address),
+    let copies = send_copies(wanted, || {
+        let (peer, result) = match direction {
+            Direction::Up => (
+                Peer::Server(client),
+                client.socket.send(data, shared.server),
+            ),
+            Direction::Down => (Peer::Clients, shared.socket.send(data, client.address)),
+        };
+        result.inspect_err(|e| {
+            is_gone(shared, peer, e);
+        })
     });
     if copies == 0 {
         return Fate::Dropped;

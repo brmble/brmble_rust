@@ -56,8 +56,12 @@ mod platform {
             // then a packet gets the time of reading. The socket for the clients asks when the
             // proxy starts, at least 20 ms before the trace can.
             setsockopt(&socket, sockopt::ReceiveTimestampns, &true)?;
-            if let Some(peer) = peer {
-                socket.connect(peer)?;
+            // A connected socket hears when nobody listens at the other end. For the socket that
+            // all clients share, that takes an option.
+            match (peer, socket.local_addr()?) {
+                (Some(peer), _) => socket.connect(peer)?,
+                (None, SocketAddr::V4(_)) => setsockopt(&socket, sockopt::Ipv4RecvErr, &true)?,
+                (None, SocketAddr::V6(_)) => setsockopt(&socket, sockopt::Ipv6RecvErr, &true)?,
             }
             Ok(TimedSocket { socket, peer })
         }
@@ -107,6 +111,14 @@ mod platform {
         }
 
         pub(in crate::proxy) fn probe(&self, _clock: &Clock) {}
+
+        /// Removes the details that the kernel keeps for every error, because they take up space
+        /// meant for packets.
+        pub(in crate::proxy) fn clear_errors(&self) {
+            let mut nothing = [];
+            let flags = MsgFlags::MSG_ERRQUEUE | MsgFlags::MSG_DONTWAIT;
+            while recvmsg::<()>(self.socket.as_raw_fd(), &mut nothing, None, flags).is_ok() {}
+        }
     }
 
     fn address(address: &SockaddrStorage) -> Option<SocketAddr> {
@@ -199,6 +211,8 @@ mod platform {
                 .prober
                 .send_to(&clock.now_us().to_le_bytes(), self.target);
         }
+
+        pub(in crate::proxy) fn clear_errors(&self) {}
     }
 }
 

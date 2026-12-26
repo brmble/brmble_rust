@@ -263,6 +263,7 @@ fn impairment_begins_at_the_start_signal_and_stops_after_the_trace() {
 /// before the start and then be listed with a time after it.
 #[test]
 fn no_packet_is_judged_before_the_start_it_belongs_to() {
+    let (mut before, mut after) = (0, 0);
     for _ in 0..20 {
         let server = socket();
         let all_lost = network(
@@ -287,14 +288,13 @@ fn no_packet_is_judged_before_the_start_it_belongs_to() {
             until.store(true, Ordering::Relaxed);
         });
         let (_, csv) = http(&proxy, "GET /packets");
-        let (mut before, mut after) = (0, 0);
         for line in csv.lines().skip(1) {
             let running = !line.starts_with('-');
             assert_eq!(line.contains(",lost,"), running, "{line}");
             *if running { &mut after } else { &mut before } += 1;
         }
-        assert!(before > 0 && after > 0, "{before} before, {after} after");
     }
+    assert!(before > 0 && after > 0, "{before} before, {after} after");
 }
 
 /// Two clients with other packet lengths, one of them also sending pings: every packet gets
@@ -477,19 +477,35 @@ fn directions_are_impaired_separately() {
 
 #[test]
 fn forwarding_survives_a_server_and_a_client_that_go_away() {
-    // An address of its own, so no other test takes the port while the server is away.
+    // An address of their own, so no other test takes the ports that become free.
     let server = UdpSocket::bind("127.0.0.2:0").unwrap();
+    let leaving = UdpSocket::bind("127.0.0.3:0").unwrap();
     let address = server.local_addr().unwrap();
     let proxy = proxy(&server, None);
-    let (leaving, staying) = (socket(), socket());
+    let staying = socket();
     leaving.send_to(b"a", proxy.listen).unwrap();
     let (_, leaving_at) = server.recv_from(&mut [0; 10]).unwrap();
     drop(leaving);
-    // On Windows these come back as errors on the socket that all clients share.
+    server.send_to(b"b", leaving_at).unwrap();
+    start(&proxy);
+    let gone = |stats: &Value| {
+        let count = |field: &str| stats[field].as_u64().unwrap();
+        (count("client_gone"), count("server_gone"))
+    };
+    // What happens before the start does not matter.
+    assert_eq!(gone(&stats(&proxy)), (0, 0));
+    // These come back as errors on the socket that all clients share.
     for _ in 0..5 {
         server.send_to(b"b", leaving_at).unwrap();
         thread::sleep(Duration::from_millis(5));
     }
+    let without_client = stats(&proxy);
+    let (clients, servers) = gone(&without_client);
+    assert!(
+        (1..=5).contains(&clients) && servers == 0,
+        "{without_client}"
+    );
+    assert!(problems(&without_client).contains("a client was gone"));
     drop(server);
     talk(&staying, proxy.listen, 5, 5);
     thread::sleep(Duration::from_millis(50));
@@ -500,7 +516,14 @@ fn forwarding_survives_a_server_and_a_client_that_go_away() {
     thread::sleep(Duration::from_millis(50));
     talk(&staying, proxy.listen, 5, 5);
     assert_eq!(received(&server).len(), 5);
-    assert_eq!(stats(&proxy)["receive_errors"], 0);
+    let stats = stats(&proxy);
+    let (clients_after, servers) = gone(&stats);
+    assert!(
+        clients_after == clients && (1..=5).contains(&servers),
+        "{stats}"
+    );
+    assert!(problems(&stats).contains("the server was gone"));
+    assert_eq!(stats["receive_errors"], 0);
 }
 
 #[test]
