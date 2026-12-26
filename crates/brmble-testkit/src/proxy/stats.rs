@@ -26,6 +26,8 @@ pub(super) enum Fate {
     Sent {
         at_us: i64,
         copies: u8,
+        /// Copies that the trace asked for but that could not be sent.
+        missing: u8,
     },
     /// The trace said so.
     Lost,
@@ -74,6 +76,7 @@ pub(super) struct Counters {
     delayed: AtomicU64,
     reordered: AtomicU64,
     duplicated: AtomicU64,
+    missing_copies: AtomicU64,
     first_us: AtomicI64,
     last_us: AtomicI64,
     late_max_us: AtomicI64,
@@ -93,6 +96,7 @@ impl Default for Counters {
             delayed: zero(),
             reordered: zero(),
             duplicated: zero(),
+            missing_copies: zero(),
             first_us: AtomicI64::new(i64::MAX),
             last_us: AtomicI64::new(i64::MIN),
             late_max_us: AtomicI64::new(0),
@@ -112,6 +116,7 @@ pub(super) struct CounterReport {
     delayed: u64,
     reordered: u64,
     duplicated: u64,
+    missing_copies: u64,
     before_start: u64,
     after_end: u64,
     first_ms: Option<f64>,
@@ -134,6 +139,7 @@ impl CounterReport {
     pub(super) fn problems(&self) -> Vec<&'static str> {
         [
             (self.dropped > 0, "the proxy dropped packets itself"),
+            (self.missing_copies > 0, "duplicates could not be sent"),
             (
                 too_slow(self.late_max_ms, self.late_over_1ms, self.forwarded),
                 "packets left too late",
@@ -168,13 +174,16 @@ impl Counters {
         match record.fate {
             Fate::Lost => count(&self.lost, true),
             Fate::Dropped => count(&self.dropped, true),
-            Fate::Sent { copies, .. } => {
+            Fate::Sent {
+                copies, missing, ..
+            } => {
                 let late_us = record.late_us().unwrap_or(0);
                 self.late_max_us.fetch_max(late_us, Relaxed);
                 count(&self.late_over_1ms, late_us > 1000);
                 count(&self.delayed, record.delay_us > 0);
                 count(&self.reordered, record.reordered);
                 count(&self.duplicated, copies > 1);
+                count(&self.missing_copies, missing > 0);
                 count(&self.forwarded, true)
             }
         };
@@ -199,6 +208,7 @@ impl Counters {
             delayed: get(&self.delayed),
             reordered: get(&self.reordered),
             duplicated: get(&self.duplicated),
+            missing_copies: get(&self.missing_copies),
             before_start: get(&self.before_start),
             after_end: get(&self.after_end),
             first_ms: time(&self.first_us),
@@ -298,5 +308,42 @@ impl Log {
             out.push('\n');
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_copy_makes_the_run_invalid() {
+        let duplicate = |copies| {
+            let counters = Counters::default();
+            counters.arrived(Phase::Running, 0);
+            let record = Record {
+                received_us: 0,
+                delay_us: 0,
+                client: 1,
+                bytes: 100,
+                direction: Direction::Up,
+                reordered: false,
+                fate: Fate::Sent {
+                    at_us: 10,
+                    copies,
+                    missing: 2 - copies,
+                },
+            };
+            counters.finished(Phase::Running, &record);
+            counters.report()
+        };
+        let good = duplicate(2);
+        assert_eq!((good.duplicated, good.missing_copies), (1, 0));
+        assert!(good.problems().is_empty());
+        let bad = duplicate(1);
+        assert_eq!(
+            (bad.forwarded, bad.duplicated, bad.missing_copies),
+            (1, 0, 1)
+        );
+        assert_eq!(bad.problems(), ["duplicates could not be sent"]);
     }
 }

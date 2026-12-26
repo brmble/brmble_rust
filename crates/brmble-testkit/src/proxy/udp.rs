@@ -311,20 +311,29 @@ fn send(
     decision: &Decision,
     data: &[u8],
 ) -> Fate {
-    let once = || match direction {
+    let wanted = 1 + u8::from(decision.duplicated);
+    let copies = send_copies(wanted, || match direction {
         Direction::Up => client.socket.send(data),
         Direction::Down => shared.socket.send_to(data, client.address),
-    };
-    let copies = 1 + u8::from(decision.duplicated);
-    // The first try can fail with an error that belongs to an earlier packet.
-    let sent = (0..copies).filter(|_| once().or_else(|_| once()).is_ok());
-    match sent.count() {
-        0 => Fate::Dropped,
-        copies => Fate::Sent {
-            at_us: shared.clock.now_us(),
-            copies: copies as u8,
-        },
+    });
+    if copies == 0 {
+        return Fate::Dropped;
     }
+    Fate::Sent {
+        at_us: shared.clock.now_us(),
+        copies,
+        missing: wanted - copies,
+    }
+}
+
+/// Returns how many copies were sent. Tries each one twice, because the first try can fail with an
+/// error that belongs to an earlier packet.
+fn send_copies(wanted: u8, mut once: impl FnMut() -> io::Result<usize>) -> u8 {
+    let mut sent = 0;
+    for _ in 0..wanted {
+        sent += u8::from(once().is_ok() || once().is_ok());
+    }
+    sent
 }
 
 /// Records what became of a packet. Every packet ends here once.
@@ -349,4 +358,26 @@ fn finish(
     // The log first: a packet that is counted is then also in the log.
     shared.log.add(record);
     client.counters(direction).finished(decision.phase, &record);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_that_cannot_be_sent_is_not_counted_as_sent() {
+        let sent = |results: &[bool]| {
+            let mut results = results.iter();
+            let copies = send_copies(2, || match results.next() {
+                Some(true) => Ok(1),
+                _ => Err(ErrorKind::ConnectionRefused.into()),
+            });
+            (copies, results.len())
+        };
+        assert_eq!(sent(&[true, true]), (2, 0));
+        assert_eq!(sent(&[false, true, true]), (2, 0));
+        assert_eq!(sent(&[true, false, false]), (1, 0));
+        assert_eq!(sent(&[false, false, true]), (1, 0));
+        assert_eq!(sent(&[false, false, false, false]), (0, 0));
+    }
 }
