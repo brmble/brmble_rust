@@ -10,9 +10,14 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Deliberate faults, so that the tests of the test kit can prove that they notice them.
+faults = []
+
 [dependencies]
 # `osce` is here for deep PLC, which has no feature of its own. Not `dred`: see the README.
 opusic-sys = { version = "0.7.9", features = ["osce"] }
+rtrb = "0.4.1"
 
 [dev-dependencies]
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
