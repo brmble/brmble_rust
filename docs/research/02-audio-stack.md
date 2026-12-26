@@ -148,7 +148,7 @@ Limits: English, 16 kHz material, one encoder complexity, one seed, 80 clips (20
 
 A lost packet on our own downlink can hit all talkers at once: with four talkers that is about 2.3 ms in one go, with ten about 5.7 ms, and slower PCs need more. [inferred]
 
-**Correction.** This section first gave 2.7-3.4 ms for the first concealed frame, 3.8 ms at most, from `spikes/audio-research/decbench`. That libopus was not optimised. With the Visual Studio generator, the `cmake` crate drops `/O2` from a plain release build. [read, in the compiler log of `brmble-engine`; inferred for the spike, whose log is gone] The new benchmark took 4.1 ms without `/O2`. [ran] A profile override in the root `Cargo.toml` now keeps libopus optimised. The README of `brmble-engine` has more numbers.
+**Correction.** This section first gave 2.7-3.4 ms for the first concealed frame, 3.8 ms at most, from `spikes/audio-research/decbench`. That libopus was most likely not optimised. With the Visual Studio generator, the `cmake` crate drops `/O2` from a plain release build. [read, in the compiler log of `brmble-engine`; inferred for the spike, whose log is gone] The new benchmark took 4.1 ms without `/O2`. [ran] A profile override in the root `Cargo.toml` now keeps libopus optimised. The table is from a libopus with DRED. Without DRED, and with other work on about half of the processors, the first concealed frame took 0.51 ms, 1.4 ms at most. [ran] The README of `brmble-engine` has more numbers.
 
 ---
 
