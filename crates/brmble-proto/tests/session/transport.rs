@@ -246,11 +246,39 @@ fn item_06_silent_listener_changes_the_way_of_the_server() {
     assert_eq!(rig.voice_sent(), 0, "still silent for everybody");
 }
 
-/// A tunnel packet that arrives after the change to UDP puts the server back on the tunnel.
+/// Until UDP is proven, we ask every second and use the tunnel. Then the server handles our last ping
+/// through the tunnel after our first message over UDP, and we have to correct it.
+#[test]
+fn item_06_voice_leaves_the_tunnel_within_a_second_after_the_login() {
+    let mut rig = Rig::new(config());
+    rig.server.uplink = false;
+    let start = rig.now;
+    rig.connect();
+    rig.run(ms(3500));
+    let pings = [0, 1, 2, 3].map(|seconds| start + secs(seconds));
+    assert_eq!(rig.times(&Sent::Ping(Route::Udp)), pings);
+
+    rig.server.uplink = true;
+    rig.run(ms(520));
+    assert_eq!(rig.route(), Route::Udp);
+    // The message that UDP works got lost behind that ping, more than once.
+    for _ in 0..3 {
+        rig.server.use_udp = false;
+        let corrected = rig.now;
+        while !rig.server.use_udp {
+            assert!(rig.bob_speaks());
+            rig.run(ms(20));
+        }
+        let took = rig.now - corrected;
+        assert!(took <= ms(1020), "{took:?}");
+    }
+}
+
+/// A tunnel packet that arrives long after the change to UDP puts the server back on the tunnel.
 #[test]
 fn item_06_server_that_stays_on_the_tunnel_is_told_again() {
     let mut rig = Rig::online();
-    rig.run(secs(6));
+    rig.run(secs(11));
     rig.server.use_udp = false;
     assert!(rig.bob_speaks());
     assert!(rig.server.use_udp);

@@ -90,7 +90,7 @@ Estimated budget for default Mumble on Windows, no network, 10 ms engine period.
 | Engine and driver | 2-10 |
 | **Total** | **about 110-130** |
 
-With echo cancellation on, the resynchroniser can add up to about 20 ms more. [inferred] The Linux and Windows backends use the same (delay + 1) × 10 ms formula, but the Windows total has **not** been measured.
+With echo cancellation on, the resynchroniser can add up to about 20 ms more. [inferred] The Linux and Windows backends use the same (delay + 1) × 10 ms formula, but its share has not been measured on Windows. Default Mumble with echo cancellation off measured 134.7 ms there, a little above this estimate (D.5).
 
 ### A.4 Where Mumble can be beaten
 
@@ -169,7 +169,7 @@ Versions and dates were read from crates.io and GitHub on 2026-12-26. "Builds" c
 | AEC, NS, AGC | **`sonora` 0.3.0** (BSD-3-Clause), pure Rust port of WebRTC audio processing. All off by default in phase 1 except a limiter | AEC3 and AGC2 without a C++ toolchain | `webrtc-audio-processing` 2.1.0 (C++ binding, Windows build not tested); `nnnoiseless` 0.5.2 for noise only |
 | OCB2 | Own implementation on **`aes` 0.9.4**, ported from `CryptStateOCB2.cpp` including the XEX* countermeasure and late-packet window | No maintained OCB2 crate found; `ocb3` is a different mode. Mumble's `src/tests/TestCrypt` gives test vectors | None worth using. `mumble-protocol` 0.4.1 dates from January 2021 |
 | Protobuf | **`prost` 0.14.6** with Mumble's own `.proto` files | Standard | `protobuf` crate |
-| TLS | **`rustls` 0.23.49** + `tokio-rustls` 0.26.6, `ring` provider, custom certificate pinning | Mumble servers are often self-signed | `native-tls` |
+| TLS | **`rustls` 0.23.49** + `tokio-rustls` 0.26.6, `ring` provider, custom certificate pinning | Mumble servers are often self-signed. rustls 0.23.48 marked the `ring` provider as deprecated, because it has no post-quantum key exchange [read] | The provider `aws-lc-rs`, which has one; `native-tls` |
 | UDP | Plain socket on a dedicated thread; qWAVE for marking on Windows | One small packet per 10-20 ms needs nothing special | `quinn-udp` 0.6.3 |
 | Real-time queues | **`rtrb` 0.4.1**, single producer, single consumer | Small, wait-free, active | `ringbuf` 0.6.1 |
 | Allocation guard in tests | `assert_no_alloc` 1.1.2, or our own counting allocator | Old but tiny | |
@@ -264,10 +264,11 @@ Rules: no `windows` dependency outside the `wasapi` module and marked parts of `
 |---|---|---|---|
 | Capture | MMCSS Pro Audio | Read WASAPI, push to ring | Allocate, lock, log |
 | Encode | MMCSS Pro Audio | Resample, process, encode, hand to network | Block on the network |
-| Network | High | UDP receive and send, decrypt, timestamp on arrival | Wait for the UI |
+| Network | High | Session, encrypt and decrypt, UDP send | Wait for the UI |
+| UDP | High | UDP receive, timestamp on arrival | Anything else |
 | **Playout** | MMCSS Pro Audio | Jitter buffer, decode, concealment, mix, limit; fills a small ring | Allocate, lock, log |
 | Render | MMCSS Pro Audio | Copy from the ring to WASAPI, count underruns | Anything else |
-| Control | Normal (tokio) | TLS, state, statistics | |
+| Control | Normal (tokio) | Name lookup, TLS | |
 
 Mumble decodes in the render callback. We do not, because of the concealment peaks in A.5: five talkers that lose the same packet already exceed a 2.7 ms device period. [inferred] A separate playout thread costs some extra buffering, about one device period.
 
@@ -317,7 +318,19 @@ Targets, not measurements. This PC reports an engine period of 128-480 frames fo
 - With `neteq` at 20-40 ms the low-latency total would be about 55-85 ms.
 - Devices that do not run at 48 kHz add resampler delay on top.
 - Windows' own engine adds about 1.3 ms on playback and about 0 ms on capture. The inbox HD Audio driver supports 128-480 frames. ([Microsoft](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/low-latency-audio))
-- **Matching tuned Mumble needs low-latency mode, and the margin is small.** Tuned Mumble measured 52-67 ms on Linux and is unmeasured on Windows, so milestone 1 measures it there first.
+- **Matching tuned Mumble needs low-latency mode, and the margin is small.** Tuned Mumble measured 52-67 ms on Linux.
+- **Official Mumble 1.5.939 on Windows** [ran, `harness/windows`, 2026-12-26]. One PC, one session, USB microphone and USB playback device, shared mode, 10 ms engine period, server on the same PC. **Delay only.** Medians over runs:
+
+  | Settings | Runs | Median | Range |
+  |---|---|---|---|
+  | Tuned, 40 kb/s | 20 | 74.9 ms | 71.7-81.2 |
+  | Tuned, 72 kb/s | 20 | 70.6 ms | 67.7-77.1 |
+  | Tuned with noise suppression | 14 | 76.9 ms | 72.7-80.9 |
+  | Default, echo cancellation off | 15 | 134.7 ms | 130.6-139.7 |
+
+  - From the time stamp of the microphone packet to that of the loopback recording, plus 10.0 ms for Mumble's own processing, measured apart on its library. The delay inside the devices is not in it.
+  - **A constant error of one packet, 10 ms up or down, is possible** until the check with the sound itself has run. The data make it unlikely.
+  - The ranges come mostly from the phase between the clocks of the two devices, which moves slowly. In neighbouring runs 72 kb/s was 4.0 ms faster (24 pairs, 3.0-5.0), which is what Opus' low-delay mode saves.
 - Safe mode will probably not match tuned Mumble. An adaptive render buffer starts small and grows after underruns.
 - 10 ms packets cost more header bandwidth and switch off LACE and NoLACE. Use 20 ms when loss or the server limit calls for it.
 
@@ -363,7 +376,7 @@ See [PLAN.md](../PLAN.md). It is the only place where milestones and pass criter
 
 ## Not verified
 
-- Latency and quality of official Mumble **on Windows**.
+- Quality and dropouts of official Mumble **on Windows**, and its delay on other devices, in other sessions and in exclusive mode.
 - Concealment cost on slower PCs and with several talkers at once.
 - FEC and DRED gains with 10 ms packets.
 - The delay that `neteq` really holds on a clean link.

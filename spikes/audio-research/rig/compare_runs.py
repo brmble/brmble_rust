@@ -31,15 +31,21 @@ for p in sorted(glob.glob(root + "/*/result.json")):
         m = re.fullmatch(r"(.+)-\d+", name)
         key = m.group(1) if m else name
     groups[key].append(name)
+failed = {k for k, r in runs.items() if not r.get("delays")}
 for k, r in runs.items():
-    d = np.array(r.get("delays", []))
+    if k in failed:
+        # Nothing arrived. That is a result of the client, so it counts, and it has no dropouts or gain.
+        print("%-8s FAILED OUTPUT, found %s/%s" % (k, r.get("chirps_found", 0), r.get("chirps_sent", "?")))
+        continue
+    d = np.array(r["delays"])
     print("%-8s median %6.1f min %6.1f max %6.1f found %d/%d visqol %.3f drop %s gain %s" % (
         k, r.get("delay_ms_median", -1), d.min(), d.max(), r["chirps_found"], r["chirps_sent"],
         r.get("visqol_mean", -1), r.get("dropout_frames"), r.get("gain_db_active")))
     print("         delays", r.get("delays"))
 for key, names in sorted(groups.items()):
-    ks = [k for k in names if "visqol_speech" in runs[k]]
-    print("[%s] %d runs" % (key, len(ks)))
+    ks = [k for k in names if k not in failed and "visqol_speech" in runs[k]]
+    print("[%s] %d runs, %d of them without output, %d with a quality score" % (
+        key, len(names), len(failed.intersection(names)), len(ks)))
     if len(ks) < 2:
         continue
     diffs = []
