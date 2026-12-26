@@ -93,6 +93,8 @@ pub enum Seen {
         sequence: u64,
         last: bool,
     },
+    /// The first datagram of a session that could be decrypted, and where it came from.
+    Linked { name: String, address: SocketAddr },
     /// A user went to another channel.
     Moved { session: u32, channel: u32 },
     /// The client asked for our nonce because it could not decrypt.
@@ -612,17 +614,23 @@ fn on_datagram(shared: &Shared, state: &mut State, sender: SocketAddr, datagram:
         .clients
         .iter()
         .find_map(|(id, client)| (client.udp == Some(sender)).then_some(*id));
-    let mut found = None;
+    let (mut found, mut linked) = (None, None);
     for (id, client) in &mut state.clients {
         let candidate = match known {
             Some(known) => known == *id,
             None => client.udp.is_none() && client.ip == sender.ip(),
         };
         if candidate && let Some(packet) = client.check_decrypt(datagram) {
-            client.udp = Some(sender);
+            if client.udp.replace(sender).is_none() {
+                let (name, address) = (client.name.clone(), sender);
+                linked = Some(Seen::Linked { name, address });
+            }
             found = Some((*id, packet));
             break;
         }
+    }
+    if let Some(linked) = linked {
+        state.note(linked);
     }
     if let Some((session, packet)) = found
         && !misread

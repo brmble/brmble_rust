@@ -1,12 +1,12 @@
 //! A call of three people while the way of two of them to the server changes: N10 and N12 in
 //! `docs/research/03-automated-audio-testing.md`, for the rules in document 01, section 3.4, items 6,
-//! 7 and 9.
+//! 7, 9 and 16.
 //!
 //! Anna talks and Carl is muted with an open microphone, each behind a network proxy with the same
 //! trace. Ben talks and has a good network. So there are three ways for voice to get lost: from Anna
 //! to Ben, from Ben to Anna, and from Ben to Carl, who sends nothing that could wake up the server.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Range, RangeInclusive};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,15 +20,22 @@ use brmble_testkit::trace::{FORMAT, NewSource, Period, Trace, VERSION};
 
 use super::{LONGEST_PING, PACKET, SOON, Server, TestUser, config, speech};
 
-/// Longest gap when UDP dies during a conversation: three missed pings and the way through the
-/// tunnel take 4 s, and a busy machine gets one more.
+/// Longest time until the client uses the tunnel after UDP died during a conversation: three missed
+/// pings take 4 s, and a busy machine gets one more.
 const UNTIL_TUNNEL: Duration = Duration::from_secs(5);
 /// Longest gap when TCP is gone as well: the same, the pause before a reconnect, and the login.
 const UNTIL_RECONNECT: Duration = Duration::from_secs(8);
-
 /// Longest gap when only the client reconnects, with a network that works. On this machine it can be
 /// so quick that nothing is lost.
 const FOR_RECONNECT: Duration = Duration::from_secs(1);
+/// Longest time until voice takes UDP again once that can work: a ping goes every second, and after
+/// that the two sides may first have to agree about the nonce.
+const UNTIL_UDP: Duration = Duration::from_secs(5);
+/// How late a packet may be when nothing holds it. A busy machine needs some of this.
+const LATE: Duration = Duration::from_millis(300);
+/// How long others may see somebody without a mute after a login. The server announces a user before
+/// it can say that they are muted.
+const NOT_MUTED: Duration = Duration::from_millis(100);
 
 /// What happens to the network, and what must become of the call. Times count from the start of the
 /// trace.
@@ -37,17 +44,32 @@ pub struct Case {
     periods: Vec<Period>,
     /// When the network changes, in ms.
     change: u64,
+    /// When UDP can work again in the same connection, in ms.
+    restored: Option<u64>,
     /// Nobody talks in this time, in ms. That is when a client reconnects to get UDP back.
     pause: Range<u64>,
     length: u64,
-    /// How often Anna and Carl connect again.
-    reconnects: usize,
+    reconnect: Reconnect,
     /// How voice travels at the start and at the end.
     routes: [Route; 2],
     /// Gaps in each way of the voice, and how long the first may be.
     gaps: RangeInclusive<usize>,
     longest: Duration,
 }
+
+/// Whether Anna and Carl connect again, and when.
+#[derive(Clone, Copy, PartialEq)]
+enum Reconnect {
+    Never,
+    /// This long after UDP died, to get it back.
+    ForUdp(Duration),
+    /// Because TCP broke, this long after the change of the network at the earliest.
+    TcpBroke(Duration),
+}
+
+/// With a pause in the call, and without one.
+const FOR_UDP: Reconnect = Reconnect::ForUdp(Duration::from_secs(30));
+const FOR_UDP_WITHOUT_PAUSE: Reconnect = Reconnect::ForUdp(Duration::from_secs(90));
 
 fn blocked(from: u64, until: u64) -> Period {
     Period {
@@ -77,10 +99,11 @@ impl Case {
                 ..blocked(0, 40_000)
             }],
             change: 0,
+            restored: None,
             pause: 0..0,
             // Past the moment for a reconnect, which would not help: UDP never worked here.
             length: 36_000,
-            reconnects: 0,
+            reconnect: Reconnect::Never,
             routes: [Route::Tunnel, Route::Tunnel],
             gaps: 0..=0,
             longest: Duration::ZERO,
@@ -93,9 +116,10 @@ impl Case {
             name: "UDP blocked for 10 s, same port",
             periods: vec![blocked(3000, 13_000)],
             change: 3000,
+            restored: Some(13_000),
             pause: 0..0,
             length: 20_000,
-            reconnects: 0,
+            reconnect: Reconnect::Never,
             routes: [Route::Udp, Route::Udp],
             gaps: 1..=1,
             longest: UNTIL_TUNNEL,
@@ -108,9 +132,10 @@ impl Case {
             name: "UDP blocked for 42 s, same port",
             periods: vec![blocked(3000, 45_000)],
             change: 3000,
-            pause: 12_000..52_000,
+            restored: Some(45_000),
+            pause: 12_000..40_000,
             length: 56_000,
-            reconnects: 1,
+            reconnect: FOR_UDP,
             routes: [Route::Udp, Route::Udp],
             gaps: 1..=1,
             longest: UNTIL_TUNNEL,
@@ -123,9 +148,10 @@ impl Case {
             name: "new UDP port, pause in the call",
             periods: vec![new_source(3000, NewSource::Port)],
             change: 3000,
+            restored: None,
             pause: 12_000..42_000,
             length: 46_000,
-            reconnects: 1,
+            reconnect: FOR_UDP,
             routes: [Route::Udp, Route::Udp],
             gaps: 1..=1,
             longest: UNTIL_TUNNEL,
@@ -138,6 +164,7 @@ impl Case {
             name: "new UDP port, no pause in the call",
             pause: 0..0,
             length: 105_000,
+            reconnect: FOR_UDP_WITHOUT_PAUSE,
             gaps: 1..=2,
             ..Self::new_port()
         }
@@ -155,9 +182,10 @@ impl Case {
                 new_source(5000, NewSource::Address),
             ],
             change: 3000,
+            restored: None,
             pause: 0..0,
             length: 20_000,
-            reconnects: 1,
+            reconnect: Reconnect::TcpBroke(Duration::from_secs(2)),
             routes: [Route::Udp, Route::Udp],
             gaps: 1..=1,
             longest: UNTIL_RECONNECT,
@@ -245,6 +273,7 @@ struct Person {
     user: TestUser,
     speaker: Speaker,
     heard: Vec<Heard>,
+    /// Everything that the program was told. What came before the call has the time of the first look.
     told: Vec<(Instant, Event)>,
     /// Zero on the clock of the client.
     clock_zero: Instant,
@@ -275,9 +304,8 @@ impl Person {
     }
 
     fn look(&mut self) {
-        let before = self.user.seen.len();
         self.user.catch_up();
-        let new = self.user.seen[before..].iter().cloned();
+        let new = self.user.seen[self.told.len()..].iter().cloned();
         let now = Instant::now();
         self.told.extend(new.map(|event| (now, event)));
         while let Some(packet) = self.user.receiver.recv() {
@@ -313,7 +341,7 @@ impl Person {
     }
 }
 
-/// Speech that did not arrive: the packets in a row, and when the first and the last were sent.
+/// Speech that never arrived: the packets in a row, and when the first and the last were sent.
 #[derive(Debug, Clone, Copy)]
 struct Gap {
     packets: u32,
@@ -350,7 +378,58 @@ fn gaps(sent: &[Sent], heard: &[&Heard]) -> Vec<Gap> {
     gaps
 }
 
-/// Holds the call and checks it. Prints the gaps, for `--nocapture`.
+/// What the listener notices, also of speech that was not lost but came late.
+#[derive(Debug, Default, PartialEq)]
+struct Waits {
+    /// Longest time without new speech while the other was talking.
+    silence: Duration,
+    /// The packet that took longest.
+    latest: Duration,
+}
+
+fn waits(sent: &[Sent], heard: &[&Heard]) -> Waits {
+    let sent_at: BTreeMap<u64, Instant> = sent.iter().map(|s| (s.sequence, s.at)).collect();
+    let mut arrivals: Vec<(Instant, u64)> = heard
+        .iter()
+        .filter(|h| sent_at.contains_key(&h.sequence))
+        .map(|h| (h.at, h.sequence))
+        .collect();
+    arrivals.sort_unstable();
+    let late = arrivals.iter().map(|(at, sequence)| {
+        // The clocks of two clients are read at slightly different moments.
+        at.saturating_duration_since(sent_at[sequence])
+    });
+    let latest = late.max().unwrap_or_default();
+
+    // Every packet that says something newer than all before it ends a silence.
+    let mut newest = None;
+    arrivals.retain(|(_, sequence)| newest.replace(*sequence).is_none_or(|n| n < *sequence));
+    // From one packet to the next is talking, unless there is a pause between them.
+    let talking = sent.windows(2).map(|pair| (pair[0].at, pair[1].at));
+    let talking: Vec<_> = talking.filter(|(a, b)| *b - *a < PACKET * 10).collect();
+    let (Some(first), Some(last)) = (sent.first(), sent.last()) else {
+        return Waits::default();
+    };
+    let times = arrivals.iter().map(|(at, _)| *at);
+    let times: Vec<_> = [first.at]
+        .into_iter()
+        .chain(times)
+        .chain([last.at])
+        .collect();
+    let silences = times.windows(2).map(|pair| {
+        let spoken = talking.iter().map(|(from, to)| {
+            let (from, to) = (*from.max(&pair[0]), *to.min(&pair[1]));
+            to.saturating_duration_since(from)
+        });
+        spoken.sum()
+    });
+    Waits {
+        silence: silences.max().unwrap_or_default(),
+        latest,
+    }
+}
+
+/// Holds the call and checks it. Prints what was lost and how long it took, for `--nocapture`.
 pub fn hold(server: &Server, case: &Case) {
     let [at_first, at_last] = case.routes;
     // Each a proxy of their own, so that its log is about one person.
@@ -406,35 +485,39 @@ pub fn hold(server: &Server, case: &Case) {
     // Everything that was sent up to now had time to arrive.
     let end = Instant::now() - Duration::from_millis(500);
     let [anna, ben, carl] = &people;
-    check_mute(case, &proxies[1], [anna, ben], carl);
-    for person in [anna, carl] {
-        check_connection(case, person, start, at(case.change));
-    }
+    check_mute(case, [anna, ben], carl);
+    let always = start..start + Duration::from_secs(3600);
+    let from_carl = speech_over_udp(&proxies[1], start, &always);
+    assert_eq!(from_carl, 0, "{}: speech of carl", case.name);
+    let tunnels = [anna, carl].map(|person| check_connection(case, person, start, end));
     let [anna, ben, carl] = people;
     let (from_anna, from_ben) = (anna.speaker.stop(), ben.speaker.stop());
     carl.speaker.stop();
+
     let ways = [
-        ("anna", &from_anna, &ben.heard, &anna.told),
-        ("ben", &from_ben, &anna.heard, &anna.told),
-        ("ben", &from_ben, &carl.heard, &carl.told),
+        ("anna", &from_anna, &ben.heard, &anna.told, &tunnels[0]),
+        ("ben", &from_ben, &anna.heard, &anna.told, &tunnels[0]),
+        ("ben", &from_ben, &carl.heard, &carl.told, &tunnels[1]),
     ];
     let names = ["talker to others", "others to talker", "others to listener"];
-    for ((speaker, sent, heard, told), name) in ways.into_iter().zip(names) {
-        let sent: Vec<Sent> = sent
-            .iter()
-            .filter(|packet| (start..end).contains(&packet.at))
-            .copied()
-            .collect();
+    for ((speaker, sent, heard, told, tunnel), name) in ways.into_iter().zip(names) {
+        let sent = during(sent, &(start..end));
         let heard: Vec<&Heard> = heard.iter().filter(|h| h.speaker == speaker).collect();
         let gaps = gaps(&sent, &heard);
+        let waits = waits(&sent, &heard);
         let lengths: Vec<_> = gaps.iter().map(|gap| gap.length().as_secs_f64()).collect();
-        println!("{} | {name} | gaps in s: {lengths:?}", case.name);
-        let what = format!("{}, {name}: {gaps:?}, told {told:?}", case.name);
+        println!(
+            "{} | {name} | lost {lengths:?} s, silence {:.2?}, latest {:.2?}",
+            case.name, waits.silence, waits.latest
+        );
+        let what = format!("{}, {name}: {gaps:?} {waits:?}, told {told:?}", case.name);
         assert!(case.gaps.contains(&gaps.len()), "{what}");
         let limits = std::iter::once(case.longest).chain(std::iter::repeat(FOR_RECONNECT));
         for (gap, limit) in gaps.iter().zip(limits) {
             assert!(gap.length() <= limit, "{what}");
         }
+        assert!(waits.silence <= case.longest + LATE, "{what}");
+        assert!(waits.latest <= LATE, "{what}");
         // Nothing is lost silently: the program knows that it is offline, or hears during the gap that
         // UDP is dead.
         for gap in &gaps {
@@ -449,51 +532,134 @@ pub fn hold(server: &Server, case: &Case) {
             });
             assert!(offline || heard, "nobody was told: {what}");
         }
-        // Nothing comes twice, and the end of the call is as good as it was.
+
+        // Nothing comes twice, and speech really goes through TCP while UDP is dead.
         let mut sequences: Vec<u64> = heard.iter().map(|h| h.sequence).collect();
         sequences.sort_unstable();
         assert!(sequences.is_sorted_by(|a, b| a < b), "{name}: twice");
-        let last = end - Duration::from_secs(1)..end;
-        let late: Vec<_> = heard.iter().filter(|h| last.contains(&h.at)).collect();
-        assert!(late.len() >= 45, "{name}: {} packets", late.len());
-        if speaker == "ben" {
-            assert!(late.iter().all(|h| h.route == at_last), "{what}");
+        let routes = |time: &Range<Instant>| {
+            let sent = during(&sent, time);
+            let wanted: BTreeSet<u64> = sent.iter().map(|s| s.sequence).collect();
+            let heard = heard.iter().filter(|h| wanted.contains(&h.sequence));
+            let routes: Vec<Route> = if speaker == "anna" {
+                // Ben is not behind a proxy. How Anna sent it is in the log of hers.
+                // The times of the two can differ by a packet at either end.
+                let udp = match speech_over_udp(&proxies[0], start, time) {
+                    0 => 0,
+                    some => some + 2,
+                };
+                let over_udp = |i| if i < udp { Route::Udp } else { Route::Tunnel };
+                (0..heard.count()).map(over_udp).collect()
+            } else {
+                heard.map(|h| h.route).collect()
+            };
+            (sent.len(), routes)
+        };
+        if let Some(tunnel) = tunnel {
+            let (sent, routes) = routes(tunnel);
+            assert!(sent >= 100, "only {sent} packets in the tunnel: {what}");
+            assert_eq!(routes, vec![Route::Tunnel; sent], "{what}");
         }
+        let (sent, routes) = routes(&(end - Duration::from_secs(1)..end));
+        assert!(sent >= 45, "{sent} packets at the end: {what}");
+        assert_eq!(routes, vec![at_last; sent], "{what}");
     }
 }
 
+fn during(sent: &[Sent], time: &Range<Instant>) -> Vec<Sent> {
+    let sent = sent.iter().filter(|packet| time.contains(&packet.at));
+    sent.copied().collect()
+}
+
+/// Packets of speech that somebody sent over UDP, whether they arrived or not.
+fn speech_over_udp(proxy: &Proxy, start: Instant, time: &Range<Instant>) -> usize {
+    let log = proxy.packets();
+    let sent = log.lines().skip(1).filter(|line| {
+        let fields: Vec<&str> = line.split(',').collect();
+        let ms: f64 = fields[0].parse().unwrap();
+        let bytes: usize = fields[3].parse().unwrap();
+        let at = start + Duration::from_secs_f64(ms.max(0.0) / 1000.0);
+        fields[1] == "up" && bytes > LONGEST_PING && time.contains(&at)
+    });
+    sent.count()
+}
+
 /// Item 9: nobody hears Carl, no speech of his leaves, and all see the mute, also after a reconnect.
-fn check_mute(case: &Case, proxy: &Proxy, others: [&Person; 2], carl: &Person) {
+fn check_mute(case: &Case, others: [&Person; 2], carl: &Person) {
     let now = carl.user.client.snapshot();
     assert_eq!(now.voice_blocked, Some(VoiceBlocked::SelfMuted));
     for person in others {
         assert_eq!(person.hears_over("carl"), None, "{}", case.name);
-        // The server can still know his old connection, so look at the newest.
-        let mut users = person.user.users.values().rev();
-        let seen = users.find(|user| user.name == "carl").unwrap();
-        assert!(seen.self_mute, "{}: {seen:?}", case.name);
-    }
-    for line in proxy.packets().lines().skip(1) {
-        let fields: Vec<&str> = line.split(',').collect();
-        let long = fields[3].parse::<usize>().unwrap() > LONGEST_PING;
-        assert!(fields[1] == "down" || !long, "{}: {line}", case.name);
+        let sessions = mutes(&person.told, "carl");
+        let what = format!("{}, {} sees {sessions:?}", case.name, person.user.name);
+        // Once muted, always muted.
+        let on = |states: &Vec<(Instant, bool)>| states.is_sorted_by_key(|(_, mute)| *mute);
+        assert!(sessions.iter().all(on), "{what}");
+        assert!(sessions.last().expect(&what).last().unwrap().1, "{what}");
+        if person.user.name != "ben" {
+            continue; // Anna can go offline herself while Carl comes back.
+        }
+        let logins = 1 + usize::from(case.reconnect != Reconnect::Never);
+        assert_eq!(sessions.len(), logins, "{what}");
+        for states in &sessions {
+            let muted = states.iter().find(|(_, mute)| *mute).expect(&what);
+            let without = muted.0 - states[0].0;
+            println!(
+                "{} | {} sees carl without a mute for {without:.2?}",
+                case.name, person.user.name
+            );
+            assert!(without <= NOT_MUTED, "{what}");
+        }
     }
 }
 
-fn check_connection(case: &Case, person: &Person, start: Instant, change: Instant) {
+/// What somebody was told about the mute of this user, for each session of theirs.
+fn mutes(told: &[(Instant, Event)], name: &str) -> Vec<Vec<(Instant, bool)>> {
+    let mut sessions: Vec<Vec<(Instant, bool)>> = vec![];
+    let mut open: BTreeMap<u32, usize> = BTreeMap::new();
+    for (at, event) in told {
+        match event {
+            Event::User { session, user } if user.name == name => {
+                let index = *open.entry(*session).or_insert_with(|| {
+                    sessions.push(vec![]);
+                    sessions.len() - 1
+                });
+                sessions[index].push((*at, user.self_mute));
+            }
+            // The server can use the number again for somebody else.
+            Event::UserLeft(session) => {
+                open.remove(session);
+            }
+            Event::Offline { .. } => open.clear(),
+            _ => {}
+        }
+    }
+    sessions
+}
+
+/// Whether the client does what the rules say, and when. Returns the time in which all voice has to
+/// go through the tunnel, if there is one.
+fn check_connection(
+    case: &Case,
+    person: &Person,
+    start: Instant,
+    end: Instant,
+) -> Option<Range<Instant>> {
     let name = &person.user.name;
+    let change = start + Duration::from_millis(case.change);
     let what = format!("{}, {name}: {:?}", case.name, person.told);
     let reconnects = person.count(start, |event| *event == Event::Connecting);
-    assert_eq!(reconnects, case.reconnects, "{what}");
+    let expected = usize::from(case.reconnect != Reconnect::Never);
+    assert_eq!(reconnects, expected, "{what}");
     let now = person.user.client.snapshot();
     assert_eq!(now.statistics.route, case.routes[1], "{what}");
     assert_eq!((now.voice_overflow, now.voice_late), (0, 0), "{what}");
 
-    let after = |time: Option<Instant>| time.map(|time| (time - change).as_secs_f64());
     let tunnel = person.first(change, |e| *e == Event::Route(Route::Tunnel));
     let offline = person.first(change, |e| matches!(e, Event::Offline { .. }));
     let online = person.first(change, |e| matches!(e, Event::Online { .. }));
     let udp = person.first(change, |e| *e == Event::Route(Route::Udp));
+    let after = |time: Option<Instant>| time.map(|time| (time - change).as_secs_f64());
     println!(
         "{} | {name} | tunnel {:.2?}, offline {:.2?}, online {:.2?}, UDP {:.2?} s after the change",
         case.name,
@@ -502,4 +668,95 @@ fn check_connection(case: &Case, person: &Person, start: Instant, change: Instan
         after(online),
         after(udp),
     );
+
+    // Leaves UDP when it is dead.
+    let dead = match (case.routes[0], case.reconnect) {
+        (Route::Tunnel, _) => {
+            assert_eq!((tunnel, udp), (None, None), "{what}");
+            return Some(start..end);
+        }
+        (Route::Udp, Reconnect::TcpBroke(earliest)) => {
+            // There is no tunnel either, so the client only has to notice that.
+            let time = offline.expect(&what) - change;
+            assert!(time >= earliest, "{what}");
+            assert!(time <= earliest + UNTIL_TUNNEL, "{what}");
+            None
+        }
+        (Route::Udp, _) => {
+            let time = tunnel.expect(&what);
+            assert!(time - change <= UNTIL_TUNNEL, "{what}");
+            Some(time)
+        }
+    };
+    // Reconnects at the time of the rule and for the reason of the rule.
+    let reasons = person.told.iter().filter_map(|(at, event)| match event {
+        Event::Offline { reason, .. } if *at >= change => Some(reason),
+        _ => None,
+    });
+    let reasons: Vec<_> = reasons.collect();
+    match case.reconnect {
+        Reconnect::Never => assert_eq!(reasons, [] as [&OfflineReason; 0], "{what}"),
+        Reconnect::TcpBroke(_) => assert_eq!(reasons, [&OfflineReason::ConnectionLost], "{what}"),
+        Reconnect::ForUdp(wait) => {
+            assert_eq!(reasons, [&OfflineReason::RestoringUdp], "{what}");
+            let waited = offline.unwrap() - dead.unwrap();
+            let rule = wait - Duration::from_millis(100)..wait + Duration::from_secs(1);
+            assert!(rule.contains(&waited), "after {waited:?}: {what}");
+        }
+    }
+    // Back to UDP as soon as that can work, and not before.
+    let restored = case.restored.map(|ms| start + Duration::from_millis(ms));
+    let possible = restored.max(online).unwrap();
+    let back = udp.expect(&what);
+    assert!(back >= possible && back <= possible + UNTIL_UDP, "{what}");
+    // What was already on its way at a change may take either route.
+    let settle = Duration::from_millis(200);
+    let until = offline.unwrap_or(restored.unwrap_or(end));
+    dead.map(|time| time + settle..until - settle)
+}
+
+/// Speech that comes in one burst is not lost, but the listener has to wait for it.
+#[test]
+fn waits_count_silence_and_lateness() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    // A second of speech, a pause of a second, and another second.
+    let times = (0..50).chain(100..150);
+    let sent: Vec<Sent> = times
+        .map(|n| Sent {
+            at: at(20 * n),
+            sequence: n,
+        })
+        .collect();
+    let arrive = |when: &dyn Fn(u64) -> Option<u64>| {
+        let heard: Vec<Heard> = sent
+            .iter()
+            .filter_map(|packet| {
+                Some(Heard {
+                    at: at(when(packet.sequence)?),
+                    speaker: "anna".into(),
+                    sequence: packet.sequence,
+                    route: Route::Udp,
+                })
+            })
+            .collect();
+        let heard: Vec<&Heard> = heard.iter().collect();
+        let waits = waits(&sent, &heard);
+        let ms = |time: Duration| time.as_millis() as u64;
+        (
+            gaps(&sent, &heard).len(),
+            ms(waits.silence),
+            ms(waits.latest),
+        )
+    };
+    assert_eq!(arrive(&|n| Some(20 * n + 5)), (0, 20, 5));
+    // Held from 200 to 700 ms, and then all at once.
+    let held = |n: u64| if (10..35).contains(&n) { 700 } else { 20 * n };
+    assert_eq!(arrive(&|n| Some(held(n))), (0, 520, 500));
+    // The same packets lost.
+    let lost = |n: u64| (!(10..35).contains(&n)).then_some(20 * n);
+    assert_eq!(arrive(&lost), (1, 520, 0));
+    // The pause does not count, also not when the speech before it is lost.
+    let lost = |n: u64| (!(40..50).contains(&n)).then_some(20 * n);
+    assert_eq!(arrive(&lost), (1, 200, 0));
 }

@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::net::UdpSocket;
+use std::net::{SocketAddr, UdpSocket};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -181,8 +181,15 @@ fn n10_udp_blocked_past_the_reconnect() {
 
 #[test]
 fn n12_new_port() {
-    let (_fake, server) = start();
+    let (fake, server) = start();
     call::hold(&server, &Case::new_port());
+    for name in ["anna", "carl"] {
+        let [before, after] = udp_sources(&fake, name)[..] else {
+            panic!("{:?}", fake.seen());
+        };
+        assert_eq!(before.ip(), after.ip());
+        assert_ne!(before.port(), after.port());
+    }
 }
 
 #[test]
@@ -194,8 +201,25 @@ fn n12_new_port_without_a_pause() {
 
 #[test]
 fn n12_new_address_after_an_outage() {
-    let (_fake, server) = start();
+    let (fake, server) = start();
     call::hold(&server, &Case::new_address_after_an_outage());
+    let ips = |name| -> Vec<String> {
+        let sources = udp_sources(&fake, name).into_iter();
+        sources.map(|source| source.ip().to_string()).collect()
+    };
+    assert_eq!(ips("anna"), ["127.0.0.1", "127.0.0.2"]);
+    assert_eq!(ips("carl"), ["127.0.0.1", "127.0.0.2"]);
+    assert_eq!(ips("ben"), ["127.0.0.1"]);
+}
+
+/// Where the datagrams of this user came from, for each connection that used UDP.
+fn udp_sources(fake: &FakeServer, name: &str) -> Vec<SocketAddr> {
+    let seen = fake.seen().into_iter();
+    seen.filter_map(|(_, seen)| match seen {
+        Seen::Linked { name: who, address } if who == name => Some(address),
+        _ => None,
+    })
+    .collect()
 }
 
 /// Before UDP is proven, a ping of ours through the tunnel tells the server to use the tunnel. Here the
