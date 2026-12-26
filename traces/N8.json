@@ -1,0 +1,12 @@
+{
+  "format": "brmble-net-trace",
+  "version": 1,
+  "name": "N8",
+  "description": "2% of the slots held back by 20 to 80 ms, so that 1 to 3 packets of 20 ms overtake them, and 1% duplicated.",
+  "seed": 1,
+  "slot_ms": 20,
+  "duration_ms": 3600000,
+  "periods": [
+    {"start_ms":0,"duration_ms":3600000,"reorder":0.02,"reorder_min_ms":20.0,"reorder_max_ms":80.0,"duplicate":0.01}
+  ]
+}
