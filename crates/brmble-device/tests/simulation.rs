@@ -460,6 +460,45 @@ fn an_audio_thread_that_is_late_is_counted_and_gets_more_time() {
     assert_eq!(check(&played).1, 0);
 }
 
+/// Whether the device ran dry depends on the moment within a round, not on how late the thread was.
+/// So compare with what the loudspeaker really played.
+#[test]
+fn silence_of_the_device_is_counted_to_the_frame() {
+    let (mut wrong, mut dry) = (Vec::new(), 0);
+    for seed in 0..500u64 {
+        let fake = Fake::new(seed);
+        let mut spec = Spec {
+            rate: if seed % 4 == 0 { 44_100 } else { 48_000 },
+            ppm: [-200.0, 0.0, 200.0][seed as usize / 4 % 3],
+            jitter: Duration::from_micros(seed % 5 * 700),
+            wobble: Duration::from_micros(seed % 7 * 50),
+            ..Spec::default()
+        };
+        if seed % 3 == 0 {
+            spec.periods.shortest = 480;
+        }
+        let device = speaker(&fake, spec);
+        let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+        rig.run_for(ms(1_500 + seed * 31 % 97));
+        fake.delay(&device, Duration::from_micros(seed * 7_919 % 28_000));
+        rig.run_for(ms(1_500));
+        let stats = rig.stream.stats();
+        let starved = rig.finish(&device).remove(0).starved;
+        dry += u32::from(starved > 0);
+        // The wobble is at most 0.3 ms, which is 15 frames.
+        if stats.late != u64::from(starved > 0) || stats.starved.abs_diff(starved) > 16 {
+            wrong.push((seed, starved, stats.late, stats.starved));
+        }
+    }
+    let few = &wrong[..wrong.len().min(5)];
+    assert!(
+        wrong.is_empty(),
+        "{} of 500 wrong, such as {few:?}",
+        wrong.len()
+    );
+    assert!(dry > 100 && dry < 400, "{dry}");
+}
+
 #[test]
 fn an_engine_that_is_late_is_counted_and_gets_more_time() {
     let fake = Fake::new(3);

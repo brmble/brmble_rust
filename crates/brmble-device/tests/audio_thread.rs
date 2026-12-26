@@ -198,14 +198,15 @@ fn playback_uses_no_memory() {
                 }
                 let now = Time::from_millis(round * 5 + u64::from(round == 90) * 30);
                 let queued = (round % 3) as usize * 100;
-                // Half of the time like a device with a buffer, half like one with callbacks.
-                let frames = match round {
-                    0..250 => half.plan(queued, now),
-                    _ => [1, 480, 5000, 7][round as usize % 4],
-                };
                 let playing = Playing {
                     frame: position,
                     time: now,
+                };
+                // Half of the time like a device with a buffer, half like one with callbacks.
+                let frames = match round {
+                    0..125 => half.plan(queued, None, now),
+                    125..250 => half.plan(queued, Some(playing), now),
+                    _ => [1, 480, 5000, 7][round as usize % 4],
                 };
                 half.write(&mut bytes[..frames * 4], queued, Some(playing), now);
                 position += frames as u64;

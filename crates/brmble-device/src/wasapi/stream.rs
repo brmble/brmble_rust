@@ -544,7 +544,7 @@ impl End for PlaybackOut {
             };
             let now = clock.now();
             let room = info.buffer.saturating_sub(queued) as usize;
-            let count = self.plan(queued as usize, now).min(room);
+            let count = self.plan(queued as usize, playing, now).min(room);
             if count == 0 {
                 self.write(&mut [], queued as usize, playing, now);
                 continue;

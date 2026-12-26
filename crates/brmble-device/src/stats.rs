@@ -9,9 +9,10 @@ pub struct Stats {
     /// Times that the device gave or asked for sound.
     pub rounds: u64,
     pub frames: u64,
-    /// Rounds in which the audio thread was so late that the device ran out of sound, or nearly.
-    /// Playback only.
+    /// Times that the audio thread was so late that the device ran out of sound, and how many frames
+    /// of silence the device played there. Playback only.
     pub late: u64,
+    pub starved: u64,
     /// Times that the device itself lost sound, and how much. Capture only.
     pub gaps: u64,
     pub lost: u64,
@@ -28,7 +29,14 @@ pub struct Stats {
 impl Stats {
     /// Whether anybody could have heard something wrong.
     pub fn is_clean(&self) -> bool {
-        self.late + self.gaps + self.lost + self.underruns + self.missed + self.dropped == 0
+        self.late
+            + self.starved
+            + self.gaps
+            + self.lost
+            + self.underruns
+            + self.missed
+            + self.dropped
+            == 0
     }
 }
 
@@ -37,6 +45,7 @@ pub(crate) struct Counters {
     pub(crate) rounds: AtomicU64,
     pub(crate) frames: AtomicU64,
     pub(crate) late: AtomicU64,
+    pub(crate) starved: AtomicU64,
     pub(crate) gaps: AtomicU64,
     pub(crate) lost: AtomicU64,
     pub(crate) underruns: AtomicU64,
@@ -61,6 +70,7 @@ impl Counters {
             rounds: get(&self.rounds),
             frames: get(&self.frames),
             late: get(&self.late),
+            starved: get(&self.starved),
             gaps: get(&self.gaps),
             lost: get(&self.lost),
             underruns: get(&self.underruns),

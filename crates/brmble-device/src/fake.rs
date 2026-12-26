@@ -46,6 +46,8 @@ pub struct Spec {
     pub jitter: Duration,
     /// Delay between the buffer and the outside.
     pub latency: Duration,
+    /// The time that a loudspeaker gives with its position is off by a random time up to this.
+    pub wobble: Duration,
     pub connection: Connection,
 }
 
@@ -70,6 +72,7 @@ impl Default for Spec {
             ppm: 0.0,
             jitter: Duration::ZERO,
             latency: Duration::from_millis(1),
+            wobble: Duration::ZERO,
             connection: Connection::BuiltIn,
         }
     }
@@ -427,7 +430,9 @@ impl Inner {
         } else {
             let device = &self.devices[stream.device];
             let (rounds, room) = (device.spec.rounds, device.room);
-            self.streams[index].run(now, rounds, room);
+            let wobble = device.spec.wobble;
+            let wobble = wobble.mul_f64(self.random());
+            self.streams[index].run(now, rounds, room, wobble);
         }
     }
 
@@ -557,7 +562,7 @@ impl Stream {
     }
 
     /// The audio thread runs.
-    fn run(&mut self, now: Time, rounds: Rounds, room: Room) {
+    fn run(&mut self, now: Time, rounds: Rounds, room: Room, wobble: Duration) {
         self.wakes = None;
         let (start, rate) = (self.start, self.rate);
         let layout = self.info.layout;
@@ -586,19 +591,20 @@ impl Stream {
             End::Playback {
                 half, queue, taken, ..
             } => {
+                // What the device took in a round is heard one latency later. When it has nothing to
+                // play, its position stands still.
+                let begun = Duration::from_secs_f64(self.begun as f64 / rate);
+                let playing = (taken.0 + taken.1 > 0).then_some(Playing {
+                    frame: taken.0,
+                    time: start + begun + self.info.latency + wobble,
+                });
                 let count = match rounds {
                     Rounds::Period => {
                         let room = self.info.buffer as usize - queue.len();
-                        half.plan(queue.len(), now).min(room)
+                        half.plan(queue.len(), playing, now).min(room)
                     }
                     Rounds::Any(..) => self.round as usize,
                 };
-                // What the device took in a round is heard one latency later.
-                let begun = Duration::from_secs_f64(self.begun as f64 / rate);
-                let playing = (taken.1 > 0).then_some(Playing {
-                    frame: taken.0,
-                    time: start + begun + self.info.latency,
-                });
                 self.bytes.resize(count * size, 0);
                 half.write(&mut self.bytes, queue.len(), playing, now);
                 for frame in self.bytes.chunks_exact(size) {

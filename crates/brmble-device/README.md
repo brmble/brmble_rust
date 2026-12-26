@@ -75,11 +75,13 @@ here that is at most one short period plus one of the microphone. The test
 
 **When a computer is too slow for this**, the delay grows step by step, and only there:
 
-1. An audio thread that is too late once makes the buffer of the device one period deeper.
+1. Each time that the device runs out of sound, its buffer is filled one period deeper.
 2. An engine that is too late makes the ring one period deeper, up to 20 ms in total.
 3. Three bad moments within 10 s make the driver open the device with twice the period, up to the default.
 
-Each fault is counted in `Stats`. A new stream or another device starts at the lowest delay again.
+Each fault is counted in `Stats`. Whether the device ran out of sound does not follow from how late a thread was. It
+follows from the position of the device, which stands still during silence: `Stats::starved` is the number of frames
+that it fell behind. On the imagined computer that is right to within the error of the time stamps. A new stream or another device starts at the lowest delay again.
 
 ## Rules of the audio threads
 
