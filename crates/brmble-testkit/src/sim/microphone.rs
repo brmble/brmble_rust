@@ -125,7 +125,7 @@ pub fn record(
         while let Some((at, act)) = acts.next_if(|(at, _)| *at <= now) {
             match act {
                 Act::Press => capture.press(*at),
-                Act::Release => capture.release(*at),
+                Act::Release => capture.release(*at, &mut send),
                 Act::Mute => capture.mute(&mut send),
                 Act::Unmute => capture.unmute(*at),
                 Act::Format(format) => capture.set_format(*format),

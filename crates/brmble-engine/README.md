@@ -127,11 +127,17 @@ Nothing leaves that the user did not allow, to the sample. `capture/permission.r
 - under push-to-talk only from 20 ms before a press until its release, or until the end of the word after it;
 - by the rule that held then: what was said with the key up does not leave after a change to voice activation.
 
-Each sample is asked about once, when it goes from the time line of the recording (`line.rs`) to the sound that waits for the encoder (`tape.rs`). Looking back, catching up, filling long packets and fading over gaps all come after that, so they have nothing else to work with. A piece that may not leave is silence, and the sound around it fades out and in.
+Each sample is asked about when it goes from the time line of the recording (`line.rs`) to the sound that waits for the encoder (`tape.rs`). Looking back, catching up, filling long packets and fading over gaps all come after that, so they have nothing else to work with. A piece that may not leave is silence, and the sound around it fades out and in.
 
-Blocks can come after the key press that belongs to their time. That is why `press`, `release`, `unmute` and `set_transmit` take a time. `mute` takes none: it holds for all that has not left.
+What the user did can reach `Capture` late or in the wrong order, and a clock can be wrong: after sleep, or with another device. So privacy does not depend on the time that comes with it:
 
-`tests/permission.rs` puts a tone of 15 kHz in every moment that a model of these rules forbids, in random series of blocks, gaps, keys, mutes, rules and formats. It looks for that tone in windows of 1 ms before the encoder, and in the decoded packets.
+- **A restriction counts at once for everything that has not left.** `mute` takes no time at all. `release` and a stricter `set_transmit` hold from their time on, and for all sound that comes in after the call, whatever their time says. If sound of after that time waits already, also in a packet that is half full, it is taken back and the packet fades out.
+- **A permission counts for sound that comes in after it.** `unmute`, `press` and a looser `set_transmit` never open sound that came in before the call, except the 20 ms that belong to a key press, and those end at the last restriction. A press from before the last release came too late and changes nothing. If two changes of the rule come in the wrong order, the stricter one stays.
+- **Sound that comes in while muted is not kept.** The detector hears it, for the meter and the level of the noise. After that only silence is left of it.
+
+The price is small: a release is known up to one block before the sound of that moment is there. That sound only leaves if somebody was speaking, as part of the 200 ms that the end of a word gets.
+
+`tests/permission.rs` has a model of these rules that knows in which order things came in. It checks random series of blocks, gaps, keys, mutes, rules and formats, with late events and wrong clocks, in two ways. A tone of 15 kHz marks everything that is forbidden, and may not be found in windows of 1 ms before the encoder or in the decoded packets. And the same series runs twice, with the opposite sign in the forbidden sound only: what the encoder gets has to be equal to the last bit. That finds a single sample. Where the detector has a say (voice activation, catching up, the end of a word after the key) the other sign can move a decision by a frame, because its filters remember a bit of what they heard before; those runs are left out. In 400 random series that was 17 of 1,216 comparisons, and none of 1,231 without the detector.
 
 Every utterance ends with a packet that is marked as the last, has real sound in it and fades out. The encoder starts fresh with the next one. Numbers count frames of 10 ms, on through silence, and start again after 5 s of it, as in Mumble.
 

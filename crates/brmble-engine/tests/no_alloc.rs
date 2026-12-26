@@ -184,7 +184,7 @@ fn capture_does_not_allocate() {
         .enumerate()
         {
             let begin = Duration::from_secs(20 * part as u64);
-            capture.set_transmit(transmit, begin);
+            capture.set_transmit(transmit, begin, &mut |_| ());
             for (n, block) in sound.chunks(336).enumerate() {
                 let now = begin + Duration::from_millis(n as u64 * 7);
                 let send = &mut |packet: brmble_engine::capture::Outgoing<'_>| {
@@ -193,7 +193,7 @@ fn capture_does_not_allocate() {
                 };
                 match n % 200 {
                     20 => capture.press(now),
-                    150 => capture.release(now),
+                    150 => capture.release(now, send),
                     160 => capture.mute(send),
                     170 => capture.unmute(now),
                     _ => {}

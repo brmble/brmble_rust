@@ -46,6 +46,11 @@ impl Tape {
         self.end += sound.len();
     }
 
+    /// Forgets the newest `count` samples.
+    pub(super) fn drop_last(&mut self, count: usize) {
+        self.end -= count.min(self.len());
+    }
+
     /// Moves the oldest samples to `out` and returns how many there were.
     pub(super) fn take(&mut self, out: &mut [f32]) -> usize {
         let count = out.len().min(self.len());
@@ -115,6 +120,12 @@ mod tests {
             assert_eq!(tape.take(&mut out), count);
             assert_eq!(out[..count], sound);
         }
+        tape.push(&[1.0, 2.0, 3.0]);
+        tape.drop_last(1);
+        assert_eq!((tape.take(&mut out), out[1]), (2, 2.0));
+        tape.push(&[1.0, 2.0, 3.0]);
+        tape.drop_last(4);
+        assert_eq!(tape.take(&mut out), 0);
         tape.push(&[1.0, 2.0, 3.0]);
         tape.clear();
         assert_eq!(tape.take(&mut out), 0);

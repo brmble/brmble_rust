@@ -12,7 +12,8 @@
 //! **Only sound that the user allowed gets beyond the line.** Mute, the key and the way of sending
 //! say from when to when that is, and `permission` compares it with the moment that each sample was
 //! recorded. That is the only check, and everything that repairs, joins, delays or fills packets
-//! comes after it.
+//! comes after it. If the user stops something and sound of after that is on its way already, it is
+//! taken back.
 //!
 //! The thread that reads the microphone owns a [`Capture`]. It passes on every block at once with
 //! [`Capture::push`] and sends what comes back. A packet is made with the block that has its last
@@ -50,6 +51,9 @@ const MAX_FRAMES: usize = 6;
 const HISTORY: usize = (BACK + 1) * FRAME_SAMPLES;
 /// Longest piece of lost sound that is filled in: 100 ms. After more, a new utterance begins.
 const LONGEST_GAP: u64 = 4800;
+/// A clock may be this much earlier than the sound before it says: devices are never exactly as
+/// fast as they should be. If it is more, the clock is wrong, and the sound just goes on.
+const CLOCK: Nanos = 1_000_000;
 /// Longest time before the key that belongs to it: 100 ms.
 const LONGEST_LEAD: usize = 4800;
 /// Mumble starts to count from 0 again after this many frames without speech.
@@ -269,6 +273,8 @@ pub struct Capture {
     permission: Permission,
     seam: Seam,
     tape: Tape,
+    /// Samples that this utterance brought to the tape.
+    passed: u64,
     /// Samples at the end of the tape that were recorded when nothing may leave. They are silence.
     outside: usize,
     /// When the sample after the newest one on the line would be recorded.
@@ -303,12 +309,23 @@ struct Utterance {
     frames: usize,
     filled: usize,
     recorded: Time,
+    /// Samples that the utterance had brought to the tape up to the end of each frame in it.
+    ends: [u64; MAX_FRAMES],
     /// It is the first one.
     first: bool,
     /// Frames that the sound was behind.
     behind: u32,
     /// The utterance ends, and so many samples at the end of the tape no longer belong to it.
     beyond: Option<usize>,
+}
+
+impl Utterance {
+    /// How many samples in the packet are from before the sample with this number.
+    fn until(&self, number: u64) -> usize {
+        let beyond = |end: &u64| end.saturating_sub(number).min(FRAME_SAMPLES as u64) as usize;
+        let ends = &self.ends[..self.filled];
+        ends.iter().map(|end| FRAME_SAMPLES - beyond(end)).sum()
+    }
 }
 
 impl Capture {
@@ -322,6 +339,7 @@ impl Capture {
             permission: Permission::new(config.transmit),
             seam: Seam::new(),
             tape: Tape::new(HISTORY + 2 * FRAME_SAMPLES),
+            passed: 0,
             outside: 0,
             recorded: Time::ZERO,
             encoder: Encoder::new(config.format.coding(config.format.frames()))?,
@@ -349,7 +367,13 @@ impl Capture {
     /// listeners do not hear that the speech has ended.
     pub fn push(&mut self, input: &Input<'_>, send: &mut dyn FnMut(Outgoing<'_>)) {
         self.counters.lost = self.counters.lost.saturating_add(input.lost);
-        let start = in_nanos(input.time);
+        let gap = if input.first { 0 } else { input.lost };
+        let gap = nanos(usize::try_from(gap).unwrap_or(usize::MAX));
+        let after = self.line.ends().saturating_add(gap);
+        let mut start = in_nanos(input.time);
+        if start.saturating_add(CLOCK) < after {
+            start = after;
+        }
         if input.first {
             let away = samples(input.time.saturating_sub(self.recorded));
             self.interrupt(away.unsigned_abs(), send);
@@ -364,12 +388,14 @@ impl Capture {
         let mut done = 0;
         while done < input.samples.len() {
             let at = start.saturating_add(nanos(done));
-            let (count, whole) = self.line.take(&input.samples[done..], at);
+            let muted = self.permission.is_muted();
+            let (count, whole) = self.line.take(&input.samples[done..], at, muted);
             done += count;
             if whole {
                 self.frame(true, send);
             }
         }
+        self.permission.receive(self.line.ends());
         self.line.block_ends();
         if self.utterance.is_none() || self.pauses() {
             self.counters.aligned += self.line.align() as u64;
@@ -384,10 +410,10 @@ impl Capture {
     /// is lost.
     pub fn mute(&mut self, send: &mut dyn FnMut(Outgoing<'_>)) {
         self.permission.mute();
-        self.stop(send);
+        self.stop(0, send);
     }
 
-    /// Allows sending again, of sound recorded from `now` on.
+    /// Allows sending again, of sound that is recorded from `now` on and comes in from here on.
     pub fn unmute(&mut self, now: Time) {
         self.permission.unmute(in_nanos(now));
     }
@@ -397,24 +423,39 @@ impl Capture {
     }
 
     /// The push-to-talk key went down. `at` is on the clock of [`Input::time`], and it counts for
-    /// the sound of that moment, also if that comes later.
+    /// the sound of that moment, also if that comes later. Of what came in already, only
+    /// [`KeyConfig::lead`] can still leave. A press from before the last release changes nothing.
     pub fn press(&mut self, at: Time) {
         let lead = in_nanos(self.config.key.lead).min(nanos(LONGEST_LEAD));
         self.permission.press(in_nanos(at), lead);
     }
 
-    /// The push-to-talk key went up. Only the first release after a press counts.
-    pub fn release(&mut self, at: Time) {
+    /// The push-to-talk key went up. This counts at once: sound of after `at` that did not leave yet
+    /// is taken back, and what comes in later stays here, whatever `at` is. Only who speaks now is
+    /// heard to the end, see [`KeyConfig::tail`].
+    pub fn release(&mut self, at: Time, send: &mut dyn FnMut(Outgoing<'_>)) {
         let tail = in_nanos(self.config.key.tail);
-        self.permission.release(in_nanos(at), tail);
+        let speaks = self.quiet < ENDED;
+        let from = self.permission.release(in_nanos(at), tail, speaks);
+        self.take_back(from, send);
     }
 
     /// Changes when to send, for sound recorded from `at` on. An utterance that is going on
-    /// continues if the new rule agrees. What was recorded under push-to-talk while the key was up
-    /// does not leave under another rule either.
-    pub fn set_transmit(&mut self, transmit: Transmit, at: Time) {
-        self.config.transmit = transmit;
-        self.permission.set_transmit(transmit, in_nanos(at));
+    /// continues if the new rule agrees.
+    ///
+    /// A stricter rule counts at once, as with [`Capture::release`]. A looser one counts for sound
+    /// that comes in from here on: what was recorded with the key up does not leave under another
+    /// rule either. If `at` is before the last change, the stricter one of the two stays;
+    /// [`Capture::config`] says which.
+    pub fn set_transmit(
+        &mut self,
+        transmit: Transmit,
+        at: Time,
+        send: &mut dyn FnMut(Outgoing<'_>),
+    ) {
+        let from = self.permission.set_transmit(transmit, in_nanos(at));
+        self.config.transmit = self.permission.newest_rule();
+        self.take_back(from, send);
     }
 
     pub fn set_voice(&mut self, voice: VoiceConfig) {
@@ -490,8 +531,32 @@ impl Capture {
                 self.outside = if answer.allowed { 0 } else { self.outside + 1 };
             }
             self.tape.push(&sound[..part.len()]);
+            self.passed += part.len() as u64;
         }
         self.line.all_passed();
+    }
+
+    /// Something that holds from `from` on closed more. If a part of the utterance may not leave any
+    /// more, it ends before that. What comes after that part can begin another one.
+    fn take_back(&mut self, from: Nanos, send: &mut dyn FnMut(Outgoing<'_>)) {
+        if self.utterance.is_none() {
+            return;
+        }
+        let passed = self.line.passed();
+        let ours = usize::try_from(self.passed).map_or(0, |ours| passed.len().saturating_sub(ours));
+        let mut answer = self.permission.ask(0);
+        let first = passed[ours..].iter().position(|recorded| {
+            if !answer.covers(recorded.at) {
+                answer = self.permission.ask(recorded.at);
+            }
+            recorded.at >= from && !answer.allowed
+        });
+        let closed = first.map_or(0, |first| passed.len() - ours - first);
+        // The utterance ends by itself where nothing was allowed to begin with.
+        if closed > self.outside {
+            self.stop(closed, send);
+            self.line.give_back(closed);
+        }
     }
 
     /// Updates everything that depends on the sound itself. Returns how many frames ago speech
@@ -582,6 +647,7 @@ impl Capture {
         }
         self.ending = [0.0; SEAM];
         self.seam = Seam::new();
+        self.passed = 0;
         self.outside = 0;
         self.line.keep(count);
         self.tape.clear();
@@ -596,6 +662,7 @@ impl Capture {
             frames,
             filled: 0,
             recorded: Time::ZERO,
+            ends: [0; MAX_FRAMES],
             first: true,
             behind: 0,
             beyond: None,
@@ -637,6 +704,12 @@ impl Capture {
         let count = self
             .tape
             .take(&mut self.packet[from..now.filled * FRAME_SAMPLES]);
+        let after = (0..frames)
+            .rev()
+            .map(|n| n * FRAME_SAMPLES + self.tape.len());
+        for (end, after) in now.ends[now.filled - frames..].iter_mut().zip(after) {
+            *end = self.passed.saturating_sub(after as u64);
+        }
         // There is always enough: every frame that came is one that leaves.
         self.packet[from + count..now.filled * FRAME_SAMPLES].fill(0.0);
 
@@ -747,13 +820,15 @@ impl Capture {
         self.meter.sending = false;
     }
 
-    /// Ends the utterance now, with one packet that fades out.
-    fn stop(&mut self, send: &mut dyn FnMut(Outgoing<'_>)) {
+    /// Ends the utterance now, with one packet that fades out. It has nothing of the last `closed`
+    /// samples that came.
+    fn stop(&mut self, closed: usize, send: &mut dyn FnMut(Outgoing<'_>)) {
         if let Some(mut now) = self.utterance.take() {
             if now.filled == 0 {
                 now.recorded = self.start_of_tape();
             }
-            let from = now.filled * FRAME_SAMPLES;
+            self.tape.drop_last(closed);
+            let from = now.until(self.passed.saturating_sub(closed as u64));
             let to = now.frames * FRAME_SAMPLES - SEAM;
             let count = self.tape.take(&mut self.packet[from..to]);
             self.finish(&now, from + count, send);
@@ -763,7 +838,7 @@ impl Capture {
     /// The sound stopped, too long to bridge: `away` samples since the last whole frame.
     fn interrupt(&mut self, away: u64, send: &mut dyn FnMut(Outgoing<'_>)) {
         let frames = (away / 48).saturating_add(5) / 10;
-        self.stop(send);
+        self.stop(0, send);
         self.counter = self.counter.saturating_add(frames);
         self.line.restart();
         self.quiet = LONG;
@@ -826,8 +901,10 @@ fn time(samples: usize) -> Time {
     Time::from_nanos(nanos(samples))
 }
 
+/// Never so late that there is no time left after it.
 fn in_nanos(time: Time) -> Nanos {
-    Nanos::try_from(time.as_nanos()).unwrap_or(Nanos::MAX)
+    let latest = Nanos::MAX / 2;
+    Nanos::try_from(time.as_nanos()).map_or(latest, |time| time.min(latest))
 }
 
 /// The shortest packet with room for so many frames.

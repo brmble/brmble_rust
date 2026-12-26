@@ -105,6 +105,20 @@ impl Rig {
             .mute(&mut |packet| sent.push(keep(packet, now)));
     }
 
+    fn release(&mut self, at: Duration) {
+        let now = self.now();
+        let sent = &mut self.sent;
+        self.capture
+            .release(at, &mut |packet| sent.push(keep(packet, now)));
+    }
+
+    fn set_transmit(&mut self, transmit: Transmit, at: Duration) {
+        let now = self.now();
+        let sent = &mut self.sent;
+        self.capture
+            .set_transmit(transmit, at, &mut |packet| sent.push(keep(packet, now)));
+    }
+
     /// The packets per utterance.
     fn utterances(&self) -> Vec<&[Sent]> {
         self.sent.split_inclusive(|packet| packet.last).collect()
@@ -324,7 +338,7 @@ fn the_key_decides_when_sound_leaves() {
         assert!(rig.sent.is_empty());
         rig.capture.press(ms(press as u64));
         rig.play(&sound[press / 10 * 480..release / 10 * 480]);
-        rig.capture.release(ms(release as u64));
+        rig.release(ms(release as u64));
         rig.play(&sound[release / 10 * 480..]);
 
         let utterances = rig.utterances();
@@ -352,7 +366,7 @@ fn pressing_again_while_the_end_is_sent_goes_on() {
     let mut rig = Rig::new(config(Transmit::PushToTalk));
     rig.capture.press(ms(1100));
     rig.play(&sound[..2000 * 48]);
-    rig.capture.release(ms(2000));
+    rig.release(ms(2000));
     rig.play(&sound[2000 * 48..2100 * 48]);
     rig.capture.press(ms(2100));
     rig.play(&sound[2100 * 48..2500 * 48]);
@@ -369,10 +383,10 @@ fn a_second_release_opens_nothing() {
     let mut rig = Rig::new(config(Transmit::PushToTalk));
     rig.capture.press(ms(0));
     rig.play(&sound[..500 * 48]);
-    rig.capture.release(ms(500));
+    rig.release(ms(500));
     rig.play(&sound[500 * 48..2000 * 48]);
     let before = rig.sent.len();
-    rig.capture.release(ms(2000));
+    rig.release(ms(2000));
     rig.play(&sound[2000 * 48..]);
     assert!(before > 0 && rig.sent.len() == before);
 }
@@ -564,7 +578,8 @@ fn a_short_hold_does_not_cut_what_was_not_sent_yet() {
 }
 
 /// The key goes up while the sound still runs behind, less than a frame. The packet with the last
-/// allowed sound is the last one, and none of only silence follows.
+/// allowed sound is the last one, and none of only silence follows. Only if that packet was full, it
+/// has left already, and another one has to say that this was the end.
 #[test]
 fn a_short_press_ends_with_its_sound() {
     let sound = speech(2.0);
@@ -574,18 +589,21 @@ fn a_short_press_ends_with_its_sound() {
         for length in (200..1600).step_by(90) {
             let mut rig = Rig::new(settings);
             rig.play(&sound[..48_000]);
-            // Both are known before the sound of that moment comes.
-            let (down, up) = (at(48_000 + down), at(48_000 + down + length));
+            let (down, mut up) = (at(48_000 + down), at(48_000 + down + length));
             rig.capture.press(down);
-            for block in sound[48_000..].chunks(FRAME_SAMPLES) {
-                if rig.now() + ms(10) > up {
-                    rig.capture.release(up);
+            let mut held = true;
+            for block in sound[48_000..].chunks(144) {
+                // It counts at once, for all sound that did not come in yet.
+                if held && rig.now() + ms(3) > up {
+                    rig.release(up);
+                    up = rig.now();
+                    held = false;
                 }
                 rig.push(block);
             }
             let last = rig.sent.last().unwrap();
             assert!(last.last && last.end() + 5 * NEAR >= up, "{last:?} {up:?}");
-            assert!(last.end() < up + ms(10), "{last:?} {up:?}");
+            assert!(last.end() <= up + ms(10), "{last:?} {up:?}");
         }
     }
 }
@@ -615,6 +633,27 @@ fn a_word_right_after_the_end_keeps_its_start() {
     assert!(gaps.iter().min().unwrap() < &(5 * NEAR), "{gaps:?}");
 }
 
+/// Its blocks start earlier and earlier than the length of those before says.
+#[test]
+fn a_device_that_is_a_bit_too_fast_keeps_the_time() {
+    // 0.1% is ten times as much as a bad one.
+    let sound = speech(1.0);
+    let mut rig = Rig::new(config(Transmit::Continuous));
+    for n in 0..60_000u32 {
+        let time = Duration::from_micros(9990) * n;
+        let input = Input {
+            samples: &sound[..480],
+            time,
+            lost: 0,
+            first: n == 0,
+        };
+        let mut last = Duration::ZERO;
+        rig.capture
+            .push(&input, &mut |packet| last = packet.recorded);
+        assert!(last.abs_diff(time) < ms(1), "{n}: {last:?} {time:?}");
+    }
+}
+
 /// A driver may say anything.
 #[test]
 fn absurd_numbers_are_no_reason_to_panic() {
@@ -642,8 +681,8 @@ fn absurd_numbers_are_no_reason_to_panic() {
                 };
                 match n % 5 {
                     0 => rig.capture.press(time),
-                    1 => rig.capture.release(time),
-                    2 => rig.capture.set_transmit(transmit, time),
+                    1 => rig.release(time),
+                    2 => rig.set_transmit(transmit, time),
                     3 if n % 3 == 0 => rig.mute(),
                     _ => rig.capture.unmute(time),
                 }
@@ -732,8 +771,8 @@ proptest! {
                     closed.extend(muted.take().map(|from| from..now));
                 }
                 Step::Press => rig.capture.press(rig.now()),
-                Step::Release => rig.capture.release(rig.now()),
-                Step::Transmit(transmit) => rig.capture.set_transmit(transmit, rig.now()),
+                Step::Release => rig.release(rig.now()),
+                Step::Transmit(transmit) => rig.set_transmit(transmit, rig.now()),
                 Step::Format(bitrate, frames_per_packet) => {
                     rig.capture.set_format(Format { bitrate, frames_per_packet });
                 }
