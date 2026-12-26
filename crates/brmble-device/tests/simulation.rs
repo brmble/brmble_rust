@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use brmble_device::fake::{Fake, Played, Rounds, Spec};
 use brmble_device::{
-    Backend, CaptureReader, DeviceId, Direction, Driver, Event, Failure, Layout, Next, Period,
-    PlaybackWriter, RATE, SampleFormat, Selection, Status, Stream, StreamConfig, Time, WhenLost,
-    capture, playback,
+    Backend, CaptureReader, DeviceId, Direction, Driver, Event, Failure, Layout, Next, OpenRequest,
+    Period, PlaybackWriter, Processing, RATE, SampleFormat, Selection, Status, Stream,
+    StreamConfig, Time, Wake, WhenLost, capture, playback,
 };
 
 const PLAYBACK: Direction = Direction::Playback;
@@ -667,6 +667,49 @@ fn a_lost_headset_never_makes_the_loudspeakers_play() {
                 assert_eq!(check(&played), (0, 0));
             }
         }
+    }
+}
+
+/// A stream that starts on the wrong kind of device would be a loudspeaker without sound in its
+/// buffer, or a microphone that nobody asked for.
+#[test]
+fn a_device_for_the_other_direction_is_refused() {
+    for (direction, other) in [(CAPTURE, PLAYBACK), (PLAYBACK, CAPTURE)] {
+        let fake = Fake::new(9);
+        let right = fake.add(direction, "right", Spec::default());
+        let wrong = fake.add(other, "wrong", Spec::default());
+        let config = StreamConfig {
+            device: Selection::Fixed(wrong.clone()),
+            ..StreamConfig::default()
+        };
+        let mut rig = Rig::new(&fake, direction, config);
+        rig.run_for(secs(60));
+        assert_eq!(fake.opened(&wrong), 0);
+        let expected = stopped(Some(&wrong), Failure::WrongDirection, Next::WaitForDevice);
+        assert_eq!(rig.events(), [expected]);
+
+        // The backend itself refuses as well, whoever asks.
+        let request = OpenRequest {
+            device: wrong,
+            period: Period::Shortest,
+            stretch: 1,
+            processing: Processing::System,
+            duck_others: false,
+        };
+        let wake = Arc::new(Wake::new());
+        let result = match direction {
+            Direction::Capture => {
+                fake.open_capture(&request, Box::new(|_| panic!("connected")), wake)
+            }
+            Direction::Playback => {
+                fake.open_playback(&request, Box::new(|_| panic!("connected")), wake)
+            }
+        };
+        assert_eq!(result.err(), Some(Failure::WrongDirection));
+
+        rig.stream.select(Selection::Fixed(right.clone()));
+        rig.run_for(ms(20));
+        assert!(fake.is_open(&right));
     }
 }
 

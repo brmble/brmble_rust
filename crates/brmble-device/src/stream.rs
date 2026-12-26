@@ -436,7 +436,7 @@ impl Driver {
         };
         // The time counts only while both are there. Otherwise a headset that is plugged in again
         // would lose to the loudspeakers, which are still the default at that moment.
-        if self.backend.is_present(device) != Ok(true) {
+        if self.backend.is_present(self.direction(), device) != Ok(true) {
             self.other = None;
             return;
         }
@@ -521,7 +521,7 @@ impl Driver {
     /// The device to open now.
     fn target(&mut self, now: Time) -> Result<DeviceId, Failure> {
         if let Some(device) = self.device.clone() {
-            if self.backend.is_present(&device)? {
+            if self.backend.is_present(self.direction(), &device)? {
                 return Ok(device);
             }
             let may_follow = self.config.when_lost == WhenLost::Follow
@@ -540,7 +540,7 @@ impl Driver {
         if matches!(self.config.device, Selection::Fixed(_)) {
             self.device = Some(device.clone());
         }
-        if self.backend.is_present(&device)? {
+        if self.backend.is_present(self.direction(), &device)? {
             Ok(device)
         } else {
             Err(Failure::NoDevice)
@@ -603,7 +603,9 @@ impl Driver {
         self.failures = self.failures.saturating_add(1);
         self.retry_at = now + self.pause();
 
-        let gone = why == Failure::NoDevice && self.device.is_some();
+        // Trying again does not help until the devices or the choice change.
+        let gone = matches!(why, Failure::NoDevice | Failure::WrongDirection);
+        let gone = gone && self.device.is_some();
         let next = if gone {
             Next::WaitForDevice
         } else {

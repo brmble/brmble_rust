@@ -357,7 +357,7 @@ impl Client {
     ) -> Result<Self, Failure> {
         // Always by its own id, also when it is the default. Windows turns down other programs when
         // a stream is opened on "the device for calls", which official Mumble avoids this way too.
-        let device = find(&request.device)?.ok_or(Failure::NoDevice)?;
+        let device = find(&request.device, direction)?.ok_or(Failure::NoDevice)?;
         if direction == Direction::Playback {
             keep_level(&device);
         }
@@ -498,11 +498,11 @@ impl End for CaptureIn {
         opened: &Opened,
     ) -> Result<(), Failure> {
         let frame_bytes = client.info.layout.frame_bytes();
-        // SAFETY: plain calls on an initialised client.
-        let device = unsafe {
-            let device = client.client.GetService::<IAudioCaptureClient>();
+        // SAFETY: plain calls on an initialised client. It starts only when everything is there.
+        let device: IAudioCaptureClient = unsafe {
+            let device = client.client.GetService().map_err(failure)?;
             client.client.Start().map_err(failure)?;
-            device.map_err(failure)?
+            device
         };
         let _ = opened.send(Ok(()));
 

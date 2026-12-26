@@ -107,7 +107,7 @@ impl Backend for Bare {
         Ok(Some(DeviceId("bare".into())))
     }
 
-    fn is_present(&self, _: &DeviceId) -> Result<bool, Failure> {
+    fn is_present(&self, _: Direction, _: &DeviceId) -> Result<bool, Failure> {
         Ok(true)
     }
 

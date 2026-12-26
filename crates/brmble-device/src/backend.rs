@@ -75,6 +75,8 @@ pub enum Failure {
     Stalled,
     /// Something with a higher priority took the sound, such as a phone call.
     Interrupted,
+    /// A microphone was asked to play, or a loudspeaker to record.
+    WrongDirection,
     /// The device has no format that this crate can use.
     Unsupported,
     /// Anything else, with the code of the system.
@@ -91,6 +93,7 @@ impl fmt::Display for Failure {
             Failure::NoService => "the audio service does not answer",
             Failure::Stalled => "the device stopped",
             Failure::Interrupted => "interrupted by the system",
+            Failure::WrongDirection => "the device is for the other direction",
             Failure::Unsupported => "unsupported format",
             Failure::Other(code) => return write!(f, "system error {code:#010x}"),
         };
@@ -198,13 +201,16 @@ pub trait Backend: Send + Sync {
     fn default_device(&self, direction: Direction, role: Role)
     -> Result<Option<DeviceId>, Failure>;
 
-    fn is_present(&self, device: &DeviceId) -> Result<bool, Failure>;
+    /// Whether the device is there now. [`Failure::WrongDirection`] if it is there or not, but can
+    /// never be used this way.
+    fn is_present(&self, direction: Direction, device: &DeviceId) -> Result<bool, Failure>;
 
     /// Calls `wake` whenever devices come or go or the default changes, until the result is
     /// dropped. A change may be reported more than once, or late.
     fn watch(&self, wake: Arc<Wake>) -> Result<Box<dyn Send>, Failure>;
 
-    /// Opens a microphone and starts it. `wake` is called when it ends by itself.
+    /// Opens a microphone and starts it. `wake` is called when it ends by itself. Refuses a
+    /// loudspeaker with [`Failure::WrongDirection`].
     fn open_capture(
         &self,
         request: &OpenRequest,
@@ -212,7 +218,8 @@ pub trait Backend: Send + Sync {
         wake: Arc<Wake>,
     ) -> Result<Box<dyn Running>, Failure>;
 
-    /// Opens a loudspeaker and starts it. `wake` is called when it ends by itself.
+    /// Opens a loudspeaker and starts it. `wake` is called when it ends by itself. Refuses a
+    /// microphone with [`Failure::WrongDirection`].
     fn open_playback(
         &self,
         request: &OpenRequest,
@@ -279,7 +286,7 @@ impl Backend for NoDevices {
         Ok(None)
     }
 
-    fn is_present(&self, _: &DeviceId) -> Result<bool, Failure> {
+    fn is_present(&self, _: Direction, _: &DeviceId) -> Result<bool, Failure> {
         Ok(false)
     }
 

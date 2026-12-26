@@ -421,11 +421,12 @@ impl Inner {
 
     fn open(
         &mut self,
+        direction: Direction,
         request: &OpenRequest,
         wake: Arc<Wake>,
         connect: impl FnOnce(&StreamInfo, &mut Device, Time) -> Result<End, Failure>,
     ) -> Result<u64, Failure> {
-        let result = self.try_open(request, wake.clone(), connect);
+        let result = self.try_open(direction, request, wake.clone(), connect);
         if result.is_err() {
             // Not needed, but a backend may do it, and it must do no harm.
             wake.call();
@@ -435,6 +436,7 @@ impl Inner {
 
     fn try_open(
         &mut self,
+        direction: Direction,
         request: &OpenRequest,
         wake: Arc<Wake>,
         connect: impl FnOnce(&StreamInfo, &mut Device, Time) -> Result<End, Failure>,
@@ -446,6 +448,9 @@ impl Inner {
         let index = devices.position(|known| known.info.id == request.device && known.present);
         let index = index.ok_or(Failure::NoDevice)?;
         let device = &mut self.devices[index];
+        if device.info.direction != direction {
+            return Err(Failure::WrongDirection);
+        }
         device.opened += 1;
         if let Some(why) = device.refuses {
             return Err(why);
@@ -660,11 +665,15 @@ impl Backend for Fake {
         Ok(inner.defaults[direction as usize][role as usize].clone())
     }
 
-    fn is_present(&self, device: &DeviceId) -> Result<bool, Failure> {
-        let devices = [Direction::Capture, Direction::Playback].map(|side| self.devices(side));
-        let [capture, playback] = devices;
-        let mut all = capture?.into_iter().chain(playback?);
-        Ok(all.any(|known| known.id == *device))
+    fn is_present(&self, direction: Direction, device: &DeviceId) -> Result<bool, Failure> {
+        let inner = self.inner();
+        if !inner.service {
+            return Err(Failure::NoService);
+        }
+        match inner.devices.iter().find(|known| known.info.id == *device) {
+            Some(known) if known.info.direction != direction => Err(Failure::WrongDirection),
+            known => Ok(known.is_some_and(|known| known.present)),
+        }
     }
 
     fn watch(&self, wake: Arc<Wake>) -> Result<Box<dyn Send>, Failure> {
@@ -687,13 +696,15 @@ impl Backend for Fake {
         connect: Connect<CaptureIn>,
         wake: Arc<Wake>,
     ) -> Result<Box<dyn Running>, Failure> {
-        let number = self.inner().open(request, wake, |info, _, _| {
-            Ok(End::Capture {
-                half: connect(info)?,
-                packets: VecDeque::new(),
-                lost: 0,
-            })
-        })?;
+        let number = self
+            .inner()
+            .open(Direction::Capture, request, wake, |info, _, _| {
+                Ok(End::Capture {
+                    half: connect(info)?,
+                    packets: VecDeque::new(),
+                    lost: 0,
+                })
+            })?;
         Ok(Box::new(Open {
             inner: self.inner.clone(),
             number,
@@ -706,25 +717,27 @@ impl Backend for Fake {
         connect: Connect<PlaybackOut>,
         wake: Arc<Wake>,
     ) -> Result<Box<dyn Running>, Failure> {
-        let number = self.inner().open(request, wake, |info, device, now| {
-            let mut half = connect(info)?;
-            let mut queue = VecDeque::new();
-            if device.spec.rounds == Rounds::Period {
-                queue.resize(half.before_start().min(info.buffer as usize), 0.0);
-            }
-            device.played.push(Played {
-                start: now + info.latency,
-                rate: f64::from(info.rate) * (1.0 + device.spec.ppm * 1e-6),
-                samples: Vec::new(),
-                starved: 0,
-            });
-            Ok(End::Playback {
-                half,
-                queue,
-                taken: (0, 0),
-                played: device.played.len() - 1,
-            })
-        })?;
+        let number =
+            self.inner()
+                .open(Direction::Playback, request, wake, |info, device, now| {
+                    let mut half = connect(info)?;
+                    let mut queue = VecDeque::new();
+                    if device.spec.rounds == Rounds::Period {
+                        queue.resize(half.before_start().min(info.buffer as usize), 0.0);
+                    }
+                    device.played.push(Played {
+                        start: now + info.latency,
+                        rate: f64::from(info.rate) * (1.0 + device.spec.ppm * 1e-6),
+                        samples: Vec::new(),
+                        starved: 0,
+                    });
+                    Ok(End::Playback {
+                        half,
+                        queue,
+                        taken: (0, 0),
+                        played: device.played.len() - 1,
+                    })
+                })?;
         Ok(Box::new(Open {
             inner: self.inner.clone(),
             number,

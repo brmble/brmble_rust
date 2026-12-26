@@ -14,8 +14,8 @@ use windows::Win32::Foundation::{
 use windows::Win32::Media::Audio::{
     AUDCLNT_E_DEVICE_IN_USE, AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_RESOURCES_INVALIDATED,
     AUDCLNT_E_SERVICE_NOT_RUNNING, AUDCLNT_E_UNSUPPORTED_FORMAT, DEVICE_STATE, DEVICE_STATE_ACTIVE,
-    EDataFlow, ERole, Headphones, Headset, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient,
-    IMMNotificationClient_Impl, LineLevel, MMDeviceEnumerator, Microphone,
+    EDataFlow, ERole, Headphones, Headset, IMMDevice, IMMDeviceEnumerator, IMMEndpoint,
+    IMMNotificationClient, IMMNotificationClient_Impl, LineLevel, MMDeviceEnumerator, Microphone,
     PKEY_AudioEndpoint_FormFactor, SPDIF, Speakers, eCapture, eCommunications, eMultimedia,
     eRender,
 };
@@ -27,7 +27,7 @@ use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerforma
 use windows::Win32::System::Threading::{
     AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW,
 };
-use windows::core::{BSTR, Error, HSTRING, PCWSTR, PWSTR, implement, w};
+use windows::core::{BSTR, Error, HSTRING, Interface, PCWSTR, PWSTR, implement, w};
 
 use crate::Time;
 use crate::backend::{
@@ -186,8 +186,9 @@ fn describe(device: &IMMDevice, direction: Direction) -> Result<DeviceInfo, Fail
     })
 }
 
-/// The device with this id, if it is there and switched on.
-fn find(id: &DeviceId) -> Result<Option<IMMDevice>, Failure> {
+/// The device with this id, if it is there and switched on. An error if it is for the other
+/// direction. WASAPI would open and start it without complaint.
+fn find(id: &DeviceId, direction: Direction) -> Result<Option<IMMDevice>, Failure> {
     let enumerator = enumerator()?;
     let name = HSTRING::from(id.0.as_str());
     // SAFETY: `name` is a text with a zero at the end and lives during the call.
@@ -200,8 +201,15 @@ fn find(id: &DeviceId) -> Result<Option<IMMDevice>, Failure> {
             other => return Err(other),
         },
     };
-    // SAFETY: a plain call.
-    let state = unsafe { device.GetState() }.map_err(failure)?;
+    // SAFETY: plain calls.
+    let (found, state) = unsafe {
+        let endpoint: IMMEndpoint = device.cast().map_err(failure)?;
+        let found = endpoint.GetDataFlow().map_err(failure)?;
+        (found, device.GetState().map_err(failure)?)
+    };
+    if found != flow(direction) {
+        return Err(Failure::WrongDirection);
+    }
     Ok((state == DEVICE_STATE_ACTIVE).then_some(device))
 }
 
@@ -277,8 +285,8 @@ impl Backend for Wasapi {
         }
     }
 
-    fn is_present(&self, device: &DeviceId) -> Result<bool, Failure> {
-        find(device).map(|device| device.is_some())
+    fn is_present(&self, direction: Direction, device: &DeviceId) -> Result<bool, Failure> {
+        find(device, direction).map(|device| device.is_some())
     }
 
     fn watch(&self, wake: Arc<Wake>) -> Result<Box<dyn Send>, Failure> {
@@ -407,7 +415,8 @@ mod tests {
     #[test]
     fn listing_devices_opens_nothing_and_works_without_any() {
         let backend = Wasapi::new();
-        for direction in [Direction::Capture, Direction::Playback] {
+        let sides = [Direction::Capture, Direction::Playback];
+        for (direction, other) in sides.into_iter().zip(sides.into_iter().rev()) {
             let devices = match backend.devices(direction) {
                 Ok(devices) => devices,
                 // A server without the audio service.
@@ -418,7 +427,9 @@ mod tests {
             };
             println!("{direction:?}: {} devices", devices.len());
             for device in &devices {
-                assert_eq!(backend.is_present(&device.id), Ok(true));
+                assert_eq!(backend.is_present(direction, &device.id), Ok(true));
+                let refused = backend.is_present(other, &device.id);
+                assert_eq!(refused, Err(Failure::WrongDirection));
                 assert!(!device.name.is_empty());
             }
             for role in [Role::Voice, Role::Media] {
@@ -429,7 +440,7 @@ mod tests {
         }
         let zeros = "{0.0.0.00000000}.{00000000-0000-0000-0000-000000000000}";
         for nonsense in ["", "x", zeros] {
-            let present = backend.is_present(&DeviceId(nonsense.into()));
+            let present = backend.is_present(Direction::Capture, &DeviceId(nonsense.into()));
             assert!(!matches!(present, Ok(true)), "{nonsense}");
         }
         drop(backend.watch(Arc::new(Wake::new())));
