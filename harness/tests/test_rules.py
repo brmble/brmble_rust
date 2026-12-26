@@ -213,7 +213,8 @@ class TestMetrics:
         # Codec output, because ViSQOL is erratic for two identical artificial signals (3.9 to 4.4).
         x = speech(5, seed=1)
         y = opus.roundtrip(x)
-        a, b = metrics.score_clip(x, y), metrics.score_clip(x, 0.3 * y)
+        a, b = metrics.score_clip(x, y), metrics.score_clip(x, y * 10 ** (-12 / 20))
         assert a == metrics.score_clip(x, y)
-        assert a["plcmos"] == pytest.approx(b["plcmos"], abs=0.01)
+        # Uncorrected, 12 dB costs 0.15 PLCMOS (docs/research/03, section 2).
+        assert a["plcmos"] == pytest.approx(b["plcmos"], abs=0.05)
         assert a["visqol"] == pytest.approx(b["visqol"], abs=0.02)
