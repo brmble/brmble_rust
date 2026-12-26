@@ -21,3 +21,13 @@ unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
+
+# With the Visual Studio generator the `cmake` crate replaces the compiler flags of a plain release
+# build and loses /O2, which makes libopus 2 to 8 times slower on Windows. With debug information it
+# picks RelWithDebInfo, whose flags it leaves alone. Other platforms do not change.
+[profile.release.package.opusic-sys]
+debug = true
+
+[profile.dev.package.opusic-sys]
+opt-level = 3
+debug = true

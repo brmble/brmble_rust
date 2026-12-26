@@ -42,9 +42,9 @@ fn voice_does_not_allocate() {
         address: fake.address(),
         password: String::new(),
     };
-    let mut anna = TestUser::online(&server, "anna");
-    let mut ben = TestUser::online(&server, "ben");
-    ben.sees("anna", |_| true);
+    let mut users = ["anna", "ben"].map(|name| TestUser::online(&server, name));
+    warm_up(&mut users, Route::Udp);
+    let [anna, ben] = &mut users;
     let mut sender = anna.take_sender();
 
     let before = CALLS.get();

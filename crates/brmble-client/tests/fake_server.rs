@@ -161,16 +161,34 @@ fn item_07_survives_a_new_udp_port() {
 }
 
 /// Somebody else on the network sends us voice, even with the right key, and then noise.
+/// Before UDP is proven, a ping of ours through the tunnel tells the server to use the tunnel. Here the
+/// server handles it after the datagram that says the opposite. The client has to say it again.
+#[test]
+fn item_06_voice_gets_back_to_udp_when_tcp_was_late() {
+    let (fake, server) = start();
+    fake.delay_tcp(Duration::from_millis(20));
+    let mut anna = TestUser::online(&server, "anna");
+    let mut ben = TestUser::online(&server, "ben");
+    anna.sees("ben", |_| true);
+    ben.say(0, false);
+    let first = anna.hears("ben").route;
+    assert_eq!(first, Route::Tunnel, "otherwise this proves nothing");
+
+    let talker = ben.talk();
+    anna.hears_over_udp("ben");
+    ben.stop(talker);
+}
+
 #[test]
 fn item_08_datagrams_from_other_addresses_are_ignored() {
     let (fake, server) = start();
-    let mut anna = TestUser::online(&server, "anna");
-    let mut ben = TestUser::online(&server, "ben");
+    let mut users = ["anna", "ben"].map(|name| TestUser::online(&server, name));
+    warm_up(&mut users, Route::Udp);
+    let [anna, ben] = &mut users;
     let (us, speaker) = (
         fake.session_of("anna").unwrap(),
         fake.session_of("ben").unwrap(),
     );
-    anna.sees("ben", |_| true);
     let address = fake.udp_address_of(us).unwrap();
 
     let stranger = UdpSocket::bind("127.0.0.1:0").unwrap();
