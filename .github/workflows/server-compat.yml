@@ -16,7 +16,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 concurrency:
   group: server-compat-${{ github.ref }}
@@ -28,20 +27,36 @@ env:
 jobs:
   latest:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    outputs:
+      digest: ${{ steps.server.outputs.digest }}
+      version: ${{ steps.server.outputs.version }}
+      pinned: ${{ steps.pinned.outcome }}
+      # All steps with an id, for the report.
+      steps: ${{ toJSON(steps) }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked --package brmble-client --test real_server --no-run
+      - id: checkout
+        uses: actions/checkout@v5
+      - id: toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - id: cache
+        uses: Swatinem/rust-cache@v2
+      - id: build
+        run: cargo test --locked --package brmble-client --test real_server --no-run
+      # A step that runs out of time fails, but a job that does is cancelled and would not be reported.
       - name: Get the newest server
+        id: server
+        timeout-minutes: 10
+        shell: bash
         run: |
           docker pull --quiet "$IMAGE"
-          {
-            docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE"
-            docker run --rm --entrypoint mumble-server "$IMAGE" --version 2>&1
-          } | tee server.txt >> "$GITHUB_STEP_SUMMARY"
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
+          version=$(docker run --rm --entrypoint mumble-server "$IMAGE" --version 2>&1 | tail -1)
+          printf '%s\n' "$digest" "$version" >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "digest=$digest" "version=$version" >> "$GITHUB_OUTPUT"
       - name: Test it
+        id: test
+        timeout-minutes: 10
         env:
           BRMBLE_TEST_IMAGE: ${{ env.IMAGE }}
         run: cargo test --locked --package brmble-client --test real_server -- --ignored
@@ -49,28 +64,46 @@ jobs:
       # If this fails as well, the cause is our client or this machine and not the new version.
       - name: Compare with the pinned server
         id: pinned
-        if: failure()
+        if: failure() && steps.test.outcome == 'failure'
         continue-on-error: true
+        timeout-minutes: 10
         run: cargo test --locked --package brmble-client --test real_server -- --ignored
+
+  # The only job that may write, so it runs nothing but the commands below.
+  report:
+    needs: latest
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
       - name: Open an issue
-        if: failure() && github.event_name == 'schedule'
         env:
           GH_TOKEN: ${{ github.token }}
-          TITLE: The newest Mumble server does not work with our client
+          GH_REPO: ${{ github.repository }}
+          TITLE: The check with the newest Mumble server fails
+          STEPS: ${{ needs.latest.outputs.steps }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          PINNED: ${{ steps.pinned.outcome }}
+          SERVER: ${{ needs.latest.outputs.digest }}, ${{ needs.latest.outputs.version }}
+          PINNED: ${{ needs.latest.outputs.pinned }}
         run: |
+          failed=$(jq --raw-output '[to_entries[] | select(.value.outcome == "failure") | .key]
+            | map(select(. != "pinned")) | first // "unknown"' <<< "${STEPS:-null}" || echo unknown)
+          if [ "$failed" = test ]; then
+            meaning="The production server follows \`$IMAGE\` by itself, so users may notice this soon."
+          else
+            meaning="The tests did not run, so this says nothing about the new server."
+          fi
           open=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq length)
           if [ "$open" = 0 ]; then
             {
-              echo "The production server follows \`$IMAGE\` by itself, so users may notice this soon."
+              echo "$meaning"
               echo
+              echo "- Failed step: \`$failed\`"
               echo "- Run: $RUN"
+              echo "- Server: \`$SERVER\`"
               echo "- The same tests with the pinned server: $PINNED"
-              echo
-              echo '```'
-              cat server.txt
-              echo '```'
             } > body.md
             gh issue create --title "$TITLE" --body-file body.md
           fi

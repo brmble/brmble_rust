@@ -118,6 +118,9 @@ pub enum Output {
     Close,
     /// Write to the TLS connection.
     Tcp(Vec<u8>),
+    /// The same, in one order with `Tcp`. This is our voice: if the user mutes while it still waits,
+    /// it must not leave any more.
+    TunnelVoice(Vec<u8>),
     /// Send as one datagram.
     Udp(Vec<u8>),
     Event(Event),
@@ -130,6 +133,7 @@ impl fmt::Debug for Output {
             Self::Connect => f.write_str("Connect"),
             Self::Close => f.write_str("Close"),
             Self::Tcp(bytes) => write!(f, "Tcp({} bytes)", bytes.len()),
+            Self::TunnelVoice(bytes) => write!(f, "TunnelVoice({} bytes)", bytes.len()),
             Self::Udp(bytes) => write!(f, "Udp({} bytes)", bytes.len()),
             Self::Event(event) => f.debug_tuple("Event").field(event).finish(),
         }
@@ -539,7 +543,13 @@ impl Session {
         if let Some(udp) = &mut self.connection.udp {
             udp.voice(now);
         }
-        self.send_packet(&packet, self.connection.route());
+        match self.connection.route() {
+            Route::Udp => self.send_packet(&packet, Route::Udp),
+            Route::Tunnel => {
+                let frame = tunnel_frame(&packet);
+                self.outputs.push_back(Output::TunnelVoice(frame));
+            }
+        }
         Ok(())
     }
 

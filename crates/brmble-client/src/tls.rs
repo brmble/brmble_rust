@@ -1,8 +1,10 @@
 //! Name lookup, TCP and TLS of one connection, as a task on the tokio runtime.
 
 use std::fmt;
+use std::future::poll_fn;
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, SocketAddr};
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,7 +18,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{CertificateError, ClientConfig, DigitallySignedStruct, SignatureScheme};
-use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf};
 use tokio::net::TcpStream;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
@@ -24,6 +26,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
+use crate::gate::Gate;
 use crate::{Clock, Identity, ServerAddress};
 
 /// Chunks that may wait for the network thread. After that the server has to wait.
@@ -47,6 +50,8 @@ pub enum ConnectionError {
     Closed,
     /// The connection broke.
     Broken(ErrorKind),
+    /// The server stopped reading what we send.
+    Stalled,
 }
 
 impl fmt::Display for ConnectionError {
@@ -57,6 +62,7 @@ impl fmt::Display for ConnectionError {
             Self::Tls(error) => write!(f, "no secure connection: {error}"),
             Self::Closed => f.write_str("the server closed the connection"),
             Self::Broken(kind) => write!(f, "the connection broke: {kind}"),
+            Self::Stalled => f.write_str("the server stopped reading"),
         }
     }
 }
@@ -89,10 +95,16 @@ pub(crate) struct Target {
     pub certificate: Option<Fingerprint>,
 }
 
+struct Message {
+    bytes: Vec<u8>,
+    /// For our voice, the only period in which it may leave.
+    period: Option<u64>,
+}
+
 /// The network thread's side of the task.
 pub(crate) struct TcpLink {
     events: mpsc::Receiver<TcpEvent>,
-    outgoing: mpsc::UnboundedSender<Vec<u8>>,
+    outgoing: mpsc::UnboundedSender<Message>,
     /// Bytes handed over and not yet written.
     backlog: Arc<AtomicUsize>,
     task: JoinHandle<()>,
@@ -104,6 +116,7 @@ impl TcpLink {
         runtime: &Handle,
         target: Target,
         clock: Clock,
+        gate: Arc<Gate>,
         network: Thread,
         previous: Option<JoinHandle<()>>,
     ) -> Self {
@@ -117,7 +130,14 @@ impl TcpLink {
                 let _ = previous.await;
             }
             let end = match connect(target, &events_out).await {
-                Ok(Some(stream)) => transfer(stream, &events_out, to_write, &written, clock).await,
+                Ok(Some(stream)) => {
+                    let write = Write {
+                        queue: to_write,
+                        written: &written,
+                        gate: &gate,
+                    };
+                    transfer(stream, &events_out, write, clock).await
+                }
                 Ok(None) => return,
                 Err(error) => error,
             };
@@ -136,9 +156,18 @@ impl TcpLink {
     }
 
     pub fn send(&self, bytes: Vec<u8>) {
+        self.enqueue(bytes, None);
+    }
+
+    /// Drops it if it still waits at the end of this period.
+    pub fn send_voice(&self, bytes: Vec<u8>, period: u64) {
+        self.enqueue(bytes, Some(period));
+    }
+
+    fn enqueue(&self, bytes: Vec<u8>, period: Option<u64>) {
         self.backlog.fetch_add(bytes.len(), Ordering::Relaxed);
         // Fails only if the connection is gone, which `Lost` reports.
-        let _ = self.outgoing.send(bytes);
+        let _ = self.outgoing.send(Message { bytes, period });
     }
 
     pub fn backlog(&self) -> usize {
@@ -246,14 +275,13 @@ async fn connect_tcp(addresses: Vec<SocketAddr>) -> io::Result<TcpStream> {
 async fn transfer(
     stream: TlsStream<TcpStream>,
     events: &EventSender,
-    to_write: mpsc::UnboundedReceiver<Vec<u8>>,
-    written: &AtomicUsize,
+    write: Write<'_>,
     clock: Clock,
 ) -> ConnectionError {
     let (reader, writer) = tokio::io::split(stream);
     tokio::select! {
         end = read(reader, events, clock) => end,
-        never = write(writer, to_write, written) => match never {},
+        never = write.run(writer) => match never {},
     }
 }
 
@@ -280,25 +308,39 @@ async fn read(
     }
 }
 
-/// Writes until that fails, and then waits for `read` to end. What the server said last, such as the
-/// reason of a kick, may still be on its way when writing already fails.
-async fn write(
-    mut writer: WriteHalf<TlsStream<TcpStream>>,
-    mut to_write: mpsc::UnboundedReceiver<Vec<u8>>,
-    written: &AtomicUsize,
-) -> std::convert::Infallible {
-    while let Some(bytes) = to_write.recv().await {
-        let length = bytes.len();
-        let result = async {
-            writer.write_all(&bytes).await?;
-            writer.flush().await
-        };
-        if result.await.is_err() {
-            break;
+struct Write<'a> {
+    queue: mpsc::UnboundedReceiver<Message>,
+    /// The backlog of [`TcpLink`].
+    written: &'a AtomicUsize,
+    gate: &'a Gate,
+}
+
+impl Write<'_> {
+    /// Writes until that fails, and then waits for `read` to end. What the server said last, such as
+    /// the reason of a kick, may still be on its way when writing already fails.
+    async fn run(mut self, mut writer: impl AsyncWrite + Unpin) -> std::convert::Infallible {
+        while let Some(Message { bytes, period }) = self.queue.recv().await {
+            let mut pass = period.map(|period| self.gate.pass(period));
+            if !matches!(pass, Some(None)) {
+                let mut writing = pin!(async {
+                    writer.write_all(&bytes).await?;
+                    writer.flush().await
+                });
+                let result = poll_fn(|context| {
+                    let result = writing.as_mut().poll(context);
+                    // TLS had nothing left to send, so it took the message at the first call. Who
+                    // mutes must not wait for the network.
+                    drop(pass.take());
+                    result
+                });
+                if result.await.is_err() {
+                    break;
+                }
+            }
+            self.written.fetch_sub(bytes.len(), Ordering::Relaxed);
         }
-        written.fetch_sub(length, Ordering::Relaxed);
+        std::future::pending().await
     }
-    std::future::pending().await
 }
 
 /// Trusts one certificate instead of certificate authorities, because Mumble servers mostly sign
@@ -380,6 +422,7 @@ pub(crate) fn fingerprint(certificate: &CertificateDer<'_>) -> Fingerprint {
 #[cfg(test)]
 mod tests {
     use std::net::TcpListener;
+    use std::task::Poll;
 
     use tokio::sync::oneshot;
 
@@ -405,7 +448,15 @@ mod tests {
         let previous = runtime.spawn(async { closed.await.unwrap() });
         let network = std::thread::current();
         let clock = Clock::start();
-        let _link = TcpLink::open(runtime.handle(), target, clock, network, Some(previous));
+        let gate = Arc::default();
+        let _link = TcpLink::open(
+            runtime.handle(),
+            target,
+            clock,
+            gate,
+            network,
+            Some(previous),
+        );
 
         listener.set_nonblocking(true).unwrap();
         std::thread::sleep(Duration::from_millis(300));
@@ -413,5 +464,54 @@ mod tests {
         close.send(()).unwrap();
         listener.set_nonblocking(false).unwrap();
         listener.accept().unwrap();
+    }
+
+    /// The server does not read, so the first packet is stuck halfway and the rest waits.
+    #[test]
+    fn voice_that_waits_when_the_user_mutes_is_not_written() {
+        let messages: [(&[u8], _); 5] = [
+            (b"stuck", Some(0)),
+            (b"waits", Some(0)),
+            (b"mute", None),
+            (b"waits", Some(0)),
+            (b"next", Some(1)),
+        ];
+        let (sender, queue) = mpsc::unbounded_channel();
+        for (bytes, period) in messages {
+            let bytes = bytes.to_vec();
+            assert!(sender.send(Message { bytes, period }).is_ok());
+        }
+        let length = messages.iter().map(|(bytes, _)| bytes.len()).sum();
+        let written = AtomicUsize::new(length);
+        let gate = Gate::default();
+        let write = Write {
+            queue,
+            written: &written,
+            gate: &gate,
+        };
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (ours, mut theirs) = tokio::io::duplex(2);
+            let mut writing = pin!(write.run(ours));
+            let first = poll_fn(|context| Poll::Ready(writing.as_mut().poll(context)));
+            assert!(first.await.is_pending());
+            // Returns although the network is stuck.
+            gate.start_period();
+
+            let mut read = [0; 13];
+            let reading = theirs.read_exact(&mut read);
+            tokio::select! {
+                result = tokio::time::timeout(Duration::from_secs(5), reading) => {
+                    result.unwrap().unwrap();
+                }
+                never = writing => match never {},
+            }
+            assert_eq!(read, *b"stuckmutenext");
+        });
+        assert_eq!(written.into_inner(), 0, "nothing counts as waiting");
     }
 }

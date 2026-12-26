@@ -9,7 +9,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
-use tokio::io::copy_bidirectional;
+use tokio::io::{AsyncWriteExt, copy};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
@@ -20,6 +20,7 @@ use crate::fake_server::bind_both;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Passed {
     TcpOpened(usize),
+    /// The client closed its side, or [`Relay::cut`] did. The server may still be busy with its own.
     TcpClosed(usize),
     /// A datagram of this many bytes from a client.
     Datagram(usize),
@@ -132,7 +133,7 @@ impl State {
     }
 }
 
-/// Notes the end of a connection, also when its task is aborted.
+/// Notes the end of a connection when it is dropped, so also when its task is aborted.
 struct Connection {
     shared: Arc<Shared>,
     number: usize,
@@ -146,6 +147,8 @@ impl Drop for Connection {
 
 async fn accept(tcp: TcpListener, shared: Arc<Shared>) {
     while let Ok((client, _)) = tcp.accept().await {
+        // The end of the connection before can be noticed at the same moment. It goes first.
+        tokio::task::yield_now().await;
         let mut state = shared.lock();
         if state.refuses {
             continue;
@@ -163,11 +166,23 @@ async fn accept(tcp: TcpListener, shared: Arc<Shared>) {
 }
 
 async fn pass_tcp(mut client: TcpStream, connection: Connection) {
-    if let Ok(mut server) = TcpStream::connect(connection.shared.server).await {
-        let _ = client.set_nodelay(true);
-        let _ = server.set_nodelay(true);
-        let _ = copy_bidirectional(&mut client, &mut server).await;
-    }
+    let Ok(mut server) = TcpStream::connect(connection.shared.server).await else {
+        return;
+    };
+    let _ = client.set_nodelay(true);
+    let _ = server.set_nodelay(true);
+    let (mut from_client, mut to_client) = client.split();
+    let (mut from_server, mut to_server) = server.split();
+    let up = async {
+        let _ = copy(&mut from_client, &mut to_server).await;
+        drop(connection);
+        let _ = to_server.shutdown().await;
+    };
+    let down = async {
+        let _ = copy(&mut from_server, &mut to_client).await;
+        let _ = to_client.shutdown().await;
+    };
+    tokio::join!(up, down);
 }
 
 async fn pass_datagrams(shared: Arc<Shared>) {
@@ -218,4 +233,38 @@ async fn open_port(shared: &Arc<Shared>, client: SocketAddr) -> io::Result<Arc<U
     let mut state = shared.lock();
     state.ports.insert(client, (port.clone(), answers));
     Ok(port)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::net;
+    use std::thread;
+    use std::time::Duration;
+
+    use super::*;
+
+    /// A server that is slow to close its side must not hide that the client is gone.
+    #[test]
+    fn the_end_of_a_client_is_noted_before_the_server_is_done() {
+        let server = net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let relay = Relay::start(server.local_addr().unwrap()).unwrap();
+        for number in 1..=20 {
+            let client = net::TcpStream::connect(relay.address()).unwrap();
+            let (mut connection, _) = server.accept().unwrap();
+            drop(client);
+            assert_eq!(connection.read(&mut [0; 1]).unwrap(), 0, "the end arrived");
+            let closed = || {
+                let passed = relay.passed();
+                passed.last().unwrap().1 == Passed::TcpClosed(number)
+            };
+            for _ in 0..200 {
+                if closed() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(closed(), "{:?}", relay.passed());
+        }
+    }
 }

@@ -23,6 +23,7 @@ docker build --quiet --tag "$NAME-tools" --file crates/brmble-testkit/Dockerfile
 docker build --quiet --build-arg RIG="$RIG" --build-arg TOOLS="$NAME-tools" --tag "$NAME" \
   crates/brmble-testkit/official
 cleanup() {
+  rm -f "$WORK/server.key"
   docker rm --force "$NAME-server" "$NAME-client" > /dev/null 2>&1 || true
   docker network rm "$NAME" > /dev/null 2>&1 || true
   docker rmi "$NAME" "$NAME-tools" > /dev/null 2>&1 || true
@@ -50,5 +51,4 @@ done
 status=0
 docker run --name "$NAME-client" --network "$NAME" --volume "$WORK:/work" --env BRMBLE_PASSWORD "$NAME" || status=$?
 server_log > "$WORK/server.log"
-rm -f "$WORK/server.key"
 exit $status

@@ -20,7 +20,7 @@ use prost::Message;
 use rcgen::{CertificateParams, KeyPair};
 use ring::digest;
 use ring::rand::{SecureRandom, SystemRandom};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
@@ -116,6 +116,7 @@ struct Client {
 enum ToClient {
     Frame(Vec<u8>),
     Close,
+    Flood,
 }
 
 struct State {
@@ -189,7 +190,7 @@ impl FakeServer {
         self.shared.lock().udp_blocked = blocked;
     }
 
-    /// Handles what comes over TCP this much later. The real server handles UDP on another thread, so
+    /// Handles what comes over TCP this much later, also the end of a connection. The real server handles UDP on another thread, so
     /// the order between the two is not certain there either.
     pub fn delay_tcp(&self, delay: Duration) {
         self.shared.lock().tcp_delay = delay;
@@ -228,6 +229,13 @@ impl FakeServer {
         state.send_to(session, kick);
         if let Some(client) = state.clients.get(&session) {
             let _ = client.to_client.send(ToClient::Close);
+        }
+    }
+
+    /// Asks a user for the nonce without end, and reads none of the answers.
+    pub fn flood(&self, session: u32) {
+        if let Some(client) = self.shared.lock().clients.get(&session) {
+            let _ = client.to_client.send(ToClient::Flood);
         }
     }
 
@@ -344,17 +352,21 @@ async fn serve(stream: TcpStream, address: SocketAddr, shared: Arc<Shared>) {
     loop {
         tokio::select! {
             received = stream.read(&mut buffer) => {
-                let Ok(length @ 1..) = received else { break };
-                input.extend_from_slice(&buffer[..length]);
                 let delay = shared.lock().tcp_delay;
                 tokio::time::sleep(delay).await;
+                let Ok(length @ 1..) = received else { break };
+                input.extend_from_slice(&buffer[..length]);
                 while let Some((kind, content)) = next_frame(&mut input) {
                     on_frame(&shared, &mut session, address.ip(), &to_client, kind, &content);
                 }
             }
             Some(message) = outgoing.recv() => {
-                let ToClient::Frame(frame) = message else { break };
-                if stream.write_all(&frame).await.is_err() || stream.flush().await.is_err() {
+                let result = match message {
+                    ToClient::Frame(frame) => send(&mut stream, &frame).await,
+                    ToClient::Close => break,
+                    ToClient::Flood => flood(&mut stream).await,
+                };
+                if result.is_err() {
                     break;
                 }
             }
@@ -370,6 +382,19 @@ async fn serve(stream: TcpStream, address: SocketAddr, shared: Arc<Shared>) {
             session,
             ..Default::default()
         });
+    }
+}
+
+async fn send(stream: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> io::Result<()> {
+    stream.write_all(bytes).await?;
+    stream.flush().await
+}
+
+async fn flood(stream: &mut (impl AsyncWrite + Unpin)) -> io::Result<()> {
+    let question = ControlMessage::from(messages::CryptSetup::default());
+    let questions = question.to_frame().repeat(1000);
+    loop {
+        send(stream, &questions).await?;
     }
 }
 

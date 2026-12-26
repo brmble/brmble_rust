@@ -4,10 +4,13 @@
 //! packet and moves an index. It never waits, locks or allocates.
 
 use std::fmt;
+use std::sync::Arc;
 use std::thread::Thread;
 
 use brmble_proto::{MAX_UDP_PACKET, ReceivedVoice, Route, Time};
 use rtrb::{Consumer, Producer, RingBuffer};
+
+use crate::gate::Gate;
 
 /// Packets from the encoder that may wait for the network thread: 320 ms with packets of 10 ms.
 const OUTGOING: usize = 32;
@@ -39,6 +42,8 @@ impl Opus {
 pub(crate) struct OutgoingPacket {
     pub sequence: u64,
     pub last: bool,
+    /// The only period in which it may leave, see [`Gate`].
+    pub period: u64,
     opus: Opus,
 }
 
@@ -52,6 +57,7 @@ impl OutgoingPacket {
 pub struct VoiceSender {
     queue: Producer<OutgoingPacket>,
     network: Thread,
+    gate: Arc<Gate>,
 }
 
 /// Why a packet did not get to the network thread.
@@ -92,6 +98,7 @@ impl VoiceSender {
         let packet = OutgoingPacket {
             sequence,
             last,
+            period: self.gate.period(),
             opus: Opus::new(opus).ok_or(SendError::TooLong)?,
         };
         if self.queue.is_abandoned() {
@@ -189,8 +196,12 @@ pub(crate) fn incoming_queue() -> (Producer<VoicePacket>, VoiceReceiver) {
 }
 
 impl VoiceSender {
-    pub(crate) fn new(queue: Producer<OutgoingPacket>, network: Thread) -> Self {
-        Self { queue, network }
+    pub(crate) fn new(queue: Producer<OutgoingPacket>, network: Thread, gate: Arc<Gate>) -> Self {
+        Self {
+            queue,
+            network,
+            gate,
+        }
     }
 }
 
@@ -198,10 +209,14 @@ impl VoiceSender {
 mod tests {
     use super::*;
 
+    fn sender(queue: Producer<OutgoingPacket>) -> VoiceSender {
+        VoiceSender::new(queue, std::thread::current(), Arc::default())
+    }
+
     #[test]
     fn full_queue_refuses_the_new_packet_and_keeps_the_old_ones() {
         let (producer, mut consumer) = outgoing_queue();
-        let mut sender = VoiceSender::new(producer, std::thread::current());
+        let mut sender = sender(producer);
         for sequence in 0..OUTGOING as u64 {
             assert_eq!(sender.send(sequence, b"opus", false), Ok(()));
         }
@@ -214,7 +229,7 @@ mod tests {
     #[test]
     fn impossible_packets_are_refused() {
         let (producer, consumer) = outgoing_queue();
-        let mut sender = VoiceSender::new(producer, std::thread::current());
+        let mut sender = sender(producer);
         assert_eq!(sender.send(0, &[0; 1025], false), Err(SendError::TooLong));
         drop(consumer);
         assert_eq!(sender.send(0, b"opus", false), Err(SendError::Stopped));

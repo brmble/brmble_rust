@@ -16,6 +16,7 @@
 
 mod client;
 mod clock;
+mod gate;
 mod identity;
 mod network;
 pub mod old_client;
