@@ -34,6 +34,22 @@ struct Container {
 
 impl Container {
     fn start() -> Self {
+        for _ in 0..5 {
+            match Self::start_on(free_port()) {
+                Ok(container) => {
+                    container.wait_until_ready();
+                    return container;
+                }
+                // Somebody else took it in the meantime, such as the test next to this one.
+                Err(error) if is_port_conflict(&error) => println!("trying another port: {error}"),
+                Err(error) => panic!("{error}"),
+            }
+        }
+        panic!("no free port");
+    }
+
+    /// The error is what Docker says.
+    fn start_on(port: u16) -> Result<Self, String> {
         let variable = |name: &str, default: &str| std::env::var(name).unwrap_or(default.into());
         // Nobody else knows this password. Getting in with it therefore also proves that the port
         // leads to this container; Docker Desktop has mixed them up before.
@@ -45,7 +61,7 @@ impl Container {
             .collect();
         let (id, password) = random.split_at(12);
         let name = format!("{}-{id}", variable("BRMBLE_TEST_PREFIX", "brmble-test"));
-        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, free_port()));
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         let mut docker = Command::new("docker");
         docker.args(["run", "--detach", "--rm", "--name", &name]);
         if let Ok(network) = std::env::var("BRMBLE_TEST_NETWORK") {
@@ -67,10 +83,10 @@ impl Container {
                 password: password.into(),
             },
         };
-        let errors = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{errors}");
-        container.wait_until_ready();
-        container
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+        }
+        Ok(container)
     }
 
     fn wait_until_ready(&self) {
@@ -103,6 +119,18 @@ impl Drop for Container {
             .args(["rm", "--force", &self.name])
             .output();
     }
+}
+
+/// In the words of Docker on Linux, twice, and of Docker Desktop.
+fn is_port_conflict(error: &str) -> bool {
+    let error = error.to_lowercase();
+    [
+        "port is already allocated",
+        "address already in use",
+        "ports are not available",
+    ]
+    .iter()
+    .any(|conflict| error.contains(conflict))
 }
 
 /// A port that is free for TCP and UDP at this moment.
