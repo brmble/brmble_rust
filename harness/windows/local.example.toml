@@ -1,0 +1,13 @@
+# Copy to local.toml (ignored by git) and fill in. `python -m m1win.inventory` prints the ids.
+
+# Playback side of the virtual cable: the harness plays the test speech here.
+feed = "{0.0.0.00000000}.{00000000-0000-0000-0000-000000000000}"
+# Recording side of the same cable: the microphone of both clients.
+mic = "{0.0.1.00000000}.{00000000-0000-0000-0000-000000000000}"
+# Silent playback device of another virtual driver: both clients play here.
+sink = "{0.0.0.00000000}.{00000000-0000-0000-0000-000000000000}"
+
+# The unpacked official client, the input made with the rig's mkinput.py, and a folder outside the repository.
+client = 'C:\path\to\Mumble\client\mumble.exe'
+speech = 'C:\path\to\input.wav'
+results = 'C:\path\to\results'
