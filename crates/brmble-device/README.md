@@ -85,10 +85,11 @@ round in 6 ms instead of 7 (*measured*). No sound was lost.
 
 **Both threads share one deadline.** The device takes a round, the audio thread calls the playout thread, that one
 renders, and the audio thread puts the sound in the buffer of the device. In the runs above it took 1.2 ms at most from
-the call until the audio thread ran again, of which 1 ms was the engine (*measured*, with and without load). Filling the
-buffer and giving it back came after that and was *not measured*. `Stats::slowest` includes it now, and `Stats::tight`
-says how often more than half of the time was gone. A shortage only comes if it takes a whole period. Less than a whole period in the buffer is not possible, because the device takes a
-whole one. A part of a period more would be delay without any use.
+the call until the audio thread ran again, of which 1 ms was the engine (*measured*, with and without load). Filling
+the buffer and giving it back came after that and was *not measured*. `Stats::slowest` includes it now, and
+`Stats::tight` says how often more than half of the time was gone. A shortage only comes if it takes a whole period.
+Less than a whole period in the buffer is not possible, because the device takes a whole one. A part of a period more
+would be delay without any use.
 
 **A long period leaves time over.** So on a device with 7 or 10 ms the playout thread is not called at once, but when
 5 ms are left. Until then it can still use the packets that arrive. This needs a precise timer, which wakes a thread
@@ -109,8 +110,8 @@ here that is at most one period plus one of the microphone. The test
    up to the default.
 
 Each fault is counted in `Stats`: `underruns` if the playout thread was too late, `late` if it was the audio thread,
-also when that was because its timer ended late.
-`Stats::missed` and `Stats::starved` are the frames of silence that go with it.
+also when that was because its timer ended late. `Stats::missed` and `Stats::starved` are the frames of silence that go
+with it.
 
 **The shortest silence that is counted.** The device takes a whole round, or what is there. So if its buffer is empty
 after less than a round, the rest was silence, to the frame, and very short ones add up. The steps of 1 ms in the

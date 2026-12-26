@@ -27,7 +27,7 @@ const MOST_MEANS: u32 = 16;
 const ENOUGH: f64 = 5.0;
 /// The position can be this many seconds off, for as long as it likes.
 const STEP: f64 = 0.001;
-/// A jump by this many seconds between two means is no drift. Something stopped.
+/// A jump by this many seconds within two or three means is no drift. Something stopped.
 const JUMP: f64 = 0.002;
 
 /// How far a clock is off.
@@ -54,10 +54,10 @@ impl ClockRate {
 pub(crate) struct ClockMeter {
     rate: f64,
     origin: Option<(u64, Time)>,
-    /// The mean that is being made, of time and deviation, and the one before.
+    /// The mean that is being made, of time and deviation, and the last two deviations before it.
     mean: Mean,
     slot: u64,
-    before: Option<f64>,
+    before: [Option<f64>; 2],
     /// The point that is being made of means, and how many it takes.
     point: Mean,
     means: u32,
@@ -93,7 +93,7 @@ impl ClockMeter {
             origin: None,
             mean: Mean::default(),
             slot: 0,
-            before: None,
+            before: [None; 2],
             point: Mean::default(),
             means: 1,
             points: [(0.0, 0.0); POINTS],
@@ -105,7 +105,7 @@ impl ClockMeter {
         self.origin = Some((position, time));
         self.mean = Mean::default();
         self.slot = 0;
-        self.before = None;
+        self.before = [None; 2];
         self.point = Mean::default();
         self.means = 1;
         self.total = 0;
@@ -126,10 +126,12 @@ impl ClockMeter {
         if slot != self.slot
             && let Some(mean) = self.mean.take()
         {
-            if self.before.is_some_and(|y| (mean.1 - y).abs() > JUMP) {
+            // A jump within a mean shows for a part in that one and for a part in the next.
+            let jumped = |y: &f64| (mean.1 - y).abs() > JUMP;
+            if self.before.iter().flatten().any(jumped) {
                 return self.restart(position, time);
             }
-            self.before = Some(mean.1);
+            self.before = [Some(mean.1), self.before[0]];
             if mean.0 >= SETTLE {
                 self.keep(mean);
             }
@@ -273,14 +275,17 @@ mod tests {
 
     #[test]
     fn a_short_silence_starts_the_measurement_again() {
-        let mut meter = run(0.0, 0.0, 30);
-        assert!(meter.rate().is_some());
-        // One round of 2.7 ms was missing.
-        for block in 3000..3200 {
-            let time = 1000.0 + block as f64 * 0.01 + 0.0027;
-            meter.add(block * 480, Duration::from_secs_f64(time));
+        // One round of 2.7 ms was missing, at any moment within a mean.
+        for block in 2940..3060 {
+            let mut meter = run(0.0, 0.0, 29);
+            assert!(meter.rate().is_some());
+            for n in 2900..3300 {
+                let late = if n < block { 0.0 } else { 0.00267 };
+                let time = 1000.0 + n as f64 * 0.01 + late;
+                meter.add(n * 480, Duration::from_secs_f64(time));
+            }
+            assert_eq!(meter.rate(), None, "{block}");
         }
-        assert_eq!(meter.rate(), None);
     }
 
     #[test]
