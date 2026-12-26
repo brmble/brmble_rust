@@ -294,7 +294,11 @@ fn only_our_own_old_leftovers_are_removed() {
     let kept = [
         (format!("new-{}", random.replace('0', "f")), secs(0)), // somebody saves right now
         (format!("new-{}", &random[1..]), day * 2),
-        (format!("new-{}", random.to_uppercase()), day * 2),
+        // Other digits, because Windows takes a name in capitals for the same file.
+        (
+            format!("new-{}", random.replace('1', "a").to_uppercase()),
+            day * 2,
+        ),
         (format!("{random}.new"), day * 2),
         ("notes.txt".into(), day * 2),
     ];
