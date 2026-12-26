@@ -160,7 +160,7 @@ All [code]; audible effect [inferred].
 | LiveKit | v1.9.11, inside the Brmble container; **screen share only, not voice** | [code] same file |
 | Link to Mumble | ZeroC Ice on TCP 6502: callbacks, user registration, ACL. No Ice authenticator is installed | [code] `src/Brmble.Server/Mumble/MumbleIceService.cs:128-170`; authenticator [searched] |
 
-`:latest` is not pinned, so the voice server can change underneath the tests. The Rust tests pin 1.5.939. The production server follows `:latest` automatically (owner, 2026-12-26), so a scheduled workflow tests our client against that tag every night.
+`:latest` is not pinned, so the voice server can change underneath the tests. The Rust tests pin 1.5.939. Production follows `:latest` too and updates itself, according to the owner; on 2026-12-26 that was 1.5.939. A scheduled workflow therefore tests our client against that tag every night.
 
 Local Mumble settings: port 1911 (not the default 64738), HTML allowed, no message length limits, Ice on all interfaces, and a `brmble` marker in the welcome text. No bandwidth or Opus setting is configured, and no server password key is present in the files I read. [code]
 
@@ -239,7 +239,7 @@ I ran the basic sequence (connect, UDP, join, send) with the existing C# library
 
 ### 3.6 Security points
 
-- The local compose file binds Ice to all interfaces inside the container without an Ice secret, and does not publish port 6502 to the host. [code] Production is unknown. Anyone who can reach an unprotected Ice port controls the server, so check that it is unreachable from outside or protected by a secret.
+- The local compose file binds Ice to all interfaces inside the container without an Ice secret, and does not publish port 6502 to the host. [code] On the production server the port is not reachable from outside, according to the owner (2026-12-26, not checked by us). Keep it that way: anyone who can reach an unprotected Ice port controls the server.
 - The API address comes from the server's welcome text. Later phases must pin that certificate as well, because the old client accepts any.
 
 ### 3.7 Running the server locally
@@ -304,7 +304,7 @@ Derived from bridge message names, component folders and server endpoints; not r
 
 ## 6. Not determined
 
-- Production server configuration and UDP reachability. I did not connect to it.
+- Production server configuration, such as `bandwidth`. I did not connect to it. That UDP is open and the Ice port is closed to the outside comes from the owner, not from a check.
 - Whether 48 kHz mono at 72 kbit/s sounds equal to the official client; no perceptual comparison was made.
 - Real mouth-to-ear latency, for Brmble or for Mumble.
 - Whether FEC data is really present in the packets (D3), and how the official client uses it.
