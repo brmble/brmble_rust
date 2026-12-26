@@ -101,14 +101,15 @@ impl Played<'_> {
         self.concealed == 0 && report.gaps == 0 && played == report.speech_ms
     }
 
-    /// Lowest and highest delay in milliseconds between two times in seconds.
+    /// Lowest and highest delay in milliseconds between two times in seconds, without that of the
+    /// codec.
     ///
     /// Fails unless everything that was said in that time was played, and the delay of it is known.
     /// What was said in the last 200 ms may play later.
     fn delay(&self, from: f64, to: f64) -> Result<(f32, f32), String> {
         const NEAR: f64 = 0.02;
         let said_to = (to - 0.2).min(self.said.len() as f64 / 48e3);
-        let delays = self.log.delays(0);
+        let delays = self.log.delays_without_codec(0);
         let delays = &delays[delays.partition_point(|(time, _)| *time < from)..];
         let mut playing = delays
             .iter()
@@ -441,6 +442,33 @@ fn one_loud_talker_is_not_clipped() {
 
 // The simulator itself.
 
+/// The delay in the report and the look-ahead of the encoder are together how late the sound is.
+#[test]
+fn the_delay_and_that_of_the_codec_are_all_there_is() {
+    for (bitrate, codec_ms) in [(40_000, 6.5), (64_000, 2.5)] {
+        let mut speech = Speech::new(SPEECH.clone(), Duration::from_secs(12));
+        speech.config = EncoderConfig::new(bitrate);
+        let talkers = speech.talkers(1).unwrap();
+        let network = network(Vec::new());
+        let device = Device::default();
+        let played = play(&talkers, &network, &device, PlayoutConfig::default());
+        let report = played.log.report();
+        assert_eq!(report.codec_ms, codec_ms);
+
+        let said = &played.said[9 * 48_000..][..9600];
+        let likeness = |lag: usize| {
+            let heard = &played.sound[9 * 48_000 + lag..];
+            said.iter().zip(heard).map(|(a, b)| a * b).sum::<f32>()
+        };
+        let lag = (0..4800).max_by(|a, b| likeness(*a).total_cmp(&likeness(*b)));
+        let heard_ms = lag.unwrap() as f64 / 48.0 + device.phase.as_secs_f64() * 1e3;
+        let (low, high) = played.delay(9.0, 9.5).unwrap();
+        assert!(high - low < 0.2);
+        let sum = f64::from(low) + report.codec_ms;
+        assert!((heard_ms - sum).abs() < 0.5, "{heard_ms} ms, not {sum}");
+    }
+}
+
 /// Two packets that are a little late replace the rest of their concealment, so that is no delay.
 /// The repetition that makes room for the next ones is.
 #[test]
@@ -463,7 +491,7 @@ fn concealment_that_never_played_is_no_extra_delay() {
     let played_ms = report.packet_ms + report.cut_ms + concealed;
     assert_eq!(played_ms, report.speech_ms);
     assert_eq!(report.extra_ms, 0);
-    let delays = played.log.delays(0);
+    let delays = played.log.delays_without_codec(0);
     let at = |time: f64| delays[delays.partition_point(|(t, _)| *t < time)].1 * 1e3;
     let grown = at(10.05) - at(10.0);
     let repeated = report.repeated_ms as f32;

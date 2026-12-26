@@ -63,8 +63,10 @@ struct Track {
     /// Concealment that played before its place in the speech, in samples.
     extra: u64,
     repeated: u64,
-    /// Time and mouth-to-ear delay at every callback with sound, in seconds.
+    /// Time and delay at every callback with sound, in seconds.
     delays: Vec<(f64, f32)>,
+    /// Delay of the codec, which comes on top.
+    codec: Duration,
 }
 
 struct Entry {
@@ -147,6 +149,7 @@ impl Log {
                 extra: 0,
                 repeated: 0,
                 delays: Vec::new(),
+                codec: talker.codec_delay,
             }
         };
         Log {
@@ -253,8 +256,9 @@ impl Log {
         self.tracks[talker].delays.push((time, delay));
     }
 
-    /// Delay over time of one talker, in seconds.
-    pub fn delays(&self, talker: usize) -> &[(f64, f32)] {
+    /// Delay over time of one talker, in seconds: the packet, the network and the receiver. The
+    /// look-ahead of the encoder comes on top, see [`Report::codec_ms`].
+    pub fn delays_without_codec(&self, talker: usize) -> &[(f64, f32)] {
         &self.tracks[talker].delays
     }
 
@@ -322,9 +326,10 @@ impl Log {
                 let jump = (pair[1].1 - pair[0].1).abs() >= 0.004;
                 report.jumps += u64::from(same_speech && jump);
             }
+            report.codec_ms = report.codec_ms.max(track.codec.as_secs_f64() * 1e3);
             delays.extend(track.delays.iter().map(|(_, delay)| delay * 1e3));
         }
-        report.delay = Percentiles::of(&mut delays);
+        report.delay_without_codec = Percentiles::of(&mut delays);
         report
     }
 }
@@ -361,8 +366,10 @@ impl Percentiles {
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize)]
 pub struct Report {
     /// From the mouth to the moment the device takes the sample. Without the buffers of the devices
-    /// themselves.
-    pub delay: Percentiles,
+    /// themselves, and without the codec.
+    pub delay_without_codec: Percentiles,
+    /// What the codec adds to that: its encoder looks ahead. The longest of all talkers.
+    pub codec_ms: f64,
     /// Everything that was sent. The next six add up to this.
     pub speech_ms: u64,
     pub packet_ms: u64,
