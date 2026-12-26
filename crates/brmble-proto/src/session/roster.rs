@@ -95,6 +95,8 @@ impl Roster {
         ] {
             *field = value.unwrap_or(*field);
         }
+        user.self_mute |= user.self_deaf;
+        user.mute |= user.deaf;
         Some(session)
     }
 
@@ -217,6 +219,18 @@ mod tests {
 
         roster.update_user(&user(1, 77));
         assert_eq!(roster.users[&1].channel, ROOT_CHANNEL, "unknown channel");
+    }
+
+    /// At login the server says only "deaf" about somebody who is also muted.
+    #[test]
+    fn deaf_users_are_muted_as_well() {
+        let mut roster = Roster::default();
+        let mut state = user(1, 0);
+        state.self_deaf = Some(true);
+        state.deaf = Some(true);
+        roster.update_user(&state);
+        let user = &roster.users[&1];
+        assert!(user.self_mute && user.mute);
     }
 
     #[test]
