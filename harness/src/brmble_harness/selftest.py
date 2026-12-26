@@ -55,11 +55,9 @@ def _offline_trials(split, codec, speaker, piece, names):
     lim = limits()
     case = trials.offline_case(split, speaker, piece, codec)
     m = analysis.analyse(case.ref, case.deg, lim["detectors"])[1]
-    who = {"profile": codec, "unit": speaker}
-    rows = [
-        who | trials.fault_trial(case, n, (codec, speaker, piece), lim["detectors"], lim["ranges"][codec], m["events"])
-        for n in names
-    ]
+    who, key = {"profile": codec, "unit": speaker}, (codec, speaker, piece)
+    context = lim["detectors"], lim["ranges"][codec], m["events"], trials.has_output(m)
+    rows = [who | trials.fault_trial(case, n, key, *context) for n in names]
     return rows, clean_row(codec, m)
 
 
@@ -69,9 +67,8 @@ def _rig_trials(folder, run, part, names):
     m = analysis.analyse(case.ref, case.deg, lim["detectors"])[1]
     who = {"profile": profile, "unit": run["material"]["clips"][0]["speaker"]}
     key = (folder.parent.name, part)
-    rows = [
-        who | trials.fault_trial(case, n, key, lim["detectors"], lim["ranges"][profile], m["events"]) for n in names
-    ]
+    context = lim["detectors"], lim["ranges"][profile], m["events"], trials.has_output(m)
+    rows = [who | trials.fault_trial(case, n, key, *context) for n in names]
     return rows, clean_row(profile, m)
 
 
@@ -93,8 +90,9 @@ def _offline_talkers(split, codec, speakers, number):
 
 
 def _rig_talkers(group, key):
-    mixed = [trials.rig_case(f, r, 0) for f, r in group]
-    got = trials.talker_trial(trials.talker_pairs(mixed), key, limits()["detectors"])
+    mixed, lim = [trials.rig_case(f, r, 0) for f, r in group], limits()["detectors"]
+    heard = all(trials.has_output(analysis.analyse(c.ref, c.deg, lim)[1]) for c in mixed)
+    got = trials.talker_trial(trials.talker_pairs(mixed), key, lim, heard)
     return trials.talker_rows(got, f"rig-{key[0]}")
 
 
@@ -104,6 +102,8 @@ def _drops(profile, case, key):
     s, e = case.clips[0]
     lag = analysis.detect._delay_at(a.segs, s + 1)
     out = {"profile": profile, "key": key}
+    if not np.isfinite(case.voice_dbfs):  # no output: the lowest scores, whatever is done to it
+        return out | {name: dict.fromkeys(MIN_DROP, metrics.WORST) for name in ("none", *SCORED)}
     for name in ("none", *SCORED):
         case.rng = trials.rng_for("metric", name, *key)
         y, _ = faults.FAULTS[name](case)
@@ -223,7 +223,7 @@ def clipping_ladder(results):
     """How often clipping of one word is found, by the number of samples that it cut."""
     out = {}
     for r in results:
-        if r["fault"].startswith("clipping_word") and "skipped" not in r:
+        if r["fault"].startswith("clipping_word") and r.get("marks"):
             n = r["marks"][0]["samples"]
             i = next(i for i, (_, high) in enumerate(CUT) if high is None or n <= high)
             row = out.setdefault(r["profile"], [[0, 0] for _ in CUT])[i]

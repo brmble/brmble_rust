@@ -190,6 +190,8 @@ def calibrate(found, workers=None, hours=3.0):
     variants = sorted({r["variant"] for _, r in found})
     pieces = [(f, r, k) for f, r in found for k in range(trials.parts(r))]
     recorded = list(zip(pieces, run_all(_recording, pieces, workers, "recordings"), strict=True))
+    if silent := sorted({f.parent.name for (f, _, _), r in recorded if r["delay_ms"] is None}):
+        raise ValueError(f"no limits can come from recordings without output: {', '.join(silent)}")
     talk_rig = run_all(_rig_talkers, talker_groups(found), workers, "talkers in recordings")
 
     heard = sum(r["seconds"] for r in rows) / 3600

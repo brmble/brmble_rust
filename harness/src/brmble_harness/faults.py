@@ -47,6 +47,8 @@ class Case:
 
     def pick(self, count, length_ms, below_db=20, spacing=1.0, after=0.3, before=0.3, avoid=(), leave_s=0.0):
         """Random moments where the output holds speech within `below_db` of its active level all the time."""
+        if not np.isfinite(self.voice_dbfs):
+            raise ValueError("no speech in this output")
         level = db(frame_power(self.voice, 5 * MS, MS))
         # The quietest 5 ms decide: damage in a pause between syllables is no damage.
         more = max(0, int(length_ms) - 5)

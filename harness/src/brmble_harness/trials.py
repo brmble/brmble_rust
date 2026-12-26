@@ -167,8 +167,21 @@ def judge(name, marks, m, kind):
     raise KeyError(name)
 
 
-def fault_trial(case, name, key, lim, ranges, base_events):
-    """Inject one fault and judge it. Trials are placed away from events the recording already had."""
+NO_OUTPUT = "the input cannot be recognised in this output"
+
+
+def has_output(measures):
+    return measures["delay_ms"]["speech"] is not None
+
+
+def fault_trial(case, name, key, lim, ranges, base_events, heard=True):
+    """Inject one fault and judge it. Trials are placed away from events the recording already had.
+
+    A fault cannot be put into silence. Without output (`heard`) every trial is a failed measurement: a fault is
+    not found, and a control is not quiet.
+    """
+    if not heard:
+        return {"fault": name, "key": key, "found": name in CONTROLS, "marks": [], "evidence": NO_OUTPUT}
     case.rng = rng_for(name, *key)
     avoid = [e["at_s"] for e in base_events]
     try:
@@ -201,8 +214,10 @@ def talker_pairs(cases, start_after=0.05, seconds=4.0):
     return pairs
 
 
-def talker_trial(pairs, key, lim):
-    """Both talker faults and their control on one mix."""
+def talker_trial(pairs, key, lim, heard=True):
+    """Both talker faults and their control on one mix. `heard`: every talker came out of the client."""
+    if not heard:
+        return {"key": key} | {n: {"found": n in CONTROLS, "evidence": NO_OUTPUT} for n in TALKERS}
     rng = rng_for("talkers", *key)
     refs, deg = faults.mix(pairs)
     good = detect.talkers(refs, deg)

@@ -390,7 +390,7 @@ def levels(a):
     speech = np.array(a.deg)
     for s, e in a.ignore:
         speech[max(0, int(s * SR)) : int(e * SR)] = 0
-    out["level_change_db"] = round(active_level(speech)[0] - a.level, 2)
+    out["level_change_db"] = round(active_level(speech)[0] - a.level, 2) if heard else None
     bands = {}
     pr, pd = _psd(a.near, active), _psd(a.deg, active)
     f = np.fft.rfftfreq(2048, 1 / SR)

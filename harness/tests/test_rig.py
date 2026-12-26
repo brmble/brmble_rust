@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from brmble_harness import corpus, material, rig
+from brmble_harness import cli, corpus, faults, material, metrics, report, rig, selftest, trials
 
 SR = 48000
 
@@ -195,6 +195,52 @@ def test_every_command_refuses_a_spoilt_session(tmp_path, monkeypatch, command, 
     fake_session(tmp_path, ["x.", "x.", "."])
     assert cli.main([*command, str(tmp_path)]) == cli.BROKEN
     assert "invalid" in capsys.readouterr().err
+
+
+# --- a client without any output ------------------------------------------------------------------------
+
+
+@pytest.fixture
+def silent(tmp_path, monkeypatch):
+    """Three speakers, both variants, and nothing comes out of any client."""
+
+    def steady(entry):
+        # Without dips, a lost sentence is one long gap, and most of it is free for the injectors.
+        return np.random.default_rng(int(entry["sha256"][:8], 16)).normal(0, 0.05, entry["samples"])
+
+    monkeypatch.setattr(corpus, "load_vctk", steady)
+    fake_docker(monkeypatch, output=False)
+    monkeypatch.setattr(corpus, "speakers", lambda split, real=corpus.speakers: real(split)[:3])
+    plans = [rig.speaker_plan(v, "calibration") for v in trials.VARIANTS]
+    rig.record_plan(tmp_path / "s", rig.interleave(*plans))
+    return tmp_path / "s"
+
+
+def test_the_whole_selftest_fails_on_silent_recordings(silent):
+    pytest.importorskip("visqol")
+    found, _ = rig.session(silent, "calibration")
+    r = selftest.run(found, "calibration", 0)  # no offline speakers: those gates miss their result
+    assert r["status"] == "fail"
+    assert not [g["id"] for g in r["gates"] if g["pass"]]
+    rows = {(t["profile"], t["fault"]): t for t in r["faults"]}
+    for v in trials.VARIANTS:
+        for f in (*faults.FAULTS, *trials.TALKERS):
+            t = rows[f"rig-{v}", f]
+            assert t["trials"] and t["found"] == (t["trials"] if f in trials.CONTROLS else 0), (v, f)
+    json.dumps(r, allow_nan=False, default=float)
+    assert "Self-test: fail" in report.selftest_md(r)
+
+
+def test_report_of_a_variant_that_is_always_silent(silent, tmp_path, monkeypatch):
+    monkeypatch.setattr(metrics, "score_clip", lambda *a: {"visqol": 1.0, "plcmos": 1.0})
+    out = tmp_path / "report"
+    code = cli.main(["report", str(silent), "--split", "calibration", "--out", str(out), "--workers", "1"])
+    assert code == cli.FAILED
+    v = json.loads((out / "report.json").read_text())["variants"]["tuned"]
+    assert (v["visqol"]["mean"], v["plcmos"]["mean"]) == (1.0, 1.0)
+    assert v["delay_of_run_medians"] is None and len(v["without_output"]) == v["runs"] == 3
+    assert v["gap_ms"] > 0
+    assert "no output at all in 3 of 3 runs" in (out / "report.md").read_text()
 
 
 # --- whose fault is it (10) -----------------------------------------------------------------------------

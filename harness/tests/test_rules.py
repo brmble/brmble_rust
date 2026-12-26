@@ -215,8 +215,8 @@ def test_a_run_without_output_stays_visible():
     assert v["delay_median_per_run"] == [60.0, 70.0]
     assert v["visqol"]["mean"] == pytest.approx(3.0)
     assert v["counts"]["gap"] == 1
-    with pytest.raises(rig.RigError):
-        baseline.by_variant([analysed("silent", 1, 2, None)])
+    v = baseline.by_variant([analysed("silent", 1, 2, None)])["tuned"]
+    assert v["delay_of_run_medians"] is None and v["visqol"]["mean"] == 1.0
 
 
 def test_pairs_with_a_silent_run_stay_in_the_event_comparison():

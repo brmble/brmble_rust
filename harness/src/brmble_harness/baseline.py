@@ -11,7 +11,6 @@ import numpy as np
 from . import analysis, delay, metrics, stats, trials
 from .config import limits
 from .pool import run_all
-from .rig import RigError
 
 MARGIN = 0.10  # docs/research/03, section 7.2
 
@@ -68,6 +67,8 @@ def pulse_buffers(folder):
 
 
 def _summary(values):
+    if not len(values):
+        return None
     v = np.asarray(values, float)
     return {
         "mean": round(float(v.mean()), 3),
@@ -132,7 +133,10 @@ def against_itself(runs):
 
 def report(found, workers=None):
     rows = run_all(analyse_run, found, workers, "recordings")
-    return {"variants": by_variant(rows), "runs": rows}
+    variants = by_variant(rows)
+    # A run without output is a failure of the client, whatever the other runs did.
+    failed = any(v["without_output"] for v in variants.values())
+    return {"status": "fail" if failed else "pass", "variants": variants, "runs": rows}
 
 
 def by_variant(rows):
@@ -141,8 +145,6 @@ def by_variant(rows):
     for v in sorted({r["variant"] for r in rows}):
         runs = [r for r in rows if r["variant"] == v]
         heard = [r for r in runs if r["delay_ms"]["speech"]]
-        if not heard:
-            raise RigError(f"nothing of the input came out in any run of {v}")
         scored = [c for r in runs for c in r["clips"]]
         minutes = sum(r["seconds_judged"] for r in runs) / 60
         variants[v] = {
@@ -154,7 +156,7 @@ def by_variant(rows):
             "delay_chirp_median_per_run": sorted(
                 r["delay_ms"]["chirps"]["median"] for r in runs if r["delay_ms"]["chirps"]
             ),
-            "delay_p95_worst_run": max(r["delay_ms"]["speech"]["p95"] for r in heard),
+            "delay_p95_worst_run": max((r["delay_ms"]["speech"]["p95"] for r in heard), default=None),
             "visqol": _summary([c["visqol"] for c in scored]),
             "plcmos": _summary([c["plcmos"] for c in scored]),
             "gain_db": _summary([r["gain_db"] for r in heard]),

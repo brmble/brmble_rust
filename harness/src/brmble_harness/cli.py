@@ -87,7 +87,7 @@ def baseline(args):
     r["session"] = share
     out = report.write(args.out or _stamp("baseline"), r, report.baseline_md(r))
     print(out / "report.md")
-    return PASS
+    return PASS if r["status"] == "pass" else FAILED
 
 
 def analyse(args):
@@ -131,7 +131,11 @@ def trial(args):
         rig.check_recording(folder, r)
         key = (name, int(rest[0]))
         case, kind = trials.rig_case(folder, r, key[1]), f"rig-{r['variant']}"
-    base = run(case.ref, case.deg, lim["detectors"])[1]["events"]
+    clean = run(case.ref, case.deg, lim["detectors"])[1]
+    base = clean["events"]
+    if not trials.has_output(clean):
+        print(f"{args.key}: {trials.NO_OUTPUT}")
+        return FAILED
     got = trials.fault_trial(case, args.fault, key, lim["detectors"], lim["ranges"][kind], base)
     case.rng = trials.rng_for(args.fault, *key)
     y, marks = faults.FAULTS[args.fault](case, avoid=[e["at_s"] for e in base])

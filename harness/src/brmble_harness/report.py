@@ -103,15 +103,16 @@ def baseline_md(r):
     for v, x in r["variants"].items():
         d, c = x["delay_of_run_medians"], x["counts"]
         rows.append((
-            v, x["runs"], f"{d['mean']:.1f} (sd {d['sd']}, {d['min']:.1f}-{d['max']:.1f})",
-            f"{x['delay_p95_worst_run']:.1f}",
+            v, x["runs"], f"{d['mean']:.1f} (sd {d['sd']}, {d['min']:.1f}-{d['max']:.1f})" if d else "not available",
+            f"{x['delay_p95_worst_run']:.1f}" if d else "not available",
             f"{x['visqol']['mean']:.2f}", f"{x['plcmos']['mean']:.2f}", c["gap"], c["discontinuity"], c["delay_jump"],
             c["mismatch"], x["events_per_minute"],
         ))  # fmt: skip
     head = "Variant|Runs|Run median delay ms|Worst p95|ViSQOL|PLCMOS|Gaps|Discont.|Jumps|Mismatch|Events/min".split("|")
     parts.append(_table(head, rows))
     for v, x in r["variants"].items():
-        parts.append(f"**{v}**, medians per run: {', '.join(f'{m:.1f}' for m in x['delay_median_per_run'])} ms.")
+        if d := x["delay_median_per_run"]:
+            parts.append(f"**{v}**, medians per run: {', '.join(f'{m:.1f}' for m in d)} ms.")
         if silent := x["without_output"]:
             parts.append(
                 f"**{v}: no output at all in {len(silent)} of {x['runs']} runs**: {', '.join(silent)}. "
