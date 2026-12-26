@@ -292,7 +292,7 @@ def mismatches(a, limits):
 
 
 def _flat_tops(x, min_run):
-    """[(start, end, height)] of runs of equal 16-bit samples at a local maximum that were cut off.
+    """[(start, end, height, highest around)] of runs of equal 16-bit samples at a local maximum that were cut off.
 
     The top of a slow wave also stays within one 16-bit step for a while. A parabola that rounds to n equal
     samples falls by at most ((n + 6) / n)^2 steps three samples further on, so that is no clipping: at most
@@ -300,23 +300,26 @@ def _flat_tops(x, min_run):
     """
     y = np.round(x * 32768)
     size = np.abs(y)
-    at_top = size >= maximum_filter1d(size, 20 * MS)
+    at_top, at_peak = (size >= maximum_filter1d(size, w) for w in (20 * MS, 2 * MS))
     equal = np.concatenate([[False], y[1:] == y[:-1]])
     out = []
-    for s, e in runs(equal & at_top):
+    for s, e in runs(equal & at_peak):
         s -= 1  # the first sample of a run has no equal one before it
         n, height = e - s, size[s]
-        if n < min_run or height <= 328:  # -40 dBFS
+        # A short run may be chance, so it must be at the highest peak around it.
+        if n < min_run or height <= 328 or (n < LONG_RUN and not at_top[s]):  # 328 is -40 dBFS
             continue
         falls = height - min(size[max(0, s - 3)], size[min(len(size) - 1, e + 2)])
         if height >= FULL_SCALE or falls > ((n + 6) / n) ** 2 + 1:
-            out.append((s, e, height))
+            out.append((s, e, height, bool(at_top[s])))
     return out
 
 
 FULL_SCALE = 32766
-# Chance made 46 flat tops in 1.2 hours of good calibration speech: 41 of 3 samples, 5 of 4 and none longer.
+# Chance made 107 flat tops in 3.1 hours of good calibration speech: 99 of 3 samples, 8 of 4 and none longer.
 LONG_RUN = 5
+# Beside a higher peak within 10 ms it also made 12 of 5 samples and one of 7.
+LONG_RUN_BESIDE = 8
 
 
 def clipping(a, min_run=3):
@@ -326,15 +329,16 @@ def clipping(a, min_run=3):
     sits at full scale, or if another run within a second has the same height, as a ceiling makes them.
     """
     found, given = _flat_tops(a.deg, min_run), _flat_tops(a.near, min_run)
-    starts = np.array([s for s, _, _ in given])
+    starts = np.array([s for s, *_ in given])
     out = []
-    for i, (s, e, h) in enumerate(found):
+    for i, (s, e, h, highest) in enumerate(found):
         twins = [q for q in found[max(0, i - 50) : i + 51] if q[0] != s and abs(q[0] - s) < SR and abs(q[2] - h) <= 1]
-        if not (h >= FULL_SCALE or e - s >= LONG_RUN or twins) or _ignored(a, s / SR):
+        long = e - s >= (LONG_RUN if highest else LONG_RUN_BESIDE)
+        if not (h >= FULL_SCALE or long or twins) or _ignored(a, s / SR):
             continue
         # Speech can be clipped at the source. Only a run that is longer than that of the input was added.
         near = given[slice(*np.searchsorted(starts, [s - 2 * MS, e + 2 * MS]))] if given else []
-        if not any(q - p >= e - s - 1 for p, q, _ in near):
+        if not any(q - p >= e - s - 1 for p, q, *_ in near):
             out.append({"kind": "clip", "at_s": round(float(s / SR), 4), "samples": int(e - s)})
     return out
 

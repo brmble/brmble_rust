@@ -163,6 +163,19 @@ def test_clipping_of_one_word(clean):
     assert found and all(abs(e["at_s"] - k / SR) < 0.11 for e in found)
 
 
+def test_clipping_next_to_a_higher_peak(clean):
+    """A ceiling that ends just before a higher peak still cut something off."""
+    x, y, clips = clean
+    k = loud_place(y, clips)
+    x, y = x.copy(), y.copy()
+    n = np.arange(480)
+    for at, height in ((k, 0.35), (k + 300, 0.5)):  # two bumps of 5 ms, 6 ms apart
+        x[at : at + 240] = y[at : at + 240] = height * np.sin(np.pi * n[:240] / 240)
+    assert clip_events(x, y) == []
+    y[k : k + 240] = np.minimum(y[k : k + 240], 0.345)
+    assert [e for e in clip_events(x, y) if abs(e["at_s"] - k / SR) < 0.005]
+
+
 @pytest.mark.parametrize("gain", [-6, 3])
 def test_gain(clean, gain):
     x, y, _ = clean
