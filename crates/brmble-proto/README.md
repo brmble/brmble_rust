@@ -22,7 +22,7 @@ All calls take the same clock, a `Duration` since any start. What the caller mus
 - **`Connect` means a new UDP socket as well.** The server links a session to a UDP address only once.
 - **`Close` before `Connect`:** nothing from the old sockets may reach the session after `Close`.
 - **Lost connection:** first pass on all bytes that were received. The last message can be a kick, after which there must be no reconnect.
-- **UDP:** pass on only datagrams from the address and port of the server.
+- **UDP:** pass on only datagrams from the address and port of the server. Send from the IP address that TCP uses, because the server looks for the sender among the users with that address.
 - **Speech:** when the push-to-talk key goes up, send one more packet with `last = true`. The packet needs real audio; Mumble ignores an empty one. Listen to `Event::BandwidthLimit` and use `AudioFormat::within`.
 
 ## Connection checklist
@@ -50,13 +50,25 @@ The items are those of [section 3.4](../../docs/research/01-existing-brmble.md#3
 | 16 Network loss | `item_16_reconnects_with_growing_pauses_until_cancelled`, `item_16_a_failed_first_attempt_is_only_reported`, `item_16_connections_that_keep_breaking_slow_us_down`, `item_16_at_most_six_automatic_attempts_in_two_minutes`, `item_16_restoring_udp_waits_for_the_limit`, `item_16_limit_holds_for_any_trouble`, `item_16_connect_skips_the_pause` |
 | Everything at once | `session_survives_everything`: random messages, datagrams, outages and user actions |
 
-Waiting for the client crate, because they need sockets:
+What needs sockets is tested in `brmble-client`, in `tests/fake_server.rs` against a small server of our own, and in `tests/real_server.rs` against the official one:
 
-- 1: name lookup, TLS with the client certificate, and that nothing leaves the socket after the handshake.
-- 5 and 7: UDP on the same port as TCP, a proxy that changes the source port, and `Close` before `Connect` on the wire.
-- 8: ignoring datagrams from other addresses.
-- 9: the proxy that sees no voice packet, and the official client that shows the user as muted.
-- Voice in both directions with the official Mumble client.
+| Item | Tests in `fake_server.rs` | Also with server 1.5.939 |
+|---|---|---|
+| 1 Name lookup, client certificate | `item_01_looks_up_the_name_and_shows_our_certificate`, `item_01_problems_with_the_first_connection_are_named` | Login in every test |
+| 1 Nothing leaves after the handshake | `item_01_another_certificate_gets_nothing`, `item_01_a_stolen_certificate_gets_nothing` | |
+| 4 One attempt after a wrong password | `item_04_a_wrong_password_is_final` | `wrong_password` |
+| 5 UDP on the port of TCP | `voice_goes_both_ways_over_udp` | The test of the same name |
+| 6 Tunnel | `item_06_voice_goes_both_ways_without_udp` | `voice_goes_both_ways_without_udp` |
+| 7 New source port, `Close` before `Connect` on the wire | `item_07_survives_a_new_udp_port` | `survives_a_new_port` |
+| 8 Datagrams from other addresses | `item_08_datagrams_from_other_addresses_are_ignored` | |
+| 9 No voice of a muted or deaf user after a reconnect | `item_09_muted_user_stays_silent_after_a_reconnect`, `item_09_deaf_user_stays_silent_after_a_reconnect` | `muted_user_stays_silent_after_a_reconnect`, `deaf_user_stays_silent_after_a_reconnect` |
+| 11 Bandwidth limit | | `a_login_elsewhere_ends_the_first_session` |
+| 14, 15 Last message before the connection closes | `item_14_a_kick_right_before_the_end_is_seen` | `a_login_elsewhere_ends_the_first_session` |
+| 16 Network loss | `item_16_reconnects_after_the_network_was_gone` | `reconnects_after_the_network_was_gone` |
+
+The tests with the official server need Docker and run only when asked for: `cargo test -p brmble-client --test real_server -- --ignored`. The workflow `server-compat.yml` runs them every night with the newest server.
+
+**The official client** is tested with `crates/brmble-testkit/official/check.sh`: voice in both directions, and a muted user of ours who loses the network. Its last part makes a screenshot that a person has to look at. Last run on 2026-12-26 with clients 1.5.857 and 1.5.939: all tones arrived in both directions, and client 1.5.857 showed the user as muted after the reconnect.
 
 ## Choices the plan leaves open
 

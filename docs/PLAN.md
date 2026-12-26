@@ -28,7 +28,7 @@ Everything below is a proposal, including the choice of crates and the exact set
 | # | Question | Recommendation | Blocks |
 |---|---|---|---|
 | 1 | May the official Mumble client and a virtual audio cable be used on a Windows test PC? | Yes. Try the Voicemeeter already present first; VB-CABLE needs a paid licence for professional use | Windows part of milestone 1 |
-| 2 | Production server: Mumble version, `bandwidth` value, and is port 6502 (Ice, server control) reachable from outside? | Look all three up. Port 6502 must be closed or protected by a secret | Milestone 1 (bitrate); check port 6502 now |
+| 2 | Production server: `bandwidth` value, and is port 6502 (Ice, server control) reachable from outside? The version is known: it follows `latest` | Look both up. Port 6502 must be closed or protected by a secret | Milestone 1 (bitrate); check port 6502 now |
 | 3 | May old and new client use one account at the same time? | No. The server removes the older session. The new client imports the account and leaves the old files unchanged | Import in milestone 2 |
 | 4 | A thin test app before the audio work is finished? | Yes, after milestone 4. It finds problems with real microphones and Bluetooth that automated tests cannot. It does not replace any gate | Milestone 4b |
 | 5 | Is Brmble strictly non-commercial? | Avoid non-commercial models and datasets, so the answer does not matter | Nothing, if followed |

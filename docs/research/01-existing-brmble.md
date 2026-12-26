@@ -160,7 +160,7 @@ All [code]; audible effect [inferred].
 | LiveKit | v1.9.11, inside the Brmble container; **screen share only, not voice** | [code] same file |
 | Link to Mumble | ZeroC Ice on TCP 6502: callbacks, user registration, ACL. No Ice authenticator is installed | [code] `src/Brmble.Server/Mumble/MumbleIceService.cs:128-170`; authenticator [searched] |
 
-`:latest` is not pinned, so the voice server can change underneath the tests. Pin a version or digest in the Rust test setup. The version running in production is unknown; a February commit message mentions 1.5.857.
+`:latest` is not pinned, so the voice server can change underneath the tests. The Rust tests pin 1.5.939. The production server follows `:latest` automatically (owner, 2026-12-26), so a scheduled workflow tests our client against that tag every night.
 
 Local Mumble settings: port 1911 (not the default 64738), HTML allowed, no message length limits, Ice on all interfaces, and a `brmble` marker in the welcome text. No bandwidth or Opus setting is configured, and no server password key is present in the files I read. [code]
 
@@ -171,7 +171,7 @@ Local Mumble settings: port 1911 (not the default 64738), HTML allowed, no messa
 - After `ServerSync` the client finds the API URL in the welcome text and calls `POST /auth/token` with the same certificate. That yields Matrix credentials and may register the user in Mumble. **Voice does not depend on it.** [code] `MumbleAdapter.cs:4314-4362`, `src/Brmble.Server/Auth/AuthEndpoints.cs:16-130`
 - To keep a user's existing identity, the Rust client must load the same PFX. A new certificate is a new user, and a registered name will then be refused by Mumble. [inferred for the refusal]
 - The .NET client accepts every server certificate (`BrmbleTlsClient.cs:73-76`). The rewrite pins on first use. [code]
-- The .NET client is limited to TLS 1.2 by its library (`BrmbleTlsClient.cs:46-52`). The server also lists TLS 1.3 ciphers, so Rust can use 1.3. Note that rustls must be able to present this certificate and accept a self-signed server. [code, measured cipher list; rustls untested]
+- The .NET client is limited to TLS 1.2 by its library (`BrmbleTlsClient.cs:46-52`). The server also lists TLS 1.3 ciphers, so Rust can use 1.3. rustls presents this kind of certificate and accepts a self-signed server: `brmble-client` logs in at server 1.5.939. The server negotiates TLS 1.3, also with the post-quantum key exchange X25519MLKEM768. [code, measured]
 
 ### 3.3 UDP format: legacy or protobuf
 
@@ -225,11 +225,11 @@ Framing on TCP: 2-byte type, 4-byte length, both big-endian, then protobuf. `UDP
 
 One behaviour to know: the existing client mutes and deafens itself when it lands in the root channel ("leave voice", `ActivateLeaveVoice` in `MumbleAdapter.cs`). That is client policy, not a server rule. [code]
 
-I ran the basic sequence (connect, UDP, join, send) with the existing C# library against a clean stock 1.5.939 container, without any Brmble server: both clients authenticated with fresh self-signed certificates, UDP was proven within 7 s, and **150 of 150 voice packets arrived** with sequences 0, 2, 4, ... [measured]. The local compose file and the official Mumble GUI client were not run; `README.md:13-19` documents standard clients as supported.
+I ran the basic sequence (connect, UDP, join, send) with the existing C# library against a clean stock 1.5.939 container, without any Brmble server: both clients authenticated with fresh self-signed certificates, UDP was proven within 7 s, and **150 of 150 voice packets arrived** with sequences 0, 2, 4, ... [measured]. The local compose file was not run; `README.md:13-19` documents standard clients as supported. The official client was tested later, with the Rust client: voice goes both ways with 1.5.857 and 1.5.939 (`crates/brmble-testkit/official/check.sh`). [measured]
 
 ### 3.5 Moving an existing user to the Rust client
 
-- **Certificate:** `cert.Export(X509ContentType.Pfx)` without a password (`CertificateService.cs:864`). [code] rustls does not read PKCS#12 itself, so a separate parser is needed, and a file with a null password is handled differently by different libraries. [inferred] Milestone 2 therefore tests a PFX made by this exact .NET call.
+- **Certificate:** `cert.Export(X509ContentType.Pfx)` without a password (`CertificateService.cs:864`). [code] rustls does not read PKCS#12 itself. The crate `p12-keystore` reads a file made by this exact .NET call, `ring` accepts the key, and the server sees the same certificate hash. [measured]
 - **Settings:** `config.json` in the Brmble application data folder; stored server passwords are encrypted with Windows DPAPI for the current user, plus an extra entropy value (`src/Brmble.Client/Services/Security/SecurePasswordStorage.cs:18`, `:44`). [code]
 - **Passwords stay encrypted.** The import decrypts saved server and channel passwords in memory and stores them only encrypted with DPAPI. An entry that cannot be decrypted, because it is damaged or from another Windows account, is skipped and the user is asked at the next connect; the encrypted text is never used as a password. If encrypting fails, the password is kept for this session only. The old client writes plain text in that case (`AppConfigService.cs`, `TryEncryptPassword` [code]), so the import may also find plain-text passwords and must encrypt those. *Negative tests:* a damaged entry, and a failing encryption; neither leaves a readable password on disk.
 - **Import is read-only.** The Rust client copies what it needs, never changes or deletes the old files, and stores its own copy of the private key encrypted with DPAPI. The current PFX is not encrypted (issue #355).
@@ -302,7 +302,7 @@ Derived from bridge message names, component folders and server endpoints; not r
 
 ## 6. Not determined
 
-- Production server version, configuration and UDP reachability. I did not connect to it.
+- Production server configuration and UDP reachability. I did not connect to it.
 - Whether 48 kHz mono at 72 kbit/s sounds equal to the official client; no perceptual comparison was made.
 - Real mouth-to-ear latency, for Brmble or for Mumble.
 - Whether FEC data is really present in the packets (D3), and how the official client uses it.
