@@ -1,4 +1,4 @@
-//! After construction, encoding, decoding and playout never allocate.
+//! After construction, encoding, decoding, capture and playout never allocate.
 //!
 //! The global allocator counts what Rust does on every platform. Allocations by libopus itself do
 //! not pass through it. On Linux this file therefore also replaces `malloc` and its family for the
@@ -8,6 +8,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::time::Duration;
 
+use brmble_engine::capture::{Capture, CaptureConfig, Format, Input, Transmit};
 use brmble_engine::codec::{
     Application, Concealment, Decoder, Encoder, EncoderConfig, FRAME_SAMPLES, MAX_PACKET_BYTES,
     MAX_PACKET_SAMPLES, Packet,
@@ -158,6 +159,58 @@ fn codec_does_not_allocate() {
         assert!(decoder.conceal(Concealment::Deep, &mut out[..1]).is_err());
     });
     assert!(restored > 0);
+    assert_eq!(in_use, 0);
+}
+
+/// The whole way from the microphone to packets, with everything that can happen on it.
+#[test]
+fn capture_does_not_allocate() {
+    // Words with silence between them, long enough for the numbers to start again.
+    let mut sound = speech(1.0);
+    sound.resize(3 * 48_000, 0.0);
+    sound.extend(speech(1.0));
+    sound.resize(10 * 48_000, 0.0);
+    sound.extend(speech(2.0));
+
+    let mut capture = Capture::new(CaptureConfig::default()).unwrap();
+    let (mut packets, mut ends) = (0, 0);
+    let in_use = calls(|| {
+        for transmit in [
+            Transmit::VoiceActivation,
+            Transmit::PushToTalk,
+            Transmit::Continuous,
+        ] {
+            capture.set_transmit(transmit);
+            for (n, block) in sound.chunks(336).enumerate() {
+                let now = Duration::from_millis(n as u64 * 7);
+                let send = &mut |packet: brmble_engine::capture::Outgoing<'_>| {
+                    packets += 1;
+                    ends += usize::from(packet.last);
+                };
+                match n % 200 {
+                    20 => capture.press(now),
+                    150 => capture.release(now),
+                    160 => capture.mute(send),
+                    170 => capture.unmute(now),
+                    _ => {}
+                }
+                capture.set_format(Format {
+                    bitrate: 30_000 + n as u32 * 40,
+                    frames_per_packet: 1 + n as u32 / 300,
+                });
+                let input = Input {
+                    samples: block,
+                    time: now,
+                    lost: [0, 0, 100, 0, 2000, 0, 9000][n % 77 % 7] * u64::from(n % 77 < 7),
+                    first: n == 0,
+                };
+                capture.push(&input, send);
+            }
+        }
+    });
+    let counters = capture.counters();
+    assert!(packets > 500 && ends > 10, "{counters:?}");
+    assert!(counters.caught_up > 0 && counters.failed == 0);
     assert_eq!(in_use, 0);
 }
 

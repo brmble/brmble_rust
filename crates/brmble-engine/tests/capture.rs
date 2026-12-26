@@ -1,0 +1,593 @@
+//! The sending side from outside: blocks of sound in, packets out.
+
+use std::ops::Range;
+use std::time::Duration;
+
+use brmble_engine::capture::*;
+use brmble_engine::codec::{Application, Decoder, Packet};
+use brmble_engine::codec::{EncoderConfig, FRAME_SAMPLES, MAX_PACKET_SAMPLES};
+use proptest::prelude::*;
+
+mod common;
+
+use common::{Noise, edge, encode, speech, vowel};
+
+/// Times are rounded to whole nanoseconds, more than once.
+const NEAR: Duration = Duration::from_nanos(10);
+
+/// A packet with everything that belongs to it.
+#[derive(Debug, Clone, PartialEq)]
+struct Sent {
+    sequence: u64,
+    last: bool,
+    opus: Vec<u8>,
+    frames: usize,
+    recorded: Duration,
+    /// When it left.
+    at: Duration,
+}
+
+impl Sent {
+    /// When its last sample was recorded.
+    fn end(&self) -> Duration {
+        self.recorded + ms(10 * self.frames as u64)
+    }
+
+    /// How long that sample waited.
+    fn behind(&self) -> Duration {
+        self.at.saturating_sub(self.end())
+    }
+}
+
+fn ms(count: u64) -> Duration {
+    Duration::from_millis(count)
+}
+
+fn at(sample: usize) -> Duration {
+    Duration::from_nanos(sample as u64 * 1_000_000_000 / 48_000)
+}
+
+/// A microphone on a virtual clock in front of the sending side.
+struct Rig {
+    capture: Capture,
+    /// Samples since the start, with those that were lost.
+    position: usize,
+    lost: u64,
+    first: bool,
+    sent: Vec<Sent>,
+}
+
+impl Rig {
+    fn new(config: CaptureConfig) -> Self {
+        Self {
+            capture: Capture::new(config).unwrap(),
+            position: 0,
+            lost: 0,
+            first: true,
+            sent: Vec::new(),
+        }
+    }
+
+    fn now(&self) -> Duration {
+        at(self.position)
+    }
+
+    fn push(&mut self, samples: &[f32]) {
+        let input = Input {
+            samples,
+            time: self.now(),
+            lost: std::mem::take(&mut self.lost),
+            first: std::mem::take(&mut self.first),
+        };
+        self.position += samples.len();
+        let now = self.now();
+        let sent = &mut self.sent;
+        self.capture
+            .push(&input, &mut |packet| sent.push(keep(packet, now)));
+    }
+
+    /// Pushes everything in blocks of 10 ms.
+    fn play(&mut self, sound: &[f32]) {
+        for block in sound.chunks(FRAME_SAMPLES) {
+            self.push(block);
+        }
+    }
+
+    fn lose(&mut self, samples: usize) {
+        self.position += samples;
+        self.lost += samples as u64;
+    }
+
+    fn mute(&mut self) {
+        let now = self.now();
+        let sent = &mut self.sent;
+        self.capture
+            .mute(&mut |packet| sent.push(keep(packet, now)));
+    }
+
+    /// The packets per utterance.
+    fn utterances(&self) -> Vec<&[Sent]> {
+        self.sent.split_inclusive(|packet| packet.last).collect()
+    }
+}
+
+fn keep(packet: Outgoing<'_>, now: Duration) -> Sent {
+    Sent {
+        sequence: packet.sequence,
+        last: packet.last,
+        opus: packet.opus.to_vec(),
+        frames: packet.frames,
+        recorded: packet.recorded,
+        at: now,
+    }
+}
+
+/// Decodes packets as a receiver without delay would play them: every one in its place, counted
+/// from the first.
+fn listen(packets: &[Sent]) -> Vec<f32> {
+    let mut decoder = Decoder::new().unwrap();
+    let mut out = [0.0; MAX_PACKET_SAMPLES];
+    let mut sound = Vec::new();
+    for packet in packets {
+        let place = (packet.sequence - packets[0].sequence) as usize * FRAME_SAMPLES;
+        sound.resize(place, 0.0);
+        let opus = Packet::parse(&packet.opus).unwrap();
+        let count = decoder.decode(&opus, &mut out).unwrap();
+        sound.extend_from_slice(&out[..count]);
+    }
+    sound
+}
+
+fn level(sound: &[f32]) -> f32 {
+    let power: f32 = sound.iter().map(|sample| sample * sample).sum();
+    10.0 * (power / sound.len().max(1) as f32).log10()
+}
+
+/// Noise of a quiet room, about -66 dBFS, with speech in the given places in ms.
+fn room(length_ms: usize, words: &[(usize, usize)]) -> Vec<f32> {
+    let mut noise = Noise::new(3);
+    let mut sound: Vec<f32> = (0..length_ms * 48).map(|_| 0.0009 * noise.next()).collect();
+    let voice = speech(3.0);
+    for &(start, end) in words {
+        let place = &mut sound[start * 48..end * 48];
+        for (n, sample) in place.iter_mut().enumerate() {
+            let edge = (n.min((end - start) * 48 - n) as f32 / 240.0).min(1.0);
+            *sample += edge * voice[n % voice.len()];
+        }
+    }
+    sound
+}
+
+fn config(transmit: Transmit) -> CaptureConfig {
+    CaptureConfig {
+        transmit,
+        ..CaptureConfig::default()
+    }
+}
+
+#[test]
+fn continuous_sends_what_the_encoder_makes_of_the_same_sound() {
+    let sound = speech(2.0);
+    let direct = encode(EncoderConfig::new(72_000), &sound, FRAME_SAMPLES);
+    for block in [480, 336, 144, 128, 1024, 7] {
+        let mut rig = Rig::new(config(Transmit::Continuous));
+        for piece in sound.chunks(block) {
+            rig.push(piece);
+        }
+        assert_eq!(rig.sent.len(), direct.len());
+        for (n, (sent, direct)) in rig.sent.iter().zip(&direct).enumerate() {
+            assert_eq!(sent.opus, *direct, "block {block}, packet {n}");
+            assert_eq!(sent.sequence, n as u64);
+            assert!(sent.recorded.abs_diff(at(n * FRAME_SAMPLES)) < NEAR);
+            // It leaves with the block that has its last sample.
+            assert!(sent.behind() < at(block), "{sent:?}");
+            assert!(!sent.last);
+        }
+    }
+}
+
+#[test]
+fn longer_packets_start_with_the_same_sample() {
+    let sound = speech(1.2);
+    for frames in [1, 2, 4, 6] {
+        let mut settings = config(Transmit::Continuous);
+        settings.format.frames_per_packet = frames as u32;
+        let mut rig = Rig::new(settings);
+        rig.play(&sound);
+        assert_eq!(rig.sent.len(), 120 / frames);
+        for (n, sent) in rig.sent.iter().enumerate() {
+            assert_eq!(sent.frames, frames);
+            assert_eq!(sent.sequence, (n * frames) as u64);
+            assert_eq!(sent.behind(), Duration::ZERO);
+        }
+    }
+}
+
+#[test]
+fn a_word_is_sent_from_its_start_to_after_its_end() {
+    let words = [(1500, 2300), (4000, 4080), (5000, 7000)];
+    let sound = room(8000, &words);
+    for frames in [1, 2, 4] {
+        let mut settings = config(Transmit::VoiceActivation);
+        settings.format.frames_per_packet = frames;
+        let mut rig = Rig::new(settings);
+        rig.play(&sound);
+        let utterances = rig.utterances();
+        assert_eq!(utterances.len(), words.len());
+        for (packets, &(start, end)) in utterances.iter().zip(&words) {
+            let (first, last) = (packets.first().unwrap(), packets.last().unwrap());
+            assert!(first.recorded <= ms(start as u64));
+            assert!(first.recorded >= ms(start as u64 - 60));
+            assert!(last.last && packets[..packets.len() - 1].iter().all(|p| !p.last));
+            // 300 ms after the last sound, and that sound can be soft.
+            let after = last.end().as_millis() as usize - end;
+            assert!(
+                (200..=300 + 10 * frames as usize).contains(&after),
+                "{after}"
+            );
+        }
+        assert_eq!(rig.capture.counters().utterances, 3);
+    }
+}
+
+#[test]
+fn numbers_follow_the_clock_and_the_delay_of_the_start_goes_away() {
+    let mut rig = Rig::new(config(Transmit::VoiceActivation));
+    rig.play(&room(5000, &[(1500, 2400), (3000, 4500)]));
+    for packets in rig.utterances() {
+        // Two frames before the first loud one and three after it.
+        assert!(packets[0].behind() >= ms(30), "{:?}", packets[0].behind());
+        for packet in packets {
+            // No packet comes before or after its turn.
+            assert_eq!(
+                at((packet.sequence as usize + 1) * FRAME_SAMPLES),
+                packet.at
+            );
+            if packet.at > packets[0].at + ms(500) {
+                assert!(packet.behind() < ms(2), "{packet:?}");
+            }
+        }
+    }
+    let counters = rig.capture.counters();
+    assert!(counters.caught_up > 2 * 30 * 48);
+}
+
+#[test]
+fn catching_up_makes_no_click() {
+    // A held vowel shows every corner.
+    let voice = vowel(2.0);
+    let mut sound = room(3500, &[]);
+    for (sample, voice) in sound[48_000..].iter_mut().zip(&voice) {
+        *sample += voice;
+    }
+    let mut rig = Rig::new(config(Transmit::VoiceActivation));
+    rig.play(&sound);
+    assert!(rig.capture.counters().caught_up > 0);
+    let heard = listen(rig.utterances()[0]);
+    let clean = listen_directly(&sound[48_000..]);
+    // After the start, which is a real edge.
+    let (start, end) = (60 * 48, 1500 * 48);
+    let ratio = edge(&heard, start..end) / edge(&clean, start..end);
+    assert!(ratio < 1.5, "{ratio}");
+}
+
+fn listen_directly(sound: &[f32]) -> Vec<f32> {
+    let mut rig = Rig::new(config(Transmit::Continuous));
+    rig.play(sound);
+    listen(&rig.sent)
+}
+
+#[test]
+fn numbers_start_again_after_five_seconds_of_silence_as_in_mumble() {
+    let words = [(1500, 2000), (4000, 4500), (10_500, 11_000)];
+    let mut rig = Rig::new(config(Transmit::VoiceActivation));
+    rig.play(&room(12_000, &words));
+    let first: Vec<u64> = rig.utterances().iter().map(|u| u[0].sequence).collect();
+    assert!((150..160).contains(&first[0]), "{first:?}");
+    assert!((400..410).contains(&first[1]), "{first:?}");
+    assert_eq!(first[2], 0);
+}
+
+#[test]
+fn a_quiet_microphone_works_and_is_called_weak() {
+    let sound = room(4000, &[(1500, 3500)]);
+    let mut settings = config(Transmit::VoiceActivation);
+    settings.voice.hold = ms(200);
+    for (gain, verdict) in [(1.0, Microphone::Good), (0.03, Microphone::Weak)] {
+        let sound: Vec<f32> = sound.iter().map(|sample| gain * sample).collect();
+        let mut rig = Rig::new(settings);
+        rig.play(&sound[..1500 * 48]);
+        let meter = rig.capture.meter();
+        assert_eq!(meter.microphone, Microphone::Unknown);
+        assert!(!meter.speech && !meter.sending && meter.clearness < 1.0);
+        rig.play(&sound[1500 * 48..2500 * 48]);
+        let meter = rig.capture.meter();
+        assert_eq!(meter.microphone, verdict, "{meter:?}");
+        assert!(meter.speech && meter.sending && meter.noise < meter.level);
+        rig.play(&sound[2500 * 48..]);
+        assert!(!rig.capture.meter().sending);
+    }
+    let mut rig = Rig::new(settings);
+    rig.play(&vec![0.0; 2 * 48_000]);
+    assert_eq!(rig.capture.meter().microphone, Microphone::Dead);
+}
+
+#[test]
+fn the_key_decides_when_sound_leaves() {
+    // Speech goes on from 1000 to 3000 ms.
+    let sound = room(4000, &[(1000, 3000)]);
+    for (press, release) in [(500, 3503), (1206, 2004), (1206, 2998)] {
+        let mut rig = Rig::new(config(Transmit::PushToTalk));
+        rig.play(&sound[..press / 10 * 480]);
+        assert!(rig.sent.is_empty());
+        rig.capture.press(ms(press as u64));
+        rig.play(&sound[press / 10 * 480..release / 10 * 480]);
+        rig.capture.release(ms(release as u64));
+        rig.play(&sound[release / 10 * 480..]);
+
+        let utterances = rig.utterances();
+        assert_eq!(utterances.len(), 1);
+        let first = utterances[0].first().unwrap();
+        // A piece of noise at the start may go at once.
+        let start = first.recorded.as_millis() as usize;
+        assert!((press - 21..press).contains(&start), "{start}");
+        let last = utterances[0].last().unwrap();
+        assert!(last.last);
+        let end = last.end().as_millis() as usize;
+        // Who still speaks has 200 ms more, or until the speech ends.
+        let expected = match release {
+            2004 => 2204..2215,
+            2998 => 3000..3100,
+            _ => 3503..3514,
+        };
+        assert!(expected.contains(&end), "{end}");
+    }
+}
+
+#[test]
+fn pressing_again_while_the_end_is_sent_goes_on() {
+    let sound = room(4000, &[(1000, 3500)]);
+    let mut rig = Rig::new(config(Transmit::PushToTalk));
+    rig.capture.press(ms(1100));
+    rig.play(&sound[..2000 * 48]);
+    rig.capture.release(ms(2000));
+    rig.play(&sound[2000 * 48..2100 * 48]);
+    rig.capture.press(ms(2100));
+    rig.play(&sound[2100 * 48..2500 * 48]);
+    assert!(rig.sent.iter().all(|packet| !packet.last));
+    let numbers = rig.sent.windows(2);
+    for pair in numbers {
+        assert_eq!(pair[1].sequence, pair[0].sequence + 1);
+    }
+}
+
+#[test]
+fn mute_ends_at_once_and_nothing_after_it_leaves() {
+    let sound = speech(3.0);
+    for frames in [1, 2, 4] {
+        for block in [480, 336] {
+            let mut settings = config(Transmit::Continuous);
+            settings.format.frames_per_packet = frames;
+            let mut rig = Rig::new(settings);
+            let mut blocks = sound.chunks(block);
+            blocks.by_ref().take(150).for_each(|b| rig.push(b));
+            let (muted, before) = (rig.now(), rig.sent.len());
+            rig.mute();
+            rig.mute();
+            // One packet, right away, that ends in silence.
+            assert_eq!(rig.sent.len(), before + 1);
+            assert!(rig.sent[before].last);
+            let heard = listen(&rig.sent);
+            assert!(level(&heard[heard.len() - 100..]) < -50.0);
+
+            blocks.by_ref().take(20).for_each(|b| rig.push(b));
+            assert_eq!(rig.sent.len(), before + 1);
+            // The meter goes on, so that a program can say that the user is muted.
+            assert!(rig.capture.meter().speech && !rig.capture.meter().sending);
+
+            let open = rig.now();
+            rig.capture.unmute(open);
+            blocks.for_each(|b| rig.push(b));
+            let after = &rig.sent[before + 1];
+            assert!(after.recorded >= open && after.recorded < open + ms(10));
+            assert!(after.sequence > rig.sent[before].sequence);
+            assert!(rig.sent[..before].iter().all(|p| p.end() <= muted));
+        }
+    }
+}
+
+#[test]
+fn sound_from_before_unmute_does_not_leave_through_the_look_back() {
+    let sound = room(4000, &[(1500, 3500)]);
+    let mut rig = Rig::new(config(Transmit::VoiceActivation));
+    rig.mute();
+    rig.play(&sound[..1700 * 48]);
+    // Two blocks are still under way when the user unmutes.
+    rig.capture.unmute(ms(1720));
+    rig.play(&sound[1700 * 48..]);
+    assert!(rig.sent[0].recorded >= ms(1720), "{:?}", rig.sent[0]);
+    assert!(rig.sent[0].recorded < ms(1800));
+}
+
+#[test]
+fn lost_sound_keeps_everything_after_it_in_its_place() {
+    let sound = speech(2.0);
+    for lost in [1, 100, 479, 480, 481, 1000, 3000, 4800, 4801, 9600] {
+        for before in [48_000, 48_100] {
+            let mut rig = Rig::new(config(Transmit::Continuous));
+            rig.push(&sound[..before]);
+            rig.lose(lost);
+            rig.play(&sound[before + lost..]);
+            let utterances = rig.utterances();
+            assert_eq!(utterances.len(), if lost > 4800 { 2 } else { 1 });
+            for pair in rig.sent.windows(2) {
+                assert!(pair[1].sequence > pair[0].sequence);
+            }
+            // The numbers still tell the time, to within a frame after a long gap.
+            let last = rig.sent.last().unwrap();
+            let place = at(last.sequence as usize * FRAME_SAMPLES);
+            let wrong = place.abs_diff(last.recorded);
+            let allowed = if lost > 4800 { ms(20) } else { 5 * NEAR };
+            assert!(wrong <= allowed, "lost {lost}: {wrong:?}");
+            // Whole frames without sound are left to the receiver.
+            let missing = 2 * 48_000 / FRAME_SAMPLES - rig.sent.len();
+            assert!(missing <= lost / FRAME_SAMPLES + 1);
+            assert_eq!(rig.capture.counters().lost, lost as u64);
+        }
+    }
+}
+
+#[test]
+fn another_microphone_begins_a_new_utterance() {
+    let sound = speech(2.0);
+    let mut rig = Rig::new(config(Transmit::Continuous));
+    rig.play(&sound[..48_000]);
+    rig.position += 24_000;
+    rig.first = true;
+    rig.play(&sound[48_000..]);
+    let utterances = rig.utterances();
+    assert_eq!(utterances.len(), 2);
+    let gap = utterances[1][0].sequence - utterances[0].last().unwrap().sequence;
+    assert!((49..=51).contains(&gap), "{gap}");
+}
+
+#[test]
+fn a_new_format_comes_with_the_next_packet_and_without_a_click() {
+    let sound = vowel(3.0);
+    let mut rig = Rig::new(config(Transmit::Continuous));
+    let formats = [
+        (72_000, 1),
+        (43_000, 1),
+        (49_000, 2),
+        (24_000, 4),
+        (72_000, 1),
+    ];
+    for (part, (bitrate, frames)) in sound.chunks(FRAME_SAMPLES * 60).zip(formats) {
+        rig.capture.set_format(Format {
+            bitrate,
+            frames_per_packet: frames,
+        });
+        let before = rig.sent.len();
+        rig.play(part);
+        let packets = &rig.sent[before..];
+        let bytes: usize = packets.iter().map(|packet| packet.opus.len()).sum();
+        assert_eq!(packets.len(), 60 / frames as usize);
+        assert!((bytes * 8) as f32 / 0.6 <= bitrate as f32 * 1.01);
+    }
+    let heard = listen(&rig.sent);
+    let clean = listen_directly(&sound);
+    let part = 4800..heard.len() - 480;
+    let ratio = edge(&heard, part.clone()) / edge(&clean, part);
+    assert!(ratio < 1.5, "{ratio}");
+}
+
+#[test]
+fn a_better_kind_of_coding_waits_for_a_pause() {
+    let mut settings = config(Transmit::Continuous);
+    settings.format.bitrate = 40_000;
+    let mut rig = Rig::new(settings);
+    let audio = rig.capture.look_ahead();
+    rig.play(&room(1500, &[(1000, 1500)]));
+    rig.capture.set_format(Format::default());
+    rig.play(&speech(0.5));
+    assert_eq!(rig.capture.look_ahead(), audio);
+    rig.play(&room(1000, &[]));
+    let low_delay = EncoderConfig::new(72_000);
+    assert_eq!(low_delay.application, Application::LowDelay);
+    assert_eq!(rig.capture.look_ahead(), common::look_ahead(low_delay));
+}
+
+/// What can happen to the sending side.
+#[derive(Debug, Clone)]
+enum Step {
+    Block(usize),
+    Lose(usize),
+    Restart,
+    Mute,
+    Unmute,
+    Press,
+    Release,
+    Transmit(Transmit),
+    Format(u32, u32),
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    let transmit = prop_oneof![
+        Just(Transmit::Continuous),
+        Just(Transmit::PushToTalk),
+        Just(Transmit::VoiceActivation)
+    ];
+    prop_oneof![
+        40 => (0usize..1500).prop_map(Step::Block),
+        2 => (1usize..8000).prop_map(Step::Lose),
+        1 => Just(Step::Restart),
+        2 => Just(Step::Mute),
+        3 => Just(Step::Unmute),
+        2 => Just(Step::Press),
+        2 => Just(Step::Release),
+        1 => transmit.prop_map(Step::Transmit),
+        2 => (0u32..600_000, 0u32..12).prop_map(|(b, f)| Step::Format(b, f)),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(200))]
+
+    /// Whatever happens in whatever order: numbers only go up, every utterance ends once, nothing
+    /// leaves that was recorded while muted, and the delay stays within its bounds.
+    #[test]
+    fn any_order_of_events_keeps_the_rules(steps in prop::collection::vec(step(), 1..300)) {
+        let sound = room(3000, &[(300, 900), (1200, 1300), (1700, 2800)]);
+        let mut rig = Rig::new(CaptureConfig::default());
+        let mut muted: Option<Duration> = None;
+        let mut closed: Vec<Range<Duration>> = Vec::new();
+        for step in steps {
+            match step {
+                Step::Block(count) => {
+                    let start = rig.position % (sound.len() - 1500);
+                    rig.push(&sound[start..start + count]);
+                }
+                Step::Lose(count) => rig.lose(count),
+                Step::Restart => rig.first = true,
+                Step::Mute => {
+                    rig.mute();
+                    muted.get_or_insert(rig.now());
+                    prop_assert!(rig.sent.last().is_none_or(|packet| packet.last));
+                }
+                Step::Unmute => {
+                    let now = rig.now();
+                    rig.capture.unmute(now);
+                    closed.extend(muted.take().map(|from| from..now));
+                }
+                Step::Press => rig.capture.press(rig.now()),
+                Step::Release => rig.capture.release(rig.now()),
+                Step::Transmit(transmit) => rig.capture.set_transmit(transmit),
+                Step::Format(bitrate, frames_per_packet) => {
+                    rig.capture.set_format(Format { bitrate, frames_per_packet });
+                }
+            }
+        }
+        rig.mute();
+        closed.extend(muted.map(|from| from..rig.now()));
+        prop_assert!(rig.sent.last().is_none_or(|packet| packet.last));
+        prop_assert_eq!(rig.capture.counters().failed, 0);
+        prop_assert_eq!(rig.capture.counters().packets, rig.sent.len() as u64);
+        prop_assert_eq!(rig.capture.counters().utterances, rig.utterances().len() as u64);
+        let ends = rig.sent.windows(2).map(|pair| (&pair[0], &pair[1]));
+        for (one, next) in ends {
+            let follows = next.sequence >= one.sequence + one.frames as u64;
+            let again = one.last && next.recorded > one.recorded + ms(4900);
+            prop_assert!(follows || again, "{one:?} {next:?}");
+        }
+        for packet in &rig.sent {
+            // Look back and block. The last packet before a gap can only leave after it.
+            prop_assert!(packet.last || packet.behind() < ms(200), "{packet:?}");
+            prop_assert!(Packet::parse(&packet.opus).is_ok());
+            for range in &closed {
+                // The fade after the last sound is not sound.
+                let from = packet.recorded + 5 * NEAR;
+                prop_assert!(from <= range.start || from >= range.end, "{packet:?} {range:?}");
+            }
+        }
+    }
+}
