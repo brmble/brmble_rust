@@ -75,12 +75,18 @@ impl Recording {
 ///
 /// The packets have the place that their numbers say. That is right until somebody is silent for
 /// more than 5 s, because then the numbers start again.
+///
+/// # Panics
+///
+/// If the microphone has blocks without samples: it would never get to the end.
 pub fn record(
     speech: Vec<f32>,
     microphone: &Microphone,
     config: CaptureConfig,
     acts: &[(Duration, Act)],
 ) -> Result<Recording, Error> {
+    let sizes = [microphone.block, microphone.first_block];
+    assert!(!sizes.contains(&0), "a block needs a sample");
     let time = |samples: usize| Duration::from_nanos(samples as u64 * 1_000_000_000 / 48_000);
     let mut capture = Capture::new(config)?;
     let mut random = Random(microphone.seed);
@@ -143,4 +149,22 @@ pub fn record(
         sent,
         counters: capture.counters(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_microphone_without_samples_is_refused() {
+        for (block, first_block) in [(0, 480), (480, 0)] {
+            let microphone = Microphone {
+                block,
+                first_block,
+                ..Microphone::default()
+            };
+            let call = || record(vec![0.0; 960], &microphone, CaptureConfig::default(), &[]);
+            assert!(std::panic::catch_unwind(call).is_err());
+        }
+    }
 }
