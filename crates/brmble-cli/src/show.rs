@@ -87,6 +87,35 @@ pub fn report(report: &Report, snapshot: &Snapshot) -> String {
     text
 }
 
+/// The delay from the microphone of one user to the loudspeaker of the other, without the network.
+pub fn way(from: &Report, to: &Report) -> String {
+    let (sending, receiving) = (&from.sending, &to.receiving);
+    if receiving.loudspeaker.count == 0 {
+        return "No delay to tell, because nothing was played".into();
+    }
+    // What the encoder looks ahead: less for a high bit rate, because then it only has one mode.
+    let ahead = if sending.format.bitrate >= 64_000 {
+        2.5
+    } else {
+        6.5
+    };
+    let packet = f64::from(sending.format.frames_per_packet) * 10.0;
+    let parts = [
+        sending.microphone.mean,
+        sending.waited.mean,
+        sending.queued.mean,
+        receiving.buffered.mean,
+        receiving.loudspeaker.mean,
+    ];
+    let ours: f64 = parts.into_iter().map(ms).sum();
+    format!(
+        "From the microphone to the loudspeaker: {:.1} ms on average. That is {packet} ms for a packet, \
+         {ahead} for the encoder and {ours:.1} for all parts above, without the network and without \
+         what the hardware adds before Windows has the sound",
+        packet + ahead + ours
+    )
+}
+
 fn device(status: &Status, stats: &Stats) -> String {
     let mut text = match status {
         Status::Running(info) => format!(

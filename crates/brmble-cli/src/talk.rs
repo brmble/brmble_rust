@@ -12,11 +12,11 @@ use brmble_client::{
     ClientConfig, Credentials, Event, Events, Fingerprint, Identity, OfflineReason, TransmitMode,
     VoiceSettings,
 };
-use brmble_device::{Backend, Connection, DeviceId, Direction, NoDevices, Selection, StreamConfig};
+use brmble_device::{Backend, Connection, DeviceId, Direction, Selection, Stats, StreamConfig};
 
 use crate::files::Files;
 use crate::options::{Error, Options, Sound, parse_mode};
-use crate::show::{clean, report};
+use crate::show::{self, clean, report};
 
 /// Time between two looks at everything.
 const LOOK: Duration = Duration::from_millis(20);
@@ -76,23 +76,30 @@ pub fn talk(options: Options, backend: Arc<dyn Backend>) -> Result<(), Error> {
     config.microphone = choose(config.microphone, microphone);
     config.loudspeaker = choose(config.loudspeaker, loudspeaker);
     config.capture.transmit = options.transmit;
+    let listening = CallConfig {
+        microphone: None,
+        volume: if options.audible { 1.0 } else { 0.0 },
+        ..config.clone()
+    };
+    if options.check {
+        config.loudspeaker = None;
+        let volume = match options.audible {
+            true => "can be heard",
+            false => "plays silence",
+        };
+        println!("the loudspeaker belongs to the second user, and {volume}");
+    }
     let mut me = Peer::start(
         &options,
         options.name.clone(),
         options.mute,
-        backend,
+        backend.clone(),
         config,
     )?;
     let mut listener = match options.check {
         true => {
             let name = format!("{}-listener", options.name);
-            let nothing = CallConfig {
-                microphone: None,
-                loudspeaker: None,
-                ..CallConfig::default()
-            };
-            let nowhere = Arc::new(NoDevices::default());
-            Some(Peer::start(&options, name, true, nowhere, nothing)?)
+            Some(Peer::start(&options, name, true, backend, listening)?)
         }
         false => None,
     };
@@ -103,6 +110,7 @@ pub fn talk(options: Options, backend: Arc<dyn Backend>) -> Result<(), Error> {
     println!("\n{}", me.report());
     if let Some(listener) = &listener {
         println!("What arrived at the other user\n{}", listener.report());
+        println!("{}", show::way(&me.call.report(), &listener.call.report()));
     }
     drop(me);
     if let Some(files) = files {
@@ -214,6 +222,18 @@ impl Peer {
 
     fn report(&self) -> String {
         report(&self.call.report(), &self.call.client().snapshot())
+    }
+
+    /// Times that sound was missing at a device.
+    fn dropouts(&self) -> u64 {
+        let report = self.call.report();
+        let devices = [report.microphone, report.loudspeaker];
+        let faults = |stats: Stats| stats.late + stats.underruns + stats.gaps;
+        devices
+            .into_iter()
+            .flatten()
+            .map(|(_, stats)| faults(stats))
+            .sum()
     }
 
     fn who(&self, session: u32) -> String {
@@ -380,6 +400,7 @@ fn converse(
         ..Shown::default()
     };
     let mut heard_by_listener = false;
+    let mut dropouts = [0, 0];
     let mut spoken = false;
     for round in 0u64.. {
         me.look(true)?;
@@ -402,6 +423,23 @@ fn converse(
             shown = now;
         }
         if options.check && round % 50 == 0 {
+            let peers = [("ours", Some(&*me)), ("the other", listener.as_ref())];
+            for (whose, peer) in peers {
+                let now = peer.map(Peer::dropouts).unwrap_or_default();
+                if now > dropouts[usize::from(whose != "ours")] {
+                    dropouts[usize::from(whose != "ours")] = now;
+                    println!(
+                        "!!! {now} dropouts at {:.0} s, {whose}",
+                        start.elapsed().as_secs_f64()
+                    );
+                }
+            }
+        }
+        // Every second, or every 10 in a long run.
+        let often = options
+            .time
+            .is_some_and(|time| time <= Duration::from_secs(300));
+        if options.check && round % if often { 50 } else { 500 } == 0 {
             println!(
                 "    {} level {:4.0} dB, noise {:4.0} dB{}",
                 if meter.sending { "SENDING" } else { "silent " },

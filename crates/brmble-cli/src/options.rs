@@ -20,9 +20,10 @@ brmble talk --server HOST[:PORT] --name NAME DEVICES [OPTIONS]
     Connects and talks.
 
 brmble check --name NAME DEVICES [OPTIONS]
-    The same for a first test with a real microphone. It only connects to a server on this computer
-    (--server 127.0.0.1:64738), stops by itself after 30 seconds (--seconds, at most 300), starts
-    with the key up, and writes nothing to disk. A second user without sound tells what arrived.
+    The whole way from a real microphone to a real loudspeaker, between two users who are both here.
+    It only connects to a server on this computer (--server 127.0.0.1:64738), stops by itself after
+    30 seconds (--seconds, at most 3600), starts with the key up, and writes no sound to disk. The
+    loudspeaker plays silence, unless you add --audible.
 
 DEVICES
   --microphone ID     from `brmble devices`, or `default`, or `none`
@@ -52,7 +53,7 @@ key. `help` shows the others.
 /// The port of Mumble.
 const PORT: u16 = 64738;
 const CHECK_TIME: Duration = Duration::from_secs(30);
-const LONGEST_CHECK: Duration = Duration::from_secs(300);
+const LONGEST_CHECK: Duration = Duration::from_secs(3600);
 
 pub type Error = Box<dyn std::error::Error>;
 
@@ -88,8 +89,10 @@ pub struct Options {
     pub time: Option<Duration>,
     pub identity: Option<PathBuf>,
     pub certificate: Option<[u8; 32]>,
-    /// A second user listens and tells what arrives. The process ends at `time`, whatever happens.
+    /// A second user has the loudspeaker. The process ends at `time`, whatever happens.
     pub check: bool,
+    /// What the second user hears can be heard in the room.
+    pub audible: bool,
 }
 
 /// `None` for a device means that nobody said anything about it.
@@ -116,7 +119,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, E
     let (mut from, mut to) = (None, None);
     let mut transmit = None;
     let (mut time, mut identity, mut certificate) = (None, None, None);
-    let (mut mute, mut allow_bluetooth) = (false, false);
+    let (mut mute, mut allow_bluetooth, mut audible) = (false, false, false);
     while let Some(argument) = arguments.next()? {
         match argument {
             Long("server") => server = Some(parse_server(&arguments.value()?.string()?)?),
@@ -133,6 +136,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, E
             Long("to") if !check => to = Some(PathBuf::from(arguments.value()?)),
             Long("mode") => transmit = Some(parse_mode(&arguments.value()?.string()?)?),
             Long("mute") => mute = true,
+            Long("audible") if check => audible = true,
             Long("seconds") => {
                 time = Some(Duration::try_from_secs_f64(arguments.value()?.parse()?)?);
             }
@@ -177,11 +181,12 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, E
         identity,
         certificate,
         check,
+        audible,
     };
     if check {
         let time = options.time.unwrap_or(CHECK_TIME);
         if time > LONGEST_CHECK {
-            return Err("a check takes at most 300 seconds".into());
+            return Err("a check takes at most 3600 seconds".into());
         }
         options.time = Some(time);
         options.server = only_here(&options.server)?;
@@ -301,15 +306,16 @@ mod tests {
         assert_eq!(check.server.to_string(), "127.0.0.1:64738");
         assert_eq!(check.time, Some(CHECK_TIME));
         assert_eq!(check.transmit, Transmit::PushToTalk);
-        let check = options(&format!("check {devices} --server [::1]:5 --seconds 300"));
+        let check = options(&format!("check {devices} --server [::1]:5 --seconds 3600"));
         assert_eq!(check.server.to_string(), "[::1]:5");
+        assert!(!check.audible);
 
         for wrong in [
             "--server 192.0.2.1",
             "--server 192.0.2.1:64738",
             "--server 0.0.0.0",
             "--server [2001:db8::1]:64738",
-            "--seconds 301",
+            "--seconds 3601",
             "--seconds inf",
             "--from x.wav",
             "--to x.wav",

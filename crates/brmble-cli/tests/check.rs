@@ -1,7 +1,6 @@
-//! The program for the first test with a real microphone, with an imagined one.
+//! The program for the first test with a real microphone and loudspeaker, with imagined ones.
 
 use std::ffi::OsString;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use brmble_device::Direction;
@@ -25,6 +24,15 @@ fn a_check_ends_by_itself_and_closes_the_microphone() {
     fake.set_room(&microphone, |time| {
         0.3 * (time * 440.0 * std::f64::consts::TAU).sin() as f32
     });
+    let speaker = fake.add(Direction::Playback, "speaker", Spec::default());
+    fake.set_default(Direction::Playback, Some(&speaker));
+    // How much was played, and how much of that was not silent.
+    let heard = || {
+        let samples = fake.take_heard(&speaker);
+        let samples = samples.iter().flat_map(|played| &played.samples);
+        let loud = samples.clone().filter(|sample| **sample != 0.0).count();
+        (samples.count(), loud)
+    };
     let run = |line: &str| {
         let start = Instant::now();
         let line = line.replace("SERVER", &server.address().to_string());
@@ -36,7 +44,7 @@ fn a_check_ends_by_itself_and_closes_the_microphone() {
         let is_voice = |seen: &&(Instant, Seen)| matches!(seen.1, Seen::Voice { .. });
         seen.iter().filter(is_voice).count()
     };
-    let devices = "--name anna --microphone default --loudspeaker none";
+    let devices = "--name anna --microphone default --loudspeaker default";
 
     // Nobody pressed the key.
     let (ended, time) = run(&format!("check --server SERVER {devices} --seconds 2"));
@@ -49,11 +57,20 @@ fn a_check_ends_by_itself_and_closes_the_microphone() {
         "check --server SERVER {devices} --seconds 2 {mode}"
     ));
     assert!(ended && voice() > 50, "{}", voice());
-    assert!(!fake.is_open(&microphone));
+    assert!(!fake.is_open(&microphone) && !fake.is_open(&speaker));
+    // The voice went all the way, and nobody in the room heard it.
+    let (played, loud) = heard();
+    assert!(played > 100_000 && loud == 0, "{loud} of {played}");
+
+    let (ended, _) = run(&format!(
+        "check --server SERVER {devices} --seconds 2 {mode} --audible"
+    ));
+    assert!(ended);
+    let (played, loud) = heard();
+    assert!(loud > 24_000, "{loud} of {played}");
 
     // Another computer: refused before anything opens.
     let (ended, _) = run(&format!("check --server 192.0.2.1 {devices}"));
     assert!(!ended);
-    assert_eq!(fake.opened(&microphone), 2);
-    let _: Arc<Fake> = fake;
+    assert_eq!((fake.opened(&microphone), fake.opened(&speaker)), (3, 3));
 }
