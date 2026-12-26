@@ -362,9 +362,9 @@ fn a_microphone_gives_the_sound_with_the_right_time() {
                 worst = worst.max(f64::from((sample - room(time)).abs()));
             }
         }
-        // One sample at 48 kHz is 0.029 here.
+        // A time that is off by one sample would give 0.029 here.
         println!("{rate}: {worst}");
-        assert!(worst < 0.04, "{rate}: {worst}");
+        assert!(worst < 0.002, "{rate}: {worst}");
     }
 }
 

@@ -30,7 +30,8 @@ computer. Numbers below are marked *read* (documentation or source), *inferred* 
 - `wait()` sleeps until the audio thread has passed something on. A thread that also waits for the network can poll
   `is_awake()` instead.
 
-With the engine of milestone 3 that is:
+With the engine of milestone 3 that is as follows. The first line is the plan, because the capture side of the engine
+is not there yet:
 
 ```rust
 reader.read(|piece| capture.push(piece.samples, piece.time, |packet| send(packet)));
@@ -59,7 +60,7 @@ For a device with a period of 3 ms, such as the playback device of the Mumble ba
 |---|---|---|---|
 | Microphone: a period has to be complete | its period, 7 ms for 336 frames | 10 ms | 10 ms (*read*) |
 | Capture ring | 0, the thread runs at once | 0 | 0 |
-| Converter, only if the device is not at 48 kHz | 0.7 ms at 44.1 kHz (*read* from the filter, checked in a test) | same | Speex, not compared |
+| Converter, only if the device is not at 48 kHz | 0.7 ms at 44.1 and 96 kHz (*measured* on the filter alone) | same | Speex, not compared |
 | Playback ring | one period: 3 ms | 10 ms | 0, it decodes in the audio thread (*read*) |
 | Buffer of the device | two periods: 6 ms | one period: 10 ms | full buffer, 1056 frames = 22 ms (*measured* in PR #6) |
 | Windows engine and driver | the same for both | the same | |

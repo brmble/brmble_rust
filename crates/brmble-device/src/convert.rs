@@ -11,8 +11,8 @@ use rubato::{
 
 use crate::backend::{Failure, frames_to_time};
 
-/// Length of the filter in samples of the lower of the two rates. Half of it is delay: 0.73 ms at
-/// 44.1 kHz. Longer keeps more above 19 kHz.
+/// Length of the filter in samples of the lower of the two rates. Half of it is delay: 0.7 ms at
+/// 44.1 kHz. Longer keeps more above 16 kHz.
 const TAPS: usize = 64;
 /// Rates that make sense for speech. Anything else is a broken driver.
 const RATES: std::ops::RangeInclusive<u32> = 8_000..=384_000;
@@ -48,7 +48,9 @@ impl Converter {
         if from == to {
             return Ok(None);
         }
-        let taps = TAPS * (from.div_ceil(to) as usize);
+        // rubato works with multiples of 8.
+        let taps = (TAPS * from as usize).div_ceil(to as usize);
+        let taps = taps.max(TAPS).next_multiple_of(8);
         let parameters = SincInterpolationParameters::new(taps, WindowFunction::BlackmanHarris);
         let fixed = match fixed {
             Fixed::Input => FixedAsync::Input,
@@ -59,7 +61,8 @@ impl Converter {
             .map_err(|_| Failure::Unsupported)?;
         Ok(Some(Self {
             inner,
-            delay: frames_to_time(taps as u64 / 2, from),
+            // Half of the filter, but rubato begins one sample of the output later than that.
+            delay: frames_to_time(taps as u64 / 2, from) - frames_to_time(1, to),
             from,
             to,
             taken: 0,
@@ -181,9 +184,8 @@ mod tests {
             let said = Converter::new(from, to, 1024, fixed).unwrap().unwrap();
             let said = said.delay().as_secs_f64();
             println!("{from} to {to}: {:.3} ms, {level:.3} dB", delay * 1e3);
-            // Within one sample of the slower side.
-            let sample = 1.0 / f64::from(from.min(to));
-            assert!((delay - said).abs() <= sample * 1.01, "{delay} {said}");
+            // Within a twentieth of a sample of the engine.
+            assert!((delay - said).abs() < 1e-6, "{delay} {said}");
             assert!(said < 0.0021, "{said}");
             assert!(level.abs() < 0.1, "{level}");
         }
