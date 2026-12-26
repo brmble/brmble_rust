@@ -271,13 +271,13 @@ fn steps_gate(receiver: &mut dyn Receiver) -> Result<(), String> {
     let talkers = talkers(Duration::from_secs(35));
     let played = play_with(&talkers, &network, &Device::default(), receiver);
     let normal = played.delay(8.0, 10.0)?.1;
-    let (_, slow) = played.delay(15.0, 20.0)?;
-    if (slow - normal - 60.0).abs() > 10.0 {
-        return Err(format!("{slow} ms, normal {normal}"));
-    }
-    let (_, back) = played.delay(25.2, 35.0)?;
-    if back > normal + 10.0 {
-        return Err(format!("{back} ms, normal {normal}"));
+    // From exactly 5 s after each step.
+    for (from, to, step) in [(15.0, 20.0, 60.0), (25.0, 35.0, 0.0)] {
+        let (low, high) = played.delay(from, to)?;
+        let right = normal + step - 10.0..=normal + step + 10.0;
+        if !right.contains(&low) || !right.contains(&high) {
+            return Err(format!("{from} s: {low} to {high} ms, normal {normal}"));
+        }
     }
     Ok(())
 }
