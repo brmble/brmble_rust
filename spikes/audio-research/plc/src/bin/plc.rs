@@ -6,6 +6,7 @@ const F: usize = 960; // 20 ms
 
 struct Cfg {
     name: &'static str,
+    app: i32,
     bitrate: i32,
     vbr: i32,
     fec: i32,
@@ -19,7 +20,7 @@ struct Cfg {
 
 unsafe fn run(c: &Cfg, pcm: &[f32], lost: &[bool]) -> (Vec<f32>, usize) {
     let mut e = 0;
-    let enc = opus_encoder_create(48000, 1, OPUS_APPLICATION_AUDIO, &mut e);
+    let enc = opus_encoder_create(48000, 1, c.app, &mut e);
     assert_eq!(e, 0);
     opus_encoder_ctl(enc, OPUS_SET_VBR_REQUEST, c.vbr);
     opus_encoder_ctl(enc, OPUS_SET_BITRATE_REQUEST, c.bitrate);
@@ -79,9 +80,16 @@ fn main() {
     let mut r = hound::WavReader::open(&a[1]).unwrap();
     let pcm: Vec<f32> = r.samples::<i16>().map(|s| s.unwrap() as f32 / 32768.0).collect();
     let lost: Vec<bool> = std::fs::read_to_string(&a[2]).unwrap().split_whitespace().map(|s| s == "1").collect();
-    let base = |name| Cfg { name, bitrate: 40000, vbr: 0, fec: 0, loss_perc: 0, dred: 0, dec_complexity: 0, use_fec: false, use_dred: false, look: 1 };
+    let base = |name| Cfg { name, app: OPUS_APPLICATION_AUDIO, bitrate: 40000, vbr: 0, fec: 0, loss_perc: 0, dred: 0, dec_complexity: 0, use_fec: false, use_dred: false, look: 1 };
+    // Decoder complexity 5 is deep PLC alone. 6 adds LACE, 7 and higher NoLACE, which also
+    // changes speech without loss. So the complexity 10 rows are a combination.
+    // Mumble uses RESTRICTED_LOWDELAY from 64 kb/s, not AUDIO.
     let cfgs = [
         base("mumble"),
+        Cfg { dec_complexity: 5, ..base("deepplc_c5") },
+        Cfg { fec: 1, loss_perc: 20, use_fec: true, ..base("fec_plain") },
+        Cfg { fec: 1, loss_perc: 20, use_fec: true, dec_complexity: 5, ..base("fec_deepplc_c5") },
+        Cfg { app: OPUS_APPLICATION_RESTRICTED_LOWDELAY, bitrate: 64000, ..base("mumble64_lowdelay") },
         Cfg { dec_complexity: 10, ..base("deepplc") },
         Cfg { fec: 1, loss_perc: 20, use_fec: true, dec_complexity: 10, ..base("fec_deepplc") },
         Cfg { bitrate: 64000, loss_perc: 20, dred: 50, ..base("dred64_to_mumble") },

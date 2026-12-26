@@ -41,7 +41,7 @@ for sname, pool in strata.items():
         x, sr = sf.read(refs[cid])
         assert sr == 16000
         sf.write("plcout/in.wav", np.clip(resample_poly(x, 3, 1), -1, 1), 48000, subtype="PCM_16")
-        p = subprocess.run([os.path.abspath("rs/target/release/plc.exe"), "plcout/in.wav", t, "plcout/o"], capture_output=True, text=True, check=True)
+        p = subprocess.run([os.environ.get("PLC_EXE") or os.path.abspath("rs/target/release/plc.exe"), "plcout/in.wav", t, "plcout/o"], capture_output=True, text=True, check=True)
         for f in glob.glob("plcout/o_*.wav"):
             name = os.path.basename(f)[2:-4]
             y, _ = sf.read(f)

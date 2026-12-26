@@ -1,26 +1,45 @@
-"""A-vs-A spread from repeated identical rig runs: compare_runs.py OUT_DIR"""
+"""A-vs-A spread from repeated identical rig runs: compare_runs.py OUT_DIR
+
+Runs belong together only if their configuration is identical. That is the content of
+config.txt as written by repeat.sh, or else the folder name without its run number.
+"""
+import collections
 import glob
 import itertools
 import json
+import os
+import re
 import sys
 
 import numpy as np
 
 root = sys.argv[1]
 runs = {}
+groups = collections.defaultdict(list)
 for p in sorted(glob.glob(root + "/*/result.json")):
+    folder = os.path.dirname(p)
+    name = os.path.basename(folder)
     try:
-        runs[p.replace("\\", "/").split("/")[-2]] = json.loads(open(p).read().strip().splitlines()[-1])
+        runs[name] = json.loads(open(p).read().strip().splitlines()[-1])
     except Exception as e:
         print("bad", p, e)
+        continue
+    cfg = os.path.join(folder, "config.txt")
+    if os.path.exists(cfg):
+        key = open(cfg).read().strip()
+    else:
+        m = re.fullmatch(r"(.+)-\d+", name)
+        key = m.group(1) if m else name
+    groups[key].append(name)
 for k, r in runs.items():
     d = np.array(r.get("delays", []))
     print("%-8s median %6.1f min %6.1f max %6.1f found %d/%d visqol %.3f drop %s gain %s" % (
         k, r.get("delay_ms_median", -1), d.min(), d.max(), r["chirps_found"], r["chirps_sent"],
         r.get("visqol_mean", -1), r.get("dropout_frames"), r.get("gain_db_active")))
     print("         delays", r.get("delays"))
-for prefix in ("tuned", "def"):
-    ks = [k for k in runs if k.startswith(prefix) and "visqol_speech" in runs[k]]
+for key, names in sorted(groups.items()):
+    ks = [k for k in names if "visqol_speech" in runs[k]]
+    print("[%s] %d runs" % (key, len(ks)))
     if len(ks) < 2:
         continue
     diffs = []
@@ -30,7 +49,7 @@ for prefix in ("tuned", "def"):
             diffs.append(va - vb)
     if diffs:
         allv = np.concatenate(diffs)
-        print(prefix, "A-A per-segment ViSQOL diff: sd %.3f, max abs %.3f, run-mean diffs %s" % (
+        print("  A-A per-segment ViSQOL diff: sd %.3f, max abs %.3f, run-mean diffs %s" % (
             allv.std(ddof=1), np.abs(allv).max(), np.round([d.mean() for d in diffs], 3).tolist()))
     meds = [runs[k]["delay_ms_median"] for k in ks]
-    print(prefix, "medians", meds, "span", max(meds) - min(meds))
+    print("  medians", meds, "span", max(meds) - min(meds))

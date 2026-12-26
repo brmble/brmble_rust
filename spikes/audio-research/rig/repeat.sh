@@ -15,6 +15,8 @@ for i in $(seq 1 "$RUNS"); do
   MSYS_NO_PATHCONV=1 docker run --rm --cap-add NET_ADMIN -e OVERRIDES="$OVERRIDES" -e WARM="$WARM" \
     -v "$(cygpath -w "$T" 2>/dev/null || echo "$T")":/out mumble-rig /out/in.wav /out/rec.wav 40 "$NETEM"
   echo "$WARM" > "$T/warm.txt"
+  # compare_runs.py groups by this line, so runs with another input or network never mix.
+  echo "$NAME | netem: ${NETEM:-none} | input: $(md5sum < "$WORK/in.wav" | cut -c1-8)" > "$T/config.txt"
   "$PY" "$HERE/analyse.py" "$T/rec.wav" --visqol > "$T/result.json"
 done
 "$PY" "$HERE/compare_runs.py" "$WORK"
