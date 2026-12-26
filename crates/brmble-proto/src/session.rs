@@ -44,9 +44,13 @@ const RETRY_PAUSES: [Duration; 5] = [
     Duration::from_secs(16),
     Duration::from_secs(30),
 ];
-/// A connection that lasted this long makes the pauses start from 2 s again. Shorter ones do not:
-/// the server bans an address for 5 minutes after more than 10 connections in 2 minutes.
+/// A connection that lasted this long makes the pauses start from 2 s again.
 const STABLE_CONNECTION: Duration = Duration::from_secs(30);
+/// Attempts in any [`ATTEMPT_WINDOW`] before automatic ones have to wait. The server bans an address
+/// for 5 minutes after more than 10 connections in 2 minutes, good ones included
+/// (`Meta::banCheck`). Other people behind the same router count as well, so we stay far below.
+const MAX_ATTEMPTS: usize = 6;
+const ATTEMPT_WINDOW: Duration = Duration::from_secs(120);
 /// Attempts that end in "server full" or "authenticator unavailable" before we give up.
 const MAX_REFUSALS: u32 = 5;
 /// A whisper target that we never register, so what we send to it reaches nobody.
@@ -394,6 +398,8 @@ pub struct Session {
     outputs: VecDeque<Output>,
     dropped: Dropped,
 
+    /// When the last [`MAX_ATTEMPTS`] attempts started, also those of the user.
+    attempts: VecDeque<Time>,
     /// This attempt or connection started without the user asking for it.
     automatic: bool,
     /// Automatic attempts since the last stable connection.
@@ -417,6 +423,7 @@ impl Session {
             connection: Connection::new(Time::ZERO),
             outputs: VecDeque::new(),
             dropped: Dropped::default(),
+            attempts: VecDeque::new(),
             automatic: false,
             retries: 0,
             refusals: 0,
@@ -764,8 +771,20 @@ impl Session {
     }
 
     fn start_attempt(&mut self, now: Time) {
+        if self.attempts.len() == MAX_ATTEMPTS {
+            self.attempts.pop_front();
+        }
+        self.attempts.push_back(now);
         self.phase = Phase::Connecting(now + CONNECT_TIMEOUT);
         self.outputs.push_back(Output::Connect);
+    }
+
+    /// The earliest time for an attempt that the user did not ask for.
+    fn next_automatic_attempt(&self) -> Time {
+        match self.attempts.front() {
+            Some(first) if self.attempts.len() == MAX_ATTEMPTS => *first + ATTEMPT_WINDOW,
+            _ => Time::ZERO,
+        }
     }
 
     /// Ends the connection and decides about the next one.
@@ -780,7 +799,7 @@ impl Session {
         }
         let retry_at = self
             .retry_pause(&reason, online_since.is_some())
-            .map(|pause| now + pause);
+            .map(|pause| (now + pause).max(self.next_automatic_attempt()));
 
         self.automatic = retry_at.is_some();
         self.phase = retry_at.map_or(Phase::Offline, Phase::Waiting);
@@ -912,7 +931,8 @@ impl Session {
             return None;
         }
         let connection = &self.connection;
-        connection.udp.as_ref()?.restore_at(connection.last_voice)
+        let udp = connection.udp.as_ref()?;
+        udp.restore_at(self.next_automatic_attempt(), connection.last_voice)
     }
 
     fn on_packet(&mut self, now: Time, packet: &[u8], route: Route) {

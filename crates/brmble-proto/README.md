@@ -47,7 +47,7 @@ The items are those of [section 3.4](../../docs/research/01-existing-brmble.md#3
 | 13 Permission denied | `item_13_refusal_changes_nothing` |
 | 14 Kick and ban | `item_14_kick_and_ban_are_final`, `item_14_others_may_leave` |
 | 15 Login elsewhere | `item_15_login_elsewhere_is_final` |
-| 16 Network loss | `item_16_reconnects_with_growing_pauses_until_cancelled`, `item_16_a_failed_first_attempt_is_only_reported`, `item_16_connections_that_keep_breaking_slow_us_down`, `item_16_connect_skips_the_pause` |
+| 16 Network loss | `item_16_reconnects_with_growing_pauses_until_cancelled`, `item_16_a_failed_first_attempt_is_only_reported`, `item_16_connections_that_keep_breaking_slow_us_down`, `item_16_at_most_six_automatic_attempts_in_two_minutes`, `item_16_restoring_udp_waits_for_the_limit`, `item_16_limit_holds_for_any_trouble`, `item_16_connect_skips_the_pause` |
 | Everything at once | `session_survives_everything`: random messages, datagrams, outages and user actions |
 
 Waiting for the client crate, because they need sockets:

@@ -3,6 +3,7 @@
 use brmble_proto::control::ControlMessage;
 use brmble_proto::control::messages::{self, permission_denied::DenyType, reject::RejectType};
 use brmble_proto::*;
+use proptest::prelude::*;
 
 use crate::rig::*;
 
@@ -245,11 +246,14 @@ fn pauses(rig: &Rig, start: Time) -> Vec<u64> {
 #[test]
 fn item_16_reconnects_with_growing_pauses_until_cancelled() {
     let mut rig = Rig::online();
+    rig.run(secs(300));
+    rig.forget();
     rig.server.reachable = false;
     let start = rig.now;
     rig.session.on_connection_lost(start);
-    rig.run(secs(130));
-    assert_eq!(pauses(&rig, start), [2, 4, 8, 16, 30, 30, 30]);
+    rig.run(secs(160));
+    // The seventh attempt waits 2 s longer, until the first one is 2 minutes ago.
+    assert_eq!(pauses(&rig, start), [2, 4, 8, 16, 30, 30, 32, 30]);
 
     rig.session.disconnect(rig.now);
     rig.settle();
@@ -285,6 +289,85 @@ fn item_16_connections_that_keep_breaking_slow_us_down() {
     }
     let connects = rig.times(&Sent::Connect);
     assert!(connects.len() < 8, "{} connections", connects.len());
+}
+
+/// The most attempts within 2 minutes that end with an automatic one.
+fn busiest_two_minutes(connects: &[Time], by_user: &[Time]) -> usize {
+    let automatic = connects.iter().filter(|time| !by_user.contains(time));
+    let recent = |end: &Time| {
+        let recent = |time: &&Time| *time <= end && **time + secs(120) > *end;
+        connects.iter().filter(recent).count()
+    };
+    automatic.map(recent).max().unwrap_or(0)
+}
+
+/// The server bans an address, with everybody behind it, for 5 minutes after more than 10
+/// connections in 2 minutes. A good connection now and then does not make more of them harmless.
+#[test]
+fn item_16_at_most_six_automatic_attempts_in_two_minutes() {
+    let mut rig = Rig::online();
+    for _ in 0..10 {
+        for lifetime in [0, 0, 0, 30] {
+            while rig.session.own_session().is_none() {
+                rig.run(secs(1));
+            }
+            rig.run(secs(lifetime));
+            rig.session.on_connection_lost(rig.now);
+            rig.settle();
+        }
+    }
+    let connects = rig.times(&Sent::Connect);
+    assert_eq!(connects.len(), 39);
+    assert_eq!(busiest_two_minutes(&connects, &[]), 6);
+}
+
+/// While the limit does not allow a new connection, the old one stays, with voice in the tunnel.
+#[test]
+fn item_16_restoring_udp_waits_for_the_limit() {
+    let mut rig = Rig::online();
+    for _ in 0..5 {
+        rig.session.on_connection_lost(rig.now);
+        while rig.session.own_session().is_none() {
+            rig.run(secs(1));
+        }
+    }
+    let used_up = rig.now;
+    rig.forget();
+    rig.server.client_port += 100;
+    rig.run(secs(50));
+    assert_eq!(rig.route(), Route::Tunnel);
+    assert_eq!(rig.times(&Sent::Close), [], "since {used_up:?}");
+    assert_eq!(rig.speak(), Ok(()));
+    rig.run(secs(100));
+    assert_eq!(rig.times(&Sent::Connect).len(), 1);
+    assert_eq!(rig.route(), Route::Udp);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 100, ..Default::default() })]
+
+    #[test]
+    fn item_16_limit_holds_for_any_trouble(
+        steps in prop::collection::vec((0..70u64, 0..6u8), 1..60),
+    ) {
+        let mut rig = Rig::online();
+        let mut by_user = vec![rig.now];
+        rig.sent.push((rig.now, Sent::Connect)); // the first one, which `online` forgot
+        for (seconds, trouble) in steps {
+            rig.run(secs(seconds));
+            match trouble {
+                0..=2 => rig.session.on_connection_lost(rig.now),
+                3 => rig.server.client_port += 100,
+                4 => rig.server.reachable = !rig.server.reachable,
+                _ => {
+                    by_user.push(rig.now);
+                    rig.session.connect(rig.now);
+                }
+            }
+            rig.settle();
+        }
+        prop_assert!(busiest_two_minutes(&rig.times(&Sent::Connect), &by_user) <= 6);
+    }
 }
 
 #[test]

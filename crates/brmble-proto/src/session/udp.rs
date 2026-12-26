@@ -156,9 +156,9 @@ impl UdpLink {
     }
 
     /// When to reconnect because UDP worked in this connection and is gone.
-    pub fn restore_at(&self, last_voice: Time) -> Option<Time> {
+    pub fn restore_at(&self, not_before: Time, last_voice: Time) -> Option<Time> {
         self.up_since?;
-        let earliest = self.down_since? + RESTORE_AFTER;
+        let earliest = not_before.max(self.down_since? + RESTORE_AFTER);
         Some(earliest.max((last_voice + PAUSE).min(earliest + MAX_PAUSE_WAIT)))
     }
 
