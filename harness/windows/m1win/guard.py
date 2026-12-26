@@ -30,6 +30,7 @@ import win32service
 from . import coreaudio as ca
 
 SOFTWARE_BUSES = ("ROOT", "SWD")
+SLEEP_SECONDS = 15.0  # a poll of one second that takes this long means that the PC slept
 NO_PACKAGE = 15700  # APPMODEL_ERROR_NO_PACKAGE
 
 
@@ -47,6 +48,12 @@ class Route:
 
     def items(self) -> Iterable[tuple[str, str, int]]:
         return ("feed", self.feed, ca.RENDER), ("mic", self.mic, ca.CAPTURE), ("sink", self.sink, ca.RENDER)
+
+
+def missing_endpoints(route: Route) -> list[str]:
+    """Parts of the route that are not active at this moment. Mumble would then take the default device."""
+    active = ca.active_ids()
+    return [part for part, device_id, _ in route.items() if device_id and device_id not in active]
 
 
 def route_problems(
@@ -125,6 +132,14 @@ class DefaultsWatch:
 
     def __init__(self) -> None:
         self.start = ca.default_devices()
+        self.ours: set[int] = set()
+
+    def pause(self, seconds: float) -> None:
+        """Sleep, but keep looking."""
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            self.check()
+            time.sleep(min(left, 0.5))
 
     def check(self) -> None:
         changed = [role for role, device in ca.default_devices().items() if device != self.start[role]]
@@ -133,23 +148,32 @@ class DefaultsWatch:
 
 
 class TimeLimit:
-    """Ends this process when it takes too long, also if it hangs inside a Windows call."""
+    """Ends this process at a fixed time of the clock, also if it hangs, and at once after sleep of the PC."""
 
     def __init__(self, seconds: float, on_expiry: Callable[[], None]) -> None:
-        self._on_expiry = on_expiry
-        self._timer = threading.Timer(seconds, self._expire)
-        self._timer.daemon = True
-        self._timer.start()
+        self._deadline, self._on_expiry = time.time() + seconds, on_expiry
+        self._cancelled = threading.Event()
+        threading.Thread(target=self._run, name="TimeLimit", daemon=True).start()
 
-    def _expire(self) -> None:
-        print("time limit reached: stopping everything", flush=True)
+    def _run(self) -> None:
+        last = time.time()
+        while not self._cancelled.wait(min(1.0, max(0.05, self._deadline - time.time()))):
+            now = time.time()
+            if now - last > SLEEP_SECONDS or now < last - SLEEP_SECONDS:
+                return self._expire("the PC slept or its clock was changed")
+            if now >= self._deadline:
+                return self._expire("time limit reached")
+            last = now
+
+    def _expire(self, reason: str) -> None:
+        print(f"{reason}: stopping everything", flush=True)
         try:
             self._on_expiry()
         finally:
             os._exit(4)  # closes the job object, which ends the clients
 
     def cancel(self) -> None:
-        self._timer.cancel()
+        self._cancelled.set()
 
 
 class Child:
@@ -165,6 +189,10 @@ class Child:
         if win32event.WaitForSingleObject(self.handle, int(1000 * seconds)) == win32con.WAIT_TIMEOUT:
             return None
         return win32process.GetExitCodeProcess(self.handle)
+
+
+# Windows 11 itself adds this keyboard layout indicator to programs on a desktop without a taskbar.
+WINDOWS_OWN_WINDOWS = ("UAC_InputIndicatorOverlayWnd", "UAC Input Indicator")
 
 
 class Sandbox:
@@ -186,8 +214,9 @@ class Sandbox:
     def __enter__(self) -> Sandbox:
         return self
 
-    def __exit__(self, *_: object) -> None:
-        self.close()
+    def __exit__(self, kind: type | None, *_: object) -> None:
+        # Asking politely takes seconds. After a refusal the clients must be gone at once.
+        self.close(patience=0 if kind and issubclass(kind, Refused) else 5)
 
     def start(self, arguments: list[str], folder: Path, output: Path) -> Child:
         """Start suspended, put into the job, then resume: the child is never outside our control."""
@@ -265,7 +294,8 @@ class Sandbox:
         for handle in handles:
             try:
                 pid = win32process.GetWindowThreadProcessId(handle)[1]
-                if pid in ours and win32gui.IsWindowVisible(handle):
+                kind = win32gui.GetClassName(handle)
+                if pid in ours and win32gui.IsWindowVisible(handle) and kind not in WINDOWS_OWN_WINDOWS:
                     found.append((pid, win32gui.GetWindowText(handle), handle))
             except pywintypes.error:  # closed in the meantime
                 continue
@@ -285,7 +315,7 @@ class Sandbox:
     def stop_children(self, patience: float = 5) -> None:
         """Ask first, then end what still runs. A failed question never prevents the second step."""
         try:
-            if any(child.running for child in self.children):
+            if patience and any(child.running for child in self.children):
                 self.close_windows()
         except Exception as error:  # noqa: BLE001
             print(f"could not ask the clients to quit ({error}); ending them")
@@ -297,9 +327,9 @@ class Sandbox:
                 child.wait(5)
         self.children = []
 
-    def close(self) -> None:
+    def close(self, patience: float = 5) -> None:
         try:
-            self.stop_children()
+            self.stop_children(patience)
         finally:
             win32api.CloseHandle(self._job)
         if self._desktop is not None:

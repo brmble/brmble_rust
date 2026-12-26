@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import ctypes
 import dataclasses
+import itertools
 import json
 import os
 import shutil
@@ -18,7 +18,8 @@ from scipy.signal import chirp
 
 from . import analysis, mumble
 from . import coreaudio as ca
-from .guard import Child, DefaultsWatch, Refused, Route, Sandbox
+from .away import system_times
+from .guard import Child, DefaultsWatch, Refused, Route, Sandbox, missing_endpoints
 from .server import HOST, Server, WrongServer
 from .streams import Line, Recorder, Relay
 from .timeline import RATE, Block, ClockError, align
@@ -28,11 +29,16 @@ START_LIMIT_SECONDS = 40
 TAIL_SECONDS = 1.0
 MAX_SYSTEM_LOAD = 0.5  # share of the whole PC; above it a run says more about the other programs
 QUIET_DBFS = -70.0
-TEMPORARY = "m1win-"
+TEMPORARY = Path(tempfile.gettempdir()) / "brmble-m1win-profiles"
+MARK = "made-by-brmble-m1win"
 
 
 class Invalid(RuntimeError):
     """A cause outside the client under test spoiled the run. Only this allows a repeat, never the result."""
+
+
+class ClientFailed(Invalid):
+    """A client ended by itself or shows a dialog. Once the recording runs, this is a result and counts."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -54,13 +60,12 @@ class CpuMeter:
         self._start = self._read()
 
     def _read(self) -> tuple[float, dict[str, float], int, int]:
-        idle, kernel, user = (ctypes.c_uint64() for _ in range(3))
-        ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user))
+        idle, total = system_times()
         used = {}
         for role, child in self._children.items():
             times = win32process.GetProcessTimes(child.handle)
             used[role] = (times["KernelTime"] + times["UserTime"]) / 1e7
-        return time.perf_counter(), used, idle.value, kernel.value + user.value  # kernel includes idle
+        return time.perf_counter(), used, idle, total
 
     def read(self) -> dict:
         (then, before, idle_0, total_0), (now, after, idle_1, total_1) = self._start, self._read()
@@ -69,17 +74,21 @@ class CpuMeter:
 
 
 def temporary_folder() -> Path:
-    return Path(tempfile.mkdtemp(prefix=f"{TEMPORARY}{os.getpid()}-"))
+    """A folder for throw-away profiles, inside one folder of our own and with a mark that we made it."""
+    TEMPORARY.mkdir(exist_ok=True)
+    folder = Path(tempfile.mkdtemp(prefix="run-", dir=TEMPORARY))
+    (folder / MARK).write_text(f"{MARK} {os.getpid()}", encoding="utf-8")
+    return folder
 
 
 def remove_temporary_leftovers(owner_alive) -> list[str]:
-    """Remove profile folders of a harness that was killed. The process id is part of the name."""
+    """Remove profile folders of a harness that was killed: only marked ones, in our own folder."""
     removed = []
-    for folder in Path(tempfile.gettempdir()).glob(f"{TEMPORARY}*-*"):
-        pid = folder.name.removeprefix(TEMPORARY).split("-")[0]
-        if folder.is_dir() and pid.isdigit() and not owner_alive(int(pid)):
-            shutil.rmtree(folder, ignore_errors=True)
-            removed.append(folder.name)
+    for mark in TEMPORARY.glob(f"run-*/{MARK}"):
+        name, _, pid = mark.read_text(encoding="utf-8").partition(" ")
+        if name == MARK and pid.isdigit() and not owner_alive(int(pid)):
+            shutil.rmtree(mark.parent, ignore_errors=True)
+            removed.append(mark.parent.name)
     return removed
 
 
@@ -99,46 +108,90 @@ def unexpected_windows(titles: list[str]) -> list[str]:
     return [title or "(no title)" for title in titles if not title.startswith("Mumble | m1win-")]
 
 
-def _watch(sandbox: Sandbox, children: dict[str, Child], route: Route, watch: DefaultsWatch) -> None:
+def watch_clients(sandbox: Sandbox, children: dict[str, Child], route: Route, watch: DefaultsWatch) -> None:
     """Called often while the clients run. `Refused` ends the session, `Invalid` only this run."""
+    if gone := missing_endpoints(route):
+        raise Refused(f"{', '.join(gone)}: the device is gone, so Mumble would take the default; stopped")
     wrong = strays(children, route)
     if wrong:
         raise Refused(f"{', '.join(wrong)} opened a device outside the test route; stopped at once")
     watch.check()
     for role, child in children.items():
         if not child.running:
-            raise Invalid(f"{role} ended by itself with code {child.wait(0)}")
+            raise ClientFailed(f"{role} ended by itself with code {child.wait(0)}")
     dialogs = unexpected_windows([title for _, title, _ in sandbox.windows()])
     if dialogs:
-        raise Invalid(f"unexpected window: {dialogs}")
+        raise ClientFailed(f"{len(dialogs)} unexpected window(s)")
 
 
-def _verify(server: Server) -> None:
+def verify_server(server: Server) -> None:
     try:
         server.verify()
-    except WrongServer as error:
+    except (WrongServer, OSError) as error:
         raise Invalid(str(error)) from error
 
 
-def _start_clients(
+def start_clients(
     setup: Setup, server: Server, variant: str, sandbox: Sandbox, profiles: Path, watch: DefaultsWatch
 ) -> dict[str, Child]:
     route, before, children = setup.route, server.joined(), {}
     for role in (mumble.TALKER, mumble.LISTENER):
         folder = profiles / role
         mumble.write_profile(
-            folder, role, variant, route.mic, route.sink, HOST, server.port, server.certificate_sha1
+            folder,
+            role,
+            variant,
+            route.mic,
+            route.sink,
+            HOST,
+            server.port,
+            server.certificate_sha1,
+            plugin=getattr(setup, "plugin", None),
         )
         command = mumble.arguments(str(setup.client), str(folder), role, HOST, server.port, server.password)
+        watch_clients(sandbox, children, route, watch)  # right before and right after the start
         children[role] = sandbox.start(command, setup.client.parent, profiles / f"{role}.out")
-        _watch(sandbox, children, route, watch)
+        watch.ours.add(children[role].pid)
+        watch_clients(sandbox, children, route, watch)
     deadline = time.monotonic() + START_LIMIT_SECONDS
     while any(server.joined()[role] <= before[role] for role in children):
-        _watch(sandbox, children, route, watch)
+        watch_clients(sandbox, children, route, watch)
         if time.monotonic() > deadline:
             raise Invalid("the clients did not connect in time")
-        time.sleep(0.2)
+        watch.pause(0.2)
     return children
+
+
+class VoiceMeter:
+    """Voice packets at the server. Over TCP they would not count here, and the delay would mean nothing."""
+
+    def __init__(self, server: Server, variant: str) -> None:
+        network = mumble.variant_settings(variant).get("network", {})
+        self.expected = 100 / network.get("frames_per_packet", mumble.DEFAULT_FRAMES_PER_PACKET)  # per second
+        self._server = server
+        self._first = self._last = self._read()
+
+    def _read(self) -> tuple[float, tuple[int, int]]:
+        before = time.perf_counter()
+        counters = self._server.udp_datagrams()
+        return (before + time.perf_counter()) / 2, counters
+
+    def check(self, share: float = 0.85) -> list[float]:
+        """Rates in and out since the last check. The time of a reading is only known to about 0.2 s."""
+        now = self._read()
+        rates = self._rates(self._last, now, share)
+        self._last = now
+        return rates
+
+    def finish(self) -> dict:
+        self.check()
+        return {"expected": self.expected, "in_out": self._rates(self._first, self._last, 0.95)}
+
+    def _rates(self, first, last, share: float) -> list[float]:
+        rates = [round((b - a) / (last[0] - first[0]), 1) for a, b in zip(first[1], last[1], strict=True)]
+        if min(rates) < share * self.expected:
+            raise Invalid(f"voice did not go over UDP: {rates} of {self.expected:g} packets per second")
+        return rates
 
 
 def run_once(
@@ -146,23 +199,26 @@ def run_once(
 ) -> dict:
     """Fresh clients, random warm-up, one playback of the test speech. Returns and stores the result."""
     folder.mkdir(parents=True)
-    _verify(server)
+    verify_server(server)
     route, profiles = setup.route, temporary_folder()
     warm_up, offset = float(rng.uniform(*WARM_UP_SECONDS)), int(rng.integers(0, 2 * RATE // 100))
+    recording, ticks = False, itertools.count()
     try:
         with Sandbox(setup.visible) as sandbox, Line(route.feed) as line:
-            children = _start_clients(setup, server, variant, sandbox, profiles, watch)
-            time.sleep(warm_up)
-            _watch(sandbox, children, route, watch)
-            datagrams, cpu = server.udp_datagrams(), CpuMeter(children)
+            children = start_clients(setup, server, variant, sandbox, profiles, watch)
+            watch.pause(warm_up)
+            watch_clients(sandbox, children, route, watch)
+            voice, cpu = VoiceMeter(server, variant), CpuMeter(children)
             with Recorder(route.mic) as mic, Recorder(route.sink, loopback=True) as out:
                 line.play(np.concatenate([np.zeros(offset, np.float32), setup.speech]))
+                recording = True
                 while not line.finished.wait(0.5):
-                    _watch(sandbox, children, route, watch)
-                time.sleep(TAIL_SECONDS)
-            load = cpu.read()
-            _verify(server)
-            packets = [b - a for a, b in zip(datagrams, server.udp_datagrams(), strict=True)]
+                    watch_clients(sandbox, children, route, watch)
+                    if next(ticks) % 10 == 9:
+                        voice.check()
+                watch.pause(TAIL_SECONDS)
+            load, packets = cpu.read(), voice.finish()
+            verify_server(server)
             engine = {
                 name: ca.endpoint(device).current_frames
                 for name, device in (("mic", route.mic), ("sink", route.sink))
@@ -170,10 +226,15 @@ def run_once(
         logs = {}
         for role in children:
             text = (profiles / role / "Console.txt").read_text(encoding="utf-8", errors="replace")
-            (folder / f"{role}.log").write_text(text, encoding="utf-8")
             logs[role] = mumble.parse_log(text)
         if any(log["fell_back_to_default_device"] for log in logs.values()):
             raise Refused("a client fell back to the default device; stopped")
+    except ClientFailed as failure:
+        if not recording:
+            raise
+        result = {"variant": variant, "failed": str(failure), "chirps_sent": setup.chirps, "chirps_found": 0}
+        (folder / "result.json").write_text(json.dumps(result), encoding="utf-8")
+        return result
     finally:
         shutil.rmtree(profiles, ignore_errors=True)
     windows = {
@@ -181,15 +242,14 @@ def run_once(
         "cpu": load,
         "clients": logs,
         "feed_starved": line.starved,
-        "udp_in_out": packets,
+        "udp_per_second": packets,
         "warm_up_s": round(warm_up, 3),
         "offset_samples": offset,
         "own_server_verified": True,  # before and after the recording, see Server.verify
     }
-    seconds = len(setup.speech) / RATE
     result = _store(folder, mic.blocks, out.blocks, setup.quality)
     result |= {"variant": variant, "windows": windows}
-    problems = invalid_reasons(result, setup.chirps, seconds)
+    problems = invalid_reasons(result, setup.chirps)
     (folder / "facts.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
     if problems:
         raise Invalid("; ".join(problems))
@@ -208,10 +268,12 @@ def _store(folder: Path, left: list[Block], right: list[Block], quality: bool = 
     except ClockError as error:
         raise Invalid(f"clock: {error}") from error
     sf.write(folder / "rec.wav", stereo, RATE, subtype="PCM_16")
-    return analysis.analyse(folder / "rec.wav", quality) | {"clock": clock}
+    result = analysis.analyse(folder / "rec.wav", quality) | {"clock": clock}
+    del result["file"]  # a path holds a user name
+    return result
 
 
-def invalid_reasons(result: dict, chirps: int, seconds: float) -> list[str]:
+def invalid_reasons(result: dict, chirps: int) -> list[str]:
     """Faults of the harness or the PC. Delay, dropouts and quality of the client are never a reason."""
     windows, problems = result["windows"], []
     if any(result["clock"]["gaps"]):
@@ -222,8 +284,6 @@ def invalid_reasons(result: dict, chirps: int, seconds: float) -> list[str]:
         problems.append(f"{result['chirps_sent']} of {chirps} chirps reached the microphone")
     if windows["cpu"]["system_share"] > MAX_SYSTEM_LOAD:
         problems.append(f"the PC was busy ({windows['cpu']['system_share']:.0%})")
-    if min(windows["udp_in_out"]) < 40 * seconds:  # at most 2 frames of 10 ms per packet, so 50 per second
-        problems.append(f"voice did not go over UDP (datagrams {windows['udp_in_out']})")
     return problems
 
 

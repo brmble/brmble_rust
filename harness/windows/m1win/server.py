@@ -147,6 +147,9 @@ class Server:
                 "MUMBLE_CONFIG_WELCOMETEXT=",
                 "-e",
                 "MUMBLE_CONFIG_USERS=10",
+                "-e",
+                # Our own checks would count as an attack: ten connections in two minutes from one address.
+                "MUMBLE_CONFIG_AUTOBANATTEMPTS=0",
                 "--entrypoint",
                 "sh",
                 IMAGE,

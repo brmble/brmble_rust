@@ -3,13 +3,15 @@
 import dataclasses
 import json
 import sqlite3
+import threading
+import time
 
 import numpy as np
 import pytest
 from cryptography.hazmat.primitives.serialization import pkcs12
 
 from m1win import coreaudio as ca
-from m1win import measure, mumble
+from m1win import guard, measure, mumble, session
 from m1win.guard import OwnerState, Refused, Route, route_problems
 from m1win.measure import Repeats, current_route_problems, main, schedule
 from m1win.session import Invalid, unexpected_windows
@@ -167,3 +169,53 @@ def test_a_broken_harness_never_looks_like_a_failed_gate(monkeypatch, tmp_path, 
     monkeypatch.setattr(measure, "check", fail)
     ids = ["--feed", "x", "--mic", "y", "--sink", "z", "--client", "c", "--speech", "s", "--results", "r"]
     assert main(["check", "--config", str(tmp_path / "none.toml"), *ids]) == 2
+
+
+def test_only_marked_folders_of_a_dead_harness_are_removed(monkeypatch, tmp_path):
+    monkeypatch.setattr(session, "TEMPORARY", tmp_path / "ours")
+    ours = session.temporary_folder()
+    (tmp_path / "ours" / "run-owner").mkdir()
+    (tmp_path / "m1win-123-owner").mkdir()
+    assert session.remove_temporary_leftovers(lambda _: True) == []
+    assert session.remove_temporary_leftovers(lambda _: False) == [ours.name]
+    assert (tmp_path / "ours" / "run-owner").exists() and (tmp_path / "m1win-123-owner").exists()
+
+
+def test_a_run_without_output_stays_visible_in_the_summary():
+    heard = {"variant": "a", "delay_ms_median": 50.0, "dropout_frames": 2, "gain_db_active": -1.0}
+    lines = measure.summary([heard, {"variant": "a", "failed": "ended"}, {"variant": "b", "chirps_found": 0}])
+    assert lines.splitlines()[1].split()[:3] == ["a", "2", "1"]
+    assert lines.splitlines()[2].split() == ["b", "1", "1"]
+
+
+@pytest.mark.parametrize(("variant", "expected"), [("default", 50), ("tuned", 100)])
+def test_voice_over_tcp_is_noticed_at_the_packet_rate_of_the_variant(monkeypatch, variant, expected):
+    class Counting:
+        packets = 0
+
+        def udp_datagrams(self):
+            return self.packets, self.packets
+
+    clock, server = [0.0], Counting()
+    monkeypatch.setattr(session.time, "perf_counter", lambda: clock[0])
+    meter = session.VoiceMeter(server, variant)
+    assert meter.expected == expected
+    clock[0], server.packets = 5.0, 5 * expected
+    meter.check()
+    clock[0], server.packets = 10.0, 8 * expected  # two of five seconds went over TCP
+    with pytest.raises(Invalid, match="UDP"):
+        meter.check()
+
+
+def test_the_time_limit_is_absolute_and_notices_sleep(monkeypatch):
+    for jump, reason in ((3600.0, "slept"), (0.0, "limit")):
+        ended, now = threading.Event(), [1000.0]
+        monkeypatch.setattr(guard.time, "time", lambda now=now: now[0])
+        monkeypatch.setattr(guard.os, "_exit", lambda _, ended=ended: ended.set())
+        printed = []
+        monkeypatch.setattr("builtins.print", lambda *a, printed=printed, **_: printed.append(a[0]))
+        guard.TimeLimit(100000.0 if jump else 5.0, lambda: None)
+        time.sleep(0.2)
+        now[0] += jump or 5.0
+        assert ended.wait(3)
+        assert reason in printed[0]

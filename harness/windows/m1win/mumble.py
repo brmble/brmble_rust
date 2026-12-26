@@ -7,6 +7,7 @@ imports, so the profiles can also be checked elsewhere (see `wine/`).
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import re
 import sqlite3
@@ -25,6 +26,7 @@ VARIANTS = ("default", "tuned", "tuned-72k", "tuned-ns-on")
 
 TALKER, LISTENER = "m1win-talker", "m1win-listener"
 CONSOLE_ONLY = 1  # Settings::LogConsole: no balloon, no sound, no speech
+DEFAULT_FRAMES_PER_PACKET = 2  # Settings.h:275
 MESSAGE_TYPES = 32  # Log::MsgType, EnumStringConversions.cpp
 
 
@@ -160,6 +162,7 @@ def write_profile(
     port: int,
     certificate_sha1: str,
     path_in_client=str,
+    plugin: Path | None = None,
 ) -> dict:
     """Create a fresh profile folder: settings, certificate and database. Returns the settings."""
     folder.mkdir(parents=True)
@@ -167,6 +170,16 @@ def write_profile(
     settings = merge(
         base_settings(input_id, output_id, role, path_in_client(database)), variant_settings(variant)
     )
+    if plugin and role == TALKER:
+        # Mumble knows a plugin by the hash of its path (PluginManager.cpp:350).
+        settings["plugins"] = {
+            hashlib.sha1(plugin.as_posix().encode()).hexdigest(): {
+                "path": plugin.as_posix(),
+                "enabled": True,
+                "positional_data_enabled": False,
+                "keyboard_monitoring_allowed": False,
+            }
+        }
     (folder / "cfg.json").write_text(json.dumps(settings, indent=1), encoding="utf-8")
     _write_certificate(folder / "MumbleAutomaticCertificateBackup.p12", role)
     _write_database(database, host, port, certificate_sha1)
@@ -211,7 +224,7 @@ _LOG_NUMBERS = {
 
 
 def parse_log(text: str) -> dict:
-    """Buffer sizes, periods and warnings from `Console.txt`."""
+    """A fixed list of numbers from `Console.txt`. The text itself holds paths and names, and is not kept."""
     facts: dict = {}
     for name, (pattern, scale) in _LOG_NUMBERS.items():
         found = re.findall(pattern, text)
@@ -220,7 +233,5 @@ def parse_log(text: str) -> dict:
     facts["low_delay_codec"] = "Opus encoder set for low delay" in text
     facts["fell_back_to_default_device"] = FALLBACK in text
     facts["audio_resets"] = text.count("Triggering audio reset")
-    facts["errors"] = [
-        line for line in text.splitlines() if re.search(r"WASAPI\w+: .*(failed|Failed)", line)
-    ][:10]
+    facts["audio_errors"] = len(re.findall(r"WASAPI\w+: .*[Ff]ailed", text))
     return facts

@@ -8,6 +8,7 @@ Only `Relay` has to be fast, because it stands in for a client.
 from __future__ import annotations
 
 import ctypes
+import dataclasses
 import threading
 import time
 from ctypes import HRESULT, POINTER, byref, c_uint64
@@ -50,7 +51,7 @@ def _service(client, interface):
 def _read_blocks(capture, channels: int) -> list[Block]:
     blocks = []
     while capture.GetNextPacketSize() > 0:
-        data, frames, flags, _, clock = capture.GetBuffer()
+        data, frames, flags, position, clock = capture.GetBuffer()
         if flags & ca.BUFFERFLAGS_SILENT:
             samples = np.zeros(frames, np.float32)
         else:
@@ -61,11 +62,28 @@ def _read_blocks(capture, channels: int) -> list[Block]:
             Block(
                 clock / 1e7,
                 samples,
+                position,
                 bool(flags & ca.BUFFERFLAGS_DISCONTINUITY),
                 bool(flags & ca.BUFFERFLAGS_TIMESTAMP_ERROR),
             )
         )
     return blocks
+
+
+def performance_counter() -> float:
+    """The clock of all WASAPI time stamps, in seconds."""
+    count = ctypes.c_int64()
+    ctypes.windll.kernel32.QueryPerformanceCounter(byref(count))
+    return count.value / COUNTER_FREQUENCY
+
+
+def _counter_frequency() -> int:
+    frequency = ctypes.c_int64()
+    ctypes.windll.kernel32.QueryPerformanceFrequency(byref(frequency))
+    return frequency.value
+
+
+COUNTER_FREQUENCY = _counter_frequency()
 
 
 class _Worker:
@@ -136,6 +154,38 @@ class Recorder(_Worker):
             client.Stop()
 
 
+class PacketClock(_Worker):
+    """When each packet of a microphone was recorded and when it became available. It keeps no sound."""
+
+    def __init__(self, device_id: str) -> None:
+        super().__init__()
+        self._device = device_id
+        self.packets: list[Block] = []  # silent
+        self.arrived: list[float] = []
+
+    def _run(self) -> None:
+        client, _, _ = _open(self._device, ca.FLAG_EVENT, 0)  # as Mumble does (WASAPI.cpp:499)
+        capture, silence = _service(client, ca.IAudioCaptureClient), np.zeros(480, np.float32)
+        event = win32event.CreateEvent(None, False, False, None)
+        client.SetEventHandle(int(event))
+        client.Start()
+        self.ready.set()
+        try:
+            while not self._stop.is_set():
+                win32event.WaitForSingleObject(event, 100)
+                while capture.GetNextPacketSize() > 0:
+                    _, frames, flags, position, clock = capture.GetBuffer()
+                    capture.ReleaseBuffer(frames)
+                    if frames != len(silence):
+                        raise RuntimeError(f"a packet of {frames} samples instead of {len(silence)}")
+                    self.arrived.append(performance_counter())
+                    lost = bool(flags & ca.BUFFERFLAGS_DISCONTINUITY)
+                    bad = bool(flags & ca.BUFFERFLAGS_TIMESTAMP_ERROR)
+                    self.packets.append(Block(clock / 1e7, silence, position, lost, bad))
+        finally:
+            client.Stop()
+
+
 class Line(_Worker):
     """Keeps a playback device running: silence, or the mono samples given to `play`, on every channel.
 
@@ -165,7 +215,7 @@ class Line(_Worker):
         slope, start = np.polyfit(positions[moving], moments[moving] - moments[0], 1)
         played, first = np.concatenate(self._written), int(positions[moving][0])
         return [
-            Block(moments[0] + start + slope * index + shift, played[index : index + 480])
+            Block(moments[0] + start + slope * index + shift, played[index : index + 480], index)
             for index in range(first, int(positions[-1]) - 480, 480)
         ]
 
@@ -213,12 +263,26 @@ class Relay(_Worker):
     It opens its streams exactly as tuned Mumble does (WASAPI.cpp:499 and :1019 with output delay 1:
     shared, event driven, duration 0). What it measures is the share of Windows
     and the cable in the delay.
+
+    With `signal` it replaces the sound of the microphone, exactly as the plugin does in Mumble, and keeps
+    for each packet when it was handled and which one it really was.
     """
 
-    def __init__(self, mic_id: str, sink_id: str) -> None:
+    def __init__(self, mic_id: str, sink_id: str, signal: np.ndarray | None = None) -> None:
         super().__init__()
+        self._signal = signal
+        self.handled: list[float] = []
+        self.recorded: list[float] = []
         self._mic, self._sink = mic_id, sink_id
+        self._insert, self._inserted, self._moment = 0, threading.Event(), 0.0
         self.input_buffer = self.output_buffer = self.underruns = 0
+
+    def insert(self, samples: int) -> float:
+        """Make the path longer by an exact amount, to prove a measuring method. Returns when, in seconds."""
+        self._insert = samples
+        if not self._inserted.wait(2):
+            raise RuntimeError("the relay does not run")
+        return self._moment
 
     def _run(self) -> None:
         avrt = ctypes.windll.avrt
@@ -240,7 +304,16 @@ class Relay(_Worker):
             while not self._stop.is_set():
                 win32event.WaitForMultipleObjects(events, False, 100)
                 for block in _read_blocks(capture, source_channels):
-                    waiting = np.concatenate([waiting, block.samples])
+                    if self._signal is not None:
+                        first = len(self.handled) * 480 % len(self._signal)
+                        sound = self._signal[first : first + 480].astype(np.float32) / 32768
+                        block = dataclasses.replace(block, samples=sound)  # noqa: PLW2901
+                        self.handled.append(performance_counter())
+                        self.recorded.append(block.time)
+                    waiting = np.concatenate([waiting, np.zeros(self._insert, np.float32), block.samples])
+                    if self._insert:
+                        self._insert, self._moment = 0, block.time
+                        self._inserted.set()
                 room = self.output_buffer - output.GetCurrentPadding()
                 count = min(room, len(waiting))
                 if count == 0:

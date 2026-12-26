@@ -18,6 +18,7 @@ import tempfile
 import time
 import tomllib
 import traceback
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -205,19 +206,20 @@ class Repeats:
 
 
 def summary(results: list[dict]) -> str:
-    lines = [f"{'variant':<12} runs   median ms   run medians min-max   dropout frames   gain dB"]
+    """One line per variant. A run without output is a failed output: it counts, and hides nothing."""
+    lines = [f"{'variant':<12} runs  no output   median ms   run medians min-max   dropout frames   gain dB"]
     for variant in dict.fromkeys(result["variant"] for result in results):
         group = [result for result in results if result["variant"] == variant]
-        medians = [result["delay_ms_median"] for result in group if "delay_ms_median" in result]
-        if not medians:
-            lines.append(f"{variant:<12} {len(group):>4}   no chirp came through")
-            continue
-        gain = statistics.median(result["gain_db_active"] for result in group if "gain_db_active" in result)
-        lines.append(
-            f"{variant:<12} {len(group):>4} {statistics.median(medians):>11.1f} "
-            f"{min(medians):>13.1f} - {max(medians):<7.1f} "
-            f"{sum(result.get('dropout_frames', 0) for result in group):>12} {gain:>11.1f}"
-        )
+        heard = [result for result in group if "delay_ms_median" in result]
+        line = f"{variant:<12} {len(group):>4} {len(group) - len(heard):>10}"
+        if heard:
+            medians = [result["delay_ms_median"] for result in heard]
+            line += (
+                f" {statistics.median(medians):>11.1f} {min(medians):>13.1f} - {max(medians):<7.1f}"
+                f" {sum(result['dropout_frames'] for result in heard):>12}"
+                f" {statistics.median(result['gain_db_active'] for result in heard):>11.1f}"
+            )
+        lines.append(line)
     return "\n".join(lines)
 
 
@@ -309,7 +311,7 @@ def clean() -> None:
     print("profile folders removed:", remove_temporary_leftovers(process_alive) or "none")
 
 
-def _only_one():
+def only_one():
     mutex = win32event.CreateMutex(None, False, "Local\\brmble-m1win")
     if win32api.GetLastError() == winerror.ERROR_ALREADY_EXISTS:
         raise Refused("another measurement is running")
@@ -340,26 +342,35 @@ def main(argv: list[str] | None = None) -> int:
     sys.stdout.reconfigure(line_buffering=True)  # nothing is lost when the time limit ends us
     ca.initialise_com()
     accept_ctrl_c()
-    try:
-        refuse_store_python()
-        mutex = _only_one()  # noqa: F841 - held until the end
-        if arguments.command == "clean":
-            clean()
-            return 0
-        config = Config.read(arguments.config, arguments)
-        if arguments.quality and not analysis.quality_available():
-            raise Refused("--quality needs the package visqol")
-        if arguments.command == "check":
-            return 0 if check(config) else 2
-        with_sound(config, arguments)
+    return reporting_failures(lambda: _command(arguments))
+
+
+def _command(arguments: argparse.Namespace) -> int:
+    refuse_store_python()
+    mutex = only_one()  # noqa: F841 - held until the end
+    if arguments.command == "clean":
+        clean()
         return 0
+    config = Config.read(arguments.config, arguments)
+    if arguments.quality and not analysis.quality_available():
+        raise Refused("--quality needs the package visqol")
+    if arguments.command == "check":
+        return 0 if check(config) else 2
+    with_sound(config, arguments)
+    return 0
+
+
+def reporting_failures(action: Callable[[], int]) -> int:
+    """Exit code of a command. Code 1 means a failed gate in this project, never a broken harness."""
+    try:
+        return action()
     except (Refused, Invalid, ServerError, pywintypes.error, OSError) as error:
         print(f"refused: {error}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         print("stopped by Ctrl+C; everything we started is closed", file=sys.stderr)
         return 130
-    except Exception:  # noqa: BLE001 - code 1 means a failed gate in this project, never a broken harness
+    except Exception:  # noqa: BLE001
         traceback.print_exc()
         return 2
 

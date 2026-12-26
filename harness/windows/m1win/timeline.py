@@ -13,8 +13,9 @@ import numpy as np
 
 RATE = 48000
 _TAPS = 32
-_NEAR = 10  # blocks
-FLAGGED_GAP, UNFLAGGED_GAP = 0.003, 0.02  # seconds of missing audio that count as a gap
+# Both limits were fixed on 2026-12-26, before the first recording on a real device.
+TIMING_BUDGET_MS = 1.0  # 95% of the time stamps must be this close to the fitted clock
+RATE_LIMIT_PPM = 500
 
 
 class ClockError(RuntimeError):
@@ -25,6 +26,7 @@ class ClockError(RuntimeError):
 class Block:
     time: float  # seconds
     samples: np.ndarray
+    position: int  # of the first sample, as counted by the device
     discontinuity: bool = False
     bad_time: bool = False
 
@@ -49,42 +51,42 @@ class Placement:
 
 
 def place(blocks: list[Block]) -> Placement:
-    """Join the blocks, fill real gaps with silence, and fit the clock."""
+    """Put every block at the position the device gave it, and fit the clock through the reliable times.
+
+    Lost audio shows as a jump of the device position. Times are never used to guess how much was lost.
+    """
     blocks = [block for block in blocks if len(block.samples)]
-    if len(blocks) < 10:
-        raise ClockError(f"only {len(blocks)} blocks recorded")
-    if sum(block.bad_time for block in blocks) > len(blocks) / 100:
+    good = np.array([not block.bad_time for block in blocks], bool)
+    if good.sum() < 10:
+        raise ClockError(f"only {good.sum()} blocks with a reliable time")
+    if (~good).sum() > len(blocks) / 100:
         raise ClockError("the device reports unreliable times")
-    offset = blocks[0].time
-    # How much later each block came than the audio before it accounts for. A late stamp raises one value,
-    # missing audio raises all that follow; so compare the lowest values before and after.
-    expected = np.cumsum([0, *(len(block.samples) for block in blocks[:-1])])
-    late = np.array([(block.time - offset) * RATE for block in blocks]) - expected
-    parts, index, times, positions, gaps = [], 0, [], [], 0
-    for number, block in enumerate(blocks):
-        if 0 < number <= len(blocks) - 3:
-            missing = round(late[number : number + _NEAR].min() - late[max(0, number - _NEAR) : number].min())
-            if missing > (FLAGGED_GAP if block.discontinuity else UNFLAGGED_GAP) * RATE:
-                parts.append(np.zeros(missing, np.float32))
-                index += missing
-                late[number:] -= missing
-                gaps += 1
-        if not block.bad_time:
-            times.append(block.time)
-            positions.append(index)
-        parts.append(block.samples)
-        index += len(block.samples)
-    moments, counts = np.array(times), np.array(positions, float)
-    keep = np.ones(len(moments), bool)
+    counts = np.array([block.position - blocks[0].position for block in blocks], float)
+    lengths = np.array([len(block.samples) for block in blocks])
+    missing = counts[1:] - (counts[:-1] + lengths[:-1])
+    if (missing < 0).any():
+        raise ClockError("the device position runs backwards")
+    moments = np.array([block.time for block in blocks])
+    elapsed = moments[good][-1] - moments[good][0]
+    if counts[good][-1] - counts[good][0] > (elapsed * 1.01 + 0.1) * RATE:
+        raise ClockError("the device position runs ahead of the time")
+    flagged = np.array([block.discontinuity for block in blocks[1:]], bool)  # the first one always is
+    samples = np.zeros(int(counts[-1]) + lengths[-1], np.float32)
+    for first, block in zip(counts.astype(int), blocks, strict=True):
+        samples[first : first + len(block.samples)] = block.samples
+    times, places, offset = moments[good], counts[good], moments[good][0]
+    keep = np.ones(len(times), bool)
     for _ in range(3):  # leave out single late time stamps
-        slope, start = np.polyfit(counts[keep], moments[keep] - offset, 1)
-        error = moments - offset - (start + slope * counts)
+        slope, begin = np.polyfit(places[keep], times[keep] - offset, 1)
+        error = times - offset - (begin + slope * places)
         keep = np.abs(error) <= max(4 * np.median(np.abs(error[keep])), 1e-5)
-    if abs(slope * RATE - 1) > 0.002:
+    residual = 1000 * float(np.percentile(np.abs(error), 95))
+    if residual > TIMING_BUDGET_MS:
+        raise ClockError(f"the times are {residual:.1f} ms off, more than {TIMING_BUDGET_MS} ms")
+    if abs(slope * RATE - 1) > RATE_LIMIT_PPM / 1e6:
         raise ClockError(f"the device runs at {1 / slope:.0f} Hz instead of {RATE}")
-    return Placement(
-        np.concatenate(parts), offset + start, 1 / slope, gaps, 1000 * float(np.percentile(np.abs(error), 95))
-    )
+    gaps = int(np.count_nonzero((missing > 0) | flagged))
+    return Placement(samples, offset + begin, 1 / slope, gaps, residual)
 
 
 def read_at(placement: Placement, start: float, count: int) -> np.ndarray:
