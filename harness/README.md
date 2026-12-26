@@ -12,7 +12,7 @@ uv run harness fetch                  # once: 800 MB of speech, see corpus/
 uv run harness selftest --offline     # no docker, only the offline gates
 uv run harness selftest               # records official Mumble 128 times as well
 
-# As long as the final proof has not been run (see below), these two refuse. Develop with:
+# As long as there is no verdict of the final proof (see below), these two refuse. Develop with:
 uv run harness selftest --offline --split calibration
 ```
 
@@ -26,17 +26,18 @@ uv run harness selftest --offline --split calibration
 
 | Command | Purpose |
 |---|---|
+| `harness proof` | The final proof, once. See below |
 | `harness selftest --recordings DIR` | The self-test with recordings that exist already |
 | `harness selftest --split calibration` | The self-test on calibration speakers, while developing. Ten speakers are too few to pass |
 | `harness record --variant tuned default --seeds 10 --repeats 2` | Record official Mumble, in real time: about 85 s for each minute of audio |
-| `harness record --variant tuned default --split proof --per-speaker 1 --parallel 8` | One recording of every speaker, eight side by side: the input of the self-test |
+| `harness record --variant tuned default --split calibration --per-speaker 3 --parallel 8` | Three recordings of every speaker, eight side by side: the input of `calibrate` |
 | `harness report DIR` | Spread over repeated runs, Mumble against Mumble |
 | `harness analyse FILE.wav [--reference IN.wav]` | All signal measures of one file as JSON, with the time of every event |
 | `harness trial gap_10ms codec-40k-10ms/p250/0` | Repeat one case of the self-test |
 | `harness calibrate DIR [--write]` | New limits from calibration speakers. Writing them is an owner decision |
 | `harness false-alarms [--write]` | Count false alarms of the present limits. Needs `harness fetch --false-alarms`, 900 MB more |
 
-A session of recordings gives no verdict when more than 10% of its runs were spoilt by the machine, or when one needed more than three tries. `selftest`, `report` and `calibrate` then all end with exit code 2.
+A session of recordings gives no verdict when more than 10% of its runs were spoilt by the machine, or when one needed more than three tries. `selftest`, `report` and `calibrate` then all end with exit code 2. They do the same with recordings of other settings or another image than the present ones, and, except for `report`, of a damaged network. With several sessions in one folder, each is judged on its own.
 
 `HARNESS_WORKERS` or `--workers` limits the number of processes. When several people or agents measure on one machine, set `HARNESS_PAUSE_FILE` to a path: while that file exists, the harness starts no new item and no new recording.
 
@@ -58,7 +59,9 @@ Audio around the chirps is not judged for events, because Opus distorts a chirp 
 
 A long dropout is one event, so `gap_ms` gives the total length of missing speech beside the count. A clip in which the input cannot be recognised gets the lowest scores, however good it sounds; its raw scores stay in `report.json`. A run without any output keeps its place in the report, with its name, and in the comparison of events.
 
-Before anything is judged, a recording must have the SHA-256 that its `run.json` gives, at least 80% of its chirps at the declared places, and the declared speech in its input channel.
+Without any output, every trial in a recording is a failed measurement: a fault is not found and a control is not quiet.
+
+Values are compared as they are and rounded only in the reports. Before anything is judged, a recording must have the SHA-256 that its `run.json` gives, at least 80% of its chirps at the declared places, and the declared speech in its input channel.
 
 Repeated runs are compared in pairs. The intervals draw speakers, traces and runs together, because the same speakers come back in every input.
 
@@ -232,11 +235,21 @@ Every speaker has one task:
 
 ## The final proof
 
-[config/proof.json](config/proof.json) declares it: the commands, the speech by hash, how the faults are placed, the limits by hash, and what counts as a pass. It was written before anybody saw a result of the proof speakers.
+The proof speakers can prove something only once, so there is one command for them, without options: `uv run harness proof`. It makes the 128 recordings and gives the verdict. [config/proof.json](config/proof.json) declares what it does: the plan, the speech and the limits by hash, how the faults are placed, and what counts as a pass. That was written before anybody saw a result.
 
-The limits are not frozen yet, so `limits_sha256` is empty and the proof cannot be run.
+**The limits are not frozen yet**, so `limits_sha256` is empty and the command refuses.
 
-They can prove something only once. Until `used` is filled in, every command refuses them, except with `--final-proof`, and then speech and limits must have the declared hashes. After that they are a fixed regression set: a detector that is changed because of them needs new speakers for its proof. VCTK has 5 speakers left.
+It starts only when no limit is listed under `not_final`, speech, limits and plan are the declared ones, the false alarms were counted with the present detector settings, and every file of the harness is committed. Before a verdict it checks that exactly the planned recordings, speakers, trials and gates are there.
+
+`attempts` in the same file is the log. The start is written there before the first recording, and the verdict before anything is shown. Commit the file after each of them.
+
+| What happens | Then |
+|---|---|
+| Pass or fail | Final. The command refuses from then on |
+| The machine spoilt too many recordings (exit code 2) | The attempt is closed with the reason, and the next one makes new recordings |
+| It was stopped, or something else is broken (exit code 2) | The attempt stays open. The next call goes on with the recordings that exist |
+
+Until there is a verdict, every other command refuses these speakers, also when a recording of them is given with another `--split`. After it they are a fixed regression set: a detector that is changed because of them needs new speakers for its proof. VCTK has 5 speakers left.
 
 ## Tests
 

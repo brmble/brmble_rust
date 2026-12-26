@@ -7,7 +7,9 @@ false_alarms   "false_alarms" speakers only, with the limits already fixed.
 Good by construction means: the test material through libopus without loss, with Mumble's encoder settings.
 """
 
+import hashlib
 import itertools
+import json
 import math
 import time
 
@@ -257,14 +259,22 @@ def good_audio(number, codec, lim):
     return {"codec": codec, "speakers": speakers, "events": events}
 
 
-def false_alarms(lim, workers=None, pieces=None):
-    """{codec: rates}. All speech of the "false_alarms" split once per codec, and no sentence twice.
+def settings_sha256(detectors):
+    """The detector settings that a count of false alarms belongs to. Those about several talkers are not used in it."""
+    used = {k: v for k, v in detectors.items() if not k.startswith("talker_")}
+    return hashlib.sha256(json.dumps(used, sort_keys=True).encode()).hexdigest()
 
-    The codecs carry the same speech, so their counts are never added up.
+
+def false_alarms(lim, workers=None, pieces=None):
+    """The rates per codec, and the settings they belong to.
+
+    All speech of the "false_alarms" split goes once through each codec, and no sentence comes twice. The codecs carry
+    the same speech, so their counts are never added up.
     """
     count = len(material.pieces("false_alarms")[:pieces])
     rows = run_all(good_audio, [(n, c, lim) for n in range(count) for c in trials.OFFLINE], workers, "false alarms")
-    return {c: rates([r for r in rows if r["codec"] == c]) for c in trials.OFFLINE}
+    codecs = {c: rates([r for r in rows if r["codec"] == c]) for c in trials.OFFLINE}
+    return {"settings_sha256": settings_sha256(lim), "codecs": codecs}
 
 
 def rates(rows):

@@ -5,6 +5,7 @@ speakers of the "proof" split are used nowhere else. Each gives two pieces of sp
 """
 
 import time
+from collections import Counter
 
 import numpy as np
 
@@ -212,7 +213,7 @@ def _drop_gate(gate, scores, metric, fault):
 
 
 def gates(results, clean, drops, with_rig, repro=lambda *a: ""):
-    table, frozen, out = tabulate(results), limits()["false_alarms"], []
+    table, frozen, out = tabulate(results), limits()["false_alarms"]["codecs"], []
     for name, sort, profile, what in expected(with_rig):
         gate = {"id": name, "profile": profile, "evidence": [], "repro": []}
         if sort == "fault":
@@ -251,12 +252,16 @@ def clipping_ladder(results):
     return out
 
 
-def run(recordings=(), split="proof", speakers=None, workers=None):
-    """All gates. `recordings` are (folder, run.json) pairs; without them only the offline gates apply."""
-    start = time.time()
-    versions = {"models": metrics.check_models(), "libopus": opus.version()}
+def versions():
+    """The models and the codec. Raises when they are not the pinned ones."""
     if opus.version() != opus.EXPECTED_VERSION:
         raise RuntimeError(f"{opus.version()} instead of {opus.EXPECTED_VERSION}")
+    return {"models": metrics.check_models(), "libopus": opus.version()}
+
+
+def run(recordings, split, speakers=None, workers=None):
+    """All gates. `recordings` are (folder, run.json) pairs; without them only the offline gates apply."""
+    start, used = time.time(), versions()
     names = list(faults.FAULTS)
     # Few faults per job keeps all processors busy until the end. The clean counts come with the first.
     parts = [names[i::4] for i in range(4)]
@@ -279,8 +284,8 @@ def run(recordings=(), split="proof", speakers=None, workers=None):
     folder = recordings[0][0].parents[1] if recordings else None
 
     def repro(profile, fault, key):
-        where = f" --recordings {folder.as_posix()}" if profile.startswith("rig-") and folder else ""
-        return f"uv run harness trial {fault} {'/'.join(map(str, key))} --split {split}{where}"
+        where = f"--recordings {folder.as_posix()}" if profile.startswith("rig-") else f"--split {split}"
+        return f"uv run harness trial {fault} {'/'.join(map(str, key))} {where}"
 
     judged = gates(results, clean, drops, bool(recordings), repro)
     return {
@@ -289,7 +294,7 @@ def run(recordings=(), split="proof", speakers=None, workers=None):
         "split": split,
         "speakers": len(who),
         "seconds": round(time.time() - start, 1),
-        "versions": versions,
+        "versions": used,
         "recordings": [f.parent.name for f, _ in recordings],
         "gates": judged,
         "faults": [{"profile": p, "fault": f, **t} for (p, f), t in tabulate(results).items()],
@@ -297,6 +302,7 @@ def run(recordings=(), split="proof", speakers=None, workers=None):
         "clean": clean_table(clean),
         "clipping_ladder": {"samples": CUT, "found_of": clipping_ladder(results)},
         "perceptual": _metric_table(drops),
+        "scored": dict(Counter(d["profile"] for d in drops)),
     }
 
 

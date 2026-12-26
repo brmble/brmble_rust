@@ -1,4 +1,4 @@
-"""harness: fetch, selftest, record, report, analyse, trial, calibrate, false-alarms.
+"""harness: fetch, selftest, proof, record, report, analyse, trial, calibrate, false-alarms.
 
 Exit codes: 0 pass, 1 a gate failed, 2 the harness itself is broken or its input is invalid.
 After a 2 there is no verdict about the audio at all.
@@ -28,22 +28,45 @@ def fetch(args):
     return PASS
 
 
+def _recordings(args, split, **kw):
+    """Checked recordings. Whether they may be used follows from each run.json, not from the command line."""
+    from . import proof, rig
+
+    for _, r in rig.find_runs(args.recordings):
+        proof.allow(r["split"], {c["speaker"] for c in r.get("material", {}).get("clips", [])})
+    return rig.session(args.recordings, split, args.workers, **kw)
+
+
 def selftest(args):
     from . import corpus, proof, report, rig, trials
     from . import selftest as test
 
-    proof.allow(args.split, args.final_proof)
+    proof.allow(args.split)
     corpus.verify()
     out = Path(args.out) if args.out else _stamp("selftest")
     found = []
     if args.recordings:
-        found, _ = rig.session(args.recordings, args.split, args.workers)
+        found, _ = _recordings(args, args.split)
     elif not args.offline:
         plans = [rig.speaker_plan(v, args.split) for v in trials.VARIANTS]
         rig.record_plan(out / "recordings", rig.interleave(*plans), parallel=args.parallel)
         found, _ = rig.session(out / "recordings", args.split, args.workers)
     r = report.rounded(test.run(found, args.split, args.speakers, args.workers))
-    r |= {"limits_sha256": proof.limits_sha256(), "commit": _commit()}
+    r |= {"limits_sha256": proof.limits_sha256(), "commit": proof.commit()}
+    return _judged(r, out)
+
+
+def the_proof(args):
+    """No options: config/proof.json says what happens. The verdict is in there before it is shown here."""
+    from . import proof, report
+
+    r, out = proof.run()
+    return _judged(report.rounded(r), out)
+
+
+def _judged(r, out):
+    from . import report
+
     report.write(out, r, report.selftest_md(r))
     for g in r["gates"]:
         if not g["pass"]:
@@ -52,20 +75,10 @@ def selftest(args):
     return PASS if r["status"] == "pass" else FAILED
 
 
-def _commit():
-    """The code that made a report. "-dirty" when files differ from that commit."""
-    import subprocess
-
-    r = subprocess.run(
-        ["git", "describe", "--always", "--abbrev=40", "--dirty"], cwd=ROOT, capture_output=True, text=True
-    )
-    return r.stdout.strip() or None
-
-
 def record(args):
     from . import corpus, proof, rig
 
-    proof.allow(args.split, args.final_proof)
+    proof.allow(args.split)
     corpus.verify()
     env = dict(e.partition("=")[::2] for e in args.env)
     if args.per_speaker:
@@ -79,10 +92,10 @@ def record(args):
 
 
 def baseline(args):
-    from . import baseline, proof, report, rig
+    from . import baseline, proof, report
 
     proof.allow(args.split)
-    found, shares = rig.session(args.recordings, args.split, args.workers, any_network=True)
+    found, shares = _recordings(args, args.split, any_network=True)
     r = report.rounded(baseline.report(found, args.workers))
     r["sessions"] = shares
     out = report.write(args.out or _stamp("baseline"), r, report.baseline_md(r))
@@ -118,18 +131,19 @@ def trial(args):
     from .analysis import analyse as run
     from .config import limits
 
-    proof.allow(args.split)
     lim = limits()
     name, *rest = args.key.split("/")
     if name in trials.OFFLINE:
+        proof.allow(args.split)
         speaker, piece = rest[0], int(rest[1])
         case, kind, key = trials.offline_case(args.split, speaker, piece, name), name, (name, speaker, piece)
     else:
-        runs = {f.parent.name: (f, r) for f, r in rig.find_runs(args.recordings)}
+        if not args.recordings:
+            raise ValueError(f"{name} is not a codec, so --recordings must say where it is")
+        runs = {f.parent.name: (f, r) for f, r in _recordings(args, None)[0]}
         if name not in runs:
             raise rig.RigError(f"no valid recording {name} in {args.recordings}")
         folder, r = runs[name]
-        rig.check_recording(folder, r)
         key = (name, int(rest[0]))
         case, kind = trials.rig_case(folder, r, key[1]), f"rig-{r['variant']}"
     clean = run(case.ref, case.deg, lim["detectors"])[1]
@@ -157,7 +171,7 @@ def calibrate(args):
     from . import config, corpus, rig, trials
 
     corpus.verify()
-    found, _ = rig.session(args.recordings, "calibration", args.workers)
+    found, _ = _recordings(args, "calibration")
     if {r["variant"] for _, r in found} != set(trials.VARIANTS):
         raise rig.RigError(f"calibration needs recordings of {trials.VARIANTS}")
     new = json.loads(config.PATH.read_text()) | cal.calibrate(found, args.workers)
@@ -173,7 +187,7 @@ def false_alarms(args):
     corpus.verify(false_alarms=True)
     new = json.loads(config.PATH.read_text())
     new["false_alarms"] = cal.false_alarms(new["detectors"], args.workers)
-    print(json.dumps({c: v["kinds"] for c, v in new["false_alarms"].items()}, indent=1))
+    print(json.dumps({c: v["kinds"] for c, v in new["false_alarms"]["codecs"].items()}, indent=1))
     return _write_limits(args, new)
 
 
@@ -209,9 +223,11 @@ def parser():
     how.add_argument("--recordings", help="use recordings that exist already, one per speaker and variant")
     s.add_argument("--split", choices=("calibration", "proof"), default="proof", help="calibration while developing")
     s.add_argument("--speakers", type=int, help="use fewer. That is quicker, but too little to pass")
-    s.add_argument("--final-proof", action="store_true", help="the one run that config/proof.json declares")
     s.add_argument("--parallel", type=int, default=4, help="recordings at the same time")
     s.add_argument("--out")
+
+    s = sub.add_parser("proof", help="the one self-test on unused speakers, as config/proof.json declares it")
+    s.set_defaults(run=the_proof)
 
     s = add("record", record, "record official Mumble in the rig, in real time")
     s.add_argument("--variant", nargs="+", default=["tuned"])
@@ -222,7 +238,6 @@ def parser():
     s.add_argument("--first-seed", type=int, default=0)
     s.add_argument("--seconds", type=int, default=60)
     s.add_argument("--parallel", type=int, default=1, help="recordings at the same time. Not for comparing delay")
-    s.add_argument("--final-proof", action="store_true", help="for the one run that config/proof.json declares")
     s.add_argument("--netem", help="tc netem arguments, applied per hop")
     s.add_argument("--env", nargs="*", default=[], metavar="NAME=VALUE", help="passed to rig/run.sh: the proxy hook")
     s.add_argument("--out")
@@ -239,8 +254,8 @@ def parser():
     s = add("trial", trial, "repeat one case of the self-test and keep its audio")
     s.add_argument("fault")
     s.add_argument("key", help="codec/speaker/piece, or recording/part")
-    s.add_argument("--split", default="proof")
-    s.add_argument("--recordings", default="out/proof")
+    s.add_argument("--split", default="calibration", help="of the speaker, for a codec")
+    s.add_argument("--recordings", help="where the recording is, for one of the rig")
     s.add_argument("--out")
 
     s = add("calibrate", calibrate, "make new detector limits from calibration speakers")
