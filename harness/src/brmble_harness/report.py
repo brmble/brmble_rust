@@ -108,7 +108,7 @@ def baseline_md(r):
                     v,
                     m,
                     y["n"],
-                    y["groups"],
+                    ", ".join(f"{n} {k}{'s' * (n != 1)}" for k, n in y["levels"].items()),
                     y["mean"],
                     f"{y['low']} to {y['high']}",
                     y["sd"],
@@ -116,7 +116,9 @@ def baseline_md(r):
                     y.get("pairs_needed", ""),
                 )
             )
-    head = "Variant|Measure|Pairs|Groups|Mean difference|95% interval|sd|Within 0.10 both ways|Pairs needed".split("|")
+    head = "Variant|Measure|Pairs|Drawn by|Mean difference|95% interval|sd|Within 0.10 both ways|Pairs needed".split(
+        "|"
+    )
     parts += [
         "## Same speech, two runs",
         _table(head, rows),

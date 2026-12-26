@@ -25,14 +25,33 @@ def test_sample_size_matches_the_specification(sd, pairs):
     assert stats.pairs_needed(sd) == pairs
 
 
+def width(r):
+    return r["high"] - r["low"]
+
+
 def test_interval_draws_whole_groups():
     rng = np.random.default_rng(0)
     offsets = np.repeat(rng.normal(0, 1, 8), 50)
-    by_group = stats.paired_interval(offsets, np.repeat(np.arange(8), 50))
-    by_clip = stats.paired_interval(offsets, np.arange(400))
-    assert by_group["high"] - by_group["low"] > 3 * (by_clip["high"] - by_clip["low"])
+    by_group = stats.paired_interval(offsets, {"run": np.repeat(np.arange(8), 50)})
+    by_clip = stats.paired_interval(offsets, {"run": np.arange(400)})
+    assert width(by_group) > 3 * width(by_clip)
     with pytest.raises(ValueError):
-        stats.paired_interval([1, 2], [0, 0])
+        stats.paired_interval([1, 2], {"run": [0, 0]})
+
+
+def test_interval_counts_speakers_that_come_back_in_every_run():
+    """docs/research/03, 7.1: resample by speaker, trace and run together. Here only the speaker matters."""
+    rng = np.random.default_rng(1)
+    effect = rng.normal(0, 1, 6)
+    speaker, run = np.tile(np.arange(6), 40), np.repeat(np.arange(40), 6)
+    noise = rng.normal(0, 0.05, 240)
+    both = stats.paired_interval(effect[speaker] + noise, {"speaker": speaker, "run": run})
+    # With 6 speakers the mean is known to about sd / sqrt(6) on both sides, however many runs there are.
+    assert width(both) > 2 * effect.std() / 6**0.5
+    assert width(both) > 5 * width(stats.paired_interval(effect[speaker] + noise, {"run": run}))
+    # In the other direction too: many speakers do not hide that there were few runs.
+    few = stats.paired_interval(effect[run % 6] + noise, {"speaker": np.arange(240), "run": run % 6})
+    assert width(few) > 2 * effect.std() / 6**0.5
 
 
 def test_reference_settings_are_frozen():
@@ -174,7 +193,14 @@ def analysed(name, seed, repeat, delay):
         "seconds_judged": 60,
         "delay_ms": {"speech": speech, "chirps": None, "chirps_unclear": 0, "chirps_sent": 0},
         "counts": {"gap": 0 if delay else 1, "discontinuity": 0, "delay_jump": 0},
-        "clips": [{"clip": 0, "found": bool(delay), "visqol": 4.0 if delay else 1.0, "plcmos": 4.0 if delay else 1.0}],
+        "clips": [
+            {
+                "clip": 0,
+                "speaker": f"p{seed}",
+                "found": bool(delay),
+                **dict.fromkeys(("visqol", "plcmos"), 4.0 if delay else 1.0),
+            }
+        ],
         "events": [],
         "buffers": [],
     }
@@ -189,6 +215,44 @@ def test_a_run_without_output_stays_visible():
     assert v["counts"]["gap"] == 1
     with pytest.raises(rig.RigError):
         baseline.by_variant([analysed("silent", 1, 2, None)])
+
+
+def test_pairs_with_a_silent_run_stay_in_the_event_comparison():
+    """Silence has no delay to compare, but its missing speech is exactly what must be compared."""
+    runs = [analysed(f"{s}{r}", s, r, 60.0 + s) for s in range(3) for r in (1, 2)]
+    runs[1] = analysed("silent", 0, 2, None) | {"events_per_minute": 12.0}
+    pairs = baseline.against_itself(runs)
+    assert pairs["delay_ms"]["n"] == 2
+    assert pairs["events_per_minute"]["n"] == 3
+    assert pairs["events_per_minute"]["mean"] == pytest.approx(-4.0)
+    assert pairs["visqol"]["n"] == 3 and pairs["visqol"]["mean"] == pytest.approx(1.0)
+
+
+def test_scores_of_repeated_runs_are_drawn_by_speaker_and_run():
+    """Two speakers in every one of ten inputs: that is two speakers, not twenty independent clips."""
+    runs = [analysed(f"{s}{r}", s, r, 60.0) for s in range(10) for r in (1, 2)]
+    for r in runs:
+        r["clips"] = [
+            {
+                "clip": i,
+                "speaker": f"p{i}",
+                "found": True,
+                "visqol": 4 + (0.3 - 0.6 * i) * (r["repeat"] == 1),
+                "plcmos": 4,
+            }
+            for i in (0, 1)
+        ]
+    v = baseline.against_itself(runs)["visqol"]
+    assert (v["mean"], v["low"], v["high"]) == pytest.approx((0.0, -0.3, 0.3), abs=0.01)
+    assert not v["not_worse"]
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_clip_without_recognisable_speech_gets_the_lowest_score(found):
+    """PLCMOS hears clean speech when it is the wrong speech."""
+    row = baseline.clip_row(3, {"speaker": "p1"}, found, {"visqol": 3.1, "plcmos": 4.4})
+    assert (row["visqol"], row["plcmos"]) == ((3.1, 4.4) if found else (1.0, 1.0))
+    assert row["raw"] == {"visqol": 3.1, "plcmos": 4.4}
 
 
 def test_gates_can_fail():
