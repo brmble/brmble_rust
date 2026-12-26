@@ -3,9 +3,9 @@
 Microphone and loudspeaker for the engine: one interface, a backend for each platform, and an imagined computer for
 tests. Part of milestone 4 in [docs/PLAN.md](../../docs/PLAN.md).
 
-**Status: the Windows backend has run on one PC, with one USB playback device and one USB microphone.** One part has
-not: calling the playout thread later with a timer, see below. Everything above the backend is tested on the imagined
-computer. Numbers below are marked *read* (documentation or source), *inferred* (follows from the design) or
+**Status: the Windows backend has run on one PC, with one USB playback device and one USB microphone.** How much delay
+playback has there after a normal start is still open, see [below](#where-the-delay-is). Everything above the backend is
+tested on the imagined computer. Numbers below are marked *read* (documentation or source), *inferred* (follows from the design) or
 *measured*.
 
 | Platform | Backend |
@@ -64,30 +64,43 @@ only 10 ms. All *inferred* from the design unless marked.
 | Converter, only if the device is not at 48 kHz | 0.7 ms at 44.1 and 96 kHz (*measured* on the filter alone) | same | same | Speex, not compared |
 | Playback ring | 0, it only passes the sound on | 0 | 0 | 0, it decodes in the audio thread (*read*) |
 | Buffer of the device | one period: 7 ms (*measured*), 5 ms with the timer | 10 ms, 5 ms with the timer | two periods: 6 ms | full buffer, 1056 frames = 22 ms (*measured* in PR #6) |
-| Windows engine and driver | 7 or 8 ms (*measured*) | 10 or 11 ms | 3 or 4 ms | that of a period of 10 ms |
+| Windows engine and driver | 7 or 8 ms, and once 15 ms (*measured*) | 10 or 11 ms | 3 or 4 ms | that of a period of 10 ms |
 
 **From written until heard** is `PlaybackWriter::heard_at()` minus the present time. It is the sum of the last three
 rows: what waits in the ring, what waits in the buffer of the device, and what `IAudioClock` says that Windows and the
 driver still hold. It ends at the position that the driver reports. What the device does after that is **not** in it:
 the USB transfer, the filter of its converter and the amplifier. Medians on the USB device, with an engine that is busy
-for 1 ms each round (*measured*, 2026-12-26). No shortage was counted, but the counter of those versions only saw 3.5 ms
-of silence or more:
+for 1 ms each round (*measured*, 2026-12-26):
 
-| Version | Quiet PC, 20 s | 20 busy threads on 16 processors, 40 s |
-|---|---|---|
-| With a round of 7 ms in the ring, before | 21.95 ms | 21.83 ms |
-| Sound straight into the buffer of the device | 13.94 ms | 13.77 ms |
-| The same, and the playout thread called 2 ms later | *not measured*, about 12 ms expected | *not measured* |
+| Version | Run | Period of the engine before the start | From written until heard |
+|---|---|---|---|
+| With a round of 7 ms in the ring, before | quiet, 20 s | 480 | 21.95 ms |
+| | load, 40 s | 480 | 21.83 ms |
+| Sound straight into the buffer of the device | quiet, 20 s | **336** | 13.94 ms |
+| | load, 40 s | **336** | 13.77 ms |
+| The same, and the playout thread called 2 ms later: now | quiet, 60 s | 480 | 20.18 ms |
+| | load, 62 s | **336** | 12.13 ms |
 
-About 1 ms of the first difference is chance. The driver counts in USB frames of 1 ms, so the last row of the first
-table is 7 or 8 ms, and that can differ between two starts. Once it changed 1.8 s after a start, when the driver took a
-round in 6 ms instead of 7 (*measured*). No sound was lost.
+**These runs do not say what the change gains.** The versions began in different states. When no program asks for less,
+the engine works with 480 frames. Our start changes that to 336, and it goes back some seconds after our end. So a user
+normally starts from 480, and the runs from 336 followed right after another run.
+
+- *Measured*, in recordings without our ring or threads: Windows held 14.97 ms at each call after two starts from 480,
+  and 13.95 ms after seven from 336. So the state at the start costs 1.0 ms, and that stays.
+- *Measured*: the run with 20.18 ms has 7.0 ms more than that explains, exactly one round. It is not in our buffers: each
+  of its 8,564 calls gave one whole round to an empty buffer. By its position Windows holds one round more.
+- *Not known*: whether one start in several does this with any version, or only the present one, and whether that sound is
+  really heard later or the position is off by a round.
+- A guess: the engine holds two rounds of 10 ms before the change, and that becomes two or three of 7 ms.
+
+In the last two runs not one frame was missing. The counter of the versions before that only saw 3.5 ms of silence or
+more, and saw none.
 
 **Both threads share one deadline.** The device takes a round, the audio thread calls the playout thread, that one
-renders, and the audio thread puts the sound in the buffer of the device. In the runs above it took 1.2 ms at most from
-the call until the audio thread ran again, of which 1 ms was the engine (*measured*, with and without load). Filling
-the buffer and giving it back came after that and was *not measured*. `Stats::slowest` includes it now, and
-`Stats::tight` says how often more than half of the time was gone. A shortage only comes if it takes a whole period.
+renders, and the audio thread puts the sound in the buffer of the device. In the last two runs above
+it took 1.3 ms at most on the quiet PC and 1.4 ms under load, from the call until the device had the buffer. Of that,
+1 ms was the engine (*measured*). `Stats::slowest` tells it, and `Stats::tight` how often more than half of the time was
+gone. A shortage only comes if it takes a whole period.
 Less than a whole period in the buffer is not possible, because the device takes a whole one. A part of a period more
 would be delay without any use.
 

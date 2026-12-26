@@ -459,6 +459,60 @@ fn any_size_of_callback_works() {
     }
 }
 
+/// The playout thread can begin at any moment: before the device starts, or many rounds later. Until
+/// then the device plays silence. None of that may stay behind as delay, and `heard_at` has to be
+/// right.
+#[test]
+fn no_start_leaves_delay_behind() {
+    for shortest in [144, 336, 480] {
+        let mut found = Vec::new();
+        for start in 0..120u64 {
+            let fake = Fake::new(start);
+            let mut spec = Spec {
+                jitter: Duration::from_micros(50),
+                ..Spec::default()
+            };
+            spec.periods.shortest = shortest;
+            let device = speaker(&fake, spec);
+            // Another program had a longer period until now, or had not.
+            fake.fix_period(&device, (start % 2 == 0).then_some(480));
+            let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+            rig.engine_due = Some(Duration::from_micros(start * 250));
+            rig.run_for(Duration::from_micros(start * 170));
+            fake.fix_period(&device, None);
+            rig.run_for(secs(1));
+            let level = rig.writer().level();
+            let Engine::Writer {
+                promises, delays, ..
+            } = &rig.engine
+            else {
+                unreachable!()
+            };
+            // Old enough to be heard by now, also if more waits after a shortage.
+            let (promise, last) = (promises[promises.len() - 60], delays[delays.len() - 60]);
+            if rig.stream.stats().is_clean() {
+                found.push((level, last));
+            }
+            // The last one, if the driver opened the device again.
+            let played = rig.finish(&device).pop().unwrap();
+            let heard = played.samples.iter().position(|s| *s == code(promise.0));
+            let off = played.time(heard.unwrap()).as_secs_f64() - promise.1.as_secs_f64();
+            assert!(off.abs() < 0.000_1, "{shortest} {start}: {off}");
+        }
+        assert!(found.len() > 30, "{}", found.len());
+        let least = found.iter().map(|f| f.1).min().unwrap();
+        let most = found.iter().map(|f| f.1).max().unwrap();
+        println!(
+            "{shortest}: {} clean starts, {least:?} to {most:?}",
+            found.len()
+        );
+        assert!(
+            most - least < Duration::from_micros(300),
+            "{least:?} {most:?}"
+        );
+    }
+}
+
 /// Both threads together have 5 ms, however long a round is.
 #[test]
 fn both_threads_share_the_time_of_one_round() {
