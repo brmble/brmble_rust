@@ -203,7 +203,8 @@ impl Client {
         self.command(Command::Connect);
     }
 
-    /// Ends the connection and any plan to reconnect.
+    /// Ends the connection and any plan to reconnect. Voice that the encoder sent before still goes
+    /// out over UDP; in the tunnel it can get lost.
     pub fn disconnect(&self) {
         self.command(Command::Disconnect);
     }

@@ -262,8 +262,15 @@ impl State {
             let command = match self.network.commands.try_recv() {
                 Ok(command) => command,
                 Err(TryRecvError::Empty) => return Ok(()),
-                Err(TryRecvError::Disconnected) => return Err(ClientGone),
+                Err(TryRecvError::Disconnected) => {
+                    self.send_voice();
+                    return Err(ClientGone);
+                }
             };
+            if matches!(command, Command::Disconnect) {
+                // The encoder can have sent the end of an utterance since this round began.
+                self.send_voice();
+            }
             let now = self.now();
             match command {
                 Command::Connect => self.session.connect(now),
@@ -538,6 +545,28 @@ mod tests {
             _ => None,
         })
         .collect()
+    }
+
+    /// The user stops talking and leaves, just after this round sent the voice that was there.
+    #[test]
+    fn voice_from_before_the_end_still_leaves() {
+        for stop in [false, true] {
+            let fake = FakeServer::start("").unwrap();
+            let mut anna = ByHand::online(&fake);
+            // The server must not see the end of the connection before the datagram.
+            fake.delay_tcp(Duration::from_millis(200));
+            anna.say(1);
+            if stop {
+                drop(anna.commands);
+            } else {
+                anna.commands.send(Command::Disconnect).unwrap();
+            }
+            assert_eq!(anna.state.obey_commands().is_err(), stop);
+            let now = anna.state.now();
+            anna.state.session.disconnect(now);
+            anna.state.handle_outputs(None);
+            wait_until(|| heard(&fake) == [1]);
+        }
     }
 
     /// The calls of the user, seen from here: the gate first, and the command some time later.

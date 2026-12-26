@@ -190,7 +190,7 @@ impl FakeServer {
         self.shared.lock().udp_blocked = blocked;
     }
 
-    /// Handles what comes over TCP this much later. The real server handles UDP on another thread, so
+    /// Handles what comes over TCP this much later, also the end of a connection. The real server handles UDP on another thread, so
     /// the order between the two is not certain there either.
     pub fn delay_tcp(&self, delay: Duration) {
         self.shared.lock().tcp_delay = delay;
@@ -352,10 +352,10 @@ async fn serve(stream: TcpStream, address: SocketAddr, shared: Arc<Shared>) {
     loop {
         tokio::select! {
             received = stream.read(&mut buffer) => {
-                let Ok(length @ 1..) = received else { break };
-                input.extend_from_slice(&buffer[..length]);
                 let delay = shared.lock().tcp_delay;
                 tokio::time::sleep(delay).await;
+                let Ok(length @ 1..) = received else { break };
+                input.extend_from_slice(&buffer[..length]);
                 while let Some((kind, content)) = next_frame(&mut input) {
                     on_frame(&shared, &mut session, address.ip(), &to_client, kind, &content);
                 }

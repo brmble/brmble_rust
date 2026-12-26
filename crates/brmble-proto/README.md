@@ -65,6 +65,7 @@ What needs sockets is tested in `brmble-client`, in `tests/fake_server.rs` again
 | 8 Datagrams from other addresses | `item_08_datagrams_from_other_addresses_are_ignored` | |
 | 9 No voice of a muted or deaf user after a reconnect | `item_09_muted_user_stays_silent_after_a_reconnect`, `item_09_deaf_user_stays_silent_after_a_reconnect` | `muted_user_stays_silent_after_a_reconnect`, `deaf_user_stays_silent_after_a_reconnect` |
 | 9 No voice once muting returned | `item_09_nothing_leaves_once_muting_returned`; next to the code: `muting_counts_before_the_command_is_read`, `voice_that_waits_when_the_user_mutes_is_not_written` | |
+| 10 The last packet before leaving | next to the code: `voice_from_before_the_end_still_leaves` | |
 | 11 Bandwidth limit | | `a_login_elsewhere_ends_the_first_session` |
 | 14, 15 Last message before the connection closes | `item_14_a_kick_right_before_the_end_is_seen` | `a_login_elsewhere_ends_the_first_session` |
 | 16 Network loss | `item_16_reconnects_after_the_network_was_gone` | `reconnects_after_the_network_was_gone` |
