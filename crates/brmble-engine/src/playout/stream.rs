@@ -1,0 +1,761 @@
+//! One talker: from packets in any order to a steady stream of samples.
+//!
+//! Two scales of time meet here. A *position* counts the samples of the talker, from the numbers in
+//! the packets. The *clock* counts the samples that were played. Playback keeps some offset between
+//! them, and changing the delay means changing that offset.
+
+use super::delay::Arrivals;
+use super::store::{Ends, Span, Store};
+use super::{Budget, Counters, Event, Playhead, PlayoutConfig, Received, Source, Stop};
+use crate::codec::{Concealment, Decoder, Error, FRAME_SAMPLES, MAX_PACKET_SAMPLES, Packet};
+use crate::dsp::{Fifo, HALF, Kernel, MAX_PERIOD, MIN_PERIOD, rise};
+use crate::{Time, samples};
+
+const FRAME: i64 = FRAME_SAMPLES as i64;
+const SECOND: i64 = 48_000;
+
+/// Fades at the start and the end of speech, and where audio does not continue by itself: 5 ms.
+const FADE: usize = 240;
+
+/// A packet further ahead of playback than this, or further behind, starts a new numbering.
+const AHEAD: i64 = 650 * 48;
+const BEHIND: i64 = SECOND;
+
+/// The fastest and slowest playback: 0.4%, or 7 cents of pitch.
+const SPEED: f64 = 0.004;
+/// The speed corrects a delay that is wrong by at least this much. After a second 37% is left.
+/// Playback aims this far on the safe side, because one sample too little makes a packet late.
+const CLOSE: i64 = 12;
+/// More delay than this too much is corrected by taking out pitch periods: 15 ms.
+const FAR: i64 = 720;
+/// Where that stops again, and where too little delay is corrected by repeating them: 5 ms.
+const NEAR: i64 = 240;
+/// Time between two of those corrections, and how long to look for a good place.
+const REST: i64 = 1440;
+const PATIENCE: i64 = 4800;
+/// Packets that came too late in this time ask for a quick correction.
+const RECENT: i64 = SECOND / 2;
+
+/// What a stream needs from outside during one round.
+pub(super) struct Round<'a> {
+    pub config: &'a PlayoutConfig,
+    pub kernel: &'a Kernel,
+    /// Samples played before this part of the round.
+    pub clock: i64,
+    pub counters: &'a mut Counters,
+    pub events: &'a mut dyn FnMut(Event),
+    pub scratch: &'a mut [f32; MAX_PACKET_SAMPLES],
+    /// What is left for deep concealment in this round.
+    pub budget: &'a mut Budget,
+    /// A talker wanted deep concealment and there was nothing left.
+    pub refused: bool,
+}
+
+/// A frame of deep concealment. The first one after other audio takes much longer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Deep {
+    Start,
+    Next,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    /// Nothing to play. Speech may start with the next packet.
+    Idle,
+    Playing,
+    /// The last audio is in the queue and silence follows.
+    Ending(Stop),
+}
+
+pub(super) struct Stream {
+    pub talker: Option<u32>,
+    /// The talker left, so this place becomes free once the audio has faded.
+    pub leaving: bool,
+    /// Clock at the last packet that was accepted.
+    pub heard: i64,
+    /// Power of the recent audio, to conceal the loudest talkers best.
+    pub loudness: f32,
+    /// Somebody hears this talker, so good concealment is of use.
+    pub may_be_deep: bool,
+    /// Samples that [`stop`](Self::stop) took back, to be told in the next round.
+    taken_back: usize,
+    /// Deep concealment that this part of the round has paid already.
+    pub reserved: Option<Deep>,
+    state: State,
+    decoder: Decoder,
+    store: Store,
+    arrivals: Arrivals,
+    fifo: Fifo,
+
+    /// Sequence number at position 0, if there was a packet yet.
+    base: Option<u64>,
+    /// A number that did not fit, with the clock at that moment. A second one that fits to it wins.
+    stray: Option<(u64, i64)>,
+    /// Position of the next sample to decode.
+    decode_at: i64,
+    /// Position of the next sample that is needed, minus the clock. Kept while idle.
+    offset: i64,
+    /// An end up to here has passed or comes too late: speech from after it was played.
+    passed: i64,
+    /// Where speech ends, from the packets that say so.
+    ends: Ends,
+    /// The encoder of the talker starts afresh with the next speech.
+    fresh: bool,
+
+    /// Samples of concealment since the last real audio.
+    concealed: i64,
+    deep_running: bool,
+    fade_in: bool,
+    /// What would have played without a sudden change, to fade away from.
+    old: [f32; FADE],
+    old_count: Option<usize>,
+
+    speed: f64,
+    rest: i64,
+    wanting: i64,
+    cutting: bool,
+    late_at: i64,
+    /// Recent share of audio that did not arrive.
+    loss: f32,
+    /// Samples of the previous audio that packets carry a copy of.
+    fec: i64,
+}
+
+/// What happened to a packet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arrived {
+    /// It waits for its turn.
+    Stored,
+    /// Its turn has passed, completely or in part.
+    Late,
+    /// It came before.
+    Duplicate,
+    /// Its number makes no sense with those before it. If the next one agrees, playback moves there.
+    Stray,
+    /// No valid Opus, or too long.
+    Invalid,
+    /// Every place is taken by somebody who is talking.
+    NoRoom,
+}
+
+impl Stream {
+    pub fn new(config: &PlayoutConfig) -> Result<Self, Error> {
+        let longest_wait = samples(config.delay.max) as usize;
+        Ok(Self {
+            talker: None,
+            leaving: false,
+            heard: 0,
+            loudness: 0.0,
+            may_be_deep: false,
+            taken_back: 0,
+            reserved: None,
+            state: State::Idle,
+            decoder: Decoder::new()?,
+            store: Store::new(),
+            arrivals: Arrivals::new(),
+            fifo: Fifo::new(longest_wait + 2 * MAX_PACKET_SAMPLES),
+            base: None,
+            stray: None,
+            decode_at: 0,
+            offset: 0,
+            passed: i64::MIN,
+            ends: Ends::new(),
+            fresh: true,
+            concealed: 0,
+            deep_running: false,
+            fade_in: false,
+            old: [0.0; FADE],
+            old_count: None,
+            speed: 1.0,
+            rest: 0,
+            wanting: 0,
+            cutting: false,
+            late_at: -RECENT,
+            loss: 0.0,
+            fec: 0,
+        })
+    }
+
+    /// Gives this place to a talker, or to nobody.
+    pub fn assign(&mut self, talker: Option<u32>, spread: i64, clock: i64) {
+        self.talker = talker;
+        self.leaving = false;
+        self.heard = clock;
+        self.loudness = 0.0;
+        self.state = State::Idle;
+        self.base = None;
+        self.stray = None;
+        self.store.clear();
+        self.arrivals.restart();
+        self.arrivals.set_spread(spread);
+        self.fifo.restart();
+        self.passed = i64::MIN;
+        self.ends.clear();
+        self.fresh = true;
+        self.loss = 0.0;
+        self.fec = 0;
+        self.late_at = clock - RECENT;
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.state == State::Idle
+    }
+
+    /// How much the arrival times of this talker vary, to start others with.
+    pub fn spread(&self) -> i64 {
+        self.arrivals.spread()
+    }
+
+    /// Position of the next sample that is needed. Audio that comes later than that is late.
+    fn needed(&self) -> i64 {
+        self.decode_at - self.fifo.ahead() as i64
+    }
+
+    /// What is playing right now, or nothing in silence.
+    pub fn playhead(&self) -> Option<Playhead> {
+        // After a jump the numbers of what still fades out are gone.
+        let silent = matches!(self.state, State::Idle | State::Ending(Stop::Jump));
+        let base = self.base.filter(|_| !silent)?;
+        let position = self.needed() - HALF as i64;
+        Some(Playhead {
+            sequence: base.wrapping_add_signed(position.div_euclid(FRAME)),
+            samples: position.rem_euclid(FRAME) as usize,
+        })
+    }
+
+    /// Takes a packet whose Opus data has been checked. `length` is 0 for a packet without sound.
+    pub fn insert(&mut self, packet: &Received, length: i64, clock: i64) -> Arrived {
+        let place = self.base.and_then(|base| self.place(base, packet, clock));
+        let fits = |start: &i64| {
+            let span = Span {
+                start: *start,
+                length,
+            };
+            !self.store.is_reused(span, packet.opus)
+        };
+        let start = match place.filter(fits) {
+            Some(start) => start,
+            None => {
+                let busy = self.state != State::Idle && clock - self.heard < SECOND / 10;
+                if busy && !self.confirms_stray(packet.sequence, clock) {
+                    self.stray = Some((packet.sequence, clock));
+                    return Arrived::Stray;
+                }
+                self.renumber(packet.sequence, clock);
+                clock + self.offset
+            }
+        };
+        self.stray = None;
+        let span = Span { start, length };
+        if packet.last && span.end() > self.passed {
+            self.ends.add(span.end());
+        }
+        if length == 0 {
+            return Arrived::Stored;
+        }
+        if !self.store.first_time(span, packet.opus) {
+            return Arrived::Duplicate;
+        }
+        self.heard = clock;
+        self.arrivals.arrived(start, length, packet.arrival);
+        let settled = match self.state {
+            // Speech ended properly before this packet came.
+            State::Idle if self.fresh => self.decode_at,
+            // Speech was given up. The packet may still be of use, `begin` decides.
+            State::Idle => i64::MIN,
+            _ => self.needed(),
+        };
+        let late = start < settled;
+        if late {
+            self.late_at = clock;
+        }
+        // A late packet stays for now: if all are late, playback goes back to them.
+        let useful = self.state != State::Idle || span.end() > settled;
+        if useful && self.store.insert(span, packet.opus) && !late {
+            Arrived::Stored
+        } else {
+            Arrived::Late
+        }
+    }
+
+    /// Position of a packet, if its number fits to those before it.
+    fn place(&self, base: u64, packet: &Received, clock: i64) -> Option<i64> {
+        let units = packet.sequence.wrapping_sub(base) as i64;
+        let start = units.checked_mul(FRAME)?;
+        let early = start.checked_sub(clock + self.offset)?;
+        (-BEHIND..AHEAD).contains(&early).then_some(start)
+    }
+
+    fn confirms_stray(&self, sequence: u64, clock: i64) -> bool {
+        let Some((stray, at)) = self.stray else {
+            return false;
+        };
+        let units = sequence.wrapping_sub(stray) as i64;
+        let distance = units.checked_mul(FRAME);
+        // As far from the first one as the time between them, give or take 200 ms.
+        let fits = |distance: i64| distance.saturating_sub(clock - at).unsigned_abs() < 9600;
+        units != 0 && distance.is_some_and(fits)
+    }
+
+    /// Starts to count positions from this packet, which is due now.
+    fn renumber(&mut self, sequence: u64, clock: i64) {
+        // Positions stay near the clock, so they never overflow, and packets start at whole frames.
+        let due = (clock + self.offset).div_euclid(FRAME);
+        self.base = Some(sequence.wrapping_sub(due as u64));
+        self.offset = due * FRAME - clock;
+        self.store.clear();
+        self.arrivals.restart();
+        self.passed = i64::MIN;
+        self.ends.clear();
+        self.fresh = true;
+        self.decode_at = i64::MIN / 2;
+        self.stop(Stop::Jump);
+    }
+
+    /// Fades out what is ready and plays nothing after it.
+    pub fn stop(&mut self, why: Stop) {
+        if self.state == State::Playing {
+            let ready = self.fifo.ahead();
+            self.taken_back += ready.saturating_sub(FADE);
+            self.fifo.unpush(ready.saturating_sub(FADE));
+            fade_out(self.fifo.tail(FADE));
+            self.state = State::Ending(why);
+        }
+    }
+
+    /// First half of a part of a round: starts speech and corrects the delay.
+    pub fn prepare(&mut self, round: &mut Round) {
+        let samples = std::mem::take(&mut self.taken_back);
+        if samples > 0 {
+            self.tell(round, |talker| Event::TakenBack { talker, samples });
+        }
+        if self.state == State::Idle && !self.begin(round) {
+            return;
+        }
+        if self.state == State::Playing {
+            self.replace_concealment(round);
+            self.steer(round);
+        }
+    }
+
+    /// Starts to play if there is something to play.
+    fn begin(&mut self, round: &mut Round) -> bool {
+        if self.leaving {
+            return false;
+        }
+        if self.fresh {
+            self.store.drop_before(self.decode_at);
+        }
+        let Some(first) = self.store.next(i64::MIN) else {
+            return false;
+        };
+        let target = self.wanted(round);
+        let due = target.map_or(first.start, |target| round.clock + target);
+        let (start, wait) = if !self.fresh && first.start < self.decode_at {
+            // The network held up speech that was given up. Go on where it should be by now, and
+            // drop what came before.
+            let next = self.store.covering(due).or_else(|| self.store.next(due));
+            let Some(next) = next else {
+                self.store.drop_before(due);
+                return false;
+            };
+            (next.start.max(due), (next.start - due).max(0))
+        } else {
+            // Never cut off the start of speech, also if it came late.
+            (first.start, (first.start - due).max(0))
+        };
+        if self.fresh || start - self.decode_at > SECOND {
+            // Cannot fail with a valid decoder; if it did, the old state only sounds a bit worse.
+            let _ = self.decoder.reset();
+        }
+        let wait = wait.min(samples(round.config.delay.max));
+        self.fifo.restart();
+        self.fifo.push(wait as usize).fill(0.0);
+        self.decode_at = start;
+        self.pass(start);
+        self.fresh = false;
+        self.fade_in = true;
+        self.old_count = None;
+        self.concealed = 0;
+        self.deep_running = false;
+        self.cutting = false;
+        self.wanting = 0;
+        self.state = State::Playing;
+        round.counters.spurts += 1;
+        self.tell(round, |talker| Event::Started {
+            talker,
+            wait: wait as usize,
+        });
+        true
+    }
+
+    fn pass(&mut self, position: i64) {
+        self.passed = self.passed.max(position);
+        self.ends.drop_until(self.passed);
+    }
+
+    /// Whether speech ends at `position`, or before it.
+    fn is_over(&self, position: i64) -> bool {
+        self.ends.next().is_some_and(|end| position >= end)
+    }
+
+    /// A packet that is late can still replace the part of its concealment that was not played.
+    fn replace_concealment(&mut self, round: &mut Round) {
+        const WORTH_IT: i64 = MIN_PERIOD as i64;
+        let needed = self.needed();
+        if self.concealed == 0 || self.decode_at - needed < WORTH_IT {
+            return;
+        }
+        let packet = self.store.covering(needed);
+        let Some(packet) = packet.or_else(|| self.store.next(needed)) else {
+            return;
+        };
+        let from = packet.start.max(needed);
+        let unplayed = self.decode_at - from;
+        if unplayed < WORTH_IT || unplayed > self.concealed {
+            return;
+        }
+        let tail = self.fifo.tail(unplayed as usize);
+        let count = tail.len().min(FADE);
+        self.old[..count].copy_from_slice(&tail[..count]);
+        self.old_count = Some(count);
+        self.fifo.unpush(unplayed as usize);
+        self.decode_at = from;
+        self.tell(round, |talker| Event::TakenBack {
+            talker,
+            samples: unplayed as usize,
+        });
+    }
+
+    /// Brings the delay closer to what it should be.
+    fn steer(&mut self, round: &mut Round) {
+        #[cfg(feature = "faults")]
+        if round.config.faults.fixed_speed {
+            return;
+        }
+        let Some(target) = self.wanted(round) else {
+            return;
+        };
+        // Above 0 there is too little delay.
+        let mut error = self.needed() - round.clock - target;
+        if self.rest <= 0 {
+            error += self.stretch(error, round);
+        }
+        self.speed = if error.abs() < CLOSE {
+            1.0
+        } else {
+            1.0 - (error as f64 / SECOND as f64).clamp(-SPEED, SPEED)
+        };
+    }
+
+    /// Takes out or repeats a pitch period if the delay is so wrong that the speed would take too
+    /// long. Returns by how much that changed the error.
+    fn stretch(&mut self, error: i64, round: &mut Round) -> i64 {
+        let force = self.wanting > PATIENCE;
+        let changed = if error > CLOSE && round.clock - self.late_at < RECENT {
+            self.prefetch(Fifo::repeat_needs(), round);
+            self.fifo.repeat(MAX_PERIOD, force) as i64
+        } else if error < -FAR || (error < -NEAR && (self.cutting || self.fifo.is_quiet())) {
+            let most = (-error) as usize;
+            self.cutting = true;
+            self.prefetch(Fifo::cut_needs(most), round);
+            -(self.fifo.cut(most, force) as i64)
+        } else {
+            self.cutting = false;
+            self.wanting = 0;
+            return 0;
+        };
+        if changed == 0 {
+            self.wanting += FRAME;
+            return 0;
+        }
+        self.wanting = 0;
+        self.rest = REST;
+        round.counters.stretched += changed.unsigned_abs();
+        self.tell(round, |talker| Event::Stretched {
+            talker,
+            samples: changed as i32,
+        });
+        -changed
+    }
+
+    /// The offset that playback should have.
+    fn wanted(&mut self, round: &Round) -> Option<i64> {
+        let config = &round.config.delay;
+        let target = self.arrivals.target(config)?;
+        // The copy of a lost packet is in the next one, so that has to be there as well.
+        let wait = config.wait_for_fec && self.loss > 0.01;
+        Some(target - CLOSE - if wait { self.fec } else { 0 })
+    }
+
+    /// Decodes packets that have come before they are needed.
+    fn prefetch(&mut self, count: usize, round: &mut Round) {
+        while self.fifo.ahead() < count && !self.is_over(self.decode_at) {
+            let Some(packet) = self.store.covering(self.decode_at) else {
+                return;
+            };
+            self.decode(packet, round);
+        }
+    }
+
+    /// The first deep concealment that the next `count` samples need. Asked between the two halves,
+    /// to divide the time for it.
+    pub fn deep_need(&self, count: usize) -> Option<Deep> {
+        if !self.may_be_deep || self.state != State::Playing {
+            return None;
+        }
+        let needs = self.fifo.needs(count, self.speed);
+        let (mut at, mut ahead) = (self.decode_at, self.fifo.ahead());
+        // Only until other audio comes in between.
+        let mut deep = self.next_deep();
+        while ahead < needs {
+            if self.is_over(at) {
+                return None;
+            }
+            let Some(packet) = self.store.covering(at) else {
+                return self.copy_of(at).is_none().then_some(deep);
+            };
+            deep = Deep::Start;
+            ahead += (packet.end() - at) as usize;
+            at = packet.end();
+        }
+        None
+    }
+
+    /// Deep concealment right behind the audio so far.
+    fn next_deep(&self) -> Deep {
+        if self.deep_running {
+            Deep::Next
+        } else {
+            Deep::Start
+        }
+    }
+
+    /// Whether the next concealed frame is a deep one. Pays for it.
+    fn pay_deep(&mut self, round: &mut Round) -> bool {
+        if !self.may_be_deep {
+            return false;
+        }
+        let deep = self.next_deep();
+        let paid = self.reserved.take() == Some(deep) || round.budget.pay(deep);
+        round.refused |= !paid;
+        paid
+    }
+
+    /// Second half: fills `out`. Returns false, and leaves `out` alone, if this talker is silent.
+    pub fn produce(&mut self, out: &mut [f32], round: &mut Round) -> bool {
+        if self.state == State::Idle {
+            return false;
+        }
+        let mut silent = false;
+        while self.fifo.lacks(out.len(), self.speed) {
+            if let State::Ending(_) = self.state {
+                self.fifo.push(FRAME_SAMPLES).fill(0.0);
+                silent = true;
+            } else {
+                self.advance(round);
+            }
+        }
+        self.fifo.read(out, self.speed, round.kernel);
+        self.rest -= out.len() as i64;
+        if self.state == State::Playing {
+            self.offset = self.needed() - (round.clock + out.len() as i64);
+        }
+        if let State::Ending(why) = self.state
+            && silent
+        {
+            self.state = State::Idle;
+            self.speed = 1.0;
+            self.tell(round, |talker| Event::Stopped { talker, why });
+        }
+        true
+    }
+
+    /// Adds the next piece of audio, from the best source there is.
+    fn advance(&mut self, round: &mut Round) {
+        if self.is_over(self.decode_at) {
+            self.fresh = true;
+            self.pass(self.decode_at);
+            self.state = State::Ending(Stop::Terminator);
+        } else if let Some(packet) = self.store.covering(self.decode_at) {
+            self.decode(packet, round);
+        } else if let Some(next) = self.copy_of(self.decode_at) {
+            self.restore(next, round);
+        } else {
+            self.conceal(round);
+        }
+    }
+
+    fn decode(&mut self, span: Span, round: &mut Round) {
+        let skip = (self.decode_at - span.start) as usize;
+        let count = span.length as usize;
+        // The packet was checked when it came. Silence takes its place if it still does not decode.
+        round.scratch[..count].fill(0.0);
+        if let Ok(packet) = Packet::parse(self.store.data(span)) {
+            let _ = self.decoder.decode(&packet, round.scratch);
+            self.fec = self.decoder.fec_samples(&packet) as i64;
+        }
+        self.append(skip, count, round);
+        self.decode_at = span.end();
+        self.pass(span.start);
+        if self.is_over(span.end()) {
+            fade_out(self.fifo.tail(FADE.min(count)));
+        }
+        self.finish_gap(Source::Packet, span, skip, round);
+        // This packet was used; any other that goes now was not.
+        let passed = self.store.drop_before(self.decode_at);
+        round.counters.discarded += passed.saturating_sub(1);
+    }
+
+    /// The packet that holds a copy of the audio at `at`, if there is one.
+    fn copy_of(&self, at: i64) -> Option<Span> {
+        let next = self.store.next(at)?;
+        let packet = Packet::parse(self.store.data(next)).ok()?;
+        let copy = self.decoder.fec_samples(&packet) as i64;
+        (copy > 0 && next.start - at <= copy).then_some(next)
+    }
+
+    fn restore(&mut self, next: Span, round: &mut Round) {
+        let restored = Packet::parse(self.store.data(next))
+            .and_then(|packet| self.decoder.decode_fec(&packet, round.scratch));
+        let Ok(count) = restored else {
+            return self.conceal(round);
+        };
+        let span = Span {
+            start: next.start - count as i64,
+            length: count as i64,
+        };
+        let skip = (self.decode_at - span.start).max(0) as usize;
+        self.append(skip, count, round);
+        self.decode_at = next.start;
+        self.note_loss((count - skip) as i64);
+        self.finish_gap(Source::Fec, span, skip, round);
+    }
+
+    fn finish_gap(&mut self, source: Source, span: Span, skip: usize, round: &mut Round) {
+        self.concealed = 0;
+        self.deep_running = false;
+        let count = span.length as usize - skip;
+        if source == Source::Packet {
+            self.loss -= self.loss * (count as f32 / (2 * SECOND) as f32).min(1.0);
+        }
+        self.report(round, source, span.start + skip as i64, count, false);
+    }
+
+    fn note_loss(&mut self, count: i64) {
+        self.loss += (1.0 - self.loss) * count as f32 / (2 * SECOND) as f32;
+    }
+
+    fn conceal(&mut self, round: &mut Round) {
+        let config = &round.config.conceal;
+        let (from, to) = (samples(config.fade_from), samples(config.fade_to));
+        if self.concealed >= to {
+            // Either the last packet of the speech was lost, or the network is down.
+            self.state = State::Ending(Stop::Lost);
+            return;
+        }
+        let wanted = self.wanted(round);
+        let short = wanted.map_or(0, |target| self.needed() - round.clock - target);
+        if short >= NEAR && self.go_back(short, round) {
+            return;
+        }
+        let deep = self.pay_deep(round);
+        let how = if deep {
+            Concealment::Deep
+        } else {
+            Concealment::Plain
+        };
+        let out = self.fifo.push(FRAME_SAMPLES);
+        // It leaves silence behind when it fails.
+        let _ = self.decoder.conceal(how, out);
+        for (n, sample) in out.iter_mut().enumerate() {
+            let past = (self.concealed + n as i64 - from).max(0) as f32;
+            *sample *= 1.0 - (past / (to - from).max(1) as f32).min(1.0);
+        }
+        // With too little delay the packet is more likely late than lost. Then this frame comes
+        // before it and not in its place.
+        let extra = short >= NEAR;
+        let position = self.decode_at;
+        if !extra {
+            self.decode_at += FRAME;
+        }
+        self.concealed += FRAME;
+        self.deep_running = deep;
+        self.note_loss(FRAME);
+        let source = if deep { Source::Deep } else { Source::Plain };
+        self.report(round, source, position, FRAME_SAMPLES, extra);
+    }
+
+    /// Goes back `short` samples to a packet that came too late, if it is there. That is how
+    /// playback moves to a new, longer delay of the network: until then every packet is late.
+    fn go_back(&mut self, short: i64, round: &mut Round) -> bool {
+        // Only over what was concealed. What was played from a packet does not play again.
+        let from = self.decode_at - short.min(self.concealed);
+        let Some(packet) = self.store.covering(from).or_else(|| self.store.next(from)) else {
+            return false;
+        };
+        if packet.start >= self.decode_at {
+            return false;
+        }
+        self.decode_at = packet.start.max(from);
+        self.decode(packet, round);
+        true
+    }
+
+    /// Queues part of the scratch buffer behind the audio so far.
+    fn append(&mut self, skip: usize, count: usize, round: &mut Round) {
+        // Audio that starts inside a packet does not continue what was played.
+        let old_count = self.old_count.take().or((skip > 0).then_some(0));
+        let hold = match old_count {
+            Some(count) if count > 0 => self.old[count - 1],
+            _ => self.fifo.last(),
+        };
+        let new = &round.scratch[skip..count];
+        let out = self.fifo.push(new.len());
+        out.copy_from_slice(new);
+        if self.fade_in {
+            self.fade_in = false;
+            for (n, sample) in out.iter_mut().take(FADE).enumerate() {
+                *sample *= rise(n, FADE);
+            }
+        } else if let Some(old_count) = old_count {
+            for (n, sample) in out.iter_mut().take(FADE).enumerate() {
+                let old = if n < old_count { self.old[n] } else { hold };
+                *sample = old + (*sample - old) * rise(n, FADE);
+            }
+        }
+        let power = new.iter().map(|s| s * s).sum::<f32>() / new.len().max(1) as f32;
+        self.loudness += (power - self.loudness) * 0.1;
+    }
+
+    fn report(&self, round: &mut Round, source: Source, position: i64, count: usize, extra: bool) {
+        round.counters.add(source, count);
+        let base = self.base.unwrap_or(0);
+        self.tell(round, |talker| Event::Frame {
+            talker,
+            source,
+            sequence: base.wrapping_add_signed(position.div_euclid(FRAME)),
+            skip: position.rem_euclid(FRAME) as usize,
+            samples: count,
+            extra,
+        });
+    }
+
+    fn tell(&self, round: &mut Round, event: impl FnOnce(u32) -> Event) {
+        if let Some(talker) = self.talker {
+            (round.events)(event(talker));
+        }
+    }
+
+    /// Places the packets of the last round in time, before a new round of `length` samples.
+    pub fn settle(&mut self, now: Time, clock: i64, length: i64, config: &PlayoutConfig) {
+        self.arrivals.settle(now, clock, length, &config.delay);
+    }
+}
+
+fn fade_out(tail: &mut [f32]) {
+    let count = tail.len();
+    for (n, sample) in tail.iter_mut().enumerate() {
+        *sample *= rise(count - 1 - n, count);
+    }
+}

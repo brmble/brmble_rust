@@ -208,6 +208,7 @@ version = "0.1.0"
 dependencies = [
  "opusic-sys",
  "proptest",
+ "rtrb",
 ]
 
 [[package]]
@@ -228,6 +229,7 @@ name = "brmble-testkit"
 version = "0.1.0"
 dependencies = [
  "brmble-client",
+ "brmble-engine",
  "brmble-proto",
  "lexopt",
  "nix",
