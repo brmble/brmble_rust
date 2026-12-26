@@ -4,6 +4,7 @@
 //! One process is one run: there is one start signal, and nothing is reset or cleaned up before
 //! the process ends. The threads that forward UDP never print, write files or wait for a lock.
 
+mod clock;
 mod control;
 mod stats;
 mod tcp;
@@ -11,13 +12,12 @@ mod udp;
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Instant;
 
 use crate::network::Network;
+use clock::Clock;
 use stats::{Log, Totals};
 use tcp::TcpCounters;
 use udp::{Client, Route};
@@ -93,37 +93,6 @@ impl Shared {
     }
 }
 
-/// Microseconds since the proxy began, and when the start signal falls on that scale.
-struct Clock {
-    began: Instant,
-    start_us: AtomicI64,
-}
-
-const NOT_STARTED: i64 = i64::MAX;
-
-impl Clock {
-    fn now_us(&self) -> i64 {
-        self.began.elapsed().as_micros() as i64
-    }
-
-    fn start_us(&self) -> Option<i64> {
-        let start = self.start_us.load(Ordering::Acquire);
-        (start != NOT_STARTED).then_some(start)
-    }
-
-    /// Trace time for a moment. Far below zero as long as there is no start signal.
-    fn trace_time_us(&self, at_us: i64) -> i64 {
-        self.start_us().map_or(i64::MIN / 4, |start| at_us - start)
-    }
-
-    /// Returns false if the start was already given.
-    fn start_at(&self, start_us: i64) -> bool {
-        self.start_us
-            .compare_exchange(NOT_STARTED, start_us, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
-}
-
 impl Proxy {
     pub fn start(config: Config) -> io::Result<Proxy> {
         if !config.control.ip().is_loopback() {
@@ -142,10 +111,7 @@ impl Proxy {
         let (up_sender, up_queue) = sync_channel(udp::QUEUE_LIMIT);
         let (down_sender, down_queue) = sync_channel(udp::QUEUE_LIMIT);
         let shared = Arc::new(Shared {
-            clock: Clock {
-                began: Instant::now(),
-                start_us: AtomicI64::new(NOT_STARTED),
-            },
+            clock: Clock::new(),
             server: config.server,
             socket,
             up: Route::new(config.up, up_sender),

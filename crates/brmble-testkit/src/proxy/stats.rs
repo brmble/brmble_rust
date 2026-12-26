@@ -116,6 +116,31 @@ pub(super) struct CounterReport {
     late_over_1ms: u64,
 }
 
+/// More than this share of the packets above 1 ms makes a run invalid.
+const TOO_MANY_SLOW: f64 = 0.01;
+/// So does one packet that is this late: half a slot of 20 ms.
+const TOO_SLOW_MS: f64 = 10.0;
+
+fn too_slow(max_ms: f64, over_1ms: u64, of: u64) -> bool {
+    max_ms > TOO_SLOW_MS || over_1ms as f64 > of as f64 * TOO_MANY_SLOW
+}
+
+impl CounterReport {
+    /// Reasons not to trust these packets.
+    pub(super) fn problems(&self) -> Vec<&'static str> {
+        [
+            (self.dropped > 0, "the proxy dropped packets itself"),
+            (
+                too_slow(self.late_max_ms, self.late_over_1ms, self.forwarded),
+                "packets left too late",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(wrong, text)| wrong.then_some(text))
+        .collect()
+    }
+}
+
 impl Counters {
     pub(super) fn arrived(&self, phase: Phase, time_us: i64) {
         match phase {

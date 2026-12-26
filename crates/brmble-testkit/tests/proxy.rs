@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -86,12 +87,21 @@ fn http(proxy: &Proxy, request: &str) -> (u16, String) {
     )
 }
 
+/// Returns when the trace runs, which is 20 ms after the signal.
 fn start(proxy: &Proxy) {
-    assert_eq!(http(proxy, "POST /start").0, 200);
+    let (status, answer) = http(proxy, "POST /start");
+    assert_eq!(status, 200, "{answer}");
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    assert!(answer["uncertainty_ms"].as_f64().unwrap() < 5.0, "{answer}");
+    thread::sleep(Duration::from_millis(25));
 }
 
 fn stats(proxy: &Proxy) -> Value {
     serde_json::from_str(&http(proxy, "GET /stats").1).unwrap()
+}
+
+fn problems(stats: &Value) -> String {
+    stats["problems"].to_string()
 }
 
 /// Sends a numbered packet every `every_ms`, `count` times.
@@ -225,6 +235,7 @@ fn impairment_begins_at_the_start_signal_and_stops_after_the_trace() {
 
     let after = stats(&proxy);
     assert_eq!(after["phase"], "ended");
+    assert!(problems(&after).contains("the trace ended"), "{after}");
     let up = &after["clients"][0]["up"];
     for (field, expected) in [
         ("before_start", 10),
@@ -237,6 +248,44 @@ fn impairment_begins_at_the_start_signal_and_stops_after_the_trace() {
     }
     assert!(up["first_ms"].as_f64().unwrap() >= 0.0);
     assert!(up["last_ms"].as_f64().unwrap() < 400.0);
+}
+
+/// Packets keep arriving while the start signal is given. None may be judged by the rules from
+/// before the start and then be listed with a time after it.
+#[test]
+fn no_packet_is_judged_before_the_start_it_belongs_to() {
+    for _ in 0..20 {
+        let server = socket();
+        let all_lost = network(
+            60_000,
+            Period {
+                loss: 1.0,
+                ..Period::default()
+            },
+        );
+        let proxy = proxy(&server, Some(all_lost));
+        let client = socket();
+        let until = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                while !until.load(Ordering::Relaxed) {
+                    client.send_to(b"x", proxy.listen).unwrap();
+                }
+            });
+            thread::sleep(Duration::from_millis(10));
+            start(&proxy);
+            thread::sleep(Duration::from_millis(40));
+            until.store(true, Ordering::Relaxed);
+        });
+        let (_, csv) = http(&proxy, "GET /packets");
+        let (mut before, mut after) = (0, 0);
+        for line in csv.lines().skip(1) {
+            let running = !line.starts_with('-');
+            assert_eq!(line.contains(",lost,"), running, "{line}");
+            *if running { &mut after } else { &mut before } += 1;
+        }
+        assert!(before > 0 && after > 0, "{before} before, {after} after");
+    }
 }
 
 /// Two clients with other packet lengths, one of them also sending pings: every packet gets
@@ -456,6 +505,7 @@ fn clients_and_waiting_packets_are_limited() {
     );
     let proxy = proxy(&server, Some(slow));
     let clients: Vec<UdpSocket> = (0..260).map(|_| socket()).collect();
+    start(&proxy);
     for client in &clients {
         client.send_to(b"x", proxy.listen).unwrap();
         thread::sleep(Duration::from_millis(1));
@@ -471,6 +521,8 @@ fn clients_and_waiting_packets_are_limited() {
     assert_eq!(stats["clients"].as_array().unwrap().len(), 256);
     assert_eq!(stats["refused_packets"], 4);
     assert_eq!(stats["waiting_packets"], 16_384);
+    assert!(problems(&stats).contains("too many clients"));
+    assert!(problems(&stats).contains("client 1 up: the proxy dropped packets"));
 }
 
 #[test]
@@ -483,6 +535,7 @@ fn the_control_interface_refuses_mistakes() {
         ("GET /", 404),
         ("POST /start?in_ms=soon", 400),
         ("POST /start?in_ms=-5", 400),
+        ("POST /start?in_ms=19", 400),
         ("POST /start?delay=5", 400),
         ("POST /start?in_ms=60000", 200),
         ("POST /start", 409),

@@ -4,11 +4,12 @@
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::json;
 
+use super::clock::{MIN_LEAD_MS, StartError};
 use super::stats::CounterReport;
 use super::tcp::TcpReport;
 use super::udp::Route;
@@ -106,34 +107,46 @@ fn answer(shared: &Shared, request_line: &str) -> Response {
 }
 
 fn start(shared: &Shared, query: &str) -> Response {
-    let now_us = shared.clock.now_us();
-    let now = SystemTime::now();
     let in_ms = match query.split_once('=') {
-        None if query.is_empty() => Some(0),
-        Some(("in_ms", value)) => value.parse().ok().filter(|ms| *ms <= MAX_START_IN_MS),
+        None if query.is_empty() => Some(MIN_LEAD_MS),
+        Some(("in_ms", value)) => value.parse().ok(),
         _ => None,
     };
-    let Some(in_ms) = in_ms else {
+    let Some(in_ms) = in_ms.filter(|ms| (MIN_LEAD_MS..=MAX_START_IN_MS).contains(ms)) else {
         return error(
             "400 Bad Request",
-            "the only parameter is in_ms, a whole number up to 3600000",
+            "the only parameter is in_ms, a whole number from 20 to 3600000",
         );
     };
-    if !shared.clock.start_at(now_us + in_ms as i64 * 1000) {
-        return error(
+    match shared.clock.start_in(in_ms as i64 * 1000) {
+        Ok(start_us) => {
+            let wall = shared.clock.wall_clock();
+            let ms = |ns: i64| (ns / 1000) as f64 / 1000.0;
+            json_response(
+                "200 OK",
+                &json!({
+                    "in_ms": in_ms,
+                    "start_unix_ms": ms(wall.began_unix_ns + start_us * 1000),
+                    // Rounded up, so it never promises too much.
+                    "uncertainty_ms": ms(wall.uncertainty_ns + 1999),
+                }),
+            )
+        }
+        Err(StartError::AlreadyStarted) => error(
             "409 Conflict",
             "already started; use a new process for a new run",
-        );
+        ),
+        Err(StartError::Missed) => error(
+            "503 Service Unavailable",
+            "the machine was too busy to start in time; use a new process",
+        ),
     }
-    let unix = now.duration_since(UNIX_EPOCH).unwrap_or_default() + Duration::from_millis(in_ms);
-    json_response(
-        "200 OK",
-        &json!({ "in_ms": in_ms, "start_unix_ms": unix.as_micros() as f64 / 1000.0 }),
-    )
 }
 
 #[derive(Serialize)]
 struct Stats {
+    /// Why the results of this run cannot be used. Empty if they can.
+    problems: Vec<String>,
     /// `waiting`, `running`, or `ended` as soon as one of the traces has ended.
     phase: &'static str,
     /// Time on the scale of the trace; missing until the start signal.
@@ -189,7 +202,8 @@ fn stats(shared: &Shared) -> Stats {
     });
     // Copy the list, so a new client never waits for this report.
     let clients = shared.clients.lock().unwrap().clone();
-    Stats {
+    let mut stats = Stats {
+        problems: Vec::new(),
         phase,
         time_ms: shared.clock.start_us().map(|_| time_us as f64 / 1000.0),
         up,
@@ -208,5 +222,35 @@ fn stats(shared: &Shared) -> Stats {
         receive_errors: shared.totals.receive_errors.load(Relaxed),
         log_missed: shared.log.missed(),
         tcp: shared.tcp.report(),
+    };
+    stats.problems = problems(shared, &stats);
+    stats
+}
+
+fn problems(shared: &Shared, stats: &Stats) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut check = |wrong: bool, text: &str| {
+        if wrong {
+            problems.push(text.to_string());
+        }
+    };
+    check(
+        shared.clock.start_missed(),
+        "the start signal came too late for its own trace time 0",
+    );
+    check(stats.phase == "ended", "the trace ended during the run");
+    check(stats.refused_packets > 0, "there were too many clients");
+    check(stats.receive_errors > 0, "receiving failed");
+    check(stats.log_missed > 0, "the packet log is incomplete");
+    for client in &stats.clients {
+        for (direction, counters) in [("up", &client.up), ("down", &client.down)] {
+            for problem in counters.problems() {
+                check(
+                    true,
+                    &format!("client {} {direction}: {problem}", client.id),
+                );
+            }
+        }
     }
+    problems
 }
