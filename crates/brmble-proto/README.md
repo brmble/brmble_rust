@@ -54,6 +54,7 @@ What needs sockets is tested in `brmble-client`, in `tests/fake_server.rs` again
 
 | Item | Tests in `fake_server.rs` | Also with server 1.5.939 |
 |---|---|---|
+| Limits | `limits_a_server_that_stops_reading_is_left`, `events_that_are_not_read_slow_the_server_down` | |
 | 1 Name lookup, client certificate | `item_01_looks_up_the_name_and_shows_our_certificate`, `item_01_problems_with_the_first_connection_are_named` | Login in every test |
 | 1 Nothing leaves after the handshake | `item_01_another_certificate_gets_nothing`, `item_01_a_stolen_certificate_gets_nothing` | |
 | 4 One attempt after a wrong password | `item_04_a_wrong_password_is_final` | `wrong_password` |

@@ -160,7 +160,6 @@ fn item_07_survives_a_new_udp_port() {
     survives_a_new_udp_port(&server);
 }
 
-/// Somebody else on the network sends us voice, even with the right key, and then noise.
 /// Before UDP is proven, a ping of ours through the tunnel tells the server to use the tunnel. Here the
 /// server handles it after the datagram that says the opposite. The client has to say it again.
 #[test]
@@ -179,6 +178,7 @@ fn item_06_voice_gets_back_to_udp_when_tcp_was_late() {
     ben.stop(talker);
 }
 
+/// Somebody else on the network sends us voice, even with the right key, and then noise.
 #[test]
 fn item_08_datagrams_from_other_addresses_are_ignored() {
     let (fake, server) = start();
@@ -277,6 +277,19 @@ fn dropping_the_client_ends_the_connection() {
         thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(left, 1);
+}
+
+/// Every question of 6 bytes asks for an answer of 24. Without a limit they fill our memory.
+#[test]
+fn limits_a_server_that_stops_reading_is_left() {
+    let (fake, server) = start();
+    let mut anna = TestUser::online(&server, "anna");
+    fake.flood(fake.session_of("anna").unwrap());
+    let stalled = Some(ConnectionError::Stalled);
+    assert_eq!(
+        anna.offline(SOON),
+        (OfflineReason::ConnectionLost, stalled, true)
+    );
 }
 
 /// The server floods us with changes while the application is busy. The queue of events is limited,

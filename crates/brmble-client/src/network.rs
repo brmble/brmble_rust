@@ -33,6 +33,9 @@ const CHUNKS_PER_ROUND: usize = 4;
 /// Bytes on their way into the tunnel after which new voice is dropped: at least a second. Speech
 /// that waits longer only makes the delay grow.
 const MAX_BACKLOG: usize = 16 * 1024;
+/// Bytes on their way to the server after which it counts as gone. A server that asks without reading
+/// our answers would fill the memory. No message of ours comes close to this.
+const MAX_UNSENT: usize = 1024 * 1024;
 /// Time for the sockets to close when the client ends.
 const SHUTDOWN: Duration = Duration::from_millis(200);
 
@@ -302,6 +305,11 @@ impl State {
                 }
                 Output::Event(event) => self.on_session_event(event, source),
             }
+        }
+        let stalled = |link: &mut Link| link.tcp.backlog() > MAX_UNSENT;
+        if let Some(link) = self.link.take_if(stalled) {
+            self.closing = Some(link.tcp.close());
+            self.lost(ConnectionError::Stalled);
         }
     }
 

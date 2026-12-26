@@ -47,6 +47,8 @@ pub enum ConnectionError {
     Closed,
     /// The connection broke.
     Broken(ErrorKind),
+    /// The server stopped reading what we send.
+    Stalled,
 }
 
 impl fmt::Display for ConnectionError {
@@ -57,6 +59,7 @@ impl fmt::Display for ConnectionError {
             Self::Tls(error) => write!(f, "no secure connection: {error}"),
             Self::Closed => f.write_str("the server closed the connection"),
             Self::Broken(kind) => write!(f, "the connection broke: {kind}"),
+            Self::Stalled => f.write_str("the server stopped reading"),
         }
     }
 }
