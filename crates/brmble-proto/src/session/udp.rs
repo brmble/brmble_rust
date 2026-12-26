@@ -31,6 +31,11 @@ const RESYNC_SILENCE: Duration = Duration::from_secs(5);
 const RESYNC_INTERVAL: Duration = Duration::from_secs(5);
 /// Time the server gets to follow us from the tunnel to UDP.
 const CLAIM_INTERVAL: Duration = Duration::from_secs(5);
+/// The same right after the change. The server handles TCP and UDP on different threads, so our last
+/// ping through the tunnel can come after our first claim and undo it.
+const QUICK_CLAIM: Duration = Duration::from_secs(1);
+/// How long after the change that can happen.
+const QUICK_CLAIMS: Duration = Duration::from_secs(10);
 
 /// How voice travels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,12 +169,15 @@ impl UdpLink {
     }
 
     /// Whether to tell the server to use UDP, after it sent voice through the tunnel or we changed
-    /// to UDP. Says yes at most once per [`CLAIM_INTERVAL`].
+    /// to UDP. Says yes at most once per [`CLAIM_INTERVAL`], or [`QUICK_CLAIM`] after a change.
     pub fn should_claim(&mut self, now: Time) -> bool {
         if self.route != Route::Udp || now < self.next_claim {
             return false;
         }
-        self.next_claim = now + CLAIM_INTERVAL;
+        let changed = self
+            .up_since
+            .is_some_and(|since| now < since + QUICK_CLAIMS);
+        self.next_claim = now + if changed { QUICK_CLAIM } else { CLAIM_INTERVAL };
         true
     }
 

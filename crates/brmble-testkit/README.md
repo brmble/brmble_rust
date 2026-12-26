@@ -192,6 +192,29 @@ The image holds one static binary and `/traces`. A rig that runs everything in o
 - **N12, another source port** (milestone 2): replace `Client::socket` during the run. An outage of 2 s is a period with `loss` 1.
 - N5, N6 and N7 need a converter for the original files.
 
+## brmble-peer: a user without a screen
+
+Joins a channel, sends given Opus packets at exact times and records what it hears.
+
+```bash
+BRMBLE_PASSWORD=... brmble-peer --server 127.0.0.1:64738 --name anna --channel Team --wait-for ben \
+                                --send speech.jsonl --record heard.jsonl
+```
+
+It connects, joins, and waits until everybody in `--wait-for` is in the same channel. Then it prints one line with `unix_us`: time 0 on the wall clock, which is 200 ms ahead at that moment. `--help` lists the other options.
+
+Both files have one JSON object per line. A packet to send is `{"at_us": 20000, "sequence": 2, "last": false, "opus": "hex"}`, with the sequence in units of 10 ms. The record has a line for every packet that was sent or received, for everything else that happened, and with the counters at the end. `at_us` of a received packet is when it came out of the socket.
+
+Without real-time priority a packet can leave late when the computer is busy, so look at the `sent` lines before trusting a measurement. The place for the Opus codec is described in `src/peer.rs`; until then a script has to encode and decode, as `official/tones.py` does.
+
+## official/check.sh: our client with the official one
+
+Runs the official client, a server and `brmble-peer` in containers. Both sides send a row of tones at the same time, and a script checks that every tone arrived at the right moment. Then a muted user of ours loses the network and comes back; look at `after.png` to see how the official client shows that user. It needs an image with the official client, see the script.
+
+## fake_server and relay: for tests of the client
+
+`FakeServer` is a small Mumble server on localhost, and `Relay` a router that can change ports, cut connections and block UDP. The tests of `brmble-client` use both.
+
 ## The simulator: an hour of a call in seconds
 
 `brmble_testkit::sim` plays speech through a trace to a receiver, on a virtual clock. It uses the same traces and the same network code as the proxy. The same input always gives the same output, to the sample.

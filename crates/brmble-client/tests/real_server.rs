@@ -1,0 +1,216 @@
+//! The client against the official Mumble server, each test with a container of its own.
+//!
+//! These tests need Docker, so they run only when asked for:
+//!
+//! ```text
+//! cargo test -p brmble-client --test real_server -- --ignored
+//! ```
+//!
+//! | Variable | Meaning |
+//! |---|---|
+//! | `BRMBLE_TEST_IMAGE` | Another server than the pinned one, such as `mumblevoip/mumble-server:latest` |
+//! | `BRMBLE_TEST_PREFIX` | Start of the names of the containers, `brmble-test` by default |
+//! | `BRMBLE_TEST_NETWORK` | Docker network for the containers |
+
+mod common;
+
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
+use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use brmble_client::*;
+use brmble_testkit::relay::Relay;
+use common::*;
+
+const IMAGE: &str = "mumblevoip/mumble-server:v1.5.939";
+const BANDWIDTH: u32 = 96_000;
+
+/// A container that is removed again.
+struct Container {
+    name: String,
+    server: Server,
+}
+
+impl Container {
+    fn start() -> Self {
+        for _ in 0..5 {
+            match Self::start_on(free_port()) {
+                Ok(container) => {
+                    container.wait_until_ready();
+                    return container;
+                }
+                // Somebody else took it in the meantime, such as the test next to this one.
+                Err(error) if is_port_conflict(&error) => println!("trying another port: {error}"),
+                Err(error) => panic!("{error}"),
+            }
+        }
+        panic!("no free port");
+    }
+
+    /// The error is what Docker says.
+    fn start_on(port: u16) -> Result<Self, String> {
+        let variable = |name: &str, default: &str| std::env::var(name).unwrap_or(default.into());
+        // Nobody else knows this password. Getting in with it therefore also proves that the port
+        // leads to this container; Docker Desktop has mixed them up before.
+        let random: String = Identity::create()
+            .unwrap()
+            .hash()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let (id, password) = random.split_at(12);
+        let name = format!("{}-{id}", variable("BRMBLE_TEST_PREFIX", "brmble-test"));
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let mut docker = Command::new("docker");
+        docker.args(["run", "--detach", "--rm", "--name", &name]);
+        if let Ok(network) = std::env::var("BRMBLE_TEST_NETWORK") {
+            docker.args(["--network", &network]);
+        }
+        for protocol in ["tcp", "udp"] {
+            docker.args(["--publish", &format!("{address}:64738/{protocol}")]);
+        }
+        docker
+            .env("MUMBLE_CONFIG_SERVERPASSWORD", password)
+            .args(["--env", "MUMBLE_CONFIG_SERVERPASSWORD"])
+            .args(["--env", &format!("MUMBLE_CONFIG_BANDWIDTH={BANDWIDTH}")])
+            .arg(variable("BRMBLE_TEST_IMAGE", IMAGE));
+        let output = docker.output().expect("these tests need Docker");
+        let container = Self {
+            name,
+            server: Server {
+                address,
+                password: password.into(),
+            },
+        };
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+        }
+        Ok(container)
+    }
+
+    fn wait_until_ready(&self) {
+        let deadline = Instant::now() + secs(60);
+        while !self.log().contains("Server listening on") {
+            assert!(Instant::now() < deadline, "{}", self.log());
+            thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    /// Without the password that the server makes for its administrator.
+    fn log(&self) -> String {
+        let output = Command::new("docker").args(["logs", &self.name]).output();
+        let output = output.expect("docker logs");
+        [output.stdout, output.stderr]
+            .iter()
+            .flat_map(|text| text.split_inclusive(|byte| *byte == b'\n'))
+            .map(String::from_utf8_lossy)
+            .filter(|line| !line.contains("SuperUser"))
+            .collect()
+    }
+}
+
+impl Drop for Container {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            println!("log of the server:\n{}", self.log());
+        }
+        let _ = Command::new("docker")
+            .args(["rm", "--force", &self.name])
+            .output();
+    }
+}
+
+/// In the words of Docker on Linux, twice, and of Docker Desktop.
+fn is_port_conflict(error: &str) -> bool {
+    let error = error.to_lowercase();
+    [
+        "port is already allocated",
+        "address already in use",
+        "ports are not available",
+    ]
+    .iter()
+    .any(|conflict| error.contains(conflict))
+}
+
+/// A port that is free for TCP and UDP at this moment.
+fn free_port() -> u16 {
+    loop {
+        let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = tcp.local_addr().unwrap();
+        if UdpSocket::bind(address).is_ok() {
+            return address.port();
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn voice_goes_both_ways_over_udp() {
+    let container = Container::start();
+    voice_both_ways(&container.server, Route::Udp, ["anna", "ben"]);
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn voice_goes_both_ways_without_udp() {
+    let container = Container::start();
+    let relay = Relay::start(container.server.address).unwrap();
+    relay.block_udp(true);
+    let server = Server {
+        address: relay.address(),
+        ..container.server.clone()
+    };
+    voice_both_ways(&server, Route::Tunnel, ["anna", "ben"]);
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn reconnects_after_the_network_was_gone() {
+    reconnects(&Container::start().server);
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn survives_a_new_port() {
+    survives_a_new_udp_port(&Container::start().server);
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn muted_user_stays_silent_after_a_reconnect() {
+    stays_silent_after_a_reconnect(&Container::start().server, false);
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn deaf_user_stays_silent_after_a_reconnect() {
+    stays_silent_after_a_reconnect(&Container::start().server, true);
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn wrong_password() {
+    wrong_password_is_final(&Container::start().server);
+}
+
+/// Item 15, and the only way to see the real server say something right before it hangs up. Also
+/// item 11: the limit of the server arrives.
+#[test]
+#[ignore = "needs Docker"]
+fn a_login_elsewhere_ends_the_first_session() {
+    let container = Container::start();
+    let config = config(&container.server, "anna");
+    let mut first = TestUser::start(config.clone());
+    first.wait("limit", SOON, |e| *e == Event::BandwidthLimit(BANDWIDTH));
+    first.wait_for_voice(Route::Udp);
+    for _ in 0..4 {
+        let mut second = TestUser::start(config.clone());
+        assert_eq!(
+            first.offline(SOON),
+            (OfflineReason::LoggedInElsewhere, None, false)
+        );
+        second.wait_for_voice(Route::Udp);
+        first = second;
+    }
+}
