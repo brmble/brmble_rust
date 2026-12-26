@@ -3,11 +3,9 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
 
 use brmble_client::old_client::*;
 use brmble_client::storage::Protector;
-use brmble_client::*;
 use common::*;
 use ring::digest;
 use serde_json::{Value, json};
@@ -204,100 +202,107 @@ fn usernames_are_those_of_the_old_client() {
     assert_eq!(names(&import(&settings))[0], "Brmble User");
 }
 
-/// Everything in a folder, to see that the import changes nothing.
 #[cfg(windows)]
-fn snapshot(folder: &Path) -> Vec<(std::path::PathBuf, Vec<u8>, std::time::SystemTime)> {
-    let mut files = Vec::new();
-    for entry in fs::read_dir(folder).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            files.extend(snapshot(&path));
-        } else {
-            let changed = fs::metadata(&path).unwrap().modified().unwrap();
-            files.push((path.clone(), fs::read(&path).unwrap(), changed));
-        }
-    }
-    files
-}
+mod with_dotnet {
+    use std::path::{Path, PathBuf};
+    use std::time::SystemTime;
 
-/// Settings made with the .NET calls of the existing client: import, store, start again and log in.
-#[cfg(windows)]
-#[test]
-fn a_user_moves_from_the_existing_client() {
     use brmble_client::storage::{Dpapi, EncryptedFolder, Secrets};
+    use brmble_client::*;
     use brmble_testkit::fake_server::{FakeServer, Seen};
 
-    const PASSWORD: &str = "pässword + \"quotes\" ☕";
-    const CHANNEL_PASSWORD: &str = "only for the team";
-    let folder = TemporaryFolder::new("import");
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/old-settings.ps1");
-    let output = std::process::Command::new("pwsh")
-        .args(["-NoProfile", "-File"])
-        .arg(script)
-        .arg(folder.path())
-        .args([PASSWORD, CHANNEL_PASSWORD])
-        .output()
-        .expect("this test needs PowerShell 7 (pwsh)");
-    let errors = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{errors}");
-    let thumbprints = String::from_utf8(output.stdout).unwrap();
+    use super::*;
 
-    let before = snapshot(folder.path());
-    let old = OldSettings::read(folder.path(), &Dpapi).unwrap();
-    assert_eq!(snapshot(folder.path()), before);
-    assert_eq!(old.problems, []);
-    let hashes: Vec<String> = old
-        .profiles
-        .iter()
-        .map(|profile| profile.identity.as_ref().unwrap().hash())
-        .map(|hash| hash.iter().map(|b| format!("{b:02X}")).collect())
-        .collect();
-    assert_eq!(hashes, thumbprints.split_whitespace().collect::<Vec<_>>());
-
-    let [home, work] = &old.servers[..] else {
-        panic!("{:?}", old.servers);
-    };
-    assert_eq!(old.last_server.as_deref(), Some("s1"));
-    let address = home.address.clone().unwrap();
-    assert_eq!(address.to_string(), "Voice.Example:64738");
-    assert_eq!(home.password.as_ref().unwrap().expose(), PASSWORD);
-    assert_eq!(old.username_for(home), "AnnaRegistered");
-    assert_eq!(old.profile_for(home).unwrap().name, "Anna K");
-    assert_eq!(work.api_url.as_deref(), Some("https://brmble.example"));
-    assert_eq!((&work.address, &work.password), (&None, &None));
-    assert_eq!(old.username_for(work), "Ben");
-
-    // Into our own storage, and back after a restart.
-    let own = folder.path().join("own");
-    let open = || Secrets::new(EncryptedFolder::new(&own, Dpapi).unwrap());
-    let profile = old.profile_for(home).unwrap();
-    let identity = profile.identity.as_ref().unwrap();
-    open().save_identity(&profile.id, identity).unwrap();
-    open()
-        .save_password(&address, home.password.as_ref())
-        .unwrap();
-    for (server, passwords) in &old.channel_passwords {
-        open().save_channel_passwords(server, passwords).unwrap();
+    /// Everything in a folder, to see that the import changes nothing.
+    fn snapshot(folder: &Path) -> Vec<(PathBuf, Vec<u8>, SystemTime)> {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.extend(snapshot(&path));
+            } else {
+                let changed = fs::metadata(&path).unwrap().modified().unwrap();
+                files.push((path.clone(), fs::read(&path).unwrap(), changed));
+            }
+        }
+        files
     }
 
-    let fake = FakeServer::start(PASSWORD).unwrap();
-    let server = Server {
-        address: fake.address(),
-        password: String::new(),
-    };
-    let mut config = config(&server, old.username_for(home));
-    config.identity = open().identity(&profile.id).unwrap().unwrap();
-    let password = open().password(&address).unwrap().unwrap();
-    config.credentials.password = Some(password.expose().into());
-    let channels = open().channel_passwords(&address).unwrap();
-    assert_eq!(channels[0].password.expose(), CHANNEL_PASSWORD);
-    TestUser::start(config).wait("login", SOON, |event| matches!(event, Event::Online { .. }));
-    let hash = identity.hash();
-    let shown = |seen: &Seen| {
-        *seen
-            == Seen::Handshake {
-                identity: Some(hash),
-            }
-    };
-    assert_eq!(fake.count(shown), 1);
+    /// Settings made with the .NET calls of the existing client: import, store, start again and log in.
+    #[test]
+    fn a_user_moves_from_the_existing_client() {
+        const PASSWORD: &str = "pässword + \"quotes\" ☕";
+        const CHANNEL_PASSWORD: &str = "only for the team";
+        let folder = TemporaryFolder::new("import");
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/old-settings.ps1");
+        let output = std::process::Command::new("pwsh")
+            .args(["-NoProfile", "-File"])
+            .arg(script)
+            .arg(folder.path())
+            .args([PASSWORD, CHANNEL_PASSWORD])
+            .output()
+            .expect("this test needs PowerShell 7 (pwsh)");
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{errors}");
+        let thumbprints = String::from_utf8(output.stdout).unwrap();
+
+        let before = snapshot(folder.path());
+        let old = OldSettings::read(folder.path(), &Dpapi).unwrap();
+        assert_eq!(snapshot(folder.path()), before);
+        assert_eq!(old.problems, []);
+        let hashes: Vec<String> = old
+            .profiles
+            .iter()
+            .map(|profile| profile.identity.as_ref().unwrap().hash())
+            .map(|hash| hash.iter().map(|b| format!("{b:02X}")).collect())
+            .collect();
+        assert_eq!(hashes, thumbprints.split_whitespace().collect::<Vec<_>>());
+
+        let [home, work] = &old.servers[..] else {
+            panic!("{:?}", old.servers);
+        };
+        assert_eq!(old.last_server.as_deref(), Some("s1"));
+        let address = home.address.clone().unwrap();
+        assert_eq!(address.to_string(), "Voice.Example:64738");
+        assert_eq!(home.password.as_ref().unwrap().expose(), PASSWORD);
+        assert_eq!(old.username_for(home), "AnnaRegistered");
+        assert_eq!(old.profile_for(home).unwrap().name, "Anna K");
+        assert_eq!(work.api_url.as_deref(), Some("https://brmble.example"));
+        assert_eq!((&work.address, &work.password), (&None, &None));
+        assert_eq!(old.username_for(work), "Ben");
+
+        // Into our own storage, and back after a restart.
+        let own = folder.path().join("own");
+        let open = || Secrets::new(EncryptedFolder::new(&own, Dpapi).unwrap());
+        let profile = old.profile_for(home).unwrap();
+        let identity = profile.identity.as_ref().unwrap();
+        open().save_identity(&profile.id, identity).unwrap();
+        open()
+            .save_password(&address, home.password.as_ref())
+            .unwrap();
+        for (server, passwords) in &old.channel_passwords {
+            open().save_channel_passwords(server, passwords).unwrap();
+        }
+
+        let fake = FakeServer::start(PASSWORD).unwrap();
+        let server = Server {
+            address: fake.address(),
+            password: String::new(),
+        };
+        let mut config = config(&server, old.username_for(home));
+        config.identity = open().identity(&profile.id).unwrap().unwrap();
+        let password = open().password(&address).unwrap().unwrap();
+        config.credentials.password = Some(password.expose().into());
+        let channels = open().channel_passwords(&address).unwrap();
+        assert_eq!(channels[0].password.expose(), CHANNEL_PASSWORD);
+        TestUser::start(config).wait("login", SOON, |event| matches!(event, Event::Online { .. }));
+        let hash = identity.hash();
+        let shown = |seen: &Seen| {
+            *seen
+                == Seen::Handshake {
+                    identity: Some(hash),
+                }
+        };
+        assert_eq!(fake.count(shown), 1);
+    }
 }
