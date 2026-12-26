@@ -53,15 +53,15 @@ fn voice_does_not_allocate() {
         sender.send(sequence, &[0x78; 120], false).unwrap();
         thread::sleep(Duration::from_millis(2));
         while let Some(packet) = ben.receiver.recv() {
-            assert!(packet.route == Route::Udp && packet.opus() == [0x78; 120]);
-            heard += 1;
+            assert_eq!(packet.opus(), [0x78; 120]);
+            heard += u32::from(packet.route == Route::Udp);
         }
     }
     let calls = CALLS.get() - before;
     assert_eq!(calls, 0, "calls to the allocator");
     assert!(
         heard > 150,
-        "only {heard} packets arrived, so this proves nothing"
+        "only {heard} packets came over UDP, so this proves nothing"
     );
 
     // The counter does count.

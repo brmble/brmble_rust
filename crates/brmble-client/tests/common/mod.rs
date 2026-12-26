@@ -139,12 +139,17 @@ impl TestUser {
         }
     }
 
+    /// Waits until voice of this user takes this route, in both directions.
     pub fn wait_for_voice(&mut self, route: Route) {
         let deadline = Instant::now() + SOON;
         loop {
             self.catch_up();
             let now = self.client.snapshot();
             if now.voice_blocked.is_none() && now.statistics.route == route {
+                // The server may need a moment more. It answers over UDP only after a datagram that we
+                // sent just now. And it divides what it got by the age of the connection
+                // (`BandwidthRecord::addFrame`), so it refuses a packet in the first milliseconds.
+                thread::sleep(Duration::from_millis(100));
                 return;
             }
             assert!(
@@ -287,9 +292,6 @@ pub fn voice_both_ways(server: &Server, route: Route, names: [&str; 2]) {
     let [a, b] = &mut users;
     a.sees(&b.name, |_| true);
     b.sees(&a.name, |_| true);
-    // The server divides what it got by the age of the connection (`BandwidthRecord::addFrame`), so
-    // it refuses a packet in the first milliseconds.
-    thread::sleep(Duration::from_millis(100));
 
     let start = Instant::now();
     let mut sent = [vec![], vec![]];
