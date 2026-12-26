@@ -11,3 +11,35 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+rtrb = "0.4.1"
+# Only the interpolating resampler, not the one that needs an FFT.
+rubato = { version = "5.1.1", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+# Used by the macro `windows::core::implement`. Must have the version of `windows`.
+windows-core = "0.101.0"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.101.0"
+features = [
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
+    "Win32_Security",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Performance",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Shell_PropertiesSystem",
+]
+
+[[example]]
+name = "audio_check"
+# It has tests of its own, on the imagined computer.
+test = true
+
+[dev-dependencies]
+lexopt = "0.3"

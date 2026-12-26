@@ -1,0 +1,792 @@
+//! An imagined computer with audio devices and a clock that only moves when a test says so.
+//!
+//! It runs the same code as a real device: a [`Driver`](crate::Driver) opens it, the audio thread's
+//! half converts and counts, and the engine side reads and writes. Only the threads are missing. A
+//! test moves the clock with [`Fake::advance`], and everything that is due happens in order. The
+//! same seed gives the same result, bit for bit.
+//!
+//! Devices can have a clock that is off, blocks of any size, and audio threads that wake up late.
+//! They can disappear, change, be busy, or lose the whole audio service.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use crate::Time;
+use crate::backend::{
+    Backend, Connect, Connection, DeviceId, DeviceInfo, Direction, Failure, Kind, OpenRequest,
+    Periods, Role, Running, StreamInfo,
+};
+use crate::capture::CaptureIn;
+use crate::playback::{PlaybackOut, Playing};
+use crate::sample::{Layout, SampleFormat};
+use crate::wake::Wake;
+
+/// How a device asks for sound or gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rounds {
+    /// It has a buffer and a period, as on Windows.
+    Period,
+    /// It calls with any number of frames between these, as phones do.
+    Any(u32, u32),
+}
+
+/// What a device can do.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spec {
+    pub rate: u32,
+    pub layout: Layout,
+    pub periods: Periods,
+    /// Frames in the buffer of the device, or more if the period needs it.
+    pub buffer: u32,
+    pub rounds: Rounds,
+    /// How far the clock of the device is off, in parts per million.
+    pub ppm: f64,
+    /// Every wake-up of the audio thread is late by a random time up to this.
+    pub jitter: Duration,
+    /// Delay between the buffer and the outside.
+    pub latency: Duration,
+    /// The time that a loudspeaker gives with its position is off by a random time up to this.
+    pub wobble: Duration,
+    pub connection: Connection,
+}
+
+impl Default for Spec {
+    /// A device as on the PC that official Mumble was measured on: a period of 10 ms by default
+    /// and 3 ms at best, with a buffer of 22 ms.
+    fn default() -> Self {
+        Self {
+            rate: 48_000,
+            layout: Layout {
+                format: SampleFormat::F32,
+                channels: 2,
+            },
+            periods: Periods {
+                default: 480,
+                step: 16,
+                shortest: 144,
+                longest: 480,
+            },
+            buffer: 1056,
+            rounds: Rounds::Period,
+            ppm: 0.0,
+            jitter: Duration::ZERO,
+            latency: Duration::from_millis(1),
+            wobble: Duration::ZERO,
+            connection: Connection::BuiltIn,
+        }
+    }
+}
+
+/// What came out of a loudspeaker while one stream was open.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Played {
+    /// When the first sample was heard.
+    pub start: Time,
+    /// Frames per second, as measured by a perfect clock.
+    pub rate: f64,
+    /// The first channel, including the silence where the device had nothing to play.
+    pub samples: Vec<f32>,
+    /// Frames for which the device had nothing to play.
+    pub starved: u64,
+}
+
+impl Played {
+    /// When the sample at `index` was heard.
+    pub fn time(&self, index: usize) -> Time {
+        self.start + Duration::from_secs_f64(index as f64 / self.rate)
+    }
+}
+
+/// The sound in the room of a microphone at a time in seconds.
+pub type Room = fn(f64) -> f32;
+
+struct Device {
+    info: DeviceInfo,
+    spec: Spec,
+    present: bool,
+    refuses: Option<Failure>,
+    /// Another program has fixed this period.
+    fixed: Option<u32>,
+    opening: Option<Box<dyn FnOnce() + Send>>,
+    room: Room,
+    /// The next wake-up of the audio thread is late by this much more.
+    late: Duration,
+    opened: u64,
+    played: Vec<Played>,
+}
+
+enum End {
+    Capture {
+        half: CaptureIn,
+        /// Packets that wait for the audio thread: first frame, length, lost before.
+        packets: VecDeque<(u64, u32, u64)>,
+        lost: u64,
+    },
+    Playback {
+        half: PlaybackOut,
+        queue: VecDeque<f32>,
+        /// Frames of the stream that the device took before this round, and in it.
+        taken: (u64, u64),
+        /// The entry in `played`.
+        played: usize,
+    },
+}
+
+struct Stream {
+    number: u64,
+    device: usize,
+    info: StreamInfo,
+    rate: f64,
+    start: Time,
+    /// Frames of the device at the start of the last round and at its end.
+    begun: u64,
+    frames: u64,
+    /// Length of the next round.
+    round: u32,
+    /// When the audio thread runs, if the device has called it.
+    wakes: Option<Time>,
+    end: End,
+    failure: Option<Failure>,
+    wake: Arc<Wake>,
+    bytes: Vec<u8>,
+}
+
+struct Inner {
+    now: Time,
+    random: u64,
+    service: bool,
+    devices: Vec<Device>,
+    defaults: [[Option<DeviceId>; 2]; 2],
+    watchers: Vec<(u64, Arc<Wake>)>,
+    streams: Vec<Stream>,
+    numbers: u64,
+}
+
+/// The imagined computer. All methods take `&self`, so that a test can keep one [`Arc`] and give
+/// another to a driver.
+pub struct Fake {
+    inner: Arc<Mutex<Inner>>,
+}
+
+fn lock(inner: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
+    inner.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Fake {
+    /// A computer without devices. `seed` decides everything that is random.
+    pub fn new(seed: u64) -> Arc<Self> {
+        let inner = Inner {
+            now: Duration::from_secs(1),
+            random: seed,
+            service: true,
+            devices: Vec::new(),
+            defaults: [[None, None], [None, None]],
+            watchers: Vec::new(),
+            streams: Vec::new(),
+            numbers: 0,
+        };
+        Arc::new(Self {
+            inner: Arc::new(Mutex::new(inner)),
+        })
+    }
+
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        lock(&self.inner)
+    }
+
+    /// Plugs in a new device. It does not become the default by itself.
+    pub fn add(&self, direction: Direction, name: &str, spec: Spec) -> DeviceId {
+        let id = DeviceId(format!("fake:{name}"));
+        let mut inner = self.inner();
+        inner.devices.push(Device {
+            info: DeviceInfo {
+                id: id.clone(),
+                name: name.into(),
+                direction,
+                kind: Kind::Unknown,
+                connection: spec.connection,
+            },
+            spec,
+            present: true,
+            refuses: None,
+            fixed: None,
+            opening: None,
+            room: |_| 0.0,
+            late: Duration::ZERO,
+            opened: 0,
+            played: Vec::new(),
+        });
+        inner.report();
+        id
+    }
+
+    /// Makes a device the default for every role, or none.
+    pub fn set_default(&self, direction: Direction, device: Option<&DeviceId>) {
+        for role in [Role::Voice, Role::Media] {
+            self.set_default_for(direction, role, device);
+        }
+    }
+
+    pub fn set_default_for(&self, direction: Direction, role: Role, device: Option<&DeviceId>) {
+        let mut inner = self.inner();
+        inner.defaults[direction as usize][role as usize] = device.cloned();
+        inner.report();
+    }
+
+    pub fn unplug(&self, device: &DeviceId) {
+        let mut inner = self.inner();
+        let index = inner.index(device);
+        inner.devices[index].present = false;
+        // Windows says the same for a device that is gone and one that has changed.
+        inner.end(index, Failure::Changed);
+        inner.report();
+    }
+
+    pub fn plug_in(&self, device: &DeviceId) {
+        let mut inner = self.inner();
+        let index = inner.index(device);
+        inner.devices[index].present = true;
+        inner.report();
+    }
+
+    /// Gives a device other abilities, as when the user changes its format. Streams on it end.
+    pub fn change(&self, device: &DeviceId, change: impl FnOnce(&mut Spec)) {
+        let mut inner = self.inner();
+        let index = inner.index(device);
+        change(&mut inner.devices[index].spec);
+        inner.end(index, Failure::Changed);
+    }
+
+    /// Makes a device refuse new streams, and ends those that run. With [`Failure::Busy`] this is
+    /// another program that takes the device for itself. The system reports neither.
+    pub fn refuse(&self, device: &DeviceId, why: Option<Failure>) {
+        let mut inner = self.inner();
+        let index = inner.index(device);
+        inner.devices[index].refuses = why;
+        if why.is_some() {
+            inner.end(index, Failure::Changed);
+        }
+    }
+
+    /// Another program makes the device work with this period from the next round, or it ends. Nobody
+    /// is told.
+    pub fn fix_period(&self, device: &DeviceId, period: Option<u32>) {
+        let mut inner = self.inner();
+        let index = inner.index(device);
+        inner.devices[index].fixed = period;
+    }
+
+    /// Stops or starts the audio service. Nobody is told that it is back.
+    pub fn set_service(&self, runs: bool) {
+        let mut inner = self.inner();
+        inner.service = runs;
+        if !runs {
+            for index in 0..inner.devices.len() {
+                inner.end(index, Failure::NoService);
+            }
+            inner.watchers.clear();
+        }
+    }
+
+    /// Does something while the device is being opened next, before it starts.
+    pub fn while_opening(&self, device: &DeviceId, act: impl FnOnce() + Send + 'static) {
+        let mut inner = self.inner();
+        let index = inner.index(device);
+        inner.devices[index].opening = Some(Box::new(act));
+    }
+
+    /// The audio threads of this device do not run for `duration`, once.
+    pub fn delay(&self, device: &DeviceId, duration: Duration) {
+        let mut inner = self.inner();
+        let index = inner.index(device);
+        inner.devices[index].late = duration;
+    }
+
+    /// The computer sleeps. The clock goes on, the devices do not. Afterwards streams end with
+    /// `then`, or go on if that is nothing.
+    pub fn sleep(&self, duration: Duration, then: Option<Failure>) {
+        let mut inner = self.inner();
+        inner.now += duration;
+        for stream in &mut inner.streams {
+            stream.start += duration;
+            stream.wakes = stream.wakes.map(|time| time + duration);
+        }
+        if let Some(why) = then {
+            for index in 0..inner.devices.len() {
+                inner.end(index, why);
+            }
+        }
+    }
+
+    /// What a microphone hears.
+    pub fn set_room(&self, device: &DeviceId, room: Room) {
+        let mut inner = self.inner();
+        let index = inner.index(device);
+        inner.devices[index].room = room;
+    }
+
+    /// Takes everything that a loudspeaker has played, one entry for each time it was opened. Only
+    /// call it when no stream is open on it.
+    pub fn take_played(&self, device: &DeviceId) -> Vec<Played> {
+        let mut inner = self.inner();
+        let index = inner.index(device);
+        assert!(
+            inner.streams.iter().all(|stream| stream.device != index),
+            "still playing"
+        );
+        std::mem::take(&mut inner.devices[index].played)
+    }
+
+    /// How often a device was opened, also when that failed because it refused.
+    pub fn opened(&self, device: &DeviceId) -> u64 {
+        let inner = self.inner();
+        inner.devices[inner.index(device)].opened
+    }
+
+    /// Whether a stream is open on this device now.
+    pub fn is_open(&self, device: &DeviceId) -> bool {
+        let inner = self.inner();
+        let index = inner.index(device);
+        let mut streams = inner.streams.iter();
+        streams.any(|stream| stream.device == index && stream.failure.is_none())
+    }
+
+    /// When something happens next, if a device is open.
+    pub fn next(&self) -> Option<Time> {
+        self.inner().next().map(|(time, _)| time)
+    }
+
+    /// Moves the clock to `time`. Everything that is due before it happens, each at its own time.
+    pub fn advance(&self, time: Time) {
+        let mut inner = self.inner();
+        while let Some((due, index)) = inner.next().filter(|(due, _)| *due <= time) {
+            inner.now = inner.now.max(due);
+            inner.happen(index);
+        }
+        inner.now = inner.now.max(time);
+    }
+}
+
+impl Inner {
+    fn index(&self, device: &DeviceId) -> usize {
+        let mut devices = self.devices.iter();
+        devices
+            .position(|known| known.info.id == *device)
+            .expect("no such device")
+    }
+
+    fn report(&self) {
+        for (_, wake) in &self.watchers {
+            wake.call();
+        }
+    }
+
+    fn end(&mut self, device: usize, why: Failure) {
+        for stream in &mut self.streams {
+            if stream.device == device && stream.failure.is_none() {
+                stream.failure = Some(why);
+                stream.wake.call();
+            }
+        }
+    }
+
+    /// From 0 to 1, without 1.
+    fn random(&mut self) -> f64 {
+        // SplitMix64.
+        self.random = self.random.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.random;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn round(&mut self, info: &StreamInfo, rounds: Rounds, fixed: Option<u32>) -> u32 {
+        match rounds {
+            Rounds::Period => fixed.unwrap_or(info.longest),
+            Rounds::Any(least, most) => {
+                least + (self.random() * f64::from(most - least + 1)) as u32
+            }
+        }
+    }
+
+    /// The next thing that happens: when, and to which stream.
+    fn next(&self) -> Option<(Time, usize)> {
+        let running = self.streams.iter().enumerate();
+        running
+            .filter(|(_, stream)| stream.failure.is_none())
+            .map(|(index, stream)| {
+                let round = stream.round_ends();
+                (stream.wakes.map_or(round, |wakes| wakes.min(round)), index)
+            })
+            .min()
+    }
+
+    fn happen(&mut self, index: usize) {
+        let now = self.now;
+        let stream = &self.streams[index];
+        // At the same moment the device comes before its audio thread.
+        if stream.round_ends() <= now {
+            let device = stream.device;
+            let (rounds, fixed) = (self.devices[device].spec.rounds, self.devices[device].fixed);
+            let info = stream.info.clone();
+            let next = self.round(&info, rounds, fixed);
+            let late = self.devices[device].spec.jitter.mul_f64(self.random());
+            let device = &mut self.devices[device];
+            let stream = &mut self.streams[index];
+            stream.tick(device, rounds, next);
+            // Several calls before the thread runs count as one.
+            if stream.wakes.is_none() {
+                stream.wakes = Some(now + late + std::mem::take(&mut device.late));
+            }
+        } else {
+            let device = &self.devices[stream.device];
+            let (rounds, room) = (device.spec.rounds, device.room);
+            let wobble = device.spec.wobble;
+            let wobble = wobble.mul_f64(self.random());
+            self.streams[index].run(now, rounds, room, wobble);
+        }
+    }
+
+    fn open(
+        &mut self,
+        direction: Direction,
+        request: &OpenRequest,
+        wake: Arc<Wake>,
+        connect: impl FnOnce(&StreamInfo, &mut Device, Time) -> Result<End, Failure>,
+    ) -> Result<u64, Failure> {
+        let result = self.try_open(direction, request, wake.clone(), connect);
+        if result.is_err() {
+            // Not needed, but a backend may do it, and it must do no harm.
+            wake.call();
+        }
+        result
+    }
+
+    fn try_open(
+        &mut self,
+        direction: Direction,
+        request: &OpenRequest,
+        wake: Arc<Wake>,
+        connect: impl FnOnce(&StreamInfo, &mut Device, Time) -> Result<End, Failure>,
+    ) -> Result<u64, Failure> {
+        if !self.service {
+            return Err(Failure::NoService);
+        }
+        let mut devices = self.devices.iter();
+        let index = devices.position(|known| known.info.id == request.device && known.present);
+        let index = index.ok_or(Failure::NoDevice)?;
+        let device = &mut self.devices[index];
+        if device.info.direction != direction {
+            return Err(Failure::WrongDirection);
+        }
+        device.opened += 1;
+        if let Some(why) = device.refuses {
+            return Err(why);
+        }
+        if let Some(act) = device.opening.take() {
+            act();
+        }
+        let spec = device.spec.clone();
+        let period = match spec.rounds {
+            Rounds::Period => spec.periods.choose(request),
+            Rounds::Any(_, most) => most,
+        };
+        let info = StreamInfo {
+            device: request.device.clone(),
+            rate: spec.rate,
+            layout: spec.layout,
+            period,
+            longest: period,
+            default_period: spec.periods.default.max(period),
+            buffer: spec.buffer.max(period),
+            latency: spec.latency,
+            raw: false,
+            realtime: true,
+        };
+        let end = connect(&info, device, self.now)?;
+        let fixed = self.devices[index].fixed;
+        let round = self.round(&info, spec.rounds, fixed);
+        self.numbers += 1;
+        self.streams.push(Stream {
+            number: self.numbers,
+            device: index,
+            rate: f64::from(spec.rate) * (1.0 + spec.ppm * 1e-6),
+            start: self.now,
+            begun: 0,
+            frames: 0,
+            round,
+            wakes: None,
+            end,
+            failure: None,
+            wake,
+            bytes: Vec::new(),
+            info,
+        });
+        Ok(self.numbers)
+    }
+}
+
+impl Stream {
+    /// When the frame with this number passes the device.
+    fn time(&self, frame: u64) -> Time {
+        self.start + Duration::from_secs_f64(frame as f64 / self.rate)
+    }
+
+    /// A microphone is called when a round is complete, a loudspeaker when the next one begins.
+    fn round_ends(&self) -> Time {
+        match self.end {
+            End::Capture { .. } => self.time(self.frames + u64::from(self.round)),
+            End::Playback { .. } => self.time(self.frames),
+        }
+    }
+
+    /// The device has recorded or takes a round.
+    fn tick(&mut self, device: &mut Device, rounds: Rounds, next: u32) {
+        match &mut self.end {
+            End::Capture { packets, lost, .. } => {
+                let waiting: u32 = packets.iter().map(|packet| packet.1).sum();
+                if waiting + self.round > self.info.buffer {
+                    *lost += u64::from(self.round);
+                } else {
+                    packets.push_back((self.frames, self.round, std::mem::take(lost)));
+                }
+            }
+            End::Playback {
+                queue,
+                taken,
+                played,
+                ..
+            } => {
+                let found = queue.len().min(self.round as usize);
+                let silence = self.round as usize - found;
+                let played = &mut device.played[*played];
+                played.samples.extend(queue.drain(..found));
+                played.samples.resize(played.samples.len() + silence, 0.0);
+                // Without a buffer the first call only asks for the first sound.
+                if rounds == Rounds::Period || self.frames > 0 {
+                    played.starved += silence as u64;
+                }
+                *taken = (taken.0 + taken.1, found as u64);
+            }
+        }
+        self.begun = self.frames;
+        self.frames += u64::from(self.round);
+        self.round = next;
+    }
+
+    /// The audio thread runs.
+    fn run(&mut self, now: Time, rounds: Rounds, room: Room, wobble: Duration) {
+        self.wakes = None;
+        let (start, rate) = (self.start, self.rate);
+        let layout = self.info.layout;
+        let size = layout.frame_bytes();
+        match &mut self.end {
+            End::Capture { half, packets, .. } => {
+                while let Some((first, frames, lost)) = packets.pop_front() {
+                    let time = |frame: u64| start.as_secs_f64() + (first + frame) as f64 / rate;
+                    let sound: Vec<f32> = (0..frames).map(|n| room(time(n.into()))).collect();
+                    self.bytes.resize(sound.len() * size, 0);
+                    // All channels hear the same, so that the average is the sound itself.
+                    let mono = Layout {
+                        channels: 1,
+                        ..layout
+                    };
+                    let one = mono.frame_bytes();
+                    for (sample, frame) in sound.iter().zip(self.bytes.chunks_exact_mut(size)) {
+                        for channel in frame.chunks_exact_mut(one) {
+                            mono.spread(&[*sample], channel);
+                        }
+                    }
+                    let time = start + Duration::from_secs_f64(first as f64 / rate);
+                    half.push(Some(&self.bytes), frames as usize, time, lost);
+                }
+            }
+            End::Playback {
+                half, queue, taken, ..
+            } => {
+                // What the device took in a round is heard one latency later. When it has nothing to
+                // play, its position stands still.
+                let begun = Duration::from_secs_f64(self.begun as f64 / rate);
+                let playing = (taken.0 + taken.1 > 0).then_some(Playing {
+                    frame: taken.0,
+                    time: start + begun + self.info.latency + wobble,
+                });
+                let count = match rounds {
+                    Rounds::Period => {
+                        let room = self.info.buffer as usize - queue.len();
+                        half.plan(queue.len(), playing, now).min(room)
+                    }
+                    Rounds::Any(..) => self.round as usize,
+                };
+                self.bytes.resize(count * size, 0);
+                half.write(&mut self.bytes, queue.len(), playing, now);
+                for frame in self.bytes.chunks_exact(size) {
+                    // Any other channel must be equal or silent, but a test for that is elsewhere.
+                    let mut sample = [0.0];
+                    let first = &frame[..layout.format.bytes()];
+                    let mono = Layout {
+                        channels: 1,
+                        ..layout
+                    };
+                    mono.mix_down(first, &mut sample);
+                    queue.push_back(sample[0]);
+                }
+            }
+        }
+    }
+}
+
+struct Open {
+    inner: Arc<Mutex<Inner>>,
+    number: u64,
+}
+
+impl Running for Open {
+    fn failure(&self) -> Option<Failure> {
+        let inner = lock(&self.inner);
+        let mut streams = inner.streams.iter();
+        streams.find(|stream| stream.number == self.number)?.failure
+    }
+
+    fn period(&self) -> Option<u32> {
+        let inner = lock(&self.inner);
+        let mut streams = inner.streams.iter();
+        let stream = streams.find(|stream| stream.number == self.number)?;
+        let device = &inner.devices[stream.device];
+        match device.spec.rounds {
+            Rounds::Period => Some(device.fixed.unwrap_or(stream.info.longest)),
+            Rounds::Any(..) => None,
+        }
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        let mut inner = lock(&self.inner);
+        inner.streams.retain(|stream| stream.number != self.number);
+    }
+}
+
+struct Watch {
+    inner: Arc<Mutex<Inner>>,
+    number: u64,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let mut inner = lock(&self.inner);
+        inner.watchers.retain(|(number, _)| *number != self.number);
+    }
+}
+
+impl Backend for Fake {
+    fn now(&self) -> Time {
+        self.inner().now
+    }
+
+    fn stamp(&self, time: Time) -> u64 {
+        time.as_nanos() as u64
+    }
+
+    fn devices(&self, direction: Direction) -> Result<Vec<DeviceInfo>, Failure> {
+        let inner = self.inner();
+        if !inner.service {
+            return Err(Failure::NoService);
+        }
+        let devices = inner.devices.iter();
+        let devices = devices.filter(|device| device.present && device.info.direction == direction);
+        Ok(devices.map(|device| device.info.clone()).collect())
+    }
+
+    fn default_device(
+        &self,
+        direction: Direction,
+        role: Role,
+    ) -> Result<Option<DeviceId>, Failure> {
+        let inner = self.inner();
+        if !inner.service {
+            return Err(Failure::NoService);
+        }
+        Ok(inner.defaults[direction as usize][role as usize].clone())
+    }
+
+    fn is_present(&self, direction: Direction, device: &DeviceId) -> Result<bool, Failure> {
+        let inner = self.inner();
+        if !inner.service {
+            return Err(Failure::NoService);
+        }
+        match inner.devices.iter().find(|known| known.info.id == *device) {
+            Some(known) if known.info.direction != direction => Err(Failure::WrongDirection),
+            known => Ok(known.is_some_and(|known| known.present)),
+        }
+    }
+
+    fn watch(&self, wake: Arc<Wake>) -> Result<Box<dyn Send>, Failure> {
+        let mut inner = self.inner();
+        if !inner.service {
+            return Err(Failure::NoService);
+        }
+        inner.numbers += 1;
+        let number = inner.numbers;
+        inner.watchers.push((number, wake));
+        Ok(Box::new(Watch {
+            inner: self.inner.clone(),
+            number,
+        }))
+    }
+
+    fn open_capture(
+        &self,
+        request: &OpenRequest,
+        connect: Connect<CaptureIn>,
+        wake: Arc<Wake>,
+    ) -> Result<Box<dyn Running>, Failure> {
+        let number = self
+            .inner()
+            .open(Direction::Capture, request, wake, |info, _, _| {
+                Ok(End::Capture {
+                    half: connect(info)?,
+                    packets: VecDeque::new(),
+                    lost: 0,
+                })
+            })?;
+        Ok(Box::new(Open {
+            inner: self.inner.clone(),
+            number,
+        }))
+    }
+
+    fn open_playback(
+        &self,
+        request: &OpenRequest,
+        connect: Connect<PlaybackOut>,
+        wake: Arc<Wake>,
+    ) -> Result<Box<dyn Running>, Failure> {
+        let number =
+            self.inner()
+                .open(Direction::Playback, request, wake, |info, device, now| {
+                    let mut half = connect(info)?;
+                    let mut queue = VecDeque::new();
+                    if device.spec.rounds == Rounds::Period {
+                        queue.resize(half.before_start().min(info.buffer as usize), 0.0);
+                    }
+                    device.played.push(Played {
+                        start: now + info.latency,
+                        rate: f64::from(info.rate) * (1.0 + device.spec.ppm * 1e-6),
+                        samples: Vec::new(),
+                        starved: 0,
+                    });
+                    Ok(End::Playback {
+                        half,
+                        queue,
+                        taken: (0, 0),
+                        played: device.played.len() - 1,
+                    })
+                })?;
+        Ok(Box::new(Open {
+            inner: self.inner.clone(),
+            number,
+        }))
+    }
+}
