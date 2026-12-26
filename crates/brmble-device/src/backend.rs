@@ -48,6 +48,21 @@ pub enum Kind {
     Unknown,
 }
 
+/// How a device is connected, as far as the system knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Connection {
+    /// Part of the computer, also when something is plugged into it.
+    BuiltIn,
+    Usb,
+    /// Opening the microphone of a Bluetooth headset switches the whole headset to the quality of a
+    /// telephone, for every program, until it is closed. Ask the user before doing that.
+    Bluetooth,
+    /// Made by a program.
+    Virtual,
+    /// Can be anything, Bluetooth too.
+    Unknown,
+}
+
 /// A device that is there now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceInfo {
@@ -55,6 +70,7 @@ pub struct DeviceInfo {
     pub name: String,
     pub direction: Direction,
     pub kind: Kind,
+    pub connection: Connection,
 }
 
 /// Why there is no sound.

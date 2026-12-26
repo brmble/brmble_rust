@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use crate::Time;
 use crate::backend::{
-    Backend, Connect, DeviceId, DeviceInfo, Direction, Failure, Kind, OpenRequest, Periods, Role,
-    Running, StreamInfo,
+    Backend, Connect, Connection, DeviceId, DeviceInfo, Direction, Failure, Kind, OpenRequest,
+    Periods, Role, Running, StreamInfo,
 };
 use crate::capture::CaptureIn;
 use crate::playback::{PlaybackOut, Playing};
@@ -46,6 +46,7 @@ pub struct Spec {
     pub jitter: Duration,
     /// Delay between the buffer and the outside.
     pub latency: Duration,
+    pub connection: Connection,
 }
 
 impl Default for Spec {
@@ -69,6 +70,7 @@ impl Default for Spec {
             ppm: 0.0,
             jitter: Duration::ZERO,
             latency: Duration::from_millis(1),
+            connection: Connection::BuiltIn,
         }
     }
 }
@@ -198,6 +200,7 @@ impl Fake {
                 name: name.into(),
                 direction,
                 kind: Kind::Unknown,
+                connection: spec.connection,
             },
             spec,
             present: true,

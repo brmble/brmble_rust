@@ -46,8 +46,8 @@ mod wasapi;
 
 pub use audio_thread::{AudioThread, Life};
 pub use backend::{
-    Backend, Connect, DeviceId, DeviceInfo, Direction, Failure, Kind, NoDevices, OpenRequest,
-    Period, Periods, Processing, Role, Running, StreamInfo,
+    Backend, Connect, Connection, DeviceId, DeviceInfo, Direction, Failure, Kind, NoDevices,
+    OpenRequest, Period, Periods, Processing, Role, Running, StreamInfo,
 };
 pub use capture::{CaptureIn, CaptureReader, Captured};
 pub use clock::ClockRate;

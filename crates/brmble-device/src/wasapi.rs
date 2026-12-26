@@ -7,7 +7,9 @@
 
 use std::sync::Arc;
 
-use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Devices::FunctionDiscovery::{
+    PKEY_Device_EnumeratorName, PKEY_Device_FriendlyName,
+};
 use windows::Win32::Foundation::{
     E_ACCESSDENIED, E_INVALIDARG, ERROR_NOT_FOUND, ERROR_SERVICE_NOT_ACTIVE, HANDLE, PROPERTYKEY,
 };
@@ -31,7 +33,8 @@ use windows::core::{BSTR, Error, HSTRING, Interface, PCWSTR, PWSTR, implement, w
 
 use crate::Time;
 use crate::backend::{
-    Backend, Connect, DeviceId, DeviceInfo, Direction, Failure, Kind, OpenRequest, Role, Running,
+    Backend, Connect, Connection, DeviceId, DeviceInfo, Direction, Failure, Kind, OpenRequest,
+    Role, Running,
 };
 use crate::capture::CaptureIn;
 use crate::playback::PlaybackOut;
@@ -172,15 +175,36 @@ fn kind(device: &IMMDevice) -> Kind {
     found.map_or(Kind::Unknown, |(_, kind)| *kind)
 }
 
+fn text(device: &IMMDevice, key: &PROPERTYKEY) -> Option<String> {
+    property(device, key)
+        .and_then(|value| BSTR::try_from(&value).ok())
+        .map(|text| String::from_utf16_lossy(&text))
+        .filter(|text| !text.is_empty())
+}
+
+/// Tells the connection from the name of the part of Windows that found the device.
+fn connection(enumerator: &str) -> Connection {
+    let name = enumerator.to_ascii_uppercase();
+    match name.as_str() {
+        "HDAUDIO" => Connection::BuiltIn,
+        "USB" => Connection::Usb,
+        "ROOT" => Connection::Virtual,
+        // There are several: BTHENUM, BTHHFENUM, BTHLE...
+        _ if name.starts_with("BTH") => Connection::Bluetooth,
+        // Newer laptops have other names for built-in sound. The same chips can also do the work
+        // for a Bluetooth headset, so a guess could be wrong in the bad direction.
+        _ => Connection::Unknown,
+    }
+}
+
 fn describe(device: &IMMDevice, direction: Direction) -> Result<DeviceInfo, Failure> {
     let id = id(device)?;
-    let name = property(device, &PKEY_Device_FriendlyName)
-        .and_then(|value| BSTR::try_from(&value).ok())
-        .map(|name| String::from_utf16_lossy(&name))
-        .filter(|name| !name.is_empty());
+    let name = text(device, &PKEY_Device_FriendlyName);
+    let enumerator = text(device, &PKEY_Device_EnumeratorName);
     Ok(DeviceInfo {
         name: name.unwrap_or_else(|| id.0.clone()),
         kind: kind(device),
+        connection: connection(&enumerator.unwrap_or_default()),
         id,
         direction,
     })
@@ -393,6 +417,19 @@ mod tests {
         assert_eq!(code(0x8007_0490), Failure::NoDevice);
         assert_eq!(code(0x8007_0005), Failure::Denied);
         assert_eq!(code(0x8000_4005), Failure::Other(0x8000_4005_u32 as i32));
+    }
+
+    #[test]
+    fn every_kind_of_bluetooth_is_recognised_and_nothing_is_guessed() {
+        for name in ["BTHENUM", "BTHHFENUM", "BTHLEDevice", "bthenum"] {
+            assert_eq!(connection(name), Connection::Bluetooth);
+        }
+        assert_eq!(connection("HDAUDIO"), Connection::BuiltIn);
+        assert_eq!(connection("USB"), Connection::Usb);
+        assert_eq!(connection("ROOT"), Connection::Virtual);
+        for name in ["", "INTELAUDIO", "SWD"] {
+            assert_eq!(connection(name), Connection::Unknown);
+        }
     }
 
     #[test]

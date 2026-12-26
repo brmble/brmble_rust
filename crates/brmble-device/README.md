@@ -105,6 +105,11 @@ Each fault is counted in `Stats`. A new stream or another device starts at the l
 
 Known limits:
 
+- **The microphone of a Bluetooth headset.** Opening it switches the whole headset to the quality of a telephone, for
+  every program, until it is closed (*read*). Music and games sound bad during that time. This crate does not prevent
+  it: `DeviceInfo::connection` says how a device is connected, and **the app has to deal with it**. It can suggest
+  another microphone, keep the microphone closed until it is needed, and say what will happen. "The default device"
+  can be such a headset too. A headset with its own USB receiver counts as USB, also if the receiver uses Bluetooth.
 - On many laptops headphones and speakers are **one** device for Windows. Pulling the plug changes nothing that a
   program sees here, so the sound goes to the speakers. Mumble has the same.
 - A USB headset in another port can get another id. To Windows it is a new device, so the stream waits for a choice.
@@ -156,13 +161,22 @@ The interface leaves room for what phones need (*read*, not built):
 
 ## Checking a real device
 
-`examples/audio_check.rs` lists the devices. Only with `--open` it opens them. It plays zeros and throws the recording
-away. It reports period, buffer, delay, drift and dropouts. `--tone` plays a soft tone that can be heard.
+`examples/audio_check.rs` never picks a device by itself. Do it in three steps:
 
 ```
+# 1. List the devices. Opens nothing.
 cargo run --release -p brmble-device --example audio_check
-cargo run --release -p brmble-device --example audio_check -- --open --seconds 30
+# 2. Name the devices, by a part of the name that only they have. Shows which ones it means. Opens nothing.
+cargo run --release -p brmble-device --example audio_check -- --playback "Speakers (USB" --capture "Line In"
+# 3. The same with --open, once these are the right ones.
+cargo run --release -p brmble-device --example audio_check -- --playback "Speakers (USB" --capture "Line In" --open
 ```
+
+With `--open` it plays zeros and throws the recording away. It reports period, buffer, delay, drift and dropouts.
+`--tone` plays a soft tone that can be heard.
+
+It refuses a device that is connected with Bluetooth, or in a way that it does not know, unless `--allow-bluetooth` is
+given. See the known limits above for the reason.
 
 Tests and CI never open a real device. The tests of the Windows backend list the devices, which opens none, and try a
 device id that does not exist.

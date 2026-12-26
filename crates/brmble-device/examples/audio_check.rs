@@ -1,11 +1,13 @@
 //! Opens a real device and reports its period, delay and dropouts.
 //!
-//! Without `--open` it only lists devices. With `--open` it plays **zeros** and throws the recording
-//! away: nothing can be heard and nothing is kept. Only `--tone` makes a sound.
+//! Without `--open` it opens nothing: it lists the devices, or shows which ones it would open. With
+//! `--open` it plays **zeros** and throws the recording away: nothing can be heard and nothing is
+//! kept. Only `--tone` makes a sound. It never picks a device by itself.
 //!
 //! ```text
 //! cargo run --release -p brmble-device --example audio_check
-//! cargo run --release -p brmble-device --example audio_check -- --open --seconds 30
+//! cargo run --release -p brmble-device --example audio_check -- --playback "Speakers (USB"
+//! cargo run --release -p brmble-device --example audio_check -- --playback "Speakers (USB" --open
 //! ```
 
 use std::error::Error;
@@ -15,18 +17,22 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use brmble_device::{
-    Backend, CaptureReader, ClockRate, DeviceId, Direction, Period, PlaybackWriter, Processing,
-    Role, Selection, Stats, StreamConfig, StreamInfo, capture, playback, raise_priority, system,
+    Backend, CaptureReader, ClockRate, Connection, DeviceInfo, Direction, Period, PlaybackWriter,
+    Processing, Role, Selection, Stats, StreamConfig, StreamInfo, capture, playback,
+    raise_priority, system,
 };
 
 const HELP: &str = "\
 audio_check: what does a real audio device do?
 
   (nothing)           list the devices and open none
-  --open              open the default microphone and loudspeaker, silently
-  --only DIRECTION    only `capture` or only `playback`
-  --capture ID        this microphone and not the default one
-  --playback ID       this loudspeaker and not the default one
+  --capture DEVICE    a microphone: its id, its name or a part of the name
+  --playback DEVICE   a loudspeaker, in the same way
+  --open              really open them, silently. Without this it only shows them
+  --allow-bluetooth   also open a device that is, or may be, connected with
+                      Bluetooth. The microphone of a Bluetooth headset switches
+                      the WHOLE HEADSET to the quality of a telephone, FOR ALL
+                      PROGRAMS, until this program ends
   --seconds N         how long, 1 to 600 (default 10)
   --default-period    do not ask for the shortest period
   --raw               ask for sound without effects of Windows and the driver
@@ -35,8 +41,9 @@ audio_check: what does a real audio device do?
 
 struct Options {
     open: bool,
-    capture: Option<Selection>,
-    playback: Option<Selection>,
+    allow_bluetooth: bool,
+    capture: Option<String>,
+    playback: Option<String>,
     seconds: u64,
     period: Period,
     processing: Processing,
@@ -46,11 +53,11 @@ struct Options {
 fn options() -> Result<Option<Options>, lexopt::Error> {
     use lexopt::prelude::*;
 
-    let default = Some(Selection::Default(Role::Voice));
     let mut options = Options {
         open: false,
-        capture: default.clone(),
-        playback: default,
+        allow_bluetooth: false,
+        capture: None,
+        playback: None,
         seconds: 10,
         period: Period::Shortest,
         processing: Processing::System,
@@ -60,19 +67,9 @@ fn options() -> Result<Option<Options>, lexopt::Error> {
     while let Some(argument) = parser.next()? {
         match argument {
             Long("open") => options.open = true,
-            Long("only") => match parser.value()?.string()?.as_str() {
-                "capture" => options.playback = None,
-                "playback" => options.capture = None,
-                other => return Err(format!("unknown direction {other}").into()),
-            },
-            Long("capture") => {
-                let id = DeviceId(parser.value()?.string()?);
-                options.capture = Some(Selection::Fixed(id));
-            }
-            Long("playback") => {
-                let id = DeviceId(parser.value()?.string()?);
-                options.playback = Some(Selection::Fixed(id));
-            }
+            Long("allow-bluetooth") => options.allow_bluetooth = true,
+            Long("capture") => options.capture = Some(parser.value()?.string()?),
+            Long("playback") => options.playback = Some(parser.value()?.string()?),
             Long("seconds") => options.seconds = parser.value()?.parse()?,
             Long("default-period") => options.period = Period::Default,
             Long("raw") => options.processing = Processing::Raw,
@@ -84,7 +81,51 @@ fn options() -> Result<Option<Options>, lexopt::Error> {
     if !(1..=600).contains(&options.seconds) {
         return Err("--seconds must be from 1 to 600".into());
     }
+    if options.open && options.capture.is_none() && options.playback.is_none() {
+        return Err("--open needs --capture, --playback or both".into());
+    }
     Ok(Some(options))
+}
+
+/// The one device that `wanted` means. More than one is an error, never a guess.
+fn find(devices: Vec<DeviceInfo>, wanted: &str) -> Result<DeviceInfo, String> {
+    let part = wanted.to_lowercase();
+    let exact = |device: &DeviceInfo| device.id.0 == wanted || device.name == wanted;
+    let mut found: Vec<_> = if devices.iter().any(exact) {
+        devices.into_iter().filter(exact).collect()
+    } else {
+        let named = |device: &DeviceInfo| device.name.to_lowercase().contains(&part);
+        devices.into_iter().filter(named).collect()
+    };
+    match (found.pop(), found.len()) {
+        (Some(device), 0) => Ok(device),
+        (None, _) => Err(format!("no device is called \"{wanted}\"")),
+        (Some(_), others) => Err(format!("{} devices match \"{wanted}\"", others + 1)),
+    }
+}
+
+/// The devices that the user named, in the order in which they are opened.
+fn choose(backend: &dyn Backend, options: &Options) -> Result<Vec<DeviceInfo>, Box<dyn Error>> {
+    let named = [
+        (Direction::Capture, &options.capture),
+        (Direction::Playback, &options.playback),
+    ];
+    let mut chosen = Vec::new();
+    for (direction, wanted) in named {
+        if let Some(wanted) = wanted {
+            chosen.push(find(backend.devices(direction)?, wanted)?);
+        }
+    }
+    Ok(chosen)
+}
+
+/// Why this device should not be opened, unless the user allows it.
+fn objection(device: &DeviceInfo) -> Option<&'static str> {
+    match device.connection {
+        Connection::BuiltIn | Connection::Usb | Connection::Virtual => None,
+        Connection::Bluetooth => Some("connected with Bluetooth"),
+        Connection::Unknown => Some("connected in an unknown way, perhaps with Bluetooth"),
+    }
 }
 
 fn list(backend: &dyn Backend) -> Result<(), Box<dyn Error>> {
@@ -101,13 +142,16 @@ fn list(backend: &dyn Backend) -> Result<(), Box<dyn Error>> {
                 (false, true) => "  [default for media]",
                 (false, false) => "",
             };
-            println!(
-                "  {} ({:?}){mark}\n    {}",
-                device.name, device.kind, device.id
-            );
+            show(&device, mark);
         }
     }
     Ok(())
+}
+
+fn show(device: &DeviceInfo, mark: &str) {
+    println!("  {}{mark}", device.name);
+    println!("    {:?}, connection {:?}", device.kind, device.connection);
+    println!("    {}", device.id);
 }
 
 fn in_ms(duration: Duration) -> f64 {
@@ -237,14 +281,26 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Ok(());
     };
     let backend = system();
-    if !options.open {
+    let chosen = choose(&*backend, &options)?;
+    if chosen.is_empty() {
         list(&*backend)?;
+    }
+    for device in &chosen {
+        println!("{:?}", device.direction);
+        show(device, "");
+    }
+    // Look at all of them before the first one opens.
+    let objections: Vec<_> = chosen.iter().filter_map(objection).collect();
+    if let (Some(why), false) = (objections.first(), options.allow_bluetooth) {
+        return Err(format!("{why}. Nothing was opened. See --allow-bluetooth in --help").into());
+    }
+    if !options.open {
         println!("\nNothing was opened. See --help.");
         return Ok(());
     }
 
-    let config = |device| StreamConfig {
-        device,
+    let config = |device: DeviceInfo| StreamConfig {
+        device: Selection::Fixed(device.id),
         period: options.period,
         processing: options.processing,
         ..StreamConfig::default()
@@ -252,28 +308,29 @@ fn main() -> Result<(), Box<dyn Error>> {
     let stop = Arc::new(AtomicBool::new(false));
     let begin = Instant::now();
     let mut parts = Vec::new();
-    if let Some(device) = options.capture {
-        let (driver, reader) = capture(backend.clone(), config(device), move |event| {
-            println!(
-                "{:8.3} s capture   {event:?}",
-                begin.elapsed().as_secs_f64()
-            );
-        });
-        let (stream, backend, stop) = (driver.spawn()?, backend.clone(), stop.clone());
-        let thread = thread::spawn(move || listen(reader, &*backend, &stop));
-        parts.push(("capture", stream, thread));
-    }
-    if let Some(device) = options.playback {
-        let (driver, writer) = playback(backend.clone(), config(device), move |event| {
-            println!(
-                "{:8.3} s playback  {event:?}",
-                begin.elapsed().as_secs_f64()
-            );
-        });
-        let (stream, backend, stop) = (driver.spawn()?, backend.clone(), stop.clone());
-        let tone = options.tone;
-        let thread = thread::spawn(move || play(writer, &*backend, &stop, tone));
-        parts.push(("playback", stream, thread));
+    for device in chosen {
+        if device.direction == Direction::Capture {
+            let (driver, reader) = capture(backend.clone(), config(device), move |event| {
+                println!(
+                    "{:8.3} s capture   {event:?}",
+                    begin.elapsed().as_secs_f64()
+                );
+            });
+            let (stream, backend, stop) = (driver.spawn()?, backend.clone(), stop.clone());
+            let thread = thread::spawn(move || listen(reader, &*backend, &stop));
+            parts.push(("capture", stream, thread));
+        } else {
+            let (driver, writer) = playback(backend.clone(), config(device), move |event| {
+                println!(
+                    "{:8.3} s playback  {event:?}",
+                    begin.elapsed().as_secs_f64()
+                );
+            });
+            let (stream, backend, stop) = (driver.spawn()?, backend.clone(), stop.clone());
+            let tone = options.tone;
+            let thread = thread::spawn(move || play(writer, &*backend, &stop, tone));
+            parts.push(("playback", stream, thread));
+        }
     }
     thread::sleep(Duration::from_secs(options.seconds));
     // Read the counts before the end, which must not count as a dropout.
@@ -285,4 +342,71 @@ fn main() -> Result<(), Box<dyn Error>> {
         report(name, measured, stats);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use brmble_device::fake::{Fake, Spec};
+
+    use super::*;
+
+    fn options(capture: Option<&str>, playback: Option<&str>) -> Options {
+        Options {
+            open: true,
+            allow_bluetooth: false,
+            capture: capture.map(Into::into),
+            playback: playback.map(Into::into),
+            seconds: 1,
+            period: Period::Shortest,
+            processing: Processing::System,
+            tone: false,
+        }
+    }
+
+    #[test]
+    fn only_a_device_with_a_clear_name_is_chosen() {
+        let fake = Fake::new(1);
+        let add = |direction, name| fake.add(direction, name, Spec::default());
+        let desk = add(Direction::Playback, "Speakers (Desk)");
+        let usb = add(Direction::Playback, "Speakers (USB Headset)");
+        add(Direction::Capture, "Microphone (USB Headset)");
+        let chosen = |capture, playback| {
+            let chosen = choose(&*fake, &options(capture, playback)).ok()?;
+            Some(
+                chosen
+                    .into_iter()
+                    .map(|device| device.id)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(chosen(None, None), Some(vec![]));
+        assert_eq!(chosen(None, Some("usb")), Some(vec![usb.clone()]));
+        assert_eq!(chosen(None, Some("Speakers (Desk)")), Some(vec![desk]));
+        assert_eq!(chosen(None, Some(&usb.0)), Some(vec![usb.clone()]));
+        assert_eq!(chosen(None, Some("speakers")), None);
+        assert_eq!(chosen(None, Some("microphone")), None);
+        assert_eq!(chosen(Some("desk"), None), None);
+        assert_eq!(
+            chosen(Some("usb"), Some("usb")).map(|all| all.len()),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn bluetooth_is_refused_and_so_is_what_may_be_bluetooth() {
+        let fake = Fake::new(2);
+        let refused = |connection| {
+            let spec = Spec {
+                connection,
+                ..Spec::default()
+            };
+            let name = format!("{connection:?}");
+            fake.add(Direction::Capture, &name, spec);
+            let chosen = choose(&*fake, &options(Some(&name), None)).unwrap();
+            objection(&chosen[0]).is_some()
+        };
+        assert!(refused(Connection::Bluetooth) && refused(Connection::Unknown));
+        assert!(!refused(Connection::BuiltIn) && !refused(Connection::Usb));
+        assert!(!refused(Connection::Virtual));
+    }
 }

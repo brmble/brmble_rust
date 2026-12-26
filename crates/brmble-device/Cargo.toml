@@ -36,5 +36,10 @@ features = [
     "Win32_UI_Shell_PropertiesSystem",
 ]
 
+[[example]]
+name = "audio_check"
+# It has tests of its own, on the imagined computer.
+test = true
+
 [dev-dependencies]
 lexopt = "0.3"
