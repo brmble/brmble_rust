@@ -1,0 +1,8 @@
+[package]
+name = "decbench"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+opusic-sys = { version = "0.7.9", features = ["dred", "osce"] }
+hound = "3.5"
+[workspace]
