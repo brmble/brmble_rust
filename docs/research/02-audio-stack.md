@@ -162,7 +162,7 @@ Versions and dates were read from crates.io and GitHub on 2026-12-26. "Builds" c
 |---|---|---|---|
 | Windows audio | **`wasapi` 0.28.0** (MIT, 2026-11-28) | Exposes `IAudioClient3` periods, event mode, loopback and stream properties, and gives raw COM access. I built it and queried this PC | `windows` 0.101.0 directly. `cpal` 0.18.2 has no `IAudioClient3` in its source |
 | Real-time priority | MMCSS "Pro Audio" through `windows` | Same class as Mumble | `audio_thread_priority` 0.38.0 (MPL-2.0) |
-| Opus | **`opusic-sys` 0.7.9** (BSD-3-Clause, bundles libopus 1.6.1), features `dred`, `osce`, behind our own small safe wrapper | Current libopus, DRED bindings present, MSVC build in seconds. [ran] | `opus` 0.4.0, a safe wrapper on the same sys crate |
+| Opus | **`opusic-sys` 0.7.9** (BSD-3-Clause, bundles libopus 1.6.1), feature `osce`, behind our own small safe wrapper | Current libopus, MSVC build in seconds. [ran] | `opus` 0.4.0, a safe wrapper on the same sys crate |
 | Jitter buffer | **Our own**, modelled on the Speex algorithm that Mumble uses, in float, behind our own trait | Works in 10 ms steps, allocation-free, and can hand the next packet to FEC and DRED | `neteq` 1.0.4 as comparison in milestone 3, see below |
 | Clock drift | Variable-ratio resampling per talker, steered by the average buffer level. Built together with the jitter buffer in milestone 3 | Small, continuous corrections without skips | Time stretching; skipping or inserting 10 ms in quiet passages, as Mumble does |
 | Resampler | **`rubato` 5.1.1** (MIT/Apache-2.0) | Active, pure Rust, no allocation while processing [memory] | `soxr` 0.6.0: LGPL and last updated in January 2024 |
@@ -196,7 +196,7 @@ In its favour: real time stretching, and 408 unit tests that pass here. [ran] Th
 | Packets of 2.5 or 5 ms | **Dropped** by Mumble's frame-size check | Not sent | Avoid |
 
 - DRED travels in Opus padding, which older decoders skip. The 1.5 and 1.6 formats are incompatible with each other but cause no noise. Sources: [Opus 1.5](https://opus-codec.org/demo/opus-1.5), [Opus 1.6](https://opus-codec.org/demo/opus-1.6).
-- DRED is still an Internet-Draft, [draft-07, in working group last call](https://datatracker.ietf.org/doc/draft-ietf-mlcodec-opus-dred/). The format may still change, so negotiate a version between Brmble clients.
+- DRED is left out for now: the encoder of libopus 1.6.1 can read outside its history (see `crates/brmble-engine/README.md`). It is also still an Internet-Draft, [draft-07, in working group last call](https://datatracker.ietf.org/doc/draft-ietf-mlcodec-opus-dred/). The format may still change, so negotiate a version between Brmble clients.
 - **FEC and the lowest look-ahead exclude each other.** In-band FEC does not exist in CELT-only mode (`opus_encoder.c`, `decide_fec`), and only that mode, used by RESTRICTED_LOWDELAY, has the 2.5 ms look-ahead. With FEC the look-ahead is 6.5 ms. [read]
 - **FEC needs the next packet.** With a buffer target of 10 ms the next packet has often not arrived when its FEC data is needed. Adapting to loss therefore means FEC on *and* a deeper buffer, and costs delay. [inferred]
 - Deep PLC needs decoder complexity 5 or higher; 6 adds LACE and 7 NoLACE, which need 20 ms frames (`dnn/osce.c`).
