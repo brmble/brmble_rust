@@ -11,6 +11,8 @@ FROM rust:1.100-alpine AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
+# For libopus, which is C and built with CMake.
+RUN apk add --no-cache cmake g++ make
 RUN cargo build --release --locked -p brmble-testkit --bin brmble-netproxy
 
 FROM scratch
