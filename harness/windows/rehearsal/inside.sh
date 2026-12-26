@@ -13,7 +13,7 @@ pulseaudio -n --daemonize=no --exit-idle-time=-1 --log-level=error -L module-nat
 sleep 2
 pactl set-default-sink headset; pactl set-default-source realmic
 # Copies, because Wine maps empty pages from a folder that docker shares with Windows.
-cp -r /client /opt/client; cp -r /python/. /opt/python; cp -r /packages/. /opt/python/Lib/site-packages
+cp -r /client /opt/client; [ -d /plugin ] && cp -r /plugin /opt/plugin; cp -r /python/. /opt/python; cp -r /packages/. /opt/python/Lib/site-packages
 timeout 90 wineboot -i >/dev/null 2>&1
-timeout 800 wine /opt/python/python.exe 'Z:\repo\harness\windows\rehearsal\inside.py' "$@" 2>&1 | stdbuf -oL tr -d '\r'
+timeout 800 wine /opt/python/python.exe "Z:\\repo\\harness\\windows\\rehearsal\\${SCRIPT:-inside.py}" "$@" 2>&1 | stdbuf -oL tr -d '\r'
 wineserver -k
