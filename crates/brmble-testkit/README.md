@@ -105,7 +105,9 @@ The files in `traces/` are the reference, also for the offline simulator. Versio
   "keep_order": true,
   "periods": [
     {"start_ms":0,"duration_ms":5000,"loss":0.005,"delay_ms":20.0,"jitter_ms":8.0},
-    {"start_ms":5000,"duration_ms":20,"loss":1.0}
+    {"start_ms":5000,"duration_ms":20,"loss":1.0},
+    {"start_ms":9000,"duration_ms":2000,"loss":1.0,"tcp_stalled":true},
+    {"start_ms":11000,"duration_ms":20,"new_source":"address"}
   ]
 }
 ```
@@ -116,15 +118,34 @@ The files in `traces/` are the reference, also for the offline simulator. Versio
 | `loss`, `reorder`, `duplicate` | Chance per slot, 0 to 1 |
 | `delay_ms`, `jitter_ms` | Evenly spread from `delay_ms - jitter_ms` to `delay_ms + jitter_ms`. Jitter may not exceed delay |
 | `reorder_min_ms`, `reorder_max_ms` | How long a reordered packet is held back, evenly spread |
+| `before_start` | `true`: UDP is also blocked before the start signal, so from the first packet. Only in the first period, with `start_ms` 0 and `loss` 1 |
+| `tcp_stalled` | `true`: TCP stands still, new connections too. What was sent goes on afterwards |
+| `new_source` | `"port"` or `"address"`: from the start of this period on, the server sees the clients somewhere else |
 
 - Time that no period covers is a perfect network.
 - `keep_order` (default true): the path is a queue, so a late packet holds up those behind it, and a delay spike empties at 1 ms per ms. With false, every slot has its own delay and packets can overtake.
-- **Before the start** only the fixed delay of the first moment applies: no loss, jitter, reordering or duplicates. Clients connect normally, and the delay does not jump at the start.
+- **Before the start** only the fixed delay of the first moment applies: no loss, jitter, reordering or duplicates, unless the first period has `before_start`. Clients connect normally, and the delay does not jump at the start.
 - **After the end** only the fixed delay of the last moment applies, and `phase` becomes `ended`.
 - An unknown field, version or impossible value is an error.
 - Recorded traces fit as well. Teams traces (N5, N6) are periods of 20 ms with `loss` 1; the 3GPP profiles (N7) are periods of 20 ms with their own `delay_ms` or `loss` 1, and `keep_order` false.
 
 `brmble-netproxy check FILE...` validates files and shows what they do.
+
+### Blocked UDP and another network
+
+The last three fields are for N10 and N12, and only work in the proxy: `brmble-sim` refuses them. They also follow the clock of the trace, so a run is repeatable.
+
+| To test | Periods |
+|---|---|
+| N10, UDP blocked from the first packet | `{"start_ms":0,"duration_ms":40000,"loss":1,"before_start":true}` |
+| N10, blocked during a call, then the same port | `{"start_ms":3000,"duration_ms":10000,"loss":1}` |
+| N12, new source port | `{"start_ms":3000,"duration_ms":20,"new_source":"port"}` |
+| N12, outage of 2 s, then a new source address | `{"start_ms":3000,"duration_ms":2000,"loss":1,"tcp_stalled":true}`, `{"start_ms":5000,"duration_ms":20,"new_source":"address"}` |
+
+- `loss` and `before_start` work in one direction, so give `--up` and `--down` the same file. `tcp_stalled` and `new_source` change the connection as a whole: one of the two files is enough, and two that differ are an error.
+- **A new port** only applies to UDP. The next packet of every client leaves from another port. The old one stays open: what the server still sends there counts as `lost`, and the server does not hear about it.
+- **A new address** applies to TCP as well. A connection from before gets a reset as soon as the client sends something. The server is not told: for it, that connection is still open and just silent, as after a real change of network. The clients come from `127.0.0.2`, then `127.0.0.3`, so the server has to be on `127.0.0.0/8`. macOS only has `127.0.0.1` by default.
+- `sources` per client in `/stats` lists where the server saw it. `moved` in the TCP totals counts the connections that broke.
 
 ### How chance depends on time and seed
 
@@ -188,8 +209,6 @@ The image holds one static binary and `/traces`. A rig that runs everything in o
 
 ### Not there yet
 
-- **N10, blocking UDP** (milestone 2): a period with `loss` 1 already blocks UDP for a while after the start. Blocking it from the first packet needs a switch in `forward` in `src/proxy/udp.rs`.
-- **N12, another source port** (milestone 2): replace `Client::socket` during the run. An outage of 2 s is a period with `loss` 1.
 - N5, N6 and N7 need a converter for the original files.
 
 ## brmble-peer: a user without a screen

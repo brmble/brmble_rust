@@ -2,7 +2,7 @@
 //! `docker exec` can all use it. Described in the crate README.
 
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
@@ -185,6 +185,8 @@ struct TraceReport {
 struct ClientReport {
     id: u32,
     address: String,
+    /// Where the server saw this client, oldest first.
+    sources: Vec<String>,
     up: CounterReport,
     down: CounterReport,
 }
@@ -225,6 +227,7 @@ pub(super) fn stats(shared: &Shared) -> Stats {
             .map(|client| ClientReport {
                 id: client.id,
                 address: client.address.to_string(),
+                sources: client.sources().iter().map(SocketAddr::to_string).collect(),
                 up: client.up.report(),
                 down: client.down.report(),
             })

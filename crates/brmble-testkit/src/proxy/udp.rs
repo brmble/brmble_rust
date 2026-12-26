@@ -5,19 +5,20 @@
 //! direction.
 
 use std::cmp::Reverse;
+use std::collections::hash_map::Entry;
 use std::collections::{BinaryHeap, HashMap};
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, SyncSender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use super::socket::{Arrival, TimedSocket};
 use super::stats::{Counters, Fate, Lag, Record};
 use super::{Direction, Shared};
-use crate::network::{Decision, Network, Phase};
+use crate::network::{Decision, Network, Phase, Source};
 
 /// Packets that may wait in one direction. More are dropped and counted.
 pub(super) const QUEUE_LIMIT: usize = 16_384;
@@ -34,14 +35,34 @@ const PROBED_CLIENTS: usize = 16;
 pub(super) struct Client {
     pub(super) id: u32,
     pub(super) address: SocketAddr,
-    /// The server sees each client on its own port. Changing the source port (N12, milestone 2)
-    /// means replacing this socket during the run.
-    socket: TimedSocket,
+    /// How the server saw this client, the last one being in use. The forwarding threads lock this
+    /// only to add one.
+    links: Mutex<Vec<Arc<Link>>>,
     pub(super) up: Counters,
     pub(super) down: Counters,
 }
 
+/// A socket towards the server. Each client has its own, so the server sees it on its own port.
+///
+/// After a change of the source the old socket stays open and its packets get lost, as with a real
+/// router: the server hears nothing about it, and nobody else gets the port.
+struct Link {
+    source: Source,
+    address: SocketAddr,
+    socket: TimedSocket,
+}
+
 impl Client {
+    /// Addresses that the server saw, oldest first.
+    pub(super) fn sources(&self) -> Vec<SocketAddr> {
+        let links = self.links.lock().unwrap();
+        links.iter().map(|link| link.address).collect()
+    }
+
+    fn newest_link(&self) -> Option<Arc<Link>> {
+        self.links.lock().unwrap().last().cloned()
+    }
+
     fn counters(&self, direction: Direction) -> &Counters {
         match direction {
             Direction::Up => &self.up,
@@ -98,6 +119,7 @@ pub(super) struct Waiting {
     received_us: i64,
     decision: Decision,
     client: Arc<Client>,
+    link: Arc<Link>,
     data: Box<[u8]>,
 }
 
@@ -125,7 +147,7 @@ impl Ord for Waiting {
 }
 
 pub(super) fn receive_from_clients(shared: &Arc<Shared>) {
-    let mut clients: HashMap<SocketAddr, Arc<Client>> = HashMap::new();
+    let mut clients: HashMap<SocketAddr, (Arc<Client>, Arc<Link>)> = HashMap::new();
     // Large enough for any datagram, so none is cut off or gives an error on Windows.
     let mut buffer = vec![0; 65_536];
     loop {
@@ -143,13 +165,25 @@ pub(super) fn receive_from_clients(shared: &Arc<Shared>) {
                 continue;
             }
         };
-        if !clients.contains_key(&from) {
-            match add_client(shared, from, clients.len()) {
-                Ok(client) => {
-                    clients.insert(from, client);
-                }
+        let source = shared.source(at_us);
+        let known = clients.len();
+        let client = match clients.entry(from) {
+            Entry::Occupied(client) => client.into_mut(),
+            Entry::Vacant(place) => match add_client(shared, from, known, source) {
+                Ok(client) => place.insert(client),
                 Err(_) => {
                     shared.totals.refused_packets.fetch_add(1, Relaxed);
+                    continue;
+                }
+            },
+        };
+        let (client, link) = client;
+        if link.source < source {
+            match open_link(shared, client, source) {
+                Ok(new) => *link = new,
+                // Without it the packet would leave from the old address.
+                Err(_) => {
+                    shared.totals.receive_errors.fetch_add(1, Relaxed);
                     continue;
                 }
             }
@@ -157,52 +191,74 @@ pub(super) fn receive_from_clients(shared: &Arc<Shared>) {
         forward(
             shared,
             Direction::Up,
-            &clients[&from],
+            client,
+            link,
             &buffer[..length],
             at_us,
         );
     }
 }
 
-fn add_client(shared: &Arc<Shared>, address: SocketAddr, known: usize) -> io::Result<Arc<Client>> {
+fn add_client(
+    shared: &Arc<Shared>,
+    address: SocketAddr,
+    known: usize,
+    source: Source,
+) -> io::Result<(Arc<Client>, Arc<Link>)> {
     if known >= MAX_CLIENTS {
         return Err(ErrorKind::QuotaExceeded.into());
     }
-    let server = shared.server;
-    let local: IpAddr = if server.ip().is_loopback() {
-        server.ip()
-    } else if server.is_ipv4() {
-        Ipv4Addr::UNSPECIFIED.into()
-    } else {
-        Ipv6Addr::UNSPECIFIED.into()
-    };
-    let socket = UdpSocket::bind((local, 0))?;
     let client = Arc::new(Client {
         id: known as u32 + 1,
         address,
-        socket: TimedSocket::new(socket, Some(server))?,
+        links: Mutex::default(),
         up: Counters::default(),
         down: Counters::default(),
     });
-    let (for_thread, their_client) = (shared.clone(), client.clone());
-    thread::Builder::new()
-        .name(format!("server-to-{}", client.id))
-        .spawn(move || receive_from_server(&for_thread, &their_client))?;
+    let link = open_link(shared, &client, source)?;
     shared.clients.lock().unwrap().push(client.clone());
-    Ok(client)
+    Ok((client, link))
 }
 
-fn receive_from_server(shared: &Arc<Shared>, client: &Arc<Client>) {
+fn open_link(shared: &Arc<Shared>, client: &Arc<Client>, source: Source) -> io::Result<Arc<Link>> {
+    let socket = UdpSocket::bind((source_ip(shared.server, source), 0))?;
+    let link = Arc::new(Link {
+        source,
+        address: socket.local_addr()?,
+        socket: TimedSocket::new(socket, Some(shared.server))?,
+    });
+    let (for_thread, their_client, their_link) = (shared.clone(), client.clone(), link.clone());
+    thread::Builder::new()
+        .name(format!("server-to-{}", client.id))
+        .spawn(move || receive_from_server(&for_thread, &their_client, &their_link))?;
+    client.links.lock().unwrap().push(link.clone());
+    Ok(link)
+}
+
+/// The address from which the server hears the clients. On loopback, every new one is the next.
+pub(super) fn source_ip(server: SocketAddr, source: Source) -> IpAddr {
+    match server.ip() {
+        IpAddr::V4(ip) if ip.is_loopback() => {
+            Ipv4Addr::from(u32::from(ip) + source.addresses).into()
+        }
+        ip if ip.is_loopback() => ip,
+        IpAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+        IpAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
+    }
+}
+
+fn receive_from_server(shared: &Arc<Shared>, client: &Arc<Client>, link: &Arc<Link>) {
     let mut buffer = vec![0; 65_536];
     loop {
-        let received = client
+        let received = link
             .socket
             .receive(&mut buffer, &shared.clock, &shared.down.lag);
         match received {
             Ok(Arrival { length, at_us, .. }) => {
-                forward(shared, Direction::Down, client, &buffer[..length], at_us);
+                let data = &buffer[..length];
+                forward(shared, Direction::Down, client, link, data, at_us);
             }
-            Err(e) => after_receive_error(shared, Peer::Server(client), &e),
+            Err(e) => after_receive_error(shared, Peer::Server(link), &e),
         }
     }
 }
@@ -216,7 +272,9 @@ pub(super) fn probe_forever(shared: &Shared) {
         let clients = shared.clients.lock().unwrap().clone();
         for _ in 0..clients.len().min(PROBED_CLIENTS) {
             next = (next + 1) % clients.len();
-            clients[next].socket.probe(&shared.clock);
+            if let Some(link) = clients[next].newest_link() {
+                link.socket.probe(&shared.clock);
+            }
         }
         thread::sleep(PROBE_EVERY);
     }
@@ -226,7 +284,7 @@ pub(super) fn probe_forever(shared: &Shared) {
 #[derive(Clone, Copy)]
 enum Peer<'a> {
     Clients,
-    Server(&'a Client),
+    Server(&'a Link),
 }
 
 /// An earlier packet that nobody listened for comes back as an error on a later receive or send.
@@ -244,7 +302,7 @@ fn is_gone(shared: &Shared, peer: Peer, error: &io::Error) -> bool {
     }
     let (socket, count) = match peer {
         Peer::Clients => (&shared.socket, &shared.totals.client_gone),
-        Peer::Server(client) => (&client.socket, &shared.totals.server_gone),
+        Peer::Server(link) => (&link.socket, &shared.totals.server_gone),
     };
     socket.clear_errors();
     if shared.clock.trace_time_us(shared.clock.now_us()) >= 0 {
@@ -265,13 +323,15 @@ fn forward(
     shared: &Shared,
     direction: Direction,
     client: &Arc<Client>,
+    link: &Arc<Link>,
     data: &[u8],
     received_us: i64,
 ) {
-    // Blocking UDP (N10, milestone 2) can be a check here.
     let route = shared.route(direction);
     let time_us = shared.clock.trace_time_us(received_us);
-    let decision = route.decide(time_us);
+    let mut decision = route.decide(time_us);
+    // The server still sends to where the client was before.
+    decision.lost |= direction == Direction::Down && link.source < shared.source(received_us);
     client.counters(direction).arrived(decision.phase, time_us);
     let finish = |fate| {
         finish(
@@ -294,7 +354,7 @@ fn forward(
     let in_order = !decision.reordered && route.network.as_ref().is_none_or(Network::keeps_order);
     let would_overtake = in_order && route.waiting_in_order.load(SeqCst) > 0;
     if decision.delay_us == 0 && !would_overtake {
-        return finish(send(shared, direction, client, &decision, data));
+        return finish(send(shared, direction, client, link, &decision, data));
     }
 
     if route.waiting.fetch_add(1, SeqCst) >= QUEUE_LIMIT {
@@ -312,6 +372,7 @@ fn forward(
         received_us,
         decision,
         client: client.clone(),
+        link: link.clone(),
         data: data.into(),
     });
 }
@@ -339,8 +400,8 @@ pub(super) fn release_forever(shared: &Shared, direction: Direction, queue: Rece
         let Some(Reverse(packet)) = waiting.pop() else {
             continue;
         };
-        let (client, decision) = (&packet.client, &packet.decision);
-        let fate = send(shared, direction, client, decision, &packet.data);
+        let (client, link, decision) = (&packet.client, &packet.link, &packet.decision);
+        let fate = send(shared, direction, client, link, decision, &packet.data);
         if packet.in_order {
             route.waiting_in_order.fetch_sub(1, SeqCst);
         }
@@ -362,16 +423,14 @@ fn send(
     shared: &Shared,
     direction: Direction,
     client: &Client,
+    link: &Link,
     decision: &Decision,
     data: &[u8],
 ) -> Fate {
     let wanted = 1 + u8::from(decision.duplicated);
     let copies = send_copies(wanted, || {
         let (peer, result) = match direction {
-            Direction::Up => (
-                Peer::Server(client),
-                client.socket.send(data, shared.server),
-            ),
+            Direction::Up => (Peer::Server(link), link.socket.send(data, shared.server)),
             Direction::Down => (Peer::Clients, shared.socket.send(data, client.address)),
         };
         result.inspect_err(|e| {
