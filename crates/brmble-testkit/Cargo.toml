@@ -16,7 +16,8 @@ brmble-engine = { workspace = true, features = ["faults"] }
 brmble-proto.workspace = true
 hound = "3.5"
 lexopt = "0.3"
-neteq = { version = "1.0.4", default-features = false }
+# The feature shows the buffer behind the time stretching, which tells what is playing.
+neteq = { version = "1.0.4", default-features = false, features = ["parity"] }
 prost = "0.14.6"
 rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring"] }
 ring = "0.17.14"

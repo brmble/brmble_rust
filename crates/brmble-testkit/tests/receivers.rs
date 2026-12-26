@@ -192,6 +192,29 @@ fn the_delay_of_every_receiver_is_that_of_its_sound() {
     assert_eq!(wrong, []);
 }
 
+/// NetEq plays faster and slower in steps of a pitch period. Its own counters say by how much.
+#[test]
+fn what_neteq_adds_and_removes_is_counted() {
+    let speech = Speech::new(common::speech(20.0), Duration::from_secs(20));
+    let talkers = speech.talkers(1).unwrap();
+    let mut neteq = NetEq::new(1);
+    let (_, log) = Call::new(&talkers, &steps()).play(&mut neteq, &Device::default());
+    let (report, own) = (log.report(), neteq.statistics(0));
+    println!("{report:?}\n{own:?}");
+    let ms = |samples: u64| samples / 48;
+    let removed = ms(own.removed_samples_for_acceleration);
+    let inserted = ms(own.inserted_samples_for_deceleration);
+    assert!(removed > 30 && inserted > 0);
+    assert!(report.cut_ms.abs_diff(removed) <= 3);
+    assert!(report.repeated_ms.abs_diff(inserted) <= 1);
+    // It also conceals before the first packet and after the last, where nobody speaks.
+    let concealed = report.plain_ms + report.extra_ms;
+    let late = ms(own.delayed_packet_outage_samples);
+    assert!(late > 10 && concealed.abs_diff(late) <= 1);
+    let all = report.packet_ms + report.cut_ms + report.plain_ms + report.silent_ms;
+    assert_eq!(all, report.speech_ms);
+}
+
 /// Plays like our receiver, and compares the log with what the engine says is playing.
 struct Checked(Brmble);
 
