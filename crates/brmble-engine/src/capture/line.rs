@@ -344,6 +344,25 @@ mod tests {
     }
 
     #[test]
+    fn leaving_out_a_part_of_what_waits_is_a_break() {
+        // Blocks of 15 and 5 ms in turns: 100 samples always wait, and half of the time 240 more.
+        let sound = [0.25; 720];
+        let mut line = Line::new(1000);
+        feed(&mut line, &[&sound[..100]]);
+        for _ in 0..BLOCKS / 2 {
+            feed(&mut line, &[&sound[..], &sound[..240]]);
+        }
+        feed(&mut line, &[&sound[..]]);
+        assert_eq!(
+            (line.waiting(), line.align(), line.waiting()),
+            (340, 100, 240)
+        );
+        let (out, _) = feed(&mut line, &[&sound[..240]]);
+        assert_eq!(out[0].kind, Kind::Break);
+        assert!(out[1..].iter().all(|r| r.kind == Kind::Sound));
+    }
+
+    #[test]
     fn blocks_that_do_not_fit_a_frame_wait_no_longer_than_they_must() {
         // 7 ms: what waits after a block takes turns between 0 and 9 ms.
         let sound = [0.25; 336];

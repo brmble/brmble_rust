@@ -68,8 +68,15 @@ impl Seam {
 }
 
 /// Ends a sound: after the first `filled` samples it fades out, and the rest is silence. `before`
-/// came before it, for when little or nothing is filled.
+/// came before it, for when little or nothing is filled. Without room for that, the end of the sound
+/// itself fades out.
 pub(super) fn fade_out(sound: &mut [f32], filled: usize, before: &[f32; SEAM]) {
+    if sound.len() - filled < SEAM {
+        for (n, sample) in sound.iter_mut().rev().take(SEAM).enumerate() {
+            *sample *= rise(n, SEAM);
+        }
+        return;
+    }
     let mut ending = [0.0; SEAM];
     let old = before.iter().chain(&sound[..filled]).rev();
     for (ending, old) in ending.iter_mut().zip(old) {
@@ -133,6 +140,8 @@ mod tests {
         assert_eq!(sound[479], 0.0);
         fade_out(&mut sound, 0, &[0.5; SEAM]);
         assert!((sound[0] - 0.5).abs() < 0.01 && largest(&sound) < 0.03);
+        sound.fill(0.5);
         fade_out(&mut sound, 480, &[0.5; SEAM]);
+        assert!(sound[479] < 0.01 && sound[300] == 0.5 && largest(&sound) < 0.03);
     }
 }

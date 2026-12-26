@@ -555,11 +555,64 @@ fn a_short_hold_does_not_cut_what_was_not_sent_yet() {
                 // its start and its end.
                 if frames_per_packet == 1 {
                     assert!(last.end() + 5 * NEAR >= over, "{last:?} {over:?}");
+                    assert!(last.end() < over + ms(10), "{last:?} {over:?}");
                 }
                 assert!(last.end() <= over + ms(60), "{last:?} {over:?}");
             }
         }
     }
+}
+
+/// The key goes up while the sound still runs behind, less than a frame. The packet with the last
+/// allowed sound is the last one, and none of only silence follows.
+#[test]
+fn a_short_press_ends_with_its_sound() {
+    let sound = speech(2.0);
+    let mut settings = config(Transmit::PushToTalk);
+    settings.key.tail = Duration::ZERO;
+    for down in (0..480).step_by(60) {
+        for length in (200..1600).step_by(90) {
+            let mut rig = Rig::new(settings);
+            rig.play(&sound[..48_000]);
+            // Both are known before the sound of that moment comes.
+            let (down, up) = (at(48_000 + down), at(48_000 + down + length));
+            rig.capture.press(down);
+            for block in sound[48_000..].chunks(FRAME_SAMPLES) {
+                if rig.now() + ms(10) > up {
+                    rig.capture.release(up);
+                }
+                rig.push(block);
+            }
+            let last = rig.sent.last().unwrap();
+            assert!(last.last && last.end() + 5 * NEAR >= up, "{last:?} {up:?}");
+            assert!(last.end() < up + ms(10), "{last:?} {up:?}");
+        }
+    }
+}
+
+/// An utterance that ends while sound still waits leaves what came after it. The next word can begin
+/// in there, without any gap.
+#[test]
+fn a_word_right_after_the_end_keeps_its_start() {
+    let mut gaps = Vec::new();
+    for pause in (20..100).step_by(10) {
+        let (end, next) = (1560, 1560 + pause);
+        let sound = room(2500, &[(1500, end), (next, next + 300)]);
+        let mut settings = config(Transmit::VoiceActivation);
+        settings.voice.hold = ms(10);
+        let mut rig = Rig::new(settings);
+        rig.play(&sound);
+        let utterances = rig.utterances();
+        // Otherwise the pause was too short to end anything.
+        if let [one, two] = utterances[..] {
+            let (over, start) = (one.last().unwrap().end(), two[0].recorded);
+            // Nothing leaves twice, and a start is found to 10 ms.
+            assert!(start + 5 * NEAR >= over, "{pause}: {start:?} {over:?}");
+            assert!(start < ms(next as u64 + 20), "{pause}: {start:?} {over:?}");
+            gaps.push(start.saturating_sub(over));
+        }
+    }
+    assert!(gaps.iter().min().unwrap() < &(5 * NEAR), "{gaps:?}");
 }
 
 /// A driver may say anything.

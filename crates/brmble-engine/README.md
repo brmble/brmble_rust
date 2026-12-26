@@ -133,7 +133,7 @@ Blocks can come after the key press that belongs to their time. That is why `pre
 
 `tests/permission.rs` puts a tone of 15 kHz in every moment that a model of these rules forbids, in random series of blocks, gaps, keys, mutes, rules and formats. It looks for that tone in windows of 1 ms before the encoder, and in the decoded packets.
 
-Every utterance ends with a packet that is marked as the last and has real sound in it. The encoder starts fresh with the next one. Numbers count frames of 10 ms, on through silence, and start again after 5 s of it, as in Mumble.
+Every utterance ends with a packet that is marked as the last, has real sound in it and fades out. The encoder starts fresh with the next one. Numbers count frames of 10 ms, on through silence, and start again after 5 s of it, as in Mumble.
 
 ### Voice activation
 

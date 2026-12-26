@@ -624,7 +624,10 @@ impl Capture {
         };
         // A new format counts at once, as far as what is here fits in it.
         now.frames = shortest(format.max(now.filled + frames));
-        self.catch_up(&mut now, frames * FRAME_SAMPLES);
+        // At the end there is nothing left that could be heard sooner. It would also move the end.
+        if now.beyond.is_none() {
+            self.catch_up(&mut now, frames * FRAME_SAMPLES);
+        }
 
         if now.filled == 0 {
             now.recorded = self.start_of_tape();
@@ -645,7 +648,6 @@ impl Capture {
             self.finish(&now, now.filled * FRAME_SAMPLES, send);
             // The next utterance can begin in what is left.
             self.line.give_back(self.tape.len());
-            self.tape.clear();
             return;
         }
         if now.filled == now.frames {
@@ -742,7 +744,6 @@ impl Capture {
         let packet = &mut self.packet[..now.frames * FRAME_SAMPLES];
         fade_out(packet, filled, &self.ending);
         self.send(now, true, send);
-        self.counter = self.counter.max(self.unused);
         self.meter.sending = false;
     }
 
@@ -757,16 +758,13 @@ impl Capture {
             let count = self.tape.take(&mut self.packet[from..to]);
             self.finish(&now, from + count, send);
         }
-        self.tape.clear();
-        self.line.all_passed();
     }
 
     /// The sound stopped, too long to bridge: `away` samples since the last whole frame.
     fn interrupt(&mut self, away: u64, send: &mut dyn FnMut(Outgoing<'_>)) {
         let frames = (away / 48).saturating_add(5) / 10;
-        let next = self.counter.saturating_add(frames);
         self.stop(send);
-        self.counter = next.max(self.unused);
+        self.counter = self.counter.saturating_add(frames);
         self.line.restart();
         self.quiet = LONG;
         self.silent = self.silent.saturating_add(frames);

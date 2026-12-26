@@ -320,7 +320,14 @@ fn late_blocks_do_not_open_the_time_between_two_presses() {
             ],
             blocks: vec![block(480, 7000); 100],
         };
-        let ends = series.check().iter().filter(|(_, last)| *last).count();
+        let packets = series.check();
+        let ends = packets.iter().filter(|(_, last)| *last);
+        // The end does not wait for silence, and every last packet has sound.
+        assert!(
+            ends.clone()
+                .all(|(sound, _)| sound.iter().any(|s| *s != 0.0))
+        );
+        let ends = ends.count();
         assert!((1..=2).contains(&ends), "{ends}");
     }
 }
@@ -343,6 +350,10 @@ fn the_tail_ends_in_the_middle_of_a_packet() {
             // The word goes on until 33,600, so the tail is used up.
             let length: usize = packets.iter().map(|(sound, _)| sound.len()).sum();
             assert!(length >= 20_000 + 48 * tail as usize, "{length}");
+            // And it is no longer than it has to be.
+            let (sound, _) = packets.last().unwrap();
+            let silent = sound.iter().rev().take_while(|s| **s == 0.0).count();
+            assert!(silent <= 2 * FRAME_SAMPLES, "{silent}");
         }
     }
 }
@@ -364,6 +375,71 @@ fn the_first_packet_has_nothing_from_before_the_key() {
             // complete, with silence before the start.
             let sent = packets.len();
             assert!(sent >= 100 - press / FRAME_SAMPLES, "{sent}");
+        }
+    }
+}
+
+/// Voice activation did not find it worth sending, and then it does not leave by the key either.
+#[test]
+fn silence_from_before_a_change_to_the_key_stays_here() {
+    for transmit in [Transmit::VoiceActivation, Transmit::PushToTalk] {
+        let series = Series {
+            config: config(transmit, 1),
+            // Between two words, long after the hold time of the first one.
+            acts: vec![(52_000, Act::Transmit(Transmit::PushToTalk))],
+            blocks: vec![block(480, 0); 118],
+        };
+        let recorded: Vec<bool> = series.check().iter().map(|(_, last)| *last).collect();
+        let utterances = recorded.iter().filter(|last| **last).count();
+        assert_eq!(
+            utterances,
+            usize::from(transmit == Transmit::VoiceActivation)
+        );
+    }
+}
+
+/// Whatever is missing, the sound around it fades. A steady vowel has no jumps of its own.
+#[test]
+fn no_piece_that_is_missing_makes_a_click() {
+    let sound = common::vowel(3.0);
+    let largest = |sound: &[f32]| {
+        let steps = sound.windows(2).map(|pair| (pair[1] - pair[0]).abs());
+        steps.fold(0.0, f32::max)
+    };
+    let clean = largest(&sound);
+    let mut settings = config(Transmit::PushToTalk, 1);
+    settings.key.tail = Duration::ZERO;
+    for missing in [1, 30, 119, 480, 700, 960, 3000] {
+        for first in [480, 100] {
+            let mut capture = Capture::new(settings).unwrap();
+            capture.press(Duration::ZERO);
+            let mut sent = Vec::new();
+            let mut position = 0;
+            for n in 0..200 {
+                let count = if n == 0 { first } else { 480 };
+                // A gap, and later a moment without the key in the middle of a block.
+                let lost = if n == 100 { missing } else { 0 };
+                position += lost;
+                if n == 150 {
+                    capture.release(at(position + 200));
+                    capture.press(at(position + 200 + missing) + settings.key.lead);
+                }
+                let input = Input {
+                    samples: &sound[position..position + count],
+                    time: at(position),
+                    lost: lost as u64,
+                    first: n == 0,
+                };
+                position += count;
+                capture.push(&input, &mut |packet| sent.extend_from_slice(packet.sound));
+            }
+            let step = largest(&sent);
+            assert!(step < 1.3 * clean, "{missing}, {first}: {step} and {clean}");
+            // The part of the gap that shares a packet with sound is silent, nothing is held there.
+            if missing >= 480 && first == 100 {
+                let lost = &sent[99 * 480 + 100 + 120..100 * 480];
+                assert!(lost.iter().all(|sample| *sample == 0.0), "{missing}");
+            }
         }
     }
 }
