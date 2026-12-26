@@ -11,22 +11,22 @@ A Windows client that connects to the existing Mumble server and sends and recei
 | Topic | Decision |
 |---|---|
 | Scope | Audio first |
-| Quality bar | Official Mumble **tuned for low latency**, not its default settings. Defined by the files in `spikes/audio-research/rig/settings/` |
+| Quality bar | Official Mumble **tuned for low latency**, not its default settings (2026-12-26) |
 | Server | Stays as it is: stock Mumble server for voice |
 | Proof | Automated and objective, without human listeners |
-| Platform | Windows first. Android and iPhone later, so the core must not depend on Windows or on a UI framework |
+| Platform | Windows first. Android and iPhone later, so the core must not depend on Windows or on a UI framework (2026-12-26) |
 | UI | Native Rust, most likely GPUI |
 | Design | Letterbox (mockup 3) is the base for the first version. Console (mockup 4) stays open |
 | Logo | The existing Brmble logo, unchanged |
 | Licence | Apache-2.0 for this repository (2026-12-26) |
 
-Everything below is a proposal, including the choice of crates.
+Everything below is a proposal, including the choice of crates and the exact settings of tuned Mumble. Those are the files in `spikes/audio-research/rig/settings/`, and they are frozen in milestone 1.
 
 ## Open questions for the owner
 
 | # | Question | Recommendation | Blocks |
 |---|---|---|---|
-| 1 | What counts as "equal" latency? | Not more than 5 ms slower than tuned Mumble on Windows, with 95% confidence. Faster stays the target | Freezing thresholds, milestone 1 |
+| 1 | What counts as "equal" latency? | Not more than 5 ms slower than tuned Mumble on Windows, with 95% confidence, on a good network and with Wi-Fi jitter. Under burst loss up to 15 ms, only if speech is then clearly better: recovering a lost packet means waiting for the next one. Faster stays the target | Freezing thresholds, milestone 1 |
 | 2 | May the official Mumble client and a virtual audio cable be used on a Windows test PC? | Yes. Try the Voicemeeter already present first; VB-CABLE needs a paid licence for professional use | Windows part of milestone 1 |
 | 3 | Production server: Mumble version, `bandwidth` value, and is port 6502 (Ice, server control) reachable from outside? | Look all three up. Port 6502 must be closed or protected by a secret | Milestone 1 (bitrate); check port 6502 now |
 | 4 | May old and new client use one account at the same time? | No. The server removes the older session. The new client imports the account and leaves the old files unchanged | Import in milestone 2 |
@@ -39,7 +39,8 @@ Everything below is a proposal, including the choice of crates.
 
 - Default Mumble measured 116.5-116.7 ms. Tuned Mumble measured 52-67 ms and moves in 10 ms steps between runs, for a reason we do not know yet. The fastest variant is the one at 72 kb/s. All of this was on Linux with one speaker. **Windows has not been measured.**
 - Our own budget, an estimate for Windows, is about 45-60 ms in low-latency mode. Matching tuned Mumble is possible, but the margin is small.
-- Hiding lost packets with deep PLC took about 3 ms of CPU time per talker at the start of a burst, on a fast PC. It cannot run unguarded in the device callback.
+- Hiding lost packets with deep PLC took about 3 ms (elapsed time) per talker at the start of a burst, on a fast PC. It cannot run unguarded in the device callback.
+- A session can be linked to a UDP address only once. After a new port or IP address voice must go through TCP until the client reconnects.
 - The server silently drops voice above its bandwidth limit, and small packets count heavily towards it.
 - Perceptual scores missed extra delay, clock drift and single gaps in our fault trial. Direct signal measurements found them, so both are needed.
 - The current client splices out lost packets, never uses FEC on receive, does not shrink its buffer after a stall, and clips at its default volume. These become regression tests.
@@ -49,7 +50,7 @@ Everything below is a proposal, including the choice of crates.
 1. **The audio engine has no clock, threads or I/O.** The same code runs with real devices and in a simulator with a virtual clock.
 2. **The device callback only copies.** Jitter buffer, decoding and concealment run on a separate playout thread, with a time budget and plain PLC as fallback.
 3. **The test system must prove itself.** It has to detect every injected fault, and its false alarms are known, before its results count.
-4. **Thresholds are frozen after the baseline.** Changing one is a decision for the owner, never for the person or agent whose change fails. A bad result is never a reason to repeat a run.
+4. **Thresholds are frozen after the baseline.** Changing one is a decision for the owner, never for the person or agent whose change fails. A bad result is never a reason to repeat a run, and repeats after a harness failure are limited.
 5. **Copied code keeps its own licence notice**, such as BSD-3 for Mumble and MIT for MumbleSharp. The first code commit adds a file with third-party notices and a licence check in CI (`cargo-deny`).
 6. **Only the device layer knows the platform.** CI checks that the portable crates compile for Android.
 7. **The UI is testable from the start.** See "UI testing".
@@ -63,13 +64,13 @@ Five crates to start: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-
 | # | Deliverable | Done when | Needs |
 |---|---|---|---|
 | 0 | **First test harness**: analysis, fault injection, pinned Mumble rig, UDP proxy with time-based traces, repeated-run report ([03, section 8.3](research/03-automated-audio-testing.md)) | Every applicable fault is detected offline and in rig recordings; false alarms are counted | Nothing |
-| 2 | **Protocol**: TLS, legacy UDP announced as 1.4.x, encryption, Opus, bandwidth limit; headless client | Mumble's crypto vectors pass; every item of the connection checklist ([01, section 3.4](research/01-existing-brmble.md)) has a test; voice works both ways with the official client; a PFX made by the old client is read without changing it | Nothing |
+| 2 | **Protocol**: TLS, legacy UDP announced as 1.4.x, encryption, Opus, bandwidth limit; headless client | Mumble's crypto vectors pass; every item of the connection checklist ([01, section 3.4](research/01-existing-brmble.md)) has a test, including the refusals: other certificate, `Reject`, oversized and broken packets, mute kept after a reconnect, a changed UDP port; voice works both ways with the official client; a PFX and passwords from the old client are read without changing them | Nothing |
 | 1 | **Mumble baseline**: all frozen variants in the rig, at least 20 runs each with random start; **tuned Mumble on Windows** | Spread and sample size known per profile; thresholds frozen by the owner | 0 |
-| 3 | **Engine on a virtual clock**: own jitter buffer, stream states, concealment, simulator | Offline gates pass; own buffer and `neteq` compared on the same traces; 10 talkers losing the same packet stay within the time budget | 0, 2 (codec part) |
-| 4 | **Windows audio devices**, including device changes | One hour without dropouts on the real device path; latency compared with tuned Mumble | 1 for the comparison |
+| 3 | **Engine on a virtual clock**: own jitter buffer with drift correction, stream states and limits, concealment, simulator | The gates for milestone 3 pass ([03, section 7.4](research/03-automated-audio-testing.md)); own buffer and `neteq` compared on the same traces; 10 talkers losing the same packet stay within the time budget | 0, 2 (codec part) |
+| 4 | **Windows audio devices**, including device changes | One hour without dropouts on the real device path; latency gates pass on a good network and with Wi-Fi jitter | 1 for the comparison, 3 to pass |
 | 4b | *Proposal:* **thin test app**: connect, channel list, mute, device picker | Usable by the team; opt-in technical statistics, no audio | 3, 4 |
-| 5 | **Loss and drift**: FEC and DRED on observed loss, drift correction, limiter; protobuf UDP with version 1.5 | Better than Mumble under loss, no worse on a clean link; FEC trial repeated with 10 ms packets first | 3, 4 |
-| 6 | **Noise suppression, echo cancellation, automatic gain** | No worse than Mumble's defaults | 5 |
+| 5 | **Loss and loud mixes**: FEC and DRED on observed loss, limiter; protobuf UDP with version 1.5 | Better than Mumble under burst loss, no worse on a clean link; FEC trial repeated with 10 ms packets first | 3, 4 |
+| 6 | **Noise suppression, echo cancellation, automatic gain** | Every row of [03, section 7.5](research/03-automated-audio-testing.md) passes: clean speech, noise, echo, double talk, level | 5 |
 | 7 | **Final comparison** with the official client on Windows | All blocking gates pass; phase 1 accepted | 1-6 |
 | 8 | **First app**: Letterbox UI with connect, channels and voice controls | UI flows pass with `gpui-driver`; muting is confirmed by the audio harness | 7 to release |
 | 9 | Chat, direct messages, screen share and the other existing features | Planned separately | 8 |
@@ -81,17 +82,18 @@ If milestone 1 shows that tuned Mumble on Windows is much faster or slower than 
 
 ## Pass criteria
 
-Proposed, frozen in milestone 1. The full list, the statistics and the rule for repeating runs are in [03, section 7](research/03-automated-audio-testing.md).
+Proposed, frozen in milestone 1. The full list, the statistics, **which profiles block** and which gates apply per milestone are in [03, section 7](research/03-automated-audio-testing.md).
 
 | Measure | Pass, compared with tuned Mumble |
 |---|---|
-| Latency on Windows | At most 5 ms slower at the upper end of the 95% interval |
+| Latency on Windows, good network and Wi-Fi jitter | At most 5 ms slower at the upper end of the 95% interval |
+| Latency on Windows, burst loss | The same with 15 ms, only together with the gain below |
 | Latency in the container | Reported, not decisive |
-| ViSQOL and PLCMOS per network profile, equal bandwidth | Not worse by more than 0.10 (95% interval) |
-| Gaps, discontinuities and delay jumps per profile | No more than Mumble |
-| PLCMOS with burst loss, Brmble to Brmble | At least 0.15 better |
-| Word error rate | At most 1 percentage point higher |
-| Dropouts in one hour on a good network | 0, above the detector's known false alarms |
+| ViSQOL and PLCMOS per blocking profile, equal bandwidth | Not worse by more than 0.10 (95% interval) |
+| Gaps, discontinuities and delay jumps per blocking profile | At most 0.5 per minute more, or 10% if that is more (95% interval) |
+| PLCMOS with burst loss, Brmble to Brmble | Mean at least 0.15 better, and the 95% interval above zero |
+| Word error rate (reported, not blocking) | At most 1 percentage point higher |
+| Dropouts in one hour on a good network | Our own counters 0; the detector within its frozen allowance |
 | Clock drift of ±200 ppm for one hour | Delay stays within ±10 ms, no dropouts |
 
 ## UI testing
@@ -108,9 +110,13 @@ Proposed, frozen in milestone 1. The full list, the statistics and the rule for 
 
 ## Security
 
-- Store the private key encrypted with Windows DPAPI. The old client stores it unencrypted.
-- Pin the server certificate on first use, and later also the certificate of the Brmble API.
-- Never reconnect automatically after a kick, a ban or a login elsewhere.
+The rules and their negative tests are in [01, sections 3.4 and 3.5](research/01-existing-brmble.md).
+
+- Store the private key and saved passwords encrypted with Windows DPAPI, with no plain-text fallback. The old client stores the key unencrypted.
+- Pin the server certificate on first use, and later also the certificate of the Brmble API. Another certificate stops the connection until the user approves it.
+- Never reconnect automatically after a `Reject`, a kick, a ban or a login elsewhere. The only exceptions are "server full" and "authenticator unavailable", with a limit.
+- Mute, deafen and transmit mode survive a reconnect. The microphone stays closed until they are restored.
+- Check the size and form of everything the server sends before using it.
 - Keep port 6502 closed to the outside, see question 3.
 
 ## Main risks
