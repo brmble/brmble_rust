@@ -18,6 +18,7 @@ A Windows client that connects to the existing Mumble server and sends and recei
 | UI | Native Rust, most likely GPUI |
 | Design | Letterbox (mockup 3) is the base for the first version. Console (mockup 4) stays open |
 | Logo | The existing Brmble logo, unchanged |
+| Licence | Apache-2.0 for this repository (2026-12-26) |
 
 Everything below is a proposal, including the choice of crates.
 
@@ -25,15 +26,14 @@ Everything below is a proposal, including the choice of crates.
 
 | # | Question | Recommendation | Blocks |
 |---|---|---|---|
-| 1 | Which licence? Neither repository has one, and the old documentation calls the client proprietary | Apache-2.0, after agreement from the other authors of Brmble. Then add LICENSE, third-party notices and a licence check in CI | **First code commit** |
-| 2 | What counts as "equal" latency? | Not more than 5 ms slower than tuned Mumble on Windows, with 95% confidence. Faster stays the target | Freezing thresholds, milestone 1 |
-| 3 | May the official Mumble client and a virtual audio cable be used on a Windows test PC? | Yes. Try the Voicemeeter already present first; VB-CABLE needs a paid licence for professional use | Windows part of milestone 1 |
-| 4 | Production server: Mumble version, `bandwidth` value, and is port 6502 (Ice, server control) reachable from outside? | Look all three up. Port 6502 must be closed or protected by a secret | Milestone 1 (bitrate); check port 6502 now |
-| 5 | May old and new client use one account at the same time? | No. The server removes the older session. The new client imports the account and leaves the old files unchanged | Import in milestone 2 |
-| 6 | A thin test app before the audio work is finished? | Yes, after milestone 4. It finds problems with real microphones and Bluetooth that automated tests cannot. It does not replace any gate | Milestone 4b |
-| 7 | Is Brmble strictly non-commercial? | Avoid non-commercial models and datasets, so the answer does not matter | Nothing, if followed |
-| 8 | Noise suppression and automatic gain on by default? | Off until milestone 6 has measured them | Milestone 6 |
-| 9 | Mobile UI: Rust everywhere, or native per platform? | Decide when mobile starts | Milestone 10 |
+| 1 | What counts as "equal" latency? | Not more than 5 ms slower than tuned Mumble on Windows, with 95% confidence. Faster stays the target | Freezing thresholds, milestone 1 |
+| 2 | May the official Mumble client and a virtual audio cable be used on a Windows test PC? | Yes. Try the Voicemeeter already present first; VB-CABLE needs a paid licence for professional use | Windows part of milestone 1 |
+| 3 | Production server: Mumble version, `bandwidth` value, and is port 6502 (Ice, server control) reachable from outside? | Look all three up. Port 6502 must be closed or protected by a secret | Milestone 1 (bitrate); check port 6502 now |
+| 4 | May old and new client use one account at the same time? | No. The server removes the older session. The new client imports the account and leaves the old files unchanged | Import in milestone 2 |
+| 5 | A thin test app before the audio work is finished? | Yes, after milestone 4. It finds problems with real microphones and Bluetooth that automated tests cannot. It does not replace any gate | Milestone 4b |
+| 6 | Is Brmble strictly non-commercial? | Avoid non-commercial models and datasets, so the answer does not matter | Nothing, if followed |
+| 7 | Noise suppression and automatic gain on by default? | Off until milestone 6 has measured them | Milestone 6 |
+| 8 | Mobile UI: Rust everywhere, or native per platform? | Decide when mobile starts | Milestone 10 |
 
 ## What we know
 
@@ -50,8 +50,9 @@ Everything below is a proposal, including the choice of crates.
 2. **The device callback only copies.** Jitter buffer, decoding and concealment run on a separate playout thread, with a time budget and plain PLC as fallback.
 3. **The test system must prove itself.** It has to detect every injected fault, and its false alarms are known, before its results count.
 4. **Thresholds are frozen after the baseline.** Changing one is a decision for the owner, never for the person or agent whose change fails. A bad result is never a reason to repeat a run.
-5. **Only the device layer knows the platform.** CI checks that the portable crates compile for Android.
-6. **The UI is testable from the start.** See "UI testing".
+5. **Copied code keeps its own licence notice**, such as BSD-3 for Mumble and MIT for MumbleSharp. The first code commit adds a file with third-party notices and a licence check in CI (`cargo-deny`).
+6. **Only the device layer knows the platform.** CI checks that the portable crates compile for Android.
+7. **The UI is testable from the start.** See "UI testing".
 
 ## Structure
 
@@ -61,8 +62,8 @@ Five crates to start: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-
 
 | # | Deliverable | Done when | Needs |
 |---|---|---|---|
-| 0 | **First test harness**: analysis, fault injection, pinned Mumble rig, UDP proxy with time-based traces, repeated-run report ([03, section 8.3](research/03-automated-audio-testing.md)) | Every applicable fault is detected offline and in rig recordings; false alarms are counted | Licence |
-| 2 | **Protocol**: TLS, legacy UDP announced as 1.4.x, encryption, Opus, bandwidth limit; headless client | Mumble's crypto vectors pass; every item of the connection checklist ([01, section 3.4](research/01-existing-brmble.md)) has a test; voice works both ways with the official client; a PFX made by the old client is read without changing it | Licence |
+| 0 | **First test harness**: analysis, fault injection, pinned Mumble rig, UDP proxy with time-based traces, repeated-run report ([03, section 8.3](research/03-automated-audio-testing.md)) | Every applicable fault is detected offline and in rig recordings; false alarms are counted | Nothing |
+| 2 | **Protocol**: TLS, legacy UDP announced as 1.4.x, encryption, Opus, bandwidth limit; headless client | Mumble's crypto vectors pass; every item of the connection checklist ([01, section 3.4](research/01-existing-brmble.md)) has a test; voice works both ways with the official client; a PFX made by the old client is read without changing it | Nothing |
 | 1 | **Mumble baseline**: all frozen variants in the rig, at least 20 runs each with random start; **tuned Mumble on Windows** | Spread and sample size known per profile; thresholds frozen by the owner | 0 |
 | 3 | **Engine on a virtual clock**: own jitter buffer, stream states, concealment, simulator | Offline gates pass; own buffer and `neteq` compared on the same traces; 10 talkers losing the same packet stay within the time budget | 0, 2 (codec part) |
 | 4 | **Windows audio devices**, including device changes | One hour without dropouts on the real device path; latency compared with tuned Mumble | 1 for the comparison |
@@ -110,7 +111,7 @@ Proposed, frozen in milestone 1. The full list, the statistics and the rule for 
 - Store the private key encrypted with Windows DPAPI. The old client stores it unencrypted.
 - Pin the server certificate on first use, and later also the certificate of the Brmble API.
 - Never reconnect automatically after a kick, a ban or a login elsewhere.
-- Keep port 6502 closed to the outside, see question 4.
+- Keep port 6502 closed to the outside, see question 3.
 
 ## Main risks
 
