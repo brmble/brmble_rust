@@ -192,7 +192,7 @@ Framing on TCP: 2-byte type, 4-byte length, both big-endian, then protobuf. `UDP
 - A TCP length above 8,388,607 bytes (`0x7fffff`, Mumble's own limit, `Connection.cpp:153` [mumble]) closes the connection. Read the length as unsigned.
 - A `UDPTunnel` or UDP packet above 1024 bytes (`MAX_UDP_PACKET_SIZE`, `MumbleProtocol.h:68` [mumble]) is dropped.
 - A voice packet with a truncated number, or with a payload length that does not match the packet, is dropped whole and counted.
-- A known control message that does not parse closes the connection. Unknown types are skipped.
+- A control message of a type that the client uses and that does not parse closes the connection. All other types are skipped without decoding them, and lists that nothing reads are left out: a list of empty entries takes up to 135 times its size in memory, so one ban list of 8 MB would take 1.1 GB. [measured at 100 KB]
 - *Negative tests:* a header announcing 2 GB, a truncated frame, a truncated and an inconsistent voice packet, a broken `CryptSetup`. No crash, no large allocation, no sound.
 
 **Connect**

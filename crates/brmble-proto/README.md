@@ -31,7 +31,7 @@ The items are those of [section 3.4](../../docs/research/01-existing-brmble.md#3
 
 | Item | Tests |
 |---|---|
-| Limits | `limits_header_of_2_gb_closes_the_connection`, `limits_truncated_frame_does_nothing`, `limits_bad_voice_is_dropped_and_counted`, `limits_broken_crypt_setup_closes_the_connection`; `control`: `huge_length_is_refused_without_allocating`, `memory_follows_the_received_bytes`, `oversized_tunnel_and_unknown_types_are_skipped`, `any_split_gives_the_same_frames`; `legacy`: `truncated_and_inconsistent_voice_is_refused` |
+| Limits | `limits_header_of_2_gb_closes_the_connection`, `limits_truncated_frame_does_nothing`, `limits_bad_voice_is_dropped_and_counted`, `limits_broken_crypt_setup_closes_the_connection`; `control`: `huge_length_is_refused_without_allocating`, `memory_follows_the_received_bytes`, `oversized_tunnel_and_unused_types_are_skipped`, `any_split_gives_the_same_frames`; `memory`: `limits_memory_stays_close_to_the_size_of_the_frame`; `legacy`: `truncated_and_inconsistent_voice_is_refused` |
 | 1 Certificate | `item_01_nothing_is_sent_to_another_certificate`, `item_01_first_certificate_is_pinned` |
 | 2 Version and login | `item_02_login_starts_with_version_1_4_and_credentials` |
 | 3 Login messages | `item_03_order_of_the_login_does_not_matter`, `item_03_login_that_never_ends_times_out`, `item_03_server_without_opus_is_final` |
@@ -61,6 +61,7 @@ Waiting for the client crate, because they need sockets:
 ## Choices the plan leaves open
 
 - **Text is bytes.** Mumble's server relays text without checking it, and `prost` refuses a message with invalid UTF-8. `build.rs` therefore turns `string` into `bytes`; otherwise one user could disconnect all others.
+- **Only the messages we use are decoded**, and without their lists. A list of empty entries takes over 100 times its size in memory; an 8 MB frame would become 1 GB. Add a message or list to `build.rs` when something needs it, with a limit.
 - **One reconnect for UDP becomes available again** after UDP worked for 10 minutes, or when the user connects. A router that drops its table once a day would otherwise leave a long session on the tunnel.
 - **No fuzz targets.** `cargo fuzz` needs a nightly compiler. Property tests cover all decoders of network input and the session.
 - **Two differences from `CryptStateOCB2`:** its replay history starts with zeros and so refuses some late packets that were never seen, and its loss counter keeps one packet that came late. Neither changes what is sent.

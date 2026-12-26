@@ -15,24 +15,23 @@ pub const MAX_FRAME: usize = 0x7f_ffff;
 const HEADER: usize = 6;
 const TUNNEL: u16 = 1;
 
-/// The types generated from Mumble's `Mumble.proto`. Text fields are bytes, see `build.rs`.
+/// The types generated from Mumble's `Mumble.proto`. `build.rs` leaves out what we do not use, and
+/// makes text fields bytes.
 #[allow(clippy::all)]
 pub mod messages {
     include!(concat!(env!("OUT_DIR"), "/mumble_proto.rs"));
 }
 
-/// Defines [`ControlMessage`] from the list of types in `MumbleProtocol.h`.
+/// Defines [`ControlMessage`] from the types in `MumbleProtocol.h` that this client uses.
 macro_rules! control_messages {
-    ($($name:ident = $kind:literal,)*) => {
-        /// Every message of the control channel except `UDPTunnel`.
-        #[derive(Debug, Clone, PartialEq)]
-        #[allow(clippy::large_enum_variant)]
-        pub enum ControlMessage {
-            $($name(messages::$name),)*
-        }
+    (
+        only sent { $($sent:ident = $sent_kind:literal,)* }
+        received { $($name:ident = $kind:literal,)* }
+    ) => {
+        control_messages! { @enum $($sent = $sent_kind,)* $($name = $kind,)* }
 
         impl ControlMessage {
-            /// Reads a message. `None` means that the type is unknown.
+            /// Reads a message from the server. `None` means that this client does not use the type.
             pub fn decode(kind: u16, content: &[u8]) -> Option<Result<Self, prost::DecodeError>> {
                 match kind {
                     $($kind => Some(messages::$name::decode(content).map(Self::$name)),)*
@@ -40,15 +39,25 @@ macro_rules! control_messages {
                 }
             }
 
+            fn is_used(kind: u16) -> bool {
+                matches!(kind, $($kind)|*)
+            }
+        }
+    };
+    (@enum $($name:ident = $kind:literal,)*) => {
+        /// The messages of the control channel that this client uses, except `UDPTunnel`.
+        #[derive(Debug, Clone, PartialEq)]
+        #[allow(clippy::large_enum_variant)]
+        pub enum ControlMessage {
+            $($name(messages::$name),)*
+        }
+
+        impl ControlMessage {
             /// The message as a frame, ready to send.
             pub fn to_frame(&self) -> Vec<u8> {
                 match self {
                     $(Self::$name(message) => frame($kind, &message.encode_to_vec()),)*
                 }
-            }
-
-            fn is_known(kind: u16) -> bool {
-                matches!(kind, $($kind)|*)
             }
         }
 
@@ -63,32 +72,23 @@ macro_rules! control_messages {
 }
 
 control_messages! {
-    Version = 0,
-    Authenticate = 2,
-    Ping = 3,
-    Reject = 4,
-    ServerSync = 5,
-    ChannelRemove = 6,
-    ChannelState = 7,
-    UserRemove = 8,
-    UserState = 9,
-    BanList = 10,
-    TextMessage = 11,
-    PermissionDenied = 12,
-    Acl = 13,
-    QueryUsers = 14,
-    CryptSetup = 15,
-    ContextActionModify = 16,
-    ContextAction = 17,
-    UserList = 18,
-    VoiceTarget = 19,
-    PermissionQuery = 20,
-    CodecVersion = 21,
-    UserStats = 22,
-    RequestBlob = 23,
-    ServerConfig = 24,
-    SuggestConfig = 25,
-    PluginDataTransmission = 26,
+    only sent {
+        Version = 0,
+        Authenticate = 2,
+    }
+    received {
+        Ping = 3,
+        Reject = 4,
+        ServerSync = 5,
+        ChannelRemove = 6,
+        ChannelState = 7,
+        UserRemove = 8,
+        UserState = 9,
+        PermissionDenied = 12,
+        CryptSetup = 15,
+        CodecVersion = 21,
+        ServerConfig = 24,
+    }
 }
 
 /// Puts a UDP packet in a `UDPTunnel` frame, without encryption: TLS takes care of that.
@@ -121,7 +121,7 @@ pub enum Frame {
 pub enum FrameError {
     /// The announced length is above [`MAX_FRAME`].
     TooLong(u32),
-    /// A known message type with content that does not parse.
+    /// A message of a type we use, with content that does not parse.
     Malformed { kind: u16 },
 }
 
@@ -150,7 +150,7 @@ pub struct FrameDecoder {
 
 impl FrameDecoder {
     /// Takes bytes from the front of `input` until a frame is complete. `None` means that all input
-    /// was used and more is needed. Frames of an unknown type are passed over. After an error the
+    /// was used and more is needed. Frames of other types than [`ControlMessage`] are passed over. After an error the
     /// decoder must not be used again.
     pub fn next(&mut self, input: &mut &[u8]) -> Result<Option<Frame>, FrameError> {
         loop {
@@ -171,7 +171,7 @@ impl FrameDecoder {
                 return Err(FrameError::TooLong(announced));
             }
             let oversized = kind == TUNNEL && length > MAX_UDP_PACKET;
-            let wanted = kind == TUNNEL || ControlMessage::is_known(kind);
+            let wanted = kind == TUNNEL || ControlMessage::is_used(kind);
 
             let part = take(input, length - self.received);
             self.received += part.len();
@@ -218,7 +218,7 @@ macro_rules! opaque_debug {
     )*};
 }
 
-opaque_debug! { Authenticate CryptSetup UserState }
+opaque_debug! { Authenticate CryptSetup }
 
 #[cfg(test)]
 mod tests {
@@ -292,11 +292,13 @@ mod tests {
     }
 
     #[test]
-    fn oversized_tunnel_and_unknown_types_are_skipped() {
+    fn oversized_tunnel_and_unused_types_are_skipped() {
         let stream = [
             tunnel_frame(&[0; MAX_UDP_PACKET]),
             tunnel_frame(&[0; MAX_UDP_PACKET + 1]),
             frame(27, &[1; 5000]),
+            frame(10, &[1; 5000]), // a ban list, and not even a valid one
+            frame(2, &[1; 5000]),
             frame(u16::MAX, &[]),
             ping().to_frame(),
         ]
@@ -324,7 +326,7 @@ mod tests {
     /// The server passes on text from users without checking it, see `build.rs`.
     #[test]
     fn text_that_is_not_utf8_does_not_break_a_message() {
-        for (kind, field) in [(11, 5), (9, 14), (8, 3), (26, 4)] {
+        for (kind, field) in [(4, 2), (8, 3), (9, 14), (12, 4)] {
             let stream = frame(kind, &[8, 1, field << 3 | 2, 2, 0xff, 0xfe]);
             assert_eq!(decode(&[&stream]).unwrap().len(), 1, "type {kind}");
         }
@@ -333,7 +335,7 @@ mod tests {
     #[test]
     fn debug_output_hides_secrets() {
         let secret = Some(b"hunter2".to_vec());
-        let messages: [ControlMessage; 3] = [
+        let messages: [ControlMessage; 2] = [
             messages::Authenticate {
                 username: secret.clone(),
                 password: secret.clone(),
@@ -347,16 +349,10 @@ mod tests {
                 server_nonce: secret,
             }
             .into(),
-            messages::UserState {
-                temporary_access_tokens: vec![b"hunter2".to_vec()],
-                ..Default::default()
-            }
-            .into(),
         ];
         assert_eq!(
             format!("{messages:?}"),
-            "[Authenticate(Authenticate { .. }), CryptSetup(CryptSetup { .. }), \
-             UserState(UserState { .. })]"
+            "[Authenticate(Authenticate { .. }), CryptSetup(CryptSetup { .. })]"
         );
     }
 

@@ -6,10 +6,11 @@
 use std::time::Duration;
 
 use brmble_proto::control::messages::{self, reject::RejectType};
-use brmble_proto::control::{ControlMessage, Frame, FrameDecoder, tunnel_frame};
+use brmble_proto::control::{ControlMessage, tunnel_frame};
 use brmble_proto::crypt::CryptState;
 use brmble_proto::packet::{Legacy, Packet, PacketFormat, Voice};
 use brmble_proto::*;
+use prost::Message;
 
 pub const US: u32 = 5;
 pub const BOB: u32 = 9;
@@ -72,7 +73,6 @@ pub struct Server {
     wiretap: CryptState,
     last_good: Time,
     last_resync: Time,
-    decoder: FrameDecoder,
     /// `qhHostUsers` still holds us, so an unknown address may be linked to us.
     linkable: bool,
     linked_port: Option<u32>,
@@ -112,7 +112,6 @@ impl Server {
             wiretap: CryptState::new(&[0; 16], [0; 16], [0; 16]),
             last_good: Time::ZERO,
             last_resync: Time::ZERO,
-            decoder: FrameDecoder::default(),
             linkable: false,
             linked_port: None,
             use_udp: true,
@@ -128,7 +127,6 @@ impl Server {
     }
 
     fn accept(&mut self, now: Time) {
-        self.decoder = FrameDecoder::default();
         self.client_port += 1;
         self.linkable = false;
         self.linked_port = None;
@@ -430,21 +428,27 @@ impl Rig {
                 }
                 Output::Udp(datagram) => self.server_receives_datagram(&datagram),
                 Output::Tcp(bytes) => {
-                    let mut input = bytes.as_slice();
-                    let frame = self.server.decoder.next(&mut input).unwrap().unwrap();
-                    assert!(input.is_empty(), "one frame at a time");
-                    match frame {
-                        Frame::Tunnel(packet) => {
-                            assert!(packet.len() >= 2, "the server ignores shorter ones");
-                            self.server.use_udp = false;
-                            self.record_packet(&packet, Route::Tunnel);
-                        }
-                        Frame::OversizedTunnel => panic!("packet too long"),
-                        Frame::Control(message) => {
-                            self.record(Sent::Message(message.clone()));
-                            self.server_receives(message);
-                        }
+                    let ([0, kind, length @ ..], content) = bytes.split_first_chunk::<6>().unwrap()
+                    else {
+                        panic!("unknown type");
+                    };
+                    let length = u32::from_be_bytes(*length) as usize;
+                    assert_eq!(length, content.len(), "one frame at a time");
+                    if *kind == 1 {
+                        assert!((2..=MAX_UDP_PACKET).contains(&length));
+                        self.server.use_udp = false;
+                        self.record_packet(content, Route::Tunnel);
+                        continue;
                     }
+                    let message = match kind {
+                        0 => messages::Version::decode(content).unwrap().into(),
+                        2 => messages::Authenticate::decode(content).unwrap().into(),
+                        _ => ControlMessage::decode((*kind).into(), content)
+                            .unwrap()
+                            .unwrap(),
+                    };
+                    self.record(Sent::Message(message.clone()));
+                    self.server_receives(message);
                 }
             }
         }
