@@ -378,6 +378,44 @@ fn what_is_too_large_to_read_is_not_saved() {
     assert_eq!(files(folder.path()).len(), 1);
 }
 
+/// The encryption need not notice damage: the format does.
+#[test]
+fn every_damaged_byte_is_noticed() {
+    struct WithoutCheck;
+    impl Protector for WithoutCheck {
+        fn protect(&self, plain: &[u8], _: &[u8]) -> Result<Vec<u8>, String> {
+            Ok(plain.iter().map(|byte| byte ^ 0x5a).collect())
+        }
+        fn unprotect(&self, content: &[u8], _: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
+            let plain: Vec<u8> = content.iter().map(|byte| byte ^ 0x5a).collect();
+            Ok(plain.into())
+        }
+    }
+
+    let folder = TemporaryFolder::new("storage");
+    let secrets = Secrets::new(EncryptedFolder::new(folder.path(), WithoutCheck).unwrap());
+    let password = Secret::new(PASSWORD);
+    secrets.save_password(&address(), Some(&password)).unwrap();
+    let file = files(folder.path()).remove(0);
+    let good = fs::read(&file).unwrap();
+    let unreadable = |content: &[u8]| {
+        fs::write(&file, content).unwrap();
+        matches!(
+            secrets.password(&address()),
+            Err(StorageError::Unreadable(_))
+        )
+    };
+    for index in 0..good.len() {
+        let mut damaged = good.clone();
+        damaged[index] ^= 1;
+        assert!(unreadable(&damaged), "byte {index}");
+        assert!(unreadable(&good[..index]), "only {index} bytes");
+    }
+    assert!(unreadable(&[&good[..], b"more"].concat()));
+    fs::write(&file, &good).unwrap();
+    assert_eq!(secrets.password(&address()), Ok(Some(password)));
+}
+
 #[test]
 fn secrets_do_not_show_themselves() {
     let text = format!("{:?}", channel(CHANNEL_PASSWORD));

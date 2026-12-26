@@ -27,6 +27,9 @@ pub use crate::windows::Dpapi;
 
 /// Larger than any entry of ours. A larger file is neither written nor read.
 const MAX_FILE: u64 = 1024 * 1024;
+/// First byte of a file, not encrypted, so that a later version can change everything after it. In this
+/// one that is the encryption of the SHA-256 of the content and the content.
+const VERSION: u8 = 1;
 /// A temporary file this old belongs to a save that never ended. A save takes milliseconds.
 const LEFT_BEHIND: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -364,12 +367,33 @@ impl<P: Protector> EncryptedFolder<P> {
     }
 
     fn write(&self, name: &str, content: &[u8]) -> Result<Temporary, StorageError> {
-        let encrypted = self.protector.protect(content, &purpose(name));
+        let checksum = digest::digest(&digest::SHA256, content);
+        let plain = Zeroizing::new([checksum.as_ref(), content].concat());
+        let encrypted = self.protector.protect(&plain, &purpose(name));
         let encrypted = encrypted.map_err(StorageError::NotEncrypted)?;
-        if encrypted.len() as u64 > MAX_FILE {
+        let file = [&[VERSION][..], &encrypted].concat();
+        if file.len() as u64 > MAX_FILE {
             return Err(StorageError::TooLarge);
         }
-        Ok(Temporary::write(&self.folder, &encrypted)?)
+        Ok(Temporary::write(&self.folder, &file)?)
+    }
+
+    /// The opposite of [`write`](Self::write). The error is for people.
+    fn decrypt(&self, name: &str, file: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
+        let encrypted = match file {
+            [VERSION, encrypted @ ..] => encrypted,
+            [] => return Err("the file is empty".into()),
+            _ => return Err("the file is damaged or from a newer version".into()),
+        };
+        let plain = self.protector.unprotect(encrypted, &purpose(name))?;
+        match plain.split_first_chunk::<32>() {
+            Some((checksum, content))
+                if digest::digest(&digest::SHA256, content).as_ref() == checksum =>
+            {
+                Ok(Zeroizing::new(content.to_vec()))
+            }
+            _ => Err("the content is damaged".into()),
+        }
     }
 }
 
@@ -420,11 +444,11 @@ fn purpose(name: &str) -> Vec<u8> {
 
 impl<P: Protector> SecretStore for EncryptedFolder<P> {
     fn load(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, StorageError> {
-        let Some(encrypted) = read_limited(&self.path(name), MAX_FILE)? else {
+        let Some(file) = read_limited(&self.path(name), MAX_FILE)? else {
             return Ok(None);
         };
-        let plain = self.protector.unprotect(&encrypted, &purpose(name));
-        plain.map(Some).map_err(StorageError::Unreadable)
+        let content = self.decrypt(name, &file);
+        content.map(Some).map_err(StorageError::Unreadable)
     }
 
     fn save(&self, name: &str, content: &[u8]) -> Result<(), StorageError> {
