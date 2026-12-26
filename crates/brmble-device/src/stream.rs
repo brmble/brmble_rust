@@ -105,6 +105,9 @@ pub enum Event {
     Moving { from: DeviceId, to: DeviceId },
     /// The device is opened again with a longer period, because sound was lost.
     Slower { stretch: u32 },
+    /// The device works with another period from now on, because another program needs it or no
+    /// longer needs it. The sound goes on.
+    Period(StreamInfo),
 }
 
 /// What a stream does now.
@@ -205,7 +208,7 @@ fn lock<T>(outbox: &Mutex<Outbox<T>>) -> MutexGuard<'_, Outbox<T>> {
 struct Open {
     stream: Box<dyn Running>,
     since: Time,
-    period: u32,
+    info: StreamInfo,
     /// A longer period is still possible.
     can_slow_down: bool,
 }
@@ -376,6 +379,7 @@ impl Driver {
             let soon = SOON.max(self.pause() / 10);
             self.retry_at = self.retry_at.min(now + soon);
         }
+        self.look();
         // Each of these can call the event handler, and that may close the stream or choose again.
         if !self.is_overtaken() {
             self.listen(now);
@@ -486,6 +490,20 @@ impl Driver {
         }
     }
 
+    /// Notices that another program changed the period of the device.
+    fn look(&mut self) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        let period = open.stream.period().unwrap_or(open.info.period);
+        if period != open.info.period {
+            open.info.period = period;
+            let info = open.info.clone();
+            self.shared.state().status = Status::Running(info.clone());
+            (self.on_event)(Event::Period(info));
+        }
+    }
+
     /// Asks for a longer period when the audio thread or the device cannot keep up.
     fn listen(&mut self, now: Time) {
         let seen = self.shared.counters.too_slow();
@@ -506,7 +524,7 @@ impl Driver {
         }
         self.bad += 1;
         if self.bad >= BAD_MOMENTS && open.can_slow_down {
-            self.too_short = open.period;
+            self.too_short = open.info.longest;
             self.open = None;
             self.bad = 0;
             self.stretch = self.stretch.saturating_mul(2);
@@ -527,14 +545,15 @@ impl Driver {
             return;
         }
         match self.open(&device) {
-            Ok((stream, info)) => {
+            Ok((stream, mut info)) => {
+                info.period = stream.period().unwrap_or(info.period);
                 self.open = Some(Open {
                     stream,
                     since: now,
-                    period: info.period,
                     // If asking for more did not help, another program decides about the period.
-                    can_slow_down: info.period < info.default_period
-                        && info.period > self.too_short,
+                    can_slow_down: info.longest < info.default_period
+                        && info.longest > self.too_short,
+                    info: info.clone(),
                 });
                 self.device = Some(device);
                 self.reported = None;

@@ -6,7 +6,7 @@ use std::time::Duration;
 use brmble_device::fake::{Fake, Played, Rounds, Spec};
 use brmble_device::{
     Backend, CaptureReader, DeviceId, Direction, Driver, Event, Failure, Layout, Next, OpenRequest,
-    Period, PlaybackWriter, Processing, RATE, Role, SampleFormat, Selection, Status, Stream,
+    Period, PlaybackWriter, Processing, RATE, Role, SampleFormat, Selection, Stats, Status, Stream,
     StreamConfig, Time, Wake, WhenLost, capture, playback,
 };
 
@@ -499,6 +499,58 @@ fn silence_of_the_device_is_counted_to_the_frame() {
     assert!(dry > 100 && dry < 400, "{dry}");
 }
 
+fn running(status: Status) -> (u32, u32) {
+    match status {
+        Status::Running(info) => (info.period, info.longest),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// On Windows the shortest period that anybody asks for counts for everybody.
+#[test]
+fn the_period_that_another_program_causes_is_reported_and_does_no_harm() {
+    let fake = Fake::new(24);
+    let device = speaker(&fake, Spec::default());
+    let config = StreamConfig {
+        period: Period::Default,
+        ..StreamConfig::default()
+    };
+    fake.fix_period(&device, Some(144));
+    let mut rig = Rig::new(&fake, PLAYBACK, config);
+    rig.run_for(secs(2));
+    let events = rig.events();
+    assert!(matches!(&events[..], [Event::Started(info)] if info.period == 144));
+    assert_eq!(running(rig.stream.status()), (144, 480));
+    for (fixed, period) in [(None, 480), (Some(336), 336), (None, 480)] {
+        fake.fix_period(&device, fixed);
+        rig.run_for(secs(6));
+        let events = rig.events();
+        assert!(matches!(&events[..], [Event::Period(info)] if info.period == period));
+        assert_eq!(running(rig.stream.status()), (period, 480));
+    }
+    assert!(rig.stream.stats().is_clean(), "{:?}", rig.stream.stats());
+    assert_eq!(rig.finish(&device).remove(0).starved, 0);
+}
+
+/// This should not happen, because our own request counts too. If it does, it must not last.
+#[test]
+fn a_period_that_gets_longer_than_agreed_is_survived() {
+    let fake = Fake::new(25);
+    let device = speaker(&fake, Spec::default());
+    let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+    rig.run_for(secs(2));
+    fake.fix_period(&device, Some(480));
+    // The first silence calls the driver, which does not wait for its next look.
+    rig.run_for(ms(100));
+    assert_eq!(running(rig.stream.status()).0, 480);
+    rig.run_for(secs(1));
+    let before = rig.stream.stats();
+    rig.run_for(secs(20));
+    let after = rig.stream.stats();
+    let faults = |stats: Stats| (stats.late, stats.underruns);
+    assert_eq!(faults(before), faults(after));
+}
+
 #[test]
 fn an_engine_that_is_late_is_counted_and_gets_more_time() {
     let fake = Fake::new(3);
@@ -838,7 +890,7 @@ fn a_handler_that_closes_the_stream_is_obeyed_before_anything_opens() {
                 Event::Moving { .. } => case < 2,
                 Event::Slower { .. } => case == 2,
                 Event::Started(_) => case == 3,
-                Event::Stopped { .. } => false,
+                Event::Stopped { .. } | Event::Period(_) => false,
             };
             if close {
                 stream.take().unwrap().close();

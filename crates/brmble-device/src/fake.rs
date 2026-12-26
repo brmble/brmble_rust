@@ -106,6 +106,8 @@ struct Device {
     spec: Spec,
     present: bool,
     refuses: Option<Failure>,
+    /// Another program has fixed this period.
+    fixed: Option<u32>,
     opening: Option<Box<dyn FnOnce() + Send>>,
     room: Room,
     /// The next wake-up of the audio thread is late by this much more.
@@ -208,6 +210,7 @@ impl Fake {
             spec,
             present: true,
             refuses: None,
+            fixed: None,
             opening: None,
             room: |_| 0.0,
             late: Duration::ZERO,
@@ -264,6 +267,14 @@ impl Fake {
         if why.is_some() {
             inner.end(index, Failure::Changed);
         }
+    }
+
+    /// Another program makes the device work with this period from the next round, or it ends. Nobody
+    /// is told.
+    pub fn fix_period(&self, device: &DeviceId, period: Option<u32>) {
+        let mut inner = self.inner();
+        let index = inner.index(device);
+        inner.devices[index].fixed = period;
     }
 
     /// Stops or starts the audio service. Nobody is told that it is back.
@@ -390,9 +401,9 @@ impl Inner {
         ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
     }
 
-    fn round(&mut self, info: &StreamInfo, rounds: Rounds) -> u32 {
+    fn round(&mut self, info: &StreamInfo, rounds: Rounds, fixed: Option<u32>) -> u32 {
         match rounds {
-            Rounds::Period => info.period,
+            Rounds::Period => fixed.unwrap_or(info.longest),
             Rounds::Any(least, most) => {
                 least + (self.random() * f64::from(most - least + 1)) as u32
             }
@@ -416,9 +427,10 @@ impl Inner {
         let stream = &self.streams[index];
         // At the same moment the device comes before its audio thread.
         if stream.round_ends() <= now {
-            let (device, rounds) = (stream.device, self.devices[stream.device].spec.rounds);
+            let device = stream.device;
+            let (rounds, fixed) = (self.devices[device].spec.rounds, self.devices[device].fixed);
             let info = stream.info.clone();
-            let next = self.round(&info, rounds);
+            let next = self.round(&info, rounds, fixed);
             let late = self.devices[device].spec.jitter.mul_f64(self.random());
             let device = &mut self.devices[device];
             let stream = &mut self.streams[index];
@@ -485,6 +497,7 @@ impl Inner {
             rate: spec.rate,
             layout: spec.layout,
             period,
+            longest: period,
             default_period: spec.periods.default.max(period),
             buffer: spec.buffer.max(period),
             latency: spec.latency,
@@ -492,7 +505,8 @@ impl Inner {
             realtime: true,
         };
         let end = connect(&info, device, self.now)?;
-        let round = self.round(&info, spec.rounds);
+        let fixed = self.devices[index].fixed;
+        let round = self.round(&info, spec.rounds, fixed);
         self.numbers += 1;
         self.streams.push(Stream {
             number: self.numbers,
@@ -633,6 +647,17 @@ impl Running for Open {
         let inner = lock(&self.inner);
         let mut streams = inner.streams.iter();
         streams.find(|stream| stream.number == self.number)?.failure
+    }
+
+    fn period(&self) -> Option<u32> {
+        let inner = lock(&self.inner);
+        let mut streams = inner.streams.iter();
+        let stream = streams.find(|stream| stream.number == self.number)?;
+        let device = &inner.devices[stream.device];
+        match device.spec.rounds {
+            Rounds::Period => Some(device.fixed.unwrap_or(stream.info.longest)),
+            Rounds::Any(..) => None,
+        }
     }
 }
 

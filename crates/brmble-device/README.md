@@ -81,7 +81,9 @@ here that is at most one short period plus one of the microphone. The test
 
 Each fault is counted in `Stats`. Whether the device ran out of sound does not follow from how late a thread was. It
 follows from the position of the device, which stands still during silence: `Stats::starved` is the number of frames
-that it fell behind. On the imagined computer that is right to within the error of the time stamps. A new stream or another device starts at the lowest delay again.
+that it fell behind. On the imagined computer that is right to within the error of the time stamps.
+
+A new stream or another device starts at the lowest delay again.
 
 ## Rules of the audio threads
 
@@ -99,6 +101,7 @@ that it fell behind. On the imagined computer that is right to within the error 
 | ... and another one becomes the default | **Still silence.** The caller decides with `Stream::select`, or beforehand with `WhenLost::Follow` |
 | The user makes another device the default, and the old one is still there | After 1 s it says `Event::Moving` and moves |
 | A device that the caller chose (`Selection::Fixed`) | Never moves to another one |
+| Another program makes the period shorter, or ends | The sound goes on, and `Event::Period` says it |
 | Another format, driver restart | Opens again after 50 ms, with the new format |
 | Another program takes the device for itself | Tries again after 50 ms, then twice as long each time, up to 5 s |
 | Audio service restarted | Same, and it registers for reports again |
@@ -132,7 +135,15 @@ would save about ten calls. The price is more `unsafe` code of our own, all in `
 
 **Shared mode with `IAudioClient3`.** Other programs keep their sound. The period is the shortest that the device
 offers. If that fails, the default way of Windows Vista and later is used. The stream takes the format of the device, so
-Windows does not convert. Exclusive mode could save the buffer of the Windows engine, but silences every other
+Windows does not convert.
+
+The shortest period that any program asks for counts for every program on that device (*read*). So the period can get
+shorter than what we asked for at any moment, and longer again. `StreamInfo::period` is what Windows really uses. It is
+read at every opening, every 5 s and after every dropout, and `Event::Period` reports a change. The buffers stay filled
+for `StreamInfo::longest`, which is what we asked for. A shorter period then causes no fault when it ends, but also
+saves no delay.
+
+Exclusive mode could save the buffer of the Windows engine, but silences every other
 program. It would be one more function next to `Fresh::start_short` in `src/wasapi/stream.rs`, and a choice in
 `StreamConfig`.
 

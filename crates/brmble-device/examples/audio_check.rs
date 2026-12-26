@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use brmble_device::{
     Backend, CaptureReader, ClockRate, Connection, DeviceInfo, Direction, Period, PlaybackWriter,
-    Processing, Role, Selection, Stats, StreamConfig, StreamInfo, capture, playback,
+    Processing, Role, Selection, Stats, Status, Stream, StreamConfig, capture, playback,
     raise_priority, system,
 };
 
@@ -160,7 +160,6 @@ fn in_ms(duration: Duration) -> f64 {
 
 /// What a thread of the engine side measured.
 struct Measured {
-    info: Option<StreamInfo>,
     clock: Option<ClockRate>,
     converter: Duration,
     /// For a microphone from the first sample of a packet until we have it, for a loudspeaker from
@@ -182,7 +181,6 @@ fn listen(mut reader: CaptureReader, backend: &dyn Backend, stop: &AtomicBool) -
         });
     }
     Measured {
-        info: reader.info().cloned(),
         clock: reader.clock(),
         converter: reader.converter_delay(),
         delays,
@@ -216,26 +214,27 @@ fn play(
         });
     }
     Measured {
-        info: writer.info().cloned(),
         clock: writer.clock(),
         converter: writer.converter_delay(),
         delays,
     }
 }
 
-fn report(name: &str, mut measured: Measured, stats: Stats) {
+fn report(name: &str, status: &Status, stats: Stats, mut measured: Measured) {
     println!("\n{name}");
-    let Some(info) = &measured.info else {
-        println!("  never opened");
+    let Status::Running(info) = status else {
+        println!("  NOT RUNNING AT THE END: {status:?}");
         return;
     };
     let frames = |count: u32| in_ms(info.time(count as usize));
     println!("  device     {}", info.device);
     println!("  format     {} Hz, {:?}", info.rate, info.layout);
     println!(
-        "  period     {} frames = {:.2} ms (default {} = {:.2} ms)",
+        "  period     {} frames = {:.2} ms at the end (asked for {} = {:.2} ms, default {} = {:.2} ms)",
         info.period,
         frames(info.period),
+        info.longest,
+        frames(info.longest),
         info.default_period,
         frames(info.default_period)
     );
@@ -333,13 +332,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     thread::sleep(Duration::from_secs(options.seconds));
-    // Read the counts before the end, which must not count as a dropout.
-    let stats: Vec<Stats> = parts.iter().map(|part| part.1.stats()).collect();
+    // Look before the end, which must not count as a dropout.
+    let state = |stream: &Stream| (stream.status(), stream.stats());
+    let states: Vec<_> = parts.iter().map(|part| state(&part.1)).collect();
     stop.store(true, Ordering::Relaxed);
-    for ((name, stream, thread), stats) in parts.into_iter().zip(stats) {
+    for ((name, stream, thread), (status, stats)) in parts.into_iter().zip(states) {
         let measured = thread.join().map_err(|_| "a thread failed")?;
         stream.close();
-        report(name, measured, stats);
+        report(name, &status, stats, measured);
     }
     Ok(())
 }

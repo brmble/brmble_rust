@@ -82,6 +82,7 @@ impl Bare {
                 channels: 2,
             },
             period: rate / 200,
+            longest: rate / 200,
             default_period: rate / 100,
             buffer: rate / 50,
             latency: Time::ZERO,

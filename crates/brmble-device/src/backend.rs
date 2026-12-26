@@ -161,8 +161,12 @@ pub struct StreamInfo {
     /// Frames per second. The rings and converters bring this to 48 kHz.
     pub rate: u32,
     pub layout: Layout,
-    /// Frames that the device takes or gives each time, usually.
+    /// Frames that the device takes or gives each time now, usually. Another program can make this
+    /// shorter at any moment, and then longer again. [`Event::Period`](crate::Event::Period) tells.
     pub period: u32,
+    /// The longest that it can become while this stream runs. That is what the stream asked for, and
+    /// what the buffers are filled for.
+    pub longest: u32,
     /// The same if nobody asks for less.
     pub default_period: u32,
     /// Frames that the buffer of the device holds.
@@ -195,6 +199,11 @@ pub type Connect<T> = Box<dyn FnOnce(&StreamInfo) -> Result<T, Failure> + Send>;
 pub trait Running: Send {
     /// Why it ended, or nothing while it runs. The backend also calls the [`Wake`] it was given.
     fn failure(&self) -> Option<Failure>;
+
+    /// The period that the device really uses now, in frames, if the system can tell.
+    fn period(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// The audio system of a platform.

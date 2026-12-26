@@ -88,6 +88,7 @@ pub(super) fn open<T: End>(
         // SAFETY: the event lives as long as this closure.
         move || drop(unsafe { SetEvent(event.0) })
     };
+    let handle = request.clone();
     let request = request.clone();
     let audio = move |life: &Life| {
         let boost = Boost::new();
@@ -97,8 +98,66 @@ pub(super) fn open<T: End>(
         }
         connect(&client.info)?.run(&client, life, clock)
     };
-    let stream = AudioThread::start(OPENING, interrupt, wake, audio)?;
-    Ok(Box::new(stream))
+    Ok(Box::new(Handle {
+        thread: AudioThread::start(OPENING, interrupt, wake, audio)?,
+        request: handle,
+        direction: T::DIRECTION,
+    }))
+}
+
+struct Handle {
+    thread: AudioThread,
+    request: OpenRequest,
+    direction: Direction,
+}
+
+impl Running for Handle {
+    fn failure(&self) -> Option<Failure> {
+        self.thread.failure()
+    }
+
+    /// Asks through a client of its own that is never initialised, so it opens no stream. The
+    /// question allocates, so it is not for the audio thread.
+    fn period(&self) -> Option<u32> {
+        let device = find(&self.request.device, self.direction).ok()??;
+        let (client, _) = activate(&device, &self.request, self.direction).ok()?;
+        current_period(&client.cast().ok()?).ok()
+    }
+}
+
+/// A client that is not initialised yet, and whether it is raw. Different kinds of sound can have
+/// different periods on the same device, so the properties matter also for a question.
+fn activate(
+    device: &IMMDevice,
+    request: &OpenRequest,
+    direction: Direction,
+) -> Result<(IAudioClient, bool), Failure> {
+    // SAFETY: a plain call.
+    let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }.map_err(failure)?;
+    // WASAPI wants the properties before anything else, also before reading the format.
+    let mut raw = request.processing == Processing::Raw && offers_raw(device);
+    raw = raw && set_properties(&client, request, direction, true);
+    if !raw {
+        // If this fails too, the stream runs like that of any other program.
+        set_properties(&client, request, direction, false);
+    }
+    Ok((client, raw))
+}
+
+/// The period that Windows uses at this moment, in frames.
+fn current_period(client: &IAudioClient3) -> Result<u32, Failure> {
+    let (mut format, mut period) = (std::ptr::null_mut(), 0);
+    // SAFETY: a plain call with pointers to locals. The format is ours to free.
+    unsafe {
+        client
+            .GetCurrentSharedModeEnginePeriod(&mut format, &mut period)
+            .map_err(failure)?;
+        drop(Format(format));
+    }
+    match period {
+        0 => Err(Failure::Unsupported),
+        period => Ok(period),
+    }
 }
 
 /// The format of a device as WASAPI returned it.
@@ -159,15 +218,7 @@ impl Fresh {
         request: &OpenRequest,
         direction: Direction,
     ) -> Result<Self, Failure> {
-        // SAFETY: a plain call.
-        let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }.map_err(failure)?;
-        // WASAPI wants the properties before anything else, also before reading the format.
-        let mut raw = request.processing == Processing::Raw && offers_raw(device);
-        raw = raw && set_properties(&client, request, direction, true);
-        if !raw {
-            // If this fails too, the stream runs like that of any other program.
-            set_properties(&client, request, direction, false);
-        }
+        let (client, raw) = activate(device, request, direction)?;
         // SAFETY: plain calls with a pointer to a local.
         let (format, default) = unsafe {
             let format = Format(client.GetMixFormat().map_err(failure)?);
@@ -184,6 +235,7 @@ impl Fresh {
             rate,
             layout,
             period,
+            longest: period,
             default_period: period,
             buffer: 0,
             latency: Duration::ZERO,
@@ -233,14 +285,7 @@ impl Fresh {
     /// Initialises the client with the period that another program has fixed for this device.
     fn start_current(&mut self) -> Result<bool, Failure> {
         let client = self.client.cast::<IAudioClient3>().map_err(failure)?;
-        let (mut format, mut period) = (std::ptr::null_mut(), 0);
-        // SAFETY: a plain call with pointers to locals. The format is ours to free.
-        unsafe {
-            client
-                .GetCurrentSharedModeEnginePeriod(&mut format, &mut period)
-                .map_err(failure)?;
-            drop(Format(format));
-        }
+        let period = current_period(&client)?;
         self.start_with(&client, period)?;
         Ok(true)
     }
@@ -257,6 +302,7 @@ impl Fresh {
         }
         .map_err(failure)?;
         self.info.period = period;
+        self.info.longest = period;
         Ok(())
     }
 

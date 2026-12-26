@@ -56,7 +56,7 @@ struct Fill {
 
 impl Fill {
     fn new(info: &StreamInfo) -> Self {
-        let period = (info.period as usize).max(1);
+        let period = (info.longest as usize).max(1);
         let buffer = (info.buffer as usize).max(period);
         let mut target = period;
         while info.time(target) < SLACK && target + period <= buffer {
@@ -459,7 +459,7 @@ impl PlaybackLink {
     /// Frames that the ring holds after a fill.
     fn level(&self) -> usize {
         // Never less than the device announced, also after a series of small rounds.
-        let period = self.info.period as usize;
+        let period = self.info.longest as usize;
         self.units[0].max(self.units[1]).max(period) + self.extra
     }
 
@@ -532,6 +532,7 @@ mod tests {
                 channels: 2,
             },
             period,
+            longest: period,
             default_period: 480,
             buffer,
             latency: Duration::ZERO,
