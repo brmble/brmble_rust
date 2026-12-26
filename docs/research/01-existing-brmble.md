@@ -10,6 +10,8 @@ Evidence labels:
 - **[doc]** only read in a document, issue or commit message.
 - **[inferred]** conclusion from the above or from general knowledge, not proven here.
 
+- **[mumble]** read in the official Mumble source, tag `v1.5.939`, paths under `src/`.
+
 ## 0. Conclusions
 
 1. **The server can stay unchanged for phase 1.** Voice runs over an unmodified, stock Mumble server. The Brmble server is a sidecar for chat, screen share and games and is not on the voice path. A plain Mumble protocol client can connect, authenticate with a self-signed certificate and talk. [code, measured]
@@ -78,7 +80,7 @@ Ordered by expected audible impact. "Rule" is what the rewrite should do instead
 *Rule:* schedule by timestamp; for a gap use FEC from the next packet, else PLC.
 
 **D2. The jitter buffer does not adapt, and delay only grows.** `DelayManager.TargetLevel` is used solely for statistics (`JitterBuffer.cs:104`). `DecisionLogic` is constructed but `Decide` is never called, and `CrossFade` and `DecodeToOutput` are dead code. After one 200 ms stall the level rose from 3 to **11 packets and was still 11 after 40 s** of perfect network, while the computed target was 1. The cap is 25 packets (500 ms), after which the oldest are dropped. [code, measured]
-*Rule:* act on the target delay with time-stretching, and test for recovery after a stall.
+*Rule:* act on the target delay, by time-stretching or by skipping in quiet passages, and test for recovery after a stall.
 
 **D3. FEC is sent but never used.** The encoder enables in-band FEC and adapts it to loss. The decoder always passes `decode_fec = 0` when it has data (`lib/MumbleSharp/MumbleSharp/Audio/Codecs/Opus/OpusDecoder.cs`, `Decode`). Brmble listeners pay the bits and get no benefit. At 24-72 kbit/s the encoder chose hybrid mode, which can carry FEC data; I did not confirm that it was present in the packets. [code, measured mode only]
 
@@ -91,7 +93,7 @@ Ordered by expected audible impact. "Rule" is what the rewrite should do instead
 **D6. PLC runs the decoder too far ahead.** `DecodePlc` passes the full 5760-sample buffer (`src/Brmble.Audio/Codecs/MumbleOpusDecoder.cs:39-52`), so each call synthesises **120 ms**, of which at most 20 ms is played. Consecutive concealment frames are therefore not continuous, and the decoder state is wrong when speech resumes. [code, measured]
 
 **D7. Sequence restarts at 0 on every PTT press.** `StopMicLocked` sets the pipeline to null; the next start falls back to `CurrentSequence ?? 0` (`AudioManager.cs:339`, `:736-737`). A Brmble receiver rejects packets more than 100 ms behind the last one played (`PacketBuffer.cs:50-52`), unless the jump back exceeds 100 units (`JitterBuffer.cs:41`, `:70-77`). With 0.8 s of talk, a 300 ms pause and a new press, **12 of 40 packets (240 ms) of the new sentence were rejected**. After an 800 ms pause: none. [code, measured]
-*Rule:* one monotonic sequence per connection.
+*Rule:* a new press continues the running frame counter, like official Mumble. Mumble lets the counter run through silence and resets it to 0 after 5 s of silence (`mumble/AudioInput.cpp:864`, `:1003-1004` [mumble]), so a receiver must accept both. See 02, section D.4.
 
 **D8. Locks and blocking work on real-time threads.**
 
@@ -168,35 +170,66 @@ Local Mumble settings: port 1911 (not the default 64738), HTML allowed, no messa
 - Mumble gets a username, usually an empty password, stored channel access tokens, and the certificate over mTLS (`MumbleAdapter.cs:503-504`). [code]
 - After `ServerSync` the client finds the API URL in the welcome text and calls `POST /auth/token` with the same certificate. That yields Matrix credentials and may register the user in Mumble. **Voice does not depend on it.** [code] `MumbleAdapter.cs:4314-4362`, `src/Brmble.Server/Auth/AuthEndpoints.cs:16-130`
 - To keep a user's existing identity, the Rust client must load the same PFX. A new certificate is a new user, and a registered name will then be refused by Mumble. [inferred for the refusal]
-- The .NET client accepts every server certificate (`BrmbleTlsClient.cs:73-76`). A rewrite should pin on first use. [code]
+- The .NET client accepts every server certificate (`BrmbleTlsClient.cs:73-76`). The rewrite pins on first use. [code]
 - The .NET client is limited to TLS 1.2 by its library (`BrmbleTlsClient.cs:46-52`). The server also lists TLS 1.3 ciphers, so Rust can use 1.3. Note that rustls must be able to present this certificate and accept a self-signed server. [code, measured cipher list; rustls untested]
 
 ### 3.3 UDP format: legacy or protobuf
 
 - Encryption is standard Mumble **OCB2-AES128** with a 4-byte header: nonce byte plus 3 tag bytes. [code, measured]
-- A 1.5 server supports both audio formats and chooses per client from the announced version. Clients below 1.5 get the legacy format. [inferred from upstream design; consistent with commits `5acaf9c6` and `ccd0c031` and with my test]
+- A 1.5 server supports both audio formats and chooses per client from the announced version. Clients below 1.5 get the legacy format. [mumble: `MumbleProtocol.h:111`; consistent with commits `5acaf9c6` and `ccd0c031` and with my test]
 - The existing client sends `version_v1 = 1.2.0` (`TcpSocket.cs:72-78`) and receives legacy packets from server 1.5.939. [measured]
 
-**Recommendation:** start with an announced version below 1.5 and the legacy format, because that combination is proven here. Put the packet codec behind an interface and add the protobuf format later. Never announce 1.5 or higher before the protobuf format works in both directions.
+**Recommendation:** milestone 2 announces **1.4.x** and uses only the legacy format. The legacy format is proven here with announced version 1.2.0; 1.4.x avoids the warning text that the server sends to clients below 1.4 when channel listeners are enabled (`murmur/Messages.cpp`, after `SuggestConfig` [mumble]). That 1.4.x behaves the same for voice follows from the source and must be confirmed by a test. The packet codec sits behind an interface; protobuf UDP with version 1.5 is a separate item in milestone 5. Never announce 1.5 or higher before the protobuf format works in both directions.
 
-### 3.4 Minimal connection sequence for the Rust client
+### 3.4 Connection checklist for the Rust client
 
-Framing on TCP: 2-byte type, 4-byte length, both big-endian, then protobuf. `UDPTunnel` carries a raw voice packet instead of protobuf.
+Framing on TCP: 2-byte type, 4-byte length, both big-endian, then protobuf. `UDPTunnel` carries a raw voice packet instead of protobuf. Every line below is a test case for milestone 2.
 
-1. Resolve the host, open TCP, start TLS with the client certificate.
-2. Send `Version`, then `Authenticate` (`username`, optional `password` and `tokens`, `opus = true`).
-3. Receive, in any order: `Version`, `CryptSetup` (key, client nonce, server nonce), `CodecVersion`, `ChannelState` and `UserState` messages, `ServerSync` (own session id), `ServerConfig`. Handle `Reject`. Ignore unknown types instead of failing.
-4. Open UDP to the same host and port. Send an encrypted ping at once, then every 5 s; also send a TCP `Ping` every 5 s or faster, including good/late/lost/resync counters.
-5. Until an encrypted UDP ping echo or voice packet arrives, send voice through `UDPTunnel`. After that, use UDP. Fall back when it goes silent. Accept voice from both at any time.
-6. Join a channel with `UserState { session, channel_id }`. Make sure `self_mute` and `self_deaf` are false.
-7. Send voice with target 0 and a sequence in 10 ms units; set the terminator bit on the last frame.
-8. Handle resync: a `CryptSetup` with only `server_nonce` replaces the receive nonce; an empty one asks for our client nonce. After repeated decrypt failures, send an empty `CryptSetup`.
+**Connect**
+
+1. Resolve the host, open TCP, start TLS with the client certificate. Pin the server certificate on first use; a changed certificate asks the user.
+2. Send `Version` (1.4.x, see 3.3), then `Authenticate` (`username`, optional `password` and `tokens`, `opus = true`).
+3. Receive, in any order: `Version`, `CryptSetup` (key, client nonce, server nonce), `CodecVersion`, `ChannelState` and `UserState` messages, `ServerSync` (own session id, **`max_bandwidth`**), `ServerConfig`, optionally `SuggestConfig`. Ignore unknown types instead of failing.
+4. Handle `Reject` by type: wrong password, name in use, server full, certificate required, wrong version. Only some of these may be retried automatically.
+
+**Voice transport**
+
+5. Open UDP to the same host and port. Send an encrypted ping at once, then every 5 s; also send a TCP `Ping` every 5 s, including good/late/lost/resync counters. The server drops a client after 30 s without traffic (`murmur/Meta.cpp:86` [mumble]).
+6. Until an encrypted UDP ping echo or voice packet arrives, send voice through `UDPTunnel`. After that, use UDP. Fall back when it goes silent. Accept voice from both at any time.
+7. The server recognises an unknown UDP address only among users connected **from the same IP address** (`murmur/Server.cpp`, "Unknown peer" [mumble]). A new port works without a new login; a new IP address needs a reconnect, or the TCP tunnel until then.
+8. Resync: a `CryptSetup` with only `server_nonce` replaces the receive nonce; an empty one asks for our client nonce. After repeated decrypt failures, send an empty `CryptSetup`.
+
+**Sending**
+
+9. Join a channel with `UserState { session, channel_id }`. Make sure `self_mute` and `self_deaf` are false. Server mute and suppress also silence us, without an error.
+10. Send voice with target 0 and a sequence in 10 ms units; set the terminator bit on the last frame of an utterance.
+11. **Stay under `max_bandwidth`.** The server counts 32 bytes of overhead plus the Opus payload per packet and drops the excess without telling us (`murmur/Server.cpp`, `processMsg`; `murmur/ServerUser.cpp`, `addFrame` [mumble]). At 10 ms per packet that overhead is 25.6 kb/s, against 12.8 kb/s at 20 ms. Example: 64 kb/s in 10 ms packets counts as 89.6 kb/s, so a 72 kb/s limit would drop part of it. Follow Mumble's approach: first use longer packets, then lower the bitrate (`mumble/AudioInput.cpp:666-690` [mumble]). The default limit is 558 kb/s; the production value is unknown. A `ServerConfig` can change it during the session.
+12. The server limits control messages to 1 per second with a burst of 5 (`murmur/Meta.cpp:138-139` [mumble]). Combine rapid mute or channel changes, and send the final state.
+
+**Leaving and errors**
+
+13. `PermissionDenied`: show it and keep the old state.
+14. `UserRemove` for our own session: kick or ban, with reason. Never reconnect automatically after either.
+15. "You connected to the server from another device" is also a `UserRemove`: the server removes the older session when the same user logs in again (`murmur/Messages.cpp`, "Kick ghost" [mumble]). Reconnecting automatically would make two clients push each other out in turn, so do not.
+16. Network loss: reconnect with increasing pauses and rejoin the last channel.
 
 One behaviour to know: the existing client mutes and deafens itself when it lands in the root channel ("leave voice", `ActivateLeaveVoice` in `MumbleAdapter.cs`). That is client policy, not a server rule. [code]
 
-I ran this sequence with the existing C# library against a clean stock 1.5.939 container, without any Brmble server: both clients authenticated with fresh self-signed certificates, UDP was proven within 7 s, and **150 of 150 voice packets arrived** with sequences 0, 2, 4, ... [measured]. The local compose file and the official Mumble GUI client were not run; `README.md:13-19` documents standard clients as supported.
+I ran the basic sequence (connect, UDP, join, send) with the existing C# library against a clean stock 1.5.939 container, without any Brmble server: both clients authenticated with fresh self-signed certificates, UDP was proven within 7 s, and **150 of 150 voice packets arrived** with sequences 0, 2, 4, ... [measured]. The local compose file and the official Mumble GUI client were not run; `README.md:13-19` documents standard clients as supported.
 
-### 3.5 Running the server locally
+### 3.5 Moving an existing user to the Rust client
+
+- **Certificate:** `cert.Export(X509ContentType.Pfx)` without a password (`CertificateService.cs:864`). [code] rustls does not read PKCS#12 itself, so a separate parser is needed, and a file with a null password is handled differently by different libraries. [inferred] Milestone 2 therefore tests a PFX made by this exact .NET call.
+- **Settings:** `config.json` in the Brmble application data folder; stored server passwords are encrypted with Windows DPAPI for the current user, plus an extra entropy value (`src/Brmble.Client/Services/Security/SecurePasswordStorage.cs:18`, `:44`). [code]
+- **Import is read-only.** The Rust client copies what it needs, never changes or deletes the old files, and stores its own copy of the private key encrypted with DPAPI. The current PFX is not encrypted (issue #355).
+- **Not at the same time:** old and new client with the same certificate remove each other, see 3.4 item 15. The old client has a reconnect loop; whether the two would keep alternating was not tested.
+
+### 3.6 Security points
+
+- The local compose file binds Ice to all interfaces inside the container without an Ice secret, and does not publish port 6502 to the host. [code] Production is unknown. Anyone who can reach an unprotected Ice port controls the server, so check that it is unreachable from outside or protected by a secret.
+- The API address comes from the server's welcome text. Later phases must pin that certificate as well, because the old client accepts any.
+
+### 3.7 Running the server locally
 
 Voice only, enough for phase 1:
 
@@ -229,7 +262,7 @@ Full stack: copy `docker-local/.env.example` to `docker-local/.env`, fill in `MA
 
 Missing entirely: end-to-end latency measurement, packet loss and jitter simulation, a reference comparison with the official client, perceptual scores, long-run drift tests and hot-plug tests.
 
-First regression tests to write, each derived from a defect above: single loss is concealed (D1), delay recovers after a stall (D2), FEC recovers a loss (D3), a full-scale signal does not clip at default settings (D4), arbitrary callback sizes give identical output (D5), PTT re-press loses nothing (D7), 0.1 % clock drift for 30 minutes stays stable (D11).
+First regression tests to write, each derived from a defect above: single loss is concealed (D1), delay recovers after a stall (D2), FEC recovers a loss (D3), a full-scale signal does not clip at default settings (D4), arbitrary callback sizes give identical output (D5), PTT re-press loses nothing (D7), consecutive concealed frames are continuous and the decoder recovers cleanly (D6), the start of speech survives a PTT press (D13), senders with 10, 20, 40 and 60 ms packets start with the same delay (D15), 0.1 % clock drift for 30 minutes stays stable (D11).
 
 ## 5. Non-audio features for later phases
 
