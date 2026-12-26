@@ -11,7 +11,7 @@ use opusic_sys as opus;
 
 mod common;
 
-use common::{DURATIONS, speech};
+use common::speech;
 
 /// The encoder of `AudioInput`.
 struct Mumble {
@@ -79,30 +79,45 @@ fn input(seconds: f32) -> (Vec<f32>, Vec<i16>) {
     (pcm, rounded)
 }
 
-#[test]
-fn packets_equal_those_of_mumble() {
+/// Every position of Mumble's slider, 8 to 192 kb/s in steps of 1 kb/s, and the most that Opus
+/// allows. The durations are separate tests, so that they run at the same time.
+fn compare(frames: usize) {
     let (pcm, rounded) = input(1.2);
+    let samples = frames * 480;
     let mut compared = 0;
-    // Mumble's slider goes from 8 to 96 kb/s; a settings file can hold more.
-    for bitrate in (8_000..=96_000).step_by(4_000).chain([128_000, 510_000]) {
-        for frames in DURATIONS {
-            let mut mumble = Mumble::new(bitrate);
-            let mut encoder = Encoder::new(EncoderConfig::mumble(bitrate as u32)).unwrap();
-            let mut buffer = [0; MAX_PACKET_BYTES];
-            let samples = frames * 480;
-            let inputs = pcm.chunks_exact(samples).zip(rounded.chunks_exact(samples));
-            for (i, (pcm, rounded)) in inputs.enumerate() {
-                let packet = encoder.encode(pcm, &mut buffer).unwrap();
-                let expected = mumble.encode(bitrate, rounded);
-                assert_eq!(
-                    packet, expected,
-                    "{bitrate} b/s, {frames} frames, packet {i}"
-                );
-                compared += 1;
-            }
+    for bitrate in (8_000..=192_000).step_by(1_000).chain([510_000]) {
+        let mut mumble = Mumble::new(bitrate);
+        let mut encoder = Encoder::new(EncoderConfig::mumble(bitrate as u32)).unwrap();
+        let mut buffer = [0; MAX_PACKET_BYTES];
+        let inputs = pcm.chunks_exact(samples).zip(rounded.chunks_exact(samples));
+        for (i, (pcm, rounded)) in inputs.enumerate() {
+            let packet = encoder.encode(pcm, &mut buffer).unwrap();
+            let expected = mumble.encode(bitrate, rounded);
+            assert_eq!(packet, expected, "{bitrate} b/s, packet {i}");
+            compared += 1;
         }
     }
-    println!("{compared} packets are equal");
+    println!("{compared} packets of {} ms are equal", frames * 10);
+}
+
+#[test]
+fn packets_of_10_ms_equal_those_of_mumble() {
+    compare(1);
+}
+
+#[test]
+fn packets_of_20_ms_equal_those_of_mumble() {
+    compare(2);
+}
+
+#[test]
+fn packets_of_40_ms_equal_those_of_mumble() {
+    compare(4);
+}
+
+#[test]
+fn packets_of_60_ms_equal_those_of_mumble() {
+    compare(6);
 }
 
 /// A new limit of the server changes the bitrate of a running encoder, but not its application. And

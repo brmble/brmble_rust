@@ -113,8 +113,8 @@ What milestone 3 can do:
 
 | File | Content |
 |---|---|
-| `tests/codec.rs` | Round trip at every packet duration and bitrate step, delay, changes of settings, reset, equal output on any thread, wrong use |
-| `tests/mumble.rs` | Packets equal to those of libopus, called as Mumble 1.5.939 calls it. It uses the libopus of this workspace, so a Mumble release with another version can still differ. |
+| `tests/codec.rs` | Round trip at every packet duration and 14 bitrates from 8 to 510 kb/s, delay, changes of settings, reset, equal output on any thread, wrong use |
+| `tests/mumble.rs` | Packets equal to those of libopus, called as Mumble 1.5.939 calls it, at every packet duration and every step of Mumble's slider (8 to 192 kb/s). It uses the libopus of this workspace, so a Mumble release with another version can still differ. |
 | `tests/loss.rs` | FEC against concealment, edges, choice per frame, fading out |
 | `tests/packets.rs` | Broken, unusual and stereo packets |
 | `tests/no_alloc.rs` | No allocation after construction. Only the Linux build also counts allocations inside libopus. |
