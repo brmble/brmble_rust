@@ -90,7 +90,7 @@ Estimated budget for default Mumble on Windows, no network, 10 ms engine period.
 | Engine and driver | 2-10 |
 | **Total** | **about 110-130** |
 
-With echo cancellation on, the resynchroniser can add up to about 20 ms more. [inferred] The Linux and Windows backends use the same (delay + 1) × 10 ms formula, but the Windows total has **not** been measured.
+With echo cancellation on, the resynchroniser can add up to about 20 ms more. [inferred] The Linux and Windows backends use the same (delay + 1) × 10 ms formula, but its share has not been measured on Windows. Default Mumble with echo cancellation off measured 134.7 ms there, a little above this estimate (D.5).
 
 ### A.4 Where Mumble can be beaten
 
@@ -318,7 +318,19 @@ Targets, not measurements. This PC reports an engine period of 128-480 frames fo
 - With `neteq` at 20-40 ms the low-latency total would be about 55-85 ms.
 - Devices that do not run at 48 kHz add resampler delay on top.
 - Windows' own engine adds about 1.3 ms on playback and about 0 ms on capture. The inbox HD Audio driver supports 128-480 frames. ([Microsoft](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/low-latency-audio))
-- **Matching tuned Mumble needs low-latency mode, and the margin is small.** Tuned Mumble measured 52-67 ms on Linux and is unmeasured on Windows, so milestone 1 measures it there first.
+- **Matching tuned Mumble needs low-latency mode, and the margin is small.** Tuned Mumble measured 52-67 ms on Linux.
+- **Official Mumble 1.5.939 on Windows** [ran, `harness/windows`, 2026-12-26]. One PC, one session, USB microphone and USB playback device, shared mode, 10 ms engine period, server on the same PC. **Delay only.** Medians over runs:
+
+  | Settings | Runs | Median | Range |
+  |---|---|---|---|
+  | Tuned, 40 kb/s | 20 | 74.9 ms | 71.7-81.2 |
+  | Tuned, 72 kb/s | 20 | 70.6 ms | 67.7-77.1 |
+  | Tuned with noise suppression | 14 | 76.9 ms | 72.7-80.9 |
+  | Default, echo cancellation off | 15 | 134.7 ms | 130.6-139.7 |
+
+  - From the time stamp of the microphone packet to that of the loopback recording, plus 10.0 ms for Mumble's own processing, measured apart on its library. The delay inside the devices is not in it.
+  - **A constant error of one packet, 10 ms up or down, is possible** until the check with the sound itself has run. The data make it unlikely.
+  - The ranges come mostly from the phase between the clocks of the two devices, which moves slowly. In neighbouring runs 72 kb/s was 4.0 ms faster (24 pairs, 3.0-5.0), which is what Opus' low-delay mode saves.
 - Safe mode will probably not match tuned Mumble. An adaptive render buffer starts small and grows after underruns.
 - 10 ms packets cost more header bandwidth and switch off LACE and NoLACE. Use 20 ms when loss or the server limit calls for it.
 
@@ -364,7 +376,7 @@ See [PLAN.md](../PLAN.md). It is the only place where milestones and pass criter
 
 ## Not verified
 
-- Latency and quality of official Mumble **on Windows**.
+- Quality and dropouts of official Mumble **on Windows**, and its delay on other devices, in other sessions and in exclusive mode.
 - Concealment cost on slower PCs and with several talkers at once.
 - FEC and DRED gains with 10 ms packets.
 - The delay that `neteq` really holds on a clean link.
