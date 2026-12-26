@@ -243,20 +243,29 @@ cargo test -p brmble-client --test fake_server -- n1 --nocapture
 cargo test -p brmble-client --test real_server -- --ignored n1 --nocapture
 ```
 
-A call passes if every gap in the speech has one of the expected causes, the client told the program about it, nothing comes twice, voice ends on the expected way after at most one reconnect, and nobody ever hears Carl or sees him unmuted.
+A call passes if:
 
-Measured 2026-12-26 on Windows 11, on localhost. The gap is speech that never arrived. It is the range over the three ways (Anna to Ben, Ben to Anna, Ben to Carl) in five calls, three with `FakeServer` and two with Mumble 1.5.939; four for the call without a pause. The two servers differed by less than 0.1 s, except in the last case: 4.0-4.1 s with Mumble, 4.0-5.9 s with `FakeServer`.
+- no speech is lost outside the expected gaps, no packet comes more than 0.3 s late and nothing comes twice;
+- the client told the program about every gap;
+- all speech goes through TCP from the fallback until the reconnect or the return of UDP, in both directions, and over UDP at the end;
+- the fallback, the reconnect with its reason, and the return of UDP come when the rules say so;
+- nobody hears Carl, and in each of his sessions the others see him muted within 0.1 s and never unmuted after that.
 
-| Case | Gap | UDP is back | Reconnects |
-|---|---|---|---|
-| N10, UDP blocked from the first packet | None | Never, all voice through TCP | 0 |
-| N10, blocked for 10 s, same port | 3.8-3.9 s | 2-3 s after the block | 0 |
-| N10, blocked for 42 s, same port | 3.8-3.9 s | 0-1 s after the block | 1, during the block and in a pause |
-| N12, new port, a pause in the call | 3.8-3.9 s | 34 s after the change | 1, in the pause |
-| N12, new port, nobody ever pauses | 3.8-3.9 s, and 0.00-0.04 s for the reconnect | 94 s after the change | 1 |
-| N12, outage of 2 s, then a new address | 4.0-5.9 s | At once after the reconnect | 1 |
+Measured 2026-12-26 on Windows 11, on localhost. Each range is over the three ways of the voice (Anna to Ben, Ben to Anna, Ben to Carl) in nine calls, five with `FakeServer` and four with Mumble 1.5.939; eight for the call without a pause. **Lost** is speech that never arrived. **Silence** is the longest time without new speech at the listener while the other was talking, so speech that is only held back counts as well. **Latest** is the packet that took longest.
 
-- The gap of 3.8-3.9 s is the time in which three pings go unanswered. Until then nobody can know that UDP is dead.
+| Case | Lost | Silence | Latest | UDP is back | Reconnects |
+|---|---|---|---|---|---|
+| N10, UDP blocked from the first packet | None | 0.02-0.07 s | 48 ms | Never, all voice through TCP | 0 |
+| N10, blocked for 10 s, same port | 3.7-3.9 s | 3.8-3.9 s | 46 ms | 2-3 s after the block | 0 |
+| N10, blocked for 42 s, same port | 3.7-3.9 s | 3.7-3.9 s | 37 ms | 0-1 s after the block | 1, during the block and in a pause |
+| N12, new port, a pause in the call | 3.7-3.9 s | 3.8-4.0 s | 25 ms | 34 s after the change | 1, in the pause |
+| N12, new port, nobody ever pauses | 3.8-3.9 s, and 0.00-0.16 s for the reconnect | 3.8-4.0 s | 92 ms | 94 s after the change | 1 |
+| N12, outage of 2 s, then a new address | 4.0-5.9 s | 4.0-6.0 s | 37 ms | At once after the reconnect | 1 |
+
+- The gap of 3.7-3.9 s is the time in which three pings go unanswered. Until then nobody can know that UDP is dead.
+- The two servers differed by less than 0.2 s, except in the last case: 4.0-4.1 s with Mumble, 4.0-5.9 s with `FakeServer`.
+- **Mumble 1.5.939 sometimes damages a packet.** It sends UDP from two threads that encrypt into one static buffer without a lock (`Server::sendMessage`) [read]. So voice that came through the tunnel can get mixed up with the answer to a ping. The listener gets the packet and cannot decrypt it. With 50 pings a second, sent together with the voice, this hit 15, 15, 29 and at least 60 of about 1800 voice packets in four calls; without those pings 0 to 3 in four other calls. In the 24 calls with Mumble one packet was missing at such a moment, probably for this reason [inferred]. The calls now count such a packet apart, and only if the listener really got one that did not decrypt. With `FakeServer` there may be none.
+- Others now see Carl muted at once after a reconnect, in one session of all after 6 ms. Before the mute went along with the login, it took up to 31 ms here, and one round trip on a real network [inferred].
 - With a new address TCP is dead as well. The client notices when it sends something over TCP: a ping, every 5 s, or the first voice after UDP counts as dead. Then it waits 2 s, as after every lost connection. So the length depends on when the ping comes, up to about 6 s [inferred].
 - The real server runs in Docker, which hides the address of the clients behind its own. A new address is therefore only a new port and a new TCP connection for it. Only `FakeServer` sees `127.0.0.2`.
 
