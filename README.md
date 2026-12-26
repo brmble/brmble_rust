@@ -1,0 +1,14 @@
+# Brmble (Rust)
+
+Rebuild of the [Brmble](https://github.com/brmble/brmble) desktop client in Rust. Phase 1 is about one thing: voice that is measurably at least as good as the official Mumble client.
+
+There is no application code yet. This repository currently holds the research, the plan and the design mockups.
+
+| Start here | Content |
+|---|---|
+| [docs/PLAN.md](docs/PLAN.md) | Decisions, milestones, pass criteria, open questions |
+| [design/README.md](design/README.md) | UI mockups and how to contribute a design |
+| [docs/research/01-existing-brmble.md](docs/research/01-existing-brmble.md) | How the current client and server work, and known audio defects |
+| [docs/research/02-audio-stack.md](docs/research/02-audio-stack.md) | How Mumble does audio, chosen crates, architecture |
+| [docs/research/03-automated-audio-testing.md](docs/research/03-automated-audio-testing.md) | How audio quality is measured without human listeners |
+| [spikes/audio-research](spikes/audio-research/README.md) | Throwaway scripts behind the research numbers |
