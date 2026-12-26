@@ -109,7 +109,7 @@ def against_itself(runs):
 
 def report(found, workers=None):
     rows = run_all(analyse_run, found, workers, "recordings")
-    dead = [r["run"] for r in rows if not r["delay_ms"]["speech"] or not r["delay_ms"]["chirps"]]
+    dead = [r["run"] for r in rows if not r["delay_ms"]["speech"]]
     if dead:
         raise RigError(f"nothing of the input came out in {', '.join(dead)}")
     variants = {}
@@ -122,7 +122,9 @@ def report(found, workers=None):
             "minutes": round(minutes, 1),
             "delay_median_per_run": sorted(r["delay_ms"]["speech"]["median"] for r in runs),
             "delay_of_run_medians": _summary([r["delay_ms"]["speech"]["median"] for r in runs]),
-            "delay_chirp_median_per_run": sorted(r["delay_ms"]["chirps"]["median"] for r in runs),
+            "delay_chirp_median_per_run": sorted(
+                r["delay_ms"]["chirps"]["median"] for r in runs if r["delay_ms"]["chirps"]
+            ),
             "delay_p95_worst_run": max(r["delay_ms"]["speech"]["p95"] for r in runs),
             "visqol": _summary([c["visqol"] for c in scored]),
             "plcmos": _summary([c["plcmos"] for c in scored]),
@@ -134,7 +136,8 @@ def report(found, workers=None):
             "clip_runs": sum(r["clip_runs"] for r in runs),
             "gap_ms": sum(r["gap_ms"] for r in runs),
             "clips_not_found": sum(not c["found"] for c in scored),
-            "chirps_lost": sum(r["delay_ms"]["chirps_lost"] for r in runs),
+            "chirps_unclear": sum(r["delay_ms"]["chirps_unclear"] for r in runs),
+            "chirps_sent": sum(r["delay_ms"]["chirps_sent"] for r in runs),
             "jump_sizes_ms": sorted({e["ms"] for r in runs for e in r["events"] if e["kind"] == "delay_jump"}),
             "listener_buffer_us": sorted({b for r in runs for b in r["buffers"] if b is not None}),
             "against_itself": against_itself(runs),

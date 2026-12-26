@@ -2,13 +2,14 @@
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 
 import numpy as np
 import pytest
 
-from brmble_harness import calibrate, cli, corpus, metrics, rig, selftest, stats
+from brmble_harness import calibrate, cli, corpus, metrics, pool, rig, selftest, stats
 from brmble_harness.config import limits
 
 
@@ -106,6 +107,25 @@ def test_run_validity(tmp_path):
     ]
     for change in bad:
         assert len(rig.invalid_reasons(good_run(tmp_path, **change), tmp_path)) == 1, change
+
+
+def test_work_holds_while_somebody_else_measures(tmp_path, monkeypatch):
+    flag, naps = tmp_path / "QUIET", []
+
+    def nap(seconds):
+        naps.append(seconds)
+        if len(naps) == 2:
+            flag.unlink()
+
+    monkeypatch.setattr(pool, "GONE_FOR", 0)
+    monkeypatch.setattr(pool.time, "sleep", nap)
+    monkeypatch.setenv("HARNESS_PAUSE_FILE", str(flag))
+    assert pool.run_all(abs, [(-1,)], workers=1) == [1] and not naps
+    flag.touch()
+    assert pool.run_all(abs, [(-1,)], workers=1) == [1] and len(naps) == 2
+    flag.touch()
+    os.utime(flag, (0, 0))  # forgotten long ago
+    assert not pool.paused()
 
 
 def test_variants_take_turns():

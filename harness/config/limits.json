@@ -81,7 +81,7 @@
    "runs": 12,
    "events_may_be_real": true,
    "delay_max_ms": 71.4,
-   "drift_ppm": 22.2,
+   "drift_ppm": 22.0,
    "stopband_max_db": -78.8,
    "treble_min_db": -4.7,
    "clips_per_minute": 2.0,
@@ -112,6 +112,7 @@
    "stopband_db": 19.33,
    "onset_lost_ms": 1.0,
    "jumps": 0.0,
+   "chirp_error_ms": 2.14,
    "match_low": 0.56,
    "match_mid": 0.06
   },

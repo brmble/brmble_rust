@@ -15,6 +15,7 @@ import soundfile as sf
 
 from . import material
 from .config import limits
+from .pool import paused, wait_while_paused
 
 ROOT = Path(__file__).resolve().parents[2]
 RIG = ROOT / "rig"
@@ -95,6 +96,7 @@ class HostLoad:
 
 def wait_for_quiet(patience_s=1800):
     """Hold a run until other work on the machine pauses. Nothing about earlier results plays a part."""
+    wait_while_paused()
     limit, end = limits()["run_validity"]["start_below_cpu"], time.monotonic() + patience_s
     while True:
         with HostLoad() as load:
@@ -153,6 +155,8 @@ def record(out, mat, variant="tuned", seed=0, warm=None, netem=None, env=None, f
         "material": mat.meta(),
     }
     run["invalid"] = invalid_reasons(run, out)
+    if paused():
+        run["invalid"].append("overlapped the start of another timing measurement")
     (out / "run.json").write_text(json.dumps(run, indent=1))
     (out / "in.wav").unlink()  # the left channel of the recording is the reference
     return run

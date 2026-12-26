@@ -132,11 +132,12 @@ def judge(name, marks, m, kind):
         # The pauses inside speech split a long dropout. All its pieces together must cover most of the speech.
         s, e = (marks[0]["at_s"], marks[0]["at_s"] + 2) if marks else (0.0, float("inf"))
         lost = sum(x["ms"] for x in m["events"] if x["kind"] == "gap" and s - 0.02 <= x["at_s"] <= e)
-        return lost > (1000 if marks else m["speech_ms"] / 2), {"gap_ms": lost}
+        speech = marks[0]["speech_ms"] if marks else m["speech_ms"]
+        return lost > 0.7 * speech, {"gap_ms": lost, "speech_ms": speech}
     if name in ("skip_10ms", "step_20ms"):
-        hits = [
-            e for e in _near(m, ("delay_jump",), marks[0]["at_s"], 0.25, 0.25) if abs(e["ms"] - marks[0]["ms"]) <= 2.5
-        ]
+        at, ms = marks[0]["at_s"], marks[0]["ms"]
+        jumps = [e for e in m["events"] if e["kind"] == "delay_jump" and abs(e["ms"] - ms) <= 2.5]
+        hits = [e for e in jumps if e["between_s"][0] - 0.25 <= at <= e["between_s"][1] + 0.25]
         return bool(hits), hits
     if name.startswith("swapped_packets"):
         hits = [
@@ -144,7 +145,8 @@ def judge(name, marks, m, kind):
         ]
         return sum(hits) >= (1 if len(marks) == 1 else 2), {"found": sum(hits), "of": len(marks)}
     if name == "onset_60ms":
-        hits = _near(m, ("onset_lost",), marks[0]["at_s"], 0.1, 0.1)
+        # Soft speech before the loud part is lost too, and then the event starts there.
+        hits = _near(m, ("onset_lost",), marks[0]["at_s"], 0.3, 0.1)
         return bool(hits), hits
     if name in ("stall_delay_stays", "stall_delay_recovers"):
         hits = _near(m, ("delay_stays",), marks[0]["at_s"], 0.3, 0.5)

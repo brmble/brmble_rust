@@ -57,7 +57,7 @@ def prepare(ref, deg, jump_cost=6.0):
     speech = delay.chirp_free(ref, [t for t, _ in chirps])
     ref16, deg16 = delay.coarse_16k(speech, deg)
     sliding = delay.sliding_delay(ref16, deg16)
-    p = delay.path(ref16, deg16, sliding, jump_cost, chirps=chirps)
+    p = delay.path(ref16, deg16, sliding, jump_cost, also=[d for _, d in chirps])
     segs = delay.segments(p[0], p[2]) if p else []
     a = Aligned(ref, deg, chirps, sliding, segs, delay.jumps(segs, n / SR), ref16=ref16, deg16=deg16)
     # Output that holds nothing of the input has no delay. It must still count as missing speech, so it is

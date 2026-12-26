@@ -104,8 +104,9 @@ def dropout_2s(case, avoid=()):
     """The output is silent for two seconds. Long enough to be mistaken for the normal level."""
     y = case.deg.copy()
     k = case.pick(1, 10, after=1.0, before=3.5, avoid=avoid, spacing=2.5)[0]
+    level = db(frame_power(case.voice[k : k + 2 * SR], 5 * MS, MS))
     y[k : k + 2 * SR] = 0
-    return y, [_mark(k, ms=2000)]
+    return y, [_mark(k, ms=2000, speech_ms=int(np.count_nonzero(level > case.voice_dbfs - 20)))]
 
 
 def dead_output(case, avoid=()):
@@ -114,7 +115,7 @@ def dead_output(case, avoid=()):
 
 
 def skip_10ms(case, avoid=()):
-    k = case.pick(1, 10, after=1.0, before=1.0, avoid=avoid)[0]
+    k = case.pick(1, 10, after=2.0, before=1.0, avoid=avoid)[0]  # after=2: clips can start with a pause
     return np.concatenate([case.deg[:k], case.deg[k + 10 * MS :], np.zeros(10 * MS)]), [_mark(k, ms=-10)]
 
 
@@ -124,7 +125,7 @@ def delay_20ms(case, avoid=()):
 
 def step_20ms(case, avoid=()):
     """20 ms of silence pushed in halfway: everything after it is late."""
-    k = case.pick(1, 20, after=1.0, before=1.0, avoid=avoid)[0]
+    k = case.pick(1, 20, after=2.0, before=1.0, avoid=avoid)[0]
     return np.concatenate([case.deg[:k], np.zeros(20 * MS), case.deg[k : -20 * MS]]), [_mark(k, ms=20)]
 
 

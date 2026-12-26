@@ -38,7 +38,7 @@ def measures(a, lim):
         "delay_ms": {
             "chirps": _spread([d for _, d in a.chirps if d is not None]),
             "chirps_sent": len(a.chirps),
-            "chirps_lost": sum(d is None for _, d in a.chirps),
+            "chirps_unclear": sum(d is None for _, d in a.chirps),
             "speech": _spread(_path_delays(a.segs)),
             "per_chirp": [[round(t, 3), None if d is None else round(d, 2)] for t, d in a.chirps],
             "over_time": [[round(t, 2), round(d, 2), round(c, 2)] for t, d, c in a.sliding],
@@ -73,23 +73,29 @@ def _spread(v):
 
 
 def jump_events(a, lim):
-    return [
-        {"kind": "delay_jump", "at_s": round(float(t), 3), "ms": round(float(j), 1)}
-        for t, j in a.jumps
-        if abs(j) >= lim["jump_ms"]
-    ]
+    """In a pause the delay cannot be followed, so a jump there has a time between two moments."""
+    out = []
+    for (t, ms), p, q in zip(a.jumps, a.segs[:-1], a.segs[1:], strict=True):
+        if abs(ms) >= lim["jump_ms"]:
+            ends = sorted((p.end + p.last_ms / 1000, q.start + q.first_ms / 1000))
+            between = [round(float(e), 3) for e in ends]
+            out.append(
+                {"kind": "delay_jump", "at_s": round(float(t), 3), "ms": round(float(ms), 1), "between_s": between}
+            )
+    return out
 
 
 def recovery_events(a, lim):
     """Delay that went up and is not back within 10 ms of normal after 5 s (document 03, section 7.2).
 
-    Normal is the median before the jump. A jump with less than 5 s of speech after it is not judged.
+    Normal is the median before the jump, from at least 2 s of speech. A jump with less than 5 s of
+    speech after it is not judged.
     """
     out = []
     for i in range(1, len(a.segs)):
         s, before = a.segs[i], _path_delays(a.segs[:i])
         rise = s.first_ms - a.segs[i - 1].last_ms
-        if rise < lim["stall_ms"] or not len(before):
+        if rise < lim["stall_ms"] or len(before) < 200:  # 2 s of speech must show what normal is
             continue
         normal = float(np.median(before))
         later = [q for q in a.segs[i:] if q.end > s.start + 5]

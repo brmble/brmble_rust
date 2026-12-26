@@ -69,9 +69,18 @@ def scores(ref, deg):
         **{f"match_{k}": worst(v, np.min) for k, v in match.items()},
         "onset_lost_ms": max([o["lost_ms"] for o in detect.onsets(a)], default=0),
         "jumps": len(a.jumps),
+        "chirp_error_ms": max(_chirp_errors(a), default=0.0),
         "seconds": a.seconds,
         **run_values(a, lv),
     }
+
+
+def _chirp_errors(a):
+    """How far each chirp is from the delay of the speech around it."""
+    for t, d in a.chirps:
+        near = [x for s, x, c in a.sliding if abs(s - t) < 3 and c > 0.5]
+        if d is not None and near:
+            yield abs(d - float(np.median(near)))
 
 
 def run_values(a, lv):
@@ -159,7 +168,10 @@ def calibrate(recordings, hours=3.0, workers=None):
     talk_rig = run_all(_rig_talkers, talker_groups(found), workers, "talkers in recordings")
 
     heard = sum(r["seconds"] for r in rows) / 3600
-    worst = {k: max(r[k] for r in rows) for k in ("gap_db", "residual_db", "stopband_db", "onset_lost_ms", "jumps")}
+    worst = {
+        k: max(r[k] for r in rows)
+        for k in ("gap_db", "residual_db", "stopband_db", "onset_lost_ms", "jumps", "chirp_error_ms")
+    }
     worst |= {k: min(r[k] for r in rows) for k in ("match_low", "match_mid")}
     present = [t["peak_ratio_db"] for x in talk + talk_rig for t in x["good"]]
     absent = [x["missing"][x["gone"]]["peak_ratio_db"] for x in talk + talk_rig]

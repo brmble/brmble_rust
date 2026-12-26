@@ -20,7 +20,8 @@ def shifted(y, ms):
 def test_codec_delay_is_the_known_lookahead(clean):
     x, y, _ = clean
     a = detect.prepare(x, y)
-    assert [round(d, 1) for _, d in a.chirps] == pytest.approx([6.5] * 3, abs=0.1)
+    clear = [d for _, d in a.chirps if d is not None]
+    assert clear and clear == pytest.approx([6.5] * len(clear), abs=0.1)
     assert np.median([d for _, d, _ in a.sliding]) == pytest.approx(6.5, abs=0.1)
     assert a.jumps == []
 
@@ -31,12 +32,12 @@ def test_known_delay_is_measured(clean, ms):
     x, y = (np.concatenate([v, np.zeros(SR // 2)]) for v in (x, y))  # room for the last chirp
     a = detect.prepare(x, shifted(y, ms))
     assert np.median(analysis._path_delays(a.segs)) == pytest.approx(6.5 + ms, abs=0.1)
-    assert all(d == pytest.approx(6.5 + ms, abs=0.1) for _, d in a.chirps)
+    assert all(d is None or d == pytest.approx(6.5 + ms, abs=0.1) for _, d in a.chirps)
 
 
 def test_lost_chirp_is_reported_as_lost(clean):
-    x, y, _ = clean
-    y = y.copy()
+    x, _, _ = clean
+    y = opus.roundtrip(x, 72000)  # keeps every chirp clear
     y[: SR // 2] = 0
     assert [d is None for _, d in delay.chirp_delays(x, y)] == [True, False, False]
 

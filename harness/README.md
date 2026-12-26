@@ -30,7 +30,7 @@ Every command writes `report.json` and a short `report.md` to a new folder under
 | `harness trial offline gap_10ms codec-40k-10ms 3` | Repeat one case of the self-test |
 | `harness calibrate DIR [--write]` | New limits from calibration speakers. Writing them is an owner decision |
 
-`HARNESS_WORKERS` or `--workers` limits the number of processes.
+`HARNESS_WORKERS` or `--workers` limits the number of processes. When several people or agents measure on one machine, set `HARNESS_PAUSE_FILE` to a path: while that file exists, the harness starts no new item and no new recording.
 
 ## How it judges
 
@@ -38,7 +38,7 @@ The left channel of a recording is what went into the talker's microphone, the r
 
 | Measure | How |
 |---|---|
-| Delay | Chirps between the clips, a 2 s sliding correlation, and a path through 10 ms steps that finds the time and size of each jump |
+| Delay | A 2 s sliding correlation over speech, a path through 10 ms steps that finds the time and size of each jump, and chirps between the clips as a check. Opus at 40 kb/s bends chirps, so only clear ones count |
 | Gap | The output is 30 dB below what the input predicts. Finds 6 ms or more, where the input is within 30 dB of the speech level |
 | Discontinuity | An energy step that speech cannot make: in the prediction error, or above 20.4 kHz |
 | Mismatch | The waveform itself differs from the input for 20 ms: swapped, concealed or replaced audio |
@@ -69,7 +69,19 @@ A fault with a time is only "found" when the right detector reports it at that t
 
 The self-test lists these in every report. They need parts that do not exist yet, and are not imitated.
 
-<!-- not covered -->
+| Not covered | Needs |
+|---|---|
+| D7, speech lost when push-to-talk is pressed again | A rig that switches transmission on and off |
+| D13, speech lost at the start of push-to-talk | The same. The effect alone is covered by `onset_60ms` |
+| Mutations of the engine (section 8.2, item 5) | Our own engine, milestone 3 |
+| Known better and worse (item 4), A against A as a gate (item 3) | Milestone 1. The report shows the spread and the number of pairs that gate needs |
+
+Limits of what is covered:
+
+- A gap in a passage more than 30 dB below the speech level is not reported.
+- A change of delay needs about 0.1 s of speech on both sides to be placed exactly. In a pause the event gives the interval instead (`between_s`).
+- A single swap of two packets can leave voiced speech almost unchanged, when the pitch period fits into the packet. So the gate uses five swaps and needs two of them; the report also gives the share per swap. The same holds for concealment that restarts (`plc_restarts`).
+- With 20 ms packets at 40 kb/s few chirps stay clear. Use the delay of the speech there.
 
 `packets_buffered_by_count` and `talker_missing` are made by mixing single-talker recordings. The rig has one talker.
 

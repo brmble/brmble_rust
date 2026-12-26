@@ -53,7 +53,7 @@ def test_fault_without_its_event_is_a_miss(case):
     _, m = analysis.analyse(case.ref, case.deg, LIM["detectors"])
     for name in faults.FAULTS:
         if name not in trials.CONTROLS:
-            marks = [{"at_s": 5.0, "ms": 10, "level_db": 0.0}]
+            marks = [{"at_s": 5.0, "ms": 10, "level_db": 0.0, "speech_ms": 1000}]
             assert not trials.judge(name, marks, m, RANGES)[0], name
 
 

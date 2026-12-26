@@ -17,6 +17,10 @@ WIN = 640  # 40 ms
 MAX_DELAY = 0.7
 # Sound cannot come out before it went in. Offline a cut can still make the output early, by its own length.
 EARLIEST = -0.025
+# Opus at 40 kb/s bends chirps. Measured on 393 per setting: above this likeness the delay is exact to 0.06 ms
+# with 10 ms packets, and to 0.7 ms in 99% with 20 ms packets. Weaker ones were up to 5.7 ms off, or worse.
+# Few chirps are clear with 20 ms packets, so speech gives the main delay and chirps confirm it.
+CLEAR_CHIRP = 0.5
 
 
 @dataclass
@@ -39,7 +43,7 @@ def _chirp_likeness(x):
 
 
 def chirp_delays(ref, deg):
-    """[(input time, delay in ms or None if the chirp never arrived)]."""
+    """[(input time, delay in ms or None if no clear chirp came out)]."""
     a, b = _chirp_likeness(ref), _chirp_likeness(deg)
     out, last = [], -SR
     for s, e in runs(a > 0.8):
@@ -49,8 +53,7 @@ def chirp_delays(ref, deg):
             continue
         last = i
         j = int(np.argmax(w))
-        # Low on purpose: at 40 kb/s Opus distorts a chirp down to 0.3, but keeps its place exactly.
-        out.append((float(i / SR), float(1000 * j / SR) if w[j] > 0.2 else None))
+        out.append((float(i / SR), float(1000 * j / SR) if w[j] > CLEAR_CHIRP else None))
     return out
 
 
@@ -106,16 +109,15 @@ def _vertex(row, i):
     return 0.0 if a - 2 * b + c >= 0 else float(0.5 * (a - c) / (a - 2 * b + c))
 
 
-def path(ref16, deg16, coarse, jump_cost, active_db=25.0, margin=0.1, chirps=()):
+def path(ref16, deg16, coarse, jump_cost, active_db=25.0, margin=0.1, also=()):
     """Follow the delay in 10 ms steps with dynamic programming.
 
     Staying costs nothing, creeping by one sample (1/16 ms) costs little, and any other change costs
-    `jump_cost`, so a jump is only taken when it explains the audio better for a while. `chirps` holds
-    (input time, delay ms) and counts as evidence too: enough to outweigh one jump, not enough for two. Without
-    it the path may start anywhere for free, and speech whose first syllable is cut off looks late.
+    `jump_cost`, so a jump is only taken when it explains the audio better for a while. `also` holds other
+    delays that were seen, so that a short stretch with its own delay lies inside the search range.
     Returns (delay per step in samples at R, correlation per step, active per step).
     """
-    found = [d for _, d, c in coarse if c > 0.3] + [d for _, d in chirps if d is not None]
+    found = [d for _, d, c in coarse if c > 0.3] + [d for d in also if d is not None]
     if not found:
         return None
     lo = int(max(min(found) / 1000 - margin, EARLIEST) * R)
@@ -130,12 +132,18 @@ def path(ref16, deg16, coarse, jump_cost, active_db=25.0, margin=0.1, chirps=())
             corr[block] = _correlation(a, b, starts[block], WIN, lo, hi)
     gain = np.maximum(corr, 0)
     score = np.zeros(corr.shape[1], np.float32)
+    # The start is not free either: speech whose first syllable is cut off looks late for as long as the cut is.
+    # So the path starts at the delay of the first long window that matches well, or pays for a jump.
+    clear = [d for _, d, c in coarse if c > 0.5]
+    if clear:
+        score -= jump_cost
+        i = int(round(clear[0] * R / 1000)) - lo
+        score[max(0, i - R // 1000) : i + R // 1000 + 1] = 0
     back = np.zeros(corr.shape, np.int16)
     here = np.arange(corr.shape[1])
     creep = 0.05
-    known = {int(t * R / HOP): round(d * R / 1000) - lo for t, d in chirps if d is not None}
     for t in range(len(starts)):
-        if active[t] or t in known:
+        if active[t]:
             best = int(np.argmax(score))
             prev, move = score.copy(), here.copy()
             left = np.concatenate([[-np.inf], score[:-1]]) - creep
@@ -146,8 +154,6 @@ def path(ref16, deg16, coarse, jump_cost, active_db=25.0, margin=0.1, chirps=())
             better = score[best] - jump_cost > prev
             prev[better], move[better] = score[best] - jump_cost, best
             score, back[t] = prev + gain[t], move
-            if t in known:
-                score[max(0, known[t] - R // 1000) : known[t] + R // 1000 + 1] += 1.5 * jump_cost
         else:
             back[t] = here
     lag = np.empty(len(starts), int)
