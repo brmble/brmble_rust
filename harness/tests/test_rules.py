@@ -137,13 +137,15 @@ def good_run(tmp_path, **change):
         "floor_ms": None,
         "material": {"seconds": 0.9},
         "versions": {"client_reports": "1.5.939", "server_reports": "1.5.939"},
-        "host_cpu": {"mean": 0.1, "max_1s": 0.9},
+        "host_cpu": {"mean": 0.1, "max_1s": 0.9, "start": 0.1},
+        "client_error": [],
         "stall": {"late_ms_max": 1.0},
     }
     return run | change
 
 
-def test_run_validity(tmp_path):
+def test_run_validity(tmp_path, monkeypatch):
+    monkeypatch.setattr(rig, "input_problems", lambda *a: [])  # test_rig.py covers the input channel
     assert rig.invalid_reasons(good_run(tmp_path), tmp_path) == []
     bad = [
         {"exit_code": 3},

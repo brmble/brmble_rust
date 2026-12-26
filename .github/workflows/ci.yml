@@ -73,4 +73,4 @@ jobs:
       - run: uv run --no-sync ruff format --check .
       - run: uv run --no-sync pytest -n auto
       - name: Check shell scripts
-        run: bash -n rig/run.sh && bash -n rig/floor.sh && bash -n rig/pulse.sh
+        run: bash -n rig/run.sh && bash -n rig/floor.sh && bash -n rig/pulse.sh && bash -n rig/clients.sh

@@ -45,7 +45,7 @@ RUN apt-get update -qq && apt-get install -y -qq \
     pulseaudio pulseaudio-utils xvfb xauth iproute2 procps socat dbus dbus-x11 openssl ca-certificates python3 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=client-build /src/build/mumble /usr/local/bin/mumble
-COPY run.sh floor.sh pulse.sh mkcfg.py stall.py forward.py /rig/
+COPY run.sh floor.sh pulse.sh clients.sh mkcfg.py stall.py forward.py /rig/
 RUN chmod +x /rig/*.sh && ldd /usr/local/bin/mumble | (! grep 'not found') \
     && { echo "client=$(sha256sum /usr/local/bin/mumble | cut -d' ' -f1)"; \
          echo "server=$(sha256sum /usr/bin/mumble-server | cut -d' ' -f1)"; \

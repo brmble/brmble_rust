@@ -14,7 +14,7 @@ import numpy as np
 
 from . import analysis, delay, detect, material, opus, stats, trials
 from .pool import run_all
-from .rig import find_runs
+from .rig import session
 
 # Fixed by the specification or chosen before any evaluation. Not derived from data.
 FIXED = {
@@ -155,12 +155,12 @@ def ranges(rows, delay_margin, events_may_be_real):
 
 def calibrate(recordings, hours=3.0, workers=None):
     """Everything config/limits.json holds about detectors. Uses calibration speakers only."""
+    found, _ = session(recordings, "calibration", workers)
     per = 60
     count = math.ceil(hours * 3600 / per / len(trials.OFFLINE))
     keys = [(seed, codec, per) for codec in trials.OFFLINE for seed in range(count)]
     rows = run_all(_offline, keys, workers, "offline calibration")
     talk = run_all(_talkers, [(s, c) for s in range(12) for c in trials.OFFLINE], workers, "talkers")
-    found = [(f, r) for f, r in find_runs(recordings) if r["split"] == "calibration"]
     variants = sorted({r["variant"] for _, r in found})
     # Per part, because the self-test judges parts, and a short piece varies more than a whole recording.
     pieces = [(f, r, k) for f, r in found for k in range(trials.parts(r))]

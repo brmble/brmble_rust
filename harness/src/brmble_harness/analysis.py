@@ -133,12 +133,19 @@ def split(recording):
 
 def input_offset(ref, meta):
     """Seconds between the start of the recording and the start of its input, from the chirps."""
-    found = [t for t, _ in delay.chirp_delays(ref, ref)]
-    if not found or not meta["chirps"]:
+    found, sent = [t for t, _ in delay.chirp_delays(ref, ref)], meta["chirps"]
+    if not found or not sent:
         raise ValueError("no chirp found in the input channel")
     # The first chirp found belongs to the first one sent, unless playback started before the recording.
-    offsets = [f - s for f in found[:3] for s in meta["chirps"][:3]]
-    best = max(offsets, key=lambda o: sum(min(abs(f - s - o) for f in found) < 0.002 for s in meta["chirps"]))
+    offsets = [f - s for f in found[:3] for s in sent[:3]]
+
+    def agree(o):
+        return sum(min(abs(f - s - o) for f in found) < 0.002 for s in sent)
+
+    best = max(offsets, key=agree)
+    # One chirp fits any material. Their distances only fit the material that was sent.
+    if agree(best) < max(3, 0.8 * len(sent)):
+        raise ValueError(f"only {agree(best)} of {len(sent)} chirps are where they were sent")
     return float(best)
 
 

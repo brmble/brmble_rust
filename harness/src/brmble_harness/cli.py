@@ -36,13 +36,11 @@ def selftest(args):
     out = Path(args.out) if args.out else _stamp("selftest")
     found = []
     if args.recordings:
-        found = [(f, r) for f, r in rig.find_runs(args.recordings) if r["split"] == "evaluation"]
-        if not found:
-            raise rig.RigError(f"no valid evaluation recordings in {args.recordings}")
+        found, _ = rig.session(args.recordings, "evaluation", args.workers)
     elif not args.offline:
         plan = rig.plan("tuned", "evaluation", args.record, first_seed=900)
-        folders = rig.record_plan(out / "recordings", plan)
-        found = [(f, json.loads((f / "run.json").read_text())) for f in folders]
+        rig.record_plan(out / "recordings", plan)
+        found, _ = rig.session(out / "recordings", "evaluation", args.workers)
     r = test.run(found, args.seeds, args.repeats, args.hours, args.workers)
     report.write(out, r, report.selftest_md(r))
     for g in r["gates"]:
@@ -56,10 +54,10 @@ def record(args):
     from . import corpus, rig
 
     corpus.verify()
-    env = dict(e.split("=", 1) for e in args.env)
+    env = dict(e.partition("=")[::2] for e in args.env)
     plans = [rig.plan(v, args.split, args.seeds, args.repeats, args.first_seed) for v in args.variant]
     out = args.out or _stamp("recordings")
-    done = rig.record_plan(out, rig.interleave(*plans), args.seconds, args.attempts, netem=args.netem, env=env)
+    done = rig.record_plan(out, rig.interleave(*plans), args.seconds, args.parallel, netem=args.netem, env=env)
     print(f"{len(done)} valid recordings in {done[0].parents[1]}")
     return PASS
 
@@ -67,11 +65,9 @@ def record(args):
 def baseline(args):
     from . import baseline, report, rig
 
-    found = [(f, r) for f, r in rig.find_runs(args.recordings) if r["split"] == args.split]
-    if not found:
-        raise rig.RigError(f"no valid recordings in {args.recordings}")
+    found, share = rig.session(args.recordings, args.split, args.workers)
     r = baseline.report(found, args.workers)
-    r["session"] = rig.invalid_share(args.recordings)
+    r["session"] = share
     out = report.write(args.out or _stamp("baseline"), r, report.baseline_md(r))
     print(out / "report.md")
     return PASS
@@ -111,6 +107,7 @@ def trial(args):
     else:
         runs = {f.parent.name: (f, r) for f, r in rig.find_runs(args.recordings)}
         folder, r = runs[args.case]
+        rig.check_recording(folder, r)
         case, kind = trials.rig_case(folder, r, args.number % trials.parts(r)), f"rig-{r['variant']}"
     base = run(case.ref, case.deg, lim["detectors"])[1]["events"]
     key = (args.case, args.number)
@@ -179,8 +176,7 @@ def parser():
     s.add_argument("--repeats", type=int, default=2, help="runs per input")
     s.add_argument("--first-seed", type=int, default=0)
     s.add_argument("--seconds", type=int, default=60)
-    s.add_argument("--attempts", type=int, default=3, help="per run, when the machine is too busy. More than 3 is "
-                   "only for recordings that no verdict depends on")  # fmt: skip
+    s.add_argument("--parallel", type=int, default=1, help="recordings at the same time. Not for comparing delay")
     s.add_argument("--netem", help="tc netem arguments, applied per hop")
     s.add_argument("--env", nargs="*", default=[], metavar="NAME=VALUE", help="passed to rig/run.sh: the proxy hook")
     s.add_argument("--out")
