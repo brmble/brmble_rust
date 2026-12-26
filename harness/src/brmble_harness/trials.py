@@ -128,6 +128,11 @@ def judge(name, marks, m, kind):
     if name in ("gap_10ms", "gap_10ms_x5"):
         hits = [[e for e in _near(m, ("gap",), k["at_s"], 0.012, 0.012) if 5 <= e["ms"] <= 20] for k in marks]
         return all(hits), {"found": sum(map(bool, hits)), "of": len(marks)}
+    if name in ("dropout_2s", "dead_output"):
+        # The pauses inside speech split a long dropout. All its pieces together must cover most of the speech.
+        s, e = (marks[0]["at_s"], marks[0]["at_s"] + 2) if marks else (0.0, float("inf"))
+        lost = sum(x["ms"] for x in m["events"] if x["kind"] == "gap" and s - 0.02 <= x["at_s"] <= e)
+        return lost > (1000 if marks else m["speech_ms"] / 2), {"gap_ms": lost}
     if name in ("skip_10ms", "step_20ms"):
         hits = [
             e for e in _near(m, ("delay_jump",), marks[0]["at_s"], 0.25, 0.25) if abs(e["ms"] - marks[0]["ms"]) <= 2.5

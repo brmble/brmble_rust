@@ -100,6 +100,19 @@ def gap_10ms_x5(case, avoid=()):
     return _gap(case, 5, 10, avoid=avoid)
 
 
+def dropout_2s(case, avoid=()):
+    """The output is silent for two seconds. Long enough to be mistaken for the normal level."""
+    y = case.deg.copy()
+    k = case.pick(1, 10, after=1.0, before=3.5, avoid=avoid, spacing=2.5)[0]
+    y[k : k + 2 * SR] = 0
+    return y, [_mark(k, ms=2000)]
+
+
+def dead_output(case, avoid=()):
+    """Nothing comes out at all."""
+    return np.zeros(len(case.deg)), []
+
+
 def skip_10ms(case, avoid=()):
     k = case.pick(1, 10, after=1.0, before=1.0, avoid=avoid)[0]
     return np.concatenate([case.deg[:k], case.deg[k + 10 * MS :], np.zeros(10 * MS)]), [_mark(k, ms=-10)]
@@ -302,7 +315,8 @@ def plc_procedure_only(case, avoid=()):
 FAULTS = {
     f.__name__: f
     for f in (
-        none, gap_10ms, gap_10ms_x5, skip_10ms, delay_20ms, step_20ms, drift_plus_200ppm, drift_minus_200ppm,
+        none, gap_10ms, gap_10ms_x5, dropout_2s, dead_output, skip_10ms, delay_20ms, step_20ms,
+        drift_plus_200ppm, drift_minus_200ppm,
         bad_resampler, treble_lost, clipping, quiet_6db, noise_minus_50dbfs, swapped_packets_once,
         swapped_packets_x5, onset_60ms,
         stall_delay_stays, stall_delay_recovers, callback_silence, plc_restarts, plc_correct, plc_procedure_only,

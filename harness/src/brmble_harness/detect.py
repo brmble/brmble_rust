@@ -41,6 +41,11 @@ class Aligned:
     deg16: np.ndarray = None
 
     @property
+    def inputs(self):
+        """The candidates for the expected input. There is only one when the delay never jumped."""
+        return (self.near,) if len(self.segs) < 2 else (self.near, self.far)
+
+    @property
     def seconds(self):
         return len(self.deg) / SR - sum(e - s for s, e in self.ignore)
 
@@ -55,7 +60,11 @@ def prepare(ref, deg, jump_cost=6.0):
     p = delay.path(ref16, deg16, sliding, jump_cost, chirps=chirps)
     segs = delay.segments(p[0], p[2]) if p else []
     a = Aligned(ref, deg, chirps, sliding, segs, delay.jumps(segs, n / SR), ref16=ref16, deg16=deg16)
-    a.near, a.far = delay.align(speech, segs, n)
+    # Output that holds nothing of the input has no delay. It must still count as missing speech, so it is
+    # compared at the delay of the chirps, or at none.
+    known = [d for _, d in chirps if d is not None]
+    guess = float(np.median(known)) if known else 0.0
+    a.near, a.far = delay.align(speech, segs or [delay.Segment(0.0, n / SR, guess, guess)], n)
     a.level = active_level(speech)[0]
     for t, d in chirps:
         shift = (d if d is not None else _delay_at(segs, t)) / 1000
@@ -78,6 +87,10 @@ def _ignored(a, t):
 # --- gaps -----------------------------------------------------------------------------------------------
 
 
+LOWEST_GAIN = -40.0  # dB. Output this far below its input is as good as missing
+GAIN_RANGE = 25.0  # dB that automatic gain may move away from its median
+
+
 def gap_scores(a, active_db, frame_ms=5):
     """How far the output lies below the expected level, per ms, where speech is expected.
 
@@ -87,16 +100,19 @@ def gap_scores(a, active_db, frame_ms=5):
     out = db(frame_power(a.deg, size, MS))
     # Microphones pick up rumble below speech, which every codec removes. Only the input side is filtered,
     # so this can lower an expectation but never fill a gap.
-    want = np.minimum(*(db(frame_power(no_rumble(x), size, MS)) for x in (a.near, a.far)))
+    want = np.min([db(frame_power(no_rumble(x), size, MS)) for x in a.inputs], axis=0)
     want = minimum_filter1d(want, 5)  # the exact position is known to about 2 ms
     active = want > a.level - active_db
     diff = out - want
-    # Local gain: Mumble's automatic gain moves the level by many dB, slowly.
-    gain = np.zeros(len(diff))
+    # Local gain: Mumble's automatic gain moves the level by many dB, slowly. Speech that is missing may not
+    # count as low gain, or a long dropout would explain itself.
+    overall = max(float(np.median(diff[active])), LOWEST_GAIN) if active.any() else 0.0
+    present = active & (diff > overall - GAIN_RANGE)
+    gain = np.full(len(diff), overall)
     block = 1000
     centres, values = [], []
     for s in range(0, len(diff), block // 2):
-        d = diff[s : s + block][active[s : s + block]]
+        d = diff[s : s + block][present[s : s + block]]
         if len(d) >= 50:
             centres.append(s + block / 2)
             values.append(np.median(d))
@@ -105,8 +121,7 @@ def gap_scores(a, active_db, frame_ms=5):
     return gain - diff, active
 
 
-def gaps(a, limit_db, active_db, min_ms=2):
-    deficit, active = gap_scores(a, active_db)
+def gaps(a, deficit, active, limit_db, min_ms=2):
     hit = active & (deficit > limit_db)
     out = []
     for s, e in _merge(runs(hit), 5):
@@ -230,9 +245,9 @@ def match_scores(a):
     size, out = MATCH_MS * MS, {}
     for name, (lo, hi, down) in MATCH_BANDS.items():
         sos = butter(4, [lo, hi], "bandpass", fs=SR, output="sos")
-        d, r, q = (sosfiltfilt(sos, x) for x in (a.deg, a.near, a.far))
-        match = np.maximum(_correlation(d, r, size), _correlation(d, q, size))
-        level = db(np.minimum(_frame_sum(r * r, size), _frame_sum(q * q, size)) / size)
+        d, *inputs = (sosfiltfilt(sos, x) for x in (a.deg, *a.inputs))
+        match = np.max([_correlation(d, r, size) for r in inputs], axis=0)
+        level = db(np.min([_frame_sum(r * r, size) for r in inputs], axis=0) / size)
         out[name] = np.where(level > a.level - down, match, 1.0)
     return out
 

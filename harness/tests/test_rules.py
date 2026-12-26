@@ -144,7 +144,7 @@ def test_missing_speech_is_a_broken_harness(no_corpus, capsys):
 @pytest.mark.parametrize(("status", "code"), [("pass", 0), ("fail", 1)])
 def test_exit_code_follows_the_gates(monkeypatch, tmp_path, status, code):
     result = {"status": status, "gates": [{"id": "x", "pass": status == "pass", "value": 0, "limit": 1, "repro": []}],
-              "seconds": 1, "recordings": [], "faults": [], "not_covered": {}, "perceptual": {},
+              "seconds": 1, "recordings": [], "faults": [], "not_covered": {}, "perceptual": {}, "clean_mumble": {},
               "false_alarms": {"hours": 1, "kinds": {}}}  # fmt: skip
     monkeypatch.setattr(corpus, "verify", lambda: 0)
     monkeypatch.setattr(selftest, "run", lambda *a: result)
@@ -178,6 +178,12 @@ class TestMetrics:
         with pytest.raises((metrics.MetricError, ImportError)):
             metrics.visqol(np.zeros(32000), np.zeros(32000))
         metrics._visqol.cache_clear()
+
+    def test_silent_output_gets_the_lowest_score(self):
+        from synth import speech
+
+        x = speech(5, seed=1)
+        assert metrics.score_clip(x, 0 * x) == {"visqol": 1.0, "plcmos": 1.0}
 
     def test_scores_ignore_level_and_repeat_exactly(self):
         from synth import speech

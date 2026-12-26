@@ -47,6 +47,8 @@ The left channel of a recording is what went into the talker's microphone, the r
 
 Audio around the chirps is not judged for events, because Opus distorts a chirp more than speech.
 
+A long dropout is one event, so `gap_ms` gives the total length of missing speech beside the count. A clip that is silent or cannot be recognised gets the lowest scores and is not left out.
+
 `mismatch` is reported but does not count in `events_per_minute`: it also reacts to correct loss concealment.
 
 ### Limits

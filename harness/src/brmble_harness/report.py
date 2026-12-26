@@ -56,6 +56,11 @@ def selftest_md(r):
     parts += ["## Faults", fault_table(r["faults"])]
     parts += ["## Not covered yet", "\n".join(f"- {k}: {v}." for k, v in r["not_covered"].items())]
     parts += ["## False alarms on audio that is good by construction", false_alarm_table(r["false_alarms"])]
+    if r["clean_mumble"]:
+        kinds = list(next(iter(r["clean_mumble"].values()))["counts"])
+        rows = [(v, round(x["hours"], 2), *(x["counts"][k] for k in kinds)) for v, x in r["clean_mumble"].items()]
+        parts += ["The same counts in the untouched recordings of Mumble. These may be real:"]
+        parts += [_table(("Variant", "Hours", *kinds), rows)]
     rows = [(f, v["visqol"], v["plcmos"]) for f, v in r["perceptual"].items()]
     parts += ["## Perceptual scores, mean per fault", _table(("Fault", "ViSQOL", "PLCMOS"), rows)]
     return "\n\n".join(parts) + "\n"

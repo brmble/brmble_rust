@@ -15,8 +15,9 @@ def analyse(ref, deg, lim=None):
 
 
 def measures(a, lim):
+    deficit, speech = detect.gap_scores(a, lim["gap_active_db"])
     events = (
-        detect.gaps(a, lim["gap_db"], lim["gap_active_db"])
+        detect.gaps(a, deficit, speech, lim["gap_db"])
         + detect.discontinuities(a, lim)
         + detect.mismatches(a, lim)
         + jump_events(a, lim)
@@ -48,6 +49,9 @@ def measures(a, lim):
         "events_per_minute": round((kinds["gap"] + kinds["discontinuity"] + kinds["delay_jump"]) / minutes, 3)
         if minutes
         else None,
+        # One long dropout is one event, so its length is reported too.
+        "speech_ms": int(np.count_nonzero(speech)),
+        "gap_ms": sum(e["ms"] for e in events if e["kind"] == "gap"),
         "clip_runs": len(clips),
         "clip_first": clips[:20],
         **detect.levels(a),

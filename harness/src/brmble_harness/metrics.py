@@ -15,6 +15,7 @@ import numpy as np
 from .signals import SR, active_level, set_active_level, to_16k
 
 LEVEL = -26.0
+WORST = 1.0
 MODELS = {
     "visqol": (
         "model/lattice_tcditugenmeetpackhref_ls2_nl60_lr12_bs2048_learn.005_ep2400_train1_7_raw.tflite",
@@ -95,7 +96,8 @@ def score_clip(ref, deg):
     r, d = to_16k(ref[:n]), to_16k(deg[:n])
     level = active_level(d, 16000)[0]
     if not np.isfinite(level):
-        return {"visqol": None, "plcmos": None}
+        # Silence. No score would take the worst clip out of the average, so it gets the bottom of both scales.
+        return {"visqol": WORST, "plcmos": WORST}
     d = set_active_level(d, LEVEL, 16000)
     return {"visqol": round(visqol(set_active_level(r, LEVEL, 16000), d), 3), "plcmos": round(plcmos(d), 3)}
 

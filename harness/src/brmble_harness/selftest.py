@@ -66,6 +66,23 @@ def _metric_drop(seed):
     return out
 
 
+def _clean_counts(folder, run):
+    case = trials.rig_case(folder, run)
+    m = analysis.analyse(case.ref, case.deg, limits()["detectors"])[1]
+    return run["variant"], m["seconds_judged"] / 3600, m["counts"] | {"clip": m["clip_runs"]}
+
+
+def clean_mumble(rows):
+    """Events per hour in the untouched recordings. They may be real, so no gate depends on them."""
+    out = {}
+    for variant, hours, counts in rows:
+        t = out.setdefault(variant, {"hours": 0.0, "counts": dict.fromkeys(calibrate.KINDS, 0)})
+        t["hours"] = round(t["hours"] + hours, 3)
+        for k in t["counts"]:
+            t["counts"][k] += counts[k]
+    return out
+
+
 def tabulate(results):
     """{(where, fault): {found, trials, rate, interval, misses}}"""
     table = {}
@@ -113,6 +130,7 @@ def run(recordings=(), offline_seeds=4, rig_repeats=3, hours=0.5, workers=None):
         jobs = [(f, r, k, p) for f, r in recordings for k in range(rig_repeats) for p in parts]
         results += [r for x in run_all(_rig_trials, jobs, workers, "faults in recordings") for r in x]
         talk += run_all(_rig_talkers, calibrate.talker_groups(recordings), workers, "talkers in recordings")
+    clean = run_all(_clean_counts, recordings, workers, "clean recordings") if recordings else []
     results += talker_rows(talk)
     table = tabulate(results)
     heard = calibrate.false_alarms(lim["detectors"], hours, workers, first_seed=MATERIAL_SEED + 1000)
@@ -127,6 +145,7 @@ def run(recordings=(), offline_seeds=4, rig_repeats=3, hours=0.5, workers=None):
         "faults": [{"where": w, "fault": f, **t} for (w, f), t in table.items()],
         "not_covered": faults.NOT_COVERED,
         "false_alarms": heard,
+        "clean_mumble": clean_mumble(clean),
         "perceptual": _metric_table(drops),
     }
 

@@ -11,6 +11,7 @@ import numpy as np
 from . import analysis, metrics, stats, trials
 from .config import limits
 from .pool import run_all
+from .rig import RigError
 
 MARGIN = 0.10  # docs/research/03, section 7.2
 
@@ -24,11 +25,13 @@ def analyse_run(folder, run, scored=True):
     for i, c in enumerate(run["material"]["clips"]):
         s, e = c["start"] + offset, c["end"] + offset
         inside = [d for t, d, r in a.sliding if s <= t <= e and r > 0.3]
-        if not scored or not inside:
+        if not scored:
             continue
-        # Each clip is aligned by its own delay, so a delay change between clips is not damage.
-        cut = metrics.cut_clip(case.ref, case.deg, s, e, float(np.median(inside)))
-        clips.append({"clip": i, "speaker": c["speaker"], **metrics.score_clip(*cut)})
+        # Each clip is aligned by its own delay, so a delay change between clips is not damage. A clip in which
+        # the input cannot be found again is the worst sort, so it is scored too, at the delay of the run.
+        lag = float(np.median(inside)) if inside else (m["delay_ms"]["speech"] or {"median": 0.0})["median"]
+        cut = metrics.cut_clip(case.ref, case.deg, s, e, lag)
+        clips.append({"clip": i, "speaker": c["speaker"], "found": bool(inside), **metrics.score_clip(*cut)})
     return {
         "run": folder.parent.name,
         "variant": run["variant"],
@@ -106,6 +109,9 @@ def against_itself(runs):
 
 def report(found, workers=None):
     rows = run_all(analyse_run, found, workers, "recordings")
+    dead = [r["run"] for r in rows if not r["delay_ms"]["speech"] or not r["delay_ms"]["chirps"]]
+    if dead:
+        raise RigError(f"nothing of the input came out in {', '.join(dead)}")
     variants = {}
     for v in sorted({r["variant"] for r in rows}):
         runs = [r for r in rows if r["variant"] == v]
@@ -126,6 +132,9 @@ def report(found, workers=None):
             ),
             "counts": {k: sum(r["counts"][k] for r in runs) for k in runs[0]["counts"]},
             "clip_runs": sum(r["clip_runs"] for r in runs),
+            "gap_ms": sum(r["gap_ms"] for r in runs),
+            "clips_not_found": sum(not c["found"] for c in scored),
+            "chirps_lost": sum(r["delay_ms"]["chirps_lost"] for r in runs),
             "jump_sizes_ms": sorted({e["ms"] for r in runs for e in r["events"] if e["kind"] == "delay_jump"}),
             "listener_buffer_us": sorted({b for r in runs for b in r["buffers"] if b is not None}),
             "against_itself": against_itself(runs),
