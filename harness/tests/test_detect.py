@@ -1,0 +1,152 @@
+import numpy as np
+import pytest
+from synth import recording, speech
+
+from brmble_harness import analysis, detect, opus
+from brmble_harness.config import limits
+from brmble_harness.signals import SR, db, frame_power
+
+LIM = limits()["detectors"]
+
+
+@pytest.fixture(scope="module")
+def clean():
+    x, clips = recording()
+    return x, opus.roundtrip(x), clips
+
+
+def loud_place(y, clips, ms=10):
+    """A moment well inside loud speech."""
+    level = db(frame_power(y, ms * 48, 48))
+    s, e = int((clips[0][0] + 1) * 1000), int((clips[0][1] - 1) * 1000)
+    return (s + int(np.argmax(level[s:e]))) * 48
+
+
+def events(x, y, kind):
+    return [e for e in analysis.analyse(x, y, LIM)[1]["events"] if e["kind"] == kind]
+
+
+def test_clean_codec_output_has_no_events(clean):
+    x, y, _ = clean
+    m = analysis.analyse(x, y, LIM)[1]
+    assert m["events"] == []
+    assert m["clip_runs"] == 0
+    assert m["gain_db"] == pytest.approx(0, abs=0.5)
+    assert m["noise_floor_dbfs"] < -80
+
+
+@pytest.mark.parametrize("ms", [7, 10, 40])
+def test_gap_is_found_with_its_time_and_length(clean, ms):
+    x, y, clips = clean
+    k = loud_place(y, clips, ms)
+    z = y.copy()
+    z[k : k + ms * 48] = 0
+    found = events(x, z, "gap")
+    assert len(found) == 1
+    assert found[0]["at_s"] == pytest.approx(k / SR, abs=0.003)
+    assert found[0]["ms"] == pytest.approx(ms, abs=2)
+
+
+def test_silence_in_the_input_is_not_a_gap():
+    x, _ = recording(seed=3)
+    x[int(2 * SR) : int(2.3 * SR)] = 0
+    assert events(x, opus.roundtrip(x), "gap") == []
+
+
+def test_gap_during_slow_gain_changes(clean):
+    """Mumble's automatic gain moves the level by many dB. That is no gap, and must not hide one."""
+    x, y, clips = clean
+    gain = 10 ** (np.interp(np.arange(len(y)), [0, len(y)], [12, -12]) / 20)
+    assert events(x, y * gain, "gap") == []
+    k = loud_place(y, clips)
+    z = y * gain
+    z[k : k + 480] = 0
+    assert len(events(x, z, "gap")) == 1
+
+
+def test_click_is_found_without_a_gap(clean):
+    """One wrong sample: too short for the gap detector."""
+    x, y, clips = clean
+    k = loud_place(y, clips)
+    z = y.copy()
+    z[k] += 0.2
+    assert events(x, z, "gap") == []
+    found = events(x, z, "discontinuity")
+    assert len(found) == 1
+    assert found[0]["at_s"] == pytest.approx(k / SR, abs=0.003)
+
+
+def test_click_in_the_input_is_not_a_fault_of_the_output(clean):
+    x, y, clips = clean
+    k = loud_place(y, clips)
+    both_in, both_out = x.copy(), y.copy()
+    both_in[k - 312] += 0.2
+    both_out[k] += 0.2
+    assert events(both_in, both_out, "discontinuity") == []
+
+
+def test_replaced_waveform_is_a_mismatch(clean):
+    """Other speech at the same level: no gap and no click, only the wrong sound."""
+    x, y, clips = clean
+    k, n = loud_place(y, clips), 40 * 48
+    other = speech(2, seed=77)
+    i = int(np.argmax(frame_power(other, n, 48))) * 48
+    w = np.minimum(1, np.minimum(np.arange(n), np.arange(n)[::-1]) / 480)
+    z = y.copy()
+    z[k : k + n] = (1 - w) * y[k : k + n] + w * other[i : i + n]
+    assert events(x, y, "mismatch") == []
+    assert any(abs(e["at_s"] - k / SR) < 0.05 for e in events(x, z, "mismatch"))
+
+
+@pytest.mark.parametrize("scale", [1.0, 0.25])
+def test_clipping_at_any_level(clean, scale):
+    x, y, _ = clean
+    top = 0.4 * np.abs(y[int(2 * SR) : int(5 * SR)]).max()  # speech, because the chirps are louder
+    z = opus.to_float(opus.to_int16(np.clip(y, -top, top) * scale))
+    assert len(detect.clipping(detect.prepare(x, z))) > 20
+
+
+@pytest.mark.parametrize("gain", [-6, 3])
+def test_gain(clean, gain):
+    x, y, _ = clean
+    m = analysis.analyse(x, y * 10 ** (gain / 20), LIM)[1]
+    assert m["gain_db"] == pytest.approx(gain, abs=0.5)
+    assert m["level_change_db"] == pytest.approx(gain, abs=0.6)
+
+
+def test_lost_start_of_speech(clean):
+    x, y, clips = clean
+    s = clips[1][0] + 0.0065
+    level = db(frame_power(y[int(s * SR) :], 480, 48))
+    k = int(s * SR) + int(np.argmax(level > level.max() - 20)) * 48
+    z = y.copy()
+    z[k - 4800 : k + 60 * 48] = 0
+    found = events(x, z, "onset_lost")
+    assert len(found) == 1
+    assert found[0]["ms"] > 30
+
+
+def test_delay_that_stays_high_and_delay_that_recovers():
+    x, clips = recording(clips=2, clip_seconds=9, seed=5)
+    y = opus.roundtrip(x)
+    k, n = int((clips[0][0] + 3) * SR), int(0.16 * SR)
+    stays = np.concatenate([y[:k], np.zeros(n), y[k:-n]])
+    assert len(events(x, stays, "delay_stays")) == 1
+    m = k + 3 * SR
+    back = np.concatenate([y[:k], np.zeros(n), y[k:m], y[m + n :], np.zeros(n)])[: len(y)]
+    assert events(x, back, "delay_stays") == []
+
+
+def test_missing_talker():
+    talk = [np.concatenate([speech(4, seed=s), np.zeros(SR)]) for s in (11, 12, 13)]
+    everyone = detect.talkers(talk, sum(talk))
+    assert min(t["peak_ratio_db"] for t in everyone) > LIM["talker_peak_db"]
+    less = detect.talkers(talk, talk[0] + talk[2])
+    assert [t["peak_ratio_db"] > LIM["talker_peak_db"] for t in less] == [True, False, True]
+
+
+def test_events_during_a_chirp_do_not_count(clean):
+    x, y, _ = clean
+    z = y.copy()
+    z[int(0.27 * SR) : int(0.28 * SR)] = 0
+    assert analysis.analyse(x, z, LIM)[1]["events"] == []

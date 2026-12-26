@@ -1,0 +1,193 @@
+"""Statistics, frozen files, run validity and exit codes: the rules around the measurements."""
+
+import hashlib
+import json
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+from brmble_harness import calibrate, cli, corpus, metrics, rig, selftest, stats
+from brmble_harness.config import limits
+
+
+def test_allowance_matches_the_example_in_the_specification():
+    """docs/research/03, 7.2: no false alarm in 10 hours gives at most 0.30 per hour and an allowance of 2."""
+    assert stats.rate_upper(0, 10) == pytest.approx(0.30, abs=0.005)
+    assert stats.allowance(0, 10) == 2
+
+
+@pytest.mark.parametrize(("sd", "pairs"), [(0.39, 373), (0.59, 854)])
+def test_sample_size_matches_the_specification(sd, pairs):
+    """docs/research/03, 8.2, item 3."""
+    assert stats.pairs_needed(sd) == pairs
+
+
+def test_interval_draws_whole_groups():
+    rng = np.random.default_rng(0)
+    offsets = np.repeat(rng.normal(0, 1, 8), 50)
+    by_group = stats.paired_interval(offsets, np.repeat(np.arange(8), 50))
+    by_clip = stats.paired_interval(offsets, np.arange(400))
+    assert by_group["high"] - by_group["low"] > 3 * (by_clip["high"] - by_clip["low"])
+    with pytest.raises(ValueError):
+        stats.paired_interval([1, 2], [0, 0])
+
+
+def test_reference_settings_are_frozen():
+    """These files define the opponent. Changing one is an owner decision (docs/PLAN.md)."""
+    want = limits()["reference_settings_sha256"]
+    got = {p.stem: hashlib.sha256(p.read_bytes()).hexdigest() for p in (rig.RIG / "settings").glob("*.json")}
+    assert got == want
+
+
+# From src/mumble/SettingsMacros.h and SettingsKeys.h of Mumble 1.5.939, as far as the rig uses them.
+MUMBLE_READS = {
+    "misc": {"audio_wizard_has_been_shown", "viewed_server_ping_consent_message"},
+    "audio": {
+        "transmit_mode", "input_system", "output_system", "transmit_cue_when_ptt", "play_mute_cue",
+        "notification_volume", "cue_volume", "echo_cancel_mode", "noise_cancel_mode", "output_delay", "audio_quality",
+    },
+    "audio_backend": {"pulseaudio_input", "pulseaudio_output"},
+    "network": {"frames_per_packet"},
+    "update": {"check_for_updates", "check_for_plugin_updates", "auto_update_plugins"},
+    "ui": {"send_usage_statistics"},
+    "tts": {"enable_tts"},
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("variant", ["default", "tuned", "tuned-72k", "tuned-ns-on"])
+def test_settings_have_names_that_mumble_reads(tmp_path, variant):
+    """Mumble silently ignores names that it does not know, and then runs with other settings than we think."""
+    out, over = tmp_path / "cfg.json", (rig.RIG / "settings" / f"{variant}.json").read_text()
+    subprocess.run([sys.executable, rig.RIG / "mkcfg.py", out, "mic", "speaker", over], check=True)
+    written = {k: v for k, v in json.loads(out.read_text()).items() if isinstance(v, dict)}
+    assert [(g, k) for g, v in written.items() for k in v if k not in MUMBLE_READS.get(g, ())] == []
+    outside = {"check_for_updates", "check_for_plugin_updates", "auto_update_plugins", "send_usage_statistics"}
+    assert {k: v for g in ("update", "ui") for k, v in written[g].items()} == dict.fromkeys(outside, False)
+
+
+def test_limits_keep_the_fixed_values():
+    lim = limits()["detectors"]
+    assert {k: lim[k] for k in calibrate.FIXED} == calibrate.FIXED
+
+
+def test_splits_share_no_speaker():
+    cal, ev = set(corpus.speakers("calibration")), set(corpus.speakers("evaluation"))
+    assert cal and ev and not cal & ev
+    a, b = ({e["name"] for e in corpus.plc_challenge()["splits"][s]} for s in ("calibration", "evaluation"))
+    assert a and b and not a & b
+
+
+def good_run(tmp_path, **change):
+    import soundfile as sf
+
+    sf.write(tmp_path / "rec.wav", np.zeros((48000, 2)), 48000)
+    run = {
+        "exit_code": 0,
+        "floor_ms": None,
+        "material": {"seconds": 0.9},
+        "versions": {"client_reports": "1.5.939", "server_reports": "1.5.939"},
+        "host_cpu": {"mean": 0.1, "max_1s": 0.9},
+        "stall": {"late_ms_max": 1.0},
+    }
+    return run | change
+
+
+def test_run_validity(tmp_path):
+    assert rig.invalid_reasons(good_run(tmp_path), tmp_path) == []
+    bad = [
+        {"exit_code": 3},
+        {"host_cpu": {"mean": 0.9, "max_1s": 1}},
+        {"stall": {"late_ms_max": 50}},
+        {"stall": None},
+        {"material": {"seconds": 5}},
+        {"versions": {"client_reports": "1.5.857", "server_reports": "1.5.939"}},
+    ]
+    for change in bad:
+        assert len(rig.invalid_reasons(good_run(tmp_path, **change), tmp_path)) == 1, change
+
+
+def test_variants_take_turns():
+    order = rig.interleave(rig.plan("a", "evaluation", 2, 2), rig.plan("b", "evaluation", 2))
+    assert [v for v, *_ in order] == ["a", "b", "a", "a", "b", "a"]
+    assert len(set(order)) == 6
+
+
+def test_gates_can_fail():
+    table = {("offline", "gap_10ms"): {"rate": 0.9, "trials": 10, "skipped": 0, "misses": []},
+             ("offline", "none"): {"rate": 0.1, "trials": 10, "skipped": 0, "misses": []},
+             ("rig", "skip_10ms"): {"rate": 1.0, "trials": 10, "skipped": 0, "misses": []},
+             ("rig", "clipping"): {"rate": None, "trials": 0, "skipped": 4, "misses": []}}  # fmt: skip
+    gates = {g["id"]: g["pass"] for g in selftest._fault_gates(table)}
+    assert gates == {
+        "found.offline.gap_10ms": False,
+        "quiet.offline.none": False,
+        "found.rig.skip_10ms": True,
+        "enough_trials.rig.clipping": False,
+    }
+
+
+@pytest.fixture
+def no_corpus(tmp_path, monkeypatch):
+    monkeypatch.setenv("BRMBLE_HARNESS_DATA", str(tmp_path))
+    corpus.verify.cache_clear()
+    yield
+    corpus.verify.cache_clear()
+
+
+def test_missing_speech_is_a_broken_harness(no_corpus, capsys):
+    assert cli.main(["selftest", "--offline"]) == cli.BROKEN
+    assert "no verdict" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("status", "code"), [("pass", 0), ("fail", 1)])
+def test_exit_code_follows_the_gates(monkeypatch, tmp_path, status, code):
+    result = {"status": status, "gates": [{"id": "x", "pass": status == "pass", "value": 0, "limit": 1, "repro": []}],
+              "seconds": 1, "recordings": [], "faults": [], "not_covered": {}, "perceptual": {},
+              "false_alarms": {"hours": 1, "kinds": {}}}  # fmt: skip
+    monkeypatch.setattr(corpus, "verify", lambda: 0)
+    monkeypatch.setattr(selftest, "run", lambda *a: result)
+    assert cli.main(["selftest", "--offline", "--out", str(tmp_path)]) == code
+    assert json.loads((tmp_path / "report.json").read_text())["status"] == status
+    assert f"Self-test: {status}" in (tmp_path / "report.md").read_text()
+
+
+class TestMetrics:
+    @pytest.fixture(autouse=True)
+    def installed(self):
+        pytest.importorskip("visqol")
+        pytest.importorskip("speechmos")
+
+    def test_models_are_the_pinned_ones(self):
+        assert len(metrics.check_models()) == 2
+
+    def test_other_model_is_refused(self, monkeypatch):
+        file, _ = metrics.MODELS["visqol"]
+        monkeypatch.setitem(metrics.MODELS, "visqol", (file, "0" * 64))
+        with pytest.raises(metrics.MetricError):
+            metrics.check_models()
+
+    def test_visqol_without_its_lattice_runtime_is_refused(self, monkeypatch):
+        import sys
+
+        metrics._visqol.cache_clear()
+        for name in [m for m in sys.modules if m.startswith(("ai_edge_litert", "visqol"))]:
+            monkeypatch.delitem(sys.modules, name)
+        monkeypatch.setitem(sys.modules, "ai_edge_litert", None)
+        with pytest.raises((metrics.MetricError, ImportError)):
+            metrics.visqol(np.zeros(32000), np.zeros(32000))
+        metrics._visqol.cache_clear()
+
+    def test_scores_ignore_level_and_repeat_exactly(self):
+        from synth import speech
+
+        from brmble_harness import opus
+
+        # Codec output, because ViSQOL is erratic for two identical artificial signals (3.9 to 4.4).
+        x = speech(5, seed=1)
+        y = opus.roundtrip(x)
+        a, b = metrics.score_clip(x, y), metrics.score_clip(x, 0.3 * y)
+        assert a == metrics.score_clip(x, y)
+        assert a["plcmos"] == pytest.approx(b["plcmos"], abs=0.01)
+        assert a["visqol"] == pytest.approx(b["visqol"], abs=0.02)
