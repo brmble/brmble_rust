@@ -1,0 +1,68 @@
+# brmble-proto
+
+The Mumble protocol without I/O. The crate opens no socket, reads no clock and starts no thread: bytes, events and the time go in; bytes, events and the next wanted call come out.
+
+| Module | Content |
+|---|---|
+| `Session` (crate root) | One client of one server, across all its connections: login, UDP or tunnel, mute state, reconnecting |
+| `control` | TCP frames and Mumble's protobuf messages, with an incremental decoder |
+| `packet` | UDP packets behind the trait `PacketFormat`; `Legacy` is the format from before 1.5 |
+| `crypt` | OCB2-AES128 |
+| `bandwidth` | Encoder settings that fit the limit of the server |
+
+## Driving a session
+
+1. Call a method for everything that happens: `on_tcp`, `on_udp`, `on_connected`, `on_connection_lost`, `send_voice`, `set_self_mute`, ...
+2. Then handle `poll_output()` until it returns `None`: `Connect`, `Close`, `Tcp`, `Udp`, `Event`.
+3. Call `on_timeout(now)` at `next_timeout()`.
+
+All calls take the same clock, a `Duration` since any start. What the caller must take care of:
+
+- **Certificate:** pass the SHA-256 of the server certificate to `on_connected` before writing anything. Store the one from `Event::CertificatePinned`.
+- **`Connect` means a new UDP socket as well.** The server links a session to a UDP address only once.
+- **`Close` before `Connect`:** nothing from the old sockets may reach the session after `Close`.
+- **Lost connection:** first pass on all bytes that were received. The last message can be a kick, after which there must be no reconnect.
+- **UDP:** pass on only datagrams from the address and port of the server.
+- **Speech:** when the push-to-talk key goes up, send one more packet with `last = true`. The packet needs real audio; Mumble ignores an empty one. Listen to `Event::BandwidthLimit` and use `AudioFormat::within`.
+
+## Connection checklist
+
+The items are those of [section 3.4](../../docs/research/01-existing-brmble.md#34-connection-checklist-for-the-rust-client). Tests are in `tests/session/`, which plays network and server from a model of Mumble 1.5.939, or next to the code.
+
+| Item | Tests |
+|---|---|
+| Limits | `limits_header_of_2_gb_closes_the_connection`, `limits_truncated_frame_does_nothing`, `limits_bad_voice_is_dropped_and_counted`, `limits_broken_crypt_setup_closes_the_connection`; `control`: `huge_length_is_refused_without_allocating`, `memory_follows_the_received_bytes`, `oversized_tunnel_and_unknown_types_are_skipped`, `any_split_gives_the_same_frames`; `legacy`: `truncated_and_inconsistent_voice_is_refused` |
+| 1 Certificate | `item_01_nothing_is_sent_to_another_certificate`, `item_01_first_certificate_is_pinned` |
+| 2 Version and login | `item_02_login_starts_with_version_1_4_and_credentials` |
+| 3 Login messages | `item_03_order_of_the_login_does_not_matter`, `item_03_login_that_never_ends_times_out`, `item_03_server_without_opus_is_final` |
+| 4 Reject | `item_04_wrong_password_leads_to_one_attempt`, `item_04_reject_ends_reconnecting`, `item_04_unknown_reject_is_final`, `item_04_full_server_gets_five_attempts_while_reconnecting` |
+| 5 Pings | `item_05_pings_over_both_ways_every_five_seconds`, `item_05_silent_server_times_out` |
+| 6 UDP or tunnel | `item_06_tunnel_until_udp_is_proven`, `item_06_voice_over_udp_also_proves_it`, `item_06_dead_udp_is_noticed_after_three_missed_pings`, `item_06_single_lost_ping_changes_nothing`, `item_06_late_echo_does_not_bring_udp_back`, `item_06_udp_is_back_soon_after_an_outage_with_voice`, `item_06_silent_listener_changes_the_way_of_the_server`, `item_06_server_that_stays_on_the_tunnel_is_told_again` |
+| 7 UDP address | `item_07_new_port_for_a_talker`, `item_07_new_port_for_a_silent_listener`, `item_07_no_second_reconnect_when_udp_stays_blocked`, `item_07_no_reconnect_when_udp_never_worked`, `item_07_second_reconnect_needs_ten_good_minutes` |
+| 8 Resync | `item_08_invalid_datagrams_cause_few_requests_and_no_silence`, `item_08_lost_nonce_is_repaired`, `item_08_server_gets_our_nonce`, `item_08_one_good_packet_resets_the_count`, `item_08_nonces_and_keys_of_the_wrong_length_are_ignored` |
+| 9 Mute and channel | `item_09_muted_user_stays_silent_after_a_reconnect`, `item_09_changes_while_offline_count`, `item_09_deaf_user_hears_nothing_from_a_slow_server`, `item_09_voice_waits_for_the_old_channel`, `item_09_no_voice_in_the_wrong_channel`, `item_09_follows_a_move_by_an_administrator`, `item_09_push_to_talk_follows_the_key_after_a_reconnect`, `item_09_server_mute_and_suppress_silence_us`, `item_09_mute_and_channel_are_separate_messages` |
+| 10 Voice packets | `item_10_sequence_and_end_of_an_utterance`, `item_10_every_packet_reaches_the_server`, `item_10_packets_that_cannot_be_right_are_refused` |
+| 11 Bandwidth | `item_11_bandwidth_limit_comes_from_the_server`; `bandwidth`: `follows_mumble`, `server_never_drops_what_fits` |
+| 12 Rate limit | `item_12_rapid_changes_end_in_the_final_state`, `item_12_changes_that_cancel_out_send_nothing`, `item_12_lost_change_is_sent_again`; `limiter`: `server_never_limits_us` |
+| 13 Permission denied | `item_13_refusal_changes_nothing` |
+| 14 Kick and ban | `item_14_kick_and_ban_are_final`, `item_14_others_may_leave` |
+| 15 Login elsewhere | `item_15_login_elsewhere_is_final` |
+| 16 Network loss | `item_16_reconnects_with_growing_pauses_until_cancelled`, `item_16_a_failed_first_attempt_is_only_reported`, `item_16_connections_that_keep_breaking_slow_us_down`, `item_16_connect_skips_the_pause` |
+| Everything at once | `session_survives_everything`: random messages, datagrams, outages and user actions |
+
+Waiting for the client crate, because they need sockets:
+
+- 1: name lookup, TLS with the client certificate, and that nothing leaves the socket after the handshake.
+- 5 and 7: UDP on the same port as TCP, a proxy that changes the source port, and `Close` before `Connect` on the wire.
+- 8: ignoring datagrams from other addresses.
+- 9: the proxy that sees no voice packet, and the official client that shows the user as muted.
+- Voice in both directions with the official Mumble client.
+
+## Choices the plan leaves open
+
+- **Text is bytes.** Mumble's server relays text without checking it, and `prost` refuses a message with invalid UTF-8. `build.rs` therefore turns `string` into `bytes`; otherwise one user could disconnect all others.
+- **One reconnect for UDP becomes available again** after UDP worked for 10 minutes, or when the user connects. A router that drops its table once a day would otherwise leave a long session on the tunnel.
+- **No fuzz targets.** `cargo fuzz` needs a nightly compiler. Property tests cover all decoders of network input and the session.
+- **Two differences from `CryptStateOCB2`:** its replay history starts with zeros and so refuses some late packets that were never seen, and its loss counter keeps one packet that came late. Neither changes what is sent.
+
+`proto/Mumble.proto` and the ported parts come from Mumble 1.5.939, see [LICENSE-mumble.txt](LICENSE-mumble.txt).
