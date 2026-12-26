@@ -1,15 +1,19 @@
 //! What only Windows has. This is the only file of the crate with platform code.
 
 use std::ffi::c_void;
+use std::io;
 use std::net::UdpSocket;
 use std::os::windows::io::AsRawSocket;
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{FreeLibrary, HANDLE, HMODULE};
+use windows_sys::Win32::Foundation::{FreeLibrary, HANDLE, HMODULE, LocalFree};
 use windows_sys::Win32::NetworkManagement::QoS::{
     QOS_NON_ADAPTIVE_FLOW, QOS_TRAFFIC_TYPE, QOS_VERSION, QOSTrafficTypeVoice,
 };
 use windows_sys::Win32::Networking::WinSock::{SOCKADDR, SOCKET};
+use windows_sys::Win32::Security::Cryptography::{
+    CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+};
 use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
@@ -17,6 +21,9 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
 };
 use windows_sys::core::{BOOL, s, w};
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::storage::Protector;
 
 /// Lets the current thread go before normal ones. If Windows refuses, it stays normal.
 pub fn raise_thread_priority() {
@@ -125,6 +132,85 @@ impl Drop for VoiceFlow {
             FreeLibrary(self.library);
         }
     }
+}
+
+/// Encryption with DPAPI, for the current user on this computer. The existing client uses it too.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Dpapi;
+
+impl Protector for Dpapi {
+    fn protect(&self, plain: &[u8], purpose: &[u8]) -> Result<Vec<u8>, String> {
+        let encrypted = dpapi(plain, purpose, |input, entropy, output| {
+            // SAFETY: the pointers are valid, see `dpapi`. The others may be null.
+            unsafe {
+                CryptProtectData(
+                    input,
+                    ptr::null(),
+                    entropy,
+                    ptr::null(),
+                    ptr::null(),
+                    CRYPTPROTECT_UI_FORBIDDEN,
+                    output,
+                )
+            }
+        })?;
+        Ok(encrypted.to_vec())
+    }
+
+    fn unprotect(&self, encrypted: &[u8], purpose: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
+        dpapi(encrypted, purpose, |input, entropy, output| {
+            // SAFETY: the pointers are valid, see `dpapi`. The others may be null.
+            unsafe {
+                CryptUnprotectData(
+                    input,
+                    ptr::null_mut(),
+                    entropy,
+                    ptr::null(),
+                    ptr::null(),
+                    CRYPTPROTECT_UI_FORBIDDEN,
+                    output,
+                )
+            }
+        })
+    }
+}
+
+/// Calls one of the two functions with valid blobs, and copies what it returns.
+fn dpapi(
+    input: &[u8],
+    entropy: &[u8],
+    call: impl FnOnce(
+        *const CRYPT_INTEGER_BLOB,
+        *const CRYPT_INTEGER_BLOB,
+        *mut CRYPT_INTEGER_BLOB,
+    ) -> BOOL,
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    // Windows only reads through these pointers, although the type says otherwise.
+    let blob = |bytes: &[u8]| {
+        let length = u32::try_from(bytes.len()).map_err(|_| "too large".to_owned())?;
+        Ok::<_, String>(CRYPT_INTEGER_BLOB {
+            cbData: length,
+            pbData: bytes.as_ptr().cast_mut(),
+        })
+    };
+    let (input, entropy) = (blob(input)?, blob(entropy)?);
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: ptr::null_mut(),
+    };
+    if call(&input, &entropy, &mut output) == 0 {
+        return Err(io::Error::last_os_error().to_string());
+    }
+    if output.pbData.is_null() {
+        return Ok(Zeroizing::default());
+    }
+    // SAFETY: on success Windows gives us this many bytes, until `LocalFree`.
+    let bytes = unsafe { std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize) };
+    let copy = Zeroizing::new(bytes.to_vec());
+    bytes.zeroize();
+    // SAFETY: Windows allocated it for us, and `bytes` is not used any more.
+    unsafe { LocalFree(output.pbData.cast()) };
+    Ok(copy)
 }
 
 #[cfg(test)]

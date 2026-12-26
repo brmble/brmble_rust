@@ -1,0 +1,239 @@
+//! Keys, passwords and trusted certificates between two starts.
+
+mod common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use brmble_client::storage::*;
+use brmble_client::*;
+use brmble_testkit::fake_server::{FakeServer, ServerCertificate};
+use common::*;
+
+const PASSWORD: &str = "correct horse battery";
+const CHANNEL_PASSWORD: &str = "only for the team";
+
+fn address() -> ServerAddress {
+    ServerAddress {
+        host: "voice.example".into(),
+        port: 64738,
+    }
+}
+
+fn channel(password: &str) -> ChannelPassword {
+    ChannelPassword {
+        channel: 7,
+        name: "Team \"A\" ☕".into(),
+        password: Secret::new(password),
+    }
+}
+
+fn files(folder: &Path) -> Vec<PathBuf> {
+    let files = fs::read_dir(folder).unwrap();
+    files.map(|file| file.unwrap().path()).collect()
+}
+
+fn save_everything(secrets: &Secrets, identity: &Identity) {
+    let server = address();
+    let certificate = Fingerprint([7; 32]);
+    secrets.save_identity("anna", identity).unwrap();
+    secrets
+        .save_server_certificate(&server, certificate)
+        .unwrap();
+    secrets
+        .save_password(&server, Some(&Secret::new(PASSWORD)))
+        .unwrap();
+    secrets
+        .save_channel_passwords(&server, &[channel(CHANNEL_PASSWORD), channel("")])
+        .unwrap();
+}
+
+fn check_everything(secrets: &Secrets, identity: &Identity) {
+    // Capitals do not make another server.
+    let server = ServerAddress {
+        host: "Voice.Example".into(),
+        ..address()
+    };
+    let loaded = secrets.identity("anna").unwrap().unwrap();
+    assert_eq!(loaded.hash(), identity.hash());
+    let certificate = secrets.server_certificate(&server).unwrap();
+    assert_eq!(certificate, Some(Fingerprint([7; 32])));
+    let password = secrets.password(&server).unwrap().unwrap();
+    assert_eq!(password.expose(), PASSWORD);
+    let channels = secrets.channel_passwords(&server).unwrap();
+    assert_eq!(channels, [channel(CHANNEL_PASSWORD), channel("")]);
+
+    let other = ServerAddress {
+        port: 1,
+        ..address()
+    };
+    assert!(secrets.identity("ben").unwrap().is_none());
+    assert_eq!(secrets.server_certificate(&other), Ok(None));
+    assert_eq!(secrets.password(&other), Ok(None));
+    assert_eq!(secrets.channel_passwords(&other), Ok(vec![]));
+}
+
+/// Saves, starts again, looks into the files, and then damages them.
+fn encrypted_folder_works<P: Protector + Copy + 'static>(protector: P) {
+    let folder = TemporaryFolder::new("storage");
+    let open = || Secrets::new(EncryptedFolder::new(folder.path(), protector).unwrap());
+    let identity = Identity::create().unwrap();
+    save_everything(&open(), &identity);
+    save_everything(&open(), &identity);
+    check_everything(&open(), &identity);
+
+    let stored = files(folder.path());
+    assert_eq!(stored.len(), 4, "no temporary files: {stored:?}");
+    for file in &stored {
+        let name = file.file_name().unwrap().to_string_lossy();
+        assert!(!name.contains("example") && !name.contains("anna"));
+        let content = fs::read(file).unwrap();
+        for secret in [PASSWORD, CHANNEL_PASSWORD, "voice.example"] {
+            let mut parts = content.windows(secret.len());
+            assert!(!parts.any(|part| part == secret.as_bytes()), "{name}");
+        }
+    }
+
+    // Every file in the place of every other one, a changed one, and pieces of one.
+    let contents: Vec<_> = stored.iter().map(|file| fs::read(file).unwrap()).collect();
+    let all_unreadable = || {
+        let (secrets, server) = (open(), address());
+        let results = [
+            secrets.identity("anna").map(|_| ()),
+            secrets.server_certificate(&server).map(|_| ()),
+            secrets.password(&server).map(|_| ()),
+            secrets.channel_passwords(&server).map(|_| ()),
+        ];
+        for result in results {
+            assert!(
+                matches!(result, Err(StorageError::Unreadable(_))),
+                "{result:?}"
+            );
+        }
+    };
+    for shift in 1..stored.len() {
+        for (index, file) in stored.iter().enumerate() {
+            fs::write(file, &contents[(index + shift) % contents.len()]).unwrap();
+        }
+        all_unreadable();
+    }
+    type Damage = fn(&[u8]) -> Vec<u8>;
+    let damages: [Damage; 3] = [
+        |content| content[..content.len() / 2].to_vec(),
+        |_| Vec::new(),
+        |content| {
+            let mut content = content.to_vec();
+            *content.last_mut().unwrap() ^= 1;
+            content
+        },
+    ];
+    for damage in damages {
+        for (file, content) in stored.iter().zip(&contents) {
+            fs::write(file, damage(content)).unwrap();
+        }
+        all_unreadable();
+    }
+
+    // A damaged entry can be replaced, and removed.
+    save_everything(&open(), &identity);
+    check_everything(&open(), &identity);
+    open().forget_server(&address()).unwrap();
+    open().forget_server(&address()).unwrap();
+    assert_eq!(open().password(&address()), Ok(None));
+    assert_eq!(files(folder.path()).len(), 1, "the identity");
+    open().remove_identity("anna").unwrap();
+    assert_eq!(files(folder.path()).len(), 0);
+}
+
+#[test]
+fn encrypted_folder_keeps_everything() {
+    encrypted_folder_works(TestProtector);
+}
+
+#[cfg(windows)]
+#[test]
+fn encrypted_folder_keeps_everything_with_dpapi() {
+    encrypted_folder_works(Dpapi);
+}
+
+#[test]
+fn memory_keeps_everything_until_the_end() {
+    let secrets = Secrets::new(MemoryStore::default());
+    let identity = Identity::create().unwrap();
+    save_everything(&secrets, &identity);
+    check_everything(&secrets, &identity);
+    secrets.forget_server(&address()).unwrap();
+    assert_eq!(secrets.password(&address()), Ok(None));
+}
+
+/// The existing client writes plain text here.
+#[test]
+fn without_encryption_nothing_is_written() {
+    struct Broken;
+    impl Protector for Broken {
+        fn protect(&self, _: &[u8], _: &[u8]) -> Result<Vec<u8>, String> {
+            Err("no key".into())
+        }
+        fn unprotect(&self, content: &[u8], purpose: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
+            TestProtector.unprotect(content, purpose)
+        }
+    }
+
+    let folder = TemporaryFolder::new("storage");
+    let broken = Secrets::new(EncryptedFolder::new(folder.path(), Broken).unwrap());
+    let password = Secret::new(PASSWORD);
+    let refused = Err(StorageError::NotEncrypted("no key".into()));
+    assert_eq!(broken.save_password(&address(), Some(&password)), refused);
+    let identity = Identity::create().unwrap();
+    assert_eq!(broken.save_identity("anna", &identity), refused);
+    assert_eq!(files(folder.path()).len(), 0);
+
+    // What was there stays.
+    let working = Secrets::new(EncryptedFolder::new(folder.path(), TestProtector).unwrap());
+    working.save_password(&address(), Some(&password)).unwrap();
+    let other = Secret::new("another");
+    assert_eq!(broken.save_password(&address(), Some(&other)), refused);
+    assert_eq!(broken.password(&address()), Ok(Some(password)));
+}
+
+#[test]
+fn secrets_do_not_show_themselves() {
+    let text = format!("{:?}", channel(CHANNEL_PASSWORD));
+    assert!(text.contains("Team") && !text.contains(CHANNEL_PASSWORD));
+}
+
+/// The first start trusts the server, the second one remembers, and a server with another certificate
+/// gets nothing.
+#[test]
+fn a_restart_remembers_the_server_and_the_user() {
+    let fake = FakeServer::start("").unwrap();
+    let server = Server {
+        address: fake.address(),
+        password: String::new(),
+    };
+    let folder = TemporaryFolder::new("storage");
+    let open = || Secrets::new(EncryptedFolder::new(folder.path(), TestProtector).unwrap());
+
+    let first = config(&server, "anna");
+    let address = first.server.clone();
+    open().save_identity("anna", &first.identity).unwrap();
+    let mut anna = TestUser::start(first);
+    let pinned = fake.certificate().fingerprint();
+    anna.wait("pin", SOON, |event| {
+        *event == Event::CertificatePinned(pinned)
+    });
+    open().save_server_certificate(&address, pinned).unwrap();
+    drop(anna);
+
+    fake.set_certificate(ServerCertificate::create());
+    let mut second = config(&server, "anna");
+    second.identity = open().identity("anna").unwrap().unwrap();
+    second.certificate = open().server_certificate(&address).unwrap();
+    assert_eq!(second.certificate, Some(pinned));
+    let mut anna = TestUser::start(second);
+    let (reason, _, retries) = anna.offline(SOON);
+    assert!(
+        matches!(reason, OfflineReason::CertificateChanged { .. }) && !retries,
+        "{reason:?}"
+    );
+}

@@ -12,6 +12,8 @@ use zeroize::Zeroizing;
 
 use crate::tls::crypto_provider;
 
+const STORED_VERSION: u8 = 1;
+
 /// A client certificate with its private key.
 ///
 /// Mumble has no accounts besides this: with another certificate the user is somebody else.
@@ -87,6 +89,30 @@ impl Identity {
             }
         }
         Err(problem)
+    }
+
+    /// For storage: a version, the length of the certificate, the certificate and the key.
+    pub(crate) fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
+        let length = u32::try_from(self.certificate.len()).expect("a certificate is small");
+        let size = 1 + 4 + self.certificate.len() + self.key.len();
+        // With room for everything, so that no copy of the key stays behind when it grows.
+        let mut bytes = Zeroizing::new(Vec::with_capacity(size));
+        bytes.push(STORED_VERSION);
+        bytes.extend_from_slice(&length.to_be_bytes());
+        bytes.extend_from_slice(&self.certificate);
+        bytes.extend_from_slice(&self.key);
+        bytes
+    }
+
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, IdentityError> {
+        let unreadable = || IdentityError::Unreadable("not a stored certificate".into());
+        let Some(([STORED_VERSION, length @ ..], rest)) = bytes.split_first_chunk::<5>() else {
+            return Err(unreadable());
+        };
+        let length = u32::from_be_bytes(*length) as usize;
+        let (certificate, key) = rest.split_at_checked(length).ok_or_else(unreadable)?;
+        let certificate = CertificateDer::from(certificate.to_vec());
+        Self::new(certificate, Zeroizing::new(key.to_vec()))
     }
 
     /// Checks that TLS can use the pair. Better an error now than at the first connection.

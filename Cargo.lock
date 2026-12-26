@@ -141,6 +141,7 @@ dependencies = [
 name = "brmble-client"
 version = "0.1.0"
 dependencies = [
+ "base64ct",
  "brmble-proto",
  "brmble-testkit",
  "p12-keystore",
@@ -148,6 +149,8 @@ dependencies = [
  "ring",
  "rtrb",
  "rustls",
+ "serde",
+ "serde_json",
  "time",
  "tokio",
  "tokio-rustls",

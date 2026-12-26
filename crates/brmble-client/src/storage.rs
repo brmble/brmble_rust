@@ -1,0 +1,355 @@
+//! Where keys, passwords and trusted certificates stay between two starts of the program.
+//!
+//! [`Secrets`] knows what there is to keep and a [`SecretStore`] keeps it. [`EncryptedFolder`] is the
+//! store for a computer. It encrypts with a [`Protector`] of the system, which is `Dpapi` on Windows.
+//!
+//! Nothing in here writes plain text. When the system cannot encrypt, saving fails; keep the value in
+//! a [`MemoryStore`] then, or ask the user again next time.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+use brmble_proto::Fingerprint;
+use ring::digest;
+use serde::{Deserialize, Serialize};
+pub use zeroize::Zeroizing;
+
+use crate::{Identity, ServerAddress};
+
+#[cfg(windows)]
+pub use crate::windows::Dpapi;
+
+/// Larger than any entry of ours.
+const MAX_FILE: u64 = 1024 * 1024;
+
+/// A password. Never shows itself in logs, and clears its memory.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(Zeroizing<String>);
+
+impl Secret {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(Zeroizing::new(text.into()))
+    }
+
+    /// The text itself, for [`Credentials`](crate::Credentials).
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret")
+    }
+}
+
+/// Password of a channel. Mumble calls it an access token and takes all of them at the login.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelPassword {
+    pub channel: u32,
+    pub name: String,
+    pub password: Secret,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StorageError {
+    Io(ErrorKind),
+    /// The system could not encrypt. Nothing was written.
+    NotEncrypted(String),
+    /// There is an entry, but it is damaged or was made by another user or on another computer.
+    ///
+    /// This is not the same as no entry. Do not trust a new server certificate because of it, and do
+    /// not create a new identity without asking.
+    Unreadable(String),
+}
+
+impl fmt::Display for StorageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(kind) => write!(f, "cannot reach the stored data: {kind}"),
+            Self::NotEncrypted(error) => write!(f, "cannot encrypt, so nothing was saved: {error}"),
+            Self::Unreadable(error) => write!(f, "cannot read what was saved: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for StorageError {}
+
+impl From<io::Error> for StorageError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error.kind())
+    }
+}
+
+/// Keeps bytes under a name.
+pub trait SecretStore: Send + Sync {
+    /// `None` if there is no such entry.
+    fn load(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, StorageError>;
+    /// Replaces the entry, or leaves it as it was and fails.
+    fn save(&self, name: &str, content: &[u8]) -> Result<(), StorageError>;
+    /// Succeeds as well if there is no such entry.
+    fn remove(&self, name: &str) -> Result<(), StorageError>;
+}
+
+/// Encryption with a key that the system keeps for the current user. An error is text for people and
+/// holds nothing of the content.
+pub trait Protector: Send + Sync {
+    /// The same `purpose` is needed to decrypt. It is no secret.
+    fn protect(&self, plain: &[u8], purpose: &[u8]) -> Result<Vec<u8>, String>;
+    fn unprotect(&self, encrypted: &[u8], purpose: &[u8]) -> Result<Zeroizing<Vec<u8>>, String>;
+}
+
+/// What the client keeps, in any store.
+///
+/// The three things for a server are found by its address, in which capitals do not matter.
+pub struct Secrets(Box<dyn SecretStore>);
+
+impl Secrets {
+    pub fn new(store: impl SecretStore + 'static) -> Self {
+        Self(Box::new(store))
+    }
+
+    /// The certificate and key of a profile.
+    pub fn identity(&self, profile: &str) -> Result<Option<Identity>, StorageError> {
+        let Some(content) = self.0.load(&identity_name(profile))? else {
+            return Ok(None);
+        };
+        let identity = Identity::from_bytes(&content);
+        identity
+            .map(Some)
+            .map_err(|error| StorageError::Unreadable(error.to_string()))
+    }
+
+    pub fn save_identity(&self, profile: &str, identity: &Identity) -> Result<(), StorageError> {
+        self.0.save(&identity_name(profile), &identity.to_bytes())
+    }
+
+    /// Without another copy of the certificate, the user can never be the same person again.
+    pub fn remove_identity(&self, profile: &str) -> Result<(), StorageError> {
+        self.0.remove(&identity_name(profile))
+    }
+
+    /// The certificate that the server had the first time, for
+    /// [`ClientConfig::certificate`](crate::ClientConfig::certificate).
+    pub fn server_certificate(
+        &self,
+        server: &ServerAddress,
+    ) -> Result<Option<Fingerprint>, StorageError> {
+        let Some(content) = self.0.load(&server_name("certificate", server))? else {
+            return Ok(None);
+        };
+        let hash = content.as_slice().try_into();
+        hash.map(|hash| Some(Fingerprint(hash)))
+            .map_err(|_| StorageError::Unreadable("not a fingerprint".into()))
+    }
+
+    /// Call it at [`Event::CertificatePinned`](crate::Event::CertificatePinned), and when the user
+    /// accepts another certificate.
+    pub fn save_server_certificate(
+        &self,
+        server: &ServerAddress,
+        certificate: Fingerprint,
+    ) -> Result<(), StorageError> {
+        self.0
+            .save(&server_name("certificate", server), &certificate.0)
+    }
+
+    pub fn password(&self, server: &ServerAddress) -> Result<Option<Secret>, StorageError> {
+        let Some(content) = self.0.load(&server_name("password", server))? else {
+            return Ok(None);
+        };
+        let text = std::str::from_utf8(&content);
+        text.map(|text| Some(Secret::new(text)))
+            .map_err(|_| StorageError::Unreadable("not a text".into()))
+    }
+
+    /// `None` forgets the password.
+    pub fn save_password(
+        &self,
+        server: &ServerAddress,
+        password: Option<&Secret>,
+    ) -> Result<(), StorageError> {
+        let name = server_name("password", server);
+        match password {
+            Some(password) => self.0.save(&name, password.expose().as_bytes()),
+            None => self.0.remove(&name),
+        }
+    }
+
+    pub fn channel_passwords(
+        &self,
+        server: &ServerAddress,
+    ) -> Result<Vec<ChannelPassword>, StorageError> {
+        let Some(content) = self.0.load(&server_name("channels", server))? else {
+            return Ok(Vec::new());
+        };
+        // The error of the parser could quote a password.
+        let stored: Vec<StoredChannel<'_>> = serde_json::from_slice(&content)
+            .map_err(|_| StorageError::Unreadable("not a list of channels".into()))?;
+        Ok(stored
+            .into_iter()
+            .map(|stored| ChannelPassword {
+                channel: stored.channel,
+                name: stored.name.into_owned(),
+                password: Secret::new(stored.password),
+            })
+            .collect())
+    }
+
+    /// Replaces the whole list of this server.
+    pub fn save_channel_passwords(
+        &self,
+        server: &ServerAddress,
+        passwords: &[ChannelPassword],
+    ) -> Result<(), StorageError> {
+        let name = server_name("channels", server);
+        if passwords.is_empty() {
+            return self.0.remove(&name);
+        }
+        let stored: Vec<_> = passwords
+            .iter()
+            .map(|channel| StoredChannel {
+                channel: channel.channel,
+                name: channel.name.as_str().into(),
+                password: channel.password.expose().into(),
+            })
+            .collect();
+        let content = Zeroizing::new(serde_json::to_vec(&stored).expect("only text and numbers"));
+        self.0.save(&name, &content)
+    }
+
+    /// Forgets the password, the channel passwords and the certificate of a server.
+    pub fn forget_server(&self, server: &ServerAddress) -> Result<(), StorageError> {
+        self.save_password(server, None)?;
+        self.save_channel_passwords(server, &[])?;
+        self.0.remove(&server_name("certificate", server))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredChannel<'a> {
+    channel: u32,
+    name: std::borrow::Cow<'a, str>,
+    password: std::borrow::Cow<'a, str>,
+}
+
+fn identity_name(profile: &str) -> String {
+    format!("identity/{profile}")
+}
+
+fn server_name(what: &str, server: &ServerAddress) -> String {
+    let host = server.host.trim().to_lowercase();
+    format!("{what}/{host}:{}", server.port)
+}
+
+/// Keeps everything until the program ends.
+#[derive(Default)]
+pub struct MemoryStore(Mutex<HashMap<String, Zeroizing<Vec<u8>>>>);
+
+impl SecretStore for MemoryStore {
+    fn load(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, StorageError> {
+        let entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(entries.get(name).cloned())
+    }
+
+    fn save(&self, name: &str, content: &[u8]) -> Result<(), StorageError> {
+        let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.insert(name.into(), Zeroizing::new(content.to_vec()));
+        Ok(())
+    }
+
+    fn remove(&self, name: &str) -> Result<(), StorageError> {
+        let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.remove(name);
+        Ok(())
+    }
+}
+
+/// One encrypted file for each entry.
+///
+/// The name of a file is a hash, so that a list of files does not tell which servers somebody uses.
+/// The name of the entry is part of the encryption: a file that was put in the place of another one
+/// cannot be read.
+pub struct EncryptedFolder<P> {
+    folder: PathBuf,
+    protector: P,
+    /// Two saves at the same time would use the same temporary file.
+    writing: Mutex<()>,
+}
+
+impl<P: Protector> EncryptedFolder<P> {
+    /// Creates the folder if needed.
+    pub fn new(folder: impl Into<PathBuf>, protector: P) -> io::Result<Self> {
+        let folder = folder.into();
+        fs::create_dir_all(&folder)?;
+        Ok(Self {
+            folder,
+            protector,
+            writing: Mutex::new(()),
+        })
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        let hash = digest::digest(&digest::SHA256, name.as_bytes());
+        let hash: String = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        self.folder.join(hash + ".secret")
+    }
+}
+
+fn purpose(name: &str) -> Vec<u8> {
+    format!("Brmble.Storage.v1/{name}").into_bytes()
+}
+
+impl<P: Protector> SecretStore for EncryptedFolder<P> {
+    fn load(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, StorageError> {
+        let Some(encrypted) = read_limited(&self.path(name), MAX_FILE)? else {
+            return Ok(None);
+        };
+        let plain = self.protector.unprotect(&encrypted, &purpose(name));
+        plain.map(Some).map_err(StorageError::Unreadable)
+    }
+
+    fn save(&self, name: &str, content: &[u8]) -> Result<(), StorageError> {
+        let encrypted = self.protector.protect(content, &purpose(name));
+        let encrypted = encrypted.map_err(StorageError::NotEncrypted)?;
+        let path = self.path(name);
+        let new = path.with_extension("new");
+        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        // The old entry stays whole until the new one is on the disk.
+        let result = File::create(&new)
+            .and_then(|mut file| {
+                file.write_all(&encrypted)?;
+                file.sync_all()
+            })
+            .and_then(|()| fs::rename(&new, &path));
+        if result.is_err() {
+            let _ = fs::remove_file(&new);
+        }
+        Ok(result?)
+    }
+
+    fn remove(&self, name: &str) -> Result<(), StorageError> {
+        match fs::remove_file(self.path(name)) {
+            Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// `None` if there is no such file. A file above the limit is an error.
+pub(crate) fn read_limited(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
+    let file = match File::open(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        file => file?,
+    };
+    let mut content = Vec::new();
+    file.take(limit + 1).read_to_end(&mut content)?;
+    if content.len() as u64 > limit {
+        return Err(ErrorKind::FileTooLarge.into());
+    }
+    Ok(Some(content))
+}
