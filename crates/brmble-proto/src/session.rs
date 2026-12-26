@@ -343,7 +343,6 @@ struct Connection {
 
     /// An utterance is under way, so its last packet may follow after the key went up.
     talking: bool,
-    last_voice: Time,
 }
 
 impl Connection {
@@ -364,7 +363,6 @@ impl Connection {
             join_sent: None,
             rejoin: Rejoin::Busy,
             talking: false,
-            last_voice: now,
         }
     }
 
@@ -506,6 +504,8 @@ impl Session {
             Err(VoiceBlocked::KeyUp) => {}
             Err(_) => self.connection.talking = false,
         }
+        // The first voice after a silence makes a ping due.
+        self.on_timeout(now);
         result
     }
 
@@ -536,7 +536,9 @@ impl Session {
         if packet.len() > MAX_UDP_PACKET - CRYPT_OVERHEAD {
             return Err(VoiceBlocked::Invalid(PacketError::TooLong));
         }
-        self.connection.last_voice = now;
+        if let Some(udp) = &mut self.connection.udp {
+            udp.voice(now);
+        }
         self.send_packet(&packet, self.connection.route());
         Ok(())
     }
@@ -618,7 +620,7 @@ impl Session {
                     || (connection.join_queued.is_some() && connection.join_sent.is_none());
                 [
                     Some(connection.next_ping),
-                    connection.udp.as_ref().map(|udp| udp.next_ping),
+                    connection.udp.as_ref().map(UdpLink::next_ping),
                     self.udp_restore_at(),
                     connection.silence_sent.map(|(_, time)| time),
                     connection.join_sent.map(|(_, time)| time),
@@ -850,7 +852,7 @@ impl Session {
             self.send_ping(now);
         }
         if let Some(udp) = &mut self.connection.udp
-            && udp.next_ping <= now
+            && udp.next_ping() <= now
         {
             let fallback = udp.ping_sent(now);
             self.send_packet(&ping_packet(timestamp(now)), Route::Udp);
@@ -933,7 +935,7 @@ impl Session {
         }
         let connection = &self.connection;
         let udp = connection.udp.as_ref()?;
-        udp.restore_at(self.next_automatic_attempt(), connection.last_voice)
+        udp.restore_at(self.next_automatic_attempt())
     }
 
     fn on_packet(&mut self, now: Time, packet: &[u8], route: Route) {
@@ -956,7 +958,9 @@ impl Session {
             }
         };
 
-        self.connection.last_voice = now;
+        if let Some(udp) = &mut self.connection.udp {
+            udp.voice(now);
+        }
         match route {
             // The server does not know yet that UDP works, or a late tunnel packet confused it.
             Route::Tunnel => self.claim_udp(now),
@@ -1079,7 +1083,6 @@ impl Session {
         // Pings start now, and voice waits until we are back in our channel. `on_tcp` ends by doing
         // what is due.
         self.connection.next_ping = now;
-        self.connection.last_voice = now;
         self.connection.join_queued = Some(*self.voice.channel.get_or_insert(channel));
     }
 

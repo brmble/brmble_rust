@@ -37,17 +37,18 @@ fn item_05_pings_over_both_ways_every_five_seconds() {
     let start = rig.now;
     rig.connect();
     assert_eq!(rig.times(&Sent::Ping(Route::Udp))[0], start, "at once");
-    for _ in 0..3 {
-        rig.bob_speaks();
-    }
     rig.run(secs(20));
     let expected = [0, 5, 10, 15, 20].map(|seconds| start + secs(seconds));
     assert_eq!(rig.times(&Sent::Ping(Route::Udp)), expected);
-    let pings = tcp_pings(&rig);
-    assert_eq!(pings.len(), 5);
-    // Three packets of voice and four or five echoes.
-    assert!((7..=8).contains(&pings[4].good()), "{:?}", pings[4]);
-    assert_eq!(pings[4].lost(), 0);
+    assert_eq!(tcp_pings(&rig).len(), 5);
+
+    for _ in 0..3 {
+        rig.bob_speaks();
+    }
+    rig.run(secs(5));
+    let last = tcp_pings(&rig)[5];
+    // Three packets of voice, and echoes at 0, 5, 10, 15 and from 20 to 24 s.
+    assert_eq!((last.good(), last.lost()), (12, 0));
     assert_eq!(rig.session.statistics().received_by_server.lost, 0);
 }
 
@@ -131,6 +132,66 @@ fn item_06_dead_udp_is_noticed_after_three_missed_pings() {
     let pings = rig.times(&Sent::Ping(Route::Udp));
     assert_eq!(pings[1] - pings[0], secs(1));
     assert_eq!(pings[3], notices[0]);
+}
+
+/// Time from the death of UDP to the change to the tunnel, for any moment between two pings.
+fn times_to_the_tunnel(before: fn(&mut Rig), during: fn(&mut Rig)) -> (Time, Time) {
+    let times = (0..50).map(|offset| {
+        let mut rig = Rig::online();
+        rig.run(secs(20));
+        before(&mut rig);
+        rig.run(ms(offset * 100));
+        rig.server.uplink = false;
+        rig.server.downlink = false;
+        let died = rig.now;
+        while rig.route() == Route::Udp {
+            during(&mut rig);
+            rig.run(ms(20));
+        }
+        rig.now - died
+    });
+    times.fold((Time::MAX, Time::ZERO), |(min, max), time| {
+        (min.min(time), max.max(time))
+    })
+}
+
+#[test]
+fn item_06_a_conversation_loses_at_most_four_seconds() {
+    let speak: fn(&mut Rig) = |rig| rig.speak().unwrap();
+    let listen: fn(&mut Rig) = |rig| {
+        rig.bob_speaks();
+    };
+    let nothing: fn(&mut Rig) = |_| {};
+    for (name, before, during) in [
+        ("we talk", speak, speak),
+        ("bob talks", listen, listen),
+        ("we just talked", speak, nothing),
+        ("we start to talk", nothing, speak),
+    ] {
+        let (min, max) = times_to_the_tunnel(before, during);
+        println!("{name}: {min:?} to {max:?}");
+        assert!(max <= ms(4020), "{name}: {max:?}");
+    }
+    // Nobody talks, so nothing is lost.
+    let (min, max) = times_to_the_tunnel(nothing, nothing);
+    println!("silence: {min:?} to {max:?}");
+    assert!(max <= ms(8020), "{max:?}");
+}
+
+#[test]
+fn item_05_pings_are_faster_during_a_conversation() {
+    let mut rig = Rig::online();
+    rig.run(secs(20));
+    rig.forget();
+    let start = rig.now;
+    rig.speak().unwrap();
+    rig.run(secs(30));
+    let pings = rig.times(&Sent::Ping(Route::Udp));
+    let early = pings.iter().filter(|time| **time <= start + secs(10));
+    assert_eq!(early.count(), 10, "every second");
+    let late = pings.iter().filter(|time| **time > start + secs(11));
+    assert!(late.count() <= 4, "every 5 s again");
+    assert_eq!(tcp_pings(&rig).len(), 6, "these stay at 5 s");
 }
 
 #[test]

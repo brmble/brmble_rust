@@ -5,10 +5,12 @@ use std::time::Duration;
 use crate::Time;
 use crate::crypt::CryptState;
 
-/// Time between pings while they are answered.
+/// Time between pings while they are answered and nobody talks.
 pub(super) const PING_INTERVAL: Duration = Duration::from_secs(5);
-/// Time to wait for an answer before trying again.
-const PING_RETRY: Duration = Duration::from_secs(1);
+/// Time between pings otherwise. Three misses then cost a conversation at most 4 s.
+const QUICK_PING: Duration = Duration::from_secs(1);
+/// A conversation goes on until this long after the last voice.
+const CONVERSATION: Duration = Duration::from_secs(10);
 /// Unanswered pings in a row after which UDP counts as dead.
 const MAX_MISSES: u32 = 3;
 /// Time without UDP after which only a new connection can help. The server links a session to a UDP
@@ -42,8 +44,9 @@ pub(super) struct UdpLink {
     pub crypt: CryptState,
     pub route: Route,
     pub round_trip: Option<Duration>,
-    pub next_ping: Time,
-    last_ping: Time,
+    last_ping: Option<Time>,
+    /// Last voice in either direction, over UDP or the tunnel.
+    last_voice: Option<Time>,
     unanswered: bool,
     misses: u32,
     /// Start of the current period with working UDP, if it ever worked in this connection.
@@ -73,8 +76,8 @@ impl UdpLink {
             crypt,
             route: Route::Tunnel,
             round_trip: None,
-            next_ping: now,
-            last_ping: now,
+            last_ping: None,
+            last_voice: None,
             unanswered: false,
             misses: 0,
             up_since: None,
@@ -84,6 +87,26 @@ impl UdpLink {
             next_resync: now,
             next_claim: now,
         }
+    }
+
+    pub fn next_ping(&self) -> Time {
+        let Some(last) = self.last_ping else {
+            return Time::ZERO;
+        };
+        let retrying = self.unanswered
+            && self
+                .down_since
+                .is_none_or(|since| last < since + RESTORE_AFTER);
+        let talking = self
+            .last_voice
+            .is_some_and(|voice| last < voice + CONVERSATION);
+        let quick = retrying || talking;
+        last + if quick { QUICK_PING } else { PING_INTERVAL }
+    }
+
+    /// Voice was sent or received, over UDP or the tunnel.
+    pub fn voice(&mut self, now: Time) {
+        self.last_voice = Some(now);
     }
 
     /// Books the ping that is sent now, and whether the ones before were answered.
@@ -104,11 +127,7 @@ impl UdpLink {
             }
         }
         self.unanswered = true;
-        self.last_ping = now;
-        let hurry = self
-            .down_since
-            .is_none_or(|since| now < since + RESTORE_AFTER);
-        self.next_ping = now + if hurry { PING_RETRY } else { PING_INTERVAL };
+        self.last_ping = Some(now);
         fallback
     }
 
@@ -117,13 +136,12 @@ impl UdpLink {
         // An answer that took longer than we wait before giving up does not count.
         let Some(age) = now
             .checked_sub(Duration::from_micros(timestamp))
-            .filter(|age| *age < PING_RETRY * MAX_MISSES)
+            .filter(|age| *age < QUICK_PING * MAX_MISSES)
         else {
             return false;
         };
         self.round_trip = Some(age);
         self.unanswered = false;
-        self.next_ping = self.last_ping + PING_INTERVAL;
         self.came_up(now)
     }
 
@@ -156,10 +174,11 @@ impl UdpLink {
     }
 
     /// When to reconnect because UDP worked in this connection and is gone.
-    pub fn restore_at(&self, not_before: Time, last_voice: Time) -> Option<Time> {
+    pub fn restore_at(&self, not_before: Time) -> Option<Time> {
         self.up_since?;
         let earliest = not_before.max(self.down_since? + RESTORE_AFTER);
-        Some(earliest.max((last_voice + PAUSE).min(earliest + MAX_PAUSE_WAIT)))
+        let pause = self.last_voice.map_or(Time::ZERO, |voice| voice + PAUSE);
+        Some(earliest.max(pause.min(earliest + MAX_PAUSE_WAIT)))
     }
 
     pub fn decrypted(&mut self, now: Time) {
