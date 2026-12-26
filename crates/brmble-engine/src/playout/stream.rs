@@ -5,7 +5,7 @@
 //! them, and changing the delay means changing that offset.
 
 use super::delay::Arrivals;
-use super::store::{Span, Store};
+use super::store::{Ends, Span, Store};
 use super::{Counters, Event, Playhead, PlayoutConfig, Received, Source, Stop};
 use crate::codec::{Concealment, Decoder, Error, FRAME_SAMPLES, MAX_PACKET_SAMPLES, Packet};
 use crate::dsp::{Fifo, HALF, Kernel, MAX_PERIOD, MIN_PERIOD, rise};
@@ -80,10 +80,10 @@ pub(super) struct Stream {
     decode_at: i64,
     /// Position of the next sample that is needed, minus the clock. Kept while idle.
     offset: i64,
-    /// Where this speech started. Older packets say nothing about its end.
-    started: i64,
-    /// Where speech ends, once the packet that says so has come.
-    end: Option<i64>,
+    /// An end up to here has passed or comes too late: speech from after it was played.
+    passed: i64,
+    /// Where speech ends, from the packets that say so.
+    ends: Ends,
     /// The encoder of the talker starts afresh with the next speech.
     fresh: bool,
 
@@ -141,8 +141,8 @@ impl Stream {
             stray: None,
             decode_at: 0,
             offset: 0,
-            started: i64::MIN,
-            end: None,
+            passed: i64::MIN,
+            ends: Ends::new(),
             fresh: true,
             concealed: 0,
             deep_running: false,
@@ -172,8 +172,8 @@ impl Stream {
         self.arrivals.restart();
         self.arrivals.set_spread(spread);
         self.fifo.restart();
-        self.started = i64::MIN;
-        self.end = None;
+        self.passed = i64::MIN;
+        self.ends.clear();
         self.fresh = true;
         self.loss = 0.0;
         self.fec = 0;
@@ -220,10 +220,8 @@ impl Stream {
         };
         self.stray = None;
         let span = Span { start, length };
-        if packet.last && span.end() > self.started {
-            // After a stall two pieces of speech can be waiting. The first end comes first.
-            let end = self.end.filter(|end| *end > self.decode_at);
-            self.end = Some(end.map_or(span.end(), |end| end.min(span.end())));
+        if packet.last && span.end() > self.passed {
+            self.ends.add(span.end());
         }
         if length == 0 {
             return Arrived::Stored;
@@ -280,8 +278,8 @@ impl Stream {
         self.offset = due * FRAME - clock;
         self.store.clear();
         self.arrivals.restart();
-        self.started = i64::MIN;
-        self.end = None;
+        self.passed = i64::MIN;
+        self.ends.clear();
         self.fresh = true;
         self.decode_at = i64::MIN / 2;
         self.stop(Stop::Jump);
@@ -342,8 +340,7 @@ impl Stream {
         self.fifo.restart();
         self.fifo.push(wait as usize).fill(0.0);
         self.decode_at = start;
-        self.started = start;
-        self.end = self.end.filter(|end| *end > start);
+        self.pass(start);
         self.fresh = false;
         self.fade_in = true;
         self.old_count = None;
@@ -358,6 +355,16 @@ impl Stream {
             wait: wait as usize,
         });
         true
+    }
+
+    fn pass(&mut self, position: i64) {
+        self.passed = self.passed.max(position);
+        self.ends.drop_until(self.passed);
+    }
+
+    /// Whether speech ends at `position`, or before it.
+    fn is_over(&self, position: i64) -> bool {
+        self.ends.next().is_some_and(|end| position >= end)
     }
 
     /// A packet that is late can still replace the part of its concealment that was not played.
@@ -447,7 +454,7 @@ impl Stream {
 
     /// Decodes packets that have come before they are needed.
     fn prefetch(&mut self, count: usize, round: &mut Round) {
-        while self.fifo.ahead() < count && self.end.is_none_or(|end| self.decode_at < end) {
+        while self.fifo.ahead() < count && !self.is_over(self.decode_at) {
             let Some(packet) = self.store.covering(self.decode_at) else {
                 return;
             };
@@ -463,7 +470,7 @@ impl Stream {
         }
         let (mut at, mut ahead) = (self.decode_at, self.fifo.ahead());
         while ahead < count {
-            if self.end.is_some_and(|end| at >= end) {
+            if self.is_over(at) {
                 return false;
             }
             let Some(packet) = self.store.covering(at) else {
@@ -511,9 +518,9 @@ impl Stream {
 
     /// Adds the next piece of audio, from the best source there is.
     fn advance(&mut self, round: &mut Round) {
-        if self.end.is_some_and(|end| self.decode_at >= end) {
+        if self.is_over(self.decode_at) {
             self.fresh = true;
-            self.started = self.decode_at;
+            self.pass(self.decode_at);
             self.state = State::Ending(Stop::Terminator);
         } else if let Some(packet) = self.store.covering(self.decode_at) {
             self.decode(packet, round);
@@ -535,7 +542,8 @@ impl Stream {
         }
         self.append(skip, count, round);
         self.decode_at = span.end();
-        if self.end == Some(span.end()) {
+        self.pass(span.start);
+        if self.is_over(span.end()) {
             fade_out(self.fifo.tail(FADE.min(count)));
         }
         self.finish_gap(Source::Packet, span, skip, round);

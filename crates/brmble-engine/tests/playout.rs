@@ -245,6 +245,41 @@ fn an_old_last_packet_does_not_end_new_speech() {
 }
 
 #[test]
+fn two_ends_of_speech_can_wait_at_the_same_time() {
+    let packets = packets(&speech(1.0), 1);
+    let mut rig = Rig::small();
+    // The network stood still, and two whole pieces of speech come at once.
+    for (first, last) in [(0, 19), (35, 54)] {
+        for sequence in first..=last {
+            let opus = &packets[sequence as usize].1;
+            rig.insert(1, sequence, sequence == last, opus);
+        }
+    }
+    rig.rounds(100);
+    assert_eq!(rig.stops(), [Stop::Terminator; 2]);
+    assert_eq!(concealed(&rig.counters()), 0);
+}
+
+#[test]
+fn a_last_packet_that_comes_too_late_does_not_end_the_next_speech() {
+    let packets = packets(&speech(1.0), 1);
+    let mut rig = Rig::small();
+    // Speech ends with 39, which comes when the next piece, from 45 on, is playing.
+    for (sequence, opus) in &packets[..80] {
+        if !(39..45).contains(sequence) {
+            rig.insert(1, *sequence, *sequence == 79, opus);
+        }
+        if *sequence == 60 {
+            rig.insert(1, 39, true, &packets[39].1);
+        }
+        rig.round();
+    }
+    rig.rounds(20);
+    assert_eq!(rig.stops(), [Stop::Terminator]);
+    assert_eq!(rig.counters().spurts, 1);
+}
+
+#[test]
 fn a_removed_talker_fades_out_and_can_come_back() {
     let packets = packets(&speech(1.0), 1);
     let mut rig = Rig::small();

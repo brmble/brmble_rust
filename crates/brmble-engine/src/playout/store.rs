@@ -1,4 +1,5 @@
-//! Packets of one talker that have not been decoded yet, in fixed memory.
+//! Packets of one talker that have not been decoded yet, and where the speech in them ends. In fixed
+//! memory.
 
 use crate::codec::FRAME_SAMPLES;
 
@@ -142,6 +143,58 @@ impl Store {
     }
 }
 
+/// Where pieces of speech end. After a stall more than one can wait.
+pub(super) struct Ends {
+    positions: [i64; SLOTS],
+    count: usize,
+}
+
+impl Ends {
+    pub fn new() -> Self {
+        Self {
+            positions: [0; SLOTS],
+            count: 0,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.count = 0;
+    }
+
+    pub fn add(&mut self, position: i64) {
+        if self.waiting().contains(&position) {
+            return;
+        }
+        // Every packet in a full store would have to be a last one. Then one end is lost, and the
+        // concealment after it fades out as it does without an end.
+        if let Some(free) = self.positions.get_mut(self.count) {
+            *free = position;
+            self.count += 1;
+        }
+    }
+
+    /// The first one.
+    pub fn next(&self) -> Option<i64> {
+        self.waiting().iter().min().copied()
+    }
+
+    /// Forgets those at `position` or before.
+    pub fn drop_until(&mut self, position: i64) {
+        let mut kept = 0;
+        for n in 0..self.count {
+            if self.positions[n] > position {
+                self.positions[kept] = self.positions[n];
+                kept += 1;
+            }
+        }
+        self.count = kept;
+    }
+
+    fn waiting(&self) -> &[i64] {
+        &self.positions[..self.count]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,6 +220,26 @@ mod tests {
         assert_eq!(store.data(span(1)), []);
         assert_eq!(store.drop_before(5 * 480), 2);
         assert_eq!(store.next(0), Some(span(5)));
+    }
+
+    #[test]
+    fn ends_come_in_order_and_go_when_they_have_passed() {
+        let mut ends = Ends::new();
+        assert_eq!(ends.next(), None);
+        for position in [960, 480, 1920, 480] {
+            ends.add(position);
+        }
+        assert_eq!(ends.next(), Some(480));
+        ends.drop_until(480);
+        assert_eq!(ends.next(), Some(960));
+        ends.drop_until(1919);
+        assert_eq!(ends.next(), Some(1920));
+        ends.drop_until(1920);
+        assert_eq!(ends.next(), None);
+        for position in 0..1000 {
+            ends.add(position);
+        }
+        assert_eq!(ends.next(), Some(0));
     }
 
     #[test]
