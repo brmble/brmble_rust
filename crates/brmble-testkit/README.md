@@ -224,3 +224,110 @@ cargo test --release -p brmble-testkit --test gates -- --ignored
 Deliberate faults must make them fail: a buffer that never waits, no concealment, no drift correction, another resampler. Only `margin` at zero is not noticed, because the virtual threads always wake in time. Those tests are in the same file. The feature `faults` of the engine exists only for them.
 
 **Not possible yet:** the cells of section 7.3, because they need the real client against real Mumble on the rig, and N5 and N6, whose traces do not exist yet. Dropouts are counted by the engine itself; the detector of the harness does not listen along yet.
+
+## brmble-sim: compare jitter buffers on the same packets
+
+```bash
+cargo run --release -p brmble-testkit --bin brmble-sim -- --speech speech.wav --voice-activity --lead-ms 5 traces/*.json
+```
+
+An hour of one talker takes about 10 s on five threads of the development PC. `speech.wav` is one channel at 48 kHz. `--help` shows all options. `--out DIR` writes the sound of every call (left what was said, right what was heard) and its log.
+
+| Receiver | What it is |
+|---|---|
+| `brmble` | `brmble-engine`, called as the client will call it |
+| `mumble-default` | A **model** of official Mumble 1.5.939 with packets of 20 ms |
+| `mumble-tuned` | The same with packets of 10 ms |
+| `neteq` | WebRTC's jitter buffer, as ported to Rust in the crate [`neteq`](https://crates.io/crates/neteq), with its default settings and its own concealment |
+
+All of them meet the same packets at the same times and decode with the same libopus.
+
+**The model of Mumble is not Mumble.** Its jitter buffer is the C code that Mumble uses, compiled from `vendor/speexdsp`. The code around it is a port of `AudioOutputSpeech.cpp`. Threads and sound card are missing, so the numbers say how the two buffers compare and not how fast either client is. The rig decides that. In particular:
+
+- Mumble's setting "output delay" is not in these numbers. It is the largest difference between the default (5) and the tuned client (1).
+- So the model of the default client differs from the tuned one only in the length of its packets. Both use the same jitter buffer setting.
+
+### What the numbers mean
+
+- **Delay:** from the moment a sample was said to the moment the device takes it. It includes the length of the packet, the network and the wait for the next callback of 10 ms. It does not include the codec (6.5 ms) or the buffers of the devices. For our engine it includes `--lead-ms`: Mumble decodes in the callback of the device and we on a thread before it.
+- **Missing:** speech that was not played from what was sent, whether something was made up for it or not.
+- **Jumps:** changes of the delay by 4 ms or more within speech. That is where the detector of the harness starts to count.
+
+### Results
+
+[measured, 2026-12-26] One hour per trace in 5 calls with different phases, one talker, 40 kb/s, voice activity, speech from the evaluation part of the corpus, `--lead-ms 5`. The settings of the engine were chosen on the calibration part.
+
+Delay p50 / p95 / p99, ms
+
+| Trace | `brmble` | `mumble-tuned` | `mumble-default` | `neteq` |
+|---|---|---|---|---|
+| N0 | 22 / 26 / 26 | 31 / 39 / 39 | 39 / 57 / 59 | 36 / 41 / 44 |
+| N1 | 34 / 38 / 38 | 41 / 49 / 49 | 49 / 67 / 69 | 46 / 51 / 54 |
+| N2 | 50 / 54 / 54 | 63 / 77 / 97 | 79 / 97 / 107 | 96 / 116 / 122 |
+| N3-2 | 22 / 26 / 26 | 33 / 39 / 39 | 49 / 59 / 59 | 36 / 43 / 46 |
+| N3-5 | 22 / 26 / 26 | 33 / 39 / 39 | 53 / 59 / 59 | 36 / 44 / 47 |
+| N3-10 | 22 / 26 / 26 | 35 / 39 / 39 | 53 / 59 / 59 | 36 / 44 / 47 |
+| N4 | 22 / 26 / 26 | 33 / 39 / 39 | 45 / 59 / 59 | 36 / 43 / 46 |
+| N8 | 22 / 26 / 26 | 35 / 63 / 85 | 55 / 85 / 105 | 58 / 82 / 92 |
+
+Missing %, gaps per minute, jumps per minute
+
+| Trace | `brmble` | `mumble-tuned` | `mumble-default` | `neteq` |
+|---|---|---|---|---|
+| N0 | 0.00, 0, 1 | 0.64, 38, 76 | 0.02, 1, 103 | 0.11, 39, 4 |
+| N1 | 0.00, 0, 1 | 0.64, 38, 76 | 0.02, 1, 103 | 0.11, 39, 4 |
+| N2 | 1.21, 21, 2 | 1.31, 31, 29 | 1.13, 25, 91 | 0.96, 72, 36 |
+| N3-2 | 2.05, 61, 1 | 2.69, 98, 76 | 2.07, 61, 108 | 2.15, 102, 24 |
+| N3-5 | 4.96, 142, 1 | 5.59, 178, 76 | 4.98, 142, 110 | 5.04, 187, 44 |
+| N3-10 | 9.98, 272, 1 | 10.61, 306, 77 | 9.99, 270, 111 | 9.99, 322, 77 |
+| N4 | 6.24, 59, 1 | 7.10, 105, 101 | 6.45, 59, 140 | 6.18, 106, 20 |
+| N8 | 2.08, 62, 1 | 2.44, 83, 63 | 1.54, 44, 95 | 1.42, 110, 85 |
+
+PLCMOS, with the mean difference from `mumble-tuned` for the same clip and its 95% interval (196 clips each; higher is better):
+
+| Trace | `brmble` | `mumble-tuned` | `mumble-default` | `neteq` |
+|---|---|---|---|---|
+| N1 | 3.97 (-0.02 [-0.04, +0.01]) | 3.98 | 3.99 (+0.00 [-0.02, +0.03]) | 4.03 (+0.05 [+0.02, +0.08]) |
+| N2 | 3.92 (+0.02 [-0.00, +0.04]) | 3.90 | 3.92 (+0.02 [-0.01, +0.05]) | 3.99 (+0.09 [+0.05, +0.13]) |
+| N3-2 | 3.90 (+0.01 [-0.01, +0.04]) | 3.89 | 3.87 (-0.02 [-0.05, +0.01]) | 3.93 (+0.04 [+0.00, +0.07]) |
+| N3-5 | 3.80 (+0.04 [+0.00, +0.08]) | 3.76 | 3.72 (-0.04 [-0.08, -0.00]) | 3.76 (+0.00 [-0.04, +0.04]) |
+| N3-10 | 3.59 (+0.07 [+0.02, +0.12]) | 3.52 | 3.44 (-0.08 [-0.13, -0.03]) | 3.45 (-0.07 [-0.13, -0.02]) |
+| N4 | 3.68 (-0.02 [-0.07, +0.02]) | 3.70 | 3.66 (-0.04 [-0.08, -0.00]) | 3.62 (-0.08 [-0.14, -0.03]) |
+| N8 | 3.91 (+0.03 [+0.00, +0.06]) | 3.89 | 3.91 (+0.02 [-0.01, +0.05]) | 3.99 (+0.11 [+0.07, +0.14]) |
+
+**Where we are better than the model of tuned Mumble.** The delay is 7 to 13 ms shorter at the median and 11 to 37 ms at p95. Mumble keeps one packet as margin and decodes another one ahead (`INTERAURAL_DELAY`). It also starts a new jitter buffer for each piece of speech. In the model that costs a concealed packet at each start and a delay that grows in the first pause, also on a perfect network. Without voice activity that part disappears. Our delay is then 11 to 13 ms shorter, and on most traces the number of gaps is the same:
+
+Delay p50 / p95 / p99, ms
+
+| Trace | `brmble` | `mumble-tuned` | `mumble-default` | `neteq` |
+|---|---|---|---|---|
+| N0 | 22 / 26 / 26 | 35 / 39 / 39 | 63 / 69 / 75 | 36 / 40 / 40 |
+| N1 | 34 / 38 / 38 | 45 / 49 / 49 | 73 / 79 / 85 | 46 / 50 / 50 |
+| N2 | 50 / 54 / 54 | 63 / 67 / 67 | 95 / 113 / 117 | 99 / 116 / 120 |
+| N3-2 | 22 / 26 / 26 | 35 / 39 / 39 | 57 / 67 / 77 | 35 / 44 / 47 |
+| N3-5 | 22 / 26 / 26 | 35 / 39 / 39 | 57 / 69 / 77 | 35 / 44 / 46 |
+| N3-10 | 22 / 26 / 26 | 35 / 39 / 39 | 55 / 67 / 75 | 36 / 44 / 48 |
+| N4 | 22 / 26 / 26 | 35 / 39 / 39 | 55 / 59 / 59 | 35 / 43 / 47 |
+| N8 | 22 / 26 / 26 | 35 / 47 / 59 | 87 / 115 / 123 | 60 / 81 / 89 |
+
+Missing %, gaps per minute, jumps per minute
+
+| Trace | `brmble` | `mumble-tuned` | `mumble-default` | `neteq` |
+|---|---|---|---|---|
+| N0 | 0.00, 0, 0 | 0.00, 0, 0 | 0.00, 0, 1 | 0.00, 0, 0 |
+| N1 | 0.00, 0, 0 | 0.00, 0, 0 | 0.00, 0, 1 | 0.00, 0, 0 |
+| N2 | 1.21, 21, 0 | 1.13, 21, 0 | 0.87, 21, 5 | 0.87, 42, 31 |
+| N3-2 | 2.05, 60, 0 | 2.05, 60, 0 | 2.05, 60, 4 | 2.04, 64, 16 |
+| N3-5 | 5.00, 142, 0 | 5.00, 142, 0 | 5.00, 142, 6 | 4.98, 151, 36 |
+| N3-10 | 9.95, 269, 0 | 9.95, 269, 0 | 9.95, 269, 7 | 9.88, 286, 67 |
+| N4 | 6.34, 57, 0 | 6.55, 66, 27 | 6.44, 57, 39 | 6.18, 68, 12 |
+| N8 | 2.04, 60, 1 | 2.03, 60, 2 | 0.66, 18, 14 | 1.18, 78, 63 |
+
+**Where we are worse.**
+
+- **Reordered packets (N8).** We do not wait for them: 2.1% is missing, against 1.5% for default Mumble (0.7% without voice activity) and 1.4% for NetEq. They pay 30 to 65 ms more delay for that. `--set loss-cost=40` makes the same choice for us: 0.7% missing at 82 ms, on the calibration speech.
+- **Wi-Fi (N2).** Default Mumble and NetEq miss up to 0.35 percentage points less, at 30 to 50 ms more delay. Tuned Mumble misses 0.1 less without voice activity.
+- **PLCMOS against NetEq.** NetEq scores 0.06 to 0.08 higher on N1, N2 and N8, at 12 to 46 ms more delay. We score 0.15 higher on N3-10. The other differences are within the noise.
+- **PLCMOS against tuned Mumble is mostly a draw.** Only N3-5, N3-10 and N8 are above zero, by 0.03 to 0.07. On N1 and N4 the mean is 0.02 lower. The margin of the gates is 0.10, and no interval reaches it.
+
+ViSQOL is 0.05 to 0.14 higher than that of tuned Mumble on all seven traces, but it only counts on a clean network, because it does not judge concealment well.
