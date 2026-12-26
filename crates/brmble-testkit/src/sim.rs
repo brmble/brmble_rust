@@ -14,6 +14,10 @@
 mod brmble;
 mod device;
 mod log;
+mod mumble;
+mod neteq;
+mod sound;
+mod speex;
 mod talk;
 
 use std::time::Duration;
@@ -25,6 +29,9 @@ use crate::network::Network;
 pub use brmble::Brmble;
 pub use device::{Blocks, Device};
 pub use log::{Kind, Log, Percentiles, Report};
+pub use mumble::Mumble;
+pub use neteq::NetEq;
+pub use sound::{read_wav, write_wav};
 pub use talk::{Packet, Speech, Talker, spurts};
 
 /// Something that turns packets into sound: a jitter buffer with a decoder, for any number of
