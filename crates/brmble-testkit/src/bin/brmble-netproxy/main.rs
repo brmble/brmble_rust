@@ -12,7 +12,7 @@ use std::time::Duration;
 use brmble_testkit::network::{Network, Summary};
 use brmble_testkit::profiles::{self, DURATION_MS, NAMES, SEED};
 use brmble_testkit::proxy::{Config, Proxy};
-use brmble_testkit::trace::Trace;
+use brmble_testkit::trace::{NewSource, Trace};
 use lexopt::prelude::*;
 use serde_json::json;
 
@@ -190,5 +190,20 @@ fn check(file: &str) -> Result<()> {
         s.reordered * 100.0,
         s.duplicated * 100.0,
     );
+    for period in &trace.periods {
+        let start = period.start_ms as f64 / 1000.0;
+        let end = start + period.duration_ms as f64 / 1000.0;
+        if period.before_start {
+            println!("  UDP is blocked from the first packet until {end} s");
+        }
+        if period.tcp_stalled {
+            println!("  TCP stands still from {start} to {end} s");
+        }
+        match period.new_source {
+            Some(NewSource::Port) => println!("  new UDP port at {start} s"),
+            Some(NewSource::Address) => println!("  new source address at {start} s"),
+            None => {}
+        }
+    }
     Ok(())
 }

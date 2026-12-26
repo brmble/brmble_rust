@@ -3,6 +3,8 @@
 // Every test file uses another part of this.
 #![allow(dead_code)]
 
+pub mod call;
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};

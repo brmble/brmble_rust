@@ -1,5 +1,6 @@
 //! The live proxy: moves bytes between clients and a Mumble server and applies [`Network`]
-//! decisions to UDP. TCP passes through unchanged.
+//! decisions to UDP. TCP passes through unchanged, unless the trace says that it stands still or
+//! that the clients have another address.
 //!
 //! One process is one run: there is one start signal, and nothing is reset or cleaned up before
 //! the process ends. The threads that forward UDP never print, write files or wait for a lock.
@@ -12,12 +13,13 @@ mod tcp;
 mod udp;
 
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
-use crate::network::Network;
+use crate::network::{ConnectionChanges, Network, Source};
 use clock::Clock;
 use socket::TimedSocket;
 use stats::{Log, Totals};
@@ -79,6 +81,8 @@ struct Shared {
     socket: TimedSocket,
     up: Route,
     down: Route,
+    /// The trace that says what happens to the connection, if one of the two does.
+    connection: Option<Network>,
     /// Every client seen. The forwarding threads lock this only to add one.
     clients: Mutex<Vec<Arc<Client>>>,
     totals: Totals,
@@ -93,6 +97,49 @@ impl Shared {
             Direction::Down => &self.down,
         }
     }
+
+    /// Where the server sees the clients at this moment.
+    fn source(&self, at_us: i64) -> Source {
+        let network = self.connection.as_ref();
+        network.map_or(Source::default(), |network| {
+            network.source(self.clock.trace_time_us(at_us))
+        })
+    }
+
+    fn tcp_stalled(&self) -> bool {
+        let time_us = self.clock.trace_time_us(self.clock.now_us());
+        self.connection
+            .as_ref()
+            .is_some_and(|network| network.tcp_stalled(time_us))
+    }
+}
+
+/// The trace that says what happens to the connection. That has no direction, so one of the two is
+/// enough. If both do it, they have to agree.
+fn connection_trace(config: &Config) -> io::Result<Option<&Network>> {
+    let error = |message| Err(io::Error::new(io::ErrorKind::InvalidInput, message));
+    let networks = [&config.up, &config.down].into_iter().flatten();
+    let changing: Vec<&Network> = networks
+        .filter(|network| network.connection_changes() != ConnectionChanges::default())
+        .collect();
+    if let [up, down] = changing[..]
+        && up.connection_changes() != down.connection_changes()
+    {
+        return error("the two traces do different things to the connection".into());
+    }
+    // Another address for the clients is another one of this machine. Only loopback has enough.
+    let needed = changing.first().map_or(0, |n| n.new_addresses());
+    let last = match config.server.ip() {
+        IpAddr::V4(ip) => Ipv4Addr::from(u32::from(ip).saturating_add(needed)),
+        IpAddr::V6(_) => Ipv4Addr::UNSPECIFIED,
+    };
+    if needed > 0 && !(config.server.ip().is_loopback() && last.is_loopback()) {
+        let server = config.server;
+        return error(format!(
+            "a new source address needs a server on 127.0.0.0/8, not {server}"
+        ));
+    }
+    Ok(changing.first().copied())
 }
 
 impl Proxy {
@@ -103,6 +150,7 @@ impl Proxy {
                 format!("control address {} is not loopback", config.control),
             ));
         }
+        let connection = connection_trace(&config)?.cloned();
         let (tcp, socket) = bind_same_port(config.listen)?;
         let control = TcpListener::bind(config.control)?;
         let (listen, control_address) = (tcp.local_addr()?, control.local_addr()?);
@@ -115,6 +163,7 @@ impl Proxy {
             socket: TimedSocket::new(socket, None)?,
             up: Route::new(config.up, up_sender),
             down: Route::new(config.down, down_sender),
+            connection,
             clients: Mutex::default(),
             totals: Totals::default(),
             log: Log::new(),
@@ -150,6 +199,21 @@ impl Proxy {
             control: control_address,
             shared,
         })
+    }
+
+    /// The same as `POST /start`. Returns when trace time 0 is.
+    pub fn begin(&self, lead: Duration) -> io::Result<Instant> {
+        let clock = &self.shared.clock;
+        match clock.start_in(lead.as_micros() as i64) {
+            Ok(start_us) => Ok(clock.instant(start_us)),
+            Err(error) => Err(io::Error::other(format!("no start: {error:?}"))),
+        }
+    }
+
+    /// The same as `GET /packets`. Empty before the start.
+    pub fn packets(&self) -> String {
+        let start_us = self.shared.clock.start_us();
+        start_us.map_or(String::new(), |start_us| self.shared.log.csv(start_us))
     }
 
     /// The same as `GET /stats`.

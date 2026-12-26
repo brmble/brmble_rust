@@ -30,7 +30,7 @@
 //! could have. The queue depends only on the trace, as if every slot also carried a packet at its
 //! very end, so real packets do not influence each other here either.
 
-use crate::trace::{Trace, TraceError};
+use crate::trace::{NewSource, Trace, TraceError};
 
 const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;
 
@@ -88,6 +88,23 @@ pub struct Decision {
     pub duplicated: bool,
 }
 
+/// Where the server sees the clients, as the number of times that this changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub struct Source {
+    /// Changes of the UDP port, those that came with another address included.
+    pub ports: u32,
+    pub addresses: u32,
+}
+
+/// What happens to the connection and when, in us after the start signal. Empty for a trace that only
+/// does something to packets.
+#[derive(Debug, PartialEq, Default)]
+pub(crate) struct ConnectionChanges {
+    sources: Vec<(i64, Source)>,
+    /// From when until when TCP stands still.
+    stalled: Vec<(i64, i64)>,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct Conditions {
     first_slot: i64,
@@ -99,6 +116,8 @@ struct Conditions {
     hold_min_us: i64,
     hold_max_us: i64,
     duplicate: f64,
+    before_start: bool,
+    tcp_stalled: bool,
 }
 
 /// A checked trace, ready to answer questions.
@@ -112,6 +131,8 @@ pub struct Network {
     end_slot: i64,
     keep_order: bool,
     periods: Vec<Conditions>,
+    /// From which slot on the server sees which source, without the one at the start.
+    sources: Vec<(i64, Source)>,
     /// How many slots back a delay can still hold up a packet.
     lookback: i64,
 }
@@ -146,6 +167,18 @@ impl Network {
                 hold_min_us: micros(p.reorder_min_ms),
                 hold_max_us: micros(p.reorder_max_ms),
                 duplicate: p.duplicate,
+                before_start: p.before_start,
+                tcp_stalled: p.tcp_stalled,
+            })
+            .collect();
+        let mut source = Source::default();
+        let changes = trace.periods.iter().filter(|p| p.start_ms >= offset_ms);
+        let sources = changes
+            .filter_map(|p| {
+                let new = p.new_source?;
+                source.ports += 1;
+                source.addresses += u32::from(new == NewSource::Address);
+                Some((slots(p.start_ms), source))
             })
             .collect();
         let longest = periods.iter().map(|p| p.delay_us + p.jitter_us).max();
@@ -157,6 +190,7 @@ impl Network {
             end_slot: slots(trace.duration_ms),
             keep_order: trace.keep_order,
             periods,
+            sources,
             lookback: (longest.unwrap_or(0) + slot_us - 1) / slot_us,
         })
     }
@@ -197,7 +231,7 @@ impl Network {
         if phase != Phase::Running {
             return Decision {
                 phase,
-                lost: false,
+                lost: phase == Phase::Before && self.conditions(self.first_slot).before_start,
                 delay_us: path_us,
                 reordered: false,
                 duplicated: false,
@@ -218,6 +252,38 @@ impl Network {
             reordered,
             duplicated: chance(self.seed, Draw::Duplicate, slot, now.duplicate),
         }
+    }
+
+    /// Where the server sees the clients at this time. After the end nothing changes any more.
+    pub fn source(&self, time_us: i64) -> Source {
+        let slot = self.first_slot + time_us.div_euclid(self.slot_us);
+        let changes = self.sources.partition_point(|(first, _)| *first <= slot);
+        changes
+            .checked_sub(1)
+            .map_or(Source::default(), |last| self.sources[last].1)
+    }
+
+    pub(crate) fn connection_changes(&self) -> ConnectionChanges {
+        let time = |slot: i64| (slot - self.first_slot) * self.slot_us;
+        let sources = self.sources.iter().map(|(slot, new)| (time(*slot), *new));
+        let stalled = self.periods.iter().filter(|p| p.tcp_stalled);
+        let stalled = stalled.map(|p| (time(p.first_slot), time(p.end_slot)));
+        ConnectionChanges {
+            sources: sources.collect(),
+            stalled: stalled.filter(|(_, end)| *end > 0).collect(),
+        }
+    }
+
+    /// How often the source address changes in all.
+    pub fn new_addresses(&self) -> u32 {
+        self.sources
+            .last()
+            .map_or(0, |(_, source)| source.addresses)
+    }
+
+    pub fn tcp_stalled(&self, time_us: i64) -> bool {
+        let slot = self.first_slot + time_us.div_euclid(self.slot_us);
+        slot >= self.first_slot && self.conditions(slot).tcp_stalled
     }
 
     fn conditions(&self, slot: i64) -> Conditions {

@@ -58,6 +58,25 @@ pub struct Period {
     /// Chance that a slot sends its packets twice.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub duplicate: f64,
+    /// Also blocks UDP before the start signal, so from the first packet. Needs `loss` 1.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub before_start: bool,
+    /// TCP stands still. What was sent goes on afterwards.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tcp_stalled: bool,
+    /// The server sees the clients somewhere else from the start of this period on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_source: Option<NewSource>,
+}
+
+/// What a router or another network can do to a client during a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NewSource {
+    /// Another port for UDP. TCP goes on.
+    Port,
+    /// Another IP address for UDP and TCP. No TCP connection survives that.
+    Address,
 }
 
 fn yes() -> bool {
@@ -66,6 +85,10 @@ fn yes() -> bool {
 
 fn is_true(value: &bool) -> bool {
     *value
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn is_zero(value: &f64) -> bool {
@@ -145,6 +168,12 @@ impl Trace {
         out
     }
 
+    /// Whether it does more than lose, delay and copy packets. Only the proxy can do that.
+    pub fn changes_connection(&self) -> bool {
+        let mut periods = self.periods.iter();
+        periods.any(|p| p.before_start || p.tcp_stalled || p.new_source.is_some())
+    }
+
     pub(crate) fn check(&self) -> Result<(), TraceError> {
         let slot = u64::from(self.slot_ms);
         ensure((5..=1000).contains(&slot), || {
@@ -177,6 +206,9 @@ impl Trace {
                 .filter(|end| *end <= self.duration_ms)
                 .ok_or_else(|| TraceError(at("runs past duration_ms")))?;
             period.check().map_err(|message| TraceError(at(message)))?;
+            ensure(!period.before_start || i == 0, || {
+                at("only the first period can hold before_start")
+            })?;
         }
         Ok(())
     }
@@ -201,6 +233,9 @@ impl Period {
         if self.reorder > 0.0 && self.reorder_max_ms == 0.0 {
             return Err("reorder needs reorder_max_ms");
         }
+        if self.before_start && (self.start_ms > 0 || self.loss < 1.0) {
+            return Err("before_start needs start_ms 0 and loss 1");
+        }
         Ok(())
     }
 }
@@ -224,9 +259,13 @@ mod tests {
     fn written_trace_reads_back_the_same() {
         let json = trace(
             r#"{"start_ms":0,"duration_ms":20,"loss":1.0},
-               {"start_ms":40,"duration_ms":60,"delay_ms":12.5,"jitter_ms":3}"#,
+               {"start_ms":40,"duration_ms":60,"delay_ms":12.5,"jitter_ms":3},
+               {"start_ms":100,"duration_ms":20,"loss":1,"tcp_stalled":true},
+               {"start_ms":120,"duration_ms":20,"new_source":"address"}"#,
         );
         let parsed = Trace::parse(&json).unwrap();
+        assert!(parsed.periods[2].tcp_stalled);
+        assert_eq!(parsed.periods[3].new_source, Some(NewSource::Address));
         assert_eq!(parsed.periods[1].delay_ms, 12.5);
         assert!(parsed.keep_order);
         assert_eq!(Trace::parse(&parsed.to_json()).unwrap(), parsed);
@@ -257,6 +296,18 @@ mod tests {
                 "reorder_max_ms",
             ),
             (r#"{"start_ms":0,"duration_ms":20,"los":0.1}"#, "los"),
+            (
+                r#"{"start_ms":0,"duration_ms":20,"loss":0.5,"before_start":true}"#,
+                "loss 1",
+            ),
+            (
+                r#"{"start_ms":20,"duration_ms":20,"loss":1,"before_start":true}"#,
+                "start_ms 0",
+            ),
+            (
+                r#"{"start_ms":0,"duration_ms":20,"new_source":"planet"}"#,
+                "planet",
+            ),
         ];
         for (periods, expected) in cases {
             let message = error(&trace(periods));
