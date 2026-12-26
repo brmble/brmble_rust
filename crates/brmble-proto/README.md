@@ -24,7 +24,7 @@ All calls take the same clock, a `Duration` since any start. What the caller mus
 - **Lost connection:** first pass on all bytes that were received. The last message can be a kick, after which there must be no reconnect.
 - **UDP:** pass on only datagrams from the address and port of the server. Send from the IP address that TCP uses, because the server looks for the sender among the users with that address.
 - **Mute:** drop our own voice that still waits somewhere, also a `TunnelVoice` that is not written yet. The session only stops what comes after `set_self_mute` and `set_self_deaf`.
-- **Speech:** when the push-to-talk key goes up, send one more packet with `last = true`. The packet needs real audio; Mumble ignores an empty one. Listen to `Event::BandwidthLimit` and use `AudioFormat::within`.
+- **Speech:** when the push-to-talk key goes up, send one more packet with `last = true`. The packet needs real audio; Mumble ignores an empty one. Listen to `Event::BandwidthLimit` and use `AudioFormat::quickest_within`; `within` is Mumble's own rule.
 
 ## Connection checklist
 
