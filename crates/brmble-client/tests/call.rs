@@ -16,6 +16,8 @@ use brmble_client::call::*;
 use brmble_client::*;
 use brmble_device::Backend;
 use brmble_device::fake::Spec;
+use brmble_device::{Periods, Stats, Status};
+use brmble_engine::codec::EncoderConfig;
 use brmble_testkit::fake_server::{FakeServer, Seen};
 use brmble_testkit::path::{Person, Stage, compare, line_up};
 use brmble_testkit::relay::Relay;
@@ -287,4 +289,84 @@ fn a_call_can_be_without_devices() {
     let report = started.call.report();
     assert_eq!((report.microphone, report.loudspeaker), (None, None));
     assert_eq!(report.sending.counters.packets, 0);
+}
+
+/// The hardest work for the playout thread: ten people talk, and all lose the same packets. The sound
+/// has to be ready within 5 ms after the thread was woken.
+///
+/// `cargo test --release -p brmble-client --test call ten_people -- --ignored --nocapture`
+#[test]
+#[ignore = "takes a minute and needs a computer with nothing else to do"]
+fn ten_people_who_lose_the_same_packets() {
+    let (fake, server) = start();
+    let relay = Relay::start(server.address).unwrap();
+    let behind = Server {
+        address: relay.address(),
+        ..server.clone()
+    };
+    let packets = sound::encode(EncoderConfig::new(72_000), &sound::speech(20.0), 480);
+    let mut talkers: Vec<_> = (0..10)
+        .map(|n| Client::start(config(&server, &format!("talker {n}"))).unwrap())
+        .collect();
+    for talker in &talkers {
+        talker.client.connect();
+    }
+    let ready = |client: &Client| client.snapshot().voice_blocked.is_none();
+    wait_until("everybody", || talkers.iter().all(|t| ready(&t.client)));
+
+    // The loudspeaker of the owner with 7 ms, and the shortest period that Windows offers.
+    for period in [336, 144] {
+        let stage = Stage::new().unwrap();
+        let speaker = Spec {
+            periods: Periods {
+                default: 480,
+                step: 48,
+                shortest: period,
+                longest: 480,
+            },
+            ..Spec::default()
+        };
+        let mut calls = call_config(Transmit::PushToTalk);
+        calls.playout.talkers = 16;
+        let anna = stage.enter(config(&behind, "anna"), calls, Spec::default(), speaker);
+        let anna = anna.unwrap();
+        wait_until("voice", || {
+            ready(anna.call.client())
+                && anna.call.client().snapshot().statistics.route == Route::Udp
+        });
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let start = Instant::now();
+                let base = fake.seen().len() as u64;
+                for n in 0u32.. {
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        return;
+                    }
+                    for (index, talker) in talkers.iter_mut().enumerate() {
+                        let packet = &packets[(n as usize + index * 191) % packets.len()];
+                        let sequence = base + u64::from(n);
+                        let _ = talker.voice_sender.send(sequence, packet, false);
+                    }
+                    thread::sleep((ms(10) * (n + 1)).saturating_sub(start.elapsed()));
+                }
+            });
+            // One packet of everybody is gone, or two, or five.
+            for round in 0..60 {
+                thread::sleep(ms(400 - 10 * (round % 7)));
+                relay.block_udp(true);
+                thread::sleep(ms([10, 20, 50][round as usize % 3]));
+                relay.block_udp(false);
+            }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let report = anna.call.report();
+        let (status, stats): (Status, Stats) = report.loudspeaker.unwrap();
+        println!("{status:?}\n{stats:?}");
+        println!("round {}", report.receiving.round);
+        println!("{:?}", report.receiving.counters);
+        assert_eq!((stats.underruns, stats.late), (0, 0));
+        assert!(report.receiving.counters.deep > 100 * 480);
+        assert!(report.receiving.round.most < ms(5));
+    }
 }
