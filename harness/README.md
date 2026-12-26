@@ -126,7 +126,7 @@ False alarms on calibration speech: none in 3.1 hours. Before the change the det
 
 The two alarms in the earlier calibration recordings of Mumble were real: Mumble amplifies the first word after a pause about four times and reaches full scale for three samples, in both variants at the same word. The input is at 24% of full scale there.
 
-The injected clipping used to cut 0.1% of the samples of this material, against 2.1% in the first trial. It now follows the level of the speech and cuts 2%. ViSQOL then drops by 0.47 to 0.74 and PLCMOS by 0.61 to 0.69, so the earlier failure of that gate came from the injector.
+The injected clipping used to cut 0.1% of the samples of this material, against 2.1% in the first trial. It now follows the level of the speech and cuts 2%. ViSQOL then drops by 0.47 to 0.74 and PLCMOS by 0.61 to 0.69, so the earlier failure of that gate came from the injector. The owner knew this when he confirmed that only the detector decides.
 
 ### Mumble against Mumble
 
