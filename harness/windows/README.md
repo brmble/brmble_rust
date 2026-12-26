@@ -1,13 +1,97 @@
 # Official Mumble on Windows, unattended
 
-Measures the delay, dropouts and level of two official Mumble 1.5.939 clients on one Windows PC, through virtual
-audio devices. Nobody has to speak or listen, and nothing is audible. Part of milestone 1 in
-[docs/PLAN.md](../../docs/PLAN.md).
+Measures two official Mumble 1.5.939 clients on one Windows PC. Nobody has to speak or listen. Part of milestone 1
+in [docs/PLAN.md](../../docs/PLAN.md). There are two routes:
 
-**Status, 2026-12-26: prepared, not measured.** There are no Windows numbers yet. No audio device of the PC was
-opened.
+| Route | Measures | Needs | Status, 2026-12-26 |
+|---|---|---|---|
+| `m1win.measure`, virtual cable | Delay, dropouts, level, quality | Two playback devices enabled by the owner | Prepared, not measured |
+| `m1win.injected`, plugin | **Delay only** | Any microphone and playback device, and our plugin | Measured, see below |
 
-## The route
+## Results of the plugin route, 2026-12-26
+
+| Variant | Runs | Without output | Median | sd | Min - max | p95 of the runs |
+|---|---|---|---|---|---|---|
+| `tuned` | 20 | 0 | 74.9 ms | 3.2 | 71.7 - 81.2 | 80.7 |
+| `tuned-72k` | 20 | 0 | 70.6 ms | 3.0 | 67.7 - 77.1 | 76.7 |
+| `tuned-ns-on` | 14 | 0 | 76.9 ms | 3.3 | 72.7 - 80.9 | 80.8 |
+| `default` | 15 | 0 | 134.7 ms | 3.2 | 130.6 - 139.7 | 139.7 |
+
+Every number is the measured delay (packet of the microphone to loopback) **plus 10.0 ms** of Mumble's own
+processing, which was measured separately. So it is a sum of two measurements, not one end-to-end measurement.
+
+- One PC, one afternoon, one microphone (USB) and one playback device (USB), shared mode, engine period 10 ms, own
+  server on the same PC. 9 or 10 bursts per run, all clear. The PC was 17-26% busy.
+- **The runs are not independent.** The delay depends on the phase between the clocks of the two devices, and that
+  phase carries over from run to run. The relay without Mumble also moved, between 16.2 and 22.2 ms. This is an
+  explanation that fits the numbers, not something we tested. Do not read the sd as the spread between sessions.
+- Neighbouring runs hardly differ in phase, so compare variants there: `tuned` is 4.0 ms (24 pairs, 3.0 to 5.0) ms slower than
+  `tuned-72k`.
+- Within a run the delay stays the same, except in 3 of 69 runs, where it jumped by about 10 ms, one packet.
+- Known errors, not corrected: the loopback time stamps are 2.3 ms later than the clock of the playback device, and
+  time stamps that Windows shifts can move a run by about 0.6 ms.
+- The series stopped after 69 of 80 planned runs because time was up. One attempt was invalid: its time stamps were
+  over the fixed limit of 1 ms. An earlier series ended without a valid run, because the PC was more than 80% busy.
+
+## The plugin route
+
+```
+real microphone --> talker [ own processing | our plugin | encoder ] --> local server --> listener --> [sink]
+       |                                          |                                                      |
+       +--> packet times (no sound)               +--> frame times            recorded by loopback <------+
+```
+
+This route is for a PC where the harness cannot play into a recording device.
+
+- The plugin in `plugin/` uses only Mumble's official plugin interface. The released client is not changed. The
+  plugin replaces every frame of the microphone by quiet noise bursts (0.4 s every 2 s, -70 dBFS), right before the
+  encoder, and logs the time.
+- Mumble takes every waiting packet of the microphone at each event of the audio engine, and makes one frame of it
+  (`WASAPI.cpp:614-668`, `AudioInput.cpp:568`). So each frame belongs to exactly one packet, and the time stamp
+  of that packet says when the sound would have been recorded.
+- The reported delay runs from that time stamp to the time stamp of the loopback recording.
+- Mumble's own processing comes before the plugin, so its delay is **not** in that number. It is measured on
+  `speexdsp.dll` of the released client, with Mumble's settings: 10.0 ms, with and without noise suppression.
+  **Add it to the reported delay.**
+- `calibrate` proves the route without Mumble. A relay does what the plugin does, but knows which packet it really
+  had. Limits, fixed before the first measurement: no frame with a wrong packet, a known step of 37 ms measured
+  within 0.5 ms, and a loopback that is steady within 1 ms.
+
+What this route does not tell:
+
+- Quality, dropouts and level: the encoder gets noise bursts, not speech.
+- The delay inside the microphone and the playback device themselves, before and after the audio engine.
+- What the sound processing does to real speech.
+
+Rules, because it uses the devices of the owner:
+
+- It needs the agreement of the owner (`--owner-agreed`) and only starts when nobody touched the PC for 10 minutes
+  and no other program uses audio, except a mixer named in `away.py`.
+- It stops at once at keyboard or mouse input, a new audio session, or a changed default or list of devices.
+- **Assume that everything played on `injected_sink` can be heard.** The bursts are very quiet, not silent.
+- No sound of the microphone is kept, and none reaches the server: the plugin overwrites it.
+- The time limits are absolute, so they also count while the PC sleeps.
+- `--quiet-file` names a file that exists while we measure, so that other agents can wait with builds.
+
+```bash
+cd plugin && cargo build --release      # then copy m1win_plugin.dll to <plugin-root>/plugins/, see local.example.toml
+uv run python -m m1win.injected check                       # silent, opens no audio device
+uv run python -m m1win.injected calibrate --owner-agreed    # about 1 minute
+uv run python -m m1win.injected run --owner-agreed --runs 20 --minutes 50
+```
+
+A playback device must have loopback time stamps that agree with its own clock. The virtual input of a software
+mixer was 146 ms off in our test and is useless as `injected_sink`; a USB converter was 2.3 ms off.
+
+### Side effects of running Mumble
+
+- Mumble asks Windows for raw keyboard and mouse input, also with all shortcuts off (`GlobalShortcut_win.cpp`). It
+  only looks for its own shortcuts, and we set none.
+- On connecting, Mumble can add a shortcut to the recent items of Windows (`TaskList.cpp`), without the password.
+  The harness removes only new shortcuts that name our own test users, and counts what else changed. A jump list
+  entry can stay behind.
+
+## The virtual cable route
 
 ```
 harness plays speech --> [feed ~~cable~~ mic] --> talker --> local server --> listener --> [sink]
@@ -49,7 +133,8 @@ Exclusive mode could make Mumble faster than what we measure here. The frozen re
 
 During a run:
 
-- Nothing is audible and no window appears. The clients run on a hidden desktop.
+- With silent virtual devices nothing is audible. Still, assume that everything played to `sink` can be heard.
+- No window appears. The clients run on a hidden desktop.
 - The microphone icon in the taskbar will probably show that a program uses a microphone. It is the virtual one.
 - Do not plug in, unplug or change audio devices, do not start Mumble or open a `mumble://` link, and do not run
   heavy programs. Above 50% load of the PC a run is invalid. That includes **builds and tests of other agents**: on
@@ -104,8 +189,10 @@ Always do `calibrate` and a short `run --runs 1` first.
 3. Recorded per run: delay per chirp, dropouts, gain, engine periods, buffer sizes as logged by Mumble, CPU load,
    gaps and clock error of the recording, and UDP packets at the server.
 4. A run is invalid only for a cause outside the client: a gap in the recording, a clock error, an interrupted
-   test speech, a busy PC, voice over TCP, a server that is not ours, or a client that did not start. At most 3 repeats per variant and 10%
-   per session, then the session stops with exit code 2.
+   test speech, a busy PC, voice over TCP, a server that is not ours, or a client that did not start. At most 3
+   repeats per variant and 10% per session, then the session stops with exit code 2.
+5. A client that fails while we record, or a run in which nothing arrives, is a result of that client. It counts and
+   stays visible as a run without output.
 
 ### Calibration
 
@@ -142,7 +229,8 @@ so `compare_runs.py` never mixes them with others.
 
 - The clients are in a Windows job that ends with the harness, also when it is killed.
 - The server container ends when the harness no longer holds its input open. It also has its own time limit.
-- Only a folder with throw-away profiles can stay behind after a kill. `clean` removes it.
+- Only a folder with throw-away profiles can stay behind after a kill. `clean` removes it. It only touches folders
+  with the mark file of this harness, in its own folder in `%TEMP%`.
 
 `tests/` checks this with real containers and a harmless process: a hard kill, Ctrl+C and the time limit. The
 tests use no audio.
