@@ -234,6 +234,32 @@ Runs the official client, a server and `brmble-peer` in containers. Both sides s
 
 `FakeServer` is a small Mumble server on localhost, and `Relay` a router that can change ports, cut connections and block UDP. The tests of `brmble-client` use both.
 
+### A call while the network changes: N10 and N12
+
+`tests/common/call.rs` in `brmble-client` holds a call of three people. Anna talks and Carl is muted with an open microphone, both behind a proxy with the same trace. Ben talks and has a good network. The same calls run against `FakeServer` in CI, and against the pinned Mumble server with the other tests that need Docker:
+
+```bash
+cargo test -p brmble-client --test fake_server -- n1 --nocapture
+cargo test -p brmble-client --test real_server -- --ignored n1 --nocapture
+```
+
+A call passes if every gap in the speech has one of the expected causes, the client told the program about it, nothing comes twice, voice ends on the expected way after at most one reconnect, and nobody ever hears Carl or sees him unmuted.
+
+Measured 2026-12-26 on Windows 11, on localhost. The gap is speech that never arrived. It is the range over the three ways (Anna to Ben, Ben to Anna, Ben to Carl) in five calls, three with `FakeServer` and two with Mumble 1.5.939; four for the call without a pause. The two servers differed by less than 0.1 s, except in the last case: 4.0-4.1 s with Mumble, 4.0-5.9 s with `FakeServer`.
+
+| Case | Gap | UDP is back | Reconnects |
+|---|---|---|---|
+| N10, UDP blocked from the first packet | None | Never, all voice through TCP | 0 |
+| N10, blocked for 10 s, same port | 3.8-3.9 s | 2-3 s after the block | 0 |
+| N10, blocked for 42 s, same port | 3.8-3.9 s | 0-1 s after the block | 1, during the block and in a pause |
+| N12, new port, a pause in the call | 3.8-3.9 s | 34 s after the change | 1, in the pause |
+| N12, new port, nobody ever pauses | 3.8-3.9 s, and 0.00-0.04 s for the reconnect | 94 s after the change | 1 |
+| N12, outage of 2 s, then a new address | 4.0-5.9 s | At once after the reconnect | 1 |
+
+- The gap of 3.8-3.9 s is the time in which three pings go unanswered. Until then nobody can know that UDP is dead.
+- With a new address TCP is dead as well. The client notices when it sends something over TCP: a ping, every 5 s, or the first voice after UDP counts as dead. Then it waits 2 s, as after every lost connection. So the length depends on when the ping comes, up to about 6 s [inferred].
+- The real server runs in Docker, which hides the address of the clients behind its own. A new address is therefore only a new port and a new TCP connection for it. Only `FakeServer` sees `127.0.0.2`.
+
 ## The simulator: an hour of a call in seconds
 
 `brmble_testkit::sim` plays speech through a trace to a receiver, on a virtual clock. It uses the same traces and the same network code as the proxy. The same input always gives the same output, to the sample.

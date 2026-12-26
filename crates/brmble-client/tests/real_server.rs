@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use brmble_client::*;
 use brmble_testkit::relay::Relay;
+use common::call::{self, Case};
 use common::*;
 
 const IMAGE: &str = "mumblevoip/mumble-server:v1.5.939";
@@ -174,6 +175,54 @@ fn reconnects_after_the_network_was_gone() {
 #[ignore = "needs Docker"]
 fn survives_a_new_port() {
     survives_a_new_udp_port(&Container::start().server);
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn n10_udp_blocked_from_the_first_packet() {
+    call::hold(
+        &Container::start().server,
+        &Case::blocked_from_the_first_packet(),
+    );
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn n10_udp_blocked_for_ten_seconds() {
+    call::hold(&Container::start().server, &Case::blocked_for_ten_seconds());
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn n10_udp_blocked_past_the_reconnect() {
+    call::hold(
+        &Container::start().server,
+        &Case::blocked_past_the_reconnect(),
+    );
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn n12_new_port() {
+    call::hold(&Container::start().server, &Case::new_port());
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn n12_new_port_without_a_pause() {
+    call::hold(
+        &Container::start().server,
+        &Case::new_port_without_a_pause(),
+    );
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn n12_new_address_after_an_outage() {
+    call::hold(
+        &Container::start().server,
+        &Case::new_address_after_an_outage(),
+    );
 }
 
 #[test]
