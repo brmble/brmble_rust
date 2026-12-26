@@ -164,6 +164,15 @@ fn voice_goes_both_ways_without_udp() {
     voice_both_ways(&server, Route::Tunnel, ["anna", "ben"]);
 }
 
+/// Whole calls, with the engine and imagined devices. The limit of the server includes what goes
+/// around the sound: 28.8 kb/s with packets of 10 ms.
+#[test]
+#[ignore = "needs Docker"]
+fn two_people_hear_each_other() {
+    let bitrate = hear_each_other(&Container::start().server);
+    assert_eq!(bitrate, BANDWIDTH - 28_800);
+}
+
 #[test]
 #[ignore = "needs Docker"]
 fn reconnects_after_the_network_was_gone() {

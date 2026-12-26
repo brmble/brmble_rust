@@ -38,15 +38,19 @@ start_official second mouth ear
 sleep 8
 record bus.monitor 2 official.wav
 recording=$!
+record speaker.monitor 1 official-there.wav
+recordings="$recording $!"
 sleep 1
 paplay --device=voice --latency-msec=50 speech.wav
 sleep 1.5
-kill -INT "$recording"
-wait "$recording" || true
+kill -INT $recordings
+wait $recordings || true
 
 {
   echo "brmble to the official client"
   brmble-compare speech.wav there.wav --align --skip 2
+  echo "official client to official client"
+  brmble-compare speech.wav official-there.wav --align --skip 2
   echo "brmble to the official client and back"
   brmble-compare speech.wav back.wav --begins "$begins" --skip 2
   echo "official client to official client and back"

@@ -5,8 +5,6 @@
 //! strict ones, with a clock of its own.
 
 mod common;
-#[path = "../../brmble-engine/tests/common/mod.rs"]
-mod sound;
 
 use std::sync::Arc;
 use std::thread;
@@ -19,13 +17,9 @@ use brmble_device::fake::Spec;
 use brmble_device::{Periods, Stats, Status};
 use brmble_engine::codec::EncoderConfig;
 use brmble_testkit::fake_server::{FakeServer, Seen};
-use brmble_testkit::path::{Person, Stage, compare, line_up};
+use brmble_testkit::path::{Stage, compare, line_up};
 use brmble_testkit::relay::Relay;
-use common::{SOON, Server, config};
-
-fn ms(count: u64) -> Duration {
-    Duration::from_millis(count)
-}
+use common::*;
 
 fn start() -> (FakeServer, Server) {
     let fake = FakeServer::start("secret").unwrap();
@@ -34,47 +28,6 @@ fn start() -> (FakeServer, Server) {
         password: "secret".into(),
     };
     (fake, server)
-}
-
-fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
-    let deadline = Instant::now() + SOON;
-    while !ready() {
-        assert!(Instant::now() < deadline, "{what}");
-        thread::sleep(ms(2));
-    }
-}
-
-fn call_config(transmit: Transmit) -> CallConfig {
-    let mut config = CallConfig::default();
-    config.capture.transmit = transmit;
-    config.playout.talkers = 8;
-    config
-}
-
-fn enter(stage: &Stage, server: &Server, name: &str, transmit: Transmit) -> Person {
-    let (microphone, speaker) = (Spec::default(), Spec::default());
-    let person = stage.enter(
-        config(server, name),
-        call_config(transmit),
-        microphone,
-        speaker,
-    );
-    let person = person.unwrap();
-    wait_until("voice over UDP", || {
-        let now = person.call.client().snapshot();
-        now.voice_blocked.is_none() && now.statistics.route == Route::Udp
-    });
-    person
-}
-
-/// Until each hears the other. The first packets after a login can get lost in the server.
-fn warm_up(a: &Person, b: &Person) {
-    for person in [a, b] {
-        person.say(sound::speech(5.0), true);
-    }
-    wait_until("both are heard", || {
-        !a.call.talking().is_empty() && !b.call.talking().is_empty()
-    });
 }
 
 /// Voice that the server got, with the end of each utterance.
@@ -100,32 +53,7 @@ fn is_silent(fake: &FakeServer) {
 #[test]
 fn two_people_hear_each_other() {
     let (_fake, server) = start();
-    let stage = Stage::new().unwrap();
-    let anna = enter(&stage, &server, "anna", Transmit::Continuous);
-    let ben = enter(&stage, &server, "ben", Transmit::Continuous);
-    warm_up(&anna, &ben);
-    assert!(!anna.call.is_muted() && anna.call.meter().sending);
-
-    let said = sound::speech(4.0);
-    let other: Vec<f32> = said.iter().rev().copied().collect();
-    let starts = [anna.say(said.clone(), false), ben.say(other.clone(), false)];
-    thread::sleep(ms(4300));
-    for (sound, start, listener) in [(said, starts[0], &ben), (other, starts[1], &anna)] {
-        let heard = line_up(&listener.heard(), start, sound.len() + 9600);
-        let found = compare(&sound, &heard, 9600, 9600);
-        let alike: Vec<_> = found.iter().filter(|piece| piece.likeness > 0.7).collect();
-        assert!(alike.len() * 10 >= found.len() * 8, "{found:?}");
-        let mut delays: Vec<usize> = alike.iter().map(|piece| piece.delay / 48).collect();
-        delays.sort();
-        let usual = delays[delays.len() / 2];
-        assert!((15..120).contains(&usual), "{delays:?}");
-    }
-
-    let report = anna.call.report();
-    assert!(report.sending.counters.packets > 400, "{report:?}");
-    assert!(report.receiving.buffered.count > 100, "{report:?}");
-    assert!(report.sending.queued.p50 < ms(5), "{report:?}");
-    assert_eq!(report.sending.format.bitrate, 72_000);
+    assert_eq!(hear_each_other(&server), 72_000);
 }
 
 #[test]
@@ -219,7 +147,7 @@ fn a_call_goes_on_after_the_connection_was_lost() {
     };
     let anna = enter(&stage, &behind, "anna", Transmit::Continuous);
     let ben = enter(&stage, &server, "ben", Transmit::Continuous);
-    warm_up(&anna, &ben);
+    until_both_are_heard(&anna, &ben);
     relay.cut();
     wait_until("closed", || anna.call.is_muted());
     wait_until("anna is gone", || ben.call.talking().is_empty());
@@ -235,7 +163,7 @@ fn a_microphone_that_disappears_ends_the_utterance() {
     let stage = Stage::new().unwrap();
     let anna = enter(&stage, &server, "anna", Transmit::Continuous);
     let ben = enter(&stage, &server, "ben", Transmit::Continuous);
-    warm_up(&anna, &ben);
+    until_both_are_heard(&anna, &ben);
     stage.fake.unplug(&anna.microphone);
     stage.fake.unplug(&ben.speaker);
     // Shown although ben has no loudspeaker any more.
@@ -369,4 +297,91 @@ fn ten_people_who_lose_the_same_packets() {
         assert!(report.receiving.counters.deep > 100 * 480);
         assert!(report.receiving.round.most < ms(5));
     }
+}
+
+/// The same as `an_hour_of_talking_is_heard_completely` in `src/call/whole.rs`, but in real time, with
+/// all threads and real sockets. `BRMBLE_TEST_MINUTES` makes it shorter.
+///
+/// `cargo test --release -p brmble-client --test call an_hour -- --ignored --nocapture`
+#[test]
+#[ignore = "takes an hour"]
+fn an_hour_in_real_time() {
+    const PART: Duration = Duration::from_secs(20);
+    const LENGTH: usize = 20 * 48_000;
+    let minutes = std::env::var("BRMBLE_TEST_MINUTES").map_or(60, |text| text.parse().unwrap());
+    let (_fake, server) = start();
+    let stage = Stage::new().unwrap();
+    let with_clock = |ppm| Spec {
+        ppm,
+        ..Spec::default()
+    };
+    let talks = call_config(Transmit::Continuous);
+    let anna = stage.enter(
+        config(&server, "anna"),
+        talks.clone(),
+        with_clock(40.0),
+        with_clock(0.0),
+    );
+    let ben = stage.enter(
+        config(&server, "ben"),
+        talks,
+        with_clock(0.0),
+        with_clock(-60.0),
+    );
+    let (anna, ben) = (anna.unwrap(), ben.unwrap());
+    let voice = sound::speech(20.0);
+    let start = anna.say(voice.clone(), true);
+    thread::sleep(ms(5000));
+    ben.heard();
+    let (mut pieces, mut delays) = (0, Vec::new());
+    let mut before = [None, None];
+    for part in 0..minutes * 3 {
+        // One thread looks while the others work, so this does not hold them up.
+        thread::sleep(PART);
+        let heard = ben.heard();
+        let from = heard[0].start + ms(200);
+        let first = ((from - start).as_secs_f64() * 48_000.0).round() as usize;
+        let from = start + Duration::from_secs_f64(first as f64 / 48_000.0);
+        let length = LENGTH - 48_000;
+        let said: Vec<f32> = (0..length).map(|n| voice[(first + n) % LENGTH]).collect();
+        let found = compare(&said, &line_up(&heard, from, length + 9600), 9600, 9600);
+        pieces += found.len();
+        for piece in &found {
+            match piece.likeness > 0.8 {
+                true => delays.push(piece.delay as f64 / 48.0),
+                false => println!("{part}: {piece:?}"),
+            }
+        }
+        let now = [anna.call.report().microphone, ben.call.report().loudspeaker];
+        let now = now.map(|device| device.map(|(_, stats)| stats));
+        if now.iter().flatten().any(|stats| !stats.is_clean()) && now != before {
+            println!("{part}: {now:?}");
+            before = now;
+        }
+    }
+    delays.sort_by(f64::total_cmp);
+    let at = |share: f64| delays[((delays.len() - 1) as f64 * share) as usize];
+    println!(
+        "{} of {pieces} pieces of 200 ms are there. Microphone to loudspeaker p5 {:.1}, p50 {:.1}, \
+         p95 {:.1}, most {:.1} ms",
+        delays.len(),
+        at(0.05),
+        at(0.5),
+        at(0.95),
+        at(1.0)
+    );
+    let (sent, played) = (anna.call.report().sending, ben.call.report().receiving);
+    println!(
+        "microphone {}\nwaited     {}\nqueued     {}",
+        sent.microphone, sent.waited, sent.queued
+    );
+    println!(
+        "buffered   {}\nspeaker    {}",
+        played.buffered, played.loudspeaker
+    );
+    println!(
+        "round      {}\n{:?}\n{:?}",
+        played.round, sent.counters, played.counters
+    );
+    assert_eq!(delays.len(), pieces);
 }
