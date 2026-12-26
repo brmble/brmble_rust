@@ -135,7 +135,8 @@ def run(recordings=(), offline_seeds=4, rig_repeats=3, hours=0.5, workers=None):
     table = tabulate(results)
     heard = calibrate.false_alarms(lim["detectors"], hours, workers, first_seed=MATERIAL_SEED + 1000)
     drops = run_all(_metric_drop, [(s,) for s in range(max(4, offline_seeds // 2))], workers, "perceptual scores")
-    gates = [*_fault_gates(table), *_false_alarm_gates(heard, lim), *_metric_gates(drops)]
+    folder = recordings[0][0].parents[1] if recordings else None
+    gates = [*_fault_gates(table, folder), *_false_alarm_gates(heard, lim), *_metric_gates(drops)]
     return {
         "status": "pass" if all(g["pass"] for g in gates) else "fail",
         "seconds": round(time.time() - start, 1),
@@ -150,7 +151,7 @@ def run(recordings=(), offline_seeds=4, rig_repeats=3, hours=0.5, workers=None):
     }
 
 
-def _fault_gates(table):
+def _fault_gates(table, folder=None):
     gates = []
     for (where, name), t in table.items():
         if name in trials.INFORMATION:
@@ -170,14 +171,16 @@ def _fault_gates(table):
                 "limit": round(1 - MIN_FOUND, 2) if control else MIN_FOUND,
                 "trials": t["trials"],
                 "evidence": t["misses"],
-                "repro": [repro(where, name, m["key"]) for m in t["misses"][:2] if name in faults.FAULTS],
+                "repro": [repro(where, name, m["key"], folder) for m in t["misses"][:2] if name in faults.FAULTS],
             }
         )
     return gates
 
 
-def repro(where, name, key):
-    return f"uv run harness trial {where} {name} {' '.join(map(str, key))}"
+def repro(where, name, key, folder=None):
+    """The command that repeats one case."""
+    command = f"uv run harness trial {where} {name} {' '.join(map(str, key))}"
+    return f"{command} --recordings {folder.as_posix()}" if where == "rig" and folder else command
 
 
 def _false_alarm_gates(heard, lim):

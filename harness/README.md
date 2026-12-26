@@ -19,7 +19,7 @@ uv run harness selftest               # records four fresh runs of official Mumb
 | 1 | A gate failed. `report.md` names it, with a command that repeats one failing case and keeps its audio |
 | 2 | The harness is broken or its input is invalid. There is no verdict about the audio |
 
-Every command writes `report.json` and a short `report.md` to a new folder under `out/`.
+`selftest` and `report` write `report.json` and a short `report.md` to a new folder under `out/`.
 
 | Command | Purpose |
 |---|---|
