@@ -129,6 +129,22 @@ never nothing. On the imagined computer the count was right to within the error 
 Windows takes a whole round or what is there is *inferred*. It fits all rounds that were recorded, but none of those had
 a shortage.
 
+**What the lower delay costs.** Less sound waits, so a stall of the audio thread is noticed a little earlier. On the
+imagined computer, with wake-ups that are normally up to 0.4 ms late, these parts of the stalls caused silence, with a
+round in the ring and without:
+
+| Length of the stall | Period 3 ms | Period 7 ms | Period 10 ms |
+|---|---|---|---|
+| 0-4 ms | 0%, 0% | 0%, 0% | 0%, 0% |
+| 4-6 ms | 5%, 9% | 0%, 0% | 0%, 0% |
+| 6-8 ms | 100%, 100% | 56%, 59% | 0%, 0% |
+| 8-12 ms | 100%, 100% | 100%, 100% | 52%, 56% |
+| 12-28 ms | 100%, 100% | 100%, 100% | 100%, 100% |
+
+The timer has a price on a computer that wakes every thread late. If each wake-up is up to 2 ms late or more, three of
+them can use the 5 ms that were left on a device with 10 ms. Then one round is missing, once for each stream, because
+the timer is not used after that.
+
 A new stream or another device starts at the lowest delay again.
 
 ## Rules of the audio threads
@@ -186,7 +202,7 @@ know when the next step comes, so the error is never smaller than 1 ms over the 
 There is no result in the first 8 s. The first 3 s do not count, because the position can still move then.
 
 **Nothing waits for this number.** The jitter buffer of the engine learns the drift between a sender and the
-loudspeaker from the arrival of the packets, and does not use `ClockRate` (*read*, branch `feat/m3-engine`). It is
+loudspeaker from the arrival of the packets, and does not use `ClockRate` (*read*). It is
 meant for echo cancellation, later. That should begin at 0 ppm and adapt by itself, count samples rather than trust
 single time stamps, which can be 1 ms off, and use this number only once its error is small enough.
 
