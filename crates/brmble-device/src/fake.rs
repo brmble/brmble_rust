@@ -272,9 +272,15 @@ impl Fake {
     }
 
     /// Plugs in a new device. It does not become the default by itself.
+    ///
+    /// # Panics
+    ///
+    /// If there is one with that name, also in the other direction.
     pub fn add(&self, direction: Direction, name: &str, spec: Spec) -> DeviceId {
         let id = DeviceId(format!("fake:{name}"));
         let mut inner = self.inner();
+        let is_new = inner.devices.iter().all(|device| device.info.id != id);
+        assert!(is_new, "two devices with the name {name}");
         inner.devices.push(Device {
             info: DeviceInfo {
                 id: id.clone(),
