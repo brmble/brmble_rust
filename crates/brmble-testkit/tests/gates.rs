@@ -78,6 +78,7 @@ fn play_with<'a>(
     Played {
         said: &talkers[0].speech,
         sound,
+        rate: 48e3 * (1.0 + device.drift_ppm / 1e6),
         log,
         concealed: 0,
     }
@@ -87,6 +88,8 @@ struct Played<'a> {
     /// What the first talker said.
     said: &'a [f32],
     sound: Vec<f32>,
+    /// Samples of `sound` per second, on the clock of the listener.
+    rate: f64,
     log: Log,
     /// Samples, from the counters of the engine.
     concealed: u64,
@@ -128,13 +131,14 @@ impl Played<'_> {
         let first = delays.first().ok_or("no sound at all")?.1;
         let place = |seconds: f64| (seconds * 48e3) as usize;
         let said = &self.said[place(from)..place(said_to)];
-        let heard = &self.sound[place(from + f64::from(first))..];
-        let said = said.as_chunks::<24_000>().0;
-        let heard = heard.as_chunks::<24_000>().0;
-        for (n, (said, heard)) in said.iter().zip(heard).enumerate() {
+        for (n, said) in said.as_chunks::<24_000>().0.iter().enumerate() {
+            let at = from + n as f64 / 2.0;
+            let heard = ((at + f64::from(first)) * self.rate) as usize;
+            let heard = self.sound.get(heard..heard + 24_000).unwrap_or(&[]);
             let (said, heard) = (level(said), level(heard));
-            if said > -45.0 && (heard - said).abs() > 3.0 {
-                let at = from + n as f64 / 2.0;
+            // Without sound the level is not a number.
+            let right = (heard - said).abs() <= 3.0;
+            if said > -45.0 && !right {
                 return Err(format!("at {at} s {heard} dB was heard of {said} dB"));
             }
         }

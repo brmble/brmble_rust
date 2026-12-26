@@ -112,7 +112,7 @@ Two scales of time meet in `playout/stream.rs`. The *position* of a sample comes
 - **A shorter delay** is followed when the old packets leave the window. Up to 15 ms goes by playing 0.4% faster, which also corrects clocks that drift. More than that goes by taking out whole pitch periods, in silence if possible.
 - **A stall** is not followed. Its packets come too late and are dropped, and playback goes on where it would have been.
 - **The start of speech** is never cut off, however late it comes.
-- **Numbers from the network** can wrap, repeat, or start again. One that does not fit is ignored until a second one agrees with it.
+- **Numbers from the network** can wrap, repeat, or start again. One that does not fit is ignored until a second one agrees with it. A number that was used before for other contents does not fit either: official Mumble counts from 0 again when its sound input restarts. A copy of a packet always has the same contents.
 
 | State | Until |
 |---|---|
@@ -132,7 +132,7 @@ With `wait_for_fec`, playback waits one packet longer while packets are being lo
 
 ### The budget for deep concealment
 
-The first deep frame of a gap is expensive, and one lost packet can hit everybody at once. `render` and `fill` therefore take a `Budget`: how many talkers may begin, and how many deep frames there may be in total. The others get plain concealment for that round and begin in the next one, the loudest first. Whoever already uses it goes on, which is cheap.
+The first deep frame of a gap is expensive, and one lost packet can hit everybody at once. `render` and `fill` therefore take a `Budget`: how many talkers may begin, and how many deep frames there may be in total. The others get plain concealment for that round and begin in the next one, the loudest first. Whoever already uses it goes on, which is cheap. Every deep frame is paid for, also a second one of the same talker in one round, and a new gap after a packet that came just in time counts as a start.
 
 **Use 2 starts per round for up to 10 talkers.** `Budget::fit` calculates it for other cases from the time there is and three measured costs; measure those at the start of the client. These gave 2 starts and 12 frames for 10 talkers in 5 ms: 70 µs per talker, 1400 µs for a start, 150 µs for a frame after it.
 
@@ -140,15 +140,15 @@ Time of one round for 10 talkers who all lose the same 4 packets, in µs, only t
 
 | Starts per round | p50 | p99 | p99.9 | max | Share of deep concealment |
 |---|---|---|---|---|---|
-| 0 | 210 | 281 | 344 | 358 | 0% |
-| 1 | 816 | 1085 | 1258 | 1348 | 25% |
-| 2 | 1343 | 1821 | 2048 | 2154 | 50% |
-| 3 | 1726 | 2774 | 3225 | 3622 | 70% |
-| no limit | 815 | 6006 | 6405 | 7199 | 100% |
+| 0 | 200 | 254 | 288 | 429 | 0% |
+| 1 | 777 | 1018 | 1048 | 1108 | 25% |
+| 2 | 1268 | 1686 | 1791 | 2017 | 50% |
+| 3 | 1588 | 2192 | 2300 | 2498 | 70% |
+| no limit | 740 | 5434 | 5657 | 6418 | 100% |
 
-[measured with `cargo bench -p brmble-engine --bench playout`, 30,000 rounds each, Ryzen 7 9850X3D with all processors busy, process at high priority as an audio thread would be]
+[measured with `cargo bench -p brmble-engine --bench playout`, 30,000 rounds each, Ryzen 7 9850X3D with 8 threads that only keep it busy next to the other work, process at high priority as an audio thread would be. A second run without those threads gave at most 6% less for the p99.9.]
 
-The gate is a p99.9 below 5 ms, half of a period of 10 ms. Without a limit it fails. Two starts leave a factor of 2 for slower machines. **At normal priority it is not safe on this busy PC:** with 2 starts the p99.9 was 3.7 ms in one run and 15 ms in the next, and even without deep concealment one round took 10 ms. So the playout thread needs the priority of an audio thread.
+The gate is a p99.9 below 5 ms, half of a period of 10 ms. Without a limit it fails. Two starts leave a factor of 2 for slower machines: an earlier run on a busier PC gave 2048 µs. **At normal priority it is not safe on this busy PC:** with 2 starts the p99.9 was 3.7 ms in one run and 15 ms in the next, and even without deep concealment one round took 10 ms. So the playout thread needs the priority of an audio thread.
 
 - **Waiting a round costs nearly nothing.** If deep concealment always began one frame late, PLCMOS changed by -0.01 [-0.03, 0.00] on N3-5 and +0.01 [0.00, 0.03] on N4. [measured, 196 clips each]
 - **So concealing ahead on a copy of the decoder is not built.** It would cost a first deep frame for every packet of every talker, about 5% of a core each [inferred], to save at most that 0.01. With 10 talkers in the same gap the last ones wait 4 rounds, so a short gap is over by then; they lose at most the gain in the next point.
