@@ -280,6 +280,52 @@ fn a_last_packet_that_comes_too_late_does_not_end_the_next_speech() {
 }
 
 #[test]
+fn a_talker_can_count_from_0_again_at_any_time() {
+    let packets = packets(&speech(2.0), 1);
+    // Official Mumble does so when its sound input restarts. The new numbers were used less than a
+    // second ago, so they look like copies.
+    for (before, pause) in [(50, 0), (90, 0), (50, 20)] {
+        let mut rig = Rig::small();
+        for (sequence, opus) in &packets[..before] {
+            let last = pause > 0 && *sequence == before as u64 - 1;
+            rig.insert(1, *sequence, last, opus);
+            rig.round();
+        }
+        rig.rounds(pause);
+        let old = rig.counters().from_packets;
+        for (sequence, opus) in &packets[100..200] {
+            rig.insert(1, sequence - 100, false, opus);
+            rig.round();
+        }
+        let counters = rig.counters();
+        let frames = (counters.from_packets - old) / FRAME as u64;
+        assert!(frames >= 95, "{before} {pause}: {counters:?}");
+        assert_eq!(counters.duplicates, 0);
+        // Only in the middle of speech, one number is not enough to be sure.
+        assert_eq!(counters.strays, u64::from(pause == 0));
+    }
+}
+
+#[test]
+fn speech_that_comes_twice_plays_once() {
+    let packets = packets(&speech(1.0), 1);
+    let mut rig = Rig::small();
+    for (sequence, opus) in &packets[..50] {
+        rig.insert(1, *sequence, *sequence == 49, opus);
+        rig.round();
+    }
+    // The same packets on a second path, 300 ms later and at the pace of speech.
+    for (sequence, opus) in &packets[20..50] {
+        let arrived = rig.insert(1, *sequence, *sequence == 49, opus);
+        assert_eq!(arrived, Arrived::Duplicate);
+        rig.round();
+    }
+    rig.rounds(20);
+    assert_eq!(rig.counters().from_packets, 50 * FRAME as u64);
+    assert_eq!(rig.stops(), [Stop::Terminator]);
+}
+
+#[test]
 fn a_removed_talker_fades_out_and_can_come_back() {
     let packets = packets(&speech(1.0), 1);
     let mut rig = Rig::small();

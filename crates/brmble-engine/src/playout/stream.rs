@@ -206,7 +206,15 @@ impl Stream {
 
     /// Takes a packet whose Opus data has been checked. `length` is 0 for a packet without sound.
     pub fn insert(&mut self, packet: &Received, length: i64, clock: i64) -> Arrived {
-        let start = match self.base.and_then(|base| self.place(base, packet, clock)) {
+        let place = self.base.and_then(|base| self.place(base, packet, clock));
+        let fits = |start: &i64| {
+            let span = Span {
+                start: *start,
+                length,
+            };
+            !self.store.is_reused(span, packet.opus)
+        };
+        let start = match place.filter(fits) {
             Some(start) => start,
             None => {
                 let busy = self.state != State::Idle && clock - self.heard < SECOND / 10;
@@ -226,7 +234,7 @@ impl Stream {
         if length == 0 {
             return Arrived::Stored;
         }
-        if !self.store.first_time(span) {
+        if !self.store.first_time(span, packet.opus) {
             return Arrived::Duplicate;
         }
         self.heard = clock;

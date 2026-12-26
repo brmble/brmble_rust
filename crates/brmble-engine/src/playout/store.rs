@@ -8,8 +8,9 @@ pub const MAX_RECEIVED_BYTES: usize = 1024;
 
 /// Packets that can wait: 640 ms in the shortest ones.
 const SLOTS: usize = 64;
-/// Units of 10 ms back in which a second copy of a packet is recognised.
-const MEMORY: i64 = u128::BITS as i64;
+/// Units of 10 ms that are remembered, to recognise a second copy. More than the numbers that are
+/// accepted at one time.
+const MEMORY: usize = 256;
 
 /// Where a packet belongs, in samples since the start of the numbering of its talker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,9 +30,34 @@ pub(super) struct Store {
     spans: [Span; SLOTS],
     lengths: [u16; SLOTS],
     bytes: Box<[[u8; MAX_RECEIVED_BYTES]; SLOTS]>,
-    /// The packets of the last [`MEMORY`] units that came, and the unit of the newest one.
-    seen: u128,
-    newest: i64,
+    seen: Box<[Seen; MEMORY]>,
+}
+
+/// What came for a unit of 10 ms.
+#[derive(Clone, Copy)]
+struct Seen {
+    unit: i64,
+    mark: u32,
+}
+
+const UNSEEN: Seen = Seen {
+    unit: i64::MIN,
+    mark: 0,
+};
+
+fn units(span: Span) -> impl Iterator<Item = i64> {
+    const UNIT: i64 = FRAME_SAMPLES as i64;
+    span.start.div_euclid(UNIT)..span.end().div_euclid(UNIT)
+}
+
+fn place(unit: i64) -> usize {
+    unit.rem_euclid(MEMORY as i64) as usize
+}
+
+/// A short mark of the contents of a packet (FNV-1a).
+fn mark(data: &[u8]) -> u32 {
+    let add = |mark: u32, byte: &u8| (mark ^ u32::from(*byte)).wrapping_mul(0x0100_0193);
+    data.iter().fold(0x811c_9dc5, add)
 }
 
 const FREE: Span = Span {
@@ -46,40 +72,36 @@ impl Store {
             spans: [FREE; SLOTS],
             lengths: [0; SLOTS],
             bytes: bytes.try_into().unwrap_or_else(|_| unreachable!()),
-            seen: 0,
-            newest: i64::MIN,
+            seen: Box::new([UNSEEN; MEMORY]),
         }
     }
 
     pub fn clear(&mut self) {
         self.spans = [FREE; SLOTS];
-        self.seen = 0;
-        self.newest = i64::MIN;
+        self.seen.fill(UNSEEN);
+    }
+
+    /// Whether the numbers of a packet were used before, for something else. Then the talker started
+    /// to count again, because a copy is always the same.
+    pub fn is_reused(&self, span: Span, data: &[u8]) -> bool {
+        let mark = mark(data);
+        units(span).any(|unit| {
+            let seen = self.seen[place(unit)];
+            seen.unit == unit && seen.mark != mark
+        })
     }
 
     /// Notes that a packet came. False if its audio already did, or is so old that nobody knows.
-    pub fn first_time(&mut self, span: Span) -> bool {
-        const UNIT: i64 = FRAME_SAMPLES as i64;
-        let last = (span.end() - 1).div_euclid(UNIT);
-        if self.newest == i64::MIN {
-            self.newest = last;
+    pub fn first_time(&mut self, span: Span, data: &[u8]) -> bool {
+        let mark = mark(data);
+        let mut new = false;
+        for unit in units(span) {
+            let seen = &mut self.seen[place(unit)];
+            if seen.unit < unit {
+                *seen = Seen { unit, mark };
+                new = true;
+            }
         }
-        let ahead = last - self.newest;
-        if ahead > 0 {
-            self.seen = if ahead < MEMORY {
-                self.seen << ahead
-            } else {
-                0
-            };
-            self.newest = last;
-        } else if ahead <= -MEMORY {
-            return false;
-        }
-        // A packet lasts at most 12 units.
-        let units = (1u128 << (span.length / UNIT)) - 1;
-        let bits = units << (self.newest - last);
-        let new = self.seen & bits != bits;
-        self.seen |= bits;
         new
     }
 
@@ -257,22 +279,36 @@ mod tests {
     #[test]
     fn a_second_copy_is_recognised_also_after_the_first_was_used() {
         let mut store = Store::new();
-        let mut first_time = |unit| store.first_time(span(unit));
+        let mut first_time = |unit| store.first_time(span(unit), &[1; 9]);
         assert!(first_time(100));
         assert!(!first_time(100));
         assert!(first_time(99));
         assert!(first_time(101));
         assert!(!first_time(99));
-        assert!(first_time(101 - 127));
-        assert!(!first_time(101 - 128));
+        assert!(first_time(101 - 255));
+        assert!(!first_time(101 - 256));
         assert!(first_time(5000));
         assert!(first_time(4999));
         let long = Span {
             start: 5001 * 480,
             length: 4 * 480,
         };
-        assert!(store.first_time(long));
-        assert!(!store.first_time(long));
-        assert!(!store.first_time(span(5003)));
+        assert!(store.first_time(long, &[1; 9]));
+        assert!(!store.first_time(long, &[1; 9]));
+        assert!(!store.first_time(span(5003), &[1; 9]));
+    }
+
+    #[test]
+    fn a_number_with_other_contents_was_used_again() {
+        let mut store = Store::new();
+        assert!(!store.is_reused(span(7), &[1, 2]));
+        store.first_time(span(7), &[1, 2]);
+        assert!(!store.is_reused(span(7), &[1, 2]));
+        assert!(store.is_reused(span(7), &[2, 1]));
+        assert!(store.is_reused(span(7), &[]));
+        assert!(!store.is_reused(span(8), &[2, 1]));
+        assert!(!store.is_reused(span(7 + 256), &[2, 1]));
+        store.clear();
+        assert!(!store.is_reused(span(7), &[2, 1]));
     }
 }
