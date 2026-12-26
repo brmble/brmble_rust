@@ -167,7 +167,10 @@ impl Stream {
     fn end(&mut self) {
         self.shared.state().close = true;
         self.shared.wake.call();
-        if let Some(thread) = self.thread.take() {
+        if let Some(thread) = self.thread.take()
+            // An event handler may close its own stream. Then the thread ends after the handler.
+            && thread.thread().id() != thread::current().id()
+        {
             // A panic there was already reported by the thread itself.
             let _ = thread.join();
         }
@@ -193,6 +196,7 @@ fn lock<T>(outbox: &Mutex<Outbox<T>>) -> MutexGuard<'_, Outbox<T>> {
 struct Open {
     stream: Box<dyn Running>,
     since: Time,
+    period: u32,
     /// A longer period is still possible.
     can_slow_down: bool,
 }
@@ -216,6 +220,8 @@ pub struct Driver {
     /// Another device became the default, and when.
     other: Option<(DeviceId, Time)>,
     stretch: u32,
+    /// The longest period that was too short for this device.
+    too_short: u32,
     /// Bad moments that were seen, how many since when.
     seen: u64,
     bad: u32,
@@ -283,6 +289,7 @@ impl Driver {
             failures: 0,
             other: None,
             stretch: 1,
+            too_short: 0,
             seen: 0,
             bad: 0,
             bad_since: Time::ZERO,
@@ -390,6 +397,7 @@ impl Driver {
         self.other = None;
         self.failures = 0;
         self.stretch = 1;
+        self.too_short = 0;
         self.bad = 0;
         self.reported = None;
         self.retry_at = now;
@@ -467,9 +475,10 @@ impl Driver {
         }
         self.bad += 1;
         if self.bad >= BAD_MOMENTS && open.can_slow_down {
+            self.too_short = open.period;
             self.open = None;
             self.bad = 0;
-            self.stretch *= 2;
+            self.stretch = self.stretch.saturating_mul(2);
             self.retry_at = now;
             (self.on_event)(Event::Slower {
                 stretch: self.stretch,
@@ -487,7 +496,10 @@ impl Driver {
                 self.open = Some(Open {
                     stream,
                     since: now,
-                    can_slow_down: info.period < info.default_period,
+                    period: info.period,
+                    // If asking for more did not help, another program decides about the period.
+                    can_slow_down: info.period < info.default_period
+                        && info.period > self.too_short,
                 });
                 self.device = Some(device);
                 self.reported = None;

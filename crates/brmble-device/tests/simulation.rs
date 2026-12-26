@@ -506,6 +506,21 @@ fn too_many_late_rounds_lead_to_a_longer_period() {
 }
 
 #[test]
+fn a_period_that_cannot_get_longer_is_left_alone() {
+    let fake = Fake::new(4);
+    let mut spec = Spec::default();
+    spec.periods.longest = 144;
+    let device = speaker(&fake, spec);
+    let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+    for _ in 0..200 {
+        fake.delay(&device, ms(60));
+        rig.run_for(ms(500));
+    }
+    assert_eq!(fake.opened(&device), 2);
+    assert!(fake.is_open(&device));
+}
+
+#[test]
 fn a_microphone_that_loses_sound_says_how_much() {
     let fake = Fake::new(5);
     let device = microphone(&fake, Spec::default());

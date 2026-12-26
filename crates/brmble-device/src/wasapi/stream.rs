@@ -131,6 +131,10 @@ pub(super) fn open<T: End>(
         let boost = Boost::new();
         let result =
             Client::open(&request, T::DIRECTION, &theirs, boost.is_some()).and_then(|client| {
+                if theirs.stop.load(Ordering::Acquire) {
+                    // It took so long that `open` has given up.
+                    return Ok(());
+                }
                 let end = connect(&client.info)?;
                 end.run(&client, &theirs, clock, &opened)
             });
