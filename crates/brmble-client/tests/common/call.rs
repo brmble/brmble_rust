@@ -750,7 +750,6 @@ fn check_connection(
     dead.map(|time| time + settle..until - settle)
 }
 
-/// Speech that comes in one burst is not lost, but the listener has to wait for it.
 /// Only a packet that came and did not decrypt is excused, and only one for each.
 #[test]
 fn damage_needs_a_datagram_of_its_own() {
@@ -768,6 +767,7 @@ fn damage_needs_a_datagram_of_its_own() {
     assert!(gap(2).is_damage(&[at(1005), at(1025)]));
 }
 
+/// Speech that comes in one burst is not lost, but the listener has to wait for it.
 #[test]
 fn waits_count_silence_and_lateness() {
     let start = Instant::now();
