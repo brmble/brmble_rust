@@ -1,4 +1,5 @@
 """Write a mumble_settings.json: mkcfg.py OUT SOURCE SINK [json overrides]"""
+
 import json
 import sys
 
@@ -19,10 +20,11 @@ cfg = {
         "echo_cancel_mode": "Disabled",
     },
     "audio_backend": {"pulseaudio_input": src, "pulseaudio_output": sink},
-    "updates": {"check_for_updates": False, "check_for_plugin_updates": False,
-                "auto_update_plugins": False},
+    # Mumble ignores a group or key that it does not know, without a word. These names come from
+    # src/mumble/SettingsMacros.h and SettingsKeys.h of 1.5.939; tests/test_rules.py holds the list.
+    "update": {"check_for_updates": False, "check_for_plugin_updates": False, "auto_update_plugins": False},
     "tts": {"enable_tts": False},
-    "privacy": {"send_usage_statistics": False},
+    "ui": {"send_usage_statistics": False},
 }
 for group, values in over.items():
     cfg.setdefault(group, {}).update(values)

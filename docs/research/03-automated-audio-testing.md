@@ -102,7 +102,7 @@ Recommendation: A now, B before release, C only on demand.
 
 ### 3.2 How the container rig works [ran]
 
-**The reference clients are defined by files**, in `spikes/audio-research/rig/settings/`: `default`, `tuned` (output delay 1, 10 ms packets, noise suppression off, 40 kb/s), `tuned-ns-on` and `tuned-72k`. From 64 kb/s Mumble switches to Opus low-delay mode, which removes 4 ms of look-ahead, so the high-bitrate variant is an opponent too. After the baseline these files are frozen.
+**The reference clients are defined by files**, in `harness/rig/settings/`: `default`, `tuned` (output delay 1, 10 ms packets, noise suppression off, 40 kb/s), `tuned-ns-on` and `tuned-72k`. From 64 kb/s Mumble switches to Opus low-delay mode, which removes 4 ms of look-ahead, so the high-bitrate variant is an opponent too. After the baseline these files are frozen.
 
 **Version.** The rig installs from Debian unstable without a pin and gave 1.5.857. Milestone 0 pins it, preferably on 1.5.939, the version of the server image. The two versions have identical capture, output and WASAPI code, but conceal lost packets differently (02, section A.1), so loss results from 1.5.857 may not be used as the baseline.
 
@@ -477,11 +477,10 @@ What a pass does allow us to say: *under these network conditions, with this mat
 
 ## 11. Reproducing the trials
 
-The scripts are throwaway code, kept in `spikes/audio-research/` as a starting point for milestone 0.
+The scripts are throwaway code, kept in `spikes/audio-research/`. The rig and the detectors have since moved to `harness/` and changed there; the numbers in this document come from the old scripts, which are in the git history.
 
 | File, under `spikes/audio-research/` | Purpose |
 |---|---|
-| `rig\` (`Dockerfile`, `run.sh`, `mkcfg.py`, `mkinput.py`, `analyse.py`, `run1.sh`) | Official Mumble in a container |
 | `plc\src\bin\plc.rs`, `plcbench.py`, `clean.py` | Loss strategies |
 | `faults.py` | Fault injection |
 | Not kept (`mob\`) | Android and iOS build check |

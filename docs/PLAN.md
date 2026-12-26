@@ -20,7 +20,7 @@ A Windows client that connects to the existing Mumble server and sends and recei
 | Logo | The existing Brmble logo, unchanged |
 | Licence | Apache-2.0 for this repository (2026-12-26) |
 
-Everything below is a proposal, including the choice of crates and the exact settings of tuned Mumble. Those are the files in `spikes/audio-research/rig/settings/`, and they are frozen in milestone 1.
+Everything below is a proposal, including the choice of crates and the exact settings of tuned Mumble. Those are the files in `harness/rig/settings/`, and they are frozen in milestone 1.
 
 ## Open questions for the owner
 
