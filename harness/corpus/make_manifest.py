@@ -1,10 +1,18 @@
 """Choose the speech files and write the manifests. Run once; a new selection is an owner decision.
 
 usage: uv run python corpus/make_manifest.py [PLC_CHALLENGE_ARCHIVE]
+       uv run python corpus/make_manifest.py --extend     only the second part, from the lists that exist
 
-The two splits never share a speaker. Detectors are tuned on "calibration" only and judged on
-"evaluation" only. VCTK sentences 1-24 are skipped, because every speaker reads the same text there.
-Speakers outside the manifest stay unused, so a hidden test set can be drawn from them later.
+No two splits share a speaker, except that "false_alarms" starts with the other sentences of "evaluation".
+
+calibration    detector limits are made from these speakers, and detectors are repaired with them
+evaluation     recordings of Mumble against Mumble, and part of the false-alarm count
+false_alarms   the rest of that count, so that 10 hours do not repeat a sentence: the other sentences of those
+               speakers and all of four more. A list of its own, 900 MB
+proof          one group of speakers per independent trial of the self-test. Never used for repairs
+
+VCTK sentences 1-24 are skipped, because every speaker reads the same text there. Speakers in no list stay
+unused.
 """
 
 import hashlib
@@ -18,7 +26,9 @@ import tarfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from brmble_harness.corpus import MANIFESTS, _get, fetch_zip_member
+import soundfile as sf
+
+from brmble_harness.corpus import MANIFESTS, _get, data_dir, fetch_zip_member
 
 URL = "https://datashare.ed.ac.uk/server/api/core/bitstreams/535f4286-e54c-4038-838c-a02285e32cb2/content"
 ZIP_SIZE = 11747302977
@@ -28,6 +38,8 @@ PLC_URL = (
 )
 SEED = 20261226
 SPLITS = {"calibration": (10, 60), "evaluation": (24, 120)}  # speakers, sentences per speaker
+PROOF = (64, 20)
+MORE_FALSE_ALARMS = 4  # speakers
 
 
 def zip64_fields(extra, *fields):
@@ -60,8 +72,8 @@ def directory():
     return files
 
 
-def main():
-    rng = random.Random(SEED)
+def by_speaker_and_gender():
+    """The usable files per speaker, and the speakers with enough of them per gender."""
     files = directory()
     info = fetch_zip_member(URL, "speaker-info.txt", *files["speaker-info.txt"]).decode()
     gender = {f[0]: f[2] for f in (line.split() for line in info.splitlines()[1:]) if len(f) > 2}
@@ -71,6 +83,57 @@ def main():
         if m and int(m[2]) > 24:
             by_speaker.setdefault(m[1], []).append(name)
     usable = {g: sorted(s for s in by_speaker if len(by_speaker[s]) >= 200 and gender.get(s) == g) for g in "FM"}
+    return files, by_speaker, usable
+
+
+def entries(files, names):
+    """Fetch the files, keep them in the data folder and describe them."""
+
+    def one(name):
+        path = data_dir() / "vctk" / name.split("/")[-1]
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(fetch_zip_member(URL, name, *files[name]))
+        data = path.read_bytes()
+        return {
+            "name": path.name,
+            "offset": files[name][0],
+            "size": files[name][1],
+            "samples": sf.info(io.BytesIO(data)).frames,
+            "sha256": hashlib.sha256(data).hexdigest(),
+        }
+
+    with ThreadPoolExecutor(8) as pool:
+        return list(pool.map(one, names))
+
+
+def extend():
+    """Add "proof" and "false_alarms". The first two splits keep their files; only the lengths are added."""
+    files, by_speaker, usable = by_speaker_and_gender()
+    full = {n.split("/")[-1]: n for names in by_speaker.values() for n in names}
+    manifest = json.loads((MANIFESTS / "vctk-subset.json").read_text())
+    splits = {k: entries(files, [full[e["name"]] for e in manifest["splits"][k]]) for k in SPLITS}
+    before = {e["name"]: e["sha256"] for k in SPLITS for e in manifest["splits"][k]}
+    assert before == {e["name"]: e["sha256"] for k in SPLITS for e in splits[k]}
+    speakers = {k: {e["name"].split("_")[0] for e in v} for k, v in splits.items()}
+
+    rng = random.Random(SEED + 1)
+    free = sorted({s for g in usable.values() for s in g} - set().union(*speakers.values()))
+    proof = rng.sample(free, PROOF[0])
+    chosen = [n for s in proof for n in sorted(rng.sample(sorted(by_speaker[s]), PROOF[1]))]
+    splits["proof"] = entries(files, chosen)
+    write("vctk-subset.json", manifest | {"splits": splits})
+
+    more = rng.sample([s for s in free if s not in proof], MORE_FALSE_ALARMS)
+    speakers = [*sorted(speakers["evaluation"]), *more]
+    rest = [n for s in speakers for n in sorted(by_speaker[s]) if n.split("/")[-1] not in before]
+    title = "CSTR VCTK Corpus 0.92, microphone 2, sentences for the false-alarm count"
+    write("vctk-false-alarms.json", manifest | {"title": title, "splits": {"false_alarms": entries(files, rest)}})
+
+
+def main():
+    rng = random.Random(SEED)
+    files, by_speaker, usable = by_speaker_and_gender()
     for g in "FM":
         rng.shuffle(usable[g])
     splits = {}
@@ -79,17 +142,7 @@ def main():
         for g in "FM":
             for s in [usable[g].pop() for _ in range(n_speakers // 2)]:
                 chosen += sorted(rng.sample(sorted(by_speaker[s]), n_files))
-        with ThreadPoolExecutor(8) as pool:
-            data = list(pool.map(lambda n: fetch_zip_member(URL, n, *files[n]), chosen))
-        splits[split] = [
-            {
-                "name": n.split("/")[-1],
-                "offset": files[n][0],
-                "size": files[n][1],
-                "sha256": hashlib.sha256(d).hexdigest(),
-            }
-            for n, d in zip(chosen, data, strict=True)
-        ]
+        splits[split] = entries(files, chosen)
     write(
         "vctk-subset.json",
         {
@@ -125,6 +178,7 @@ def main():
             "splits": {"calibration": rows[:16], "evaluation": rows[16:]},
         },
     )
+    extend()
 
 
 def write(name, value):
@@ -133,4 +187,4 @@ def write(name, value):
 
 
 if __name__ == "__main__":
-    main()
+    extend() if sys.argv[1:] == ["--extend"] else main()

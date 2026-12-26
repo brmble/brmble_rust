@@ -9,7 +9,7 @@ import sys
 import numpy as np
 import pytest
 
-from brmble_harness import baseline, calibrate, cli, corpus, metrics, pool, rig, selftest, stats
+from brmble_harness import baseline, calibrate, cli, corpus, material, metrics, pool, rig, selftest, stats
 from brmble_harness.config import limits
 
 
@@ -74,10 +74,39 @@ def test_limits_keep_the_fixed_values():
 
 
 def test_splits_share_no_speaker():
-    cal, ev = set(corpus.speakers("calibration")), set(corpus.speakers("evaluation"))
-    assert cal and ev and not cal & ev
+    cal, ev, proof = (set(corpus.speakers(s)) for s in ("calibration", "evaluation", "proof"))
+    assert cal and ev and proof and not (cal & ev or cal & proof or ev & proof)
+    assert not set(corpus.speakers("false_alarms")) & (cal | proof)
     a, b = ({e["name"] for e in corpus.plc_challenge()["splits"][s]} for s in ("calibration", "evaluation"))
     assert a and b and not a & b
+
+
+def test_the_proof_has_enough_speakers_with_separate_speech():
+    """59 independent trials without a miss are needed to prove 95%."""
+    who = corpus.speakers("proof")
+    assert len(who) >= 59
+    for s in who:
+        names = [e["name"] for k in (0, 1) for g in material.speaker_piece("proof", s, k) for e in g]
+        assert len(set(names)) == len(names) and {n.split("_")[0] for n in names} == {s}
+
+
+def test_false_alarm_speech_is_ten_hours_without_repetition():
+    """docs/research/03, 7.2."""
+    used = [[e for g in groups for e in g] for groups in material.pieces("false_alarms")]
+    names = [e["name"] for piece in used for e in piece]
+    assert len(set(names)) == len(names)
+    judged = sum(
+        sum(e["samples"] / 48000 + 0.3 for e in g) - 0.3 + 0.36 for p in material.pieces("false_alarms") for g in p
+    )
+    assert judged / 3600 >= 10
+
+
+def test_material_can_be_built_again_from_its_description(monkeypatch):
+    rng = np.random.default_rng(0)
+    speech = {e["name"]: rng.normal(0, 0.01, e["samples"]) for e in corpus.utterances("calibration", "p240")}
+    monkeypatch.setattr(corpus, "load_vctk", lambda e: speech[e["name"]])
+    m = material.assemble(material.speaker_piece("calibration", "p240", 0))
+    assert np.array_equal(material.rebuild(json.loads(json.dumps(m.meta()))).audio, m.audio)
 
 
 def good_run(tmp_path, **change):

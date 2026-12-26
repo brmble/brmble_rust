@@ -33,8 +33,16 @@ def data_dir():
 
 
 @functools.cache
-def vctk():
-    return json.loads((MANIFESTS / "vctk-subset.json").read_text())
+def vctk(name="vctk-subset.json"):
+    return json.loads((MANIFESTS / name).read_text())
+
+
+FALSE_ALARMS = "vctk-false-alarms.json"  # only `calibrate` needs these files
+
+
+@functools.cache
+def _splits():
+    return vctk()["splits"] | vctk(FALSE_ALARMS)["splits"]
 
 
 @functools.cache
@@ -85,8 +93,9 @@ def _fetch_vctk(entry):
     return len(data)
 
 
-def fetch_vctk():
-    files = [e for split in vctk()["splits"].values() for e in split]
+def fetch_vctk(false_alarms=False):
+    names = [*vctk()["splits"], *(["false_alarms"] if false_alarms else [])]
+    files = [e for split in names for e in _splits()[split]]
     with ThreadPoolExecutor(8) as pool:
         got = sum(pool.map(_fetch_vctk, files))
     return {"files": len(files), "downloaded_mb": round(got / 1e6, 1)}
@@ -118,15 +127,17 @@ def _sha(path):
 
 
 @functools.cache
-def verify():
+def verify(false_alarms=False):
     """Check every file against the manifests. Cached per process; takes about a second."""
-    entries = [(_vctk_path(e["name"]), e) for s in vctk()["splits"].values() for e in s]
+    names = [*vctk()["splits"], *(["false_alarms"] if false_alarms else [])]
+    entries = [(_vctk_path(e["name"]), e) for s in names for e in _splits()[s]]
     entries += [(data_dir() / "plc-challenge" / e["name"], e) for s in plc_challenge()["splits"].values() for e in s]
     with ThreadPoolExecutor(8) as pool:
         hashes = list(pool.map(lambda pe: _sha(pe[0]), entries))
     bad = [e["name"] for h, (_, e) in zip(hashes, entries, strict=True) if h != e["sha256"]]
     if bad:
-        raise CorpusError(f"{len(bad)} speech files missing or changed, first {bad[0]}. Run: harness fetch")
+        how = "harness fetch --false-alarms" if false_alarms else "harness fetch"
+        raise CorpusError(f"{len(bad)} speech files missing or changed, first {bad[0]}. Run: {how}")
     return len(entries)
 
 
@@ -137,13 +148,35 @@ def load_vctk(entry):
     return x
 
 
+def splits(name):
+    """The split "false_alarms" also takes the sentences in "evaluation": together 10 hours."""
+    return [*_splits()["evaluation"], *_splits()[name]] if name == "false_alarms" else _splits()[name]
+
+
+@functools.cache
+def _by_speaker(split):
+    out = {}
+    for e in splits(split):
+        out.setdefault(e["name"].split("_")[0], []).append(e)
+    return out
+
+
 def utterances(split, speaker=None):
-    """Entries of one split ("calibration" or "evaluation"), in manifest order."""
-    return [e for e in vctk()["splits"][split] if speaker in (None, e["name"].split("_")[0])]
+    """Entries of one split, in manifest order. See corpus/make_manifest.py for what each split is for."""
+    return _by_speaker(split)[speaker] if speaker else splits(split)
 
 
 def speakers(split):
-    return list(dict.fromkeys(e["name"].split("_")[0] for e in vctk()["splits"][split]))
+    return list(_by_speaker(split))
+
+
+@functools.cache
+def _by_name():
+    return {e["name"]: e for split in _splits().values() for e in split}
+
+
+def entry(name):
+    return _by_name()[name]
 
 
 def load_plc_challenge(entry):

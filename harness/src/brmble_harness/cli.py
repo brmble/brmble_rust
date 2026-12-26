@@ -22,9 +22,9 @@ def _stamp(name):
 def fetch(args):
     from . import corpus
 
-    print("VCTK subset:", corpus.fetch_vctk())
+    print("VCTK subset:", corpus.fetch_vctk(args.false_alarms))
     print("PLC Challenge references:", corpus.fetch_plc_challenge(args.plc_archive))
-    print("verified files:", corpus.verify())
+    print("verified files:", corpus.verify(args.false_alarms))
     return PASS
 
 
@@ -133,7 +133,7 @@ def calibrate(args):
     from . import calibrate as cal
     from . import config, corpus
 
-    corpus.verify()
+    corpus.verify(false_alarms=True)
     old = json.loads(config.PATH.read_text())
     new = old | cal.calibrate(args.recordings, args.hours, args.workers)
     print(json.dumps({k: new[k] for k in ("detectors", "calibration")}, indent=1))
@@ -158,7 +158,8 @@ def parser():
         s.add_argument("--workers", type=int, help="parallel processes; default all but two")
         return s
 
-    s = add("fetch", fetch, "download the speech material, 640 MB once")
+    s = add("fetch", fetch, "download the speech material, 800 MB once")
+    s.add_argument("--false-alarms", action="store_true", help="900 MB more, only needed for `calibrate`")
     s.add_argument("--plc-archive", help="use a downloaded blind_set_reference.tar.gz")
 
     s = add("selftest", selftest, "prove that the harness finds every fault")
