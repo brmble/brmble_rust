@@ -3,12 +3,13 @@
 
 use std::alloc::{GlobalAlloc, Layout as Memory, System};
 use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use brmble_device::{
-    Backend, CaptureIn, Connect, DeviceId, DeviceInfo, Direction, Failure, Layout, OpenRequest,
-    PlaybackOut, Playing, Role, Running, SampleFormat, Selection, StreamConfig, StreamInfo, Time,
-    Wake, capture, playback,
+    AudioThread, Backend, CaptureIn, Connect, DeviceId, DeviceInfo, Direction, Failure, Layout,
+    Life, OpenRequest, PlaybackOut, Playing, Role, Running, SampleFormat, Selection, StreamConfig,
+    StreamInfo, Time, Wake, capture, playback,
 };
 
 struct Counting;
@@ -218,7 +219,37 @@ fn playback_uses_no_memory() {
     assert!(stream.stats().missed > 0 && stream.stats().late > 0);
 }
 
-/// Without this the two tests above could pass because nothing is counted.
+/// The first moments count too: saying that the device runs, and the first sound.
+#[test]
+fn the_start_uses_no_memory() {
+    let backend = Arc::new(Bare::default());
+    *backend.rate.lock().unwrap() = 48_000;
+    for _ in 0..50 {
+        let (mut driver, _reader) = capture(backend.clone(), StreamConfig::default(), |_| ());
+        driver.step(Time::ZERO);
+        let mut half = backend.capture.lock().unwrap().take().unwrap();
+        let bytes = vec![1; 4 * 480];
+        let used = Arc::new(AtomicU64::new(u64::MAX));
+        let theirs = used.clone();
+        let body = move |life: &Life| {
+            assert!(life.may_start());
+            let before = USES.get();
+            life.has_started();
+            while !life.must_stop() {
+                half.push(Some(&bytes), 480, Time::ZERO, 0);
+            }
+            theirs.store(USES.get() - before, Ordering::Relaxed);
+            Ok(())
+        };
+        let limit = Time::from_secs(20);
+        let stream = AudioThread::start(limit, || (), Arc::new(Wake::new()), body).unwrap();
+        std::thread::sleep(Time::from_millis(1));
+        drop(stream);
+        assert_eq!(used.load(Ordering::Relaxed), 0);
+    }
+}
+
+/// Without this the tests above could pass because nothing is counted.
 #[test]
 #[should_panic(expected = "an audio thread used the allocator")]
 fn the_count_works() {

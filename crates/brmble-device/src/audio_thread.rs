@@ -7,7 +7,6 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -28,7 +27,8 @@ pub struct Life {
     /// The caller has the stream, so it hears about its end through `Running`.
     owned: AtomicBool,
     failure: OnceLock<Failure>,
-    answer: Sender<()>,
+    /// Calls the thread that opens. Unlike a channel this uses no memory.
+    answer: Wake,
 }
 
 impl Life {
@@ -44,7 +44,7 @@ impl Life {
     /// Tells the caller that the device runs.
     pub fn has_started(&self) {
         self.owned.store(true, Ordering::SeqCst);
-        let _ = self.answer.send(());
+        self.answer.call();
     }
 
     /// Whether the audio thread has to stop the device and end.
@@ -73,12 +73,11 @@ impl AudioThread {
         wake: Arc<Wake>,
         body: impl FnOnce(&Life) -> Result<(), Failure> + Send + 'static,
     ) -> Result<Self, Failure> {
-        let (answer, answered) = channel();
         let life = Arc::new(Life {
             state: AtomicU8::new(OPENING),
             owned: AtomicBool::new(false),
             failure: OnceLock::new(),
-            answer,
+            answer: Wake::new(),
         });
         let theirs = life.clone();
         let thread = thread::Builder::new()
@@ -92,7 +91,7 @@ impl AudioThread {
                     _ => Failure::Stalled,
                 };
                 let _ = theirs.failure.set(why);
-                let _ = theirs.answer.send(());
+                theirs.answer.call();
                 if theirs.owned.load(Ordering::SeqCst) {
                     wake.call();
                 }
@@ -104,7 +103,7 @@ impl AudioThread {
             thread: Some(thread),
         };
 
-        if answered.recv_timeout(limit).is_err() {
+        if !stream.life.answer.wait(limit) {
             let state = &stream.life.state;
             let given_up =
                 state.compare_exchange(OPENING, STOPPED, Ordering::SeqCst, Ordering::SeqCst);
@@ -143,6 +142,7 @@ impl Drop for AudioThread {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicU64;
+    use std::sync::mpsc::channel;
     use std::time::Instant;
 
     use super::*;
