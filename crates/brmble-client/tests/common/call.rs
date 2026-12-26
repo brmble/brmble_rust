@@ -40,7 +40,7 @@ const NOT_MUTED: Duration = Duration::from_millis(100);
 /// What happens to the network, and what must become of the call. Times count from the start of the
 /// trace.
 pub struct Case {
-    name: &'static str,
+    pub name: &'static str,
     periods: Vec<Period>,
     /// When the network changes, in ms.
     change: u64,
@@ -275,6 +275,8 @@ struct Person {
     heard: Vec<Heard>,
     /// Everything that the program was told. What came before the call has the time of the first look.
     told: Vec<(Instant, Event)>,
+    /// When a datagram came that did not decrypt.
+    damaged: Vec<Instant>,
     /// Zero on the clock of the client.
     clock_zero: Instant,
 }
@@ -300,6 +302,7 @@ impl Person {
             user,
             heard: vec![],
             told: vec![],
+            damaged: vec![],
         }
     }
 
@@ -308,6 +311,8 @@ impl Person {
         let new = self.user.seen[self.told.len()..].iter().cloned();
         let now = Instant::now();
         self.told.extend(new.map(|event| (now, event)));
+        let damaged = self.user.client.snapshot().statistics.dropped.undecryptable;
+        self.damaged.resize(damaged as usize, now);
         while let Some(packet) = self.user.receiver.recv() {
             let who = ["anna", "ben", "carl"];
             let says = |name: &&str| packet.opus() == speech(name, packet.sequence);
@@ -352,6 +357,13 @@ struct Gap {
 impl Gap {
     fn length(self) -> Duration {
         PACKET * self.packets
+    }
+
+    /// For every packet of the gap the listener got a datagram that did not decrypt.
+    fn is_damage(&self, undecryptable: &[Instant]) -> bool {
+        let time = self.first..self.last + Duration::from_millis(100);
+        let came = undecryptable.iter().filter(|at| time.contains(*at));
+        came.count() >= self.packets as usize
     }
 }
 
@@ -430,7 +442,12 @@ fn waits(sent: &[Sent], heard: &[&Heard]) -> Waits {
 }
 
 /// Holds the call and checks it. Prints what was lost and how long it took, for `--nocapture`.
-pub fn hold(server: &Server, case: &Case) {
+///
+/// Returns how many packets the server damaged. Mumble 1.5.939 sends UDP from two threads that share
+/// one buffer (`ebuffer` in `Server::sendMessage`): voice from the tunnel on one, and the answers to
+/// pings on the other. Sometimes that ruins a packet. The listener gets it and cannot decrypt it, so
+/// it is not a gap that our client made.
+pub fn hold(server: &Server, case: &Case) -> usize {
     let [at_first, at_last] = case.routes;
     // Each a proxy of their own, so that its log is about one person.
     let proxies = ["anna", "carl"].map(|_| {
@@ -494,20 +511,37 @@ pub fn hold(server: &Server, case: &Case) {
     let (from_anna, from_ben) = (anna.speaker.stop(), ben.speaker.stop());
     carl.speaker.stop();
 
+    // Only Ben has a good network, so only for him this is the work of the server.
     let ways = [
-        ("anna", &from_anna, &ben.heard, &anna.told, &tunnels[0]),
-        ("ben", &from_ben, &anna.heard, &anna.told, &tunnels[0]),
-        ("ben", &from_ben, &carl.heard, &carl.told, &tunnels[1]),
+        (
+            "anna",
+            &from_anna,
+            &ben.heard,
+            &anna.told,
+            &tunnels[0],
+            &ben.damaged[..],
+        ),
+        ("ben", &from_ben, &anna.heard, &anna.told, &tunnels[0], &[]),
+        ("ben", &from_ben, &carl.heard, &carl.told, &tunnels[1], &[]),
     ];
+    let mut damaged = 0;
     let names = ["talker to others", "others to talker", "others to listener"];
-    for ((speaker, sent, heard, told, tunnel), name) in ways.into_iter().zip(names) {
-        let sent = during(sent, &(start..end));
+    for ((speaker, sent, heard, told, tunnel, undecryptable), name) in ways.into_iter().zip(names) {
+        let mut sent = during(sent, &(start..end));
         let heard: Vec<&Heard> = heard.iter().filter(|h| h.speaker == speaker).collect();
-        let gaps = gaps(&sent, &heard);
         let waits = waits(&sent, &heard);
+        let (ruined, gaps): (Vec<Gap>, Vec<Gap>) = gaps(&sent, &heard)
+            .into_iter()
+            .partition(|gap| gap.is_damage(undecryptable));
+        sent.retain(|packet| {
+            let mut ruined = ruined.iter();
+            !ruined.any(|gap| (gap.first..=gap.last).contains(&packet.at))
+        });
+        let ruined: u32 = ruined.iter().map(|gap| gap.packets).sum();
+        damaged += ruined as usize;
         let lengths: Vec<_> = gaps.iter().map(|gap| gap.length().as_secs_f64()).collect();
         println!(
-            "{} | {name} | lost {lengths:?} s, silence {:.2?}, latest {:.2?}",
+            "{} | {name} | lost {lengths:?} s, silence {:.2?}, latest {:.2?}, {ruined} damaged",
             case.name, waits.silence, waits.latest
         );
         let what = format!("{}, {name}: {gaps:?} {waits:?}, told {told:?}", case.name);
@@ -564,6 +598,7 @@ pub fn hold(server: &Server, case: &Case) {
         assert!(sent >= 45, "{sent} packets at the end: {what}");
         assert_eq!(routes, vec![at_last; sent], "{what}");
     }
+    damaged
 }
 
 fn during(sent: &[Sent], time: &Range<Instant>) -> Vec<Sent> {
@@ -716,6 +751,23 @@ fn check_connection(
 }
 
 /// Speech that comes in one burst is not lost, but the listener has to wait for it.
+/// Only a packet that came and did not decrypt is excused, and only one for each.
+#[test]
+fn damage_needs_a_datagram_of_its_own() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let gap = |packets: u32| Gap {
+        packets,
+        first: at(1000),
+        last: at(1000) + PACKET * (packets - 1),
+    };
+    assert!(!gap(1).is_damage(&[]));
+    assert!(!gap(1).is_damage(&[at(900), at(1200)]));
+    assert!(gap(1).is_damage(&[at(1005)]));
+    assert!(!gap(2).is_damage(&[at(1005)]));
+    assert!(gap(2).is_damage(&[at(1005), at(1025)]));
+}
+
 #[test]
 fn waits_count_silence_and_lateness() {
     let start = Instant::now();

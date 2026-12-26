@@ -161,28 +161,33 @@ fn item_07_survives_a_new_udp_port() {
     survives_a_new_udp_port(&server);
 }
 
+/// Our own server damages nothing, so every packet counts.
+fn hold(server: &Server, case: &Case) {
+    assert_eq!(call::hold(server, case), 0, "{}", case.name);
+}
+
 #[test]
 fn n10_udp_blocked_from_the_first_packet() {
     let (_fake, server) = start();
-    call::hold(&server, &Case::blocked_from_the_first_packet());
+    hold(&server, &Case::blocked_from_the_first_packet());
 }
 
 #[test]
 fn n10_udp_blocked_for_ten_seconds() {
     let (_fake, server) = start();
-    call::hold(&server, &Case::blocked_for_ten_seconds());
+    hold(&server, &Case::blocked_for_ten_seconds());
 }
 
 #[test]
 fn n10_udp_blocked_past_the_reconnect() {
     let (_fake, server) = start();
-    call::hold(&server, &Case::blocked_past_the_reconnect());
+    hold(&server, &Case::blocked_past_the_reconnect());
 }
 
 #[test]
 fn n12_new_port() {
     let (fake, server) = start();
-    call::hold(&server, &Case::new_port());
+    hold(&server, &Case::new_port());
     for name in ["anna", "carl"] {
         let [before, after] = udp_sources(&fake, name)[..] else {
             panic!("{:?}", fake.seen());
@@ -196,13 +201,13 @@ fn n12_new_port() {
 #[ignore = "takes two minutes"]
 fn n12_new_port_without_a_pause() {
     let (_fake, server) = start();
-    call::hold(&server, &Case::new_port_without_a_pause());
+    hold(&server, &Case::new_port_without_a_pause());
 }
 
 #[test]
 fn n12_new_address_after_an_outage() {
     let (fake, server) = start();
-    call::hold(&server, &Case::new_address_after_an_outage());
+    hold(&server, &Case::new_address_after_an_outage());
     let ips = |name| -> Vec<String> {
         let sources = udp_sources(&fake, name).into_iter();
         sources.map(|source| source.ip().to_string()).collect()
