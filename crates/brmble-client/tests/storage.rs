@@ -32,9 +32,11 @@ fn channel(password: &str) -> ChannelPassword {
     }
 }
 
+/// All but the lock, which is empty and stays.
 fn files(folder: &Path) -> Vec<PathBuf> {
     let files = fs::read_dir(folder).unwrap();
-    files.map(|file| file.unwrap().path()).collect()
+    let files = files.map(|file| file.unwrap().path());
+    files.filter(|file| !file.ends_with("lock")).collect()
 }
 
 fn save_everything(secrets: &Secrets, identity: &Identity) {
@@ -212,6 +214,46 @@ fn programs_that_save_at_the_same_time_do_not_damage_each_other() {
     assert_eq!(files(folder.path()).len(), 1, "no temporary files");
 }
 
+/// On Windows a file is gone for a moment while somebody replaces it. Without the lock a program that
+/// looks right then would find no identity, and make a new one.
+#[test]
+fn everybody_waits_for_the_program_that_has_the_lock() {
+    let folder = TemporaryFolder::new("storage");
+    let secrets = Secrets::new(EncryptedFolder::new(folder.path(), TestProtector).unwrap());
+    let (identity, password) = (Identity::create().unwrap(), Secret::new(PASSWORD));
+    secrets.save_password(&address(), Some(&password)).unwrap();
+    let other = ServerAddress {
+        port: 1,
+        ..address()
+    };
+    let load = || assert_eq!(secrets.password(&address()), Ok(Some(password.clone())));
+    let save = || assert_eq!(secrets.save_password(&other, Some(&password)), Ok(()));
+    let save_first = || drop(secrets.save_first_identity("anna", &identity).unwrap());
+    let remove = || assert_eq!(secrets.remove_identity("ben"), Ok(()));
+    let actions: [&(dyn Fn() + Sync); 4] = [&load, &save, &save_first, &remove];
+
+    let mut options = fs::OpenOptions::new();
+    let options = options.write(true).create(true).truncate(false);
+    let program = options.open(folder.path().join("lock")).unwrap();
+    program.lock().unwrap();
+    let done = AtomicUsize::new(0);
+    let too_early = thread::scope(|scope| {
+        for action in actions {
+            let done = &done;
+            scope.spawn(move || {
+                action();
+                done.fetch_add(1, Ordering::Relaxed);
+            });
+        }
+        thread::sleep(Duration::from_millis(200));
+        let too_early = done.load(Ordering::Relaxed);
+        program.unlock().unwrap();
+        too_early
+    });
+    assert_eq!(too_early, 0);
+    assert_eq!(done.into_inner(), actions.len());
+}
+
 /// The first one wins, everybody goes on with what it saved, and only an explicit call replaces it.
 fn first_one_wins(stores: [Secrets; 4]) {
     for round in 0..20 {
@@ -298,7 +340,7 @@ fn a_file_that_is_in_use_for_a_moment_is_no_error() {
         assert!(fs::read(&file).is_err(), "otherwise this proves nothing");
         thread::scope(|scope| {
             scope.spawn(move || {
-                thread::sleep(Duration::from_millis(30));
+                thread::sleep(Duration::from_millis(500));
                 drop(scanner);
             });
             action();

@@ -339,7 +339,8 @@ impl SecretStore for MemoryStore {
 /// cannot be read.
 ///
 /// Several programs may use the same folder at the same time. Whoever reads an entry gets all of what
-/// one of them saved. That needs a file system with hard links, such as NTFS or ext4.
+/// one of them saved. For that they take turns, with a lock on an empty file that stays in the folder.
+/// The system ends the lock of a program that crashes.
 pub struct EncryptedFolder<P> {
     folder: PathBuf,
     protector: P,
@@ -364,6 +365,18 @@ impl<P: Protector> EncryptedFolder<P> {
     fn path(&self, name: &str) -> PathBuf {
         let hash = digest::digest(&digest::SHA256, name.as_bytes());
         self.folder.join(hex(hash.as_ref()) + ".secret")
+    }
+
+    /// Waits for its turn, which lasts until the file is dropped. `how` is one of the two locks of
+    /// [`File`].
+    ///
+    /// Replacing a file is not enough: Windows tells who opens it at that moment that there is none.
+    fn lock(&self, how: fn(&File) -> io::Result<()>) -> io::Result<File> {
+        let mut options = File::options();
+        let options = options.write(true).create(true).truncate(false);
+        let file = when_free(|| options.open(self.folder.join("lock")))?;
+        how(&file)?;
+        Ok(file)
     }
 
     fn write(&self, name: &str, content: &[u8]) -> Result<Temporary, StorageError> {
@@ -438,17 +451,19 @@ impl Drop for Temporary {
     }
 }
 
-/// On Windows nobody can open or replace a file at the moment that another program replaces it, or
-/// while one that does not share has it open, such as a virus scanner. That is over in milliseconds,
-/// so this tries again for a fifth of a second.
+/// On Windows another program can keep us from a file for a moment, such as a virus scanner that looks
+/// at what we just wrote. The longest that was measured is 1.3 s, so this tries again for 5 s.
 fn when_free<T>(action: impl Fn() -> io::Result<T>) -> io::Result<T> {
     #[cfg(windows)]
-    for _ in 0..100 {
-        match action() {
-            Err(error) if crate::windows::is_in_use(&error) => {
-                std::thread::sleep(Duration::from_millis(2));
+    {
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            match action() {
+                Err(error) if crate::windows::is_in_use(&error) => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                result => return result,
             }
-            result => return result,
         }
     }
     action()
@@ -460,7 +475,10 @@ fn purpose(name: &str) -> Vec<u8> {
 
 impl<P: Protector> SecretStore for EncryptedFolder<P> {
     fn load(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, StorageError> {
-        let Some(file) = read_limited(&self.path(name), MAX_FILE)? else {
+        let lock = self.lock(File::lock_shared)?;
+        let file = read_limited(&self.path(name), MAX_FILE)?;
+        drop(lock);
+        let Some(file) = file else {
             return Ok(None);
         };
         let content = self.decrypt(name, &file);
@@ -470,19 +488,24 @@ impl<P: Protector> SecretStore for EncryptedFolder<P> {
     fn save(&self, name: &str, content: &[u8]) -> Result<(), StorageError> {
         // The old entry stays whole until the new one is on the disk.
         let new = self.write(name, content)?;
+        let _lock = self.lock(File::lock)?;
         Ok(when_free(|| fs::rename(&new.0, self.path(name)))?)
     }
 
     fn save_new(&self, name: &str, content: &[u8]) -> Result<bool, StorageError> {
         let new = self.write(name, content)?;
-        // Renaming replaces what is there. A second name for the same file does not.
-        match when_free(|| fs::hard_link(&new.0, self.path(name))) {
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(false),
-            result => Ok(result.map(|()| true)?),
+        let path = self.path(name);
+        // From looking until renaming, because renaming replaces what is there.
+        let _lock = self.lock(File::lock)?;
+        let is_new = !when_free(|| path.try_exists())?;
+        if is_new {
+            when_free(|| fs::rename(&new.0, &path))?;
         }
+        Ok(is_new)
     }
 
     fn remove(&self, name: &str) -> Result<(), StorageError> {
+        let _lock = self.lock(File::lock)?;
         match when_free(|| fs::remove_file(self.path(name))) {
             Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
             _ => Ok(()),
