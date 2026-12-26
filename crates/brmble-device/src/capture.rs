@@ -189,6 +189,12 @@ impl CaptureReader {
         self.wake.wait(timeout)
     }
 
+    /// Ends [`CaptureReader::wait`] when it is called, for a thread that also gets work from
+    /// elsewhere. Do not wait for it anywhere else.
+    pub fn waker(&self) -> Arc<Wake> {
+        self.wake.clone()
+    }
+
     /// Whether there may be new sound, for callers that must not wait.
     pub fn is_awake(&self) -> bool {
         self.wake.take()

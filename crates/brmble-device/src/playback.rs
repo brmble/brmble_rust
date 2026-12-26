@@ -723,6 +723,12 @@ impl PlaybackWriter {
         self.wake.wait(timeout)
     }
 
+    /// Ends [`PlaybackWriter::wait`] when it is called, for a thread that also gets work from
+    /// elsewhere. Do not wait for it anywhere else.
+    pub fn waker(&self) -> Arc<Wake> {
+        self.wake.clone()
+    }
+
     /// Whether the device may have taken sound, for callers that must not wait.
     pub fn is_awake(&self) -> bool {
         self.wake.take()

@@ -7,10 +7,15 @@
 //!
 //! Devices can have a clock that is off, blocks of any size, and audio threads that wake up late.
 //! They can disappear, change, be busy, or lose the whole audio service.
+//!
+//! [`Fake::follow_real_time`] makes the clock run by itself. Then a whole program runs on it with all
+//! of its threads, with sound from anywhere, on a computer without a sound card.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use crate::Time;
 use crate::backend::{
@@ -111,7 +116,10 @@ impl Played {
 }
 
 /// The sound in the room of a microphone at a time in seconds.
-pub type Room = fn(f64) -> f32;
+type Room = Arc<dyn Fn(f64) -> f32 + Send + Sync>;
+
+/// While the clock follows the real one, that is looked at least this often.
+const LOOK: Duration = Duration::from_millis(1);
 
 /// A period below the default that streams have asked for.
 #[derive(Clone, Copy)]
@@ -139,6 +147,8 @@ struct Device {
     timer_late: Duration,
     opened: u64,
     played: Vec<Played>,
+    /// Samples of each that [`Fake::take_heard`] gave already.
+    given: Vec<u64>,
 }
 
 impl Device {
@@ -217,6 +227,8 @@ struct Stream {
 
 struct Inner {
     now: Time,
+    /// The clock follows the real one, which showed this when it was that.
+    real: Option<(Instant, Time)>,
     random: u64,
     service: bool,
     devices: Vec<Device>,
@@ -241,6 +253,7 @@ impl Fake {
     pub fn new(seed: u64) -> Arc<Self> {
         let inner = Inner {
             now: Duration::from_secs(1),
+            real: None,
             random: seed,
             service: true,
             devices: Vec::new(),
@@ -277,11 +290,12 @@ impl Fake {
             short: None,
             silences: (0, 0),
             opening: None,
-            room: |_| 0.0,
+            room: Arc::new(|_| 0.0),
             late: Duration::ZERO,
             timer_late: Duration::ZERO,
             opened: 0,
             played: Vec::new(),
+            given: Vec::new(),
         });
         inner.report();
         id
@@ -394,11 +408,33 @@ impl Fake {
         }
     }
 
-    /// What a microphone hears.
-    pub fn set_room(&self, device: &DeviceId, room: Room) {
+    /// What a microphone hears at a time in seconds. It is asked for each sample once.
+    pub fn set_room(&self, device: &DeviceId, room: impl Fn(f64) -> f32 + Send + Sync + 'static) {
         let mut inner = self.inner();
         let index = inner.index(device);
-        inner.devices[index].room = room;
+        inner.devices[index].room = Arc::new(room);
+    }
+
+    /// Takes what a loudspeaker has played since the last time, also while a stream is open on it.
+    pub fn take_heard(&self, device: &DeviceId) -> Vec<Played> {
+        let mut inner = self.inner();
+        let index = inner.index(device);
+        let device = &mut inner.devices[index];
+        device.given.resize(device.played.len(), 0);
+        let mut heard = Vec::new();
+        for (played, given) in device.played.iter_mut().zip(&mut device.given) {
+            let new = Played {
+                start: played.start + Duration::from_secs_f64(*given as f64 / played.rate),
+                rate: played.rate,
+                samples: std::mem::take(&mut played.samples),
+                starved: std::mem::take(&mut played.starved),
+            };
+            *given += new.samples.len() as u64;
+            if !new.samples.is_empty() {
+                heard.push(new);
+            }
+        }
+        heard
     }
 
     /// Takes everything that a loudspeaker has played, one entry for each time it was opened. Only
@@ -410,6 +446,7 @@ impl Fake {
             inner.streams.iter().all(|stream| stream.device != index),
             "still playing"
         );
+        inner.devices[index].given.clear();
         std::mem::take(&mut inner.devices[index].played)
     }
 
@@ -447,9 +484,79 @@ impl Fake {
         }
         inner.now = inner.now.max(time);
     }
+
+    /// Lets the clock run by itself, until the result is dropped. A thread then does the work of all
+    /// audio threads. When it is late, the devices keep their pace and notice.
+    ///
+    /// Do not call [`Fake::advance`] or [`Fake::sleep`] in the meantime.
+    pub fn follow_real_time(self: &Arc<Self>) -> std::io::Result<RealTime> {
+        let mut inner = self.inner();
+        inner.real = Some((Instant::now(), inner.now));
+        drop(inner);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (fake, stopped) = (self.clone(), stop.clone());
+        let thread = thread::Builder::new()
+            .name("fake-audio".into())
+            .spawn(move || {
+                let _priority = crate::raise_priority();
+                while !stopped.load(Ordering::Relaxed) {
+                    let mut inner = fake.inner();
+                    inner.catch_up();
+                    let next = inner.next().map(|(time, _)| time);
+                    let pause = next.map_or(LOOK, |next| next.saturating_sub(inner.clock()));
+                    drop(inner);
+                    // Often, because a stream can be opened meanwhile.
+                    thread::sleep(pause.min(LOOK));
+                }
+            })?;
+        Ok(RealTime {
+            fake: self.clone(),
+            stop,
+            thread: Some(thread),
+        })
+    }
+}
+
+/// While this exists, the clock of a [`Fake`] follows the real one.
+pub struct RealTime {
+    fake: Arc<Fake>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for RealTime {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            // A panic there was already reported by the thread itself.
+            let _ = thread.join();
+        }
+        let mut inner = self.fake.inner();
+        inner.now = inner.clock();
+        inner.real = None;
+    }
 }
 
 impl Inner {
+    fn clock(&self) -> Time {
+        let real = self.real.map(|(start, then)| then + start.elapsed());
+        real.map_or(self.now, |real| real.max(self.now))
+    }
+
+    /// Does what is due by now, if the clock follows the real one.
+    fn catch_up(&mut self) {
+        if self.real.is_none() {
+            return;
+        }
+        let now = self.clock();
+        while let Some((_, index)) = self.next().filter(|(due, _)| *due <= now) {
+            // The audio thread runs now, also if it should have run before.
+            self.now = self.clock();
+            self.happen(index);
+        }
+        self.now = self.clock();
+    }
+
     fn index(&self, device: &DeviceId) -> usize {
         let mut devices = self.devices.iter();
         devices
@@ -484,6 +591,7 @@ impl Inner {
 
     /// The playout thread has delivered sound for this stream.
     fn filled(&mut self, number: u64) {
+        self.catch_up();
         let random = self.random();
         let now = self.now;
         let mut streams = self.streams.iter_mut();
@@ -491,6 +599,7 @@ impl Inner {
             let late = self.devices[stream.device].spec.jitter.mul_f64(random);
             stream.filled = stream.filled.or(Some(now + late));
         }
+        self.catch_up();
     }
 
     /// From 0 to 1, without 1.
@@ -551,12 +660,12 @@ impl Inner {
             }
         } else {
             let device = &self.devices[stream.device];
-            let (rounds, room) = (device.spec.rounds, device.room);
+            let (rounds, room) = (device.spec.rounds, device.room.clone());
             let (wobble, jitter) = (device.spec.wobble, device.spec.jitter);
             let wobble = wobble.mul_f64(self.random());
             let late = jitter.mul_f64(self.random());
             let held = self.streams[index].held;
-            self.streams[index].run(now, rounds, room, wobble, late);
+            self.streams[index].run(now, rounds, &room, wobble, late);
             // A new timer.
             let stream = &mut self.streams[index];
             if let (None, Some(ends)) = (held, &mut stream.held) {
@@ -572,6 +681,7 @@ impl Inner {
         wake: Arc<Wake>,
         connect: impl FnOnce(&StreamInfo, &mut Device, Time) -> Result<End, Failure>,
     ) -> Result<u64, Failure> {
+        self.catch_up();
         let result = self.try_open(direction, request, wake.clone(), connect);
         if result.is_err() {
             // Not needed, but a backend may do it, and it must do no harm.
@@ -703,7 +813,7 @@ impl Stream {
     }
 
     /// The audio thread runs.
-    fn run(&mut self, now: Time, rounds: Rounds, room: Room, wobble: Duration, late: Duration) {
+    fn run(&mut self, now: Time, rounds: Rounds, room: &Room, wobble: Duration, late: Duration) {
         // Both can be due. Then the round comes first, as on Windows.
         let call = if self.wakes.is_some_and(|time| time <= now) {
             self.wakes = None;
@@ -823,13 +933,16 @@ impl Shorten for Prepared<'_> {
     type Silence = Silence;
 
     fn now(&self) -> Time {
-        self.fake.inner().now
+        self.fake.inner().clock()
     }
 
     /// Everything else goes on, as on a real computer.
     fn pause(&self, duration: Duration) {
-        let end = self.now() + duration;
-        self.fake.advance(end);
+        if self.fake.inner().real.is_some() {
+            thread::sleep(duration);
+        } else {
+            self.fake.advance(self.now() + duration);
+        }
     }
 
     fn period(&self) -> Option<u32> {
@@ -840,6 +953,7 @@ impl Shorten for Prepared<'_> {
 
     fn play_nothing(&self) -> Result<Silence, Failure> {
         let mut inner = self.fake.inner();
+        inner.catch_up();
         let (index, period) = self.find(&inner).ok_or(Failure::NoDevice)?;
         let now = inner.now;
         let device = &mut inner.devices[index];
@@ -906,7 +1020,7 @@ impl Drop for Watch {
 
 impl Backend for Fake {
     fn now(&self) -> Time {
-        self.inner().now
+        self.inner().clock()
     }
 
     fn stamp(&self, time: Time) -> u64 {
@@ -993,37 +1107,36 @@ impl Backend for Fake {
         };
         let wanted = prepared.find(&self.inner()).map(|(_, period)| period);
         let _silence = wanted.and_then(|wanted| shorten(&prepared, wanted));
+        let mut inner = self.inner();
         // The number that the stream is about to get.
-        let number = self.inner().numbers + 1;
+        let number = inner.numbers + 1;
         let theirs = Arc::downgrade(&self.inner);
         let filled = move || {
             if let Some(inner) = theirs.upgrade() {
                 lock(&inner).filled(number);
             }
         };
-        let number =
-            self.inner()
-                .open(Direction::Playback, request, wake, |info, device, now| {
-                    let mut half = connect(info)?;
-                    let mut queue = VecDeque::new();
-                    if device.spec.rounds == Rounds::Period {
-                        queue.resize(half.before_start().min(info.buffer as usize), 0.0);
-                        half.when_filled(filled);
-                        half.allow_hold();
-                    }
-                    device.played.push(Played {
-                        start: now + info.latency,
-                        rate: f64::from(info.rate) * (1.0 + device.spec.ppm * 1e-6),
-                        samples: Vec::new(),
-                        starved: 0,
-                    });
-                    Ok(End::Playback {
-                        half: Box::new(half),
-                        queue,
-                        taken: (0, 0),
-                        played: device.played.len() - 1,
-                    })
-                })?;
+        let number = inner.open(Direction::Playback, request, wake, |info, device, now| {
+            let mut half = connect(info)?;
+            let mut queue = VecDeque::new();
+            if device.spec.rounds == Rounds::Period {
+                queue.resize(half.before_start().min(info.buffer as usize), 0.0);
+                half.when_filled(filled);
+                half.allow_hold();
+            }
+            device.played.push(Played {
+                start: now + info.latency,
+                rate: f64::from(info.rate) * (1.0 + device.spec.ppm * 1e-6),
+                samples: Vec::new(),
+                starved: 0,
+            });
+            Ok(End::Playback {
+                half: Box::new(half),
+                queue,
+                taken: (0, 0),
+                played: device.played.len() - 1,
+            })
+        })?;
         Ok(Box::new(Open {
             inner: self.inner.clone(),
             number,

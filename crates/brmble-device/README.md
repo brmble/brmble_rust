@@ -91,7 +91,7 @@ So [a stream that plays nothing goes first](#choices-for-windows), and the real 
 A normal start then has the delay of a second one: 12.1 ms instead of 20.2 (*measured*, 4 of 4 starts, with a game and
 a voice client running). From the moment that the caller asks until the stream runs takes 81 to 92 ms instead of 59 to
 67, and 21 to 26 ms at 336. In those runs the silent stream was on the audio thread. It has a thread of its own since
-then, and that is *not measured* yet.
+then: 12.0 to 12.2 ms from a normal start, and no missing frames (*measured* with b8b4c3e, runs of 6 s).
 
 - *Inferred*: in the runs with 35.9 ms Windows took one round more during the change. The ring had only one, so 7 ms of
   silence came in between, and both stayed as delay: 20.9 + 8 + 7 = 35.9. Without the ring there was no shortage.
