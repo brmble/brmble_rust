@@ -183,25 +183,33 @@ Local Mumble settings: port 1911 (not the default 64738), HTML allowed, no messa
 
 ### 3.4 Connection checklist for the Rust client
 
-Framing on TCP: 2-byte type, 4-byte length, both big-endian, then protobuf. `UDPTunnel` carries a raw voice packet instead of protobuf. Every line below is a test case for milestone 2.
+Framing on TCP: 2-byte type, 4-byte length, both big-endian, then protobuf. `UDPTunnel` carries a raw voice packet instead of protobuf. Every line below is a test case for milestone 2. The numbers marked [proposal] are ours and can be tuned; the rule behind them stays.
+
+**Limits on what the server sends**, checked before any memory is allocated:
+
+- A TCP length above 8,388,607 bytes (`0x7fffff`, Mumble's own limit, `Connection.cpp:153` [mumble]) closes the connection. Read the length as unsigned.
+- A `UDPTunnel` or UDP packet above 1024 bytes (`MAX_UDP_PACKET_SIZE`, `MumbleProtocol.h:68` [mumble]) is dropped.
+- A voice packet with a truncated number, or with a payload length that does not match the packet, is dropped whole and counted.
+- A known control message that does not parse closes the connection. Unknown types are skipped.
+- *Negative tests:* a header announcing 2 GB, a truncated frame, a truncated and an inconsistent voice packet, a broken `CryptSetup`. No crash, no large allocation, no sound.
 
 **Connect**
 
-1. Resolve the host, open TCP, start TLS with the client certificate. Pin the server certificate on first use; a changed certificate asks the user.
+1. Resolve the host, open TCP, start TLS with the client certificate. Pin the server certificate on first use. **A different certificate later stops the connection before `Authenticate`**: no username, password or token is sent, the old pin stays, and automatic reconnecting ends. Only an explicit choice by the user replaces the pin; without a user present the answer is no. The existing client accepts every certificate (`BrmbleTlsClient.cs:75` [code]). *Negative test:* a headless client reconnects to a server with another certificate and sends nothing after the TLS handshake.
 2. Send `Version` (1.4.x, see 3.3), then `Authenticate` (`username`, optional `password` and `tokens`, `opus = true`).
 3. Receive, in any order: `Version`, `CryptSetup` (key, client nonce, server nonce), `CodecVersion`, `ChannelState` and `UserState` messages, `ServerSync` (own session id, **`max_bandwidth`**), `ServerConfig`, optionally `SuggestConfig`. Ignore unknown types instead of failing.
-4. Handle `Reject` by type: wrong password, name in use, server full, certificate required, wrong version. Only some of these may be retried automatically.
+4. **`Reject` is final by default**, also for unknown types, and overrules the network-loss rule in 16. Show the reason and wait for the user. The existing client never retries after a `Reject` either (`MumbleAdapter.cs:691-699` [code]). Two exceptions, only during an automatic reconnect: `ServerFull`, because our own lost session may still count, and `AuthenticatorFail`, which means "try again later". At most 5 attempts with the pauses of 16, then stop. [proposal] *Negative test:* a wrong password leads to exactly one attempt.
 
 **Voice transport**
 
 5. Open UDP to the same host and port. Send an encrypted ping at once, then every 5 s; also send a TCP `Ping` every 5 s, including good/late/lost/resync counters. The server drops a client after 30 s without traffic (`murmur/Meta.cpp:86` [mumble]).
-6. Until an encrypted UDP ping echo or voice packet arrives, send voice through `UDPTunnel`. After that, use UDP. Fall back when it goes silent. Accept voice from both at any time.
-7. The server recognises an unknown UDP address only among users connected **from the same IP address** (`murmur/Server.cpp`, "Unknown peer" [mumble]). A new port works without a new login; a new IP address needs a reconnect, or the TCP tunnel until then.
-8. Resync: a `CryptSetup` with only `server_nonce` replaces the receive nonce; an empty one asks for our client nonce. After repeated decrypt failures, send an empty `CryptSetup`.
+6. Until an encrypted UDP ping echo or voice packet arrives, send voice through `UDPTunnel`. After that, use UDP. If a ping gets no echo within 1 s, repeat it every second; after three misses switch to the tunnel. [proposal] Accept voice from both at any time. On switching, send one packet through the tunnel **even when the user is silent or muted**: the server keeps sending to the old UDP address until it receives something through the tunnel (`murmur/Server.cpp:1748` [mumble]). Mumble's own rule is no example here: it only falls back when UDP never worked in this connection, because it looks at totals since the start (`mumble/ServerHandler.cpp:659` [mumble]).
+7. **A session can be linked to a UDP address only once.** The server looks for an unknown address among users from the same IP address, and takes a user off that list at the first match (`murmur/Server.cpp:952-966`); only a login puts a user on it (`murmur/Messages.cpp:216`). [mumble] After a new port from the router, or a new IP address, UDP therefore stays dead for this session. Use the tunnel at once (6) and keep pinging from the same socket, in case UDP was only blocked. No echo after 30 s: reconnect **once** to get UDP back, preferably in a pause, and close the old connection first. If UDP still fails, stay on the tunnel and do not reconnect for this reason again. [proposal] *Test:* the proxy changes the source port during a call. Voice continues through the tunnel for a talker and for a silent listener, and UDP is back after one reconnect. With UDP blocked for good there is no second reconnect.
+8. Resync: a `CryptSetup` with only `server_nonce` replaces the receive nonce; an empty one asks for our client nonce. After at least 10 decrypt failures in a row, send an empty `CryptSetup`, **at most once every 5 s**, as the existing client does (`MumbleConnection.cs:274-282` [code]). One good packet resets the count. Ignore datagrams from other addresses than the server's, and nonces of the wrong length. *Negative test:* a steady stream of invalid datagrams never gives more than one request per 5 s, and voice continues through the tunnel.
 
 **Sending**
 
-9. Join a channel with `UserState { session, channel_id }`. Make sure `self_mute` and `self_deaf` are false. Server mute and suppress also silence us, without an error.
+9. Join a channel with `UserState { session, channel_id }`. **Send the user's own `self_mute` and `self_deaf`; never clear them on the user's behalf.** Mute, deafen and transmit mode belong to the client, not to the session, and survive every reconnect. After a connect or reconnect no audio leaves the client until this state is applied locally, sent to the server, and the channel is rejoined; push-to-talk then follows the key as it is at that moment. Server mute and suppress also silence us, without an error. *Negative test:* a muted user with continuous transmission loses the network and reconnects. The proxy sees no voice packet, and the server shows the user as muted. The same for deafen.
 10. Send voice with target 0 and a sequence in 10 ms units; set the terminator bit on the last frame of an utterance.
 11. **Stay under `max_bandwidth`.** The server counts 32 bytes of overhead plus the Opus payload per packet and drops the excess without telling us (`murmur/Server.cpp`, `processMsg`; `murmur/ServerUser.cpp`, `addFrame` [mumble]). At 10 ms per packet that overhead is 25.6 kb/s, against 12.8 kb/s at 20 ms. Example: 64 kb/s in 10 ms packets counts as 89.6 kb/s, so a 72 kb/s limit would drop part of it. Follow Mumble's approach: first use longer packets, then lower the bitrate (`mumble/AudioInput.cpp:666-690` [mumble]). The default limit is 558 kb/s; the production value is unknown. A `ServerConfig` can change it during the session.
 12. The server limits control messages to 1 per second with a burst of 5 (`murmur/Meta.cpp:138-139` [mumble]). Combine rapid mute or channel changes, and send the final state.
@@ -211,7 +219,7 @@ Framing on TCP: 2-byte type, 4-byte length, both big-endian, then protobuf. `UDP
 13. `PermissionDenied`: show it and keep the old state.
 14. `UserRemove` for our own session: kick or ban, with reason. Never reconnect automatically after either.
 15. "You connected to the server from another device" is also a `UserRemove`: the server removes the older session when the same user logs in again (`murmur/Messages.cpp`, "Kick ghost" [mumble]). Reconnecting automatically would make two clients push each other out in turn, so do not.
-16. Network loss: reconnect with increasing pauses and rejoin the last channel.
+16. Network loss: reconnect after 2, 4, 8, 16 and then every 30 s until the user cancels, as the existing client does (`MumbleAdapter.cs`, `ReconnectLoop` [code]). Restore the state of item 9 and rejoin the last channel. This rule never applies after a changed certificate (1), a `Reject` (4), a kick or ban (14) or a login elsewhere (15).
 
 One behaviour to know: the existing client mutes and deafens itself when it lands in the root channel ("leave voice", `ActivateLeaveVoice` in `MumbleAdapter.cs`). That is client policy, not a server rule. [code]
 
@@ -221,6 +229,7 @@ I ran the basic sequence (connect, UDP, join, send) with the existing C# library
 
 - **Certificate:** `cert.Export(X509ContentType.Pfx)` without a password (`CertificateService.cs:864`). [code] rustls does not read PKCS#12 itself, so a separate parser is needed, and a file with a null password is handled differently by different libraries. [inferred] Milestone 2 therefore tests a PFX made by this exact .NET call.
 - **Settings:** `config.json` in the Brmble application data folder; stored server passwords are encrypted with Windows DPAPI for the current user, plus an extra entropy value (`src/Brmble.Client/Services/Security/SecurePasswordStorage.cs:18`, `:44`). [code]
+- **Passwords stay encrypted.** The import decrypts saved server and channel passwords in memory and stores them only encrypted with DPAPI. An entry that cannot be decrypted, because it is damaged or from another Windows account, is skipped and the user is asked at the next connect; the encrypted text is never used as a password. If encrypting fails, the password is kept for this session only. The old client writes plain text in that case (`AppConfigService.cs`, `TryEncryptPassword` [code]), so the import may also find plain-text passwords and must encrypt those. *Negative tests:* a damaged entry, and a failing encryption; neither leaves a readable password on disk.
 - **Import is read-only.** The Rust client copies what it needs, never changes or deletes the old files, and stores its own copy of the private key encrypted with DPAPI. The current PFX is not encrypted (issue #355).
 - **Not at the same time:** old and new client with the same certificate remove each other, see 3.4 item 15. The old client has a reconnect loop; whether the two would keep alternating was not tested.
 
