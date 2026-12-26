@@ -6,7 +6,7 @@
 //! up is therefore one decision, and only one of the two threads can make it.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -21,11 +21,18 @@ const ALLOWED: u8 = 1;
 /// The owner is gone, or there never will be one.
 const STOPPED: u8 = 2;
 
+/// Nobody has the stream yet, and its thread runs.
+const FREE: u8 = 0;
+/// The caller has the stream, so it hears about its end through `Running`.
+const OWNED: u8 = 1;
+/// The thread ended before the caller got the stream. The caller gets the reason as the answer.
+const ENDED: u8 = 2;
+
 /// The state of a stream, as its audio thread sees it.
 pub struct Life {
     state: AtomicU8,
-    /// The caller has the stream, so it hears about its end through `Running`.
-    owned: AtomicBool,
+    /// Who is told about the end. One decision as well, so it is told exactly once.
+    handover: AtomicU8,
     failure: OnceLock<Failure>,
     /// Calls the thread that opens. Unlike a channel this uses no memory.
     answer: Wake,
@@ -43,7 +50,6 @@ impl Life {
 
     /// Tells the caller that the device runs.
     pub fn has_started(&self) {
-        self.owned.store(true, Ordering::SeqCst);
         self.answer.call();
     }
 
@@ -75,7 +81,7 @@ impl AudioThread {
     ) -> Result<Self, Failure> {
         let life = Arc::new(Life {
             state: AtomicU8::new(OPENING),
-            owned: AtomicBool::new(false),
+            handover: AtomicU8::new(FREE),
             failure: OnceLock::new(),
             answer: Wake::new(),
         });
@@ -91,9 +97,9 @@ impl AudioThread {
                     _ => Failure::Stalled,
                 };
                 let _ = theirs.failure.set(why);
-                theirs.answer.call();
-                if theirs.owned.load(Ordering::SeqCst) {
-                    wake.call();
+                match theirs.handover.swap(ENDED, Ordering::SeqCst) {
+                    OWNED => wake.call(),
+                    _ => theirs.answer.call(),
                 }
             })
             .map_err(|error| Failure::Other(error.raw_os_error().unwrap_or(-1)))?;
@@ -115,10 +121,11 @@ impl AudioThread {
             }
             // The device is starting at this moment, so this stream needs its owner.
         }
-        stream.life.owned.store(true, Ordering::SeqCst);
-        match stream.failure() {
-            Some(why) => Err(why),
-            None => Ok(stream),
+        let handover = &stream.life.handover;
+        let taken = handover.compare_exchange(FREE, OWNED, Ordering::SeqCst, Ordering::SeqCst);
+        match taken {
+            Ok(_) => Ok(stream),
+            Err(_) => Err(stream.failure().unwrap_or(Failure::Stalled)),
         }
     }
 }
@@ -225,21 +232,41 @@ mod tests {
 
     #[test]
     fn a_failure_reaches_the_caller_once() {
-        // Before the start it is the answer, and nobody else is called.
-        let wake = Arc::new(Wake::new());
-        let result = AudioThread::start(LONG, || (), wake.clone(), |_| Err(Failure::Busy));
-        assert_eq!(result.err(), Some(Failure::Busy));
-        assert!(!wake.take());
+        // Before the start it is the answer, and nobody else is called. Also when the device refuses
+        // to start.
+        for round in 0..3_000 {
+            let wake = Arc::new(Wake::new());
+            let body = move |life: &Life| {
+                assert!(round % 2 == 0 || life.may_start());
+                Err(Failure::Denied)
+            };
+            let result = AudioThread::start(LONG, || (), wake.clone(), body);
+            assert_eq!(result.err(), Some(Failure::Denied));
+            assert!(!wake.take(), "round {round}");
+        }
 
-        // Also when the device refuses to start.
-        let body = |life: &Life| {
-            assert!(life.may_start());
-            Err(Failure::Denied)
-        };
-        let result = AudioThread::start(LONG, || (), wake.clone(), body);
-        assert_eq!(result.err(), Some(Failure::Denied));
+        // When it ends right after the start, it is one or the other.
+        for round in 0..3_000 {
+            let wake = Arc::new(Wake::new());
+            let body = |life: &Life| {
+                assert!(life.may_start());
+                life.has_started();
+                Err(Failure::Changed)
+            };
+            match AudioThread::start(LONG, || (), wake.clone(), body) {
+                Ok(stream) => {
+                    assert!(wake.wait(LONG), "round {round}");
+                    assert_eq!(stream.failure(), Some(Failure::Changed));
+                }
+                Err(why) => {
+                    assert_eq!(why, Failure::Changed);
+                    assert!(!wake.take(), "round {round}");
+                }
+            }
+        }
 
         // Afterwards the owner hears it.
+        let wake = Arc::new(Wake::new());
         let (go, wait) = channel::<()>();
         let body = move |life: &Life| {
             assert!(life.may_start());
