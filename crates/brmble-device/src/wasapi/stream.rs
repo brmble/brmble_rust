@@ -7,10 +7,7 @@
 //! hardware and a fixed number of frames per round. Nothing outside this file would change.
 
 use std::slice;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, OnceLock};
-use std::thread::{self, JoinHandle};
+use std::sync::Arc;
 use std::time::Duration;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
@@ -33,6 +30,7 @@ use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObj
 use windows::core::{Error, Interface, PCWSTR};
 
 use super::{Boost, Clock, failure, find, property};
+use crate::audio_thread::{AudioThread, Life};
 use crate::backend::{
     Connect, Direction, Failure, OpenRequest, Periods, Processing, Running, StreamInfo,
 };
@@ -69,50 +67,14 @@ impl Drop for Event {
     }
 }
 
-pub(super) struct Shared {
-    event: Event,
-    stop: AtomicBool,
-    failure: OnceLock<Failure>,
-}
-
-struct Handle {
-    shared: Arc<Shared>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Running for Handle {
-    fn failure(&self) -> Option<Failure> {
-        self.shared.failure.get().copied()
-    }
-}
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::Release);
-        // SAFETY: the event lives as long as `shared`.
-        let _ = unsafe { SetEvent(self.shared.event.0) };
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
 /// The half of a stream that runs on the audio thread, for each direction.
 pub(super) trait End: Sized + 'static {
     const DIRECTION: Direction;
 
-    /// Starts the device, says so to `opened`, and runs until `shared.stop`. Returns why it cannot
+    /// Starts the device if `life` allows it, and runs until `life` says stop. Returns why it cannot
     /// start or go on.
-    fn run(
-        self,
-        client: &Client,
-        shared: &Shared,
-        clock: Clock,
-        opened: &Opened,
-    ) -> Result<(), Failure>;
+    fn run(self, client: &Client, life: &Life, clock: Clock) -> Result<(), Failure>;
 }
-
-type Opened = Sender<Result<(), Failure>>;
 
 pub(super) fn open<T: End>(
     request: &OpenRequest,
@@ -120,50 +82,23 @@ pub(super) fn open<T: End>(
     wake: Arc<Wake>,
     clock: Clock,
 ) -> Result<Box<dyn Running>, Failure> {
-    let shared = Arc::new(Shared {
-        event: Event::new()?,
-        stop: AtomicBool::new(false),
-        failure: OnceLock::new(),
-    });
-    let (opened, answer) = channel();
-    let (request, theirs) = (request.clone(), shared.clone());
-    let audio = move || {
-        let boost = Boost::new();
-        let result =
-            Client::open(&request, T::DIRECTION, &theirs, boost.is_some()).and_then(|client| {
-                if theirs.stop.load(Ordering::Acquire) {
-                    // It took so long that `open` has given up.
-                    return Ok(());
-                }
-                let end = connect(&client.info)?;
-                end.run(&client, &theirs, clock, &opened)
-            });
-        if let Err(why) = result {
-            // Whichever is still wanted: the answer to `open`, or the news that it ended.
-            let _ = theirs.failure.set(why);
-            let _ = opened.send(Err(why));
-            wake.call();
-        }
+    let event = Arc::new(Event::new()?);
+    let interrupt = {
+        let event = event.clone();
+        // SAFETY: the event lives as long as this closure.
+        move || drop(unsafe { SetEvent(event.0) })
     };
-    let thread = thread::Builder::new()
-        .name("audio".into())
-        .spawn(audio)
-        .map_err(|error| Failure::Other(error.raw_os_error().unwrap_or(-1)))?;
-    match answer.recv_timeout(OPENING) {
-        Ok(Ok(())) => Ok(Box::new(Handle {
-            shared,
-            thread: Some(thread),
-        })),
-        Ok(Err(why)) => {
-            let _ = thread.join();
-            Err(why)
+    let request = request.clone();
+    let audio = move |life: &Life| {
+        let boost = Boost::new();
+        let client = Client::open(&request, T::DIRECTION, event, boost.is_some())?;
+        if life.must_stop() {
+            return Ok(());
         }
-        Err(_) => {
-            // The thread hangs in Windows. It ends by itself once that lets go.
-            shared.stop.store(true, Ordering::Release);
-            Err(Failure::Stalled)
-        }
-    }
+        connect(&client.info)?.run(&client, life, clock)
+    };
+    let stream = AudioThread::start(OPENING, interrupt, wake, audio)?;
+    Ok(Box::new(stream))
 }
 
 /// The format of a device as WASAPI returned it.
@@ -346,13 +281,14 @@ impl Fresh {
 pub(super) struct Client {
     client: IAudioClient,
     info: StreamInfo,
+    event: Arc<Event>,
 }
 
 impl Client {
     fn open(
         request: &OpenRequest,
         direction: Direction,
-        shared: &Shared,
+        event: Arc<Event>,
         realtime: bool,
     ) -> Result<Self, Failure> {
         // Always by its own id, also when it is the default. Windows turns down other programs when
@@ -378,21 +314,25 @@ impl Client {
         if direction == Direction::Playback && !request.duck_others {
             keep_others(&client);
         }
-        // SAFETY: plain calls on an initialised client. The thread that owns the client also holds
-        // `shared`, so the event outlives it.
+        // SAFETY: plain calls on an initialised client. The result keeps the event for as long as the
+        // client.
         unsafe {
-            client.SetEventHandle(shared.event.0).map_err(failure)?;
+            client.SetEventHandle(event.0).map_err(failure)?;
             info.buffer = client.GetBufferSize().map_err(failure)?;
             info.latency = units(client.GetStreamLatency().unwrap_or(0));
         }
-        Ok(Self { client, info })
+        Ok(Self {
+            client,
+            info,
+            event,
+        })
     }
 
     /// Waits for the device. Returns false when the stream has to end.
-    fn wait(&self, shared: &Shared) -> Result<bool, Failure> {
-        // SAFETY: the event lives as long as `shared`.
-        let result = unsafe { WaitForSingleObject(shared.event.0, QUIET_MS) };
-        if shared.stop.load(Ordering::Acquire) {
+    fn wait(&self, life: &Life) -> Result<bool, Failure> {
+        // SAFETY: the event lives as long as `self`.
+        let result = unsafe { WaitForSingleObject(self.event.0, QUIET_MS) };
+        if life.must_stop() {
             return Ok(false);
         }
         match result {
@@ -490,25 +430,21 @@ fn keep_others(client: &IAudioClient) {
 impl End for CaptureIn {
     const DIRECTION: Direction = Direction::Capture;
 
-    fn run(
-        mut self,
-        client: &Client,
-        shared: &Shared,
-        clock: Clock,
-        opened: &Opened,
-    ) -> Result<(), Failure> {
+    fn run(mut self, client: &Client, life: &Life, clock: Clock) -> Result<(), Failure> {
         let frame_bytes = client.info.layout.frame_bytes();
-        // SAFETY: plain calls on an initialised client. It starts only when everything is there.
-        let device: IAudioCaptureClient = unsafe {
-            let device = client.client.GetService().map_err(failure)?;
-            client.client.Start().map_err(failure)?;
-            device
-        };
-        let _ = opened.send(Ok(()));
+        // SAFETY: a plain call on an initialised client.
+        let device: IAudioCaptureClient = unsafe { client.client.GetService() }.map_err(failure)?;
+        // Only when everything is there and somebody still wants it.
+        if !life.may_start() {
+            return Ok(());
+        }
+        // SAFETY: a plain call on an initialised client.
+        unsafe { client.client.Start() }.map_err(failure)?;
+        life.has_started();
 
         // Where the next packet should begin, once there was one.
         let mut expected: Option<u64> = None;
-        while client.wait(shared)? {
+        while client.wait(life)? {
             // SAFETY: a plain call.
             while unsafe { device.GetNextPacketSize() }.map_err(failure)? > 0 {
                 let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
@@ -569,13 +505,7 @@ fn gap(expected: u64, position: u64, rate: u32) -> u64 {
 impl End for PlaybackOut {
     const DIRECTION: Direction = Direction::Playback;
 
-    fn run(
-        mut self,
-        client: &Client,
-        shared: &Shared,
-        clock: Clock,
-        opened: &Opened,
-    ) -> Result<(), Failure> {
+    fn run(mut self, client: &Client, life: &Life, clock: Clock) -> Result<(), Failure> {
         let info = &client.info;
         let frame_bytes = info.layout.frame_bytes();
         let silence = (self.before_start() as u32).min(info.buffer);
@@ -589,12 +519,16 @@ impl End for PlaybackOut {
             device
                 .ReleaseBuffer(silence, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)
                 .map_err(failure)?;
-            client.client.Start().map_err(failure)?;
             (device, place, frequency.max(1))
         };
-        let _ = opened.send(Ok(()));
+        if !life.may_start() {
+            return Ok(());
+        }
+        // SAFETY: a plain call on an initialised client.
+        unsafe { client.client.Start() }.map_err(failure)?;
+        life.has_started();
 
-        while client.wait(shared)? {
+        while client.wait(life)? {
             // SAFETY: plain calls with pointers to locals.
             let (queued, playing) = unsafe {
                 let queued = client.client.GetCurrentPadding().map_err(failure)?;

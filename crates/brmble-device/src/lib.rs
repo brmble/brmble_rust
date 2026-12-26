@@ -29,6 +29,7 @@
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+mod audio_thread;
 mod backend;
 mod capture;
 mod clock;
@@ -43,6 +44,7 @@ mod wake;
 #[cfg(windows)]
 mod wasapi;
 
+pub use audio_thread::{AudioThread, Life};
 pub use backend::{
     Backend, Connect, DeviceId, DeviceInfo, Direction, Failure, Kind, NoDevices, OpenRequest,
     Period, Periods, Processing, Role, Running, StreamInfo,

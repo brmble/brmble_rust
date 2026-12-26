@@ -1,0 +1,282 @@
+//! The thread of one stream, for a backend that has to make its own.
+//!
+//! Opening a device can hang in the system for as long as it likes. After a while the caller gets
+//! an answer anyway. From then on nobody owns the stream, so it must never start: a microphone that
+//! runs without an owner cannot be switched off. Whether a stream may start and whether it was given
+//! up is therefore one decision, and only one of the two threads can make it.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, OnceLock};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use crate::backend::{Failure, Running};
+use crate::wake::Wake;
+
+/// The device is not running, and it is not decided yet whether it will.
+const OPENING: u8 = 0;
+/// The audio thread may start the device. The stream has an owner.
+const ALLOWED: u8 = 1;
+/// The owner is gone, or there never will be one.
+const STOPPED: u8 = 2;
+
+/// The state of a stream, as its audio thread sees it.
+pub struct Life {
+    state: AtomicU8,
+    /// The caller has the stream, so it hears about its end through `Running`.
+    owned: AtomicBool,
+    failure: OnceLock<Failure>,
+    answer: Sender<()>,
+}
+
+impl Life {
+    /// Asks for permission, just before the device starts. If this is false, nobody wants the stream
+    /// any more: do not start it. If it is true, the stream has an owner who can stop it.
+    #[must_use]
+    pub fn may_start(&self) -> bool {
+        self.state
+            .compare_exchange(OPENING, ALLOWED, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    /// Tells the caller that the device runs.
+    pub fn has_started(&self) {
+        self.owned.store(true, Ordering::SeqCst);
+        let _ = self.answer.send(());
+    }
+
+    /// Whether the audio thread has to stop the device and end.
+    pub fn must_stop(&self) -> bool {
+        self.state.load(Ordering::SeqCst) == STOPPED
+    }
+}
+
+/// A stream with its own thread. Dropping it stops the sound and waits until that is done.
+pub struct AudioThread {
+    life: Arc<Life>,
+    interrupt: Box<dyn Fn() + Send>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl AudioThread {
+    /// Runs `body` on a thread of its own and waits until it says [`Life::has_started`] or fails,
+    /// but no longer than `limit`.
+    ///
+    /// `body` opens the device, asks [`Life::may_start`], starts, and goes on until
+    /// [`Life::must_stop`]. `interrupt` ends its waiting. `wake` is called when a stream that was
+    /// handed over ends by itself.
+    pub fn start(
+        limit: Duration,
+        interrupt: impl Fn() + Send + 'static,
+        wake: Arc<Wake>,
+        body: impl FnOnce(&Life) -> Result<(), Failure> + Send + 'static,
+    ) -> Result<Self, Failure> {
+        let (answer, answered) = channel();
+        let life = Arc::new(Life {
+            state: AtomicU8::new(OPENING),
+            owned: AtomicBool::new(false),
+            failure: OnceLock::new(),
+            answer,
+        });
+        let theirs = life.clone();
+        let thread = thread::Builder::new()
+            .name("audio".into())
+            .spawn(move || {
+                // A panic was already reported by the thread. It must not look like silence.
+                let result = catch_unwind(AssertUnwindSafe(|| body(&theirs)));
+                let why = match result {
+                    Ok(Ok(())) if theirs.must_stop() => return,
+                    Ok(Err(why)) => why,
+                    _ => Failure::Stalled,
+                };
+                let _ = theirs.failure.set(why);
+                let _ = theirs.answer.send(());
+                if theirs.owned.load(Ordering::SeqCst) {
+                    wake.call();
+                }
+            })
+            .map_err(|error| Failure::Other(error.raw_os_error().unwrap_or(-1)))?;
+        let stream = Self {
+            life,
+            interrupt: Box::new(interrupt),
+            thread: Some(thread),
+        };
+
+        if answered.recv_timeout(limit).is_err() {
+            let state = &stream.life.state;
+            let given_up =
+                state.compare_exchange(OPENING, STOPPED, Ordering::SeqCst, Ordering::SeqCst);
+            if given_up.is_ok() {
+                // It can never start now. The thread ends once the system lets go of it.
+                let mut stream = stream;
+                stream.thread = None;
+                return Err(Failure::Stalled);
+            }
+            // The device is starting at this moment, so this stream needs its owner.
+        }
+        stream.life.owned.store(true, Ordering::SeqCst);
+        match stream.failure() {
+            Some(why) => Err(why),
+            None => Ok(stream),
+        }
+    }
+}
+
+impl Running for AudioThread {
+    fn failure(&self) -> Option<Failure> {
+        self.life.failure.get().copied()
+    }
+}
+
+impl Drop for AudioThread {
+    fn drop(&mut self) {
+        self.life.state.store(STOPPED, Ordering::SeqCst);
+        (self.interrupt)();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU64;
+    use std::time::Instant;
+
+    use super::*;
+
+    const LONG: Duration = Duration::from_secs(20);
+
+    fn spin(duration: Duration) {
+        let start = Instant::now();
+        while start.elapsed() < duration {
+            std::hint::spin_loop();
+        }
+    }
+
+    fn until_stopped(life: &Life) {
+        while !life.must_stop() {
+            thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn a_stream_that_was_given_up_never_starts() {
+        let (go, wait) = channel::<()>();
+        let (told, tells) = channel();
+        let body = move |life: &Life| {
+            // The system hangs.
+            wait.recv().unwrap();
+            told.send((life.may_start(), life.must_stop())).unwrap();
+            Ok(())
+        };
+        let wake = Arc::new(Wake::new());
+        let result = AudioThread::start(Duration::from_millis(20), || (), wake.clone(), body);
+        assert_eq!(result.err(), Some(Failure::Stalled));
+        go.send(()).unwrap();
+        assert_eq!(tells.recv_timeout(LONG), Ok((false, true)));
+        assert!(!wake.take());
+    }
+
+    /// The device gets ready at about the moment that the caller gives up. Whoever wins, there is
+    /// never a device that runs without an owner.
+    #[test]
+    fn a_running_stream_always_has_an_owner() {
+        let (mut owners, mut given_up) = (0, 0);
+        for round in 0..3_000u64 {
+            let running = Arc::new(AtomicU64::new(0));
+            let (told, tells) = channel();
+            let body = {
+                let running = running.clone();
+                move |life: &Life| {
+                    spin(Duration::from_micros(round * 37 % 400));
+                    let started = life.may_start();
+                    if started {
+                        running.fetch_add(1, Ordering::SeqCst);
+                        spin(Duration::from_micros(round * 13 % 50));
+                        life.has_started();
+                        until_stopped(life);
+                        running.fetch_sub(1, Ordering::SeqCst);
+                    }
+                    told.send(started).unwrap();
+                    Ok(())
+                }
+            };
+            let limit = Duration::from_micros(round * 101 % 400);
+            match AudioThread::start(limit, || (), Arc::new(Wake::new()), body) {
+                Ok(stream) => {
+                    owners += 1;
+                    drop(stream);
+                    assert_eq!(running.load(Ordering::SeqCst), 0);
+                    assert_eq!(tells.recv_timeout(LONG), Ok(true));
+                }
+                Err(why) => {
+                    given_up += 1;
+                    assert_eq!(why, Failure::Stalled);
+                    assert_eq!(tells.recv_timeout(LONG), Ok(false));
+                }
+            }
+        }
+        println!("{owners} owners, {given_up} given up");
+        assert!(owners > 100 && given_up > 100);
+    }
+
+    #[test]
+    fn a_failure_reaches_the_caller_once() {
+        // Before the start it is the answer, and nobody else is called.
+        let wake = Arc::new(Wake::new());
+        let result = AudioThread::start(LONG, || (), wake.clone(), |_| Err(Failure::Busy));
+        assert_eq!(result.err(), Some(Failure::Busy));
+        assert!(!wake.take());
+
+        // Also when the device refuses to start.
+        let body = |life: &Life| {
+            assert!(life.may_start());
+            Err(Failure::Denied)
+        };
+        let result = AudioThread::start(LONG, || (), wake.clone(), body);
+        assert_eq!(result.err(), Some(Failure::Denied));
+
+        // Afterwards the owner hears it.
+        let (go, wait) = channel::<()>();
+        let body = move |life: &Life| {
+            assert!(life.may_start());
+            life.has_started();
+            wait.recv().unwrap();
+            Err(Failure::Changed)
+        };
+        let stream = AudioThread::start(LONG, || (), wake.clone(), body).unwrap();
+        assert_eq!(stream.failure(), None);
+        go.send(()).unwrap();
+        assert!(wake.wait(LONG));
+        assert_eq!(stream.failure(), Some(Failure::Changed));
+    }
+
+    /// The start itself hangs. The stream is handed over, because it may run any moment.
+    #[test]
+    fn a_start_that_hangs_has_an_owner_too() {
+        let (go, wait) = channel::<()>();
+        let body = move |life: &Life| {
+            assert!(life.may_start());
+            wait.recv().unwrap();
+            Err(Failure::Changed)
+        };
+        let wake = Arc::new(Wake::new());
+        let short = Duration::from_millis(50);
+        let stream = AudioThread::start(short, || (), wake.clone(), body).unwrap();
+        go.send(()).unwrap();
+        assert!(wake.wait(LONG));
+        assert_eq!(stream.failure(), Some(Failure::Changed));
+    }
+
+    #[test]
+    fn a_thread_that_ends_for_no_reason_is_a_failure() {
+        let wake = Arc::new(Wake::new());
+        let result = AudioThread::start(LONG, || (), wake.clone(), |_| Ok(()));
+        assert_eq!(result.err(), Some(Failure::Stalled));
+        let result = AudioThread::start(LONG, || (), wake, |_| panic!("on purpose"));
+        assert_eq!(result.err(), Some(Failure::Stalled));
+    }
+}
