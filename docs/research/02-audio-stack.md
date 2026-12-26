@@ -11,10 +11,11 @@ How claims are marked:
 
 ## Summary
 
-- Default official Mumble measured **about 116 ms mouth-to-ear** on a perfect network in our container rig. With two settings changed (output delay 5 to 1, packets 20 to 10 ms, noise suppression off) it measured **about 56 ms**. [ran] Beating the default is easy. The honest target is the tuned client.
+- Default official Mumble measured **about 116 ms mouth-to-ear** on a perfect network in our container rig. With a few settings changed (output delay 5 to 1, packets 20 to 10 ms, noise suppression off) it measured **a median of 52-67 ms**, moving in 10 ms steps between runs. [ran] Beating the default is easy. The bar is the tuned client.
 - Mumble uses no Opus FEC, no DRED, no deep PLC, no time stretching and no explicit drift compensation. That is where quality under loss and jitter can be won.
 - Forward error correction only helps when **both** ends are Brmble. Against an official Mumble peer we can only improve our own receive side.
 - Extra protection costs quality on a clean link at a fixed bitrate. It must be switched on by observed loss.
+- Deep PLC costs about 3 ms of CPU time for the first lost frame of a burst, per talker, on a fast PC. [ran] It must not run unguarded in the device callback.
 - Every recommended component except WASAPI built for Android. The pure Rust ones also type-check for iOS. [ran]
 
 ---
@@ -26,6 +27,8 @@ How claims are marked:
 The latest stable release is **v1.5.939** (2026-10-02 commit, released 2026-10-11). 1.6 is still alpha (`v1.6.0-alpha2`, 2026-10-25). [read: GitHub releases]
 
 All `file:line` references are to tag `v1.5.939`, commit `dfbac8d3d9c967003e74b4ffc5610f7d45e8f666`, under `src/mumble/` unless stated. Base URL: <https://github.com/mumble-voip/mumble/tree/v1.5.939/src/mumble>. A diff against v1.6.870 showed no change in the WASAPI backend and no change in the jitter/PLC logic. I did not review its changes to `AudioInput.cpp` and `AudioOutput.cpp`. [read]
+
+The container rig runs **1.5.857**. Between 1.5.857 and 1.5.939, `AudioInput`, `AudioOutput` and `WASAPI` are identical. `AudioOutputSpeech.cpp` differs in one way that matters: with its stereo decoder, 1.5.857 asks for twice the length per concealed frame (`iFrameSize` instead of `iFrameSizePerChannel`, line 401). [read] Clean-link numbers therefore carry over to 1.5.939; **numbers under packet loss may not**. The effect has not been measured.
 
 ### A.2 Numbers and behaviour
 
@@ -70,7 +73,8 @@ Measured, two unmodified Debian clients (1.5.857) and one server in one containe
 |---|---|---|---|
 | Defaults, 3 runs | 116.5, 116.5, 116.7 ms | 96-133 | [ran] |
 | Noise suppression off | 116.5 ms | 106-119 | [ran] |
-| Output delay 1, 10 ms packets, NS off | 56.5 ms | 56-67 | [ran] |
+| Tuned: output delay 1, 10 ms packets, NS off, 40 kb/s, 8 runs | 56.5 ms in five runs, 66.5 in two, 63.0 in one | 56-67, one run up to 101 | [ran] See 03, section 3.3 |
+| Same at 72 kb/s, 3 runs | 52.5, 52.5, 62.5 ms | 52-63 | [ran] Opus low-delay mode |
 | 20 ms path, 5% random loss | 136.5 ms | 136-141 | [ran] Path delay added, nothing more |
 | 60 ms path, normal jitter σ = 10 ms per hop | 206.5 ms | 197-211 | [ran] About 30 ms extra buffering |
 
@@ -93,7 +97,7 @@ With echo cancellation on, the resynchroniser can add up to about 20 ms more. [i
 | Weakness | Improvement | Evidence |
 |---|---|---|
 | 60 ms render buffer | Two periods, at a small engine period | [ran] 60 ms gap between default and tuned |
-| Plain PLC only | Deep PLC on every receive stream, also from Mumble senders | [ran] PLCMOS +0.19 [0.14, 0.24] |
+| Plain PLC only | Deep PLC within a CPU budget, also for speech from Mumble senders | [ran] PLCMOS +0.19 [0.14, 0.24] |
 | No FEC | In-band FEC between Brmble clients | [ran] PLCMOS +0.43 at bursts up to 120 ms, +0.36 at 120-320 ms |
 | Jitter steps of 10 ms by insertion or skipping | Time stretching | [inferred] |
 | Default noise suppression | Less destructive, or off | [ran] ViSQOL 3.89 to 4.19 with it off. One clean speaker only, so an indication |
@@ -120,12 +124,22 @@ libopus 1.6.1 from Rust, 40 clips per group, packet loss traces from Teams calls
 
 What this suggests:
 
-1. Deep PLC is close to free. Turn it on always.
+1. Deep PLC costs no bits and helps with every sender, but its CPU cost comes in peaks (see below). Use it by default, with plain PLC as fallback.
 2. FEC gives most of the gain at normal buffer depth. DRED only pays off when the buffer is already deep.
 3. On a clean link, spend bits on quality, not on protection. At 64 kb/s the encoder switches mode and long bursts sound worse, so "more bitrate" is not a fix for loss.
 4. ViSQOL can score deep PLC and speech enhancement lower because the waveform changes. Do not judge those by ViSQOL alone.
 
-Limits: English, 16 kHz material, one encoder complexity, one seed, 80 clips.
+Limits: English, 16 kHz material, one encoder complexity, one seed, 80 clips, and **20 ms packets**. The plan uses 10 ms packets, so the FEC and DRED gains are not shown for that configuration. Repeat the trial at 10 ms before milestone 5.
+
+**Cost per 10 ms frame** [ran, `spikes/audio-research/decbench`]. Ryzen 7 9850X3D, libopus 1.6.1, 40 kb/s, decoder complexity 5, bursts of 40 ms, two runs:
+
+| Frame | Median | Maximum |
+|---|---|---|
+| Normal decode | 25-34 µs | about 50 µs at p99; one unexplained outlier near 3 ms per run |
+| First concealed frame of a burst, deep PLC | **2.7-3.4 ms** | **3.8 ms** |
+| Next concealed frames, deep PLC | about 0.5 ms | 0.9 ms |
+
+Plain PLC was reported at 23 µs in an earlier run of the same benchmark. A lost packet on our own downlink can hit all talkers at once: with four talkers that is 11-15 ms in one go, and slower PCs need more. [inferred]
 
 ---
 
@@ -140,8 +154,8 @@ Versions and dates were read from crates.io and GitHub on 2026-12-26. "Builds" c
 | Windows audio | **`wasapi` 0.28.0** (MIT, 2026-11-28) | Exposes `IAudioClient3` periods, event mode, loopback and stream properties, and gives raw COM access. I built it and queried this PC | `windows` 0.101.0 directly. `cpal` 0.18.2 has no `IAudioClient3` in its source |
 | Real-time priority | MMCSS "Pro Audio" through `windows` | Same class as Mumble | `audio_thread_priority` 0.38.0 (MPL-2.0) |
 | Opus | **`opusic-sys` 0.7.9** (BSD-3-Clause, bundles libopus 1.6.1), features `dred`, `osce`, behind our own small safe wrapper | Current libopus, DRED bindings present, MSVC build in seconds. [ran] | `opus` 0.4.0, a safe wrapper on the same sys crate |
-| Jitter buffer, PLC glue, time stretching | **`neteq` 1.0.4**, `default-features = false`, behind our own trait | Its README describes a line-by-line WebRTC NetEQ port, compared with the C++ tick by tick in CI. Its 408 unit tests pass here. [ran] | Our own buffer, if the harness shows NetEQ costs too much delay |
-| Clock drift | NetEQ's time stretching first; measure; then an adaptive resampler if needed | NetEQ measures arrival in playout ticks, so drift is part of its model. [read: [NetEQ docs](https://webrtc.googlesource.com/src/+/refs/heads/main/modules/audio_coding/neteq/g3doc/index.md)] | `rubato` with a variable ratio |
+| Jitter buffer | **Our own**, modelled on the Speex algorithm that Mumble uses, in float, behind our own trait | Works in 10 ms steps, allocation-free, and can hand the next packet to FEC and DRED | `neteq` 1.0.4 as comparison in milestone 3, see below |
+| Clock drift | Variable-ratio resampling per talker, steered by the average buffer level | Small, continuous corrections without skips | Time stretching; skipping or inserting 10 ms in quiet passages, as Mumble does |
 | Resampler | **`rubato` 5.1.1** (MIT/Apache-2.0) | Active, pure Rust, no allocation while processing [memory] | `soxr` 0.6.0: LGPL and last updated in January 2024 |
 | AEC, NS, AGC | **`sonora` 0.3.0** (BSD-3-Clause), pure Rust port of WebRTC audio processing. All off by default in phase 1 except a limiter | AEC3 and AGC2 without a C++ toolchain | `webrtc-audio-processing` 2.1.0 (C++ binding, Windows build not tested); `nnnoiseless` 0.5.2 for noise only |
 | OCB2 | Own implementation on **`aes` 0.9.4**, ported from `CryptStateOCB2.cpp` including the XEX* countermeasure and late-packet window | No maintained OCB2 crate found; `ocb3` is a different mode. Mumble's `src/tests/TestCrypt` gives test vectors | None worth using. `mumble-protocol` 0.4.1 dates from January 2021 |
@@ -151,9 +165,16 @@ Versions and dates were read from crates.io and GitHub on 2026-12-26. "Builds" c
 | Real-time queues | **`rtrb` 0.4.1**, single producer, single consumer | Small, wait-free, active | `ringbuf` 0.6.1 |
 | Allocation guard in tests | `assert_no_alloc` 1.1.2, or our own counting allocator | Old but tiny | |
 
-Risks in this list: `neteq` calls itself an early preview. `opusic-sys` and `sonora` have few maintainers. All three sit behind our own traits, and the harness decides whether they stay.
+These are proposals, not owner decisions. Each sits behind our own trait, and the harness decides whether it stays. `opusic-sys` and `sonora` have few maintainers.
 
-NetEQ has not yet been compared with Mumble's jitter buffer. That comparison is the first gate in milestone 3.
+**Why `neteq` is not the first candidate** [read in the 1.0.4 source]
+
+- Its target delay moves in steps of 20 ms, with 20 ms as the minimum (`underrun_optimizer.rs`, `BUCKET_SIZE_MS`), and starts at 80 ms (`delay_manager.rs`, `START_DELAY_MS`).
+- It speeds up only above the target plus the recent peak delay plus 20 ms (`decision_logic.rs`, `expected_packet_available`). On a clean link that suggests a level of about 20-40 ms. [inferred, not measured]
+- It works in 16-bit, allocates while producing audio (`expand.rs`, `merge.rs`, `normal.rs`), and calls itself an early preview.
+- Its concealment hook receives no future packets (`audio_decoder.rs`, `generate_plc`), so DRED would need a fork.
+
+In its favour: real time stretching, and 408 unit tests that pass here. [ran] The allocations matter less once playout is off the device callback (D.3). Milestone 3 measures both buffers on the same traces; the data decides.
 
 ### B.2 Opus features against official Mumble clients
 
@@ -162,12 +183,14 @@ NetEQ has not yet been compared with Mumble's jitter buffer. That comparison is 
 | Deep PLC (decoder only) | No effect | **Works** | Works |
 | In-band FEC | Decodes normally, FEC data ignored (`decode_fec = 0`) | Mumble never sends it | **Works** |
 | DRED | Plays normally: -0.04 PLCMOS in my trial, bits wasted | Mumble never sends it | Works with matching versions |
-| 10 ms packets | Works, multiples of 10 ms are accepted | User setting | Works |
+| 10 ms packets | Works, multiples of 10 ms are accepted | User setting | Works, at 25.6 kb/s of counted overhead (01, section 3.4) |
 | Packets of 2.5 or 5 ms | **Dropped** by Mumble's frame-size check | Not sent | Avoid |
 
 - DRED travels in Opus padding, which older decoders skip. The 1.5 and 1.6 formats are incompatible with each other but cause no noise. Sources: [Opus 1.5](https://opus-codec.org/demo/opus-1.5), [Opus 1.6](https://opus-codec.org/demo/opus-1.6).
 - DRED is still an Internet-Draft, [draft-07, in working group last call](https://datatracker.ietf.org/doc/draft-ietf-mlcodec-opus-dred/). The format may still change, so negotiate a version between Brmble clients.
-- Deep PLC needs decoder complexity 5 or higher. LACE and NoLACE need 20 ms frames. (Opus 1.5 page.)
+- **FEC and the lowest look-ahead exclude each other.** In-band FEC does not exist in CELT-only mode (`opus_encoder.c`, `decide_fec`), and only that mode, used by RESTRICTED_LOWDELAY, has the 2.5 ms look-ahead. With FEC the look-ahead is 6.5 ms. [read]
+- **FEC needs the next packet.** With a buffer target of 10 ms the next packet has often not arrived when its FEC data is needed. Adapting to loss therefore means FEC on *and* a deeper buffer, and costs delay. [inferred]
+- Deep PLC needs decoder complexity 5 or higher. LACE and NoLACE need 20 ms frames (`dnn/osce.c`).
 - In a mixed channel, one packet goes to everybody. FEC should follow the loss that Brmble receivers report; that needs a side channel. Without one, use a fixed modest setting or the client's own UDP statistics.
 
 ### B.3 Android and iOS [ran]
@@ -203,30 +226,28 @@ capture.push(&samples, capture_time, &mut |packet| { /* send */ });
 playout.on_packet(&bytes, arrival_time);
 playout.pull(&mut output, playout_time);   // any length
 engine.tick(now);                          // pings, bandwidth, statistics
+capture.push_echo_reference(&samples, device_time); // optional
 ```
 
-With real devices, WASAPI supplies the calls. In simulation, a loop with a virtual clock supplies them. The same code runs in both, so an hour of audio can be simulated much faster than real time and gives the same result every time.
+With real devices, WASAPI supplies the calls. In simulation, a loop with a virtual clock supplies them. Capture and playback devices have separate clocks, so every device block carries the device's own timestamp; drift correction and echo cancellation both need it. The same code runs in both, so an hour of audio can be simulated much faster than real time and gives the same result every time.
 
 ### D.2 Crates and the platform boundary
 
+Start with five crates. Split further only when a real need appears.
+
 | Crate | Content | Portable |
 |---|---|---|
-| `brmble-codec` | Opus wrapper: encoder, decoder, FEC, DRED, deep PLC | Yes |
-| `brmble-dsp` | Resampling, limiter, level meter, optional AEC/NS/AGC | Yes |
-| `brmble-jitter` | `JitterBuffer` trait, NetEQ adapter, a Speex-like model for comparison | Yes |
-| `brmble-engine` | Capture and playout pipelines, mixer, counters. No I/O | Yes |
-| `brmble-proto` | Protobuf, UDP framing (both formats), OCB2, session state machine. No I/O | Yes |
-| `brmble-net` | Sockets, TLS, reconnect and network change | Yes, with small per-platform parts |
-| `brmble-client` | Joins engine, network and device; public API for any UI | Yes |
-| `brmble-device` | The `AudioDevice` trait, events and a virtual device | Yes |
-| `brmble-device-wasapi` | WASAPI, MMCSS | **Windows** |
-| `brmble-device-android` | AAudio or Oboe | **Android**, later |
-| `brmble-device-apple` | AVAudioSession, Voice-Processing I/O | **iOS**, later |
-| `brmble-device-linux` | PulseAudio through `cpal`, for the Mumble comparison rig | Development only |
-| `brmble-ffi` | UniFFI surface | Mobile, later |
-| `brmble-testkit` | Simulator, UDP proxy, headless peer, analysis driver | Development only |
+| `brmble-proto` | Protobuf, UDP framing behind a trait (legacy first), OCB2, session state machine. No I/O | Yes |
+| `brmble-engine` | Modules `codec`, `dsp`, `jitter`, `capture`, `playout`, `mixer`, counters. No I/O, clock or threads | Yes |
+| `brmble-device` | `AudioDevice` trait, events, virtual device; module `wasapi` under `cfg(windows)` | Trait yes, backends per platform |
+| `brmble-client` | Sockets, TLS, threads, reconnect; joins engine, protocol and device. Public API for any UI, without UI types | Yes, with small per-platform parts |
+| `brmble-testkit` | Simulator, UDP proxy, headless peer, analysis driver, Linux device for the rig | Development only |
 
-Rules: no `windows` dependency outside `brmble-device-wasapi` and marked parts of `brmble-net`. CI runs `cargo check` on the portable crates for Android from day one; it takes minutes and prevents drift. No mobile feature work in phase 1.
+Later, when needed: Android and Apple device backends, and `brmble-ffi`.
+
+`AudioDevice` must offer from the start: actual sample rate and period, a device timestamp per block, an optional **echo reference** (Mumble uses WASAPI loopback, `WASAPI.cpp:551`), events for loss and route change, and options for stream category, raw mode and ducking.
+
+Rules: no `windows` dependency outside the `wasapi` module and marked parts of `brmble-client`. CI runs `cargo check` on the portable crates for Android from day one. No mobile feature work in phase 1.
 
 ### D.3 Threads on Windows
 
@@ -235,31 +256,56 @@ Rules: no `windows` dependency outside `brmble-device-wasapi` and marked parts o
 | Capture | MMCSS Pro Audio | Read WASAPI, push to ring | Allocate, lock, log |
 | Encode | MMCSS Pro Audio | Resample, process, encode, hand to network | Block on the network |
 | Network | High | UDP receive and send, decrypt, timestamp on arrival | Wait for the UI |
-| Render | MMCSS Pro Audio | Take packets from rings, jitter buffer, decode, mix, limit | Allocate, lock, log |
+| **Playout** | MMCSS Pro Audio | Jitter buffer, decode, concealment, mix, limit; fills a small ring | Allocate, lock, log |
+| Render | MMCSS Pro Audio | Copy from the ring to WASAPI, count underruns | Anything else |
 | Control | Normal (tokio) | TLS, state, statistics | |
 
-Decoding stays in the render thread, as in Mumble, because it avoids an extra buffer. In my trial, encoding plus decoding with deep PLC took about 6% of one core for one stream, encoder included. Worst-case time per callback with many speakers is unknown and must be measured in milestone 3.
+Mumble decodes in the render callback. We do not, because of the concealment peaks in A.5: one talker already exceeds a 2.7 ms device period. A separate playout thread costs some extra buffering, about one device period.
 
-### D.4 Latency budget
+Concealment also has a **time budget** per round. Talkers that do not fit get plain PLC for that frame. The budget is counted in talkers per round and set from a measurement at start-up, not from a clock inside the engine, so the simulator stays repeatable.
 
-Targets, not measurements. This PC reports an engine period of 128-480 frames for playback and 336-480 for the microphone. [ran] The smallest is 2.7 ms and 7 ms.
+The alternative is decoding in the callback with plain PLC only. Milestone 3 measures both, including the worst case: 10 talkers losing the same packet.
+
+### D.4 Life of a stream
+
+A pause in speech is not packet loss. The jitter buffer needs explicit states, or it conceals after every sentence.
+
+| Event | What Mumble does [read] | What our buffer must do |
+|---|---|---|
+| Start of speech | Frame counter jumps, because it runs on through silence | Start a new talk spurt, build up to the target, fade in |
+| Packet missing inside a spurt | Plain PLC, 10 ms at a time | FEC if available, else concealment within the budget |
+| Terminator bit | Sender marks the last frame | Play out, fade, go idle. No concealment |
+| Terminator lost | Stream ends after more than 10 misses | Fade out during concealment, idle after about 100 ms |
+| Silence over 5 s | Counter returns to 0 (`AudioInput.cpp:1003-1004`) | Accept a jump backwards as a new spurt, not as late packets |
+| Speech resumes within 5 s | Counter continues | Same as start of speech, keep decoder and delay estimate |
+| Packet duration changes | Allowed, multiples of 10 ms | Count in time, not in packets |
+
+As sender we behave exactly like Mumble here, so official clients understand us.
+
+### D.5 Latency budget
+
+Targets, not measurements. This PC reports an engine period of 128-480 frames for playback and 336-480 for the microphone. [ran] The smallest is 2.7 ms and 7 ms. Many devices may only offer 10 ms. [memory]
 
 | Stage | Safe mode (10 ms periods) | Low-latency mode |
 |---|---|---|
 | Capture period | 10 | 7 |
 | Packet | 10 | 10 |
-| Opus look-ahead | 6.5 | 2.5-6.5 |
+| Opus look-ahead (2.5 only at a high bitrate without FEC) | 6.5 | 6.5 |
 | Processing and hand-over | 1 | 1 |
-| Jitter buffer, clean network | 10-20 | 10-15 |
+| Jitter buffer, clean network, own buffer | 10-20 | 10-15 |
+| Ring between playout and render | 10 | 3-5 |
 | Render, two periods | 20 | 5-10 |
 | Engine, driver, converter | 2-5 | 2-5 |
-| **Total without network** | **about 60-73** | **about 38-55** |
+| **Total without network** | **about 70-83** | **about 45-60** |
 
+- With `neteq` at 20-40 ms the low-latency total would be about 55-85 ms.
+- Devices that do not run at 48 kHz add resampler delay on top.
 - Windows' own engine adds about 1.3 ms on playback and about 0 ms on capture. The inbox HD Audio driver supports 128-480 frames. ([Microsoft](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/low-latency-audio))
-- Safe mode does not beat *tuned* Mumble. Low-latency mode, or an adaptive render buffer that starts small and grows after underruns, is needed for that.
-- 10 ms packets cost more header bandwidth and switch off LACE and NoLACE. Offer 20 ms when loss or bandwidth calls for it.
+- **Matching tuned Mumble needs low-latency mode, and the margin is small.** Tuned Mumble measured 52-67 ms on Linux and is unmeasured on Windows, so milestone 1 measures it there first.
+- Safe mode will probably not match tuned Mumble. An adaptive render buffer starts small and grows after underruns.
+- 10 ms packets cost more header bandwidth and switch off LACE and NoLACE. Use 20 ms when loss or the server limit calls for it.
 
-### D.5 Mobile constraints to design for now
+### D.6 Mobile constraints to design for now
 
 | Constraint | Consequence for the engine today |
 |---|---|
@@ -267,12 +313,12 @@ Targets, not measurements. This PC reports an engine period of 128-480 frames fo
 | **Sample rate is a request, not a promise.** iOS preferences must be set before activation and checked afterwards ([Apple](https://developer.apple.com/library/archive/documentation/Audio/Conceptual/AudioSessionProgrammingGuide/OptimizingForDeviceHardware/OptimizingForDeviceHardware.html)). Bluetooth may be 16 or 24 kHz [memory] | The device reports its actual rate; the engine resamples; rate may change while running |
 | **Interruptions and route changes.** AAudio streams disconnect when headphones are unplugged and must be closed from another thread. iOS sends [interruption](https://developer.apple.com/documentation/avfaudio/handling-audio-interruptions) and [route change](https://developer.apple.com/documentation/avfaudio/responding-to-audio-route-changes) notifications | Device trait has events: `Interrupted`, `Resumed`, `RouteChanged`, `Lost`. Engine state survives a device restart. Windows needs this too, for default device changes |
 | **Background audio.** Android needs a foreground service of type `microphone`, which cannot be started from the background ([Android](https://developer.android.com/develop/background-work/services/fgs/service-types)). iOS needs a background audio or VoIP mode [memory] | Engine lifetime is separate from any UI. Listen-only and transmitting are separate device modes |
-| **Network switch, Wi-Fi to mobile.** Address changes, TCP breaks, UDP stalls | Session can rebind its UDP socket and reconnect without resetting playout. Test this on Windows as "change network" |
+| **Network switch, Wi-Fi to mobile.** Address changes, TCP breaks, UDP stalls | The session can reconnect without resetting playout. Test this on Windows as "change network" |
 | **Battery** | No polling and no 1 ms wake-ups. Packet duration, buffer mode, complexity and deep PLC are run-time settings, not constants |
 
-The Mumble server matches a UDP address to a user by trying the user's keys, so moving to a new address should work without a new login. [inferred, test it]
+The Mumble server matches an unknown UDP address to a user by trying keys, but only for users connected from **the same IP address** (`murmur/Server.cpp`, "Unknown peer"). [read] A new port works without a new login. A new IP address, as in a switch from Wi-Fi to mobile, needs a reconnect.
 
-### D.6 UI on mobile
+### D.7 UI on mobile
 
 **GPUI status**
 
@@ -291,28 +337,20 @@ Conclusion: GPUI is fine for desktop. Do not plan a phone app on it yet.
 | Dioxus 0.7 | One code base | Mobile renders in a web view; native renderer still experimental according to secondary sources |
 | GPUI on mobile | Shares desktop UI | Experimental on iOS, community-only on Android |
 
-Recommendation: native UI over UniFFI as the planning assumption, and re-check GPUI when mobile starts. Nothing in phase 1 depends on this, as long as `brmble-client` has no UI types in its API.
+Recommendation: **leave this open** until mobile starts, then compare GPUI's state at that time with native UI over UniFFI. The owner prefers Rust, and has not chosen. Nothing in phase 1 depends on it, as long as `brmble-client` has no UI types in its API.
 
-### D.7 Milestones for phase 1
+### D.8 Milestones
 
-Each step ends with a harness report.
-
-| # | Deliverable | Done when |
-|---|---|---|
-| 0 | **Test harness**: analysis tool, signals, corpus, fault injection | All injected faults are detected (document 03, section 8) |
-| 1 | **Mumble baseline**: official client 1.5.939 in the container rig, default and tuned, all profiles | Results repeat within the agreed spread; thresholds frozen |
-| 2 | Protocol, crypto, codec; headless peer connects to a real server | Mumble's crypto vectors pass; audio flows both ways with the official client |
-| 3 | Engine with virtual clock; NetEQ compared with a Speex-like model; deep PLC | Offline layer passes; jitter buffer choice made on data |
-| 4 | WASAPI device layer | Device layer passes; one-hour run without glitches |
-| 5 | FEC and DRED adaptation, drift, limiter | Better than Mumble under loss, no worse on a clean link |
-| 6 | Noise suppression, AEC, AGC | Not worse than Mumble's defaults |
-| 7 | Windows A/B against the official Windows client | Final acceptance |
+See [PLAN.md](../PLAN.md). It is the only place where milestones and pass criteria are kept.
 
 ---
 
 ## Not verified
 
 - Latency and quality of official Mumble **on Windows**.
+- Concealment cost on slower PCs and with several talkers at once.
+- FEC and DRED gains with 10 ms packets.
+- The delay that `neteq` really holds on a clean link.
 - `neteq` against real C++ NetEQ: the claim is the author's. I only ran its unit tests.
 - Real-time behaviour of `sonora` and the quality of its echo canceller.
 - Any behaviour on a physical phone.
