@@ -258,16 +258,17 @@ Deliberate faults must make them fail: a receiver that goes silent, a buffer tha
 cargo run --release -p brmble-testkit --bin brmble-sim -- --speech speech.wav --voice-activity --lead-ms 5 traces/*.json
 ```
 
-An hour of one talker takes about 10 s on five threads of the development PC. `speech.wav` is one channel at 48 kHz. `--help` shows all options. `--out DIR` writes the sound of every call (left what was said, right what was heard) and its log.
+`speech.wav` is one channel at 48 kHz. `--help` shows all options. `--out DIR` writes the sound of every call (left what was said, right what was heard) and its log.
 
 | Receiver | What it is |
 |---|---|
-| `brmble` | `brmble-engine`, called as the client will call it |
-| `mumble-default` | A **model** of official Mumble 1.5.939 with packets of 20 ms |
-| `mumble-tuned` | The same with packets of 10 ms |
-| `neteq` | WebRTC's jitter buffer, as ported to Rust in the crate [`neteq`](https://crates.io/crates/neteq), with its default settings and its own concealment |
+| `brmble` | `brmble-engine`, called as the client will call it, with packets of 10 ms |
+| `brmble-20` | The same with packets of 20 ms |
+| `mumble-tuned` | A **model** of official Mumble 1.5.939 with packets of 10 ms |
+| `mumble-default` | The same with packets of 20 ms, which is Mumble's default |
+| `neteq` | WebRTC's jitter buffer with packets of 10 ms, as ported to Rust in the crate [`neteq`](https://crates.io/crates/neteq), with its default settings and its own concealment |
 
-All of them meet the same packets at the same times and decode with the same libopus.
+**Compare receivers with packets of the same length.** Those meet exactly the same packets at the same times: `brmble`, `mumble-tuned` and `neteq`, and on the other side `brmble-20` and `mumble-default`. Packets of 20 ms are other packets, and half as many. All receivers decode with the same libopus.
 
 **The model of Mumble is not Mumble.** Its jitter buffer is the C code that Mumble uses, compiled from `vendor/speexdsp`. The code around it is a port of `AudioOutputSpeech.cpp`. Threads and sound card are missing, so the numbers say how the two buffers compare and not how fast either client is. The rig decides that. In particular:
 
@@ -276,85 +277,159 @@ All of them meet the same packets at the same times and decode with the same lib
 
 ### What the numbers mean
 
-- **Delay:** from the moment a sample was said to the moment the device takes it. It includes the length of the packet, the network and the wait for the next callback of 10 ms. It does not include the codec (6.5 ms) or the buffers of the devices. For our engine it includes `--lead-ms`: Mumble decodes in the callback of the device and we on a thread before it.
+- **Delay:** from the moment a sample was said to the moment the device takes it. It includes the length of the packet, the network and the wait for the next callback. It does not include the buffers of the devices, nor the look-ahead of the encoder: `codec_ms`, here 6.5 ms for everybody. For our engine it includes `--lead-ms`: Mumble decodes in the callback of the device and we on a thread before it.
 - **Missing:** speech that was not played from what was sent, whether something was made up for it or not.
 - **Jumps:** changes of the delay by 4 ms or more within speech. That is where the detector of the harness starts to count.
+- **Cut out, repeated:** time stretching. A pitch period that is taken out is not missing, but it is speech that nobody hears.
+- **Extra concealment:** made up on top of the speech, so the delay grows.
+
+All of it is counted when a sample goes to the mixer, in the same way for every receiver. NetEq's own counters and the sound itself confirm it, see `tests/receivers.rs`.
 
 ### Results
 
-[measured, 2026-12-26] One hour per trace in 5 calls with different phases, one talker, 40 kb/s, voice activity, speech from the evaluation part of the corpus, `--lead-ms 5`. The settings of the engine were chosen on the calibration part.
+**Exploratory: simulator and model, not the gate of [document 03](../../docs/research/03-automated-audio-testing.md).**
 
-Delay p50 / p95 / p99, ms
+[measured, 2026-12-26] An hour of each trace in 5 calls with different phases, one talker, 40 kb/s, callbacks of 10 ms, `--lead-ms 5`. The speech is the evaluation part of the corpus; the settings of our engine were chosen on the calibration part. "In pieces" is with voice activity: 42% of that hour is pauses. "All the time" is without, or with a push-to-talk key held down.
 
-| Trace | `brmble` | `mumble-tuned` | `mumble-default` | `neteq` |
-|---|---|---|---|---|
-| N0 | 22 / 26 / 26 | 31 / 39 / 39 | 39 / 57 / 59 | 36 / 41 / 44 |
-| N1 | 34 / 38 / 38 | 41 / 49 / 49 | 49 / 67 / 69 | 46 / 51 / 54 |
-| N2 | 50 / 54 / 54 | 63 / 77 / 97 | 79 / 97 / 107 | 96 / 116 / 122 |
-| N3-2 | 22 / 26 / 26 | 33 / 39 / 39 | 49 / 59 / 59 | 36 / 43 / 46 |
-| N3-5 | 22 / 26 / 26 | 33 / 39 / 39 | 53 / 59 / 59 | 36 / 44 / 47 |
-| N3-10 | 22 / 26 / 26 | 35 / 39 / 39 | 53 / 59 / 59 | 36 / 44 / 47 |
-| N4 | 22 / 26 / 26 | 33 / 39 / 39 | 45 / 59 / 59 | 36 / 43 / 46 |
-| N8 | 22 / 26 / 26 | 35 / 63 / 85 | 55 / 85 / 105 | 58 / 82 / 92 |
+Delay without codec, p50 / p95 in ms, and missing speech in %:
 
-Missing %, gaps per minute, jumps per minute
+| Trace | Sends | `brmble` | `mumble-tuned` | `brmble-20` | `mumble-default` | `neteq` |
+|---|---|---|---|---|---|---|
+| N0 | in pieces | 22 / 26, 0.00 | 31 / 39, 1.27 | 32 / 36, 0.00 | 39 / 57, 1.26 | 36 / 41, 0.00 |
+| N0 | all the time | 22 / 26, 0.00 | 35 / 39, 0.00 | 32 / 36, 0.00 | 63 / 69, 0.01 | 36 / 40, 0.00 |
+| N1 | in pieces | 34 / 38, 0.00 | 41 / 49, 1.27 | 44 / 48, 0.00 | 49 / 67, 1.26 | 46 / 51, 0.00 |
+| N1 | all the time | 34 / 38, 0.00 | 45 / 49, 0.00 | 44 / 48, 0.00 | 73 / 79, 0.01 | 46 / 50, 0.00 |
+| N2 | in pieces | 50 / 54, 1.21 | 63 / 77, 1.93 | 60 / 64, 1.20 | 77 / 97, 2.36 | 96 / 116, 0.50 |
+| N2 | all the time | 50 / 54, 1.21 | 63 / 67, 1.13 | 60 / 64, 1.21 | 95 / 113, 0.87 | 99 / 116, 0.51 |
+| N3-2 | in pieces | 22 / 26, 2.05 | 33 / 39, 3.31 | 32 / 36, 2.05 | 49 / 59, 3.29 | 36 / 43, 2.05 |
+| N3-2 | all the time | 22 / 26, 2.05 | 35 / 39, 2.05 | 32 / 36, 2.05 | 57 / 67, 2.05 | 35 / 44, 2.05 |
+| N3-5 | in pieces | 22 / 26, 4.96 | 33 / 39, 6.19 | 32 / 36, 4.96 | 53 / 59, 6.16 | 36 / 44, 4.96 |
+| N3-5 | all the time | 22 / 26, 5.00 | 35 / 39, 5.00 | 32 / 36, 5.00 | 57 / 69, 5.01 | 35 / 44, 5.00 |
+| N3-10 | in pieces | 22 / 26, 9.98 | 35 / 39, 11.17 | 32 / 36, 9.97 | 53 / 59, 11.12 | 36 / 44, 9.98 |
+| N3-10 | all the time | 22 / 26, 9.95 | 35 / 39, 9.95 | 32 / 36, 9.95 | 55 / 67, 9.96 | 36 / 44, 9.95 |
+| N4 | in pieces | 22 / 26, 6.24 | 33 / 39, 7.69 | 32 / 36, 6.25 | 45 / 59, 7.60 | 36 / 43, 6.24 |
+| N4 | all the time | 22 / 26, 6.34 | 35 / 39, 6.55 | 32 / 36, 6.34 | 55 / 59, 6.45 | 35 / 43, 6.34 |
+| N8 | in pieces | 22 / 26, 2.08 | 35 / 63, 3.06 | 32 / 36, 2.08 | 55 / 85, 2.77 | 58 / 82, 0.48 |
+| N8 | all the time | 22 / 26, 2.04 | 35 / 47, 2.03 | 32 / 36, 2.04 | 87 / 115, 0.67 | 60 / 81, 0.47 |
 
-| Trace | `brmble` | `mumble-tuned` | `mumble-default` | `neteq` |
-|---|---|---|---|---|
-| N0 | 0.00, 0, 1 | 0.64, 38, 76 | 0.02, 1, 103 | 0.11, 39, 4 |
-| N1 | 0.00, 0, 1 | 0.64, 38, 76 | 0.02, 1, 103 | 0.11, 39, 4 |
-| N2 | 1.21, 21, 2 | 1.31, 31, 29 | 1.13, 25, 91 | 0.96, 72, 36 |
-| N3-2 | 2.05, 61, 1 | 2.69, 98, 76 | 2.07, 61, 108 | 2.15, 102, 24 |
-| N3-5 | 4.96, 142, 1 | 5.59, 178, 76 | 4.98, 142, 110 | 5.04, 187, 44 |
-| N3-10 | 9.98, 272, 1 | 10.61, 306, 77 | 9.99, 270, 111 | 9.99, 322, 77 |
-| N4 | 6.24, 59, 1 | 7.10, 105, 101 | 6.45, 59, 140 | 6.18, 106, 20 |
-| N8 | 2.08, 62, 1 | 2.44, 83, 63 | 1.54, 44, 95 | 1.42, 110, 85 |
+Per minute: gaps / jumps of the delay / ms cut out / ms repeated / ms of extra concealment:
 
-PLCMOS, with the mean difference from `mumble-tuned` for the same clip and its 95% interval (196 clips each; higher is better):
+| Trace | Sends | `brmble` | `mumble-tuned` | `brmble-20` | `mumble-default` | `neteq` |
+|---|---|---|---|---|---|---|
+| N0 | in pieces | 0 / 1 / 4 / 0 / 0 | 75 / 76 / 0 / 0 / 721 | 0 / 1 / 6 / 0 / 0 | 37 / 101 / 0 / 0 / 988 | 0 / 3 / 10 / 8 / 0 |
+| N0 | all the time | 0 / 0 / 1 / 0 / 0 | 0 / 0 / 0 / 0 / 2 | 0 / 0 / 1 / 0 / 0 | 0 / 1 / 0 / 0 / 5 | 0 / 0 / 0 / 2 / 0 |
+| N1 | in pieces | 0 / 1 / 4 / 0 / 0 | 75 / 76 / 0 / 0 / 719 | 0 / 1 / 6 / 0 / 0 | 37 / 101 / 0 / 0 / 988 | 0 / 3 / 10 / 8 / 0 |
+| N1 | all the time | 0 / 0 / 1 / 0 / 0 | 0 / 0 / 0 / 0 / 2 | 0 / 0 / 1 / 0 / 0 | 0 / 1 / 0 / 0 / 5 | 0 / 0 / 0 / 2 / 0 |
+| N2 | in pieces | 21 / 2 / 17 / 0 / 0 | 68 / 29 / 0 / 0 / 192 | 21 / 3 / 18 / 2 / 0 | 61 / 87 / 0 / 0 / 861 | 15 / 24 / 120 / 21 / 158 |
+| N2 | all the time | 21 / 0 / 0 / 0 / 0 | 21 / 0 / 0 / 0 / 3 | 21 / 0 / 0 / 0 / 0 | 21 / 5 / 0 / 0 / 32 | 15 / 22 / 137 / 19 / 146 |
+| N3-2 | in pieces | 61 / 1 / 4 / 0 / 0 | 134 / 76 / 0 / 0 / 725 | 60 / 1 / 6 / 0 / 0 | 96 / 107 / 0 / 0 / 1041 | 61 / 20 / 30 / 8 / 123 |
+| N3-2 | all the time | 60 / 0 / 1 / 0 / 0 | 60 / 0 / 0 / 0 / 2 | 60 / 0 / 1 / 0 / 0 | 60 / 3 / 0 / 0 / 19 | 60 / 16 / 18 / 2 / 88 |
+| N3-5 | in pieces | 142 / 1 / 4 / 0 / 0 | 213 / 76 / 0 / 0 / 727 | 141 / 1 / 5 / 0 / 0 | 175 / 109 / 0 / 0 / 1060 | 142 / 40 / 56 / 8 / 249 |
+| N3-5 | all the time | 142 / 0 / 1 / 0 / 0 | 142 / 0 / 0 / 0 / 2 | 142 / 0 / 1 / 0 / 0 | 142 / 6 / 0 / 0 / 31 | 142 / 35 / 42 / 2 / 204 |
+| N3-10 | in pieces | 272 / 1 / 3 / 0 / 0 | 337 / 77 / 0 / 0 / 732 | 270 / 1 / 5 / 0 / 0 | 300 / 111 / 0 / 0 / 1070 | 272 / 74 / 92 / 7 / 437 |
+| N3-10 | all the time | 269 / 0 / 1 / 0 / 0 | 269 / 0 / 0 / 0 / 2 | 269 / 0 / 1 / 0 / 0 | 269 / 7 / 0 / 0 / 35 | 269 / 67 / 86 / 1 / 384 |
+| N4 | in pieces | 59 / 1 / 4 / 0 / 0 | 139 / 101 / 0 / 0 / 897 | 58 / 1 / 5 / 0 / 0 | 92 / 138 / 0 / 0 / 1270 | 59 / 19 / 26 / 7 / 113 |
+| N4 | all the time | 57 / 0 / 1 / 0 / 0 | 66 / 27 / 0 / 0 / 190 | 57 / 0 / 1 / 0 / 0 | 57 / 39 / 0 / 0 / 295 | 57 / 14 / 15 / 1 / 80 |
+| N8 | in pieces | 62 / 1 / 5 / 1 / 1 | 119 / 62 / 0 / 0 / 533 | 61 / 2 / 8 / 1 / 1 | 80 / 90 / 0 / 0 / 869 | 14 / 65 / 326 / 37 / 374 |
+| N8 | all the time | 60 / 1 / 5 / 5 / 0 | 60 / 2 / 0 / 0 / 12 | 60 / 1 / 5 / 5 / 0 | 18 / 14 / 0 / 0 / 103 | 14 / 52 / 294 / 20 / 305 |
 
-| Trace | `brmble` | `mumble-tuned` | `mumble-default` | `neteq` |
-|---|---|---|---|---|
-| N1 | 3.97 (-0.02 [-0.04, +0.01]) | 3.98 | 3.99 (+0.00 [-0.02, +0.03]) | 4.03 (+0.05 [+0.02, +0.08]) |
-| N2 | 3.92 (+0.02 [-0.00, +0.04]) | 3.90 | 3.92 (+0.02 [-0.01, +0.05]) | 3.99 (+0.09 [+0.05, +0.13]) |
-| N3-2 | 3.90 (+0.01 [-0.01, +0.04]) | 3.89 | 3.87 (-0.02 [-0.05, +0.01]) | 3.93 (+0.04 [+0.00, +0.07]) |
-| N3-5 | 3.80 (+0.04 [+0.00, +0.08]) | 3.76 | 3.72 (-0.04 [-0.08, -0.00]) | 3.76 (+0.00 [-0.04, +0.04]) |
-| N3-10 | 3.59 (+0.07 [+0.02, +0.12]) | 3.52 | 3.44 (-0.08 [-0.13, -0.03]) | 3.45 (-0.07 [-0.13, -0.02]) |
-| N4 | 3.68 (-0.02 [-0.07, +0.02]) | 3.70 | 3.66 (-0.04 [-0.08, -0.00]) | 3.62 (-0.08 [-0.14, -0.03]) |
-| N8 | 3.91 (+0.03 [+0.00, +0.06]) | 3.89 | 3.91 (+0.02 [-0.01, +0.05]) | 3.99 (+0.11 [+0.07, +0.14]) |
+PLCMOS, mean of 196 clips each, and the difference with its interval:
 
-**Where we are better than the model of tuned Mumble.** The delay is 7 to 13 ms shorter at the median and 11 to 37 ms at p95. Mumble keeps one packet as margin and decodes another one ahead (`INTERAURAL_DELAY`). It also starts a new jitter buffer for each piece of speech. In the model that costs a concealed packet at each start and a delay that grows in the first pause, also on a perfect network. Without voice activity that part disappears. Our delay is then 11 to 13 ms shorter, and on most traces the number of gaps is the same:
+| Trace | `brmble`, `mumble-tuned` | `brmble-20`, `mumble-default` | `brmble`, `neteq` |
+|---|---|---|---|
+| N1 | 3.97, 3.98: -0.02 [-0.04, +0.00] | 4.01, 3.99: +0.03 [-0.00, +0.05] | 3.97, 4.03: -0.06 [-0.10, -0.02] |
+| N2 | 3.92, 3.90: +0.02 [-0.00, +0.04] | 3.97, 3.92: +0.05 [+0.02, +0.08] | 3.92, 3.99: -0.08 [-0.12, -0.03] |
+| N3-2 | 3.90, 3.89: +0.01 [-0.01, +0.04] | 3.94, 3.87: +0.08 [+0.05, +0.11] | 3.90, 3.92: -0.02 [-0.06, +0.02] |
+| N3-5 | 3.80, 3.76: +0.04 [+0.01, +0.07] | 3.83, 3.72: +0.11 [+0.08, +0.15] | 3.80, 3.76: +0.04 [-0.01, +0.09] |
+| N3-10 | 3.59, 3.52: +0.07 [+0.03, +0.11] | 3.64, 3.44: +0.19 [+0.15, +0.24] | 3.59, 3.45: +0.15 [+0.08, +0.21] |
+| N4 | 3.68, 3.70: -0.02 [-0.07, +0.02] | 3.73, 3.66: +0.07 [+0.03, +0.11] | 3.68, 3.61: +0.06 [-0.00, +0.13] |
+| N8 | 3.91, 3.88: +0.03 [+0.00, +0.06] | 3.94, 3.91: +0.04 [+0.01, +0.07] | 3.91, 3.99: -0.08 [-0.12, -0.03] |
 
-Delay p50 / p95 / p99, ms
+ViSQOL, mean of 196 clips each, and the difference with its interval:
 
-| Trace | `brmble` | `mumble-tuned` | `mumble-default` | `neteq` |
-|---|---|---|---|---|
-| N0 | 22 / 26 / 26 | 35 / 39 / 39 | 63 / 69 / 75 | 36 / 40 / 40 |
-| N1 | 34 / 38 / 38 | 45 / 49 / 49 | 73 / 79 / 85 | 46 / 50 / 50 |
-| N2 | 50 / 54 / 54 | 63 / 67 / 67 | 95 / 113 / 117 | 99 / 116 / 120 |
-| N3-2 | 22 / 26 / 26 | 35 / 39 / 39 | 57 / 67 / 77 | 35 / 44 / 47 |
-| N3-5 | 22 / 26 / 26 | 35 / 39 / 39 | 57 / 69 / 77 | 35 / 44 / 46 |
-| N3-10 | 22 / 26 / 26 | 35 / 39 / 39 | 55 / 67 / 75 | 36 / 44 / 48 |
-| N4 | 22 / 26 / 26 | 35 / 39 / 39 | 55 / 59 / 59 | 35 / 43 / 47 |
-| N8 | 22 / 26 / 26 | 35 / 47 / 59 | 87 / 115 / 123 | 60 / 81 / 89 |
+| Trace | `brmble`, `mumble-tuned` | `brmble-20`, `mumble-default` | `brmble`, `neteq` |
+|---|---|---|---|
+| N1 | 4.29, 4.22: +0.07 [+0.05, +0.09] | 4.30, 4.25: +0.05 [+0.03, +0.07] | 4.29, 4.29: +0.00 [-0.01, +0.01] |
 
-Missing %, gaps per minute, jumps per minute
+Missing of the first and of the second 10 ms of a piece of speech in %, and the lowest and highest of the second for one phase:
 
-| Trace | `brmble` | `mumble-tuned` | `mumble-default` | `neteq` |
-|---|---|---|---|---|
-| N0 | 0.00, 0, 0 | 0.00, 0, 0 | 0.00, 0, 1 | 0.00, 0, 0 |
-| N1 | 0.00, 0, 0 | 0.00, 0, 0 | 0.00, 0, 1 | 0.00, 0, 0 |
-| N2 | 1.21, 21, 0 | 1.13, 21, 0 | 0.87, 21, 5 | 0.87, 42, 31 |
-| N3-2 | 2.05, 60, 0 | 2.05, 60, 0 | 2.05, 60, 4 | 2.04, 64, 16 |
-| N3-5 | 5.00, 142, 0 | 5.00, 142, 0 | 5.00, 142, 6 | 4.98, 151, 36 |
-| N3-10 | 9.95, 269, 0 | 9.95, 269, 0 | 9.95, 269, 7 | 9.88, 286, 67 |
-| N4 | 6.34, 57, 0 | 6.55, 66, 27 | 6.44, 57, 39 | 6.18, 68, 12 |
-| N8 | 2.04, 60, 1 | 2.03, 60, 2 | 0.66, 18, 14 | 1.18, 78, 63 |
+| Callback | `brmble` | `mumble-tuned` | `brmble-20` | `mumble-default` | `neteq` |
+|---|---|---|---|---|---|
+| 2.7 ms | 0, 0 (0-0) | 0, 18 (13-26) | 0, 0 (0-0) | 0, 0 (0-0) | 0, 0 (0-0) |
+| 5.0 ms | 0, 0 (0-0) | 0, 100 (100-100) | 0, 0 (0-0) | 0, 0 (0-0) | 0, 0 (0-0) |
+| 10.0 ms | 0, 0 (0-0) | 0, 100 (100-100) | 0, 0 (0-0) | 0, 0 (0-0) | 0, 0 (0-0) |
+| 10.7 ms | 0, 0 (0-0) | 2, 1 (1-3) | 0, 0 (0-0) | 1, 1 (1-1) | 0, 0 (0-0) |
+| 20.0 ms | 0, 0 (0-0) | 3, 3 (3-3) | 0, 0 (0-0) | 1, 1 (1-1) | 0, 0 (0-0) |
 
-**Where we are worse.**
+The same calls on N0: delay p50 / p95 in ms, and missing speech in %:
 
-- **Reordered packets (N8).** We do not wait for them: 2.1% is missing, against 1.5% for default Mumble (0.7% without voice activity) and 1.4% for NetEq. They pay 30 to 65 ms more delay for that. `--set loss-cost=40` makes the same choice for us: 0.7% missing at 82 ms, on the calibration speech.
-- **Wi-Fi (N2).** Default Mumble and NetEq miss up to 0.35 percentage points less, at 30 to 50 ms more delay. Tuned Mumble misses 0.1 less without voice activity.
-- **PLCMOS against NetEq.** NetEq scores 0.06 to 0.08 higher on N1, N2 and N8, at 12 to 46 ms more delay. We score 0.15 higher on N3-10. The other differences are within the noise.
-- **PLCMOS against tuned Mumble is mostly a draw.** Only N3-5, N3-10 and N8 are above zero, by 0.03 to 0.07. On N1 and N4 the mean is 0.02 lower. The margin of the gates is 0.10, and no interval reaches it.
+| Callback | `brmble` | `mumble-tuned` | `brmble-20` | `mumble-default` | `neteq` |
+|---|---|---|---|---|---|
+| 2.7 ms | 20 / 20, 0.00 | 31 / 32, 0.72 | 30 / 30, 0.00 | 32 / 52, 1.22 | 41 / 45, 0.00 |
+| 5.0 ms | 20 / 22, 0.00 | 30 / 34, 1.31 | 30 / 32, 0.00 | 34 / 54, 1.31 | 33 / 38, 0.00 |
+| 10.0 ms | 23 / 27, 0.00 | 30 / 40, 1.31 | 33 / 37, 0.00 | 40 / 58, 1.31 | 36 / 41, 0.00 |
+| 10.7 ms | 28 / 28, 0.00 | 36 / 40, 0.38 | 38 / 38, 0.00 | 40 / 57, 0.97 | 42 / 49, 0.00 |
+| 20.0 ms | 33 / 37, 0.00 | 44 / 50, 0.73 | 43 / 47, 0.00 | 40 / 58, 0.79 | 46 / 51, 0.00 |
 
-ViSQOL is 0.05 to 0.14 higher than that of tuned Mumble on all seven traces, but it only counts on a clean network, because it does not judge concealment well.
+### What this says
+
+**Better than the model of tuned Mumble: delay.** 7 to 13 ms less at the median and 11 to 37 ms at p95, on every trace, with and without voice activity. Mumble keeps one packet as margin and decodes another one ahead (`INTERAURAL_DELAY`).
+
+**Missing speech is a draw, except at the edges of a piece of speech.** Without voice activity the two miss the same, within 0.1 percentage points; only on N4 we miss 0.2 less. With voice activity tuned Mumble misses 0.7 to 1.4 points more, but read that with care:
+
+- **Half of it is the end.** Mumble decodes the last packet ahead and then throws it away: 0.62% of the speech on N0. Voice activity holds for 200 ms, so that packet is mostly silence. Only somebody who lets go of a push-to-talk key too early would hear it.
+- **The other half is the second 10 ms of a piece,** which Mumble conceals although its packet is there. That depends on the size of the callback and, with short ones, on when packets arrive. With 5 and 10 ms it happens every time, with 2.7 ms in 13 to 26% of the pieces, and with 10.7 and 20 ms in 1 to 3%. Our measurement of Mumble on Windows had callbacks of 10 ms, so the main table shows this at its worst. With 10.7 ms tuned Mumble misses 0.4% on N0 instead of 1.3%.
+
+**Packets of 20 ms.** `brmble-20` against `mumble-default` gives the same picture: 5 to 23 ms less delay at the median with voice activity and 23 to 55 ms without. There is one exception: with callbacks of 20 ms default Mumble is 3 to 4 ms faster at the median (40 against 43 ms), and we are 10 ms faster at p95.
+
+**Where we are worse:**
+
+- **Reordered packets (N8).** We do not wait for them, so 2.1% is missing. Default Mumble misses 0.7% without voice activity and NetEq 0.5%, for 38 to 65 ms more delay than `brmble`. Tuned Mumble misses as much as we do without voice activity: 0.01 points less, which changes sign between calls.
+- **Wi-Fi (N2) without voice activity.** Tuned Mumble misses 0.08 points less, in all five calls, at 13 ms more delay. Default Mumble misses 0.34 points less than `brmble-20` at 35 ms more.
+- **NetEq misses less on N2 and N8:** 0.7 and 1.6 points, at 36 to 49 ms more delay at the median. It also changes more: per minute it cuts out 0.1 to 0.3 s of speech there, and adds 0.1 to 0.4 s of concealment.
+- **PLCMOS against NetEq:** 0.06 to 0.08 lower on N1, N2 and N8. We are 0.15 higher on N3-10, and the intervals of the other three include zero.
+
+**PLCMOS against tuned Mumble is mostly a draw.** We are 0.03 to 0.07 higher on N3-5, N3-10 and N8; on the other four the interval includes zero. The lowest end of an interval is -0.07, and the margin of the gates is 0.10. With packets of 20 ms we are 0.04 to 0.19 higher than default Mumble on every trace but N1. ViSQOL is only here for N1, because it does not judge concealment well.
+
+### Waiting for reordered packets
+
+Our engine can wait longer for late packets only while packets overtake each other: `reorder_cost` in `DelayConfig`, or `--set reorder-cost=MS`. It is the price of one lost packet in ms of delay. The default is 10 ms, the same as `loss_cost`, so it does nothing.
+
+Our buffer with another `reorder_cost`: delay p50 / p95 in ms, and missing speech in %:
+
+| Trace | Sends | 10 ms | 20 ms | 30 ms | 40 ms |
+|---|---|---|---|---|---|
+| N0 | in pieces | 22 / 26, 0.00 | 22 / 26, 0.00 | 22 / 26, 0.00 | 22 / 26, 0.00 |
+| N0 | all the time | 22 / 26, 0.00 | 22 / 26, 0.00 | 22 / 26, 0.00 | 22 / 26, 0.00 |
+| N1 | in pieces | 34 / 38, 0.00 | 34 / 38, 0.00 | 34 / 38, 0.00 | 34 / 38, 0.00 |
+| N1 | all the time | 34 / 38, 0.00 | 34 / 38, 0.00 | 34 / 38, 0.00 | 34 / 38, 0.00 |
+| N2 | in pieces | 50 / 54, 1.21 | 50 / 54, 1.21 | 50 / 54, 1.21 | 50 / 54, 1.21 |
+| N2 | all the time | 50 / 54, 1.21 | 50 / 54, 1.21 | 50 / 54, 1.21 | 50 / 54, 1.21 |
+| N3-2 | in pieces | 22 / 26, 2.05 | 22 / 26, 2.05 | 22 / 26, 2.05 | 22 / 26, 2.05 |
+| N3-2 | all the time | 22 / 26, 2.05 | 22 / 26, 2.05 | 22 / 26, 2.05 | 22 / 26, 2.05 |
+| N3-5 | in pieces | 22 / 26, 4.96 | 22 / 26, 4.96 | 22 / 26, 4.96 | 22 / 26, 4.96 |
+| N3-5 | all the time | 22 / 26, 5.00 | 22 / 26, 5.00 | 22 / 26, 5.00 | 22 / 26, 5.00 |
+| N3-10 | in pieces | 22 / 26, 9.98 | 22 / 26, 9.98 | 22 / 26, 9.98 | 22 / 26, 9.98 |
+| N3-10 | all the time | 22 / 26, 9.95 | 22 / 26, 9.95 | 22 / 26, 9.95 | 22 / 26, 9.95 |
+| N4 | in pieces | 22 / 26, 6.24 | 22 / 26, 6.24 | 22 / 26, 6.24 | 22 / 26, 6.24 |
+| N4 | all the time | 22 / 26, 6.34 | 22 / 26, 6.34 | 22 / 26, 6.34 | 22 / 26, 6.34 |
+| N8 | in pieces | 22 / 26, 2.08 | 24 / 91, 1.79 | 29 / 100, 1.28 | 80 / 102, 0.72 |
+| N8 | all the time | 22 / 26, 2.04 | 23 / 88, 1.80 | 27 / 100, 1.30 | 80 / 102, 0.73 |
+
+**It does not improve N8 cheaply, so the default stays.** At 20 ms it saves 0.2 to 0.3 points, and p95 goes from 26 to about 90 ms. At 40 ms it saves 1.3 to 1.4 points for 58 ms more at the median. With voice activity each percentage point costs about 35 ms of mean delay, whichever step you take. The delay then also jumps more than 75 times per minute, against once now, because the buffer keeps changing its mind.
+
+The other traces do not change at all, because nothing is overtaken there. That also means that no trace shows what it costs on a path with only a little reordering.
+
+### Repeating it
+
+Everything is in [`compare/`](compare): `run.sh` does all steps, `tables.py` makes the tables above. It needs the Python environment and the corpus of the audio harness (branch `feat/m0-harness`), which checks the hashes of the corpus files and of the PLCMOS and ViSQOL models.
+
+| File in `compare/results` | What it holds |
+|---|---|
+| `calls.jsonl` | Every number of every call, with its phase and its place in the trace, and of the calls together (`run` is null) |
+| `clips.csv` | The scores of every clip for every receiver, in pairs by `trace`, `call` and `clip` |
+| `starts.jsonl` | As `calls.jsonl`, for callbacks of several sizes and 10 phases |
+| `reorder.jsonl` | As `calls.jsonl`, for several values of `reorder_cost` |
+| `speech.json` | Which sentences of the corpus the clips are, where they are, and their hashes. The sound itself is not here |
+
+The simulation gives the same numbers every time.
