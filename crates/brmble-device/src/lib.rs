@@ -39,6 +39,8 @@ mod sample;
 mod stats;
 mod stream;
 mod wake;
+#[cfg(windows)]
+mod wasapi;
 
 pub use backend::{
     Backend, Connect, DeviceId, DeviceInfo, Direction, Failure, Kind, NoDevices, OpenRequest,
@@ -53,6 +55,8 @@ pub use stream::{
     Driver, Event, Next, Selection, Status, Stream, StreamConfig, WhenLost, capture, playback,
 };
 pub use wake::Wake;
+#[cfg(windows)]
+pub use wasapi::Wasapi;
 
 /// A moment on the clock of a [`Backend`]: the time since a start that it chooses. The engine uses
 /// the same type, so give it these.
@@ -63,12 +67,18 @@ pub const RATE: u32 = 48_000;
 
 /// The audio system of this computer. Opens nothing yet.
 pub fn system() -> Arc<dyn Backend> {
-    Arc::new(NoDevices::default())
+    #[cfg(windows)]
+    return Arc::new(Wasapi::new());
+    #[cfg(not(windows))]
+    return Arc::new(NoDevices::default());
 }
 
 /// Gives the current thread the priority of an audio thread, until the result is dropped. For the
 /// threads that encode and decode. Nothing if the system refuses or has no such thing.
 pub fn raise_priority() -> Option<Priority> {
+    #[cfg(windows)]
+    let boost = wasapi::Boost::new()?;
+    #[cfg(not(windows))]
     let boost = None::<()>?;
     Some(Priority {
         _boost: boost,
@@ -78,6 +88,9 @@ pub fn raise_priority() -> Option<Priority> {
 
 /// The result of [`raise_priority`]. It has to stay on its thread.
 pub struct Priority {
+    #[cfg(windows)]
+    _boost: wasapi::Boost,
+    #[cfg(not(windows))]
     _boost: (),
     _thread: PhantomData<*const ()>,
 }
