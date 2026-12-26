@@ -6,6 +6,7 @@
 
 mod clock;
 mod control;
+mod socket;
 mod stats;
 mod tcp;
 mod udp;
@@ -18,6 +19,7 @@ use std::thread;
 
 use crate::network::Network;
 use clock::Clock;
+use socket::TimedSocket;
 use stats::{Log, Totals};
 use tcp::TcpCounters;
 use udp::{Client, Route};
@@ -74,7 +76,7 @@ struct Shared {
     clock: Clock,
     server: SocketAddr,
     /// The UDP socket that clients send to.
-    socket: UdpSocket,
+    socket: TimedSocket,
     up: Route,
     down: Route,
     /// Every client seen. The forwarding threads lock this only to add one.
@@ -110,7 +112,7 @@ impl Proxy {
         let shared = Arc::new(Shared {
             clock: Clock::new(),
             server: config.server,
-            socket,
+            socket: TimedSocket::new(socket, None)?,
             up: Route::new(config.up, up_sender),
             down: Route::new(config.down, down_sender),
             clients: Mutex::default(),
@@ -135,6 +137,9 @@ impl Proxy {
             Box::new(|s| udp::release_forever(&s, Direction::Down, down_queue)),
         )?;
         run("clients", Box::new(|s| udp::receive_from_clients(&s)))?;
+        if TimedSocket::NEEDS_PROBES {
+            run("probe", Box::new(|s| udp::probe_forever(&s)))?;
+        }
         run("tcp", Box::new(move |s| tcp::accept_forever(&s, &tcp)))?;
         run(
             "control",

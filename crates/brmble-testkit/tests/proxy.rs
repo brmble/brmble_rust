@@ -477,7 +477,8 @@ fn directions_are_impaired_separately() {
 
 #[test]
 fn forwarding_survives_a_server_and_a_client_that_go_away() {
-    let server = socket();
+    // An address of its own, so no other test takes the port while the server is away.
+    let server = UdpSocket::bind("127.0.0.2:0").unwrap();
     let address = server.local_addr().unwrap();
     let proxy = proxy(&server, None);
     let (leaving, staying) = (socket(), socket());
@@ -519,13 +520,16 @@ fn clients_and_waiting_packets_are_limited() {
         client.send_to(b"x", proxy.listen).unwrap();
         thread::sleep(Duration::from_millis(1));
     }
-    for _ in 0..200 {
-        for _ in 0..90 {
-            clients[0].send_to(b"x", proxy.listen).unwrap();
-        }
-        thread::sleep(Duration::from_millis(1));
+    // No faster than the proxy takes them in, or the socket overflows before the queue does.
+    let taken = || {
+        proxy.stats()["clients"][0]["up"]["received"]
+            .as_u64()
+            .unwrap()
+    };
+    for sent in 1..=17_000 {
+        clients[0].send_to(b"x", proxy.listen).unwrap();
+        while sent % 100 == 0 && taken() < sent {}
     }
-    thread::sleep(Duration::from_millis(100));
     let stats = stats(&proxy);
     assert_eq!(stats["clients"].as_array().unwrap().len(), 256);
     assert_eq!(stats["refused_packets"], 4);

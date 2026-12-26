@@ -57,6 +57,70 @@ impl Record {
     }
 }
 
+const LAG_STEP_US: i64 = 10;
+/// Lags from 10 ms on share the last bucket; the maximum is kept apart.
+const LAG_BUCKETS: usize = 1001;
+
+/// How long packets were in the socket before the receiving thread had them.
+pub(super) struct Lag {
+    buckets: Box<[AtomicU64]>,
+    max_us: AtomicI64,
+}
+
+impl Default for Lag {
+    fn default() -> Lag {
+        Lag {
+            buckets: (0..LAG_BUCKETS).map(|_| AtomicU64::new(0)).collect(),
+            max_us: AtomicI64::new(0),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct LagReport {
+    pub(super) samples: u64,
+    /// Rounded up to 0.01 ms, as is `p99_ms`.
+    median_ms: f64,
+    p99_ms: f64,
+    pub(super) max_ms: f64,
+    over_1ms: u64,
+}
+
+impl Lag {
+    pub(super) fn add(&self, lag_us: i64) {
+        let bucket = (lag_us / LAG_STEP_US).clamp(0, LAG_BUCKETS as i64 - 1);
+        self.buckets[bucket as usize].fetch_add(1, Relaxed);
+        self.max_us.fetch_max(lag_us, Relaxed);
+    }
+
+    pub(super) fn report(&self) -> LagReport {
+        let counts: Vec<u64> = self.buckets.iter().map(|b| b.load(Relaxed)).collect();
+        let samples: u64 = counts.iter().sum();
+        let at = |share: f64| {
+            let wanted = (samples as f64 * share).ceil() as u64;
+            let mut seen = 0;
+            let bucket = counts.iter().position(|count| {
+                seen += count;
+                seen >= wanted
+            });
+            (bucket.unwrap_or(0) as i64 + 1) as f64 * LAG_STEP_US as f64 / 1000.0
+        };
+        LagReport {
+            samples,
+            median_ms: at(0.5),
+            p99_ms: at(0.99),
+            max_ms: self.max_us.load(Relaxed) as f64 / 1000.0,
+            over_1ms: counts[(1000 / LAG_STEP_US) as usize..].iter().sum(),
+        }
+    }
+}
+
+impl LagReport {
+    pub(super) fn too_much(&self) -> bool {
+        too_slow(self.max_ms, self.over_1ms, self.samples)
+    }
+}
+
 /// Counts over the whole proxy.
 #[derive(Default)]
 pub(super) struct Totals {
@@ -107,7 +171,7 @@ impl Default for Counters {
 
 #[derive(Serialize)]
 pub(super) struct CounterReport {
-    received: u64,
+    pub(super) received: u64,
     /// Received, but no outcome yet. Zero means that this report is complete.
     waiting: u64,
     forwarded: u64,
@@ -314,6 +378,28 @@ impl Log {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lag_is_summarised_and_judged() {
+        let lag = Lag::default();
+        (0..990).for_each(|_| lag.add(42));
+        (0..10).for_each(|_| lag.add(1500));
+        let report = lag.report();
+        assert_eq!((report.samples, report.over_1ms), (1000, 10));
+        assert_eq!(
+            (report.median_ms, report.p99_ms, report.max_ms),
+            (0.05, 0.05, 1.5)
+        );
+        assert!(!report.too_much());
+        // One more in a hundred is too many, and so is a single one of more than half a slot.
+        lag.add(1500);
+        assert!(lag.report().too_much());
+        let lag = Lag::default();
+        (0..990).for_each(|_| lag.add(42));
+        lag.add(12_000);
+        assert!(lag.report().too_much());
+        assert!(!Lag::default().report().too_much());
+    }
 
     #[test]
     fn a_missing_copy_makes_the_run_invalid() {

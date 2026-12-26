@@ -30,8 +30,8 @@ brmble-netproxy generate [NAME] [--seed N] [--duration-ms N] [--dir DIR]
     Write trace files, all profiles unless NAME is given. DIR is `traces` by default.
 brmble-netproxy check FILE...
     Check trace files and show what they do.
-brmble-netproxy measure [--delay-ms N] [--seconds N]
-    Measure the delay that the proxy itself adds on this machine.";
+brmble-netproxy measure [--delay-ms N] [--seconds N] [--load-threads N]
+    Measure the delay that the proxy itself adds on this machine, if asked with a busy CPU.";
 
 fn main() -> ExitCode {
     match command() {
@@ -58,6 +58,7 @@ struct Options {
     duration_ms: Option<u64>,
     delay_ms: Option<u64>,
     seconds: Option<u64>,
+    load_threads: Option<u64>,
 }
 
 fn command() -> Result<()> {
@@ -77,6 +78,7 @@ fn command() -> Result<()> {
             Long("seed") => o.seed = Some(parser.value()?.parse()?),
             Long("duration-ms") => o.duration_ms = Some(parser.value()?.parse()?),
             Long("delay-ms") => o.delay_ms = Some(parser.value()?.parse()?),
+            Long("load-threads") => o.load_threads = Some(parser.value()?.parse()?),
             Long("seconds") => o.seconds = Some(parser.value()?.parse()?),
             Short('h') | Long("help") => {
                 println!("{USAGE}");
@@ -97,7 +99,11 @@ fn command() -> Result<()> {
         ["generate"] => NAMES.iter().try_for_each(|name| generate(&o, name)),
         ["generate", name] => generate(&o, name),
         ["check", files @ ..] if !files.is_empty() => files.iter().try_for_each(|f| check(f)),
-        ["measure"] => measure::run(o.delay_ms.unwrap_or(0), o.seconds.unwrap_or(60)),
+        ["measure"] => measure::run(
+            o.delay_ms.unwrap_or(0),
+            o.seconds.unwrap_or(60),
+            o.load_threads.unwrap_or(0),
+        ),
         _ => Err(USAGE.into()),
     }
 }

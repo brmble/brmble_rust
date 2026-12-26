@@ -10,7 +10,8 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::clock::{MIN_LEAD_MS, StartError};
-use super::stats::CounterReport;
+use super::socket::TimedSocket;
+use super::stats::{CounterReport, LagReport};
 use super::tcp::TcpReport;
 use super::udp::Route;
 use super::{Direction, Shared};
@@ -153,11 +154,20 @@ pub(super) struct Stats {
     time_ms: Option<f64>,
     up: Option<TraceReport>,
     down: Option<TraceReport>,
+    receive_lag: ReceiveLag,
     clients: Vec<ClientReport>,
     refused_packets: u64,
     receive_errors: u64,
     log_missed: u64,
     tcp: TcpReport,
+}
+
+#[derive(Serialize)]
+struct ReceiveLag {
+    /// `kernel`: measured for every packet, and corrected. `probes`: measured between them.
+    method: &'static str,
+    up: LagReport,
+    down: LagReport,
 }
 
 #[derive(Serialize)]
@@ -216,6 +226,11 @@ pub(super) fn stats(shared: &Shared) -> Stats {
                 down: client.down.report(),
             })
             .collect(),
+        receive_lag: ReceiveLag {
+            method: TimedSocket::METHOD,
+            up: shared.up.lag.report(),
+            down: shared.down.lag.report(),
+        },
         refused_packets: shared.totals.refused_packets.load(Relaxed),
         receive_errors: shared.totals.receive_errors.load(Relaxed),
         log_missed: shared.log.missed(),
@@ -240,6 +255,25 @@ fn problems(shared: &Shared, stats: &Stats) -> Vec<String> {
     check(stats.refused_packets > 0, "there were too many clients");
     check(stats.receive_errors > 0, "receiving failed");
     check(stats.log_missed > 0, "the packet log is incomplete");
+    // With a time from the kernel, a late thread changes no decision. What it does to the sending
+    // shows up in the lateness below.
+    if TimedSocket::NEEDS_PROBES {
+        let lag = &stats.receive_lag;
+        for (direction, lag) in [("up", &lag.up), ("down", &lag.down)] {
+            let received = stats.clients.iter().any(|client| match direction {
+                "up" => client.up.received > 0,
+                _ => client.down.received > 0,
+            });
+            check(
+                received && lag.samples == 0,
+                &format!("{direction}: the receive lag was not measured"),
+            );
+            check(
+                lag.too_much(),
+                &format!("{direction}: packets were received too late"),
+            );
+        }
+    }
     for client in &stats.clients {
         for (direction, counters) in [("up", &client.up), ("down", &client.down)] {
             for problem in counters.problems() {

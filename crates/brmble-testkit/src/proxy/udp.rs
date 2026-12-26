@@ -14,7 +14,8 @@ use std::sync::mpsc::{Receiver, SyncSender};
 use std::thread;
 use std::time::Duration;
 
-use super::stats::{Counters, Fate, Record};
+use super::socket::{Arrival, TimedSocket};
+use super::stats::{Counters, Fate, Lag, Record};
 use super::{Direction, Shared};
 use crate::network::{Decision, Network, Phase};
 
@@ -26,13 +27,14 @@ const MAX_CLIENTS: usize = 256;
 const MAX_DATAGRAM: usize = 2048;
 /// While packets wait, a new one that must leave earlier is noticed within this time.
 const LONGEST_SLEEP_US: i64 = 1000;
+const PROBE_EVERY: Duration = Duration::from_millis(5);
 
 pub(super) struct Client {
     pub(super) id: u32,
     pub(super) address: SocketAddr,
-    /// Connected to the server, so the server sees each client on its own port. Changing the
-    /// source port (N12, milestone 2) means replacing this socket during the run.
-    socket: UdpSocket,
+    /// The server sees each client on its own port. Changing the source port (N12, milestone 2)
+    /// means replacing this socket during the run.
+    socket: TimedSocket,
     pub(super) up: Counters,
     pub(super) down: Counters,
 }
@@ -53,6 +55,7 @@ pub(super) struct Route {
     /// Waiting packets that later ones may not overtake.
     waiting_in_order: AtomicUsize,
     arrivals: AtomicU64,
+    pub(super) lag: Lag,
 }
 
 impl Route {
@@ -63,6 +66,7 @@ impl Route {
             waiting: AtomicUsize::new(0),
             waiting_in_order: AtomicUsize::new(0),
             arrivals: AtomicU64::new(0),
+            lag: Lag::default(),
         }
     }
 
@@ -123,14 +127,20 @@ pub(super) fn receive_from_clients(shared: &Arc<Shared>) {
     // Large enough for any datagram, so none is cut off or gives an error on Windows.
     let mut buffer = vec![0; 65_536];
     loop {
-        let (length, from) = match shared.socket.recv_from(&mut buffer) {
+        let received = shared
+            .socket
+            .receive(&mut buffer, &shared.clock, &shared.up.lag);
+        let Arrival {
+            length,
+            from,
+            at_us,
+        } = match received {
             Ok(received) => received,
             Err(e) => {
                 after_receive_error(shared, &e);
                 continue;
             }
         };
-        let now_us = shared.clock.now_us();
         if !clients.contains_key(&from) {
             match add_client(shared, from, clients.len()) {
                 Ok(client) => {
@@ -147,7 +157,7 @@ pub(super) fn receive_from_clients(shared: &Arc<Shared>) {
             Direction::Up,
             &clients[&from],
             &buffer[..length],
-            now_us,
+            at_us,
         );
     }
 }
@@ -165,12 +175,10 @@ fn add_client(shared: &Arc<Shared>, address: SocketAddr, known: usize) -> io::Re
         Ipv6Addr::UNSPECIFIED.into()
     };
     let socket = UdpSocket::bind((local, 0))?;
-    // Connected, so packets from any other address than the server's never arrive here.
-    socket.connect(server)?;
     let client = Arc::new(Client {
         id: known as u32 + 1,
         address,
-        socket,
+        socket: TimedSocket::new(socket, Some(server))?,
         up: Counters::default(),
         down: Counters::default(),
     });
@@ -185,13 +193,28 @@ fn add_client(shared: &Arc<Shared>, address: SocketAddr, known: usize) -> io::Re
 fn receive_from_server(shared: &Arc<Shared>, client: &Arc<Client>) {
     let mut buffer = vec![0; 65_536];
     loop {
-        match client.socket.recv(&mut buffer) {
-            Ok(length) => {
-                let now_us = shared.clock.now_us();
-                forward(shared, Direction::Down, client, &buffer[..length], now_us);
+        let received = client
+            .socket
+            .receive(&mut buffer, &shared.clock, &shared.down.lag);
+        match received {
+            Ok(Arrival { length, at_us, .. }) => {
+                forward(shared, Direction::Down, client, &buffer[..length], at_us);
             }
             Err(e) => after_receive_error(shared, &e),
         }
+    }
+}
+
+/// Keeps measuring how fast the receiving threads are, see [`TimedSocket`].
+pub(super) fn probe_forever(shared: &Shared) {
+    loop {
+        shared.socket.probe(&shared.clock);
+        // A copy, so that a new client does not have to wait for this thread.
+        let clients = shared.clients.lock().unwrap().clone();
+        for client in clients {
+            client.socket.probe(&shared.clock);
+        }
+        thread::sleep(PROBE_EVERY);
     }
 }
 
@@ -313,8 +336,8 @@ fn send(
 ) -> Fate {
     let wanted = 1 + u8::from(decision.duplicated);
     let copies = send_copies(wanted, || match direction {
-        Direction::Up => client.socket.send(data),
-        Direction::Down => shared.socket.send_to(data, client.address),
+        Direction::Up => client.socket.send(data, shared.server),
+        Direction::Down => shared.socket.send(data, client.address),
     });
     if copies == 0 {
         return Fate::Dropped;

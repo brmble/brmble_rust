@@ -24,7 +24,9 @@ const INTERVAL: Duration = Duration::from_millis(5);
 /// Packets that are sent before counting, so that all threads have run at least once.
 const WARM_UP: u64 = 100;
 
-pub fn run(delay_ms: u64, seconds: u64) -> Result<(), Box<dyn Error>> {
+/// With `load_threads`, as many threads keep the CPU busy meanwhile. Limit the process to a few CPUs
+/// to load only those, or everything else on the machine suffers too.
+pub fn run(delay_ms: u64, seconds: u64, load_threads: u64) -> Result<(), Box<dyn Error>> {
     let server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
     let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
     let (server_address, client_address) = (server.local_addr()?, client.local_addr()?);
@@ -54,6 +56,13 @@ pub fn run(delay_ms: u64, seconds: u64) -> Result<(), Box<dyn Error>> {
     control.write_all(b"POST /start HTTP/1.1\r\n\r\n")?;
     control.read_to_end(&mut Vec::new())?;
 
+    for _ in 0..load_threads {
+        thread::spawn(|| {
+            loop {
+                std::hint::spin_loop();
+            }
+        });
+    }
     let count = WARM_UP + seconds * 1000 / INTERVAL.as_millis() as u64;
     let began = Instant::now();
     let planned_us = delay_ms as f64 * 1000.0;
@@ -83,6 +92,11 @@ pub fn run(delay_ms: u64, seconds: u64) -> Result<(), Box<dyn Error>> {
         let result = result.map_err(|_| "a measuring thread stopped")??;
         println!("{}", serde_json::to_string(&result)?);
     }
+    let stats = proxy.stats();
+    println!(
+        "{}",
+        json!({ "receive_lag": stats["receive_lag"], "problems": stats["problems"] })
+    );
     Ok(())
 }
 
