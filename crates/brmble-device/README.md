@@ -85,9 +85,9 @@ for 1 ms each round (*measured*, 2026-12-26):
 the engine works with 480 frames. Our start changes that to 336, and it goes back some seconds after our end. So a user
 normally starts from 480, and the runs from 336 followed right after another run.
 
-- *Measured*, in recordings without our ring or threads: Windows held 14.97 ms at each call after two starts from 480
-  (the state of the second one follows from the order of the runs), and 13.95 ms after seven from 336. So the state at
-  the start costs 1.0 ms, and that stays.
+- *Measured*, in recordings without our ring or threads: Windows held 14.97 ms at each call after two starts from 480,
+  and 13.95 ms after seven from 336. So the state at the start costs 1.0 ms, and that stays. These states follow from
+  the order of the recordings. The period was only read before the first.
 - *Measured*: the run with 20.18 ms has 7.0 ms more than that explains, exactly one round. It is not in our buffers:
   each of its 8,564 calls gave one whole round to an empty buffer. By its position Windows holds one round more.
 - *Not known*: whether one start in several does this with any version, or only the present one, and whether that sound
@@ -98,12 +98,11 @@ In the last two runs not one frame was missing. The counter of the versions befo
 more, and saw none.
 
 **Both threads share one deadline.** The device takes a round, the audio thread calls the playout thread, that one
-renders, and the audio thread puts the sound in the buffer of the device. In the last two runs above
-it took 1.3 ms at most on the quiet PC and 1.4 ms under load, from the call until the device had the buffer. Of that,
-1 ms was the engine (*measured*). `Stats::slowest` tells it, and `Stats::tight` how often more than half of the time was
-gone. A shortage only comes if it takes a whole period.
-Less than a whole period in the buffer is not possible, because the device takes a whole one. A part of a period more
-would be delay without any use.
+renders, and the audio thread puts the sound in the buffer of the device. In the last two runs above it took 1.3 ms at
+most on the quiet PC and 1.4 ms under load, from the call until the device had the buffer. Of that, 1 ms was the engine
+(*measured*). `Stats::slowest` tells it, and `Stats::tight` how often more than half of the time was gone. A shortage
+only comes if it takes a whole period. Less than a whole period in the buffer is not possible, because the device takes
+a whole one. A part of a period more would be delay without any use.
 
 **A long period leaves time over.** So on a device with 7 or 10 ms the playout thread is not called at once, but when
 5 ms are left. Until then it can still use the packets that arrive. This needs a precise timer, which wakes a thread
