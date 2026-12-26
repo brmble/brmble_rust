@@ -64,9 +64,9 @@ fn item_02_login_starts_with_version_1_4_and_credentials() {
     assert_eq!(login.opus, Some(true));
 }
 
-/// The encryption and codec may also come last, and unknown messages may come in between.
+/// Unknown messages may come in between.
 #[test]
-fn item_03_order_of_the_login_does_not_matter() {
+fn item_03_encryption_and_codec_may_come_last() {
     let mut rig = Rig::new(config());
     rig.server.ignores_login = true;
     rig.connect();
@@ -82,6 +82,22 @@ fn item_03_order_of_the_login_does_not_matter() {
     assert_eq!(rig.session.channels().len(), 3);
     assert_eq!(rig.route(), Route::Udp);
     assert_eq!(rig.speak(), Ok(()));
+}
+
+/// The server always announces us first. Without that we do not know our channel.
+#[test]
+fn item_03_login_without_our_own_user_closes_the_connection() {
+    let mut rig = Rig::new(config());
+    rig.server.ignores_login = true;
+    rig.connect();
+    rig.receive(user(BOB, "bob", ROOT));
+    rig.receive(messages::ServerSync {
+        session: Some(US),
+        ..Default::default()
+    });
+    let reason = OfflineReason::UnknownOwnSession;
+    assert_eq!(rig.offline_reason(), Some((&reason, None)));
+    assert_eq!(rig.speak(), Err(VoiceBlocked::Offline));
 }
 
 #[test]
