@@ -102,10 +102,6 @@ impl Receiver for NetEq {
                 let count = FRAME_SAMPLES;
                 log.made(talker, kind, end - count as i64, count);
                 log.mixed_all_but(talker, 0);
-                if kind == Kind::Packet {
-                    let left = stream.samples.len().saturating_sub(out.len());
-                    log.playing(talker, (end - left as i64) as f64, out.len());
-                }
             }
             let count = out.len();
             for (out, sample) in out.iter_mut().zip(stream.samples.drain(..count)) {

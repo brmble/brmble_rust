@@ -110,7 +110,7 @@ impl<'a> Call<'a> {
             if now > end {
                 break;
             }
-            log.at(now);
+            log.at(now, count);
             let now = now.saturating_sub(receiver.lead());
             while let Some(delivery) = waiting.next_if(|delivery| delivery.arrival <= now) {
                 let packet = &self.talkers[delivery.talker].packets[delivery.packet];

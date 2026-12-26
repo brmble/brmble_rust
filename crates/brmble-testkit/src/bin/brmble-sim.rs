@@ -296,7 +296,10 @@ fn print(options: &Options, traces: &[Trace], mut cells: Vec<Cell>) -> Result<()
         let same = cells.partition_point(|cell| (cell.trace, cell.receiver) == (trace, receiver));
         let logs: Vec<Log> = cells.drain(..same).map(|cell| cell.log).collect();
         let report = Log::report_all(&logs);
-        let mut medians: Vec<f32> = logs.iter().map(|l| l.report().delay_without_codec.p50 as f32).collect();
+        let mut medians: Vec<f32> = logs
+            .iter()
+            .map(|l| l.report().delay_without_codec.p50 as f32)
+            .collect();
         let runs = Percentiles::of(&mut medians);
         let (trace, receiver) = (&traces[trace].name, &options.receivers[receiver]);
         if options.json {

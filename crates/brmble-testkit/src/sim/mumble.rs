@@ -51,8 +51,6 @@ struct Speech {
     last_alive: bool,
     has_terminator: bool,
     miss_count: u32,
-    /// Position in the speech of the end of `samples`, once there is any.
-    position: Option<i64>,
 }
 
 impl Mumble {
@@ -93,30 +91,38 @@ impl Receiver for Mumble {
             let Some(mut speech) = user.speech.take() else {
                 continue;
             };
-            let alive = speech.prepare(
-                out.len(),
-                user,
-                &mut |kind, position, count| match position {
-                    Some(position) => log.made(talker, kind, position, count),
-                    None => log.made_extra(talker, count),
-                },
-            );
-            log.mixed_all_but(talker, 0);
-            if !alive {
+            if !speech.prepare(out.len(), user, &mut |made| log_made(log, talker, made)) {
+                // With everything that it decoded ahead.
+                log.dropped(talker);
                 continue;
             }
+            log.mixed(talker, out.len());
             for (out, sample) in out.iter_mut().zip(&speech.samples) {
                 *out += sample;
-            }
-            let left = speech.samples.len() - out.len();
-            if let Some(end) = speech.position {
-                log.playing(talker, (end - left as i64) as f64, out.len());
             }
             user.speech = Some(speech);
         }
         for sample in out {
             *sample = sample.clamp(-1.0, 1.0);
         }
+    }
+}
+
+/// What [`Speech::prepare`] adds to the samples, with how many.
+enum Made {
+    Silence(usize),
+    Packet(i64, usize),
+    Concealment(i64, usize),
+    /// Concealment for no packet in particular, so the delay grows.
+    Extra(usize),
+}
+
+fn log_made(log: &mut Log, talker: usize, made: Made) {
+    match made {
+        Made::Silence(count) => log.made_silence(talker, count),
+        Made::Packet(position, count) => log.made(talker, Kind::Packet, position, count),
+        Made::Concealment(position, count) => log.made(talker, Kind::Plain, position, count),
+        Made::Extra(count) => log.made_extra(talker, count),
     }
 }
 
@@ -131,18 +137,11 @@ impl Speech {
             last_alive: true,
             has_terminator: false,
             miss_count: 0,
-            position: None,
         })
     }
 
-    /// `AudioOutputSpeech::prepareSampleBuffer`, for one channel. Tells `made` what it decoded for
-    /// which position, or for none if the delay grows.
-    fn prepare(
-        &mut self,
-        frame_count: usize,
-        user: &mut User,
-        made: &mut dyn FnMut(Kind, Option<i64>, usize),
-    ) -> bool {
+    /// `AudioOutputSpeech::prepareSampleBuffer`, for one channel. Tells `made` what it adds.
+    fn prepare(&mut self, frame_count: usize, user: &mut User, made: &mut dyn FnMut(Made)) -> bool {
         self.samples.drain(..self.last_consume);
         self.last_consume = frame_count;
 
@@ -154,7 +153,7 @@ impl Speech {
         let mut next_alive = self.last_alive;
         while self.samples.len() < needed {
             if !self.last_alive {
-                self.silence();
+                self.silence(made);
                 continue;
             }
             let available = self.buffer.available();
@@ -162,7 +161,7 @@ impl Speech {
             if timestamp == 0 && available < user.average_available as i32 {
                 self.miss_count += 1;
                 if self.miss_count < 20 {
-                    self.silence();
+                    self.silence(made);
                     continue;
                 }
             }
@@ -182,8 +181,7 @@ impl Speech {
                     self.has_terminator = self.packets[number].last;
                     let decoded = self.decode(&packet);
                     let position = i64::from(timestamp) / 2;
-                    self.position = Some(position + decoded as i64);
-                    made(Kind::Packet, Some(position), decoded);
+                    made(Made::Packet(position, decoded));
                     if user.is_quiet(&self.samples[start..]) {
                         self.buffer.update_delay();
                     }
@@ -203,12 +201,12 @@ impl Speech {
                     if self.decoder.conceal(Concealment::Plain, out).is_err() {
                         out.fill(0.0);
                     }
-                    let mut position = None;
-                    if let Next::Missing { timestamp } = missing {
-                        position = Some(i64::from(timestamp) / 2);
-                        self.position = position.map(|start| start + FRAME_SAMPLES as i64);
-                    }
-                    made(Kind::Plain, position, FRAME_SAMPLES);
+                    made(match missing {
+                        Next::Missing { timestamp } => {
+                            Made::Concealment(i64::from(timestamp) / 2, FRAME_SAMPLES)
+                        }
+                        _ => Made::Extra(FRAME_SAMPLES),
+                    });
                     FRAME_SAMPLES
                 }
             };
@@ -228,7 +226,8 @@ impl Speech {
         std::mem::replace(&mut self.last_alive, next_alive)
     }
 
-    fn silence(&mut self) {
+    fn silence(&mut self, made: &mut dyn FnMut(Made)) {
+        made(Made::Silence(FRAME_SAMPLES));
         self.samples.resize(self.samples.len() + FRAME_SAMPLES, 0.0);
     }
 
