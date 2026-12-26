@@ -541,7 +541,7 @@ impl Session {
             return Err(VoiceBlocked::Invalid(PacketError::TooLong));
         }
         if let Some(udp) = &mut self.connection.udp {
-            udp.voice(now);
+            udp.spoken(now);
         }
         match self.connection.route() {
             Route::Udp => self.send_packet(&packet, Route::Udp),
@@ -980,7 +980,7 @@ impl Session {
         };
 
         if let Some(udp) = &mut self.connection.udp {
-            udp.voice(now);
+            udp.heard(now, route, voice.last);
         }
         match route {
             // The server does not know yet that UDP works, or a late tunnel packet confused it.

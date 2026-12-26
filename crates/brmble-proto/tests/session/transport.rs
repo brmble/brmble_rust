@@ -1,5 +1,7 @@
 //! Items 5 to 8: pings, UDP or tunnel, getting UDP back, and resynchronising the encryption.
 
+use std::time::Duration;
+
 use brmble_proto::control::messages::{self, CryptSetup};
 use brmble_proto::control::{ControlMessage, tunnel_frame};
 use brmble_proto::packet::{Legacy, Packet, PacketFormat};
@@ -47,8 +49,9 @@ fn item_05_pings_over_both_ways_every_five_seconds() {
     }
     rig.run(secs(5));
     let last = tcp_pings(&rig)[5];
-    // Three packets of voice, and echoes at 0, 5, 10, 15 and from 20 to 24 s.
-    assert_eq!((last.good(), last.lost()), (12, 0));
+    // Three packets of voice, and echoes at 0, 5, 10, 15, from 20 to 24 s, and one more when the voice
+    // stopped without an end.
+    assert_eq!((last.good(), last.lost()), (13, 0));
     assert_eq!(rig.session.statistics().received_by_server.lost, 0);
 }
 
@@ -119,34 +122,39 @@ fn item_06_udp_proven_late_by_voice_can_still_die() {
 }
 
 #[test]
-fn item_06_dead_udp_is_noticed_after_three_missed_pings() {
+fn item_06_dead_udp_is_noticed_when_no_ping_is_answered() {
     let mut rig = Rig::online();
     rig.server.uplink = false;
     rig.server.downlink = false;
-    let start = rig.now;
     rig.run(secs(9));
     let notices = rig.times(&Sent::Ping(Route::Tunnel));
-    assert!(notices[0] - start <= secs(8), "{notices:?}");
     assert_eq!(rig.events, [Event::Route(Route::Tunnel)]);
-    // Before the fallback: the ping without an answer and the repeats, one second apart.
+    // The first ping without an answer, and then one every 50 ms from the moment that is late.
     let pings = rig.times(&Sent::Ping(Route::Udp));
-    assert_eq!(pings[1] - pings[0], secs(1));
-    assert_eq!(pings[3], notices[0]);
+    let after = pings[..16].iter().map(|time| *time - pings[0]);
+    let expected = std::iter::once(0).chain((100..=800).step_by(50)).map(ms);
+    assert_eq!(after.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
+    assert_eq!(pings[15], notices[0]);
 }
 
-/// Time from the death of UDP to the change to the tunnel, for any moment between two pings.
-fn times_to_the_tunnel(before: fn(&mut Rig), during: fn(&mut Rig)) -> (Time, Time) {
-    let times = (0..50).map(|offset| {
+/// Time from the death of UDP to the change to the tunnel, for any moment between two pings. `before`
+/// and `during` say what happens every 20 ms.
+fn time_to_the_tunnel(before: fn(&mut Rig), during: fn(&mut Rig)) -> (Time, Time) {
+    let times = (0..250).map(|offset| {
         let mut rig = Rig::online();
         rig.run(secs(20));
-        before(&mut rig);
-        rig.run(ms(offset * 100));
+        // Bob said something a while ago.
+        rig.bob_speaks();
+        for _ in 0..offset {
+            before(&mut rig);
+            rig.run(ms(20));
+        }
         rig.server.uplink = false;
         rig.server.downlink = false;
         let died = rig.now;
         while rig.route() == Route::Udp {
             during(&mut rig);
-            rig.run(ms(20));
+            rig.run(ms(10));
         }
         rig.now - died
     });
@@ -156,26 +164,37 @@ fn times_to_the_tunnel(before: fn(&mut Rig), during: fn(&mut Rig)) -> (Time, Tim
 }
 
 #[test]
-fn item_06_a_conversation_loses_at_most_four_seconds() {
+fn item_06_a_conversation_loses_a_second() {
     let speak: fn(&mut Rig) = |rig| rig.speak().unwrap();
     let listen: fn(&mut Rig) = |rig| {
         rig.bob_speaks();
     };
     let nothing: fn(&mut Rig) = |_| {};
-    for (name, before, during) in [
-        ("we talk", speak, speak),
-        ("bob talks", listen, listen),
-        ("we just talked", speak, nothing),
-        ("we start to talk", nothing, speak),
+    for (name, before, during, limit) in [
+        ("we talk", speak, speak, 1060),
+        ("bob talks", listen, listen, 960),
+        ("we start to talk", nothing, speak, 1060),
+        // Nothing comes in, and nothing tells us that something should.
+        ("bob starts to talk", nothing, listen, 1810),
     ] {
-        let (min, max) = times_to_the_tunnel(before, during);
+        let (min, max) = time_to_the_tunnel(before, during);
         println!("{name}: {min:?} to {max:?}");
-        assert!(max <= ms(4020), "{name}: {max:?}");
+        assert!(max <= ms(limit), "{name}: {max:?}");
     }
-    // Nobody talks, so nothing is lost.
-    let (min, max) = times_to_the_tunnel(nothing, nothing);
-    println!("silence: {min:?} to {max:?}");
-    assert!(max <= ms(8020), "{max:?}");
+}
+
+/// After a long silence we ask only every 5 s. Our own voice makes us ask at once.
+#[test]
+fn item_06_dead_udp_is_noticed_in_silence_too() {
+    let mut rig = Rig::online();
+    rig.run(ms(20_010));
+    rig.server.uplink = false;
+    rig.server.downlink = false;
+    let died = rig.now;
+    while rig.route() == Route::Udp {
+        rig.run(ms(10));
+    }
+    assert!(rig.now - died <= ms(5810));
 }
 
 #[test]
@@ -184,26 +203,137 @@ fn item_05_pings_are_faster_during_a_conversation() {
     rig.run(secs(20));
     rig.forget();
     let start = rig.now;
-    rig.speak().unwrap();
+    talk(&mut rig, 5);
     rig.run(secs(30));
     let pings = rig.times(&Sent::Ping(Route::Udp));
-    let early = pings.iter().filter(|time| **time <= start + secs(10));
-    assert_eq!(early.count(), 10, "every second");
-    let late = pings.iter().filter(|time| **time > start + secs(11));
-    assert!(late.count() <= 4, "every 5 s again");
-    assert_eq!(tcp_pings(&rig).len(), 6, "these stay at 5 s");
+    let count = |from: u64, until: u64| {
+        let time = start + secs(from)..start + secs(until);
+        pings.iter().filter(|ping| time.contains(ping)).count()
+    };
+    assert_eq!(count(1, 4), 12, "four per second while we talk");
+    assert_eq!(
+        count(6, 14),
+        8,
+        "one per second in the rest of a conversation"
+    );
+    assert!(count(16, 35) <= 4, "one every 5 s in silence");
+    assert_eq!(tcp_pings(&rig).len(), 7, "these stay at 5 s");
+}
+
+/// Voice of others shows that UDP works, so somebody who listens asks less often.
+#[test]
+fn item_05_pings_are_slower_for_a_listener() {
+    let mut rig = Rig::online();
+    rig.run(secs(20));
+    rig.forget();
+    for _ in 0..500 {
+        assert!(rig.bob_speaks());
+        rig.run(ms(20));
+    }
+    let pings = rig.times(&Sent::Ping(Route::Udp)).len();
+    assert!((9..=11).contains(&pings), "{pings}");
 }
 
 #[test]
-fn item_06_single_lost_ping_changes_nothing() {
+fn item_06_a_short_outage_changes_nothing() {
+    for offset in 0..50 {
+        for (we, bob) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut rig = Rig::online();
+            let speak = |rig: &mut Rig, time: Duration| {
+                for _ in 0..time.as_millis() / 20 {
+                    if we {
+                        rig.speak().unwrap();
+                    }
+                    if bob {
+                        rig.bob_speaks();
+                    }
+                    rig.run(ms(20));
+                }
+            };
+            speak(&mut rig, secs(5));
+            rig.run(ms(offset * 21));
+            rig.server.uplink = false;
+            rig.server.downlink = false;
+            // The decision falls at a ping, and those are 50 ms apart.
+            speak(&mut rig, ms(740));
+            rig.server.uplink = true;
+            rig.server.downlink = true;
+            speak(&mut rig, secs(5));
+            assert_eq!(
+                rig.times(&Sent::Ping(Route::Tunnel)),
+                [],
+                "{offset} {we} {bob}"
+            );
+            assert_eq!(rig.route(), Route::Udp);
+        }
+    }
+}
+
+/// A computer that slept did not ask anything, so it cannot know that UDP is dead.
+#[test]
+fn item_06_a_pause_of_the_client_changes_nothing() {
     let mut rig = Rig::online();
-    rig.run(ms(4900));
+    talk(&mut rig, 5);
+    rig.forget();
+    // A ping leaves, and its answer waits in the socket while the client stands still.
+    rig.server.drops_ping_echoes = true;
+    rig.run(ms(260));
+    rig.server.drops_ping_echoes = false;
+    rig.now += secs(10);
+    rig.session.on_timeout(rig.now);
+    rig.settle();
+    talk(&mut rig, 5);
+    assert_eq!(rig.events.iter().filter(is_route).count(), 0);
+}
+
+fn is_route(event: &&Event) -> bool {
+    matches!(event, Event::Route(_))
+}
+
+/// UDP that dies again and again. Voice goes back later each time, so it does not swing.
+#[test]
+fn item_06_unsteady_udp_is_left_alone_longer_and_longer() {
+    let mut rig = Rig::online();
+    let mut changes = vec![];
+    // 8 s that work, 2 s that do not.
+    for round in 0..60 {
+        for (works, seconds) in [(true, 8), (false, 2)] {
+            rig.server.uplink = works;
+            rig.server.downlink = works;
+            talk(&mut rig, seconds);
+        }
+        changes.push(rig.events.iter().filter(is_route).count());
+        rig.forget();
+        assert_eq!(rig.times(&Sent::Connect), [], "{round}");
+    }
+    assert!(changes[..6].iter().sum::<usize>() >= 4, "{changes:?}");
+    let later: usize = changes[30..].iter().sum();
+    assert!(later <= 10, "in five minutes: {changes:?}");
+}
+
+/// One answer does not bring UDP back after it died. They have to keep coming for a while.
+#[test]
+fn item_06_udp_is_back_after_a_steady_run_of_answers() {
+    let mut rig = Rig::online();
+    talk(&mut rig, 3);
     rig.server.uplink = false;
-    rig.run(ms(1000));
+    talk(&mut rig, 4);
+    assert_eq!(rig.route(), Route::Tunnel);
+    // Now and then a moment that works.
+    for _ in 0..10 {
+        rig.server.uplink = true;
+        talk(&mut rig, 1);
+        rig.server.uplink = false;
+        talk(&mut rig, 2);
+        assert_eq!(rig.route(), Route::Tunnel);
+    }
     rig.server.uplink = true;
-    rig.run(secs(10));
-    assert_eq!(rig.events, []);
-    assert_eq!(rig.route(), Route::Udp);
+    let start = rig.now;
+    while rig.route() == Route::Tunnel {
+        talk(&mut rig, 1);
+    }
+    let took = rig.now - start;
+    assert!((secs(2)..=secs(3)).contains(&took), "{took:?}");
 }
 
 /// Both sides kept sending over UDP during the outage, so neither knows the nonce of the other.
@@ -299,9 +429,12 @@ fn item_06_late_echo_does_not_bring_udp_back() {
     rig.run(secs(9));
     assert_eq!(rig.route(), Route::Tunnel);
     for (age, route) in [(3000, Route::Tunnel), (2900, Route::Udp)] {
-        let timestamp = (rig.now - ms(age)).as_micros() as u64;
-        let echo = Legacy::Server.encode(&Packet::Ping { timestamp }).unwrap();
-        rig.server_datagram(&echo);
+        for _ in 0..5 {
+            let timestamp = (rig.now - ms(age)).as_micros() as u64;
+            let echo = Legacy::Server.encode(&Packet::Ping { timestamp }).unwrap();
+            rig.server_datagram(&echo);
+            rig.run(ms(500));
+        }
         assert_eq!(rig.route(), route);
     }
 }

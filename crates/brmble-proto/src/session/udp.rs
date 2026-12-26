@@ -1,5 +1,12 @@
 //! Decides whether voice goes over UDP or through the TCP tunnel.
+//!
+//! Only the answer to a ping proves that UDP works in both directions. A missing answer proves
+//! nothing, because pings get lost like any packet. So UDP counts as dead after [`DEAD_AFTER`]
+//! without any answer, while pings follow each other quickly from the first one that is overdue.
+//! That time decides how much of a conversation gets lost, and how often a network that only loses
+//! packets looks dead. `tests/fallback.rs` in `brmble-testkit` measures both.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use crate::Time;
@@ -7,12 +14,41 @@ use crate::crypt::CryptState;
 
 /// Time between pings while they are answered and nobody talks.
 pub(super) const PING_INTERVAL: Duration = Duration::from_secs(5);
-/// Time between pings otherwise. Three misses then cost a conversation at most 4 s.
+/// The same during a conversation, and until UDP works for the first time.
 const QUICK_PING: Duration = Duration::from_secs(1);
+/// The same while we talk ourselves. Nothing else tells whether our voice arrives. Voice of others
+/// speaks for itself.
+const TALK_PING: Duration = Duration::from_millis(250);
 /// A conversation goes on until this long after the last voice.
 const CONVERSATION: Duration = Duration::from_secs(10);
-/// Unanswered pings in a row after which UDP counts as dead.
-const MAX_MISSES: u32 = 3;
+
+/// How much longer than the last round trip an answer may take before we doubt.
+const OVERDUE: Duration = Duration::from_millis(100);
+/// Voice of others that stops for this long without an end makes us ask at once.
+const VOICE_GAP: Duration = Duration::from_millis(150);
+/// Time between pings while we doubt.
+const PROBE: Duration = Duration::from_millis(50);
+/// UDP counts as dead when a ping and all after it were not answered for this long, on top of the
+/// round trip.
+const DEAD_AFTER: Duration = Duration::from_millis(800);
+/// And at least this many of them. A computer that slept or stalled did not ask.
+const MIN_PROBES: usize = 8;
+/// More than this is not a round trip but a queue.
+const LONGEST_ROUND_TRIP: Duration = Duration::from_secs(1);
+/// An answer that took longer does not count. The way is too slow for voice.
+const TOO_LATE: Duration = Duration::from_secs(3);
+
+/// Time between pings after UDP died.
+const RETRY_PING: Duration = Duration::from_millis(500);
+/// Answers have to come for this long before voice takes UDP again.
+const GOOD_RUN: Duration = Duration::from_millis(1500);
+/// Longest time between two answers in that.
+const GOOD_RUN_GAP: Duration = Duration::from_millis(1200);
+/// Shortest time in the tunnel. Doubles every time that UDP dies again soon, so that voice does not
+/// swing between the two.
+const FIRST_HOLD: Duration = Duration::from_secs(2);
+const LONGEST_HOLD: Duration = Duration::from_secs(60);
+
 /// Time without UDP after which only a new connection can help. The server links a session to a UDP
 /// address once, so after a new port or address it never recognises us again.
 const RESTORE_AFTER: Duration = Duration::from_secs(30);
@@ -50,14 +86,24 @@ pub(super) struct UdpLink {
     pub route: Route,
     pub round_trip: Option<Duration>,
     last_ping: Option<Time>,
+    /// While UDP is in use: the pings since the last one that was answered, oldest first.
+    unanswered: VecDeque<Time>,
     /// Last voice in either direction, over UDP or the tunnel.
     last_voice: Option<Time>,
-    unanswered: bool,
-    misses: u32,
-    /// Start of the current period with working UDP, if it ever worked in this connection.
+    /// Last voice of ours.
+    last_spoken: Option<Time>,
+    /// Last voice of others over UDP, if more should follow.
+    heard: Option<Time>,
+    /// Start of the current period with working UDP, or of the last one. `None` if it never worked
+    /// in this connection.
     up_since: Option<Time>,
-    /// Since when UDP counts as dead.
-    down_since: Option<Time>,
+    /// Since when voice is in the tunnel.
+    down_since: Time,
+    /// Shortest time in the tunnel after the last fallback.
+    hold: Duration,
+    /// Last answer, and since when they come without a long break.
+    last_answer: Option<Time>,
+    good_since: Time,
     failures: u32,
     last_good: Time,
     next_resync: Time,
@@ -82,11 +128,15 @@ impl UdpLink {
             route: Route::Tunnel,
             round_trip: None,
             last_ping: None,
+            unanswered: VecDeque::new(),
             last_voice: None,
-            unanswered: false,
-            misses: 0,
+            last_spoken: None,
+            heard: None,
             up_since: None,
-            down_since: None,
+            down_since: now,
+            hold: FIRST_HOLD,
+            last_answer: None,
+            good_since: now,
             failures: 0,
             last_good: now,
             next_resync: now,
@@ -98,56 +148,105 @@ impl UdpLink {
         let Some(last) = self.last_ping else {
             return Time::ZERO;
         };
-        let retrying = self.unanswered
-            && self
-                .down_since
-                .is_none_or(|since| last < since + RESTORE_AFTER);
-        let talking = self
-            .last_voice
-            .is_some_and(|voice| last < voice + CONVERSATION);
-        let quick = retrying || talking;
-        last + if quick { QUICK_PING } else { PING_INTERVAL }
+        let within = |since: Option<Time>, time| since.is_some_and(|since| last < since + time);
+        let conversation = within(self.last_voice, CONVERSATION);
+        if self.route == Route::Tunnel {
+            let lately = within(Some(self.down_since.max(self.answered_at())), RESTORE_AFTER);
+            return last
+                + match (lately, self.up_since) {
+                    (true, Some(_)) => RETRY_PING,
+                    (true, None) => QUICK_PING,
+                    (false, _) if conversation => QUICK_PING,
+                    (false, _) => PING_INTERVAL,
+                };
+        }
+        let regular = if within(self.last_spoken, TALK_PING) {
+            TALK_PING
+        } else if conversation {
+            QUICK_PING
+        } else {
+            PING_INTERVAL
+        };
+        let overdue = self.first_unanswered().map(|first| first + OVERDUE);
+        let silent = self.heard.map(|heard| heard + VOICE_GAP);
+        let silent = silent.filter(|silent| last < *silent);
+        [overdue.map(|time| time.max(last + PROBE)), silent]
+            .into_iter()
+            .flatten()
+            .fold(last + regular, Time::min)
     }
 
-    /// Voice was sent or received, over UDP or the tunnel.
-    pub fn voice(&mut self, now: Time) {
+    /// When the first ping without an answer was sent, plus a round trip.
+    fn first_unanswered(&self) -> Option<Time> {
+        let round_trip = self.round_trip.unwrap_or_default().min(LONGEST_ROUND_TRIP);
+        Some(*self.unanswered.front()? + round_trip)
+    }
+
+    fn answered_at(&self) -> Time {
+        self.last_answer.unwrap_or_default()
+    }
+
+    /// Our own voice leaves, over UDP or the tunnel.
+    pub fn spoken(&mut self, now: Time) {
         self.last_voice = Some(now);
+        self.last_spoken = Some(now);
+    }
+
+    /// Voice of somebody else arrived.
+    pub fn heard(&mut self, now: Time, route: Route, last: bool) {
+        self.last_voice = Some(now);
+        self.heard = (route == Route::Udp && !last).then_some(now);
     }
 
     /// Books the ping that is sent now, and whether the ones before were answered.
     pub fn ping_sent(&mut self, now: Time) -> Fallback {
-        let mut fallback = Fallback::None;
-        if self.unanswered {
-            self.misses = self.misses.saturating_add(1);
-            if self.misses == MAX_MISSES {
-                self.down_since = Some(now);
-                if self.route == Route::Udp {
-                    self.route = Route::Tunnel;
-                    fallback = Fallback::ToTunnel {
-                        was_stable: self
-                            .up_since
-                            .is_some_and(|since| now >= since + PROVEN_STABLE),
-                    };
-                }
-            }
-        }
-        self.unanswered = true;
         self.last_ping = Some(now);
-        fallback
+        if self.route == Route::Tunnel {
+            return Fallback::None;
+        }
+        let dead = self
+            .first_unanswered()
+            .is_some_and(|first| now >= first + DEAD_AFTER);
+        if !dead || self.unanswered.len() < MIN_PROBES {
+            self.unanswered.push_back(now);
+            return Fallback::None;
+        }
+        let was_stable = self
+            .up_since
+            .is_some_and(|since| now >= since + PROVEN_STABLE);
+        if was_stable {
+            self.hold = FIRST_HOLD;
+        }
+        self.unanswered.clear();
+        self.heard = None;
+        self.route = Route::Tunnel;
+        self.down_since = now;
+        Fallback::ToTunnel { was_stable }
     }
 
     /// The server sent a ping back. Returns true if voice now goes over UDP again.
     pub fn answered(&mut self, now: Time, timestamp: u64) -> bool {
-        // An answer that took longer than we wait before giving up does not count.
-        let Some(age) = now
-            .checked_sub(Duration::from_micros(timestamp))
-            .filter(|age| *age < QUICK_PING * MAX_MISSES)
-        else {
+        let sent = Duration::from_micros(timestamp);
+        let Some(age) = now.checked_sub(sent).filter(|age| *age < TOO_LATE) else {
             return false;
         };
         self.round_trip = Some(age);
-        self.unanswered = false;
-        self.came_up(now)
+        // The ones before it were lost, and that no longer matters.
+        while let Some(first) = self.unanswered.front()
+            && first.as_micros() <= sent.as_micros()
+        {
+            self.unanswered.pop_front();
+        }
+        if self
+            .last_answer
+            .is_none_or(|last| now > last + GOOD_RUN_GAP)
+        {
+            self.good_since = now;
+        }
+        self.last_answer = Some(now);
+        let proven = self.up_since.is_none()
+            || now >= (self.good_since + GOOD_RUN).max(self.down_since + self.hold);
+        proven && self.came_up(now)
     }
 
     /// The server sent voice over UDP. That proves the first time that both directions work, because
@@ -157,10 +256,11 @@ impl UdpLink {
     }
 
     fn came_up(&mut self, now: Time) -> bool {
-        self.down_since = None;
-        self.misses = 0;
         if self.route == Route::Udp {
             return false;
+        }
+        if self.up_since.is_some() {
+            self.hold = (self.hold * 2).min(LONGEST_HOLD);
         }
         self.route = Route::Udp;
         self.up_since = Some(now);
@@ -184,7 +284,11 @@ impl UdpLink {
     /// When to reconnect because UDP worked in this connection and is gone.
     pub fn restore_at(&self, not_before: Time) -> Option<Time> {
         self.up_since?;
-        let earliest = not_before.max(self.down_since? + RESTORE_AFTER);
+        if self.route == Route::Udp {
+            return None;
+        }
+        // As long as answers come, it returns by itself.
+        let earliest = not_before.max(self.down_since.max(self.answered_at()) + RESTORE_AFTER);
         let pause = self.last_voice.map_or(Time::ZERO, |voice| voice + PAUSE);
         Some(earliest.max(pause.min(earliest + MAX_PAUSE_WAIT)))
     }
