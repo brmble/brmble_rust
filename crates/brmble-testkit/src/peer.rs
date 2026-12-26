@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 
 /// Time to log in, reach the channel and see the others.
 const PREPARATION: Duration = Duration::from_secs(60);
+/// Time for UDP to prove itself before the peer goes on without it.
+const UDP_TIME: Duration = Duration::from_secs(5);
 /// Between "everybody is here" and the first packet.
 const LEAD: Duration = Duration::from_millis(200);
 /// How long before a packet is due the thread stops sleeping and starts looking at the clock.
@@ -314,6 +316,12 @@ impl Room {
                     .is_some_and(|us| us.channel == *id)
             })?;
         }
+        // Without UDP the test goes on through the tunnel; the records say so.
+        let udp = self.wait_for("UDP", UDP_TIME, |room| room.route == Some(Route::Udp));
+        match udp {
+            Ok(()) | Err(PeerError::TimedOut(_)) => {}
+            Err(error) => return Err(error),
+        }
         // Muted is what the user wants, and suppressed is a matter of the server.
         self.wait("possibility to speak", |room| {
             !matches!(
@@ -327,12 +335,7 @@ impl Room {
                 let mut users = room.users.values();
                 users.any(|user| user.name == *name && Some(user.channel) == ours)
             })
-        })?;
-        // Without UDP the test goes on through the tunnel; the records say so.
-        let _ = self.wait_for("UDP", Duration::from_secs(5), |room| {
-            room.route == Some(Route::Udp)
-        });
-        Ok(())
+        })
     }
 
     fn wait(&mut self, what: &'static str, ready: impl Fn(&Self) -> bool) -> Result<(), PeerError> {
