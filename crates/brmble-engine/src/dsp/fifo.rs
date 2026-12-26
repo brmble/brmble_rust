@@ -8,7 +8,7 @@ use super::resample::{HALF, Kernel, TAPS};
 pub(crate) const MIN_PERIOD: usize = 96;
 pub(crate) const MAX_PERIOD: usize = 576;
 /// Length of a cross-fade: 5 ms.
-const FADE: usize = 240;
+pub(crate) const FADE: usize = 240;
 /// Samples before the playhead that stay available, to repeat them.
 const HISTORY: usize = MAX_PERIOD + HALF;
 /// Room before the history, so that a repeat only has to move the part before it.
@@ -180,7 +180,6 @@ impl Fifo {
         power(next) < QUIET * QUIET * next.len() as f32
     }
 
-    /// The period up to `most` for which the audio at `from` looks most like that at `other`.
     fn best(
         &self,
         from: usize,
@@ -188,38 +187,15 @@ impl Fifo {
         force: bool,
         other: impl Fn(usize, usize) -> usize,
     ) -> Option<usize> {
-        if most < MIN_PERIOD {
-            return None;
-        }
-        let piece = &self.samples[from..from + FADE];
-        let likeness = |period: usize, step: usize| {
-            let start = other(from, period);
-            let that = &self.samples[start..start + FADE];
-            let (mut both, mut this_power, mut that_power) = (0.0, 0.0, 0.0);
-            for (a, b) in piece.iter().zip(that).step_by(step) {
-                both += a * b;
-                this_power += a * a;
-                that_power += b * b;
-            }
-            both / (this_power * that_power).sqrt().max(1e-9)
+        // In silence any length will do.
+        let quiet = |from: usize| {
+            let piece = &self.samples[from..from + FADE];
+            power(piece) < QUIET * QUIET * FADE as f32
         };
-        if power(piece) < QUIET * QUIET * FADE as f32 {
-            let start = other(from, most);
-            if power(&self.samples[start..start + FADE]) < QUIET * QUIET * FADE as f32 {
-                return Some(most);
-            }
+        if most >= MIN_PERIOD && quiet(from) && quiet(other(from, most)) {
+            return Some(most);
         }
-        let better = |a: (usize, f32), b: (usize, f32)| if b.1 > a.1 { b } else { a };
-        // Every fourth sample is enough to find the place: pitch lies far below 6 kHz.
-        let rough = (MIN_PERIOD..=most)
-            .step_by(4)
-            .map(|period| (period, likeness(period, 4)))
-            .fold((0, f32::MIN), better);
-        let near = rough.0.saturating_sub(3).max(MIN_PERIOD)..=(rough.0 + 3).min(most);
-        let (period, likeness) = near
-            .map(|period| (period, likeness(period, 1)))
-            .fold((0, f32::MIN), better);
-        (force || likeness > ALIKE).then_some(period)
+        best_period(&self.samples, from, most, force, other)
     }
 
     /// Moves everything to the front of the memory.
@@ -232,13 +208,50 @@ impl Fifo {
     }
 }
 
+/// The period up to `most` for which the audio at `from` looks most like that at `other`. Looks at
+/// 5 ms ([`FADE`]) from both places.
+pub(crate) fn best_period(
+    samples: &[f32],
+    from: usize,
+    most: usize,
+    force: bool,
+    other: impl Fn(usize, usize) -> usize,
+) -> Option<usize> {
+    if most < MIN_PERIOD {
+        return None;
+    }
+    let piece = &samples[from..from + FADE];
+    let likeness = |period: usize, step: usize| {
+        let start = other(from, period);
+        let that = &samples[start..start + FADE];
+        let (mut both, mut this_power, mut that_power) = (0.0, 0.0, 0.0);
+        for (a, b) in piece.iter().zip(that).step_by(step) {
+            both += a * b;
+            this_power += a * a;
+            that_power += b * b;
+        }
+        both / (this_power * that_power).sqrt().max(1e-9)
+    };
+    let better = |a: (usize, f32), b: (usize, f32)| if b.1 > a.1 { b } else { a };
+    // Every fourth sample is enough to find the place: pitch lies far below 6 kHz.
+    let rough = (MIN_PERIOD..=most)
+        .step_by(4)
+        .map(|period| (period, likeness(period, 4)))
+        .fold((0, f32::MIN), better);
+    let near = rough.0.saturating_sub(3).max(MIN_PERIOD)..=(rough.0 + 3).min(most);
+    let (period, likeness) = near
+        .map(|period| (period, likeness(period, 1)))
+        .fold((0, f32::MIN), better);
+    (force || likeness > ALIKE).then_some(period)
+}
+
 /// Weight of the new signal in a cross-fade: from almost 0 to almost 1.
 pub(crate) fn rise(n: usize, length: usize) -> f32 {
     let turn = std::f32::consts::PI * (n as f32 + 0.5) / length as f32;
     0.5 - 0.5 * turn.cos()
 }
 
-fn power(samples: &[f32]) -> f32 {
+pub(crate) fn power(samples: &[f32]) -> f32 {
     samples.iter().map(|s| s * s).sum()
 }
 

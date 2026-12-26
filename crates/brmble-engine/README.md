@@ -5,6 +5,7 @@ The audio engine without I/O. The crate opens no device or socket, reads no cloc
 | Module | Content |
 |---|---|
 | `codec` | Opus for one talker: mono, 48 kHz, `f32` samples with full scale at ±1 |
+| `capture` | From the microphone to packets: frames of 10 ms, when to send, encoder |
 | `playout` | From received packets to one stream of samples: jitter buffer per talker, concealment, mixer |
 | `output` | The queue between the playout thread and the device callback |
 
@@ -73,6 +74,135 @@ On ARM with Linux or Android, libopus reads the file `/proc/cpuinfo` on the audi
 The feature `no-runtime-feature-detection` of `opusic-sys` removes the file access, but also the NEON code of both coders, on aarch64 as well. It takes away `OPUS_ARM_MAY_HAVE_NEON_INTR`, without which libopus does not include that code (`celt/pitch.h:49`, `celt/mathops.h:43`, `silk/main.h:45`, `silk/SigProc_FIX.h:46`), although `OPUS_ARM_PRESUME_NEON_INTR` stays. Only the neural networks keep NEON (`dnn/vec.h:40`). So the feature is not turned on.
 
 The way out is that feature for ARM only, plus `-DOPUS_ARM_MAY_HAVE_NEON -DOPUS_ARM_MAY_HAVE_NEON_INTR` for the C compiler. libopus then calls the NEON code directly. Nine of its files, compiled for aarch64 with clang, confirm this: with the feature alone the calls to NEON functions are gone, with the two macros they are back, and in both cases nothing calls `opus_select_arch`. A 32-bit target also needs NEON in its Rust target features. The Android milestone must build all of it this way and measure it on a phone.
+
+## capture
+
+```rust
+use brmble_engine::capture::*;
+
+let mut capture = Capture::new(CaptureConfig::default())?; // all memory
+
+// Thread of the microphone, after every wake-up, for every block:
+capture.push(&Input { samples, time, lost, first }, &mut |packet| {
+    session.send_voice(now, packet.sequence, packet.opus, packet.last);
+});
+```
+
+The fields of `Input` are those that `CaptureReader` of `brmble-device` gives. Numbers in this section come from recorded speech, see [how they were measured](#how-this-was-measured).
+
+### Delay
+
+A packet is made in the call that brings its last sample. Nothing waits for a clock.
+
+| Part | Ours | Mumble, tuned for low delay |
+|---|---|---|
+| Frame: the first sample waits for the last one | 10 ms | 10 ms [read] |
+| Block of the device that does not end with a frame | 0 with blocks of 10 ms; mean 3, at most 6 ms with 7 ms; mean 1, at most 2 ms with 3 ms [measured] | 0 with blocks of 10 ms [read] |
+| Processing | 0 | **10 ms**, also with noise suppression off [measured] |
+| Encoder and the rest, time to compute | 0.04 ms, 99.9% below 0.3 ms [measured, `cargo bench --bench capture`, on a busy PC] | About the same [inferred] |
+| Look-ahead of Opus from 64 kb/s | 2.5 ms | 2.5 ms [read] |
+| **Sum** | **12.5 ms** | **22.5 ms** |
+
+- **Mumble's 10 ms** come from `speex_preprocess_run`. It runs on every frame, because the gain control is always on, and its windows overlap by a whole frame. Its output was 480 samples late with SpeexDSP 1.2.1 and the settings of Mumble 1.5.939.
+- **A microphone should give blocks of 10 ms**, or of a length that divides 10 ms. The shortest period that Windows offers is often no good choice: with 7 ms packets leave unevenly, and the receiver has to cover that. In the simulator it cost 10 ms from mouth to ear in N0 and N1, 3 ms here and 7 ms there, and 4 ms in N2.
+- **What always waits is left out.** If the first block is shorter, as after a conversion from 44.1 kHz, every later block would leave a rest behind. That rest goes in the next silence.
+
+### When sound is sent
+
+| | Starts | Ends |
+|---|---|---|
+| `Continuous` | At once | Only by `mute` |
+| `PushToTalk` | 20 ms before the key was pressed [proposal] | At the release. Who still speaks then has until the end of the word, at most 200 ms [proposal] |
+| `VoiceActivation` | At the first sound of the word, up to 100 ms before it was recognised | 300 ms after the last speech [proposal] |
+
+The values marked as a proposal are for the owner to decide, see questions 7 and 8 in [PLAN.md](../../docs/PLAN.md#open-questions-for-the-owner).
+
+`mute` is for everything that keeps the user from being heard: also deafen, suppression by the server and no connection. It takes effect in the call: one packet that fades out ends the utterance, and nothing that is recorded later leaves. After `unmute(now)` only sound from `now` on is used.
+
+### What may leave
+
+Nothing leaves that the user did not allow, to the sample. `capture/permission.rs` is the only place that decides it. It keeps what the user did with the time of it, on the clock of the microphone, and answers for the moment that a sample was recorded:
+
+- not before `unmute`, and not after `mute`;
+- under push-to-talk only from 20 ms before a press until its release, or until the end of the word after it;
+- by the rule that held then: what was said with the key up does not leave after a change to voice activation.
+
+Each sample is asked about when it goes from the time line of the recording (`line.rs`) to the sound that waits for the encoder (`tape.rs`). Looking back, catching up, filling long packets and fading over gaps all come after that, so they have nothing else to work with. A piece that may not leave is silence, and the sound around it fades out and in.
+
+What the user did can reach `Capture` late or in the wrong order, and a clock can be wrong: after sleep, or with another device. So privacy does not depend on the time that comes with it:
+
+- **A restriction counts at once for everything that has not left.** `mute` takes no time at all. `release` and a stricter `set_transmit` hold from their time on, and for all sound that comes in after the call, whatever their time says. If sound of after that time waits already, also in a packet that is half full, it is taken back and the packet fades out.
+- **A permission counts for sound that comes in after it.** `unmute`, `press` and a looser `set_transmit` never open sound that came in before the call, except the 20 ms that belong to a key press, and those end at the last restriction. A press from before the last release came too late and changes nothing. If two changes of the rule come in the wrong order, the stricter one stays.
+- **Sound that comes in while muted is not kept.** The detector hears it, for the meter and the level of the noise. After that only silence is left of it.
+
+The price is small: a release is known up to one block before the sound of that moment is there. That sound only leaves if somebody was speaking, as part of the 200 ms that the end of a word gets.
+
+`tests/permission.rs` has a model of these rules that knows in which order things came in. It checks random series of blocks, gaps, keys, mutes, rules and formats, with late events and wrong clocks, in two ways. A tone of 15 kHz marks everything that is forbidden, and may not be found in windows of 1 ms before the encoder or in the decoded packets. And the same series runs twice, with the opposite sign in the forbidden sound only: what the encoder gets has to be equal to the last bit. That finds a single sample. Where the detector has a say (voice activation, catching up, the end of a word after the key) the other sign can move a decision by a frame, because its filters remember a bit of what they heard before; those runs are left out. In 400 random series that was 17 of 1,216 comparisons, and none of 1,231 without the detector.
+
+Every utterance ends with a packet that is marked as the last, has real sound in it and fades out. The encoder starts fresh with the next one. Numbers count frames of 10 ms, on through silence, and start again after 5 s of it, as in Mumble.
+
+### Voice activation
+
+The detector compares five frequency bands with their own quietest moment of the last two seconds. Only the difference counts, so it needs no threshold from the user and works the same with a quiet microphone. A voice has to stand out for 40 ms, so the click of a key does not open the microphone.
+
+That is late, so sending starts further back. From then on one packet leaves per 10 ms, with the number that belongs to that moment, so a receiver sees nothing unusual; the sound in them is behind. It catches up by leaving out pitch periods and pieces of noise. The delay is 48 ms at first (median; at most 100 ms). It is below 5 ms after 0.1 s (median) and 0.32 s (p95).
+
+Share of the words that lost more than 20 ms at their start, and noise that was sent, for 24 speakers in 8 kinds of noise. Mumble's rule is `encodeAudioFrame` with a hold time of 200 ms. The user sets its threshold; these are two of the three that were measured. -60 dBFS cut nothing in the quiet room, but opened for noise 7.7 times a minute there.
+
+| Noise (SNR) | Ours: cut starts | opened by noise, per minute | Mumble, -48 dBFS | | Mumble, -36 dBFS | |
+|---|---|---|---|---|---|---|
+| Quiet room (40 dB) | **1.3%** | 2.0 | 21.7% | 1.9 | 63.5% | 0.0 |
+| Fan (20 dB) | **23.0%** | 0.0 | 0% | always open | 65.2% | 0.0 |
+| Fan (10 dB) | **57.8%** | 0.0 | 0% | always open | 0% | always open |
+| Office (20 dB) | **7.0%** | 14.3 | 0% | always open | 67.0% | 4.3 |
+| Living room (20 dB) | **3.5%** | 9.5 | 0.9% | open 89% | 68.7% | 2.3 |
+| Kitchen (15 dB) | **5.7%** | 8.6 | 0% | always open | 53.5% | 7.4 |
+| Other people talking (20 dB) | 0.9% | open 98% | 0.4% | open 99% | 74.8% | 0.1 |
+| Keyboard | **0.4%** | 6.1 | 5.2% | 11.3 | 42.6% | 29.5 |
+
+- **Mumble's defaults** (0.98 and 0.80, by amplitude) never opened for speech at a normal level. Its wizard has to run first. Its other rule, the speech probability of Speex, cut 44% of the starts in the quiet room.
+- **A microphone that is 30 dB quieter** changed our numbers little: 4.3% in the quiet room, 13.5% over all noises instead of 12.4%. A fixed threshold has to be set again.
+- **Ends** were cut in 0.9% of the cases. The hold time of 300 ms comes from the calibration speakers: a prototype cut 0.5% of the ends with it, and 3.0% with the 200 ms of Mumble.
+- **What is worse than Mumble:** changing noise. In an office ours opened 14 times a minute and sent 45% of the noise; Mumble with a high threshold sent 3%, but cut two thirds of the words. Of the noise in the living room ours sent 33%, and 40% of the keyboard. Voices in the background count as voices. `VoiceConfig::above_noise` makes the detector stricter.
+- **What catching up costs** is not settled. PLCMOS, which judges how natural speech sounds, gave -0.01 ±0.03 for the first 2.5 s of an utterance. ViSQOL, which compares with the original moment by moment, gave 3.81 instead of 4.59; it also gave 4.59 when the start of the word was simply missing. Somebody has to listen to it.
+
+`Capture::meter` has all that a user interface needs: level, noise, how clearly somebody stands out, whether that counts as speech and whether it is sent. It also says what is wrong with the microphone: `Dead` if it gives only zeros, `Weak` if others will hardly hear the voice. The meter goes on while muted.
+
+### Format
+
+The default is **72 kb/s in packets of 10 ms**, always with the low-delay coding of Opus. `AudioFormat::quickest_within` in `brmble-proto` gives the format for the limit of the server; pass it to `set_format`, at any time. It takes effect with the next packet that is encoded, also if that was begun before, and does not click. A packet that already holds more than the new length gets the shortest one that fits. Longer packets make the listener wait 10 ms more once, and the receiver has to bridge that.
+
+| Limit of the server | Ours | ViSQOL, PLCMOS | Mumble's rule | ViSQOL, PLCMOS | Mumble's extra delay |
+|---|---|---|---|---|---|
+| 558 kb/s, the default | 72 kb/s, 10 ms | 4.56, 3.84 | The same | The same | 0 |
+| 72 kb/s | 43 kb/s, 10 ms | 4.52, 3.77 | 43 kb/s, 10 ms, speech coder | 3.87, 3.68 | 4 ms |
+| 64 kb/s | 35 kb/s, 10 ms | 4.47, 3.73 | 49 kb/s, 20 ms, speech coder | 3.94, 3.70 | 14 ms |
+| 48 kb/s | 33 kb/s, 20 ms | 4.46, 3.66 | 33 kb/s, 20 ms, speech coder | 3.79, 3.64 | 4 ms |
+| 32 kb/s | 24 kb/s, 40 ms | 4.38, 3.53 | 24 kb/s, 40 ms, speech coder | 3.71, 3.54 | 4 ms |
+
+[measured: 48 clips of 8 s from 24 speakers, without loss. 95% intervals: ViSQOL ±0.05 for the low-delay coding and ±0.18 for the speech coder, PLCMOS ±0.1]
+
+- **Not more than 72 kb/s:** 96 kb/s scored 4.58 and 3.87, 128 kb/s 4.58 and 3.88. That is hardly better, and every listener has to download it.
+- **10 ms as long as 24 kb/s are left.** Packets of 20 ms save 14 kb/s of overhead and cost 10 ms of delay. At a limit of 64 kb/s that bandwidth changes the scores by +0.05 and -0.01, so it is not worth it. At 48 kb/s only 19 kb/s would be left, which scored 4.15 and 3.45, so there packets get longer.
+- **No FEC.** The low-delay coding has none. With 5% of the packets lost and deep concealment, 43 kb/s scored 4.08 and 3.38, and the speech coder, also without FEC, 3.74 and 3.45. Milestone 5 has to find out from which loss on FEC is worth its delay and quality. `Encoder` can do it already; `capture` cannot.
+
+### Place for milestone 6
+
+`capture/processing.rs` is where echo cancellation, noise suppression and gain control go, in that order. It is empty. What the candidates would add, measured as the shift with the best correlation over 20 s of speech:
+
+| Candidate | Delay | Time per frame, median |
+|---|---|---|
+| Echo cancellation, `sonora` 0.3.0 | About 9 ms | 51 µs |
+| Noise suppression, `sonora` | About 7 ms | 19 µs |
+| Gain control, `sonora` | 0 | 22 µs |
+| All three | About 15 ms | 76 µs |
+| Noise suppression, `nnnoiseless` 0.5.2 | 10 ms [read in the source] | Not measured |
+
+The delays of echo cancellation and noise suppression are less exact, because the filters change the shape of the sound (correlation 0.58). Each part should therefore be off unless it is needed.
+
+### How this was measured
+
+The speech is VCTK, with parts of DEMAND as noise and a synthetic keyboard, all mixed by a script outside this repository. Settings were chosen on 10 speakers; every number here is from 24 others, 1,840 words and phrases in 192 tracks. A start counts as cut from 30 dB below the level of the voice. The delay per part comes from `cargo run --release -p brmble-testkit --example sending`.
 
 ## playout
 
@@ -202,4 +332,5 @@ Its cost cannot be spread or avoided through the documented interface of libopus
 | `tests/loss.rs` | FEC against concealment, edges, choice per frame, fading out |
 | `tests/packets.rs` | Broken, unusual and stereo packets |
 | `tests/playout.rs` | Order, copies, wrapped and absurd numbers, ends of speech, places for talkers, volume, the budget, the output queue; and random series of packets and calls, which must never panic, grow or give invalid samples |
+| `tests/capture.rs` | Any size of block, first and last sound of a word, numbers, key, mute, lost sound, changes of format; and random series of events, after which no rule may be broken |
 | `tests/no_alloc.rs` | No allocation after construction. Only the Linux build also counts allocations inside libopus. |

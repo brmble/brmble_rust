@@ -39,3 +39,7 @@ opt-level = 1
 
 [profile.dev.package.rubato]
 opt-level = 3
+
+# Its tests look for forbidden sound in thousands of packets.
+[profile.dev.package.brmble-engine]
+opt-level = 1

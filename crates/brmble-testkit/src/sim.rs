@@ -1,9 +1,12 @@
-//! The receiving side of a call on a virtual clock: an hour in seconds, and every time the same.
+//! A call on a virtual clock: an hour in seconds, and every time the same.
 //!
 //! ```text
 //! speech ─► talkers ─► network ─► receiver ─► device ─► sound, log, report
 //!           encoder    trace      engine      callbacks
 //! ```
+//!
+//! The talkers can be perfect, for tests of the receiving side ([`Speech`]), or speak into a virtual
+//! microphone with our own sending side behind it ([`record`]).
 //!
 //! [`Call`] holds the packets with their times of arrival. Any [`Receiver`] can play it, so
 //! different jitter buffers meet exactly the same packets at exactly the same moments.
@@ -14,6 +17,7 @@
 mod brmble;
 mod device;
 mod log;
+mod microphone;
 mod mumble;
 mod neteq;
 mod sound;
@@ -29,6 +33,7 @@ use crate::network::Network;
 pub use brmble::Brmble;
 pub use device::{Blocks, Device};
 pub use log::{Kind, Log, Percentiles, Report};
+pub use microphone::{Act, Microphone, Recording, Sent, record};
 pub use mumble::Mumble;
 pub use neteq::NetEq;
 pub use sound::{read_wav, write_wav};
@@ -65,14 +70,13 @@ pub struct Call<'a> {
 }
 
 impl<'a> Call<'a> {
-    /// Sends everything the talkers say through the network. A packet leaves at the moment its last
-    /// sample was recorded.
+    /// Sends everything the talkers say through the network.
     pub fn new(talkers: &'a [Talker], network: &Network) -> Call<'a> {
         let mut deliveries = Vec::new();
         let mut length = Duration::ZERO;
         for (talker, sender) in talkers.iter().enumerate() {
             for (packet, sent) in sender.packets.iter().enumerate() {
-                let at = sent.sent();
+                let at = sent.sent;
                 length = length.max(at);
                 let decision = network.decide(at.as_micros() as i64);
                 if decision.lost {
