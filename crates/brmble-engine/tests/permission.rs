@@ -916,11 +916,12 @@ fn another_release_does_not_cut_the_end() {
 /// A stricter rule comes late, and the key was down since shortly after its moment.
 #[test]
 fn what_the_key_allows_still_leaves_after_a_late_change() {
-    let mut settings = config(Transmit::Continuous, 2);
+    let mut settings = config(Transmit::Continuous, 6);
     settings.key.lead = Duration::ZERO;
+    // All of this is in one packet, from 20,160 on.
     let acts = vec![
-        deed(20_000, Act::Press),
-        late(21_500, 1700, Act::Transmit(Transmit::PushToTalk)),
+        deed(20_700, Act::Press),
+        late(22_000, 1500, Act::Transmit(Transmit::PushToTalk)),
     ];
     let series = Series::new(settings, acts, vec![block(48, 0); 900]);
     let packets = series.check();
@@ -933,21 +934,37 @@ fn what_the_key_allows_still_leaves_after_a_late_change() {
 /// The same while the sound is behind: what waits from before the release fits in the packet.
 #[test]
 fn a_late_release_keeps_what_was_behind() {
-    let mut settings = config(Transmit::PushToTalk, 6);
+    for frames in [4, 6] {
+        late_release_while_behind(frames);
+    }
+}
+
+fn late_release_while_behind(frames: u32) {
+    let mut settings = config(Transmit::PushToTalk, frames);
     settings.key.lead = ms(60);
     settings.key.tail = Duration::ZERO;
     for comes in (11_000..12_500).step_by(110) {
-        let acts = vec![deed(10_000, Act::Press), late(comes, 100, Act::Release)];
+        let acts = vec![deed(10_000, Act::Press), late(comes, 400, Act::Release)];
         let series = Series::new(settings, acts, vec![block(48, 0); 400]);
         let steps = series.steps();
-        let run = series.play(&steps, &marked(&vec![true; series.length()]));
+        // The mark repeats itself, so catching up would cut it at once. Noise stays behind.
+        let mut state = 1_u32;
+        let noise: Vec<f32> = std::iter::repeat_with(|| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            0.1 + (state >> 16) as f32 / 655_360.0
+        })
+        .take(series.length())
+        .collect();
+        let run = series.play(&steps, &noise);
         let sound = run.sent.iter().flat_map(|packet| &packet.sound);
         let count = sound.filter(|sample| **sample != 0.0).count();
         let caught_up = run.decisions.last().unwrap().0 as usize;
         // The press counts from the end of the block before it.
-        let expected = comes - 100 - 10_000 + 2880 - caught_up;
+        let expected = comes - 400 - 10_000 + 2880 - caught_up;
+        // The fade out is 120 samples. More is right if it had left before the release came.
+        let most = expected + 400 + 300;
         assert!(
-            (expected - 60..expected + 300).contains(&count),
+            (expected + 110..most).contains(&count),
             "{count} and {expected}"
         );
     }
