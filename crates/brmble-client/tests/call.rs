@@ -353,9 +353,10 @@ fn an_hour_in_real_time() {
             }
         }
         let now = [anna.call.report().microphone, ben.call.report().loudspeaker];
-        let now = now.map(|device| device.map(|(_, stats)| stats));
-        if now.iter().flatten().any(|stats| !stats.is_clean()) && now != before {
-            println!("{part}: {now:?}");
+        let faults = |stats: Stats| (stats.late, stats.underruns, stats.gaps, stats.dropped);
+        let now = now.map(|device| device.map(|(_, stats)| faults(stats)));
+        if now != before {
+            println!("{part}: late, underruns, gaps, dropped of both: {now:?}");
             before = now;
         }
     }

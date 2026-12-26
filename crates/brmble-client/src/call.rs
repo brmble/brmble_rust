@@ -72,6 +72,8 @@ pub struct CallConfig {
     pub loudspeaker: Option<StreamConfig>,
     pub capture: CaptureConfig,
     pub playout: PlayoutConfig,
+    /// Volume of everybody from the first sample on, see [`Call::set_volume`].
+    pub volume: f32,
 }
 
 impl Default for CallConfig {
@@ -85,6 +87,7 @@ impl Default for CallConfig {
             loudspeaker: Some(StreamConfig::default()),
             capture: CaptureConfig::default(),
             playout: PlayoutConfig::default(),
+            volume: 1.0,
         }
     }
 }
@@ -154,7 +157,8 @@ impl Call {
         };
         let engine = |error| io::Error::other(format!("audio engine: {error}"));
         let encoder = Capture::new(config.capture).map_err(engine)?;
-        let playout = Playout::new(config.playout).map_err(engine)?;
+        let mut playout = Playout::new(config.playout).map_err(engine)?;
+        playout.set_volume(config.volume);
 
         let Started {
             client,
