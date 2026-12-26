@@ -320,13 +320,14 @@ fn item_06_udp_is_back_after_a_steady_run_of_answers() {
     talk(&mut rig, 4);
     assert_eq!(rig.route(), Route::Tunnel);
     // Now and then a moment that works.
+    rig.forget();
     for _ in 0..10 {
         rig.server.uplink = true;
         talk(&mut rig, 1);
         rig.server.uplink = false;
         talk(&mut rig, 2);
-        assert_eq!(rig.route(), Route::Tunnel);
     }
+    assert_eq!(rig.events.iter().filter(is_route).count(), 0);
     rig.server.uplink = true;
     let start = rig.now;
     while rig.route() == Route::Tunnel {
