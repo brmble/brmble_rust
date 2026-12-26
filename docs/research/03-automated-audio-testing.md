@@ -308,7 +308,7 @@ Compared with **tuned** Mumble, unless stated. "Blocking" gates decide; the othe
 | Recovery after a 200 ms stall, and after the delay step of N9 (blocking) | Delay back within 10 ms of normal in 5 s | [proposal] |
 | Underruns on Windows, one hour, 80% CPU load (blocking) | 0 at normal, at most 1 with load | [proposal] |
 | Drift, N11 up to ±200 ppm, one hour (blocking) | Delay stays within ±10 ms, no dropouts | [proposal] |
-| Clipping (blocking) | 0 clipped samples added, for one talker at -3 dBFS peak and, once the limiter exists, for 8 such talkers at once | [proposal] |
+| Clipping (blocking) | 0 clipped samples added, for one talker at -3 dBFS peak and, once the limiter exists, for 8 such talkers at once. Only our own detector decides. ViSQOL and PLCMOS do not have to drop for clipping, and are reported as information (owner decision, 2026-12-26) | [proposal] |
 | Gain, processing off, Brmble alone (blocking) | ±0.5 dB | [proposal] |
 | Response at 48 kHz, processing off, 64 kb/s, Brmble alone (blocking) | ±1 dB, 100 Hz to 12 kHz | [proposal] |
 | Allocations in audio threads (blocking) | 0 | [proposal] |

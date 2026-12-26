@@ -19,6 +19,7 @@ A Windows client that connects to the existing Mumble server and sends and recei
 | Design | Letterbox (mockup 3) is the base for the first version. Console (mockup 4) stays open |
 | Logo | The existing Brmble logo, unchanged |
 | Latency tolerance | On Windows, at most 5 ms slower than tuned Mumble, with 95% confidence, on a good network and with Wi-Fi jitter. Under burst loss at most 15 ms, and only if speech is then clearly better, because recovering a lost packet means waiting for the next one. Faster stays the target (2026-12-26) |
+| Clipping | Only our own detector decides. ViSQOL and PLCMOS do not have to drop for clipping and are reported as information. The pass criterion stays: 0 clipped samples added (2026-12-26) |
 | Licence | Apache-2.0 for this repository (2026-12-26) |
 | Windows test PC | The owner's Windows PC may be used for testing, including the official Mumble client and the virtual audio devices already on it (2026-12-26) |
 
