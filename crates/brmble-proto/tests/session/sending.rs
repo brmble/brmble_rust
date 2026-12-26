@@ -230,10 +230,15 @@ fn item_10_sequence_and_end_of_an_utterance() {
 fn item_10_every_packet_reaches_the_server() {
     let mut rig = Rig::online();
     let before = rig.server.understood;
-    for _ in 0..1000 {
+    let mut spoken = 0;
+    // Sometimes the server takes such a datagram for a public ping and counts it as lost. Go on
+    // until that happened.
+    while spoken < 1000 || rig.server.crypt.stats().lost == 0 {
         rig.speak().unwrap();
+        spoken += 1;
+        assert!(spoken < 1_000_000);
     }
-    assert_eq!(rig.server.understood - before, 1000);
+    assert_eq!(rig.server.understood - before, spoken);
 }
 
 #[test]

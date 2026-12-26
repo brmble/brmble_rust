@@ -486,6 +486,13 @@ impl Rig {
         if !server.uplink || !(known || server.linkable) {
             return;
         }
+        // `Server::run` looks for public pings before it decrypts, and `UDPDecoder::decode` takes a
+        // first byte of 1 for a ping in the format of 1.5. If the rest happens to be valid protobuf,
+        // the datagram ends here.
+        let misread = datagram[0] == 1;
+        if misread && <()>::decode(&datagram[1..]).is_ok() {
+            return;
+        }
         let Ok(packet) = server.crypt.decrypt(datagram) else {
             // `Server::checkDecrypt`, only for an address it knows
             if known && self.now > server.last_good.max(server.last_resync) + secs(5) {
@@ -496,14 +503,13 @@ impl Rig {
             return;
         };
         server.last_good = self.now;
-        // `UDPDecoder::decode` takes this for a ping in the format of 1.5, before decrypting, and
-        // then expects that format inside as well.
-        if datagram[0] == 1 {
-            return;
-        }
         if !known {
             server.linkable = false;
             server.linked_port = Some(server.client_port);
+        }
+        // The format of 1.5 is now expected inside as well.
+        if misread {
+            return;
         }
         match Legacy::Server.decode(&packet).unwrap() {
             Packet::Voice(_) => {

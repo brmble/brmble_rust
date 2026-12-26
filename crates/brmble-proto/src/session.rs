@@ -762,6 +762,7 @@ impl Session {
         // A 1.5 server takes an encrypted datagram that starts with 1 for a ping in its new format,
         // and then no longer reads the old format inside (`UDPDecoder::decode`). The first byte is
         // the nonce, so that costs one of 256 packets. A ping without meaning takes that place.
+        // If its noise happens to be a valid ping, the server stops there and counts it as lost.
         if udp.crypt.encrypt_nonce()[0] == 0 {
             let filler = udp.crypt.encrypt(&ping_packet(u64::MAX));
             self.outputs.push_back(Output::Udp(filler));
