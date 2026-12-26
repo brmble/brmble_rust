@@ -186,7 +186,7 @@ def test_a_session_that_the_machine_spoilt_gives_no_verdict(tmp_path, monkeypatc
             rig.session(tmp_path)
 
 
-@pytest.mark.parametrize("command", [["report"], ["selftest", "--recordings"], ["calibrate"]])
+@pytest.mark.parametrize("command", [["report"], ["selftest", "--split", "calibration", "--recordings"], ["calibrate"]])
 def test_every_command_refuses_a_spoilt_session(tmp_path, monkeypatch, command, capsys):
     from brmble_harness import cli
 

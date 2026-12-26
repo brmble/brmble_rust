@@ -9,7 +9,7 @@ import sys
 import numpy as np
 import pytest
 
-from brmble_harness import baseline, calibrate, cli, corpus, material, metrics, pool, rig, selftest, stats
+from brmble_harness import baseline, calibrate, cli, corpus, material, metrics, pool, proof, rig, selftest, stats
 from brmble_harness.config import limits
 
 
@@ -277,7 +277,7 @@ def no_corpus(tmp_path, monkeypatch):
 
 
 def test_missing_speech_is_a_broken_harness(no_corpus, capsys):
-    assert cli.main(["selftest", "--offline"]) == cli.BROKEN
+    assert cli.main(["selftest", "--offline", "--split", "calibration"]) == cli.BROKEN
     assert "no verdict" in capsys.readouterr().err
 
 
@@ -289,6 +289,7 @@ def test_exit_code_follows_the_gates(monkeypatch, tmp_path, status, code):
               "clipping_ladder": {"samples": [], "found_of": {}}}  # fmt: skip
     monkeypatch.setattr(corpus, "verify", lambda: 0)
     monkeypatch.setattr(selftest, "run", lambda *a: result)
+    monkeypatch.setattr(proof, "allow", lambda *a: None)
     assert cli.main(["selftest", "--offline", "--out", str(tmp_path)]) == code
     assert json.loads((tmp_path / "report.json").read_text())["status"] == status
     assert f"Self-test: {status}" in (tmp_path / "report.md").read_text()

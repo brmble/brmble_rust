@@ -29,9 +29,10 @@ def fetch(args):
 
 
 def selftest(args):
-    from . import corpus, report, rig, trials
+    from . import corpus, proof, report, rig, trials
     from . import selftest as test
 
+    proof.allow(args.split, args.final_proof)
     corpus.verify()
     out = Path(args.out) if args.out else _stamp("selftest")
     found = []
@@ -42,6 +43,7 @@ def selftest(args):
         rig.record_plan(out / "recordings", rig.interleave(*plans), parallel=args.parallel)
         found, _ = rig.session(out / "recordings", args.split, args.workers)
     r = test.run(found, args.split, args.speakers, args.workers)
+    r |= {"limits_sha256": proof.limits_sha256(), "commit": _commit()}
     report.write(out, r, report.selftest_md(r))
     for g in r["gates"]:
         if not g["pass"]:
@@ -50,9 +52,20 @@ def selftest(args):
     return PASS if r["status"] == "pass" else FAILED
 
 
-def record(args):
-    from . import corpus, rig
+def _commit():
+    """The code that made a report. "-dirty" when files differ from that commit."""
+    import subprocess
 
+    r = subprocess.run(
+        ["git", "describe", "--always", "--abbrev=40", "--dirty"], cwd=ROOT, capture_output=True, text=True
+    )
+    return r.stdout.strip() or None
+
+
+def record(args):
+    from . import corpus, proof, rig
+
+    proof.allow(args.split, args.final_proof)
     corpus.verify()
     env = dict(e.partition("=")[::2] for e in args.env)
     if args.per_speaker:
@@ -66,8 +79,9 @@ def record(args):
 
 
 def baseline(args):
-    from . import baseline, report, rig
+    from . import baseline, proof, report, rig
 
+    proof.allow(args.split)
     found, share = rig.session(args.recordings, args.split, args.workers)
     r = baseline.report(found, args.workers)
     r["session"] = share
@@ -99,10 +113,11 @@ def trial(args):
     """Repeat one case of the self-test and keep its audio. The key is the one in the report."""
     import soundfile as sf
 
-    from . import faults, rig, trials
+    from . import faults, proof, rig, trials
     from .analysis import analyse as run
     from .config import limits
 
+    proof.allow(args.split)
     lim = limits()
     name, *rest = args.key.split("/")
     if name in trials.OFFLINE:
@@ -188,6 +203,7 @@ def parser():
     how.add_argument("--recordings", help="use recordings that exist already, one per speaker and variant")
     s.add_argument("--split", choices=("calibration", "proof"), default="proof", help="calibration while developing")
     s.add_argument("--speakers", type=int, help="use fewer. That is quicker, but too little to pass")
+    s.add_argument("--final-proof", action="store_true", help="the one run that config/proof.json declares")
     s.add_argument("--parallel", type=int, default=4, help="recordings at the same time")
     s.add_argument("--out")
 
@@ -200,13 +216,14 @@ def parser():
     s.add_argument("--first-seed", type=int, default=0)
     s.add_argument("--seconds", type=int, default=60)
     s.add_argument("--parallel", type=int, default=1, help="recordings at the same time. Not for comparing delay")
+    s.add_argument("--final-proof", action="store_true", help="for the one run that config/proof.json declares")
     s.add_argument("--netem", help="tc netem arguments, applied per hop")
     s.add_argument("--env", nargs="*", default=[], metavar="NAME=VALUE", help="passed to rig/run.sh: the proxy hook")
     s.add_argument("--out")
 
     s = add("report", baseline, "spread over repeated runs, Mumble against Mumble")
     s.add_argument("recordings")
-    s.add_argument("--split", choices=("calibration", "evaluation"), default="evaluation")
+    s.add_argument("--split", choices=("calibration", "evaluation", "proof"), default="evaluation")
     s.add_argument("--out")
 
     s = add("analyse", analyse, "all signal measures of one file as JSON")

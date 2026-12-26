@@ -22,7 +22,8 @@ METRIC_FAULTS = ("bad_resampler", "noise_minus_50dbfs")
 SCORED = (*METRIC_FAULTS, "clipping")
 # A fault may find no suitable place in a piece. If that happens often, nothing was proven.
 MAX_SKIPPED = 0.25
-PIECES = 2  # per speaker
+# Per speaker. The ten calibration speakers give more, as many as three recordings of each hold.
+PIECES = {"proof": 2, "calibration": 6}
 
 
 def profiles(with_rig):
@@ -44,7 +45,7 @@ def expected(with_rig):
 
 def cases(split, speakers=None):
     """[(speaker, piece)]. Fewer speakers are for trying things out: they cannot prove enough to pass."""
-    return [(s, n) for n in range(PIECES) for s in corpus.speakers(split)[:speakers]]
+    return [(s, n) for n in range(PIECES[split]) for s in corpus.speakers(split)[:speakers]]
 
 
 # --- jobs ----------------------------------------------------------------------------------------------

@@ -1,11 +1,12 @@
 """The self-test must not be able to pass on too little, on an average, or on something it did not measure."""
 
 import copy
+import json
 
 import numpy as np
 import pytest
 
-from brmble_harness import calibrate, corpus, faults, selftest, stats, trials
+from brmble_harness import calibrate, cli, corpus, faults, proof, rig, selftest, stats, trials
 
 PROFILES = selftest.profiles(with_rig=True)
 SPEAKERS = [f"p{i}" for i in range(64)]
@@ -150,6 +151,65 @@ def test_false_alarms_of_one_speaker_widen_the_limit():
     assert stats.grouped_rate_upper([0] * 25, hours)[0] == pytest.approx(stats.rate_upper(0, 10.0))
 
 
+# --- the final proof ------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def unused(tmp_path, monkeypatch):
+    d = {"used": None, "speech_sha256": proof.speech_sha256(), "limits_sha256": proof.limits_sha256()}
+    monkeypatch.setattr(proof, "PATH", tmp_path / "proof.json")
+    (tmp_path / "proof.json").write_text(json.dumps(d))
+    return d
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["selftest", "--offline"],
+        ["selftest", "--recordings", "x"],
+        ["record", "--split", "proof"],
+        ["report", "x", "--split", "proof"],
+        ["trial", "gap_10ms", "codec-40k-10ms/p225/0"],
+    ],
+)
+def test_unused_proof_speakers_are_refused(unused, monkeypatch, capsys, command):
+    """One look at a result, and the set can no longer prove anything."""
+
+    # Without these, a broken guard would make this very test use up the speakers.
+    def reached(*a, **k):
+        raise AssertionError("the work was started")
+
+    for module, name in (
+        (corpus, "verify"), (corpus, "load_vctk"), (selftest, "run"), (rig, "record_plan"), (rig, "session"),
+        (rig, "docker"), (trials, "offline_case"), (trials, "rig_case"),
+    ):  # fmt: skip
+        monkeypatch.setattr(module, name, reached)
+    assert cli.main(command) == cli.BROKEN
+    assert "proof speakers are still unused" in capsys.readouterr().err
+
+
+def test_final_proof_is_the_declared_one(unused):
+    proof.allow("proof", final=True)
+    for name in ("speech_sha256", "limits_sha256"):
+        proof.PATH.write_text(json.dumps(unused | {name: "0" * 64}))
+        with pytest.raises(proof.ProofError, match=name):
+            proof.allow("proof", final=True)
+    proof.PATH.write_text(json.dumps(unused | {"limits_sha256": None}))
+    with pytest.raises(proof.ProofError, match="not frozen"):
+        proof.allow("proof", final=True)
+    proof.PATH.write_text(json.dumps(unused | {"used": "2026-12-27"}))
+    proof.allow("proof")
+    proof.allow("calibration")
+
+
+def test_declaration_fits_the_repository():
+    """A change of speech or limits after the declaration must be visible as a change of the declaration."""
+    d = proof.declared()
+    assert d["speech_sha256"] == proof.speech_sha256()
+    # None until the limits are frozen, and then nobody can run the proof.
+    assert d["used"] or d["limits_sha256"] in (None, proof.limits_sha256())
+
+
 # --- which speech is used for what ----------------------------------------------------------------------
 
 
@@ -157,7 +217,7 @@ def test_every_speaker_has_one_task():
     sets = {s: set(corpus.speakers(s)) for s in ("calibration", "evaluation", "proof", "false_alarms")}
     assert not sets["proof"] & (sets["calibration"] | sets["evaluation"] | sets["false_alarms"])
     assert not sets["calibration"] & sets["false_alarms"]
-    assert len(sets["proof"]) * selftest.PIECES >= 124
+    assert len(sets["proof"]) * selftest.PIECES["proof"] >= 124
 
 
 def test_cases_use_a_speaker_as_often_as_any_other_and_no_sentence_twice():
