@@ -115,10 +115,13 @@ impl Rig {
     /// Lets both other threads do what is due now.
     fn settle(&mut self) {
         let now = self.fake.now();
-        let woken = self.driver.is_awake();
-        if woken || now >= self.due {
+        loop {
+            // Like the real thread, it runs again at once if it was called during a step.
+            if !self.driver.is_awake() && now < self.due {
+                break;
+            }
             self.steps += 1;
-            self.due = self.driver.step(now, woken).unwrap_or(Time::MAX);
+            self.due = self.driver.step(now).unwrap_or(Time::MAX);
         }
         let awake = match &self.engine {
             Engine::Reader(reader, _) => reader.is_awake(),

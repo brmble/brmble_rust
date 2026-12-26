@@ -1,7 +1,7 @@
 //! How an audio thread tells another thread that there is work.
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering, fence};
+use std::sync::{Arc, OnceLock};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
@@ -12,11 +12,21 @@ use std::time::{Duration, Instant};
 pub struct Wake {
     called: AtomicBool,
     sleeper: OnceLock<Thread>,
+    /// Also called with every call.
+    next: Option<Arc<Wake>>,
 }
 
 impl Wake {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// One that also calls `next`. So a thread that waits for `next` can tell why it was called.
+    pub(crate) fn passing_on(next: Arc<Wake>) -> Self {
+        Self {
+            next: Some(next),
+            ..Self::default()
+        }
     }
 
     pub fn call(&self) {
@@ -25,6 +35,9 @@ impl Wake {
         fence(Ordering::SeqCst);
         if let Some(sleeper) = self.sleeper.get() {
             sleeper.unpark();
+        }
+        if let Some(next) = &self.next {
+            next.call();
         }
     }
 
@@ -61,8 +74,6 @@ impl Wake {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
 
     #[test]
@@ -93,6 +104,16 @@ mod tests {
             assert!(back.wait(Duration::from_secs(10)));
         }
         thread.join().unwrap();
+    }
+
+    #[test]
+    fn a_call_is_passed_on() {
+        let next = Arc::new(Wake::new());
+        let wake = Wake::passing_on(next.clone());
+        wake.call();
+        assert!(next.take() && wake.take());
+        next.call();
+        assert!(!wake.take());
     }
 
     #[test]

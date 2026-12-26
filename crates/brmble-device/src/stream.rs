@@ -212,6 +212,8 @@ pub struct Driver {
     shared: Arc<Shared>,
     on_event: Box<dyn FnMut(Event) + Send>,
     watch: Option<Box<dyn Send>>,
+    /// Called when devices changed. Unlike other calls, this is a reason to try again.
+    news: Arc<Wake>,
     /// The device that is used, or waited for.
     device: Option<DeviceId>,
     open: Option<Open>,
@@ -266,8 +268,10 @@ impl Driver {
         engine: Arc<Wake>,
         on_event: Box<dyn FnMut(Event) + Send>,
     ) -> Self {
+        let wake = Arc::new(Wake::new());
+        let news = Arc::new(Wake::passing_on(wake.clone()));
         let shared = Shared {
-            wake: Arc::new(Wake::new()),
+            wake,
             counters: Arc::new(Counters::default()),
             state: Mutex::new(State {
                 status: Status::Starting,
@@ -283,6 +287,7 @@ impl Driver {
             shared: Arc::new(shared),
             on_event,
             watch: None,
+            news,
             device: None,
             open: None,
             retry_at: Time::ZERO,
@@ -311,10 +316,9 @@ impl Driver {
         let thread = thread::Builder::new()
             .name("audio-control".into())
             .spawn(move || {
-                let mut woken = false;
-                while let Some(next) = self.step(self.backend.now(), woken) {
+                while let Some(next) = self.step(self.backend.now()) {
                     let pause = next.saturating_sub(self.backend.now());
-                    woken = self.shared.wake.wait(pause);
+                    self.shared.wake.wait(pause);
                 }
             })?;
         Ok(Stream {
@@ -330,9 +334,9 @@ impl Driver {
     }
 
     /// Does what is due at `now`. Returns when to call it again at the latest, or nothing once the
-    /// stream is closed. `woken` is the answer of [`Driver::is_awake`]; if it is true, call this at
-    /// once.
-    pub fn step(&mut self, now: Time, woken: bool) -> Option<Time> {
+    /// stream is closed. Also call it as soon as [`Driver::is_awake`] says so.
+    pub fn step(&mut self, now: Time) -> Option<Time> {
+        let news = self.news.take();
         let (select, close) = {
             let mut state = self.shared.state();
             (state.select.take(), state.close)
@@ -348,15 +352,15 @@ impl Driver {
         }
         if self.watch.is_none() {
             // If this fails, the regular look every few seconds still notices everything.
-            self.watch = self.backend.watch(self.shared.wake.clone()).ok();
+            self.watch = self.backend.watch(self.news.clone()).ok();
         }
 
         let failure = self.open.as_ref().and_then(|open| open.stream.failure());
         if let Some(why) = failure {
             self.fail(why, now);
-        } else if self.open.is_none() && woken {
-            // Something changed, so it may work now. The second part limits the damage if our own
-            // attempts are what wakes us.
+        } else if self.open.is_none() && news {
+            // It may work now. The second part limits the damage if our own attempts are what the
+            // system reports.
             let soon = SOON.max(self.pause() / 10);
             self.retry_at = self.retry_at.min(now + soon);
         }

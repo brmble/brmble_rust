@@ -148,7 +148,7 @@ fn capture_uses_no_memory() {
     for (turn, rate) in RATES.into_iter().cycle().take(12).enumerate() {
         *backend.rate.lock().unwrap() = rate;
         stream.select(Selection::Default(Role::Voice));
-        driver.step(Time::from_secs(turn as u64 * 10), true);
+        driver.step(Time::from_secs(turn as u64 * 10));
         let mut half = backend.capture.lock().unwrap().take().unwrap();
         let mut samples = 0;
         without_memory(|| {
@@ -182,7 +182,7 @@ fn playback_uses_no_memory() {
     for (turn, rate) in RATES.into_iter().cycle().take(12).enumerate() {
         *backend.rate.lock().unwrap() = rate;
         stream.select(Selection::Default(Role::Voice));
-        driver.step(Time::from_secs(turn as u64 * 10), true);
+        driver.step(Time::from_secs(turn as u64 * 10));
         let mut half = backend.playback.lock().unwrap().take().unwrap();
         let mut samples = 0;
         without_memory(|| {

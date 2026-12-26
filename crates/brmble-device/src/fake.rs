@@ -425,6 +425,20 @@ impl Inner {
         wake: Arc<Wake>,
         connect: impl FnOnce(&StreamInfo, &mut Device, Time) -> Result<End, Failure>,
     ) -> Result<u64, Failure> {
+        let result = self.try_open(request, wake.clone(), connect);
+        if result.is_err() {
+            // Not needed, but a backend may do it, and it must do no harm.
+            wake.call();
+        }
+        result
+    }
+
+    fn try_open(
+        &mut self,
+        request: &OpenRequest,
+        wake: Arc<Wake>,
+        connect: impl FnOnce(&StreamInfo, &mut Device, Time) -> Result<End, Failure>,
+    ) -> Result<u64, Failure> {
         if !self.service {
             return Err(Failure::NoService);
         }
