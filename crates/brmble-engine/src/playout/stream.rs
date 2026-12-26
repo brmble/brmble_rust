@@ -77,6 +77,8 @@ pub(super) struct Stream {
     pub loudness: f32,
     /// Somebody hears this talker, so good concealment is of use.
     pub may_be_deep: bool,
+    /// Samples that [`stop`](Self::stop) took back, to be told in the next round.
+    taken_back: usize,
     /// Deep concealment that this part of the round has paid already.
     pub reserved: Option<Deep>,
     state: State,
@@ -145,6 +147,7 @@ impl Stream {
             heard: 0,
             loudness: 0.0,
             may_be_deep: false,
+            taken_back: 0,
             reserved: None,
             state: State::Idle,
             decoder: Decoder::new()?,
@@ -210,7 +213,9 @@ impl Stream {
 
     /// What is playing right now, or nothing in silence.
     pub fn playhead(&self) -> Option<Playhead> {
-        let base = self.base.filter(|_| self.state != State::Idle)?;
+        // After a jump the numbers of what still fades out are gone.
+        let silent = matches!(self.state, State::Idle | State::Ending(Stop::Jump));
+        let base = self.base.filter(|_| !silent)?;
         let position = self.needed() - HALF as i64;
         Some(Playhead {
             sequence: base.wrapping_add_signed(position.div_euclid(FRAME)),
@@ -311,6 +316,7 @@ impl Stream {
     pub fn stop(&mut self, why: Stop) {
         if self.state == State::Playing {
             let ready = self.fifo.ahead();
+            self.taken_back += ready.saturating_sub(FADE);
             self.fifo.unpush(ready.saturating_sub(FADE));
             fade_out(self.fifo.tail(FADE));
             self.state = State::Ending(why);
@@ -319,11 +325,15 @@ impl Stream {
 
     /// First half of a part of a round: starts speech and corrects the delay.
     pub fn prepare(&mut self, round: &mut Round) {
+        let samples = std::mem::take(&mut self.taken_back);
+        if samples > 0 {
+            self.tell(round, |talker| Event::TakenBack { talker, samples });
+        }
         if self.state == State::Idle && !self.begin(round) {
             return;
         }
         if self.state == State::Playing {
-            self.replace_concealment();
+            self.replace_concealment(round);
             self.steer(round);
         }
     }
@@ -390,7 +400,7 @@ impl Stream {
     }
 
     /// A packet that is late can still replace the part of its concealment that was not played.
-    fn replace_concealment(&mut self) {
+    fn replace_concealment(&mut self, round: &mut Round) {
         const WORTH_IT: i64 = MIN_PERIOD as i64;
         let needed = self.needed();
         if self.concealed == 0 || self.decode_at - needed < WORTH_IT {
@@ -411,6 +421,10 @@ impl Stream {
         self.old_count = Some(count);
         self.fifo.unpush(unplayed as usize);
         self.decode_at = from;
+        self.tell(round, |talker| Event::TakenBack {
+            talker,
+            samples: unplayed as usize,
+        });
     }
 
     /// Brings the delay closer to what it should be.

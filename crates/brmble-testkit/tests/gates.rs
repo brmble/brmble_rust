@@ -93,10 +93,12 @@ struct Played<'a> {
 }
 
 impl Played<'_> {
-    /// The gate for dropouts: the counters are 0, and all that was said was played.
+    /// The gate for dropouts: the counters are 0, and all that was said was played, or taken out on
+    /// purpose to make the delay shorter.
     fn is_whole(&self) -> bool {
         let report = self.log.report();
-        self.concealed == 0 && report.gaps == 0 && report.packet_ms == report.speech_ms
+        let played = report.packet_ms + report.cut_ms;
+        self.concealed == 0 && report.gaps == 0 && played == report.speech_ms
     }
 
     /// Lowest and highest delay in milliseconds between two times in seconds.
@@ -114,7 +116,7 @@ impl Played<'_> {
             .peekable();
         let speech = self.log.speech(0);
         for (said, kind) in speech.filter(|(said, _)| (from..said_to).contains(said)) {
-            if kind != Kind::Packet {
+            if !matches!(kind, Kind::Packet | Kind::Cut) {
                 return Err(format!("what was said at {said} s: {kind:?}"));
             }
             while playing.next_if(|at| *at < said - NEAR).is_some() {}
@@ -126,8 +128,9 @@ impl Played<'_> {
         let place = |seconds: f64| (seconds * 48e3) as usize;
         let said = &self.said[place(from)..place(said_to)];
         let heard = &self.sound[place(from + f64::from(first))..];
-        let parts = said.chunks_exact(24_000).zip(heard.chunks_exact(24_000));
-        for (n, (said, heard)) in parts.enumerate() {
+        let said = said.as_chunks::<24_000>().0;
+        let heard = heard.as_chunks::<24_000>().0;
+        for (n, (said, heard)) in said.iter().zip(heard).enumerate() {
             let (said, heard) = (level(said), level(heard));
             if said > -45.0 && (heard - said).abs() > 3.0 {
                 let at = from + n as f64 / 2.0;
@@ -437,6 +440,35 @@ fn one_loud_talker_is_not_clipped() {
 }
 
 // The simulator itself.
+
+/// Two packets that are a little late replace the rest of their concealment, so that is no delay.
+/// The repetition that makes room for the next ones is.
+#[test]
+fn concealment_that_never_played_is_no_extra_delay() {
+    let network = network(vec![Period {
+        start_ms: 10_000,
+        duration_ms: 20,
+        delay_ms: 5.0,
+        ..Period::default()
+    }]);
+    let device = Device {
+        blocks: Blocks::Fixed(120),
+        ..Device::default()
+    };
+    let talkers = talkers(Duration::from_secs(12));
+    let played = play(&talkers, &network, &device, PlayoutConfig::default());
+    let report = played.log.report();
+    let concealed = report.deep_ms + report.plain_ms;
+    assert!((1..20).contains(&concealed), "{report:?}");
+    let played_ms = report.packet_ms + report.cut_ms + concealed;
+    assert_eq!(played_ms, report.speech_ms);
+    assert_eq!(report.extra_ms, 0);
+    let delays = played.log.delays(0);
+    let at = |time: f64| delays[delays.partition_point(|(t, _)| *t < time)].1 * 1e3;
+    let grown = at(10.05) - at(10.0);
+    let repeated = report.repeated_ms as f32;
+    assert!((grown - repeated).abs() < 1.5, "{grown} ms, {report:?}");
+}
 
 #[test]
 fn the_same_input_gives_the_same_output() {

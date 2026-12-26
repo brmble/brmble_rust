@@ -18,6 +18,8 @@ pub struct Brmble {
     /// up by others.
     pub start_late: bool,
     over_budget: u64,
+    /// Where the speech ends that was made so far, for each talker.
+    made_to: Vec<i64>,
 }
 
 impl Brmble {
@@ -28,6 +30,7 @@ impl Brmble {
             lead: Duration::ZERO,
             start_late: false,
             over_budget: 0,
+            made_to: Vec::new(),
         })
     }
 }
@@ -54,18 +57,22 @@ impl Receiver for Brmble {
         if self.start_late && !waited {
             budget.starts = 0;
         }
+        self.made_to.resize(log.talkers(), 0);
+        let made_to = &mut self.made_to;
         self.playout
-            .render_with(out, now, budget, &mut |event| note(log, event));
-        for talker in 0..log.talkers() {
+            .render_with(out, now, budget, &mut |event| note(log, made_to, event));
+        for (talker, made_to) in self.made_to.iter().enumerate() {
             if let Some(playhead) = self.playout.playhead(talker as u32) {
                 let start = playhead.sequence as i64 * FRAME_SAMPLES as i64;
-                log.playing(talker, (start + playhead.samples as i64) as f64, out.len());
+                let position = start + playhead.samples as i64;
+                log.playing(talker, position as f64, out.len());
+                log.mixed_all_but(talker, (made_to - position).max(0) as usize);
             }
         }
     }
 }
 
-fn note(log: &mut Log, event: Event) {
+fn note(log: &mut Log, made_to: &mut [i64], event: Event) {
     match event {
         Event::Frame {
             talker,
@@ -86,12 +93,23 @@ fn note(log: &mut Log, event: Event) {
                 log.made_extra(talker as usize, samples);
             } else {
                 log.made(talker as usize, kind, position, samples);
+                made_to[talker as usize] = position + samples as i64;
             }
         }
-        Event::Started { talker, wait } => log.note(talker as usize, format!("Started {wait}")),
-        Event::Stopped { talker, why } => log.note(talker as usize, format!("Stopped {why:?}")),
+        Event::TakenBack { talker, samples } => {
+            log.taken_back(talker as usize, samples);
+            made_to[talker as usize] -= samples as i64;
+        }
+        Event::Started { talker, wait } => {
+            log.note(talker as usize, format!("Started {wait}"));
+            log.made_silence(talker as usize, wait);
+        }
+        Event::Stopped { talker, why } => {
+            log.note(talker as usize, format!("Stopped {why:?}"));
+            log.mixed_all_but(talker as usize, 0);
+        }
         Event::Stretched { talker, samples } => {
-            log.note(talker as usize, format!("Stretched {samples}"));
+            log.stretched(talker as usize, i64::from(samples));
         }
     }
 }

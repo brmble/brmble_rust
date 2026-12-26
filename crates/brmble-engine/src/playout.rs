@@ -239,6 +239,12 @@ pub enum Event {
         samples: usize,
         extra: bool,
     },
+    /// The last `samples` that were made will not play: a packet came in their place, or the speech
+    /// was stopped.
+    TakenBack {
+        talker: u32,
+        samples: usize,
+    },
     /// Pitch periods were repeated (above 0) or taken out (below 0) to change the delay.
     Stretched {
         talker: u32,
@@ -249,6 +255,8 @@ pub enum Event {
 /// Which sample of a talker is playing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Playhead {
+    /// Just before the first sound of a talker this is one less than the number of the first
+    /// packet, also if that is 0. It wraps around then.
     pub sequence: u64,
     /// Samples after the start of that unit.
     pub samples: usize,

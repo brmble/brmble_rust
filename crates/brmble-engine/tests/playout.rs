@@ -296,6 +296,10 @@ fn a_talker_can_count_from_0_again_at_any_time() {
         for (sequence, opus) in &packets[100..200] {
             rig.insert(1, sequence - 100, false, opus);
             rig.round();
+            if let Some(playhead) = rig.playout.playhead(1) {
+                let sequence = playhead.sequence as i64;
+                assert!((-1..200).contains(&sequence), "{playhead:?}");
+            }
         }
         let counters = rig.counters();
         let frames = (counters.from_packets - old) / FRAME as u64;
@@ -402,13 +406,15 @@ fn a_packet_in_between_makes_it_a_new_gap() {
         rig.insert(1, *sequence, false, opus);
         rig.round();
     }
-    let mut sources = Vec::new();
+    let (mut sources, mut taken_back) = (Vec::new(), Vec::new());
     let mut render = |rig: &mut Rig, count: usize, budget: Budget| {
         let now = Duration::from_millis(rig.round * 10 + 5);
-        let mut note = |event| {
-            if let Event::Frame { source, .. } = event {
-                sources.push(source);
-            }
+        let mut note = |event| match event {
+            Event::Frame {
+                source, samples, ..
+            } => sources.push((source, samples)),
+            Event::TakenBack { samples, .. } => taken_back.push(samples),
+            _ => {}
         };
         let mut out = [0.0; FRAME];
         rig.playout
@@ -422,7 +428,16 @@ fn a_packet_in_between_makes_it_a_new_gap() {
         frames: 5,
     };
     render(&mut rig, FRAME, budget);
-    assert_eq!(sources, [Source::Deep, Source::Packet, Source::Plain]);
+    let [replaced] = taken_back[..] else {
+        panic!("{taken_back:?}");
+    };
+    assert!((FRAME / 4..FRAME).contains(&replaced), "{replaced}");
+    let expected = [
+        (Source::Deep, FRAME),
+        (Source::Packet, replaced),
+        (Source::Plain, FRAME),
+    ];
+    assert_eq!(sources, expected);
 }
 
 #[test]
