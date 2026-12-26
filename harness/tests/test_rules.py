@@ -9,7 +9,7 @@ import sys
 import numpy as np
 import pytest
 
-from brmble_harness import calibrate, cli, corpus, metrics, pool, rig, selftest, stats
+from brmble_harness import baseline, calibrate, cli, corpus, metrics, pool, rig, selftest, stats
 from brmble_harness.config import limits
 
 
@@ -132,6 +132,34 @@ def test_variants_take_turns():
     order = rig.interleave(rig.plan("a", "evaluation", 2, 2), rig.plan("b", "evaluation", 2))
     assert [v for v, *_ in order] == ["a", "b", "a", "a", "b", "a"]
     assert len(set(order)) == 6
+
+
+def analysed(name, seed, repeat, delay):
+    speech = delay and {"median": delay, "p95": delay}
+    zero = dict.fromkeys(("gain_db", "clip_runs", "gap_ms", "events_per_minute"), 0)
+    return zero | {
+        "run": name,
+        "variant": "tuned",
+        "seed": seed,
+        "repeat": repeat,
+        "seconds_judged": 60,
+        "delay_ms": {"speech": speech, "chirps": None, "chirps_unclear": 0, "chirps_sent": 0},
+        "counts": {"gap": 0 if delay else 1, "discontinuity": 0, "delay_jump": 0},
+        "clips": [{"clip": 0, "found": bool(delay), "visqol": 4.0 if delay else 1.0, "plcmos": 4.0 if delay else 1.0}],
+        "events": [],
+        "buffers": [],
+    }
+
+
+def test_a_run_without_output_stays_visible():
+    good = [analysed("a", 0, 1, 60.0), analysed("b", 1, 1, 70.0)]
+    v = baseline.by_variant([*good, analysed("silent", 1, 2, None)])["tuned"]
+    assert (v["runs"], v["without_output"]) == (3, ["silent"])
+    assert v["delay_median_per_run"] == [60.0, 70.0]
+    assert v["visqol"]["mean"] == pytest.approx(3.0)
+    assert v["counts"]["gap"] == 1
+    with pytest.raises(rig.RigError):
+        baseline.by_variant([analysed("silent", 1, 2, None)])
 
 
 def test_gates_can_fail():

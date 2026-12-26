@@ -160,9 +160,9 @@ These are **not** the baseline yet: that needs the pinned version, more speakers
 3. **There is no "processing off" comparison with Mumble**: its AGC and dereverberation are always on (`AudioInput.cpp:752-765`). [read] Against tuned Mumble, Brmble runs with its own processing off, and the speech level is made equal before scoring. Tests that need processing off, such as gain, response and sweeps, run on Brmble alone. Each client's processing is compared separately in milestone 6 (section 7.5).
 4. Test all four pairs: Mumble→Mumble, Mumble→Brmble, Brmble→Mumble, Brmble→Brmble. FEC and DRED can only help in the last one.
 5. For delay inside the container, Brmble must also play through PulseAudio there. That needs a small development-only Linux device backend (`cpal` can serve). A headless peer with a virtual device is fine for quality, but not for a delay comparison.
-6. Interleave the runs (A, B, A, B), so machine load affects both equally.
+6. Interleave the runs in pairs, each pair in random order, so machine load and the phase of the device clocks affect both equally.
 7. Start every run fresh, with random timing, for both clients. That samples the 10 ms steps instead of hiding them.
-8. **Windows decides on latency.** Tuned Mumble is measured there in milestone 1, through the same virtual cable that Brmble will use. Container delay only warns.
+8. **Windows decides on latency**, but only within one session: neighbouring runs of both clients, with the same way of putting the sound in and the same measuring points (7.1). A number of Mumble from an earlier session is context, not a bar. Container delay only warns.
 
 ---
 
@@ -204,18 +204,26 @@ L0, L1 and nearly all of L2 carry over unchanged, because they test the portable
 | ID | Profile | Definition | Origin |
 |---|---|---|---|
 | N0 | Perfect | No impairment | |
-| N1 | Good wired | 10 ms, jitter 1 ms, no loss | [proposal] |
-| N2 | Home Wi-Fi | 20 ms, jitter 8 ms, 0.5% loss, a 60 ms spike every 10 s | [proposal] |
-| N3 | Random loss | 2%, 5% and 10% | [proposal] |
-| N4 | Burst loss | Gilbert-Elliott, enter 2%, leave 30% | [proposal] |
+| N1 | Good wired | 10 ms, jitter 1 ms, no loss | [proposal, frozen in milestone 1] |
+| N2 | Home Wi-Fi | 20 ms, jitter 8 ms, 0.5% loss; every 10 s one slot with 60 ms on top of the 20 ms | [proposal, frozen in milestone 1] |
+| N3 | Random loss | 2%, 5% and 10% of the slots | [proposal, frozen in milestone 1] |
+| N4 | Burst loss | Gilbert-Elliott per slot, enter 2%, leave 30%; everything is lost in the bad state, nothing in the good state | [proposal, frozen in milestone 1] |
 | N5 | Real loss, short bursts | Teams traces, bursts up to 120 ms | [PLC Challenge](https://github.com/microsoft/PLC-Challenge) |
 | N6 | Real loss, long bursts | Same set, 120-320 ms | Same |
 | N7 | Mobile jitter | Six delay and error profiles, 7500 packets each, 0 to 5.9% loss | [3GPP TS 26.114](https://www.etsi.org/deliver/etsi_ts/126100_126199/126114/16.07.00_60/ts_126114v160700p.pdf), table 8.1, attached files |
-| N8 | Reorder and duplicate | 2% reordered by 1-3 packets, 1% duplicated | [proposal] |
+| N8 | Reorder and duplicate | 2% of the 20 ms slots held back by 20-80 ms, 1% duplicated | [proposal, frozen in milestone 1] |
 | N9 | Delay step | 20 to 80 to 20 ms | [proposal] |
 | N10 | No UDP | Blocked from the start; and blocked during a call, then restored on the same port | [proposal] |
 | N11 | Clock drift | ±50, ±100, ±200 ppm | [proposal] |
 | N12 | Network change | New source port during a call; and a 2 s outage followed by a new source address | [proposal], also for mobile |
+
+The files in `traces/` are the reference for N0-N4 and N8. They follow these rules [proposal, frozen in milestone 1]:
+
+- **Impairment follows time, not packets.** Time is cut into slots of 20 ms, counted from the start of the audio. Loss, jitter, holding back and duplication are drawn once per slot, and all packets sent in that slot share the result. A client with 10 ms packets loses two where a client with 20 ms packets loses one: the same speech.
+- **N4** has an average burst of 1 / 30% = 3.3 slots, so 67 ms, whatever the packet length.
+- **Jitter of x ms** is spread evenly from -x to +x around the delay.
+- **The path is a queue.** A late packet holds up the ones behind it, so jitter never changes the order. After the spike in N2 the delay falls by 1 ms per ms until it is normal again, and everything that was held up arrives together.
+- **N8** is the exception: a packet that is held back is overtaken. In the trace, 1 to 3 packets of 20 ms or 1 to 7 of 10 ms pass it.
 
 N10 and N12 are function tests for the rules in 01, section 3.4, items 6 and 7: voice continues through TCP, and UDP returns after at most one reconnect. Mumble is no reference there, because it does not fall back once UDP has worked in a connection (`ServerHandler.cpp:659`). [read]
 
@@ -267,6 +275,12 @@ Also record our own traces: a small probe that sends numbered packets every 10 m
 - These n assume independent pairs and a normally distributed mean. Shared speakers, traces and runs raise the number.
 - **"Better" gates** need an engine that really is better. With n from the last row, a true gain of 0.20 passes in 99% of cases, and a true gain of exactly 0.15 in half of them.
 - **Delay** is counted in runs, not pairs. If half of the runs sit 10 ms higher, as tuned Mumble does, the standard deviation is 5 ms, and the last row asks for 49 runs per client for a tolerance of 5 ms. Twenty runs are enough to measure the spread, not to decide.
+- **Delay on Windows is compared in pairs of neighbouring runs, never with an earlier session.** In the first Windows series the delay between two devices moved by about 6 ms without any client: 22.2 ms before the series and 16.5 ms after it. [ran] That is more than the tolerance of 5 ms, so a stored number of Mumble cannot decide. The same series shows that neighbours share this phase: the difference between two variants stayed within 3.0-5.0 ms over 24 pairs, while each variant alone moved by about 10 ms. The Windows gate therefore needs:
+  - Mumble and Brmble in the **same session**, on the same devices, as pairs of neighbouring runs in random order;
+  - **equal bandwidth** for both, headers included;
+  - the **same injection point and measuring points** for both. If the sound enters Mumble after its own processing, it enters Brmble after its processing too, and both parts are measured apart;
+  - the **pair** as the unit: the interval is that of the median of the differences. A pair with a run without output stays visible;
+  - an invalid run is repeated right away, so that it keeps its neighbour.
 - **Mumble against itself** needs its own size, see section 8.2.
 - All these numbers come from `spikes/audio-research/samplesize.py`.
 
@@ -278,10 +292,10 @@ Compared with **tuned** Mumble, unless stated. "Blocking" gates decide; the othe
 
 | Measure | Pass | Origin |
 |---|---|---|
-| **Delay on Windows, N1** (blocking) | Upper end of the 95% interval of (Brmble − tuned Mumble) for the run medians at most +5 ms; random starts, number of runs from 7.1 | [proposal], tolerance is an owner decision |
-| **Delay on Windows under jitter, N2** (blocking) | The same +5 ms, for the median **and** the 95th percentile of each run | [proposal], owner decision |
-| **Delay on Windows under burst loss, N4** (blocking) | The same rule with at most +15 ms. The extra 10 ms is one packet that FEC has to wait for (02, section B.2); it is only allowed if the PLCMOS gain on N4 is reached | [proposal], owner decision |
-| Delay on Windows without network, absolute | Median ≤ 60 ms, p95 ≤ 75 ms | [proposal], provisional until tuned Mumble is measured on Windows |
+| **Delay on Windows, N1** (blocking) | Upper end of the 95% interval of (Brmble − tuned Mumble) for the run medians at most +5 ms; random starts, number of runs from 7.1 | Tolerance decided by the owner, 2026-12-26 |
+| **Delay on Windows under jitter, N2** (blocking) | The same +5 ms, for the median **and** the 95th percentile of each run | Tolerance decided by the owner, 2026-12-26 |
+| **Delay on Windows under burst loss, N4** (blocking) | The same rule with at most +15 ms. The extra 10 ms is one packet that FEC has to wait for (02, section B.2); it is only allowed if the PLCMOS gain on N4 is reached | Tolerance decided by the owner, 2026-12-26 |
+| Delay on Windows without network, absolute | Median ≤ 60 ms, p95 ≤ 75 ms | [proposal], provisional until tuned Mumble is measured on Windows. The first measurement gave 70.6-74.9 ms (02, section D.5). The number stays as it is until the owner freezes the thresholds |
 | Delay in the container rig | Report the same interval | Indicative only |
 | Delay under N3, N5, N6 and N7 | Report the same interval | Indicative only |
 | **ViSQOL and PLCMOS**, cells of 7.3 (blocking) | Non-inferior, margin **0.10** | [proposal] |
@@ -487,7 +501,7 @@ The scripts are throwaway code, kept in `spikes/audio-research/`. The rig and th
 
 ## Not verified
 
-- Official Mumble on Windows with a virtual cable.
+- Official Mumble on Windows with a virtual cable: quality, dropouts and level. Its delay was measured once by another route (02, section D.5), with a possible constant error of one packet.
 - Any test through the proposed UDP proxy, which does not exist yet.
 - The cause of the 10 ms steps in tuned Mumble.
 - Loss results with client 1.5.939.

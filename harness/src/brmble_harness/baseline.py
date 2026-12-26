@@ -98,6 +98,7 @@ def against_itself(runs):
     for r in runs:
         by_seed.setdefault(r["seed"], {})[r["repeat"]] = r
     two = [(s, x[1], x[2]) for s, x in by_seed.items() if 1 in x and 2 in x]
+    two = [t for t in two if t[1]["delay_ms"]["speech"] and t[2]["delay_ms"]["speech"]]
     if len(two) >= 2:
         delay = [a["delay_ms"]["speech"]["median"] - b["delay_ms"]["speech"]["median"] for _, a, b in two]
         events = [a["events_per_minute"] - b["events_per_minute"] for _, a, b in two]
@@ -109,26 +110,32 @@ def against_itself(runs):
 
 def report(found, workers=None):
     rows = run_all(analyse_run, found, workers, "recordings")
-    dead = [r["run"] for r in rows if not r["delay_ms"]["speech"]]
-    if dead:
-        raise RigError(f"nothing of the input came out in {', '.join(dead)}")
+    return {"variants": by_variant(rows), "runs": rows}
+
+
+def by_variant(rows):
+    """A run without output is a result of the client. It keeps its scores and gaps, and has no delay."""
     variants = {}
     for v in sorted({r["variant"] for r in rows}):
         runs = [r for r in rows if r["variant"] == v]
+        heard = [r for r in runs if r["delay_ms"]["speech"]]
+        if not heard:
+            raise RigError(f"nothing of the input came out in any run of {v}")
         scored = [c for r in runs for c in r["clips"]]
         minutes = sum(r["seconds_judged"] for r in runs) / 60
         variants[v] = {
             "runs": len(runs),
+            "without_output": [r["run"] for r in runs if not r["delay_ms"]["speech"]],
             "minutes": round(minutes, 1),
-            "delay_median_per_run": sorted(r["delay_ms"]["speech"]["median"] for r in runs),
-            "delay_of_run_medians": _summary([r["delay_ms"]["speech"]["median"] for r in runs]),
+            "delay_median_per_run": sorted(r["delay_ms"]["speech"]["median"] for r in heard),
+            "delay_of_run_medians": _summary([r["delay_ms"]["speech"]["median"] for r in heard]),
             "delay_chirp_median_per_run": sorted(
                 r["delay_ms"]["chirps"]["median"] for r in runs if r["delay_ms"]["chirps"]
             ),
-            "delay_p95_worst_run": max(r["delay_ms"]["speech"]["p95"] for r in runs),
+            "delay_p95_worst_run": max(r["delay_ms"]["speech"]["p95"] for r in heard),
             "visqol": _summary([c["visqol"] for c in scored]),
             "plcmos": _summary([c["plcmos"] for c in scored]),
-            "gain_db": _summary([r["gain_db"] for r in runs]),
+            "gain_db": _summary([r["gain_db"] for r in heard]),
             "events_per_minute": round(
                 sum(r["counts"][k] for r in runs for k in ("gap", "discontinuity", "delay_jump")) / minutes, 3
             ),
@@ -142,4 +149,4 @@ def report(found, workers=None):
             "listener_buffer_us": sorted({b for r in runs for b in r["buffers"] if b is not None}),
             "against_itself": against_itself(runs),
         }
-    return {"variants": variants, "runs": rows}
+    return variants

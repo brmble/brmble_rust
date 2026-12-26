@@ -1,0 +1,12 @@
+{
+  "format": "brmble-net-trace",
+  "version": 1,
+  "name": "N3-2",
+  "description": "Random loss of 2%.",
+  "seed": 1,
+  "slot_ms": 20,
+  "duration_ms": 3600000,
+  "periods": [
+    {"start_ms":0,"duration_ms":3600000,"loss":0.02}
+  ]
+}

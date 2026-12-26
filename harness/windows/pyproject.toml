@@ -1,0 +1,32 @@
+[project]
+name = "brmble-m1win"
+version = "0.1.0"
+description = "Measures official Mumble on Windows through virtual audio devices, unattended"
+requires-python = "==3.13.*"
+license = "Apache-2.0"
+dependencies = [
+    "comtypes",
+    "cryptography",
+    "numpy",
+    "pywin32",
+    "scipy",
+    "soundfile",
+]
+
+[dependency-groups]
+dev = ["pytest", "ruff"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 110
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

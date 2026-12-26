@@ -94,6 +94,11 @@ def baseline_md(r):
     parts.append(_table(head, rows))
     for v, x in r["variants"].items():
         parts.append(f"**{v}**, medians per run: {', '.join(f'{m:.1f}' for m in x['delay_median_per_run'])} ms.")
+        if silent := x["without_output"]:
+            parts.append(
+                f"**{v}: no output at all in {len(silent)} of {x['runs']} runs**: {', '.join(silent)}. "
+                "They have no delay, and the lowest scores."
+            )
     rows = []
     for v, x in r["variants"].items():
         for m, y in x["against_itself"].items():
