@@ -165,7 +165,7 @@ Without delay the receiving thread sends the packet itself. With delay a separat
 The arrival time decides which slot a packet meets. A receiving thread that gets the CPU too late would therefore change what happens to a packet, so `receive_lag` in `/stats` shows how long packets wait for it.
 
 - **Linux** (`"method": "kernel"`): the kernel stamps every packet, and that time is used. The lag is corrected, and only reported. What it does to the sending shows up in `late_max_ms`.
-- **Elsewhere** (`"method": "probes"`): the time after receiving is used. Every 5 ms a small packet with the time inside goes into each receiving socket and waits for the same thread. The lag is measured, not corrected; too much of it makes the run invalid. A single stall that falls between two probes goes unnoticed.
+- **Elsewhere** (`"method": "probes"`): the time after receiving is used. Every 5 ms a small packet with the time inside goes into each receiving socket and waits for the same thread; above 16 clients they take turns. The lag is measured, not corrected; too much of it makes the run invalid. A single stall that falls between two probes goes unnoticed.
 
 Measured with `measure`, worst direction, in ms. The load is busy threads in the same process, all limited to two CPUs:
 

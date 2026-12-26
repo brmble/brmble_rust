@@ -28,6 +28,8 @@ const MAX_DATAGRAM: usize = 2048;
 /// While packets wait, a new one that must leave earlier is noticed within this time.
 const LONGEST_SLEEP_US: i64 = 1000;
 const PROBE_EVERY: Duration = Duration::from_millis(5);
+/// With more clients than this, they take turns, so that probing never becomes the load itself.
+const PROBED_CLIENTS: usize = 16;
 
 pub(super) struct Client {
     pub(super) id: u32,
@@ -207,12 +209,14 @@ fn receive_from_server(shared: &Arc<Shared>, client: &Arc<Client>) {
 
 /// Keeps measuring how fast the receiving threads are, see [`TimedSocket`].
 pub(super) fn probe_forever(shared: &Shared) {
+    let mut next = 0;
     loop {
         shared.socket.probe(&shared.clock);
         // A copy, so that a new client does not have to wait for this thread.
         let clients = shared.clients.lock().unwrap().clone();
-        for client in clients {
-            client.socket.probe(&shared.clock);
+        for _ in 0..clients.len().min(PROBED_CLIENTS) {
+            next = (next + 1) % clients.len();
+            clients[next].socket.probe(&shared.clock);
         }
         thread::sleep(PROBE_EVERY);
     }
