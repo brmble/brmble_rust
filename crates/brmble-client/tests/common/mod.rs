@@ -11,8 +11,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use brmble_client::storage::{Protector, Zeroizing};
 use brmble_client::*;
 use brmble_testkit::relay::{Passed, Relay};
+use ring::digest;
 
 /// Time between two packets of our speakers.
 pub const PACKET: Duration = Duration::from_millis(20);
@@ -514,6 +516,38 @@ pub fn wrong_password_is_final(server: &Server) {
 
 /// An empty folder that disappears again.
 pub struct TemporaryFolder(PathBuf);
+
+/// Stands in for the encryption of the system: no secret key, but it hides the content and notices
+/// changes and another purpose.
+#[derive(Clone, Copy)]
+pub struct TestProtector;
+
+impl TestProtector {
+    fn check(plain: &[u8], purpose: &[u8]) -> [u8; 32] {
+        let mut context = digest::Context::new(&digest::SHA256);
+        context.update(&(purpose.len() as u64).to_be_bytes());
+        context.update(purpose);
+        context.update(plain);
+        context.finish().as_ref().try_into().unwrap()
+    }
+}
+
+impl Protector for TestProtector {
+    fn protect(&self, plain: &[u8], purpose: &[u8]) -> Result<Vec<u8>, String> {
+        let mut encrypted = Self::check(plain, purpose).to_vec();
+        encrypted.extend(plain.iter().map(|byte| byte ^ 0x5a));
+        Ok(encrypted)
+    }
+
+    fn unprotect(&self, encrypted: &[u8], purpose: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
+        let (check, hidden) = encrypted.split_first_chunk::<32>().ok_or("too short")?;
+        let plain: Vec<u8> = hidden.iter().map(|byte| byte ^ 0x5a).collect();
+        if Self::check(&plain, purpose) != *check {
+            return Err("changed".into());
+        }
+        Ok(plain.into())
+    }
+}
 
 impl TemporaryFolder {
     pub fn new(name: &str) -> Self {

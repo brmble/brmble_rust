@@ -9,12 +9,18 @@
 //! | `brmble-net` | Owns the session: encryption, protocol, timers, and sending over UDP |
 //! | `brmble-udp` | One per connection. Receives datagrams and notes when they arrived |
 //! | `brmble-tls` | Name lookup, TCP and TLS |
+//!
+//! The client itself keeps nothing between two starts. [`storage`] does that, and [`old_client`] reads
+//! what the existing client had stored. Both read and write files, so do not call them from audio
+//! threads.
 
 mod client;
 mod clock;
 mod gate;
 mod identity;
 mod network;
+pub mod old_client;
+pub mod storage;
 mod tls;
 mod udp;
 mod voice;
