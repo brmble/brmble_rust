@@ -389,11 +389,12 @@ impl PlaybackLink {
         if count == 0 {
             return 0;
         }
+        // Below, everything fits: `count` is no more than what is free.
         match &mut self.converter {
             None => {
                 let samples = &mut self.input[..count];
                 render(samples);
-                self.samples.push_partial_slice(samples);
+                let _ = self.samples.push_partial_slice(samples);
                 count
             }
             Some(converter) => {
@@ -404,7 +405,7 @@ impl PlaybackLink {
                 }
                 let output = &mut self.output[..made];
                 converter.run(input, output);
-                self.samples.push_partial_slice(output);
+                let _ = self.samples.push_partial_slice(output);
                 needed
             }
         }

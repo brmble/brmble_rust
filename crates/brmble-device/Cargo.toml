@@ -15,6 +15,10 @@ rtrb = "0.4.1"
 # Only the interpolating resampler, not the one that needs an FFT.
 rubato = { version = "5.1.1", default-features = false }
 
+[target.'cfg(windows)'.dependencies]
+# Used by the macro `windows::core::implement`. Must have the version of `windows`.
+windows-core = "0.101.0"
+
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.101.0"
 features = [
