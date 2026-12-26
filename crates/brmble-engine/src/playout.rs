@@ -1,0 +1,578 @@
+//! From received packets to one stream of samples for the loudspeaker.
+//!
+//! [`Playout`] holds a fixed number of talkers. Each has its own jitter buffer, decoder and
+//! correction of delay and clock drift. The playout thread owns it: it passes on every packet with
+//! [`Playout::insert`] and asks for audio with [`Playout::render`]. The device callback only copies
+//! what that made, see [`crate::output`].
+//!
+//! After construction nothing here allocates, locks, logs or waits. No packet can make it panic or
+//! grow, whatever it contains.
+
+mod delay;
+mod store;
+mod stream;
+
+use std::time::Duration;
+
+pub use store::MAX_RECEIVED_BYTES;
+pub use stream::Arrived;
+
+use crate::codec::{Error, FRAME_SAMPLES, MAX_PACKET_SAMPLES, Packet};
+use crate::dsp::Kernel;
+use crate::mixer::{Levels, Smooth, finish};
+use crate::output::OutputWriter;
+use crate::{Time, samples};
+use stream::{Round, Stream};
+
+pub use crate::mixer::{Level, TooManyLevels};
+
+/// A talker who said nothing for this long gives up the place: 60 s.
+const FORGET: i64 = 60 * 48_000;
+
+/// How long audio waits for packets that are late. This is the only place for these numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DelayConfig {
+    /// A packet has to be there this long before it is needed. Covers small differences in when
+    /// threads and devices wake up.
+    pub margin: Duration,
+    /// The network of a talker nobody was heard on before is taken to vary by this much.
+    pub start: Duration,
+    /// Extra delay that is worth it to save one percent of the packets from being late.
+    pub loss_cost: Duration,
+    /// How much audio the choice is based on. Longer is steadier, shorter gives up delay sooner.
+    pub window: Duration,
+    /// Longest wait for a packet that is later than usual.
+    pub max: Duration,
+    /// Wait for the packet after a lost one if it carries a copy, while packets are being lost.
+    /// Costs the length of a packet in delay.
+    pub wait_for_fec: bool,
+}
+
+impl Default for DelayConfig {
+    fn default() -> Self {
+        Self {
+            margin: Duration::from_millis(2),
+            start: Duration::from_millis(10),
+            loss_cost: Duration::from_millis(10),
+            window: Duration::from_secs(4),
+            max: Duration::from_millis(200),
+            wait_for_fec: false,
+        }
+    }
+}
+
+/// What to do about audio that is missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConcealConfig {
+    /// Use the neural network, as far as the [`Budget`] allows.
+    pub deep: bool,
+    /// Concealment fades out between these two lengths of a gap. After that the talker is silent
+    /// until a packet comes.
+    pub fade_from: Duration,
+    pub fade_to: Duration,
+}
+
+impl Default for ConcealConfig {
+    fn default() -> Self {
+        Self {
+            deep: true,
+            fade_from: Duration::from_millis(60),
+            fade_to: Duration::from_millis(120),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayoutConfig {
+    pub delay: DelayConfig,
+    pub conceal: ConcealConfig,
+    /// Talkers that keep a place at the same time. Each takes about 0.35 MB.
+    pub talkers: usize,
+    #[cfg(feature = "faults")]
+    pub faults: Faults,
+}
+
+/// Deliberate faults, to prove that the tests notice them.
+#[cfg(feature = "faults")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Faults {
+    /// Never corrects the delay, so the clocks drift apart.
+    pub fixed_speed: bool,
+    /// Draws straight lines between samples when the speed changes.
+    pub linear_resampler: bool,
+}
+
+impl Default for PlayoutConfig {
+    fn default() -> Self {
+        Self {
+            delay: DelayConfig::default(),
+            conceal: ConcealConfig::default(),
+            talkers: 64,
+            #[cfg(feature = "faults")]
+            faults: Faults::default(),
+        }
+    }
+}
+
+/// How much deep concealment one round may do. Talkers that get none have plain concealment for
+/// that round, which costs no more than decoding.
+///
+/// It is a number of frames and not a time, so that the same input always gives the same output.
+/// The caller derives it from a measurement, see [`Budget::fit`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Budget {
+    /// Talkers that may begin: the first deep frame of a gap is the expensive one.
+    pub starts: usize,
+    /// Deep frames in total, with those that begin.
+    pub frames: usize,
+}
+
+/// Time for one frame of 10 ms, measured on the machine that plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Costs {
+    /// Everything for one talker except deep concealment.
+    pub talker: Duration,
+    /// First deep frame of a gap, close to the worst case.
+    pub deep_start: Duration,
+    /// Deep frame after another one.
+    pub deep_next: Duration,
+}
+
+impl Budget {
+    pub const NONE: Budget = Budget {
+        starts: 0,
+        frames: 0,
+    };
+    pub const UNLIMITED: Budget = Budget {
+        starts: usize::MAX,
+        frames: usize::MAX,
+    };
+
+    /// The budget for `talkers` at once that keeps a round within `time`.
+    pub fn fit(time: Duration, talkers: usize, costs: &Costs) -> Budget {
+        let nanos = |time: Duration| time.as_nanos().max(1);
+        let base = nanos(costs.talker) * talkers as u128;
+        let left = nanos(time).saturating_sub(base);
+        // Those who began in an earlier round come first, or their gaps would change sound.
+        let going_on = (left / 2 / nanos(costs.deep_next)).min(talkers as u128);
+        let starts = (left - going_on * nanos(costs.deep_next)) / nanos(costs.deep_start);
+        let starts = starts.min(talkers as u128);
+        Budget {
+            starts: starts as usize,
+            frames: (starts + going_on) as usize,
+        }
+    }
+}
+
+/// A voice packet as it came from the network. Nothing in it is trusted.
+#[derive(Debug, Clone, Copy)]
+pub struct Received<'a> {
+    /// Session id. The caller only passes on talkers that the server has announced.
+    pub talker: u32,
+    /// Position of the first sample in units of 10 ms.
+    pub sequence: u64,
+    /// Speech ends after this packet.
+    pub last: bool,
+    /// The Opus packet. Empty if it carries no sound.
+    pub opus: &'a [u8],
+    /// When it came in, on the clock that [`Playout::render`] gets.
+    pub arrival: Time,
+}
+
+/// Where a piece of audio came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Source {
+    /// Its own packet.
+    Packet,
+    /// The copy in the next packet.
+    Fec,
+    /// Deep concealment.
+    Deep,
+    /// Plain concealment.
+    Plain,
+}
+
+/// Why a talker fell silent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    /// The talker said so.
+    Terminator,
+    /// Nothing came for too long.
+    Lost,
+    /// The numbers of the packets jumped, so something new starts.
+    Jump,
+    /// [`Playout::remove`] or [`Playout::clear`].
+    Removed,
+}
+
+/// What happened inside, for statistics and tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    /// Speech starts after `wait` samples of silence.
+    Started {
+        talker: u32,
+        wait: usize,
+    },
+    Stopped {
+        talker: u32,
+        why: Stop,
+    },
+    /// Audio was made, for the place `skip` samples into the unit `sequence`. It plays after
+    /// everything that was made before it. `extra` means that it comes before that place, and that
+    /// the delay grows.
+    Frame {
+        talker: u32,
+        source: Source,
+        sequence: u64,
+        skip: usize,
+        samples: usize,
+        extra: bool,
+    },
+    /// Pitch periods were repeated (above 0) or taken out (below 0) to change the delay.
+    Stretched {
+        talker: u32,
+        samples: i32,
+    },
+}
+
+/// Which sample of a talker is playing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Playhead {
+    pub sequence: u64,
+    /// Samples after the start of that unit.
+    pub samples: usize,
+}
+
+/// Totals since the start.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counters {
+    pub packets: u64,
+    pub late: u64,
+    pub duplicates: u64,
+    pub strays: u64,
+    pub invalid: u64,
+    /// Packets of talkers for whom there was no place.
+    pub no_room: u64,
+    /// Packets that came but were never played.
+    pub discarded: u64,
+    pub spurts: u64,
+    /// Samples by origin.
+    pub from_packets: u64,
+    pub from_fec: u64,
+    pub deep: u64,
+    pub plain: u64,
+    /// Samples taken out or repeated.
+    pub stretched: u64,
+    /// Rounds in which a talker wanted deep concealment and the budget had none left.
+    pub over_budget: u64,
+    /// Samples beyond full scale that had to be cut off.
+    pub clipped: u64,
+}
+
+impl Counters {
+    fn add(&mut self, source: Source, samples: usize) {
+        *match source {
+            Source::Packet => &mut self.from_packets,
+            Source::Fec => &mut self.from_fec,
+            Source::Deep => &mut self.deep,
+            Source::Plain => &mut self.plain,
+        } += samples as u64;
+    }
+}
+
+/// Everything between the network and the device callback, for all talkers.
+pub struct Playout {
+    config: PlayoutConfig,
+    kernel: Kernel,
+    streams: Box<[Stream]>,
+    levels: Levels,
+    gains: Box<[Smooth]>,
+    master: Smooth,
+    volume: f32,
+    deafened: bool,
+    /// Samples made so far.
+    clock: i64,
+    /// How much the network varied for the talker who was heard last.
+    spread: i64,
+    counters: Counters,
+    voice: Box<[f32; FRAME_SAMPLES]>,
+    scratch: Box<[f32; MAX_PACKET_SAMPLES]>,
+}
+
+impl Playout {
+    /// Allocates all memory that this will ever use, about 0.35 MB for each talker.
+    pub fn new(config: PlayoutConfig) -> Result<Self, Error> {
+        let streams: Result<Box<[Stream]>, Error> =
+            (0..config.talkers).map(|_| Stream::new(&config)).collect();
+        let kernel = Kernel::new();
+        #[cfg(feature = "faults")]
+        let kernel = if config.faults.linear_resampler {
+            Kernel::linear()
+        } else {
+            kernel
+        };
+        Ok(Self {
+            config,
+            kernel,
+            streams: streams?,
+            levels: Levels::new(),
+            gains: vec![Smooth::new(1.0); config.talkers].into(),
+            master: Smooth::new(1.0),
+            volume: 1.0,
+            deafened: false,
+            clock: 0,
+            spread: samples(config.delay.start),
+            counters: Counters::default(),
+            voice: Box::new([0.0; FRAME_SAMPLES]),
+            scratch: Box::new([0.0; MAX_PACKET_SAMPLES]),
+        })
+    }
+
+    /// Takes a packet, in the order of arrival.
+    pub fn insert(&mut self, packet: &Received) -> Arrived {
+        let arrived = self.sort(packet);
+        *match arrived {
+            Arrived::Stored => &mut self.counters.packets,
+            Arrived::Late => &mut self.counters.late,
+            Arrived::Duplicate => &mut self.counters.duplicates,
+            Arrived::Stray => &mut self.counters.strays,
+            Arrived::Invalid => &mut self.counters.invalid,
+            Arrived::NoRoom => &mut self.counters.no_room,
+        } += 1;
+        arrived
+    }
+
+    fn sort(&mut self, packet: &Received) -> Arrived {
+        let length = match packet.opus {
+            [] => 0,
+            opus if opus.len() > MAX_RECEIVED_BYTES => return Arrived::Invalid,
+            opus => match Packet::parse(opus) {
+                Ok(opus) => opus.samples() as i64,
+                Err(_) => return Arrived::Invalid,
+            },
+        };
+        let place = match self.place_of(packet.talker) {
+            Some(place) => place,
+            // Only sound is a reason to keep state for somebody.
+            None if length == 0 => return Arrived::Invalid,
+            None => match self.free_place() {
+                Some(place) => {
+                    self.streams[place].assign(Some(packet.talker), self.spread, self.clock);
+                    self.gains[place] = Smooth::new(self.levels.get(packet.talker).factor());
+                    place
+                }
+                None => return Arrived::NoRoom,
+            },
+        };
+        self.streams[place].insert(packet, length, self.clock)
+    }
+
+    fn place_of(&self, talker: u32) -> Option<usize> {
+        let has = |stream: &Stream| stream.talker == Some(talker) && !stream.leaving;
+        self.streams.iter().position(has)
+    }
+
+    /// A place nobody has, or else that of the talker who has been silent longest.
+    fn free_place(&self) -> Option<usize> {
+        let free = self.streams.iter().position(|s| s.talker.is_none());
+        free.or_else(|| {
+            // Whoever was heard since the last round is about to speak.
+            let silent = |s: &Stream| s.is_idle() && s.heard < self.clock;
+            let idle = self.streams.iter().enumerate().filter(|(_, s)| silent(s));
+            idle.min_by_key(|(_, s)| s.heard).map(|(place, _)| place)
+        })
+    }
+
+    /// Makes the next samples, as many as fit in `out`. Full scale is ±1.
+    ///
+    /// Call it as late as possible: a packet that comes just after it is late. `now` is the time of
+    /// this call on the clock of [`Received::arrival`].
+    pub fn render(&mut self, out: &mut [f32], now: Time, budget: Budget) {
+        self.render_with(out, now, budget, &mut |_| {});
+    }
+
+    /// Like [`render`](Self::render), and tells `events` what happens. That function runs on the
+    /// audio thread, so the rules for that thread hold for it too.
+    pub fn render_with(
+        &mut self,
+        out: &mut [f32],
+        now: Time,
+        mut budget: Budget,
+        events: &mut dyn FnMut(Event),
+    ) {
+        self.start(now, out.len());
+        for part in out.chunks_mut(FRAME_SAMPLES) {
+            self.part(part, &mut budget, events);
+        }
+        self.end();
+    }
+
+    /// Starts a round of `length` samples.
+    fn start(&mut self, now: Time, length: usize) {
+        for stream in self.streams.iter_mut().filter(|s| s.talker.is_some()) {
+            stream.settle(now, self.clock, length as i64, &self.config);
+        }
+    }
+
+    fn end(&mut self) {
+        for stream in self.streams.iter_mut().filter(|s| s.talker.is_some()) {
+            if stream.is_idle() && (stream.leaving || self.clock - stream.heard > FORGET) {
+                stream.assign(None, 0, self.clock);
+            }
+        }
+    }
+
+    /// Fills `out` with the sum of all talkers. At most 10 ms.
+    fn part(&mut self, out: &mut [f32], budget: &mut Budget, events: &mut dyn FnMut(Event)) {
+        out.fill(0.0);
+        let mut round = Round {
+            config: &self.config,
+            kernel: &self.kernel,
+            clock: self.clock,
+            counters: &mut self.counters,
+            events,
+            scratch: &mut self.scratch,
+        };
+        for stream in self.streams.iter_mut().filter(|s| s.talker.is_some()) {
+            stream.prepare(&mut round);
+        }
+        divide(
+            &mut self.streams,
+            &self.gains,
+            out.len(),
+            budget,
+            &mut round,
+        );
+
+        let voice = &mut self.voice[..out.len()];
+        for (stream, gain) in self.streams.iter_mut().zip(&mut self.gains) {
+            let Some(talker) = stream.talker else {
+                continue;
+            };
+            gain.aim(self.levels.get(talker).factor());
+            if stream.produce(voice, &mut round) {
+                gain.add(voice, out);
+                self.spread = stream.spread();
+            } else {
+                gain.arrive();
+            }
+        }
+        self.master
+            .aim(if self.deafened { 0.0 } else { self.volume });
+        self.counters.clipped += finish(out, &mut self.master);
+        self.clock += out.len() as i64;
+    }
+
+    /// Renders until `queue` holds at least `level` samples. This is one round of the playout
+    /// thread.
+    pub fn fill(&mut self, queue: &mut OutputWriter, level: usize, now: Time, mut budget: Budget) {
+        let mut missing = level.min(queue.capacity()).saturating_sub(queue.queued());
+        if missing == 0 {
+            return;
+        }
+        self.start(now, missing);
+        let mut buffer = [0.0; FRAME_SAMPLES];
+        while missing > 0 {
+            let part = &mut buffer[..missing.min(FRAME_SAMPLES)];
+            self.part(part, &mut budget, &mut |_| {});
+            missing -= part.len();
+            queue.push(part);
+        }
+        self.end();
+    }
+
+    /// Volume and mute of one talker. Remembered while the talker has no place, until it is set
+    /// back to [`Level::default`].
+    pub fn set_level(&mut self, talker: u32, level: Level) -> Result<(), TooManyLevels> {
+        self.levels.set(talker, level)
+    }
+
+    /// Volume of everything, 1 being unchanged. A value that is no number counts as 0.
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = Level::limit(volume);
+    }
+
+    /// Plays nothing, without losing track of the talkers.
+    pub fn set_deafened(&mut self, deafened: bool) {
+        self.deafened = deafened;
+    }
+
+    /// Lets a talker go who has left: fades out and forgets the state.
+    pub fn remove(&mut self, talker: u32) {
+        if let Some(place) = self.place_of(talker) {
+            self.streams[place].stop(Stop::Removed);
+            self.streams[place].leaving = true;
+        }
+    }
+
+    /// Lets everybody go, because the session ended or was replaced. The ids of a new session have
+    /// nothing to do with the old ones, so the levels are forgotten too.
+    pub fn clear(&mut self) {
+        for stream in self.streams.iter_mut().filter(|s| s.talker.is_some()) {
+            stream.stop(Stop::Removed);
+            stream.leaving = true;
+        }
+        self.levels.forget();
+    }
+
+    /// What a talker is saying right now, or nothing if that is silence.
+    pub fn playhead(&self, talker: u32) -> Option<Playhead> {
+        self.streams[self.place_of(talker)?].playhead()
+    }
+
+    /// Talkers with a place.
+    pub fn talkers(&self) -> usize {
+        self.streams.iter().filter(|s| s.talker.is_some()).count()
+    }
+
+    pub fn counters(&self) -> &Counters {
+        &self.counters
+    }
+}
+
+/// Decides who may use deep concealment in this part of a round.
+///
+/// Whoever uses it already goes on, because that is cheap and the sound stays the same. New gaps
+/// come after that, the loudest first. Who gets nothing now can begin in the next round: that is
+/// how gaps of many talkers at once are spread over time.
+fn divide(
+    streams: &mut [Stream],
+    gains: &[Smooth],
+    count: usize,
+    budget: &mut Budget,
+    round: &mut Round,
+) {
+    for stream in streams.iter_mut() {
+        stream.deep_allowed = false;
+    }
+    if !round.config.conceal.deep {
+        return;
+    }
+    let wants = |stream: &Stream, gain: &Smooth| {
+        stream.talker.is_some() && gain.goal() > 0.0 && stream.will_conceal(count)
+    };
+    for (stream, gain) in streams.iter_mut().zip(gains) {
+        if budget.frames > 0 && stream.is_deep() && wants(stream, gain) {
+            stream.deep_allowed = true;
+            budget.frames -= 1;
+        }
+    }
+    loop {
+        let loudness = |(stream, gain): &(&mut Stream, &Smooth)| stream.loudness * gain.goal();
+        let next = streams
+            .iter_mut()
+            .zip(gains)
+            .filter(|(stream, gain)| !stream.deep_allowed && wants(stream, gain))
+            .max_by(|a, b| loudness(a).total_cmp(&loudness(b)));
+        let Some((stream, _)) = next else {
+            return;
+        };
+        if budget.starts == 0 || budget.frames == 0 {
+            round.counters.over_budget += 1;
+            return;
+        }
+        stream.deep_allowed = true;
+        budget.starts -= 1;
+        budget.frames -= 1;
+    }
+}

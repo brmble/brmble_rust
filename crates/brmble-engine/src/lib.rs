@@ -4,6 +4,7 @@ pub mod codec;
 mod dsp;
 mod mixer;
 pub mod output;
+pub mod playout;
 
 /// Time since a start that the caller chooses. It must not run backwards.
 pub type Time = std::time::Duration;
