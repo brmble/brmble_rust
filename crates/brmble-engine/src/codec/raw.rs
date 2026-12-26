@@ -1,0 +1,235 @@
+//! Every call into libopus. This is the only file of the crate with `unsafe` code; what it offers to
+//! the rest of the module is safe for any argument.
+//!
+//! All states are mono at 48 kHz, so one sample per channel is one `f32` or `i16`.
+
+use std::ffi::c_int;
+use std::ptr::{self, NonNull};
+
+use opusic_sys as opus;
+
+use super::{Error, SAMPLE_RATE};
+
+const RATE: i32 = SAMPLE_RATE as i32;
+const MONO: c_int = 1;
+
+/// Encoder settings that take one integer. Other requests take pointers, so they stay in here.
+#[derive(Clone, Copy)]
+#[repr(i32)]
+pub(super) enum EncoderSetting {
+    Application = opus::OPUS_SET_APPLICATION_REQUEST,
+    Bitrate = opus::OPUS_SET_BITRATE_REQUEST,
+    Vbr = opus::OPUS_SET_VBR_REQUEST,
+    Complexity = opus::OPUS_SET_COMPLEXITY_REQUEST,
+    InbandFec = opus::OPUS_SET_INBAND_FEC_REQUEST,
+    ExpectedLoss = opus::OPUS_SET_PACKET_LOSS_PERC_REQUEST,
+    DredDuration = opus::OPUS_SET_DRED_DURATION_REQUEST,
+}
+
+/// An encoder state that this value alone owns.
+pub(super) struct RawEncoder(NonNull<opus::OpusEncoder>);
+
+// SAFETY: the state is one block of memory without references to a thread, and libopus is built
+// with stack arrays, not with the shared pseudo-stack that `opus.h` names as the one exception.
+unsafe impl Send for RawEncoder {}
+
+impl RawEncoder {
+    pub(super) fn new(application: c_int) -> Result<Self, Error> {
+        let mut error = opus::OPUS_OK;
+        // SAFETY: `error` is valid for the write. Bad arguments give a null pointer.
+        let state = unsafe { opus::opus_encoder_create(RATE, MONO, application, &mut error) };
+        NonNull::new(state).map(Self).ok_or(Error::Opus(error))
+    }
+
+    pub(super) fn set(&mut self, setting: EncoderSetting, value: i32) -> Result<(), Error> {
+        // SAFETY: the state is valid, and every `EncoderSetting` takes exactly one 32-bit integer.
+        check(unsafe { opus::opus_encoder_ctl(self.0.as_ptr(), setting as c_int, value) })
+    }
+
+    pub(super) fn reset(&mut self) -> Result<(), Error> {
+        // SAFETY: the state is valid, and this request takes no argument.
+        check(unsafe { opus::opus_encoder_ctl(self.0.as_ptr(), opus::OPUS_RESET_STATE) })
+    }
+
+    pub(super) fn look_ahead(&self) -> Result<i32, Error> {
+        let mut samples = 0i32;
+        let out: *mut i32 = &mut samples;
+        // SAFETY: the state is valid and this request only reads it; `out` is valid for the write
+        // of one 32-bit integer.
+        let result = unsafe {
+            opus::opus_encoder_ctl(self.0.as_ptr(), opus::OPUS_GET_LOOKAHEAD_REQUEST, out)
+        };
+        check(result).map(|()| samples)
+    }
+
+    /// Returns the number of bytes written to `out`.
+    pub(super) fn encode(&mut self, pcm: &[f32], out: &mut [u8]) -> Result<usize, Error> {
+        let (samples, size) = (length(pcm.len())?, length(out.len())?);
+        // SAFETY: the state is valid. libopus reads `samples` samples, refuses a number that is no
+        // Opus frame, and writes at most `size` bytes.
+        count(unsafe {
+            opus::opus_encode_float(
+                self.0.as_ptr(),
+                pcm.as_ptr(),
+                samples,
+                out.as_mut_ptr(),
+                size,
+            )
+        })
+    }
+
+    /// The same for 16-bit samples. libopus then also codes with 16 bits of resolution in mind, so
+    /// the packets differ from those of the same samples as `f32`.
+    pub(super) fn encode_i16(&mut self, pcm: &[i16], out: &mut [u8]) -> Result<usize, Error> {
+        let (samples, size) = (length(pcm.len())?, length(out.len())?);
+        // SAFETY: as in `encode`.
+        count(unsafe {
+            opus::opus_encode(
+                self.0.as_ptr(),
+                pcm.as_ptr(),
+                samples,
+                out.as_mut_ptr(),
+                size,
+            )
+        })
+    }
+}
+
+impl Drop for RawEncoder {
+    fn drop(&mut self) {
+        // SAFETY: the state came from `opus_encoder_create` and nothing uses it after this.
+        unsafe { opus::opus_encoder_destroy(self.0.as_ptr()) }
+    }
+}
+
+/// A decoder state that this value alone owns.
+pub(super) struct RawDecoder(NonNull<opus::OpusDecoder>);
+
+// SAFETY: as for `RawEncoder`.
+unsafe impl Send for RawDecoder {}
+
+impl RawDecoder {
+    pub(super) fn new() -> Result<Self, Error> {
+        let mut error = opus::OPUS_OK;
+        // SAFETY: `error` is valid for the write. Bad arguments give a null pointer.
+        let state = unsafe { opus::opus_decoder_create(RATE, MONO, &mut error) };
+        NonNull::new(state).map(Self).ok_or(Error::Opus(error))
+    }
+
+    pub(super) fn set_complexity(&mut self, complexity: i32) -> Result<(), Error> {
+        let request = opus::OPUS_SET_COMPLEXITY_REQUEST;
+        // SAFETY: the state is valid, and this request takes exactly one 32-bit integer.
+        check(unsafe { opus::opus_decoder_ctl(self.0.as_ptr(), request, complexity) })
+    }
+
+    pub(super) fn reset(&mut self) -> Result<(), Error> {
+        // SAFETY: the state is valid, and this request takes no argument.
+        check(unsafe { opus::opus_decoder_ctl(self.0.as_ptr(), opus::OPUS_RESET_STATE) })
+    }
+
+    /// Decodes a packet and returns the number of samples written to `out`.
+    pub(super) fn decode(&mut self, packet: &[u8], out: &mut [f32]) -> Result<usize, Error> {
+        self.run(packet.as_ptr(), length(packet.len())?, out, false)
+    }
+
+    /// Fills `out` with the copy of the preceding audio that `next` carries.
+    pub(super) fn decode_fec(&mut self, next: &[u8], out: &mut [f32]) -> Result<usize, Error> {
+        self.run(next.as_ptr(), length(next.len())?, out, true)
+    }
+
+    /// Fills `out` with concealment.
+    pub(super) fn conceal(&mut self, out: &mut [f32]) -> Result<usize, Error> {
+        self.run(ptr::null(), 0, out, false)
+    }
+
+    /// `data` is null with length 0, or valid for reading `len` bytes.
+    fn run(
+        &mut self,
+        data: *const u8,
+        len: i32,
+        out: &mut [f32],
+        fec: bool,
+    ) -> Result<usize, Error> {
+        let capacity = length(out.len())?;
+        // SAFETY: the state is valid, and the callers above pass a slice or null as `data`.
+        // libopus reads `len` bytes and writes at most `capacity` samples; it refuses a packet
+        // that holds more.
+        count(unsafe {
+            opus::opus_decode_float(
+                self.0.as_ptr(),
+                data,
+                len,
+                out.as_mut_ptr(),
+                capacity,
+                c_int::from(fec),
+            )
+        })
+    }
+}
+
+impl Drop for RawDecoder {
+    fn drop(&mut self) {
+        // SAFETY: the state came from `opus_decoder_create` and nothing uses it after this.
+        unsafe { opus::opus_decoder_destroy(self.0.as_ptr()) }
+    }
+}
+
+/// What libopus says about a packet without decoding it.
+pub(super) struct PacketInfo {
+    /// Samples in the whole packet, at most 120 ms.
+    pub(super) samples: usize,
+    /// Samples in each Opus frame of the packet.
+    pub(super) frame_samples: usize,
+    /// The packet carries a copy of audio before it.
+    pub(super) has_fec: bool,
+}
+
+/// Checks the structure of a packet: the lengths in it add up and it lasts at most 120 ms.
+pub(super) fn inspect(packet: &[u8]) -> Result<PacketInfo, Error> {
+    if packet.is_empty() {
+        return Err(Error::InvalidPacket);
+    }
+    let data = packet.as_ptr();
+    let len = length(packet.len()).map_err(|_| Error::InvalidPacket)?;
+    // The most frames a packet can hold, according to the documentation of `opus_packet_parse`.
+    let mut sizes = [0i16; 48];
+    // SAFETY: `data` is valid for `len` bytes and `len` is at least 1, which the calls that take no
+    // length need. `sizes` has room for the 48 entries that libopus may write; it accepts null for
+    // the other results.
+    let (frames, samples, frame_samples, has_fec) = unsafe {
+        (
+            opus::opus_packet_parse(
+                data,
+                len,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                sizes.as_mut_ptr(),
+                ptr::null_mut(),
+            ),
+            opus::opus_packet_get_nb_samples(data, len, RATE),
+            opus::opus_packet_get_samples_per_frame(data, RATE),
+            opus::opus_packet_has_lbrr(data, len),
+        )
+    };
+    let positive = |value: c_int| usize::try_from(value).ok().filter(|&value| value > 0);
+    match (positive(frames), positive(samples), positive(frame_samples)) {
+        (Some(_), Some(samples), Some(frame_samples)) => Ok(PacketInfo {
+            samples,
+            frame_samples,
+            has_fec: has_fec == 1,
+        }),
+        _ => Err(Error::InvalidPacket),
+    }
+}
+
+fn length(len: usize) -> Result<c_int, Error> {
+    c_int::try_from(len).map_err(|_| Error::InvalidLength)
+}
+
+fn check(result: c_int) -> Result<(), Error> {
+    count(result).map(|_| ())
+}
+
+fn count(result: c_int) -> Result<usize, Error> {
+    usize::try_from(result).map_err(|_| Error::Opus(result))
+}

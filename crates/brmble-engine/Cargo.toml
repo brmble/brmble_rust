@@ -11,3 +11,4 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+opusic-sys = { version = "0.7.9", features = ["dred", "osce"] }
