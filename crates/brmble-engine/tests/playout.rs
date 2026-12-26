@@ -225,6 +225,26 @@ fn speech_ends_with_and_without_its_last_packet() {
     assert_eq!(rig.counters().from_packets, 120 * FRAME as u64);
 }
 
+/// Somebody can speak before the loudspeaker is ready, and right after the volume was changed.
+#[test]
+fn a_volume_that_was_chosen_in_silence_counts_from_the_first_sample() {
+    let packets = packets(&speech(1.0), 1);
+    let quiet: [fn(&mut Playout); 2] = [|p| p.set_volume(0.0), |p| p.set_deafened(true)];
+    for choose in quiet {
+        for rounds in [0, 20] {
+            let mut rig = Rig::small();
+            rig.rounds(rounds);
+            choose(&mut rig.playout);
+            for (sequence, opus) in &packets {
+                rig.insert(1, *sequence, false, opus);
+                rig.round();
+            }
+            assert!(rig.sound.iter().all(|sample| *sample == 0.0), "{rounds}");
+            assert!(rig.counters().from_packets > 90 * FRAME as u64);
+        }
+    }
+}
+
 /// Brmble before this one counts what it sends, so after silence its numbers go on where they were.
 #[test]
 fn speech_after_silence_without_numbers_is_complete() {
