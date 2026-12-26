@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Brmble: five interface directions</title>
+<style>
+/* Hallmark · macrostructure: Catalogue (comparison sheet) · tone: neutral · anchor hue: 300 */
+@font-face{font-family:"Outfit";src:url(assets/fonts/outfit-latin-wght-normal.woff2);font-weight:100 900}
+:root{--font-body:"Outfit","Segoe UI",sans-serif;--bg:oklch(93% .006 300);--ink:oklch(23% .03 310);--ink-2:oklch(42% .025 310);--line:oklch(80% .012 300);--focus:oklch(50% .2 300)}
+*{box-sizing:border-box;margin:0}
+html,body{overflow-x:clip}
+body{font:16px/1.5 var(--font-body);color:var(--ink);background:var(--bg);padding:32px clamp(16px,3vw,48px) 64px}
+header{display:flex;align-items:center;gap:16px;margin-bottom:32px}
+header img{width:64px;height:64px;flex:none}
+h1{font-size:28px;font-weight:600;line-height:1.2}
+header p{color:var(--ink-2)}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:40px 32px}
+a{color:inherit;text-decoration:none;display:block;min-width:0}
+a img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:4px}
+a:hover img{border-color:var(--ink)}
+a:hover h2{text-decoration:underline;text-underline-offset:4px}
+a:focus-visible{outline:2px solid var(--focus);outline-offset:8px}
+h2{font-size:22px;font-weight:600;margin-top:12px}
+a p{color:var(--ink-2);max-width:62ch}
+</style>
+</head>
+<body>
+<header>
+  <img src="assets/brmble-logo.svg" alt="Brmble">
+  <div><h1>Five interface directions</h1><p>Same evening, same people, same channel in each. Open one to try mute, deafen and push-to-talk (Space).</p></div>
+</header>
+<main>
+  <a href="01-switchboard.html"><img src="screenshots/01-switchboard.png" width="1280" height="800" alt="Switchboard design"><h2>1. Switchboard</h2><p>Light green. Every channel is a card on a board, and your voice controls sit inside the room you are in.</p></a>
+  <a href="02-roundtable.html"><img src="screenshots/02-roundtable.png" width="1280" height="800" alt="Roundtable design"><h2>2. Roundtable</h2><p>Dark berry and lemon. The people you are talking with fill the window, with channels above and controls below.</p></a>
+  <a href="03-letterbox.html"><img src="screenshots/03-letterbox.png" width="1280" height="800" alt="Letterbox design"><h2>3. Letterbox</h2><p>Light cobalt. Chat comes first in tabs, the channel tree is on the right, and a talk bar spans the bottom.</p></a>
+  <a href="04-console.html"><img src="screenshots/04-console.png" width="1280" height="800" alt="Console design"><h2>4. Console</h2><p>Graphite and orange. One dense tree holds all servers, channels and people, with a key for every voice control.</p></a>
+  <a href="05-tracks.html"><img src="screenshots/05-tracks.png" width="1280" height="800" alt="Tracks design"><h2>5. Tracks</h2><p>Petrol and coral. Your own voice has a full column, and a timeline shows who spoke in the last 30 seconds.</p></a>
+</main>
+</body>
+</html>
