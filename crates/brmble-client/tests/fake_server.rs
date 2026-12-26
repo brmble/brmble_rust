@@ -5,7 +5,7 @@ mod common;
 
 use std::net::UdpSocket;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use brmble_client::*;
 use brmble_testkit::fake_server::{FakeServer, Seen};
@@ -277,6 +277,57 @@ fn dropping_the_client_ends_the_connection() {
         thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(left, 1);
+}
+
+/// The network thread is anywhere when the calls come, because nobody waits for it.
+#[test]
+fn item_09_nothing_leaves_once_muting_returned() {
+    const ROUNDS: u64 = 500;
+    let (fake, server) = start();
+    let mut anna = TestUser::online(&server, "anna");
+    let mut sender = anna.take_sender();
+    let client = &anna.client;
+    for round in 0..ROUNDS {
+        let silence = |on| match round % 2 {
+            0 => client.set_self_mute(on),
+            _ => client.set_self_deaf(on),
+        };
+        let mut say = |number| {
+            let sequence = 10 * round + number;
+            sender.send(sequence, b"speech", false).unwrap();
+        };
+        say(0);
+        silence(true);
+        say(1);
+        say(2);
+        silence(false);
+        client.snapshot(); // knows of all calls before it
+        say(3);
+    }
+
+    let heard = || -> Vec<u64> {
+        let seen = fake.seen().into_iter();
+        seen.filter_map(|(_, seen)| match seen {
+            Seen::Voice { sequence, .. } => Some(sequence),
+            _ => None,
+        })
+        .collect()
+    };
+    let last = 10 * (ROUNDS - 1) + 3;
+    let deadline = Instant::now() + SOON;
+    while heard().last() != Some(&last) {
+        assert!(Instant::now() < deadline, "{:?}", heard().last());
+        thread::sleep(Duration::from_millis(5));
+    }
+    let heard = heard();
+    let count = |numbers: &[u64]| {
+        let wanted = heard
+            .iter()
+            .filter(|heard| numbers.contains(&(*heard % 10)));
+        wanted.count() as u64
+    };
+    assert_eq!(count(&[1, 2]), 0, "speech of a muted user");
+    assert_eq!(count(&[3]), ROUNDS, "speech after unmuting");
 }
 
 /// Every question of 6 bytes asks for an answer of 24. Without a limit they fill our memory.

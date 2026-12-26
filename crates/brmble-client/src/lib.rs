@@ -12,6 +12,7 @@
 
 mod client;
 mod clock;
+mod gate;
 mod identity;
 mod network;
 mod tls;

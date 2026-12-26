@@ -3,6 +3,7 @@
 //! Everything that happens comes in through queues, and whoever fills one wakes the thread with
 //! `unpark`. Voice from the encoder goes first in every round.
 
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
 use std::thread::{self, Thread};
 use std::time::Duration;
@@ -16,6 +17,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::gate::Gate;
 use crate::tls::{Target, TcpEvent, TcpLink};
 use crate::udp::UdpLink;
 use crate::voice::{OutgoingPacket, VoicePacket};
@@ -64,6 +66,7 @@ pub(crate) struct Network {
     pub server: ServerAddress,
     pub identity: Identity,
     pub clock: Clock,
+    pub gate: Arc<Gate>,
     pub commands: Receiver<Command>,
     pub outgoing: Consumer<OutgoingPacket>,
     pub incoming: Producer<VoicePacket>,
@@ -82,6 +85,9 @@ struct State {
     connection: u32,
     /// Why the connection was lost, for the event about it.
     error: Option<ConnectionError>,
+    /// Commands about muting that the session knows of. While this is behind the period of the gate,
+    /// one is still waiting and no voice may leave.
+    period: u64,
     voice_blocked: Option<VoiceBlocked>,
     voice_overflow: u64,
     voice_late: u64,
@@ -99,18 +105,7 @@ impl Network {
     pub fn run(self, config: Config) {
         #[cfg(windows)]
         crate::windows::raise_thread_priority();
-        let mut state = State {
-            network: self,
-            thread: thread::current(),
-            session: Session::new(config),
-            link: None,
-            closing: None,
-            connection: 0,
-            error: None,
-            voice_blocked: Some(VoiceBlocked::Offline),
-            voice_overflow: 0,
-            voice_late: 0,
-        };
+        let mut state = State::new(self, config);
         loop {
             match state.round() {
                 Round::Busy => {}
@@ -127,6 +122,22 @@ impl Network {
 }
 
 impl State {
+    fn new(network: Network, config: Config) -> Self {
+        Self {
+            network,
+            thread: thread::current(),
+            session: Session::new(config),
+            link: None,
+            closing: None,
+            connection: 0,
+            error: None,
+            period: 0,
+            voice_blocked: Some(VoiceBlocked::Offline),
+            voice_overflow: 0,
+            voice_late: 0,
+        }
+    }
+
     fn now(&self) -> Time {
         self.network.clock.now()
     }
@@ -155,7 +166,12 @@ impl State {
     }
 
     fn send_voice(&mut self) {
+        let gate = self.network.gate.clone();
         while let Ok(packet) = self.network.outgoing.pop() {
+            let pass = gate.pass(packet.period);
+            if pass.is_none() || packet.period != self.period {
+                continue;
+            }
             let backlog = self.link.as_ref().map_or(0, |link| link.tcp.backlog());
             if backlog > MAX_BACKLOG {
                 self.voice_late += 1;
@@ -256,8 +272,14 @@ impl State {
                 Command::TrustCertificate(certificate) => {
                     self.session.trust_certificate(certificate);
                 }
-                Command::SetSelfMute(mute) => self.session.set_self_mute(now, mute),
-                Command::SetSelfDeaf(deaf) => self.session.set_self_deaf(now, deaf),
+                Command::SetSelfMute(mute) => {
+                    self.session.set_self_mute(now, mute);
+                    self.period += 1;
+                }
+                Command::SetSelfDeaf(deaf) => {
+                    self.session.set_self_deaf(now, deaf);
+                    self.period += 1;
+                }
                 Command::SetTransmitMode(mode) => self.session.set_transmit_mode(mode),
                 Command::SetPushToTalk(down) => self.session.set_push_to_talk(down),
                 Command::JoinChannel(channel) => self.session.join_channel(now, channel),
@@ -298,6 +320,11 @@ impl State {
                         link.tcp.send(bytes);
                     }
                 }
+                Output::TunnelVoice(bytes) => {
+                    if let Some(link) = &self.link {
+                        link.tcp.send_voice(bytes, self.period);
+                    }
+                }
                 Output::Udp(datagram) => {
                     if let Some(udp) = self.link.as_ref().and_then(|link| link.udp.as_ref()) {
                         udp.send(&datagram);
@@ -324,6 +351,7 @@ impl State {
             self.network.runtime.handle(),
             target,
             self.network.clock,
+            self.network.gate.clone(),
             self.thread.clone(),
             self.closing.take(),
         );
@@ -412,3 +440,135 @@ enum Tcp {
 }
 
 struct ClientGone;
+
+/// The network thread by hand, to choose the moment between two steps.
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::{Sender, channel};
+    use std::time::Instant;
+
+    use brmble_proto::VoiceSettings;
+    use brmble_testkit::fake_server::{FakeServer, Seen};
+
+    use super::*;
+    use crate::voice::{VoiceReceiver, VoiceSender, incoming_queue, outgoing_queue};
+
+    struct ByHand {
+        state: State,
+        commands: Sender<Command>,
+        voice: VoiceSender,
+        _events: mpsc::Receiver<Event>,
+        _receiver: VoiceReceiver,
+    }
+
+    impl ByHand {
+        /// Logged in, with voice over UDP.
+        fn online(fake: &FakeServer) -> Self {
+            let gate = Arc::new(Gate::default());
+            let (commands, received_commands) = channel();
+            let (outgoing, to_network) = outgoing_queue();
+            let (incoming, receiver) = incoming_queue();
+            let (event_sender, events) = mpsc::channel(EVENTS);
+            let network = Network {
+                server: ServerAddress {
+                    host: fake.address().ip().to_string(),
+                    port: fake.address().port(),
+                },
+                identity: Identity::create().unwrap(),
+                clock: Clock::start(),
+                gate: gate.clone(),
+                commands: received_commands,
+                outgoing: to_network,
+                incoming,
+                events: event_sender,
+                runtime: tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .enable_all()
+                    .build()
+                    .unwrap(),
+            };
+            let config = Config {
+                credentials: Credentials {
+                    username: "anna".into(),
+                    password: None,
+                    tokens: vec![],
+                },
+                certificate: None,
+                release: "Brmble test".into(),
+                voice: VoiceSettings {
+                    self_mute: false,
+                    self_deaf: false,
+                    transmit_mode: TransmitMode::Continuous,
+                    channel: None,
+                },
+            };
+            let mut state = State::new(network, config);
+            commands.send(Command::Connect).unwrap();
+            wait_until(|| {
+                state.round();
+                let route = state.session.statistics().route;
+                state.session.voice_blocked().is_none() && route == Route::Udp
+            });
+            Self {
+                state,
+                commands,
+                voice: VoiceSender::new(outgoing, thread::current(), gate),
+                _events: events,
+                _receiver: receiver,
+            }
+        }
+
+        fn say(&mut self, sequence: u64) {
+            self.voice.send(sequence, b"opus", false).unwrap();
+        }
+    }
+
+    fn wait_until(mut ready: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !ready() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn heard(fake: &FakeServer) -> Vec<u64> {
+        let seen = fake.seen().into_iter();
+        seen.filter_map(|(_, seen)| match seen {
+            Seen::Voice { sequence, .. } => Some(sequence),
+            _ => None,
+        })
+        .collect()
+    }
+
+    /// The calls of the user, seen from here: the gate first, and the command some time later.
+    #[test]
+    fn muting_counts_before_the_command_is_read() {
+        let fake = FakeServer::start("").unwrap();
+        let mut anna = ByHand::online(&fake);
+        let gate = anna.state.network.gate.clone();
+        let mute = |mute| {
+            gate.start_period();
+            Command::SetSelfMute(mute)
+        };
+
+        anna.say(1);
+        anna.state.send_voice();
+        anna.say(2); // still waits when the user mutes
+        let on = mute(true);
+        anna.say(3); // spoken after that
+        anna.state.send_voice();
+        anna.commands.send(on).unwrap();
+        anna.say(4);
+        anna.state.obey_commands().ok().unwrap();
+        let off = mute(false);
+        anna.say(5); // the session does not know yet
+        anna.state.send_voice();
+        anna.commands.send(off).unwrap();
+        anna.state.obey_commands().ok().unwrap();
+        anna.say(6);
+        anna.state.send_voice();
+
+        wait_until(|| heard(&fake).last() == Some(&6));
+        assert_eq!(heard(&fake), [1, 6]);
+    }
+}

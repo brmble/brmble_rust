@@ -13,7 +13,7 @@ The Mumble protocol without I/O. The crate opens no socket, reads no clock and s
 ## Driving a session
 
 1. Call a method for everything that happens: `on_tcp`, `on_udp`, `on_connected`, `on_connection_lost`, `send_voice`, `set_self_mute`, ...
-2. Then handle `poll_output()` until it returns `None`: `Connect`, `Close`, `Tcp`, `Udp`, `Event`.
+2. Then handle `poll_output()` until it returns `None`: `Connect`, `Close`, `Tcp`, `TunnelVoice`, `Udp`, `Event`.
 3. Call `on_timeout(now)` at `next_timeout()`.
 
 All calls take the same clock, a `Duration` since any start. What the caller must take care of:
@@ -23,6 +23,7 @@ All calls take the same clock, a `Duration` since any start. What the caller mus
 - **`Close` before `Connect`:** nothing from the old sockets may reach the session after `Close`.
 - **Lost connection:** first pass on all bytes that were received. The last message can be a kick, after which there must be no reconnect.
 - **UDP:** pass on only datagrams from the address and port of the server. Send from the IP address that TCP uses, because the server looks for the sender among the users with that address.
+- **Mute:** drop our own voice that still waits somewhere, also a `TunnelVoice` that is not written yet. The session only stops what comes after `set_self_mute` and `set_self_deaf`.
 - **Speech:** when the push-to-talk key goes up, send one more packet with `last = true`. The packet needs real audio; Mumble ignores an empty one. Listen to `Event::BandwidthLimit` and use `AudioFormat::within`.
 
 ## Connection checklist
@@ -63,6 +64,7 @@ What needs sockets is tested in `brmble-client`, in `tests/fake_server.rs` again
 | 7 New source port, `Close` before `Connect` on the wire | `item_07_survives_a_new_udp_port` | `survives_a_new_port` |
 | 8 Datagrams from other addresses | `item_08_datagrams_from_other_addresses_are_ignored` | |
 | 9 No voice of a muted or deaf user after a reconnect | `item_09_muted_user_stays_silent_after_a_reconnect`, `item_09_deaf_user_stays_silent_after_a_reconnect` | `muted_user_stays_silent_after_a_reconnect`, `deaf_user_stays_silent_after_a_reconnect` |
+| 9 No voice once muting returned | `item_09_nothing_leaves_once_muting_returned`; next to the code: `muting_counts_before_the_command_is_read`, `voice_that_waits_when_the_user_mutes_is_not_written` | |
 | 11 Bandwidth limit | | `a_login_elsewhere_ends_the_first_session` |
 | 14, 15 Last message before the connection closes | `item_14_a_kick_right_before_the_end_is_seen` | `a_login_elsewhere_ends_the_first_session` |
 | 16 Network loss | `item_16_reconnects_after_the_network_was_gone` | `reconnects_after_the_network_was_gone` |

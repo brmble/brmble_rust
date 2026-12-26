@@ -16,6 +16,7 @@ use brmble_proto::{
 };
 use tokio::sync::mpsc;
 
+use crate::gate::Gate;
 use crate::network::{Command, EVENTS, Network};
 use crate::voice::{VoiceReceiver, VoiceSender, incoming_queue, outgoing_queue};
 use crate::{Clock, ConnectionError, Identity};
@@ -135,6 +136,7 @@ pub struct Client {
     network: Option<JoinHandle<()>>,
     thread: Thread,
     clock: Clock,
+    gate: Arc<Gate>,
 }
 
 /// A started client and its queues, each for one thread.
@@ -151,6 +153,7 @@ impl Client {
     /// Starts the threads. Nothing is connected before [`connect`](Self::connect).
     pub fn start(config: ClientConfig) -> io::Result<Started> {
         let clock = Clock::start();
+        let gate = Arc::new(Gate::default());
         let (commands, received_commands) = channel();
         let (outgoing, to_network) = outgoing_queue();
         let (from_network, voice_receiver) = incoming_queue();
@@ -159,6 +162,7 @@ impl Client {
             server: config.server,
             identity: config.identity,
             clock,
+            gate: gate.clone(),
             commands: received_commands,
             outgoing: to_network,
             incoming: from_network,
@@ -185,9 +189,10 @@ impl Client {
                 network: Some(network),
                 thread: thread.clone(),
                 clock,
+                gate: gate.clone(),
             },
             events: Events(events),
-            voice_sender: VoiceSender::new(outgoing, thread),
+            voice_sender: VoiceSender::new(outgoing, thread, gate),
             voice_receiver,
         })
     }
@@ -214,13 +219,21 @@ impl Client {
         self.command(Command::TrustCertificate(certificate));
     }
 
-    /// Stops our voice. To end an utterance cleanly, send its last packet first.
+    /// Stops our voice, or lets it go on.
+    ///
+    /// Once this returns, no packet leaves that had not left yet. A packet that still waited is lost,
+    /// also the one with `last = true`; to the others the utterance then ends as if the network lost
+    /// its end. For a clean end, send the last packet a few milliseconds before this call.
     pub fn set_self_mute(&self, mute: bool) {
+        self.gate.start_period();
         self.command(Command::SetSelfMute(mute));
     }
 
-    /// Stops voice in both directions.
+    /// Stops voice in both directions, or lets it go on. For our own voice it works like
+    /// [`set_self_mute`](Self::set_self_mute). Voice of others that already waits in the
+    /// [`VoiceReceiver`] still comes out.
     pub fn set_self_deaf(&self, deaf: bool) {
+        self.gate.start_period();
         self.command(Command::SetSelfDeaf(deaf));
     }
 
@@ -229,7 +242,8 @@ impl Client {
     }
 
     /// Follows the push-to-talk key. Call it in every state, also while offline. After the key went
-    /// up, the encoder sends one more packet with `last = true`.
+    /// up, the encoder sends one more packet with `last = true`. Unlike with
+    /// [`set_self_mute`](Self::set_self_mute), what the encoder sent before still leaves.
     pub fn set_push_to_talk(&self, down: bool) {
         self.command(Command::SetPushToTalk(down));
     }
@@ -272,6 +286,9 @@ impl Drop for Client {
 ///
 /// Keep reading them. After about 12,000 unread events the client stops reading from the server,
 /// which ends the connection after a while.
+///
+/// Do not call [`Client::snapshot`] from a waker, nor the calls that mute: they wait for the thread
+/// that may be running the waker.
 pub struct Events(mpsc::Receiver<Event>);
 
 impl Events {
