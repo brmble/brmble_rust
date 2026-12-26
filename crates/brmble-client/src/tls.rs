@@ -376,3 +376,42 @@ pub(crate) fn fingerprint(certificate: &CertificateDer<'_>) -> Fingerprint {
     let hash = digest::digest(&digest::SHA256, certificate);
     Fingerprint(hash.as_ref().try_into().expect("SHA-256 has 32 bytes"))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+
+    use tokio::sync::oneshot;
+
+    use super::*;
+
+    #[test]
+    fn connects_only_after_the_previous_connection_has_closed() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = Target {
+            server: ServerAddress {
+                host: "127.0.0.1".into(),
+                port: listener.local_addr().unwrap().port(),
+            },
+            identity: Identity::create().unwrap(),
+            certificate: None,
+        };
+        let (close, closed) = oneshot::channel::<()>();
+        let previous = runtime.spawn(async { closed.await.unwrap() });
+        let network = std::thread::current();
+        let clock = Clock::start();
+        let _link = TcpLink::open(runtime.handle(), target, clock, network, Some(previous));
+
+        listener.set_nonblocking(true).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+        close.send(()).unwrap();
+        listener.set_nonblocking(false).unwrap();
+        listener.accept().unwrap();
+    }
+}
