@@ -1,0 +1,13 @@
+[package]
+name = "brmble-engine"
+description = "Audio engine without I/O, clock or threads"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

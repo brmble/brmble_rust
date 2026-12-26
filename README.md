@@ -2,7 +2,7 @@
 
 Rebuild of the [Brmble](https://github.com/brmble/brmble) desktop client in Rust. Phase 1 is about one thing: voice that is measurably at least as good as the official Mumble client.
 
-There is no application code yet. This repository currently holds the research, the plan and the design mockups.
+The code is at an early stage: the workspace under `crates/` is being filled by milestones 0 and 2 of the plan. The repository also holds the research and the design mockups.
 
 | Start here | Content |
 |---|---|
