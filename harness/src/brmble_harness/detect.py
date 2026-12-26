@@ -132,9 +132,9 @@ def gaps(a, deficit, active, limit_db, min_ms=2):
             out.append(
                 {
                     "kind": "gap",
-                    "at_s": round(t, 4),
+                    "at_s": t,
                     "ms": int(length),
-                    "depth_db": round(float(np.max(deficit[s:e])), 1),
+                    "depth_db": float(np.max(deficit[s:e])),
                 }
             )
     return out
@@ -212,11 +212,11 @@ def discontinuities(a, limits):
     for s, e in _merge(runs(hit), 5):
         t = float(s + np.argmax(np.max([sc[s:e] for sc, _ in scores.values()], axis=0))) / 1000
         if not _ignored(a, t):
-            peak = {k: round(float(np.max(v[0][s:e])), 1) for k, v in scores.items()}
+            peak = {k: float(np.max(v[0][s:e])) for k, v in scores.items()}
             out.append(
                 {
                     "kind": "discontinuity",
-                    "at_s": round(t, 4),
+                    "at_s": t,
                     "by": str(why[s:e][why[s:e] != ""][0]),
                     "score_db": peak,
                 }
@@ -277,9 +277,9 @@ def mismatches(a, limits):
             continue
         event = {
             "kind": "mismatch",
-            "at_s": round(t, 4),
+            "at_s": t,
             "ms": int(e - s),
-            "match": {k: round(float(v[s:e].min()), 2) for k, v in scores.items()},
+            "match": {k: float(v[s:e].min()) for k, v in scores.items()},
         }
         swapped = max(_looks_swapped(a, int((s + e) / 2), b) for b in (10, 20)) if e - s < 100 else 0.0
         if swapped > max(0.6, min(event["match"].values()) + 0.3):
@@ -339,7 +339,7 @@ def clipping(a, min_run=3):
         # Speech can be clipped at the source. Only a run that is longer than that of the input was added.
         near = given[slice(*np.searchsorted(starts, [s - 2 * MS, e + 2 * MS]))] if given else []
         if not any(q - p >= e - s - 1 for p, q, *_ in near):
-            out.append({"kind": "clip", "at_s": round(float(s / SR), 4), "samples": int(e - s)})
+            out.append({"kind": "clip", "at_s": float(s / SR), "samples": int(e - s)})
     return out
 
 
@@ -360,7 +360,7 @@ def onsets(a, active_db=25, quiet_ms=150, floor_db=20):
         # Lost from the start: missing speech before the output is first present for 5 ms on end.
         present = runs(active[w] & ~missing)
         first = next((p for p, q in present if q - p >= 5), len(missing))
-        out.append({"at_s": round(float(s / 1000), 4), "lost_ms": int(np.count_nonzero(missing[:first]))})
+        out.append({"at_s": float(s / 1000), "lost_ms": int(np.count_nonzero(missing[:first]))})
     return out
 
 
@@ -386,11 +386,11 @@ def levels(a):
     active = want > a.level - 20
     # Without output there is no gain and no spectrum to judge, only missing speech.
     heard = active.any() and db(np.mean(10 ** (have[active] / 10))) > SILENCE
-    out = {"gain_db": round(float(np.median((have - want)[active])), 2) if heard else None}
+    out = {"gain_db": float(np.median((have - want)[active])) if heard else None}
     speech = np.array(a.deg)
     for s, e in a.ignore:
         speech[max(0, int(s * SR)) : int(e * SR)] = 0
-    out["level_change_db"] = round(active_level(speech)[0] - a.level, 2) if heard else None
+    out["level_change_db"] = active_level(speech)[0] - a.level if heard else None
     bands = {}
     pr, pd = _psd(a.near, active), _psd(a.deg, active)
     f = np.fft.rfftfreq(2048, 1 / SR)
@@ -398,8 +398,8 @@ def levels(a):
         m = (f >= lo) & (f < hi)
         # Relative to all energy of the same signal, so gain does not show here.
         bands[f"{lo}-{hi}"] = {
-            "output_db": round(float(db(pd[m].sum() / pd.sum())), 1) if heard else None,
-            "change_db": round(float(db(pd[m].sum() / pd.sum()) - db(pr[m].sum() / pr.sum())), 1) if heard else None,
+            "output_db": float(db(pd[m].sum() / pd.sum())) if heard else None,
+            "change_db": float(db(pd[m].sum() / pd.sum()) - db(pr[m].sum() / pr.sum())) if heard else None,
         }
     out["bands"] = bands
     out["noise_floor_dbfs"] = _noise_floor(a)
@@ -429,7 +429,7 @@ def _noise_floor(a):
     t = np.arange(len(quiet)) * size / SR
     for s, e in a.ignore:
         quiet[: len(t)] &= (t < s - 0.02) | (t > e + 0.05)
-    return round(float(np.median(have[quiet])), 1) if quiet.sum() >= 5 else None
+    return float(np.median(have[quiet])) if quiet.sum() >= 5 else None
 
 
 # --- several talkers ----------------------------------------------------------------------------------
@@ -457,8 +457,8 @@ def talkers(refs, deg, max_delay=delay.MAX_DELAY):
         rest = np.abs(np.delete(c, np.arange(max(0, i - 480), min(len(c), i + 481))))
         out.append(
             {
-                "delay_ms": round(1000 * i / delay.R, 2),
-                "peak_ratio_db": round(20 * float(np.log10(abs(c[i]) / (np.max(rest) + 1e-12))), 1),
+                "delay_ms": 1000 * i / delay.R,
+                "peak_ratio_db": 20 * float(np.log10(abs(c[i]) / (np.max(rest) + 1e-12))),
             }
         )
     return out

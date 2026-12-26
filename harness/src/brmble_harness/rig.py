@@ -102,9 +102,9 @@ class HostLoad:
         s = self.samples or [0.0]
         first = s[:START_S]
         return {
-            "mean": round(sum(s) / len(s), 3),
-            "max_1s": round(max(s), 3),
-            "start": round(sum(first) / len(first), 3),
+            "mean": sum(s) / len(s),
+            "max_1s": max(s),
+            "start": sum(first) / len(first),
         }
 
 
@@ -429,7 +429,7 @@ def invalid_share(root):
     return {
         "runs": len(runs),
         "invalid": len(bad),
-        "share": round(len(bad) / max(1, len(runs)), 3),
+        "share": len(bad) / max(1, len(runs)),
         "allowed": float(allowed),
         "most_tries": most,
         "fit_for_a_verdict": len(bad) <= allowed * len(runs) and most <= MAX_TRIES and finished,

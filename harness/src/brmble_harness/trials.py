@@ -93,7 +93,7 @@ def run_alarms(m, kind):
     out = {}
     for name, (v, low, high) in values.items():
         if v is None or (low is not None and v < low) or (high is not None and v > high):
-            out[name] = {"value": None if v is None else round(v, 2), "low": low, "high": high}
+            out[name] = {"value": v, "low": low, "high": high}
     return out
 
 
@@ -251,4 +251,4 @@ def talker_rows(got, profile):
 
 def _spread(talkers):
     d = [t["delay_ms"] for t in talkers]
-    return round(max(d) - min(d), 1)
+    return max(d) - min(d)

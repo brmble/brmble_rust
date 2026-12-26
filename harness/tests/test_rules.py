@@ -9,7 +9,21 @@ import sys
 import numpy as np
 import pytest
 
-from brmble_harness import baseline, calibrate, cli, corpus, material, metrics, pool, proof, rig, selftest, stats
+from brmble_harness import (
+    baseline,
+    calibrate,
+    cli,
+    corpus,
+    material,
+    metrics,
+    pool,
+    proof,
+    report,
+    rig,
+    selftest,
+    stats,
+    trials,
+)
 from brmble_harness.config import limits
 
 
@@ -293,6 +307,30 @@ def test_exit_code_follows_the_gates(monkeypatch, tmp_path, status, code):
     assert cli.main(["selftest", "--offline", "--out", str(tmp_path)]) == code
     assert json.loads((tmp_path / "report.json").read_text())["status"] == status
     assert f"Self-test: {status}" in (tmp_path / "report.md").read_text()
+
+
+def test_nothing_is_rounded_before_it_is_compared(monkeypatch):
+    """A value just past its limit is past its limit."""
+    m = {"seconds_judged": 60.0, "delay_ms": {"speech": {"median": 60.0}}, "drift_ppm": 20.0004, "gain_db": 0.0,
+         "bands": {"20400-24000": {"output_db": -99.0}, "9000-12000": {"change_db": 0.0}}, "clip_runs": 0,
+         "noise_floor_dbfs": None}  # fmt: skip
+    kind = {"delay_max_ms": 80, "drift_ppm": 20.0, "stopband_max_db": -60, "treble_min_db": -3, "clips_per_minute": 2,
+            "gain_min_db": -1, "gain_max_db": 1, "noise_max_dbfs": -80, "events_may_be_real": False}  # fmt: skip
+    assert trials.judge("drift_plus_200ppm", [], m, kind)[0]
+
+    load = rig.HostLoad()
+    load.samples = [0.50004, 0.50004]
+    assert load.summary()["mean"] > 0.5 and load.summary()["start"] > 0.5
+
+    monkeypatch.setattr(metrics, "visqol", lambda *a: 4.00049)
+    monkeypatch.setattr(metrics, "plcmos", lambda *a: 3.00049)
+    x = np.sin(np.arange(48000 * 5) / 20)
+    assert metrics.score_clip(x, x) == {"visqol": 4.00049, "plcmos": 3.00049}
+
+
+def test_reports_are_rounded_where_people_read_them():
+    assert report.rounded({"a": [1.23456789, (np.float64(2.00001), 3)], "b": "x", "c": None, "d": True}) == {
+        "a": [1.2346, [2.0, 3]], "b": "x", "c": None, "d": True}  # fmt: skip
 
 
 class TestMetrics:

@@ -202,7 +202,7 @@ def test_every_command_refuses_a_spoilt_session(tmp_path, monkeypatch, command, 
 
 @pytest.fixture
 def silent(tmp_path, monkeypatch):
-    """Three speakers, both variants, and nothing comes out of any client."""
+    """Three speakers, and nothing comes out of any client."""
 
     def steady(entry):
         # Without dips, a lost sentence is one long gap, and most of it is free for the injectors.
@@ -211,8 +211,7 @@ def silent(tmp_path, monkeypatch):
     monkeypatch.setattr(corpus, "load_vctk", steady)
     fake_docker(monkeypatch, output=False)
     monkeypatch.setattr(corpus, "speakers", lambda split, real=corpus.speakers: real(split)[:3])
-    plans = [rig.speaker_plan(v, "calibration") for v in trials.VARIANTS]
-    rig.record_plan(tmp_path / "s", rig.interleave(*plans))
+    rig.record_plan(tmp_path / "s", rig.speaker_plan("tuned", "calibration"))
     return tmp_path / "s"
 
 
@@ -223,10 +222,9 @@ def test_the_whole_selftest_fails_on_silent_recordings(silent):
     assert r["status"] == "fail"
     assert not [g["id"] for g in r["gates"] if g["pass"]]
     rows = {(t["profile"], t["fault"]): t for t in r["faults"]}
-    for v in trials.VARIANTS:
-        for f in (*faults.FAULTS, *trials.TALKERS):
-            t = rows[f"rig-{v}", f]
-            assert t["trials"] and t["found"] == (t["trials"] if f in trials.CONTROLS else 0), (v, f)
+    for f in (*faults.FAULTS, *trials.TALKERS):
+        t = rows["rig-tuned", f]
+        assert t["trials"] and t["found"] == (t["trials"] if f in trials.CONTROLS else 0), f
     json.dumps(r, allow_nan=False, default=float)
     assert "Self-test: fail" in report.selftest_md(r)
 

@@ -34,19 +34,19 @@ def measures(a, lim):
     }
     minutes = a.seconds / 60
     return {
-        "seconds_judged": round(a.seconds, 2),
+        "seconds_judged": a.seconds,
         "delay_ms": {
             "chirps": _spread([d for _, d in a.chirps if d is not None]),
             "chirps_sent": len(a.chirps),
             "chirps_unclear": sum(d is None for _, d in a.chirps),
             "speech": _spread(_path_delays(a.segs, a.sliding)),
-            "per_chirp": [[round(t, 3), None if d is None else round(d, 2)] for t, d in a.chirps],
-            "over_time": [[round(t, 2), round(d, 2), round(c, 2)] for t, d, c in a.sliding],
+            "per_chirp": [[t, d] for t, d in a.chirps],
+            "over_time": [[t, d, c] for t, d, c in a.sliding],
         },
-        "drift_ppm": None if ppm is None else round(ppm, 1),
-        "drift_evidence_s": round(float(evidence), 1),
+        "drift_ppm": ppm,
+        "drift_evidence_s": float(evidence),
         "counts": kinds,
-        "events_per_minute": round((kinds["gap"] + kinds["discontinuity"] + kinds["delay_jump"]) / minutes, 3)
+        "events_per_minute": (kinds["gap"] + kinds["discontinuity"] + kinds["delay_jump"]) / minutes
         if minutes
         else None,
         # One long dropout is one event, so its length is reported too.
@@ -82,7 +82,7 @@ def _spread(v):
     if not len(v):
         return None
     q = np.percentile(v, [50, 5, 95])
-    return {k: round(float(x), 2) for k, x in zip(("median", "p5", "p95", "max"), [*q, np.max(v)], strict=True)}
+    return {k: float(x) for k, x in zip(("median", "p5", "p95", "max"), [*q, np.max(v)], strict=True)}
 
 
 def jump_events(a, lim):
@@ -91,10 +91,8 @@ def jump_events(a, lim):
     for (t, ms), p, q in zip(a.jumps, a.segs[:-1], a.segs[1:], strict=True):
         if abs(ms) >= lim["jump_ms"]:
             ends = sorted((p.end + p.last_ms / 1000, q.start + q.first_ms / 1000))
-            between = [round(float(e), 3) for e in ends]
-            out.append(
-                {"kind": "delay_jump", "at_s": round(float(t), 3), "ms": round(float(ms), 1), "between_s": between}
-            )
+            between = [float(e) for e in ends]
+            out.append({"kind": "delay_jump", "at_s": float(t), "ms": float(ms), "between_s": between})
     return out
 
 
@@ -114,7 +112,7 @@ def recovery_events(a, lim):
         later = [q for q in a.segs[i:] if q.end > s.start + 5]
         if later and max(_at(q, max(q.start, s.start + 5)) for q in later[:1]) > normal + 10:
             extra = _at(later[0], max(later[0].start, s.start + 5)) - normal
-            out.append({"kind": "delay_stays", "at_s": round(s.start + s.first_ms / 1000, 3), "ms": round(extra, 1)})
+            out.append({"kind": "delay_stays", "at_s": s.start + s.first_ms / 1000, "ms": extra})
             break  # the rest of the recording is judged against a delay that is already wrong
     return out
 

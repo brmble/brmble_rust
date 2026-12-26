@@ -99,7 +99,7 @@ def score_clip(ref, deg):
         # Silence. No score would take the worst clip out of the average, so it gets the bottom of both scales.
         return {"visqol": WORST, "plcmos": WORST}
     d = set_active_level(d, LEVEL, 16000)
-    return {"visqol": round(visqol(set_active_level(r, LEVEL, 16000), d), 3), "plcmos": round(plcmos(d), 3)}
+    return {"visqol": visqol(set_active_level(r, LEVEL, 16000), d), "plcmos": plcmos(d)}
 
 
 def cut_clip(ref, deg, start, end, delay_ms, margin=0.1):

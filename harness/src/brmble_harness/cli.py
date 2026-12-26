@@ -42,7 +42,7 @@ def selftest(args):
         plans = [rig.speaker_plan(v, args.split) for v in trials.VARIANTS]
         rig.record_plan(out / "recordings", rig.interleave(*plans), parallel=args.parallel)
         found, _ = rig.session(out / "recordings", args.split, args.workers)
-    r = test.run(found, args.split, args.speakers, args.workers)
+    r = report.rounded(test.run(found, args.split, args.speakers, args.workers))
     r |= {"limits_sha256": proof.limits_sha256(), "commit": _commit()}
     report.write(out, r, report.selftest_md(r))
     for g in r["gates"]:
@@ -83,7 +83,7 @@ def baseline(args):
 
     proof.allow(args.split)
     found, share = rig.session(args.recordings, args.split, args.workers)
-    r = baseline.report(found, args.workers)
+    r = report.rounded(baseline.report(found, args.workers))
     r["session"] = share
     out = report.write(args.out or _stamp("baseline"), r, report.baseline_md(r))
     print(out / "report.md")
@@ -95,6 +95,7 @@ def analyse(args):
 
     from .analysis import analyse as run
     from .analysis import split
+    from .report import rounded
 
     x, sr = sf.read(args.wav)
     if sr != 48000:
@@ -105,7 +106,7 @@ def analyse(args):
             raise ValueError("48 kHz expected")
     else:
         ref, x = split(x)
-    print(json.dumps(run(ref, x)[1], indent=1, default=float))
+    print(json.dumps(rounded(run(ref, x)[1]), indent=1))
     return PASS
 
 
@@ -113,7 +114,7 @@ def trial(args):
     """Repeat one case of the self-test and keep its audio. The key is the one in the report."""
     import soundfile as sf
 
-    from . import faults, proof, rig, trials
+    from . import faults, proof, report, rig, trials
     from .analysis import analyse as run
     from .config import limits
 
@@ -145,8 +146,8 @@ def trial(args):
         sf.write(out / f"{name}.wav", x, 48000, subtype="PCM_16")
     measured = run(case.ref, y, lim["detectors"])[1]
     full = got | {"marks": marks, "events_before": base, "measures": measured}
-    (out / "trial.json").write_text(json.dumps(full, indent=1, default=float))
-    print(json.dumps(got, indent=1, default=float))
+    (out / "trial.json").write_text(json.dumps(report.rounded(full), indent=1))
+    print(json.dumps(report.rounded(got), indent=1))
     print(out)
     return PASS if got.get("found") != (args.fault in trials.CONTROLS) else FAILED
 
@@ -178,9 +179,10 @@ def false_alarms(args):
 
 def _write_limits(args, new):
     from . import config
+    from .report import rounded
 
     if args.write:
-        config.PATH.write_text(json.dumps(new, indent=1, default=float) + "\n", newline="\n")
+        config.PATH.write_text(json.dumps(rounded(new), indent=1) + "\n", newline="\n")
         print(f"written: {config.PATH}. Freezing limits is an owner decision.")
     return PASS
 

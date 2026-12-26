@@ -4,16 +4,22 @@ import json
 from pathlib import Path
 
 
+def rounded(v):
+    """For people. Every rule has been applied by now: nothing may be rounded before it is compared."""
+    if isinstance(v, dict):
+        return {k: rounded(x) for k, x in v.items()}
+    if isinstance(v, list | tuple):
+        return [rounded(x) for x in v]
+    v = v.item() if hasattr(v, "item") else v
+    return round(v, 4) if isinstance(v, float) else v
+
+
 def write(out, result, text):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "report.json").write_text(json.dumps(result, indent=1, default=_plain), encoding="utf-8", newline="\n")
+    (out / "report.json").write_text(json.dumps(rounded(result), indent=1, default=str), encoding="utf-8", newline="\n")
     (out / "report.md").write_text(text, encoding="utf-8", newline="\n")
     return out
-
-
-def _plain(v):
-    return v.item() if hasattr(v, "item") else str(v)
 
 
 def _table(head, rows):

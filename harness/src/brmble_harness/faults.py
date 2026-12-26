@@ -74,11 +74,11 @@ class Case:
 
     def level_at(self, k, length_ms):
         """Level of the damaged passage relative to active speech, to see what is easy and what is hard."""
-        return round(float(db(np.mean(self.voice[k : k + length_ms * MS] ** 2))) - self.voice_dbfs, 1)
+        return float(db(np.mean(self.voice[k : k + length_ms * MS] ** 2))) - self.voice_dbfs
 
 
 def _mark(k, **extra):
-    return {"at_s": round(k / SR, 4), **extra}
+    return {"at_s": k / SR, **extra}
 
 
 def _gap(case, count, ms, below_db=20, avoid=()):
@@ -182,7 +182,7 @@ def _clip_word(case, down_db, avoid):
     top = np.abs(y[word]).max() * 10 ** (-down_db / 20)
     y[word] = np.clip(y[word], -top, top)
     cut = np.flatnonzero(y != case.deg)
-    return y, [_mark(cut[0], end_s=round(cut[-1] / SR, 4), samples=len(cut), top_dbfs=round(20 * np.log10(top), 1))]
+    return y, [_mark(cut[0], end_s=cut[-1] / SR, samples=len(cut), top_dbfs=20 * np.log10(top))]
 
 
 def clipping_word_2db(case, avoid=()):
@@ -255,7 +255,7 @@ def onset_60ms(case, avoid=()):
     k = int(case.rng.choice(start))
     y = case.deg.copy()
     y[k : k + 60 * MS] = 0
-    return y, [_mark(k, end_s=round(k / SR + 0.06, 4), ms=60, level_db=case.level_at(k, 60))]
+    return y, [_mark(k, end_s=k / SR + 0.06, ms=60, level_db=case.level_at(k, 60))]
 
 
 def _stall(case, back_after_s, avoid):
@@ -302,7 +302,7 @@ def callback_silence(case, avoid=()):
         if silent:
             before = block[: n * len(take)][-5 * MS :]
             level = float(db(np.mean(before**2))) - case.voice_dbfs if len(before) else -200.0
-            marks.append(_mark(played + n * len(take), ms=silent // MS, level_db=round(level, 1)))
+            marks.append(_mark(played + n * len(take), ms=silent // MS, level_db=level))
         out.append(block)
         played += size
     return np.concatenate(out)[: len(case.deg)], [m for m in marks if m["at_s"] < len(case.deg) / SR - 0.1]
