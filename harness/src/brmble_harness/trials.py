@@ -78,17 +78,17 @@ def _near(m, kinds, at, before, after):
 
 
 def run_alarms(m, kind):
-    """Run measures outside the range that calibration showed for this sort of recording."""
+    """Run measures outside the range that calibration showed. A measure without a value is an alarm too."""
     minutes = max(1e-6, m["seconds_judged"] / 60)
     delay, ppm, noise = m["delay_ms"]["speech"], m["drift_ppm"], m["noise_floor_dbfs"]
     values = {
-        "delay_ms": (delay["median"] if delay else float("inf"), None, kind["delay_max_ms"]),
-        "drift_ppm": (ppm or 0.0, -kind["drift_ppm"], kind["drift_ppm"]),
+        "delay_ms": (delay["median"] if delay else None, None, kind["delay_max_ms"]),
+        "drift_ppm": (ppm, -kind["drift_ppm"], kind["drift_ppm"]),
         "stopband_db": (m["bands"]["20400-24000"]["output_db"], None, kind["stopband_max_db"]),
         "treble_change_db": (m["bands"]["9000-12000"]["change_db"], kind["treble_min_db"], None),
         "clip_runs_per_minute": (m["clip_runs"] / minutes, None, kind["clips_per_minute"]),
         "gain_db": (m["gain_db"], kind["gain_min_db"], kind["gain_max_db"]),
-        "noise_floor_dbfs": (-200.0 if noise is None else noise, None, kind["noise_max_dbfs"]),
+        "noise_floor_dbfs": (noise, None, kind["noise_max_dbfs"]),
     }
     out = {}
     for name, (v, low, high) in values.items():
@@ -123,7 +123,7 @@ def judge(name, marks, m, kind):
     if name in RUN_FAULTS:
         alarm = run_alarms(m, kind).get(RUN_FAULTS[name])
         if alarm and name.startswith("drift_"):
-            alarm = alarm if (alarm["value"] > 0) == ("plus" in name) else None
+            alarm = alarm if alarm["value"] is not None and (alarm["value"] > 0) == ("plus" in name) else None
         return bool(alarm), alarm
     if name in ("gap_10ms", "gap_10ms_x5"):
         hits = [[e for e in _near(m, ("gap",), k["at_s"], 0.012, 0.012) if 5 <= e["ms"] <= 20] for k in marks]

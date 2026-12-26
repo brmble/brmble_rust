@@ -211,7 +211,8 @@ def onset_60ms(case, avoid=()):
 
 
 def _stall(case, back_after_s, avoid):
-    k = case.pick(1, 20, after=1.0, avoid=avoid, leave_s=7.0)[0]  # recovery is judged after 5 s
+    # Two seconds of normal speech before it, and recovery is judged after 5 s.
+    k = case.pick(1, 20, after=3.0, avoid=avoid, leave_s=7.0)[0]
     n = 160 * MS
     if back_after_s is None:
         y = np.concatenate([case.deg[:k], np.zeros(n), case.deg[k:-n]])

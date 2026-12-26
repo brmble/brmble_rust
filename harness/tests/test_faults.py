@@ -57,6 +57,12 @@ def test_fault_without_its_event_is_a_miss(case):
             assert not trials.judge(name, marks, m, RANGES)[0], name
 
 
+def test_unmeasurable_is_an_alarm(case):
+    """Silence has no delay, drift or gain. None of that may read as fine."""
+    _, m = analysis.analyse(case.ref, 0 * case.deg, LIM["detectors"])
+    assert {"delay_ms", "drift_ppm", "gain_db"} <= set(trials.run_alarms(m, RANGES))
+
+
 def test_event_at_another_time_is_a_miss(case):
     case.rng = trials.rng_for("elsewhere")
     y, marks = faults.gap_10ms(case)

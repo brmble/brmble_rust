@@ -88,11 +88,11 @@ def run_values(a, lv):
     path = analysis._path_delays(a.segs)
     return {
         "delay_ms": float(np.median(path)) if len(path) else None,
-        "drift_ppm": ppm or 0.0,
+        "drift_ppm": ppm,
         "stopband_level_db": lv["bands"]["20400-24000"]["output_db"],
         "treble_db": lv["bands"]["9000-12000"]["change_db"],
         "gain_db": lv["gain_db"],
-        "noise_dbfs": -200.0 if lv["noise_floor_dbfs"] is None else lv["noise_floor_dbfs"],
+        "noise_dbfs": lv["noise_floor_dbfs"],
         "clips_per_minute": len(detect.clipping(a)) / (a.seconds / 60),
     }
 
