@@ -354,6 +354,30 @@ fn without_encryption_nothing_is_written() {
     assert_eq!(broken.password(&address()), Ok(Some(password)));
 }
 
+/// Around the limit: whatever was saved can be read, and what was refused left the old entry alone.
+#[test]
+fn what_is_too_large_to_read_is_not_saved() {
+    const LIMIT: usize = 1024 * 1024;
+    let folder = TemporaryFolder::new("storage");
+    let secrets = Secrets::new(EncryptedFolder::new(folder.path(), TestProtector).unwrap());
+    let mut before = Secret::new("the old one");
+    secrets.save_password(&address(), Some(&before)).unwrap();
+    let mut refused = 0;
+    for size in (LIMIT - 100..LIMIT + 10).step_by(5) {
+        let password = Secret::new("x".repeat(size));
+        match secrets.save_password(&address(), Some(&password)) {
+            Ok(()) => before = password,
+            Err(error) => {
+                assert_eq!(error, StorageError::TooLarge);
+                refused += 1;
+            }
+        }
+        assert!(secrets.password(&address()) == Ok(Some(before.clone())));
+    }
+    assert!((2..22).contains(&refused), "{refused} of 22");
+    assert_eq!(files(folder.path()).len(), 1);
+}
+
 #[test]
 fn secrets_do_not_show_themselves() {
     let text = format!("{:?}", channel(CHANNEL_PASSWORD));

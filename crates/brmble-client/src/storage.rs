@@ -25,7 +25,7 @@ use crate::{Identity, ServerAddress};
 #[cfg(windows)]
 pub use crate::windows::Dpapi;
 
-/// Larger than any entry of ours.
+/// Larger than any entry of ours. A larger file is neither written nor read.
 const MAX_FILE: u64 = 1024 * 1024;
 /// A temporary file this old belongs to a save that never ended. A save takes milliseconds.
 const LEFT_BEHIND: Duration = Duration::from_secs(24 * 60 * 60);
@@ -64,6 +64,8 @@ pub enum StorageError {
     Io(ErrorKind),
     /// The system could not encrypt. Nothing was written.
     NotEncrypted(String),
+    /// More than fits into an entry. Nothing was written.
+    TooLarge,
     /// There is an entry, but it is damaged or was made by another user or on another computer.
     ///
     /// This is not the same as no entry. Do not trust a new server certificate because of it, and do
@@ -76,6 +78,7 @@ impl fmt::Display for StorageError {
         match self {
             Self::Io(kind) => write!(f, "cannot reach the stored data: {kind}"),
             Self::NotEncrypted(error) => write!(f, "cannot encrypt, so nothing was saved: {error}"),
+            Self::TooLarge => f.write_str("too much to save"),
             Self::Unreadable(error) => write!(f, "cannot read what was saved: {error}"),
         }
     }
@@ -363,6 +366,9 @@ impl<P: Protector> EncryptedFolder<P> {
     fn write(&self, name: &str, content: &[u8]) -> Result<Temporary, StorageError> {
         let encrypted = self.protector.protect(content, &purpose(name));
         let encrypted = encrypted.map_err(StorageError::NotEncrypted)?;
+        if encrypted.len() as u64 > MAX_FILE {
+            return Err(StorageError::TooLarge);
+        }
         Ok(Temporary::write(&self.folder, &encrypted)?)
     }
 }
