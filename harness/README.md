@@ -8,9 +8,12 @@ Needs [uv](https://docs.astral.sh/uv/), and docker for the rig. Run everything i
 
 ```sh
 uv sync --extra metrics
-uv run harness fetch                  # once: 640 MB of speech, see corpus/
-uv run harness selftest --offline     # no docker
-uv run harness selftest               # records four fresh runs of official Mumble as well
+uv run harness fetch                  # once: 800 MB of speech, see corpus/
+uv run harness selftest --offline     # no docker, only the offline gates
+uv run harness selftest               # records official Mumble 128 times as well
+
+# As long as the final proof has not been run (see below), these two refuse. Develop with:
+uv run harness selftest --offline --split calibration
 ```
 
 | Exit code | Meaning |
@@ -24,11 +27,16 @@ uv run harness selftest               # records four fresh runs of official Mumb
 | Command | Purpose |
 |---|---|
 | `harness selftest --recordings DIR` | The self-test with recordings that exist already |
-| `harness record --variant tuned default --seeds 10 --repeats 2` | Record official Mumble, in real time: about 75 s for each minute of audio |
+| `harness selftest --split calibration` | The self-test on calibration speakers, while developing. Ten speakers are too few to pass |
+| `harness record --variant tuned default --seeds 10 --repeats 2` | Record official Mumble, in real time: about 85 s for each minute of audio |
+| `harness record --variant tuned default --split proof --per-speaker 1 --parallel 8` | One recording of every speaker, eight side by side: the input of the self-test |
 | `harness report DIR` | Spread over repeated runs, Mumble against Mumble |
 | `harness analyse FILE.wav [--reference IN.wav]` | All signal measures of one file as JSON, with the time of every event |
-| `harness trial offline gap_10ms codec-40k-10ms 3` | Repeat one case of the self-test |
+| `harness trial gap_10ms codec-40k-10ms/p250/0` | Repeat one case of the self-test |
 | `harness calibrate DIR [--write]` | New limits from calibration speakers. Writing them is an owner decision |
+| `harness false-alarms [--write]` | Count false alarms of the present limits. Needs `harness fetch --false-alarms`, 900 MB more |
+
+A session of recordings gives no verdict when more than 10% of its runs were spoilt by the machine, or when one needed more than three tries. `selftest`, `report` and `calibrate` then all end with exit code 2.
 
 `HARNESS_WORKERS` or `--workers` limits the number of processes. When several people or agents measure on one machine, set `HARNESS_PAUSE_FILE` to a path: while that file exists, the harness starts no new item and no new recording.
 
@@ -42,12 +50,17 @@ The left channel of a recording is what went into the talker's microphone, the r
 | Gap | The output is 30 dB below what the input predicts. Finds 6 ms or more, where the input is within 30 dB of the speech level |
 | Discontinuity | An energy step that speech cannot make: in the prediction error, or above 20.4 kHz |
 | Mismatch | The waveform itself differs from the input for 20 ms: swapped, concealed or replaced audio |
-| Other | Drift, clipping, gain, noise floor, energy per band, lost speech onsets, delay that stays high after a stall, missing talkers |
+| Clipping | Three or more equal samples at a peak that was cut off, at full scale, 5 samples long, or with a twin of the same height within a second. Only what the input does not have counts |
+| Other | Drift, gain, noise floor, energy per band, lost speech onsets, delay that stays high after a stall, missing talkers |
 | ViSQOL, PLCMOS | Per clip, after both sides are brought to the same active speech level. ViSQOL runs with the lattice model and fails if that is missing. The model files are checked by SHA-256 |
 
 Audio around the chirps is not judged for events, because Opus distorts a chirp more than speech.
 
-A long dropout is one event, so `gap_ms` gives the total length of missing speech beside the count. A clip that is silent or cannot be recognised gets the lowest scores and is not left out. A run without any output keeps its place in the report, with its name.
+A long dropout is one event, so `gap_ms` gives the total length of missing speech beside the count. A clip in which the input cannot be recognised gets the lowest scores, however good it sounds; its raw scores stay in `report.json`. A run without any output keeps its place in the report, with its name, and in the comparison of events.
+
+Before anything is judged, a recording must have the SHA-256 that its `run.json` gives, at least 80% of its chirps at the declared places, and the declared speech in its input channel.
+
+Repeated runs are compared in pairs. The intervals draw speakers, traces and runs together, because the same speakers come back in every input.
 
 `mismatch` is reported but does not count in `events_per_minute`: it also reacts to correct loss concealment.
 
@@ -56,77 +69,75 @@ A long dropout is one event, so `gap_ms` gives the total length of missing speec
 All limits are in [config/limits.json](config/limits.json). Changing one is an owner decision.
 
 1. `calibrate` uses **calibration** speakers only. A limit is the worst score that good audio reached plus a margin that is fixed in `calibrate.py`. The gap limit is the 30 dB of the specification. The waveform match has a budget of one false event per hour instead.
-2. The number of false alarms is then measured on **evaluation** speakers.
-3. The self-test injects faults in audio of evaluation speakers, offline and in recordings.
+2. `false-alarms` then counts false alarms on 28 **other** speakers, 24 of them the evaluation speakers.
+3. The self-test injects faults in audio of 64 **proof** speakers that nothing else uses, offline and in recordings.
 
-A fault with a time is only "found" when the right detector reports it at that time. A fault without a time must move its own measure outside the calibrated range. A fault must be found in 95% of the trials; controls that must stay silent may alarm in 5%.
+A fault with a time is only "found" when the right detector reports it at that time. A fault without a time must move its own measure outside the calibrated range, in the right direction.
+
+Each codec setting and each variant of Mumble is a **profile** and is judged on its own. A row passes when at least 95% right is proven with 95% confidence. Two pieces of one speaker are not independent, so the count is per speaker: with 64 speakers and 128 trials there may be two misses. Controls, which must stay quiet, have the same rule. Mixes of talkers share their speakers, so for them the share must be 95% and no interval is given. The list of gates is fixed, and one without a result fails.
+
+ViSQOL and PLCMOS must drop for a bad resampler and for noise. For clipping they are only reported: the owner decided on 2026-12-26 that our own detector decides there.
 
 ## Results
 
-Measured on 2026-12-26 on a 16-thread Windows PC with docker, with the limits of commit `0c5fee3`, which was made before anything was measured on evaluation speakers.
+**Nothing here is final yet.** The proof on unused speakers has not been run, and the recordings of Mumble have to be made again with the present rig. Until then:
 
-**The self-test fails: 59 of 61 gates pass, exit code 1.** Both failures are open decisions for the owner. No limit was changed after the result was known.
+| Part of [config/limits.json](config/limits.json) | State |
+|---|---|
+| `detectors`, except the two talker limits | Final for this proposal. Calibration speech through Opus, 3.1 hours. The same values as before |
+| `ranges` of the three codec settings | Final for this proposal. 151 pieces of the ten calibration speakers per codec |
+| `ranges` of `rig-tuned` and `rig-default` | **Not final.** Made from 7 recordings with an older rig |
+| `talker_peak_db`, `talker_spread_ms` | **Not final.** Recordings also count for these |
+| `false_alarms` | **Not final** |
 
-| Failed gate | Result | Why |
-|---|---|---|
-| ViSQOL must drop 0.1 for clipping | It drops 0.03 | The limit comes from six clips in section 8.1. On 32 clips of calibration speakers the same fault touches at most 0.3% of the samples, and the drop is 0.04. The clipping detector itself finds every case. With the default size of the self-test, the PLCMOS gate for clipping (0.05) fails too |
-| `onset_60ms` in recordings, 95% must be found | 37 of 39, 94.9% | The detector reports lost speech in both missed cases (78 and 31 ms), but places it at the soft speech before the loud part, 0.39 and 0.49 s before the mark. The self-test accepts 0.3 s |
+### Faults found, calibration speech, offline
 
-### Faults found
+Measured on 2026-12-26 on the speakers that the limits come from, so this says that the parts work and not how good they are. Six pieces of each of ten speakers. Ten speakers cannot prove 95%, whatever the result, so every gate about a fault is red in this mode. The clipping rule was widened afterwards, which can only add cases that it finds.
 
-Fourteen pieces of speech for each of three codec settings offline; 13 recordings of official Mumble, each used in up to three parts. Parts of one recording are not independent, so the real uncertainty is larger than these counts suggest.
-
-| Fault | Offline | In recordings |
-|---|---|---|
-| One gap of 10 ms; five gaps; dropout of 2 s; output that dies | 42/42 each | 39/39, 38/38, 38/38, 39/39 |
-| 10 ms skipped | **41/42** | 39/39 |
-| 20 ms more delay; step of 20 ms; delay that stays after a stall | 42/42 each | 39/39, 39/39, 38/38 |
-| Drift of +200 and -200 ppm | 42/42 each | 39/39 each |
-| Silence in place of late callbacks | 42/42 | 39/39 |
-| Bad resampler; treble lost; clipping; 6 dB too quiet; noise at -50 dBFS | 42/42 each | 39/39 each |
-| First 60 ms of speech lost | 42/42 | **37/39** |
-| Five swaps of two packets | 42/42 (180 of 210 swaps) | 38/38 (189 of 190) |
-| Concealment that restarts, five places | 42/42 (198 of 210 places) | 38/38 (189 of 190) |
-| Missing talker; packets buffered by count (both mixed) | 42/42 each | 8/8 each |
-| Must stay quiet: untouched audio | 0/84 alarms | 1/47 alarms |
-| Must stay quiet: delay that recovers after a stall; concealment procedure without loss | 0/42 each | 0/38 each |
-| For information: one single swap | 37/42 | 39/39 |
-| For information: correct concealment that is flagged | 24/42 | 11/38 |
+| Fault | 40 kb/s, 10 ms | 72 kb/s, 10 ms | 40 kb/s, 20 ms |
+|---|---|---|---|
+| Gap of 10 ms; five gaps; dropout of 2 s; output that dies | 60/60 each | 60/60 each | 60/60 each |
+| 10 ms skipped; step of 20 ms; 20 ms more delay | 60/60 each | 60/60 each | 60/60 each |
+| Delay that stays after a stall | 58/58 | 58/58 | 58/58 |
+| Drift of +200 and -200 ppm | 60/60 each | 60/60 each | 60/60 each |
+| Bad resampler; treble lost; 6 dB too quiet; noise at -50 dBFS | 60/60 each | 60/60 each | 60/60 each |
+| Clipping of all speech, 2% of the samples | 60/60 | 60/60 | 60/60 |
+| First 60 ms of speech lost | 59/59 | 59/59 | 59/59 |
+| Five swaps of two packets | 60/60 | 60/60 | 60/60 |
+| Concealment that restarts; silence in place of late callbacks | 60/60 each | 60/60 each | 60/60 each |
+| Missing talker; packets buffered by count | 10/10 each | 10/10 each | 10/10 each |
+| Must stay quiet: four controls | 0 alarms | 0 alarms | 0 alarms |
+| For information: one single swap | 48/60 | 55/60 | 59/60 |
+| For information: correct concealment that is flagged | 38/60 | 22/60 | 34/60 |
 
 So one single swap of two packets is **not** detected reliably, and `mismatch` cannot tell correct concealment from a fault.
 
-### False alarms
+### Clipping
 
-10.4 hours of evaluation speech through Opus without loss, so every event is false.
+Only the detector decides about clipping. What it can see, in words of calibration speech with a ceiling on their highest peaks (measured, 530 words through each of the three codecs, nine ceilings each):
 
-| Detector | Events | Per hour | Upper 95% limit |
-|---|---|---|---|
-| Gap, discontinuity, delay jump, delay that stays, lost onset | 0 each | 0 | 0.29 |
-| Mismatch | 31 | 3.0 | 4.0 |
-| Clipping | 12 | 1.2 | 1.9 |
+| Samples cut in the word | 3 or fewer | 4-5 | 6-10 | 11-20 | 21 or more |
+|---|---|---|---|---|---|
+| Found | 0% | 18% | 77% | 98% | 100% |
 
-`mismatch` was calibrated for one false event per hour and gives three on new speakers.
+A ceiling 2 dB below the peak of the word is found in 100% (rounded), 1 dB in 98%, 0.5 dB in 85%. In a hiss each peak is only one or two samples wide, and there clipping can stay unseen.
+
+False alarms on calibration speech: none in 3.1 hours. Before the change the detector gave 1.2 per hour on other speech.
+
+The two alarms in the earlier calibration recordings of Mumble were real: Mumble amplifies the first word after a pause about four times and reaches full scale for three samples, in both variants at the same word. The input is at 24% of full scale there.
+
+The injected clipping used to cut 0.1% of the samples of this material, against 2.1% in the first trial. It now follows the level of the speech and cuts 2%. ViSQOL then drops by 0.47 to 0.74 and PLCMOS by 0.61 to 0.69, so the earlier failure of that gate came from the injector.
 
 ### Mumble against Mumble
 
-Valid runs of about one minute each. One of 21 runs was marked invalid, because another program used the PC, and was repeated.
+From 13 valid runs of about one minute each, made before `run.json` held hashes. **They have to be made again**, and `harness report` refuses the old ones.
 
-| Variant | Runs | Delay, median per run | Delay jumps | ViSQOL | PLCMOS |
-|---|---|---|---|---|---|
-| `tuned` | 10 (5 texts, twice) | 56.4 to 66.5 ms, sd 4.2 | 6 | 4.09 | 3.95 |
-| `default` | 3 | 116.4 to 116.5 ms, sd 0.02 | 0 | 3.93 | 4.11 |
+| Variant | Runs | Delay, median per run |
+|---|---|---|
+| `tuned` | 10 (5 texts, twice) | 56.4 to 66.5 ms, sd 4.2 |
+| `default` | 3 | 116.4 to 116.5 ms, sd 0.02 |
 
-Tuned Mumble has two states that lie 10 ms apart, between runs and within one. For the same speech in two runs the scores differ by 0.07 (sd of 45 pairs), with a mean difference of -0.003 for ViSQOL and -0.014 for PLCMOS. Ten runs are too few to freeze a delay limit; milestone 1 plans 20 or more per variant.
-
-### Duration
-
-| Command | Time |
-|---|---|
-| `harness selftest --offline` | 3.6 minutes with 8 processes |
-| `harness selftest` | About 11 minutes on a calm PC. This is an estimate: 4 recordings of 85 s, then 5.2 minutes measured with 8 processes. Tried twice while others used the PC; both times it refused the recordings and ended with exit code 2 |
-| The proof above: `harness selftest --recordings DIR --seeds 14` | 19 minutes with 8 processes on a busy PC |
-| `harness report DIR`, 13 recordings | 1.3 minutes |
-| `harness record` | about 85 s per run |
+Tuned Mumble has two states that lie 10 ms apart, between runs and within one. Ten runs are too few to freeze a delay limit; milestone 1 plans 20 or more per variant.
 
 ## What is not covered
 
@@ -152,7 +163,11 @@ Limits of what is covered:
 
 One container with the Mumble server, two official Mumble clients and PulseAudio with virtual devices. It uses no real sound device and has no network, only loopback: a client cannot contact anything outside and can reach no other server than its own. Containers are named `m0rig-*` and remove themselves.
 
-Runs are invalid when the machine is at fault: more than 50% processor load on the host, a wake-up more than 20 ms late, a wrong version or an incomplete recording. A bad result is never a reason to drop a run. Runs wait until the machine is below 40%.
+Runs are invalid when the machine or the rig is at fault: more than 50% processor load on the host, a wake-up more than 20 ms late, a wrong version, an incomplete recording, or a server, display, PulseAudio or proxy that stopped. A bad result is never a reason to drop a run. A client that crashes or never connects is a bad result: the run is valid, the recording is silent, and `client-error.txt` says why. Only when the machine was above 50% during the start can nobody tell, and then the run is invalid. Runs wait until the machine is below 40%.
+
+An existing recording is used again only if duration, network, proxy, image, settings and material are the same. The settings that each client really got are compared with the frozen ones.
+
+Recordings can run side by side for the self-test (`--parallel`). Do not do that to compare delay.
 
 The delay measured here is indicative. PulseAudio in a container is not Windows with WASAPI.
 
@@ -185,7 +200,7 @@ The files in `rig/settings/` define the reference clients and are frozen. A test
 
 | Variable | Meaning |
 |---|---|
-| `PROXY_CMD` | Started in the container before the clients |
+| `PROXY_CMD` | Started in the container before the clients. It must stay in the foreground: when it ends, the run is invalid |
 | `PROXY_READY_PORT` | Wait until this TCP port answers |
 | `CLIENT_A_PORT`, `CLIENT_B_PORT` | The port on 127.0.0.1 that the talker or the listener connects to. The server is on 64738 |
 | `AUDIO_START_CMD` | Run at the moment the audio starts, for example to start a loss trace |
@@ -195,7 +210,7 @@ uv run harness record --seeds 1 --repeats 1 --env CLIENT_B_PORT=5000 PROXY_READY
   "PROXY_CMD=python3 /rig/forward.py 5000 64738 30"
 ```
 
-`rig/forward.py` only adds a fixed delay. It exists to test the hook.
+Other variables are refused, so nothing can replace the frozen settings. `rig/forward.py` only adds a fixed delay. It exists to test the hook.
 
 ## Speech material
 
@@ -203,10 +218,25 @@ Nothing here is in the repository. `harness fetch` downloads it to `data/` and c
 
 | Set | Used | Licence, read at the source |
 |---|---|---|
-| [VCTK 0.92](https://datashare.ed.ac.uk/handle/10283/3443), microphone 2, 48 kHz | 34 of 110 speakers, 3480 files, 406 MB. Only these are fetched from the 11 GB archive | CC BY 4.0. Veaux, Yamagishi, MacDonald, University of Edinburgh |
+| [VCTK 0.92](https://datashare.ed.ac.uk/handle/10283/3443), microphone 2, 48 kHz | 98 of 110 speakers, and 4 more for the false alarms. 4760 files, 557 MB, and 7925 more for the false alarms, 939 MB. Only these are fetched from the 11 GB archive | CC BY 4.0. Veaux, Yamagishi, MacDonald, University of Edinburgh |
 | [PLC Challenge 2022](https://github.com/microsoft/PLC-Challenge) blind set references | 48 clips, 233 MB archive | The repository is MIT. Its paper calls the source a public domain podcast set (LibriVox). There is no separate statement for the audio |
 
-Speakers are split once: 10 for calibration, 24 for evaluation. No speaker is in both.
+Every speaker has one task:
+
+| Split | Speakers | For |
+|---|---|---|
+| `calibration` | 10 | Limits, and all development |
+| `evaluation` | 24 | Mumble against Mumble. Also part of `false_alarms` |
+| `false_alarms` | 28 | Ten hours in which no sentence repeats: all speech of the evaluation speakers and of 4 more |
+| `proof` | 64 | The self-test, and nothing else |
+
+## The final proof
+
+[config/proof.json](config/proof.json) declares it: the commands, the speech by hash, how the faults are placed, the limits by hash, and what counts as a pass. It was written before anybody saw a result of the proof speakers.
+
+The limits are not frozen yet, so `limits_sha256` is empty and the proof cannot be run.
+
+They can prove something only once. Until `used` is filled in, every command refuses them, except with `--final-proof`, and then speech and limits must have the declared hashes. After that they are a fixed regression set: a detector that is changed because of them needs new speakers for its proof. VCTK has 5 speakers left.
 
 ## Tests
 
