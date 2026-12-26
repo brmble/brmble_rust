@@ -204,18 +204,26 @@ L0, L1 and nearly all of L2 carry over unchanged, because they test the portable
 | ID | Profile | Definition | Origin |
 |---|---|---|---|
 | N0 | Perfect | No impairment | |
-| N1 | Good wired | 10 ms, jitter 1 ms, no loss | [proposal] |
-| N2 | Home Wi-Fi | 20 ms, jitter 8 ms, 0.5% loss, a 60 ms spike every 10 s | [proposal] |
-| N3 | Random loss | 2%, 5% and 10% | [proposal] |
-| N4 | Burst loss | Gilbert-Elliott, enter 2%, leave 30% | [proposal] |
+| N1 | Good wired | 10 ms, jitter 1 ms, no loss | [proposal, frozen in milestone 1] |
+| N2 | Home Wi-Fi | 20 ms, jitter 8 ms, 0.5% loss; every 10 s one slot with 60 ms on top of the 20 ms | [proposal, frozen in milestone 1] |
+| N3 | Random loss | 2%, 5% and 10% of the slots | [proposal, frozen in milestone 1] |
+| N4 | Burst loss | Gilbert-Elliott per slot, enter 2%, leave 30%; everything is lost in the bad state, nothing in the good state | [proposal, frozen in milestone 1] |
 | N5 | Real loss, short bursts | Teams traces, bursts up to 120 ms | [PLC Challenge](https://github.com/microsoft/PLC-Challenge) |
 | N6 | Real loss, long bursts | Same set, 120-320 ms | Same |
 | N7 | Mobile jitter | Six delay and error profiles, 7500 packets each, 0 to 5.9% loss | [3GPP TS 26.114](https://www.etsi.org/deliver/etsi_ts/126100_126199/126114/16.07.00_60/ts_126114v160700p.pdf), table 8.1, attached files |
-| N8 | Reorder and duplicate | 2% reordered by 1-3 packets, 1% duplicated | [proposal] |
+| N8 | Reorder and duplicate | 2% of the 20 ms slots held back by 20-80 ms, 1% duplicated | [proposal, frozen in milestone 1] |
 | N9 | Delay step | 20 to 80 to 20 ms | [proposal] |
 | N10 | No UDP | Blocked from the start; and blocked during a call, then restored on the same port | [proposal] |
 | N11 | Clock drift | ±50, ±100, ±200 ppm | [proposal] |
 | N12 | Network change | New source port during a call; and a 2 s outage followed by a new source address | [proposal], also for mobile |
+
+The files in `traces/` are the reference for N0-N4 and N8. They follow these rules [proposal, frozen in milestone 1]:
+
+- **Impairment follows time, not packets.** Time is cut into slots of 20 ms, counted from the start of the audio. Loss, jitter, holding back and duplication are drawn once per slot, and all packets sent in that slot share the result. A client with 10 ms packets loses two where a client with 20 ms packets loses one: the same speech.
+- **N4** has an average burst of 1 / 30% = 3.3 slots, so 67 ms, whatever the packet length.
+- **Jitter of x ms** is spread evenly from -x to +x around the delay.
+- **The path is a queue.** A late packet holds up the ones behind it, so jitter never changes the order. After the spike in N2 the delay falls by 1 ms per ms until it is normal again, and everything that was held up arrives together.
+- **N8** is the exception: a packet that is held back is overtaken. In the trace, 1 to 3 packets of 20 ms or 1 to 7 of 10 ms pass it.
 
 N10 and N12 are function tests for the rules in 01, section 3.4, items 6 and 7: voice continues through TCP, and UDP returns after at most one reconnect. Mumble is no reference there, because it does not fall back once UDP has worked in a connection (`ServerHandler.cpp:659`). [read]
 

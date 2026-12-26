@@ -50,8 +50,8 @@ pub fn generate(name: &str, seed: u64, duration_ms: u64) -> Option<Trace> {
             gilbert_elliott(seed, duration_ms, 0.02, 0.30),
         ),
         "N8" => (
-            "2% of the slots held back by 20 to 80 ms, so that 1 to 3 packets of 20 ms overtake \
-             them, and 1% duplicated.",
+            "2% of the slots held back by 20 to 80 ms, and 1% duplicated. 1 to 3 packets of 20 ms, \
+             or 1 to 7 of 10 ms, overtake a held one.",
             vec![Period {
                 reorder: 0.02,
                 reorder_min_ms: 20.0,

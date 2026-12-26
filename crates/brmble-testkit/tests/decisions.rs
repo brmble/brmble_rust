@@ -182,29 +182,53 @@ fn a_queue_never_changes_the_order_and_a_free_path_does() {
     assert!(overtaken(false) > 0);
 }
 
+/// For every held packet, how many later packets of the same client leave before it. The index is
+/// that number, the value how often it happens.
+fn overtaken(network: &Network, packet_us: i64, phase_us: i64) -> Vec<usize> {
+    let mut leaving: Vec<(i64, i64)> = stream(packet_us, phase_us, HOUR)
+        .map(|t| (t + network.decide(t).delay_us, t))
+        .collect();
+    leaving.sort_unstable();
+    let mut counts = vec![0; 12];
+    for (place, (_, sent)) in leaving.iter().enumerate() {
+        if network.decide(*sent).reordered {
+            // Nobody waits longer than 80 ms, so everything that passed left just before.
+            let just_before = &leaving[place.saturating_sub(40)..place];
+            counts[just_before.iter().filter(|(_, other)| other > sent).count()] += 1;
+        } else {
+            assert_eq!(network.decide(*sent).delay_us, 0);
+        }
+    }
+    counts
+}
+
 #[test]
-fn reordering_lets_one_to_three_packets_overtake() {
+fn held_packets_are_overtaken_for_the_same_time_by_both_clients() {
     let network = network("N8");
     let seen = Summary::of(&network);
     assert!((seen.reordered - 0.02).abs() < 0.0015, "{seen:?}");
     assert!((seen.duplicated - 0.01).abs() < 0.001, "{seen:?}");
-    let mut counts = [0; 5];
-    for t in stream(20_000, 5_000, HOUR) {
-        let decision = network.decide(t);
-        if decision.reordered {
-            counts[(decision.delay_us / 20_000) as usize] += 1;
-        } else {
-            assert_eq!(decision.delay_us, 0);
+    // `share[n]` of the held packets are overtaken by n others. Sometimes by
+    // none, because the next slot is held as well.
+    let expect = |packet_us, share: &[f64]| {
+        for phase in [0, 5_000, 9_999] {
+            let counts = overtaken(&network, packet_us, phase);
+            let total: usize = counts.iter().sum();
+            for (n, count) in counts.iter().enumerate() {
+                let expected = share.get(n).copied().unwrap_or(0.0);
+                let margin = if expected > 0.0 { 0.03 } else { 0.0 };
+                let seen = *count as f64 / total as f64;
+                assert!(
+                    (seen - expected).abs() <= margin,
+                    "{packet_us} us, {n}: {counts:?}"
+                );
+            }
         }
-    }
-    let total: i32 = counts.iter().sum();
-    for passed in 1..=3 {
-        assert!(
-            (counts[passed] as f64 / total as f64 - 0.333).abs() < 0.04,
-            "{counts:?}"
-        );
-    }
-    assert_eq!(counts[0], 0);
+    };
+    let (third, sixth, twelfth) = (1.0 / 3.0, 1.0 / 6.0, 1.0 / 12.0);
+    expect(20_000, &[0.007, third, third, third]);
+    let ten_ms = [0.007, twelfth, sixth, sixth, sixth, sixth, sixth, twelfth];
+    expect(10_000, &ten_ms);
 }
 
 #[test]
