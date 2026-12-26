@@ -395,6 +395,45 @@ fn every_deep_frame_is_paid_for() {
 }
 
 #[test]
+fn a_packet_in_between_makes_it_a_new_gap() {
+    let packets = packets(&speech(3.0), 1);
+    let mut rig = Rig::small();
+    for (sequence, opus) in &packets[..250] {
+        rig.insert(1, *sequence, false, opus);
+        rig.round();
+    }
+    let mut sources = Vec::new();
+    let mut render = |rig: &mut Rig, count: usize, budget: Budget| {
+        let now = Duration::from_millis(rig.round * 10 + 5);
+        let mut note = |event| {
+            if let Event::Frame { source, .. } = event {
+                sources.push(source);
+            }
+        };
+        let mut out = [0.0; FRAME];
+        rig.playout
+            .render_with(&mut out[..count], now, budget, &mut note);
+    };
+    // 250 comes when half of its concealment has played, and 251 is lost.
+    render(&mut rig, FRAME / 2, Budget::UNLIMITED);
+    rig.insert(1, 250, false, &packets[250].1);
+    let budget = Budget {
+        starts: 0,
+        frames: 5,
+    };
+    render(&mut rig, FRAME, budget);
+    assert_eq!(sources, [Source::Deep, Source::Packet, Source::Plain]);
+}
+
+#[test]
+fn with_enough_budget_every_gap_is_deep() {
+    let used = fast_talker(3000, |sequence| sequence % 2 == 1, |_| Budget::UNLIMITED);
+    for (round, (_, deep, all)) in used.iter().enumerate() {
+        assert_eq!(deep, all, "round {round}");
+    }
+}
+
+#[test]
 fn a_removed_talker_fades_out_and_can_come_back() {
     let packets = packets(&speech(1.0), 1);
     let mut rig = Rig::small();

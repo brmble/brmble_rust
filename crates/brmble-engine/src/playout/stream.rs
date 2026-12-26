@@ -492,13 +492,16 @@ impl Stream {
         }
         let needs = self.fifo.needs(count, self.speed);
         let (mut at, mut ahead) = (self.decode_at, self.fifo.ahead());
+        // Only until other audio comes in between.
+        let mut deep = self.next_deep();
         while ahead < needs {
             if self.is_over(at) {
                 return None;
             }
             let Some(packet) = self.store.covering(at) else {
-                return self.copy_of(at).is_none().then(|| self.next_deep());
+                return self.copy_of(at).is_none().then_some(deep);
             };
+            deep = Deep::Start;
             ahead += (packet.end() - at) as usize;
             at = packet.end();
         }
@@ -519,7 +522,8 @@ impl Stream {
         if !self.may_be_deep {
             return false;
         }
-        let paid = self.reserved.take().is_some() || round.budget.pay(self.next_deep());
+        let deep = self.next_deep();
+        let paid = self.reserved.take() == Some(deep) || round.budget.pay(deep);
         round.refused |= !paid;
         paid
     }
