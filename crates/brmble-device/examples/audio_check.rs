@@ -172,8 +172,9 @@ fn listen(mut reader: CaptureReader, backend: &dyn Backend, stop: &AtomicBool) -
     let mut delays = Vec::with_capacity(1 << 20);
     while !stop.load(Ordering::Relaxed) {
         reader.wait(Duration::from_millis(100));
-        let now = backend.now();
         reader.read(|piece| {
+            // For each piece, because the first ones take time that the later ones wait for.
+            let now = backend.now();
             if delays.len() < delays.capacity() {
                 delays.push(in_ms(now.saturating_sub(piece.time)));
             }
