@@ -209,12 +209,8 @@ fn playback_uses_no_memory() {
                 half.write(&mut bytes[..frames * 4], queued, Some(playing), now);
                 position += frames as u64;
                 assert!(writer.is_awake());
-                let _ = (
-                    writer.clock(),
-                    writer.info(),
-                    writer.heard_at(),
-                    writer.level(),
-                );
+                let _ = writer.heard_at();
+                let _ = (writer.clock(), writer.info(), writer.level());
             }
         });
         assert!(samples > 0);
