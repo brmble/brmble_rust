@@ -351,21 +351,32 @@ fn live_packets_get_the_decision_for_their_time() {
         assert_eq!(direction, "up");
         let time_us = (time.parse::<f64>().unwrap() * 1000.0).round() as i64;
         let expected = rough.decide(time_us);
-        assert_eq!(fate == "lost", expected.lost, "{line}");
+        let (expected_fate, expected_copies) = match (expected.lost, expected.duplicated) {
+            (true, _) => ("lost", 0),
+            (false, true) => ("sent", 2),
+            (false, false) => ("sent", 1),
+        };
+        assert_eq!(fate, expected_fate, "{line}");
+        assert_eq!(sent.parse(), Ok(expected_copies), "{line}");
         assert_eq!(reordered == "1", expected.reordered, "{line}");
         assert_eq!(
             (delay.parse::<f64>().unwrap() * 1000.0).round() as i64,
             expected.delay_us
         );
-        if !expected.lost {
-            assert_eq!(sent == "2", expected.duplicated, "{line}");
-        }
-        copies += sent.parse::<usize>().unwrap();
+        copies += expected_copies;
         let slots = lost.entry((client.to_string(), expected.lost)).or_default();
         slots.insert(time_us / 20_000);
     }
     assert_eq!(csv.lines().count(), 1 + 350);
     assert_eq!(copies, arrived);
+    for client in stats["clients"].as_array().unwrap() {
+        let up = &client["up"];
+        assert_eq!(
+            (&up["dropped"], &up["missing_copies"]),
+            (&0.into(), &0.into()),
+            "{up}"
+        );
+    }
     // A sleep that takes too long can put a packet in the next slot, so compare the slots that
     // both clients used.
     let slots = |id: &str, was_lost| lost[&(id.to_string(), was_lost)].clone();
