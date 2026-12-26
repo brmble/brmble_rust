@@ -11,3 +11,26 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+brmble-proto.workspace = true
+p12-keystore = "0.4.4"
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring"] }
+ring = "0.17.14"
+rtrb = "0.4.1"
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+time = "0.3"
+tokio = { version = "1.52", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+zeroize = "1.9"
+
+# Only for src/windows.rs.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_QoS",
+    "Win32_Networking_WinSock",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+brmble-testkit.workspace = true

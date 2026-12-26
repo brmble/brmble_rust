@@ -1,0 +1,329 @@
+use std::collections::BTreeMap;
+use std::fmt;
+use std::future::Future;
+use std::io;
+use std::pin::pin;
+use std::sync::Arc;
+use std::sync::mpsc::{Sender, channel, sync_channel};
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::{self, JoinHandle, Thread};
+use std::time::{Duration, Instant};
+
+use brmble_proto::control::messages::permission_denied::DenyType;
+use brmble_proto::{
+    Channel, Config, Credentials, Fingerprint, JoinError, OfflineReason, Route, Statistics, Time,
+    TransmitMode, User, VoiceBlocked, VoiceSettings,
+};
+use tokio::sync::mpsc;
+
+use crate::gate::Gate;
+use crate::network::{Command, EVENTS, Network};
+use crate::voice::{VoiceReceiver, VoiceSender, incoming_queue, outgoing_queue};
+use crate::{Clock, ConnectionError, Identity};
+
+/// Where a server is. TCP and UDP use the same port.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ServerAddress {
+    /// Name or IP address.
+    pub host: String,
+    pub port: u16,
+}
+
+impl fmt::Display for ServerAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.host.contains(':') {
+            write!(f, "[{}]:{}", self.host, self.port)
+        } else {
+            write!(f, "{}:{}", self.host, self.port)
+        }
+    }
+}
+
+/// What a [`Client`] starts with.
+#[derive(Debug, Clone)]
+pub struct ClientConfig {
+    pub server: ServerAddress,
+    pub identity: Identity,
+    pub credentials: Credentials,
+    /// Certificate of the server, from [`Event::CertificatePinned`] at an earlier time. `None` only
+    /// for a server the user never connected to: whoever answers then is trusted.
+    pub certificate: Option<Fingerprint>,
+    /// Name and version of the program, shown to administrators.
+    pub release: String,
+    pub voice: VoiceSettings,
+}
+
+/// What happened. Times are on the [`Clock`] of the client.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// A connection attempt starts, by the user or by itself.
+    Connecting,
+    /// First connection to this server. Store the certificate for [`ClientConfig::certificate`].
+    CertificatePinned(Fingerprint),
+    /// Logged in. Every user and channel had an event before this one.
+    Online {
+        session: u32,
+    },
+    /// The connection is gone, with all users and channels.
+    Offline {
+        reason: OfflineReason,
+        /// What went wrong, if the reason is [`OfflineReason::ConnectionLost`].
+        error: Option<ConnectionError>,
+        /// When the client tries again by itself. Without it, only [`Client::connect`] does.
+        retry_at: Option<Time>,
+    },
+    /// Why our voice does not leave at this moment. `None` means that it does. Comes with every
+    /// change; at the start it is [`VoiceBlocked::Offline`].
+    VoiceBlocked(Option<VoiceBlocked>),
+    /// How voice travels now.
+    Route(Route),
+    /// The server allows this many bits per second. Choose the encoder settings with
+    /// [`AudioFormat::within`](crate::AudioFormat::within).
+    BandwidthLimit(u32),
+    /// A user is new or changed.
+    User {
+        session: u32,
+        user: User,
+    },
+    UserLeft(u32),
+    /// A channel is new or changed.
+    Channel {
+        id: u32,
+        channel: Channel,
+    },
+    ChannelRemoved(u32),
+    /// The user is not in the wanted channel. If this was the return after a reconnect, voice stays
+    /// blocked until [`Client::join_channel`] succeeds, so nobody hears what was meant for others.
+    JoinFailed {
+        channel: u32,
+        error: JoinError,
+    },
+    /// The server refused something. Nothing changed.
+    PermissionDenied {
+        kind: DenyType,
+        /// Bits as in Mumble's `ChanACL::Perm`.
+        permission: Option<u32>,
+        channel: Option<u32>,
+        /// Untrusted text.
+        reason: Option<String>,
+    },
+}
+
+/// The state of a client at one moment.
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    /// Our own session id while online.
+    pub own_session: Option<u32>,
+    pub users: BTreeMap<u32, User>,
+    pub channels: BTreeMap<u32, Channel>,
+    pub voice: VoiceSettings,
+    pub voice_blocked: Option<VoiceBlocked>,
+    /// The pinned certificate of the server.
+    pub certificate: Option<Fingerprint>,
+    pub statistics: Statistics,
+    /// Received packets that were lost because the playout thread was over half a second behind.
+    pub voice_overflow: u64,
+    /// Packets of ours that were dropped because the tunnel was over a second behind.
+    pub voice_late: u64,
+}
+
+/// A client of one server for one user.
+///
+/// It runs on threads of its own, and all calls return at once. Dropping it ends the connection.
+pub struct Client {
+    /// `None` only while dropping.
+    commands: Option<Sender<Command>>,
+    network: Option<JoinHandle<()>>,
+    thread: Thread,
+    clock: Clock,
+    gate: Arc<Gate>,
+}
+
+/// A started client and its queues, each for one thread.
+pub struct Started {
+    pub client: Client,
+    pub events: Events,
+    /// For the encoder thread.
+    pub voice_sender: VoiceSender,
+    /// For the playout thread.
+    pub voice_receiver: VoiceReceiver,
+}
+
+impl Client {
+    /// Starts the threads. Nothing is connected before [`connect`](Self::connect).
+    pub fn start(config: ClientConfig) -> io::Result<Started> {
+        let clock = Clock::start();
+        let gate = Arc::new(Gate::default());
+        let (commands, received_commands) = channel();
+        let (outgoing, to_network) = outgoing_queue();
+        let (from_network, voice_receiver) = incoming_queue();
+        let (event_sender, events) = mpsc::channel(EVENTS);
+        let network = Network {
+            server: config.server,
+            identity: config.identity,
+            clock,
+            gate: gate.clone(),
+            commands: received_commands,
+            outgoing: to_network,
+            incoming: from_network,
+            events: event_sender,
+            runtime: tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .thread_name("brmble-tls")
+                .enable_all()
+                .build()?,
+        };
+        let session = Config {
+            credentials: config.credentials,
+            certificate: config.certificate,
+            release: config.release,
+            voice: config.voice,
+        };
+        let network = thread::Builder::new()
+            .name("brmble-net".into())
+            .spawn(move || network.run(session))?;
+        let thread = network.thread().clone();
+        Ok(Started {
+            client: Self {
+                commands: Some(commands),
+                network: Some(network),
+                thread: thread.clone(),
+                clock,
+                gate: gate.clone(),
+            },
+            events: Events(events),
+            voice_sender: VoiceSender::new(outgoing, thread, gate),
+            voice_receiver,
+        })
+    }
+
+    /// Connects now. While waiting to reconnect this skips the wait; with a connection it does
+    /// nothing.
+    pub fn connect(&self) {
+        self.command(Command::Connect);
+    }
+
+    /// Ends the connection and any plan to reconnect. Voice that the encoder sent before still goes
+    /// out over UDP; in the tunnel it can get lost.
+    pub fn disconnect(&self) {
+        self.command(Command::Disconnect);
+    }
+
+    /// For the next connection.
+    pub fn set_credentials(&self, credentials: Credentials) {
+        self.command(Command::SetCredentials(credentials));
+    }
+
+    /// Accepts another certificate of the server from now on. Only call this when the user chose to,
+    /// after [`OfflineReason::CertificateChanged`].
+    pub fn trust_certificate(&self, certificate: Fingerprint) {
+        self.command(Command::TrustCertificate(certificate));
+    }
+
+    /// Stops our voice, or lets it go on.
+    ///
+    /// Once this returns, no packet leaves that had not left yet. A packet that still waited is lost,
+    /// also the one with `last = true`; to the others the utterance then ends as if the network lost
+    /// its end. For a clean end, send the last packet a few milliseconds before this call.
+    pub fn set_self_mute(&self, mute: bool) {
+        self.gate.start_period();
+        self.command(Command::SetSelfMute(mute));
+    }
+
+    /// Stops voice in both directions, or lets it go on. For our own voice it works like
+    /// [`set_self_mute`](Self::set_self_mute). Voice of others that already waits in the
+    /// [`VoiceReceiver`] still comes out.
+    pub fn set_self_deaf(&self, deaf: bool) {
+        self.gate.start_period();
+        self.command(Command::SetSelfDeaf(deaf));
+    }
+
+    pub fn set_transmit_mode(&self, mode: TransmitMode) {
+        self.command(Command::SetTransmitMode(mode));
+    }
+
+    /// Follows the push-to-talk key. Call it in every state, also while offline. After the key went
+    /// up, the encoder sends one more packet with `last = true`. Unlike with
+    /// [`set_self_mute`](Self::set_self_mute), what the encoder sent before still leaves.
+    pub fn set_push_to_talk(&self, down: bool) {
+        self.command(Command::SetPushToTalk(down));
+    }
+
+    /// Goes to a channel, now or after the next connection.
+    pub fn join_channel(&self, channel: u32) {
+        self.command(Command::JoinChannel(channel));
+    }
+
+    /// Asks the network thread for the current state. It answers in between two packets.
+    pub fn snapshot(&self) -> Snapshot {
+        let (sender, answer) = sync_channel(1);
+        self.command(Command::Snapshot(sender));
+        answer.recv().expect("the network thread runs until drop")
+    }
+
+    pub fn clock(&self) -> Clock {
+        self.clock
+    }
+
+    fn command(&self, command: Command) {
+        if let Some(commands) = &self.commands {
+            let _ = commands.send(command);
+            self.thread.unpark();
+        }
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.commands = None;
+        self.thread.unpark();
+        if let Some(network) = self.network.take() {
+            let _ = network.join();
+        }
+    }
+}
+
+/// The events of a client, in order.
+///
+/// Keep reading them. After about 12,000 unread events the client stops reading from the server,
+/// which ends the connection after a while.
+///
+/// Do not call [`Client::snapshot`] from a waker, nor the calls that mute: they wait for the thread
+/// that may be running the waker.
+pub struct Events(mpsc::Receiver<Event>);
+
+impl Events {
+    /// Waits for the next event. Works on any async executor. `None` means that the client was
+    /// dropped.
+    pub async fn recv(&mut self) -> Option<Event> {
+        self.0.recv().await
+    }
+
+    pub fn try_recv(&mut self) -> Option<Event> {
+        self.0.try_recv().ok()
+    }
+
+    /// Blocks this thread until the next event. `None` if none came in time.
+    pub fn recv_timeout(&mut self, timeout: Duration) -> Option<Event> {
+        struct Unpark(Thread);
+        impl Wake for Unpark {
+            fn wake(self: Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+
+        let deadline = Instant::now() + timeout;
+        let waker = Waker::from(Arc::new(Unpark(thread::current())));
+        let mut next = pin!(self.recv());
+        loop {
+            if let Poll::Ready(event) = next.as_mut().poll(&mut Context::from_waker(&waker)) {
+                return event;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            thread::park_timeout(left);
+        }
+    }
+}
