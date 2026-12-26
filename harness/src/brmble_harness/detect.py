@@ -291,24 +291,50 @@ def mismatches(a, limits):
 # --- clipping, start of speech --------------------------------------------------------------------------
 
 
-def clipping(a, min_run=3):
-    """Runs of 3 or more equal samples at a local maximum, whatever the level they are clipped at.
+def _flat_tops(x, min_run):
+    """[(start, end, height)] of runs of equal 16-bit samples at a local maximum that were cut off.
 
-    Speech holds such a run by chance about once a minute. A limiter leaves many at one and the same value,
-    so a run counts if it sits at full scale, or if another run within a second has the same height.
+    The top of a slow wave also stays within one 16-bit step for a while. A parabola that rounds to n equal
+    samples falls by at most ((n + 6) / n)^2 steps three samples further on, so that is no clipping: at most
+    about one step can be missing there. At full scale every run counts.
     """
-    y = np.round(a.deg * 32768)
+    y = np.round(x * 32768)
     size = np.abs(y)
     at_top = size >= maximum_filter1d(size, 20 * MS)
     equal = np.concatenate([[False], y[1:] == y[:-1]])
-    # The first sample of a run has no equal one before it, hence s - 1.
-    found = [
-        (s - 1, e, size[s]) for s, e in runs(equal & at_top) if e - s + 1 >= min_run and size[s] > 328
-    ]  # above -40 dBFS
+    out = []
+    for s, e in runs(equal & at_top):
+        s -= 1  # the first sample of a run has no equal one before it
+        n, height = e - s, size[s]
+        if n < min_run or height <= 328:  # -40 dBFS
+            continue
+        falls = height - min(size[max(0, s - 3)], size[min(len(size) - 1, e + 2)])
+        if height >= FULL_SCALE or falls > ((n + 6) / n) ** 2 + 1:
+            out.append((s, e, height))
+    return out
+
+
+FULL_SCALE = 32766
+# Chance made 46 flat tops in 1.2 hours of good calibration speech: 41 of 3 samples, 5 of 4 and none longer.
+LONG_RUN = 5
+
+
+def clipping(a, min_run=3):
+    """Runs of 3 or more equal samples at a local maximum that the input does not have.
+
+    Speech holds a run of 3 or 4 by chance about once in two minutes. So a run counts if it is longer, if it
+    sits at full scale, or if another run within a second has the same height, as a ceiling makes them.
+    """
+    found, given = _flat_tops(a.deg, min_run), _flat_tops(a.near, min_run)
+    starts = np.array([s for s, _, _ in given])
     out = []
     for i, (s, e, h) in enumerate(found):
         twins = [q for q in found[max(0, i - 50) : i + 51] if q[0] != s and abs(q[0] - s) < SR and abs(q[2] - h) <= 1]
-        if (h >= 32766 or twins) and not _ignored(a, s / SR):
+        if not (h >= FULL_SCALE or e - s >= LONG_RUN or twins) or _ignored(a, s / SR):
+            continue
+        # Speech can be clipped at the source. Only a run that is longer than that of the input was added.
+        near = given[slice(*np.searchsorted(starts, [s - 2 * MS, e + 2 * MS]))] if given else []
+        if not any(q - p >= e - s - 1 for p, q, _ in near):
             out.append({"kind": "clip", "at_s": round(float(s / SR), 4), "samples": int(e - s)})
     return out
 

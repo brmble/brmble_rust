@@ -117,6 +117,52 @@ def test_clipping_at_any_level(clean, scale):
     assert len(detect.clipping(detect.prepare(x, z))) > 20
 
 
+def clip_events(x, y):
+    return detect.clipping(detect.prepare(x, opus.to_float(opus.to_int16(y))))
+
+
+def test_top_of_a_slow_wave_is_not_clipping(clean):
+    """A swing of 45 Hz stays within one 16-bit step at its top for many samples. Nothing was cut off."""
+    x, y, _ = clean
+    wave = np.sin(2 * np.pi * 45 * np.arange(len(x)) / SR)
+    for level in np.linspace(0.012, 0.02, 9):
+        assert clip_events(x + level * wave, y + level * wave) == [], level
+
+
+def test_clipping_that_was_in_the_input_is_not_added(clean):
+    """Only what the output adds counts. A lower ceiling than that of the input is added again."""
+    x, _, clips = clean
+    x = x.copy()
+    s, e = (int(t * SR) for t in clips[0])
+    top = 0.6 * np.abs(x[s:e]).max()
+    x[s:e] = opus.to_float(opus.to_int16(np.clip(x[s:e], -top, top)))
+    assert clip_events(x, x) == []
+    assert clip_events(x, 0.5 * x) == []
+    y = x.copy()
+    y[s:e] = np.clip(y[s:e], -0.7 * top, 0.7 * top)
+    assert len(clip_events(x, y)) > 20
+
+
+def test_clipping_of_one_word(clean):
+    """A ceiling 1 dB below the peak of a single word touches only a few samples."""
+    x, y, clips = clean
+    k = loud_place(y, clips)
+    word = slice(k - 100 * 48, k + 100 * 48)
+    # A vowel of 120 Hz. The noise that stands for speech elsewhere has far sharper peaks than a voice.
+    t = np.arange(200 * 48) / SR
+    vowel = sum(np.sin(2 * np.pi * 120 * n * t + n * n) / n for n in range(1, 12)) * np.hanning(len(t))
+    x, y = x.copy(), y.copy()
+    x[word] += 0.1 * vowel
+    y[word] += 0.1 * vowel
+    assert clip_events(x, y) == []
+    top = np.abs(y[word]).max() * 10 ** (-1 / 20)
+    z = y.copy()
+    z[word] = np.clip(z[word], -top, top)
+    assert 3 <= np.count_nonzero(z != y) < 100
+    found = clip_events(x, z)
+    assert found and all(abs(e["at_s"] - k / SR) < 0.11 for e in found)
+
+
 @pytest.mark.parametrize("gain", [-6, 3])
 def test_gain(clean, gain):
     x, y, _ = clean

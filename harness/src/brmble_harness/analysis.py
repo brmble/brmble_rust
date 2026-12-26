@@ -53,7 +53,7 @@ def measures(a, lim):
         "speech_ms": int(np.count_nonzero(speech)),
         "gap_ms": sum(e["ms"] for e in events if e["kind"] == "gap"),
         "clip_runs": len(clips),
-        "clip_first": clips[:20],
+        "clip_all": clips,
         **detect.levels(a),
         "events": events,
     }

@@ -156,10 +156,43 @@ def treble_lost(case, avoid=()):
     return oaconvolve(case.deg, taps, "same"), []
 
 
+CLIP_ABOVE_DB = 8
+
+
 def clipping(case, avoid=()):
-    y = case.deg
-    peak = np.abs(y).max()
-    return (np.clip(y * 4, -1, 1) / 4 if peak > 0.25 else np.clip(y, -0.3 * peak, 0.3 * peak)), []
+    """All speech against a ceiling 8 dB above its active level.
+
+    That cuts about 2% of the samples of this material, as much as the first trial did (document 03, section
+    8.1: median 2.1%). Its fixed ceiling of 0.25 would cut 0.1% here, because this speech is not as loud.
+    """
+    y = case.deg.copy()
+    for s, e in case.clips:
+        part = slice(int(s * SR), int(e * SR))
+        top = 10 ** ((active_level(case.voice[part])[0] + CLIP_ABOVE_DB) / 20)
+        y[part] = np.clip(y[part], -top, top)
+    return y, []
+
+
+def _clip_word(case, down_db, avoid):
+    """Only the peaks of 200 ms around a loud moment hit a ceiling, `down_db` below the highest of them."""
+    k = case.pick(1, 20, below_db=10, avoid=avoid)[0]
+    y, word = case.deg.copy(), slice(k - 100 * MS, k + 100 * MS)
+    top = np.abs(y[word]).max() * 10 ** (-down_db / 20)
+    y[word] = np.clip(y[word], -top, top)
+    cut = np.flatnonzero(y != case.deg)
+    return y, [_mark(cut[0], end_s=round(cut[-1] / SR, 4), samples=len(cut), top_dbfs=round(20 * np.log10(top), 1))]
+
+
+def clipping_word_2db(case, avoid=()):
+    return _clip_word(case, 2, avoid)
+
+
+def clipping_word_1db(case, avoid=()):
+    return _clip_word(case, 1, avoid)
+
+
+def clipping_word_half_db(case, avoid=()):
+    return _clip_word(case, 0.5, avoid)
 
 
 def quiet_6db(case, avoid=()):
@@ -198,16 +231,29 @@ def swapped_packets_x5(case, avoid=()):
 
 
 def onset_60ms(case, avoid=()):
-    """The first 60 ms of a clip are not transmitted."""
+    """The first 60 ms of speech after a pause are not transmitted.
+
+    Speech starts where the output rises above 30 dB below its active level, after at least 200 ms below that.
+    A start counts when at least 40 of the 60 ms are within 20 dB of the active level: speech, not a lip smack.
+    """
+    size, start = 5 * MS, []
+    level = db(frame_power(case.voice, size, MS)) - case.voice_dbfs
+    for k in np.flatnonzero((level[200:-60] > -30) & (level[199:-61] <= -30)) + 200:
+        at = k + size // MS - 1  # the last millisecond of the frame made it louder
+        t = at / 1000
+        if (
+            (level[k - 200 : k] <= -30).all()
+            and np.count_nonzero(level[at : at + 60] > -20) >= 40
+            and any(s - 0.05 <= t <= e - 0.3 for s, e in case.clips)
+            and all(abs(t - a) > 1 for a in avoid)
+        ):
+            start.append(at * MS)
+    if not start:
+        raise ValueError("no clean start of speech in this case")
+    k = int(case.rng.choice(start))
     y = case.deg.copy()
-    s, e = case.clips[int(case.rng.integers(len(case.clips)))]
-    part = case.voice[int(s * SR) : int(e * SR)]
-    loud = db(frame_power(part, 10 * MS, MS)) > active_level(part)[0] - 20
-    # Speech, not a lip smack: the 60 ms that get lost must be mostly loud.
-    steady = np.convolve(loud, np.ones(60), "valid") >= 40
-    k = int(s * SR) + int(np.argmax(loud[: len(steady)] & steady)) * MS
-    y[int((s - 0.05) * SR) : k + 60 * MS] = 0
-    return y, [_mark(k, ms=60)]
+    y[k : k + 60 * MS] = 0
+    return y, [_mark(k, end_s=round(k / SR + 0.06, 4), ms=60, level_db=case.level_at(k, 60))]
 
 
 def _stall(case, back_after_s, avoid):
@@ -319,7 +365,8 @@ FAULTS = {
     for f in (
         none, gap_10ms, gap_10ms_x5, dropout_2s, dead_output, skip_10ms, delay_20ms, step_20ms,
         drift_plus_200ppm, drift_minus_200ppm,
-        bad_resampler, treble_lost, clipping, quiet_6db, noise_minus_50dbfs, swapped_packets_once,
+        bad_resampler, treble_lost, quiet_6db,
+        clipping, clipping_word_2db, clipping_word_1db, clipping_word_half_db, noise_minus_50dbfs, swapped_packets_once,
         swapped_packets_x5, onset_60ms,
         stall_delay_stays, stall_delay_recovers, callback_silence, plc_restarts, plc_correct, plc_procedure_only,
     )

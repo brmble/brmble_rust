@@ -16,7 +16,8 @@ from .signals import SR
 CONTROLS = {"none", "stall_delay_recovers", "plc_procedure_only"}
 # Reported only. Whether correct concealment is audible depends on the speech, so there is no right answer.
 # One swap in voiced speech can leave the wave as it was, when the pitch period fits into the packet.
-INFORMATION = {"plc_correct", "swapped_packets_once"}
+# The two weakest clippings of one word lie around the limit of what the detector can see. They show where it is.
+INFORMATION = {"plc_correct", "swapped_packets_once", "clipping_word_1db", "clipping_word_half_db"}
 TALKER_FAULTS = ("talker_missing", "packets_buffered_by_count")
 OFFLINE = {"codec-40k-10ms": (40000, 10), "codec-72k-10ms": (72000, 10), "codec-40k-20ms": (40000, 20)}
 
@@ -140,6 +141,10 @@ def judge(name, marks, m, kind):
         jumps = [e for e in m["events"] if e["kind"] == "delay_jump" and abs(e["ms"] - ms) <= 2.5]
         hits = [e for e in jumps if e["between_s"][0] - 0.25 <= at <= e["between_s"][1] + 0.25]
         return bool(hits), hits
+    if name.startswith("clipping_word"):
+        s, e = marks[0]["at_s"], marks[0]["end_s"]
+        hits = [c for c in m["clip_all"] if s - 0.001 <= c["at_s"] <= e + 0.001]
+        return bool(hits), hits[:3]
     if name.startswith("swapped_packets"):
         hits = [
             bool(_near(m, ("mismatch", "discontinuity"), k["at_s"], 0.02, 0.02 + 2 * k["ms"] / 1000)) for k in marks
