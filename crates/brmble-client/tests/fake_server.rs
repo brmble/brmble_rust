@@ -174,7 +174,9 @@ fn item_06_voice_gets_back_to_udp_when_tcp_was_late() {
     assert_eq!(first, Route::Tunnel, "otherwise this proves nothing");
 
     let talker = ben.talk();
+    let start = Instant::now();
     anna.hears_over_udp("ben");
+    assert!(start.elapsed() < secs(3), "took {:?}", start.elapsed());
     ben.stop(talker);
 }
 
