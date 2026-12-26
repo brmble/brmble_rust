@@ -112,6 +112,7 @@ struct Device {
     room: Room,
     /// The next wake-up of the audio thread is late by this much more.
     late: Duration,
+    timer_late: Duration,
     opened: u64,
     played: Vec<Played>,
 }
@@ -218,6 +219,7 @@ impl Fake {
             opening: None,
             room: |_| 0.0,
             late: Duration::ZERO,
+            timer_late: Duration::ZERO,
             opened: 0,
             played: Vec::new(),
         });
@@ -305,6 +307,13 @@ impl Fake {
         let mut inner = self.inner();
         let index = inner.index(device);
         inner.devices[index].late = duration;
+    }
+
+    /// The next timer that an audio thread of this device waits for ends this much later, once.
+    pub fn delay_timer(&self, device: &DeviceId, duration: Duration) {
+        let mut inner = self.inner();
+        let index = inner.index(device);
+        inner.devices[index].timer_late = duration;
     }
 
     /// The computer sleeps. The clock goes on, the devices do not. Afterwards streams end with
@@ -470,7 +479,13 @@ impl Inner {
             let (wobble, jitter) = (device.spec.wobble, device.spec.jitter);
             let wobble = wobble.mul_f64(self.random());
             let late = jitter.mul_f64(self.random());
+            let held = self.streams[index].held;
             self.streams[index].run(now, rounds, room, wobble, late);
+            // A new timer.
+            let stream = &mut self.streams[index];
+            if let (None, Some(ends)) = (held, &mut stream.held) {
+                *ends += std::mem::take(&mut self.devices[stream.device].timer_late);
+            }
         }
     }
 

@@ -305,9 +305,9 @@ pub struct PlaybackOut {
     call: Option<Call>,
     /// For the round that is being written, see [`Round`].
     missing: usize,
-    /// The last round, and how many there were since this thread missed one.
+    /// The last round, and how many there were since this thread was much too late.
     last: Option<Time>,
-    since_missed: u32,
+    since_late: u32,
     /// Whether the last silence was because the playout thread was late, and not this one.
     by_engine: bool,
     filled: Arc<Filled>,
@@ -323,8 +323,8 @@ pub struct PlaybackOut {
     /// later for the present round.
     may_hold: bool,
     left: Duration,
-    /// The round that it will be told about then.
-    held: Option<Round>,
+    /// The round that it will be told about then, and when that should be.
+    held: Option<(Round, Time)>,
     /// When it was called last.
     called: Option<Time>,
     /// Frames written to the device since the start, and those of them that came from the ring.
@@ -367,8 +367,17 @@ impl PlaybackOut {
 
     /// Calls the playout thread now, if it still waits for that.
     pub fn release(&mut self, now: Time) {
-        if let Some(round) = self.held.take() {
+        if let Some((round, asked)) = self.held.take() {
+            self.note_late(now.saturating_sub(asked), SLACK);
             self.pass_on(round, now);
+        }
+    }
+
+    /// This thread was `late` for something that leaves the time `room` for both threads. If that is
+    /// much of it, a silence that follows is not the fault of the playout thread.
+    fn note_late(&mut self, late: Duration, room: Duration) {
+        if late > room / 2 {
+            self.since_late = 0;
         }
     }
 
@@ -411,24 +420,24 @@ impl PlaybackOut {
 
     /// Finds out whether the device ran out of sound, and which thread was too late.
     fn look(&mut self, queued: usize, playing: Option<Playing>, now: Time) {
-        // When this thread is late, the playout thread is too, because this one calls it.
-        let period = frames_to_time(self.fill.period as u64, self.rate);
+        // When this thread is late, the playout thread is too, because this one calls it. This call
+        // should have come when the device had played what it took before.
         let last = self.last.replace(now).unwrap_or(now);
-        let late = now.saturating_sub(last).saturating_sub(period);
-        self.since_missed = if late > period / 2 {
-            0
-        } else {
-            self.since_missed.saturating_add(1)
-        };
+        let round = self.taken_by_device.round.max(self.rounds_taken[0]);
+        let round = frames_to_time(round as u64, self.rate);
+        let late = now.saturating_sub(last).saturating_sub(round);
+        self.since_late = self.since_late.saturating_add(1);
+        self.note_late(late, round);
+        if let Some((_, asked)) = &self.held {
+            // The timer has not even ended yet.
+            self.note_late(now.saturating_sub(*asked), SLACK);
+        }
         // Without a position, take what the device took from its buffer. That is less precise: a
         // late round without any silence can count too.
         let at = playing.unwrap_or(Playing {
             frame: self.written.saturating_sub(queued as u64),
             time: now,
         });
-        // This call should have come when the device had played what it took before.
-        let expected = frames_to_time(self.rounds_taken[0] as u64, self.rate);
-        let late = now.saturating_sub(last).saturating_sub(expected);
         let took = std::mem::take(&mut self.took);
         // If the buffer still holds exactly what went into it while it was empty, the device came
         // before that.
@@ -445,7 +454,7 @@ impl PlaybackOut {
             return;
         };
         if new {
-            self.by_engine = self.since_missed > Starvation::ROUNDS;
+            self.by_engine = self.since_late > Starvation::ROUNDS;
         }
         let counters = &self.counters;
         let (times, amount) = if self.by_engine {
@@ -536,7 +545,7 @@ impl PlaybackOut {
         if self.held.take().is_some() || self.left.is_zero() {
             self.pass_on(round, now);
         } else {
-            self.held = Some(round);
+            self.held = Some((round, now + self.left));
         }
     }
 }
@@ -611,7 +620,7 @@ pub(crate) fn connect(
         call: None,
         missing: 0,
         last: None,
-        since_missed: u32::MAX,
+        since_late: u32::MAX,
         by_engine: false,
         filled,
         standing: 0,

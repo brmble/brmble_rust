@@ -483,6 +483,38 @@ fn both_threads_share_the_time_of_one_round() {
     }
 }
 
+/// The one who was too late gets the blame, because each has another cure.
+#[test]
+fn a_late_timer_is_no_fault_of_the_engine() {
+    for (timer, engine, late, underruns) in [
+        // Micro seconds that each is late, and what is counted.
+        (0, 0, 0, 0),
+        (2_000, 1_000, 0, 0),
+        (4_500, 1_000, 1, 0),
+        (9_000, 1_000, 1, 0),
+        (0, 5_500, 0, 1),
+        (500, 5_500, 0, 1),
+    ] {
+        let fake = Fake::new(8);
+        let mut spec = Spec {
+            jitter: Duration::from_micros(100),
+            ..Spec::default()
+        };
+        spec.periods.shortest = 336;
+        let device = speaker(&fake, spec);
+        let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+        rig.run_for(ms(500));
+        fake.delay_timer(&device, Duration::from_micros(timer));
+        rig.engine_late = Duration::from_micros(engine);
+        rig.run_for(ms(100));
+        let stats = rig.stream.stats();
+        let faults = (stats.late, stats.underruns);
+        assert_eq!(faults, (late, underruns), "{timer} {engine}: {stats:?}");
+        let starved = rig.finish(&device).remove(0).starved;
+        assert_eq!(starved, stats.starved + stats.missed);
+    }
+}
+
 #[test]
 fn a_loudspeaker_at_another_rate_gets_the_same_sound() {
     for rate in [44_100, 96_000, 192_000, 16_000] {

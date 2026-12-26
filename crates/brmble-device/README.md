@@ -107,7 +107,8 @@ here that is at most one period plus one of the microphone. The test
 3. If the audio thread itself was too late three times within 10 s, the driver opens the device with twice the period,
    up to the default.
 
-Each fault is counted in `Stats`: `underruns` if the playout thread was too late, `late` if it was the audio thread.
+Each fault is counted in `Stats`: `underruns` if the playout thread was too late, `late` if it was the audio thread,
+also when that was because its timer ended late.
 `Stats::missed` and `Stats::starved` are the frames of silence that go with it.
 
 **The shortest silence that is counted.** The device takes a whole round, or what is there. So if its buffer is empty
