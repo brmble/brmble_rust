@@ -384,7 +384,7 @@ The same calls on N0: delay p50 / p95 in ms, and missing speech in %:
 
 **Where we are worse:**
 
-- **Reordered packets (N8).** We do not wait for them, so 2.1% is missing. Default Mumble misses 0.7% without voice activity and NetEq 0.5%, for 38 to 65 ms more delay than `brmble`. Tuned Mumble misses as much as we do without voice activity: 0.01 points less, which changes sign between calls.
+- **Reordered packets (N8).** We do not wait for them, so 2.1% is missing. Default Mumble misses 0.7% without voice activity and NetEq 0.5%, for 38 to 65 ms more delay than `brmble`. With voice activity default Mumble misses 2.8%, but 1.2 points of that are the last packets. Within the speech it still misses less than we do, here and on N2. [inferred: the share of the last packets taken off] Tuned Mumble misses as much as we do without voice activity: 0.01 points less, which changes sign between calls.
 - **Wi-Fi (N2) without voice activity.** Tuned Mumble misses 0.08 points less, in all five calls, at 13 ms more delay. Default Mumble misses 0.34 points less than `brmble-20` at 35 ms more.
 - **NetEq misses less on N2 and N8:** 0.7 and 1.6 points, at 36 to 49 ms more delay at the median. It also changes more: per minute it cuts out 0.1 to 0.3 s of speech there, and adds 0.1 to 0.4 s of concealment.
 - **PLCMOS against NetEq:** 0.06 to 0.08 lower on N1, N2 and N8. We are 0.15 higher on N3-10, and the intervals of the other three include zero.
