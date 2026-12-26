@@ -4,24 +4,38 @@
 //! recorded at a certain time. The slope of that over time, compared with the rate that the device
 //! claims, is how far its clock is off. Both devices are measured against the clock of the
 //! computer, so the difference between two results is the drift between those devices.
+//!
+//! The position is less exact than it looks. The USB driver of Windows counts what it sends in units
+//! of 1 ms, on the clock of the computer. Between two steps the position says nothing about the
+//! crystal of the device, however straight the line is, and that shows only in a step of 1 ms now
+//! and then (measured, see the README). So a result is never better than [`STEP`] over the time that
+//! was measured, and only time helps.
 
 use crate::Time;
 
-/// Seconds that become one point. Within it, the errors of single time stamps average out.
+/// Seconds that become one mean. Within it, the errors of single time stamps average out.
 const SPACING: f64 = 0.5;
-/// The last minute counts.
+/// Seconds after the start that do not count, because a device may still change its position then.
+const SETTLE: f64 = 3.0;
+/// When there are this many points, each two become one. So all of the time counts and the memory is
+/// fixed.
 const POINTS: usize = 120;
-/// Points before there is a result: 5 s.
-const ENOUGH: usize = 10;
-/// A jump by this many seconds between two points is no drift. Something stopped.
-const JUMP: f64 = 0.005;
+/// Means in one point, at most. From then on the oldest point goes: after 16 minutes, because the
+/// temperature changes a crystal.
+const MOST_MEANS: u32 = 16;
+/// Seconds of measuring before there is a result.
+const ENOUGH: f64 = 5.0;
+/// The position can be this many seconds off, for as long as it likes.
+const STEP: f64 = 0.001;
+/// A jump by this many seconds between two means is no drift. Something stopped.
+const JUMP: f64 = 0.002;
 
 /// How far a clock is off.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClockRate {
     /// Parts per million. Above 0 the device is faster than the clock of the computer.
     pub ppm: f64,
-    /// Standard error of that number.
+    /// Standard error of that number: large in the first minutes, and about 1 after 15 minutes.
     pub error: f64,
 }
 
@@ -40,12 +54,36 @@ impl ClockRate {
 pub(crate) struct ClockMeter {
     rate: f64,
     origin: Option<(u64, Time)>,
-    /// The point that is being filled: sums of time and deviation, and how many.
-    sum: (f64, f64),
-    count: u32,
+    /// The mean that is being made, of time and deviation, and the one before.
+    mean: Mean,
     slot: u64,
+    before: Option<f64>,
+    /// The point that is being made of means, and how many it takes.
+    point: Mean,
+    means: u32,
     points: [(f64, f64); POINTS],
     total: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Mean {
+    x: f64,
+    y: f64,
+    count: u32,
+}
+
+impl Mean {
+    fn add(&mut self, (x, y): (f64, f64)) {
+        self.x += x;
+        self.y += y;
+        self.count += 1;
+    }
+
+    /// The mean, if there is any, and begins a new one.
+    fn take(&mut self) -> Option<(f64, f64)> {
+        let Self { x, y, count } = std::mem::take(self);
+        (count > 0).then(|| (x / f64::from(count), y / f64::from(count)))
+    }
 }
 
 impl ClockMeter {
@@ -53,9 +91,11 @@ impl ClockMeter {
         Self {
             rate: f64::from(rate),
             origin: None,
-            sum: (0.0, 0.0),
-            count: 0,
+            mean: Mean::default(),
             slot: 0,
+            before: None,
+            point: Mean::default(),
+            means: 1,
             points: [(0.0, 0.0); POINTS],
             total: 0,
         }
@@ -63,9 +103,11 @@ impl ClockMeter {
 
     fn restart(&mut self, position: u64, time: Time) {
         self.origin = Some((position, time));
-        self.sum = (0.0, 0.0);
-        self.count = 0;
+        self.mean = Mean::default();
         self.slot = 0;
+        self.before = None;
+        self.point = Mean::default();
+        self.means = 1;
         self.total = 0;
     }
 
@@ -81,29 +123,49 @@ impl ClockMeter {
         let x = seconds.as_secs_f64();
         let y = frames as f64 / self.rate - x;
         let slot = (x / SPACING) as u64;
-        if slot != self.slot && self.count > 0 {
-            let point = (
-                self.sum.0 / f64::from(self.count),
-                self.sum.1 / f64::from(self.count),
-            );
-            let last = self.total.checked_sub(1).map(|n| self.points[n % POINTS]);
-            if last.is_some_and(|last| (point.1 - last.1).abs() > JUMP) {
+        if slot != self.slot
+            && let Some(mean) = self.mean.take()
+        {
+            if self.before.is_some_and(|y| (mean.1 - y).abs() > JUMP) {
                 return self.restart(position, time);
             }
-            self.points[self.total % POINTS] = point;
-            self.total += 1;
-            self.sum = (0.0, 0.0);
-            self.count = 0;
+            self.before = Some(mean.1);
+            if mean.0 >= SETTLE {
+                self.keep(mean);
+            }
         }
         self.slot = slot;
-        self.sum.0 += x;
-        self.sum.1 += y;
-        self.count += 1;
+        self.mean.add((x, y));
+    }
+
+    fn keep(&mut self, mean: (f64, f64)) {
+        self.point.add(mean);
+        if self.point.count < self.means {
+            return;
+        }
+        if self.total == POINTS && self.means < MOST_MEANS {
+            for n in 0..POINTS / 2 {
+                let (a, b) = (self.points[2 * n], self.points[2 * n + 1]);
+                self.points[n] = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+            }
+            self.total = POINTS / 2;
+            // The present one is only half of a point now.
+            self.means *= 2;
+            return;
+        }
+        if let Some(point) = self.point.take() {
+            self.points[self.total % POINTS] = point;
+            self.total += 1;
+        }
     }
 
     pub(crate) fn rate(&self) -> Option<ClockRate> {
         let points = &self.points[..self.total.min(POINTS)];
-        if points.len() < ENOUGH {
+        let first = points.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+        let last = points.iter().map(|p| p.0).fold(0.0, f64::max);
+        let span = last - first + SPACING * f64::from(self.means);
+        // The comparison also fails without any points.
+        if points.len() < 3 || span < ENOUGH {
             return None;
         }
         let n = points.len() as f64;
@@ -121,7 +183,7 @@ impl ClockMeter {
             .sum();
         Some(ClockRate {
             ppm: slope * 1e6,
-            error: (rest / (n - 2.0) / xx).sqrt() * 1e6,
+            error: (rest / (n - 2.0) / xx).sqrt().hypot(STEP / span) * 1e6,
         })
     }
 }
@@ -158,17 +220,83 @@ mod tests {
         assert_eq!(run(50.0, 0.001, 4).rate(), None);
     }
 
+    /// A USB device. Its driver counts rounds of 7 ms on the clock of the computer, which is 16.6
+    /// ppm slow here. The device itself is `ppm` fast, and that only shows in a step of 1 ms each
+    /// time that the difference is that large. `phase`, from 0 to 1, is when the first one comes.
+    fn usb(ppm: f64, phase: f64, seconds: u64) -> ClockMeter {
+        const HOST: f64 = -16.6;
+        let mut meter = ClockMeter::new(48_000);
+        for round in 0..seconds * 1000 / 7 {
+            let time = round as f64 * 0.007;
+            let steps = (time * (ppm - HOST) * 1e-3 + phase).floor();
+            let frames = 48_000.0 * (time * (1.0 + HOST * 1e-6) + (steps + 1.0) * 1e-3);
+            meter.add(frames as u64, Duration::from_secs_f64(1000.0 + time));
+        }
+        meter
+    }
+
+    #[test]
+    fn the_error_covers_the_steps_of_a_usb_device() {
+        assert_eq!(usb(0.0, 0.0, 8).rate(), None);
+        for seconds in [9, 10, 20, 30, 60, 120, 600, 1500] {
+            let mut errors = Vec::new();
+            for ppm in [-100.0, -40.0, -16.6, 0.0, 8.0, 30.0, 90.0] {
+                for phase in 0..20 {
+                    let found = usb(ppm, f64::from(phase) / 20.0, seconds).rate().unwrap();
+                    let off = (found.ppm - ppm).abs();
+                    assert!(
+                        off < 2.0 * found.error,
+                        "{ppm} {phase} {seconds}: {found:?}"
+                    );
+                    errors.push(found.error);
+                }
+            }
+            let most = errors.iter().copied().fold(0.0, f64::max);
+            println!("{seconds} s: +/- {most:.1} ppm");
+            // It gets better with time, and the error does not hide how good it is.
+            let time = seconds.min(900) as f64;
+            assert!(most < 1.5 * 1e3 / (time - 4.0), "{seconds}: {most}");
+        }
+    }
+
+    #[test]
+    fn a_step_right_after_the_start_does_no_harm() {
+        let mut meter = ClockMeter::new(48_000);
+        for round in 0..1700u64 {
+            // Measured: 1.79 s after a start that made the period of the device shorter.
+            let step = if round > 255 { 48 } else { 0 };
+            meter.add(round * 336 + step, Duration::from_millis(1000 + round * 7));
+        }
+        let found = meter.rate().unwrap();
+        assert!(found.ppm.abs() < 0.1, "{found:?}");
+    }
+
+    #[test]
+    fn a_short_silence_starts_the_measurement_again() {
+        let mut meter = run(0.0, 0.0, 30);
+        assert!(meter.rate().is_some());
+        // One round of 2.7 ms was missing.
+        for block in 3000..3200 {
+            let time = 1000.0 + block as f64 * 0.01 + 0.0027;
+            meter.add(block * 480, Duration::from_secs_f64(time));
+        }
+        assert_eq!(meter.rate(), None);
+    }
+
     #[test]
     fn a_pause_starts_the_measurement_again() {
         let mut meter = run(100.0, 0.0, 30);
         assert!(meter.rate().is_some());
         // The computer slept for an hour. The device did not go on in the meantime.
-        for block in 3000..3700 {
+        for block in 3000..4200 {
             let time = Duration::from_secs(5000) + Duration::from_millis(block * 10);
             meter.add(block * 480, time);
         }
         let found = meter.rate();
-        assert!(found.is_none_or(|found| found.ppm.abs() < 1.0), "{found:?}");
+        assert!(
+            found.is_some_and(|found| found.ppm.abs() < 1.0),
+            "{found:?}"
+        );
         // A position that jumps back, as after a restart of the device.
         meter.add(0, Duration::from_secs(9000));
         assert_eq!(meter.rate(), None);
