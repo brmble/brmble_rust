@@ -665,6 +665,45 @@ fn a_change_of_the_period_at_any_moment_does_no_harm() {
     assert!(wrong.is_empty(), "{} wrong: {few:?}", wrong.len());
 }
 
+/// If the engine is late while the period gets longer again, a part of a round can be missing.
+#[test]
+fn small_pieces_of_silence_are_counted_too() {
+    let (mut wrong, mut small) = (Vec::new(), 0);
+    for seed in 0..600u64 {
+        let fake = Fake::new(seed);
+        let asked = [480, 336, 384][seed as usize % 3];
+        let other = [144, 240, 304][seed as usize / 3 % 3];
+        let mut spec = Spec {
+            jitter: Duration::from_micros(seed % 5 * 100),
+            wobble: Duration::from_micros(seed % 7 * 50),
+            ppm: [-200.0, 0.0, 200.0][seed as usize / 9 % 3],
+            ..Spec::default()
+        };
+        spec.periods.shortest = asked;
+        let device = speaker(&fake, spec);
+        let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+        rig.run_for(ms(500));
+        fake.fix_period(&device, Some(other));
+        rig.run_for(ms(300) + Duration::from_micros(seed * 377 % 10_000));
+        rig.engine_late = Duration::from_micros(2_000 + seed * 617 % 6_000);
+        fake.fix_period(&device, None);
+        rig.run_for(ms(60));
+        rig.engine_late = Duration::ZERO;
+        rig.run_for(ms(300));
+        let stats = rig.stream.stats();
+        let starved = rig.finish(&device).remove(0).starved;
+        small += u32::from(starved > 0 && starved < u64::from(asked) / 2);
+        let times = stats.late + stats.underruns;
+        let counted = stats.starved + stats.missed;
+        if (times > 0) != (starved > 0) || counted.abs_diff(starved) > 16 * times {
+            wrong.push((seed, asked, other, starved, stats));
+        }
+    }
+    let few = &wrong[..wrong.len().min(4)];
+    assert!(wrong.is_empty(), "{} wrong: {few:?}", wrong.len());
+    assert!(small > 20, "{small}");
+}
+
 /// This should not happen, because our own request counts too. If it does, it must not last.
 #[test]
 fn a_period_that_gets_longer_than_agreed_is_survived() {

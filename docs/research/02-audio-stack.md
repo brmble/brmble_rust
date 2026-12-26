@@ -319,7 +319,7 @@ Targets, unless a line says that it was measured.
 | **Total without network** | **about 53-70** | **about 47-56** |
 
 - **Measured in this table:** both periods of 7 ms, the 7 ms in the render buffer, and the 7-8 ms in engine and driver, on the USB devices above. The other numbers are inferred, among them all of safe mode and the 5 ms with a timer.
-- From written until heard measured 13.9 ms on the USB playback device, against 22.0 ms with a round in the ring. That is the ring, the render buffer, and the engine and driver together. No sound was missing in 20 s on a quiet PC and in 40 s with more busy threads than processors. About 1 ms of the difference is chance, because the driver counts in steps of 1 ms. The delay inside the device is not in it. [ran, `audio_check`, 2026-12-26]
+- From written until heard measured 13.9 ms on the USB playback device, against 22.0 ms with a round in the ring. That is the ring, the render buffer, and the engine and driver together. No silence of 3.5 ms or more was counted in 20 s on a quiet PC and in 40 s with more busy threads than processors. The counter could not see less at that time. About 1 ms of the difference is chance, because the driver counts in steps of 1 ms. The delay inside the device is not in it. [ran, `audio_check`, 2026-12-26]
 
 - With `neteq` at 20-40 ms the low-latency total would be about 55-85 ms.
 - Devices that do not run at 48 kHz add resampler delay on top.

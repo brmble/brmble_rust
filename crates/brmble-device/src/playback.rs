@@ -103,11 +103,80 @@ impl Fill {
     }
 }
 
-/// Finds the silence that the device played because its buffer was empty.
+/// What the buffer of a device tells about its last round.
+#[derive(Clone, Copy, Default)]
+struct Lack {
+    /// Frames of silence, at least.
+    silence: usize,
+    /// The device took everything that was there.
+    drained: bool,
+    /// That was less than a period of ours, and the device may have wanted more than in the rounds
+    /// before.
+    unsure: bool,
+}
+
+/// Finds silence by what the device took from its buffer.
 ///
-/// The position of the device stands still while it has nothing to play. So it falls behind the
-/// clock of the computer by exactly that silence, and stays behind. Being late is not enough: it
-/// depends on the moment within a period whether the device noticed.
+/// The device takes a whole round, or what is there. So if it took everything and that is less than
+/// a round, the rest was silence. This is exact, and the position is not needed for it.
+struct Taken {
+    /// The period that we asked for. No round is longer.
+    period: usize,
+    /// What the device takes in a round. Less than the period while another program wants that.
+    round: usize,
+    /// It took more in the last round. Two in a row are longer rounds, and one can be two rounds
+    /// that this thread saw as one.
+    longer: bool,
+    /// Frames that the last call took on top of a round.
+    spare: usize,
+}
+
+impl Taken {
+    fn new(period: usize) -> Self {
+        Self {
+            period,
+            round: period,
+            longer: false,
+            spare: 0,
+        }
+    }
+
+    /// The device `took` this many frames. `drained` says that nothing was left, and `quick` that
+    /// the call before was much less than a round ago.
+    fn note(&mut self, took: usize, drained: bool, quick: bool) -> Lack {
+        // The call before may already have seen this round.
+        let seen = took + if quick { self.spare } else { 0 };
+        self.spare = took.saturating_sub(self.round);
+        let round = self.round;
+        if seen > round {
+            if self.longer {
+                self.round = seen.min(self.period);
+            }
+            self.longer = !self.longer;
+        } else {
+            self.longer = false;
+            if took > 0 && !drained && !quick {
+                self.round = took;
+            }
+        }
+        Lack {
+            silence: if drained {
+                round.saturating_sub(seen)
+            } else {
+                0
+            },
+            drained,
+            unsure: drained && seen < self.period && round < self.period,
+        }
+    }
+}
+
+/// Finds the rest of the silence, by the position of the device.
+///
+/// The position stands still while the device has nothing to play. So it falls behind the clock of
+/// the computer by exactly that silence, and stays behind. That also shows the silence of several
+/// rounds that this thread saw as one, and that of a round with an unknown length. But the driver of
+/// a USB device moves its position by 1 ms now and then without any silence.
 struct Starvation {
     rate: f64,
     /// Where the comparison began, and whether the device itself told that position.
@@ -115,8 +184,11 @@ struct Starvation {
     last: Time,
     /// Frames that the device was behind until now, for reasons that are no silence.
     behind: f64,
-    /// Rounds since the buffer was empty, and since the last silence.
+    /// Rounds since the buffer was drained, since a round of unknown length, since the position
+    /// showed silence, and since any silence.
     empty: u32,
+    unsure: u32,
+    rest: u32,
     found: u32,
 }
 
@@ -125,6 +197,8 @@ impl Starvation {
     const ROUNDS: u32 = 3;
     /// More than a device can drift. The rest of a change is no drift.
     const DRIFT: f64 = 1e-3;
+    /// More than the error of a good time stamp, in seconds.
+    const NOISE: f64 = 0.35e-3;
 
     fn new(rate: u32) -> Self {
         Self {
@@ -133,22 +207,27 @@ impl Starvation {
             last: Time::ZERO,
             behind: 0.0,
             empty: u32::MAX,
+            unsure: u32::MAX,
+            rest: u32::MAX,
             found: u32::MAX,
         }
     }
 
-    /// Notes that the device was `at` this place, and whether its buffer is `empty` now. `told` says
-    /// that the device gave that place. Less than `least` frames is an error of the time stamps.
+    /// Notes that the device was `at` this place, and what its buffer told. `told` says that the
+    /// device gave that place. Less than `least` frames is an error of the time stamps or a step,
+    /// unless there is a reason to look closer.
     ///
     /// Returns the frames of silence, and whether they are the first after a time without.
-    fn note(&mut self, at: Playing, told: bool, empty: bool, least: usize) -> Option<(u64, bool)> {
-        self.empty = if empty {
-            0
-        } else {
-            self.empty.saturating_add(1)
+    fn note(&mut self, at: Playing, told: bool, lack: Lack, least: usize) -> Option<(u64, bool)> {
+        let count = |rounds: &mut u32, now: bool| {
+            *rounds = if now { 0 } else { rounds.saturating_add(1) };
         };
+        count(&mut self.empty, lack.drained);
+        count(&mut self.unsure, lack.unsure);
+        count(&mut self.rest, false);
         self.found = self.found.saturating_add(1);
         let new = self.found > Self::ROUNDS;
+        let mut frames = lack.silence as f64;
 
         let since = at.time.saturating_sub(self.last).as_secs_f64();
         self.last = at.time;
@@ -163,13 +242,25 @@ impl Starvation {
             // The first round, or the computer slept, or the device counts anew.
             self.origin = Some((at.frame, at.time, told));
             self.behind = 0.0;
-            return None;
-        }
-        // Right after a silence the rest of it may follow, and that can be short.
-        let least = if new { least } else { least / 8 }.max(1) as f64;
-        if self.empty <= Self::ROUNDS && more >= least {
-            let frames = more.round();
+            more = 0.0;
+        } else {
+            // What is known already will show in the position too.
             self.behind += frames;
+            more -= frames;
+        }
+        // The rest of a silence can be short, if the position showed the first part.
+        let close = told && (self.rest <= Self::ROUNDS || self.unsure <= Self::ROUNDS);
+        let least = if close {
+            self.rate * Self::NOISE
+        } else {
+            least.max(1) as f64
+        };
+        if self.empty <= Self::ROUNDS && more >= least {
+            self.behind += more.round();
+            frames += more.round();
+            self.rest = 0;
+        }
+        if frames > 0.0 {
             if new {
                 self.found = 0;
             }
@@ -208,6 +299,7 @@ pub struct PlaybackOut {
     rate: u32,
     latency: Duration,
     fill: Fill,
+    taken_by_device: Taken,
     starvation: Starvation,
     /// Why this thread runs, for a device with a buffer.
     call: Option<Call>,
@@ -223,6 +315,8 @@ pub struct PlaybackOut {
     /// took since its last call.
     standing: usize,
     took: usize,
+    /// The same as `standing` if the buffer was empty before that, and otherwise 0.
+    refilled: usize,
     /// What the device took in its last rounds. The next call comes that much later.
     rounds_taken: [usize; 3],
     /// Whether the playout thread may be called later than the device took a round, and how much
@@ -332,14 +426,18 @@ impl PlaybackOut {
             frame: self.written.saturating_sub(queued as u64),
             time: now,
         });
-        let least = self.fill.period / 2;
-        let found = self
-            .starvation
-            .note(at, playing.is_some(), queued == 0, least);
         // This call should have come when the device had played what it took before.
         let expected = frames_to_time(self.rounds_taken[0] as u64, self.rate);
         let late = now.saturating_sub(last).saturating_sub(expected);
         let took = std::mem::take(&mut self.took);
+        // If the buffer still holds exactly what went into it while it was empty, the device came
+        // before that.
+        let drained = queued == 0 || queued == self.refilled;
+        let round = frames_to_time(self.taken_by_device.round as u64, self.rate);
+        let quick = now.saturating_sub(last) < round / 4;
+        let lack = self.taken_by_device.note(took, drained, quick);
+        let least = self.fill.period / 2;
+        let found = self.starvation.note(at, playing.is_some(), lack, least);
         self.rounds_taken.rotate_right(1);
         self.rounds_taken[0] = took;
         self.left = self.time_left_over(late);
@@ -412,6 +510,7 @@ impl PlaybackOut {
         self.begun |= found > 0;
         self.written += frames as u64;
         self.standing = queued + frames;
+        self.refilled = if queued == 0 { frames } else { 0 };
         add(&self.counters.frames, frames as u64);
         if self.call == Some(Call::Filled) {
             return;
@@ -507,6 +606,7 @@ pub(crate) fn connect(
         rate: info.rate,
         latency: info.latency,
         fill: Fill::new(info),
+        taken_by_device: Taken::new(Fill::new(info).period),
         starvation: Starvation::new(info.rate),
         call: None,
         missing: 0,
@@ -516,6 +616,7 @@ pub(crate) fn connect(
         filled,
         standing: 0,
         took: 0,
+        refilled: 0,
         rounds_taken: [0; 3],
         may_hold: false,
         left: Duration::ZERO,
@@ -759,6 +860,70 @@ mod tests {
         assert_eq!((fill.target, fill.device()), (1680, 738));
     }
 
+    /// A device that takes `period` frames at a time, or what is there. For each round the engine
+    /// delivers all but `gap` frames in time, and the position is `step` frames off. What waits does
+    /// not grow.
+    fn play(period: u32, gap: impl Fn(u64) -> usize, step: impl Fn(u64) -> i64) -> crate::Stats {
+        let counters = Arc::new(Counters::default());
+        let (mut outbox, mut inbox) = crate::link::mailbox();
+        let wake = || Arc::new(Wake::new());
+        let info = info(period, 1056);
+        let mut half = connect(&info, counters.clone(), wake(), wake(), &mut outbox).unwrap();
+        half.fill.most = 0;
+        assert!(inbox.advance());
+        let link = inbox.current.as_mut().unwrap();
+        let mut queue = half.before_start();
+        let mut position = 0;
+        for round in 0..2_000u64 {
+            let time = Duration::from_secs(1) + info.time(round as usize * period as usize);
+            let playing = Some(Playing {
+                frame: (position as i64 + 480 + step(round)) as u64,
+                time,
+            });
+            let taken = queue.min(period as usize);
+            queue -= taken;
+            position += taken;
+            for call in [Call::Round, Call::Filled] {
+                let count = half.plan(call, queue, playing, time);
+                half.write(&mut vec![0; count * 8], queue, playing, time);
+                queue += count;
+                if call == Call::Round {
+                    let missing = (period as usize).saturating_sub(queue);
+                    for _ in 0..missing - gap(round) {
+                        link.samples.push(0.5).unwrap();
+                    }
+                }
+            }
+        }
+        counters.read()
+    }
+
+    #[test]
+    fn every_missing_frame_is_counted() {
+        for period in [336, 480] {
+            // The driver of a USB device moves its position by 1 ms now and then, either way.
+            let step = |n: u64| ((n / 300) as i64 % 3 - 1) * 48;
+            let clean = play(period, |_| 0, step);
+            assert!(clean.is_clean(), "{period}: {clean:?}");
+            for gap in [1, 2, 17, 48, 150, 335] {
+                let once = play(period, |n| if n == 1_000 { gap } else { 0 }, step);
+                let missed = (once.underruns, once.missed, once.late);
+                assert_eq!(missed, (1, gap as u64, 0), "{period}, {gap}");
+                // They add up, also if each of them is very short.
+                let often = play(period, |n| if n % 50 == 10 { gap } else { 0 }, step);
+                let missed = (often.underruns, often.missed, often.late);
+                assert_eq!(missed, (40, 40 * gap as u64, 0), "{period}, {gap}");
+            }
+        }
+    }
+
+    /// The buffer was drained, but by a whole round.
+    const EMPTY: Lack = Lack {
+        silence: 0,
+        drained: true,
+        unsure: false,
+    };
+
     /// Plays 10 ms rounds. `position` gives the frame and the time in ms for each. The buffer is
     /// always empty at the start of a round, as with a target of one period.
     fn silence(rounds: u64, told: bool, position: impl Fn(u64) -> (u64, f64)) -> (u64, u32) {
@@ -768,7 +933,7 @@ mod tests {
             let (frame, time) = position(round);
             let time = Duration::from_secs_f64((1_000.0 + time) / 1e3);
             let at = Playing { frame, time };
-            if let Some((more, new)) = starvation.note(at, told, true, 240) {
+            if let Some((more, new)) = starvation.note(at, told, EMPTY, 240) {
                 frames += more;
                 times += u32::from(new);
             }
@@ -811,7 +976,7 @@ mod tests {
             let time = Duration::from_millis(1_000 + round * 10);
             let frame = round * 480 + u64::from(round >= 5) * 100;
             let at = Playing { frame, time };
-            assert_eq!(starvation.note(at, round >= 5, true, 240), None);
+            assert_eq!(starvation.note(at, round >= 5, EMPTY, 240), None);
         }
     }
 
@@ -823,7 +988,7 @@ mod tests {
             let time = Duration::from_millis(1_000 + round * 10 + late);
             let frame = round * 480;
             assert_eq!(
-                starvation.note(Playing { frame, time }, true, false, 240),
+                starvation.note(Playing { frame, time }, true, Lack::default(), 240),
                 None
             );
         }

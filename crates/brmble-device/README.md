@@ -70,7 +70,8 @@ only 10 ms. All *inferred* from the design unless marked.
 rows: what waits in the ring, what waits in the buffer of the device, and what `IAudioClock` says that Windows and the
 driver still hold. It ends at the position that the driver reports. What the device does after that is **not** in it:
 the USB transfer, the filter of its converter and the amplifier. Medians on the USB device, with an engine that is busy
-for 1 ms each round (*measured*, 2026-12-26, no shortage in any run):
+for 1 ms each round (*measured*, 2026-12-26). No shortage was counted, but the counter of those versions only saw 3.5 ms
+of silence or more:
 
 | Version | Quiet PC, 20 s | 20 busy threads on 16 processors, 40 s |
 |---|---|---|
@@ -107,9 +108,23 @@ here that is at most one period plus one of the microphone. The test
    up to the default.
 
 Each fault is counted in `Stats`: `underruns` if the playout thread was too late, `late` if it was the audio thread.
-Whether the device ran out of sound does not follow from how late a thread was. It
-follows from the position of the device, which stands still during silence: `Stats::missed` and `Stats::starved` are
-the number of frames that it fell behind. On the imagined computer that is right to within the error of the time stamps.
+`Stats::missed` and `Stats::starved` are the frames of silence that go with it.
+
+**The shortest silence that is counted.** The device takes a whole round, or what is there. So if its buffer is empty
+after less than a round, the rest was silence, to the frame, and very short ones add up. The steps of 1 ms in the
+position do not matter for that. The position is needed for the rest:
+
+| Situation | Shortest silence that is counted |
+|---|---|
+| Normal, with a period of 7 or 10 ms | 1 frame |
+| The audio thread was so late that it saw several rounds as one | half a round, and usually whole rounds are missing then |
+| Another program made the rounds shorter, and longer again while sound was missing | 0.35 ms |
+
+What remains: in the last row less than 0.35 ms is not seen, and a step of the USB driver within 3 rounds of it can
+count as 1 ms of silence. If the rounds get shorter at the very moment that sound is missing, too much is counted, but
+never nothing. On the imagined computer the count was right to within the error of the time stamps in 9,000 cases. That
+Windows takes a whole round or what is there is *inferred*. It fits all rounds that were recorded, but none of those had
+a shortage.
 
 A new stream or another device starts at the lowest delay again.
 
