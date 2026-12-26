@@ -19,11 +19,13 @@ mkdir -p "$1"
 WORK=$(cd "$1" && (pwd -W 2> /dev/null || pwd))
 cd "$(dirname "$0")/../../.."
 
-docker build --quiet --build-arg RIG="$RIG" --tag "$NAME" --file crates/brmble-testkit/official/Dockerfile .
+docker build --quiet --tag "$NAME-tools" --file crates/brmble-testkit/Dockerfile .
+docker build --quiet --build-arg RIG="$RIG" --build-arg TOOLS="$NAME-tools" --tag "$NAME" \
+  crates/brmble-testkit/official
 cleanup() {
   docker rm --force "$NAME-server" "$NAME-client" > /dev/null 2>&1 || true
   docker network rm "$NAME" > /dev/null 2>&1 || true
-  docker rmi "$NAME" > /dev/null 2>&1 || true
+  docker rmi "$NAME" "$NAME-tools" > /dev/null 2>&1 || true
 }
 trap cleanup EXIT
 docker network create "$NAME" > /dev/null
