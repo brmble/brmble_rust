@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use brmble_engine::capture::*;
-use brmble_engine::codec::{Application, Decoder, Packet};
+use brmble_engine::codec::{Decoder, Packet};
 use brmble_engine::codec::{EncoderConfig, FRAME_SAMPLES, MAX_PACKET_SAMPLES};
 use proptest::prelude::*;
 
@@ -362,6 +362,20 @@ fn pressing_again_while_the_end_is_sent_goes_on() {
 }
 
 #[test]
+fn a_second_release_opens_nothing() {
+    let sound = room(4000, &[(1000, 3500)]);
+    let mut rig = Rig::new(config(Transmit::PushToTalk));
+    rig.capture.press(ms(0));
+    rig.play(&sound[..500 * 48]);
+    rig.capture.release(ms(500));
+    rig.play(&sound[500 * 48..2000 * 48]);
+    let before = rig.sent.len();
+    rig.capture.release(ms(2000));
+    rig.play(&sound[2000 * 48..]);
+    assert!(before > 0 && rig.sent.len() == before);
+}
+
+#[test]
 fn mute_ends_at_once_and_nothing_after_it_leaves() {
     let sound = speech(3.0);
     for frames in [1, 2, 4] {
@@ -427,7 +441,11 @@ fn lost_sound_keeps_everything_after_it_in_its_place() {
             let last = rig.sent.last().unwrap();
             let place = at(last.sequence as usize * FRAME_SAMPLES);
             let wrong = place.abs_diff(last.recorded);
-            let allowed = if lost > 4800 { ms(20) } else { 5 * NEAR };
+            let allowed = if lost > 4800 {
+                ms(5) + 5 * NEAR
+            } else {
+                5 * NEAR
+            };
             assert!(wrong <= allowed, "lost {lost}: {wrong:?}");
             // Whole frames without sound are left to the receiver.
             let missing = 2 * 48_000 / FRAME_SAMPLES - rig.sent.len();
@@ -482,19 +500,15 @@ fn a_new_format_comes_with_the_next_packet_and_without_a_click() {
 }
 
 #[test]
-fn a_better_kind_of_coding_waits_for_a_pause() {
-    let mut settings = config(Transmit::Continuous);
-    settings.format.bitrate = 40_000;
-    let mut rig = Rig::new(settings);
-    let audio = rig.capture.look_ahead();
-    rig.play(&room(1500, &[(1000, 1500)]));
-    rig.capture.set_format(Format::default());
-    rig.play(&speech(0.5));
-    assert_eq!(rig.capture.look_ahead(), audio);
-    rig.play(&room(1000, &[]));
-    let low_delay = EncoderConfig::new(72_000);
-    assert_eq!(low_delay.application, Application::LowDelay);
-    assert_eq!(rig.capture.look_ahead(), common::look_ahead(low_delay));
+fn the_look_ahead_is_short_at_every_bitrate() {
+    for bitrate in [0, 8_000, 24_000, 43_000, 72_000, 510_000, u32::MAX] {
+        let mut settings = config(Transmit::Continuous);
+        settings.format.bitrate = bitrate;
+        let mut rig = Rig::new(settings);
+        rig.play(&speech(0.2));
+        assert_eq!(rig.capture.look_ahead(), 120);
+        assert_eq!(rig.capture.counters().failed, 0);
+    }
 }
 
 /// What can happen to the sending side.
@@ -584,9 +598,10 @@ proptest! {
             prop_assert!(packet.last || packet.behind() < ms(200), "{packet:?}");
             prop_assert!(Packet::parse(&packet.opus).is_ok());
             for range in &closed {
-                // The fade after the last sound is not sound.
-                let from = packet.recorded + 5 * NEAR;
-                prop_assert!(from <= range.start || from >= range.end, "{packet:?} {range:?}");
+                // What left before the mute cannot hold anything that came after it.
+                let before = packet.at <= range.start;
+                let after = packet.recorded + 5 * NEAR >= range.end;
+                prop_assert!(before || after, "{packet:?} {range:?}");
             }
         }
     }

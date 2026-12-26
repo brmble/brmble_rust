@@ -23,7 +23,7 @@ mod tape;
 
 use std::time::Duration;
 
-use crate::codec::{Encoder, EncoderConfig, Error, FRAME_SAMPLES, MAX_PACKET_BYTES};
+use crate::codec::{Application, Encoder, EncoderConfig, Error, FRAME_SAMPLES, MAX_PACKET_BYTES};
 use crate::{Time, samples};
 use detector::{BACK, Detector};
 use frames::{Frames, SEAM, fade_out};
@@ -97,10 +97,15 @@ impl Format {
         }
     }
 
-    /// The bitrate, as far as Opus and the longest packet allow.
-    fn bitrate(self) -> u32 {
+    /// Always with the least look-ahead. Mumble uses the speech coder below 64 kb/s, which takes 4 ms
+    /// more and did not score better at any bitrate, see the README.
+    fn coding(self) -> EncoderConfig {
+        // As far as Opus and the longest packet allow.
         let most = (MAX_PACKET_BYTES * 8 * 100 / self.frames()) as u32;
-        self.bitrate.clamp(8_000, most.min(510_000))
+        EncoderConfig {
+            application: Application::LowDelay,
+            ..EncoderConfig::new(self.bitrate.clamp(8_000, most.min(510_000)))
+        }
     }
 }
 
@@ -308,7 +313,7 @@ impl Capture {
             detector: Detector::new(config.voice.above_noise),
             tape: Tape::new(HISTORY + 2 * FRAME_SAMPLES),
             recorded: Time::ZERO,
-            encoder: Encoder::new(EncoderConfig::new(config.format.bitrate()))?,
+            encoder: Encoder::new(config.format.coding())?,
             muted: false,
             open_from: Time::ZERO,
             key: Key::default(),
@@ -341,7 +346,7 @@ impl Capture {
             self.interrupt(away, send);
             self.detector.restart();
         } else if input.lost > LONGEST_GAP {
-            self.interrupt(input.lost, send);
+            self.interrupt(self.frames.filled() as u64 + input.lost, send);
         } else if input.lost > 0 {
             self.bridge(input.lost as usize, input.time, send);
         }
@@ -394,9 +399,9 @@ impl Capture {
         }
     }
 
-    /// The push-to-talk key went up.
+    /// The push-to-talk key went up. Only the first release after a press counts.
     pub fn release(&mut self, at: Time) {
-        self.key.released = Some(at);
+        self.key.released.get_or_insert(at);
     }
 
     /// Changes when to send. An utterance that is going on continues if the new rule agrees.
@@ -417,7 +422,7 @@ impl Capture {
     }
 
     /// Changes size and quality from the next packet on, without a click. For the limit of the
-    /// server, `AudioFormat::within` in `brmble-proto` has the right values.
+    /// server, `AudioFormat::quickest_within` in `brmble-proto` has the right values.
     pub fn set_format(&mut self, format: Format) {
         self.config.format = format;
     }
@@ -536,8 +541,7 @@ impl Capture {
     fn begin(&mut self, number: u64) {
         self.counters.utterances += 1;
         // Mumble resets here too. The settings are always valid, see `Format`.
-        let config = EncoderConfig::new(self.config.format.bitrate());
-        let ready = self.encoder.configure(config);
+        let ready = self.encoder.configure(self.config.format.coding());
         if ready.and_then(|()| self.encoder.reset()).is_err() {
             self.counters.failed += 1;
         }
@@ -663,13 +667,10 @@ impl Capture {
         self.counters.caught_up += gone as u64;
     }
 
-    /// Uses new settings between two packets. What would click waits for a pause.
+    /// Uses new settings between two packets.
     fn change_format(&mut self, now: &mut Utterance) {
         now.frames = self.config.format.frames();
-        let mut config = EncoderConfig::new(self.config.format.bitrate());
-        if !self.pauses() {
-            config.application = self.encoder.config().application;
-        }
+        let config = self.config.format.coding();
         if config != *self.encoder.config() && self.encoder.configure(config).is_err() {
             self.counters.failed += 1;
         }
@@ -714,14 +715,15 @@ impl Capture {
         self.counter = self.counter.max(self.unused);
     }
 
-    /// The sound stopped for `missing` samples, too long to bridge.
-    fn interrupt(&mut self, missing: u64, send: &mut dyn FnMut(Outgoing<'_>)) {
+    /// The sound stopped, too long to bridge: `away` samples since the last whole frame.
+    fn interrupt(&mut self, away: u64, send: &mut dyn FnMut(Outgoing<'_>)) {
+        let frames = (away / 48 + 5) / 10;
+        let next = self.counter + frames;
         self.stop(send);
+        self.counter = next.max(self.unused);
         self.tape.clear();
         self.frames.restart();
         self.quiet = LONG;
-        let frames = missing / FRAME_SAMPLES as u64;
-        self.counter += frames;
         self.silent += frames;
         self.count_again();
     }
