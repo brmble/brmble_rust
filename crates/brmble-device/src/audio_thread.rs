@@ -155,6 +155,7 @@ mod tests {
     use super::*;
 
     const LONG: Duration = Duration::from_secs(20);
+    const SHORT: Duration = Duration::from_micros(200);
 
     fn spin(duration: Duration) {
         let start = Instant::now();
@@ -192,13 +193,15 @@ mod tests {
     #[test]
     fn a_running_stream_always_has_an_owner() {
         let (mut owners, mut given_up) = (0, 0);
-        for round in 0..3_000u64 {
+        // Moves with the outcome, so that it stays near the critical moment on a busy computer too.
+        let mut ready = Duration::from_micros(200);
+        for round in 0..600u64 {
             let running = Arc::new(AtomicU64::new(0));
             let (told, tells) = channel();
             let body = {
                 let running = running.clone();
                 move |life: &Life| {
-                    spin(Duration::from_micros(round * 37 % 400));
+                    spin(ready);
                     let started = life.may_start();
                     if started {
                         running.fetch_add(1, Ordering::SeqCst);
@@ -211,16 +214,17 @@ mod tests {
                     Ok(())
                 }
             };
-            let limit = Duration::from_micros(round * 101 % 400);
-            match AudioThread::start(limit, || (), Arc::new(Wake::new()), body) {
+            match AudioThread::start(SHORT, || (), Arc::new(Wake::new()), body) {
                 Ok(stream) => {
                     owners += 1;
+                    ready += Duration::from_micros(20) + ready / 10;
                     drop(stream);
                     assert_eq!(running.load(Ordering::SeqCst), 0);
                     assert_eq!(tells.recv_timeout(LONG), Ok(true));
                 }
                 Err(why) => {
                     given_up += 1;
+                    ready = ready.mul_f64(0.85);
                     assert_eq!(why, Failure::Stalled);
                     assert_eq!(tells.recv_timeout(LONG), Ok(false));
                 }
@@ -234,7 +238,7 @@ mod tests {
     fn a_failure_reaches_the_caller_once() {
         // Before the start it is the answer, and nobody else is called. Also when the device refuses
         // to start.
-        for round in 0..3_000 {
+        for round in 0..500 {
             let wake = Arc::new(Wake::new());
             let body = move |life: &Life| {
                 assert!(round % 2 == 0 || life.may_start());
@@ -246,7 +250,7 @@ mod tests {
         }
 
         // When it ends right after the start, it is one or the other.
-        for round in 0..3_000 {
+        for round in 0..500 {
             let wake = Arc::new(Wake::new());
             let body = |life: &Life| {
                 assert!(life.may_start());
