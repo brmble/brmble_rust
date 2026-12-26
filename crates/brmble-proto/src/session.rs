@@ -687,6 +687,17 @@ impl Session {
         };
         self.send(version);
         self.send(authenticate);
+        // The server shows us to the others when it has the login. The next message is the first that
+        // can say we are muted, and it does not have to wait for an answer.
+        let silence = self.wanted_silence();
+        if silence.mute && self.connection.limiter.take(now) {
+            self.connection.silence_sent = Some((silence, now + ANSWER_TIMEOUT));
+            self.send(UserState {
+                self_mute: Some(silence.mute),
+                self_deaf: Some(silence.deaf),
+                ..Default::default()
+            });
+        }
     }
 
     /// Connecting failed, or the connection broke. First pass on everything that was received: the
@@ -1093,6 +1104,9 @@ impl Session {
         // Pings start now, and voice waits until we are back in our channel. `on_tcp` ends by doing
         // what is due.
         self.connection.next_ping = now;
+        if let Some((_, time)) = &mut self.connection.silence_sent {
+            *time = now + ANSWER_TIMEOUT;
+        }
         self.connection.join_queued = Some(*self.voice.channel.get_or_insert(channel));
     }
 
@@ -1209,6 +1223,14 @@ impl Session {
         }
     }
 
+    /// Mute state that the user wants.
+    fn wanted_silence(&self) -> Silence {
+        Silence {
+            mute: self.voice.self_mute || self.voice.self_deaf,
+            deaf: self.voice.self_deaf,
+        }
+    }
+
     /// Mute state that the server confirmed.
     fn announced_silence(&self) -> Option<Silence> {
         self.connection.own_user().map(|user| Silence {
@@ -1219,10 +1241,7 @@ impl Session {
 
     /// Mute state that the server still has to hear about. Changes that cancel out need no message.
     fn unsent_silence(&self) -> Option<Silence> {
-        let wanted = Silence {
-            mute: self.voice.self_mute || self.voice.self_deaf,
-            deaf: self.voice.self_deaf,
-        };
+        let wanted = self.wanted_silence();
         let told = match self.connection.silence_sent {
             Some((sent, _)) => sent,
             None => self.announced_silence()?,

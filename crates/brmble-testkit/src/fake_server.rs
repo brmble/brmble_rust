@@ -565,8 +565,9 @@ fn on_message(state: &mut State, session: u32, message: ControlMessage) {
             };
             state.send_to(session, answer);
         }
-        ControlMessage::UserState(change) => {
-            assert_eq!(change.session, Some(session));
+        ControlMessage::UserState(mut change) => {
+            // Without a session it is about the sender.
+            assert_eq!(*change.session.get_or_insert(session), session);
             client.channel = change.channel_id.unwrap_or(client.channel);
             client.self_mute = change.self_mute.unwrap_or(client.self_mute);
             client.self_deaf = change.self_deaf.unwrap_or(client.self_deaf);
