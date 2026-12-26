@@ -6,7 +6,7 @@ use std::time::Duration;
 use brmble_device::fake::{Fake, Played, Rounds, Spec};
 use brmble_device::{
     Backend, CaptureReader, DeviceId, Direction, Driver, Event, Failure, Layout, Next, OpenRequest,
-    Period, PlaybackWriter, Processing, RATE, SampleFormat, Selection, Status, Stream,
+    Period, PlaybackWriter, Processing, RATE, Role, SampleFormat, Selection, Status, Stream,
     StreamConfig, Time, Wake, WhenLost, capture, playback,
 };
 
@@ -753,6 +753,131 @@ fn after_a_loss_the_caller_decides() {
     let position = events.iter().position(|event| *event == moving).unwrap();
     assert!(started(&events[position + 1]), "{events:?}");
     assert_eq!(fake.opened(&speakers), 2);
+}
+
+/// Runs a loudspeaker whose event handler can use its own stream, and counts the steps.
+fn with_handler(
+    fake: &Arc<Fake>,
+    config: StreamConfig,
+    mut react: impl FnMut(Event, &mut Option<Stream>) + Send + 'static,
+) -> impl FnMut(Duration) -> u64 {
+    let stream = Arc::new(Mutex::new(None));
+    let theirs = stream.clone();
+    let (mut driver, writer) = playback(fake.clone(), config, move |event| {
+        react(event, &mut theirs.lock().unwrap());
+    });
+    *stream.lock().unwrap() = Some(driver.handle());
+    let (fake, mut due) = (fake.clone(), Time::ZERO);
+    move |duration| {
+        let _ = &writer;
+        let (end, mut steps) = (fake.now() + duration, 0);
+        while fake.now() < end {
+            if driver.is_awake() || fake.now() >= due {
+                due = driver.step(fake.now()).unwrap_or(Time::MAX);
+                steps += 1;
+                assert!(steps < 100_000, "a busy loop");
+                continue;
+            }
+            fake.advance(fake.next().unwrap_or(end).min(due).min(end));
+        }
+        steps
+    }
+}
+
+#[test]
+fn a_handler_that_closes_the_stream_is_obeyed_before_anything_opens() {
+    for case in 0..4 {
+        let fake = Fake::new(20);
+        let first = speaker(&fake, Spec::default());
+        let second = fake.add(PLAYBACK, "second", Spec::default());
+        let config = StreamConfig {
+            when_lost: WhenLost::Follow,
+            ..StreamConfig::default()
+        };
+        let mut run = with_handler(&fake, config, move |event, stream| {
+            let close = match event {
+                Event::Moving { .. } => case < 2,
+                Event::Slower { .. } => case == 2,
+                Event::Started(_) => case == 3,
+                Event::Stopped { .. } => false,
+            };
+            if close {
+                stream.take().unwrap().close();
+            }
+        });
+        run(secs(2));
+        match case {
+            // The user makes another device the default, or the first one disappears.
+            0 => fake.set_default(PLAYBACK, Some(&second)),
+            1 => {
+                fake.set_default(PLAYBACK, Some(&second));
+                fake.unplug(&first);
+            }
+            2 => {
+                for _ in 0..10 {
+                    fake.delay(&first, ms(60));
+                    run(ms(500));
+                }
+            }
+            _ => (),
+        }
+        run(secs(20));
+        assert_eq!(
+            (fake.opened(&first), fake.opened(&second)),
+            (1, 0),
+            "case {case}"
+        );
+        assert!(!fake.is_open(&first), "case {case}");
+    }
+}
+
+#[test]
+fn a_stream_that_is_closed_while_it_opens_never_starts() {
+    let fake = Fake::new(23);
+    let device = speaker(&fake, Spec::default());
+    let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+    let stream = rig.driver.handle();
+    fake.while_opening(&device, || stream.close());
+    rig.run_for(secs(2));
+    assert_eq!(rig.events(), []);
+    assert_eq!(fake.opened(&device), 1);
+    assert_eq!(fake.take_played(&device).len(), 0);
+}
+
+#[test]
+fn a_handler_that_chooses_a_device_is_obeyed_before_anything_opens() {
+    let fake = Fake::new(21);
+    let first = speaker(&fake, Spec::default());
+    let second = fake.add(PLAYBACK, "second", Spec::default());
+    let choice = first.clone();
+    let mut run = with_handler(&fake, StreamConfig::default(), move |event, stream| {
+        if let Event::Moving { .. } = event {
+            stream
+                .as_ref()
+                .unwrap()
+                .select(Selection::Fixed(choice.clone()));
+        }
+    });
+    run(secs(2));
+    fake.set_default(PLAYBACK, Some(&second));
+    run(secs(20));
+    assert_eq!(fake.opened(&second), 0);
+    assert!(fake.is_open(&first));
+}
+
+#[test]
+fn a_handler_that_always_chooses_again_makes_no_busy_loop() {
+    let fake = Fake::new(22);
+    let device = speaker(&fake, Spec::default());
+    fake.refuse(&device, Some(Failure::Busy));
+    let mut run = with_handler(&fake, StreamConfig::default(), |event, stream| {
+        if let Event::Stopped { .. } = event {
+            let again = Selection::Default(Role::Voice);
+            stream.as_ref().unwrap().select(again);
+        }
+    });
+    let steps = run(secs(10));
+    assert!(steps < 1_000, "{steps} steps in 10 s");
 }
 
 #[test]

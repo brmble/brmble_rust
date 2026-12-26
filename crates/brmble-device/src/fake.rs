@@ -101,6 +101,7 @@ struct Device {
     spec: Spec,
     present: bool,
     refuses: Option<Failure>,
+    opening: Option<Box<dyn FnOnce() + Send>>,
     room: Room,
     /// The next wake-up of the audio thread is late by this much more.
     late: Duration,
@@ -201,6 +202,7 @@ impl Fake {
             spec,
             present: true,
             refuses: None,
+            opening: None,
             room: |_| 0.0,
             late: Duration::ZERO,
             opened: 0,
@@ -268,6 +270,13 @@ impl Fake {
             }
             inner.watchers.clear();
         }
+    }
+
+    /// Does something while the device is being opened next, before it starts.
+    pub fn while_opening(&self, device: &DeviceId, act: impl FnOnce() + Send + 'static) {
+        let mut inner = self.inner();
+        let index = inner.index(device);
+        inner.devices[index].opening = Some(Box::new(act));
     }
 
     /// The audio threads of this device do not run for `duration`, once.
@@ -454,6 +463,9 @@ impl Inner {
         device.opened += 1;
         if let Some(why) = device.refuses {
             return Err(why);
+        }
+        if let Some(act) = device.opening.take() {
+            act();
         }
         let spec = device.spec.clone();
         let period = match spec.rounds {

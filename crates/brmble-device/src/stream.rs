@@ -24,6 +24,9 @@ const RETRY: Duration = Duration::from_millis(50);
 const CHECK: Duration = Duration::from_secs(5);
 /// Pause after the system reported a change, because those reports come in groups.
 const SOON: Duration = Duration::from_millis(100);
+/// Least time between two attempts when the caller chooses again and again, such as an event handler
+/// that answers every failure with a choice.
+const AGAIN: Duration = Duration::from_millis(100);
 /// How long a new default device must stay the default, with the old one still there, before the
 /// stream moves. When a headset is unplugged, the default can change before the headset is gone.
 const SETTLE: Duration = Duration::from_secs(1);
@@ -130,6 +133,12 @@ struct State {
     close: bool,
 }
 
+impl State {
+    fn is_overtaken(&self) -> bool {
+        self.close || self.select.is_some()
+    }
+}
+
 impl Shared {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
@@ -218,6 +227,8 @@ pub struct Driver {
     device: Option<DeviceId>,
     open: Option<Open>,
     retry_at: Time,
+    /// The last time that something was opened, or should have been.
+    attempt: Option<Time>,
     failures: u32,
     /// Another device became the default, and when.
     other: Option<(DeviceId, Time)>,
@@ -291,6 +302,7 @@ impl Driver {
             device: None,
             open: None,
             retry_at: Time::ZERO,
+            attempt: None,
             failures: 0,
             other: None,
             stretch: 1,
@@ -364,12 +376,24 @@ impl Driver {
             let soon = SOON.max(self.pause() / 10);
             self.retry_at = self.retry_at.min(now + soon);
         }
-        self.listen(now);
-        self.follow(now);
-        if self.open.is_none() && now >= self.retry_at {
+        // Each of these can call the event handler, and that may close the stream or choose again.
+        if !self.is_overtaken() {
+            self.listen(now);
+        }
+        if !self.is_overtaken() {
+            self.follow(now);
+        }
+        if self.open.is_none() && now >= self.retry_at && !self.is_overtaken() {
             self.start(now);
         }
         Some(self.next(now))
+    }
+
+    /// Whether the caller wants something else by now. The next step does that, and it comes at
+    /// once. Until then nothing may open: a microphone that opens after the user closed it is a
+    /// breach of trust, however short.
+    fn is_overtaken(&self) -> bool {
+        self.shared.state().is_overtaken()
     }
 
     fn next(&self, now: Time) -> Time {
@@ -393,6 +417,9 @@ impl Driver {
         self.config.device = selection;
         self.device = None;
         self.go(now);
+        if let Some(last) = self.attempt {
+            self.retry_at = now.max(last + AGAIN);
+        }
     }
 
     /// Closes what is open and starts again at once.
@@ -491,10 +518,14 @@ impl Driver {
     }
 
     fn start(&mut self, now: Time) {
+        self.attempt = Some(now);
         let device = match self.target(now) {
             Ok(device) => device,
             Err(why) => return self.fail(why, now),
         };
+        if self.is_overtaken() {
+            return;
+        }
         match self.open(&device) {
             Ok((stream, info)) => {
                 self.open = Some(Open {
@@ -511,6 +542,8 @@ impl Driver {
                 self.shared.state().status = Status::Running(info.clone());
                 (self.on_event)(Event::Started(info));
             }
+            // Not a failure of the device.
+            Err(_) if self.is_overtaken() => (),
             Err(why) => {
                 self.device = Some(device);
                 self.fail(why, now);
@@ -560,8 +593,14 @@ impl Driver {
         let wake = self.shared.wake.clone();
         let known = Arc::new(Mutex::new(None));
         let learn = known.clone();
+        let shared = self.shared.clone();
         let learn = move |info: &StreamInfo| {
+            // Opening can take long. This is the last moment before the device starts.
+            if shared.state().is_overtaken() {
+                return Err(Failure::Interrupted);
+            }
             *learn.lock().unwrap_or_else(PoisonError::into_inner) = Some(info.clone());
+            Ok(())
         };
         let stream = match &self.port {
             Port::Capture(outbox) => {
@@ -570,7 +609,7 @@ impl Driver {
                 }
                 let outbox = outbox.clone();
                 let connect = Box::new(move |info: &StreamInfo| {
-                    learn(info);
+                    learn(info)?;
                     capture::connect(info, counters, engine, trouble, &mut lock(&outbox))
                 });
                 self.backend.open_capture(&request, connect, wake)
@@ -581,7 +620,7 @@ impl Driver {
                 }
                 let outbox = outbox.clone();
                 let connect = Box::new(move |info: &StreamInfo| {
-                    learn(info);
+                    learn(info)?;
                     playback::connect(info, counters, engine, trouble, &mut lock(&outbox))
                 });
                 self.backend.open_playback(&request, connect, wake)
