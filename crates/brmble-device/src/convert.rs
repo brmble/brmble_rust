@@ -82,6 +82,13 @@ impl Converter {
         input.saturating_sub(frames_to_time(self.made, self.to))
     }
 
+    /// Forgets all sound, as if it were new. Does not allocate.
+    pub(crate) fn reset(&mut self) {
+        self.inner.reset();
+        self.taken = 0;
+        self.made = 0;
+    }
+
     /// The longest input and output of one [`Converter::run`].
     pub(crate) fn most(&self) -> (usize, usize) {
         (

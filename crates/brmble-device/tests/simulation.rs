@@ -371,6 +371,51 @@ fn a_microphone_gives_the_sound_with_the_right_time() {
     }
 }
 
+/// The filter of a converter remembers sound. Over a gap that would be sound from the wrong time.
+#[test]
+fn sound_from_before_a_gap_is_not_heard_after_it() {
+    /// A tone that ends in the middle of the gap.
+    fn ending(time: f64) -> f32 {
+        if time < 3.02 { room(time) } else { 0.0 }
+    }
+    for rate in [16_000, 44_100, 48_000, 96_000] {
+        for (heard, ends) in [(ending as fn(f64) -> f32, true), (room, false)] {
+            let fake = Fake::new(26);
+            let mut spec = Spec {
+                rate,
+                buffer: rate / 50,
+                ..Spec::default()
+            };
+            spec.periods.default = rate / 100;
+            spec.periods.longest = rate / 100;
+            let device = microphone(&fake, spec);
+            fake.set_room(&device, heard);
+            let mut rig = Rig::new(&fake, CAPTURE, StreamConfig::default());
+            rig.run_for(ms(1_980));
+            fake.delay(&device, ms(70));
+            rig.run_for(secs(1));
+
+            let pieces = rig.pieces();
+            let mut gaps = (0..pieces.len()).filter(|index| pieces[*index].2 > 0);
+            let gap = gaps.next().expect("no gap");
+            assert_eq!(gaps.next(), None);
+            // Where the piece before the gap ends, plus what is missing, the next one begins.
+            let time = |index: usize| pieces[index].1.as_secs_f64();
+            let missing = (pieces[gap - 1].0.len() as u64 + pieces[gap].2) as f64;
+            let error = time(gap) - time(gap - 1) - missing / f64::from(RATE);
+            assert!(error.abs() < 2.1 / f64::from(RATE), "{rate}: {error}");
+            let start = time(gap) + if ends { 0.0 } else { 0.003 };
+            for (samples, time, ..) in &pieces[gap..] {
+                for (index, sample) in samples.iter().enumerate() {
+                    let time = time.as_secs_f64() + index as f64 / f64::from(RATE);
+                    let error = f64::from((sample - heard(time)).abs());
+                    assert!(time < start || error < 0.002, "{rate}: {error} at {time}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn any_size_of_callback_works() {
     for (least, most) in [(1, 96), (96, 96), (1, 4096), (4096, 4096)] {

@@ -238,10 +238,18 @@ impl CaptureLink {
             let input = &mut self.input[..block.frames];
             let filled = self.samples.pop_entire_slice(input);
             debug_assert!(filled.is_ok(), "a block without samples");
-            let lost = block.lost * u64::from(RATE) / u64::from(self.info.rate);
+            let mut lost = block.lost * u64::from(RATE) / u64::from(self.info.rate);
             let (samples, lag) = match &mut self.converter {
                 None => (input, Duration::ZERO),
                 Some(converter) => {
+                    if block.lost > 0 {
+                        // The filter still holds sound from before the gap. What it holds beyond
+                        // its normal delay is missing now too.
+                        let held = converter.lag();
+                        converter.reset();
+                        let more = held.saturating_sub(converter.lag());
+                        lost += (more.as_secs_f64() * f64::from(RATE)).round() as u64;
+                    }
                     let (_, count) = converter.plan(block.frames);
                     let output = &mut self.output[..count];
                     let lag = converter.lag();
