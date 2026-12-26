@@ -16,7 +16,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 concurrency:
   group: server-compat-${{ github.ref }}
@@ -29,18 +28,24 @@ jobs:
   latest:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      digest: ${{ steps.server.outputs.digest }}
+      version: ${{ steps.server.outputs.version }}
+      pinned: ${{ steps.pinned.outcome }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked --package brmble-client --test real_server --no-run
       - name: Get the newest server
+        id: server
+        shell: bash
         run: |
           docker pull --quiet "$IMAGE"
-          {
-            docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE"
-            docker run --rm --entrypoint mumble-server "$IMAGE" --version 2>&1
-          } | tee server.txt >> "$GITHUB_STEP_SUMMARY"
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
+          version=$(docker run --rm --entrypoint mumble-server "$IMAGE" --version 2>&1 | tail -1)
+          printf '%s\n' "$digest" "$version" >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "digest=$digest" "version=$version" >> "$GITHUB_OUTPUT"
       - name: Test it
         env:
           BRMBLE_TEST_IMAGE: ${{ env.IMAGE }}
@@ -52,13 +57,24 @@ jobs:
         if: failure()
         continue-on-error: true
         run: cargo test --locked --package brmble-client --test real_server -- --ignored
+
+  # The only job that may write, so it runs nothing but the commands below.
+  report:
+    needs: latest
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
       - name: Open an issue
-        if: failure() && github.event_name == 'schedule'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TITLE: The newest Mumble server does not work with our client
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          PINNED: ${{ steps.pinned.outcome }}
+          SERVER: ${{ needs.latest.outputs.digest }}, ${{ needs.latest.outputs.version }}
+          PINNED: ${{ needs.latest.outputs.pinned }}
         run: |
           open=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq length)
           if [ "$open" = 0 ]; then
@@ -66,11 +82,8 @@ jobs:
               echo "The production server follows \`$IMAGE\` by itself, so users may notice this soon."
               echo
               echo "- Run: $RUN"
+              echo "- Server: \`$SERVER\`"
               echo "- The same tests with the pinned server: $PINNED"
-              echo
-              echo '```'
-              cat server.txt
-              echo '```'
             } > body.md
             gh issue create --title "$TITLE" --body-file body.md
           fi
