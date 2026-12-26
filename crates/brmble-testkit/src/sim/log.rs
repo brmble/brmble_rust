@@ -126,6 +126,15 @@ impl Log {
         &self.tracks[talker].delays
     }
 
+    /// Everything this talker sent, per millisecond: when it was said, in seconds, and the best that
+    /// was played for it.
+    pub fn speech(&self, talker: usize) -> impl Iterator<Item = (f64, Kind)> {
+        let track = &self.tracks[talker];
+        let both = track.sent.iter().zip(&track.made).enumerate();
+        both.filter(|(_, (sent, _))| **sent)
+            .map(|(ms, (_, made))| (ms as f64 / 1e3, *made))
+    }
+
     /// Lines of time in seconds, talker and event, for a person or a script.
     pub fn write(&self, path: &Path) -> std::io::Result<()> {
         let mut file = BufWriter::new(std::fs::File::create(path)?);

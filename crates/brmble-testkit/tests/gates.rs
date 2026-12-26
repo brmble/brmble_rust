@@ -11,7 +11,9 @@ use std::time::Duration;
 use brmble_engine::codec::EncoderConfig;
 use brmble_engine::playout::{Budget, PlayoutConfig};
 use brmble_testkit::network::Network;
-use brmble_testkit::sim::{Blocks, Brmble, Call, Device, Log, Speech, Talker};
+use brmble_testkit::sim::{
+    Blocks, Brmble, Call, Device, Kind, Log, Packet, Receiver, Speech, Talker,
+};
 use brmble_testkit::trace::{FORMAT, Period, Trace, VERSION};
 
 #[path = "../../brmble-engine/tests/common/mod.rs"]
@@ -53,25 +55,44 @@ fn network(periods: Vec<Period>) -> Network {
     Network::new(&trace, 0).unwrap()
 }
 
-fn play(talkers: &[Talker], network: &Network, device: &Device, config: PlayoutConfig) -> Played {
+fn play<'a>(
+    talkers: &'a [Talker],
+    network: &Network,
+    device: &Device,
+    config: PlayoutConfig,
+) -> Played<'a> {
     let mut receiver = Brmble::new(config).unwrap();
-    let (sound, log) = Call::new(talkers, network).play(&mut receiver, device);
-    let counters = *receiver.playout.counters();
+    let mut played = play_with(talkers, network, device, &mut receiver);
+    let counters = receiver.playout.counters();
+    played.concealed = counters.deep + counters.plain;
+    played
+}
+
+fn play_with<'a>(
+    talkers: &'a [Talker],
+    network: &Network,
+    device: &Device,
+    receiver: &mut dyn Receiver,
+) -> Played<'a> {
+    let (sound, log) = Call::new(talkers, network).play(receiver, device);
     Played {
+        said: &talkers[0].speech,
         sound,
         log,
-        concealed: counters.deep + counters.plain,
+        concealed: 0,
     }
 }
 
-struct Played {
+struct Played<'a> {
+    /// What the first talker said.
+    said: &'a [f32],
     sound: Vec<f32>,
     log: Log,
     /// Samples, from the counters of the engine.
     concealed: u64,
 }
 
-impl Played {
+impl Played<'_> {
     /// The gate for dropouts: the counters are 0, and all that was said was played.
     fn is_whole(&self) -> bool {
         let report = self.log.report();
@@ -79,12 +100,86 @@ impl Played {
     }
 
     /// Lowest and highest delay in milliseconds between two times in seconds.
-    fn delay(&self, from: f64, to: f64) -> (f32, f32) {
-        let delays = self.log.delays(0).iter();
-        let inside = delays.filter(|(time, _)| (from..to).contains(time));
-        inside.fold((f32::MAX, f32::MIN), |(low, high), (_, delay)| {
-            (low.min(delay * 1e3), high.max(delay * 1e3))
-        })
+    ///
+    /// Fails unless everything that was said in that time was played, and the delay of it is known.
+    /// What was said in the last 200 ms may play later.
+    fn delay(&self, from: f64, to: f64) -> Result<(f32, f32), String> {
+        const NEAR: f64 = 0.02;
+        let said_to = (to - 0.2).min(self.said.len() as f64 / 48e3);
+        let delays = self.log.delays(0);
+        let delays = &delays[delays.partition_point(|(time, _)| *time < from)..];
+        let mut playing = delays
+            .iter()
+            .map(|(time, delay)| time - f64::from(*delay))
+            .peekable();
+        let speech = self.log.speech(0);
+        for (said, kind) in speech.filter(|(said, _)| (from..said_to).contains(said)) {
+            if kind != Kind::Packet {
+                return Err(format!("what was said at {said} s: {kind:?}"));
+            }
+            while playing.next_if(|at| *at < said - NEAR).is_some() {}
+            if playing.peek().is_none_or(|at| *at > said + NEAR) {
+                return Err(format!("no delay is known for {said} s"));
+            }
+        }
+        let first = delays.first().ok_or("no sound at all")?.1;
+        let place = |seconds: f64| (seconds * 48e3) as usize;
+        let said = &self.said[place(from)..place(said_to)];
+        let heard = &self.sound[place(from + f64::from(first))..];
+        let parts = said.chunks_exact(24_000).zip(heard.chunks_exact(24_000));
+        for (n, (said, heard)) in parts.enumerate() {
+            let (said, heard) = (level(said), level(heard));
+            if said > -45.0 && (heard - said).abs() > 3.0 {
+                let at = from + n as f64 / 2.0;
+                return Err(format!("at {at} s {heard} dB was heard of {said} dB"));
+            }
+        }
+        let inside = delays.iter().take_while(|(time, _)| *time < to);
+        Ok(
+            inside.fold((f32::MAX, f32::MIN), |(low, high), (_, delay)| {
+                (low.min(delay * 1e3), high.max(delay * 1e3))
+            }),
+        )
+    }
+}
+
+/// Power in dB.
+fn level(sound: &[f32]) -> f64 {
+    let power = sound.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>();
+    10.0 * (power / sound.len() as f64).log10()
+}
+
+/// Our receiver, which goes silent at some moment and stays so.
+struct Silent {
+    inner: Brmble,
+    from: Duration,
+    /// Still says that it plays.
+    pretends: bool,
+}
+
+impl Silent {
+    fn new(from: Duration, pretends: bool) -> Silent {
+        Silent {
+            inner: Brmble::new(PlayoutConfig::default()).unwrap(),
+            from,
+            pretends,
+        }
+    }
+}
+
+impl Receiver for Silent {
+    fn insert(&mut self, talker: usize, packet: &Packet, arrival: Duration) {
+        self.inner.insert(talker, packet, arrival);
+    }
+
+    fn render(&mut self, out: &mut [f32], now: Duration, log: &mut Log) {
+        let silent = now >= self.from;
+        if !silent || self.pretends {
+            self.inner.render(out, now, log);
+        }
+        if silent {
+            out.fill(0.0);
+        }
     }
 }
 
@@ -101,9 +196,10 @@ fn drift_gate(length: Duration, ppm: f64, config: PlayoutConfig) -> Result<(), S
         drift_ppm: ppm,
         ..Device::default()
     };
-    let played = play(&talkers(length), &network(Vec::new()), &device, config);
-    let normal = played.delay(5.0, 10.0).0;
-    let (low, high) = played.delay(5.0, f64::MAX);
+    let talkers = talkers(length);
+    let played = play(&talkers, &network(Vec::new()), &device, config);
+    let normal = played.delay(5.0, 10.0)?.0;
+    let (low, high) = played.delay(5.0, f64::MAX)?;
     if low < normal - 10.0 || high > normal + 10.0 {
         return Err(format!(
             "{ppm} ppm: delay from {low} to {high}, at first {normal}"
@@ -140,35 +236,27 @@ fn drift_for_an_hour() {
 
 // Recovery: within 10 ms of the normal delay in 5 s.
 
-#[test]
-fn recovery_after_a_stall_of_200_ms() {
-    let stall = Period {
-        start_ms: 10_000,
+/// A stall of 200 ms, `start_ms` after the start.
+fn stall_gate(start_ms: u64, receiver: &mut dyn Receiver) -> Result<(), String> {
+    let network = network(vec![Period {
+        start_ms,
         duration_ms: 20,
         delay_ms: 200.0,
         ..Period::default()
-    };
-    for start_ms in [10_000, 10_440, 11_100] {
-        let network = network(vec![Period { start_ms, ..stall }]);
-        let played = play(
-            &talkers(Duration::from_secs(25)),
-            &network,
-            &Device::default(),
-            PlayoutConfig::default(),
-        );
-        let normal = played.delay(8.0, 10.0).1;
-        let back = start_ms as f64 / 1e3 + 5.2;
-        let (_, after) = played.delay(back, 25.0);
-        assert!(
-            after <= normal + 10.0,
-            "{start_ms}: {after} ms, normal {normal}"
-        );
+    }]);
+    let talkers = talkers(Duration::from_secs(25));
+    let played = play_with(&talkers, &network, &Device::default(), receiver);
+    let normal = played.delay(8.0, 10.0)?.1;
+    let back = start_ms as f64 / 1e3 + 5.2;
+    let (_, after) = played.delay(back, 25.0)?;
+    if after > normal + 10.0 {
+        return Err(format!("{start_ms}: {after} ms, normal {normal}"));
     }
+    Ok(())
 }
 
-#[test]
-fn recovery_after_the_delay_steps_of_n9() {
-    // 20 ms, then 80 ms, then 20 ms again.
+/// The delay of the network is 20 ms, then 80 ms from 10 s on, then 20 ms again from 20 s on.
+fn steps_gate(receiver: &mut dyn Receiver) -> Result<(), String> {
     let step = |start_ms, duration_ms, delay_ms| Period {
         start_ms,
         duration_ms,
@@ -180,20 +268,44 @@ fn recovery_after_the_delay_steps_of_n9() {
         step(10_000, 10_000, 80.0),
         step(20_000, 15_000, 20.0),
     ]);
-    let played = play(
-        &talkers(Duration::from_secs(35)),
-        &network,
-        &Device::default(),
-        PlayoutConfig::default(),
-    );
-    let normal = played.delay(8.0, 10.0).1;
-    let (_, slow) = played.delay(15.0, 20.0);
-    assert!(
-        (slow - normal - 60.0).abs() <= 10.0,
-        "{slow} ms, normal {normal}"
-    );
-    let (_, back) = played.delay(25.2, 35.0);
-    assert!(back <= normal + 10.0, "{back} ms, normal {normal}");
+    let talkers = talkers(Duration::from_secs(35));
+    let played = play_with(&talkers, &network, &Device::default(), receiver);
+    let normal = played.delay(8.0, 10.0)?.1;
+    let (_, slow) = played.delay(15.0, 20.0)?;
+    if (slow - normal - 60.0).abs() > 10.0 {
+        return Err(format!("{slow} ms, normal {normal}"));
+    }
+    let (_, back) = played.delay(25.2, 35.0)?;
+    if back > normal + 10.0 {
+        return Err(format!("{back} ms, normal {normal}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn recovery_after_a_stall_of_200_ms() {
+    for start_ms in [10_000, 10_440, 11_100] {
+        let mut receiver = Brmble::new(PlayoutConfig::default()).unwrap();
+        stall_gate(start_ms, &mut receiver).unwrap();
+    }
+}
+
+#[test]
+fn recovery_after_the_delay_steps_of_n9() {
+    let mut receiver = Brmble::new(PlayoutConfig::default()).unwrap();
+    steps_gate(&mut receiver).unwrap();
+}
+
+#[test]
+fn recovery_gates_notice_silence() {
+    // Right after the disturbance, and near the end.
+    for (stall, steps) in [(10.1, 20.1), (21.0, 31.0)] {
+        for pretends in [false, true] {
+            let silent = |from| Silent::new(Duration::from_secs_f64(from), pretends);
+            stall_gate(10_000, &mut silent(stall)).unwrap_err();
+            steps_gate(&mut silent(steps)).unwrap_err();
+        }
+    }
 }
 
 // Dropouts: none on N0 and N1.
