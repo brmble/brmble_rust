@@ -184,7 +184,8 @@ mod tests {
             }
             // Above half of the lower rate nothing may remain. Its power shows up anywhere.
             if from > to {
-                let frequency = lower * 0.6;
+                // Between the two halves, or the input itself would have a mirror image already.
+                let frequency = (lower * 0.6).min((lower + f64::from(from)) / 4.0);
                 let wave = |n: usize| (TAU * frequency * n as f64 / f64::from(from)).sin() as f32;
                 let input: Vec<f32> = (0..from as usize).map(wave).collect();
                 let (output, _) = convert(from, to, fixed, &input);

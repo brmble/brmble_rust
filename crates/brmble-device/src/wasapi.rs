@@ -27,7 +27,7 @@ use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerforma
 use windows::Win32::System::Threading::{
     AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW,
 };
-use windows::core::{BSTR, Error, HRESULT, HSTRING, PCWSTR, PWSTR, implement, w};
+use windows::core::{BSTR, Error, HSTRING, PCWSTR, PWSTR, implement, w};
 
 use crate::Time;
 use crate::backend::{
@@ -44,7 +44,8 @@ const SERVER_UNAVAILABLE: u32 = 1722;
 
 fn failure(error: Error) -> Failure {
     let code = error.code();
-    let plain = |number| code == HRESULT::from_win32(number);
+    // How an HRESULT holds a plain error number of Windows.
+    let plain = |number: u32| code.0 as u32 == 0x8007_0000 | number;
     match code {
         AUDCLNT_E_DEVICE_INVALIDATED | AUDCLNT_E_RESOURCES_INVALIDATED => Failure::Changed,
         AUDCLNT_E_DEVICE_IN_USE => Failure::Busy,
@@ -175,7 +176,7 @@ fn describe(device: &IMMDevice, direction: Direction) -> Result<DeviceInfo, Fail
     let id = id(device)?;
     let name = property(device, &PKEY_Device_FriendlyName)
         .and_then(|value| BSTR::try_from(&value).ok())
-        .map(|name| name.to_string())
+        .map(|name| String::from_utf16_lossy(&name))
         .filter(|name| !name.is_empty());
     Ok(DeviceInfo {
         name: name.unwrap_or_else(|| id.0.clone()),
@@ -367,6 +368,8 @@ impl Drop for Watch {
 
 #[cfg(test)]
 mod tests {
+    use windows::core::HRESULT;
+
     use super::*;
 
     #[test]

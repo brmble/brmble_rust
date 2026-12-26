@@ -133,6 +133,7 @@ in a game.
 
 - Loudspeaker: category *GameChat*, documented as "similar to Communications except that GameChat will not attenuate
   other streams". `duck_others` selects *Communications*.
+- Newer versions of Windows are also told so directly, with `IAudioClientDuckingControl`.
 - Devices are opened by their own id and not as "the default for calls". Mumble avoids the same effect that way.
 - We ask Windows not to turn *us* down when another program starts a call.
 

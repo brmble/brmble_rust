@@ -18,9 +18,10 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT,
     AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_E_ENGINE_PERIODICITY_LOCKED,
     AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMOPTIONS_NONE,
-    AUDCLNT_STREAMOPTIONS_RAW, AUDIO_STREAM_CATEGORY, AudioCategory_Communications,
-    AudioCategory_GameChat, AudioCategory_Other, AudioClientProperties, IAudioCaptureClient,
-    IAudioClient, IAudioClient2, IAudioClient3, IAudioClock, IAudioRenderClient,
+    AUDCLNT_STREAMOPTIONS_RAW, AUDIO_DUCKING_OPTIONS_DO_NOT_DUCK_OTHER_STREAMS,
+    AUDIO_STREAM_CATEGORY, AudioCategory_Communications, AudioCategory_GameChat,
+    AudioCategory_Other, AudioClientProperties, IAudioCaptureClient, IAudioClient, IAudioClient2,
+    IAudioClient3, IAudioClientDuckingControl, IAudioClock, IAudioRenderClient,
     IAudioSessionControl2, IAudioSessionManager2, IMMDevice, WAVE_FORMAT_PCM, WAVEFORMATEX,
     WAVEFORMATEXTENSIBLE,
 };
@@ -370,6 +371,9 @@ impl Client {
             client, mut info, ..
         } = fresh;
         info.realtime = realtime;
+        if direction == Direction::Playback && !request.duck_others {
+            keep_others(&client);
+        }
         // SAFETY: plain calls on an initialised client. The thread that owns the client also holds
         // `shared`, so the event outlives it.
         unsafe {
@@ -462,6 +466,20 @@ fn keep_level(device: &IMMDevice) {
             .and_then(|manager| manager.GetAudioSessionControl(None, 0))
             .and_then(|session| session.cast::<IAudioSessionControl2>())
             .and_then(|session| session.SetDuckingPreference(true))
+    };
+}
+
+/// Asks Windows not to turn others down because of this stream. Only newer versions know this, so the
+/// category says the same.
+fn keep_others(client: &IAudioClient) {
+    // SAFETY: plain calls on an initialised client.
+    let _ = unsafe {
+        client
+            .GetService::<IAudioClientDuckingControl>()
+            .and_then(|control| {
+                let options = AUDIO_DUCKING_OPTIONS_DO_NOT_DUCK_OTHER_STREAMS;
+                control.SetDuckingOptionsForCurrentStream(options)
+            })
     };
 }
 
