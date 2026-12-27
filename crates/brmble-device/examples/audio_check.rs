@@ -130,6 +130,7 @@ fn objection(device: &DeviceInfo) -> Option<&'static str> {
         Connection::BuiltIn | Connection::Usb | Connection::Virtual => None,
         Connection::Bluetooth => Some("connected with Bluetooth"),
         Connection::Unknown => Some("connected in an unknown way, perhaps with Bluetooth"),
+        Connection::Unread => Some("perhaps connected with Bluetooth: the system did not tell"),
     }
 }
 
@@ -441,6 +442,7 @@ mod tests {
             objection(&chosen[0]).is_some()
         };
         assert!(refused(Connection::Bluetooth) && refused(Connection::Unknown));
+        assert!(refused(Connection::Unread));
         assert!(!refused(Connection::BuiltIn) && !refused(Connection::Usb));
         assert!(!refused(Connection::Virtual));
     }
