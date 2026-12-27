@@ -49,6 +49,10 @@ pub struct Spec {
     pub latency: Duration,
     /// The time that a loudspeaker gives with its position is off by a random time up to this.
     pub wobble: Duration,
+    /// The time stamp of a microphone packet is that of its end, not of its first sample. Windows does
+    /// this with a USB microphone (measured), although it documents the other. If it is not, the
+    /// sound begins about five packets later, see [`CaptureIn::push`].
+    pub stamps_end: bool,
     /// How long a device with a period needs to change it, after a stream starts that asks for less.
     pub changes: Duration,
     /// The sound of a stream that starts before that change is complete is heard this much later, for
@@ -82,6 +86,7 @@ impl Default for Spec {
             jitter: Duration::ZERO,
             latency: Duration::from_millis(1),
             wobble: Duration::ZERO,
+            stamps_end: true,
             changes: Duration::ZERO,
             extra: Duration::ZERO,
             lingers: Duration::from_secs(10),
@@ -177,8 +182,9 @@ impl Device {
 enum End {
     Capture {
         half: CaptureIn,
-        /// Packets that wait for the audio thread: first frame, length, lost before.
-        packets: VecDeque<(u64, u32, u64)>,
+        /// Packets that wait for the audio thread: first frame, length, lost before, and the frame
+        /// that the time stamp belongs to.
+        packets: VecDeque<(u64, u32, u64, u64)>,
         lost: u64,
     },
     Playback {
@@ -689,7 +695,9 @@ impl Stream {
                 if waiting + self.round > self.info.buffer {
                     *lost += u64::from(self.round);
                 } else {
-                    packets.push_back((self.frames, self.round, std::mem::take(lost)));
+                    let end = u64::from(self.round) * u64::from(device.spec.stamps_end);
+                    let lost = std::mem::take(lost);
+                    packets.push_back((self.frames, self.round, lost, self.frames + end));
                 }
             }
             End::Playback {
@@ -736,7 +744,7 @@ impl Stream {
         let size = layout.frame_bytes();
         match &mut self.end {
             End::Capture { half, packets, .. } => {
-                while let Some((first, frames, lost)) = packets.pop_front() {
+                while let Some((first, frames, lost, stamped)) = packets.pop_front() {
                     let time = |frame: u64| start.as_secs_f64() + (first + frame) as f64 / rate;
                     let sound: Vec<f32> = (0..frames).map(|n| room(time(n.into()))).collect();
                     self.bytes.resize(sound.len() * size, 0);
@@ -751,8 +759,8 @@ impl Stream {
                             mono.spread(&[*sample], channel);
                         }
                     }
-                    let time = start + Duration::from_secs_f64(first as f64 / rate);
-                    half.push(Some(&self.bytes), frames as usize, time, lost);
+                    let time = start + Duration::from_secs_f64(stamped as f64 / rate);
+                    half.push(Some(&self.bytes), frames as usize, Some(time), now, lost);
                 }
             }
             End::Playback {
