@@ -13,8 +13,8 @@ from test_link import local
 from m1win import brmble, bursts, mumble, packetcheck, side
 from m1win.bursts import Unclear
 from m1win.guard import Refused
+from m1win.outcome import Invalid
 from m1win.server import ServerError
-from m1win.session import Invalid
 from m1win.streams import COUNTER_FREQUENCY
 
 RNG = np.random.default_rng
@@ -171,29 +171,39 @@ def series(pairs, outcome, seconds=34.0, limit=1500.0):
         asked.append(variant)
         if (result := outcome(len(asked), variant)) is None:
             raise (Invalid, ServerError)[len(asked) % 2]("the PC was busy")
-        return {"variant": variant, "delay_ms": result}
+        return {"variant": variant} | result
 
-    order = side.orders(pairs, RNG(1))
-    complete = side.compare(order, lambda: limit - used[0], run, kept.append)
-    results = [result for pair in complete for result in pair]
-    return results, kept, used[0]
+    side.compare(side.orders(pairs, RNG(1)), lambda: limit - used[0], run, kept.append)
+    return kept, used[0]
 
 
-def test_only_an_invalid_run_is_repeated():
-    results, kept, _ = series(4, lambda number, _: None if number in (2, 3) else 500.0)
-    assert len(results) == 8 and len(kept) == 10
-    assert sum("invalid" in entry for entry in kept) == 2
+def delay(value: float):
+    return lambda *_: {"delay_ms": value}
+
+
+def test_only_a_run_that_we_spoiled_is_repeated():
+    kept, _ = series(4, lambda number, _: None if number in (2, 3) else {"delay_ms": 500.0})
+    assert len(kept) == 18 and sum("repeated" in entry for entry in kept) == 2
+    complete = side.pairs_of(kept)
+    assert [len(complete[opponent]) for opponent in side.OPPONENTS] == [4, 4]
     with pytest.raises(Refused):  # the harness is broken
         series(4, lambda number, _: None)
 
 
+def test_a_run_that_a_client_spoiled_is_never_repeated():
+    kept, _ = series(4, lambda *_: {"failed": "it ended"})
+    assert len(kept) == 16 and not any("repeated" in entry for entry in kept)
+
+
 @pytest.mark.parametrize("seconds", [10.0, 34.0, 60.0, 90.0])
-def test_a_series_ends_before_the_time_is_up_and_keeps_only_pairs(seconds):
-    results, kept, used = series(100, lambda *_: 80.0, seconds)
+def test_a_series_ends_before_the_time_is_up_and_counts_only_pairs(seconds):
+    kept, used = series(100, delay(80.0), seconds)
     assert used <= side.MICROPHONE_SECONDS
-    assert len(results) % 2 == 0 and len(kept) - len(results) in (0, 1)
-    for first, second in zip(results[::2], results[1::2], strict=True):
-        assert {first["variant"], second["variant"]} == {"tuned", "brmble"}
+    complete = side.pairs_of(kept)
+    counts = [len(complete[opponent]) for opponent in side.OPPONENTS]
+    assert len(kept) - 2 * sum(counts) in (0, 1) and abs(counts[0] - counts[1]) <= 2
+    for opponent, pairs in complete.items():
+        assert all((a["variant"], b["variant"]) == (opponent, "brmble") for a, b in pairs)
 
 
 def test_what_was_measured_survives_a_refusal():
@@ -202,28 +212,36 @@ def test_what_was_measured_survives_a_refusal():
             raise Refused("keyboard or mouse input")
         return {"variant": variant}
 
-    kept, results = [], []
+    kept: list[dict] = []
     with pytest.raises(Refused):
-        for pair in side.compare(side.orders(9, RNG(1)), lambda: 1500.0, run, kept.append):
-            results += pair
-    assert len(results) == 4 and len(kept) == 5
+        side.compare(side.orders(8, RNG(1)), lambda: 1500.0, run, kept.append)
+    assert len(kept) == 5
 
 
-def test_both_orders_are_equally_often_and_by_chance():
+def test_one_random_order_holds_both_opponents_in_both_orders():
+    every = {pair for opponent in side.OPPONENTS for pair in ((opponent, "brmble"), ("brmble", opponent))}
     for seed in range(20):
-        orders = side.orders(16, RNG(seed))
-        for first, second in zip(orders[::2], orders[1::2], strict=True):
-            assert first == second[::-1]
-    assert len({tuple(side.orders(16, RNG(seed))) for seed in range(20)}) > 15
-    assert len(side.orders(7, RNG(1))) == 7
-    assert set(side.orders(2, RNG(1), "tuned-72k")[0]) == {"tuned-72k", "brmble"}
+        order = side.orders(12, RNG(seed))
+        assert len(order) == 24
+        assert all(set(order[first : first + 4]) == every for first in range(0, 24, 4))
+    assert len({tuple(side.orders(12, RNG(seed))) for seed in range(20)}) == 20
+    with pytest.raises(ValueError, match="even"):
+        side.orders(7, RNG(1))
 
 
 def test_the_plan_shows_the_order_of_the_runs_and_fits():
-    text = side.plan(30, 5)
-    for number, order in enumerate(side.orders(30, RNG(5))[:20], 1):
+    text = side.plan(12, 5)
+    for number, order in enumerate(side.orders(12, RNG(5))[:20], 1):
         assert f"pair {number}: {order[0]}, {order[1]}" in text
-    assert "only 20 of 30 pairs fit" in text and "-110 dBFS" in text
+    assert "about 20 of 24 pairs fit" in text
+    assert "-110 dBFS, no sample above -90" in text
+
+
+def test_the_two_opponents_differ_in_nothing_before_the_encoder():
+    """So one packet check is for both."""
+    first, second = (mumble.variant_settings(name) for name in side.OPPONENTS)
+    assert "audio_quality" not in first["audio"] and second["audio"].pop("audio_quality") == 72000
+    assert first == second
 
 
 def run_of(variant, delay, frames=480, **more):
@@ -235,23 +253,75 @@ def test_each_delay_gets_its_own_corrections():
     assert side.corrected(run_of("tuned", 74.9), offsets, 1)["delay_ms"] == pytest.approx(82.5)
     assert side.corrected(run_of("tuned", 74.9), offsets, 2)["delay_ms"] == pytest.approx(92.5)
     assert side.corrected(run_of("brmble", 46.0, 336), offsets, 1)["delay_ms"] == pytest.approx(45.0)
-    # Nobody measured the loopback at this period.
-    assert "delay_ms" not in side.corrected(run_of("brmble", 46.0, 240), offsets, 1)
     assert side.corrected({"variant": "tuned", "failed": "x"}, offsets, 1)["failed"] == "x"
 
 
-def test_the_report_compares_pairs_and_hides_nothing():
-    results = []
-    for number in range(6):
-        results += [
-            run_of("tuned", 80.0 + number, min=80, max=81),
-            run_of("brmble", 50.0 + number, 336, min=50, max=51, clients={"faults": ["x"] if number else []}),
-        ]
-    results += [{"variant": "brmble", "failed": "it ended"}, run_of("tuned", 80.0, min=80, max=81)]
-    text = side.report(results, {480: 2.0, 336: 1.0}, None, 1)
-    assert "tuned minus brmble: median 39.0 ms" in text
-    assert "6 pairs, without a delay: 1" in text
-    assert "with a fault in the sound or the connection: 5" in text
+def test_the_interval_holds_the_true_median_as_often_as_it_says():
+    assert side.median_interval([1, 2, 3, 4, 5]) is None
+    assert side.median_interval(list(range(10))) == (1, 8)
+    assert side.median_interval(list(range(20))) == (5, 14)
+    rng = RNG(1)
+    for count in (6, 9, 10, 12):
+        # Skewed, so no rule about a normal distribution helps. The true median is ln 2.
+        found = [side.median_interval(list(rng.exponential(1, count))) for _ in range(4000)]
+        held = np.mean([low <= np.log(2) <= high for low, high in found])
+        assert held >= 0.945, count
+
+
+def verdict(ours: list, theirs: list) -> str:
+    def result(value):
+        return {} if value is None else {"delay_ms": value}
+
+    return side.judge("tuned", [(result(b), result(a)) for a, b in zip(ours, theirs, strict=True)])
+
+
+def test_the_verdict_follows_the_limit_of_the_plan():
+    theirs = [80.0 + number for number in range(10)]
+    assert "is at most 5 ms slower" in verdict([value + 4.9 for value in theirs], theirs)
+    assert "is NOT PROVEN" in verdict([value + 5.1 for value in theirs], theirs)
+    # Two of ten that are slower put the upper end above the limit.
+    slower = [value - 30 for value in theirs[:8]] + [value + 6 for value in theirs[8:]]
+    assert "is NOT PROVEN" in verdict(slower, theirs)
+    assert "too few" in verdict(theirs[:5], theirs[:5])
+
+
+def test_a_failed_run_is_the_worst_result_for_its_client():
+    theirs = [80.0] * 10
+    fast = [50.0] * 10
+    assert "at most 5 ms" in verdict([None, *fast[1:]], theirs)
+    assert "brmble 1, tuned 0" in verdict([None, *fast[1:]], theirs)
+    text = verdict([None, None, *fast[2:]], theirs)
+    assert "is NOT PROVEN" in text and "to inf" in text
+    # Of Mumble too: then Brmble was the faster one, and never more than in that pair.
+    assert "is NOT PROVEN" in verdict([90.0] * 10, [None, *theirs[1:]])
+    # Both failed: that pair says nothing about which is faster.
+    assert side.differences([({}, {}), ({"delay_ms": 3.0}, {"delay_ms": 1.0})]) == [-2.0]
+
+
+def test_the_report_compares_with_both_and_hides_nothing():
+    kept = []
+    for number in range(1, 13):
+        opponent = side.OPPONENTS[number % 2]
+        slow = {"tuned": 80.0, "tuned-72k": 76.0}[opponent]
+        ours = run_of("brmble", 50.0 + number, 336, min=50, max=51, clients={"faults": ["x"] * (number == 3)})
+        kept.append({"pair": number} | run_of(opponent, slow + number, min=80, max=81))
+        kept.append({"pair": number} | ours)
+    kept += [
+        {"pair": 13, "variant": "tuned", "repeated": "the PC was busy; a client failed: it ended"},
+        {"pair": 13} | run_of("tuned", 80.0, min=80, max=81),
+        {"pair": 13, "variant": "brmble", "failed": "it ended by itself"},
+        {"loopback": {}},
+        {"pair": 14} | run_of("tuned-72k", 80.0, min=80, max=81),  # the time was up
+    ]
+    text = side.report(kept, {480: 2.0, 336: 1.0}, None)
+    assert "brmble minus tuned-72k: median -35.0 ms, 95% interval -35.0 to -35.0, 6 pairs" in text
+    assert "brmble minus tuned: median -39.0 ms, 95% interval -39.0 to inf, 7 pairs" in text
+    assert "without a delay: brmble 1, tuned 0" in text
+    assert (
+        "repeated runs, which do not: 1\n  pair 13, tuned: the PC was busy; a client failed: it end" in text
+    )
+    assert "failed runs, which count: 1\n  pair 13, brmble: it ended by itself" in text
+    assert "with a fault in the sound or the connection: 1\n  pair 3: x" in text
     assert "10 ms slower" in text
 
 
@@ -281,9 +351,10 @@ def test_every_fault_of_brmble_is_told():
 
 def test_the_talker_is_not_quieter_and_the_password_is_not_on_the_command_line():
     def command(role):
-        return brmble.arguments(Path("b.exe"), role, ("127.0.0.1", 5), "ab" * 32, "device", 0.01)
+        return brmble.arguments(Path("b.exe"), role, ("127.0.0.1", 5), "ab" * 32, "device", 0.01, 3e-5)
 
-    assert command(mumble.TALKER)[-2] == "1" and command(mumble.LISTENER)[-2] == "0.01"
+    assert command(mumble.TALKER)[-3] == "1" and command(mumble.LISTENER)[-3] == "0.01"
+    assert command(mumble.LISTENER)[-2] == "0.000030000"
     assert not any("password" in word for word in command(mumble.TALKER))
 
 

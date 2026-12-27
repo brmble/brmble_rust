@@ -22,6 +22,7 @@ def arguments(
     certificate_sha256: str,
     device: str,
     volume: float,
+    loudest: float = 1.0,
     imagined: bool = False,
 ) -> list[str]:
     host, port = address
@@ -35,6 +36,7 @@ def arguments(
         certificate_sha256,
         device,
         f"{1.0 if talks else volume:g}",
+        f"{loudest:.9f}",
         str(LONGEST_SECONDS),
     ]
     return command + ["--imagined"] * imagined

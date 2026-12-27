@@ -5,8 +5,8 @@ wrong. The first check of this needed a sound in the room. This one does not: ou
 part of a known signal at the moment that Mumble takes it from Windows, and then looks which part is in the
 frame that goes to the encoder (`plugin/src/check.rs`).
 
-Only the talker runs, and it never gets a connection. Nothing plays. The sound of the microphone does not even
-get into Mumble. It takes about 15 s of open microphone.
+Only the talker runs, and it never gets a connection. Nothing plays, and the plugin would silence it. The
+sound of the microphone does not even get into Mumble. It takes about 15 s of open microphone.
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ import dataclasses
 import mmap
 import os
 import secrets
-import shutil
 import struct
 import time
 from collections.abc import Callable, Iterator
@@ -31,7 +30,7 @@ from .bursts import PROCESSING_PACKETS, Unclear, match
 from .guard import Refused, Sandbox
 from .link import Gate
 from .server import HOST, free_port
-from .session import temporary_folder, watch_clients
+from .session import remove_profiles, require_no_crash_reports, temporary_folder, watch_clients
 from .streams import COUNTER_FREQUENCY, PacketClock
 from .timeline import RATE
 
@@ -218,14 +217,17 @@ def observe(setup, variant: str, rng: np.random.Generator, watch: AwayWatch, hoo
                     step, error = STEPS.get(state, f"step {state}"), memory.number(ERROR)
                     raise Unclear(f"the plugin failed at {step} (0x{error:08x})")
                 _wait("the first sound", lambda: memory.number(FRAMES) >= SETTLE_FRAMES, watch, 10)
+                require_no_crash_reports(children)
                 before = memory.number(REFUSED)  # it needs five packets before it can compare
                 with PacketClock(route.mic) as clock:
                     for _ in range(SECONDS):
                         watch.pause(1.0)
                         watch_clients(sandbox, children, route, watch)
-                packets, frames = memory.packets(), memory.frames()
+                # The frames first: Mumble goes on, and each frame points at a packet that must be there.
+                frames = memory.frames()
+                packets = memory.packets()
                 refused = memory.number(REFUSED) - before
     finally:
         gate.close()
-        shutil.rmtree(profiles, ignore_errors=True)
+        remove_profiles(profiles)
     return Seen(packets, frames, refused, clock)

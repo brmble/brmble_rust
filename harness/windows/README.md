@@ -92,8 +92,8 @@ real microphone --> talker [ own processing | our plugin | encoder ] --> local s
 This route is for a PC where the harness cannot play into a recording device.
 
 - The plugin in `plugin/` uses only Mumble's official plugin interface. The released client is not changed. The
-  plugin replaces every frame of the microphone by quiet noise bursts (0.4 s every 2 s, -70 dBFS), right before the
-  encoder, and logs the time.
+  plugin replaces every frame of the microphone by quiet noise bursts (0.4 s every 2 s, -70 dBFS on average, single
+  samples up to -56 dBFS), right before the encoder, and logs the time.
 - Mumble takes every waiting packet of the microphone at each event of the audio engine, and makes one frame of it
   (`WASAPI.cpp:614-668`, `AudioInput.cpp:568`). So each frame belongs to exactly one packet, and the time stamp
   of that packet says when the sound would have been recorded: its first sample, or its end. The harness finds out which.
@@ -120,10 +120,13 @@ Rules, because it uses the devices of the owner:
 - It needs the agreement of the owner (`--owner-agreed`) and only starts when nobody touched the PC for 10 minutes
   and no other program uses audio, except a mixer named in `away.py`.
 - It stops at once at keyboard or mouse input, a new audio session, or a changed default or list of devices.
-- **Assume that everything played on `injected_sink` can be heard.** The bursts are very quiet, not silent.
+- **Assume that everything played on `injected_sink` can be heard.** The bursts are very quiet, not silent. No sample
+  goes beyond -50 dBFS: the plugin and the harness have that as a hard limit.
 - No sound of the microphone is kept. See the next section for what is done to keep it from being sent.
 - The time limits are absolute, so they also count while the PC sleeps.
-- `--quiet-file` names a file that exists while we measure, so that other agents can wait with builds.
+- `--quiet-file` names a file that exists while we measure, so that other agents can wait with builds. One that
+  exists already belongs to somebody else, and stays.
+- What opens a device runs under a second guard, see [below](#the-microphone-closes-whatever-hangs).
 
 ```bash
 cd plugin && cargo build --release      # then copy m1win_plugin.dll to <plugin-root>/plugins/, see local.example.toml
@@ -170,11 +173,13 @@ new one can, see [below](#the-packet-check-without-a-sound-in-the-room).
 
 ## Brmble next to Mumble
 
-`python -m m1win.side` compares tuned Mumble with the voice path of Brmble. Both clients get the same signal, server,
-devices and recorder, so what they share cancels out. **Nothing here is measured yet.**
+`python -m m1win.side` compares the voice path of Brmble with two tuned Mumbles. All clients get the same signal,
+server, devices and recorder, so what they share cancels out. **Nothing here is measured yet.**
 
-`--against tuned-72k` takes the other tuned Mumble. It has the bitrate of Brmble, 72 kb/s, and was 4.0 ms faster than
-`tuned` (40 kb/s) in the first series, because its encoder looks less far ahead.
+| Opponent | Bitrate | Why |
+|---|---|---|
+| `tuned` | 40 kb/s | The reference of the plan |
+| `tuned-72k` | 72 kb/s, as Brmble | The hardest and the fairest one. It was 4.0 ms faster than `tuned` in the first series, because its encoder looks less far ahead |
 
 `brmble/` holds our client of the harness. It is the released voice path (`Call` in `brmble-client`) with one part
 in front of the microphone: the real packets decide when, and the test signal is what. The sound of the microphone is
@@ -218,27 +223,103 @@ So the harness counted from the right packet there, and Mumble holds the sound b
 | Step | Microphone | Playback device | Why |
 |---|---|---|---|
 | 1. Loopback, at an engine period of 10 ms and at the shortest | 0 | 0.4 min | Brmble makes the period shorter, and each delay needs the correction of its own period |
-| 2. Packet check | 0.3 min | 0 | See above |
-| 3. 16 pairs of neighbouring runs, tuned Mumble and Brmble | about 18 min | about 17 min | The comparison |
+| 2. Packet check | 0.3 min | 0 | See above. One for both Mumbles, because they differ only in the bitrate |
+| 3. About 20 pairs of neighbouring runs, 10 against each Mumble | about 23 min | about 22 min | The comparison |
 | 4. Loopback again | 0 | 0.4 min | The session is refused if it moved by more than 0.5 ms |
 
-About 25 minutes in total, plus the 10 untouched minutes before the start. The times are *inferred* from the first
+About 35 minutes in total, plus the 10 untouched minutes before the start. The times are *inferred* from the first
 series.
 
 - **The microphone is never open for longer than 25 minutes.** A file counts it, and no run starts if it might not fit
-  (90 s). One that hangs is ended after that time, with everything else. At most 20 pairs fit.
-- **Nothing can be heard.** Both listeners play at 1% of their volume, so the signal is -110 dBFS. That is the lowest
-  setting at which Mumble plays at all. Step 1 shows whether the loopback still sees it. If not, the session ends:
-  it never plays louder.
+  (90 s). `--pairs` may ask for more than fits: the time ends the series, never a result.
 - **Nothing is changed**: no volume, format, default device or setting of Voicemeeter. All of them are compared before
   and after. The shorter period ends by itself, about 10 s after the last stream that asked for it. A run of Mumble
   waits for that, so it never gets a better engine than it has by itself.
-- **The order** is by chance, but both orders are in every two pairs. Only an invalid run is repeated.
-- **The result** is Mumble minus Brmble per pair, with a 95% interval. 10 ms of processing is added to Mumble, because
-  the plugin comes after that. Brmble gets the signal before everything it does, so nothing is added there.
-- Each run of Brmble also says what it lost, and whether its voice went over UDP. That is a result, not a reason to
-  repeat a run.
+- **The order** is one random order for both opponents. Every four pairs hold both of them, each once with Brmble first
+  and once with Mumble first.
 - It says nothing about quality, and the numbers hold for one PC in one session.
+
+### How the result is judged
+
+Written on 2026-12-27, before the first run.
+
+- **The number** is Brmble minus Mumble for each pair, so above 0 means that Brmble is slower. 10 ms of processing is
+  added to Mumble, or what the packet check finds, because the plugin comes after that. Brmble gets the signal before
+  everything it does, so nothing is added there.
+- **The limit** is the one of [the plan](../../docs/PLAN.md): Brmble is at most 5 ms slower, with 95% confidence. So the
+  upper end of the 95% interval of the median is at most +5.0 ms. This has to hold against **both** opponents, each with
+  its own pairs. `tuned` is the reference of the plan. `tuned-72k` has the bitrate of Brmble and is the faster one.
+- **The interval** comes from the order of the differences alone (the sign test), so it needs no assumption about their
+  distribution. With 10 pairs it runs from the second lowest to the second highest. In other words: with 10 pairs
+  **at most one may be more than 5 ms slower**. With 6, 7 or 8 pairs none may be, and below 6 there is no verdict.
+- **A run without a delay counts as infinitely slow** for its client. So two failed runs of Brmble in 10 pairs are a
+  result that is not good enough, however fast the others are. If both clients of a pair fail, it says nothing about
+  which is faster, and the report shows it.
+- *Not proven* is not the same as slower. It means that this session cannot show it.
+
+What 10 pairs can prove (*calculated*, for independent pairs):
+
+- If Brmble really is 5 ms slower, it passes by luck in 1.1% of the sessions.
+- In the first series the difference between two neighbouring runs had an sd of 0.54 ms (24 pairs of `tuned` and
+  `tuned-72k`, *measured*). If that stays so, a Brmble that is 4 ms slower passes in 96% of the sessions, and the interval
+  is about 1 ms wide. That is *not* known for Brmble: its period differs from the one of Mumble.
+- If half of its runs were 10 ms later than the others, as tuned Mumble did in the Linux rig, it only passes when also
+  those later runs are at most 5 ms slower than Mumble.
+- A difference below about 1 ms cannot be told from none.
+
+### Whose fault is it?
+
+**Everything a client does counts as its result, by the same rule for all of them.** A crash, a dialog, no connection,
+voice over TCP, too few packets, lost sound of the microphone, a loudspeaker that stops: none of these is repeated.
+Repeating them would hide exactly what differs between two clients. `outcome.py` holds the rule.
+
+Only the PC, the server and the measurement itself are a reason to repeat a run, and something has to show it:
+
+| Cause | What shows it |
+|---|---|
+| Other programs take more than half of the PC | The load without that of our own clients |
+| The server | It does not answer, is not ours, or loses more than 2 of 100 packets on this PC |
+| The microphone | It paused or lost packets in our separate recording of its times too, so only during the 20 s that count |
+| The measurement | Time stamps that do not fit a clock, or a plugin that cannot replace a frame although the client lost nothing |
+
+In doubt it was the client. The report names every repeated run with its client, its reason and what the client did.
+More than 3 for one client or 10% of all runs, and the session stops.
+Each run of Brmble also says what it lost. That is shown next to the delays.
+
+### Nobody can hear it
+
+Two numbers matter, both relative to full scale, with the listeners at 1% of their volume:
+
+| | At the loudspeaker |
+|---|---|
+| The signal: noise bursts of 0.4 s every 2 s, as an average (RMS) | **-110 dBFS** |
+| Its highest single sample | -96 dBFS |
+| **Hard limit for every single sample**, whatever a client delivers | **-90 dBFS** |
+
+- The limit is the last step before the device in everything that plays: in Mumble our plugin
+  (`mumble_onAudioOutputAboutToPlay`, right before Mumble hands the sound to Windows), in Brmble `PlaybackOut::limit` when
+  it writes into the buffer of the device, and `streams.limited` in the harness. Without a limit the plugin silences a client.
+- If full scale were 105 dB in the room, which is loud, a sound that stays at the limit would be about 12 dB. A quiet
+  bedroom has 20 to 30 dB. The signal itself would be 5 dB below what a person can hear at all (*inferred*).
+- 1% is the lowest volume at which Mumble plays anything. Step 1 shows whether the loopback still sees the signal. If
+  not, the session ends: it never plays louder.
+
+### The microphone closes, whatever hangs
+
+- **Two guards.** Inside, a thread ends the process when a run takes 90 s, when the session takes too long, after the PC
+  slept, or 8 s after a sign of the owner. It writes and prints nothing before that. Outside, the process that
+  started the session reads the same limits from shared memory, and ends the session 3 s later if it still runs. That
+  one also works when Python itself hangs. It takes away what is left, and only then says what happened.
+- **A stream or a client that does not stop ends the session.** `microphone.jsonl` says "closed" only after our own
+  streams have ended and every client is gone. An opening without that word counts for its full time.
+- **A crash writes no memory to disk.** Windows makes no report of the harness and its clients: they all get
+  `SEM_NOGPFAULTERRORBOX`, and the harness checks that of each client before it runs and again when it is connected. A
+  crash of a test program with it left no report or event (*measured*). Mumble also writes a dump of its own, `mumble.dmp`
+  next to its settings (`os_win.cpp:85`). There the harness puts a folder with that name, so Mumble cannot. All files of a
+  client are removed after its run, and the session stops if that fails.
+- **The server is on this PC.** The harness refuses a docker that does not go to a local pipe.
+- What stays possible: a dump that somebody makes on purpose, one of the whole PC after a blue screen, and memory that
+  Windows puts in its page file.
 
 ```bash
 cd plugin && cargo build --release && cd ../brmble && cargo build --release     # then fill in local.toml
@@ -334,7 +415,8 @@ uv run python -m m1win.measure clean                       # after a crash
 warm-up and analysis, plus two calibrations. It stops by itself after 1.5 times the estimate plus 5 minutes.
 Always do `calibrate` and a short `run --runs 1` first.
 
-- Exit codes: 0 done, 2 refused or broken harness, 4 time limit, 130 Ctrl+C.
+- Exit codes: 0 done, 2 refused or broken harness, 4 time limit, 130 Ctrl+C. Also for the plugin route: 5 not stopped in
+  time after a sign of the owner, 6 a stream or client did not stop, 7 ended by the guard outside.
 - Results go to the folder in `local.toml`, one folder per run, in the format of the rig's `compare_runs.py`.
 - `analysis.py` is the only link to the analysis code. It now calls the script of the research rig. Switch it to
   the library in `harness/` when that is merged.
@@ -348,10 +430,10 @@ Always do `calibrate` and a short `run --runs 1` first.
 3. Recorded per run: delay per chirp, dropouts, gain, engine periods, buffer sizes as logged by Mumble, CPU load,
    gaps and clock error of the recording, and UDP packets at the server.
 4. A run is invalid only for a cause outside the client: a gap in the recording, a clock error, an interrupted
-   test speech, a busy PC, voice over TCP, a server that is not ours, or a client that did not start. At most 3
+   test speech, a PC that other programs keep busy, or a server that is not ours or does not work. At most 3
    repeats per variant and 10% per session, then the session stops with exit code 2.
-5. A client that fails while we record, or a run in which nothing arrives, is a result of that client. It counts and
-   stays visible as a run without output.
+5. A client that fails, does not connect or sends its voice over TCP, or a run in which nothing arrives, is a result of
+   that client. It counts and stays visible as a run without output. See [whose fault it is](#whose-fault-is-it).
 
 ### Calibration
 
@@ -387,7 +469,8 @@ so `compare_runs.py` never mixes them with others.
 ## Clean-up
 
 - The clients are in a Windows job that ends with the harness, also when it is killed.
-- The server container ends when the harness no longer holds its input open. It also has its own time limit.
+- The server container ends when the harness no longer holds its input open. A server that does not listen to that is
+  ended after 5 s. It also has its own time limit.
 - Only a folder with throw-away profiles can stay behind after a kill. `clean` removes it. It only touches folders
   with the mark file of this harness, in its own folder in `%TEMP%`.
 

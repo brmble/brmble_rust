@@ -372,6 +372,8 @@ pub struct PlaybackOut {
     samples: Consumer<f32>,
     rounds: Producer<Round>,
     layout: Layout,
+    /// See [`PlaybackOut::limit`].
+    loudest: f32,
     rate: u32,
     latency: Duration,
     fill: Fill,
@@ -432,6 +434,12 @@ impl PlaybackOut {
     pub fn when_filled(&mut self, call: impl Fn() + Send + Sync + 'static) {
         let set = self.filled.set(Box::new(call));
         debug_assert!(set.is_ok(), "called twice");
+    }
+
+    /// From now on no sample of the device goes beyond this, whatever the engine delivers. Full scale
+    /// is 1. For a measurement that nobody may hear.
+    pub fn limit(&mut self, loudest: f32) {
+        self.loudest = if loudest > 0.0 { loudest } else { 0.0 };
     }
 
     /// Says that the backend has a precise timer, and asks [`PlaybackOut::hold`] after every round.
@@ -616,8 +624,8 @@ impl PlaybackOut {
             let (first, second) = chunk.as_slices();
             let (for_first, rest) = out.split_at_mut(first.len() * size);
             let (for_second, silence) = rest.split_at_mut(second.len() * size);
-            self.layout.spread(first, for_first);
-            self.layout.spread(second, for_second);
+            self.layout.spread(first, for_first, self.loudest);
+            self.layout.spread(second, for_second, self.loudest);
             // Zero is silence in every format.
             silence.fill(0);
             chunk.commit_all();
@@ -726,6 +734,7 @@ pub(crate) fn connect(
         samples: samples_out,
         rounds: rounds_in,
         layout: info.layout,
+        loudest: f32::INFINITY,
         rate: info.rate,
         latency: info.latency,
         fill: Fill::new(info),

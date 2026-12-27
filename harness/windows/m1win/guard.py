@@ -3,11 +3,13 @@
 - Child processes live in a job object that Windows closes when this process ends, however it ends.
 - They run on their own hidden desktop: no window, focus change, tray icon or notification for the owner.
 - Default devices are compared before, during and after. We never change one, and stop when one changes.
+- What must end does so at once, without a word first, see `ending.py`.
 """
 
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import ctypes
 import dataclasses
 import os
@@ -28,6 +30,7 @@ import win32process
 import win32service
 
 from . import coreaudio as ca
+from .ending import LIMIT_CODE, STUCK_CODE, Lease, avoid_crash_reports, end_now, makes_crash_reports
 
 SOFTWARE_BUSES = ("ROOT", "SWD")
 SLEEP_SECONDS = 15.0  # a poll of one second that takes this long means that the PC slept
@@ -148,10 +151,13 @@ class DefaultsWatch:
 
 
 class TimeLimit:
-    """Ends this process at a fixed time of the clock, also if it hangs, and at once after sleep of the PC."""
+    """Ends this process at a fixed time of the clock, also if it hangs, and at once after sleep of the PC.
 
-    def __init__(self, seconds: float, on_expiry: Callable[[], None]) -> None:
-        self._deadline, self._on_expiry = time.time() + seconds, on_expiry
+    Only the exit code says so. A word before that could wait for ever, with an open microphone.
+    """
+
+    def __init__(self, seconds: float) -> None:
+        self._deadline, self._lease = time.time() + seconds, Lease(seconds)
         self._cancelled = threading.Event()
         threading.Thread(target=self._run, name="TimeLimit", daemon=True).start()
 
@@ -159,21 +165,14 @@ class TimeLimit:
         last = time.time()
         while not self._cancelled.wait(min(1.0, max(0.05, self._deadline - time.time()))):
             now = time.time()
-            if now - last > SLEEP_SECONDS or now < last - SLEEP_SECONDS:
-                return self._expire("the PC slept or its clock was changed")
-            if now >= self._deadline:
-                return self._expire("time limit reached")
+            slept = now - last > SLEEP_SECONDS or now < last - SLEEP_SECONDS  # or somebody set the clock
+            if slept or now >= self._deadline:
+                end_now(LIMIT_CODE)
             last = now
-
-    def _expire(self, reason: str) -> None:
-        print(f"{reason}: stopping everything", flush=True)
-        try:
-            self._on_expiry()
-        finally:
-            os._exit(4)  # closes the job object, which ends the clients
 
     def cancel(self) -> None:
         self._cancelled.set()
+        self._lease.end()
 
 
 class Child:
@@ -191,6 +190,75 @@ class Child:
         return win32process.GetExitCodeProcess(self.handle)
 
 
+def new_job() -> int:
+    """A job object. All its processes end when its last handle closes, so at the latest with this process."""
+    job = win32job.CreateJobObject(None, "")
+    limits = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
+    limits["BasicLimitInformation"]["LimitFlags"] = (
+        win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | win32job.JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
+    )
+    win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, limits)
+    return job
+
+
+def start_in_job(
+    job: int,
+    arguments: list[str],
+    folder: Path,
+    environment: dict[str, str],
+    flags: int = 0,
+    startup=None,
+) -> Child:
+    """Start suspended, put into the job, then resume: the child is never outside our control."""
+    avoid_crash_reports()  # it inherits this
+    process, thread, pid, _ = win32process.CreateProcess(
+        None,
+        subprocess.list2cmdline(arguments),
+        None,
+        None,
+        startup is not None,  # only then there is a handle for it
+        win32con.CREATE_SUSPENDED | win32con.CREATE_UNICODE_ENVIRONMENT | flags,
+        environment,
+        str(folder),
+        startup or win32process.STARTUPINFO(),
+    )
+    try:
+        win32job.AssignProcessToJobObject(job, process)
+        if makes_crash_reports(process):
+            raise Refused("a crash of this program could write its memory to disk; it did not run")
+    except BaseException:
+        win32process.TerminateProcess(process, 1)
+        raise
+    win32process.ResumeThread(thread)
+    return Child(process, pid)
+
+
+def end_job(job: int, code: int = 1, seconds: float = 5) -> bool:
+    """End everything in the job. Says if it is all gone.
+
+    Windows takes a process out of the job some milliseconds before it has ended (9 ms was measured), so
+    this waits for the processes themselves too.
+    """
+    ending = []
+    for pid in win32job.QueryInformationJobObject(job, win32job.JobObjectBasicProcessIdList):
+        with contextlib.suppress(pywintypes.error):  # it ended just now
+            access = win32con.SYNCHRONIZE | win32con.PROCESS_QUERY_LIMITED_INFORMATION
+            process = win32api.OpenProcess(access, False, pid)
+            if win32job.IsProcessInJob(process, job):  # and not another one that got its number
+                ending.append(process)
+    win32job.TerminateJobObject(job, code)
+    deadline = time.monotonic() + seconds
+    while win32job.QueryInformationJobObject(job, win32job.JobObjectBasicProcessIdList):
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.01)
+    for process in ending:
+        most = max(0, round(1000 * (deadline - time.monotonic())))
+        if win32event.WaitForSingleObject(process, most) != win32event.WAIT_OBJECT_0:
+            return False
+    return True
+
+
 # Windows 11 itself adds this keyboard layout indicator to programs on a desktop without a taskbar.
 WINDOWS_OWN_WINDOWS = ("UAC_InputIndicatorOverlayWnd", "UAC Input Indicator")
 
@@ -199,12 +267,7 @@ class Sandbox:
     """A job object and a hidden desktop for the clients. Nothing we start outlives this process."""
 
     def __init__(self, visible: bool = False) -> None:
-        self._job = win32job.CreateJobObject(None, "")
-        limits = win32job.QueryInformationJobObject(self._job, win32job.JobObjectExtendedLimitInformation)
-        limits["BasicLimitInformation"]["LimitFlags"] = (
-            win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | win32job.JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
-        )
-        win32job.SetInformationJobObject(self._job, win32job.JobObjectExtendedLimitInformation, limits)
+        self._job = new_job()
         self._name = f"m1win-{os.getpid()}"
         self._desktop = (
             None if visible else win32service.CreateDesktop(self._name, 0, win32con.GENERIC_ALL, None)
@@ -218,9 +281,9 @@ class Sandbox:
         # Asking politely takes seconds. After a refusal the clients must be gone at once.
         self.close(patience=0 if kind and issubclass(kind, Refused) else 5)
 
-    def start(self, arguments: list[str], folder: Path, output: Path) -> Child:
-        """Start suspended, put into the job, then resume: the child is never outside our control."""
-        environment = dict(os.environ)
+    def start(self, arguments: list[str], folder: Path, output: Path, without: tuple[str, ...] = ()) -> Child:
+        """Start a client. It gets our environment, but not the variables in `without`."""
+        environment = {name: value for name, value in os.environ.items() if name not in without}
         # Ignore a uiAccess request in the program's manifest (see Mumble's os_early_win.cpp).
         environment["__COMPAT_LAYER"] = "RunAsInvoker"
         inherit = pywintypes.SECURITY_ATTRIBUTES()
@@ -240,32 +303,21 @@ class Sandbox:
         if self._desktop is not None:
             startup.lpDesktop = self._name
         try:
-            process, thread, pid, _ = win32process.CreateProcess(
-                None,
-                subprocess.list2cmdline(arguments),
-                None,
-                None,
-                True,
-                win32con.CREATE_SUSPENDED | win32con.CREATE_NO_WINDOW | win32con.CREATE_UNICODE_ENVIRONMENT,
-                environment,
-                str(folder),
-                startup,
-            )
+            no_window = win32con.CREATE_NO_WINDOW
+            child = start_in_job(self._job, arguments, folder, environment, no_window, startup)
         finally:
             log.Close()
-        try:
-            win32job.AssignProcessToJobObject(self._job, process)
-        except pywintypes.error:
-            win32process.TerminateProcess(process, 1)
-            raise
-        win32process.ResumeThread(thread)
-        child = Child(process, pid)
         self.children.append(child)
         return child
 
     def processes(self) -> tuple[int, ...]:
         """Everything that runs in the job: the clients and what they started themselves."""
         return win32job.QueryInformationJobObject(self._job, win32job.JobObjectBasicProcessIdList)
+
+    def processor_time(self) -> int:
+        """Used so far by all of them, also those that ended, in units of 100 ns."""
+        used = win32job.QueryInformationJobObject(self._job, win32job.JobObjectBasicAccountingInformation)
+        return used["TotalUserTime"] + used["TotalKernelTime"]
 
     def windows(self) -> list[tuple[int, str, int]]:
         """(process id, title, handle) of every visible top-level window on the hidden desktop."""
@@ -314,23 +366,28 @@ class Sandbox:
 
     def stop_children(self, patience: float = 5) -> None:
         """Ask first, then end what still runs. A failed question never prevents the second step."""
+        failure = ""
         try:
             if patience and any(child.running for child in self.children):
                 self.close_windows()
         except Exception as error:  # noqa: BLE001
-            print(f"could not ask the clients to quit ({error}); ending them")
-            patience = 0
+            failure, patience = str(error), 0
         deadline = time.monotonic() + patience
         for child in self.children:
             if child.wait(max(0.0, deadline - time.monotonic())) is None:
                 win32process.TerminateProcess(child.handle, 1)
                 child.wait(5)
         self.children = []
+        if failure:  # told last, because telling can take for ever
+            print(f"could not ask the clients to quit ({failure}); ended them")
 
     def close(self, patience: float = 5) -> None:
+        """Afterwards every client is gone, and with it its microphone. Otherwise this process ends too."""
         try:
             self.stop_children(patience)
         finally:
+            if not end_job(self._job):
+                end_now(STUCK_CODE)
             win32api.CloseHandle(self._job)
         if self._desktop is not None:
             self._desktop.CloseDesktop()

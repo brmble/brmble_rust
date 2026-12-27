@@ -167,16 +167,20 @@ def write_profile(
 ) -> dict:
     """Create a fresh profile folder: settings, certificate and database. Returns the settings.
 
-    Below a volume of 0.01 Mumble plays nothing at all (AudioOutput.cpp:432).
+    Below a volume of 0.01 Mumble plays nothing at all (AudioOutput.cpp:432). With `plugin` every client gets
+    our plugin: it replaces the microphone of the talker, and is a hard limit on what a client plays.
     """
     folder.mkdir(parents=True)
+    # When Mumble crashes, it writes a part of its memory to this file (os_win.cpp:85 and :291). That can hold
+    # sound of the microphone. A folder of that name makes it impossible.
+    (folder / "mumble.dmp").mkdir()
     database = folder / "mumble.sqlite"
     settings = merge(
         base_settings(input_id, output_id, role, path_in_client(database)), variant_settings(variant)
     )
     if volume != 1.0:
         settings["audio"]["volume"] = volume
-    if plugin and role == TALKER:
+    if plugin:
         # Mumble knows a plugin by the hash of its path (PluginManager.cpp:350).
         settings["plugins"] = {
             hashlib.sha1(plugin.as_posix().encode()).hexdigest(): {

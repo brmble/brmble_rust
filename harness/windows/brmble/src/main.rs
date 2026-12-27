@@ -1,10 +1,11 @@
 //! The voice path of Brmble as a client of the harness, next to official Mumble.
 //!
-//! m1win-brmble talker|listener HOST PORT NAME CERTIFICATE DEVICE VOLUME SECONDS [--imagined]
+//! m1win-brmble talker|listener HOST PORT NAME CERTIFICATE DEVICE VOLUME LOUDEST SECONDS [--imagined]
 //!
 //! It is `brmble talk` without its keyboard and with two differences, both for the measurement: the talker
 //! sends the signal of the harness and never the microphone (`inject.rs`), and the numbers come out as one line
-//! of JSON per second. The harness ends the process; SECONDS is a second stop.
+//! of JSON per second. The harness ends the process; SECONDS is a second stop. No sample that goes to the
+//! loudspeaker is beyond LOUDEST, where full scale is 1.
 //!
 //! CERTIFICATE is the SHA-256 of the server's certificate. The password is in `BRMBLE_PASSWORD`. With
 //! `--imagined` the devices are imagined too, so a dry run needs no sound card. The first line then says what
@@ -24,7 +25,7 @@ use brmble_client::{
     VoiceSettings,
 };
 use brmble_device::fake::{Fake, Spec};
-use brmble_device::{Backend, DeviceId, Direction, Selection, Stats, Status, StreamConfig, system};
+use brmble_device::{DeviceId, Direction, Selection, Stats, Status, StreamConfig, system};
 use m1win_plugin::{connect, ticks};
 
 use crate::inject::Injecting;
@@ -37,7 +38,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         [rest @ .., "--imagined"] => (rest, true),
         all => (all, false),
     };
-    let &[role, host, port, name, certificate, device, volume, seconds] = text else {
+    let &[
+        role,
+        host,
+        port,
+        name,
+        certificate,
+        device,
+        volume,
+        loudest,
+        seconds,
+    ] = text
+    else {
         return Err("wrong arguments, see main.rs".into());
     };
     let talks = match role {
@@ -45,8 +57,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         "listener" => false,
         _ => return Err("talker or listener".into()),
     };
-    let (seconds, volume): (u64, f32) = (seconds.parse()?, volume.parse()?);
-    if !(1..=120).contains(&seconds) || !(0.0..=1.0).contains(&volume) {
+    let (seconds, volume, loudest): (u64, f32, f32) =
+        (seconds.parse()?, volume.parse()?, loudest.parse()?);
+    let scale = 0.0..=1.0;
+    if !(1..=120).contains(&seconds) || !scale.contains(&volume) || !scale.contains(&loudest) {
         return Err("at most 120 seconds, and never louder than it is".into());
     }
 
@@ -63,15 +77,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         clock = Some(fake.follow_real_time()?);
         real = fake;
     }
-    let backend: Arc<dyn Backend> = match talks {
+    let link = match talks {
         // Without a harness there is no signal, so then there is no sound either.
-        true => Arc::new(Injecting {
-            real,
-            link: connect().ok_or("there is no harness")?,
-            ticks,
-        }),
-        false => real,
+        true => Some(connect().ok_or("there is no harness")?),
+        false => None,
     };
+    let backend = Arc::new(Injecting {
+        real,
+        link,
+        ticks,
+        loudest,
+    });
 
     let mut config = CallConfig {
         volume,

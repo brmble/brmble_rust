@@ -30,6 +30,7 @@ import winerror
 
 from . import analysis, mumble, voicemeeter
 from . import coreaudio as ca
+from .ending import avoid_crash_reports
 from .guard import (
     DefaultsWatch,
     OwnerState,
@@ -42,9 +43,9 @@ from .guard import (
     refuse_store_python,
     route_problems,
 )
+from .outcome import Invalid
 from .server import Server, ServerError, remove_leftovers
 from .session import (
-    Invalid,
     Setup,
     calibrate,
     chirp_train,
@@ -287,7 +288,7 @@ def with_sound(config: Config, arguments: argparse.Namespace) -> None:
     folder = config.results / datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     folder.mkdir(parents=True)
     before, mixer, watch = OwnerState.read(), voicemeeter.routing(), DefaultsWatch()
-    timer = TimeLimit(limit, lambda: None)
+    timer = TimeLimit(limit)
     try:
         if arguments.command == "run":
             run_series(config, arguments, folder, watch)
@@ -340,6 +341,7 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
     sys.stdout.reconfigure(line_buffering=True)  # nothing is lost when the time limit ends us
+    avoid_crash_reports()
     ca.initialise_com()
     accept_ctrl_c()
     return reporting_failures(lambda: _command(arguments))

@@ -1,4 +1,5 @@
-//! A microphone whose sound never gets into the client: only the test signal does.
+//! A microphone whose sound never gets into the client: only the test signal does. And a loudspeaker with a
+//! hard limit, so that nobody hears it.
 //!
 //! The real microphone runs, because its packets and its time stamps decide the delay. A thread of ours takes
 //! each packet, throws its sound away, and gives the client the next part of the signal with the time of that
@@ -25,12 +26,15 @@ use m1win_plugin::{FRAME, Link, RATE, replace};
 /// Opening a device can take long when the audio service is in trouble.
 const OPENS: Duration = Duration::from_secs(8);
 
-/// All devices of `real`, but every microphone gives the signal of `link`.
+/// All devices of `real`, but every microphone gives the signal of `link`, and no loudspeaker gets a sample
+/// beyond `loudest`.
 pub struct Injecting {
     pub real: Arc<dyn Backend>,
-    pub link: &'static Link,
+    /// Without it no microphone opens.
+    pub link: Option<&'static Link>,
     /// The performance counter, or something else that `link` may note.
     pub ticks: fn() -> i64,
+    pub loudest: f32,
 }
 
 impl Backend for Injecting {
@@ -68,7 +72,13 @@ impl Backend for Injecting {
         connect: Connect<PlaybackOut>,
         wake: Arc<Wake>,
     ) -> Result<Box<dyn Running>, Failure> {
-        self.real.open_playback(request, connect, wake)
+        let loudest = self.loudest;
+        let limited: Connect<PlaybackOut> = Box::new(move |info| {
+            let mut out = connect(info)?;
+            out.limit(loudest);
+            Ok(out)
+        });
+        self.real.open_playback(request, limited, wake)
     }
 
     fn raise_priority(&self) -> Option<Priority> {
@@ -81,6 +91,7 @@ impl Backend for Injecting {
         connect: Connect<CaptureIn>,
         wake: Arc<Wake>,
     ) -> Result<Box<dyn Running>, Failure> {
+        let link = self.link.ok_or(Failure::Stalled)?;
         let (tell, told) = channel();
         let tell = Mutex::new(tell);
         let config = StreamConfig {
@@ -118,7 +129,7 @@ impl Backend for Injecting {
             end: end.clone(),
             thread: None,
         };
-        let (real, link, ticks) = (self.real.clone(), self.link, self.ticks);
+        let (real, ticks) = (self.real.clone(), self.ticks);
         let mut pump = Pump {
             half: half?,
             link,
@@ -154,12 +165,16 @@ impl Pump {
     fn pass_on(&mut self, length: usize, time: Time, lost: u64, backend: &dyn Backend) {
         // An unknown length counts as refused, and then the harness cuts us off.
         let mut signal = [0; FRAME];
-        let known = if length == FRAME && lost == 0 {
-            &mut signal[..]
+        if lost > 0 {
+            self.link.lose();
         } else {
-            &mut []
-        };
-        replace(Some(self.link), known, 1, RATE, (self.ticks)());
+            let known = if length == FRAME {
+                &mut signal[..]
+            } else {
+                &mut []
+            };
+            replace(Some(self.link), known, 1, RATE, (self.ticks)());
+        }
         let mut bytes = [0; 4 * FRAME];
         for (place, sample) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(signal) {
             *place = (f32::from(sample) / 32768.0).to_le_bytes();
@@ -206,6 +221,7 @@ mod tests {
     use std::time::Instant;
 
     use brmble_device::fake::{Fake, Spec};
+    use brmble_device::playback;
     use m1win_plugin::ticks;
 
     use super::*;
@@ -233,8 +249,9 @@ mod tests {
         let link = Link::alone(&signal, capacity).unwrap();
         let backend = Arc::new(Injecting {
             real: fake,
-            link,
+            link: Some(link),
             ticks,
+            loudest: 0.0,
         });
         let config = StreamConfig {
             device: Selection::Fixed(device),
@@ -274,6 +291,71 @@ mod tests {
                 "{number}: {since}"
             );
         }
+    }
+
+    /// Whatever the engine delivers, and however loud.
+    #[test]
+    fn no_sample_of_the_loudspeaker_goes_beyond_the_limit() {
+        let fake = Fake::new(1);
+        let device = fake.add(Direction::Playback, "one", Spec::default());
+        let clock = fake.follow_real_time().unwrap();
+        let loudest = 10f32.powf(-90.0 / 20.0);
+        let backend = Arc::new(Injecting {
+            real: fake.clone(),
+            link: None,
+            ticks,
+            loudest,
+        });
+        let config = StreamConfig {
+            device: Selection::Fixed(device.clone()),
+            ..StreamConfig::default()
+        };
+        let (driver, mut writer) = playback(backend, config, |_| ());
+        let stream = driver.spawn().unwrap();
+        let limit = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < limit {
+            writer.wait(Duration::from_millis(5));
+            writer.fill(|sound| {
+                for (sample, loud) in sound.iter_mut().zip([1.0, -40.0, f32::NAN].iter().cycle()) {
+                    *sample = *loud;
+                }
+            });
+        }
+        stream.close();
+        drop(clock);
+        let played: Vec<f32> = fake
+            .take_played(&device)
+            .into_iter()
+            .flat_map(|played| played.samples)
+            .collect();
+        let peak = played
+            .iter()
+            .fold(0f32, |peak, sample| peak.max(sample.abs()));
+        assert_eq!(peak, loudest);
+        assert!(played.iter().all(|sample| sample.is_finite()));
+    }
+
+    #[test]
+    fn a_client_without_a_signal_opens_no_microphone() {
+        let fake = Fake::new(1);
+        let device = fake.add(Direction::Capture, "one", Spec::default());
+        let clock = fake.follow_real_time().unwrap();
+        let backend = Arc::new(Injecting {
+            real: fake.clone(),
+            link: None,
+            ticks,
+            loudest: 0.0,
+        });
+        let config = StreamConfig {
+            device: Selection::Fixed(device.clone()),
+            ..StreamConfig::default()
+        };
+        let (driver, _reader) = capture(backend, config, |_| ());
+        let stream = driver.spawn().unwrap();
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(fake.opened(&device), 0);
+        stream.close();
+        drop(clock);
     }
 
     #[test]

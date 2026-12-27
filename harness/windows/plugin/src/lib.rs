@@ -12,6 +12,9 @@
 //! (f32, mean square of the frame before it was replaced), `signal_samples` samples (i16, mono, 48 kHz).
 //!
 //! With `M1WIN_CHECK` instead it does the packet check, see [`check`].
+//!
+//! In every client it is also the last step before the loudspeaker: no sample goes beyond `M1WIN_LOUDEST`, where
+//! full scale is 1. Without that variable the client plays nothing at all.
 
 mod check;
 
@@ -33,7 +36,9 @@ struct Header {
     ready: AtomicU64,
     count: AtomicU64,
     refused: AtomicU64,
-    reserved: [u64; 2],
+    /// Those of `refused` that the client itself lost before we could have them.
+    lost: AtomicU64,
+    reserved: u64,
 }
 
 /// The shared memory of the harness. It stays mapped until the process ends.
@@ -87,6 +92,12 @@ impl Link {
             header.count.load(Ordering::Acquire),
             header.refused.load(Ordering::Acquire),
         )
+    }
+
+    /// The client lost sound of the microphone, so what follows has no known place.
+    pub fn lose(&self) {
+        self.header().lost.fetch_add(1, Ordering::Release);
+        self.header().refused.fetch_add(1, Ordering::Release);
     }
 
     fn bytes(capacity: u64, signal_samples: u64) -> usize {
@@ -164,6 +175,38 @@ pub fn replace(link: Option<&Link>, pcm: &mut [i16], channels: u16, rate: u32, n
     header.count.store(frame as u64 + 1, Ordering::Release);
 }
 
+/// Keeps every sample within `loudest`. Says if anything had to change.
+fn limit(sound: &mut [f32], loudest: f32) -> bool {
+    let mut changed = false;
+    for sample in sound {
+        // Not `clamp`: it lets through what is no number.
+        let fits = sample.abs() <= loudest;
+        if !fits {
+            *sample = if sample.is_nan() {
+                0.0
+            } else {
+                loudest.copysign(*sample)
+            };
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// What `M1WIN_LOUDEST` says, or silence.
+fn loudest() -> f32 {
+    static LOUDEST: OnceLock<f32> = OnceLock::new();
+    *LOUDEST.get_or_init(|| {
+        let text = std::env::var("M1WIN_LOUDEST").unwrap_or_default();
+        let loudest = text.parse().unwrap_or(0.0);
+        if (0.0..=1.0).contains(&loudest) {
+            loudest
+        } else {
+            0.0
+        }
+    })
+}
+
 #[link(name = "kernel32")]
 extern "system" {
     fn QueryPerformanceCounter(count: *mut i64) -> i32;
@@ -225,6 +268,7 @@ pub struct Version {
 /// Always succeeds. A plugin that fails here is not used, and then the real sound would go out.
 #[no_mangle]
 pub extern "C" fn mumble_init(_id: u32) -> i32 {
+    loudest(); // not for the first time on the audio thread
     if let Some(start) = shared("M1WIN_CHECK", check::Check::bytes) {
         // SAFETY: `shared` mapped as much as its header asks for, until the process ends.
         if let Some(check) = unsafe { check::Check::at(start) } {
@@ -290,6 +334,25 @@ pub unsafe extern "C" fn mumble_onAudioInput(
     // In a check there is no link, so this makes it silent.
     replace(LINK.get(), pcm, channels, rate, now);
     true
+}
+
+/// # Safety
+/// Mumble passes `samples * channels` valid samples: the complete mix, right before it goes to the device.
+#[no_mangle]
+pub unsafe extern "C" fn mumble_onAudioOutputAboutToPlay(
+    pcm: *mut f32,
+    samples: u32,
+    channels: u16,
+    _rate: u32,
+) -> bool {
+    if pcm.is_null() {
+        return false;
+    }
+    let length = samples as usize * usize::from(channels);
+    // SAFETY: Mumble owns this many samples and waits for us.
+    let sound = unsafe { std::slice::from_raw_parts_mut(pcm, length) };
+    // Without a change Mumble goes on exactly as it does without us.
+    limit(sound, loudest())
 }
 
 #[cfg(test)]
@@ -381,6 +444,34 @@ mod tests {
         // SAFETY: a frame of the size that is passed.
         assert!(unsafe { mumble_onAudioInput(pcm.as_mut_ptr(), 240, 2, RATE, true) });
         assert_eq!(pcm, [0; FRAME]);
+    }
+
+    #[test]
+    fn what_the_client_lost_is_not_our_fault() {
+        let block = block(MAGIC, SIGNAL);
+        let link = link(&block).unwrap();
+        replace(Some(&link), &mut [], 1, RATE, 1);
+        link.lose();
+        assert_eq!(numbers(&link), (0, 2));
+        assert_eq!(link.header().lost.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn nothing_goes_beyond_the_limit() {
+        let mut quiet = [0.2, -0.3, 0.0];
+        assert!(!limit(&mut quiet, 0.3));
+        assert_eq!(quiet, [0.2, -0.3, 0.0]);
+        let mut loud = [0.31, -40.0, f32::NAN, f32::INFINITY, 0.1];
+        assert!(limit(&mut loud, 0.3));
+        assert_eq!(loud, [0.3, -0.3, 0.0, 0.3, 0.1]);
+    }
+
+    #[test]
+    fn without_a_limit_a_client_plays_nothing() {
+        let mut sound = [0.5, -0.5];
+        // SAFETY: two samples, as passed.
+        assert!(unsafe { mumble_onAudioOutputAboutToPlay(sound.as_mut_ptr(), 1, 2, RATE) });
+        assert_eq!(sound, [0.0; 2]);
     }
 
     #[test]

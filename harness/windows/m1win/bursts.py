@@ -18,7 +18,8 @@ from .timeline import RATE, Block
 
 FRAME = 480  # samples per frame of Mumble and per packet of the audio engine
 BURST_FRAMES, PERIOD_FRAMES, PERIODS = 40, 200, 60  # 0.4 s of sound every 2 s, repeated after 2 minutes
-LEVEL_DBFS = -70.0
+LEVEL_DBFS = -70.0  # of a burst, as an average (RMS)
+LOUDEST_DBFS = -50.0  # no single sample goes beyond this. Every client and stream has it as a hard limit
 BAND = (300.0, 6000.0)
 EARLIEST, LATEST = -0.06, 0.6  # seconds
 SAME_PEAK = 0.0015  # seconds around the best delay that belong to the same peak

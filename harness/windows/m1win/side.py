@@ -5,11 +5,12 @@ starts our own server and Brmble with imagined devices, with every rule that pro
 device. `check` reads whether this PC may be used now. Only `run` opens devices.
 
 A run first measures how late the loopback of the loudspeaker is, for each period that its engine can have.
-Then it asks which packet is in which frame of Mumble (`packetcheck.py`). Then it compares, in pairs of
-neighbouring runs in random order. The signal of `injected.py` takes the place of the microphone in both
-clients, and the volume of the listeners is so low that the signal is far below what can be heard.
+Then it asks which packet is in which frame of Mumble (`packetcheck.py`). Then it compares Brmble with two
+tuned Mumbles, in pairs of neighbouring runs, all in one random order. The signal of `injected.py` takes the
+place of the microphone in every client, and the volume of the listeners is so low that nobody can hear it.
 
 The microphone is never open for longer than 25 minutes in one session. No run starts if it might not fit.
+How the result is judged was written down before the first run, see `judge` and the README.
 """
 
 from __future__ import annotations
@@ -18,6 +19,8 @@ import argparse
 import contextlib
 import dataclasses
 import json
+import math
+import statistics
 import sys
 import time
 import tomllib
@@ -29,20 +32,24 @@ import numpy as np
 from . import brmble, injected, mumble, packetcheck
 from . import coreaudio as ca
 from .away import AwayWatch, wait_for_quiet
-from .bursts import LEVEL_DBFS, PROCESSING_PACKETS, Unclear, signal
+from .bursts import LEVEL_DBFS, LOUDEST_DBFS, PROCESSING_PACKETS, Unclear, signal
+from .ending import avoid_crash_reports
 from .guard import DefaultsWatch, Refused, Route, TimeLimit
 from .measure import CONFIG, Repeats, reporting_failures
+from .outcome import ClientFailed, Invalid
 from .server import Server, ServerError
-from .session import Invalid
-from .streams import Period
+from .streams import Period, require_all_closed
 
-# Both are tuned. The second has the bitrate of Brmble, and then the encoder looks 4 ms less far ahead.
+# Both are tuned. The first is the reference of the plan. The second has the bitrate of Brmble, and is faster
+# because its encoder looks 4 ms less far ahead, so it is the hardest and the fairest opponent.
 OPPONENTS = ("tuned", "tuned-72k")
+MOST_SLOWER_MS = 5.0  # docs/PLAN.md, latency on Windows with a good network. The limit of the owner
+CONFIDENCE = 0.95
 MICROPHONE_SECONDS = 25 * 60
 LONGEST_RUN = 90  # seconds; an open microphone ends after this, whatever happens
 USUAL_RUN = 34  # seconds, with 4 s to start the clients and 5.5 s of warm-up on average (inferred)
 LONGEST_CHECK, USUAL_CHECK = 60, 15
-VOLUME = 0.01  # of both listeners. The lowest at which Mumble plays anything
+VOLUME = 0.01  # of every listener. The lowest at which Mumble plays anything
 PACKET_MS = 10.0
 SAME_OFFSET_MS = 0.5  # between the loopback before and after the pairs
 PERIOD_LIMIT_SECONDS = 40  # Windows keeps a short period for about 10 s after the last stream
@@ -53,16 +60,19 @@ class OutOfTime(RuntimeError):
 
 
 class Microphone:
-    """Counts how long the microphone is open. The file also shows an opening that never ended properly."""
+    """Counts how long the microphone is open.
+
+    It writes "closed" only when that is certain: the clients are gone and our own streams have ended. If that
+    cannot be made certain, this process ends without that word, and then Windows closes them.
+    """
 
     def __init__(
         self,
         ledger: Path,
         limit: float = MICROPHONE_SECONDS,
         clock: Callable[[], float] = time.monotonic,
-        stop: Callable[[], None] = lambda: None,
     ) -> None:
-        self._ledger, self._limit, self._clock, self._stop = ledger, limit, clock, stop
+        self._ledger, self._limit, self._clock = ledger, limit, clock
         self.used = 0.0
 
     @property
@@ -74,10 +84,11 @@ class Microphone:
         if most > self.room:
             raise OutOfTime(f"{self.room:.0f} s of microphone left, and {what} can take {most:.0f} s")
         self._note({"opens": what, "most_s": most})
-        begin, limit = self._clock(), TimeLimit(most, self._stop)
+        begin, limit = self._clock(), TimeLimit(most)
         try:
             yield
         finally:
+            require_all_closed()
             limit.cancel()
             seconds = self._clock() - begin
             self.used += seconds
@@ -88,14 +99,17 @@ class Microphone:
             file.write(json.dumps({"at": time.strftime("%H:%M:%S")} | entry) + "\n")
 
 
-def orders(pairs: int, rng: np.random.Generator, against: str = "tuned") -> list[tuple[str, str]]:
-    """Which client goes first in each pair. By chance, but both orders are in every two pairs.
+def orders(pairs: int, rng: np.random.Generator) -> list[tuple[str, str]]:
+    """`pairs` of each opponent, in one random order. The first of a pair runs first.
 
-    So an effect of the order cannot look like a difference, also if the time is up early.
+    Every four pairs hold both opponents in both orders. So neither the order nor a slow change of the devices
+    can look like a difference, also if the time is up early.
     """
-    first = [flip ^ late for flip in rng.integers(0, 2, (pairs + 1) // 2) for late in (0, 1)]
-    both = (against, brmble.VARIANT)
-    return [both[::-1] if turned else both for turned in first[:pairs]]
+    if pairs % 2:
+        raise ValueError("an even number of pairs, or one order comes more often than the other")
+    ours = brmble.VARIANT
+    four = [pair for opponent in OPPONENTS for pair in ((opponent, ours), (ours, opponent))]
+    return [four[number] for _ in range(pairs // 2) for number in rng.permutation(4)]
 
 
 def compare(
@@ -103,66 +117,140 @@ def compare(
     room: Callable[[], float],
     run: Callable[[str], dict],
     keep: Callable[[dict], None],
-) -> Iterator[list[dict]]:
-    """Runs in pairs of neighbours. Gives each pair when it is complete; `keep` gets everything.
+) -> None:
+    """Runs in pairs of neighbours. `keep` gets everything at once, so it survives whatever comes later.
 
-    Only an invalid run is repeated, never one with a result that somebody does not like. A run is also
-    invalid if the server does not answer: docker did that once when the PC was busy.
+    A run is repeated only if the PC, the server or the measurement spoiled it (`outcome.py`), at once, so
+    that it keeps its neighbour. What a client does is its result.
     """
     repeats = Repeats(max(20, 2 * len(order)))
-    for number, variants in enumerate(order):
-        pair: list[dict] = []
-        for variant in variants:
+    for number, variants in enumerate(order, 1):
+        for place, variant in enumerate(variants):
             while True:
-                if room() < LONGEST_RUN * (len(variants) - len(pair)):
-                    print(f"no more time after {number} of {len(order)} pairs")
+                if room() < LONGEST_RUN * (len(variants) - place):
+                    print(f"no more time for pair {number} of {len(order)}")
                     return
                 try:
                     result = run(variant)
                     break
                 except (Invalid, ServerError) as reason:
-                    print(f"{number:>3} {variant}: INVALID, {reason}")
-                    keep({"pair": number, "variant": variant, "invalid": str(reason)})
+                    print(f"pair {number}, {variant}: REPEATED, {reason}")
+                    keep({"pair": number, "variant": variant, "repeated": str(reason)})
                     repeats.add(variant, str(reason))
             keep({"pair": number} | result)
-            pair.append(result)
-        yield pair
 
 
 def corrected(result: dict, offsets: dict[int, float], processing_packets: int) -> dict:
-    """The delay from the microphone to the loudspeaker. Without an offset for its period there is none."""
-    frames = result.get("engine_frames", {}).get("sink")
-    delay = {key: value for key, value in result.items() if key != "delay_ms"}
-    if "delay_ms" not in result or frames not in offsets:
-        return delay
+    """The delay from the microphone to the loudspeaker."""
+    if "delay_ms" not in result:
+        return result
     # Mumble gets the signal after its own processing, Brmble before all of it.
     processing = 0.0 if result["variant"] == brmble.VARIANT else PACKET_MS * processing_packets
-    return delay | {"delay_ms": result["delay_ms"] + processing - offsets[frames]}
+    offset = offsets[result["engine_frames"]["sink"]]
+    return result | {"delay_ms": result["delay_ms"] + processing - offset}
 
 
-def plan(pairs: int, seed: int, against: str = "tuned") -> str:
-    """What `run` does, with times. The order is the real one for this seed, unless a run is invalid."""
-    rng, lines = np.random.default_rng(seed), []
+def median_interval(values: list[float]) -> tuple[float, float] | None:
+    """The values between which the true median lies, with at least 95% confidence. None if there are too few.
+
+    Only the order of the values counts (this is the sign test). So it holds for any distribution, and a run
+    that failed can take part as infinitely slow.
+    """
+    ordered, count = sorted(values), len(values)
+    outside, tail = -1, 0.0
+    while outside + 1 < count / 2:
+        tail += math.comb(count, outside + 1) / 2**count
+        if 2 * tail > 1 - CONFIDENCE:
+            break
+        outside += 1
+    return None if outside < 0 else (ordered[outside], ordered[count - 1 - outside])
+
+
+def differences(pairs: list[tuple[dict, dict]]) -> list[float]:
+    """Brmble minus Mumble for each (Mumble, Brmble), so above 0 means that Brmble is slower.
+
+    A client without a delay lost its pair: it was infinitely slow. If both have none, the pair says nothing.
+    """
+    found = []
+    for theirs, ours in pairs:
+        slow = [result.get("delay_ms", math.inf) for result in (ours, theirs)]
+        if any(map(math.isfinite, slow)):
+            found.append(slow[0] - slow[1])
+    return found
+
+
+def judge(opponent: str, pairs: list[tuple[dict, dict]]) -> str:
+    """The verdict against one opponent. The rule is in the README since before the first run."""
+    values = differences(pairs)
+    failed = [sum("delay_ms" not in pair[side] for pair in pairs) for side in (1, 0)]
+    facts = f"{len(pairs)} pairs, without a delay: brmble {failed[0]}, {opponent} {failed[1]}"
+    if (interval := median_interval(values)) is None:
+        return f"brmble minus {opponent}: too few pairs to judge ({facts})"
+    low, high = interval
+    passed = "at most" if high <= MOST_SLOWER_MS else "NOT PROVEN to be at most"
+    return (
+        f"brmble minus {opponent}: median {statistics.median(values):.1f} ms, 95% interval {low:.1f} to"
+        f" {high:.1f}, {facts}\n  -> brmble is {passed} {MOST_SLOWER_MS:g} ms slower than {opponent}"
+    )
+
+
+def pairs_of(entries: list[dict]) -> dict[str, list[tuple[dict, dict]]]:
+    """The complete pairs per opponent, each as (Mumble, Brmble)."""
+    by_number: dict[int, dict[str, dict]] = {}
+    for entry in entries:
+        if "pair" in entry and "repeated" not in entry:
+            by_number.setdefault(entry["pair"], {})[entry["variant"]] = entry
+    found: dict[str, list[tuple[dict, dict]]] = {opponent: [] for opponent in OPPONENTS}
+    for pair in by_number.values():
+        for opponent in OPPONENTS:
+            if len(pair) == 2 and opponent in pair:
+                found[opponent].append((pair[opponent], pair[brmble.VARIANT]))
+    return found
+
+
+def report(entries: list[dict], offsets: dict[int, float], packets_old: int | None) -> str:
+    """Everything that was found, from what `keep` got. It hides no run."""
+    known = PROCESSING_PACKETS if packets_old is None else packets_old
+    runs = [entry for entry in entries if "pair" in entry]
+    good = [corrected(entry, offsets, known) for entry in runs if "repeated" not in entry]
+    lines = [injected.summary(good)]
+    lines += [judge(opponent, pairs) for opponent, pairs in pairs_of(good).items()]
+    for word, title in (("failed", "failed runs, which count"), ("repeated", "repeated runs, which do not")):
+        found = [run for run in runs if word in run]
+        lines.append(f"{title}: {len(found)}")
+        lines += [f"  pair {run['pair']}, {run['variant']}: {run[word]}" for run in found]
+    faulty = [run for run in good if run.get("clients", {}).get("faults")]
+    lines.append(f"runs of Brmble with a fault in the sound or the connection: {len(faulty)}")
+    lines += [f"  pair {run['pair']}: {'; '.join(run['clients']['faults'])}" for run in faulty]
+    if packets_old is None:
+        lines.append("the packet check gave no answer: Mumble may be 10 ms slower than this says, not faster")
+    return "\n".join(lines)
+
+
+def plan(pairs: int, seed: int) -> str:
+    """What `run` does, with times. The order is the real one for this seed, unless a run is repeated."""
+    order, lines = orders(pairs, np.random.default_rng(seed)), []
     fits = int((MICROPHONE_SECONDS - USUAL_CHECK - 2 * LONGEST_RUN) // (2 * USUAL_RUN)) + 1
-    microphone = USUAL_CHECK + 2 * USUAL_RUN * min(pairs, fits)
+    microphone = USUAL_CHECK + 2 * USUAL_RUN * min(len(order), fits)
     lines.append(f"{'what':<44}{'microphone':>12}  heard")
-    lines.append(f"{'loopback at both periods of the engine':<44}{'0 s':>12}  {level():.0f} dBFS")
+    lines.append(f"{'loopback at both periods of the engine':<44}{'0 s':>12}  {level()}")
     lines.append(f"{'packet check, only the talker of Mumble':<44}{USUAL_CHECK:>10} s  nothing is played")
-    for number, order in enumerate(orders(pairs, rng, against)[:fits], 1):
-        lines.append(f"{f'pair {number}: ' + ', '.join(order):<44}{2 * USUAL_RUN:>10} s  {level():.0f} dBFS")
-    lines.append(f"{'loopback again':<44}{'0 s':>12}  {level():.0f} dBFS")
+    for number, pair in enumerate(order[:fits], 1):
+        lines.append(f"{f'pair {number}: ' + ', '.join(pair):<44}{2 * USUAL_RUN:>10} s  {level()}")
+    lines.append(f"{'loopback again':<44}{'0 s':>12}  {level()}")
     lines.append(
         f"microphone: about {microphone / 60:.0f} min, never more than {MICROPHONE_SECONDS // 60} min"
     )
     lines.append(f"no run starts with less than {LONGEST_RUN} s left for it; one that hangs ends after that")
-    if pairs > fits:
-        lines.append(f"only {fits} of {pairs} pairs fit")
+    if len(order) > fits:
+        lines.append(f"about {fits} of {len(order)} pairs fit; the time decides, never a result")
     return "\n".join(lines)
 
 
-def level() -> float:
-    """Of the signal on the loudspeaker, relative to full scale."""
-    return LEVEL_DBFS + 20 * float(np.log10(VOLUME))
+def level() -> str:
+    """Of the signal on the loudspeaker, relative to full scale: average of a burst, and the hard limit."""
+    quieter = 20 * math.log10(VOLUME)
+    return f"{LEVEL_DBFS + quieter:.0f} dBFS, no sample above {LOUDEST_DBFS + quieter:.0f}"
 
 
 def usual_period(route: Route, watch: AwayWatch, limit: float = PERIOD_LIMIT_SECONDS) -> None:
@@ -197,15 +285,16 @@ def loopback_offsets(route: Route, watch: AwayWatch, samples: np.ndarray, keep: 
     return offsets
 
 
-def packet_check(
-    setup, variant: str, seed: int, watch: AwayWatch, microphone: Microphone, keep: Callable
-) -> int | None:
-    """How many packets old the sound in a frame of Mumble is. None if this cannot be told."""
+def packet_check(setup, seed: int, watch: AwayWatch, microphone: Microphone, keep: Callable) -> int | None:
+    """How many packets old the sound in a frame of Mumble is. None if this cannot be told.
+
+    One check is for both opponents. They differ only in the bitrate, and that comes after this.
+    """
     usual_period(setup.route, watch)
     try:
         with microphone.open("packet check", LONGEST_CHECK):
-            answer = packetcheck.run(setup, variant, np.random.default_rng(seed), watch)
-    except (Unclear, Invalid) as reason:
+            answer = packetcheck.run(setup, OPPONENTS[0], np.random.default_rng(seed), watch)
+    except (Unclear, Invalid, ClientFailed) as reason:
         print(f"packet check: no answer, {reason}")
         keep({"packet_check": str(reason)})
         return None
@@ -214,27 +303,11 @@ def packet_check(
     return answer["packets_old"]
 
 
-def report(results: list[dict], offsets: dict[int, float], packets_old: int | None, seed: int) -> str:
-    known = PROCESSING_PACKETS if packets_old is None else packets_old
-    totals = [corrected(result, offsets, known) for result in results]
-    faulty = sum(bool(result.get("clients", {}).get("faults")) for result in results)
-    lines = [
-        injected.summary(totals),
-        injected.paired(totals, _both(results), np.random.default_rng(seed)),
-        f"runs of Brmble with a fault in the sound or the connection: {faulty}",
-    ]
-    if packets_old is None:
-        lines.append("the packet check gave no answer: Mumble may be 10 ms slower than this says, not faster")
-    return "\n".join(lines)
-
-
-def _both(results: list[dict]) -> list[str]:
-    """Mumble first, so that a positive difference means that Brmble is faster."""
-    return sorted({result["variant"] for result in results}, key=lambda name: name == brmble.VARIANT)
-
-
 def _measure(arguments: argparse.Namespace, setup, folder: Path, watch: AwayWatch) -> int:
+    entries: list[dict] = []
+
     def keep(entry: dict) -> None:
+        entries.append(entry)
         with (folder / "runs.jsonl").open("a", encoding="utf-8") as file:
             file.write(json.dumps(entry) + "\n")
 
@@ -242,21 +315,22 @@ def _measure(arguments: argparse.Namespace, setup, folder: Path, watch: AwayWatc
     if setup.brmble is None or not setup.brmble.exists():
         raise Refused("local.toml names no Brmble client; build it with `cargo build --release` in brmble/")
     rng = np.random.default_rng(arguments.seed)
-    microphone = Microphone(folder / "microphone.jsonl", stop=watch.release)
-    route, against, packets_old = setup.route, arguments.against, None
-    results: list[dict] = []
+    microphone, route, packets_old = Microphone(folder / "microphone.jsonl"), setup.route, None
     offsets = loopback_offsets(route, watch, signal(rng), keep)
     try:
-        packets_old = packet_check(setup, against, arguments.seed, watch, microphone, keep)
-        # The same order as `plan` prints.
-        order = orders(arguments.pairs, np.random.default_rng(arguments.seed), against)
+        packets_old = packet_check(setup, arguments.seed, watch, microphone, keep)
+        order = orders(arguments.pairs, np.random.default_rng(arguments.seed))  # the same as `plan` prints
         with Server(limit_seconds=7200, gated=True) as server:
 
             def run(variant: str) -> dict:
                 wait_for_quiet(watch, 300, injected.HIGHEST_START_LOAD, 3)
                 usual_period(route, watch)
+                samples = signal(rng)
                 with microphone.open(variant, LONGEST_RUN):
-                    result = injected.run_once(setup, server, variant, signal(rng), rng, watch)
+                    result = injected.run_once(setup, server, variant, samples, rng, watch)
+                frames = result.get("engine_frames", {}).get("sink")
+                if "delay_ms" in result and frames not in offsets:
+                    raise Invalid(f"no loopback was measured for {frames} frames, the period in this run")
                 shown = {
                     key: result[key] for key in ("delay_ms", "clear", "bursts", "failed") if key in result
                 }
@@ -266,11 +340,10 @@ def _measure(arguments: argparse.Namespace, setup, folder: Path, watch: AwayWatc
             def room() -> float:
                 return min(microphone.room, arguments.end - time.monotonic())
 
-            for pair in compare(order, room, run, keep):
-                results += pair
+            compare(order, room, run, keep)
     finally:
         print(f"the microphone was open for {microphone.used:.0f} s")
-        print(report(results, offsets, packets_old, arguments.seed))
+        print(report(entries, offsets, packets_old))
     again = loopback_offsets(route, watch, signal(rng), keep)
     if any(abs(again[frames] - offsets[frames]) > SAME_OFFSET_MS for frames in offsets):
         raise Refused(f"the loopback changed during the session: {offsets} and then {again}")
@@ -279,6 +352,7 @@ def _measure(arguments: argparse.Namespace, setup, folder: Path, watch: AwayWatc
 
 def dry_run(seconds: float = 6.0) -> int:
     """The conversation of a run, with Brmble on imagined devices. Shows that the rules let it through."""
+    avoid_crash_reports()
     values = tomllib.loads(CONFIG.read_text(encoding="utf-8"))
     ca.initialise_com()
     route = Route("", values["injected_mic"], values["injected_sink"])
@@ -319,19 +393,21 @@ def _streams_of(pids: set[int]) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m m1win.side", description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=("plan", "dry-run", "check", "run"))
-    parser.add_argument("--pairs", type=int, default=16)
-    parser.add_argument("--against", choices=OPPONENTS, default="tuned")
+    parser.add_argument("--pairs", type=int, default=12, help="of each opponent, an even number")
     parser.add_argument("--minutes", type=float, default=60, help="for everything, also without microphone")
     parser.add_argument("--seed", type=int, default=20261227)
     parser.add_argument("--quiet-file", type=Path, help="exists while we measure, for other agents")
     parser.add_argument("--owner-agreed", action="store_true", help="the owner agreed to this use")
-    arguments = parser.parse_args(argv)
+    words = sys.argv[1:] if argv is None else argv
+    arguments = parser.parse_args(words)
+    if arguments.pairs < 2 or arguments.pairs % 2:
+        parser.error("--pairs must be even, or one order comes more often than the other")
     if arguments.command == "plan":
-        print(plan(arguments.pairs, arguments.seed, arguments.against))
+        print(plan(arguments.pairs, arguments.seed))
         return 0
     if arguments.command == "dry-run":
         return reporting_failures(dry_run)
-    return injected.guarded(arguments, "side", arguments.minutes, _measure)
+    return injected.guarded(words, arguments, "side", arguments.minutes, _measure)
 
 
 if __name__ == "__main__":

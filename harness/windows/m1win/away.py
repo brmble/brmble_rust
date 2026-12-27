@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 import threading
 import time
-from collections.abc import Callable
 from pathlib import Path
 
 import pywintypes
@@ -15,11 +15,13 @@ import win32con
 import win32process
 
 from . import coreaudio as ca
-from .guard import Refused, Route
+from .ending import OWNER_CODE, Lease, end_now
+from .guard import Refused, Route, process_alive
 
 MINIMUM_IDLE_SECONDS = 600.0
 MAY_USE_AUDIO = ("voicemeeter.exe",)  # runs all day on this PC and carries no call by itself
 POLL_SECONDS, PATIENCE_SECONDS = 0.25, 8.0
+LONGEST_LOOK_SECONDS = 12.0  # without a new look within this time the guard outside ends us
 
 
 class _LastInput(ctypes.Structure):
@@ -76,16 +78,17 @@ class AwayWatch:
     """Looks four times per second for input, new sound, and a changed default or list of devices.
 
     `check` and `pause` raise in the main thread as soon as there is a sign. If the main thread does not
-    finish within a few seconds, this process ends itself. That closes the clients, streams and server.
+    finish within a few seconds, this process ends itself. That closes the clients, streams and server. If
+    this watch itself hangs, the guard outside does it.
     """
 
-    def __init__(self, release: Callable[[], None]) -> None:
+    def __init__(self) -> None:
         self.ours = {os.getpid()}
-        self.release = release
         self._defaults, self._input = ca.default_devices(), last_input_tick()
-        self._devices, self._known = ca.active_ids(), active_sessions()
+        self._devices, self.known = ca.active_ids(), active_sessions()
         self._sign = ""
         self._alarm, self._closed = threading.Event(), threading.Event()
+        self._lease = Lease(LONGEST_LOOK_SECONDS)
         threading.Thread(target=self._poll, name="AwayWatch", daemon=True).start()
 
     def _look(self) -> str:
@@ -95,13 +98,14 @@ class AwayWatch:
             return "a default device changed"
         if ca.active_ids() != self._devices:
             return "an audio device came or went"
-        if new := active_sessions() - self._known - self.ours:
+        if new := active_sessions() - self.known - self.ours:
             return f"new sound from {', '.join(program(pid) for pid in new)}"
         return ""
 
     def _poll(self) -> None:
         ca.initialise_com()
         while not self._closed.wait(POLL_SECONDS):
+            self._lease.renew(LONGEST_LOOK_SECONDS)
             try:
                 self._sign = self._look()
             except Exception as error:  # noqa: BLE001 - a blind watch must stop the session too
@@ -109,10 +113,9 @@ class AwayWatch:
             if self._sign:
                 self._alarm.set()
                 if not self._closed.wait(PATIENCE_SECONDS):
-                    print("not stopped in time: ending this process", flush=True)
-                    self.release()
-                    os._exit(5)
-                return
+                    end_now(OWNER_CODE)
+                break
+        self._lease.end()
 
     def check(self) -> None:
         if self._alarm.is_set():
@@ -127,22 +130,35 @@ class AwayWatch:
 
 
 class QuietSign:
-    """A file that asks the other agents on this PC to start no builds while it exists."""
+    """A file that asks the other agents on this PC to start no builds while it exists.
+
+    One that is there already belongs to somebody else, so it stays as it is.
+    """
 
     def __init__(self, path: Path | None) -> None:
-        self._path = path
+        self._path = path if path and not path.exists() else None
 
     def __enter__(self) -> QuietSign:
         if self._path:
-            self._path.write_text(f"measuring, process {os.getpid()}, since {time.strftime('%H:%M:%S')}\n")
+            self._path.write_text(f"{QUIET_TEXT}{os.getpid()}, since {time.strftime('%H:%M:%S')}\n")
         return self
 
     def __exit__(self, *_: object) -> None:
-        self.release()
-
-    def release(self) -> None:
         if self._path:
             self._path.unlink(missing_ok=True)
+
+
+QUIET_TEXT = "measuring, process "
+
+
+def remove_quiet_sign_of_the_dead(path: Path) -> None:
+    """Take away the sign of a session that could not do it itself. Never one of somebody else."""
+    try:
+        found = re.match(QUIET_TEXT + r"(\d+)", path.read_text(errors="replace"))
+        if found and not process_alive(int(found[1])):
+            path.unlink(missing_ok=True)
+    except FileNotFoundError:
+        pass
 
 
 def system_times() -> tuple[int, int]:

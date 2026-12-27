@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import itertools
 import json
@@ -9,7 +10,7 @@ import os
 import shutil
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import numpy as np
@@ -20,8 +21,10 @@ from scipy.signal import chirp
 from . import analysis, brmble, mumble
 from . import coreaudio as ca
 from .away import system_times
+from .ending import makes_crash_reports
 from .guard import Child, DefaultsWatch, Refused, Route, Sandbox, missing_endpoints
-from .server import HOST, Server, WrongServer
+from .outcome import ClientFailed, Invalid
+from .server import HOST, Server, ServerError
 from .streams import Line, Recorder, Relay
 from .timeline import RATE, Block, ClockError, align
 
@@ -29,17 +32,10 @@ WARM_UP_SECONDS = (3.0, 8.0)
 START_LIMIT_SECONDS = 40
 TAIL_SECONDS = 1.0
 MAX_SYSTEM_LOAD = 0.5  # share of the whole PC; above it a run says more about the other programs
+MOST_LOST = 2  # of 100 packets on this PC, half of what `VoiceMeter` lets a client miss
 QUIET_DBFS = -70.0
 TEMPORARY = Path(tempfile.gettempdir()) / "brmble-m1win-profiles"
 MARK = "made-by-brmble-m1win"
-
-
-class Invalid(RuntimeError):
-    """A cause outside the client under test spoiled the run. Only this allows a repeat, never the result."""
-
-
-class ClientFailed(Invalid):
-    """A client ended by itself or shows a dialog. Once the recording runs, this is a result and counts."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -54,24 +50,40 @@ class Setup:
 
 
 class CpuMeter:
-    """Load of the clients in cores, and of the whole PC as a share, since the start."""
+    """Load of the clients in cores, and of the PC as a share, since the start.
 
-    def __init__(self, children: dict[str, Child]) -> None:
-        self._children = children
+    `others_share` is without our clients: a client that keeps the PC busy itself is no excuse for its result.
+    """
+
+    def __init__(self, sandbox: Sandbox, children: dict[str, Child]) -> None:
+        self._sandbox, self._children = sandbox, children
         self._start = self._read()
 
-    def _read(self) -> tuple[float, dict[str, float], int, int]:
+    def _read(self) -> tuple[float, dict[str, float], int, int, int]:
         idle, total = system_times()
         used = {}
         for role, child in self._children.items():
             times = win32process.GetProcessTimes(child.handle)
             used[role] = (times["KernelTime"] + times["UserTime"]) / 1e7
-        return time.perf_counter(), used, idle, total
+        return time.perf_counter(), used, idle, total, self._sandbox.processor_time()
 
     def read(self) -> dict:
-        (then, before, idle_0, total_0), (now, after, idle_1, total_1) = self._start, self._read()
+        (then, before, *start), (now, after, *end) = self._start, self._read()
+        idle, total, ours = (late - early for early, late in zip(start, end, strict=True))
         load = {f"{role}_cores": round((after[role] - before[role]) / (now - then), 4) for role in after}
-        return load | {"system_share": round(1 - (idle_1 - idle_0) / max(1, total_1 - total_0), 3)}
+        share = 1 - idle / max(1, total)
+        others = max(0.0, share - ours / max(1, total))
+        return load | {"system_share": round(share, 3), "others_share": round(others, 3)}
+
+
+@contextlib.contextmanager
+def others_load(sandbox: Sandbox, load: dict) -> Iterator[None]:
+    """Fills `load` when the clients are about to end, also when one of them failed."""
+    meter = CpuMeter(sandbox, {})
+    try:
+        yield
+    finally:
+        load |= meter.read()
 
 
 def temporary_folder() -> Path:
@@ -88,9 +100,20 @@ def remove_temporary_leftovers(owner_alive) -> list[str]:
     for mark in TEMPORARY.glob(f"run-*/{MARK}"):
         name, _, pid = mark.read_text(encoding="utf-8").partition(" ")
         if name == MARK and pid.isdigit() and not owner_alive(int(pid)):
-            shutil.rmtree(mark.parent, ignore_errors=True)
+            remove_profiles(mark.parent)
             removed.append(mark.parent.name)
     return removed
+
+
+def remove_profiles(folder: Path, seconds: float = 5) -> None:
+    """Every file that a client wrote. One that just ended can hold on to a file for a moment."""
+    deadline = time.monotonic() + seconds
+    while folder.exists():
+        shutil.rmtree(folder, ignore_errors=True)
+        if folder.exists():
+            if time.monotonic() > deadline:
+                raise Refused(f"could not remove {folder.name}, which holds the files of a client")
+            time.sleep(0.1)
 
 
 def strays(children: dict[str, Child], route: Route) -> list[str]:
@@ -110,7 +133,7 @@ def unexpected_windows(titles: list[str]) -> list[str]:
 
 
 def watch_clients(sandbox: Sandbox, children: dict[str, Child], route: Route, watch: DefaultsWatch) -> None:
-    """Called often while the clients run. `Refused` ends the session, `Invalid` only this run."""
+    """Called often while the clients run. `Refused` ends the session, `ClientFailed` only this run."""
     if gone := missing_endpoints(route):
         raise Refused(f"{', '.join(gone)}: the device is gone, so Mumble would take the default; stopped")
     wrong = strays(children, route)
@@ -128,8 +151,25 @@ def watch_clients(sandbox: Sandbox, children: dict[str, Child], route: Route, wa
 def verify_server(server: Server) -> None:
     try:
         server.verify()
-    except (WrongServer, OSError) as error:
-        raise Invalid(str(error)) from error
+    except (ServerError, OSError) as error:
+        raise Invalid(f"the server: {error}") from error
+
+
+def excuse(server: Server, others_share: float) -> str:
+    """Why a run in which a client failed says nothing about that client. Empty if it does.
+
+    Only what can be shown counts: other programs that took the PC, or our own server that does not work.
+    """
+    if others_share > MAX_SYSTEM_LOAD:
+        return f"other programs kept the PC {others_share:.0%} busy"
+    try:
+        verify_server(server)
+        lost = server.udp_round_trips(100)["lost"]
+    except (Invalid, ServerError, OSError) as error:
+        return str(error)
+    if lost > MOST_LOST:
+        return f"{lost} of 100 packets were lost on the way to our own server and back"
+    return ""
 
 
 def client_command(setup, server: Server, variant: str, role: str, folder: Path) -> tuple[list[str], Path]:
@@ -137,8 +177,16 @@ def client_command(setup, server: Server, variant: str, role: str, folder: Path)
     route, volume = setup.route, getattr(setup, "volume", 1.0)
     if variant == brmble.VARIANT:
         address, device = (HOST, server.port), route.mic if role == mumble.TALKER else route.sink
-        fingerprint, imagined = server.certificate_sha256, getattr(setup, "imagined", False)
-        command = brmble.arguments(setup.brmble, role, address, fingerprint, device, volume, imagined)
+        command = brmble.arguments(
+            setup.brmble,
+            role,
+            address,
+            server.certificate_sha256,
+            device,
+            volume,
+            setup.loudest,
+            setup.imagined,
+        )
         return command, setup.brmble.parent
     mumble.write_profile(
         folder,
@@ -170,17 +218,34 @@ def start_clients(
     for role in (mumble.TALKER, mumble.LISTENER):
         command, place = client_command(setup, server, variant, role, profiles / role)
         watch_clients(sandbox, children, route, watch)  # right before and right after the start
-        children[role] = sandbox.start(command, place, profiles / f"{role}.out")
+        # Only the talker replaces its microphone. The listener has none, and must not touch those notes.
+        without = () if role == mumble.TALKER else ("M1WIN_SHARED",)
+        children[role] = sandbox.start(command, place, profiles / f"{role}.out", without)
         watch.ours.add(children[role].pid)
         watch_clients(sandbox, children, route, watch)
         started(role, children[role])
     deadline = time.monotonic() + START_LIMIT_SECONDS
-    while any(server.joined()[role] <= before[role] for role in children):
+    while True:
+        now = server.joined()
+        absent = [role for role in children if now[role] <= before[role]]
+        if not absent:
+            break
         watch_clients(sandbox, children, route, watch)
         if time.monotonic() > deadline:
-            raise Invalid("the clients did not connect in time")
+            raise ClientFailed(f"{', '.join(absent)} did not connect within {START_LIMIT_SECONDS} s")
         watch.pause(0.2)
+    require_no_crash_reports(children)
     return children
+
+
+def require_no_crash_reports(children: dict[str, Child]) -> None:
+    """They inherited this, but can change it themselves."""
+    for last in (False, True):
+        if not any(makes_crash_reports(child.handle) for child in children.values()):
+            return
+        if not last:
+            time.sleep(1)  # loading a library can change this for a moment
+    raise Refused("a client would let Windows write its memory to disk when it crashes; stopped")
 
 
 class VoiceMeter:
@@ -214,7 +279,7 @@ class VoiceMeter:
     def _rates(self, first, last, share: float) -> list[float]:
         rates = [round((b - a) / (last[0] - first[0]), 1) for a, b in zip(first[1], last[1], strict=True)]
         if min(rates) < share * self.expected:
-            raise Invalid(f"voice did not go over UDP: {rates} of {self.expected:g} packets per second")
+            raise ClientFailed(f"voice did not go over UDP: {rates} of {self.expected:g} packets per second")
         return rates
 
 
@@ -226,22 +291,21 @@ def run_once(
     verify_server(server)
     route, profiles = setup.route, temporary_folder()
     warm_up, offset = float(rng.uniform(*WARM_UP_SECONDS)), int(rng.integers(0, 2 * RATE // 100))
-    recording, ticks = False, itertools.count()
+    ticks, load = itertools.count(), {}
     try:
-        with Sandbox(setup.visible) as sandbox, Line(route.feed) as line:
+        with Sandbox(setup.visible) as sandbox, Line(route.feed) as line, others_load(sandbox, load):
             children = start_clients(setup, server, variant, sandbox, profiles, watch)
             watch.pause(warm_up)
             watch_clients(sandbox, children, route, watch)
-            voice, cpu = VoiceMeter(server, variant), CpuMeter(children)
+            voice, cpu = VoiceMeter(server, variant), CpuMeter(sandbox, children)
             with Recorder(route.mic) as mic, Recorder(route.sink, loopback=True) as out:
                 line.play(np.concatenate([np.zeros(offset, np.float32), setup.speech]))
-                recording = True
                 while not line.finished.wait(0.5):
                     watch_clients(sandbox, children, route, watch)
                     if next(ticks) % 10 == 9:
                         voice.check()
                 watch.pause(TAIL_SECONDS)
-            load, packets = cpu.read(), voice.finish()
+            used, packets = cpu.read(), voice.finish()
             verify_server(server)
             engine = {
                 name: ca.endpoint(device).current_frames
@@ -254,16 +318,16 @@ def run_once(
         if any(log["fell_back_to_default_device"] for log in logs.values()):
             raise Refused("a client fell back to the default device; stopped")
     except ClientFailed as failure:
-        if not recording:
-            raise
+        if why := excuse(server, load["others_share"]):
+            raise Invalid(f"{why}; a client failed: {failure}") from failure
         result = {"variant": variant, "failed": str(failure), "chirps_sent": setup.chirps, "chirps_found": 0}
         (folder / "result.json").write_text(json.dumps(result), encoding="utf-8")
         return result
     finally:
-        shutil.rmtree(profiles, ignore_errors=True)
+        remove_profiles(profiles)
     windows = {
         "engine_frames": engine,
-        "cpu": load,
+        "cpu": used,
         "clients": logs,
         "feed_starved": line.starved,
         "udp_per_second": packets,
@@ -306,8 +370,8 @@ def invalid_reasons(result: dict, chirps: int) -> list[str]:
         problems.append("the test speech was interrupted")
     if result["chirps_sent"] != chirps:
         problems.append(f"{result['chirps_sent']} of {chirps} chirps reached the microphone")
-    if windows["cpu"]["system_share"] > MAX_SYSTEM_LOAD:
-        problems.append(f"the PC was busy ({windows['cpu']['system_share']:.0%})")
+    if windows["cpu"]["others_share"] > MAX_SYSTEM_LOAD:
+        problems.append(f"other programs kept the PC {windows['cpu']['others_share']:.0%} busy")
     return problems
 
 
