@@ -1,0 +1,352 @@
+//! The talk key in the window. The worker hears it; the window gets the same keys from the system.
+
+use brmble_client::talk_key::{KeyKind, Why};
+
+use super::*;
+use crate::key::{Choice, KeyNow, KeyTrouble, LIMIT, PRIVACY, Unchosen};
+
+const WAITS: &str = "Press the key that you want. Esc keeps the old one";
+
+impl Bench<'_> {
+    fn open_settings(&mut self) {
+        // High enough for the whole page.
+        self.resize(1280., 1300.);
+        self.click("open-settings");
+        self.intents();
+    }
+
+    /// The user clicked, and the worker waits for a key.
+    fn start_to_choose(&mut self) {
+        self.click("settings-key");
+        assert_eq!(self.intents(), [Intent::ChooseKey(true)]);
+        self.choice(Choice::Waiting);
+        assert_eq!(self.says("settings-key"), WAITS);
+    }
+
+    fn choice(&mut self, choice: Choice) {
+        self.model.settings.choice = choice;
+        self.publish();
+    }
+
+    fn down(&mut self, key: &'static str) {
+        self.cx.simulate_event(key_down(key, false));
+    }
+
+    fn repeat(&mut self, key: &'static str) {
+        self.cx.simulate_event(key_down(key, true));
+    }
+
+    fn up(&mut self, key: &'static str) {
+        self.cx.simulate_event(key_up(key));
+    }
+
+    /// Windows does nothing with a key that the window wanted for itself.
+    fn is_swallowed(&mut self, key: &'static str) -> bool {
+        let event = gpui::PlatformInput::KeyDown(key_down(key, false));
+        let result = self
+            .cx
+            .update(|window, cx| window.dispatch_event(event, cx));
+        !result.propagate
+    }
+
+    /// Time passes, and the worker lives.
+    fn live(&mut self, time: Duration) {
+        let round = Duration::from_millis(100);
+        for _ in 0..time.as_millis() / round.as_millis() {
+            self.wait(round);
+            self.publish();
+        }
+    }
+}
+
+#[gpui::test]
+fn no_key_does_anything_else_while_the_user_chooses(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    bench.open_settings();
+    assert_eq!(bench.says("settings-key"), "Talk key: Caps Lock");
+    bench.click("settings-key");
+    // The worker does not listen yet, so the window does not say it. But the keys are for it.
+    assert_eq!(bench.says("settings-key"), "Talk key: Caps Lock");
+    let keys = ["space", "enter", "tab", "a"];
+    let press_all = |bench: &mut Bench| {
+        for key in keys {
+            bench.down(key);
+            bench.up(key);
+        }
+        assert_eq!(bench.focus(), "settings-key");
+    };
+    press_all(&mut bench);
+    assert_eq!(bench.intents(), [Intent::ChooseKey(true)]);
+    bench.choice(Choice::Waiting);
+    assert_eq!(bench.says("settings-key"), WAITS);
+    press_all(&mut bench);
+    assert_eq!(bench.intents(), []);
+
+    // It is over, and nothing was pressed: the page has its keys again.
+    bench.choice(Choice::Unchanged(Unchosen::TimeOver));
+    assert_eq!(bench.says("settings-key"), "Talk key: Caps Lock");
+    assert_eq!(
+        bench.says("settings-key-result"),
+        "Nothing changed: no key in 10 seconds"
+    );
+    bench.down("enter");
+    bench.up("enter");
+    assert_eq!(bench.intents(), [Intent::ChooseKey(true)]);
+}
+
+/// Without this, a click on the button would follow, and the next choice begin.
+#[gpui::test]
+fn the_new_key_does_nothing_until_it_went_up(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    bench.open_settings();
+    for choice in [Choice::Taken, Choice::Unchanged(Unchosen::Cancelled)] {
+        bench.start_to_choose();
+        // The worker was faster than the window.
+        bench.choice(choice);
+        bench.down("space");
+        // Windows repeats it, for longer than the window waits for an "up" that got lost.
+        for _ in 0..50 {
+            bench.live(Duration::from_millis(100));
+            bench.repeat("space");
+        }
+        bench.up("space");
+        assert_eq!(bench.intents(), []);
+        assert_eq!(bench.focus(), "settings-key");
+        bench.down("tab");
+        assert_ne!(bench.focus(), "settings-key", "Tab works again");
+    }
+}
+
+#[gpui::test]
+fn a_short_press_gives_the_keys_back_at_once(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    bench.open_settings();
+    bench.start_to_choose();
+    bench.down("space");
+    bench.up("space");
+    bench.choice(Choice::Taken);
+    bench.down("enter");
+    bench.up("enter");
+    assert_eq!(bench.intents(), [Intent::ChooseKey(true)]);
+
+    // Ctrl has no "up" of its own.
+    bench.choice(Choice::Waiting);
+    bench.cx.simulate_modifiers_change(Modifiers::control());
+    bench.choice(Choice::Taken);
+    bench.down("tab");
+    assert_eq!(bench.focus(), "settings-key");
+    bench.cx.simulate_modifiers_change(Modifiers::none());
+    bench.down("tab");
+    assert_ne!(bench.focus(), "settings-key");
+}
+
+#[gpui::test]
+fn an_up_that_got_lost_does_not_silence_the_keys(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    bench.open_settings();
+    bench.start_to_choose();
+    bench.down("space");
+    bench.choice(Choice::Taken);
+    bench.live(Duration::from_millis(1900));
+    bench.down("tab");
+    assert_eq!(bench.focus(), "settings-key");
+    bench.live(Duration::from_millis(200));
+    bench.down("tab");
+    assert_ne!(bench.focus(), "settings-key");
+}
+
+/// It takes no key, so the page has to work.
+#[gpui::test]
+fn a_worker_that_stands_still_does_not_silence_the_keys(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    bench.open_settings();
+    bench.start_to_choose();
+    bench.down("tab");
+    assert_eq!(bench.focus(), "settings-key");
+    bench.wait(PATIENCE + Duration::from_millis(200));
+    bench.down("tab");
+    assert_ne!(bench.focus(), "settings-key");
+}
+
+/// Windows closes a window with Alt+F4 only if the window did not want that key.
+#[gpui::test]
+fn the_window_can_always_be_closed_with_the_keyboard(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    bench.open_settings();
+    assert!(!bench.is_swallowed("f4") && !bench.is_swallowed("alt-f4"));
+    bench.start_to_choose();
+    for choice in [Choice::Waiting, Choice::Taken] {
+        bench.choice(choice);
+        assert!(bench.is_swallowed("f4"));
+        assert!(!bench.is_swallowed("alt-f4"));
+    }
+}
+
+/// Nobody would see any more that every key counts.
+#[gpui::test]
+fn whoever_does_something_else_does_not_choose(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    bench.open_settings();
+    bench.start_to_choose();
+    bench.click("settings-key");
+    assert_eq!(
+        bench.intents(),
+        [Intent::ChooseKey(false)],
+        "a second click"
+    );
+    bench.choice(Choice::None);
+
+    bench.start_to_choose();
+    bench.click("settings-loudspeaker-2");
+    let device = Intent::Loudspeaker("2".into());
+    let mut intents = bench.intents();
+    intents.sort_by_key(|intent| *intent == device);
+    assert_eq!(intents, [Intent::ChooseKey(false), device]);
+    bench.choice(Choice::None);
+
+    bench.start_to_choose();
+    bench.click("settings-close");
+    let ends = Intent::ChooseKey(false);
+    assert!(bench.intents().contains(&ends));
+    bench.choice(Choice::None);
+    bench.click("open-settings");
+    bench.intents();
+
+    // The worker sees this too, and it says why the choice is over.
+    bench.start_to_choose();
+    bench.cx.update(|window, _| window.activate_window());
+    bench.cx.deactivate_window();
+    assert_eq!(bench.intents(), []);
+    bench.choice(Choice::Unchanged(Unchosen::FocusLost));
+    assert_eq!(
+        bench.says("settings-key-result"),
+        "Nothing changed: you went to another program"
+    );
+    // The text is about this choice, so it is gone the next time.
+    bench.click("settings-close");
+    assert!(bench.intents().contains(&ends));
+}
+
+#[gpui::test]
+fn the_page_says_what_a_key_costs(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    bench.open_settings();
+    assert_eq!(bench.says("settings-key-privacy"), PRIVACY);
+    assert_eq!(bench.says("settings-key-limit"), LIMIT);
+    let remark = "This key also still switches its lock on and off.";
+    assert_eq!(bench.says("settings-key-remark"), remark);
+    bench.model.settings.kind = Some(KeyKind::Types);
+    bench.publish();
+    let remark = "This key also types in the program in front.";
+    assert_eq!(bench.says("settings-key-remark"), remark);
+
+    bench.click("settings-key-remove");
+    assert_eq!(bench.intents(), [Intent::RemoveKey]);
+    assert_eq!(bench.focus(), "settings-key");
+    (bench.model.settings.talk, bench.model.settings.kind) = (Talk::Key(None), None);
+    bench.publish();
+    // What it costs has to be there before somebody chooses.
+    assert_eq!(bench.says("settings-key-privacy"), PRIVACY);
+    let gone = ["settings-key-remove", "settings-key-remark"];
+    let nodes = bench.nodes();
+    assert!(nodes.iter().all(|(id, _)| !gone.contains(&id.as_str())));
+    assert_eq!(bench.says("settings-key"), "Talk key: none");
+    bench.click("settings-key");
+    bench.choice(Choice::Waiting);
+    assert_eq!(
+        bench.says("settings-key"),
+        "Press the key that you want. Esc ends this"
+    );
+}
+
+#[gpui::test]
+fn the_bar_says_what_the_key_does(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    bench.resize(SMALLEST.0, SMALLEST.1);
+    // The second one is the right Shift on a German keyboard.
+    for name in ["F8", "UMSCHALT RECHTS"] {
+        bench.model.settings.talk = Talk::Key(Some(name.into()));
+        for (key, text) in [
+            (KeyNow::Works, format!("Hold {name} to talk")),
+            (KeyNow::Off, "Hold the button to talk".into()),
+            (
+                KeyNow::InVain,
+                format!("{name} is down, but nothing is sent"),
+            ),
+            (KeyNow::LetGo, format!("Let go of {name} first")),
+        ] {
+            bench.voice().key = key;
+            bench.publish();
+            assert_eq!(bench.says("voice-state"), text);
+            assert_eq!(bench.says("voice-talk"), "Hold to talk");
+            let state = bench.bounds("voice-state".into());
+            let button = bench.bounds("voice-talk".into());
+            assert!(state.right() < button.left(), "{text}: {state:?}");
+            assert!(state.size.height <= px(40.), "{text}: {state:?}");
+            let last = bench.bounds("voice-leave".into());
+            assert!(last.right() <= px(SMALLEST.0), "{text}");
+        }
+    }
+}
+
+/// The letters here are imagined, and all have the same width. So the length of each reason has a test of
+/// its own, and the pictures of the window test show the longest one.
+#[gpui::test]
+fn every_reason_fits_in_the_bar(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::KeyClosed, cx);
+    for (width, height) in [SMALLEST, (1024., 720.), (1280., 800.)] {
+        bench.resize(width, height);
+        for why in [
+            Why::Session,
+            Why::Sleep,
+            Why::KeyboardGone,
+            Why::NotDown,
+            Why::Silence,
+            Why::Late,
+            Why::Interrupted,
+            Why::Unreadable,
+            Why::Failed,
+        ] {
+            for key in [KeyNow::Works, KeyNow::LetGo, KeyNow::InVain] {
+                bench.voice().key = key;
+                bench.voice().closed = Some(why);
+                bench.publish();
+                let text = bench.says("voice-closed");
+                assert!(text.starts_with("Microphone closed: "), "{text}");
+                let place = bench.bounds("voice-closed".into());
+                let state = bench.bounds("voice-state".into());
+                let next = bench.bounds("voice-talk".into());
+                assert!(state.bottom() <= place.top(), "{width}: {text}: {place:?}");
+                assert!(place.right() <= next.left(), "{width}: {text}: {place:?}");
+                let bar = px(if height <= 700. { 56. } else { 64. });
+                let both = place.bottom() - state.top();
+                assert!(both <= bar, "{width}: {text}: {both:?}");
+            }
+        }
+    }
+    bench.voice().sending = true;
+    bench.publish();
+    let nodes = bench.nodes();
+    assert!(nodes.iter().all(|(id, _)| id != "voice-closed"));
+}
+
+#[gpui::test]
+fn a_message_about_the_key_says_what_to_do(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    let trouble = KeyTrouble::Broken("no keyboard".into());
+    bench.model.other_notices = vec![Notice::TalkKey(trouble)];
+    bench.publish();
+    assert_eq!(
+        bench.says("notice-talk-key"),
+        "Your talk key does not work: no keyboard"
+    );
+    bench.click("notice-talk-key-act");
+    assert_eq!(bench.intents(), [Intent::TryKey]);
+    bench.model.other_notices = vec![Notice::KeyForgotten];
+    bench.publish();
+    bench.click("notice-key-forgotten-other");
+    assert_eq!(bench.intents(), [Intent::Close(Notice::KeyForgotten)]);
+    bench.click("notice-key-forgotten-act");
+    assert_eq!(bench.intents(), [Intent::ShowLevel(true)]);
+    assert_eq!(bench.says("settings-key"), "Talk key: Caps Lock");
+}

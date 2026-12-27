@@ -1,6 +1,8 @@
 //! With the real client and a server in this process. All folders are made up and disappear again, and
 //! all devices are imagined.
 
+#[path = "tests/key.rs"]
+mod key;
 #[path = "tests/sound.rs"]
 pub(crate) mod sound;
 
@@ -20,6 +22,7 @@ use serde_json::json;
 
 use super::*;
 use crate::files::Folders;
+use crate::keyboard::Imagined;
 use crate::model::{Refusal, VoiceState};
 
 const SOON: Duration = Duration::from_secs(20);
@@ -100,6 +103,7 @@ struct Desk {
     _clock: RealTime,
     microphone: DeviceId,
     loudspeaker: DeviceId,
+    keyboard: Imagined,
 }
 
 impl Desk {
@@ -115,6 +119,7 @@ impl Desk {
             fake,
             microphone,
             loudspeaker,
+            keyboard: Imagined::default(),
         })
     }
 }
@@ -166,6 +171,7 @@ impl Program {
             place: folders.claim(Duration::ZERO).unwrap(),
             protector,
             backend: desk.fake.clone(),
+            keyboard: Some(Arc::new(desk.keyboard.clone())),
             only_here,
         };
         let (front, changes, worker) = start(options).unwrap();
@@ -560,7 +566,7 @@ fn damaged_settings_are_put_aside() {
     assert!(text.contains("damaged"), "{text}");
     program.send(Intent::Close(Notice::Storage(text)));
     program.wait("end of the message", |model| storage(model).is_none());
-    program.send(Intent::Key("F13".into()));
+    program.send(Intent::RemoveKey);
     program.send(Intent::Mute(true));
     program.settle();
     program.close();
@@ -604,7 +610,7 @@ fn settings_that_cannot_be_read_are_never_replaced() {
     let problem = storage(&model).unwrap();
     assert!(problem.contains("changes are not saved"), "{problem}");
     drop(held);
-    program.send(Intent::Key("F13".into()));
+    program.send(Intent::RemoveKey);
     program.wait("another message", |model| {
         storage(model).is_some_and(|text| text != problem)
     });
@@ -627,7 +633,7 @@ fn a_change_before_the_settings_are_read_does_not_erase_them() {
     let files = Files::start(place, Arc::new(Hidden));
     let lister = Lister::start(Devices::default).unwrap();
     let mut state = State::new(files.unwrap(), Fake::new(1), lister, false);
-    state.handle(Intent::Key("F13".into()));
+    state.handle(Intent::RemoveKey);
     state.handle(Intent::PushToTalk(true));
     let login = login(&words::address("localhost").unwrap(), "Rook");
     state.handle(Intent::Again(login));

@@ -6,12 +6,14 @@ use std::time::{Duration, Instant};
 
 use brmble_client::call::fake::{Fake, RealTime, Spec};
 use brmble_client::call::{Backend, Connection, Direction, Level};
+use brmble_client::talk_key::{KeyKind, Why};
 use brmble_client::{
     Channel, ConnectionError, Fingerprint, OfflineReason, ROOT_CHANNEL, RejectType, ServerAddress,
     User, UserHash, VoiceBlocked,
 };
 use futures::channel::mpsc::Receiver;
 
+use crate::key::{Choice, KeyNow, Unchosen};
 use crate::link::{Back, Closed, Front, Intent, link};
 use crate::model::{Account, Device, Login, Model, Refusal, Settings, Stage, Talk, Voice};
 use crate::notice::{Notice, Trouble};
@@ -21,6 +23,8 @@ use crate::words::{Offline, PORT};
 const ROUND: Duration = Duration::from_millis(20);
 /// How long an attempt to connect takes.
 const ATTEMPT: Duration = Duration::from_secs(1);
+/// How long somebody can choose a key. Here nobody hears one.
+const CHOICE: Duration = Duration::from_secs(10);
 const ROOK: u32 = 2;
 
 /// What the window can be asked to show.
@@ -33,6 +37,8 @@ pub enum Scene {
     Deafened,
     /// Push-to-talk.
     Key,
+    /// Brmble closed the microphone while the user held the key. With the longest reason.
+    KeyClosed,
     /// An administrator muted us.
     Kept,
     NoMicrophone,
@@ -61,12 +67,13 @@ pub enum Scene {
 }
 
 impl Scene {
-    pub const ALL: [(&str, Self); 20] = [
+    pub const ALL: [(&str, Self); 21] = [
         ("ready", Self::Ready),
         ("sending", Self::Sending),
         ("muted", Self::Muted),
         ("deafened", Self::Deafened),
         ("key", Self::Key),
+        ("key-closed", Self::KeyClosed),
         ("kept", Self::Kept),
         ("no-microphone", Self::NoMicrophone),
         ("hang", Self::Hang),
@@ -153,7 +160,14 @@ impl Scene {
             Self::Sending => voice.sending = true,
             Self::Muted => (voice.silent, voice.muted) = (true, true),
             Self::Deafened => (voice.silent, voice.deafened) = (true, true),
-            Self::Key => model.settings.talk = Talk::Key(Some("Mouse 4".into())),
+            Self::Key | Self::KeyClosed => {
+                model.settings.talk = Talk::Key(Some("Caps Lock".into()));
+                model.settings.kind = Some(KeyKind::Lock);
+                voice.key = KeyNow::Works;
+                if self == Self::KeyClosed {
+                    (voice.key, voice.closed) = (KeyNow::LetGo, Some(Why::NotDown));
+                }
+            }
             Self::Kept => {
                 (voice.silent, voice.blocked) = (true, Some(VoiceBlocked::ServerMuted));
             }
@@ -300,8 +314,9 @@ fn disconnected() -> Model {
             ],
             level: None,
             talk: Talk::Voice,
-            // The real worker cannot do it yet.
             hears_keys: true,
+            choice: Choice::None,
+            kind: None,
         },
         ..Model::default()
     }
@@ -413,6 +428,8 @@ struct World {
     login: Login,
     /// Kept while voice activation is on.
     key: Option<String>,
+    /// The user chooses a key since then.
+    chooses: Option<Instant>,
 }
 
 impl World {
@@ -426,10 +443,15 @@ impl World {
             arrives: None,
             login: night_shift(),
             key,
+            chooses: None,
         }
     }
 
     fn pass(&mut self, now: Instant) {
+        let is_over = |since: &mut Instant| now.saturating_duration_since(*since) >= CHOICE;
+        if self.chooses.take_if(is_over).is_some() {
+            self.model.settings.choice = Choice::Unchanged(Unchosen::TimeOver);
+        }
         if let Some((login, _)) = self.arrives.take_if(|(_, time)| *time <= now) {
             let mut recent = std::mem::take(&mut self.model.recent);
             recent.retain(|known| *known != login);
@@ -523,9 +545,17 @@ impl World {
                     Talk::Voice
                 };
             }
-            Intent::Key(name) => {
-                self.key = Some(name);
-                model.settings.talk = Talk::Key(self.key.clone());
+            Intent::ChooseKey(on) => {
+                self.chooses = on.then_some(now);
+                model.settings.choice = if on { Choice::Waiting } else { Choice::None };
+            }
+            Intent::RemoveKey => {
+                (self.key, model.settings.kind) = (None, None);
+                model.settings.talk = Talk::Key(None);
+            }
+            Intent::TryKey => {
+                let is_key = |notice: &Notice| notice.kind() == "talk-key";
+                model.other_notices.retain(|notice| !is_key(notice));
             }
             Intent::ShowLevel(on) => model.settings.level = on.then_some(0.4),
             Intent::Mute(_) | Intent::Deafen(_) | Intent::Press | Intent::Release => {

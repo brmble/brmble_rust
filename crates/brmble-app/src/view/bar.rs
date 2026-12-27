@@ -51,7 +51,11 @@ impl View {
             VoiceState::Sending => "speak",
             VoiceState::Deafened => "headphones-off",
             VoiceState::HoldKey(_) | VoiceState::Ready | VoiceState::Unknown => "mic",
-            VoiceState::Muted | VoiceState::Kept(_) | VoiceState::NoMicrophone => "mic-off",
+            VoiceState::Muted
+            | VoiceState::Kept(_)
+            | VoiceState::NoMicrophone
+            | VoiceState::InVain(_)
+            | VoiceState::LetGo(_) => "mic-off",
         };
         let live = if state == VoiceState::Unknown {
             Live::Assertive
@@ -69,6 +73,40 @@ impl View {
             (Some(place), Some(name)) => Some(format!("{place}. {}", clean(name))),
             (place, _) => place,
         };
+        let state = part("voice-state", Role::Status, text.clone())
+            // Screen readers say it when it changes. GPUI has no call of its own for that.
+            .a11y_synthetic_children(move |tree| tree.parent_node().set_live(live))
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap(px(12.))
+            .text_size(px(18.))
+            .font_weight(FontWeight::BOLD)
+            .child(picture(sign, 20., PALE));
+        let words = div().flex_1().min_w_0().flex();
+        let words = match self.model.closed(self.known) {
+            // Whoever holds the key believes that others hear him, so this is more important than the
+            // place. A line of its own has room for every reason.
+            Some(reason) => words
+                .flex_col()
+                .child(state.child(div().min_w_0().truncate().child(text)))
+                .child(
+                    part("voice-closed", Role::Status, reason.clone())
+                        .a11y_synthetic_children(|tree| {
+                            tree.parent_node().set_live(Live::Assertive);
+                        })
+                        // Below the text of the state, and not below its picture.
+                        .pl(px(32.))
+                        .truncate()
+                        .child(reason),
+                ),
+            // The name of a key comes from the layout of the keyboard and can be long. Two lines fit.
+            None => words
+                .items_center()
+                .gap(px(16.))
+                .child(state.child(div().min_w_0().line_clamp(2).child(text)))
+                .child(div().flex_1().min_w_0().truncate().children(place)),
+        };
         div()
             .h(px(if low { 56. } else { 64. }))
             .flex_none()
@@ -79,27 +117,7 @@ impl View {
             .pr(px(16.))
             .bg(rgb(ground.back))
             .text_color(rgb(PALE))
-            .child(
-                part("voice-state", Role::Status, text.clone())
-                    // Screen readers say it when it changes. GPUI has no call of its own for that.
-                    .a11y_synthetic_children(move |tree| tree.parent_node().set_live(live))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(12.))
-                    .text_size(px(18.))
-                    .font_weight(FontWeight::BOLD)
-                    .child(picture(sign, 20., PALE))
-                    .child(text),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .ml(px(8.))
-                    .truncate()
-                    .children(place),
-            )
+            .child(words)
             .when(self.has_talk_button(), |bar| {
                 bar.child(self.talk_button(ground, cx))
             })

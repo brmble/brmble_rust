@@ -1,7 +1,8 @@
 //! The worker: it turns intents into orders for the call, and what the call says into a model.
 //!
 //! It never waits for a file, a name lookup, a list of devices or a thread that ends. All of that
-//! happens elsewhere, so a mute is never behind it.
+//! happens elsewhere, so a mute is never behind it. The one exception is the thread that waits for a new
+//! talk key: it ends as soon as somebody asks, and the call needs the keyboard after it.
 //!
 //! **What the window says about sound comes from the engine**, asked again in every round. An intent
 //! changes only what we want, and never the model.
@@ -19,6 +20,7 @@ use brmble_client::call::{
     StartedCall, StreamConfig, Transmit,
 };
 use brmble_client::storage::{Protector, Secret};
+use brmble_client::talk_key::{Choosing, Key, Keyboard};
 use brmble_client::{
     Channel, ClientConfig, Clock, DenyType, Event, Events, Fingerprint, JoinError, OfflineReason,
     ROOT_CHANNEL, Route, ServerAddress, Time, TransmitMode, User, UserHash, VoiceBlocked,
@@ -27,6 +29,7 @@ use brmble_client::{
 use futures::channel::mpsc::Receiver;
 
 use crate::files::{Access, Done, Files, Job, Kept, Opened, Place};
+use crate::key::{Choice, KeyWatch, Unchosen};
 use crate::link::{Back, Closed, Front, Intent, Password, link};
 use crate::model::{Login, Model, Stage, Talk, Voice};
 use crate::notice::Notice;
@@ -39,8 +42,8 @@ const BUSY: Duration = Duration::from_millis(20);
 const IDLE: Duration = Duration::from_millis(250);
 /// Reading events ends after this, so that a login with thousands of people delays no intent.
 const READING: Duration = Duration::from_millis(5);
-/// Nothing listens to the keyboard for us yet, so the window may not promise it.
-const HEARS_KEYS: bool = false;
+/// A choice of a key ends by itself after 10 seconds. If it did not even say that, it broke down.
+const CHOICE: Duration = Duration::from_secs(12);
 /// How often the level of the microphone changes on the screen.
 const LEVEL: Duration = Duration::from_millis(100);
 /// How long the engine gets for a volume before it is asked again.
@@ -61,6 +64,9 @@ pub struct Options {
     pub protector: Arc<dyn Protector>,
     /// The devices. A test has imagined ones.
     pub backend: Arc<dyn Backend>,
+    /// Where the talk key comes from. A test has an imagined one. Without one there is no talk key, and
+    /// the window does not speak of it.
+    pub keyboard: Option<Arc<dyn Keyboard>>,
     /// Refuses every server that is not on this computer.
     pub only_here: bool,
 }
@@ -82,7 +88,8 @@ pub fn start(options: Options) -> io::Result<(Front, Receiver<()>, Worker)> {
     let files = Files::start(options.place, options.protector)?;
     let backend = options.backend.clone();
     let lister = Lister::start(move || Devices::list(&*backend))?;
-    let state = State::new(files, options.backend, lister, options.only_here);
+    let mut state = State::new(files, options.backend, lister, options.only_here);
+    state.keys.keyboard = options.keyboard;
     let (front, back, changes) = link(state.model.clone(), Instant::now());
     let thread = thread::Builder::new().name("brmble-app".into());
     let thread = thread.spawn(move || state.run(back))?;
@@ -111,6 +118,18 @@ struct State {
     /// Calls that end. That waits for their threads.
     leaving: Vec<JoinHandle<()>>,
     sound: Sound,
+    keys: Keys,
+}
+
+/// The talk key, with or without a call. **Nobody listens to the keyboard before there is a key, or
+/// before the user wants to choose one.**
+#[derive(Default)]
+struct Keys {
+    keyboard: Option<Arc<dyn Keyboard>>,
+    key: Option<Key>,
+    /// It goes on since then.
+    choosing: Option<(Choosing, Instant)>,
+    choice: Choice,
 }
 
 /// The devices, with or without a call.
@@ -132,6 +151,7 @@ struct Call {
     voice: brmble_client::call::Call,
     events: Events,
     devices: mpsc::Receiver<(Direction, DeviceEvent)>,
+    key: KeyWatch,
     line: Line,
     microphone: Watch,
     loudspeaker: Watch,
@@ -248,6 +268,7 @@ impl State {
                 level: None,
                 asked: None,
             },
+            keys: Keys::default(),
         }
     }
 
@@ -260,7 +281,8 @@ impl State {
             }
             let more = self.pass(at);
             back.publish(&self.model, handled, at);
-            let limit = match (more, self.call.is_some() || self.files.is_busy()) {
+            let is_busy = self.files.is_busy() || self.keys.choosing.is_some();
+            let limit = match (more, self.call.is_some() || is_busy) {
                 (true, _) => Duration::ZERO,
                 (false, true) => BUSY,
                 (false, false) => IDLE,
@@ -280,6 +302,7 @@ impl State {
         }
         // Nobody can mute any more, so this goes before everything else. It ends our voice first.
         self.hang_up();
+        self.keys.choosing = None;
         self.files.finish();
         for thread in self.leaving {
             let _ = thread.join();
@@ -295,6 +318,7 @@ impl State {
         let more = self.read_events(now);
         self.tell_levels(now);
         self.list_devices(now);
+        self.read_choice(now);
         self.show(now);
         more
     }
@@ -391,6 +415,7 @@ impl State {
             ("silent-microphone", None),
             ("bluetooth", None),
             ("loudspeaker", None),
+            ("talk-key", None),
         ];
         let (mut microphone, mut loudspeaker) = (None, None);
         let mut level = None;
@@ -408,6 +433,11 @@ impl State {
             let meter = call.voice.meter();
             // The engine mutes us by itself if it could not obey, and then a click has to undo that.
             self.muted = call.voice.is_self_muted();
+
+            let talks = call.voice.transmit() == Transmit::PushToTalk;
+            let wanted = talks && self.keys.wanted().is_some();
+            let status = call.voice.talk_key();
+            let key = call.key.look(status, wanted, !silent, meter.sending, now);
 
             let question = call.voice.bluetooth_question();
             let stopped = call.microphone.look(input.as_ref(), now);
@@ -442,6 +472,7 @@ impl State {
                     "loudspeaker",
                     unheard.map(|why| Notice::Loudspeaker(trouble(why, &self.kept.loudspeaker))),
                 ),
+                ("talk-key", key.trouble.map(Notice::TalkKey)),
             ];
 
             let line = &call.line;
@@ -453,6 +484,8 @@ impl State {
                     sending: meter.sending,
                     blocked: line.blocked,
                     no_microphone: microphone.is_none(),
+                    key: key.now,
+                    closed: key.closed,
                 });
             }
             if model.stage == Stage::Online {
@@ -479,7 +512,6 @@ impl State {
             set(model, kind, notice);
         }
         model.settings.level = level;
-        model.settings.hears_keys = HEARS_KEYS;
         let choices = |side: &Side, chosen: &Option<KeptDevice>, used: &Option<DeviceId>| {
             side.choices(chosen.as_ref(), used.as_ref())
         };
@@ -571,6 +603,14 @@ impl State {
         self.kept = kept;
         self.muted |= self.kept.lost;
         self.model.recent = self.kept.logins();
+        // Without a keyboard it stays in the settings, for a version that has one.
+        if self.keys.keyboard.is_some() {
+            self.keys.key = self.kept.key.as_deref().and_then(Key::parse);
+            if self.keys.key.is_none() && self.kept.key.take().is_some() {
+                self.keep();
+                tell(&mut self.model, Notice::KeyForgotten);
+            }
+        }
         self.show_talk();
     }
 
@@ -578,12 +618,65 @@ impl State {
     fn show_talk(&mut self) {
         let call = self.call.as_ref();
         let transmit = call.map_or(self.transmit(), |call| call.voice.transmit());
-        self.model.settings.talk = if transmit == Transmit::PushToTalk {
-            // The chosen key stays in the settings for a version that can hear it.
-            Talk::Key(self.kept.key.clone().filter(|_| HEARS_KEYS))
+        let settings = &mut self.model.settings;
+        settings.talk = if transmit == Transmit::PushToTalk {
+            Talk::Key(self.keys.key.map(Key::name))
         } else {
             Talk::Voice
         };
+        settings.hears_keys = self.keys.keyboard.is_some();
+        settings.kind = self.keys.key.map(Key::kind);
+        settings.choice.clone_from(&self.keys.choice);
+    }
+
+    /// Gives the call its key. While the user chooses another one it has none.
+    fn set_key(&mut self) {
+        if let Some(call) = &mut self.call
+            && self.keys.keyboard.is_some()
+        {
+            let refused = call.voice.set_talk_key(self.keys.wanted()).err();
+            call.key.set(refused.map(|error| error.to_string()));
+        }
+    }
+
+    /// Starts to choose a key, or stops.
+    fn choose_key(&mut self, on: bool) {
+        self.keys.choosing = None;
+        self.keys.choice = Choice::None;
+        if on && let Some(keyboard) = self.keys.keyboard.clone() {
+            self.keys.choice = Choice::Waiting;
+            // Both listen with the same keyboard, so the call has to stop first.
+            self.set_key();
+            match Choosing::start(keyboard) {
+                Ok(choosing) => self.keys.choosing = Some((choosing, Instant::now())),
+                Err(error) => {
+                    self.keys.choice = Choice::Unchanged(Unchosen::Failed(error.to_string()));
+                }
+            }
+        }
+        self.set_key();
+    }
+
+    fn read_choice(&mut self, now: Instant) {
+        let Some((choosing, since)) = &self.keys.choosing else {
+            return;
+        };
+        let chosen = match choosing.take() {
+            Some(chosen) => chosen.map_err(Unchosen::from),
+            None if now.saturating_duration_since(*since) < CHOICE => return,
+            None => Err(Unchosen::Failed("it stopped without an answer".into())),
+        };
+        self.keys.choosing = None;
+        self.keys.choice = match chosen {
+            Ok(key) => {
+                self.keys.key = Some(key);
+                self.kept.key = Some(key.to_setting());
+                self.keep();
+                Choice::Taken
+            }
+            Err(why) => Choice::Unchanged(why),
+        };
+        self.set_key();
     }
 
     /// What the user chose.
@@ -678,10 +771,12 @@ impl State {
                     voice,
                     events,
                     devices,
+                    key: KeyWatch::default(),
                     line: Line::new(),
                     microphone: Watch::default(),
                     loudspeaker: Watch::default(),
                 });
+                self.set_key();
                 self.complain(access.problem);
             }
             Err(error) => self.give_up(format!("The connection does not start: {error}")),
@@ -706,6 +801,7 @@ impl State {
                 ..usual.capture
             },
             bluetooth: self.kept.headsets.ids(),
+            keyboard: self.keys.keyboard.clone(),
             ..usual
         }
     }
@@ -822,12 +918,18 @@ impl State {
                     // If it does not arrive we are muted, and it counts from the unmute on.
                     call.voice.set_transmit(self.transmit());
                 }
+                if !on {
+                    self.choose_key(false);
+                }
                 self.keep();
             }
-            Intent::Key(name) => {
-                self.kept.key = Some(name);
+            Intent::ChooseKey(on) => self.choose_key(on),
+            Intent::RemoveKey => {
+                (self.keys.key, self.kept.key) = (None, None);
+                self.choose_key(false);
                 self.keep();
             }
+            Intent::TryKey => self.set_key(),
             Intent::Microphone(id) => {
                 let side = &self.sound.devices.microphones;
                 let chosen = chosen(id, side, self.kept.microphone.clone());
@@ -959,6 +1061,13 @@ impl State {
             });
             self.model.stage = Stage::Connecting(server);
         }
+    }
+}
+
+impl Keys {
+    /// What the call should listen to.
+    fn wanted(&self) -> Option<Key> {
+        self.key.filter(|_| self.choice != Choice::Waiting)
     }
 }
 

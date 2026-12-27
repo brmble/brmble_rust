@@ -75,8 +75,11 @@ pub enum Intent {
         level: Level,
     },
     PushToTalk(bool),
-    /// The talk key, by its name.
-    Key(String),
+    /// Whether the next key becomes the talk key. The worker hears it, and not the window.
+    ChooseKey(bool),
+    RemoveKey,
+    /// Listens to the talk key once more.
+    TryKey,
     /// Whether somebody looks at the level of the microphone and at the devices.
     ShowLevel(bool),
     /// Takes this message away, and not a newer one that the user did not see yet.
@@ -96,7 +99,9 @@ enum Kind {
     Microphone,
     Loudspeaker,
     Mode,
-    Key,
+    ChooseKey,
+    RemoveKey,
+    TryKey,
     Person(u32),
     ShowLevel,
     Close(&'static str),
@@ -122,7 +127,9 @@ impl Intent {
             Self::Microphone(_) | Self::UseHeadset(_) => Kind::Microphone,
             Self::Loudspeaker(_) => Kind::Loudspeaker,
             Self::PushToTalk(_) => Kind::Mode,
-            Self::Key(_) => Kind::Key,
+            Self::ChooseKey(_) => Kind::ChooseKey,
+            Self::RemoveKey => Kind::RemoveKey,
+            Self::TryKey => Kind::TryKey,
             Self::Level { session, .. } => Kind::Person(*session),
             Self::ShowLevel(_) => Kind::ShowLevel,
             Self::Close(notice) => Kind::Close(notice.kind()),
@@ -136,7 +143,7 @@ impl Intent {
 
     fn wish(&self) -> Option<bool> {
         match self {
-            Self::Mute(on) | Self::Deafen(on) => Some(*on),
+            Self::Mute(on) | Self::Deafen(on) | Self::ChooseKey(on) => Some(*on),
             _ => None,
         }
     }
@@ -371,6 +378,10 @@ impl Front {
 
     pub fn asked_to_deafen(&self) -> Option<bool> {
         self.wish(Kind::Deafen)
+    }
+
+    pub fn asked_to_choose_key(&self) -> Option<bool> {
+        self.wish(Kind::ChooseKey)
     }
 
     /// The level that was asked for this person and not handled yet. The next click goes on from there.
