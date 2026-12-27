@@ -2,7 +2,7 @@
 //! know about it. The worker hears the key. This window gets the same keys from the system, and may do
 //! nothing with them while somebody chooses.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use accesskit::Live;
 use gpui::{
@@ -18,9 +18,68 @@ use crate::link::Intent;
 use crate::model::Talk;
 use crate::words::clean;
 
-/// The key that ended a choice does nothing in the window until it goes up. If nobody hears that it
-/// does, this is the end.
+/// A key that went to a choice does nothing in the window until it goes up. If nobody hears that it
+/// does, this is the end: so long after it went down, or after the last time that Windows repeated it.
 const LOST_UP: Duration = Duration::from_secs(2);
+
+/// The keys that went to a choice and not to the page. Each of them goes on doing nothing until it goes
+/// up, and only its own "up" and its own repeats count for that.
+#[derive(Default)]
+pub(super) struct Swallowed {
+    /// The key, and when it works again without an "up".
+    down: Vec<(String, Instant)>,
+    /// A key ended the choice, and this window did not see it yet: the worker can be faster than the
+    /// message that brings the same key here. So it is the next one, until this time.
+    next: Option<Instant>,
+    /// The last key of this choice is up again.
+    went_up: bool,
+}
+
+impl Swallowed {
+    /// Whether the page gets nothing of this key. `is_held` is whether Windows repeats it, if somebody
+    /// knows that. `chooses` is whether the worker waits for a key.
+    fn takes(&mut self, key: &str, is_held: Option<bool>, chooses: bool, now: Instant) -> bool {
+        self.down.retain(|(_, until)| now < *until);
+        self.next = self.next.filter(|until| now < *until);
+        let place = self.down.iter().position(|(old, _)| old == key);
+        let is_held = is_held.unwrap_or(place.is_some());
+        if let Some(place) = place {
+            if is_held {
+                self.down[place].1 = now + LOST_UP;
+                return true;
+            }
+            // It went up without a word.
+            self.down.swap_remove(place);
+        }
+        let takes = chooses || self.next.is_some();
+        if takes && !is_held {
+            self.down.push((key.to_owned(), now + LOST_UP));
+            (self.next, self.went_up) = (None, false);
+        }
+        takes
+    }
+
+    pub(super) fn up(&mut self, key: &str) {
+        let before = self.down.len();
+        self.down.retain(|(old, _)| old != key);
+        self.went_up |= self.down.len() < before;
+    }
+
+    /// Of Shift, Ctrl and Alt the window hears only this. They repeat nothing, so none is in the list.
+    pub(super) fn modifiers_up(&mut self) {
+        (self.next, self.went_up) = (None, true);
+    }
+
+    fn begin(&mut self) {
+        (self.next, self.went_up) = (None, false);
+    }
+
+    fn ended_by_a_key(&mut self, now: Instant) {
+        if self.down.is_empty() && !self.went_up {
+            self.next = Some(now + LOST_UP);
+        }
+    }
+}
 
 impl View {
     pub(super) fn talk_key(&self, cx: &mut Context<Self>) -> Part {
@@ -49,7 +108,7 @@ impl View {
             .on_click(cx.listener(|this, _, _, cx| {
                 // A second click takes the first one back.
                 let on = !this.is_choosing();
-                this.went_up = false;
+                this.swallowed.begin();
                 this.send(Intent::ChooseKey(on), cx);
             }))
             .child(text)
@@ -100,12 +159,17 @@ impl View {
         asked.unwrap_or(self.model.settings.choice == Choice::Waiting)
     }
 
-    /// Whether a key that goes down now is for the choice, so that the page does nothing with it.
-    pub(super) fn swallows_keys(&self, cx: &App) -> bool {
+    /// A key goes down. Whether it is for the choice, so that the page does nothing with it. For
+    /// `is_held` see [`Swallowed::takes`].
+    pub(super) fn swallows(&mut self, key: &str, is_held: Option<bool>, cx: &App) -> bool {
+        if !self.known {
+            // A worker that stands still takes no key, and then the page has to work.
+            self.swallowed = Swallowed::default();
+            return false;
+        }
         let now = cx.background_executor().now();
-        // A worker that stands still takes no key, and then the page has to work.
-        let chooses = self.known && self.is_choosing();
-        chooses || self.swallows_until.is_some_and(|until| now < until)
+        let chooses = self.is_choosing();
+        self.swallowed.takes(key, is_held, chooses, now)
     }
 
     /// Before any part of the page sees it. An "up" always goes on to the page, because somebody could
@@ -114,19 +178,9 @@ impl View {
         let keystroke = &event.keystroke;
         // Windows closes the window then, but only if nobody else wanted the key.
         let closes = keystroke.modifiers.alt && keystroke.key == "f4";
-        if closes || !self.swallows_keys(cx) {
-            return;
+        if !closes && self.swallows(&keystroke.key, Some(event.is_held), cx) {
+            cx.stop_propagation();
         }
-        cx.stop_propagation();
-        self.went_up = false;
-        if event.is_held && self.swallows_until.is_some() {
-            self.swallows_until = Some(cx.background_executor().now() + LOST_UP);
-        }
-    }
-
-    pub(super) fn key_up(&mut self) {
-        self.went_up = true;
-        self.swallows_until = None;
     }
 
     /// The model is new, and before it the choice was `before`.
@@ -136,9 +190,9 @@ impl View {
             choice,
             Choice::Taken | Choice::Unchanged(Unchosen::Cancelled)
         );
-        // The worker can be faster than the message that brings the same key here.
-        if choice != before && by_key && !self.went_up {
-            self.swallows_until = Some(cx.background_executor().now() + LOST_UP);
+        if choice != before && by_key {
+            self.swallowed
+                .ended_by_a_key(cx.background_executor().now());
         }
     }
 

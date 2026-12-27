@@ -41,8 +41,8 @@ impl Bench<'_> {
     }
 
     /// Windows does nothing with a key that the window wanted for itself.
-    fn is_swallowed(&mut self, key: &'static str) -> bool {
-        let event = gpui::PlatformInput::KeyDown(key_down(key, false));
+    fn is_swallowed(&mut self, key: &'static str, is_held: bool) -> bool {
+        let event = gpui::PlatformInput::KeyDown(key_down(key, is_held));
         let result = self
             .cx
             .update(|window, cx| window.dispatch_event(event, cx));
@@ -129,28 +129,93 @@ fn a_short_press_gives_the_keys_back_at_once(cx: &mut TestAppContext) {
     bench.up("enter");
     assert_eq!(bench.intents(), [Intent::ChooseKey(true)]);
 
-    // Ctrl has no "up" of its own.
-    bench.choice(Choice::Waiting);
-    bench.cx.simulate_modifiers_change(Modifiers::control());
-    bench.choice(Choice::Taken);
-    bench.down("tab");
-    assert_eq!(bench.focus(), "settings-key");
-    bench.cx.simulate_modifiers_change(Modifiers::none());
-    bench.down("tab");
-    assert_ne!(bench.focus(), "settings-key");
+    // Ctrl has no "up" of its own. It goes up before the window hears of the choice, or after.
+    bench.choice(Choice::None);
+    for is_short in [true, false] {
+        bench.start_to_choose();
+        bench.cx.simulate_modifiers_change(Modifiers::control());
+        if is_short {
+            bench.cx.simulate_modifiers_change(Modifiers::none());
+        }
+        bench.choice(Choice::Taken);
+        bench.cx.simulate_modifiers_change(Modifiers::none());
+        bench.down("tab");
+        assert_ne!(bench.focus(), "settings-key", "{is_short}");
+        bench.up("tab");
+    }
 }
 
 #[gpui::test]
 fn an_up_that_got_lost_does_not_silence_the_keys(cx: &mut TestAppContext) {
     let mut bench = Bench::new(Scene::Key, cx);
     bench.open_settings();
+    let (short, just) = (Duration::from_millis(1900), Duration::from_millis(200));
+    // The window saw the new key.
     bench.start_to_choose();
     bench.down("space");
     bench.choice(Choice::Taken);
-    bench.live(Duration::from_millis(1900));
-    bench.down("tab");
+    for _ in 0..3 {
+        bench.live(short);
+        assert!(bench.is_swallowed("space", true));
+    }
+    bench.live(short + just);
+    assert!(!bench.is_swallowed("space", true));
+    // Windows says that this is no repeat, so the key was up.
+    bench.start_to_choose();
+    bench.down("space");
+    bench.choice(Choice::Taken);
+    assert!(bench.is_swallowed("space", true));
+    assert!(!bench.is_swallowed("space", false));
+    bench.up("space");
+    bench.intents();
+
+    // The window did not see it, so the next key could be it.
+    for (time, same) in [(short, true), (short + just, false)] {
+        bench.click("settings-close");
+        bench.choice(Choice::None);
+        bench.click("open-settings");
+        bench.intents();
+        bench.start_to_choose();
+        bench.choice(Choice::Taken);
+        bench.live(time);
+        bench.down("tab");
+        assert_eq!(bench.focus() == "settings-key", same, "{time:?}");
+        bench.up("tab");
+    }
+}
+
+/// The new key is still down, and the user presses others. They work, and change nothing about it.
+#[gpui::test]
+fn only_the_new_key_itself_ends_or_keeps_its_silence(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    bench.open_settings();
+    bench.start_to_choose();
+    bench.down("space");
+    // Pressed together with it. The worker took the first one.
+    bench.down("enter");
+    bench.choice(Choice::Taken);
+    assert!(bench.is_swallowed("enter", true));
+    bench.up("enter");
+    bench.down("a");
+    bench.up("a");
+    bench.cx.simulate_modifiers_change(Modifiers::shift());
+    bench.cx.simulate_modifiers_change(Modifiers::none());
+    assert!(bench.is_swallowed("space", true));
+    bench.repeat("space");
+    bench.up("space");
+    assert_eq!(bench.intents(), [], "it clicked the button");
     assert_eq!(bench.focus(), "settings-key");
-    bench.live(Duration::from_millis(200));
+
+    // Its "up" gets lost, and another key stays down for long.
+    bench.start_to_choose();
+    bench.down("space");
+    bench.choice(Choice::Taken);
+    bench.down("a");
+    for _ in 0..25 {
+        bench.live(Duration::from_millis(100));
+        bench.repeat("a");
+    }
+    assert!(!bench.is_swallowed("space", true));
     bench.down("tab");
     assert_ne!(bench.focus(), "settings-key");
 }
@@ -166,6 +231,15 @@ fn a_worker_that_stands_still_does_not_silence_the_keys(cx: &mut TestAppContext)
     bench.wait(PATIENCE + Duration::from_millis(200));
     bench.down("tab");
     assert_ne!(bench.focus(), "settings-key");
+
+    // Also after the choice, with the key still down.
+    bench.publish();
+    bench.start_to_choose();
+    bench.down("a");
+    bench.choice(Choice::Taken);
+    assert!(bench.is_swallowed("a", true));
+    bench.wait(PATIENCE + Duration::from_millis(200));
+    assert!(!bench.is_swallowed("a", true));
 }
 
 /// Windows closes a window with Alt+F4 only if the window did not want that key.
@@ -173,12 +247,13 @@ fn a_worker_that_stands_still_does_not_silence_the_keys(cx: &mut TestAppContext)
 fn the_window_can_always_be_closed_with_the_keyboard(cx: &mut TestAppContext) {
     let mut bench = Bench::new(Scene::Key, cx);
     bench.open_settings();
-    assert!(!bench.is_swallowed("f4") && !bench.is_swallowed("alt-f4"));
+    assert!(!bench.is_swallowed("f4", false) && !bench.is_swallowed("alt-f4", false));
     bench.start_to_choose();
-    for choice in [Choice::Waiting, Choice::Taken] {
+    // First while the worker waits, and then while F4 is the new key and still down.
+    for (choice, is_held) in [(Choice::Waiting, false), (Choice::Taken, true)] {
         bench.choice(choice);
-        assert!(bench.is_swallowed("f4"));
-        assert!(!bench.is_swallowed("alt-f4"));
+        assert!(bench.is_swallowed("f4", is_held));
+        assert!(!bench.is_swallowed("alt-f4", is_held));
     }
 }
 

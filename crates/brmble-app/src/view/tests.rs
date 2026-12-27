@@ -572,9 +572,13 @@ fn a_click_on_mute_does_not_say_muted(cx: &mut TestAppContext) {
         muted: true,
         ..Voice::default()
     };
-    bench.publish();
-    assert_eq!(bench.says("voice-state"), "You are muted");
-    assert_eq!(bench.node("voice-mute")["toggled"], "True");
+    // Also while the thread that sends hangs, and what it said last is still there.
+    for is_old in [true, false] {
+        bench.voice().sending = is_old;
+        bench.publish();
+        assert_eq!(bench.says("voice-state"), "You are muted");
+        assert_eq!(bench.node("voice-mute")["toggled"], "True");
+    }
     bench.click("voice-mute");
     assert_eq!(bench.intents(), [Intent::Mute(false)]);
     assert_eq!(bench.says("voice-state"), "You are muted");

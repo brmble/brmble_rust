@@ -22,15 +22,16 @@ use brmble_client::input::{self, Input};
 use futures::StreamExt as _;
 use futures::channel::mpsc::Receiver;
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, FocusHandle, KeyBinding, ModifiersChangedEvent, Role,
-    ScrollHandle, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div,
-    prelude::*, px, rgb, size,
+    AnyElement, App, Bounds, Context, Entity, FocusHandle, KeyBinding, KeyUpEvent,
+    ModifiersChangedEvent, Role, ScrollHandle, Subscription, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
 
 use crate::link::{Front, Intent};
 use crate::model::{Item, Model, Stage, Talk};
 use crate::words;
 use field::Field;
+use key::Swallowed;
 use look::{BACKGROUND, FONT, INK};
 use part::part;
 use scroll::{PageScroll, Texts};
@@ -189,10 +190,7 @@ struct View {
     settings: bool,
     /// The button that chooses the talk key.
     key: FocusHandle,
-    /// The last thing that this window saw of any key is that it went up.
-    went_up: bool,
-    /// The key that ended a choice is still down. See [`View::swallows_keys`].
-    swallows_until: Option<Instant>,
+    swallowed: Swallowed,
     _subscriptions: [Subscription; 7],
 }
 
@@ -289,8 +287,7 @@ impl View {
             open_settings: stop(cx),
             settings: false,
             key,
-            went_up: true,
-            swallows_until: None,
+            swallowed: Swallowed::default(),
             model,
             _subscriptions: subscriptions,
         };
@@ -470,16 +467,18 @@ impl Render for View {
         part("app", Role::Main, "Brmble")
             .track_focus(&self.root)
             .capture_key_down(cx.listener(|this, event, _, cx| this.key_down(event, cx)))
-            .capture_key_up(cx.listener(|this, _, _, _| this.key_up()))
+            .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
+                this.swallowed.up(&event.keystroke.key);
+            }))
             .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, _| {
                 // Shift, Ctrl and Alt have no other "up".
                 if !event.modifiers.modified() {
-                    this.key_up();
+                    this.swallowed.modifiers_up();
                 }
             }))
             // GPUI looks for these two before it gives the key to anybody else.
             .on_action(cx.listener(|this, _: &NextPart, window, cx| {
-                if this.swallows_keys(cx) {
+                if this.swallows("tab", None, cx) {
                     return;
                 }
                 this.page_scroll.follow();
@@ -487,7 +486,7 @@ impl Render for View {
                 window.focus_next(cx);
             }))
             .on_action(cx.listener(|this, _: &PreviousPart, window, cx| {
-                if this.swallows_keys(cx) {
+                if this.swallows("tab", None, cx) {
                     return;
                 }
                 this.page_scroll.follow();

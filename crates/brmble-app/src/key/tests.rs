@@ -165,6 +165,41 @@ fn only_trouble_that_stays_is_told() {
     assert_eq!(test.at(5500).trouble, broken("no thread"));
 }
 
+/// The keyboard ends the hold again and again, so it stays blocked and nobody holds it any more.
+#[test]
+fn a_keyboard_that_cannot_be_read_is_told() {
+    let trouble = || Some(KeyTrouble::Broken("the keyboard could not be read".into()));
+    let mut test = Test::new(KeyState::Held);
+    test.sending = true;
+    test.at(0);
+    test.sending = false;
+    test.ends(KeyState::Blocked, Why::Unreadable);
+    // Whoever still holds it first hears that he has to let go.
+    for time in [1000, 3000, 5000, 6000] {
+        let seen = test.at(time);
+        assert_eq!((seen.now, seen.trouble), (KeyNow::LetGo, None), "{time}");
+        assert_eq!(seen.closed, Some(Why::Unreadable));
+    }
+    let time = 1000 + (UNREADABLE + STAYS).as_millis() as u64;
+    assert_eq!(test.at(time - 1).trouble, None);
+    assert_eq!(test.at(time).trouble, trouble());
+    // It helps to let go after all, or the user wants no key now.
+    test.status.state = KeyState::Up;
+    assert_eq!(test.at(9000).trouble, None);
+    test.status.state = KeyState::Blocked;
+    test.wanted = false;
+    test.at(9100);
+    assert_eq!(test.at(20_000).trouble, None);
+
+    // After another end the key is down for as long as the user wants.
+    let mut test = Test::new(KeyState::Held);
+    test.at(0);
+    test.ends(KeyState::Blocked, Why::Silence);
+    test.at(1000);
+    test.at(20_000);
+    assert_eq!(test.at(60_000).trouble, None);
+}
+
 /// The thread that hears the key can be over, and its last words are still there.
 #[test]
 fn a_key_that_nobody_wants_gives_no_trouble() {

@@ -30,7 +30,7 @@ use futures::channel::mpsc::Receiver;
 
 use crate::files::{Access, Done, Files, Job, Kept, Opened, Place};
 use crate::key::{Choice, KeyWatch, Unchosen};
-use crate::link::{Back, Closed, Front, Intent, Password, link};
+use crate::link::{Asked, Back, Closed, Front, Intent, Password, link};
 use crate::model::{Login, Model, Stage, Talk, Voice};
 use crate::notice::Notice;
 use crate::sound::{self, Devices, KeptDevice, Lister, Side, Watch};
@@ -127,8 +127,10 @@ struct State {
 struct Keys {
     keyboard: Option<Arc<dyn Keyboard>>,
     key: Option<Key>,
+    /// Comes with the intent to choose a key.
+    asked: Option<Asked>,
     /// It goes on since then.
-    choosing: Option<(Choosing, Instant)>,
+    choosing: Option<(Choosing, Asked, Instant)>,
     choice: Choice,
 }
 
@@ -281,6 +283,14 @@ impl State {
             }
             let more = self.pass(at);
             back.publish(&self.model, handled, at);
+            #[cfg(test)]
+            if let Some(call) = &self.call {
+                back.report(format!(
+                    "{:?} {:?}",
+                    call.voice.meter(),
+                    call.voice.report()
+                ));
+            }
             let is_busy = self.files.is_busy() || self.keys.choosing.is_some();
             let limit = match (more, self.call.is_some() || is_busy) {
                 (true, _) => Duration::ZERO,
@@ -292,6 +302,9 @@ impl State {
                 Ok(Some((number, intent))) => {
                     // Somebody can have let go already, while the message about that still waits.
                     let void = matches!(intent, Intent::Press) && !back.is_held(Instant::now());
+                    if matches!(intent, Intent::ChooseKey(true)) {
+                        self.keys.asked = Some(back.asked(number));
+                    }
                     if !void {
                         self.handle(intent);
                     }
@@ -428,9 +441,9 @@ impl State {
             let (input, output) = (state(report.microphone), state(report.loudspeaker));
             microphone = sound::used(input.as_ref()).cloned();
             loudspeaker = sound::used(output.as_ref()).cloned();
-            // Muted first: whoever speaks after that counts as sending, and not the other way around.
-            let silent = call.voice.is_muted();
+            // The meter first, so that a mute after it counts. See `Voice::silent`.
             let meter = call.voice.meter();
+            let silent = call.voice.is_muted();
             // The engine mutes us by itself if it could not obey, and then a click has to undo that.
             self.muted = call.voice.is_self_muted();
 
@@ -639,16 +652,16 @@ impl State {
         }
     }
 
-    /// Starts to choose a key, or stops.
-    fn choose_key(&mut self, on: bool) {
+    /// Starts to choose a key for this intent, or stops.
+    fn choose_key(&mut self, asked: Option<Asked>) {
         self.keys.choosing = None;
         self.keys.choice = Choice::None;
-        if on && let Some(keyboard) = self.keys.keyboard.clone() {
+        if let (Some(asked), Some(keyboard)) = (asked, self.keys.keyboard.clone()) {
             self.keys.choice = Choice::Waiting;
             // Both listen with the same keyboard, so the call has to stop first.
             self.set_key();
             match Choosing::start(keyboard) {
-                Ok(choosing) => self.keys.choosing = Some((choosing, Instant::now())),
+                Ok(choosing) => self.keys.choosing = Some((choosing, asked, Instant::now())),
                 Err(error) => {
                     self.keys.choice = Choice::Unchanged(Unchosen::Failed(error.to_string()));
                 }
@@ -658,10 +671,15 @@ impl State {
     }
 
     fn read_choice(&mut self, now: Instant) {
-        let Some((choosing, since)) = &self.keys.choosing else {
+        let Some((choosing, asked, since)) = &self.keys.choosing else {
             return;
         };
-        let chosen = match choosing.take() {
+        let chosen = choosing.take();
+        // The message about that can still wait behind this key, which then was for something else.
+        if !asked.is_wanted() {
+            return self.choose_key(None);
+        }
+        let chosen = match chosen {
             Some(chosen) => chosen.map_err(Unchosen::from),
             None if now.saturating_duration_since(*since) < CHOICE => return,
             None => Err(Unchosen::Failed("it stopped without an answer".into())),
@@ -919,14 +937,17 @@ impl State {
                     call.voice.set_transmit(self.transmit());
                 }
                 if !on {
-                    self.choose_key(false);
+                    self.choose_key(None);
                 }
                 self.keep();
             }
-            Intent::ChooseKey(on) => self.choose_key(on),
+            Intent::ChooseKey(on) => {
+                let asked = self.keys.asked.take();
+                self.choose_key(asked.filter(|asked| on && asked.is_wanted()));
+            }
             Intent::RemoveKey => {
                 (self.keys.key, self.kept.key) = (None, None);
-                self.choose_key(false);
+                self.choose_key(None);
                 self.keep();
             }
             Intent::TryKey => self.set_key(),

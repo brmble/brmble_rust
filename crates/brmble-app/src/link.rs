@@ -176,6 +176,11 @@ struct Shared {
     /// Goes up as long as somebody holds the talk button. 0 means that nobody does. It is a number and
     /// not a time, so that both sides need only their own clock.
     held: AtomicU64,
+    /// The number of the intent for the choice of a key that the user still wants, or 0.
+    chooses: AtomicU64,
+    /// What the call did until now, for a test that has to explain why it failed.
+    #[cfg(test)]
+    report: Mutex<String>,
 }
 
 /// Does not wait, but gives the other side the time to finish its few instructions. `None` means that
@@ -204,6 +209,9 @@ pub fn link(model: Model, now: Instant) -> (Front, Back, wake::Receiver<()>) {
         inbox: Mutex::new(Inbox::new()),
         closed: AtomicBool::new(false),
         held: AtomicU64::new(0),
+        chooses: AtomicU64::new(0),
+        #[cfg(test)]
+        report: Mutex::default(),
     });
     // Room for one in both: whoever is behind needs to wake up once.
     let (bell, rings) = mpsc::sync_channel(1);
@@ -263,15 +271,20 @@ pub struct Front {
 
 impl Front {
     pub fn send(&mut self, intent: Intent, now: Instant) {
+        self.number += 1;
         match intent {
             Intent::Press => {
                 self.beat += 1;
                 self.shared.held.store(self.beat, Ordering::Release);
             }
             Intent::Release => self.shared.held.store(0, Ordering::Release),
+            Intent::ChooseKey(true) => self.shared.chooses.store(self.number, Ordering::SeqCst),
+            // The next key that the user presses is for something else.
+            Intent::ChooseKey(false) | Intent::RemoveKey | Intent::PushToTalk(false) => {
+                self.shared.chooses.store(0, Ordering::SeqCst);
+            }
             _ => {}
         }
-        self.number += 1;
         let mut first = (self.number, now);
         let kind = intent.kind();
         if let Some(index) = self.open.iter().position(|open| open.kind == kind) {
@@ -304,6 +317,11 @@ impl Front {
     #[cfg(test)]
     pub fn handled(&self) -> u64 {
         self.shared.round.lock().unwrap().handled
+    }
+
+    #[cfg(test)]
+    pub fn report(&self) -> String {
+        self.shared.report.lock().unwrap().clone()
     }
 
     fn deliver(&mut self) {
@@ -412,6 +430,22 @@ impl Drop for Front {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Closed;
 
+/// The choice of a key that one intent asked for.
+pub struct Asked {
+    shared: Arc<Shared>,
+    number: u64,
+}
+
+impl Asked {
+    /// Whether the user still wants it. This says so at once, also while the message about it waits for
+    /// the worker. **Ask it after the key is there**, or a key that came later counts too.
+    pub fn is_wanted(&self) -> bool {
+        // An old "no" is about another number, so it cannot stop a new choice.
+        let same = self.shared.chooses.load(Ordering::SeqCst) == self.number;
+        same && !self.shared.closed.load(Ordering::Acquire)
+    }
+}
+
 /// The side of the worker.
 pub struct Back {
     shared: Arc<Shared>,
@@ -427,6 +461,19 @@ pub struct Back {
 }
 
 impl Back {
+    #[cfg(test)]
+    pub fn report(&self, report: String) {
+        *self.shared.report.lock().unwrap() = report;
+    }
+
+    /// Belongs to an [`Intent::ChooseKey`] with this number.
+    pub fn asked(&self, number: u64) -> Asked {
+        Asked {
+            shared: self.shared.clone(),
+            number,
+        }
+    }
+
     /// Whether somebody holds the talk button, as far as the window says. Ask this in every round.
     pub fn is_held(&mut self, now: Instant) -> bool {
         let held = &self.shared.held;
@@ -750,6 +797,39 @@ mod tests {
         assert!(!back.is_held(now));
         assert!(!front.still_held());
         drop(inbox);
+    }
+
+    #[test]
+    fn a_choice_is_taken_back_at_once_and_only_that_one() {
+        let now = Instant::now();
+        let (mut front, back, _changes) = link(call(), now);
+        let shared = front.shared.clone();
+        let _inbox = shared.inbox.lock().unwrap();
+        let choose = |front: &mut Front| {
+            front.send(Intent::ChooseKey(true), now);
+            let asked = back.asked(front.number);
+            assert!(asked.is_wanted());
+            asked
+        };
+        for end in [
+            Intent::ChooseKey(false),
+            Intent::RemoveKey,
+            Intent::PushToTalk(false),
+        ] {
+            let old = choose(&mut front);
+            for other in [Intent::Mute(true), Intent::PushToTalk(true), Intent::TryKey] {
+                front.send(other, now);
+                assert!(old.is_wanted());
+            }
+            front.send(end, now);
+            assert!(front.is_behind(), "the message itself has to wait");
+            assert!(!old.is_wanted());
+            let new = choose(&mut front);
+            assert!(!old.is_wanted() && new.is_wanted());
+        }
+        let last = choose(&mut front);
+        drop(front);
+        assert!(!last.is_wanted(), "nobody is there");
     }
 
     #[test]

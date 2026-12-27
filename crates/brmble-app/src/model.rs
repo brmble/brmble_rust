@@ -183,12 +183,14 @@ impl Device {
 /// Our own voice, as the engine says it is and never as somebody asked for it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Voice {
-    /// The engine keeps back all that we say now, whatever the reason.
+    /// The engine keeps back all that we say now, whatever the reason. **This goes before
+    /// [`Voice::sending`]**: a mute is complete before the thread that sends knows of it.
     pub silent: bool,
     /// It does so because we muted ourselves.
     pub muted: bool,
     /// The engine plays nothing.
     pub deafened: bool,
+    /// What the thread that sends said last. If it hangs, this is old.
     pub sending: bool,
     /// Why the server gets nothing from us.
     pub blocked: Option<VoiceBlocked>,
@@ -221,23 +223,23 @@ pub enum VoiceState {
 }
 
 impl Voice {
-    /// Nobody hears us. An engine that says two things at once is believed about the worst one.
-    pub fn is_silent(&self) -> bool {
-        self.silent && !self.sending
+    /// Others hear us.
+    pub fn is_sending(&self) -> bool {
+        self.sending && !self.silent
     }
 
     /// `known` is whether the worker still gives signs of life. Without them all of this is old.
     pub fn state(&self, talk: &Talk, known: bool) -> VoiceState {
         if !known {
             VoiceState::Unknown
+        } else if self.silent && self.deafened {
+            VoiceState::Deafened
+        } else if self.silent && self.muted {
+            VoiceState::Muted
+        } else if self.silent {
+            VoiceState::Kept(self.blocked)
         } else if self.sending {
             VoiceState::Sending
-        } else if self.is_silent() && self.deafened {
-            VoiceState::Deafened
-        } else if self.is_silent() && self.muted {
-            VoiceState::Muted
-        } else if self.is_silent() {
-            VoiceState::Kept(self.blocked)
         } else if self.no_microphone {
             VoiceState::NoMicrophone
         } else if let Talk::Key(key) = talk {
@@ -387,7 +389,7 @@ impl Model {
             notices.push(Notice::Reconnecting(offline.clone(), *seconds));
         }
         notices.extend(self.other_notices.iter().cloned());
-        let sending = self.voice.as_ref().is_some_and(|voice| voice.sending);
+        let sending = self.voice.as_ref().is_some_and(Voice::is_sending);
         notices.retain(|notice| match notice {
             Notice::Microphone(_) => known && !sending,
             _ => known || !notice.is_about_now(),
@@ -653,15 +655,33 @@ mod tests {
                 Talk::Voice,
                 VoiceState::Sending,
             ),
+            // The thread that sends hangs. What it said last is not true any more.
             (
                 Voice {
                     muted: true,
-                    deafened: true,
                     sending: true,
                     ..silent.clone()
                 },
                 Talk::Voice,
-                VoiceState::Sending,
+                VoiceState::Muted,
+            ),
+            (
+                Voice {
+                    deafened: true,
+                    sending: true,
+                    ..silent.clone()
+                },
+                key(Some("F13")),
+                VoiceState::Deafened,
+            ),
+            (
+                Voice {
+                    blocked: Some(VoiceBlocked::ServerMuted),
+                    sending: true,
+                    ..silent.clone()
+                },
+                Talk::Voice,
+                VoiceState::Kept(Some(VoiceBlocked::ServerMuted)),
             ),
             (
                 Voice {
@@ -696,12 +716,9 @@ mod tests {
                 let claims = ["You are", "Nobody"]
                     .iter()
                     .any(|start| text.starts_with(start));
-                assert_eq!(
-                    claims,
-                    voice.is_silent() && known,
-                    "{voice:?}, {known}: {text}"
-                );
-                assert_eq!(text == "Sending", voice.sending && known, "{voice:?}");
+                assert_eq!(claims, voice.silent && known, "{voice:?}, {known}: {text}");
+                assert_eq!(text == "Sending", voice.is_sending() && known, "{voice:?}");
+                assert!(!(voice.is_sending() && voice.silent), "{voice:?}");
             }
         }
     }
@@ -773,6 +790,10 @@ mod tests {
         }
         model.voice.as_mut().unwrap().sending = true;
         assert!(!kinds(&model, true).contains(&"microphone"));
+        // The thread that sends hangs, and this is what it said before the mute.
+        model.voice.as_mut().unwrap().silent = true;
+        assert!(kinds(&model, true).contains(&"microphone"));
+        model.voice.as_mut().unwrap().silent = false;
         // Who holds the key of a microphone that is switched off sends silence, and has to know that.
         assert!(kinds(&model, true).contains(&"silent-microphone"));
     }

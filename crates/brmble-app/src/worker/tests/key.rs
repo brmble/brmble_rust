@@ -2,6 +2,7 @@
 
 use brmble_client::talk_key::{Key, Listen, Listener, Why};
 
+use super::hang::WORKS;
 use super::sound::Friend;
 use super::*;
 use crate::key::KeyTrouble;
@@ -45,6 +46,28 @@ impl Program {
         self.start_to_choose();
         self.desk.keyboard.down(code);
         self.wait("key", |model| model.settings.choice == Choice::Taken)
+    }
+
+    /// The user presses his talk key, and the microphone opens. The bar promises the key up to 300 ms
+    /// before somebody listens, so that it does not flash. Whoever is faster than that has to let go
+    /// first, as the bar then says. The second time the key has to count.
+    fn talk(&mut self, code: u16) -> Arc<Model> {
+        let desk = self.desk.clone();
+        let too_early = Some(VoiceState::LetGo(name(code)));
+        for _ in 0..2 {
+            desk.wait_until_it_listens(Some(Listen::To(key(code))));
+            desk.keyboard.down(code);
+            let model = self.wait("answer to the key", |model| {
+                let state = model.voice_state(true);
+                state == Some(VoiceState::Sending) || state == too_early
+            });
+            if model.voice_state(true) != too_early {
+                return model;
+            }
+            desk.keyboard.up(code);
+            self.wait_for_voice(hold(code));
+        }
+        panic!("somebody listens to the key, and it does not count");
     }
 
     /// With push-to-talk, on a server where somebody listens, and with a user who speaks all the time.
@@ -115,8 +138,7 @@ fn the_key_opens_the_microphone_also_after_a_new_start() {
     let me = program.talk_with(&server, F8);
     sound::assert_silent(&server, me);
     for _ in 0..2 {
-        desk.keyboard.down(F8);
-        program.wait_for_voice(VoiceState::Sending);
+        program.talk(F8);
         desk.keyboard.up(F8);
         program.wait_for_voice(hold(F8));
         sound::assert_silent(&server, me);
@@ -133,8 +155,7 @@ fn the_key_opens_the_microphone_also_after_a_new_start() {
     program.connect(&place(server.address()), "");
     let model = program.wait_for_voice(hold(F8));
     assert_eq!(model.settings.talk, Talk::Key(Some(name(F8))));
-    desk.keyboard.down(F8);
-    program.wait_for_voice(VoiceState::Sending);
+    program.talk(F8);
     // Muted, nobody listens.
     program.send(Intent::Mute(true));
     program.wait_for_voice(VoiceState::Muted);
@@ -213,8 +234,7 @@ fn while_the_user_chooses_the_old_key_does_nothing() {
     let desk = Desk::new();
     let mut program = Program::on(&desk, &data);
     let me = program.talk_with(&server, F8);
-    desk.keyboard.down(F8);
-    program.wait_for_voice(VoiceState::Sending);
+    program.talk(F8);
     program.start_to_choose();
     desk.keyboard.up(F8);
     let model = program.wait("end of the hold", |model| {
@@ -234,8 +254,7 @@ fn while_the_user_chooses_the_old_key_does_nothing() {
     desk.keyboard.down(F8);
     thread::sleep(Duration::from_millis(100));
     sound::assert_silent(&server, me);
-    desk.keyboard.down(SPACE);
-    program.wait_for_voice(VoiceState::Sending);
+    program.talk(SPACE);
     program.close();
 }
 
@@ -287,14 +306,109 @@ fn the_user_can_take_the_key_away() {
     assert_eq!(kept_key(&data), serde_json::Value::Null);
 }
 
+/// A call with the key F8, and a user who chooses another one. Then the worker stands still, and
+/// `meanwhile` happens. The choice itself goes on: it has a thread of its own.
+fn while_the_worker_stands_still(
+    meanwhile: impl FnOnce(&mut Program),
+    after: impl FnOnce(&mut Program),
+) -> serde_json::Value {
+    let (data, (server, _ben)) = (Folder::new(), room());
+    let desk = Desk::new();
+    let mut program = Program::on(&desk, &data);
+    program.talk_with(&server, F8);
+    program.start_to_choose();
+    let hang = desk.computer.hang(WORKS);
+    program.send(Intent::Press);
+    hang.wait();
+    meanwhile(&mut program);
+    program.send(Intent::Release);
+    drop(hang);
+    after(&mut program);
+    program.close();
+    kept_key(&data)
+}
+
+impl Desk {
+    /// The user presses this key, and the choice has it. The worker does not know that yet.
+    fn choose_unnoticed(&self, code: u16) {
+        self.keyboard.down(code);
+        self.wait_until_it_listens(None);
+    }
+}
+
+/// "Done", and then the first letter of a message to somebody.
+#[test]
+fn a_key_after_the_end_of_the_choice_is_no_talk_key() {
+    let meanwhile = |program: &mut Program| {
+        program.send(Intent::ChooseKey(false));
+        program.desk.clone().choose_unnoticed(F13);
+    };
+    let kept = while_the_worker_stands_still(meanwhile, |program| {
+        let model = program.wait("end", |model| model.settings.choice == Choice::None);
+        assert_eq!(model.settings.talk, Talk::Key(Some(name(F8))));
+        // The call has it too.
+        let desk = program.desk.clone();
+        desk.wait_until_it_listens(Some(Listen::To(key(F8))));
+        program.wait_for_voice(hold(F8));
+        program.talk(F8);
+    });
+    assert_eq!(kept, "key:0042");
+}
+
+/// The key belongs to the choice that ended, and not to the next one.
+#[test]
+fn an_old_end_does_not_stop_the_next_choice() {
+    let meanwhile = |program: &mut Program| {
+        program.send(Intent::ChooseKey(false));
+        program.desk.clone().choose_unnoticed(F13);
+        program.send(Intent::ChooseKey(true));
+    };
+    let kept = while_the_worker_stands_still(meanwhile, |program| {
+        let desk = program.desk.clone();
+        desk.wait_until_it_listens(Some(Listen::Any));
+        let model = program.wait("choice", |model| model.settings.choice == Choice::Waiting);
+        assert_eq!(model.settings.talk, Talk::Key(Some(name(F8))));
+        desk.keyboard.down(SPACE);
+        let model = program.wait("key", |model| model.settings.choice == Choice::Taken);
+        assert_eq!(model.settings.talk, Talk::Key(Some(name(SPACE))));
+    });
+    assert_eq!(kept, "key:0039");
+}
+
+/// Whichever of the two came first, the user wants no key.
+#[test]
+fn a_key_that_is_removed_during_a_choice_is_gone() {
+    for removes_first in [true, false] {
+        let meanwhile = |program: &mut Program| {
+            let desk = program.desk.clone();
+            if removes_first {
+                program.send(Intent::RemoveKey);
+            }
+            desk.choose_unnoticed(F13);
+            if !removes_first {
+                program.send(Intent::RemoveKey);
+            }
+        };
+        let kept = while_the_worker_stands_still(meanwhile, |program| {
+            let model = program.wait("no key", |model| {
+                model.settings.talk == Talk::Key(None) && model.settings.choice == Choice::None
+            });
+            assert_eq!(model.settings.kind, None);
+            program.wait_for_voice(VoiceState::HoldKey(None));
+            thread::sleep(Duration::from_millis(100));
+            assert_eq!(program.desk.keyboard.listens_to(), None);
+        });
+        assert_eq!(kept, serde_json::Value::Null, "{removes_first}");
+    }
+}
+
 #[test]
 fn a_hold_that_ends_by_itself_says_why() {
     let (data, (server, _ben)) = (Folder::new(), room());
     let desk = Desk::new();
     let mut program = Program::on(&desk, &data);
     let me = program.talk_with(&server, F8);
-    desk.keyboard.down(F8);
-    program.wait_for_voice(VoiceState::Sending);
+    program.talk(F8);
     desk.keyboard.end(Why::Session);
     let model = program.wait_for_voice(VoiceState::LetGo(name(F8)));
     assert_eq!(closed(&model), Some(Why::Session));
@@ -302,8 +416,7 @@ fn a_hold_that_ends_by_itself_says_why() {
     desk.keyboard.up(F8);
     let model = program.wait_for_voice(hold(F8));
     assert_eq!(closed(&model), Some(Why::Session));
-    desk.keyboard.down(F8);
-    let model = program.wait_for_voice(VoiceState::Sending);
+    let model = program.talk(F8);
     assert_eq!(closed(&model), None);
     desk.keyboard.up(F8);
     let model = program.wait_for_voice(hold(F8));
@@ -323,8 +436,7 @@ fn the_button_in_the_window_works_next_to_the_key() {
     program.send(Intent::Release);
     program.wait_for_voice(hold(F8));
 
-    desk.keyboard.down(F8);
-    program.wait_for_voice(VoiceState::Sending);
+    program.talk(F8);
     program.send(Intent::Press);
     program.send(Intent::Release);
     let model = program.wait_for_voice(VoiceState::InVain(name(F8)));
@@ -431,6 +543,9 @@ fn a_choice_that_broke_down_has_an_end() {
         assert!(start.elapsed() < SOON);
         state.pass(Instant::now());
     }
+    let (mut front, back, _changes) = link(Model::default(), start);
+    front.send(Intent::ChooseKey(true), start);
+    state.keys.asked = Some(back.asked(1));
     state.handle(Intent::ChooseKey(true));
     // The client has 10 seconds for it.
     state.pass(Instant::now() + Duration::from_secs(11));
@@ -464,6 +579,9 @@ fn without_a_keyboard_there_is_no_talk_key() {
             assert!(start.elapsed() < SOON);
             state.pass(Instant::now());
         }
+        let (mut front, back, _changes) = link(Model::default(), start);
+        front.send(Intent::ChooseKey(true), start);
+        state.keys.asked = Some(back.asked(1));
         state.handle(Intent::ChooseKey(true));
         state.handle(Intent::PushToTalk(true));
         state.pass(Instant::now());

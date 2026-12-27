@@ -1,6 +1,8 @@
 //! With the real client and a server in this process. All folders are made up and disappear again, and
 //! all devices are imagined.
 
+#[path = "tests/hang.rs"]
+mod hang;
 #[path = "tests/key.rs"]
 mod key;
 #[path = "tests/sound.rs"]
@@ -24,6 +26,7 @@ use super::*;
 use crate::files::Folders;
 use crate::keyboard::Imagined;
 use crate::model::{Refusal, VoiceState};
+use hang::Computer;
 
 const SOON: Duration = Duration::from_secs(20);
 const PASSWORD: &str = "swordfish";
@@ -100,10 +103,15 @@ impl Protector for Hidden {
 /// An imagined computer with a microphone and a loudspeaker. No test opens a real one.
 struct Desk {
     fake: Arc<Fake>,
+    /// The same one, for the program.
+    computer: Arc<Computer>,
     _clock: RealTime,
     microphone: DeviceId,
     loudspeaker: DeviceId,
     keyboard: Imagined,
+    /// The loudest sample that the microphone heard since somebody asked, how many samples, and the
+    /// last moment of it in seconds.
+    heard: Arc<Mutex<(f32, u64, f64)>>,
 }
 
 impl Desk {
@@ -116,11 +124,27 @@ impl Desk {
         fake.set_default(Direction::Playback, Some(&loudspeaker));
         Arc::new(Self {
             _clock: fake.follow_real_time().unwrap(),
+            computer: Arc::new(Computer::new(fake.clone())),
             fake,
             microphone,
             loudspeaker,
             keyboard: Imagined::default(),
+            heard: Arc::default(),
         })
+    }
+
+    /// Everything that can be the reason why nothing is sent.
+    fn explain(&self) -> String {
+        format!(
+            "{}; imagined sound card: overslept {:?}, open {}, opened {}, now {:?}; the microphone \
+             heard (loudest, samples, last) {:?}",
+            self.computer.take_rounds(),
+            self.fake.take_overslept(),
+            self.fake.is_open(&self.microphone),
+            self.fake.opened(&self.microphone),
+            self.fake.now(),
+            std::mem::take(&mut *self.heard.lock().unwrap()),
+        )
     }
 }
 
@@ -135,6 +159,8 @@ struct Program {
     _changes: Receiver<()>,
     worker: Worker,
     desk: Arc<Desk>,
+    /// When it was seen first in a call with the server.
+    online: Option<Instant>,
 }
 
 impl Program {
@@ -170,7 +196,7 @@ impl Program {
             // The one before has to be done with it.
             place: folders.claim(Duration::ZERO).unwrap(),
             protector,
-            backend: desk.fake.clone(),
+            backend: desk.computer.clone(),
             keyboard: Some(Arc::new(desk.keyboard.clone())),
             only_here,
         };
@@ -180,6 +206,7 @@ impl Program {
             _changes: changes,
             worker,
             desk: desk.clone(),
+            online: None,
         };
         program.wait("settings", |model| model.stage != Stage::Starting);
         program
@@ -193,17 +220,32 @@ impl Program {
     fn model(&mut self) -> Arc<Model> {
         self.front.still_held();
         self.front.is_known(Instant::now());
-        self.front.model()
+        let model = self.front.model();
+        if model.stage != Stage::Online {
+            self.online = None;
+        } else if self.online.is_none() {
+            self.online = Some(Instant::now());
+        }
+        model
     }
 
     fn wait(&mut self, what: &str, wanted: impl Fn(&Model) -> bool) -> Arc<Model> {
         let start = Instant::now();
+        self.desk.explain();
         loop {
             let model = self.model();
             if wanted(&model) {
                 return model;
             }
-            assert!(start.elapsed() < SOON, "no {what}: {model:?}");
+            if start.elapsed() >= SOON {
+                let known = self.front.is_known(Instant::now());
+                let online = self.online.map(|online| online.elapsed());
+                panic!(
+                    "no {what}: {model:?}\nknown {known}, online for {online:?}; {}\n{}",
+                    self.desk.explain(),
+                    self.front.report()
+                );
+            }
             thread::sleep(Duration::from_millis(1));
         }
     }

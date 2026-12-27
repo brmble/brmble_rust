@@ -53,7 +53,7 @@ The voice bar says what the engine says. A click only sends an intent; the butto
 
 | Bar | Shown when | Colour |
 |---|---|---|
-| Sending | `meter().sending`, whatever else the engine says: if two answers contradict each other, the worst one counts | Cobalt |
+| Sending | `meter().sending`, and `is_muted()` is false. The meter is what the thread that sends said last. If that hangs it is old, while a mute is already complete: the client closes the gate in front of the sockets itself. So the mute goes first | Cobalt |
 | Ready: speak to send / Hold KEY to talk / Hold the button to talk | Not muted, not sending. The key only if somebody really listens to it | Dark |
 | KEY is down, but nothing is sent | The key is held for 300 ms already. Shorter is normal while the microphone opens | Dark |
 | Let go of KEY first | The key was down from the start, or Brmble ended the hold | Dark |
@@ -76,12 +76,14 @@ Our own row in the channel list shows what the **server** says, because that is 
 ### Choosing the talk key
 
 - **The worker chooses, with `talk_key::Choosing`**, and not the window with its key events. So the key that is chosen and the key that is heard later have the same scan code. The call has no key meanwhile.
-- **The window swallows its own keys meanwhile**, or Space would press a button and Tab would go on. After a choice the new key still does nothing in the window until it goes up. If that "up" is lost, the window hears all keys again after 2 s, and also when the worker stands still. An "up" is never swallowed, and Alt+F4 always closes the window.
-- Esc, 10 s, another program and a keyboard that does not work end it, each with its own text. A second click, another part of the page and "Done" end it without one.
+- **The window swallows its own keys meanwhile**, or Space would press a button and Tab would go on. A key that went to the choice does nothing in the window until it goes up, also after the choice. Only its own "up" and its own repeats count for that. If the "up" is lost, the key works again after 2 s, and also when the worker stands still. An "up" is never swallowed, and Alt+F4 always closes the window.
+- Esc, 10 s, another program and a keyboard that does not work end it, each with its own text. A second click, another part of the page, "Remove" and "Done" end it without one.
+- **The end counts at once**, as it does for the talk button: the window says it in a number that the worker reads after it has the key. So a key that is pressed after "Done" is no talk key, also if the worker stood still and the message about "Done" still waits. Each choice has its own number, so an old end does not stop a new choice.
 - **There is no default key.** Nobody listens, and no thread for it exists, before the user has chosen one. "Remove" takes it away again.
 - The settings keep the scan code, as `key:0042`. A stored key that is none, such as "Mouse 4", becomes no key, with one message.
 - The page says what happens with the keys of the user (`05-talk-key.md`, section 3.1, word for word), what else the chosen key does, and that it does not work while a program with administrator rights is in front.
-- A key that does not work for 1.5 s, or a keyboard that goes on although nobody listens, is a message with "Try again".
+- A key that does not work for 1.5 s, or a keyboard that goes on although nobody listens, is a message with "Try again". So is a key that stays blocked for some 6 s after `Why::Unreadable` ended a hold: to let go does not help then.
+- **Known:** if the keyboard cannot be read while nobody holds the key, the client blocks the key too, but does not say why. Then the bar only says "Let go of KEY first". The window can tell more when the client puts the reason in `TalkKeyStatus`.
 - **No build listens to the real keyboard yet.** `main.rs` gives the worker none, and then the page does not speak of a key and a stored one stays as it is. One commit changes that when the reader has passed the real test (`05-talk-key.md`, section 8.3).
 
 ### How loud somebody is

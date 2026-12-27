@@ -25,6 +25,9 @@ pub const LONGEST_REASON: usize = 65;
 /// The client asks a keyboard that refused again after a second. If that did not help, the user has to
 /// know. A keyboard that does not stop is told at once.
 const STAYS: Duration = Duration::from_millis(1500);
+/// So long after the keyboard could not be read, a key that still has to go up first is no key that
+/// somebody holds. To let go does not help then.
+const UNREADABLE: Duration = Duration::from_secs(5);
 /// How long the window says why the microphone was closed.
 const REASON: Duration = Duration::from_secs(10);
 
@@ -108,7 +111,11 @@ impl KeyTrouble {
 /// Why Brmble closed the microphone by itself. The voice bar has one line for it, and in the smallest
 /// window that has room for [`LONGEST_REASON`].
 pub fn reason(why: Why) -> String {
-    let reason = match why {
+    format!("Microphone closed: {}", cause(why))
+}
+
+fn cause(why: Why) -> &'static str {
+    match why {
         Why::Session => "Windows was locked, or asked for permission",
         Why::Sleep => "the computer went to sleep",
         Why::KeyboardGone => "a keyboard was disconnected",
@@ -120,8 +127,7 @@ pub fn reason(why: Why) -> String {
         Why::Unreadable => "the keyboard could not be read",
         Why::Failed => "the part that hears the key broke down",
         _ => "Brmble cannot say why",
-    };
-    format!("Microphone closed: {reason}")
+    }
 }
 
 /// What else this key does. Nothing takes it away from the program in front.
@@ -186,8 +192,14 @@ impl KeyWatch {
         let passed = |since: Instant| now.saturating_duration_since(since);
         let state = status.state;
         let is_off = matches!(state, KeyState::Off | KeyState::Stuck);
+        let is_unreadable = state == KeyState::Blocked
+            && self
+                .closed
+                .is_some_and(|(why, since)| why == Why::Unreadable && passed(since) >= UNREADABLE);
         let trouble = if state == KeyState::Stuck {
             Some(KeyTrouble::Stuck)
+        } else if is_unreadable && wanted {
+            Some(KeyTrouble::Broken(cause(Why::Unreadable).into()))
         } else {
             let problem = self.refused.clone().or(status.problem);
             problem.filter(|_| wanted && is_off).map(KeyTrouble::Broken)
