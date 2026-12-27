@@ -270,6 +270,11 @@ fn what_was_said_while_nobody_asked_is_played_or_counted() {
             );
             assert_eq!(concealed(&counters), 0, "{spoken} after {before}");
             assert_eq!(rig.stops().last(), Some(&Stop::Terminator));
+            let taken_back = rig.events.iter().map(|(_, event)| match event {
+                Event::TakenBack { samples, .. } => *samples as u64,
+                _ => 0,
+            });
+            assert_eq!(counters.taken_back, taken_back.sum::<u64>());
         }
     }
 }

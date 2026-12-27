@@ -804,6 +804,7 @@ impl Stream {
         }
         if self.state != State::Idle {
             let samples = std::mem::take(&mut self.taken_back) + self.fifo.ahead();
+            counters.taken_back += samples as u64;
             self.fifo.restart();
             self.state = State::Idle;
             self.speed = 1.0;
