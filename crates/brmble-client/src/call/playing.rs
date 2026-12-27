@@ -23,6 +23,9 @@ const DEADLINE: Duration = Duration::from_millis(5);
 pub(super) const WAIT: Duration = Duration::from_millis(20);
 /// A device that takes nothing for this long is no better than none. Without one, sound is rendered and
 /// thrown away. Otherwise everything that was said meanwhile would be heard afterwards.
+///
+/// It counts from the end of the sound that the device got last, and not from the last round: until then
+/// nothing was missing.
 const AWAY: Duration = Duration::from_millis(100);
 /// The first rounds of a device come at other moments than all later ones. After this time that is over.
 const STARTING: Duration = Duration::from_millis(100);
@@ -304,8 +307,9 @@ impl Playing {
             self.playout
                 .render_with(nobody, time, Budget::NONE, &mut |event| note(board, event));
         }
-        if self.rendered + FRAME <= now {
-            let left = now.saturating_sub(self.rendered).as_nanos() * 48 / 1_000_000;
+        // Also less than a packet: what does not pass here would be delay afterwards.
+        let left = now.saturating_sub(self.rendered).as_nanos() * 48 / 1_000_000;
+        if left > 0 {
             let (time, board) = (self.clocks.client(self.rendered), &self.board);
             self.playout
                 .skip(time, left as usize, &mut |event| note(board, event));
@@ -528,6 +532,20 @@ mod tests {
             // playout takes that back within a second.
             let more = if away < 200 { 20.0 } else { 10.0 };
             assert!(buffered.most < usual + more, "{away}: {usual}, {buffered}");
+        }
+    }
+
+    /// All of the time that this thread was held up passes for the talkers, also what is less than a packet.
+    /// Otherwise that is delay afterwards.
+    #[test]
+    fn no_rest_of_a_hold_up_stays() {
+        for held in 100..130 {
+            let mut anna = ByHand::new();
+            anna.run(ms(300), true);
+            let now = anna.playing.rendered + ms(held);
+            anna.playing.go_on(now);
+            let left = now - anna.playing.rendered;
+            assert!(left < samples(1), "{held} ms: {left:?}");
         }
     }
 

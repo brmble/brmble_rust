@@ -451,7 +451,7 @@ impl Playout {
     /// on with the best delay at once. Otherwise that takes time, to be inaudible.
     pub fn resume(&mut self, events: &mut dyn FnMut(Event)) {
         for stream in self.streams.iter_mut().filter(|s| s.talker.is_some()) {
-            stream.resume(self.clock, events);
+            stream.resume(self.clock, &self.config, &mut self.counters, events);
         }
     }
 

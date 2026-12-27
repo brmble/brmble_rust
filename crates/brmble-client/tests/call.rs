@@ -173,9 +173,10 @@ fn a_microphone_that_disappears_ends_the_utterance() {
     let ben = enter(&stage, &server, "ben", Transmit::Continuous);
     let broken_off = || anna.call.report().sending.broken_off;
     let unplug = || {
-        until_both_are_heard(&anna, &ben);
-        // A sound card that gets no processor for 60 ms ends the utterance too, and that is right.
+        // A sound card that gets no processor for 60 ms ends the utterance too, and that is right. But
+        // then it overslept, and without that nothing may end it before the plug is pulled.
         let before = broken_off();
+        until_both_are_heard(&anna, &ben);
         stage.fake.unplug(&anna.microphone);
         stage.fake.unplug(&ben.speaker);
         // Shown although ben has no loudspeaker any more.

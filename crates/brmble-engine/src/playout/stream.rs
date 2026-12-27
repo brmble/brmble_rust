@@ -357,14 +357,14 @@ impl Stream {
         let Some(first) = self.store.next(i64::MIN) else {
             return false;
         };
-        let target = self.wanted(round);
+        let target = self.wanted(round.config);
         let due = target.map_or(first.start, |target| round.clock + target);
         let (start, wait) = if !self.fresh && first.start < self.decode_at {
             // The network held up speech that was given up. Go on where it should be by now, and
             // drop what came before.
             let next = self.store.covering(due).or_else(|| self.store.next(due));
             let Some(next) = next else {
-                self.store.drop_before(due);
+                round.counters.discarded += self.store.drop_before(due);
                 return false;
             };
             (next.start.max(due), (next.start - due).max(0))
@@ -441,7 +441,7 @@ impl Stream {
         if round.config.faults.fixed_speed {
             return;
         }
-        let Some(target) = self.wanted(round) else {
+        let Some(target) = self.wanted(round.config) else {
             return;
         };
         // Above 0 there is too little delay.
@@ -488,8 +488,8 @@ impl Stream {
     }
 
     /// The offset that playback should have.
-    fn wanted(&mut self, round: &Round) -> Option<i64> {
-        let config = &round.config.delay;
+    fn wanted(&mut self, config: &PlayoutConfig) -> Option<i64> {
+        let config = &config.delay;
         let target = self.arrivals.target(config)?;
         // The copy of a lost packet is in the next one, so that has to be there as well.
         let wait = config.wait_for_fec && self.loss > 0.01;
@@ -662,7 +662,7 @@ impl Stream {
             self.state = State::Ending(Stop::Lost);
             return;
         }
-        let wanted = self.wanted(round);
+        let wanted = self.wanted(round.config);
         let short = wanted.map_or(0, |target| self.needed() - round.clock - target);
         if short >= NEAR && self.go_back(short, round) {
             return;
@@ -757,13 +757,41 @@ impl Stream {
 
     /// See [`Playout::resume`](super::Playout::resume). It is `clock` now, and what was needed before that is
     /// over, also the start of speech that came in meanwhile.
-    pub fn resume(&mut self, clock: i64, events: &mut dyn FnMut(Event)) {
-        let speaks = self.state == State::Playing || self.store.next(i64::MIN).is_some();
-        if self.state != State::Idle {
-            let why = match self.state {
-                State::Ending(why) => why,
-                _ => Stop::Lost,
+    pub fn resume(
+        &mut self,
+        clock: i64,
+        config: &PlayoutConfig,
+        counters: &mut Counters,
+        events: &mut dyn FnMut(Event),
+    ) {
+        let mut why = match self.state {
+            State::Ending(why) => why,
+            _ => Stop::Lost,
+        };
+        let first = self.store.next(i64::MIN);
+        if self.state == State::Playing || first.is_some() {
+            // Not by the present offset: that never waits longer than `DelayConfig::max`, and can be far
+            // from what is best.
+            let due = clock + self.wanted(config).unwrap_or(self.offset);
+            let from = self.decode_at.max(due);
+            let end = self.ends.last_until(from);
+            let over = end.filter(|end| self.store.next(*end).is_none());
+            let missed = if let Some(end) = over {
+                // As if all of it had been played.
+                why = Stop::Terminator;
+                self.fresh = true;
+                self.decode_at = end;
+                self.pass(end);
+                i64::MAX
+            } else {
+                // Speech that is not due yet still begins as usual.
+                self.fresh &= first.is_some_and(|first| first.start >= from);
+                self.decode_at = from;
+                from
             };
+            counters.discarded += self.store.drop_before(missed);
+        }
+        if self.state != State::Idle {
             let samples = std::mem::take(&mut self.taken_back) + self.fifo.ahead();
             self.fifo.restart();
             self.state = State::Idle;
@@ -772,11 +800,6 @@ impl Stream {
                 events(Event::TakenBack { talker, samples });
                 events(Event::Stopped { talker, why });
             }
-        }
-        if speaks {
-            self.fresh = false;
-            self.decode_at = self.decode_at.max(clock + self.offset);
-            self.pass(self.decode_at);
         }
     }
 

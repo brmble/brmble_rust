@@ -479,8 +479,6 @@ fn a_loudspeaker_that_was_away_costs_nothing_afterwards() {
         (Ben::Sleeps, 5000),
         (Ben::Sleeps, 60_000),
         (Ben::IsHeldUp, 110),
-        (Ben::IsHeldUp, 115),
-        (Ben::IsHeldUp, 119),
         (Ben::IsHeldUp, 600),
     ] {
         let mut waits = [0.0; 3];
