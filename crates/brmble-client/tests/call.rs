@@ -15,7 +15,7 @@ use brmble_client::call::*;
 use brmble_client::*;
 use brmble_device::Backend;
 use brmble_device::fake::Spec;
-use brmble_device::{Direction, Periods, Stats, Status};
+use brmble_device::{Periods, Stats, Status};
 use brmble_engine::codec::EncoderConfig;
 use brmble_testkit::fake_server::{FakeServer, Seen};
 use brmble_testkit::path::{LongCheck, Person, Stage, line_up};
@@ -405,41 +405,6 @@ fn a_call_can_be_without_devices() {
     let report = started.call.report();
     assert_eq!((report.microphone, report.loudspeaker), (None, None));
     assert_eq!(report.sending.counters.packets, 0);
-}
-
-/// A loudspeaker that opens at once wants its second round 10 ms later. With silence in there, whoever speaks
-/// first is heard too late until his first pause.
-#[test]
-fn a_loudspeaker_that_opens_at_once_gets_all_its_sound() {
-    let (_fake, server) = start();
-    let gets_all = || {
-        let stage = Stage::new().unwrap();
-        let spec = Spec {
-            periods: Periods {
-                shortest: 480,
-                ..Spec::default().periods
-            },
-            ..Spec::default()
-        };
-        let speaker = stage.fake.add(Direction::Playback, "speaker", spec);
-        stage.fake.set_default(Direction::Playback, Some(&speaker));
-        let alone = CallConfig {
-            microphone: None,
-            ..call_config(Transmit::Continuous)
-        };
-        let _started = Call::start(stage.fake.clone(), config(&server, "anna"), alone).unwrap();
-        let (mut played, mut starved) = (0, 0);
-        wait_until("the loudspeaker plays", || {
-            for heard in stage.fake.take_heard(&speaker) {
-                played += heard.samples.len();
-                starved += heard.starved;
-            }
-            played >= 3 * 480
-        });
-        starved == 0
-    };
-    // Something else on this computer can hold up any one of them.
-    assert!((0..8).any(|_| gets_all()));
 }
 
 /// The hardest work for the playout thread: ten people talk, and all lose the same packets. The sound

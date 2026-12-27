@@ -11,7 +11,6 @@ use brmble_device::{Backend, PlaybackWriter};
 use brmble_engine::codec::FRAME_SAMPLES;
 use brmble_engine::playout::{Arrived, Budget, Costs, Counters, Event, Playout, Received};
 
-use super::costs::measure;
 use super::orders;
 use super::report::{Board, LatePacket};
 use crate::voice::{Incoming, VoiceReceiver};
@@ -284,12 +283,10 @@ impl Playing {
     }
 
     /// Runs until [`Orders::stop`](orders::Orders::stop).
-    /// Calls `ready` when the loudspeaker can be opened. Its second round needs sound within milliseconds,
-    /// and before this the thread is too busy for that.
-    pub fn run(mut self, ready: impl FnOnce()) {
+    /// `measure` says how fast this computer is. It runs first, and on this thread.
+    pub fn run(mut self, measure: impl FnOnce() -> Option<Costs>) {
         let _priority = self.backend.raise_priority();
-        self.costs = measure().ok();
-        ready();
+        self.costs = measure();
         while !self.orders.stopped() {
             self.writer.wait(WAIT);
             self.round();
@@ -961,7 +958,7 @@ mod tests {
         let anna = ByHand::new();
         while anna.orders.give(Order::Volume(1.0)).is_some() {}
         anna.orders.stop();
-        let thread = std::thread::spawn(move || anna.playing.run(|| {}));
+        let thread = std::thread::spawn(move || anna.playing.run(|| None));
         let start = std::time::Instant::now();
         while !thread.is_finished() {
             assert!(start.elapsed() < Duration::from_secs(10));
