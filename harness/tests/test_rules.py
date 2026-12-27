@@ -325,6 +325,15 @@ def test_exit_code_follows_the_gates(monkeypatch, tmp_path, status, code):
     assert f"Self-test: {status}" in (tmp_path / "report.md").read_text()
 
 
+def test_recordings_get_less_room_to_be_quiet_or_dull():
+    row = {"delay_ms": 60.0, "drift_ppm": 1.0, "stopband_level_db": -90.0, "treble_db": -1.0, "clips_per_minute": 0.0,
+           "gain_db": 3.0, "noise_dbfs": -80.0}  # fmt: skip
+    codec, recording = (calibrate.ranges([row], 15.0, live) for live in (False, True))
+    assert (codec["gain_min_db"], recording["gain_min_db"]) == (2.0, 2.5)
+    assert (codec["treble_min_db"], recording["treble_min_db"]) == (-3.0, -1.5)
+    assert codec["gain_max_db"] == recording["gain_max_db"] == 4.0
+
+
 def test_nothing_is_rounded_before_it_is_compared(monkeypatch):
     """A value just past its limit is past its limit."""
     m = {"seconds_judged": 60.0, "delay_ms": {"speech": {"median": 60.0}}, "drift_ppm": 20.0004, "gain_db": 0.0,

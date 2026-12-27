@@ -46,6 +46,10 @@ MARGIN = {
     "treble_db": 2.0,
     "clips_per_minute": 2.0,
     "gain_db": 1.0,
+    # Document 03, section 8.4, question B: people hear level and treble best, so recordings get less room there.
+    # Not for "too loud", because that would call good recordings bad.
+    "gain_low_rig_db": 0.5,
+    "treble_rig_db": 0.5,
     "noise_db": 6.0,
     "talker_spread_ms": 10.0,
 }
@@ -168,15 +172,17 @@ def _budget(lowest, hours):
 def ranges(rows, delay_margin, events_may_be_real):
     """What runs of one sort may look like: the range calibration showed, widened by the fixed margins."""
     v = {k: [r[k] for r in rows if r[k] is not None] for k in rows[0]}
+    quieter = MARGIN["gain_low_rig_db" if events_may_be_real else "gain_db"]
+    duller = MARGIN["treble_rig_db" if events_may_be_real else "treble_db"]
     return {
         "runs": len(rows),
         "events_may_be_real": events_may_be_real,
         "delay_max_ms": round((min if events_may_be_real else max)(v["delay_ms"]) + delay_margin, 1),
         "drift_ppm": round(max(map(abs, v["drift_ppm"])) + MARGIN["drift_ppm"], 1),
         "stopband_max_db": round(max(v["stopband_level_db"]) + MARGIN["stopband_level_db"], 1),
-        "treble_min_db": round(min(v["treble_db"]) - MARGIN["treble_db"], 1),
+        "treble_min_db": round(min(v["treble_db"]) - duller, 1),
         "clips_per_minute": round(max(v["clips_per_minute"]) + MARGIN["clips_per_minute"], 1),
-        "gain_min_db": round(min(v["gain_db"]) - MARGIN["gain_db"], 1),
+        "gain_min_db": round(min(v["gain_db"]) - quieter, 1),
         "gain_max_db": round(max(v["gain_db"]) + MARGIN["gain_db"], 1),
         "noise_max_dbfs": round(max(max(v["noise_dbfs"]) + MARGIN["noise_db"], NOISE_IRRELEVANT_DBFS), 1),
     }
