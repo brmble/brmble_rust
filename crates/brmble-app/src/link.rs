@@ -293,6 +293,12 @@ impl Front {
         self.send(intent, now);
     }
 
+    /// The number of the last message that the worker took and decided about.
+    #[cfg(test)]
+    pub fn handled(&self) -> u64 {
+        self.shared.round.lock().unwrap().handled
+    }
+
     fn deliver(&mut self) {
         if self.unsent.is_empty() {
             return;

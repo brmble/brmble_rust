@@ -329,55 +329,67 @@ fn the_real_worker_connects_and_leaves_with_the_window() {
     app.close();
 }
 
-/// With the mouse and with the space bar. The driver presses in the program and not in Windows.
+/// With the mouse and with the space bar. The driver presses in the program and not in Windows. A
+/// release that gets lost would end only a bit later, and this would not notice: that is for the tests
+/// of the view.
 #[test]
 fn the_talk_button_sends_while_somebody_holds_it() {
     let folder = data("talk");
     let server = FakeServer::start("").unwrap();
-    let app = App::with_data(&folder, "1280x800");
+    let app = App::with_data(&folder, "960x600");
     app.connect(server.address(), "Rook", "");
     app.wait_for("voice-state", "Speak to send");
     app.ask(&["click", "open-settings"]);
+    // There is no room for it in a window of this size, so this has to scroll first.
+    app.ask(&["scroll", "settings", "--delta-y", "-1000"]);
+    app.ask(&["wait-idle"]);
     app.ask(&["click", "settings-mode-key"]);
+    app.ask(&["scroll", "settings", "--delta-y", "1000"]);
+    app.ask(&["wait-idle"]);
     app.ask(&["click", "settings-close"]);
     let silence = "Hold the button to talk";
     app.wait_for("voice-state", silence);
 
+    // When each packet came, and whether it was the end.
     let voice = |start: Instant| {
         let seen = server.seen().into_iter();
-        let voice = seen.filter(|(at, seen)| *at > start && matches!(seen, Seen::Voice { .. }));
-        voice.map(|(at, _)| at - start).collect::<Vec<_>>()
+        let voice = seen.filter_map(|(at, seen)| match seen {
+            Seen::Voice { last, .. } if at > start => Some((at - start, last)),
+            _ => None,
+        });
+        voice.collect::<Vec<_>>()
     };
-    let sent = || server.count(|seen| matches!(seen, Seen::Voice { .. }));
-    let ends = || server.count(|seen| matches!(seen, Seen::Voice { last: true, .. }));
-    assert_eq!(sent(), 0);
-    app.ask(&["focus", "voice-talk"]);
+    let is_silent = server.count(|seen| matches!(seen, Seen::Voice { .. })) == 0;
+    assert!(is_silent, "nobody held it yet");
+    // The mouse also gives the button the keyboard. `focus` of the driver would be a click of its own.
     for hold in [
         ["click", "voice-talk", "--hold", "3000"],
         ["key", "space", "--hold", "3000"],
     ] {
-        let before = ends();
         let pressed = Instant::now();
         std::thread::scope(|scope| {
-            let hand = scope.spawn(|| app.ask(&hold));
+            scope.spawn(|| app.ask(&hold));
             app.wait_for("voice-state", "Sending");
-            assert!(!hand.is_finished(), "{hold:?}: it did not last");
         });
         app.wait_for("voice-state", silence);
-        let start = Instant::now();
-        while ends() == before {
-            assert!(start.elapsed() < PATIENCE, "{hold:?}: still on the air");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        // What is on its way still arrives.
         std::thread::sleep(Duration::from_millis(500));
-        let after = sent();
+        let sent = voice(pressed);
         std::thread::sleep(Duration::from_millis(500));
-        assert_eq!(sent(), after, "{hold:?}: still on the air");
-        // The window has to say all the time that it still works, or the worker lets go early.
-        let voice = voice(pressed);
-        let lasted = *voice.last().unwrap() - voice[0];
-        assert!(lasted > Duration::from_millis(2500), "{hold:?}: {lasted:?}");
-        println!("{hold:?}: {lasted:?} on the air");
+        assert_eq!(
+            voice(pressed).len(),
+            sent.len(),
+            "{hold:?}: still on the air"
+        );
+        // The window has to say all the time that it still works, or the worker lets go early. Each
+        // packet has 10 ms, so pieces with something missing in between are not enough. The number of
+        // ends proves nothing: there is one more each time that a busy computer keeps the sound of the
+        // microphone for 60 ms. Without its sign of life a hold has 0.8 s.
+        let sound = Duration::from_millis(10) * sent.len() as u32;
+        let ends: Vec<_> = sent.iter().filter(|(_, last)| *last).collect();
+        println!("{hold:?}: {sound:?} of sound, ends {ends:?}");
+        assert!(sound > Duration::from_secs(2), "{hold:?}: {sound:?}");
+        assert!(sent.last().unwrap().1, "{hold:?}: no end");
     }
     app.close();
 }

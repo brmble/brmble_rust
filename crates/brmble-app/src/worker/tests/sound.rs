@@ -482,7 +482,9 @@ fn a_press_that_is_over_sends_nothing() {
     front.send(Intent::Press, Instant::now());
     front.send_too_late(Intent::Release, Instant::now());
     assert!(front.is_behind());
+    assert_eq!(front.handled(), 0);
     let worker = thread::spawn(move || state.run(back));
+    wait_until("an answer to the press", || front.handled() == 1);
     thread::sleep(Duration::from_secs(1));
     assert_eq!(voice(&server, me), [false; 0]);
 
