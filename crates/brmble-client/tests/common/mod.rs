@@ -649,10 +649,16 @@ pub fn say_and_compare(anna: &Person, ben: &Person) {
         let heard = line_up(&listener.heard(), start, sound.len() + 9600);
         let found = compare(&sound, &heard, 9600, 9600);
         let alike: Vec<_> = found.iter().filter(|piece| piece.likeness > 0.7).collect();
-        assert!(alike.len() * 10 >= found.len() * 8, "{found:?}");
+        // The counters of the devices tell whether this computer was too busy to follow the clock.
+        let reports = || [anna, ben].map(|person| person.call.report());
+        assert!(
+            alike.len() * 10 >= found.len() * 8,
+            "{found:?}, {:#?}",
+            reports()
+        );
         let mut delays: Vec<usize> = alike.iter().map(|piece| piece.delay / 48).collect();
         delays.sort();
         let usual = delays[delays.len() / 2];
-        assert!((15..120).contains(&usual), "{delays:?}");
+        assert!((15..120).contains(&usual), "{delays:?}, {:#?}", reports());
     }
 }
