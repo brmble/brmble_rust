@@ -20,9 +20,33 @@ in [docs/PLAN.md](../../docs/PLAN.md). There are two routes:
 Every number is the measured delay (packet of the microphone to loopback) **plus 10.0 ms** of Mumble's own
 processing, which was measured separately. So it is a sum of two measurements, not one end-to-end measurement.
 
-- **A constant error of one packet, 10 ms up or down, is possible.** The harness matched packets and frames by time
-  only. If Mumble had always been one packet behind, nothing in this series would show it. The time between packet
-  and frame, a median of 0.01-0.02 ms in every run, makes it unlikely. The next session checks it with the sound itself.
+**Correction of 2026-12-27: all delays in this table are 10.0 ms too short.** The table shows them as they were reported.
+
+| Variant | Median as reported | Corrected |
+|---|---|---|
+| `tuned` | 74.9 ms | **84.9 ms** |
+| `tuned-72k` | 70.6 ms | **80.6 ms** |
+| `tuned-ns-on` | 76.9 ms | **86.9 ms** |
+| `default` | 134.7 ms | **144.7 ms** |
+
+- *Why.* The delay was counted from the time stamp of the microphone packet, as if that belonged to its first sample.
+  Microsoft documents it so. But on this microphone it belongs to the end of the packet, and a packet is 10 ms
+  ([measured](../../crates/brmble-device/README.md#the-time-stamp-of-a-microphone)). That was measured half a day later
+  with the same microphone, driver and period, so for this series it is *inferred*.
+- *What stays.* Differences between variants, the spread and the time within a run: every run had the same error.
+  A comparison with another client counts, if both are measured from the same stamp.
+- *Why the calibration did not show it.* The relay and the harness read the same stamp, so they agreed.
+- *Now* the harness finds out from the stamps which sample they belong to (`FirstSample` in `timeline.py`), and new
+  results need no correction. The route with a virtual cable does not do this yet. Look at the stamps of that cable
+  before you use a number from there.
+- *Unknown* is the time inside the microphone and on the USB bus. It comes on top, for every client.
+
+Read the rest of this section with that in mind.
+
+- **A constant error of one packet more is still possible: 10 ms slower, not faster.** The harness matched packets and
+  frames by time only. If Mumble had always been one packet behind, nothing in this series would show it. The time
+  between packet and frame, a median of 0.01-0.02 ms in every run, makes it unlikely. It also excludes the other
+  direction, because the next packet did not exist yet. The next session checks it with the sound itself.
 - One PC, one afternoon, one microphone (USB) and one playback device (USB), shared mode, engine period 10 ms, own
   server on the same PC. 9 or 10 bursts per run, all clear. The PC was 17-26% busy.
 - **The runs are not independent.** The delay depends on the phase between the clocks of the two devices, and that
@@ -71,8 +95,8 @@ This route is for a PC where the harness cannot play into a recording device.
   encoder, and logs the time.
 - Mumble takes every waiting packet of the microphone at each event of the audio engine, and makes one frame of it
   (`WASAPI.cpp:614-668`, `AudioInput.cpp:568`). So each frame belongs to exactly one packet, and the time stamp
-  of that packet says when the sound would have been recorded.
-- The reported delay runs from that time stamp to the time stamp of the loopback recording.
+  of that packet says when the sound would have been recorded: its first sample, or its end. The harness finds out which.
+- The reported delay runs from the first sample of that packet to the time stamp of the loopback recording.
 - Mumble's own processing comes before the plugin, so its delay is **not** in that number. It is measured on
   `speexdsp.dll` of the released client, with Mumble's settings: 10.0 ms, with and without noise suppression.
   **Add it to the reported delay.**
@@ -278,7 +302,7 @@ Always do `calibrate` and a short `run --runs 1` first.
 
 ### The settings of the clients
 
-The reference files in `spikes/audio-research/rig/settings/` are used unchanged; Windows uses the same names. The
+The reference files in `harness/rig/settings/` are used unchanged; Windows uses the same names. The
 base in `mumble.py` adds what an unattended run needs. Two points matter when comparing with other numbers:
 
 - Echo cancellation is off, as in the Linux rig. Mumble's own default on Windows is on.

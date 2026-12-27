@@ -19,7 +19,7 @@ import win32event
 from comtypes import COMMETHOD, GUID, IUnknown
 
 from . import coreaudio as ca
-from .timeline import RATE, Block
+from .timeline import RATE, Block, FirstSample
 
 BUFFER_SECONDS = 1.0
 
@@ -171,6 +171,7 @@ class PacketClock(_Worker):
     def _run(self) -> None:
         client, channels, _ = _open(self._device, ca.FLAG_EVENT, 0)  # as Mumble does (WASAPI.cpp:499)
         capture, silence = _service(client, ca.IAudioCaptureClient), np.zeros(480, np.float32)
+        first_sample = FirstSample()
         event = win32event.CreateEvent(None, False, False, None)
         client.SetEventHandle(int(event))
         client.Start()
@@ -194,7 +195,10 @@ class PacketClock(_Worker):
                     self.arrived.append(performance_counter())
                     lost = bool(flags & ca.BUFFERFLAGS_DISCONTINUITY)
                     bad = bool(flags & ca.BUFFERFLAGS_TIMESTAMP_ERROR)
-                    self.packets.append(Block(clock / 1e7, silence, position, lost, bad))
+                    moment = clock / 1e7
+                    if not bad:
+                        moment = first_sample(moment, self.arrived[-1], frames / RATE)
+                    self.packets.append(Block(moment, silence, position, lost, bad))
         finally:
             client.Stop()
 
@@ -308,7 +312,7 @@ class Relay(_Worker):
         events = [win32event.CreateEvent(None, False, False, None) for _ in range(2)]
         source.SetEventHandle(int(events[0]))
         output.SetEventHandle(int(events[1]))
-        waiting = np.zeros(0, np.float32)
+        waiting, first_sample = np.zeros(0, np.float32), FirstSample()
         playing = False
         source.Start()
         output.Start()
@@ -317,11 +321,15 @@ class Relay(_Worker):
             while not self._stop.is_set():
                 win32event.WaitForMultipleObjects(events, False, 100)
                 for block in _read_blocks(capture, source_channels):
+                    arrived = performance_counter()
+                    if not block.bad_time:
+                        moment = first_sample(block.time, arrived, len(block.samples) / RATE)
+                        block = dataclasses.replace(block, time=moment)  # noqa: PLW2901
                     if self._signal is not None:
                         first = len(self.handled) * 480 % len(self._signal)
                         sound = self._signal[first : first + 480].astype(np.float32) / 32768
                         block = dataclasses.replace(block, samples=sound)  # noqa: PLW2901
-                        self.handled.append(performance_counter())
+                        self.handled.append(arrived)
                         self.recorded.append(block.time)
                     waiting = np.concatenate([waiting, np.zeros(self._insert, np.float32), block.samples])
                     if self._insert:

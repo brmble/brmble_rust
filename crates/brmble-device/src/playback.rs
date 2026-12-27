@@ -784,6 +784,12 @@ impl PlaybackWriter {
         self.wake.wait(timeout)
     }
 
+    /// Ends [`PlaybackWriter::wait`] when it is called, for a thread that also gets work from
+    /// elsewhere. Do not wait for it anywhere else.
+    pub fn waker(&self) -> Arc<Wake> {
+        self.wake.clone()
+    }
+
     /// Whether the device may have taken sound, for callers that must not wait.
     pub fn is_awake(&self) -> bool {
         self.wake.take()
@@ -827,6 +833,12 @@ impl PlaybackWriter {
             let level = link.level() as u64 * u64::from(RATE) / u64::from(link.info.rate);
             level as usize
         })
+    }
+
+    /// Whether a device is open that will take sound. Not from the moment that one is closed until the
+    /// next one is open.
+    pub fn is_open(&mut self) -> bool {
+        self.link().is_some()
     }
 
     /// When the next sample that goes into [`PlaybackWriter::fill`] will be heard, on the clock

@@ -663,10 +663,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "brmble-cli"
+version = "0.1.0"
+dependencies = [
+ "brmble-client",
+ "brmble-device",
+ "brmble-engine",
+ "brmble-testkit",
+ "hound",
+ "lexopt",
+]
+
+[[package]]
 name = "brmble-client"
 version = "0.1.0"
 dependencies = [
  "base64ct",
+ "brmble-device",
+ "brmble-engine",
  "brmble-proto",
  "brmble-testkit",
  "p12-keystore",
@@ -721,6 +735,7 @@ name = "brmble-testkit"
 version = "0.1.0"
 dependencies = [
  "brmble-client",
+ "brmble-device",
  "brmble-engine",
  "brmble-proto",
  "cc",

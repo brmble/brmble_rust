@@ -1,0 +1,52 @@
+# Sourced by run.sh and floor.sh: one PulseAudio graph for both.
+#
+# "bus" is a stereo null sink that is both sides of the call:
+#   left  = the talker's microphone, right = the listener's speaker.
+# One recording of it is aligned to the sample, so delay needs no clock synchronisation.
+export HOME=/root XDG_RUNTIME_DIR=/run/rig
+# Everything is written inside the container and copied to the mount at the end: a slow bind mount
+# must not be able to stall a recording.
+mkdir -p /work
+trap 'cp -r /work/. /out/' EXIT
+
+wait_for() { # seconds description command...
+  local end=$((SECONDS + $1)) what=$2
+  shift 2
+  until "$@" >/dev/null 2>&1; do
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "rig: timeout waiting for $what" | tee -a /work/rig-error.txt >&2
+      exit 3
+    fi
+    sleep 0.05
+  done
+}
+
+start_pulse() {
+  mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+  pulseaudio -n --daemonize=no --exit-idle-time=-1 --log-level=warning --realtime=no \
+    -L "module-native-protocol-unix" \
+    -L "module-null-sink sink_name=bus rate=48000 channels=2 channel_map=front-left,front-right" \
+    -L "module-null-sink sink_name=trash rate=48000" \
+    -L "module-remap-source source_name=micA master=bus.monitor channels=1 channel_map=mono master_channel_map=front-left remix=no" \
+    -L "module-remap-sink sink_name=playA master=bus channels=1 channel_map=mono master_channel_map=front-left remix=no" \
+    -L "module-remap-sink sink_name=spkB master=bus channels=1 channel_map=mono master_channel_map=front-right remix=no" \
+    > /work/pulse.log 2>&1 &
+  wait_for 10 pulseaudio pactl info
+}
+
+# play_and_record INPUT OUTPUT
+play_and_record() {
+  parecord --device=bus.monitor --file-format=wav --rate=48000 --channels=2 --format=s16le \
+    --latency-msec=20 "$2" &
+  local rec=$!
+  python3 /rig/stall.py > /work/stall.json &
+  local stall=$!
+  sleep 1
+  # Hook: tells a proxy that the audio starts now, so its trace runs on audio time.
+  if [ -n "$AUDIO_START_CMD" ]; then bash -c "$AUDIO_START_CMD" >> /work/proxy.log 2>&1; fi
+  paplay --device=playA --latency-msec=50 "$1" || echo "rig: playback failed" >> /work/rig-error.txt
+  sleep 1.2
+  kill -INT "$stall"
+  kill "$rec"
+  wait "$stall" "$rec" 2>/dev/null
+}

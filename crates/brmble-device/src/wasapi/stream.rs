@@ -597,11 +597,9 @@ impl End for CaptureIn {
                     // opened with, until `ReleaseBuffer`.
                     Some(unsafe { slice::from_raw_parts(data, count * frame_bytes) })
                 };
-                let time = if has(AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0) {
-                    clock.now().saturating_sub(client.info.time(count))
-                } else {
-                    clock.time(stamp)
-                };
+                // Documented as the time of the first frame, but it can be that of the end.
+                let stamp =
+                    (!has(AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0)).then(|| clock.time(stamp));
                 let lost = match expected {
                     Some(expected) if has(AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0) => {
                         gap(expected, position, client.info.rate)
@@ -610,7 +608,7 @@ impl End for CaptureIn {
                     _ => 0,
                 };
                 expected = Some(position.saturating_add(u64::from(frames)));
-                self.push(bytes, count, time, lost);
+                self.push(bytes, count, stamp, clock.now(), lost);
                 // SAFETY: as many frames as `GetBuffer` gave. Nobody holds `bytes` any more.
                 unsafe { device.ReleaseBuffer(frames) }.map_err(failure)?;
             }

@@ -1,0 +1,259 @@
+"""One fault, one recording, one verdict. The rules below say in advance which measure must find a fault.
+
+A fault that has a time only counts as found when the event is at that time. A fault without a time must
+move a run measure outside the range that calibration recordings of the same kind showed.
+"""
+
+import zlib
+
+import numpy as np
+import soundfile as sf
+
+from . import analysis, detect, faults, material, opus
+from .signals import SR
+
+# Faults that must stay unnoticed. If one is found, the injector or a detector is wrong.
+CONTROLS = {"none", "stall_delay_recovers", "plc_procedure_only", "talker_control"}
+# Reported only. Whether correct concealment is audible depends on the speech, so there is no right answer.
+# One swap in voiced speech can leave the wave as it was, when the pitch period fits into the packet.
+# The two weakest clippings of one word lie around the limit of what the detector can see. They show where it is.
+INFORMATION = {"plc_correct", "swapped_packets_once", "clipping_word_1db", "clipping_word_half_db"}
+TALKER_FAULTS = ("talker_missing", "packets_buffered_by_count")
+TALKERS = (*TALKER_FAULTS, "talker_control")
+VARIANTS = ("tuned", "default")  # of official Mumble, in the rig
+OFFLINE = {"codec-40k-10ms": (40000, 10), "codec-72k-10ms": (72000, 10), "codec-40k-20ms": (40000, 20)}
+
+
+def rng_for(*key):
+    """A generator that depends only on what is tested, so every trial can be repeated on its own."""
+    return np.random.default_rng(zlib.crc32("/".join(map(str, key)).encode()))
+
+
+# --- cases ---------------------------------------------------------------------------------------------
+
+
+def offline_case(split, speaker, piece, codec):
+    rate, frame = OFFLINE[codec]
+    m = material.assemble(material.speaker_piece(split, speaker, piece))
+    deg = opus.roundtrip(m.audio, rate, frame)
+    lag = opus.lookahead(rate) / SR
+    clips = [(c.start + lag, c.end + lag) for c in m.clips]
+    return faults.Case(m.audio, deg, clips, None, rate, frame)
+
+
+def parts(run):
+    """How many separate pieces of about 14 s a recording holds, each with two clips and three chirps."""
+    return len(run["material"]["clips"]) // material.CLIPS_PER_PIECE
+
+
+def part_clips(run, part):
+    n = material.CLIPS_PER_PIECE
+    return run["material"]["clips"][n * part : n * (part + 1)]
+
+
+def rig_case(folder, run, part=None):
+    """A recording as a case for fault injection: all of it, or one of its parts."""
+    rec, sr = sf.read(folder / "rec.wav")
+    if sr != SR:
+        raise ValueError("rig recordings are 48 kHz")
+    ref, deg = analysis.split(rec)
+    a = detect.prepare(ref, deg)
+    offset = analysis.input_offset(ref, run["material"])
+    clips = []
+    for c in run["material"]["clips"]:
+        shift = offset + detect._delay_at(a.segs, c["start"] + offset + 1) / 1000
+        clips.append((c["start"] + shift, c["end"] + shift))
+    frame = 10 if run["variant"].startswith("tuned") else 20
+    if part is not None:
+        i, n = material.CLIPS_PER_PIECE * part, material.CLIPS_PER_PIECE
+        mine = part_clips(run, part)
+        first = max(0.0, mine[0]["start"] + offset - 0.7)  # from just before the chirp in front
+        last = mine[-1]["end"] + offset + 0.9  # to after the closing chirp, with its delay
+        cut = slice(int(first * SR), int(last * SR))
+        ref, deg = ref[cut], deg[cut]
+        clips = [(s - first, e - first) for s, e in clips[i : i + n]]
+    return faults.Case(ref, deg, clips, None, frame_ms=frame, live=True)
+
+
+# --- verdicts ------------------------------------------------------------------------------------------
+
+
+def _near(m, kinds, at, before, after):
+    return [e for e in m["events"] if e["kind"] in kinds and at - before <= e["at_s"] <= at + after]
+
+
+def run_alarms(m, kind):
+    """Run measures outside the range that calibration showed. A measure without a value is an alarm too."""
+    minutes = max(1e-6, m["seconds_judged"] / 60)
+    delay, ppm, noise = m["delay_ms"]["speech"], m["drift_ppm"], m["noise_floor_dbfs"]
+    values = {
+        "delay_ms": (delay["median"] if delay else None, None, kind["delay_max_ms"]),
+        "drift_ppm": (ppm, -kind["drift_ppm"], kind["drift_ppm"]),
+        "stopband_db": (m["bands"]["20400-24000"]["output_db"], None, kind["stopband_max_db"]),
+        "treble_change_db": (m["bands"]["9000-12000"]["change_db"], kind["treble_min_db"], None),
+        "clip_runs_per_minute": (m["clip_runs"] and m["clip_runs"] / minutes, None, kind["clips_per_minute"]),
+        "gain_db": (m["gain_db"], kind["gain_min_db"], kind["gain_max_db"]),
+        "noise_floor_dbfs": (noise, None, kind["noise_max_dbfs"]),
+    }
+    out = {}
+    for name, (v, low, high) in values.items():
+        if v is None or (low is not None and v < low) or (high is not None and v > high):
+            out[name] = {"value": v, "low": low, "high": high}
+    return out
+
+
+# Which run measure must notice a fault that has no time, and on which side of its range.
+RUN_FAULTS = {
+    "delay_20ms": ("delay_ms", "high"),
+    "drift_plus_200ppm": ("drift_ppm", "high"),
+    "drift_minus_200ppm": ("drift_ppm", "low"),
+    "bad_resampler": ("stopband_db", "high"),
+    "treble_lost": ("treble_change_db", "low"),
+    "clipping": ("clip_runs_per_minute", "high"),
+    "quiet_6db": ("gain_db", "low"),
+    "noise_minus_50dbfs": ("noise_floor_dbfs", "high"),
+}
+
+
+def judge(name, marks, m, kind):
+    """(found, evidence). `kind` holds the run ranges for this sort of recording."""
+    if name == "none":
+        # Events in a recording of Mumble may be real, so there only the run measures can be false.
+        bad = [] if kind["events_may_be_real"] else [e for e in m["events"] if e["kind"] != "mismatch"]
+        # One mismatch is within that detector's budget. Two would count as swapped packets.
+        near = [e for e in m["events"] if e["kind"] == "mismatch"]
+        bad += near if len(near) >= 2 and not kind["events_may_be_real"] else []
+        alarms = run_alarms(m, kind)
+        return bool(bad or alarms), {"events": bad[:3], "run": alarms}
+    if name in RUN_FAULTS:
+        measure, side = RUN_FAULTS[name]
+        alarm = run_alarms(m, kind).get(measure)
+        if not alarm or alarm["value"] is None:
+            return False, alarm  # not measured is not the same as noticed
+        return alarm["value"] > alarm["high"] if side == "high" else alarm["value"] < alarm["low"], alarm
+    if name in ("gap_10ms", "gap_10ms_x5"):
+        hits = [[e for e in _near(m, ("gap",), k["at_s"], 0.012, 0.012) if 5 <= e["ms"] <= 20] for k in marks]
+        return all(hits), {"found": sum(map(bool, hits)), "of": len(marks)}
+    if name in ("dropout_2s", "dead_output"):
+        # The pauses inside speech split a long dropout. All its pieces together must cover most of the speech.
+        s, e = (marks[0]["at_s"], marks[0]["at_s"] + 2) if marks else (0.0, float("inf"))
+        lost = sum(x["ms"] for x in m["events"] if x["kind"] == "gap" and s - 0.02 <= x["at_s"] <= e)
+        speech = marks[0]["speech_ms"] if marks else m["speech_ms"]
+        return lost > 0.7 * speech, {"gap_ms": lost, "speech_ms": speech}
+    if name in ("skip_10ms", "step_20ms"):
+        at, ms = marks[0]["at_s"], marks[0]["ms"]
+        jumps = [e for e in m["events"] if e["kind"] == "delay_jump" and abs(e["ms"] - ms) <= 2.5]
+        hits = [e for e in jumps if e["between_s"][0] - 0.25 <= at <= e["between_s"][1] + 0.25]
+        return bool(hits), hits
+    if name.startswith("clipping_word"):
+        s, e = marks[0]["at_s"], marks[0]["end_s"]
+        hits = [c for c in m["clip_all"] if s - 0.001 <= c["at_s"] <= e + 0.001]
+        return bool(hits), hits[:3]
+    if name.startswith("swapped_packets"):
+        hits = [
+            bool(_near(m, ("mismatch", "discontinuity"), k["at_s"], 0.02, 0.02 + 2 * k["ms"] / 1000)) for k in marks
+        ]
+        return sum(hits) >= (1 if len(marks) == 1 else 2), {"found": sum(hits), "of": len(marks)}
+    if name == "onset_60ms":
+        # Soft speech before the loud part is lost too, and then the event starts there.
+        hits = _near(m, ("onset_lost",), marks[0]["at_s"], 0.3, 0.1)
+        return bool(hits), hits
+    if name in ("stall_delay_stays", "stall_delay_recovers"):
+        hits = _near(m, ("delay_stays",), marks[0]["at_s"], 0.3, 0.5)
+        return bool(hits), hits
+    if name == "callback_silence":
+        want = [k for k in marks if k["level_db"] > -20]
+        hits = [bool(_near(m, ("gap",), k["at_s"], 0.012, 0.012)) for k in want]
+        return bool(want) and sum(hits) > len(want) / 2, {"found": sum(hits), "of": len(want)}
+    if name in ("plc_restarts", "plc_correct", "plc_procedure_only"):
+        hits = [bool(_near(m, ("discontinuity", "gap"), k["at_s"], 0.012, 0.07)) for k in marks]
+        # Not every lost pair leaves a dip. A control may not have a single one.
+        return sum(hits) >= (2 if name == "plc_restarts" else 1), {"found": sum(hits), "of": len(marks)}
+    raise KeyError(name)
+
+
+NO_OUTPUT = "the input cannot be recognised in this output"
+
+
+def has_output(measures):
+    return measures["delay_ms"]["speech"] is not None
+
+
+def fault_trial(case, name, key, lim, ranges, base_events, heard=True):
+    """Inject one fault and judge it. Trials are placed away from events the recording already had.
+
+    A fault cannot be put into silence. Without output (`heard`) every trial is a failed measurement: a fault is
+    not found, and a control is not quiet.
+    """
+    if not heard:
+        return {"fault": name, "key": key, "found": name in CONTROLS, "marks": [], "evidence": NO_OUTPUT}
+    case.rng = rng_for(name, *key)
+    avoid = [e["at_s"] for e in base_events]
+    try:
+        y, marks = faults.FAULTS[name](case, avoid=avoid)
+    except ValueError as e:
+        return {"fault": name, "key": key, "skipped": str(e)}
+    y = opus.to_float(opus.to_int16(y))  # recordings hold 16 bits
+    _, m = analysis.analyse(case.ref, y, lim)
+    found, evidence = judge(name, marks, m, ranges)
+    return {"fault": name, "key": key, "found": bool(found), "marks": marks[:5], "evidence": evidence}
+
+
+# --- several talkers ----------------------------------------------------------------------------------
+
+
+def talker_pairs(cases, start_after=0.05, seconds=4.0):
+    """The first clip of each case, cut so that no chirp is inside: every input has the same chirp."""
+    pairs = []
+    for c in cases:
+        lag = c.clips[0][0]
+        a = detect.prepare(c.ref[: int(12 * SR)], c.deg[: int(12 * SR)])
+        begin = lag - detect._delay_at(a.segs, lag + 1) / 1000 + start_after
+        i, n = int(begin * SR), int(seconds * SR)
+        ref = np.concatenate([c.ref[i : i + n], np.zeros(int(0.8 * SR))])
+        deg = c.deg[i : i + n + int(0.8 * SR)].copy()
+        # Cut what belongs to later input, so every talker ends with its own input.
+        end = n + int(detect._delay_at(a.segs, lag + 1) * SR / 1000)
+        deg[end:] = 0
+        pairs.append((ref, deg))
+    return pairs
+
+
+def talker_trial(pairs, key, lim, heard=True):
+    """Both talker faults and their control on one mix. `heard`: every talker came out of the client."""
+    if not heard:
+        return {"key": key} | {n: {"found": n in CONTROLS, "evidence": NO_OUTPUT} for n in TALKERS}
+    rng = rng_for("talkers", *key)
+    refs, deg = faults.mix(pairs)
+    good = detect.talkers(refs, deg)
+    refs, less, gone = faults.talker_missing(pairs, rng)
+    missing = detect.talkers(refs, less)
+    refs, late = faults.packets_buffered_by_count(pairs)
+    spread = detect.talkers(refs, late)
+    out = {"key": key, "good": good, "gone": gone, "missing": missing, "late": spread}
+    if lim:
+        absent = [t["peak_ratio_db"] < lim["talker_peak_db"] for t in missing]
+        out["talker_missing"] = {
+            "found": absent[gone] and sum(absent) == 1,
+            "evidence": [t["peak_ratio_db"] for t in missing],
+        }
+        out["packets_buffered_by_count"] = {
+            "found": _spread(spread) > lim["talker_spread_ms"],
+            "evidence": _spread(spread),
+        }
+        control = (
+            any(t["peak_ratio_db"] < lim["talker_peak_db"] for t in good) or _spread(good) > lim["talker_spread_ms"]
+        )
+        out["talker_control"] = {"found": control, "evidence": [t["peak_ratio_db"] for t in good] + [_spread(good)]}
+    return out
+
+
+def talker_rows(got, profile):
+    """The three verdicts about one mix, as rows like those of other faults."""
+    who = {"profile": profile, "unit": "/".join(map(str, got["key"])), "key": got["key"], "marks": []}
+    return [who | {"fault": name, **got[name]} for name in TALKERS]
+
+
+def _spread(talkers):
+    d = [t["delay_ms"] for t in talkers]
+    return max(d) - min(d)
