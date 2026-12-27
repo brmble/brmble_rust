@@ -1,8 +1,8 @@
 //! The one real test of the talk key, see section 8.3 of `docs/research/05-talk-key.md`.
 //!
 //! **It listens to the keyboard, so only the person whose keyboard it is may start it.** It shows the
-//! chosen key and nothing about any other. It opens no microphone, connects to nothing, writes no file and
-//! makes no keys. It ends by itself after 15 minutes.
+//! chosen key and nothing about any other. It opens no microphone, connects to nothing and makes no keys.
+//! It writes no file: to keep the times, save what it prints. It ends by itself after 15 minutes.
 //!
 //! ```text
 //! cargo run --release -p brmble-client --example talk_key_check -- --listen-to-my-keyboard
