@@ -31,6 +31,13 @@ def mat():
     return material.assemble(material.speaker_piece("calibration", "p240", 0))
 
 
+def sinks(bus, trash):
+    """What `pactl list sinks` says about the two virtual devices, as far as we read it."""
+    one = "Sink #{}\n\tState: RUNNING\n\tName: {}\n\tLatency: 123 usec, configured {} usec\n"
+    more = "Sink #2\n\tState: IDLE\n\tName: playA\n\tLatency: 5 usec, configured 9000 usec\n"
+    return one.format(0, "bus", bus) + one.format(1, "trash", trash) + more
+
+
 def fake_docker(monkeypatch, left=None, output=True, settings=None):
     """Stands in for the container: writes what run.sh would leave behind."""
     calls = []
@@ -52,6 +59,8 @@ def fake_docker(monkeypatch, left=None, output=True, settings=None):
                 (out / f"settings-{side}.json").write_text(json.dumps(rig.client_settings(own, source, sink)))
             (out / "versions.txt").write_text("client_reports=1.5.939\nserver_reports=1.5.939\n")
             (out / "stall.json").write_text('{"late_ms_max": 1.0}')
+            for when in ("before", "after"):
+                (out / f"sinks-{when}.txt").write_text(sinks(500, 500))
         return subprocess.CompletedProcess(args, 0, "", "")
 
     monkeypatch.setattr(rig, "docker", docker)
@@ -148,7 +157,7 @@ def test_only_the_same_recording_is_used_again(tmp_path, monkeypatch, change):
         rig.record_plan(tmp_path, PLAN, **({"seconds": 12} | kw.get(change, {})))
 
 
-@pytest.mark.parametrize(("load", "size"), [(0.05, 8), (0.30, 4), (0.39, 2), (0.47, 1)])
+@pytest.mark.parametrize(("load", "size"), [(0.05, 6), (0.20, 3), (0.30, 2), (0.47, 1)])
 def test_a_busy_machine_gets_fewer_recordings_side_by_side(load, size):
     """The limit of 50% stays what it is, so recordings that would break it are not started."""
     assert rig.batch_size(8, load) == size
@@ -341,6 +350,7 @@ def test_a_trace_that_does_not_start_is_a_failure_of_the_rig(tmp_path, command, 
     source = (rig.RIG / "pulse.sh").read_text()
     body = source[source.index("play_and_record() {") :].replace("/work/", "./").replace("/rig/", "./")
     stubs = "sleep() { :; }; parecord() { :; }; python3() { :; }; kill() { :; }; paplay() { echo played; }\n"
+    stubs += "pactl() { :; }; blocks_were_kept() { :; }\n"
     r, _ = shell(tmp_path, f"{stubs}{body}\nAUDIO_START_CMD='{command}'; play_and_record in out; echo recorded")
     assert (r.returncode, "played" in r.stdout, "recorded" in r.stdout) == (code, not code, not code)
     error = tmp_path / "rig-error.txt"
@@ -362,6 +372,71 @@ def test_load_at_the_start_is_kept_apart():
     load = rig.HostLoad()
     load.samples = [1.0] * rig.START_S + [0.0] * rig.START_S * 3
     assert load.summary() == {"mean": 0.25, "max_1s": 1.0, "start": 1.0}
+
+
+def pulse_part(first, last):
+    source = (rig.RIG / "pulse.sh").read_text()
+    return source[source.index(first) : source.index(last)]
+
+
+@pytest.mark.parametrize(
+    "stopped, kept", [("", "yes"), ("kill $!; wait $! 2>/dev/null", "no"), ("small_blocks=()", "no")]
+)
+def test_a_stream_that_keeps_the_blocks_small_and_stops_is_seen(tmp_path, stopped, kept):
+    body = pulse_part("blocks_were_kept() {", "start_pulse() {")
+    script = f"{body}\nfor i in 1 2; do sleep 20 & small_blocks+=($!); done; all=(${{small_blocks[@]}}); {stopped}\n"
+    r, _ = shell(tmp_path, script + "blocks_were_kept && echo yes || echo no; kill ${all[@]} 2>/dev/null")
+    assert r.stdout.split() == [kept]
+
+
+@pytest.mark.parametrize("bus, trash, name, small", [
+    (500, 500, "trash", "yes"), (500, 9000, "trash", "no"), (500, 500, "other", "no"),
+])  # fmt: skip
+def test_only_the_two_devices_of_the_rig_count_at_the_start(tmp_path, bus, trash, name, small):
+    (tmp_path / "sinks.txt").write_text(sinks(bus, trash).replace("Name: trash", f"Name: {name}"), newline="\n")
+    body = pulse_part("blocks_are_small() {", "# With tuned Mumble as the listener")
+    r, _ = shell(tmp_path, f"pactl() {{ cat sinks.txt; }}\n{body}\nblocks_are_small && echo yes || echo no")
+    assert r.stdout.split() == [small]
+
+
+BOTH = sinks(500, 500)
+
+
+@pytest.mark.parametrize("which", ["before", "after"])
+@pytest.mark.parametrize("text", [
+    "",
+    BOTH[: BOTH.index("Sink #1")],  # one device
+    BOTH[: BOTH.index("trash") + 5],  # it ends halfway: the name is there and the block is not
+    BOTH.replace("Name: trash", "Name: other"),
+    BOTH.replace("Latency: 123 usec, configured 500 usec\nSink #1", "Sink #1"),  # the block of the next one is not ours
+])  # fmt: skip
+def test_a_snapshot_that_is_not_complete_tells_no_block(tmp_path, which, text):
+    for name in ("before", "after"):
+        (tmp_path / f"sinks-{name}.txt").write_text(text if name == which else BOTH)
+    assert rig._read_blocks(tmp_path) == {}
+    (tmp_path / f"sinks-{which}.txt").write_text(BOTH)
+    assert rig._read_blocks(tmp_path) == {"bus": 0.5, "trash": 0.5}
+
+
+@pytest.mark.parametrize("before, after, told", [
+    ((500, 500), (500, 500), None),
+    ((10000, 500), (500, 500), "device bus made blocks of 10.0 ms"),  # it was longer for a part of the recording
+    ((500, 500), (500, 20000), "device trash made blocks of 20.0 ms"),
+    ((250, 500), (500, 500), "device bus made blocks of 0.25 ms"),
+    ((500, 500), None, "not known"),
+])  # fmt: skip
+def test_a_recording_with_another_block_is_invalid_for_every_client(tmp_path, monkeypatch, before, after, told):
+    monkeypatch.setattr(rig, "input_problems", lambda *a: [])  # another test is about those
+    (tmp_path / "sinks-before.txt").write_text(sinks(*before))
+    if after:
+        (tmp_path / "sinks-after.txt").write_text(sinks(*after))
+    sf.write(tmp_path / "rec.wav", np.zeros((SR, 2)), SR)
+    for variant in ("tuned", "brmble-40k-10ms+tuned"):
+        run = {"exit_code": 0, "floor_ms": 9, "variant": variant, "material": {"seconds": 1, "clips": [], "chirps": []},
+               "host_cpu": {"mean": 0.1, "start": 0.1}, "client_error": [], "stall": {"late_ms_max": 1},
+               "block_ms": rig._read_blocks(tmp_path)}  # fmt: skip
+        why = rig.invalid_reasons(run, tmp_path)
+        assert (why == []) if told is None else (why and all(told in w for w in why))
 
 
 def test_a_failed_client_does_not_make_the_run_invalid(tmp_path, monkeypatch, mat):

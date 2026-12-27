@@ -167,6 +167,7 @@ def good_run(tmp_path, **change):
         "host_cpu": {"mean": 0.1, "max_1s": 0.9, "start": 0.1},
         "client_error": [],
         "stall": {"late_ms_max": 1.0},
+        "block_ms": {"bus": 0.5, "trash": 0.5},
     }
     return run | change
 
@@ -181,6 +182,8 @@ def test_run_validity(tmp_path, monkeypatch):
         {"stall": None},
         {"material": {"seconds": 5}},
         {"versions": {"client_reports": "1.5.857", "server_reports": "1.5.939"}},
+        {"block_ms": {"bus": 0.5, "trash": 10.0}},
+        {"block_ms": {}},
     ]
     for change in bad:
         assert len(rig.invalid_reasons(good_run(tmp_path, **change), tmp_path)) == 1, change
