@@ -24,8 +24,8 @@ thread_local! {
 struct Program<'a> {
     view: Entity<View>,
     speaker: Speaker,
-    /// The worker wakes the window from another thread, and the test platform refuses that. So the
-    /// window has a bell that never rings here, and looks by itself.
+    /// The worker wakes the window from another thread, and the test platform refuses that. So this
+    /// bell never rings, and [`Program::step`] does what it would do.
     _bell: Back,
     cx: &'a mut VisualTestContext,
 }
@@ -56,6 +56,9 @@ impl<'a> Program<'a> {
     fn step(&mut self) {
         thread::sleep(STEP);
         self.cx.executor().advance_clock(STEP);
+        let view = self.view.clone();
+        self.cx
+            .update(|window, cx| view.update(cx, |view, cx| view.look(window, cx)));
         self.cx.run_until_parked();
     }
 
