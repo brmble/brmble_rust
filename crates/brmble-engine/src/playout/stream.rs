@@ -114,6 +114,8 @@ pub(super) struct Stream {
     old_count: Option<usize>,
 
     speed: f64,
+    /// What the speed changed since the counters were told, in samples. Above 0 is faster.
+    gained: f64,
     rest: i64,
     wanting: i64,
     cutting: bool,
@@ -170,6 +172,7 @@ impl Stream {
             old: [0.0; FADE],
             old_count: None,
             speed: 1.0,
+            gained: 0.0,
             rest: 0,
             wanting: 0,
             cutting: false,
@@ -335,6 +338,7 @@ impl Stream {
     pub fn prepare(&mut self, round: &mut Round) {
         let samples = std::mem::take(&mut self.taken_back);
         if samples > 0 {
+            round.counters.taken_back += samples as u64;
             self.tell(round, |talker| Event::TakenBack { talker, samples });
         }
         if self.state == State::Idle && !self.begin(round) {
@@ -429,6 +433,7 @@ impl Stream {
         self.old_count = Some(count);
         self.fifo.unpush(unplayed as usize);
         self.decode_at = from;
+        round.counters.taken_back += unplayed as u64;
         self.tell(round, |talker| Event::TakenBack {
             talker,
             samples: unplayed as usize,
@@ -565,6 +570,7 @@ impl Stream {
             }
         }
         self.fifo.read(out, self.speed, round.kernel);
+        self.count_speed(out.len(), round);
         self.rest -= out.len() as i64;
         if self.state == State::Playing {
             self.offset = self.needed() - (round.clock + out.len() as i64);
@@ -577,6 +583,18 @@ impl Stream {
             self.tell(round, |talker| Event::Stopped { talker, why });
         }
         true
+    }
+
+    /// Counts whole samples, and keeps the rest for the next time.
+    fn count_speed(&mut self, played: usize, round: &mut Round) {
+        self.gained += (self.speed - 1.0) * played as f64;
+        let whole = self.gained.trunc();
+        self.gained -= whole;
+        let counter = match whole > 0.0 {
+            true => &mut round.counters.faster,
+            false => &mut round.counters.slower,
+        };
+        *counter += whole.abs() as u64;
     }
 
     /// Adds the next piece of audio, from the best source there is.

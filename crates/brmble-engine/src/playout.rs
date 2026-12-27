@@ -286,6 +286,12 @@ pub struct Counters {
     pub plain: u64,
     /// Samples taken out or repeated.
     pub stretched: u64,
+    /// Samples that were ready to play and were thrown away, for something better or for nothing.
+    pub taken_back: u64,
+    /// Samples by which the delay got shorter because speech was played faster, and longer because it
+    /// was played slower.
+    pub faster: u64,
+    pub slower: u64,
     /// Rounds in which a talker wanted deep concealment and the budget had none left.
     pub over_budget: u64,
     /// Samples beyond full scale that had to be cut off.
