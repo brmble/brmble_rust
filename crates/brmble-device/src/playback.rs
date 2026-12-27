@@ -383,8 +383,10 @@ struct Round {
     /// Frames taken from the ring since the start, and those that are left in it.
     taken: u64,
     left: usize,
-    /// When the frame after those of this round will be heard.
+    /// When the frame after those of this round would be heard if the device could take it at once.
     end: Time,
+    /// How much later that is because the buffer is empty: the device plays silence until its next round.
+    silence: Duration,
     playing: Option<Playing>,
 }
 
@@ -719,12 +721,24 @@ impl PlaybackOut {
             Some(at) => at.time + frames_to_time(self.written.saturating_sub(at.frame), self.rate),
             None => now + frames_to_time((queued + frames) as u64, self.rate) + self.latency,
         };
+        // An estimate without a position: nobody knows when the device looks into its empty buffer again.
+        let silence = if self.standing > 0 {
+            Duration::ZERO
+        } else {
+            let round = frames_to_time(self.taken_by_device.round as u64, self.rate);
+            // What of this round is sound, or is in `end` already.
+            let sound = playing.map_or(self.latency, |at| {
+                frames_to_time(self.written.saturating_sub(at.frame), self.rate)
+            });
+            round.saturating_sub(sound)
+        };
         let round = Round {
             unit: frames,
             missing: self.call.map(|_| (self.missing, self.fill.target)),
             taken: self.taken,
             left: self.samples.slots(),
             end,
+            silence,
             playing,
         };
         // A round that is still held means that the timer is late, so do not wait for it again.
@@ -920,7 +934,8 @@ impl PlaybackWriter {
     }
 
     /// When the next sample that goes into [`PlaybackWriter::fill`] will be heard, on the clock
-    /// of the backend. Nothing until the device has asked for sound.
+    /// of the backend. Nothing until the device has asked for sound. For the first sound after an empty
+    /// buffer it can be off by about a round of the device, see the README.
     pub fn heard_at(&mut self) -> Option<Time> {
         let link = self.link()?;
         let last = link.last.as_ref()?;
@@ -928,7 +943,8 @@ impl PlaybackWriter {
         // already busy with the next one.
         let waiting = link.sent.saturating_sub(last.taken) as usize;
         let lag = link.converter.as_ref().map(Converter::lag);
-        Some(last.end + link.info.time(waiting) + lag.unwrap_or_default())
+        let end = last.end + last.silence;
+        Some(end + link.info.time(waiting) + lag.unwrap_or_default())
     }
 
     /// The device that was used last.
@@ -1155,6 +1171,26 @@ mod tests {
         assert_eq!(stats.slowest, Duration::from_micros(4_000));
         // More than half of 7 ms. The first round does not count, because nothing ran before it.
         assert_eq!(stats.tight, 9);
+    }
+
+    /// PulseAudio with rounds of 1 ms that the device takes in two parts, so its latency is 0.5 ms.
+    #[test]
+    fn without_a_position_silence_lasts_a_round() {
+        let (mut outbox, inbox) = crate::link::mailbox();
+        let wake = || Arc::new(Wake::new());
+        let info = StreamInfo {
+            latency: Duration::from_micros(500),
+            ..info(48, 1056)
+        };
+        let mut half = connect(&info, Arc::default(), wake(), wake(), &mut outbox).unwrap();
+        let mut writer = PlaybackWriter::new(inbox, Arc::default(), wake());
+        let now = Duration::from_secs(1);
+        for (queued, micros) in [(0, 1_000), (24, 1_000), (48, 1_500), (0, 1_000)] {
+            half.plan(Call::Round, queued, None, now);
+            half.write(&mut [], queued, None, now);
+            let heard = writer.heard_at().unwrap() - now;
+            assert_eq!(heard, Duration::from_micros(micros), "{queued}");
+        }
     }
 
     #[test]

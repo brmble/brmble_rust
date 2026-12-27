@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use crate::Time;
 use crate::backend::{
     Backend, Connect, Connection, DeviceId, DeviceInfo, Direction, Failure, Kind, OpenRequest,
-    Periods, Role, Running, StreamInfo,
+    Periods, Role, Running, StreamInfo, frames_to_time,
 };
 use crate::capture::CaptureIn;
 use crate::playback::{Call, PlaybackOut, Playing};
@@ -69,7 +69,8 @@ pub struct Spec {
     /// The audio thread hears how long the rounds are, this much after the first one of another length. As
     /// with PulseAudio, which is asked then. Windows never says it.
     pub tells: Option<Duration>,
-    /// It never gives a position, as PulseAudio. Only for a loudspeaker.
+    /// It never gives a position, as PulseAudio. Only for a loudspeaker. The latency that it tells is then
+    /// until the end of the round that it takes, and not until the start.
     pub blind: bool,
     pub connection: Connection,
 }
@@ -238,6 +239,8 @@ struct Stream {
     told: Option<Time>,
     /// See [`Spec::blind`].
     blind: bool,
+    /// See [`Spec::latency`]. What the device tells about it is in `info`.
+    latency: Duration,
     end: End,
     failure: Option<Failure>,
     wake: Arc<Wake>,
@@ -768,7 +771,9 @@ impl Inner {
             if stream.told.is_some_and(|time| time <= now) {
                 stream.told = None;
                 if let End::Playback { half, .. } = &mut stream.end {
-                    half.set_rounds(stream.known, stream.info.latency);
+                    let latency =
+                        told_latency(stream.latency, stream.blind, stream.known, stream.info.rate);
+                    half.set_rounds(stream.known, latency);
                     stream.filled = Some(now);
                 }
             }
@@ -833,7 +838,7 @@ impl Inner {
             longest: period,
             default_period: spec.periods.default.max(period),
             buffer: spec.buffer.max(period),
-            latency: spec.latency,
+            latency: told_latency(spec.latency, spec.blind, period, spec.rate),
             raw: false,
             realtime: true,
         };
@@ -864,6 +869,7 @@ impl Inner {
             known: info.longest,
             told: None,
             blind,
+            latency: spec.latency,
             end,
             failure: None,
             wake,
@@ -872,6 +878,12 @@ impl Inner {
         });
         Ok(self.numbers)
     }
+}
+
+/// What a device with this latency says about it when it takes `round` frames at a time, see [`Spec::blind`].
+fn told_latency(latency: Duration, blind: bool, round: u32, rate: u32) -> Duration {
+    let covered = if blind { round } else { 0 };
+    latency + frames_to_time(covered.into(), rate)
 }
 
 impl Stream {
@@ -972,7 +984,7 @@ impl Stream {
                 let begun = Duration::from_secs_f64(self.begun as f64 / rate);
                 let playing = (taken.0 + taken.1 > 0 && !self.blind).then_some(Playing {
                     frame: taken.0,
-                    time: start + begun + self.info.latency + self.extra + wobble,
+                    time: start + begun + self.latency + self.extra + wobble,
                 });
                 let count = match rounds {
                     Rounds::Period => {
@@ -1237,7 +1249,7 @@ impl Backend for Fake {
                 half.allow_hold();
             }
             device.played.push(Played {
-                start: now + info.latency,
+                start: now + device.spec.latency,
                 rate: f64::from(info.rate) * (1.0 + device.spec.ppm * 1e-6),
                 samples: Vec::new(),
                 starved: 0,
