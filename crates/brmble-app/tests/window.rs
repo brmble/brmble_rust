@@ -225,6 +225,12 @@ fn the_window_shows_every_scene() {
         app.wait_for("settings-key", "Key: Mouse 4");
         app.ask(&["wait-idle"]);
         app.picture(&folder.join(format!("settings-{size}.png")));
+        drop(app);
+        let app = App::open("ready", size);
+        app.ask(&["click", "person-3-sound"]);
+        app.wait_for("person-3-volume", "Volume: 50 %");
+        app.ask(&["wait-idle"]);
+        app.picture(&folder.join(format!("volume-{size}.png")));
     }
 }
 
@@ -238,6 +244,11 @@ fn a_click_reaches_the_worker_and_comes_back() {
     app.wait_for("voice-state", "Speak to send");
     app.ask(&["click", "channel-1-fold"]);
     app.wait_for("channel-1-fold", "Unfold Lobby");
+    app.ask(&["click", "person-3-sound"]);
+    app.ask(&["click", "person-3-louder"]);
+    app.wait_for("person-3-volume", "Volume: 60 %");
+    app.ask(&["click", "person-3-mute"]);
+    app.wait_for("person-3", "Tilde, Muted by you, 60 %");
     app.ask(&["click", "voice-leave"]);
     app.wait_for("connect-title", "Connect to a server");
 }
