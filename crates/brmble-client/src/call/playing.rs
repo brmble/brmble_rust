@@ -21,8 +21,8 @@ use crate::{Clock, Time};
 const DEADLINE: Duration = Duration::from_millis(5);
 /// Longest wait for the device, so that sound goes on without one.
 const WAIT: Duration = Duration::from_millis(20);
-/// Without a device for this long, sound is rendered and thrown away. Otherwise everything that was
-/// said meanwhile would be heard afterwards.
+/// A device that takes nothing for this long is no better than none. Without one, sound is rendered and
+/// thrown away. Otherwise everything that was said meanwhile would be heard afterwards.
 const AWAY: Duration = Duration::from_millis(100);
 const FRAME: Duration = Duration::from_millis(10);
 /// Packets whose arrival is remembered, for the statistics.
@@ -171,8 +171,9 @@ impl Playing {
         }
         self.receive();
 
-        if self.away {
-            // It can be back now, and has to go on from here.
+        if self.away || !self.writer.is_open() {
+            // It can be back at any moment, and has to go on from there.
+            self.away = true;
             self.go_on(start);
         }
         let heard_at = self.writer.heard_at();
@@ -276,13 +277,12 @@ impl Playing {
             .writer
             .info()
             .map(|info| info.time(info.longest as usize));
-        if !self.away
-            && now.saturating_sub(self.rendered) < AWAY.max(3 * period.unwrap_or_default())
-        {
+        let patience = AWAY.max(3 * period.unwrap_or_default());
+        self.away |= now.saturating_sub(self.rendered) >= patience;
+        if !self.away {
             return;
         }
         // From here on in every round. What waits when the device comes back is heard late.
-        self.away = true;
         let before = voiced(self.playout.counters());
         let mut nobody = [0.0; FRAME_SAMPLES];
         // Not more at once than a few packets, also after the computer has slept.
@@ -503,7 +503,8 @@ mod tests {
     /// A loudspeaker that comes back plays what is said then, and not what waited for it.
     #[test]
     fn nothing_waits_for_a_loudspeaker_that_was_away() {
-        for away in (2000..2100).step_by(9) {
+        // It is tried again 50 ms after it went, so that is the shortest.
+        for away in (1..200).step_by(7).chain((2000..2100).step_by(9)) {
             let mut anna = ByHand::new();
             let device = anna.device.clone();
             anna.run(ms(500), true);
@@ -514,7 +515,10 @@ mod tests {
             anna.run(ms(1000), true);
             let buffered = anna.playing.board.buffered.read();
             assert!(buffered.count > 120, "{buffered}");
-            assert!(buffered.most < usual + 10.0, "{away}: {usual}, {buffered}");
+            // Right after a short break it can be a period of the device and a packet more, and the
+            // playout takes that back within a second.
+            let more = if away < 200 { 20.0 } else { 10.0 };
+            assert!(buffered.most < usual + more, "{away}: {usual}, {buffered}");
         }
     }
 
@@ -605,6 +609,22 @@ mod tests {
         anna.mute(3, true);
         anna.run(ms(300), true);
         assert!(anna.heard() > 48 * 200);
+    }
+
+    /// The user mutes somebody who has just begun, before anything of that is played.
+    #[test]
+    fn a_level_counts_for_a_packet_that_waits_already() {
+        for spoken in 0..40 {
+            let mut anna = ByHand::new();
+            anna.run(ms(205), false);
+            anna.say(false);
+            anna.run(ms(spoken), true);
+            if anna.talking().is_empty() {
+                anna.mute(1, true);
+                anna.run(ms(300), true);
+                assert_eq!(anna.heard(), 0, "{spoken}");
+            }
+        }
     }
 
     /// Both happened since the last round of this thread.

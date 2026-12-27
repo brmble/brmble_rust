@@ -835,6 +835,12 @@ impl PlaybackWriter {
         })
     }
 
+    /// Whether a device is open that will take sound. Not from the moment that one is closed until the
+    /// next one is open.
+    pub fn is_open(&mut self) -> bool {
+        self.link().is_some()
+    }
+
     /// When the next sample that goes into [`PlaybackWriter::fill`] will be heard, on the clock
     /// of the backend. Nothing until the device has asked for sound.
     pub fn heard_at(&mut self) -> Option<Time> {

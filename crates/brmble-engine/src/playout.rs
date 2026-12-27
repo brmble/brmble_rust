@@ -311,8 +311,6 @@ pub struct Playout {
     levels: Levels,
     gains: Box<[Smooth]>,
     master: Smooth,
-    /// Nobody was heard in the last part, so a change of the volume makes no click.
-    silent: bool,
     volume: f32,
     deafened: bool,
     /// Samples made so far.
@@ -343,7 +341,6 @@ impl Playout {
             levels: Levels::new(),
             gains: vec![Smooth::new(1.0); config.talkers].into(),
             master: Smooth::new(1.0),
-            silent: true,
             volume: 1.0,
             deafened: false,
             clock: 0,
@@ -476,21 +473,21 @@ impl Playout {
             if !stream.leaving {
                 gain.aim(self.levels.get(talker).factor());
             }
+            let mut heard = false;
             if stream.produce(voice, &mut round) {
-                silent = false;
+                // It also waits for the first packet to be complete, and an encoder begins with nothing.
+                heard = voice.iter().any(|sample| *sample != 0.0);
                 gain.add(voice, out);
                 self.spread = stream.spread();
-            } else {
-                gain.arrive();
             }
+            silent &= !heard;
+            gain.hear(heard);
         }
         self.counters.over_budget += u64::from(round.refused);
         self.master
             .aim(if self.deafened { 0.0 } else { self.volume });
-        if std::mem::replace(&mut self.silent, silent) {
-            self.master.arrive();
-        }
         self.counters.clipped += finish(out, &mut self.master);
+        self.master.hear(!silent);
         self.clock += out.len() as i64;
     }
 
