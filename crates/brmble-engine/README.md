@@ -288,13 +288,28 @@ Two scales of time meet in `playout/stream.rs`. The *position* of a sample comes
 - **A stall** is not followed. Its packets come too late and are dropped, and playback goes on where it would have been.
 - **The start of speech** is never cut off, however late it comes.
 - **Numbers from the network** can wrap, repeat, or start again. One that does not fit is ignored until a second one agrees with it. A number that was used before for other contents does not fit either: official Mumble counts from 0 again when its sound input restarts. A copy of a packet always has the same contents.
-- **Silence that took no numbers** is no lateness. Brmble before this one does not count the pauses of voice activation. If speech begins more than 20 ms later than its number says, the numbers start again there.
+- **Silence that took no numbers** is no lateness. Brmble before this one does not count the pauses of voice activation. If speech begins more than 20 ms later than its number says, the numbers start again there. For one case that is not enough, see [below](#known-limit-silence-without-numbers-in-a-hold-up).
 
 | State | Until |
 |---|---|
 | Silent | A packet comes |
 | Playing | The packet that is marked as the last, 120 ms without any packet, a jump in the numbers, or `remove` |
 | Fading out, 5 ms | The end of the audio that is ready |
+
+#### Known limit: silence without numbers in a hold-up
+
+If nobody asked for sound for 100 ms or more, and in that time one piece of speech ended and the next one began, then the start of the next one is lost if its sender takes no numbers for silence. Its numbers say that it was due earlier, so it looks as if it was over.
+
+| Pause between the two | Lost, at most | Guessed, at most |
+|---|---|---|
+| 30 to 200 ms (`DelayConfig::max`), hold-ups of 100 to 600 ms | 30 ms | 0 |
+| 400 ms, in a hold-up of 600 ms | 438 ms | 340 ms |
+
+Measured with packets of 10 ms on a steady network. Up to 200 ms the new distance is found from the first packets, in 30 ms. After a longer pause it lies beyond the longest delay, so about the whole pause is lost. `speech_that_begins_while_nobody_asks_goes_on_where_it_is_by_then` holds these numbers.
+
+- **Who:** Brmble before this one with voice activation. It counts what it encodes, and that is nothing in silence (`EncodePipeline.cs:202`, `AudioManager.cs:948-972`). Read in the source.
+- **Who not:** official Mumble 1.5.939 counts each frame before it asks whether there is speech (`AudioInput.cpp:864`), and `capture` counts in the same way. Both start again at 0 after 5 s of silence. Other clients were not looked at.
+- **Why it stays:** when packets came does not tell a silence from a network that was late. An attempt to use it moved the numbers of senders that do count, see `nothing_that_comes_while_nobody_asks_moves_the_numbers`.
 
 A talker keeps the place for 60 s of silence. If all places are taken, the one who has been silent longest makes room; if everybody is talking, the new packets are refused and counted.
 
