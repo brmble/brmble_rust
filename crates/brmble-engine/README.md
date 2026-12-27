@@ -166,6 +166,7 @@ Share of the words that lost more than 20 ms at their start, and noise that was 
 - **A microphone that is 30 dB quieter** changed our numbers little: 4.3% in the quiet room, 13.5% over all noises instead of 12.4%. A fixed threshold has to be set again.
 - **Ends** were cut in 0.9% of the cases. The hold time of 300 ms comes from the calibration speakers: a prototype cut 0.5% of the ends with it, and 3.0% with the 200 ms of Mumble.
 - **Changing noise** is still sent: 45% of it in an office, 33% in a living room and 40% of a keyboard. [Below](#noise-against-cut-starts) is what a stricter setting costs, and why Mumble's 3% is no better choice.
+- **Known limit: a microphone that loses much of its sound can open late or never**, if somebody speaks from the first moment. With 10 to 79% lost in a regular rhythm, and 2 to 20 ms of sound between the gaps, it took more than 1 s in 57 of 456 patterns. In 9 of those it did not open at all in 12 s. After 2 s of quiet these were 2 patterns, both never (measured, one synthetic voice). A frame with a hole seems quieter than it is, so four clear ones in a row become rare (inferred). Keeping frames that are more than half empty out of the level of the noise is no remedy: then 36 patterns never opened.
 - **What catching up costs** is a lower ViSQOL and nothing that PLCMOS can find. [Below](#what-catching-up-costs) is why it stays.
 
 #### Noise against cut starts
