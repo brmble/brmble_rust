@@ -243,6 +243,7 @@ Two scales of time meet in `playout/stream.rs`. The *position* of a sample comes
 - **A stall** is not followed. Its packets come too late and are dropped, and playback goes on where it would have been.
 - **The start of speech** is never cut off, however late it comes.
 - **Numbers from the network** can wrap, repeat, or start again. One that does not fit is ignored until a second one agrees with it. A number that was used before for other contents does not fit either: official Mumble counts from 0 again when its sound input restarts. A copy of a packet always has the same contents.
+- **Silence that took no numbers** is no lateness. Brmble before this one does not count the pauses of voice activation. If speech begins more than 20 ms later than its number says, the numbers start again there.
 
 | State | Until |
 |---|---|

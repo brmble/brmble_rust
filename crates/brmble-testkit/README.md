@@ -230,6 +230,15 @@ Without real-time priority a packet can leave late when the computer is busy, so
 
 Runs the official client, a server and `brmble-peer` in containers. Both sides send a row of tones at the same time, and a script checks that every tone arrived at the right moment. Then a muted user of ours loses the network and comes back; look at `after.png` to see how the official client shows that user. It needs an image with the official client, see the script.
 
+`check.sh FOLDER SPEECH.wav` is another test: a whole call with speech. The official client has its own loudspeaker as microphone, so it says back what it hears. First `brmble talk` calls it, with files for its devices, and then a second official client does. Whoever calls hears himself after both directions, so one clock measures the delay. `brmble-compare` looks for every 200 ms of what was said in what came back.
+
+- What our program reports is the delay up to the imagined device. The official client has the buffers of PulseAudio in its delay.
+- Nothing in the container has real-time priority, so a busy computer makes both late. Look at the dropouts in `brmble.txt` before using a number.
+
+## path: everybody of a call on one clock
+
+`Stage` is an imagined computer that follows the real clock. `Stage::enter` starts a complete call on it, with all threads and real sockets, and `compare` finds what one user said in what another one heard. `tests/call.rs` of `brmble-client` uses it. The strict tests, on a virtual clock, are in `src/call/whole.rs` there.
+
 ## fake_server and relay: for tests of the client
 
 `FakeServer` is a small Mumble server on localhost, and `Relay` a router that can change ports, cut connections and block UDP. The tests of `brmble-client` use both.
