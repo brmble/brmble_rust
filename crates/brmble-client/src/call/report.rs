@@ -197,8 +197,9 @@ pub struct LatePacket {
     pub speaker: u32,
     /// Its number, in units of 10 ms.
     pub sequence: u64,
-    /// When it would have come with the shortest way of all packets in the second before it. `None` if
-    /// there were none.
+    /// When it would have come in the rhythm of 10 ms for each number, reckoned from the packet of the second
+    /// before it that was earliest in that rhythm. `None` if there was none. A speaker who sends unevenly
+    /// makes a difference with this too, and not only the way.
     pub due: Option<Time>,
     /// When our network thread took it out of the socket.
     pub arrival: Time,

@@ -40,19 +40,27 @@ pub fn corrected(receiving: &ReceivingReport) -> String {
 }
 
 /// Where a packet that came too late lost its time. `handed` is when the network thread of the sender
-/// got it, if he is here as well.
+/// got it, if he is here as well. The rhythm is the 10 ms for each number, so a sender who is uneven counts
+/// in it as well.
 pub fn late(packet: &LatePacket, who: &str, handed: Option<Time>) -> String {
-    let ms = |from: Time, to: Time| (to.as_secs_f64() - from.as_secs_f64()) * 1e3;
+    let ms = |from: Time, to: Time| {
+        let ms = (to.as_secs_f64() - from.as_secs_f64()) * 1e3;
+        // Not "-0.0".
+        if ms.abs() < 0.05 { 0.0 } else { ms }
+    };
     let mut text = format!("packet {} of {who} came too late:", packet.sequence);
     if let Some(handed) = handed {
         let _ = write!(text, " {:.1} ms on its way,", ms(handed, packet.arrival));
     }
-    let _ = match packet.due {
-        Some(due) => write!(
-            text,
-            " {:.1} ms more than the fastest of the second before it,",
-            ms(due, packet.arrival)
-        ),
+    let _ = match packet.due.map(|due| ms(due, packet.arrival)) {
+        Some(behind) => {
+            let side = if behind < 0.0 { "ahead of" } else { "behind" };
+            let behind = behind.abs();
+            write!(
+                text,
+                " {behind:.1} ms {side} the rhythm of the second before it,"
+            )
+        }
         None => write!(text, " none in the second before it to compare with,"),
     };
     let waited = ms(packet.arrival, packet.taken);
@@ -550,9 +558,17 @@ mod tests {
         };
         assert_eq!(
             late(&packet, "anna", Some(at(999_500))),
-            "packet 4711 of anna came too late: 23.6 ms on its way, 23.1 ms more than the fastest of the \
-             second before it, then 0.3 ms here until it was taken"
+            "packet 4711 of anna came too late: 23.6 ms on its way, 23.1 ms behind the rhythm of the second \
+             before it, then 0.3 ms here until it was taken"
         );
+        // It followed too soon on those before it. The two clocks can differ by a few microseconds.
+        (packet.due, packet.taken) = (Some(at(1_024_640)), at(1_023_130));
+        assert_eq!(
+            late(&packet, "anna", None),
+            "packet 4711 of anna came too late: 1.5 ms ahead of the rhythm of the second before it, then \
+             0.0 ms here until it was taken"
+        );
+        packet.taken = at(1_023_400);
         packet.due = None;
         assert_eq!(
             late(&packet, "anna", None),

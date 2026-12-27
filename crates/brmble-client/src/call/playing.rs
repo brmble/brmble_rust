@@ -30,6 +30,8 @@ const AWAY: Duration = Duration::from_millis(100);
 /// The first rounds of a device come at other moments than all later ones. After this time that is over.
 const STARTING: Duration = Duration::from_millis(100);
 const FRAME: Duration = Duration::from_millis(10);
+/// A packet that came longer ago than this has nothing to do with one that is late now.
+const RECENT: Duration = Duration::from_secs(2);
 /// Packets whose arrival is remembered, for the statistics.
 const REMEMBERED: usize = 512;
 
@@ -206,7 +208,8 @@ struct Came {
     made: bool,
 }
 
-/// When packets came in. Old ones make place for new ones.
+/// When packets came in. Old ones make place for new ones. If those were lost, the old ones are still here,
+/// and somebody who starts to count again uses the same numbers.
 struct Arrivals(Box<[Option<Came>; REMEMBERED]>);
 
 impl Arrivals {
@@ -237,13 +240,14 @@ impl Arrivals {
         Some(came.arrival)
     }
 
-    /// When this packet would have come with the shortest way of all in the second before it.
-    fn due(&self, talker: u32, sequence: u64) -> Option<Time> {
+    /// When a packet that came at `arrival` would have come in the rhythm of the second before it.
+    fn due(&self, talker: u32, sequence: u64, arrival: Time) -> Option<Time> {
         let came = |back: u64| {
             let before = sequence.checked_sub(back)?;
             let came = self.0[Self::place(talker, before)]?;
             let is_it = (came.talker, came.sequence) == (talker, before);
-            is_it.then(|| came.arrival + FRAME * back as u32)
+            let is_recent = arrival.saturating_sub(came.arrival) < RECENT;
+            (is_it && is_recent).then(|| came.arrival + FRAME * back as u32)
         };
         (1..=100).filter_map(came).min()
     }
@@ -390,7 +394,7 @@ impl Playing {
                             self.arrivals.put(speaker, sequence, arrival);
                         }
                         Arrived::Late => {
-                            let due = self.arrivals.due(speaker, sequence);
+                            let due = self.arrivals.due(speaker, sequence, arrival);
                             self.board.put_late(LatePacket {
                                 speaker,
                                 sequence,
@@ -691,6 +695,21 @@ mod tests {
         assert!((1.0..12.0).contains(&loudspeaker.p50), "{loudspeaker}");
         assert_eq!(anna.playing.board.played().from_packets, 50 * 480);
         assert_eq!(anna.playing.board.unheard.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn a_late_packet_is_not_compared_with_the_same_numbers_of_long_ago() {
+        let mut arrivals = Arrivals(Box::new([None; REMEMBERED]));
+        for number in 0..50 {
+            arrivals.put(BEN, number, ms(10 * number));
+        }
+        assert_eq!(arrivals.due(BEN, 50, ms(560)), Some(ms(500)));
+        // He connects again and starts from the beginning. One packet is lost.
+        assert_eq!(arrivals.due(BEN, 40, ms(10_460)), None);
+        for number in (0..40).filter(|number| *number != 30) {
+            arrivals.put(BEN, number, ms(10_000 + 10 * number));
+        }
+        assert_eq!(arrivals.due(BEN, 40, ms(10_460)), Some(ms(10_400)));
     }
 
     /// Two calls with clients that started at other moments have only the clock of the devices together.
