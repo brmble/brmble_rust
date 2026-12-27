@@ -1,5 +1,15 @@
 # Licence and advisory check, run in CI with cargo-deny.
 
+# Only systems that we build for. The window toolkit has packages for others, with licences that
+# are not on the list below, and those never get into our programs.
+[graph]
+targets = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-linux-android",
+]
+all-features = true
+
 [licenses]
 # Permissive licences only. Adding a copyleft or non-commercial licence is an owner decision.
 allow = [
@@ -25,3 +35,7 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# Lets a test look at our window and click in it. Only in debug builds with the feature `driver`,
+# and fixed to one commit in crates/brmble-app/Cargo.toml.
+allow-git = ["https://github.com/maui1911/gpui-driver"]
+required-git-spec = "rev"

@@ -1,0 +1,521 @@
+//! Between the window and the worker: intents go one way, the newest model comes back.
+//!
+//! Neither side ever waits for the other one, also not if that stops in the middle of something. A
+//! worker that hangs cannot say so. Each model therefore has the time at which the worker made it, and
+//! the window looks how old that is: see [`Front::is_known`].
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
+
+use futures::channel::mpsc as wake;
+
+use crate::model::Model;
+
+/// Without a sign of life for this long, nobody knows what our voice does.
+pub const PATIENCE: Duration = Duration::from_millis(500);
+
+/// What the user wants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Intent {
+    Mute(bool),
+    Deafen(bool),
+    /// The talk button goes down and up.
+    Press,
+    Release,
+    Join(u32),
+    Leave,
+}
+
+/// Of each kind only the last intent counts. So there is always room for the next one, and a worker
+/// that comes back finds the last wish and not the whole way to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Mute,
+    Deafen,
+    Talk,
+    Join,
+    Leave,
+}
+
+impl Intent {
+    fn kind(&self) -> Kind {
+        match self {
+            Self::Mute(_) => Kind::Mute,
+            Self::Deafen(_) => Kind::Deafen,
+            Self::Press | Self::Release => Kind::Talk,
+            Self::Join(_) => Kind::Join,
+            Self::Leave => Kind::Leave,
+        }
+    }
+}
+
+/// What the worker shows. All of it is taken together, so an old model never gets a new time.
+#[derive(Clone)]
+struct Round {
+    model: Arc<Model>,
+    /// Number of the last intent whose result is in the model.
+    handled: u64,
+    /// When the worker looked at the engine for this. It is the sign of life.
+    at: Instant,
+}
+
+/// Intents with their numbers, the oldest first.
+type Inbox = Vec<(u64, Intent)>;
+
+fn put(inbox: &mut Inbox, number: u64, intent: Intent) {
+    inbox.retain(|(_, old)| old.kind() != intent.kind());
+    inbox.push((number, intent));
+}
+
+/// Both sides hold these for a few instructions only, and never while they compare or copy a model.
+struct Shared {
+    round: Mutex<Round>,
+    inbox: Mutex<Inbox>,
+    /// The window is gone. This needs no lock, so it always gets through.
+    closed: AtomicBool,
+}
+
+/// Does not wait, but gives the other side the time to finish its few instructions. `None` means that
+/// Windows stopped it right there; then there is a next time.
+fn grab<T>(place: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    for _ in 0..1000 {
+        match place.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(TryLockError::Poisoned(error)) => return Some(error.into_inner()),
+            Err(TryLockError::WouldBlock) => std::hint::spin_loop(),
+        }
+    }
+    None
+}
+
+/// Gives the side of the window, the side of the worker, and something that wakes the window.
+pub fn link(model: Model, now: Instant) -> (Front, Back, wake::Receiver<()>) {
+    let model = Arc::new(model);
+    let round = Round {
+        model: model.clone(),
+        handled: 0,
+        at: now,
+    };
+    let shared = Arc::new(Shared {
+        round: Mutex::new(round.clone()),
+        inbox: Mutex::new(Inbox::new()),
+        closed: AtomicBool::new(false),
+    });
+    // Room for one in both: whoever is behind needs to wake up once.
+    let (bell, rings) = mpsc::sync_channel(1);
+    let (changed, changes) = wake::channel(0);
+    let front = Front {
+        shared: shared.clone(),
+        bell,
+        number: 0,
+        open: Vec::new(),
+        unsent: Inbox::new(),
+        seen: round,
+        behind: false,
+    };
+    let back = Back {
+        shared,
+        rings,
+        changed,
+        model,
+        handled: 0,
+        news: false,
+    };
+    (front, back, changes)
+}
+
+/// An intent that the worker did not handle yet.
+struct Open {
+    number: u64,
+    intent: Intent,
+    sent: Instant,
+    /// The oldest one of this kind that still waits. Somebody who keeps clicking does not start the
+    /// time again.
+    first: (u64, Instant),
+}
+
+/// The side of the window.
+pub struct Front {
+    shared: Arc<Shared>,
+    bell: SyncSender<()>,
+    number: u64,
+    /// One of each kind, the oldest first.
+    open: Vec<Open>,
+    /// Intents that are not in the inbox yet.
+    unsent: Inbox,
+    seen: Round,
+    behind: bool,
+}
+
+impl Front {
+    pub fn send(&mut self, intent: Intent, now: Instant) {
+        self.number += 1;
+        let mut first = (self.number, now);
+        let same = |open: &Open| open.intent.kind() == intent.kind();
+        if let Some(index) = self.open.iter().position(same) {
+            first = self.open.remove(index).first;
+        }
+        self.open.push(Open {
+            number: self.number,
+            intent,
+            sent: now,
+            first,
+        });
+        put(&mut self.unsent, self.number, intent);
+        self.deliver();
+    }
+
+    fn deliver(&mut self) {
+        if self.unsent.is_empty() {
+            return;
+        }
+        if let Some(mut inbox) = grab(&self.shared.inbox) {
+            for (number, intent) in self.unsent.drain(..) {
+                put(&mut inbox, number, intent);
+            }
+        }
+        // Full means that it will look anyway. Without a worker the intent stays open, and that shows.
+        let _ = self.bell.try_send(());
+    }
+
+    /// Takes the newest model, if there is one. During a call, `false` means that the model says
+    /// nothing about our voice any more.
+    pub fn is_known(&mut self, now: Instant) -> bool {
+        self.deliver();
+        let round = grab(&self.shared.round).map(|round| round.clone());
+        self.behind = round.is_none() || !self.unsent.is_empty();
+        if let Some(round) = round {
+            self.seen = round;
+        }
+        let handled = self.seen.handled;
+        for open in &mut self.open {
+            if open.first.0 <= handled {
+                open.first = (open.number, open.sent);
+            }
+        }
+        self.open.retain(|open| open.number > handled);
+        self.is_fresh(now)
+    }
+
+    /// The same answer about the model that the window has already.
+    pub fn is_fresh(&self, now: Instant) -> bool {
+        let waiting = self.open.iter().map(|open| open.first.1);
+        waiting
+            .chain([self.seen.at])
+            .all(|time| now.saturating_duration_since(time) < PATIENCE)
+    }
+
+    /// Something did not get through at the last look. Look again soon.
+    pub fn is_behind(&self) -> bool {
+        self.behind || !self.unsent.is_empty()
+    }
+
+    /// The model of the last [`is_known`](Self::is_known).
+    pub fn model(&self) -> Arc<Model> {
+        self.seen.model.clone()
+    }
+
+    /// The mute that was asked for and not handled yet, as of the last [`is_known`](Self::is_known).
+    pub fn asked_to_mute(&self) -> Option<bool> {
+        self.open.iter().find_map(|open| match open.intent {
+            Intent::Mute(on) => Some(on),
+            _ => None,
+        })
+    }
+
+    pub fn asked_to_deafen(&self) -> Option<bool> {
+        self.open.iter().find_map(|open| match open.intent {
+            Intent::Deafen(on) => Some(on),
+            _ => None,
+        })
+    }
+}
+
+impl Drop for Front {
+    fn drop(&mut self) {
+        self.shared.closed.store(true, Ordering::Release);
+    }
+}
+
+/// The window is gone, and with it everybody who could mute or let go of the talk button.
+///
+/// **This means silence.** Whatever the worker was asked before, it first makes the engine silent and
+/// then ends the call. The last intents can be missing: the window may have closed before "release"
+/// got through. So those that still wait are void, and [`Back::wait`] gives none of them any more.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Closed;
+
+/// The side of the worker.
+pub struct Back {
+    shared: Arc<Shared>,
+    rings: mpsc::Receiver<()>,
+    changed: wake::Sender<()>,
+    /// What it published last, to compare with. It needs no lock for that.
+    model: Arc<Model>,
+    handled: u64,
+    /// The window was not woken for something new yet.
+    news: bool,
+}
+
+impl Back {
+    /// Waits for an intent, but not longer than `limit`. It comes with its number. Now and then there
+    /// is none before that time. [`Closed`] goes before every intent.
+    pub fn wait(&self, limit: Duration) -> Result<Option<(u64, Intent)>, Closed> {
+        if let Some(next) = self.next()? {
+            return Ok(Some(next));
+        }
+        match self.rings.recv_timeout(limit) {
+            Ok(()) => self.next(),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err(Closed),
+        }
+    }
+
+    fn next(&self) -> Result<Option<(u64, Intent)>, Closed> {
+        if self.shared.closed.load(Ordering::Acquire) {
+            return Err(Closed);
+        }
+        // If the window is busy with it: it rings after that.
+        let inbox = grab(&self.shared.inbox);
+        Ok(inbox.and_then(|mut inbox| (!inbox.is_empty()).then(|| inbox.remove(0))))
+    }
+
+    /// Ends a round of the worker. `handled` is the number of the last intent whose result is in the
+    /// model. `at` is the time from before the worker asked the engine for its state.
+    pub fn publish(&mut self, model: &Model, handled: u64, at: Instant) {
+        if *self.model != *model {
+            self.model = Arc::new(model.clone());
+            self.news = true;
+        }
+        self.news |= self.handled != handled;
+        self.handled = handled;
+        let round = Round {
+            model: self.model.clone(),
+            handled,
+            at,
+        };
+        let Some(mut shown) = grab(&self.shared.round) else {
+            return;
+        };
+        let old = std::mem::replace(&mut *shown, round);
+        drop(shown);
+        // This can free a large model, so it comes after the lock.
+        drop(old);
+        if std::mem::take(&mut self.news) {
+            // Full means that the window will look anyway.
+            let _ = self.changed.try_send(());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Voice;
+
+    const STEP: Duration = Duration::from_millis(100);
+
+    fn call() -> Model {
+        Model {
+            voice: Some(Voice::default()),
+            ..Model::default()
+        }
+    }
+
+    fn muted() -> Model {
+        let voice = Voice {
+            silent: true,
+            muted: true,
+            ..Voice::default()
+        };
+        Model {
+            voice: Some(voice),
+            ..Model::default()
+        }
+    }
+
+    #[test]
+    fn a_worker_without_a_sign_of_life_is_noticed() {
+        let mut now = Instant::now();
+        let (mut front, mut back, _changes) = link(call(), now);
+        for _ in 0..20 {
+            now += STEP;
+            back.publish(&call(), 0, now);
+            assert!(front.is_known(now));
+        }
+        assert!(front.is_known(now + PATIENCE - Duration::from_millis(1)));
+        assert!(!front.is_known(now + PATIENCE));
+        // It was only slow.
+        back.publish(&call(), 0, now + PATIENCE);
+        assert!(front.is_known(now + PATIENCE));
+    }
+
+    #[test]
+    fn the_age_is_that_of_the_worker_and_not_that_of_the_look() {
+        let start = Instant::now();
+        let (mut front, mut back, _changes) = link(call(), start);
+        assert!(front.is_known(start));
+        back.publish(&muted(), 0, start + STEP);
+        // Then both stood still, and the window comes back first.
+        assert!(!front.is_known(start + PATIENCE * 10));
+        // An engine that took long to answer makes its answer old.
+        back.publish(&muted(), 0, start + PATIENCE * 9);
+        assert!(!front.is_known(start + PATIENCE * 10));
+    }
+
+    #[test]
+    fn nobody_waits_for_the_other_side_that_stopped_in_the_middle() {
+        let start = Instant::now();
+        let (mut front, mut back, mut changes) = link(call(), start);
+        let shared = front.shared.clone();
+        let round = shared.round.lock().unwrap();
+        let inbox = shared.inbox.lock().unwrap();
+        let (done, answer) = mpsc::channel();
+        std::thread::spawn(move || {
+            front.send(Intent::Mute(true), start);
+            let known = [front.is_known(start), front.is_known(start + PATIENCE)];
+            back.publish(&muted(), 0, start + PATIENCE);
+            let intent = back.wait(Duration::ZERO);
+            done.send((front, back, known, intent)).unwrap();
+        });
+        let limit = Duration::from_secs(10);
+        let (mut front, mut back, known, intent) = answer.recv_timeout(limit).unwrap();
+        assert_eq!(known, [true, false], "the age decides");
+        assert_eq!(intent, Ok(None));
+        assert!(front.is_behind());
+        assert!(changes.try_recv().is_err());
+
+        // It goes on, and nothing was lost.
+        drop((round, inbox));
+        front.is_known(start + PATIENCE);
+        assert!(!front.is_behind());
+        assert_eq!(*front.model(), call());
+        assert_eq!(back.wait(limit), Ok(Some((1, Intent::Mute(true)))));
+        back.publish(&muted(), 1, start + PATIENCE);
+        assert!(changes.try_recv().is_ok());
+        assert!(front.is_known(start + PATIENCE));
+        assert_eq!(*front.model(), muted());
+    }
+
+    #[test]
+    fn an_intent_that_nobody_handles_is_noticed_although_the_worker_lives() {
+        let start = Instant::now();
+        let (mut front, mut back, _changes) = link(call(), start);
+        front.send(Intent::Mute(true), start);
+        for step in 1..5 {
+            let now = start + STEP * step;
+            // To keep clicking does not start the time again.
+            front.send(Intent::Mute(true), now);
+            back.publish(&call(), 0, now);
+            assert!(front.is_known(now));
+            assert_eq!(front.asked_to_mute(), Some(true));
+        }
+        let now = start + PATIENCE;
+        back.publish(&call(), 0, now);
+        assert!(!front.is_known(now));
+        // The first one is handled, and the last one is only 100 ms old.
+        back.publish(&call(), 1, now);
+        assert!(front.is_known(now));
+        assert_eq!(front.asked_to_mute(), Some(true));
+        back.publish(&call(), 5, now);
+        assert!(front.is_known(now));
+        assert_eq!(front.asked_to_mute(), None);
+    }
+
+    #[test]
+    fn a_worker_that_is_gone_is_noticed() {
+        let start = Instant::now();
+        let (mut front, back, _changes) = link(call(), start);
+        assert!(front.is_known(start));
+        drop(back);
+        front.send(Intent::Mute(true), start);
+        assert!(!front.is_known(start + PATIENCE));
+    }
+
+    #[test]
+    fn the_last_wish_counts() {
+        let now = Instant::now();
+        let (mut front, _back, _changes) = link(call(), now);
+        front.send(Intent::Mute(true), now);
+        front.send(Intent::Deafen(true), now);
+        front.send(Intent::Mute(false), now);
+        assert_eq!(front.asked_to_mute(), Some(false));
+        assert_eq!(front.asked_to_deafen(), Some(true));
+    }
+
+    #[test]
+    fn a_worker_that_hangs_does_not_fill_the_memory() {
+        let now = Instant::now();
+        let (mut front, back, _changes) = link(call(), now);
+        for channel in 0..10_000 {
+            front.send(Intent::Mute(false), now);
+            front.send(Intent::Press, now);
+            front.send(Intent::Join(channel), now);
+            front.send(Intent::Release, now);
+            front.send(Intent::Mute(true), now);
+        }
+        assert_eq!((front.open.len(), front.unsent.len()), (3, 0));
+        let mut found = Vec::new();
+        while let Ok(Some((_, intent))) = back.wait(Duration::ZERO) {
+            found.push(intent);
+        }
+        // It never hears of the times that we wanted to be heard.
+        let last = [Intent::Join(9_999), Intent::Release, Intent::Mute(true)];
+        assert_eq!(found, last);
+    }
+
+    #[test]
+    fn the_window_wakes_up_for_changes_only() {
+        let now = Instant::now();
+        let (mut front, mut back, mut changes) = link(call(), now);
+        back.publish(&call(), 0, now);
+        assert!(changes.try_recv().is_err(), "nothing changed");
+        for _ in 0..1000 {
+            back.publish(&muted(), 0, now);
+            back.publish(&call(), 0, now);
+        }
+        back.publish(&muted(), 1, now);
+        let mut woken = 0;
+        while changes.try_recv().is_ok() {
+            woken += 1;
+        }
+        assert!((1..=2).contains(&woken), "{woken}");
+        front.is_known(now);
+        assert_eq!(*front.model(), muted());
+    }
+
+    #[test]
+    fn a_window_that_is_gone_means_silence_whatever_it_said_before() {
+        let now = Instant::now();
+        let limit = Duration::from_secs(60);
+        let (mut front, back, _changes) = link(call(), now);
+        front.send(Intent::Press, now);
+        let shared = front.shared.clone();
+        let inbox = shared.inbox.lock().unwrap();
+        // This one does not get into the inbox, and nobody is there to try again.
+        front.send(Intent::Release, now);
+        assert!(front.is_behind());
+        drop(front);
+        assert_eq!(
+            back.wait(limit),
+            Err(Closed),
+            "also while the inbox is busy"
+        );
+        drop(inbox);
+        // What is still in there does not open the microphone again.
+        assert_eq!(back.wait(limit), Err(Closed));
+    }
+
+    #[test]
+    fn a_worker_that_waits_hears_at_once_that_the_window_is_gone() {
+        let (front, back, _changes) = link(call(), Instant::now());
+        let (done, answer) = mpsc::channel();
+        std::thread::spawn(move || done.send(back.wait(Duration::from_secs(60))));
+        std::thread::sleep(Duration::from_millis(20));
+        drop(front);
+        let answer = answer.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(answer, Err(Closed));
+    }
+}

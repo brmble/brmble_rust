@@ -65,6 +65,27 @@ jobs:
           cargo check --locked --target aarch64-linux-android \
             -p brmble-proto -p brmble-engine -p brmble-device -p brmble-client
 
+  # Opens the real window of brmble-app, clicks in it and takes pictures of it.
+  window:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # The same commit as in crates/brmble-app/Cargo.toml.
+      - run: >
+          cargo install --locked --git https://github.com/maui1911/gpui-driver
+          --rev 73e48b25dbb0b1bc94d48a2310039e66b0ecd183 gpui-driver-cli
+      - run: cargo clippy -p brmble-app --all-targets --features driver --locked -- -D warnings
+      - run: cargo test -p brmble-app --features driver --test window --locked -- --nocapture --test-threads 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window
+          path: target/tmp/window/
+
   licences:
     runs-on: ubuntu-latest
     steps:

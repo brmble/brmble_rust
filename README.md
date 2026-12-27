@@ -11,6 +11,7 @@ The code is at an early stage: there is no user interface yet, but `cargo run --
 | [docs/research/01-existing-brmble.md](docs/research/01-existing-brmble.md) | How the current client and server work, and known audio defects |
 | [docs/research/02-audio-stack.md](docs/research/02-audio-stack.md) | How Mumble does audio, chosen crates, architecture |
 | [docs/research/03-automated-audio-testing.md](docs/research/03-automated-audio-testing.md) | How audio quality is measured without human listeners |
+| [docs/research/04-app.md](docs/research/04-app.md) | The first window: structure, screens, states and steps |
 | [harness/README.md](harness/README.md) | The test harness that measures audio quality |
 | [spikes/audio-research](spikes/audio-research/README.md) | Throwaway scripts behind the research numbers |
 
