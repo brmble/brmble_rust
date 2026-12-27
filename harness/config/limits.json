@@ -1,0 +1,1346 @@
+{
+ "not_final": [
+  "the owner has not frozen them",
+  "ranges.rig-tuned",
+  "ranges.rig-default",
+  "detectors.talker_peak_db"
+ ],
+ "run_validity": {
+  "comment": "Causes outside the client. Set before the first run.",
+  "start_below_cpu": 0.4,
+  "host_cpu_mean": 0.5,
+  "stall_ms": 20,
+  "max_invalid_share": 0.1
+ },
+ "reference_settings_sha256": {
+  "default": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+  "tuned-72k": "f9881f15ce04b4b799fbc51830ad1210a113f379f0dea79b3fefa9e8fd1fc7a1",
+  "tuned-ns-on": "e2a3b4edb223fd6aff5aca3d75e3fe99dea00bc46e194daa207bf0706672b8da",
+  "tuned": "227c7552719011c174653e7b78992b459425507e6a2a6c6d0e298f7927e54694"
+ },
+ "detectors": {
+  "jump_cost": 6.0,
+  "jump_ms": 4.0,
+  "stall_ms": 15.0,
+  "gap_db": 30.0,
+  "gap_active_db": 30.0,
+  "residual_floor_dbfs": -75.0,
+  "stopband_floor_dbfs": -95.0,
+  "residual_db": 19,
+  "stopband_db": 25,
+  "match_low": 0.82,
+  "match_mid": 0.44,
+  "onset_lost_ms": 11.0,
+  "talker_peak_db": 7.5,
+  "talker_spread_ms": 10.1
+ },
+ "ranges": {
+  "codec-40k-10ms": {
+   "runs": 151,
+   "events_may_be_real": false,
+   "delay_max_ms": 8.5,
+   "drift_ppm": 23.2,
+   "stopband_max_db": -73.8,
+   "treble_min_db": -2.2,
+   "clips_per_minute": 2.0,
+   "gain_min_db": -1.6,
+   "gain_max_db": 0.9,
+   "noise_max_dbfs": -64.8
+  },
+  "codec-72k-10ms": {
+   "runs": 151,
+   "events_may_be_real": false,
+   "delay_max_ms": 4.5,
+   "drift_ppm": 20.3,
+   "stopband_max_db": -76.8,
+   "treble_min_db": -2.2,
+   "clips_per_minute": 2.0,
+   "gain_min_db": -1.2,
+   "gain_max_db": 1.0,
+   "noise_max_dbfs": -64.6
+  },
+  "codec-40k-20ms": {
+   "runs": 151,
+   "events_may_be_real": false,
+   "delay_max_ms": 8.5,
+   "drift_ppm": 23.4,
+   "stopband_max_db": -74.0,
+   "treble_min_db": -2.3,
+   "clips_per_minute": 2.0,
+   "gain_min_db": -1.6,
+   "gain_max_db": 1.0,
+   "noise_max_dbfs": -64.8
+  },
+  "rig-default": {
+   "runs": 60,
+   "events_may_be_real": true,
+   "delay_max_ms": 131.4,
+   "drift_ppm": 23.0,
+   "stopband_max_db": -73.5,
+   "treble_min_db": -6.2,
+   "clips_per_minute": 9.4,
+   "gain_min_db": 0.9,
+   "gain_max_db": 8.4,
+   "noise_max_dbfs": -67.6
+  },
+  "rig-tuned": {
+   "runs": 60,
+   "events_may_be_real": true,
+   "delay_max_ms": 71.4,
+   "drift_ppm": 26.6,
+   "stopband_max_db": -76.1,
+   "treble_min_db": -5.1,
+   "clips_per_minute": 2.0,
+   "gain_min_db": 1.3,
+   "gain_max_db": 8.4,
+   "noise_max_dbfs": -65.2
+  }
+ },
+ "calibration": {
+  "date": "2026-12-27",
+  "speakers": "calibration split of corpus/vctk-subset.json",
+  "offline_hours": 3.12,
+  "worst_scores": {
+   "gap_db": 25.74,
+   "residual_db": 13.51,
+   "stopband_db": 19.33,
+   "onset_lost_ms": 1.0,
+   "jumps": 0.0,
+   "chirp_error_ms": 2.14,
+   "match_low": 0.56,
+   "match_mid": 0.06
+  },
+  "talker_peak_db": {
+   "lowest_present": 9.8504,
+   "highest_absent": 5.1255
+  },
+  "talker_spread_ms_max": 0.0625,
+  "recordings": {
+   "default": 30,
+   "tuned": 30
+  }
+ },
+ "false_alarms": {
+  "detectors_sha256": "49e3d3f8ba9a01e8420c0b003ea1f883862386a29cfe749c8295b18e810839fd",
+  "codecs": {
+   "codec-40k-10ms": {
+    "hours": 10.4,
+    "speakers": 28,
+    "kinds": {
+     "gap": {
+      "count": 3,
+      "per_hour": 0.288,
+      "speakers_with_one": 2,
+      "dispersion": 1.8,
+      "upper_95_per_hour": 1.002,
+      "allowed_in_one_hour": 4
+     },
+     "discontinuity": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "delay_jump": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "mismatch": {
+      "count": 50,
+      "per_hour": 4.807,
+      "speakers_with_one": 19,
+      "dispersion": 1.95,
+      "upper_95_per_hour": 6.684,
+      "allowed_in_one_hour": 13
+     },
+     "delay_stays": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "onset_lost": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "clip": {
+      "count": 2,
+      "per_hour": 0.192,
+      "speakers_with_one": 2,
+      "dispersion": 1.08,
+      "upper_95_per_hour": 0.632,
+      "allowed_in_one_hour": 3
+     }
+    },
+    "events": [
+     {
+      "kind": "mismatch",
+      "at_s": 30.619,
+      "ms": 1,
+      "match": {
+       "low": 0.8019,
+       "mid": 0.8704
+      },
+      "piece": 3
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 14.005,
+      "ms": 1,
+      "match": {
+       "low": 1.0,
+       "mid": 0.3965
+      },
+      "piece": 8
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.84,
+      "ms": 10,
+      "match": {
+       "low": 0.7693,
+       "mid": 0.8688
+      },
+      "piece": 12
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.759,
+      "ms": 1,
+      "match": {
+       "low": 1.0,
+       "mid": 0.4366
+      },
+      "piece": 21
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 16.993,
+      "ms": 1,
+      "match": {
+       "low": 0.9867,
+       "mid": 0.3959
+      },
+      "piece": 48
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.64,
+      "ms": 38,
+      "match": {
+       "low": 1.0,
+       "mid": 0.305
+      },
+      "piece": 77
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 61.918,
+      "ms": 2,
+      "match": {
+       "low": 0.9738,
+       "mid": -0.0611
+      },
+      "looks_like": "swapped packets",
+      "piece": 90
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.709,
+      "ms": 1,
+      "match": {
+       "low": 1.0,
+       "mid": 0.4326
+      },
+      "piece": 98
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.787,
+      "ms": 1,
+      "match": {
+       "low": 0.9373,
+       "mid": 0.2969
+      },
+      "piece": 102
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 47.3,
+      "ms": 1,
+      "match": {
+       "low": 0.9819,
+       "mid": 0.1879
+      },
+      "looks_like": "swapped packets",
+      "piece": 117
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 2.13,
+      "ms": 3,
+      "match": {
+       "low": 0.9918,
+       "mid": 0.4268
+      },
+      "piece": 140
+     },
+     {
+      "kind": "gap",
+      "at_s": 57.034,
+      "ms": 7,
+      "depth_db": 38.658,
+      "piece": 149
+     },
+     {
+      "kind": "clip",
+      "at_s": 44.4132,
+      "samples": 8
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 5.605,
+      "ms": 1,
+      "match": {
+       "low": 1.0,
+       "mid": 0.4254
+      },
+      "looks_like": "swapped packets",
+      "piece": 184
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.882,
+      "ms": 1,
+      "match": {
+       "low": 0.7594,
+       "mid": 1.0
+      },
+      "piece": 197
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 57.407,
+      "ms": 1,
+      "match": {
+       "low": 1.0,
+       "mid": 0.3226
+      },
+      "piece": 222
+     },
+     {
+      "kind": "gap",
+      "at_s": 12.485,
+      "ms": 6,
+      "depth_db": 44.0566,
+      "piece": 238
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.463,
+      "ms": 4,
+      "match": {
+       "low": 0.9949,
+       "mid": 0.4191
+      },
+      "piece": 240
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.544,
+      "ms": 1,
+      "match": {
+       "low": 0.9653,
+       "mid": 0.4181
+      },
+      "piece": 244
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.183,
+      "ms": 3,
+      "match": {
+       "low": 0.9788,
+       "mid": 0.3021
+      },
+      "piece": 296
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.535,
+      "ms": 4,
+      "match": {
+       "low": 0.9935,
+       "mid": 0.3842
+      },
+      "piece": 309
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.585,
+      "ms": 4,
+      "match": {
+       "low": 0.9907,
+       "mid": 0.4266
+      },
+      "piece": 309
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.645,
+      "ms": 1,
+      "match": {
+       "low": 0.9824,
+       "mid": 0.4254
+      },
+      "piece": 309
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.874,
+      "ms": 44,
+      "match": {
+       "low": 0.9944,
+       "mid": 0.4107
+      },
+      "looks_like": "swapped packets",
+      "piece": 327
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 2.026,
+      "ms": 1,
+      "match": {
+       "low": 0.9861,
+       "mid": 0.4182
+      },
+      "piece": 338
+     },
+     {
+      "kind": "gap",
+      "at_s": 0.541,
+      "ms": 6,
+      "depth_db": 42.6694,
+      "piece": 345
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.46,
+      "ms": 1,
+      "match": {
+       "low": 0.9593,
+       "mid": 0.4361
+      },
+      "piece": 351
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 2.006,
+      "ms": 6,
+      "match": {
+       "low": 0.9682,
+       "mid": 0.2957
+      },
+      "piece": 353
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.639,
+      "ms": 10,
+      "match": {
+       "low": 0.9825,
+       "mid": 0.4026
+      },
+      "piece": 354
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.927,
+      "ms": 4,
+      "match": {
+       "low": 0.929,
+       "mid": 0.1599
+      },
+      "piece": 360
+     },
+     {
+      "kind": "clip",
+      "at_s": 46.003,
+      "samples": 7
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.852,
+      "ms": 1,
+      "match": {
+       "low": 1.0,
+       "mid": 0.4298
+      },
+      "piece": 395
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 10.78,
+      "ms": 1,
+      "match": {
+       "low": 1.0,
+       "mid": -0.1
+      },
+      "looks_like": "swapped packets",
+      "piece": 395
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.75,
+      "ms": 32,
+      "match": {
+       "low": 0.9719,
+       "mid": 0.3816
+      },
+      "piece": 397
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.827,
+      "ms": 5,
+      "match": {
+       "low": 1.0,
+       "mid": 0.414
+      },
+      "piece": 397
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.492,
+      "ms": 11,
+      "match": {
+       "low": 0.9892,
+       "mid": 0.4241
+      },
+      "piece": 425
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 43.943,
+      "ms": 1,
+      "match": {
+       "low": 0.9884,
+       "mid": 0.2747
+      },
+      "piece": 451
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.553,
+      "ms": 2,
+      "match": {
+       "low": 0.6985,
+       "mid": 0.7337
+      },
+      "piece": 469
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 53.772,
+      "ms": 1,
+      "match": {
+       "low": 0.9926,
+       "mid": 0.4051
+      },
+      "piece": 494
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 42.922,
+      "ms": 1,
+      "match": {
+       "low": 1.0,
+       "mid": 0.3075
+      },
+      "looks_like": "swapped packets",
+      "piece": 495
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.348,
+      "ms": 1,
+      "match": {
+       "low": 0.9825,
+       "mid": 0.4394
+      },
+      "piece": 517
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.387,
+      "ms": 57,
+      "match": {
+       "low": 1.0,
+       "mid": 0.3444
+      },
+      "piece": 517
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.694,
+      "ms": 2,
+      "match": {
+       "low": 0.9261,
+       "mid": 0.2484
+      },
+      "piece": 535
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.725,
+      "ms": 4,
+      "match": {
+       "low": 1.0,
+       "mid": 0.1952
+      },
+      "piece": 535
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 2.063,
+      "ms": 29,
+      "match": {
+       "low": 0.9893,
+       "mid": 0.3707
+      },
+      "piece": 539
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.187,
+      "ms": 28,
+      "match": {
+       "low": 1.0,
+       "mid": 0.3399
+      },
+      "piece": 543
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.503,
+      "ms": 55,
+      "match": {
+       "low": 0.9618,
+       "mid": 0.3295
+      },
+      "piece": 543
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.769,
+      "ms": 19,
+      "match": {
+       "low": 1.0,
+       "mid": 0.3837
+      },
+      "piece": 549
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.443,
+      "ms": 23,
+      "match": {
+       "low": 1.0,
+       "mid": 0.3303
+      },
+      "piece": 564
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.778,
+      "ms": 1,
+      "match": {
+       "low": 0.9945,
+       "mid": 0.4396
+      },
+      "piece": 564
+     }
+    ]
+   },
+   "codec-72k-10ms": {
+    "hours": 10.4,
+    "speakers": 28,
+    "kinds": {
+     "gap": {
+      "count": 4,
+      "per_hour": 0.385,
+      "speakers_with_one": 2,
+      "dispersion": 2.72,
+      "upper_95_per_hour": 1.435,
+      "allowed_in_one_hour": 5
+     },
+     "discontinuity": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "delay_jump": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "mismatch": {
+      "count": 3,
+      "per_hour": 0.288,
+      "speakers_with_one": 1,
+      "dispersion": 2.47,
+      "upper_95_per_hour": 1.208,
+      "allowed_in_one_hour": 4
+     },
+     "delay_stays": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "onset_lost": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "clip": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     }
+    },
+    "events": [
+     {
+      "kind": "mismatch",
+      "at_s": 1.76,
+      "ms": 7,
+      "match": {
+       "low": 0.5967,
+       "mid": 0.976
+      },
+      "piece": 80
+     },
+     {
+      "kind": "gap",
+      "at_s": 57.03,
+      "ms": 7,
+      "depth_db": 58.1671,
+      "piece": 149
+     },
+     {
+      "kind": "gap",
+      "at_s": 12.481,
+      "ms": 6,
+      "depth_db": 47.4199,
+      "piece": 238
+     },
+     {
+      "kind": "gap",
+      "at_s": 29.607,
+      "ms": 6,
+      "depth_db": 37.9521,
+      "piece": 286
+     },
+     {
+      "kind": "gap",
+      "at_s": 0.537,
+      "ms": 6,
+      "depth_db": 57.3979,
+      "piece": 345
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 7.79,
+      "ms": 6,
+      "match": {
+       "low": 0.8064,
+       "mid": 0.9799
+      },
+      "piece": 407
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 60.602,
+      "ms": 1,
+      "match": {
+       "low": 0.7881,
+       "mid": 0.9721
+      },
+      "piece": 576
+     }
+    ]
+   },
+   "codec-40k-20ms": {
+    "hours": 10.4,
+    "speakers": 28,
+    "kinds": {
+     "gap": {
+      "count": 3,
+      "per_hour": 0.288,
+      "speakers_with_one": 2,
+      "dispersion": 1.8,
+      "upper_95_per_hour": 1.002,
+      "allowed_in_one_hour": 4
+     },
+     "discontinuity": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "delay_jump": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "mismatch": {
+      "count": 54,
+      "per_hour": 5.191,
+      "speakers_with_one": 21,
+      "dispersion": 1.65,
+      "upper_95_per_hour": 6.951,
+      "allowed_in_one_hour": 14
+     },
+     "delay_stays": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "onset_lost": {
+      "count": 0,
+      "per_hour": 0.0,
+      "speakers_with_one": 0,
+      "dispersion": 1.0,
+      "upper_95_per_hour": 0.288,
+      "allowed_in_one_hour": 2
+     },
+     "clip": {
+      "count": 3,
+      "per_hour": 0.288,
+      "speakers_with_one": 3,
+      "dispersion": 1.01,
+      "upper_95_per_hour": 0.747,
+      "allowed_in_one_hour": 3
+     }
+    },
+    "events": [
+     {
+      "kind": "mismatch",
+      "at_s": 1.768,
+      "ms": 1,
+      "match": {
+       "low": 1.0,
+       "mid": 0.4365
+      },
+      "piece": 21
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.639,
+      "ms": 4,
+      "match": {
+       "low": 1.0,
+       "mid": 0.28
+      },
+      "piece": 28
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.724,
+      "ms": 9,
+      "match": {
+       "low": 1.0,
+       "mid": 0.3578
+      },
+      "piece": 28
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.422,
+      "ms": 1,
+      "match": {
+       "low": 1.0,
+       "mid": 0.4376
+      },
+      "piece": 61
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.457,
+      "ms": 1,
+      "match": {
+       "low": 0.9828,
+       "mid": 0.4312
+      },
+      "piece": 77
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.636,
+      "ms": 50,
+      "match": {
+       "low": 1.0,
+       "mid": 0.3241
+      },
+      "piece": 77
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.587,
+      "ms": 3,
+      "match": {
+       "low": 0.9906,
+       "mid": 0.4035
+      },
+      "looks_like": "swapped packets",
+      "piece": 80
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.766,
+      "ms": 4,
+      "match": {
+       "low": 0.8033,
+       "mid": 0.6633
+      },
+      "piece": 80
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.871,
+      "ms": 5,
+      "match": {
+       "low": 0.9796,
+       "mid": 0.2857
+      },
+      "piece": 81
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.62,
+      "ms": 2,
+      "match": {
+       "low": 0.6841,
+       "mid": 1.0
+      },
+      "piece": 108
+     },
+     {
+      "kind": "gap",
+      "at_s": 57.034,
+      "ms": 7,
+      "depth_db": 37.3212,
+      "piece": 149
+     },
+     {
+      "kind": "clip",
+      "at_s": 48.3571,
+      "samples": 6
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.69,
+      "ms": 52,
+      "match": {
+       "low": 0.9801,
+       "mid": 0.3443
+      },
+      "looks_like": "swapped packets",
+      "piece": 155
+     },
+     {
+      "kind": "clip",
+      "at_s": 2.6391,
+      "samples": 8
+     },
+     {
+      "kind": "clip",
+      "at_s": 17.6761,
+      "samples": 8
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 12.384,
+      "ms": 1,
+      "match": {
+       "low": 0.9752,
+       "mid": 0.426
+      },
+      "piece": 198
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 36.464,
+      "ms": 1,
+      "match": {
+       "low": 0.986,
+       "mid": -0.0385
+      },
+      "looks_like": "swapped packets",
+      "piece": 223
+     },
+     {
+      "kind": "gap",
+      "at_s": 12.485,
+      "ms": 6,
+      "depth_db": 34.7251,
+      "piece": 238
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.455,
+      "ms": 14,
+      "match": {
+       "low": 0.8903,
+       "mid": 0.3311
+      },
+      "piece": 240
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 45.28,
+      "ms": 1,
+      "match": {
+       "low": 0.974,
+       "mid": 0.2074
+      },
+      "piece": 252
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.703,
+      "ms": 1,
+      "match": {
+       "low": 0.8153,
+       "mid": 0.9144
+      },
+      "piece": 292
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.928,
+      "ms": 11,
+      "match": {
+       "low": 0.7327,
+       "mid": 1.0
+      },
+      "piece": 299
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.322,
+      "ms": 3,
+      "match": {
+       "low": 0.6581,
+       "mid": 1.0
+      },
+      "piece": 309
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.584,
+      "ms": 5,
+      "match": {
+       "low": 0.9747,
+       "mid": 0.3642
+      },
+      "piece": 309
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.541,
+      "ms": 2,
+      "match": {
+       "low": 0.978,
+       "mid": 0.378
+      },
+      "piece": 326
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.804,
+      "ms": 1,
+      "match": {
+       "low": 0.9876,
+       "mid": 0.4384
+      },
+      "piece": 327
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.873,
+      "ms": 25,
+      "match": {
+       "low": 0.9877,
+       "mid": 0.3752
+      },
+      "looks_like": "swapped packets",
+      "piece": 327
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 24.588,
+      "ms": 1,
+      "match": {
+       "low": 0.987,
+       "mid": 0.4341
+      },
+      "piece": 340
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.539,
+      "ms": 3,
+      "match": {
+       "low": 0.9608,
+       "mid": 0.4035
+      },
+      "looks_like": "swapped packets",
+      "piece": 341
+     },
+     {
+      "kind": "gap",
+      "at_s": 0.541,
+      "ms": 6,
+      "depth_db": 46.5387,
+      "piece": 345
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.458,
+      "ms": 3,
+      "match": {
+       "low": 0.9352,
+       "mid": 0.2493
+      },
+      "piece": 351
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.994,
+      "ms": 13,
+      "match": {
+       "low": 0.9082,
+       "mid": 0.3987
+      },
+      "piece": 353
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.537,
+      "ms": 1,
+      "match": {
+       "low": 0.7883,
+       "mid": 0.726
+      },
+      "piece": 369
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 13.844,
+      "ms": 1,
+      "match": {
+       "low": 0.9854,
+       "mid": 0.1467
+      },
+      "piece": 393
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.747,
+      "ms": 64,
+      "match": {
+       "low": 0.962,
+       "mid": 0.3225
+      },
+      "piece": 397
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.85,
+      "ms": 2,
+      "match": {
+       "low": 0.9933,
+       "mid": 0.416
+      },
+      "piece": 397
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.74,
+      "ms": 2,
+      "match": {
+       "low": 0.9546,
+       "mid": 0.4203
+      },
+      "piece": 406
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.506,
+      "ms": 2,
+      "match": {
+       "low": 0.9907,
+       "mid": 0.4174
+      },
+      "piece": 425
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.879,
+      "ms": 3,
+      "match": {
+       "low": 0.6091,
+       "mid": 1.0
+      },
+      "piece": 432
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 2.008,
+      "ms": 4,
+      "match": {
+       "low": 0.9181,
+       "mid": 0.3643
+      },
+      "piece": 436
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.782,
+      "ms": 19,
+      "match": {
+       "low": 1.0,
+       "mid": 0.4041
+      },
+      "piece": 442
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.786,
+      "ms": 3,
+      "match": {
+       "low": 1.0,
+       "mid": 0.4346
+      },
+      "piece": 461
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.458,
+      "ms": 1,
+      "match": {
+       "low": 1.0,
+       "mid": 0.2395
+      },
+      "piece": 464
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.347,
+      "ms": 13,
+      "match": {
+       "low": 0.9885,
+       "mid": 0.4174
+      },
+      "piece": 469
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.536,
+      "ms": 4,
+      "match": {
+       "low": 0.7866,
+       "mid": 0.6089
+      },
+      "piece": 470
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.318,
+      "ms": 3,
+      "match": {
+       "low": 0.9181,
+       "mid": 0.377
+      },
+      "piece": 483
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.894,
+      "ms": 3,
+      "match": {
+       "low": 0.9445,
+       "mid": 0.3993
+      },
+      "piece": 502
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.538,
+      "ms": 2,
+      "match": {
+       "low": 0.7749,
+       "mid": 0.522
+      },
+      "piece": 507
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.695,
+      "ms": 2,
+      "match": {
+       "low": 0.9477,
+       "mid": 0.1533
+      },
+      "piece": 535
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 1.205,
+      "ms": 18,
+      "match": {
+       "low": 1.0,
+       "mid": 0.3856
+      },
+      "piece": 543
+     }
+    ]
+   }
+  }
+ }
+}

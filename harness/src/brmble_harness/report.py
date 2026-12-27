@@ -1,0 +1,161 @@
+"""Write report.json for programs and a short report.md for people."""
+
+import json
+from pathlib import Path
+
+
+def rounded(v):
+    """For people. Every rule has been applied by now: nothing may be rounded before it is compared."""
+    if isinstance(v, dict):
+        return {k: rounded(x) for k, x in v.items()}
+    if isinstance(v, list | tuple):
+        return [rounded(x) for x in v]
+    v = v.item() if hasattr(v, "item") else v
+    return round(v, 4) if isinstance(v, float) else v
+
+
+def write(out, result, text):
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "report.json").write_text(json.dumps(rounded(result), indent=1, default=str), encoding="utf-8", newline="\n")
+    (out / "report.md").write_text(text, encoding="utf-8", newline="\n")
+    return out
+
+
+def _table(head, rows):
+    lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    return "\n".join(lines + ["| " + " | ".join(str(c) for c in r) + " |" for r in rows])
+
+
+def _rate(t):
+    if not t or not t["trials"]:
+        return "-"
+    return f"{t['found']}/{t['trials']}" + (f" ({t['each'][0]}/{t['each'][1]} events)" if t["each"][1] else "")
+
+
+ROLES = ("must be found", "must stay quiet", "reported only")
+
+
+def fault_table(rows, failed=(), unproven=()):
+    """One column per profile. A result that fails its gate is bold, one that proves nothing is in italics."""
+    from .trials import CONTROLS, INFORMATION
+
+    profiles, by = list(dict.fromkeys(t["profile"] for t in rows)), {}
+    for t in rows:
+        by.setdefault(t["fault"], {})[t["profile"]] = t
+    out = []
+    for name, w in by.items():
+        role = ROLES[1] if name in CONTROLS else ROLES[2] if name in INFORMATION else ROLES[0]
+        mark = {}
+        for p in profiles:
+            ids = {f"found.{p}.{name}", f"quiet.{p}.{name}"}
+            mark[p] = "**" if ids & set(failed) else "_" if ids & set(unproven) else ""
+        out.append((name, role, *(mark[p] + _rate(w.get(p)) + mark[p] for p in profiles)))
+    return _table(("Fault", "Role", *profiles), sorted(out, key=lambda r: ROLES.index(r[1])))
+
+
+def selftest_md(r):
+    failed, few = ([g for g in r["gates"] if g["state"] == s] for s in ("failed", "unproven"))
+    parts = [
+        f"# Self-test: {r['status']}",
+        f"{len(r['gates']) - len(failed) - len(few)} of {len(r['gates'])} gates passed, {len(failed)} failed, and for "
+        f"{len(few)} there were not enough speakers to prove what was found. It took {r['seconds']:.0f} s. "
+        f"Mode: {r['mode']}. Speech: {r['speakers']} speakers of the {r['split']} split. "
+        f"Recordings: {len(r['recordings'])}.",
+    ]
+    if failed:
+        rows = [(g["id"], g["value"], g["limit"], f"`{g['repro'][0]}`" if g["repro"] else "") for g in failed]
+        parts += ["## Failed gates", _table(("Gate", "Value", "Limit", "Repeat one case"), rows)]
+    parts += [
+        "## Faults found, per profile",
+        fault_table(r["faults"], {g["id"] for g in failed}, {g["id"] for g in few}),
+        "Bold failed. In italics: at least 95% was right, but so few speakers cannot prove it.",
+        "A profile passes a row when at least 95% right is proven with 95% confidence, counted per speaker: with 64 "
+        "speakers that allows two misses in 128 trials. Mixes of talkers share speakers, so for them only the share "
+        "is judged.",
+    ]
+    ladder = r["clipping_ladder"]
+    if ladder["found_of"]:
+        head = [f"{low}-{high}" if high else f"{low} or more" for low, high in ladder["samples"]]
+        rows = [(p, *(f"{a}/{n}" if n else "-" for a, n in v)) for p, v in ladder["found_of"].items()]
+        parts += ["## Weakest clipping that is found, by samples cut in one word", _table(("Profile", *head), rows)]
+    parts += ["## Not covered yet", "\n".join(f"- {k}: {v}." for k, v in r["not_covered"].items())]
+    if r["clean"]:
+        kinds = list(next(iter(r["clean"].values()))["counts"])
+        rows = [(p, round(x["hours"], 2), *(x["counts"][k] for k in kinds)) for p, x in r["clean"].items()]
+        parts += ["## Events in audio without a fault", _table(("Profile", "Hours", *kinds), rows)]
+        parts += ["Those of a codec are false alarms. Those in recordings of Mumble may be real."]
+    if r["perceptual"]:
+        faults = list(next(iter(r["perceptual"].values())))
+        rows = [(p, *(f"{v[f]['visqol']} / {v[f]['plcmos']}" for f in faults)) for p, v in r["perceptual"].items()]
+        parts += ["## ViSQOL / PLCMOS, mean per fault", _table(("Profile", *faults), rows)]
+        parts += ["The scores for clipping are information: only the detector decides about it."]
+    return "\n\n".join(parts) + "\n"
+
+
+def false_alarm_table(heard):
+    rows = [
+        (c, k, v["count"], v["per_hour"], v["speakers_with_one"], v["upper_95_per_hour"], v["allowed_in_one_hour"])
+        for c, x in heard.items()
+        for k, v in x["kinds"].items()
+    ]
+    head = "Codec|Detector|Count|Per hour|Speakers with one|Upper 95% limit|Allowance per hour".split("|")
+    return _table(head, rows)
+
+
+def baseline_md(r):
+    parts = [
+        "# Mumble against Mumble",
+        "Measured in the container rig with client and server 1.5.939. Delay is indicative; Windows decides.",
+        *(
+            "Session {0}: {invalid} of {runs} runs were invalid because of the machine ({share:.0%}, a session with a "
+            "verdict may have {allowed:.0%}).".format(name, **s)
+            for name, s in r["sessions"].items()
+        ),
+    ]
+    rows = []
+    for v, x in r["variants"].items():
+        d, c = x["delay_of_run_medians"], x["counts"]
+        rows.append((
+            v, x["runs"], f"{d['mean']:.1f} (sd {d['sd']}, {d['min']:.1f}-{d['max']:.1f})" if d else "not available",
+            f"{x['delay_p95_worst_run']:.1f}" if d else "not available",
+            f"{x['visqol']['mean']:.2f}", f"{x['plcmos']['mean']:.2f}", c["gap"], c["discontinuity"], c["delay_jump"],
+            c["mismatch"], x["events_per_minute"],
+        ))  # fmt: skip
+    head = "Variant|Runs|Run median delay ms|Worst p95|ViSQOL|PLCMOS|Gaps|Discont.|Jumps|Mismatch|Events/min".split("|")
+    parts.append(_table(head, rows))
+    for v, x in r["variants"].items():
+        if d := x["delay_median_per_run"]:
+            parts.append(f"**{v}**, medians per run: {', '.join(f'{m:.1f}' for m in d)} ms.")
+        if silent := x["without_output"]:
+            parts.append(
+                f"**{v}: no output at all in {len(silent)} of {x['runs']} runs**: {', '.join(silent)}. "
+                "They have no delay, and the lowest scores."
+            )
+    rows = []
+    for v, x in r["variants"].items():
+        for m, y in x["against_itself"].items():
+            both = "" if "not_worse" not in y else "yes" if y["not_worse"] and y["not_worse_reversed"] else "no"
+            rows.append(
+                (
+                    v,
+                    m,
+                    y["n"],
+                    ", ".join(f"{n} {k}{'s' * (n != 1)}" for k, n in y["levels"].items()),
+                    y["mean"],
+                    f"{y['low']} to {y['high']}",
+                    y["sd"],
+                    both,
+                    y.get("pairs_needed", ""),
+                )
+            )
+    head = "Variant|Measure|Pairs|Drawn by|Mean difference|95% interval|sd|Within 0.10 both ways|Pairs needed".split(
+        "|"
+    )
+    parts += [
+        "## Same speech, two runs",
+        _table(head, rows),
+        "`Pairs needed` is the sample size for the A-against-A gate of docs/research/03, section 8.2, item 3, with "
+        "the spread measured here. That gate belongs to milestone 1; this table only shows the spread.",
+    ]
+    return "\n\n".join(parts) + "\n"

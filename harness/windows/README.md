@@ -302,7 +302,7 @@ Always do `calibrate` and a short `run --runs 1` first.
 
 ### The settings of the clients
 
-The reference files in `spikes/audio-research/rig/settings/` are used unchanged; Windows uses the same names. The
+The reference files in `harness/rig/settings/` are used unchanged; Windows uses the same names. The
 base in `mumble.py` adds what an unattended run needs. Two points matter when comparing with other numbers:
 
 - Echo cancellation is off, as in the Linux rig. Mumble's own default on Windows is on.

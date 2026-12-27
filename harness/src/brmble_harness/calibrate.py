@@ -1,0 +1,304 @@
+"""Set the detector limits, and count false alarms. Two steps on two separate groups of speakers.
+
+calibrate      "calibration" speakers only. A limit is the worst score that good audio reached, plus a
+               margin that is fixed in this file. Rig ranges come from calibration recordings.
+false_alarms   "false_alarms" speakers only, with the limits already fixed.
+
+Good by construction means: the test material through libopus without loss, with Mumble's encoder settings.
+"""
+
+import ast
+import hashlib
+import itertools
+import json
+import math
+import time
+from pathlib import Path
+
+import numpy as np
+
+from . import analysis, corpus, delay, detect, material, opus, signals, stats, trials
+from .pool import run_all
+from .rig import RigError
+
+# Fixed by the specification or chosen before any evaluation. Not derived from data.
+FIXED = {
+    # A change of delay must explain the audio better for about 0.1 s. A lost first syllable can look like one for
+    # as long as it lasts.
+    "jump_cost": 6.0,
+    "jump_ms": 4.0,  # Mumble moves in steps of 10 ms
+    "stall_ms": 15.0,
+    "gap_db": 30.0,  # docs/research/03, section 2
+    "gap_active_db": 30.0,
+    "residual_floor_dbfs": -75.0,
+    "stopband_floor_dbfs": -95.0,
+}
+MARGIN = {
+    "residual_db": 5.0,
+    "stopband_db": 5.0,
+    "onset_lost_ms": 10.0,
+    "delay_offline_ms": 2.0,
+    # Tuned Mumble settles in one of two states 10 ms apart (docs/research/03, section 3.3). The limit is the
+    # lower state plus that step plus half a step, so both states are normal and 20 ms more is not.
+    "delay_rig_ms": 15.0,
+    "drift_ppm": 20.0,
+    "stopband_level_db": 6.0,
+    "treble_db": 2.0,
+    "clips_per_minute": 2.0,
+    "gain_db": 1.0,
+    "noise_db": 6.0,
+    "talker_spread_ms": 10.0,
+}
+# The waveform match has rare low outliers on good audio, so it gets a budget instead of a margin.
+MISMATCH_PER_HOUR = 1.0
+NOISE_IRRELEVANT_DBFS = -80.0  # a floor below this is never an alarm
+
+
+def scores(ref, deg):
+    """The most suspicious score of every detector on one piece of audio, outside the chirps."""
+    a = detect.prepare(ref, deg, FIXED["jump_cost"])
+    skip = np.zeros(len(deg) // detect.MS + 1, bool)
+    for s, e in a.ignore:
+        skip[max(0, int(s * 1000)) : int(e * 1000) + 1] = True
+
+    def worst(x, pick):
+        return float(pick(x[~skip[: len(x)]]))
+
+    deficit, active = detect.gap_scores(a, FIXED["gap_active_db"])
+    clicks = detect.click_scores(a)
+    match = detect.match_scores(a)
+    lv = detect.levels(a)
+    return {
+        "gap_db": worst(np.where(active, deficit, -200), np.max),
+        **{f"{k}_db": worst(v[0], np.max) for k, v in clicks.items()},
+        **{f"match_{k}": worst(v, np.min) for k, v in match.items()},
+        "onset_lost_ms": max([o["lost_ms"] for o in detect.onsets(a)], default=0),
+        "jumps": len(a.jumps),
+        "chirp_error_ms": max(_chirp_errors(a), default=0.0),
+        "seconds": a.seconds,
+        **run_values(a, lv),
+    }
+
+
+def _chirp_errors(a):
+    """How far each chirp is from the delay of the speech around it."""
+    for t, d in a.chirps:
+        near = [x for s, x, c in a.sliding if abs(s - t) < 3 and c > 0.5]
+        if d is not None and near:
+            yield abs(d - float(np.median(near)))
+
+
+def run_values(a, lv):
+    ppm, _ = delay.drift_ppm(a.ref16, a.deg16, a.segs)
+    path = analysis._path_delays(a.segs)
+    return {
+        "delay_ms": float(np.median(path)) if len(path) else None,
+        "drift_ppm": ppm,
+        "stopband_level_db": lv["bands"]["20400-24000"]["output_db"],
+        "treble_db": lv["bands"]["9000-12000"]["change_db"],
+        "gain_db": lv["gain_db"],
+        "noise_dbfs": lv["noise_floor_dbfs"],
+        "clips_per_minute": len(detect.clipping(a)) / (a.seconds / 60),
+    }
+
+
+def _offline(seed, codec, seconds):
+    rate, frame = trials.OFFLINE[codec]
+    m = material.build("calibration", seconds, seed)
+    return scores(m.audio, opus.roundtrip(m.audio, rate, frame))
+
+
+def _piece(speaker, piece, codec):
+    case = trials.offline_case("calibration", speaker, piece, codec)
+    return scores(case.ref, case.deg)
+
+
+def speaker_pieces(split):
+    """[(speaker, piece)]: every piece that the speakers of a split have, as long as those of the self-test."""
+    out = []
+    for s in corpus.speakers(split):
+        for n in itertools.count():
+            try:
+                material.speaker_piece(split, s, n)
+            except corpus.CorpusError:
+                break
+            out.append((s, n))
+    return out
+
+
+def _recording(folder, run, part):
+    case = trials.rig_case(folder, run, part)
+    return scores(case.ref, case.deg)
+
+
+def _talkers(number, codec):
+    who = corpus.speakers("calibration")
+    # Another piece on every round, so no mix is made twice.
+    mixed = [
+        trials.offline_case("calibration", who[(number + i) % len(who)], number // len(who), codec) for i in range(4)
+    ]
+    return trials.talker_trial(trials.talker_pairs(mixed), ("calibration", codec, number), None)
+
+
+def _rig_talkers(found, key):
+    cases = [trials.rig_case(f, r) for f, r in found]
+    return trials.talker_trial(trials.talker_pairs(cases), key, None)
+
+
+def talker_groups(recordings):
+    """[(recordings to mix, key)]: three or four of one variant, each with other speech."""
+    out = []
+    for v in sorted({r["variant"] for _, r in recordings}):
+        # Runs of one seed carry the same speech, so a mix takes one run per seed.
+        by_source = {r["seed"]: (f, r) for f, r in recordings if r["variant"] == v}
+        # "speaker.number" in the order of the number, so neighbours are different speakers.
+        mine = [by_source[s] for s in sorted(by_source, key=lambda s: str(s).split(".")[::-1])]
+        n = min(4, len(mine))
+        if n >= 3:
+            out += [([mine[(i + k) % len(mine)] for k in range(n)], (v, i)) for i in range(len(mine))]
+    return out
+
+
+def _budget(lowest, hours):
+    """The limit below which good audio fell in no more pieces than the budget allows."""
+    v = sorted(lowest)
+    return math.floor(v[min(len(v) - 1, int(MISMATCH_PER_HOUR * hours))] * 100) / 100
+
+
+def ranges(rows, delay_margin, events_may_be_real):
+    """What runs of one sort may look like: the range calibration showed, widened by the fixed margins."""
+    v = {k: [r[k] for r in rows if r[k] is not None] for k in rows[0]}
+    return {
+        "runs": len(rows),
+        "events_may_be_real": events_may_be_real,
+        "delay_max_ms": round((min if events_may_be_real else max)(v["delay_ms"]) + delay_margin, 1),
+        "drift_ppm": round(max(map(abs, v["drift_ppm"])) + MARGIN["drift_ppm"], 1),
+        "stopband_max_db": round(max(v["stopband_level_db"]) + MARGIN["stopband_level_db"], 1),
+        "treble_min_db": round(min(v["treble_db"]) - MARGIN["treble_db"], 1),
+        "clips_per_minute": round(max(v["clips_per_minute"]) + MARGIN["clips_per_minute"], 1),
+        "gain_min_db": round(min(v["gain_db"]) - MARGIN["gain_db"], 1),
+        "gain_max_db": round(max(v["gain_db"]) + MARGIN["gain_db"], 1),
+        "noise_max_dbfs": round(max(max(v["noise_dbfs"]) + MARGIN["noise_db"], NOISE_IRRELEVANT_DBFS), 1),
+    }
+
+
+def calibrate(found, workers=None, hours=3.0):
+    """Everything config/limits.json holds about detectors. `found` are calibration recordings."""
+    mixes = talker_groups(found)
+    if lacking := [v for v in trials.VARIANTS if not any(key[0] == v for _, key in mixes)]:
+        raise RigError(f"no mix of talkers can be made from the recordings of {', '.join(lacking)}")
+    per = 60
+    count = math.ceil(hours * 3600 / per / len(trials.OFFLINE))
+    keys = [(seed, codec, per) for codec in trials.OFFLINE for seed in range(count)]
+    rows = run_all(_offline, keys, workers, "offline calibration")
+    # Ranges come from pieces like those of the self-test: a short piece of one voice varies more.
+    keys = [(s, n, codec) for codec in trials.OFFLINE for s, n in speaker_pieces("calibration")]
+    short = run_all(_piece, keys, workers, "pieces of one speaker")
+    talk = run_all(_talkers, [(n, c) for n in range(30) for c in trials.OFFLINE], workers, "talkers")
+    variants = sorted({r["variant"] for _, r in found})
+    pieces = [(f, r, k) for f, r in found for k in range(trials.parts(r))]
+    recorded = list(zip(pieces, run_all(_recording, pieces, workers, "recordings"), strict=True))
+    if silent := sorted({f.parent.name for (f, _, _), r in recorded if r["delay_ms"] is None}):
+        raise RigError(f"no limits can come from recordings without output: {', '.join(silent)}")
+    talk_rig = run_all(_rig_talkers, mixes, workers, "talkers in recordings")
+
+    heard = sum(r["seconds"] for r in rows) / 3600
+    worst = {
+        k: max(r[k] for r in rows)
+        for k in ("gap_db", "residual_db", "stopband_db", "onset_lost_ms", "jumps", "chirp_error_ms")
+    }
+    worst |= {k: min(r[k] for r in rows) for k in ("match_low", "match_mid")}
+    present = [t["peak_ratio_db"] for x in talk + talk_rig for t in x["good"]]
+    absent = [x["missing"][x["gone"]]["peak_ratio_db"] for x in talk + talk_rig]
+    spread = [trials._spread(x["good"]) for x in talk + talk_rig]
+    detectors = FIXED | {
+        "residual_db": math.ceil(worst["residual_db"] + MARGIN["residual_db"]),
+        "stopband_db": math.ceil(worst["stopband_db"] + MARGIN["stopband_db"]),
+        "match_low": _budget([r["match_low"] for r in rows], heard),
+        "match_mid": _budget([r["match_mid"] for r in rows], heard),
+        "onset_lost_ms": worst["onset_lost_ms"] + MARGIN["onset_lost_ms"],
+        "talker_peak_db": round((min(present) + max(absent)) / 2, 1),
+        "talker_spread_ms": round(max(spread) + MARGIN["talker_spread_ms"], 1),
+    }
+    kinds = {c: ranges([r for r, k in zip(short, keys, strict=True) if k[2] == c], MARGIN["delay_offline_ms"], False)
+             for c in trials.OFFLINE}  # fmt: skip
+    for v in variants:
+        kinds[f"rig-{v}"] = ranges([x for (_, r, _), x in recorded if r["variant"] == v], MARGIN["delay_rig_ms"], True)
+    return {
+        "detectors": detectors,
+        "ranges": kinds,
+        "calibration": {
+            "date": time.strftime("%Y-%m-%d"),
+            "speakers": "calibration split of corpus/vctk-subset.json",
+            "offline_hours": round(heard, 2),
+            "worst_scores": {k: round(float(v), 2) for k, v in worst.items()},
+            "talker_peak_db": {"lowest_present": min(present), "highest_absent": max(absent)},
+            "talker_spread_ms_max": max(spread),
+            "recordings": {v: sum(r["variant"] == v for _, r in found) for v in variants},
+        },
+    }
+
+
+# --- false alarms --------------------------------------------------------------------------------------
+
+KINDS = ("gap", "discontinuity", "delay_jump", "mismatch", "delay_stays", "onset_lost", "clip")
+
+
+def good_audio(number, codec, lim):
+    """Every event found here is false. Counted per speaker."""
+    rate, frame = trials.OFFLINE[codec]
+    m = material.assemble(material.pieces("false_alarms")[number])
+    _, got = analysis.analyse(m.audio, opus.roundtrip(m.audio, rate, frame), lim)
+    events = [e | {"piece": number} for e in got["events"]] + got["clip_all"]
+    share = got["seconds_judged"] / sum(c.end - c.start for c in m.clips)
+    speakers = {}
+    for c in m.clips:
+        who = speakers.setdefault(c.speaker, {"hours": 0.0, "counts": dict.fromkeys(KINDS, 0)})
+        who["hours"] += (c.end - c.start) * share / 3600
+    for e in events:
+        near = min(m.clips, key=lambda c: max(c.start - e["at_s"], e["at_s"] - c.end))
+        speakers[near.speaker]["counts"][e["kind"]] += 1
+    return {"codec": codec, "speakers": speakers, "events": events}
+
+
+def detectors_sha256(detectors):
+    """What a count of false alarms belongs to: the settings of the detectors and their code, comments aside.
+
+    The settings about several talkers are not used in that count.
+    """
+    used = {k: v for k, v in detectors.items() if not k.startswith("talker_")}
+    code = [Path(m.__file__).read_text(encoding="utf-8") for m in (analysis, delay, detect, signals)]
+    what = [json.dumps(used, sort_keys=True), *(ast.dump(ast.parse(c)) for c in code)]
+    return hashlib.sha256("\n".join(what).encode()).hexdigest()
+
+
+def false_alarms(lim, workers=None, pieces=None):
+    """The rates per codec, and the settings they belong to.
+
+    All speech of the "false_alarms" split goes once through each codec, and no sentence comes twice. The codecs carry
+    the same speech, so their counts are never added up.
+    """
+    count = len(material.pieces("false_alarms")[:pieces])
+    rows = run_all(good_audio, [(n, c, lim) for n in range(count) for c in trials.OFFLINE], workers, "false alarms")
+    codecs = {c: rates([r for r in rows if r["codec"] == c]) for c in trials.OFFLINE}
+    return {"detectors_sha256": detectors_sha256(lim), "codecs": codecs}
+
+
+def rates(rows):
+    names = sorted({s for r in rows for s in r["speakers"]})
+    mine = {n: [r["speakers"][n] for r in rows if n in r["speakers"]] for n in names}
+    hours = [sum(x["hours"] for x in mine[n]) for n in names]
+    out = {"hours": round(sum(hours), 2), "speakers": len(names), "kinds": {}}
+    for k in KINDS:
+        counts = [sum(x["counts"][k] for x in mine[n]) for n in names]
+        upper, dispersion = stats.grouped_rate_upper(counts, hours)
+        out["kinds"][k] = {
+            "count": sum(counts),
+            "per_hour": round(sum(counts) / sum(hours), 3),
+            "speakers_with_one": sum(c > 0 for c in counts),
+            "dispersion": round(dispersion, 2),
+            "upper_95_per_hour": round(upper, 3),
+            "allowed_in_one_hour": stats.allowance(0, 1, upper),
+        }
+    out["events"] = [e for r in rows for e in r["events"]][:50]
+    return out
