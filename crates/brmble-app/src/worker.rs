@@ -19,7 +19,7 @@ use brmble_client::{
 };
 use futures::channel::mpsc::Receiver;
 
-use crate::files::{Access, Done, Files, Folders, Job, Kept};
+use crate::files::{Access, Done, Files, Job, Kept, Opened, Place};
 use crate::link::{Back, Closed, Front, Intent, Password, link};
 use crate::model::{Login, Model, Stage, Talk, Voice};
 use crate::notice::Notice;
@@ -41,7 +41,7 @@ const ENTER: u32 = 4;
 const FAREWELL: Duration = Duration::from_secs(10);
 
 pub struct Options {
-    pub folders: Folders,
+    pub place: Place,
     pub protector: Arc<dyn Protector>,
     /// Refuses every server that is not on this computer.
     pub only_here: bool,
@@ -61,7 +61,7 @@ impl Worker {
 }
 
 pub fn start(options: Options) -> io::Result<(Front, Receiver<()>, Worker)> {
-    let files = Files::start(options.folders, options.protector)?;
+    let files = Files::start(options.place, options.protector)?;
     let state = State::new(files, options.only_here);
     let (front, back, changes) = link(state.model.clone(), Instant::now());
     let thread = thread::Builder::new().name("brmble-app".into());
@@ -267,7 +267,13 @@ impl State {
                 self.complain(problem);
             }
             Done::Opened { attempt, access } if attempt == self.attempt => match access {
-                Ok(access) => self.dial(*access),
+                Ok(Opened::Ready(access)) => self.dial(*access),
+                Ok(Opened::Which(accounts)) => {
+                    if let Some(login) = &self.login {
+                        let server = login.server.clone();
+                        self.model.stage = Stage::Account { server, accounts };
+                    }
+                }
                 Err(problem) => self.give_up(problem),
             },
             Done::Pinned {
@@ -361,15 +367,16 @@ impl State {
         self.leaving.extend(thread.spawn(move || drop(call)));
     }
 
-    fn open(&mut self, login: Login, typed: Option<Secret>) {
+    /// `account` is what the user answered about this server.
+    fn open(&mut self, login: Login, typed: Option<Secret>, account: Option<String>) {
         self.leave(Stage::Connecting(login.server.clone()));
         if self.only_here && !is_here(&login.server) {
             return self.give_up("This version connects to this computer only".into());
         }
         self.files.send(Job::Open {
             attempt: self.attempt,
-            profile: self.kept.profile_for(&login),
             login: login.clone(),
+            account,
             typed: typed.clone(),
         });
         self.login = Some(login);
@@ -480,9 +487,10 @@ impl State {
             }
             Intent::Connect(login, Password(typed)) => {
                 let typed = (!typed.is_empty()).then(|| Secret::new(typed));
-                self.open(login, typed);
+                self.open(login, typed, None);
             }
-            Intent::Again(login) => self.open(login, None),
+            Intent::Again(login) => self.open(login, None, None),
+            Intent::UseAccount(id) => self.use_account(id),
             Intent::Retry => self.retry(),
             Intent::Cancel | Intent::Change | Intent::RefuseCertificate | Intent::Leave => {
                 self.leave(Stage::Connect);
@@ -535,9 +543,22 @@ impl State {
             }
             _ => {
                 if let Some(login) = self.login.clone() {
-                    self.open(login, None);
+                    self.open(login, None, None);
                 }
             }
+        }
+    }
+
+    /// Only for an account that the page shows.
+    fn use_account(&mut self, id: String) {
+        let Stage::Account { accounts, .. } = &self.model.stage else {
+            return;
+        };
+        if accounts.iter().any(|account| account.id == id)
+            && let Some(login) = self.login.clone()
+        {
+            let typed = self.typed.take();
+            self.open(login, typed, Some(id));
         }
     }
 
@@ -571,7 +592,10 @@ fn apply(
     let refused = mem::take(&mut line.refused);
     match event {
         Event::Connecting => line.retry_at = None,
-        Event::CertificatePinned(certificate) => return Some(Follow::Pin(certificate)),
+        Event::CertificatePinned(certificate) => {
+            tell(model, Notice::FirstVisit);
+            return Some(Follow::Pin(certificate));
+        }
         Event::User { session, mut user } => {
             cut(&mut user.name);
             let users = if online {

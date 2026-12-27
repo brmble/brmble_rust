@@ -6,6 +6,7 @@
 //! | [`words`], [`notice`] | What it says when something is wrong, and how it shows foreign text |
 //! | [`link`] | Intents to the worker, models and signs of life back |
 //! | [`worker`], [`files`] | The real client, and everything on the disk |
+//! | [`accounts`] | Who we are on a server |
 //! | [`demo`] | A made-up server, to look at every state |
 //! | `view` | The window itself, on Windows only |
 //!
@@ -17,6 +18,7 @@ compile_error!(
     "the feature `driver` lets other programs click in the window, so no release build has it"
 );
 
+pub mod accounts;
 pub mod demo;
 pub mod files;
 pub mod link;

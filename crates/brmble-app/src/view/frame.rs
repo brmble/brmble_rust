@@ -8,6 +8,7 @@ use gpui::{
 use super::View;
 use super::look::{BACKGROUND, FOCUS, HOVER, INK, INK_SOFT, LINE, PALE, RED, SIDE, picture};
 use super::part::{Part, part};
+use crate::model::Stage;
 
 impl View {
     pub(super) fn frame(&self, low: bool, cx: &mut Context<Self>) -> Div {
@@ -37,7 +38,9 @@ impl View {
                             .child("Brmble"),
                     ),
             )
-            .child(self.settings_button(cx))
+            .when(!matches!(self.model.stage, Stage::Refused(_)), |frame| {
+                frame.child(self.settings_button(cx))
+            })
             .child(
                 button(
                     "window-minimize",

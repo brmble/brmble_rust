@@ -30,6 +30,8 @@ pub struct Model {
 /// Which page the window shows.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum Stage {
+    /// This copy of the program does nothing.
+    Refused(Refusal),
     /// The settings are not read yet.
     Starting,
     /// There is an account of the old client, and the user decides about it. With the reason if it
@@ -40,6 +42,11 @@ pub enum Stage {
     Connect,
     /// The first attempt failed, and the client does not try again by itself.
     Failed(Offline),
+    /// Nobody was contacted, because only the user knows who to be on this server.
+    Account {
+        server: ServerAddress,
+        accounts: Vec<Account>,
+    },
     /// The first attempt goes on.
     Connecting(ServerAddress),
     /// The server has another certificate than before. Nothing was sent to it.
@@ -53,6 +60,56 @@ pub enum Stage {
     Reconnecting(Offline, u64),
     /// We were online, and only the user can connect again.
     Ended(Offline),
+}
+
+/// Why the program does not start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// Another copy uses the same folder.
+    RunsAlready,
+    /// The folder for our data is of no use, with the reason.
+    Folder(String),
+}
+
+impl Refusal {
+    pub fn title(&self) -> &'static str {
+        match self {
+            Self::RunsAlready => "Brmble runs already",
+            Self::Folder(_) => "Brmble cannot start",
+        }
+    }
+
+    pub fn text(&self) -> String {
+        match self {
+            Self::RunsAlready => {
+                "Look for its window in the taskbar. If you closed it just now, it is \
+                                  still busy. Then start it again in a moment."
+                    .into()
+            }
+            Self::Folder(reason) => {
+                format!("The folder for its settings cannot be used: {reason}.")
+            }
+        }
+    }
+}
+
+/// One of several that came along from the old client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    pub id: String,
+    pub name: String,
+    /// The servers that know it, by which people recognise it.
+    pub used_on: Vec<String>,
+}
+
+impl Account {
+    pub fn known_on(&self) -> String {
+        match &self.used_on[..] {
+            [] => "Not used yet".into(),
+            [one] => format!("Used on {}", clean(one)),
+            [one, rest @ ..] => format!("Used on {} and {} more", clean(one), rest.len()),
+        }
+    }
 }
 
 /// A server and who we are there.

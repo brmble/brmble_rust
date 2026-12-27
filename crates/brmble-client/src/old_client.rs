@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 use crate::storage::{ChannelPassword, Protector, Secret, read_limited};
 use crate::{Identity, ServerAddress};
 
+mod stored;
+
 const MAX_SETTINGS: u64 = 16 * 1024 * 1024;
 const MAX_CERTIFICATE: u64 = 1024 * 1024;
 

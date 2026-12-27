@@ -10,7 +10,7 @@ use brmble_client::{
 use futures::channel::mpsc::Receiver;
 
 use crate::link::{Back, Closed, Front, Intent, link};
-use crate::model::{Device, Login, Model, Settings, Stage, Talk, Voice};
+use crate::model::{Account, Device, Login, Model, Refusal, Settings, Stage, Talk, Voice};
 use crate::notice::{Notice, Trouble};
 use crate::words::{Offline, PORT};
 
@@ -35,10 +35,14 @@ pub enum Scene {
     NoMicrophone,
     /// The worker stops after the first round.
     Hang,
+    /// Another copy of the program was first.
+    Twice,
     /// The settings are not read yet.
     Starting,
     /// The question about the old account.
     OldAccount,
+    /// The question which of several accounts this server knows.
+    Account,
     Connect,
     /// The first attempt did not reach the server.
     Failed,
@@ -54,7 +58,7 @@ pub enum Scene {
 }
 
 impl Scene {
-    pub const ALL: [(&str, Self); 18] = [
+    pub const ALL: [(&str, Self); 20] = [
         ("ready", Self::Ready),
         ("sending", Self::Sending),
         ("muted", Self::Muted),
@@ -63,8 +67,10 @@ impl Scene {
         ("kept", Self::Kept),
         ("no-microphone", Self::NoMicrophone),
         ("hang", Self::Hang),
+        ("twice", Self::Twice),
         ("starting", Self::Starting),
         ("old-account", Self::OldAccount),
+        ("account", Self::Account),
         ("connect", Self::Connect),
         ("failed", Self::Failed),
         ("connecting", Self::Connecting),
@@ -92,8 +98,21 @@ impl Scene {
             ..disconnected()
         };
         match self {
+            Self::Twice => return offline(Stage::Refused(Refusal::RunsAlready)),
             Self::Starting => return offline(Stage::Starting),
             Self::OldAccount => return offline(Stage::OldAccount(None)),
+            Self::Account => {
+                let account = |id: &str, name: &str, used_on: &[&str]| Account {
+                    id: id.into(),
+                    name: name.into(),
+                    used_on: used_on.iter().map(ToString::to_string).collect(),
+                };
+                let accounts = vec![
+                    account("1", "Rook", &["voice.example.org", "127.0.0.1:50000"]),
+                    account("2", "Rook the tester", &[]),
+                ];
+                return offline(Stage::Account { server, accounts });
+            }
             Self::Connect => return offline(Stage::Connect),
             Self::Failed => {
                 let error = ConnectionError::Unreachable(std::io::ErrorKind::TimedOut);
@@ -158,6 +177,7 @@ impl Scene {
                     Notice::SilentMicrophone,
                     Notice::Bluetooth("Headset of Rook".into()),
                     Notice::Tunnel,
+                    Notice::FirstVisit,
                     Notice::Channel(text.into()),
                 ];
             }
@@ -373,7 +393,7 @@ impl World {
         match intent {
             Intent::OldAccount(_) => self.disconnect(),
             Intent::Connect(login, _) | Intent::Again(login) => self.connect(login, now),
-            Intent::Retry => self.connect(self.login.clone(), now),
+            Intent::Retry | Intent::UseAccount(_) => self.connect(self.login.clone(), now),
             Intent::TrustCertificate(shown) => {
                 if matches!(&model.stage, Stage::Certificate { new, .. } if *new == shown) {
                     self.connect(self.login.clone(), now);

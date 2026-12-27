@@ -14,7 +14,7 @@ use super::look::{
 use super::part::{Part, button, part, ring};
 use super::scroll::SHORT;
 use crate::link::{Intent, Password};
-use crate::model::Login;
+use crate::model::{Account, Login, Refusal};
 use crate::words::{self, Offline};
 
 /// Wide enough for a long address, and narrow enough to read.
@@ -23,6 +23,29 @@ const WIDTH: f32 = 480.;
 const HIGHEST: Pixels = px(144.);
 
 impl View {
+    /// Without a worker there is nothing to do here but to close the window.
+    pub(super) fn refused_page(
+        &self,
+        refusal: &Refusal,
+        low: bool,
+        cx: &mut Context<Self>,
+    ) -> Part {
+        page("refused", "Not started", low)
+            .child(self.message(
+                "refused-reason",
+                refusal.title().to_owned(),
+                Some(words::clean(&refusal.text())),
+                cx,
+            ))
+            .child(
+                div().flex().child(
+                    self.page_scroll
+                        .stop_with(main_button("refused-close", "Close"), &self.first)
+                        .on_click(|_, window, _| window.remove_window()),
+                ),
+            )
+    }
+
     /// Reading the settings takes milliseconds, unless another program holds them.
     pub(super) fn starting_page(&self, low: bool) -> Part {
         let text = "One moment";
@@ -206,6 +229,70 @@ impl View {
         if !self.password_for.is_empty() && !words::same_server(&self.password_for, address) {
             self.forget_password(cx);
         }
+    }
+
+    /// Nobody was contacted yet. No account has the keyboard, so that Enter on the page before does not
+    /// choose one.
+    pub(super) fn account_page(
+        &self,
+        server: &ServerAddress,
+        accounts: &[Account],
+        low: bool,
+        cx: &mut Context<Self>,
+    ) -> Part {
+        let text = format!(
+            "You have more than one account from the old program, and Brmble does not know which one is \
+             for {}. With another one you are somebody else there, without your rights and your \
+             registered name. Brmble remembers what you choose.",
+            words::shown(server)
+        );
+        page("account", "Choose an account", low)
+            .child(heading("account-title", "Who are you on this server?"))
+            .child(
+                part("account-text", Role::Label, text.clone())
+                    .text_size(px(16.))
+                    .line_height(px(24.))
+                    .child(text),
+            )
+            .children(accounts.iter().map(|account| {
+                let id = account.id.clone();
+                let (name, used) = (words::clean(&account.name), account.known_on());
+                let line = choice(
+                    format!("account-{id}"),
+                    Role::Button,
+                    format!("Be {name}. {used}"),
+                );
+                self.page_scroll
+                    .stop(line.about(words::shown(server)), cx)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.send(Intent::UseAccount(id.clone()), cx);
+                    }))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::BOLD)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(px(260.))
+                            .truncate()
+                            .text_color(rgb(INK_SOFT))
+                            .child(used),
+                    )
+            }))
+            .child(
+                div().flex().child(
+                    self.page_scroll
+                        .stop_with(
+                            other_button("account-cancel", "Do not connect"),
+                            &self.first,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.send(Intent::Cancel, cx))),
+                ),
+            )
     }
 
     pub(super) fn connecting_page(

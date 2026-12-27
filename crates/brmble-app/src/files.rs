@@ -5,15 +5,19 @@
 //! | In the folder | Contents |
 //! |---|---|
 //! | `settings.json` | [`Kept`]: servers, names and devices. Nothing secret |
-//! | `secrets` | Our certificate, passwords and the certificates of servers, encrypted by the system |
+//! | `secrets` | Our certificate, the old account, passwords and the certificates of servers, encrypted by the system |
+//! | `lock` | Nothing. The copy of the program that uses the folder holds it |
+//!
+//! **Who we are on a server is only in `secrets`**, see [`accounts`](crate::accounts). So the settings
+//! can get lost without making the user somebody else.
 
-use std::fs;
+use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use brmble_client::old_client::OldSettings;
 use brmble_client::storage::{
@@ -22,20 +26,19 @@ use brmble_client::storage::{
 use brmble_client::{Credentials, Fingerprint, Identity, ServerAddress};
 use serde::{Deserialize, Serialize};
 
-use crate::model::Login;
+use crate::accounts::{self, Accounts, Who};
+use crate::model::{Account, Login, Refusal};
 
 const SETTINGS: &str = "settings.json";
 /// Larger than any list of servers. A larger file is not ours.
 const LARGEST_SETTINGS: u64 = 1024 * 1024;
 const MOST_SERVERS: usize = 50;
-/// The profile of our own certificate, also if it came from the old account. It is not named in the
-/// settings, so without those we are still the same person.
+/// The profile of the certificate that this program made. Somebody who took the old account along has
+/// none.
 const OWN: &str = "own";
-
-/// The profile of another certificate from the old account.
-fn taken_over(id: &str) -> String {
-    format!("old-{id}")
-}
+const LOCK: &str = "lock";
+/// A copy whose window is closed can still be saving. So the next one waits for this long.
+pub const HANDOVER: Duration = Duration::from_secs(3);
 
 /// Where everything is.
 #[derive(Debug, Clone)]
@@ -71,6 +74,44 @@ impl Folders {
     }
 }
 
+/// The folders for this copy of the program alone.
+///
+/// Two of them would overwrite the settings of each other. The system ends the lock together with the
+/// program, also after a crash.
+#[derive(Debug)]
+pub struct Place {
+    folders: Folders,
+    _lock: File,
+}
+
+impl Folders {
+    /// Comes before anything is read or written.
+    pub fn claim(self, patience: Duration) -> Result<Place, Refusal> {
+        let failed = |error: io::Error| Refusal::Folder(error.kind().to_string());
+        fs::create_dir_all(&self.data).map_err(failed)?;
+        let path = self.data.join(LOCK);
+        let mut options = File::options();
+        let options = options.write(true).create(true).truncate(false);
+        let lock = patiently(|| options.open(&path)).map_err(failed)?;
+        let end = Instant::now() + patience;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => {
+                    return Ok(Place {
+                        folders: self,
+                        _lock: lock,
+                    });
+                }
+                Err(TryLockError::Error(error)) => return Err(failed(error)),
+                Err(TryLockError::WouldBlock) if Instant::now() >= end => {
+                    return Err(Refusal::RunsAlready);
+                }
+                Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(50)),
+            }
+        }
+    }
+}
+
 /// What the program remembers in plain text.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -90,9 +131,16 @@ pub struct KeptServer {
     pub host: String,
     pub port: u16,
     pub name: String,
-    /// The certificate that belongs to the name there, if it is not our own one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile: Option<String>,
+}
+
+impl From<&Login> for KeptServer {
+    fn from(login: &Login) -> Self {
+        Self {
+            host: login.server.host.clone(),
+            port: login.server.port,
+            name: login.name.clone(),
+        }
+    }
 }
 
 impl KeptServer {
@@ -116,26 +164,18 @@ impl Kept {
         self.servers.iter().map(KeptServer::login).collect()
     }
 
-    /// Puts a login in front.
-    pub fn remember(&mut self, login: &Login) {
-        let profile = self.profile_for(login);
-        self.servers.retain(|known| !known.is(login));
-        let server = KeptServer {
-            host: login.server.host.clone(),
-            port: login.server.port,
-            name: login.name.clone(),
-            profile,
-        };
-        self.servers.insert(0, server);
+    /// The old account came along, with these servers.
+    fn take_over(&mut self, servers: &[Login]) {
+        self.servers = servers.iter().map(KeptServer::from).collect();
         self.servers.truncate(MOST_SERVERS);
+        self.old_account = Some(true);
     }
 
-    /// The certificate decides who we are on a server, whatever name we give. `None` is our own one.
-    pub fn profile_for(&self, login: &Login) -> Option<String> {
-        let here = |known: &&KeptServer| known.login().server == login.server;
-        let known = self.servers.iter().find(|known| known.is(login));
-        let known = known.or_else(|| self.servers.iter().find(here))?;
-        known.profile.clone()
+    /// Puts a login in front.
+    pub fn remember(&mut self, login: &Login) {
+        self.servers.retain(|known| !known.is(login));
+        self.servers.insert(0, login.into());
+        self.servers.truncate(MOST_SERVERS);
     }
 }
 
@@ -146,8 +186,8 @@ pub enum Job {
     Open {
         attempt: u64,
         login: Login,
-        /// See [`Kept::profile_for`].
-        profile: Option<String>,
+        /// The old profile that the user chose for this server a moment ago.
+        account: Option<String>,
         /// Without one, the password of the last time is used.
         typed: Option<Secret>,
     },
@@ -180,7 +220,7 @@ pub enum Done {
     },
     Opened {
         attempt: u64,
-        access: Result<Box<Access>, String>,
+        access: Result<Opened, String>,
     },
     Pinned {
         attempt: u64,
@@ -198,6 +238,13 @@ pub enum Done {
     TakenOver(Result<(Kept, Option<String>), String>),
     /// The thread is gone. Nobody answers any more.
     Stopped,
+}
+
+#[derive(Debug)]
+pub enum Opened {
+    Ready(Box<Access>),
+    /// First the user has to say who to be there.
+    Which(Vec<Account>),
 }
 
 /// What a connection needs.
@@ -219,11 +266,11 @@ pub struct Files {
 }
 
 impl Files {
-    pub fn start(folders: Folders, protector: Arc<dyn Protector>) -> io::Result<Self> {
+    pub fn start(place: Place, protector: Arc<dyn Protector>) -> io::Result<Self> {
         let (jobs, received) = mpsc::channel();
         let (answers, done) = mpsc::channel();
         let disk = Disk {
-            folders,
+            place,
             protector,
             secrets: None,
             read_only: false,
@@ -273,7 +320,7 @@ impl Files {
 }
 
 struct Disk {
-    folders: Folders,
+    place: Place,
     protector: Arc<dyn Protector>,
     secrets: Option<Secrets>,
     /// The settings are there and cannot be read now, so writing would lose them.
@@ -313,20 +360,49 @@ impl Disk {
     }
 
     fn start(&mut self) -> Done {
-        let (kept, problem) = match self.read_settings() {
+        let (mut kept, problem) = match self.read_settings() {
             Ok(kept) => (kept, None),
             Err(problem) => (Kept::default(), Some(problem)),
         };
-        let unanswered = kept.old_account.is_none();
-        let has_old = || self.folders.old.as_deref().is_some_and(is_old_account);
-        let question = unanswered
-            && has_old()
-            && matches!(self.secrets().map(|kept| kept.identity(OWN)), Ok(Ok(None)));
+        let mut problems: Vec<_> = problem.into_iter().collect();
+        let mut question = false;
+        match self.accounts().map(|accounts| accounts.servers()) {
+            Ok(None) => {
+                let nobody = matches!(self.secrets().map(|kept| kept.identity(OWN)), Ok(Ok(None)));
+                let old = self.place.folders.old.as_deref();
+                question = nobody
+                    && match kept.old_account {
+                        None => old.is_some_and(is_old_account),
+                        // It came along and is gone. To be somebody new is up to the user.
+                        Some(took) => took,
+                    };
+                if question && kept.old_account.is_some() {
+                    problems.push("The account that you took along is gone".into());
+                }
+            }
+            // It came along, and the settings do not know it: they went, or were never written.
+            Ok(Some(servers)) if kept.old_account != Some(true) => {
+                if problems.is_empty() {
+                    problems.push("Your settings are gone".into());
+                }
+                problems.push("The servers are those of your old account".into());
+                kept.take_over(&servers);
+                if !self.read_only {
+                    problems.extend(self.write_settings(&kept).err());
+                }
+            }
+            Ok(Some(_)) => {}
+            Err(problem) => problems.push(problem),
+        }
         Done::Started {
             kept,
             question,
-            problem,
+            problem: sentences(&problems),
         }
+    }
+
+    fn accounts(&mut self) -> Result<Accounts, String> {
+        self.with_secrets("Who you are on your servers cannot be read", Accounts::load)
     }
 
     fn work(&mut self, job: Job) -> Done {
@@ -334,11 +410,11 @@ impl Disk {
             Job::Open {
                 attempt,
                 login,
-                profile,
+                account,
                 typed,
             } => Done::Opened {
                 attempt,
-                access: self.open(&login, profile.as_deref(), typed).map(Box::new),
+                access: self.open(&login, account, typed),
             },
             Job::Pin {
                 attempt,
@@ -374,7 +450,7 @@ impl Disk {
 
     fn secrets(&mut self) -> Result<&Secrets, StorageError> {
         if self.secrets.is_none() {
-            let folder = self.folders.data.join("secrets");
+            let folder = self.place.folders.data.join("secrets");
             let store = EncryptedFolder::new(folder, System(self.protector.clone()))?;
             self.secrets = Some(Secrets::new(store));
         }
@@ -394,50 +470,54 @@ impl Disk {
     fn open(
         &mut self,
         login: &Login,
-        profile: Option<&str>,
+        account: Option<String>,
         typed: Option<Secret>,
-    ) -> Result<Access, String> {
+    ) -> Result<Opened, String> {
         let server = &login.server;
         // Without this nobody can say whether it is still the same server.
         let certificate = self
             .with_secrets("The certificate of the server is unknown", |kept| {
                 kept.server_certificate(server)
             })?;
-        let name = profile.unwrap_or(OWN);
-        let known = self.with_secrets("Your certificate cannot be used", |kept| {
-            kept.identity(name)
-        })?;
-        let identity = match known {
-            Some(identity) => identity,
-            None if profile.is_some() => {
-                return Err("The certificate of your old account is gone".into());
-            }
-            None => {
-                let new = Identity::create().map_err(|error| error.to_string())?;
-                // With one that is not saved, the server would not know us again.
-                self.with_secrets("You need a certificate, and it was not saved", |kept| {
-                    kept.save_first_identity(OWN, &new)
-                })?
-            }
+        let mut problems = Vec::new();
+        let mut accounts = self.accounts()?;
+        if let Some(account) = account {
+            let chosen = accounts.choose(login, account);
+            // Without it the question comes again.
+            let saved = self.with_secrets("Your choice was not saved", |kept| {
+                kept.save_chosen_profiles(chosen)
+            });
+            problems.extend(saved.err());
+        }
+        let identity = match accounts.on(login) {
+            Who::Own => self.own_identity()?,
+            Who::Old(Some(identity)) => identity,
+            Who::Old(None) => return Err("The certificate of your old account is gone".into()),
+            Who::Unknown(accounts) => return Ok(Opened::Which(accounts)),
         };
-        let mut problem = None;
         let password = match typed {
             Some(typed) => Some(typed),
-            None => self
-                .with_secrets("The password was not found", |kept| kept.password(server))
-                .unwrap_or_else(|error| {
-                    problem = Some(error);
+            None => {
+                let saved =
+                    self.with_secrets("The password was not found", |kept| kept.password(server));
+                // A newer one that cannot be read is not the old one.
+                let saved = saved.map(|saved| saved.or_else(|| accounts.password(login)));
+                saved.unwrap_or_else(|error| {
+                    problems.push(error);
                     None
-                }),
+                })
+            }
         };
-        let channels = self
-            .with_secrets("The passwords of channels were not found", |kept| {
-                kept.channel_passwords(server)
-            })
-            .unwrap_or_else(|error| {
-                problem = Some(error);
-                Vec::new()
-            });
+        let channels = self.with_secrets("The passwords of channels were not found", |kept| {
+            kept.channel_passwords(server)
+        });
+        let mut channels = channels.unwrap_or_else(|error| {
+            problems.push(error);
+            Vec::new()
+        });
+        if channels.is_empty() {
+            channels.extend_from_slice(accounts.channel_passwords(server));
+        }
         let credentials = Credentials {
             username: login.name.clone(),
             password: password.map(|password| password.expose().to_owned()),
@@ -446,26 +526,49 @@ impl Disk {
                 .map(|channel| channel.password.expose().to_owned())
                 .collect(),
         };
-        Ok(Access {
+        Ok(Opened::Ready(Box::new(Access {
             identity,
             credentials,
             certificate,
-            problem,
+            problem: sentences(&problems),
+        })))
+    }
+
+    fn own_identity(&mut self) -> Result<Identity, String> {
+        let known =
+            self.with_secrets("Your certificate cannot be used", |kept| kept.identity(OWN))?;
+        if let Some(known) = known {
+            return Ok(known);
+        }
+        let new = Identity::create().map_err(|error| error.to_string())?;
+        // With one that is not saved, the server would not know us again.
+        self.with_secrets("You need a certificate, and it was not saved", |kept| {
+            kept.save_first_identity(OWN, &new)
         })
     }
 
-    /// Copies the old account. If something goes wrong, doing it again is harmless.
+    /// Copies the old account. All of it becomes one entry with the secrets, so there is no half of it
+    /// to clean up, also not after a crash: it came along, or nothing changed and the question comes
+    /// again.
     fn take_over(&mut self, mut kept: Kept) -> Result<(Kept, Option<String>), String> {
-        let folder = self.folders.old.clone().ok_or("There is no old account")?;
+        let failed = "Your old account was not taken over";
+        let folder = self.place.folders.old.clone();
+        let folder = folder.ok_or("There is no old account")?;
+        if self
+            .with_secrets(failed, |kept| kept.identity(OWN))?
+            .is_some()
+        {
+            return Err(format!(
+                "{failed}: servers know you with another one already"
+            ));
+        }
         let old = OldSettings::read(&folder, &*self.protector).map_err(|error| {
             let error = error.to_string();
             format!("Your old account cannot be read: {error}")
         })?;
-        let active = |id: &String| old.profiles.iter().find(|profile| profile.id == *id);
-        let main = old.active_profile.as_ref().and_then(active);
-        let main = main.or_else(|| old.profiles.first());
         let mut missing: Vec<String> = old.problems.iter().map(ToString::to_string).collect();
         // Whoever goes on without it is somebody else on every server.
+        let main = accounts::main_profile(&old);
         if let Some(main) = main.filter(|main| main.identity.is_none()) {
             let reasons = missing.join(", ");
             return Err(format!(
@@ -473,62 +576,23 @@ impl Disk {
                 main.name
             ));
         }
-        let failed = "Your old account was not taken over";
-        let is_main = |id: &String| main.is_some_and(|main| main.id == *id);
-        for profile in old.profiles.iter().filter(|other| !is_main(&other.id)) {
-            if let Some(identity) = &profile.identity {
-                self.with_secrets(failed, |kept| {
-                    kept.save_first_identity(&taken_over(&profile.id), identity)
-                })?;
-            }
+        let old = self.with_secrets(failed, |kept| kept.save_first_old_settings(&old))?;
+        let without = old.servers.iter().filter(|server| server.address.is_none());
+        missing.extend(without.map(|server| format!("{} has no address", server.label)));
+
+        kept.take_over(&accounts::servers(&old));
+        let mut problems = Vec::new();
+        if !missing.is_empty() {
+            let missing = missing.join(", ");
+            problems.push(format!("Not everything was taken over: {missing}"));
         }
-        let mut servers = Vec::new();
-        for server in &old.servers {
-            let Some(address) = &server.address else {
-                missing.push(format!("{} has no address", server.label));
-                continue;
-            };
-            if let Some(password) = &server.password {
-                self.with_secrets(failed, |kept| kept.save_password(address, Some(password)))?;
-            }
-            let entry = KeptServer {
-                host: address.host.clone(),
-                port: address.port,
-                name: old.username_for(server).to_owned(),
-                profile: old
-                    .profile_for(server)
-                    .filter(|used| !is_main(&used.id))
-                    .map(|used| taken_over(&used.id)),
-            };
-            if old.last_server.as_ref() == Some(&server.id) {
-                servers.insert(0, entry);
-            } else {
-                servers.push(entry);
-            }
-        }
-        for (server, passwords) in &old.channel_passwords {
-            self.with_secrets(failed, |kept| {
-                kept.save_channel_passwords(server, passwords)
-            })?;
-        }
-        servers.truncate(MOST_SERVERS);
-        kept.servers = servers;
-        kept.old_account = Some(true);
-        if let Some(identity) = main.and_then(|main| main.identity.as_ref()) {
-            self.with_secrets(failed, |kept| kept.save_first_identity(OWN, identity))?;
-        }
-        if let Err(problem) = self.write_settings(&kept) {
-            // The user can still choose to be somebody new.
-            self.with_secrets(failed, |kept| kept.remove_identity(OWN))?;
-            return Err(problem);
-        }
-        let missing = (!missing.is_empty())
-            .then(|| format!("Not everything was taken over: {}", missing.join(", ")));
-        Ok((kept, missing))
+        // The next start fills in the servers by itself.
+        problems.extend(self.write_settings(&kept).err());
+        Ok((kept, sentences(&problems)))
     }
 
     fn read_settings(&mut self) -> Result<Kept, String> {
-        let path = self.folders.data.join(SETTINGS);
+        let path = self.place.folders.data.join(SETTINGS);
         let content = match patiently(|| read(&path)) {
             Ok(Some(content)) => content,
             Ok(None) => return Ok(Kept::default()),
@@ -553,13 +617,17 @@ impl Disk {
             return Err("Your settings are not saved this time".into());
         }
         let content = serde_json::to_vec_pretty(kept).map_err(|error| failed(error.into()))?;
-        let folder = &self.folders.data;
+        let folder = &self.place.folders.data;
         fs::create_dir_all(folder).map_err(failed)?;
         // The old ones stay whole until the new ones are on the disk.
         let (new, path) = (folder.join("settings.new"), folder.join(SETTINGS));
         let write = || fs::write(&new, &content).and_then(|()| fs::rename(&new, &path));
         patiently(write).map_err(failed)
     }
+}
+
+fn sentences(problems: &[String]) -> Option<String> {
+    (!problems.is_empty()).then(|| problems.join(". "))
 }
 
 /// Only whether there is something. Nothing is opened before the user agrees.
@@ -609,18 +677,12 @@ mod tests {
     }
 
     #[test]
-    fn the_last_server_comes_first_and_keeps_its_certificate() {
+    fn the_last_server_comes_first() {
         let mut kept = Kept::default();
         kept.remember(&login("one", "Rook"));
-        kept.servers[0].profile = Some("other".into());
         kept.remember(&login("two", "Rook"));
         kept.remember(&login("one", "Rook"));
         assert_eq!(kept.logins(), [login("one", "Rook"), login("two", "Rook")]);
-        let profile = |host, name| kept.profile_for(&login(host, name));
-        assert_eq!(profile("one", "Rook").unwrap(), "other");
-        assert_eq!(profile("one", "Wren").unwrap(), "other", "the same server");
-        assert_eq!(profile("two", "Rook"), None);
-        assert_eq!(profile("new", "Rook"), None);
         for number in 0..100 {
             kept.remember(&login(&number.to_string(), "Rook"));
         }

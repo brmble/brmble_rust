@@ -37,6 +37,8 @@ pub enum Intent {
     Connect(Login, Password),
     /// To a server from the list, with the password from last time.
     Again(Login),
+    /// The account for the server that asked for one, by its id.
+    UseAccount(String),
     /// Ends an attempt that goes on.
     Cancel,
     /// Tries now, after an end or while the client waits.
@@ -95,6 +97,7 @@ impl Intent {
             Self::OldAccount(_)
             | Self::Connect(..)
             | Self::Again(_)
+            | Self::UseAccount(_)
             | Self::Cancel
             | Self::Retry
             | Self::Change

@@ -13,7 +13,7 @@
 //! are in `target/tmp/window`.
 #![cfg(windows)]
 
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -83,16 +83,33 @@ impl App {
         find(tree, id)
     }
 
+    #[track_caller]
     fn wait_for(&self, id: &str, text: &str) {
         let start = Instant::now();
         while self.says(id).as_deref() != Some(text) {
             assert!(
                 start.elapsed() < PATIENCE,
-                "{id} says {:?} and not {text:?}",
-                self.says(id)
+                "{id} does not say {text:?}. The window shows {:#?}",
+                self.texts()
             );
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// All that is on the screen, for a test that fails.
+    fn texts(&self) -> Vec<String> {
+        fn walk(node: &Value, texts: &mut Vec<String>) {
+            if let (Some(id), Some(text)) = (node["id"].as_str(), node["text"].as_str()) {
+                texts.push(format!("{id}: {text}"));
+            }
+            for child in node["children"].as_array().into_iter().flatten() {
+                walk(child, texts);
+            }
+        }
+        let answer = self.ask(&["tree"]);
+        let mut texts = Vec::new();
+        walk(answer.get("tree").unwrap_or(&answer), &mut texts);
+        texts
     }
 
     /// Puts a text into a field, in place of what is there.
@@ -111,12 +128,16 @@ impl App {
     }
 
     /// Closes the window, and waits until the program is gone by itself.
-    fn close(mut self) {
+    fn close(self) {
         // Without /F this only asks the window to close, as Alt+F4 does. The driver cannot click on the
         // button: Windows handles the mouse there, and not GPUI.
         let pid = self.0.id().to_string();
         let asked = Command::new("taskkill").args(["/PID", &pid]).output();
         assert!(asked.unwrap().status.success());
+        self.wait_until_gone();
+    }
+
+    fn wait_until_gone(mut self) {
         let start = Instant::now();
         while self.0.try_wait().unwrap().is_none() {
             assert!(
@@ -163,8 +184,10 @@ fn the_window_shows_every_scene() {
         ("kept", voice, "Nobody hears you: muted by an administrator"),
         ("no-microphone", voice, "No microphone"),
         ("hang", voice, "State unknown. Others may hear you"),
+        ("twice", "refused-close", "Close"),
         ("starting", "starting-state", "One moment"),
         ("old-account", "old-account-take", "Take it along"),
+        ("account", "account-title", "Who are you on this server?"),
         ("connect", "connect-title", "Connect to a server"),
         ("failed", "connect-title", "Connect to a server"),
         (
@@ -282,6 +305,26 @@ fn the_real_worker_connects_and_leaves_with_the_window() {
     app.close();
 }
 
+#[test]
+fn only_one_copy_uses_a_folder() {
+    let folder = data("twice");
+    let title = "connect-title";
+    let first = App::with_data(&folder, "1280x800");
+    first.wait_for(title, "Connect to a server");
+    let second = App::with_data(&folder, "1280x800");
+    assert_eq!(second.says(title), None);
+    let reason = second.says("refused-reason").unwrap();
+    assert!(reason.starts_with("Brmble runs already"), "{reason}");
+    second.ask(&["click", "refused-close"]);
+    second.wait_until_gone();
+
+    // Windows ends the lock of a program that stops at once, as after a crash.
+    drop(first);
+    let third = App::with_data(&folder, "1280x800");
+    third.wait_for(title, "Connect to a server");
+    third.close();
+}
+
 /// The official server. It is removed at the end, and it stops by itself if this test is killed.
 struct Container {
     name: String,
@@ -290,8 +333,44 @@ struct Container {
 }
 
 impl Container {
+    /// On a port that works. Docker Desktop takes connections on some ports and never passes them
+    /// on, also not to the next container. That says nothing about our program, so it does not get
+    /// to see such a port.
+    fn start() -> Self {
+        for _ in 0..5 {
+            let container = Self::make(free_address());
+            if container.is_reached() {
+                return container;
+            }
+            println!("Docker passes nothing on to {}", container.address);
+        }
+        panic!("Docker passes nothing on");
+    }
+
+    /// Another server at the same address.
+    fn replace(self) -> Self {
+        let address = self.address;
+        drop(self);
+        let container = Self::make(address);
+        assert!(container.is_reached(), "Docker passes nothing on any more");
+        container
+    }
+
+    fn is_reached(&self) -> bool {
+        let line = TcpStream::connect_timeout(&self.address, Duration::from_secs(5));
+        let start = Instant::now();
+        while line.is_ok() && start.elapsed() < Duration::from_secs(5) {
+            // The server writes this before anything is sent.
+            if self.log().contains("New connection: ") {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        false
+    }
+
     /// Each one makes a certificate of its own.
-    fn start(address: SocketAddr) -> Self {
+    fn make(address: SocketAddr) -> Self {
         let random = random_text();
         let (id, password) = random.split_at(12);
         let name = format!("brmble-app-{id}");
@@ -337,6 +416,9 @@ impl Container {
 
 impl Drop for Container {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            println!("log of the server:\n{}", self.log());
+        }
         let _ = Command::new("docker")
             .args(["rm", "--force", &self.name])
             .output();
@@ -367,8 +449,7 @@ fn the_real_server_gets_another_certificate() {
     let folder = data("certificate");
     let pictures = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("window");
     std::fs::create_dir_all(&pictures).unwrap();
-    let address = free_address();
-    let first = Container::start(address);
+    let first = Container::start();
     let app = App::with_data(&folder, "1280x800");
     app.connect(first.address, "Rook", &first.password);
     app.wait_for("voice-state", "Nobody hears you");
@@ -376,9 +457,8 @@ fn the_real_server_gets_another_certificate() {
     app.picture(&pictures.join("real-online.png"));
     app.ask(&["click", "voice-leave"]);
     app.wait_for("connect-title", "Connect to a server");
-    drop(first);
 
-    let second = Container::start(address);
+    let second = first.replace();
     app.connect(second.address, "Rook", &second.password);
     app.wait_for("certificate-title", "This may be another server");
     app.ask(&["wait-idle"]);

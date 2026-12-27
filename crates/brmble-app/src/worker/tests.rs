@@ -2,6 +2,7 @@
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use brmble_client::Identity;
@@ -13,7 +14,8 @@ use ring::digest::{self, SHA256};
 use serde_json::json;
 
 use super::*;
-use crate::model::VoiceState;
+use crate::files::Folders;
+use crate::model::{Refusal, VoiceState};
 
 const SOON: Duration = Duration::from_secs(20);
 const PASSWORD: &str = "swordfish";
@@ -100,12 +102,23 @@ impl Program {
     }
 
     fn with(data: &Folder, old: Option<&Folder>, only_here: bool) -> Self {
+        Self::run(data, old, only_here, Arc::new(Hidden))
+    }
+
+    fn run(
+        data: &Folder,
+        old: Option<&Folder>,
+        only_here: bool,
+        protector: Arc<dyn Protector>,
+    ) -> Self {
+        let folders = Folders {
+            data: data.0.clone(),
+            old: old.map(|old| old.0.clone()),
+        };
         let options = Options {
-            folders: Folders {
-                data: data.0.clone(),
-                old: old.map(|old| old.0.clone()),
-            },
-            protector: Arc::new(Hidden),
+            // The one before has to be done with it.
+            place: folders.claim(Duration::ZERO).unwrap(),
+            protector,
             only_here,
         };
         let (front, changes, worker) = start(options).unwrap();
@@ -231,6 +244,7 @@ fn a_login_is_remembered_and_the_password_stays_secret() {
     let voice = model.voice.as_ref().unwrap();
     assert!(voice.silent && !voice.sending, "there is no engine");
     assert!(model.other_notices.contains(&Notice::NoSound));
+    assert!(model.other_notices.contains(&Notice::FirstVisit));
     program.close();
     let gone = Instant::now();
     while server.count(|seen| matches!(seen, Seen::Left(_))) == 0 {
@@ -249,7 +263,8 @@ fn a_login_is_remembered_and_the_password_stays_secret() {
     let model = program.wait_for(Stage::Connect);
     assert_eq!(model.recent, [login(&address, "Rook")]);
     program.send(Intent::Again(login(&address, "Rook")));
-    program.wait_for(Stage::Online);
+    let model = program.wait_for(Stage::Online);
+    assert!(!model.other_notices.contains(&Notice::FirstVisit));
     let known = identities(&server);
     assert_eq!((known.len(), known[0]), (2, known[1]));
     assert_eq!(logins(&server)[1], ("Rook".into(), PASSWORD.into()));
@@ -463,7 +478,8 @@ fn damaged_settings_are_put_aside() {
     program.send(Intent::Mute(true));
     program.settle();
     program.close();
-    let files = data.files();
+    let mut files = data.files();
+    files.retain(|(path, _)| !path.ends_with("lock"));
     let names = files.iter().map(|(path, _)| path.file_name().unwrap());
     let names: Vec<_> = names.collect();
     assert_eq!(names, ["settings.damaged.json", "settings.json"]);
@@ -517,13 +533,12 @@ fn a_change_before_the_settings_are_read_does_not_erase_them() {
     let settings = json!({"servers": [server]}).to_string();
     fs::write(data.0.join("settings.json"), &settings).unwrap();
     // Hours can pass until the thread for files gets a turn, so this looks at the worker itself.
-    let files = Files::start(
-        Folders {
-            data: data.0.clone(),
-            old: None,
-        },
-        Arc::new(Hidden),
-    );
+    let folders = Folders {
+        data: data.0.clone(),
+        old: None,
+    };
+    let place = folders.claim(Duration::ZERO).unwrap();
+    let files = Files::start(place, Arc::new(Hidden));
     let mut state = State::new(files.unwrap(), false);
     state.handle(Intent::Key("F13".into()));
     state.handle(Intent::PushToTalk(true));
@@ -678,11 +693,9 @@ fn a_server_whose_certificate_did_not_come_along_is_not_contacted() {
     let elsewhere = words::address("127.0.0.1:1").unwrap();
     old_account(&old, &elsewhere);
     // Now the one of Ben leads to a server that would answer.
-    let path = old.0.join("config.json");
-    let settings = fs::read_to_string(&path).unwrap();
-    let mut settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
-    settings["servers"][0]["port"] = json!(server.address().port());
-    fs::write(&path, settings.to_string()).unwrap();
+    change_old(&old, |settings| {
+        settings["servers"][0]["port"] = json!(server.address().port());
+    });
     fs::remove_file(old.0.join("certs/Ben_made-up-2.pfx")).unwrap();
 
     let mut program = Program::start(&data, Some(&old));
@@ -734,8 +747,297 @@ fn an_old_account_without_its_certificate_does_not_come_along() {
     program.close();
 }
 
+/// Changes what the old client had.
+fn change_old(old: &Folder, change: impl FnOnce(&mut serde_json::Value)) {
+    let path = old.0.join("config.json");
+    let mut settings = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    change(&mut settings);
+    fs::write(path, settings.to_string()).unwrap();
+}
+
+/// Takes the old account along, and closes the program.
+fn take_along(data: &Folder, old: &Folder) -> Arc<Model> {
+    let mut program = Program::start(data, Some(old));
+    program.wait_for(Stage::OldAccount(None));
+    program.send(Intent::OldAccount(true));
+    let model = program.wait_for(Stage::Connect);
+    program.close();
+    model
+}
+
+/// Everything in the store for secrets but its lock.
+fn entries(data: &Folder) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files = data.files();
+    files.retain(|(path, _)| path.extension().is_some_and(|end| end == "secret"));
+    files
+}
+
+/// The server of a second account is somewhere behind the servers that fit in the list.
 #[test]
-fn somebody_can_be_new_after_the_old_account_was_not_saved() {
+fn who_we_are_depends_neither_on_the_list_nor_on_the_settings() {
+    let old = Folder::new();
+    let (home, away) = (
+        FakeServer::start(PASSWORD).unwrap(),
+        FakeServer::start("").unwrap(),
+    );
+    let [anna, ben] = old_account(&old, &place(home.address()));
+    change_old(&old, |settings| {
+        let servers = settings["servers"].as_array_mut().unwrap();
+        let mut last = servers.remove(0);
+        last["port"] = json!(away.address().port());
+        for port in 2..52 {
+            let id = format!("more-{port}");
+            servers.push(json!({"id": id, "label": "", "host": "127.0.0.1", "port": port}));
+        }
+        servers.push(last);
+    });
+    for lost in ["nothing", "damaged", "missing"] {
+        let data = Folder::new();
+        let model = take_along(&data, &old);
+        assert_eq!(model.recent.len(), 50);
+        let place_of_ben = place(away.address());
+        let is_ben = |login: &Login| login.server == place_of_ben;
+        assert!(!model.recent.iter().any(is_ben), "it is in the list");
+        let settings = data.0.join("settings.json");
+        match lost {
+            "damaged" => fs::write(settings, "damaged").unwrap(),
+            "missing" => fs::remove_file(settings).unwrap(),
+            _ => {}
+        }
+
+        let mut program = Program::start(&data, None);
+        let start = program.wait_for(Stage::Connect);
+        assert_eq!(start.recent, model.recent, "{lost}");
+        let told = storage(&start).is_some_and(|text| text.contains("those of your old account"));
+        assert_eq!(told, lost != "nothing", "{lost}");
+        program.close();
+
+        // It is told once, also if nothing else is saved.
+        let mut program = Program::start(&data, None);
+        let start = program.wait_for(Stage::Connect);
+        assert_eq!(start.recent, model.recent, "{lost}");
+        assert_eq!(storage(&start), None, "{lost}");
+        program.connect(&place_of_ben, "");
+        program.wait_for(Stage::Online);
+        assert_eq!(identities(&away).last(), Some(&ben), "{lost}");
+        // This one is Anna, and has the password that the old client knew.
+        program.connect(&place(home.address()), "");
+        program.wait("another server", |model| {
+            model.stage == Stage::Online && model.server == words::shown(&place(home.address()))
+        });
+        assert_eq!(identities(&home).last(), Some(&anna), "{lost}");
+        let login = logins(&home).pop().unwrap();
+        assert_eq!(login, ("Rook".into(), PASSWORD.into()));
+        program.close();
+    }
+}
+
+#[test]
+fn with_several_accounts_a_new_server_is_a_question() {
+    let (data, old) = (Folder::new(), Folder::new());
+    let server = FakeServer::start(PASSWORD).unwrap();
+    let address = place(server.address());
+    let [_, ben] = old_account(&old, &words::address("127.0.0.1:2").unwrap());
+    take_along(&data, &old);
+
+    let mut program = Program::start(&data, None);
+    program.wait_for(Stage::Connect);
+    program.connect(&address, PASSWORD);
+    let asks = |model: &Model| matches!(model.stage, Stage::Account { .. });
+    let model = program.wait("question", asks);
+    let Stage::Account {
+        server: on,
+        accounts,
+    } = &model.stage
+    else {
+        unreachable!()
+    };
+    assert_eq!(*on, address);
+    let names = accounts.iter().map(|account| &account.name[..]);
+    assert_eq!(names.collect::<Vec<_>>(), ["Anna", "Ben"]);
+    // One that is not on the page.
+    program.send(Intent::UseAccount("made-up-3".into()));
+    program.send(Intent::Mute(false));
+    program.settle();
+    assert_eq!(program.model().stage, model.stage);
+    program.send(Intent::Cancel);
+    program.wait_for(Stage::Connect);
+    assert_eq!(server.seen(), [], "nobody was contacted");
+
+    program.connect(&address, PASSWORD);
+    program.wait("question", asks);
+    program.send(Intent::UseAccount("made-up-2".into()));
+    program.wait_for(Stage::Online);
+    assert_eq!(identities(&server), [ben]);
+    assert_eq!(logins(&server), [("Rook".into(), PASSWORD.into())]);
+    program.close();
+
+    // The answer stays, also without the settings.
+    fs::remove_file(data.0.join("settings.json")).unwrap();
+    let mut program = Program::start(&data, None);
+    program.wait_for(Stage::Connect);
+    program.connect(&address, "");
+    program.wait_for(Stage::Online);
+    assert_eq!(identities(&server), [ben, ben]);
+    program.close();
+}
+
+#[test]
+fn without_knowing_who_we_are_nobody_is_contacted() {
+    let (data, old) = (Folder::new(), Folder::new());
+    let server = FakeServer::start(PASSWORD).unwrap();
+    let address = place(server.address());
+    old_account(&old, &address);
+    take_along(&data, &old);
+    let before = entries(&data);
+    assert_eq!(before.len(), 1, "all of it is one entry");
+    fs::write(&before[0].0, "damaged").unwrap();
+
+    let mut program = Program::start(&data, Some(&old));
+    let model = program.wait_for(Stage::Connect);
+    let text = storage(&model).unwrap().to_owned();
+    assert!(text.contains("Who you are"), "{text}");
+    program.send(Intent::Close(Notice::Storage(text)));
+    program.wait("end of the message", |model| storage(model).is_none());
+    program.connect(&address, PASSWORD);
+    program.wait("message", |model| storage(model).is_some());
+    assert_eq!(program.model().stage, Stage::Connect);
+    program.close();
+    assert_eq!(server.seen(), []);
+    assert_eq!(entries(&data).len(), 1, "no new identity");
+}
+
+/// Only the user decides to be somebody new, also if there is nothing left to choose.
+#[test]
+fn an_account_that_is_gone_is_a_question_again() {
+    let (data, old) = (Folder::new(), Folder::new());
+    let server = FakeServer::start(PASSWORD).unwrap();
+    let address = place(server.address());
+    let [anna, _] = old_account(&old, &address);
+    take_along(&data, &old);
+    let remove = || fs::remove_file(&entries(&data)[0].0).unwrap();
+    remove();
+    let mut program = Program::start(&data, None);
+    let model = program.wait_for(Stage::OldAccount(None));
+    assert!(storage(&model).unwrap().contains("is gone"));
+    program.connect(&address, PASSWORD);
+    program.send(Intent::Mute(false));
+    program.settle();
+    assert_eq!(program.model().stage, Stage::OldAccount(None));
+    program.close();
+    assert_eq!((server.seen(), entries(&data).len()), (vec![], 0));
+
+    take_along(&data, &old);
+    let mut program = Program::start(&data, None);
+    program.wait_for(Stage::Connect);
+    program.connect(&address, "");
+    program.wait_for(Stage::Online);
+    assert_eq!(identities(&server), [anna]);
+    program.close();
+}
+
+/// The window cannot ask for this, so it asks the thread for files.
+#[test]
+fn an_old_account_does_not_replace_a_new_one() {
+    let (data, old) = (Folder::new(), Folder::new());
+    let address = words::address("127.0.0.1:1").unwrap();
+    old_account(&old, &address);
+    let folders = Folders {
+        data: data.0.clone(),
+        old: Some(old.0.clone()),
+    };
+    let place = folders.claim(Duration::ZERO).unwrap();
+    let mut files = Files::start(place, Arc::new(Hidden)).unwrap();
+    files.send(Job::Open {
+        attempt: 1,
+        login: login(&address, "Rook"),
+        account: None,
+        typed: None,
+    });
+    files.send(Job::TakeOver(Kept::default()));
+    let start = Instant::now();
+    let answer = loop {
+        match files.answer() {
+            Some(Done::TakenOver(answer)) => break answer,
+            Some(_) => {}
+            None => thread::sleep(Duration::from_millis(1)),
+        }
+        assert!(start.elapsed() < SOON, "no answer");
+    };
+    let problem = answer.unwrap_err();
+    assert!(problem.contains("another one already"), "{problem}");
+    files.finish();
+    assert_eq!(entries(&data).len(), 1, "only the new one");
+}
+
+/// Encrypts this many times and then no more, as if the program stopped there.
+struct Stops(Mutex<u32>);
+
+impl Protector for Stops {
+    fn protect(&self, plain: &[u8], purpose: &[u8]) -> Result<Vec<u8>, String> {
+        let mut left = self.0.lock().unwrap();
+        *left = left.checked_sub(1).ok_or("no key")?;
+        Hidden.protect(plain, purpose)
+    }
+
+    fn unprotect(&self, encrypted: &[u8], purpose: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
+        Hidden.unprotect(encrypted, purpose)
+    }
+}
+
+#[test]
+fn an_old_account_comes_along_as_a_whole_or_not_at_all() {
+    let old = Folder::new();
+    let server = FakeServer::start(PASSWORD).unwrap();
+    let address = place(server.address());
+    let [anna, ben] = old_account(&old, &address);
+    let mut failed = 0;
+    for (left, new) in [(0, false), (0, true), (1, false), (2, false)] {
+        let data = Folder::new();
+        let stops = Arc::new(Stops(Mutex::new(left)));
+        let mut program = Program::run(&data, Some(&old), false, stops);
+        program.wait_for(Stage::OldAccount(None));
+        program.send(Intent::OldAccount(true));
+        let model = program.wait("answer", |model| {
+            matches!(model.stage, Stage::OldAccount(Some(_)) | Stage::Connect)
+        });
+        program.close();
+        if model.stage != Stage::Connect {
+            failed += 1;
+            assert_eq!(entries(&data), [], "something stayed behind");
+            let mut program = Program::start(&data, Some(&old));
+            program.wait_for(Stage::OldAccount(None));
+            program.send(Intent::OldAccount(!new));
+            program.wait_for(Stage::Connect);
+            program.close();
+        }
+
+        let before = logins(&server).len();
+        let mut program = Program::start(&data, None);
+        program.wait_for(Stage::Connect);
+        program.connect(&address, "");
+        program.wait("answer of the server", |model| {
+            matches!(model.stage, Stage::Online | Stage::Failed(_))
+        });
+        program.close();
+        let (_, password) = &logins(&server)[before];
+        let identity = identities(&server).pop().unwrap();
+        if new {
+            assert_eq!(password, "", "somebody new does not know it");
+            assert!(![anna, ben].contains(&identity));
+        } else {
+            assert_eq!((&password[..], identity), (PASSWORD, anna));
+        }
+    }
+    assert_eq!(
+        failed, 2,
+        "only without the first entry, because there is one"
+    );
+}
+
+/// The settings are only the list of servers.
+#[test]
+fn an_old_account_comes_along_without_settings() {
     let (data, old) = (Folder::new(), Folder::new());
     let server = FakeServer::start(PASSWORD).unwrap();
     let address = place(server.address());
@@ -743,18 +1045,52 @@ fn somebody_can_be_new_after_the_old_account_was_not_saved() {
     // A folder in the place of the file: it cannot be read, so it is not replaced either.
     let settings = data.0.join("settings.json");
     fs::create_dir(&settings).unwrap();
+    let model = take_along(&data, &old);
+    let text = storage(&model).unwrap();
+    assert!(text.contains("settings are not saved"), "{text}");
+    assert_eq!(model.recent.len(), 2);
+
+    fs::remove_dir(&settings).unwrap();
     let mut program = Program::start(&data, Some(&old));
-    program.wait_for(Stage::OldAccount(None));
-    program.send(Intent::OldAccount(true));
-    program.wait("problem", |model| {
-        matches!(model.stage, Stage::OldAccount(Some(_)))
-    });
-    program.send(Intent::OldAccount(false));
-    program.wait_for(Stage::Connect);
-    program.connect(&address, PASSWORD);
+    let start = program.wait_for(Stage::Connect);
+    assert_eq!(start.recent, model.recent);
+    program.connect(&address, "");
     program.wait_for(Stage::Online);
-    assert_ne!(identities(&server), [anna]);
+    assert_eq!(identities(&server), [anna]);
     program.close();
+}
+
+#[test]
+fn only_one_copy_uses_a_folder() {
+    let data = Folder::new();
+    let claim = |patience| {
+        let folders = Folders {
+            data: data.0.clone(),
+            old: None,
+        };
+        folders.claim(patience)
+    };
+    let program = Program::start(&data, None);
+    let second = claim(Duration::ZERO).unwrap_err();
+    assert_eq!(second, Refusal::RunsAlready);
+    program.close();
+
+    // One that still saves is waited for.
+    let held = claim(Duration::ZERO).unwrap();
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        drop(held);
+    });
+    claim(SOON).unwrap();
+    release.join().unwrap();
+
+    let file = data.0.join("lock").join("inside a file");
+    let folders = Folders {
+        data: file,
+        old: None,
+    };
+    let refused = folders.claim(Duration::ZERO).unwrap_err();
+    assert!(matches!(refused, Refusal::Folder(_)), "{refused:?}");
 }
 
 /// The rest needs no server.

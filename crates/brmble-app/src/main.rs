@@ -4,7 +4,8 @@
 //! brmble-app [--data DIR [--old-data DIR]] [--demo SCENE] [--size 1280x800]
 //! ```
 //!
-//! `--data` is the folder for settings and secrets, `--old-data` that of the old client. A build for
+//! `--data` is the folder for settings and secrets, `--old-data` that of the old client. Only one copy
+//! of the program can use a folder: the next one says so and does nothing else. A build for
 //! development needs `--data`, so that it never touches the data of somebody who uses the program.
 //! `--demo` shows a made-up scene, and then nothing is read, written or connected.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -32,8 +33,9 @@ fn main() -> ExitCode {
 fn run() -> Result<(), String> {
     use std::sync::Arc;
 
-    use brmble_app::files::Folders;
-    use brmble_app::{demo, view, worker};
+    use brmble_app::files::{Folders, HANDOVER};
+    use brmble_app::model::{Model, Stage};
+    use brmble_app::{demo, link, view, worker};
     use brmble_client::storage::Dpapi;
 
     let options = options(std::env::args().skip(1))?;
@@ -49,8 +51,20 @@ fn run() -> Result<(), String> {
         cfg!(debug_assertions),
         |name| std::env::var_os(name).map(Into::into),
     )?;
+    let place = match folders.claim(HANDOVER) {
+        Ok(place) => place,
+        Err(refusal) => {
+            let model = Model {
+                stage: Stage::Refused(refusal),
+                ..Model::default()
+            };
+            let (front, _, changes) = link::link(model, std::time::Instant::now());
+            view::run(front, changes, options.size);
+            return Ok(());
+        }
+    };
     let (front, changes, worker) = worker::start(worker::Options {
-        folders,
+        place,
         protector: Arc::new(Dpapi),
         only_here: cfg!(feature = "driver"),
     })
