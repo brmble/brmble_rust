@@ -250,6 +250,8 @@ struct Inner {
     real: Option<(Instant, Time)>,
     /// See [`Fake::take_overslept`].
     overslept: Duration,
+    /// When the thread of the real clock has to be awake again, while there is one.
+    awake: Option<Instant>,
     random: u64,
     service: bool,
     devices: Vec<Device>,
@@ -276,6 +278,7 @@ impl Fake {
             now: Duration::from_secs(1),
             real: None,
             overslept: Duration::ZERO,
+            awake: None,
             random: seed,
             service: true,
             devices: Vec::new(),
@@ -538,6 +541,7 @@ impl Fake {
     pub fn follow_real_time(self: &Arc<Self>) -> std::io::Result<RealTime> {
         let mut inner = self.inner();
         inner.real = Some((Instant::now(), inner.now));
+        inner.awake = Some(Instant::now());
         drop(inner);
         let stop = Arc::new(AtomicBool::new(false));
         let (fake, stopped) = (self.clone(), stop.clone());
@@ -551,9 +555,10 @@ impl Fake {
                     inner.catch_up();
                     let next = inner.next().map(|(time, _)| time);
                     let pause = next.map_or(LOOK, |next| next.saturating_sub(inner.clock()));
-                    drop(inner);
                     // Often, because a stream can be opened meanwhile.
                     let end = Instant::now() + pause.min(LOOK);
+                    inner.awake = Some(end);
+                    drop(inner);
                     thread::sleep(pause.min(LOOK));
                     overslept = end.elapsed();
                 }
@@ -568,9 +573,12 @@ impl Fake {
 
 impl Fake {
     /// How much too late the thread of [`Fake::follow_real_time`] woke up at most, since the last time
-    /// that somebody asked. That is only the fault of this computer: no work of any device is in it.
+    /// that somebody asked, also if it still sleeps. That is only the fault of this computer: no work of any
+    /// device is in it.
     pub fn take_overslept(&self) -> Duration {
-        std::mem::take(&mut self.inner().overslept)
+        let mut inner = self.inner();
+        let still = inner.awake.map_or(Duration::ZERO, |awake| awake.elapsed());
+        std::mem::take(&mut inner.overslept).max(still)
     }
 }
 
@@ -591,6 +599,7 @@ impl Drop for RealTime {
         let mut inner = self.fake.inner();
         inner.now = inner.clock();
         inner.real = None;
+        inner.awake = None;
     }
 }
 
@@ -1221,5 +1230,24 @@ impl Backend for Fake {
             inner: self.inner.clone(),
             number,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sleep_that_is_not_over_counts_too() {
+        let fake = Fake::new(1);
+        assert_eq!(fake.take_overslept(), Duration::ZERO);
+        let late = Duration::from_millis(50);
+        fake.inner().awake = Instant::now().checked_sub(late);
+        assert!(fake.take_overslept() >= late);
+        // Without a thread nobody oversleeps.
+        drop(fake.follow_real_time().unwrap());
+        fake.take_overslept();
+        thread::sleep(Duration::from_millis(2));
+        assert_eq!(fake.take_overslept(), Duration::ZERO);
     }
 }

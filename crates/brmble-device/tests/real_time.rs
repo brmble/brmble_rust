@@ -5,17 +5,35 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use brmble_device::fake::{Fake, Spec};
-use brmble_device::{Backend, Direction, Selection, StreamConfig, capture, playback};
+use brmble_device::fake::{Fake, Played, Spec};
+use brmble_device::{Backend, Direction, Selection, Stats, StreamConfig, capture, playback};
 
 fn ms(count: u64) -> Duration {
     Duration::from_millis(count)
 }
 
+/// The imagined sound card does its work in time, unless it wakes up this much too late. The same as in the
+/// tests of calls.
+const TOO_LATE: Duration = Duration::from_millis(10);
+
 /// A thread for the engine side of both devices plays what the microphone hears. Where the sound was
-/// in time comes back from the loudspeaker, whatever the other programs on this computer do.
+/// in time comes back from the loudspeaker. If other programs keep the sound card from waking up, a failure
+/// proves nothing. Only then there are two more tries.
 #[test]
 fn a_program_with_threads_runs_on_it() {
+    for left in (0..3).rev() {
+        let (result, late) = play_what_is_heard();
+        let Err(why) = result else {
+            return;
+        };
+        let why = format!("the imagined sound card overslept {late:?}, {why}");
+        assert!(late >= TOO_LATE && left > 0, "{why}");
+        println!("the computer was too busy, so once more: {why}");
+    }
+}
+
+/// What was wrong with a second of sound, and how much the sound card overslept in it.
+fn play_what_is_heard() -> (Result<(), String>, Duration) {
     let fake = Fake::new(1);
     let microphone = fake.add(Direction::Capture, "microphone", Spec::default());
     let speaker = fake.add(Direction::Playback, "speaker", Spec::default());
@@ -56,15 +74,25 @@ fn a_program_with_threads_runs_on_it() {
     waker.call();
     engine.join().unwrap();
     let stats = (recording.stats(), playing.stats());
+    let late = fake.take_overslept();
     recording.close();
     playing.close();
     drop(clock);
 
-    assert!(stats.0.frames > 24_000 && stats.1.frames > 24_000);
+    (look(&heard, stats), late)
+}
+
+fn look(heard: &[Played], stats: (Stats, Stats)) -> Result<(), String> {
+    if stats.0.frames <= 24_000 || stats.1.frames <= 24_000 {
+        return Err(format!("less than half was played: {stats:?}"));
+    }
     // Every piece goes on where the one before ended.
     for pair in heard.windows(2) {
         let end = pair[0].time(pair[0].samples.len());
-        assert!(end.abs_diff(pair[1].start) < Duration::from_micros(1));
+        let between = end.abs_diff(pair[1].start);
+        if between >= Duration::from_micros(1) {
+            return Err(format!("{between:?} between two pieces: {stats:?}"));
+        }
     }
     let mut delays: Vec<f64> = heard
         .iter()
@@ -75,9 +103,16 @@ fn a_program_with_threads_runs_on_it() {
         .filter(|(_, sample)| **sample > 0.0)
         .map(|(time, sample)| time - f64::from(*sample) * 100.0)
         .collect();
-    assert!(delays.len() > 24_000);
+    if delays.len() <= 24_000 {
+        return Err(format!("only {} samples of sound: {stats:?}", delays.len()));
+    }
     delays.sort_by(f64::total_cmp);
     // A round of each device, with what has to be ready, and not a trace of the first moments.
     let usual = delays[delays.len() / 2];
-    assert!((0.001..0.040).contains(&usual), "{usual}");
+    if !(0.001..0.040).contains(&usual) {
+        return Err(format!(
+            "{usual} s from the microphone to the loudspeaker: {stats:?}"
+        ));
+    }
+    Ok(())
 }
