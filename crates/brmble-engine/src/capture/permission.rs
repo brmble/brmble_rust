@@ -104,6 +104,14 @@ impl Permission {
     /// Nothing leaves that has not left yet.
     pub(super) fn mute(&mut self) {
         self.muted = true;
+        self.end_last_word();
+    }
+
+    /// Whoever still spoke after the key went up is not heard any more. A key that is down stays as it is.
+    pub(super) fn end_last_word(&mut self) {
+        for press in self.presses.iter_mut().flatten() {
+            press.latest = None;
+        }
     }
 
     /// Sound that is recorded from `at` on may leave again, but none that an earlier one kept closed.
@@ -203,9 +211,7 @@ impl Permission {
     /// earlier release. And no later press reaches back past this, whether the key was down or not.
     pub(super) fn cut(&mut self, at: Nanos) -> Nanos {
         let from = self.release(at, 0, false);
-        for press in self.presses.iter_mut().flatten() {
-            press.latest = None;
-        }
+        self.end_last_word();
         // Until `at` and not only until what came in: the block that is being recorded comes later. No
         // press from before `at` counts after a release, so a time that lies ahead closes no more than that.
         self.closed = self.closed.max(at);
@@ -531,6 +537,30 @@ mod tests {
                 permission.hear(at, true);
             }
             assert_eq!(allowed(&permission, &[end - 1, end]), [true, false]);
+        }
+    }
+
+    #[test]
+    fn a_last_word_that_was_broken_off_does_not_go_on() {
+        let mute = |permission: &mut Permission| {
+            permission.mute();
+            permission.unmute(120);
+        };
+        let ends: [fn(&mut Permission); 3] = [|_| {}, Permission::end_last_word, mute];
+        for (end, goes_on) in ends.into_iter().zip([true, false, false]) {
+            let mut permission = Permission::new(PushToTalk);
+            permission.press(0, 0);
+            permission.receive(100);
+            end(&mut permission);
+            assert_eq!(allowed(&permission, &[130]), [true], "the key is down");
+            permission.receive(130);
+            permission.release(130, 50, true);
+            end(&mut permission);
+            permission.hear(150, true);
+            assert_eq!(allowed(&permission, &[140]), [goes_on]);
+            // The next press counts.
+            permission.press(160, 0);
+            assert_eq!(allowed(&permission, &[140, 160]), [goes_on, true]);
         }
     }
 
