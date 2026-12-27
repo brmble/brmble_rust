@@ -171,6 +171,10 @@ impl Playing {
         }
         self.receive();
 
+        if self.away {
+            // It can be back now, and has to go on from here.
+            self.go_on(start);
+        }
         let heard_at = self.writer.heard_at();
         let budget = self.budget();
         let now = self.clocks.client(start);
@@ -187,7 +191,7 @@ impl Playing {
             if let Some(heard_at) = heard_at {
                 self.board.loudspeaker.note(start, heard_at);
             }
-        } else {
+        } else if !self.away {
             self.go_on(start);
         }
         self.board.put_played(self.playout.counters());
@@ -283,15 +287,16 @@ impl Playing {
         let mut nobody = [0.0; FRAME_SAMPLES];
         // Not more at once than a few packets, also after the computer has slept.
         for _ in 0..10 {
-            if self.rendered + FRAME > now {
+            let left = now.saturating_sub(self.rendered).min(FRAME);
+            let count = (left.as_nanos() * 48 / 1_000_000) as usize;
+            if count == 0 {
                 break;
             }
-            self.rendered += FRAME;
+            self.rendered += samples(count);
             let (time, board) = (self.clocks.client(now), &self.board);
+            let nobody = &mut nobody[..count];
             self.playout
-                .render_with(&mut nobody, time, Budget::NONE, &mut |event| {
-                    note(board, event)
-                });
+                .render_with(nobody, time, Budget::NONE, &mut |event| note(board, event));
         }
         if self.rendered + FRAME <= now {
             self.rendered = now;
@@ -360,6 +365,8 @@ mod tests {
         /// Packets that ben has sent.
         sequence: u64,
         connection: u32,
+        /// When our thread ran the last time.
+        round: Time,
     }
 
     fn ms(count: u64) -> Duration {
@@ -402,6 +409,7 @@ mod tests {
                 encoder: Encoder::new(EncoderConfig::new(72_000)).unwrap(),
                 sequence: 0,
                 connection: 1,
+                round: Time::ZERO,
             }
         }
 
@@ -434,8 +442,12 @@ mod tests {
                 }
                 self.driver.step(self.fake.now());
                 self.fake.advance(self.fake.now() + STEP);
-                // Both threads of the device run when they are called.
-                self.playing.round();
+                // Both threads of the device run when they are called. Without a device ours only
+                // runs when it has waited long enough.
+                if self.playing.is_awake() || self.fake.now() >= self.round + WAIT {
+                    self.round = self.fake.now();
+                    self.playing.round();
+                }
                 self.fake.advance(self.fake.now());
             }
         }
@@ -502,7 +514,7 @@ mod tests {
             anna.run(ms(1000), true);
             let buffered = anna.playing.board.buffered.read();
             assert!(buffered.count > 120, "{buffered}");
-            assert!(buffered.most < usual + 15.0, "{away}: {usual}, {buffered}");
+            assert!(buffered.most < usual + 10.0, "{away}: {usual}, {buffered}");
         }
     }
 
