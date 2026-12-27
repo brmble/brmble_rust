@@ -1,4 +1,5 @@
-//! The pages for a time without a connection: connect, connecting, another certificate, the end.
+//! The pages for a time without a connection: the start, connect, connecting, another certificate and
+//! the end.
 
 use brmble_client::{Fingerprint, ServerAddress};
 use gpui::{
@@ -13,7 +14,7 @@ use super::look::{
 use super::part::{Part, button, part, ring};
 use super::scroll::SHORT;
 use crate::link::{Intent, Password};
-use crate::model::Login;
+use crate::model::{Account, Login, Refusal};
 use crate::words::{self, Offline};
 
 /// Wide enough for a long address, and narrow enough to read.
@@ -22,6 +23,94 @@ const WIDTH: f32 = 480.;
 const HIGHEST: Pixels = px(144.);
 
 impl View {
+    /// Without a worker there is nothing to do here but to close the window.
+    pub(super) fn refused_page(
+        &self,
+        refusal: &Refusal,
+        low: bool,
+        cx: &mut Context<Self>,
+    ) -> Part {
+        page("refused", "Not started", low)
+            .child(self.message(
+                "refused-reason",
+                refusal.title().to_owned(),
+                Some(words::clean(&refusal.text())),
+                cx,
+            ))
+            .child(
+                div().flex().child(
+                    self.page_scroll
+                        .stop_with(main_button("refused-close", "Close"), &self.first)
+                        .on_click(|_, window, _| window.remove_window()),
+                ),
+            )
+    }
+
+    /// Reading the settings takes milliseconds, unless another program holds them.
+    pub(super) fn starting_page(&self, low: bool) -> Part {
+        let text = "One moment";
+        page("starting", "Starting", low).child(
+            part("starting-state", Role::Status, text)
+                .text_size(px(24.))
+                .line_height(px(32.))
+                .font_weight(FontWeight::BOLD)
+                .child(text),
+        )
+    }
+
+    pub(super) fn old_account_page(
+        &self,
+        problem: Option<&String>,
+        low: bool,
+        cx: &mut Context<Self>,
+    ) -> Part {
+        let text = "Your account can come along: your servers, their passwords, and the certificate by \
+                    which they know you. Nothing changes in the old program. If both are connected with \
+                    this account, the server keeps only the one that came last.";
+        let other = "If you start as somebody new, servers do not know you any more, and your rights and \
+                     registered name stay with the old account.";
+        let paragraph = |id, text: &'static str| {
+            part(id, Role::Label, text)
+                .text_size(px(16.))
+                .line_height(px(24.))
+                .child(text)
+        };
+        page("old-account", "Old account", low)
+            .child(heading(
+                "old-account-title",
+                "You used Brmble before on this computer",
+            ))
+            .when_some(problem, |page, problem| {
+                let title = "Your account did not come along".to_owned();
+                let detail = Some(words::clean(problem));
+                page.child(self.message("old-account-problem", title, detail, cx))
+            })
+            .child(paragraph("old-account-text", text))
+            .child(paragraph("old-account-otherwise", other))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        self.page_scroll
+                            .stop_with(
+                                main_button("old-account-take", "Take it along"),
+                                &self.first,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.send(Intent::OldAccount(true), cx);
+                            })),
+                    )
+                    .child(
+                        self.page_scroll
+                            .stop(other_button("old-account-new", "Start as somebody new"), cx)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.send(Intent::OldAccount(false), cx);
+                            })),
+                    ),
+            )
+    }
+
     pub(super) fn connect_page(
         &self,
         failed: Option<&Offline>,
@@ -140,6 +229,70 @@ impl View {
         if !self.password_for.is_empty() && !words::same_server(&self.password_for, address) {
             self.forget_password(cx);
         }
+    }
+
+    /// Nobody was contacted yet. No account has the keyboard, so that Enter on the page before does not
+    /// choose one.
+    pub(super) fn account_page(
+        &self,
+        server: &ServerAddress,
+        accounts: &[Account],
+        low: bool,
+        cx: &mut Context<Self>,
+    ) -> Part {
+        let text = format!(
+            "You have more than one account from the old program, and Brmble does not know which one is \
+             for {}. With another one you are somebody else there, without your rights and your \
+             registered name. Brmble remembers what you choose.",
+            words::shown(server)
+        );
+        page("account", "Choose an account", low)
+            .child(heading("account-title", "Who are you on this server?"))
+            .child(
+                part("account-text", Role::Label, text.clone())
+                    .text_size(px(16.))
+                    .line_height(px(24.))
+                    .child(text),
+            )
+            .children(accounts.iter().map(|account| {
+                let id = account.id.clone();
+                let (name, used) = (words::clean(&account.name), account.known_on());
+                let line = choice(
+                    format!("account-{id}"),
+                    Role::Button,
+                    format!("Be {name}. {used}"),
+                );
+                self.page_scroll
+                    .stop(line.about(words::shown(server)), cx)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.send(Intent::UseAccount(id.clone()), cx);
+                    }))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::BOLD)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(px(260.))
+                            .truncate()
+                            .text_color(rgb(INK_SOFT))
+                            .child(used),
+                    )
+            }))
+            .child(
+                div().flex().child(
+                    self.page_scroll
+                        .stop_with(
+                            other_button("account-cancel", "Do not connect"),
+                            &self.first,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.send(Intent::Cancel, cx))),
+                ),
+            )
     }
 
     pub(super) fn connecting_page(

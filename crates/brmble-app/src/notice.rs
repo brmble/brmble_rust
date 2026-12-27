@@ -20,6 +20,10 @@ pub enum Notice {
     Channel(String),
     /// Something was not saved or not read. With what that was.
     Storage(String),
+    /// Nobody can compare the certificate of the server with an earlier one.
+    FirstVisit,
+    /// The program has no engine yet.
+    NoSound,
 }
 
 /// Why a device does not work.
@@ -63,6 +67,8 @@ impl Notice {
             Self::Loudspeaker(_) => "loudspeaker",
             Self::Channel(_) => "channel",
             Self::Storage(_) => "storage",
+            Self::FirstVisit => "first-visit",
+            Self::NoSound => "no-sound",
         }
     }
 
@@ -86,6 +92,14 @@ impl Notice {
                 format!("You hear nobody: {}", trouble.text("loudspeaker"))
             }
             Self::Channel(reason) | Self::Storage(reason) => reason.clone(),
+            Self::FirstVisit => {
+                "This is the first time on this server. If its certificate changes \
+                                 later, Brmble asks you first"
+                    .into()
+            }
+            Self::NoSound => {
+                "This version has no sound yet: nobody hears you, and you hear nobody".into()
+            }
         }
     }
 
@@ -98,7 +112,7 @@ impl Notice {
                 &[Act::ChooseDevice]
             }
             Self::Bluetooth(_) => &[Act::UseHeadset, Act::ChooseDevice],
-            Self::Channel(_) | Self::Storage(_) => &[Act::Close],
+            Self::Channel(_) | Self::Storage(_) | Self::FirstVisit | Self::NoSound => &[Act::Close],
         }
     }
 
@@ -110,14 +124,19 @@ impl Notice {
             | Self::Tunnel
             | Self::Microphone(_)
             | Self::SilentMicrophone
-            | Self::Loudspeaker(_) => true,
-            Self::Bluetooth(_) | Self::Channel(_) | Self::Storage(_) => false,
+            | Self::Loudspeaker(_)
+            | Self::NoSound => true,
+            Self::Bluetooth(_) | Self::Channel(_) | Self::Storage(_) | Self::FirstVisit => false,
         }
     }
 
     /// Whether something does not work, and not only works in another way.
     pub fn is_trouble(&self) -> bool {
-        !matches!(self, Self::Tunnel | Self::Bluetooth(_))
+        let fine = matches!(
+            self,
+            Self::Tunnel | Self::Bluetooth(_) | Self::FirstVisit | Self::NoSound
+        );
+        !fine
     }
 }
 

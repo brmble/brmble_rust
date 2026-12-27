@@ -32,9 +32,13 @@ impl fmt::Debug for Password {
 /// What the user wants.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Intent {
+    /// Whether the account of the old client comes along.
+    OldAccount(bool),
     Connect(Login, Password),
     /// To a server from the list, with the password from last time.
     Again(Login),
+    /// The account for the server that asked for one, by its id.
+    UseAccount(String),
     /// Ends an attempt that goes on.
     Cancel,
     /// Tries now, after an end or while the client waits.
@@ -90,8 +94,10 @@ impl Intent {
             Self::Deafen(_) => Kind::Deafen,
             Self::Press | Self::Release => Kind::Talk,
             Self::Join(_) => Kind::Join,
-            Self::Connect(..)
+            Self::OldAccount(_)
+            | Self::Connect(..)
             | Self::Again(_)
+            | Self::UseAccount(_)
             | Self::Cancel
             | Self::Retry
             | Self::Change
@@ -105,6 +111,11 @@ impl Intent {
             Self::ShowLevel(_) => Kind::Level,
             Self::Close(notice) => Kind::Close(notice.kind()),
         }
+    }
+
+    /// It changes where we want to be connected.
+    pub fn is_about_connection(&self) -> bool {
+        self.kind() == Kind::Connection
     }
 
     fn wish(&self) -> Option<bool> {
