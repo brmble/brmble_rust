@@ -233,7 +233,8 @@ enum State {
         /// When this was looked at last. Until [`LEASE`] after it the hold is valid.
         looked: Time,
     },
-    /// Brmble ended a hold, or the key was down from the start. It has to go up first.
+    /// Brmble ended a hold, or the key was down from the start, or something happened to the computer.
+    /// It has to go up first.
     Blocked { looked: Time },
 }
 
@@ -281,16 +282,24 @@ impl Rules {
 
     /// The key went down. `true` if the microphone opens.
     pub fn down(&mut self, now: Time) -> bool {
-        let opens = self.state == State::Up;
-        if opens {
-            self.state = State::Held {
-                began: now,
-                seen: false,
-                spoke: now,
-                looked: now,
-            };
+        match &mut self.state {
+            State::Up => {
+                self.state = State::Held {
+                    began: now,
+                    seen: false,
+                    spoke: now,
+                    looked: now,
+                };
+                true
+            }
+            State::Held { .. } => false,
+            State::Blocked { looked } => {
+                // It is held, whatever the system says about it. So that is only asked when no repeats
+                // come any more.
+                *looked = now;
+                false
+            }
         }
-        opens
     }
 
     /// The key went up. `true` if the microphone closes.
@@ -309,6 +318,15 @@ impl Rules {
         ends
     }
 
+    /// Something happened that ends every hold: the session was unlocked, for example. Also without a hold
+    /// the key has to go up first now, and the system is only believed about that after [`LOOK`].
+    ///
+    /// On the lock screen it says "up" for a key that is held. It is not known whether it says "down" at
+    /// once after that. But the key repeats itself, and each repeat makes this longer, see [`Rules::down`].
+    pub fn block(&mut self, now: Time) {
+        self.state = State::Blocked { looked: now };
+    }
+
     /// Goes by what the system says about the key. `heard` is when somebody spoke last. Returns why the
     /// microphone closes, if it does.
     pub fn look(&mut self, now: Time, down: bool, heard: Time) -> Option<Why> {
@@ -321,8 +339,9 @@ impl Rules {
                 None
             }
             State::Blocked { looked } => {
-                *looked = now;
-                if !down {
+                if down {
+                    *looked = now;
+                } else if now >= *looked + LOOK {
                     self.state = State::Up;
                 }
                 None
