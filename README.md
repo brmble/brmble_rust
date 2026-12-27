@@ -2,7 +2,7 @@
 
 Rebuild of the [Brmble](https://github.com/brmble/brmble) desktop client in Rust. Phase 1 is about one thing: voice that is measurably at least as good as the official Mumble client.
 
-The code is at an early stage. There is a first window for Windows, to talk on a Mumble server: `cargo run --release -p brmble-app`. It has no chat yet. Without a window, `cargo run --release -p brmble-cli -- --help` does the same. The repository also holds the research and the design mockups.
+The code is at an early stage. There is a first window for Windows, to talk on a Mumble server: `cargo run --release -p brmble-app`. It has no chat yet. [Test versions](https://github.com/brmble/brmble_rust/releases) come from the workflow [Test release](.github/workflows/release.yml), which somebody starts by hand. Without a window, `cargo run --release -p brmble-cli -- --help` does the same. The repository also holds the research and the design mockups.
 
 | Start here | Content |
 |---|---|

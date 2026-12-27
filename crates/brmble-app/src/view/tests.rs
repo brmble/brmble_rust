@@ -338,6 +338,8 @@ fn expect_settings(model: &Model, add: &mut impl FnMut(&str, Role, &str)) {
     add("settings", Role::Group, "Settings");
     add("settings-title", Role::Heading, "Settings");
     add("settings-close", Role::Button, "Done");
+    let version = env!("CARGO_PKG_VERSION");
+    add("settings-build", Role::Label, version);
     for (kind, name, devices) in [
         ("microphone", "Microphone", &settings.microphones),
         ("loudspeaker", "Loudspeaker", &settings.loudspeakers),
