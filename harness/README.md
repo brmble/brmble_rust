@@ -10,7 +10,7 @@ Needs [uv](https://docs.astral.sh/uv/), and docker for the rig. Run everything i
 uv sync --extra metrics
 uv run harness fetch                  # once: 800 MB of speech, see corpus/
 uv run harness selftest --offline     # no docker, only the offline gates
-uv run harness selftest               # records official Mumble 128 times as well
+uv run harness selftest               # records official Mumble 512 times as well
 
 # As long as there is no verdict of the final proof (see below), these two refuse. Develop with:
 uv run harness selftest --offline --split calibration
@@ -80,7 +80,7 @@ All limits are in [config/limits.json](config/limits.json). Changing one is an o
 
 A fault with a time is only "found" when the right detector reports it at that time. A fault without a time must move its own measure outside the calibrated range, in the right direction.
 
-Each codec setting and each variant of Mumble is a **profile** and is judged on its own. A row passes when at least 95% right is proven with 95% confidence. Two pieces of one speaker are not independent, so the count is per speaker: with 64 speakers and 128 trials there may be two misses. Controls, which must stay quiet, have the same rule. Mixes of talkers share their speakers, so for them the share must be 95% and no interval is given. The list of gates is fixed, and one without a result fails.
+Each codec setting and each variant of Mumble is a **profile** and is judged on its own. A row passes when at least 95% right is proven with 95% confidence. Two pieces of one speaker are not independent, so the count is per speaker: with 64 speakers and 512 trials there may be 17 misses if they are all of different speakers, and fewer if they are not. Controls, which must stay quiet, have the same rule. Mixes of talkers share their speakers, so for them the share must be 95% and no interval is given. The list of gates is fixed, and one without a result fails.
 
 A gate has **passed**, has **failed**, or there were **not enough speakers to prove** it. The last is for development on the ten calibration speakers: the report shows the share that was found, which must be 95% as well. In the final proof it does not exist, and what is not proven has failed.
 
@@ -349,7 +349,7 @@ Nothing here is in the repository. `harness fetch` downloads it to `data/` and c
 
 | Set | Used | Licence, read at the source |
 |---|---|---|
-| [VCTK 0.92](https://datashare.ed.ac.uk/handle/10283/3443), microphone 2, 48 kHz | 98 of 110 speakers, and 4 more for the false alarms. 4760 files, 557 MB, and 7925 more for the false alarms, 939 MB. Only these are fetched from the 11 GB archive | CC BY 4.0. Veaux, Yamagishi, MacDonald, University of Edinburgh |
+| [VCTK 0.92](https://datashare.ed.ac.uk/handle/10283/3443), microphone 2, 48 kHz | 98 of 110 speakers, and 4 more for the false alarms. 6040 files, 706 MB, and 7925 more for the false alarms, 939 MB. Only these are fetched from the 11 GB archive | CC BY 4.0. Veaux, Yamagishi, MacDonald, University of Edinburgh |
 | [PLC Challenge 2022](https://github.com/microsoft/PLC-Challenge) blind set references | 48 clips, 233 MB archive | The repository is MIT. Its paper calls the source a public domain podcast set (LibriVox). There is no separate statement for the audio |
 
 Every speaker has one task:
@@ -359,11 +359,11 @@ Every speaker has one task:
 | `calibration` | 10 | Limits, and all development |
 | `evaluation` | 24 | Mumble against Mumble. Also part of `false_alarms` |
 | `false_alarms` | 28 | Ten hours in which no sentence repeats: all speech of the evaluation speakers and of 4 more |
-| `proof` | 64 | The self-test, and nothing else |
+| `proof` | 64 | The self-test, and nothing else. Each has 40 sentences: 20 of the first draw and 20 of a second one, made on 2026-12-27 for 512 pieces instead of 128 ([rule](../docs/research/03-automated-audio-testing.md), section 8.4) |
 
 ## The final proof
 
-The proof speakers can prove something only once, so there is one command for them, without options: `uv run harness proof`. It makes the 128 recordings and gives the verdict. [config/proof.json](config/proof.json) declares what it does: the plan, the speech and the limits by hash, how the faults are placed, and what counts as a pass. That was written before anybody saw a result.
+The proof speakers can prove something only once, so there is one command for them, without options: `uv run harness proof`. It makes the 512 recordings and gives the verdict. [config/proof.json](config/proof.json) declares what it does: the plan, the speech and the limits by hash, how the faults are placed, and what counts as a pass. That was written before anybody saw a result.
 
 **The limits are not frozen yet**, so `limits_sha256` is empty and the command refuses.
 

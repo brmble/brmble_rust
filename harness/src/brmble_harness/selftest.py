@@ -24,8 +24,9 @@ METRIC_FAULTS = ("bad_resampler", "noise_minus_50dbfs")
 SCORED = (*METRIC_FAULTS, "clipping")
 # A fault may find no suitable place in a piece. If that happens often, nothing was proven.
 MAX_SKIPPED = 0.25
-# Per speaker. The ten calibration speakers give more, as many as three recordings of each hold.
-PIECES = {"proof": 2, "calibration": 6}
+# Per speaker, as many as four or three recordings of each hold. For the proof that is 512 in all: with the same
+# demand, a good self-test then passes more often than with 128 (docs/research/03, section 8.4).
+PIECES = {"proof": 8, "calibration": 6}
 
 
 def profiles(with_rig):

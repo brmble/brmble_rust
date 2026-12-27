@@ -3,8 +3,8 @@
  "command": "uv run harness proof",
  "plan": {
   "speakers": 64,
-  "pieces_per_speaker": 2,
-  "recordings_per_speaker": 1,
+  "pieces_per_speaker": 8,
+  "recordings_per_speaker": 4,
   "variants": [
    "tuned",
    "default"
@@ -18,8 +18,8 @@
  },
  "side_by_side": 6,
  "workers": 8,
- "speech": "split \"proof\" of corpus/vctk-subset.json: 64 speakers, pieces 0 and 1 of each. The sentences of a piece are drawn with random.Random(\"proof/<speaker>\")",
- "speech_sha256": "57110332b0491e657f051da141c7d5843a1a08c4e45e378a0aff692dc1be5ab7",
+ "speech": "split \"proof\" of corpus/vctk-subset.json: 64 speakers, pieces 0 to 7 of each. The sentences of a piece are drawn with random.Random(\"proof/<speaker>\")",
+ "speech_sha256": "630c54dce2278cabbec11bafd4ca876cc8caad241a611393d21a0f26746999db",
  "faults": "placed with numpy default_rng(crc32(\"<fault>/<key>\")), where the key is codec/speaker/piece, or recording/part",
  "not_seeded": "the 2 to 5 s before a recording starts. Tuned Mumble settles in steps of 10 ms that differ per run, and that must stay visible",
  "limits_sha256": null,

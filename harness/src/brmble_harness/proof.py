@@ -20,6 +20,7 @@ PATH = config.PATH.parent / "proof.json"
 OUT = ROOT / "out" / "proof"
 FINAL = ("pass", "fail")
 NO_VERDICT = "no verdict"
+RECORDINGS = selftest.PIECES["proof"] // rig.PIECES  # of every speaker, with every variant
 
 
 class ProofError(RuntimeError):
@@ -55,7 +56,7 @@ def plan():
     return {
         "speakers": len(corpus.speakers("proof")),
         "pieces_per_speaker": selftest.PIECES["proof"],
-        "recordings_per_speaker": 1,
+        "recordings_per_speaker": RECORDINGS,
         "variants": list(trials.VARIANTS),
         "codecs": list(trials.OFFLINE),
         "gates": len(selftest.expected(True)),
@@ -64,7 +65,7 @@ def plan():
 
 def recordings():
     """[(variant, split, source, repeat)] in the order in which they are made."""
-    return rig.interleave(*(rig.speaker_plan(v, "proof") for v in trials.VARIANTS))
+    return rig.interleave(*(rig.speaker_plan(v, "proof", RECORDINGS) for v in trials.VARIANTS))
 
 
 def speech_sha256():
@@ -79,7 +80,7 @@ def speech_sha256():
         for speaker, piece in selftest.cases("proof")
         for codec in trials.OFFLINE
     ]
-    recorded = [list(r) for v in trials.VARIANTS for r in rig.speaker_plan(v, "proof")]
+    recorded = [list(r) for v in trials.VARIANTS for r in rig.speaker_plan(v, "proof", RECORDINGS)]
     return hashlib.sha256(json.dumps([offline, recorded]).encode()).hexdigest()
 
 

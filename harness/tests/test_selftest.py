@@ -215,5 +215,5 @@ def test_every_speaker_has_one_task():
 
 def test_cases_use_a_speaker_as_often_as_any_other_and_no_sentence_twice():
     cases = selftest.cases("proof")
-    assert len(cases) == len(set(cases)) == 128
-    assert np.unique([s for s, _ in cases], return_counts=True)[1].tolist() == [2] * 64
+    assert len(cases) == len(set(cases)) == 512
+    assert np.unique([s for s, _ in cases], return_counts=True)[1].tolist() == [8] * 64

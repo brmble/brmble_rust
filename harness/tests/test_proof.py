@@ -42,7 +42,7 @@ def result(status="pass"):
              for g in selftest.expected(True)]  # fmt: skip
     if status == "fail":
         gates[3] |= {"pass": False, "state": "failed", "value": "120/128"}
-    number = {f: 64 if f in trials.TALKERS else 128 for f in (*selftest.faults.FAULTS, *trials.TALKERS)}
+    number = {f: 64 if f in trials.TALKERS else 512 for f in (*selftest.faults.FAULTS, *trials.TALKERS)}
     faults = [{"profile": p, "fault": f, "trials": n - 1, "skipped": 1} for p in selftest.profiles(True)
               for f, n in number.items()]  # fmt: skip
     return {"status": status, "gates": gates, "faults": faults, "scored": dict.fromkeys(selftest.profiles(True), 64)}

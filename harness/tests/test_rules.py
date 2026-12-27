@@ -132,7 +132,9 @@ def test_the_proof_has_enough_speakers_with_separate_speech():
     who = corpus.speakers("proof")
     assert len(who) >= 59
     for s in who:
-        names = [e["name"] for k in (0, 1) for g in material.speaker_piece("proof", s, k) for e in g]
+        names = [
+            e["name"] for k in range(selftest.PIECES["proof"]) for g in material.speaker_piece("proof", s, k) for e in g
+        ]
         assert len(set(names)) == len(names) and {n.split("_")[0] for n in names} == {s}
 
 

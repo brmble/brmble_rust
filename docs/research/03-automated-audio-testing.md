@@ -571,7 +571,7 @@ The owner agreed to a rehearsal first, and to 512 pieces instead of 128 with the
 |---|---|---|
 | 1. 128 pieces | 0.06 to 0.26 | None |
 | 2. 256 pieces | 0.11 to 0.64 | None |
-| **3. 512 pieces (chosen)** | 0.24 to 0.99 | About 22 more sentences of each of the same speakers, 150 to 250 MB (estimate) |
+| **3. 512 pieces (chosen)** | 0.24 to 0.99 | 20 more sentences of each of the same speakers, 149 MB |
 
 **Why the chances are so wide** (computed; pieces count as independent). Three gates each missed 1 of 60 pieces. The high end takes that as the true rate. The low end takes into account that 1 of 60 can also come from a rate of 5% or more, with every rate equally likely beforehand. With another assumption the low end is higher: 0.4 instead of 0.24 for 512. How much speakers differ is not in it at all, because ten speakers say too little about that. It can only make the chances smaller.
 
@@ -594,6 +594,8 @@ It also shows for the first time whether the misses come from a few speakers.
 5. If a speaker still has too few, a file cannot be fetched, or all together are more than 250 MB, the whole draw stops and nothing is changed. No other speaker takes the place, and the owner decides again. It is not expected: each has at least 200 sentences above number 24.
 6. Until the proof nobody listens to the new sentences and no measure runs on them. Only their checksums are compared.
 7. The new list, its hash and the number of pieces are committed before the rehearsal starts. **No result of the rehearsal changes the sentences, the speakers or the number.** What it may lead to is a repair of a detector, made with calibration speech, or a new decision of the owner about a gate.
+
+**The draw** (2026-12-27): 20 more were enough for every speaker. That is 1280 sentences, 68 minutes and 149 MB. The speakers now have 8 to 13 pieces each, and the proof uses 8. The lengths, the names and the checksums were checked, and nothing else.
 
 #### Where else the proof can fail
 
