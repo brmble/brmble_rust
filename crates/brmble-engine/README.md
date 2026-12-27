@@ -304,7 +304,7 @@ If nobody asked for sound for 100 ms or more, and in that time one piece of spee
 | Pause between the two | Lost, at most | Guessed, at most |
 |---|---|---|
 | 30 to 200 ms (`DelayConfig::max`), hold-ups of 100 to 600 ms | 30 ms | 0 |
-| 400 ms, in a hold-up of 600 ms | 438 ms | 340 ms |
+| 400 ms, in a hold-up of 600 ms | 433 ms | 340 ms |
 
 Measured with packets of 10 ms on a steady network. Up to 200 ms the new distance is found from the first packets, in 30 ms. After a longer pause it lies beyond the longest delay, so about the whole pause is lost. `speech_that_begins_while_nobody_asks_goes_on_where_it_is_by_then` holds these numbers.
 

@@ -348,7 +348,7 @@ fn speech_that_begins_while_nobody_asks_goes_on_where_it_is_by_then() {
         (300, 30, (20, 0)),
         (300, 90, (20, 0)),
         (300, 200, (20, 0)),
-        (600, 400, (438, 340)),
+        (600, 400, (433, 340)),
     ] {
         for numbered in [true, false] {
             let mut worst = (0, 0);
@@ -1468,7 +1468,7 @@ fn step() -> impl Strategy<Value = Step> {
         1 => any::<bool>().prop_map(Step::Deafen),
         1 => Just(Step::NewRounds),
         1 => Just(Step::Resume),
-        1 => (-9600..9600i64).prop_map(Step::ShiftRounds),
+        1 => prop_oneof![9 => -9600..9600i64, 1 => any::<i64>()].prop_map(Step::ShiftRounds),
         1 => prop_oneof![0..20_000usize, any::<u32>().prop_map(|n| n as usize)].prop_map(Step::Skip),
         1 => (0..100usize).prop_map(Step::Wait),
     ]

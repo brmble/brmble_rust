@@ -95,10 +95,11 @@ impl Arrivals {
     /// The rounds come later by `count` samples than those so far, so packets are earlier for them.
     pub(super) fn shift(&mut self, count: i64) {
         for n in 0..self.count {
-            self.recent[(self.first + n) % CAPACITY].room += count;
+            let room = &mut self.recent[(self.first + n) % CAPACITY].room;
+            *room = room.saturating_add(count);
         }
         for room in &mut self.sorted[..self.count] {
-            *room += count;
+            *room = room.saturating_add(count);
         }
     }
 
@@ -384,6 +385,21 @@ mod tests {
             arrivals.settle(now + Time::from_millis(5), n * PACKET, PACKET, &config);
         }
         assert_eq!(arrivals.target(&config), Some(0));
+    }
+
+    /// The two lists have to stay in step, or a packet that leaves takes another one with it.
+    #[test]
+    fn a_wild_number_does_not_break_the_order() {
+        for wild in [i64::MAX, i64::MIN] {
+            let mut arrivals = learn((0..300).map(|i| i % 7));
+            arrivals.shift(1);
+            arrivals.shift(wild);
+            let mut rooms: Vec<i64> = (0..arrivals.count)
+                .map(|n| arrivals.recent[(arrivals.first + n) % CAPACITY].room)
+                .collect();
+            rooms.sort_unstable();
+            assert_eq!(rooms, arrivals.sorted[..arrivals.count]);
+        }
     }
 
     #[test]

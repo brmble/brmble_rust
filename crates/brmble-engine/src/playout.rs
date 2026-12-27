@@ -456,7 +456,11 @@ impl Playout {
     /// No speech is left out for that, so everybody is heard later by that time. But how long packets have to
     /// wait is known at once, so the way back begins now and not when enough new packets have told it. It
     /// takes out silence first.
+    ///
+    /// More than a second is no hold-up, and counts as a second.
     pub fn shift_rounds(&mut self, count: i64) {
+        let second = i64::from(crate::codec::SAMPLE_RATE);
+        let count = count.clamp(-second, second);
         for stream in self.streams.iter_mut().filter(|s| s.talker.is_some()) {
             stream.shift_rounds(count, self.clock);
         }
