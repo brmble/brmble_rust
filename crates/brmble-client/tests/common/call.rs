@@ -20,16 +20,17 @@ use brmble_testkit::trace::{FORMAT, NewSource, Period, Trace, VERSION};
 
 use super::{LONGEST_PING, PACKET, SOON, Server, TestUser, config, speech};
 
-/// Longest time until the client uses the tunnel after UDP died during a conversation: three missed
-/// pings take 4 s, and a busy machine gets one more.
-const UNTIL_TUNNEL: Duration = Duration::from_secs(5);
-/// Longest gap when TCP is gone as well: the same, the pause before a reconnect, and the login.
-const UNTIL_RECONNECT: Duration = Duration::from_secs(8);
+/// Longest time until the client uses the tunnel after UDP died during a conversation: 1.1 s by the
+/// rule, and a busy machine gets some more.
+const UNTIL_TUNNEL: Duration = Duration::from_millis(1500);
+/// Longest gap when TCP is gone as well for 2 s: the voice that then goes there shows that it broke,
+/// and after that come a pause of 2 s and the login.
+const UNTIL_RECONNECT: Duration = Duration::from_secs(5);
 /// Longest gap when only the client reconnects, with a network that works. On this machine it can be
 /// so quick that nothing is lost.
 const FOR_RECONNECT: Duration = Duration::from_secs(1);
-/// Longest time until voice takes UDP again once that can work: a ping goes every second, and after
-/// that the two sides may first have to agree about the nonce.
+/// Longest time until voice takes UDP again once that can work: the two sides may first have to agree
+/// about the nonce, and then answers have to come for 1.5 s.
 const UNTIL_UDP: Duration = Duration::from_secs(5);
 /// How late a packet may be when nothing holds it. A busy machine needs some of this.
 const LATE: Duration = Duration::from_millis(300);

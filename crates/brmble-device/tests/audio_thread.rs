@@ -245,6 +245,43 @@ fn playback_uses_no_memory() {
 }
 
 /// The first moments count too: saying that the device runs, and the first sound.
+/// More after a shortage, and less again after a minute without one.
+#[test]
+fn the_way_back_after_a_shortage_uses_no_memory() {
+    let backend = Arc::new(Bare::default());
+    *backend.rate.lock().unwrap() = 48_000;
+    let (mut driver, mut writer) = playback(backend.clone(), StreamConfig::default(), |_| ());
+    driver.step(Time::ZERO);
+    let mut half = backend.playback.lock().unwrap().take().unwrap();
+    let mut bytes = vec![0; 4 * 5000];
+    half.when_filled(|| ());
+    let mut standing = half.before_start();
+    let mut levels = [0; 3];
+    without_memory(|| {
+        // Rounds of 8 ms, 70 s in all.
+        for round in 0..8_750 {
+            let now = Time::from_millis(8 * round);
+            standing = usize::saturating_sub(standing, 384);
+            for call in [Call::Round, Call::Filled] {
+                let frames = half.plan(call, standing, None, now);
+                half.write(&mut bytes[..frames * 4], standing, None, now);
+                half.done(now);
+                standing += frames;
+                if call == Call::Round && !(100..103).contains(&round) {
+                    writer.fill(|out| out.fill(0.1));
+                }
+            }
+            match round {
+                99 => levels[0] = writer.level(),
+                200 => levels[1] = writer.level(),
+                _ => levels[2] = writer.level(),
+            }
+        }
+    });
+    assert_eq!(levels, [384, 768, 384]);
+    assert!(driver.handle().stats().underruns > 0);
+}
+
 #[test]
 fn the_start_uses_no_memory() {
     let backend = Arc::new(Bare::default());

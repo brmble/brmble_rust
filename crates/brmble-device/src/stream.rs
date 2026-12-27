@@ -13,6 +13,7 @@ use crate::backend::{
     StreamInfo,
 };
 use crate::capture::{self, CaptureLink, CaptureReader};
+use crate::caution::INCIDENT;
 use crate::link::{Outbox, mailbox};
 use crate::playback::{self, PlaybackLink, PlaybackWriter};
 use crate::stats::{Counters, Stats, add};
@@ -32,7 +33,8 @@ const AGAIN: Duration = Duration::from_millis(100);
 const SETTLE: Duration = Duration::from_secs(1);
 /// A stream that ran this long was a success. Until then the pauses keep growing.
 const STABLE: Duration = Duration::from_secs(5);
-/// This many bad moments within this time ask for a longer period.
+/// This many bad moments within this time ask for a longer period. What follows within [`INCIDENT`]
+/// is still the same moment.
 const BAD_MOMENTS: u32 = 3;
 const BAD_TIME: Duration = Duration::from_secs(10);
 
@@ -242,6 +244,7 @@ pub struct Driver {
     seen: u64,
     bad: u32,
     bad_since: Time,
+    bad_last: Time,
     reported: Option<(Option<DeviceId>, Failure, Next)>,
 }
 
@@ -313,6 +316,7 @@ impl Driver {
             seen: 0,
             bad: 0,
             bad_since: Time::ZERO,
+            bad_last: Time::ZERO,
             reported: None,
         }
     }
@@ -521,7 +525,10 @@ impl Driver {
         if self.bad == 0 || now > self.bad_since + BAD_TIME {
             self.bad = 0;
             self.bad_since = now;
+        } else if now < self.bad_last + INCIDENT {
+            return;
         }
+        self.bad_last = now;
         self.bad += 1;
         if self.bad >= BAD_MOMENTS && open.can_slow_down {
             self.too_short = open.info.longest;
