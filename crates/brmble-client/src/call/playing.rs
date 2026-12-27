@@ -248,10 +248,12 @@ impl Playing {
     }
 
     /// Runs until [`Orders::stop`](orders::Orders::stop).
-    pub fn run(mut self) {
+    /// Calls `ready` when the loudspeaker can be opened. Its second round needs sound within milliseconds,
+    /// and before this the thread is too busy for that.
+    pub fn run(mut self, ready: impl FnOnce()) {
         let _priority = self.backend.raise_priority();
-        // The device takes longer than this to open.
         self.costs = measure().ok();
+        ready();
         while !self.orders.stopped() {
             self.writer.wait(WAIT);
             self.round();
@@ -865,7 +867,7 @@ mod tests {
         let anna = ByHand::new();
         while anna.orders.give(Order::Volume(1.0)).is_some() {}
         anna.orders.stop();
-        let thread = std::thread::spawn(move || anna.playing.run());
+        let thread = std::thread::spawn(move || anna.playing.run(|| {}));
         let start = std::time::Instant::now();
         while !thread.is_finished() {
             assert!(start.elapsed() < Duration::from_secs(10));

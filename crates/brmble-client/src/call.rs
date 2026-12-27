@@ -206,9 +206,15 @@ impl Call {
         let thread = |name: &str| thread::Builder::new().name(name.into());
         let send = thread("brmble-send").spawn(move || sending.run())?;
         call.threads.push(send);
-        let play = thread("brmble-play").spawn(move || playing.run())?;
+        let (ready, is_ready) = channel();
+        let ready = move || {
+            let _ = ready.send(());
+        };
+        let play = thread("brmble-play").spawn(move || playing.run(ready))?;
         call.threads.push(play);
         call.microphone = microphone.map(Driver::spawn).transpose()?;
+        // About 20 ms. If that thread has ended instead, there is nothing to wait for.
+        let _ = is_ready.recv();
         call.loudspeaker = loudspeaker.map(Driver::spawn).transpose()?;
         Ok(started)
     }
