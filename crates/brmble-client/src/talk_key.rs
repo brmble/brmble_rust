@@ -82,6 +82,50 @@ impl Key {
         }
         format!("Key {:X}", self.code())
     }
+
+    /// What the key does in the program in front while somebody talks with it.
+    pub fn kind(self) -> KeyKind {
+        match self.code() {
+            0x3A | 0x45 | 0xE045 | 0x46 => KeyKind::Lock,
+            0x2A | 0x36 => KeyKind::Shift,
+            0x1D | 0xE01D | 0x38 | 0xE038 => KeyKind::Modifier,
+            // The row of digits, the letters with all that is between and next to them, Enter, Space,
+            // the number block, and the keys that only some keyboards have: next to the left Shift,
+            // and three on Japanese and Brazilian ones.
+            0x02..=0x0D
+            | 0x10..=0x1C
+            | 0x1E..=0x29
+            | 0x2B..=0x35
+            | 0x37
+            | 0x39
+            | 0x47..=0x53
+            | 0x56
+            | 0x59
+            | 0x73
+            | 0x7D
+            | 0x7E
+            | 0xE01C
+            | 0xE035 => KeyKind::Types,
+            _ => KeyKind::Other,
+        }
+    }
+}
+
+/// What a key does besides opening the microphone. Nothing takes it away from the program in front, so
+/// the user has to know this when he chooses it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum KeyKind {
+    /// It writes something.
+    Types,
+    /// Caps Lock, Num Lock or Scroll Lock. It still switches.
+    Lock,
+    /// It changes what other keys do, and Windows can ask about it after many or long presses.
+    Shift,
+    /// Ctrl or Alt. They change what other keys do.
+    Modifier,
+    /// Whatever the program in front does with it.
+    Other,
 }
 
 /// The keyboard of this system. `None` if there is no way to hear a key while another program is in

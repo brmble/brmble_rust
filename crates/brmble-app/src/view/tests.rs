@@ -1,5 +1,7 @@
 //! These open no window: GPUI draws for its test platform. The test itself plays the worker.
 
+#[path = "tests/key.rs"]
+mod key;
 #[path = "tests/talk.rs"]
 mod talk;
 
@@ -323,6 +325,9 @@ fn expect_side_and_bar(model: &Model, add: &mut impl FnMut(&str, Role, &str)) {
     add("voice-mute", Role::Button, "Mute");
     add("voice-deafen", Role::Button, "Deafen");
     add("voice-leave", Role::Button, "Leave");
+    if let Some(reason) = model.closed(true) {
+        add("voice-closed", Role::Status, &reason);
+    }
     if model.settings.talk != Talk::Voice {
         add("voice-talk", Role::Button, "Hold to talk");
     }
@@ -360,11 +365,15 @@ fn expect_settings(model: &Model, add: &mut impl FnMut(&str, Role, &str)) {
     };
     add("settings-mode-key", Role::RadioButton, hold);
     if let (Talk::Key(key), true) = (&settings.talk, settings.hears_keys) {
-        add(
-            "settings-key",
-            Role::Button,
-            key.as_deref().unwrap_or("none"),
-        );
+        let name = key.as_deref().unwrap_or("none");
+        add("settings-talk-key", Role::Group, "Talk key");
+        add("settings-key", Role::Button, name);
+        add("settings-key-limit", Role::Label, crate::key::LIMIT);
+        add("settings-key-privacy", Role::Label, crate::key::PRIVACY);
+        if let (Some(_), Some(kind)) = (key, settings.kind) {
+            add("settings-key-remove", Role::Button, "Remove");
+            add("settings-key-remark", Role::Label, crate::key::remark(kind));
+        }
     }
 }
 
@@ -563,9 +572,13 @@ fn a_click_on_mute_does_not_say_muted(cx: &mut TestAppContext) {
         muted: true,
         ..Voice::default()
     };
-    bench.publish();
-    assert_eq!(bench.says("voice-state"), "You are muted");
-    assert_eq!(bench.node("voice-mute")["toggled"], "True");
+    // Also while the thread that sends hangs, and what it said last is still there.
+    for is_old in [true, false] {
+        bench.voice().sending = is_old;
+        bench.publish();
+        assert_eq!(bench.says("voice-state"), "You are muted");
+        assert_eq!(bench.node("voice-mute")["toggled"], "True");
+    }
     bench.click("voice-mute");
     assert_eq!(bench.intents(), [Intent::Mute(false)]);
     assert_eq!(bench.says("voice-state"), "You are muted");
@@ -794,9 +807,6 @@ fn stretch(model: &mut Model) {
     {
         device.name = long("A device with a long name ");
     }
-    if let Talk::Key(Some(key)) = &mut settings.talk {
-        *key = "Mouse 4".into();
-    }
 }
 
 #[gpui::test]
@@ -832,10 +842,10 @@ fn everything_fits_in_the_smallest_window(cx: &mut TestAppContext) {
         }
         if online {
             let state = bench.cx.debug_bounds("voice-state").unwrap();
-            let next = if scene == Scene::Key {
-                "voice-talk"
-            } else {
+            let next = if bench.model.settings.talk == Talk::Voice {
                 "voice-mute"
+            } else {
+                "voice-talk"
             };
             let next = bench.cx.debug_bounds(next).unwrap();
             assert!(state.right() < next.left(), "{name}");
@@ -1063,7 +1073,7 @@ fn the_settings_say_what_the_worker_says(cx: &mut TestAppContext) {
     bench.model.settings.talk = Talk::Key(None);
     bench.publish();
     assert_eq!(bench.node("settings-mode-key")["toggled"], "True");
-    assert_eq!(bench.says("settings-key"), "Key: none");
+    assert_eq!(bench.says("settings-key"), "Talk key: none");
     assert_eq!(bench.says("voice-state"), "Hold the button to talk");
 
     bench.click("settings-close");
@@ -1075,61 +1085,12 @@ fn the_settings_say_what_the_worker_says(cx: &mut TestAppContext) {
 #[gpui::test]
 fn without_ears_for_keys_there_is_only_the_button(cx: &mut TestAppContext) {
     let mut model = Scene::Key.model();
-    model.settings.talk = Talk::Key(None);
+    (model.settings.talk, model.settings.kind) = (Talk::Key(None), None);
     model.settings.hears_keys = false;
     let mut bench = Bench::with(model, cx);
     assert_eq!(bench.says("voice-state"), "Hold the button to talk");
     bench.click("open-settings");
     check_parts(&mut bench, "without keys", true);
-}
-
-#[gpui::test]
-fn the_next_key_becomes_the_talk_key(cx: &mut TestAppContext) {
-    let mut bench = Bench::new(Scene::Key, cx);
-    bench.resize(1280., 1100.);
-    bench.click("open-settings");
-    bench.intents();
-    let listening = "Press a key, or Esc to keep the old one";
-
-    bench.click("settings-key");
-    assert_eq!(bench.says("settings-key"), listening);
-    bench.cx.simulate_keystrokes("f13");
-    assert_eq!(bench.intents(), [Intent::Key("F13".into())]);
-    assert_eq!(
-        bench.says("settings-key"),
-        "Key: Mouse 4",
-        "until the worker says so"
-    );
-
-    bench.click("settings-key");
-    bench.cx.simulate_keystrokes("escape");
-    assert_eq!(bench.says("settings-key"), "Key: Mouse 4");
-    bench.cx.simulate_keystrokes("f14");
-    assert_eq!(bench.intents(), []);
-
-    // The space bar is a key like the others, and lets the button alone.
-    bench.click("settings-key");
-    bench.cx.simulate_keystrokes("space");
-    bench.cx.simulate_event(KeyUpEvent {
-        keystroke: Keystroke::parse("space").unwrap(),
-    });
-    assert_eq!(bench.intents(), [Intent::Key("Space".into())]);
-    assert_eq!(bench.says("settings-key"), "Key: Mouse 4");
-
-    bench.click("settings-key");
-    let position = bench.middle("settings-key");
-    let button = MouseButton::Navigate(gpui::NavigationDirection::Forward);
-    bench.cx.simulate_event(MouseDownEvent {
-        button,
-        position,
-        ..MouseDownEvent::default()
-    });
-    assert_eq!(bench.intents(), [Intent::Key("Mouse 5".into())]);
-
-    bench.click("settings-key");
-    bench.cx.simulate_keystrokes("tab");
-    assert_eq!(bench.says("settings-key"), "Key: Mouse 4", "Tab goes on");
-    assert_eq!(bench.intents(), []);
 }
 
 #[gpui::test]

@@ -271,7 +271,7 @@ The sound from 20 ms before the press also leaves (`KeyConfig::lead`) [read]. So
 | 3 | Window: choose a key, show it, say why a hold ended, call `avoid_crash_reports` | Step 2 and the app on `main` |
 | 4 | Mouse buttons 3, 4 and 5, only for who chooses one, with a measurement of the cost at 1,000 to 8,000 movements per second. The kind of a key has room for them; nothing of it is built before | After the first version |
 
-The real test is after step 2, before anybody uses it.
+The real test is after step 2, before anybody uses it. Step 3 can be in `main` before that, because the window gets no keyboard until the reader has passed that test: one commit of its own switches it on.
 
 ### 8.2 Automatic tests
 

@@ -145,6 +145,30 @@ fn a_key_survives_the_settings() {
     }
 }
 
+#[test]
+fn a_key_says_what_else_it_does() {
+    let kinds = [
+        // 1, Q, the key next to the left Shift, Enter, Space, 5 and Enter of the number block.
+        (
+            KeyKind::Types,
+            &[0x02, 0x10, 0x56, 0x1C, 0x39, 0x4C, 0xE01C][..],
+        ),
+        (KeyKind::Lock, &[0x3A, 0x45, 0x46]),
+        (KeyKind::Shift, &[0x2A, 0x36]),
+        (KeyKind::Modifier, &[0x1D, 0xE01D, 0x38, 0xE038]),
+        // Backspace, Tab, F1, F12, F13, F24, the arrow up, Delete, Menu.
+        (
+            KeyKind::Other,
+            &[0x0E, 0x0F, 0x3B, 0x58, 0x64, 0x76, 0xE048, 0xE053, 0xE05D],
+        ),
+    ];
+    for (kind, codes) in kinds {
+        for &code in codes {
+            assert_eq!(key(code).kind(), kind, "{code:x}");
+        }
+    }
+}
+
 /// It would be in a log or an error text one day.
 #[test]
 fn a_key_does_not_show_itself() {

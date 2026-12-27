@@ -6,6 +6,7 @@ use brmble_client::call::{Call, Connection, Failure};
 use brmble_client::{Credentials, Identity};
 use brmble_testkit::path::{Person, Stage as Room};
 
+use super::hang::SENDS;
 use super::*;
 use crate::notice::Trouble;
 
@@ -23,11 +24,20 @@ fn speech() -> Vec<f32> {
 }
 
 impl Desk {
+    /// The user speaks from now on.
+    pub(super) fn speak(&self) {
+        self.say(speech());
+    }
+
     fn say(&self, sound: Vec<f32>) {
         let begin = self.fake.now().as_secs_f64();
+        let heard = self.heard.clone();
         self.fake.set_room(&self.microphone, move |time| {
             let place = ((time - begin) * 48_000.).max(0.) as usize;
-            sound[place % sound.len()]
+            let sample = sound[place % sound.len()];
+            let mut heard = heard.lock().unwrap();
+            *heard = (heard.0.max(sample.abs()), heard.1 + 1, time);
+            sample
         });
     }
 
@@ -40,11 +50,11 @@ impl Desk {
 }
 
 impl Program {
-    fn on(desk: &Arc<Desk>, data: &Folder) -> Self {
+    pub(super) fn on(desk: &Arc<Desk>, data: &Folder) -> Self {
         Self::at(desk, data, None, false, Arc::new(Hidden))
     }
 
-    fn wait_for_voice(&mut self, state: VoiceState) -> Arc<Model> {
+    pub(super) fn wait_for_voice(&mut self, state: VoiceState) -> Arc<Model> {
         let what = format!("{state:?}");
         self.wait(&what, |model| {
             model.voice_state(true) == Some(state.clone())
@@ -52,7 +62,7 @@ impl Program {
     }
 
     /// Goes to the server, and waits until the microphone works.
-    fn enter(&mut self, server: &FakeServer) -> Arc<Model> {
+    pub(super) fn enter(&mut self, server: &FakeServer) -> Arc<Model> {
         self.connect(&place(server.address()), "");
         self.wait_for(Stage::Online);
         self.wait_for_voice(VoiceState::Ready)
@@ -60,13 +70,13 @@ impl Program {
 }
 
 /// Somebody else with a complete call.
-struct Friend {
+pub(super) struct Friend {
     person: Person,
     _room: Room,
 }
 
 impl Friend {
-    fn enter(server: &FakeServer, name: &str, identity: &Identity) -> Self {
+    pub(super) fn enter(server: &FakeServer, name: &str, identity: &Identity) -> Self {
         let client = ClientConfig {
             server: place(server.address()),
             identity: identity.clone(),
@@ -146,6 +156,14 @@ impl Speaker {
         voice(&self.server, self.session())
     }
 
+    pub(crate) fn computer(&self) -> Arc<hang::Computer> {
+        self.desk.computer.clone()
+    }
+
+    pub(crate) fn keyboard(&self) -> Imagined {
+        self.desk.keyboard.clone()
+    }
+
     pub(crate) fn is_recording(&self) -> bool {
         self.desk.fake.is_open(&self.desk.microphone)
     }
@@ -185,7 +203,7 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 /// Voice of this user that the server got, with the end of each utterance.
-fn voice(server: &FakeServer, me: u32) -> Vec<bool> {
+pub(super) fn voice(server: &FakeServer, me: u32) -> Vec<bool> {
     let seen = server.seen().into_iter();
     seen.filter_map(|(_, seen)| match seen {
         Seen::Voice { speaker, last, .. } if speaker == me => Some(last),
@@ -216,7 +234,7 @@ fn assert_ends_at_once(server: &FakeServer, me: u32, closed: Instant) {
 }
 
 /// Nothing arrives any more, although somebody speaks. What left just before is still on its way.
-fn assert_silent(server: &FakeServer, me: u32) {
+pub(super) fn assert_silent(server: &FakeServer, me: u32) {
     thread::sleep(Duration::from_millis(50));
     let before = voice(server, me);
     thread::sleep(Duration::from_millis(300));
@@ -260,6 +278,56 @@ fn after_you_are_muted_nothing_arrives() {
         });
         program.wait_for_voice(VoiceState::Sending);
     }
+    program.close();
+}
+
+/// The mute is complete without this thread, but what it said last is that we are sending. Nobody may
+/// read that and think that the mute did not work.
+#[test]
+fn a_mute_is_shown_although_the_thread_that_sends_hangs() {
+    let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+    let ben = Friend::enter(&server, "Ben", &Identity::create().unwrap());
+    ben.call().set_muted(true);
+    let desk = Desk::new();
+    let mut program = Program::on(&desk, &data);
+    let me = program.enter(&server).me;
+    desk.say(speech());
+    for (on, off, state) in [
+        (Intent::Mute(true), Intent::Mute(false), VoiceState::Muted),
+        (
+            Intent::Deafen(true),
+            Intent::Deafen(false),
+            VoiceState::Deafened,
+        ),
+    ] {
+        let start = Instant::now();
+        let mut is_old = false;
+        // If it hangs between two words there is nothing old to see. Then once more.
+        while !is_old {
+            assert!(start.elapsed() < SOON, "it never hung during a word");
+            program.wait_for_voice(VoiceState::Sending);
+            let hang = desk.computer.hang(SENDS);
+            hang.wait();
+            program.send(on.clone());
+            let model = program.wait_for_voice(state.clone());
+            is_old = model.voice.as_ref().unwrap().sending;
+            assert_ne!(model.person(me, true).text(), "Speaking");
+            assert_silent(&server, me);
+            let before = voice(&server, me).len();
+            assert_eq!(program.model().voice_state(true), Some(state.clone()));
+
+            // It goes on in the middle of what it did, and nothing of that leaves.
+            drop(hang);
+            program.wait("newer meter", |model| {
+                !model.voice.as_ref().unwrap().sending
+            });
+            assert_silent(&server, me);
+            assert_eq!(voice(&server, me).len(), before, "it left after the mute");
+            assert_eq!(program.model().voice_state(true), Some(state.clone()));
+            program.send(off.clone());
+        }
+    }
+    program.wait_for_voice(VoiceState::Sending);
     program.close();
 }
 
@@ -381,7 +449,7 @@ fn it_stays_muted_over_a_new_start_until_the_user_unmutes() {
     desk.say(speech());
     let mut program = Program::on(&desk, &data);
     program.wait("message", |model| storage(model).is_some());
-    program.send(Intent::Key("F13".into()));
+    program.send(Intent::RemoveKey);
     // A window that closes goes before what still waits, and this is what `settle` waits for.
     program.send(Intent::Mute(true));
     program.settle();
@@ -409,12 +477,9 @@ fn the_talk_button_sends_only_while_it_is_down() {
     let desk = Desk::new();
     let mut program = Program::on(&desk, &data);
     let me = program.enter(&server).me;
-    // Nobody listens to a key yet, so the window does not promise it.
-    program.send(Intent::Key("F13".into()));
     program.send(Intent::PushToTalk(true));
     let model = program.wait_for_voice(VoiceState::HoldKey(None));
     assert_eq!(model.settings.talk, Talk::Key(None));
-    assert!(!model.settings.hears_keys);
     desk.say(speech());
     assert_silent(&server, me);
     assert!(voice(&server, me).is_empty());

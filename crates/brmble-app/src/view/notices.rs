@@ -69,7 +69,10 @@ impl View {
                                         this.send(Intent::UseHeadset(id.clone()), cx);
                                     }
                                 }
-                                Act::ChooseDevice => this.show_settings(true, window, cx),
+                                Act::ChooseDevice | Act::ChooseKey => {
+                                    this.show_settings(true, window, cx);
+                                }
+                                Act::TryKey => this.send(Intent::TryKey, cx),
                                 Act::Close => this.send(Intent::Close(seen.clone()), cx),
                             }))
                     }),
