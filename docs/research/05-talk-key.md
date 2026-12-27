@@ -322,7 +322,7 @@ What is not certain without it: steps 3, 5, 7, 8 and 10. All others only confirm
 
 **The cause of the missed presses: Brmble looked too late at another window.** Windows tells the thread about that while the thread takes messages, and gives no message with it. The reader then went back to sleep without looking, so the question "is the key down?" was only asked when the next message came. That was the press. The key was down by then, it seemed to be an old one, and the rules kept the microphone closed until it was up. So **the first press after each change of window was lost**, unless another key was typed in between. Now it looks before it sleeps, and it hears the keys that wait before that. The rules did not change.
 
-- That the reader did this is shown by a test with a real event of Windows that only concerns its own process: 352 ms late before the repair, together with the key.
+- That the reader did this is shown by a test with a real event of Windows that only concerns its own process: before the repair the reader looked 300 ms after the change of window, together with the key.
 - That this was the reason in the real test is *inferred*. Each of the six came after a pause in which the steps ask for another window, but no line says that it changed. For one of them Notepad as administrator may have been in front, which explains it too.
 
 **Open, for a second and very short run.** The program now prints a line for each press that opens nothing, and the kind of window.
