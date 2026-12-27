@@ -14,7 +14,7 @@ mod settings;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use brmble_client::ROOT_CHANNEL;
 use brmble_client::input::{self, Input};
@@ -38,6 +38,9 @@ actions!(brmble, [NextPart, PreviousPart]);
 
 /// How often the window looks for signs of life during a call.
 const LOOK: Duration = Duration::from_millis(100);
+
+/// Without a word from the system that something is down, a hold does not last longer than this.
+const LONGEST_UNSEEN: Duration = Duration::from_secs(60);
 
 /// The smallest window in which everything fits.
 const SMALLEST: (f32, f32) = (960., 600.);
@@ -125,12 +128,15 @@ fn draw_again(window: &Window, cx: &mut Context<View>) {
     cx.defer_in(window, |_, _, cx| cx.notify());
 }
 
-/// What holds the talk button down. Only the same thing lets it go.
+/// What holds the talk button down.
 #[derive(Debug, Clone, Copy)]
 struct Hold {
     input: Input,
-    /// The system said that it is down, so we can believe it when it says that it is up.
+    /// The system said that it is down, so we can believe it when it says that it is up. Only the same
+    /// thing then ends the hold. A finger on the screen can go without this. Then anything that goes
+    /// up ends it, and it does not last longer than [`LONGEST_UNSEEN`].
     seen: bool,
+    since: Instant,
 }
 
 struct View {
@@ -316,15 +322,19 @@ impl View {
 
     fn press(&mut self, input: Input, cx: &mut Context<Self>) {
         if self.held.is_none() {
-            let seen = (self.is_down)(input) == Some(true);
-            self.held = Some(Hold { input, seen });
+            self.held = Some(Hold {
+                input,
+                seen: (self.is_down)(input) == Some(true),
+                since: cx.background_executor().now(),
+            });
             self.send(Intent::Press, cx);
         }
     }
 
-    /// This went up. It counts if it is what holds the button.
-    fn let_go(&mut self, input: Input, cx: &mut Context<Self>) {
-        if self.held.is_some_and(|hold| hold.input == input) {
+    /// This went up, or with `None` something that never holds the button.
+    fn let_go(&mut self, input: Option<Input>, cx: &mut Context<Self>) {
+        let ends = |hold: Hold| !hold.seen || input == Some(hold.input);
+        if self.held.is_some_and(ends) {
             self.release(cx);
         }
     }
@@ -338,8 +348,18 @@ impl View {
 
     /// Something can take the message away that a button went up, so this looks for itself.
     fn check_hold(&mut self, cx: &mut Context<Self>) {
-        let up = |hold: Hold| hold.seen && (self.is_down)(hold.input) == Some(false);
-        if self.held.is_some_and(up) {
+        let Some(hold) = &mut self.held else {
+            return;
+        };
+        let down = (self.is_down)(hold.input);
+        hold.seen |= down == Some(true);
+        let over = if hold.seen {
+            down == Some(false)
+        } else {
+            let now = cx.background_executor().now();
+            now.saturating_duration_since(hold.since) >= LONGEST_UNSEEN
+        };
+        if over {
             self.release(cx);
         }
     }

@@ -191,7 +191,8 @@ impl View {
                 window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture {
                         // Without the view there is no hold either.
-                        let _ = view.update(cx, |this, cx| this.let_go(Input::MouseButton, cx));
+                        let _ =
+                            view.update(cx, |this, cx| this.let_go(Some(Input::MouseButton), cx));
                     }
                 });
             },
@@ -212,9 +213,7 @@ impl View {
                 }
             }))
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
-                if let Some(input) = talks(&event.keystroke) {
-                    this.let_go(input, cx);
-                }
+                this.let_go(talks(&event.keystroke), cx);
             }))
             .child(name)
             .child(ends.absolute())
