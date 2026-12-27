@@ -220,6 +220,16 @@ fn whatever_takes_the_keyboard_away_ends_the_talking(cx: &mut TestAppContext) {
     assert_all_end(&cases, cx);
 }
 
+/// GPUI does not tell who loses the keyboard there. The windows of the driver are like this.
+#[gpui::test]
+fn a_window_that_is_not_active_lets_go_too(cx: &mut TestAppContext) {
+    let mut program = Program::new(cx);
+    program.cx.deactivate_window();
+    program.hold(Input::MouseButton);
+    program.cx.update(|window, cx| window.focus_next(cx));
+    program.assert_over("not active");
+}
+
 #[gpui::test]
 fn a_button_that_goes_up_somewhere_else_ends_the_talking(cx: &mut TestAppContext) {
     let cases: [Case; 6] = [

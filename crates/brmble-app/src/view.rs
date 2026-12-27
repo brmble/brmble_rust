@@ -439,6 +439,10 @@ impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // After a time without drawing the last answer can be too old.
         self.known &= self.front.is_fresh(cx.background_executor().now());
+        if self.held.is_some() && !self.talk.is_focused(window) {
+            // GPUI does not tell who loses the keyboard in a window that is not active.
+            self.release(cx);
+        }
         let viewport = window.viewport_size();
         // The two breakpoints of the mockup.
         let narrow = viewport.width <= px(1100.);

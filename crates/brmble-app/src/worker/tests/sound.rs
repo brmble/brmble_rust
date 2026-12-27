@@ -99,7 +99,9 @@ impl Friend {
     }
 }
 
-/// Somebody who speaks all the time in a call with push to talk. The test puts a window before it.
+/// Somebody who speaks all the time in a call with push to talk. The test puts a window before it, so
+/// this is only there where the window is.
+#[cfg(windows)]
 pub(crate) struct Speaker {
     server: FakeServer,
     relay: Relay,
@@ -110,6 +112,7 @@ pub(crate) struct Speaker {
     _data: Folder,
 }
 
+#[cfg(windows)]
 impl Speaker {
     pub(crate) fn new() -> (Front, Self) {
         let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
