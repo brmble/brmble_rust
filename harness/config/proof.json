@@ -14,7 +14,7 @@
    "codec-72k-10ms",
    "codec-40k-20ms"
   ],
-  "gates": 171
+  "gates": 170
  },
  "side_by_side": 6,
  "workers": 8,

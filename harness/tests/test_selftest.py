@@ -129,7 +129,8 @@ def test_missing_scores_and_missing_clean_audio_fail(perfect):
     ids = failed(perfect | {"clean": perfect["clean"][1:], "drops": perfect["drops"][:-1]})
     first, last = list(trials.OFFLINE)[0], PROFILES[-1]
     assert {f"false_alarms.{first}.{k}" for k in calibrate.KINDS} <= set(ids)
-    assert {f"{m}.drops_for.{last}.{f}" for m in selftest.MIN_DROP for f in selftest.METRIC_FAULTS} <= set(ids)
+    asked = {f"{m}.drops_for.{last}.{f}" for m in selftest.MIN_DROP for f in selftest.METRIC_FAULTS}
+    assert asked - {"visqol.drops_for.rig-default.bad_resampler"} <= set(ids)
 
 
 def test_skipped_trials_do_not_count(perfect):
@@ -140,6 +141,15 @@ def test_skipped_trials_do_not_count(perfect):
         for r in perfect["results"]
     ]
     assert failed(perfect | {"results": rows}) == ["found.rig-tuned.gap_10ms"]  # 33 of 128 is over a quarter
+
+
+def test_one_score_is_only_reported():
+    """Everything else about a bad resampler still decides, in every profile."""
+    ids = {i for i, *_ in selftest.expected(with_rig=True)}
+    assert len(ids) == 170 and "visqol.drops_for.rig-default.bad_resampler" not in ids
+    assert {f"visqol.drops_for.{p}.bad_resampler" for p in PROFILES if p != "rig-default"} <= ids
+    assert {f"plcmos.drops_for.{p}.bad_resampler" for p in PROFILES} <= ids
+    assert {f"found.{p}.bad_resampler" for p in PROFILES} <= ids
 
 
 def test_only_the_detector_decides_about_clipping():

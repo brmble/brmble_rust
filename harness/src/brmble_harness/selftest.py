@@ -32,6 +32,11 @@ def profiles(with_rig):
     return [*trials.OFFLINE, *(f"rig-{v}" for v in trials.VARIANTS)] if with_rig else list(trials.OFFLINE)
 
 
+# Document 03, section 8.4, question A: in recordings of default Mumble ViSQOL is reported for this fault, and does not
+# decide. Our own detector and PLCMOS do.
+REPORTED_ONLY = {("visqol", "rig-default", "bad_resampler")}
+
+
 def expected(with_rig):
     """[(id, sort, profile, what)]: every gate of this mode. One without a result fails, so none can vanish."""
     out = []
@@ -41,7 +46,8 @@ def expected(with_rig):
                 out.append((f"{'quiet' if f in trials.CONTROLS else 'found'}.{p}.{f}", "fault", p, f))
         if p in trials.OFFLINE:
             out += [(f"false_alarms.{p}.{k}", "alarms", p, k) for k in calibrate.KINDS]
-        out += [(f"{m}.drops_for.{p}.{f}", "drop", p, (m, f)) for f in METRIC_FAULTS for m in MIN_DROP]
+        asked = [(m, f) for f in METRIC_FAULTS for m in MIN_DROP if (m, p, f) not in REPORTED_ONLY]
+        out += [(f"{m}.drops_for.{p}.{f}", "drop", p, (m, f)) for m, f in asked]
     return out
 
 
