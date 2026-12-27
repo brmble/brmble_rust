@@ -297,6 +297,24 @@ Two scales of time meet in `playout/stream.rs`. The *position* of a sample comes
 | Playing | The packet that is marked as the last, 120 ms without any packet, a jump in the numbers, or `remove` |
 | Fading out, 5 ms | The end of the audio that is ready |
 
+#### After a short hold-up
+
+If the thread that plays is held up for less than 100 ms, no speech is left out, and the delay goes back afterwards. [measured, in the simulation of `brmble-client` with a virtual clock, 2026-12-27] The usual wait of a packet is 11 ms. The table shows the wait after the last hold-up, for each 250 ms, on average over 40 places in a minute of speech: clean sentences (VCTK), and speech with noise (PLC challenge).
+
+| Hold-ups | Before | Clean | Noisy | Out of silence, clean / noisy |
+|---|---|---|---|---|
+| 33 ms | 44, for more than 2 s | 27, 17, 11 | 35, 20, 11 | 71 / 55% |
+| 80 ms | 91, for more than 2 s | 61, 38, 18, 12, 11 | 76, 49, 21, 12, 11 | 66 / 52% |
+| 5 of 40 ms, 100 ms apart | 192, for more than 2 s | 77, 40, 15, 11 | 102, 59, 27, 14, 12, 11 | 73 / 50% |
+| 30, 60, 90, 45 and 75 ms, 100 ms apart | 284, for 1.75 s | 143, 86, 36, 18, 14, 12, 11 | 175, 126, 74, 39, 19, 14, 12, 11 | 74 / 52% |
+| 5 of 60 ms, 20 ms apart | 305, for 1.75 s | 224, 159, 104, 52, 22, 16, 14, 11 | 258, 199, 155, 104, 63, 30, 18, 13 | 76 / 54% |
+| 5 of 90 ms, 100 ms apart | 433, for 1.5 s | 253, 179, 98, 44, 29, 20, 12, 11 | 297, 244, 183, 127, 78, 51, 31, 20 | 76 / 55% |
+
+- **Up to about 200 ms together** the wait is within 3 ms of the usual one in the fourth quarter of a second. 300 ms and more take up to 2 s, and 450 ms in noise a bit longer. To leave out speech would be faster, and worse.
+- **What goes as silence is silence.** The loudest millisecond of all that went was -48.4 dBFS in clean and -48.8 dBFS in noisy speech, in 7,000 cuts of 72 s together. At the same places in the recordings it was -41.5 and -38.8 dBFS above 80 Hz: there the codec had made it softer already.
+- **The rest is pitch periods** out of speech, joined where they look alike.
+- **The queue of the loudspeaker** is not in these numbers. `brmble-device` makes it longer when sound was missing, and shorter again one step a minute.
+
 #### Known limit: silence without numbers in a hold-up
 
 If nobody asked for sound for 100 ms or more, and in that time one piece of speech ended and the next one began, then the start of the next one is lost if its sender takes no numbers for silence. Its numbers say that it was due earlier, so it looks as if it was over.
@@ -310,6 +328,7 @@ Measured with packets of 10 ms on a steady network. Up to 200 ms the new distanc
 
 - **Who:** Brmble before this one with voice activation. It counts what it encodes, and that is nothing in silence (`EncodePipeline.cs:202`, `AudioManager.cs:948-972`). Read in the source.
 - **Who not:** official Mumble 1.5.939 counts each frame before it asks whether there is speech (`AudioInput.cpp:864`), and `capture` counts in the same way. Both start again at 0 after 5 s of silence. Other clients were not looked at.
+- **Also with a copy of a packet:** if an old packet comes a second time just after such a speaker began again, it starts a new numbering. The new packet is taken away, and the old one is played twice. That needs a doubled packet and a client that does not number silence. Read in the source, not measured.
 - **Why it stays:** when packets came does not tell a silence from a network that was late. An attempt to use it moved the numbers of senders that do count, see `nothing_that_comes_while_nobody_asks_moves_the_numbers`.
 
 A talker keeps the place for 60 s of silence. If all places are taken, the one who has been silent longest makes room; if everybody is talking, the new packets are refused and counted.
