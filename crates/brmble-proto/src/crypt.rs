@@ -87,6 +87,28 @@ impl CryptState {
 
     pub fn encrypt(&mut self, plain: &[u8]) -> Vec<u8> {
         increment(&mut self.encrypt_nonce);
+        self.seal(plain)
+    }
+
+    /// Encrypts one of `plains`: the first whose packet `fits`, or the last. The others got the same
+    /// nonce, so nobody may ever see those.
+    pub(crate) fn encrypt_one_of(
+        &mut self,
+        plains: impl IntoIterator<Item = Vec<u8>>,
+        fits: impl Fn(&[u8]) -> bool,
+    ) -> Vec<u8> {
+        increment(&mut self.encrypt_nonce);
+        let mut packet = Vec::new();
+        for plain in plains {
+            packet = self.seal(&plain);
+            if fits(&packet) {
+                break;
+            }
+        }
+        packet
+    }
+
+    fn seal(&self, plain: &[u8]) -> Vec<u8> {
         let mut packet = vec![0; CRYPT_OVERHEAD];
         packet.extend_from_slice(plain);
         let (tag, _) = ocb_encrypt(

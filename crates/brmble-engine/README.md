@@ -83,12 +83,12 @@ use brmble_engine::capture::*;
 let mut capture = Capture::new(CaptureConfig::default())?; // all memory
 
 // Thread of the microphone, after every wake-up, for every block:
-capture.push(&Input { samples, time, lost, first }, &mut |packet| {
+capture.push(&Input { samples, time, arrived: now, lost, first }, &mut |packet| {
     session.send_voice(now, packet.sequence, packet.opus, packet.last);
 });
 ```
 
-The fields of `Input` are those that `CaptureReader` of `brmble-device` gives. Numbers in this section come from recorded speech, see [how they were measured](#how-this-was-measured).
+`arrived` is the moment that the block was read, on the clock of `time`. The other fields of `Input` are those that `CaptureReader` of `brmble-device` gives. Numbers in this section come from recorded speech, see [how they were measured](#how-this-was-measured).
 
 ### Delay
 
@@ -133,11 +133,13 @@ What the user did can reach `Capture` late or in the wrong order, and a clock ca
 
 - **A restriction counts at once for everything that has not left.** `mute` takes no time at all. `release` and a stricter `set_transmit` hold from their time on, and for all sound that comes in after the call, whatever their time says. If sound of after that time waits already, also in a packet that is half full, it is taken back and the packet fades out.
 - **A permission counts for sound that comes in after it.** `unmute`, `press` and a looser `set_transmit` never open sound that came in before the call, except the 20 ms that belong to a key press, and those end at the last restriction. A press from before the last release came too late and changes nothing. If two changes of the rule come in the wrong order, the stricter one stays.
+- **A block cannot be from after it came.** Some devices say so: a Shure MV6 gives the moment at which a block of 10 ms ended for the moment at which it began. Then up to 10 ms from before `unmute` or a key would count as sound from after it. So `stamps.rs` takes the time back until the last sample is not from after `arrived`, and does the same with the blocks after it. What is left is how long the fastest of the last 100 to 200 blocks was on its way, because nothing shows that: with a time that is 0 to 10 ms too late, nothing from before leaves if that is 0 ms, at most 1 ms if it is 1, and at most 3 if it is 3 [measured, `tests/permission.rs`].
+- **Sound does not get younger because it comes late.** A block follows on the one before it, so it ends at most its own length later, and a thousandth more because a clock can be slow. If blocks come late and all at once from a device that has no time for them, that is all that is certain. So every sample has two times: the latest at which it can have been recorded, and what the device says, in the order of arrival. What opens has to agree with the first, and what closes with the second. After one to nine blocks at once, at most 0.06 ms from before `unmute` or a key leaves. When each block simply followed on the end of the one before, that was 20 ms after three and 80 ms after nine [measured, `tests/permission.rs`].
 - **Sound that comes in while muted is not kept.** The detector hears it, for the meter and the level of the noise. After that only silence is left of it.
 
 The price is small: a release is known up to one block before the sound of that moment is there. That sound only leaves if somebody was speaking, as part of the 200 ms that the end of a word gets.
 
-`tests/permission.rs` has a model of these rules that knows in which order things came in. It checks random series of blocks, gaps, keys, mutes, rules and formats, with late events and wrong clocks, in two ways. A tone of 15 kHz marks everything that is forbidden, and may not be found in windows of 1 ms before the encoder or in the decoded packets. And the same series runs twice, with the opposite sign in the forbidden sound only: what the encoder gets has to be equal to the last bit. That finds a single sample. Where the detector has a say (voice activation, catching up, the end of a word after the key) the other sign can move a decision by a frame, because its filters remember a bit of what they heard before; those runs are left out. In 400 random series that was 17 of 1,216 comparisons, and none of 1,231 without the detector.
+`tests/permission.rs` has a model of these rules that knows in which order things came in. It checks random series of blocks, gaps, keys, mutes, rules and formats, with late events and wrong clocks, in two ways. A tone of 15 kHz marks everything that is forbidden, and may not be found in windows of 1 ms before the encoder or in the decoded packets. And the same series runs twice, with the opposite sign in the forbidden sound only: what the encoder gets has to be equal to the last bit. That finds a single sample. Where the detector has a say (voice activation, catching up, the end of a word after the key) the other sign can move a decision by a frame, because its filters remember a bit of what they heard before; those runs are left out. In 400 random series that was 18 of 1,194 comparisons, and none of 1,203 without the detector.
 
 Every utterance ends with a packet that is marked as the last, has real sound in it and fades out. The encoder starts fresh with the next one. Numbers count frames of 10 ms, on through silence, and start again after 5 s of it, as in Mumble.
 
@@ -163,8 +165,51 @@ Share of the words that lost more than 20 ms at their start, and noise that was 
 - **Mumble's defaults** (0.98 and 0.80, by amplitude) never opened for speech at a normal level. Its wizard has to run first. Its other rule, the speech probability of Speex, cut 44% of the starts in the quiet room.
 - **A microphone that is 30 dB quieter** changed our numbers little: 4.3% in the quiet room, 13.5% over all noises instead of 12.4%. A fixed threshold has to be set again.
 - **Ends** were cut in 0.9% of the cases. The hold time of 300 ms comes from the calibration speakers: a prototype cut 0.5% of the ends with it, and 3.0% with the 200 ms of Mumble.
-- **What is worse than Mumble:** changing noise. In an office ours opened 14 times a minute and sent 45% of the noise; Mumble with a high threshold sent 3%, but cut two thirds of the words. Of the noise in the living room ours sent 33%, and 40% of the keyboard. Voices in the background count as voices. `VoiceConfig::above_noise` makes the detector stricter.
-- **What catching up costs** is not settled. PLCMOS, which judges how natural speech sounds, gave -0.01 ±0.03 for the first 2.5 s of an utterance. ViSQOL, which compares with the original moment by moment, gave 3.81 instead of 4.59; it also gave 4.59 when the start of the word was simply missing. Somebody has to listen to it.
+- **Changing noise** is still sent: 45% of it in an office, 33% in a living room and 40% of a keyboard. [Below](#noise-against-cut-starts) is what a stricter setting costs, and why Mumble's 3% is no better choice.
+- **What catching up costs** is a lower ViSQOL and nothing that PLCMOS can find. [Below](#what-catching-up-costs) is why it stays.
+
+#### Noise against cut starts
+
+Mumble at -36 dBFS sends 3% of the noise in an office, but cuts 67% of the starts there. So both have to be compared at the same share of cut starts. Every cell is that share, then the part of the noise that was sent, on the evaluation speakers (measured).
+
+| | Quiet room | Fan (20 dB) | Office | Living room | Kitchen | Keyboard |
+|---|---|---|---|---|---|---|
+| `above_noise` 0 | 1.3%, 2% | 20%, 0% | 4.3%, 61% | 1.7%, 53% | 3.5%, 19% | 0.4%, 57% |
+| 3 | 1.3%, 1% | 22%, 0% | 6.1%, 52% | 2.2%, 40% | 4.8%, 15% | 0.4%, 49% |
+| **5, the default** | 1.3%, 1% | 23%, 0% | 7.0%, 45% | 3.5%, 33% | 5.7%, 13% | 0.4%, 40% |
+| 7 | 1.3%, 0% | 25%, 0% | 9.1%, 28% | 3.9%, 27% | 6.5%, 13% | 0.4%, 33% |
+| 9 | 1.7%, 0% | 30%, 0% | 12%, 14% | 7.0%, 23% | 7.8%, 12% | 0.9%, 27% |
+| 12 | 4.8%, 0% | 54%, 0% | 24%, 9% | 17%, 7% | 32%, 8% | 3.0%, 21% |
+| Mumble, -44 dBFS | 36%, 0% | 0%, 100% | 0.4%, 100% | 10%, 68% | 4.3%, 89% | 7.4%, 68% |
+| Mumble, -40 dBFS | 48%, 0% | 1.7%, 89% | 30%, 34% | 36%, 35% | 31%, 42% | 14%, 63% |
+| Mumble with noise suppression, -54 dBFS | 11%, 1% | 17%, 11% | 1.7%, 78% | 0.9%, 79% | 8.3%, 25% | 3.5%, 69% |
+| Mumble with noise suppression, -48 dBFS | 24%, 0% | 33%, 1% | 11%, 55% | 6.5%, 63% | 22%, 13% | 5.7%, 68% |
+
+- **At equal cut starts ours sends less** in all six, and with a fan at 10 dB. At the 7.0% of the office Mumble sends 65% with its noise suppression and 85% without (on a straight line between its settings), ours 45%.
+- **Other people talking** is the exception. Ours sends 98% and so does Mumble. A user of Mumble who speaks loudly can set a threshold above the others; at -40 dBFS that sent 39% and cut 31%. Ours has nothing like it, because it does not compare a voice with that of the user.
+- **From 16 on the microphone never opens.**
+- **Tried and left out:** a voice has to be within 10 dB of the usual level of the speaker. It halves the noise of the office to 23%, but cuts 4.8% of the starts in the quiet room instead of 1.3%. `above_noise` 7 brings the office to 28% and leaves the quiet room alone. A hold time of only 100 ms until 100 ms of speech were heard, on top of the 10 dB, brings the office to 17% and cuts more ends in a loud fan (7.0% instead of 4.8%).
+
+Taking the noise out of the sound is another matter, and comes with noise suppression.
+
+#### What catching up costs
+
+216 utterances in the quiet room, evaluation speakers, first 2.5 s of each (measured, mean with 95% interval). The difference with the first row is taken per utterance.
+
+| | ViSQOL | PLCMOS | Mean delay | Behind for (median) |
+|---|---|---|---|---|
+| **As it is** | 3.81 ±0.05 | 3.92 ±0.05 | 3 ms | 0.24 s |
+| At most one cut per 40 ms of voice | +0.09 ±0.03 | -0.01 ±0.01 | 5 ms | 0.34 s |
+| At most one cut per 100 ms of voice | +0.21 ±0.04 | -0.01 ±0.02 | 9 ms | 0.59 s |
+| Only between words | +0.18 ±0.05 | +0.01 ±0.02 | 19 ms | 1.0 s |
+| Never, so the delay stays | +0.76 ±0.04 | +0.01 ±0.03 | 64 ms | To the end |
+| No look back: the start of the word is missing | +0.74 ±0.04 | -0.01 ±0.02 | 0 ms | 0 |
+
+- **ViSQOL dislikes the changed timing, not the sound.** It compares moment by moment. Against an original whose timing was changed in the same way, all three of catching up, never catching up and no look back get 4.58 to 4.60. The same change of tempo by Rubber Band, a tool for exactly that, gives 3.83 instead of 3.81, so better cuts would hardly help.
+- **It does not notice a missing start** (4.55), so it cannot be what decides here.
+- **PLCMOS**, which judges how natural speech sounds, finds no difference in any row.
+
+So catching up stays as it is. The other ways cost delay or the start of the word, and what they win is mostly that ViSQOL sees the same timing. Both scores are predictions by a computer; nobody has listened.
 
 `Capture::meter` has all that a user interface needs: level, noise, how clearly somebody stands out, whether that counts as speech and whether it is sent. It also says what is wrong with the microphone: `Dead` if it gives only zeros, `Weak` if others will hardly hear the voice. The meter goes on while muted.
 
@@ -243,6 +288,7 @@ Two scales of time meet in `playout/stream.rs`. The *position* of a sample comes
 - **A stall** is not followed. Its packets come too late and are dropped, and playback goes on where it would have been.
 - **The start of speech** is never cut off, however late it comes.
 - **Numbers from the network** can wrap, repeat, or start again. One that does not fit is ignored until a second one agrees with it. A number that was used before for other contents does not fit either: official Mumble counts from 0 again when its sound input restarts. A copy of a packet always has the same contents.
+- **Silence that took no numbers** is no lateness. Brmble before this one does not count the pauses of voice activation. If speech begins more than 20 ms later than its number says, the numbers start again there.
 
 | State | Until |
 |---|---|

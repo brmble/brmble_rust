@@ -19,7 +19,26 @@ screenshot() {
   import -window root "$1" 2> /dev/null || echo "no $1: this image cannot make screenshots"
 }
 
-python3 /official/tones.py make /work
+# The official client asks about a certificate it cannot check, and nobody is there to answer.
+cp server.pem /usr/local/share/ca-certificates/rig.crt
+update-ca-certificates > /dev/null 2>&1
+
+# Tuned for low latency. Noise suppression has to be off anyway, because it removes steady tones.
+start_official() { # name source sink
+  local home=/client/$1
+  mkdir -p "$home"
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout "$home/k.pem" -out "$home/c.pem" -days 30 \
+    -subj "/CN=$1" 2> /dev/null
+  openssl pkcs12 -export -inkey "$home/k.pem" -in "$home/c.pem" -passout pass: \
+    -out "$home/MumbleAutomaticCertificateBackup.p12"
+  python3 /rig/mkcfg.py "$home/settings.json" "$2" "$3" \
+    "{\"audio\": {\"output_delay\": 1, \"noise_cancel_mode\": \"Off\", \"audio_quality\": ${QUALITY:-40000}},
+      \"network\": {\"frames_per_packet\": 1}}"
+  dbus-run-session -- env XDG_CONFIG_HOME="$home" mumble -m --default-certificate-dir "$home" \
+    -c "$home/settings.json" "mumble://$1:$BRMBLE_PASSWORD@server:64738/?version=1.2.0" \
+    > "$1.log" 2>&1 &
+}
+
 Xvfb :9 -screen 0 1024x768x24 > /dev/null 2>&1 &
 pulseaudio -n --daemonize=no --exit-idle-time=-1 --log-level=warning --realtime=no \
   -L "module-native-protocol-unix" \
@@ -27,18 +46,13 @@ pulseaudio -n --daemonize=no --exit-idle-time=-1 --log-level=warning --realtime=
   -L "module-null-sink sink_name=speaker rate=48000 channels=1" > pulse.log 2>&1 &
 wait_for 10 PulseAudio pactl info
 
-# The official client asks about a certificate it cannot check, and nobody is there to answer.
-cp server.pem /usr/local/share/ca-certificates/rig.crt
-update-ca-certificates > /dev/null 2>&1
-openssl req -x509 -newkey rsa:2048 -nodes -keyout /client/k.pem -out /client/c.pem -days 30 \
-  -subj "/CN=official" 2> /dev/null
-openssl pkcs12 -export -inkey /client/k.pem -in /client/c.pem -passout pass: \
-  -out /client/MumbleAutomaticCertificateBackup.p12
-# Tuned for low latency. Noise suppression has to be off anyway, because it removes steady tones.
-python3 /rig/mkcfg.py /client/settings.json microphone.monitor speaker \
-  '{"audio": {"output_delay": 1, "noise_cancel_mode": "Off"}, "network": {"frames_per_packet": 1}}'
-dbus-run-session -- env XDG_CONFIG_HOME=/client mumble -m --default-certificate-dir /client \
-  -c /client/settings.json "mumble://official:$BRMBLE_PASSWORD@server:64738/?version=1.2.0" > client.log 2>&1 &
+if [ -e speech.wav ]; then
+  QUALITY=72000
+  . /official/talk.sh
+  exit
+fi
+python3 /official/tones.py make /work
+start_official official microphone.monitor speaker
 
 # Part 1: both talk at the same time.
 parecord --device=speaker.monitor --file-format=wav --rate=48000 --channels=1 --format=s16le played.wav &

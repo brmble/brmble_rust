@@ -76,6 +76,7 @@ impl Rig {
         let input = Input {
             samples,
             time: self.now(),
+            arrived: at(self.position + samples.len()),
             lost: std::mem::take(&mut self.lost),
             first: std::mem::take(&mut self.first),
         };
@@ -644,6 +645,7 @@ fn a_device_that_is_a_bit_too_fast_keeps_the_time() {
         let input = Input {
             samples: &sound[..480],
             time,
+            arrived: time + ms(10),
             lost: 0,
             first: n == 0,
         };
@@ -676,6 +678,7 @@ fn absurd_numbers_are_no_reason_to_panic() {
                 let input = Input {
                     samples: &sound[..n * 37 % 1000],
                     time,
+                    arrived: times[n / 3 % times.len()],
                     lost: lost[n % lost.len()],
                     first: n % 7 == 0,
                 };
