@@ -262,6 +262,10 @@ fn volumes_are_told_as_the_engine_has_them() {
     let anna = enter(&stage, &server, "anna", Transmit::Continuous);
     let ben = enter(&stage, &server, "ben", Transmit::Continuous);
     let id = fake.session_of("ben").unwrap();
+    // The server knows ben a moment before anna does, and a level for somebody unknown is lost.
+    wait_until("anna knows ben", || {
+        anna.call.client().snapshot().users.contains_key(&id)
+    });
     assert_eq!(
         (anna.call.volume(), anna.call.level(id)),
         (1.0, Level::default())

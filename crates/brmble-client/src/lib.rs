@@ -22,6 +22,7 @@ mod client;
 mod clock;
 mod gate;
 mod identity;
+pub mod input;
 mod network;
 pub mod old_client;
 pub mod process;
