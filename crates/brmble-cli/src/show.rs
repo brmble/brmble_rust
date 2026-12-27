@@ -4,7 +4,7 @@ use std::fmt::Write;
 use std::time::Duration;
 
 use brmble_client::Snapshot;
-use brmble_client::call::{Report, Times};
+use brmble_client::call::{ReceivingReport, Report, Times};
 use brmble_device::{Stats, Status};
 
 /// Text from the network or a device, without anything that could steer the terminal.
@@ -27,6 +27,16 @@ pub fn kbps(bitrate: u32) -> String {
         0 => format!("{} kb/s", bitrate / 1000),
         _ => format!("{:.1} kb/s", f64::from(bitrate) / 1000.0),
     }
+}
+
+/// What the playout did to have the right delay. None of this is a dropout, and little of it is heard.
+pub fn corrected(receiving: &ReceivingReport) -> String {
+    let heard = &receiving.counters;
+    format!(
+        "{} changes of speed, {} samples shorter by playing faster, {} longer by playing slower, {} cut \
+         out or repeated, {} taken back before they were played",
+        heard.speed_changes, heard.faster, heard.slower, heard.stretched, heard.taken_back
+    )
 }
 
 /// All delays and counters.
@@ -85,6 +95,7 @@ pub fn report(report: &Report, snapshot: &Snapshot) -> String {
         heard.discarded + snapshot.voice_overflow,
         heard.no_room
     ));
+    line(format!("  changes of the delay: {}", corrected(receiving)));
     if receiving.unheard > 0 {
         line(format!(
             "  {:.0} of these frames came while there was no loudspeaker, and nobody heard them",
