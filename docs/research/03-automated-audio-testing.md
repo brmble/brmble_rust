@@ -563,15 +563,15 @@ The limit was meant to give about 1 false alarm per hour.
 | 2. Set the limit with the setting of Brmble too | Fewer false alarms perhaps, but the limit can only become looser, for Mumble as well. Then it finds fewer real swaps |
 | **3. Freeze it as it is, and compare Brmble with Opus alone (advice)** | We know exactly how Brmble sets Opus, so in a good network a recording must be the same as Opus alone. If it is, the mismatch is marked as one of Opus. If it is not, something is wrong in Brmble, however small. This is much sharper than any limit, and it changes no limit. It does not work with lost packets, nor when Brmble works on the voice from milestone 6 on. To build: about 60 lines and tests (estimate) |
 
-#### How much speech for the proof (open)
+#### How much speech for the proof
 
-The owner agreed to a rehearsal first, and to 512 pieces instead of 128 with the same demand. After that a count showed that the chosen speech is too little: 20 sentences of each of the 64 proof speakers make 4 to 6 pieces each. So the choice is open again. Until it is made nothing is downloaded, the list of speech stays as it is, and the code stays at 128.
+The owner agreed to a rehearsal first, and to 512 pieces instead of 128 with the same demand. After that a count showed that the chosen speech is too little: 20 sentences of each of the 64 proof speakers make 4 to 6 pieces each. So the choice was put to the owner again. **He chose 512 pieces, with more sentences of the same speakers (2026-12-27).** This text and the program that draws them were committed before the draw.
 
 | Choice | Three weak gates all pass, as known now | New speech |
 |---|---|---|
 | 1. 128 pieces | 0.06 to 0.26 | None |
 | 2. 256 pieces | 0.11 to 0.64 | None |
-| **3. 512 pieces (advice)** | 0.24 to 0.99 | About 22 more sentences of each of the same speakers, 150 to 250 MB (estimate) |
+| **3. 512 pieces (chosen)** | 0.24 to 0.99 | About 22 more sentences of each of the same speakers, 150 to 250 MB (estimate) |
 
 **Why the chances are so wide** (computed; pieces count as independent). Three gates each missed 1 of 60 pieces. The high end takes that as the true rate. The low end takes into account that 1 of 60 can also come from a rate of 5% or more, with every rate equally likely beforehand. With another assumption the low end is higher: 0.4 instead of 0.24 for 512. How much speakers differ is not in it at all, because ten speakers say too little about that. It can only make the chances smaller.
 
@@ -585,14 +585,15 @@ The owner agreed to a rehearsal first, and to 512 pieces instead of 128 with the
 
 It also shows for the first time whether the misses come from a few speakers.
 
-**How the sentences would be drawn.** Written before anybody has heard or measured one of them:
+**How the sentences are drawn.** Written before anybody has heard or measured one of them. `corpus/make_manifest.py --more-proof` does it:
 
 1. The speakers stay the same 64, and their 20 sentences stay.
 2. A sentence can be taken if it is of the same corpus and microphone, has a number above 24 (the first 24 are the same text for everybody), and is in none of our lists.
 3. The order comes from one `random.Random(20261226 + 2)`. The speakers go in the order of the list. For each, the sentences that can be taken are sorted by name and then shuffled.
-4. Each speaker gets 20 more, and then one at a time until there are 8 pieces, counted as `material.speaker_piece` does. Only the length of a file decides, never its sound or a score.
-5. If a speaker still has too few, or a file cannot be fetched, the whole draw stops and nothing is changed. No other speaker takes the place, and the owner decides again. It is not expected: each has at least 200 sentences above number 24.
-6. The new list, its hash and the number of pieces are committed before the rehearsal starts. **No result of the rehearsal changes the sentences, the speakers or the number.** What it may lead to is a repair of a detector, made with calibration speech, or a new decision of the owner about a gate.
+4. Each speaker gets 20 more, and then one at a time until there are 8 pieces, counted as `material.speaker_piece` does. The list of a speaker is then the 20 that were there, followed by the new ones in the order of the draw. Only the length of a file decides, never its sound or a score. The program reads the length from the first bytes of the file, so the choice is made before any speech is downloaded.
+5. If a speaker still has too few, a file cannot be fetched, or all together are more than 250 MB, the whole draw stops and nothing is changed. No other speaker takes the place, and the owner decides again. It is not expected: each has at least 200 sentences above number 24.
+6. Until the proof nobody listens to the new sentences and no measure runs on them. Only their checksums are compared.
+7. The new list, its hash and the number of pieces are committed before the rehearsal starts. **No result of the rehearsal changes the sentences, the speakers or the number.** What it may lead to is a repair of a detector, made with calibration speech, or a new decision of the owner about a gate.
 
 #### Where else the proof can fail
 

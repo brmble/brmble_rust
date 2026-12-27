@@ -2,6 +2,7 @@
 
 usage: uv run python corpus/make_manifest.py [PLC_CHALLENGE_ARCHIVE]
        uv run python corpus/make_manifest.py --extend     only the second part, from the lists that exist
+       uv run python corpus/make_manifest.py --more-proof only the third part, more sentences of the proof speakers
 
 No two splits share a speaker, except that "false_alarms" starts with the other sentences of "evaluation".
 
@@ -23,11 +24,13 @@ import re
 import struct
 import sys
 import tarfile
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import soundfile as sf
 
+from brmble_harness import material
 from brmble_harness.corpus import MANIFESTS, _get, data_dir, fetch_zip_member
 
 URL = "https://datashare.ed.ac.uk/server/api/core/bitstreams/535f4286-e54c-4038-838c-a02285e32cb2/content"
@@ -40,6 +43,9 @@ SEED = 20261226
 SPLITS = {"calibration": (10, 60), "evaluation": (24, 120)}  # speakers, sentences per speaker
 PROOF = (64, 20)
 MORE_FALSE_ALARMS = 4  # speakers
+MORE_PROOF = 20  # sentences per speaker, and then as many as it takes to have this number of pieces
+PROOF_PIECES = 8
+MOST_MB = 250  # what the owner agreed to download for that
 
 
 def zip64_fields(extra, *fields):
@@ -131,6 +137,59 @@ def extend():
     write("vctk-false-alarms.json", manifest | {"title": title, "splits": {"false_alarms": entries(files, rest)}})
 
 
+def length(files, name):
+    """Samples in a file, from its first bytes alone: the choice never needs the sound."""
+    offset, _ = files[name]
+    raw = _get(URL, offset, offset + 2000)
+    name_len, extra_len = struct.unpack_from("<HH", raw, 26)
+    head = zlib.decompressobj(-15).decompress(raw[30 + name_len + extra_len :], 26)
+    assert raw[:4] == b"PK\x03\x04" and head[:4] == b"fLaC" and head[4] & 0x7F == 0
+    return int.from_bytes(head[18:26], "big") & (1 << 36) - 1
+
+
+def more_proof():
+    """More sentences of the same proof speakers, by the rule in docs/research/03, section 8.4."""
+    lists = [json.loads((MANIFESTS / n).read_text()) for n in ("vctk-subset.json", "vctk-false-alarms.json")]
+    used = {e["name"] for m in lists for split in m["splits"].values() for e in split}
+    proof = {}
+    for e in lists[0]["splits"]["proof"]:
+        proof.setdefault(e["name"].split("_")[0], []).append(e)
+    if any(len(have) != PROOF[1] for have in proof.values()):
+        sys.exit("The proof speakers have more sentences already. A second draw is an owner decision.")
+
+    files, by_speaker, _ = by_speaker_and_gender()
+    rng = random.Random(SEED + 2)
+    drawn = {}
+    with ThreadPoolExecutor(8) as pool:
+        for s, have in proof.items():
+            free = sorted(n for n in by_speaker[s] if n.split("/")[-1] not in used)
+            rng.shuffle(free)
+            known = have + [
+                {"name": n.split("/")[-1], "samples": k}
+                for n, k in zip(free, pool.map(lambda n: length(files, n), free[:MORE_PROOF]), strict=False)
+            ]
+            for n in free[MORE_PROOF:]:
+                if material.pieces_in("proof", s, known) >= PROOF_PIECES:
+                    break
+                known.append({"name": n.split("/")[-1], "samples": length(files, n)})
+            if material.pieces_in("proof", s, known) < PROOF_PIECES:
+                sys.exit(f"{s} has too few sentences. Nothing is changed.")
+            drawn[s] = free[: len(known) - len(have)]
+    names = [n for s in drawn for n in drawn[s]]
+    mb = sum(files[n][1] for n in names) / 1e6
+    print(
+        f"{len(names)} sentences, {min(map(len, drawn.values()))} to {max(map(len, drawn.values()))} each, {mb:.0f} MB"
+    )
+    if mb > MOST_MB:
+        sys.exit(f"More than {MOST_MB} MB. Nothing is downloaded or changed.")
+
+    new = {}
+    for e in entries(files, names):
+        new.setdefault(e["name"].split("_")[0], []).append(e)
+    both = [e for s, have in proof.items() for e in have + new[s]]
+    write("vctk-subset.json", lists[0] | {"splits": lists[0]["splits"] | {"proof": both}})
+
+
 def main():
     rng = random.Random(SEED)
     files, by_speaker, usable = by_speaker_and_gender()
@@ -187,4 +246,4 @@ def write(name, value):
 
 
 if __name__ == "__main__":
-    extend() if sys.argv[1:] == ["--extend"] else main()
+    {("--extend",): extend, ("--more-proof",): more_proof}.get(tuple(sys.argv[1:]), main)()
