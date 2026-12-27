@@ -6,7 +6,8 @@ license = "Apache-2.0"
 publish = false
 
 [lib]
-crate-type = ["cdylib"]
+# The second one for the voice program of the harness, in ../brmble.
+crate-type = ["cdylib", "rlib"]
 
 [profile.release]
 panic = "abort"
