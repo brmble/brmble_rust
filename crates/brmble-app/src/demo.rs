@@ -35,6 +35,10 @@ pub enum Scene {
     NoMicrophone,
     /// The worker stops after the first round.
     Hang,
+    /// The settings are not read yet.
+    Starting,
+    /// The question about the old account.
+    OldAccount,
     Connect,
     /// The first attempt did not reach the server.
     Failed,
@@ -50,7 +54,7 @@ pub enum Scene {
 }
 
 impl Scene {
-    pub const ALL: [(&str, Self); 16] = [
+    pub const ALL: [(&str, Self); 18] = [
         ("ready", Self::Ready),
         ("sending", Self::Sending),
         ("muted", Self::Muted),
@@ -59,6 +63,8 @@ impl Scene {
         ("kept", Self::Kept),
         ("no-microphone", Self::NoMicrophone),
         ("hang", Self::Hang),
+        ("starting", Self::Starting),
+        ("old-account", Self::OldAccount),
         ("connect", Self::Connect),
         ("failed", Self::Failed),
         ("connecting", Self::Connecting),
@@ -86,6 +92,8 @@ impl Scene {
             ..disconnected()
         };
         match self {
+            Self::Starting => return offline(Stage::Starting),
+            Self::OldAccount => return offline(Stage::OldAccount(None)),
             Self::Connect => return offline(Stage::Connect),
             Self::Failed => {
                 let error = ConnectionError::Unreachable(std::io::ErrorKind::TimedOut);
@@ -363,6 +371,7 @@ impl World {
     fn handle(&mut self, intent: Intent, now: Instant) {
         let model = &mut self.model;
         match intent {
+            Intent::OldAccount(_) => self.disconnect(),
             Intent::Connect(login, _) | Intent::Again(login) => self.connect(login, now),
             Intent::Retry => self.connect(self.login.clone(), now),
             Intent::TrustCertificate(shown) => {

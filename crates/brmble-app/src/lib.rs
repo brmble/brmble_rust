@@ -5,7 +5,8 @@
 //! | [`model`] | All that the window shows, and the words for it |
 //! | [`words`], [`notice`] | What it says when something is wrong, and how it shows foreign text |
 //! | [`link`] | Intents to the worker, models and signs of life back |
-//! | [`demo`] | A made-up server, until the worker has a real one |
+//! | [`worker`], [`files`] | The real client, and everything on the disk |
+//! | [`demo`] | A made-up server, to look at every state |
 //! | `view` | The window itself, on Windows only |
 //!
 //! The window says about our own voice only what the engine confirmed. A click changes nothing by
@@ -17,9 +18,11 @@ compile_error!(
 );
 
 pub mod demo;
+pub mod files;
 pub mod link;
 pub mod model;
 pub mod notice;
 #[cfg(windows)]
 pub mod view;
 pub mod words;
+pub mod worker;

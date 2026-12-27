@@ -655,10 +655,15 @@ version = "0.1.0"
 dependencies = [
  "accesskit",
  "brmble-client",
+ "brmble-testkit",
  "futures",
  "gpui",
  "gpui-driver",
  "gpui_platform",
+ "p12-keystore",
+ "rcgen",
+ "ring",
+ "serde",
  "serde_json",
  "unicode-segmentation",
 ]

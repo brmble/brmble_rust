@@ -190,6 +190,22 @@ fn expected(model: &Model, settings: bool) -> BTreeMap<String, (Role, String)> {
         return parts;
     }
     match &model.stage {
+        Stage::Starting => {
+            add("starting", Role::Group, "Starting");
+            add("starting-state", Role::Status, "One moment");
+        }
+        Stage::OldAccount(problem) => {
+            add("old-account", Role::Group, "Old account");
+            add("old-account-title", Role::Heading, "before");
+            if let Some(problem) = problem {
+                add("old-account-problem", Role::Alert, "did not come along");
+                expect_text("old-account-problem", problem, &mut add);
+            }
+            add("old-account-text", Role::Label, "certificate");
+            add("old-account-otherwise", Role::Label, "somebody new");
+            add("old-account-take", Role::Button, "Take it along");
+            add("old-account-new", Role::Button, "somebody new");
+        }
         Stage::Connect | Stage::Failed(_) => {
             add("connect", Role::Group, "Connect");
             add("connect-title", Role::Heading, "Connect");
@@ -291,7 +307,9 @@ fn expect_settings(model: &Model, add: &mut impl FnMut(&str, Role, &str)) {
         ("microphone", "Microphone", &settings.microphones),
         ("loudspeaker", "Loudspeaker", &settings.loudspeakers),
     ] {
-        add(&format!("settings-{kind}"), Role::RadioGroup, name);
+        if !devices.is_empty() {
+            add(&format!("settings-{kind}"), Role::RadioGroup, name);
+        }
         for device in devices {
             add(
                 &format!("settings-{kind}-{}", device.key()),
@@ -1402,4 +1420,60 @@ fn a_long_message_leaves_room_for_the_rest(cx: &mut TestAppContext) {
     bench.go_to("ended-reason-text");
     bench.cx.simulate_keystrokes("end");
     assert!(at_the_end(&mut bench, "ended-reason-text"));
+}
+
+#[gpui::test]
+fn the_question_about_the_old_account_gets_one_answer(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::OldAccount, cx);
+    assert_eq!(bench.focus(), "old-account-take");
+    bench.click("old-account-new");
+    assert_eq!(bench.intents(), [Intent::OldAccount(false)]);
+    bench.click("old-account-take");
+    assert_eq!(bench.intents(), [Intent::OldAccount(true)]);
+    let problem = "The certificate cannot be read. ".repeat(20);
+    bench.model.stage = Stage::OldAccount(Some(problem.trim().into()));
+    bench.publish();
+    check_parts(&mut bench, "problem", false);
+}
+
+#[gpui::test]
+fn the_fields_are_filled_in_when_the_settings_are_there(cx: &mut TestAppContext) {
+    let model = Model {
+        stage: Stage::Starting,
+        ..Model::default()
+    };
+    let mut bench = Bench::with(model, cx);
+    let text = |bench: &mut Bench, field: fn(&View) -> &Entity<Field>| {
+        let view = bench.view.clone();
+        bench
+            .cx
+            .update(|_, cx| field(view.read(cx)).read(cx).text().to_owned())
+    };
+    assert_eq!(text(&mut bench, |view| &view.address), "");
+    bench.model = Scene::Connect.model();
+    bench.publish();
+    assert_eq!(text(&mut bench, |view| &view.address), "voice.example.com");
+    assert_eq!(text(&mut bench, |view| &view.name), "Rook");
+    assert_eq!(bench.focus(), "connect-address");
+
+    // What somebody typed stays.
+    bench.view.clone().update(bench.cx, |view, cx| {
+        view.address
+            .update(cx, |field, cx| field.set("localhost", cx));
+    });
+    bench.model.stage = Stage::Connecting(bench.model.recent[0].server.clone());
+    bench.publish();
+    bench.model.stage = Stage::Connect;
+    bench.publish();
+    assert_eq!(text(&mut bench, |view| &view.address), "localhost");
+}
+
+#[gpui::test]
+fn without_a_list_of_devices_there_is_nothing_to_choose(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Connect, cx);
+    bench.model.settings.microphones.clear();
+    bench.model.settings.loudspeakers.clear();
+    bench.publish();
+    bench.click("open-settings");
+    check_parts(&mut bench, "no devices", true);
 }

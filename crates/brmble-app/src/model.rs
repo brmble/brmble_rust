@@ -30,6 +30,11 @@ pub struct Model {
 /// Which page the window shows.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum Stage {
+    /// The settings are not read yet.
+    Starting,
+    /// There is an account of the old client, and the user decides about it. With the reason if it
+    /// did not work.
+    OldAccount(Option<String>),
     /// Nobody wants a connection.
     #[default]
     Connect,

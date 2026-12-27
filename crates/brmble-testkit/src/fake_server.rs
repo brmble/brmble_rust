@@ -39,6 +39,8 @@ const MAX_FRAME: usize = 64 * 1024;
 /// Channels besides the root, which is where everybody starts.
 pub const LOBBY: u32 = 1;
 pub const TEAM: u32 = 2;
+/// First session of [`FakeServer::set_crowd`].
+const CROWD: u32 = 1_000_000;
 
 /// A certificate of the server with its key.
 #[derive(Clone, Debug)]
@@ -131,6 +133,8 @@ struct State {
     /// Ignores all datagrams.
     udp_blocked: bool,
     tcp_delay: Duration,
+    /// Names of people who are only there on paper, all in the lobby.
+    crowd: Vec<String>,
     clients: BTreeMap<u32, Client>,
     next_session: u32,
     seen: Vec<(Instant, Seen)>,
@@ -164,6 +168,7 @@ impl FakeServer {
                 password: password.into(),
                 udp_blocked: false,
                 tcp_delay: Duration::ZERO,
+                crowd: Vec::new(),
                 clients: BTreeMap::new(),
                 next_session: 1,
                 seen: Vec::new(),
@@ -200,6 +205,11 @@ impl FakeServer {
     /// the order between the two is not certain there either.
     pub fn delay_tcp(&self, delay: Duration) {
         self.shared.lock().tcp_delay = delay;
+    }
+
+    /// People without a client, for logins from now on. They are in [`LOBBY`] and do nothing.
+    pub fn set_crowd(&self, names: Vec<String>) {
+        self.shared.lock().crowd = names;
     }
 
     /// Everything the server noticed so far.
@@ -522,6 +532,15 @@ fn log_in(
             ..Default::default()
         };
         send(channel.into());
+    }
+    for (index, name) in state.crowd.iter().enumerate() {
+        let user = messages::UserState {
+            session: u32::try_from(index).ok().map(|index| CROWD + index),
+            name: Some(name.clone().into()),
+            channel_id: Some(LOBBY),
+            ..Default::default()
+        };
+        send(user.into());
     }
     for (id, client) in &state.clients {
         let user = messages::UserState {

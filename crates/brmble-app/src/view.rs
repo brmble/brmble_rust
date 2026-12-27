@@ -103,6 +103,8 @@ fn prepare(cx: &mut App) {
 /// What fills the window. Another page means that the keyboard starts again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
+    Starting,
+    OldAccount,
     Connect,
     Connecting,
     Certificate,
@@ -113,6 +115,8 @@ enum Page {
 impl From<&Stage> for Page {
     fn from(stage: &Stage) -> Self {
         match stage {
+            Stage::Starting => Self::Starting,
+            Stage::OldAccount(_) => Self::OldAccount,
             Stage::Connect | Stage::Failed(_) => Self::Connect,
             Stage::Connecting(_) => Self::Connecting,
             Stage::Certificate { .. } => Self::Certificate,
@@ -271,21 +275,32 @@ impl View {
             model,
             _subscriptions: subscriptions,
         };
-        if let Some(login) = view.model.recent.first() {
-            let address = words::shown(&login.server);
-            view.address.update(cx, |field, cx| field.set(&address, cx));
-            view.name.update(cx, |field, cx| field.set(&login.name, cx));
-        }
+        view.fill_in(cx);
         view.start(window, cx);
         view
+    }
+
+    /// The server of the last time, if nobody typed anything yet.
+    fn fill_in(&self, cx: &mut Context<Self>) {
+        let empty = |field: &Entity<Field>, cx: &App| field.read(cx).text().is_empty();
+        if let Some(login) = self.model.recent.first()
+            && empty(&self.address, cx)
+            && empty(&self.name, cx)
+        {
+            let address = words::shown(&login.server);
+            self.address.update(cx, |field, cx| field.set(&address, cx));
+            self.name.update(cx, |field, cx| field.set(&login.name, cx));
+        }
     }
 
     /// Gives the keyboard to the page. Without this, no key works before the first click.
     fn start(&self, window: &mut Window, cx: &mut Context<Self>) {
         let first = match Page::from(&self.model.stage) {
             Page::Connect => self.address.read(cx).focus_handle().clone(),
-            Page::Connecting | Page::Certificate | Page::Ended => self.first.clone(),
-            Page::Main => self.root.clone(),
+            Page::OldAccount | Page::Connecting | Page::Certificate | Page::Ended => {
+                self.first.clone()
+            }
+            Page::Starting | Page::Main => self.root.clone(),
         };
         window.focus(&first, cx);
     }
@@ -311,6 +326,7 @@ impl View {
             self.show_settings(false, window, cx);
             self.forget_password(cx);
             self.page_scroll.reset();
+            self.fill_in(cx);
             self.start(window, cx);
             if let Some(channel) = self.model.own_channel() {
                 self.cursor = Item::Channel(channel);
@@ -383,6 +399,8 @@ impl View {
     fn page(&self, low: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let page = match &self.model.stage {
             _ if self.settings => self.settings_page(low, cx),
+            Stage::Starting => self.starting_page(low),
+            Stage::OldAccount(problem) => self.old_account_page(problem.as_ref(), low, cx),
             Stage::Connect => self.connect_page(None, low, cx),
             Stage::Failed(offline) => self.connect_page(Some(offline), low, cx),
             Stage::Connecting(server) => self.connecting_page(server, low, cx),

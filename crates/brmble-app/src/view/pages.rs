@@ -1,4 +1,5 @@
-//! The pages for a time without a connection: connect, connecting, another certificate, the end.
+//! The pages for a time without a connection: the start, connect, connecting, another certificate and
+//! the end.
 
 use brmble_client::{Fingerprint, ServerAddress};
 use gpui::{
@@ -22,6 +23,71 @@ const WIDTH: f32 = 480.;
 const HIGHEST: Pixels = px(144.);
 
 impl View {
+    /// Reading the settings takes milliseconds, unless another program holds them.
+    pub(super) fn starting_page(&self, low: bool) -> Part {
+        let text = "One moment";
+        page("starting", "Starting", low).child(
+            part("starting-state", Role::Status, text)
+                .text_size(px(24.))
+                .line_height(px(32.))
+                .font_weight(FontWeight::BOLD)
+                .child(text),
+        )
+    }
+
+    pub(super) fn old_account_page(
+        &self,
+        problem: Option<&String>,
+        low: bool,
+        cx: &mut Context<Self>,
+    ) -> Part {
+        let text = "Your account can come along: your servers, their passwords, and the certificate by \
+                    which they know you. Nothing changes in the old program. If both are connected with \
+                    this account, the server keeps only the one that came last.";
+        let other = "If you start as somebody new, servers do not know you any more, and your rights and \
+                     registered name stay with the old account.";
+        let paragraph = |id, text: &'static str| {
+            part(id, Role::Label, text)
+                .text_size(px(16.))
+                .line_height(px(24.))
+                .child(text)
+        };
+        page("old-account", "Old account", low)
+            .child(heading(
+                "old-account-title",
+                "You used Brmble before on this computer",
+            ))
+            .when_some(problem, |page, problem| {
+                let title = "Your account did not come along".to_owned();
+                let detail = Some(words::clean(problem));
+                page.child(self.message("old-account-problem", title, detail, cx))
+            })
+            .child(paragraph("old-account-text", text))
+            .child(paragraph("old-account-otherwise", other))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        self.page_scroll
+                            .stop_with(
+                                main_button("old-account-take", "Take it along"),
+                                &self.first,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.send(Intent::OldAccount(true), cx);
+                            })),
+                    )
+                    .child(
+                        self.page_scroll
+                            .stop(other_button("old-account-new", "Start as somebody new"), cx)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.send(Intent::OldAccount(false), cx);
+                            })),
+                    ),
+            )
+    }
+
     pub(super) fn connect_page(
         &self,
         failed: Option<&Offline>,

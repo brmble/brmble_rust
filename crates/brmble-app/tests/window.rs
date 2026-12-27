@@ -1,18 +1,24 @@
-//! Opens the real window with made-up scenes, clicks in it and takes pictures of it. It needs the
-//! program `gpui-driver`; the job `window` in `.github/workflows/ci.yml` shows how to install it.
+//! Opens the real window, clicks in it and takes pictures of it: with made-up scenes, and with a
+//! server on this computer. It needs the program `gpui-driver`; the job `window` in
+//! `.github/workflows/ci.yml` shows how to install it.
 //!
 //! ```text
 //! cargo test -p brmble-app --features driver --test window
+//! cargo test -p brmble-app --features driver --test window -- --ignored    (needs Docker)
 //! ```
+//!
+//! Settings and secrets go to a folder under `target`, never to that of a user.
 //!
 //! The windows do not take the keyboard, and each one closes before the next one opens. The pictures
 //! are in `target/tmp/window`.
 #![cfg(windows)]
 
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+use brmble_testkit::fake_server::{FakeServer, LOBBY, Seen};
 use serde_json::Value;
 
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -21,16 +27,23 @@ struct App(Child);
 
 impl App {
     fn open(scene: &str, size: &str) -> Self {
+        Self::start(&["--demo", scene, "--size", size])
+    }
+
+    /// The real program, with a folder of its own.
+    fn with_data(folder: &Path, size: &str) -> Self {
+        Self::start(&["--data", folder.to_str().unwrap(), "--size", size])
+    }
+
+    fn start(arguments: &[&str]) -> Self {
         let program = env!("CARGO_BIN_EXE_brmble-app");
-        let app = Self(
-            Command::new(program)
-                .args(["--demo", scene, "--size", size])
-                .spawn()
-                .unwrap(),
-        );
+        let app = Self(Command::new(program).args(arguments).spawn().unwrap());
         let start = Instant::now();
         while let Err(error) = app.try_ask(&["wait-idle"]) {
-            assert!(start.elapsed() < PATIENCE, "{scene}: no window: {error}");
+            assert!(
+                start.elapsed() < PATIENCE,
+                "{arguments:?}: no window: {error}"
+            );
             std::thread::sleep(Duration::from_millis(100));
         }
         app
@@ -82,6 +95,38 @@ impl App {
         }
     }
 
+    /// Puts a text into a field, in place of what is there.
+    fn fill(&self, id: &str, text: &str) {
+        self.ask(&["click", id]);
+        self.ask(&["key", "ctrl-a"]);
+        self.ask(&["type", text]);
+    }
+
+    fn connect(&self, address: SocketAddr, name: &str, password: &str) {
+        self.wait_for("connect-title", "Connect to a server");
+        self.fill("connect-address", &address.to_string());
+        self.fill("connect-name", name);
+        self.fill("connect-password", password);
+        self.ask(&["click", "connect-go"]);
+    }
+
+    /// Closes the window, and waits until the program is gone by itself.
+    fn close(mut self) {
+        // Without /F this only asks the window to close, as Alt+F4 does. The driver cannot click on the
+        // button: Windows handles the mouse there, and not GPUI.
+        let pid = self.0.id().to_string();
+        let asked = Command::new("taskkill").args(["/PID", &pid]).output();
+        assert!(asked.unwrap().status.success());
+        let start = Instant::now();
+        while self.0.try_wait().unwrap().is_none() {
+            assert!(
+                start.elapsed() < Duration::from_secs(8),
+                "the program goes on without a window"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn picture(&self, path: &Path) {
         let _ = std::fs::remove_file(path);
         let answer = self.ask(&["screenshot", "-o", path.to_str().unwrap()]);
@@ -118,6 +163,8 @@ fn the_window_shows_every_scene() {
         ("kept", voice, "Nobody hears you: muted by an administrator"),
         ("no-microphone", voice, "No microphone"),
         ("hang", voice, "State unknown. Others may hear you"),
+        ("starting", "starting-state", "One moment"),
+        ("old-account", "old-account-take", "Take it along"),
         ("connect", "connect-title", "Connect to a server"),
         ("failed", "connect-title", "Connect to a server"),
         (
@@ -188,4 +235,161 @@ fn somebody_connects_leaves_and_comes_back() {
     );
     app.ask(&["click", "connect-recent-Rook@voice.example.com"]);
     app.wait_for("voice-state", "Speak to send");
+}
+
+/// An empty folder for the data of one test.
+fn data(name: &str) -> PathBuf {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+#[test]
+fn the_real_worker_connects_and_leaves_with_the_window() {
+    let folder = data("connect");
+    let server = FakeServer::start("swordfish").unwrap();
+    let here = server.address();
+    let app = App::with_data(&folder, "1280x800");
+    app.connect(here, "Rook", "wrong");
+    app.wait_for(
+        "connect-problem",
+        "The password is wrong. The server says: \"Invalid server password\"",
+    );
+    app.fill("connect-password", "swordfish");
+    app.ask(&["click", "connect-go"]);
+    app.wait_for("server", &format!("Server {here}"));
+    app.wait_for("voice-state", "Nobody hears you");
+    app.ask(&["click", "notice-no-sound-act"]);
+    app.ask(&["click", "voice-mute"]);
+    app.wait_for("voice-state", "You are muted");
+    app.ask(&["click", &format!("channel-{LOBBY}")]);
+    app.ask(&["key", "enter"]);
+    app.wait_for("people-title", "Lobby, 1 person");
+    app.close();
+    let start = Instant::now();
+    while server.count(|seen| matches!(seen, Seen::Left(_))) == 0 {
+        assert!(start.elapsed() < PATIENCE, "still connected");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // The next time one click is enough.
+    let app = App::with_data(&folder, "1280x800");
+    let line = format!("connect-recent-Rook@{here}");
+    app.wait_for(&line, &format!("Connect to {here} as Rook"));
+    app.ask(&["click", &line]);
+    app.wait_for("server", &format!("Server {here}"));
+    app.close();
+}
+
+/// The official server. It is removed at the end, and it stops by itself if this test is killed.
+struct Container {
+    name: String,
+    address: SocketAddr,
+    password: String,
+}
+
+impl Container {
+    /// Each one makes a certificate of its own.
+    fn start(address: SocketAddr) -> Self {
+        let random = random_text();
+        let (id, password) = random.split_at(12);
+        let name = format!("brmble-app-{id}");
+        let mut docker = Command::new("docker");
+        docker.args(["run", "--detach", "--rm", "--name", &name]);
+        for protocol in ["tcp", "udp"] {
+            docker.args(["--publish", &format!("{address}:64738/{protocol}")]);
+        }
+        let output = docker
+            .env("MUMBLE_CONFIG_SERVERPASSWORD", password)
+            .args(["--env", "MUMBLE_CONFIG_SERVERPASSWORD"])
+            .args(["--entrypoint", "timeout"])
+            .arg("mumblevoip/mumble-server:v1.5.939")
+            .args(["--kill-after=5", "300"])
+            .args(["/entrypoint.sh", "/usr/bin/mumble-server"])
+            .output()
+            .expect("this test needs Docker");
+        let container = Self {
+            name,
+            address,
+            password: password.into(),
+        };
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{errors}");
+        let start = Instant::now();
+        while !container.log().contains("Server listening on") {
+            assert!(start.elapsed() < PATIENCE, "{}", container.log());
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        container
+    }
+
+    /// Without the password that the server makes for its administrator.
+    fn log(&self) -> String {
+        let output = Command::new("docker").args(["logs", &self.name]).output();
+        let output = output.expect("docker logs");
+        let text = [output.stdout, output.stderr].concat();
+        let text = String::from_utf8_lossy(&text);
+        let lines = text.lines().filter(|line| !line.contains("SuperUser"));
+        lines.collect::<Vec<_>>().join("\n")
+    }
+}
+
+impl Drop for Container {
+    fn drop(&mut self) {
+        let _ = Command::new("docker")
+            .args(["rm", "--force", &self.name])
+            .output();
+    }
+}
+
+fn random_text() -> String {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut bytes = [0_u8; 24];
+    SystemRandom::new().fill(&mut bytes).unwrap();
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A port that is free for TCP and UDP at this moment.
+fn free_address() -> SocketAddr {
+    loop {
+        let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = tcp.local_addr().unwrap();
+        if UdpSocket::bind(address).is_ok() {
+            return address;
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn the_real_server_gets_another_certificate() {
+    let folder = data("certificate");
+    let pictures = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("window");
+    std::fs::create_dir_all(&pictures).unwrap();
+    let address = free_address();
+    let first = Container::start(address);
+    let app = App::with_data(&folder, "1280x800");
+    app.connect(first.address, "Rook", &first.password);
+    app.wait_for("voice-state", "Nobody hears you");
+    app.ask(&["wait-idle"]);
+    app.picture(&pictures.join("real-online.png"));
+    app.ask(&["click", "voice-leave"]);
+    app.wait_for("connect-title", "Connect to a server");
+    drop(first);
+
+    let second = Container::start(address);
+    app.connect(second.address, "Rook", &second.password);
+    app.wait_for("certificate-title", "This may be another server");
+    app.ask(&["wait-idle"]);
+    app.picture(&pictures.join("real-certificate.png"));
+    // The server wrote nothing about us, because we told it nothing.
+    assert!(!second.log().contains("Rook"), "{}", second.log());
+    app.ask(&["click", "certificate-refuse"]);
+    app.connect(second.address, "Rook", &second.password);
+    app.wait_for("certificate-title", "This may be another server");
+    app.ask(&["click", "certificate-trust"]);
+    app.wait_for("voice-state", "Nobody hears you");
+    assert!(second.log().contains("Rook"), "{}", second.log());
+    app.close();
 }
