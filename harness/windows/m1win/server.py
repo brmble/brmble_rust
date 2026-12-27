@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import collections
+import contextlib
+import functools
 import hashlib
 import os
 import re
@@ -17,6 +19,7 @@ import time
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 
+from .guard import Refused
 from .link import Gate
 from .mumble import LISTENER, TALKER, self_signed
 
@@ -27,11 +30,15 @@ HOST = "127.0.0.1"
 
 # The server runs for as long as our end of its input stays open. When this process dies, in whatever way,
 # Windows closes the pipe, `cat` ends, and the container stops and removes itself. LIMIT is a second stop.
+# A server that does not listen gets 5 seconds. The container ends with its first process, so with this one.
+OFFICIAL = "/entrypoint.sh /usr/bin/mumble-server"
 RUN = (
     'printf %s "$OWN_CERT" >/tmp/cert.pem; printf %s "$OWN_KEY" >/tmp/key.pem; unset OWN_CERT OWN_KEY; '
-    "/entrypoint.sh /usr/bin/mumble-server & server=$!; "
-    'timeout "$LIMIT" cat >/dev/null; kill $server; wait $server'
+    f"{OFFICIAL} & server=$!; "
+    'timeout -k 5 "$LIMIT" cat >/dev/null; '
+    "kill $server; (sleep 5; kill -9 $server) & wait $server"
 )
+LOCAL_PIPE = re.compile(r"npipe:////\./pipe/[\w.-]+")
 
 
 class ServerError(RuntimeError):
@@ -50,21 +57,38 @@ def presented_certificate(host: str, port: int) -> str:
         return hashlib.sha1(tls.getpeercert(binary_form=True)).hexdigest()
 
 
-def _docker(*arguments: str, timeout: float = 60) -> str:
-    result = subprocess.run(
-        ["docker", *arguments],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        encoding="utf-8",
-        errors="replace",
-    )
+@functools.cache
+def docker_command() -> tuple[str, ...]:
+    """`docker`, tied to the engine on this PC. `Refused` if it would go to another computer.
+
+    The voice goes to the server that docker starts, so that server has to be here. The address is part of
+    every command, so nothing that changes later can lead elsewhere.
+    """
+    if os.environ.get("DOCKER_HOST"):
+        raise Refused("DOCKER_HOST is set, so docker may start our server on another computer")
+    address = _run(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], 30).stdout
+    if not LOCAL_PIPE.fullmatch(address.strip()):
+        raise Refused("docker does not go to a local pipe, so our server may start on another computer")
+    return "docker", "--host", address.strip()
+
+
+def _run(command: list[str], timeout: float) -> subprocess.CompletedProcess:
+    try:
+        result = subprocess.run(
+            command, capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace"
+        )
+    except subprocess.TimeoutExpired as error:
+        raise ServerError(f"docker did not answer within {timeout:g} s") from error
     if result.returncode != 0:
-        raise ServerError(f"docker {arguments[0]} failed: {result.stderr.strip()[:400]}")
-    return result.stdout.strip()
+        raise ServerError(f"docker failed: {result.stderr.strip()[:400]}")
+    return result
 
 
-def _free_port() -> int:
+def _docker(*arguments: str, timeout: float = 60) -> str:
+    return _run([*docker_command(), *arguments], timeout).stdout.strip()
+
+
+def free_port() -> int:
     """A port that is free for TCP and UDP. Mumble needs the same number for both.
 
     Not from the range that Windows hands out (49152 and up): other test programs on this PC ask for a port
@@ -109,15 +133,16 @@ class Server:
         self._certificate = certificate.public_bytes(Encoding.PEM).decode()
         self._key = key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()).decode()
         self.certificate_sha1 = certificate.fingerprint(hashes.SHA1()).hex()
+        self.certificate_sha256 = certificate.fingerprint(hashes.SHA256()).hex()
         self.password = secrets.token_urlsafe(16)  # so that no other test program can join by accident
 
     def __enter__(self) -> Server:
-        self.port = self.tcp_port = _free_port()
+        self.port = self.tcp_port = free_port()
         if self._gated:  # clients come to `port`, where a gate decides if TCP goes on to the server
-            self.tcp_port = _free_port()
+            self.tcp_port = free_port()
         self._process = subprocess.Popen(
             [
-                "docker",
+                *docker_command(),
                 "run",
                 "-i",
                 "--rm",
@@ -186,19 +211,13 @@ class Server:
         try:
             self._process.wait(15)
         except subprocess.TimeoutExpired:
-            subprocess.run(["docker", "rm", "-f", self.name], capture_output=True, timeout=60)
             self._process.kill()
+            with contextlib.suppress(ServerError):  # it ends by itself after its limit
+                _docker("rm", "-f", self.name)
         self._process = None
 
     def log(self) -> str:
-        result = subprocess.run(
-            ["docker", "logs", self.name],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            encoding="utf-8",
-            errors="replace",
-        )
+        result = _run([*docker_command(), "logs", self.name], 30)
         return result.stdout + result.stderr
 
     def joined(self) -> collections.Counter:

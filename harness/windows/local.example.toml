@@ -12,6 +12,8 @@ sink = "{0.0.0.00000000}.{00000000-0000-0000-0000-000000000000}"
 injected_mic = "{0.0.1.00000000}.{00000000-0000-0000-0000-000000000000}"
 injected_sink = "{0.0.0.00000000}.{00000000-0000-0000-0000-000000000000}"
 plugin = 'C:\path\to\plugin-root\plugins\m1win_plugin.dll'
+# Route `side`: Brmble as the other client, built by `cargo build --release` in brmble/.
+brmble = 'C:\path\to\m1win-brmble.exe'
 
 # The unpacked official client, the input made with the rig's mkinput.py, and a folder outside the repository.
 client = 'C:\path\to\Mumble\client\mumble.exe'
