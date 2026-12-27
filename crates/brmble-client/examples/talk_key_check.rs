@@ -462,7 +462,10 @@ mod windows {
                 let what = format!("opens nothing: up, after {more} more \"down\"");
                 (self.out)(now, &what);
             } else if !was_held {
-                (self.out)(now, "opens nothing: an up that belongs to nothing that is open");
+                (self.out)(
+                    now,
+                    "opens nothing: an up that belongs to nothing that is open",
+                );
             }
         }
 
