@@ -313,15 +313,15 @@ If the thread that plays is held up for less than 100 ms, no speech is left out,
 
 | Hold-ups | Before | Clean | Noisy | Out of silence, clean / noisy |
 |---|---|---|---|---|
-| 33 ms | 44, for more than 2 s | 27, 17, 11 | 35, 20, 11 | 71 / 55% |
-| 80 ms | 91, for more than 2 s | 61, 38, 18, 12, 11 | 76, 49, 21, 12, 11 | 66 / 52% |
-| 5 of 40 ms, 100 ms apart | 192, for more than 2 s | 77, 40, 15, 11 | 102, 59, 27, 14, 12, 11 | 73 / 50% |
-| 30, 60, 90, 45 and 75 ms, 100 ms apart | 284, for 1.75 s | 143, 86, 36, 18, 14, 12, 11 | 175, 126, 74, 39, 19, 14, 12, 11 | 74 / 52% |
-| 5 of 60 ms, 20 ms apart | 305, for 1.75 s | 224, 159, 104, 52, 22, 16, 14, 11 | 258, 199, 155, 104, 63, 30, 18, 13 | 76 / 54% |
-| 5 of 90 ms, 100 ms apart | 433, for 1.5 s | 253, 179, 98, 44, 29, 20, 12, 11 | 297, 244, 183, 127, 78, 51, 31, 20 | 76 / 55% |
+| 33 ms | 44, for more than 2 s | 28, 17, 11 | 35, 20, 11 | 68 / 54% |
+| 80 ms | 91, for more than 2 s | 62, 39, 18, 12, 11 | 76, 49, 21, 12, 11 | 65 / 52% |
+| 5 of 40 ms, 100 ms apart | 192, for more than 2 s | 78, 40, 15, 11 | 103, 59, 27, 14, 12, 11 | 72 / 49% |
+| 30, 60, 90, 45 and 75 ms, 100 ms apart | 284, for 1.75 s | 144, 86, 37, 18, 14, 12, 11 | 175, 125, 74, 39, 19, 13, 11 | 73 / 52% |
+| 5 of 60 ms, 20 ms apart | 305, for 1.75 s | 226, 163, 107, 54, 22, 16, 13, 11 | 258, 199, 156, 104, 63, 30, 18, 13 | 75 / 54% |
+| 5 of 90 ms, 100 ms apart | 433, for 1.5 s | 255, 181, 100, 46, 29, 20, 12, 11 | 297, 243, 182, 126, 77, 51, 31, 21 | 75 / 54% |
 
 - **Up to about 200 ms together** the wait is within 3 ms of the usual one in the fourth quarter of a second. 300 ms and more take up to 2 s, and 450 ms in noise a bit longer. To leave out speech would be faster, and worse.
-- **What goes as silence is silence.** The loudest millisecond of all that went was -48.4 dBFS in clean and -48.8 dBFS in noisy speech, in 7,000 cuts of 72 s together. At the same places in the recordings it was -41.5 and -38.8 dBFS above 80 Hz: there the codec had made it softer already.
+- **What goes as silence is silence.** The loudest millisecond of all that went was -48.6 dBFS in clean and -49.2 dBFS in noisy speech, in 7,100 cuts of 73 s together. At the same places in the recordings it was -41.5 and -38.8 dBFS above 80 Hz: there the codec had made it softer already.
 - **The rest is pitch periods** out of speech, joined where they look alike.
 - **The queue of the loudspeaker** is not in these numbers. `brmble-device` makes it longer when sound was missing, and shorter again one step a minute.
 

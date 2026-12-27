@@ -232,10 +232,17 @@ fn udp_sources(fake: &FakeServer, name: &str) -> Vec<SocketAddr> {
 #[test]
 fn item_06_voice_gets_back_to_udp_when_tcp_was_late() {
     let (fake, server) = start();
-    fake.delay_tcp(Duration::from_millis(20));
-    let mut anna = TestUser::online(&server, "anna");
     let mut ben = TestUser::online(&server, "ben");
-    anna.sees("ben", |_| true);
+    // Long enough for the datagram to be first on a busy computer too. With 20 ms it often was not.
+    fake.delay_tcp(Duration::from_millis(200));
+    // She comes last. Otherwise she could be free to say it again before anybody speaks.
+    let mut anna = TestUser::online(&server, "anna");
+    let us = fake.session_of("anna").unwrap();
+    let deadline = Instant::now() + SOON;
+    while !fake.undid_udp(us) {
+        assert!(Instant::now() < deadline, "otherwise this proves nothing");
+        thread::sleep(Duration::from_millis(5));
+    }
     ben.say(0, false);
     let first = anna.hears("ben").route;
     assert_eq!(first, Route::Tunnel, "otherwise this proves nothing");
