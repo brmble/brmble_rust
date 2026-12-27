@@ -131,7 +131,7 @@ fn on_a_steady_network_the_sound_is_exactly_what_the_decoder_makes() {
         rig.rounds(5);
         assert_eq!(concealed(&rig.counters()), 0, "{units}");
         let counters = rig.counters();
-        let speed = (counters.faster, counters.slower);
+        let speed = (counters.faster, counters.slower + counters.speed_changes);
         assert_eq!((counters.stretched, counters.taken_back), (0, 0), "{units}");
         assert_eq!(speed, (0, 0), "{units}");
         assert_eq!(rig.stops(), [Stop::Terminator]);
@@ -220,6 +220,8 @@ fn a_round_without_a_question_makes_the_delay_shorter_and_is_not_heard() {
         let slower = (counters.slower - before.slower) as i32;
         let left = period as i32 - taken - (faster - slower);
         assert!(left.abs() < 48, "{taken} {faster} {slower}");
+        let changes = counters.speed_changes - before.speed_changes;
+        assert!(most > 0 || changes > 0, "{changes}");
     }
 }
 
@@ -630,6 +632,40 @@ fn a_removed_talker_fades_out_and_can_come_back() {
     rig.rounds(3);
     assert_eq!(rig.playout.talkers(), 0);
     assert_eq!(rig.playout.playhead(1), None);
+}
+
+#[test]
+fn sound_that_was_ready_when_somebody_leaves_counts_once() {
+    let packets = packets(&speech(1.0), 1);
+    let mut rig = Rig::small();
+    for (sequence, opus) in &packets {
+        rig.insert(1, *sequence, false, opus);
+        rig.round();
+    }
+    // A short round, so the rest of a frame is ready. Of that only a fade of 5 ms is played.
+    let (mut taken_back, mut head) = (Vec::new(), None);
+    let mut now = Duration::from_millis(rig.round * 10 + 5);
+    for count in [FRAME / 4, FRAME, FRAME, FRAME] {
+        if count == FRAME {
+            head = head.or(rig.playout.playhead(1));
+            rig.playout.remove(1);
+        }
+        let mut note = |event| {
+            if let Event::TakenBack { samples, .. } = event {
+                taken_back.push(samples);
+            }
+        };
+        let mut out = [0.0; FRAME];
+        rig.playout
+            .render_with(&mut out[..count], now, rig.budget, &mut note);
+        now += Duration::from_micros(count as u64 * 1_000 / 48);
+    }
+    // All that was decoded, without what was heard, the 16 samples around that and the fade.
+    let head = head.unwrap();
+    let heard = head.sequence as usize * FRAME + head.samples;
+    let ready = rig.counters().from_packets as usize - heard;
+    assert_eq!(taken_back, [ready - 16 - 240]);
+    assert_eq!(rig.counters().taken_back, taken_back[0] as u64);
 }
 
 /// The next one with this id is somebody else, whom nobody muted.

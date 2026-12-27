@@ -292,6 +292,8 @@ pub struct Counters {
     /// was played slower.
     pub faster: u64,
     pub slower: u64,
+    /// Times that it began to play faster or slower, also when it turned around.
+    pub speed_changes: u64,
     /// Rounds in which a talker wanted deep concealment and the budget had none left.
     pub over_budget: u64,
     /// Samples beyond full scale that had to be cut off.

@@ -114,8 +114,7 @@ pub(super) struct Stream {
     old_count: Option<usize>,
 
     speed: f64,
-    /// What the speed changed since the counters were told, in samples. Above 0 is faster.
-    gained: f64,
+    gained: Gained,
     rest: i64,
     wanting: i64,
     cutting: bool,
@@ -172,7 +171,7 @@ impl Stream {
             old: [0.0; FADE],
             old_count: None,
             speed: 1.0,
-            gained: 0.0,
+            gained: Gained::default(),
             rest: 0,
             wanting: 0,
             cutting: false,
@@ -454,11 +453,15 @@ impl Stream {
         if self.rest <= 0 {
             error += self.stretch(error, round);
         }
+        let before = self.speed;
         self.speed = if error.abs() < CLOSE {
             1.0
         } else {
             1.0 - (error as f64 / SECOND as f64).clamp(-SPEED, SPEED)
         };
+        if self.speed != 1.0 && (self.speed - 1.0) * (before - 1.0) <= 0.0 {
+            round.counters.speed_changes += 1;
+        }
     }
 
     /// Takes out or repeats a pitch period if the delay is so wrong that the speed would take too
@@ -570,7 +573,9 @@ impl Stream {
             }
         }
         self.fifo.read(out, self.speed, round.kernel);
-        self.count_speed(out.len(), round);
+        let (faster, slower) = self.gained.add((self.speed - 1.0) * out.len() as f64);
+        round.counters.faster += faster;
+        round.counters.slower += slower;
         self.rest -= out.len() as i64;
         if self.state == State::Playing {
             self.offset = self.needed() - (round.clock + out.len() as i64);
@@ -583,18 +588,6 @@ impl Stream {
             self.tell(round, |talker| Event::Stopped { talker, why });
         }
         true
-    }
-
-    /// Counts whole samples, and keeps the rest for the next time.
-    fn count_speed(&mut self, played: usize, round: &mut Round) {
-        self.gained += (self.speed - 1.0) * played as f64;
-        let whole = self.gained.trunc();
-        self.gained -= whole;
-        let counter = match whole > 0.0 {
-            true => &mut round.counters.faster,
-            false => &mut round.counters.slower,
-        };
-        *counter += whole.abs() as u64;
     }
 
     /// Adds the next piece of audio, from the best source there is.
@@ -779,9 +772,49 @@ impl Stream {
     }
 }
 
+/// Parts of samples that the speed won and cost, until they are whole. Apart, or small changes up and
+/// down would cancel each other out and nobody would see them.
+#[derive(Default)]
+struct Gained {
+    faster: f64,
+    slower: f64,
+}
+
+impl Gained {
+    /// `samples` is above 0 for faster. Returns the whole samples: (faster, slower).
+    fn add(&mut self, samples: f64) -> (u64, u64) {
+        self.faster += samples.max(0.0);
+        self.slower += (-samples).max(0.0);
+        let whole = (self.faster.trunc(), self.slower.trunc());
+        self.faster -= whole.0;
+        self.slower -= whole.1;
+        (whole.0 as u64, whole.1 as u64)
+    }
+}
+
 fn fade_out(tail: &mut [f32]) {
     let count = tail.len();
     for (n, sample) in tail.iter_mut().enumerate() {
         *sample *= rise(count - 1 - n, count);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_speed_that_turns_around_counts_in_both_directions() {
+        let (mut gained, mut faster, mut slower) = (Gained::default(), 0, 0);
+        for _ in 0..100 {
+            for speed in [1.0 + SPEED, 1.0, 1.0 - SPEED] {
+                let new = gained.add((speed - 1.0) * 240.0);
+                faster += new.0;
+                slower += new.1;
+            }
+        }
+        // 96 each, and what is not whole yet.
+        assert!((95..=96).contains(&faster), "{faster}");
+        assert!((95..=96).contains(&slower), "{slower}");
     }
 }

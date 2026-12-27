@@ -33,9 +33,9 @@ pub fn kbps(bitrate: u32) -> String {
 pub fn corrected(receiving: &ReceivingReport) -> String {
     let heard = &receiving.counters;
     format!(
-        "{} samples shorter by playing faster, {} longer by playing slower, {} cut out or repeated, {} \
-         taken back before they were played",
-        heard.faster, heard.slower, heard.stretched, heard.taken_back
+        "{} changes of speed, {} samples shorter by playing faster, {} longer by playing slower, {} cut \
+         out or repeated, {} taken back before they were played",
+        heard.speed_changes, heard.faster, heard.slower, heard.stretched, heard.taken_back
     )
 }
 

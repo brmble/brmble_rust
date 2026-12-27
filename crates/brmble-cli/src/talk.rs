@@ -507,7 +507,7 @@ fn converse(
     let mut watch = Watch::default();
     let mut spoken = false;
     let mut follows = false;
-    let mut corrected = show::corrected(&me.call.report().receiving);
+    let mut corrected = String::new();
     for round in 0u64.. {
         me.look(true)?;
         if let Some(listener) = listener {
@@ -537,11 +537,13 @@ fn converse(
         }
         // Once a second, and only what is new. The numbers are totals.
         if round % 50 == 0 {
-            let now = show::corrected(&me.call.report().receiving);
-            if now != corrected {
+            // Of whoever has the loudspeaker.
+            let hears = listener.as_ref().unwrap_or(me);
+            let now = show::corrected(&hears.call.report().receiving);
+            if now != corrected && round > 0 {
                 println!("delay at {:.1} s: {now}", start.elapsed().as_secs_f64());
-                corrected = now;
             }
+            corrected = now;
         }
         if options.check && round % 50 == 0 {
             let peers = [("ours", Some(&*me)), ("the other", listener.as_ref())];
