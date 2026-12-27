@@ -410,8 +410,9 @@ fn speech_that_begins_while_nobody_asks_goes_on_where_it_is_by_then() {
 #[test]
 fn nothing_that_comes_while_nobody_asks_moves_the_numbers() {
     let all = packets(&speech(6.0), 1);
-    // When each packet comes, its number, and whether it is a last one. Number 400 is due at 0 ms.
-    let cases: [(&str, u64, &[(u64, u64, bool)]); 6] = [
+    /// When a packet comes, its number, and whether it is a last one. Number 400 is due at 0 ms.
+    type Comes = (u64, u64, bool);
+    let cases: [(&str, u64, &[Comes]); 6] = [
         (
             "a copy of the end after the next piece began",
             200,
