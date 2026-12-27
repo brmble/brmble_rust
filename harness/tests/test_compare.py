@@ -147,7 +147,8 @@ def row(variant, seed, parallel=6, score=4.0, delay=60.0, gain=4.0, alarms=None)
         "seconds_judged": 60.0, "buffers": [], "clips": clips, "events": [], "alarms": alarms or {},
         "delay_ms": {"speech": {"median": delay, "p5": delay, "p95": delay + 1, "max": delay}, "chirps": None,
                      "chirps_unclear": 0, "chirps_sent": 5},
-        "counts": dict.fromkeys(kinds, 0), "events_per_minute": 0.0, "gap_ms": 0, "clip_runs": 0,
+        "counts": dict.fromkeys(kinds, 0), "mismatch_not_followed": [], "moved_unseen": [],
+        "events_per_minute": 0.0, "gap_ms": 0, "clip_runs": 0,
         "gain_db": gain, "level_change_db": gain, "bare": None,
     }  # fmt: skip
 
@@ -386,6 +387,17 @@ def test_starts_that_lie_together_are_seen():
     for together in ([67.0] * 29 + [57.0], [60 + 0.05 * n for n in range(30)], [69.9, 70.1] * 15, [36.1] * 10):
         assert compare.starts(together)["chance"] < 0.05
     assert compare.starts([67.0] * 9) is None
+
+
+def test_mismatches_are_shown_in_both_ways():
+    rows = [row(v, f"p{n}.0") for n in range(3) for v in FOUR]
+    for r in rows:
+        if r["variant"] == FOUR[1]:
+            r["counts"]["mismatch"], r["mismatch_not_followed"], r["moved_unseen"] = 1, [1.0, 2.0, 3.0], [[4.0, 20]] * 2
+    text = report.compare_md(compare.summary(rows, FOUR, "tuned") | {"sessions": {}})
+    part = text[text.index("counted in two ways") :]
+    assert f"| {FOUR[1]} | 3 | 3 | 9 | 6 |" in part and f"| {FOUR[0]} | 3 | 0 | 0 | 0 |" in part
+    assert "## Outside the proposed range" in part
 
 
 def test_it_does_not_matter_where_a_step_of_10_ms_begins():

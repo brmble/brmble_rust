@@ -378,6 +378,16 @@ def compare_md(r):
         _table(("Combination", "Gain dB", "Change of the speech level dB"), rows),
         "The scores do not show this: every clip is brought to one level first.",
     ]
+    rows = [(v, x["runs"], *x["mismatch_ways"].values()) for v, x in r["variants"].items()]
+    head = ("Combination", "Runs", "Small changes followed", "Not followed", "Moved in a pause")
+    parts += [
+        "## Mismatches, counted in two ways",
+        _table(head, rows),
+        "A client that plays 0.4% faster or slower moves its delay by less than 1 ms. The first way follows that, and "
+        "it is the number in the first table. In the second way all speech behind such a change is a mismatch. In a "
+        "pause nobody can tell whether the client changed its speed or lost a few samples. The first way does not see "
+        "those, so they are counted on their own. None of these numbers decides anything about a client.",
+    ]
     rows = [
         (v, name, f"{a['runs']} of {a['of']}", "-" if a["limit"] is None else a["limit"],
          "-" if a["worst"] is None else f"{a['worst']:.1f}", a["expected"] or "**no**")

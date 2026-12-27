@@ -302,6 +302,11 @@ def summary(every, variants, kind):
         out[v] = {
             **{k: x for k, x in whole[v].items() if k != "against_itself"},
             "recorded": len(all_mine),
+            "mismatch_ways": {
+                "followed": sum(r["counts"]["mismatch"] for r in mine),
+                "not_followed": sum(len(r["mismatch_not_followed"]) for r in mine),
+                "moved_unseen": sum(len(r["moved_unseen"]) for r in mine),
+            },
             "hidden_ms": hidden[rig.clients(v)[1]],
             "without_output": [r["run"] for r in all_mine if not r["delay_ms"]["speech"]],
             "client_failed": [{"run": r["run"], "why": r["client_error"]} for r in all_mine if r["client_error"]],
