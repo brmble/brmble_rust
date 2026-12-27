@@ -193,6 +193,16 @@ impl Permission {
         from
     }
 
+    /// As [`Permission::release`], but nobody is heard to the end, also not who still was after an
+    /// earlier release.
+    pub(super) fn cut(&mut self, at: Nanos) -> Nanos {
+        let from = self.release(at, 0, false);
+        for press in self.presses.iter_mut().flatten() {
+            press.latest = None;
+        }
+        from
+    }
+
     /// The sound until `at` was heard, and somebody was speaking there or not. Whoever spoke when
     /// the key went up goes on being heard for as long as that lasts.
     pub(super) fn hear(&mut self, at: Nanos, speaks: bool) {
@@ -510,6 +520,36 @@ mod tests {
                 permission.hear(at, true);
             }
             assert_eq!(allowed(&permission, &[end - 1, end]), [true, false]);
+        }
+    }
+
+    #[test]
+    fn a_cut_leaves_no_last_word() {
+        // The key is down, went up a moment ago, or does so later.
+        for (before, after) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut permission = Permission::new(PushToTalk);
+            permission.press(0, 0);
+            permission.receive(100);
+            if before {
+                permission.release(100, 50, true);
+            }
+            permission.receive(120);
+            permission.hear(120, true);
+            assert_eq!(permission.cut(120), 120);
+            if after {
+                permission.release(125, 50, true);
+            }
+            permission.receive(130);
+            permission.hear(130, true);
+            permission.hear(200, true);
+            assert_eq!(
+                allowed(&permission, &[119, 120, 129, 160]),
+                [true, false, false, false]
+            );
+            // The next press counts, and what came in before that stays here.
+            permission.press(140, 20);
+            assert_eq!(allowed(&permission, &[119, 120, 140]), [true, true, true]);
+            assert_eq!(permission.presses[PRESSES - 1].unwrap().from, 120);
         }
     }
 

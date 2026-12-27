@@ -4,11 +4,15 @@
 //! whether anybody reads. Numbers of one moment can be mixed with those of the next.
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64};
+use std::time::Duration;
 
 use brmble_device::{Stats, Status, Time};
 use brmble_engine::capture::{self, Format, Meter, Microphone};
 use brmble_engine::playout;
+
+use super::key::Lease;
 
 /// Talkers that can be shown at the same time.
 const TALKING: usize = 64;
@@ -188,6 +192,13 @@ pub(super) struct Board {
     meter: Latest<7>,
     /// Highest sample since somebody looked.
     peak: AtomicU32,
+    /// When somebody spoke last, in nanoseconds.
+    heard: AtomicU64,
+    /// Of the talk key.
+    pub lease: Lease,
+    /// When the microphone thread closed the microphone by itself, in nanoseconds. 0 when the thread of
+    /// the loudspeaker knows it.
+    closed: AtomicU64,
     sent: Latest<7>,
     format: Latest<2>,
     /// Packets that the network thread had no room for.
@@ -213,6 +224,23 @@ pub(super) struct Board {
 }
 
 impl Board {
+    /// The user has to hear that nobody hears him any more.
+    pub fn ask_for_notice(&self, now: Time) {
+        let now = (now.as_nanos() as u64).max(1);
+        self.closed.store(now, Release);
+    }
+
+    /// Since when somebody waits for that, once.
+    pub fn take_notice(&self) -> Option<Time> {
+        // Usually there is nothing, and reading costs less.
+        if self.closed.load(Relaxed) == 0 {
+            return None;
+        }
+        Some(self.closed.swap(0, Acquire))
+            .filter(|closed| *closed > 0)
+            .map(Time::from_nanos)
+    }
+
     pub fn put_meter(&self, meter: Meter) {
         self.meter.put([
             meter.level.to_bits().into(),
@@ -250,6 +278,21 @@ impl Board {
                 _ => Microphone::Unknown,
             },
         }
+    }
+
+    /// Whether sound of ours leaves at this moment. Unlike [`Board::meter`] it leaves the peak alone.
+    pub fn is_sending(&self) -> bool {
+        self.meter.0[4].load(Relaxed) != 0
+    }
+
+    /// Somebody speaks now, whether it is sent or not.
+    pub fn hear(&self, now: Time) {
+        self.heard.store(now.as_nanos() as u64, Relaxed);
+    }
+
+    /// When somebody spoke last.
+    pub fn heard(&self) -> Time {
+        Duration::from_nanos(self.heard.load(Relaxed))
     }
 
     pub fn put_sent(&self, counters: capture::Counters) {

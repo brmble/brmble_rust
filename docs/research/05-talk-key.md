@@ -87,16 +87,18 @@ It is not in `brmble-device`: that crate is about sound, and the key belongs to 
 
 **Why does a voice program see my keys at all?** You hold a key to talk while a game or another program is in front. Windows then gives keys to that program and not to Brmble. A program can ask Windows to get the keys as well. In the way that we use, called Raw Input, it then gets all keys and cannot ask for just one. So Brmble gets every key, compares it with your talk key, and throws it away if it is another one. There is a way to ask about one key only, again and again. Section 1 compares the two and says why we chose this one.
 
-**What if I do not want that?** Then nothing happens: Brmble comes without a talk key. As long as you choose none, it never asks Windows for keys. Voice activation and the talk button in the window work without it.
+**What if I do not want that?** Then nothing happens: Brmble comes without a talk key. As long as you choose none, Brmble only gets what you type in its own window, like every program. Voice activation and the talk button in the window work without it.
+
+**And the talk button in the window?** While you hold it, Brmble asks Windows again and again whether you still do. It asks about the one thing that you hold it with: the mouse button, Space or Enter. Without that it could miss that you let go over another window. It asks about nothing else, and stops when you let go. This is the same with and without a talk key.
 
 | Question | Answer |
 |---|---|
 | Can Brmble see my passwords? | While it listens, the keys of a password pass through it like all others. It compares each one with your talk key and wipes it at once. It never puts keys together, so there is no text anywhere |
 | Does it store or send my keys? | Only the choice of your talk key is stored, in the settings on your PC. Other keys: no. Not on your PC, not to the server, not in a log and not in an error report. Others only learn that you talk, because they hear you |
-| When does it listen? | Only in a call, with push-to-talk on, a key chosen, and while you are not muted or deafened. It also listens for 10 seconds at most when you choose a key. Windows then only gives it the keys that you press in Brmble itself |
+| When does it listen? | Only in a call, with push-to-talk on, a key chosen, and while you are not muted or deafened. When one of these ends, Brmble tells Windows to stop, normally within some milliseconds. If Windows refuses, Brmble looks at no key that still comes, tries again, and tells you in the window. If that does not help either, it ends the part of itself that gets the keys. It also listens for 10 seconds at most when you choose a key, and stops when you go to another program. Windows then only gives it the keys that you press in Brmble itself |
 | How do I stop it? | Mute or deafen yourself, leave the call, switch to voice activation, or remove the talk key |
 | Does it take keys away from other programs, or change them? | No. It only listens. Your talk key also still does what it did before |
-| Does it look at my mouse? | No. The first version cannot use mouse buttons |
+| Does it look at my mouse? | Not for the talk key: the first version cannot use mouse buttons. Only while you hold the talk button in the window with the mouse, it asks whether that button is still down |
 | How do I know that this is true? | The source is public. The part that gets the keys is one small file, and automatic tests check the promises in this table that a test can check |
 | Can other programs do this too? | Yes. Every program that you start can ask Windows for all keys, without telling you. Brmble tells you |
 
@@ -108,7 +110,7 @@ The settings show the short version next to the choice: *"To hear your talk key 
 2. **The first comparison** is with the code of the chosen key (scan code with its prefix). If it is another key, the buffer is wiped (`zeroize`) and the function returns. Nothing after this line can know about other keys, because it gets only "ours went down" or "ours went up".
 3. There is no counter of other keys, no time of the last key, no log line and no `Debug` for the event. This is the same in debug builds. Errors carry the number that Windows gives, never an event.
 4. The chosen key is a setting. It is stored in the settings, shown in the window, and not in logs or reports.
-5. Crash reports: `avoid_crash_reports` asks Windows to make none, and to leave out the heap if it makes one all the same. That does not leave out the stacks [read], and the buffer is on one. So a report never holds more than the one key that is being compared at that moment. The app has to call that function as well; today only `brmble-cli` does.
+5. Crash reports: `avoid_crash_reports` asks Windows to make none, and to leave out the heap if it makes one all the same. That does not leave out the stacks [read], and the buffer is on one. The wipe empties that buffer. It does not reach single numbers of the last key that the processor still has in a register, or that the compiler put somewhere else on the stack; they stay until something else takes their place [inferred]. So a report can hold the key that is being compared at that moment, or parts of the last one before it, but no row of keys. The app has to call that function as well; today only `brmble-cli` does.
 
 What we cannot wipe: Windows keeps the event in its own memory until we have read it, and every program of the user can listen in the same way. A virus scanner or an anti-cheat program may dislike a program that listens without the focus [inferred]; Mumble does the same all the time [read].
 
@@ -123,6 +125,10 @@ All of these must be true, and the registration ends (`RIDEV_REMOVE`) as soon as
 "Connected" and "not muted" include what the server says: a user whom the server muted, or who may not speak in this channel, cannot use the key either.
 
 There is one exception: while the user chooses a key in the settings, for 10 s at most (section 6), and without `RIDEV_INPUTSINK`. **A muted Brmble hears no keys.** If the registration fails, the window says that the key does not work, and the talk button stays.
+
+**The end of the registration can fail too.** Then Windows goes on giving keys, and nothing may say that Brmble does not listen. From that moment no event is read, not even to compare it. Brmble asks again after a second and after two, and the window shows the problem. After the third time the key thread ends, and its window with it, so Windows has nobody left to give a key to [inferred]. The key then has to be chosen again.
+
+The thread looks at every turn whether the call wants something else, and not only when no more keys come. So somebody who types without a pause cannot delay the end.
 
 ## 4. What Raw Input sees
 
@@ -149,39 +155,48 @@ The rule: **if Brmble is not certain that the key is down, the microphone is clo
 ### 5.1 The layers
 
 1. **The "up" of Raw Input.** Closes at once. This is the normal case.
-2. **Asking Windows.** Right after the press and then every 50 ms [proposal], `GetAsyncKeyState` for this one key. "Up" only counts after it said "down" once in this hold, the same rule that the talk button uses today. It repairs a lost "up", and it says "up" by itself on another desktop or below a program with more rights [read]. **For Ctrl, Shift and Alt the event does not say left or right, so we ask with the code that `MapVirtualKey(..., MAPVK_VSC_TO_VK_EX)` makes from the place of the key** [read]. With the common code, a lost "up" of the right Ctrl would stay unseen while the left one is down.
+2. **Asking Windows.** Right after the press and then every 50 ms [proposal], `GetAsyncKeyState` for this one key. "Up" only counts after it said "down" once **for this key**, in this hold or in an earlier one. If that was only remembered for the hold, one mistake would stay open: the "up" was lost, asking found that, and then a repeat of the "down" comes that waited somewhere. Windows never confirms that hold, and nothing ends it. So a hold that Windows does not confirm within 50 ms ends, if it confirmed this key before. The question right after the press can be too early, so it can only confirm. Asking repairs a lost "up", and it says "up" by itself on another desktop or below a program with more rights [read]. **For Ctrl, Shift and Alt the event does not say left or right, so we ask with the code that `MapVirtualKey(..., MAPVK_VSC_TO_VK_EX)` makes from the place of the key** [read]. With the common code, a lost "up" of the right Ctrl would stay unseen while the left one is down.
 3. **Events that end a hold at once**, whatever layer 2 says: see the table.
-4. **The lease.** Every round of layer 2 also writes "held until now + 300 ms" [proposal] into one atomic number. The audio thread reads it at every block and at least every 30 ms while it sends [read]. If the time has passed, it releases the key as of that moment. So a key thread that hangs, crashes or gets no processor closes the microphone. The audio thread does not lock or wait for this.
+4. **The lease.** Every round of layer 2 also writes "held until now + 300 ms" [proposal] into one atomic number. The audio thread reads it at every block and at least every 30 ms while it sends [read]. If the time has passed, it releases the key as of that moment. So a key thread that hangs, crashes or gets no processor closes the microphone. The audio thread does not lock or wait for this. It also asks for the sound of section 5.3, because the key thread may never come back.
 5. **30 seconds without speech** end the hold. Any speech that the detector hears starts the 30 seconds again, so a long story is never cut off, and there is no limit on the total time. This is for what nobody can see. If people talk near a dead keyboard, the microphone stays open; the voice bar shows that.
 
 **How the key thread hears that the audio thread ended the hold.** The audio thread puts a mark in the place of the lease. The key thread only renews a lease that is still its own, so it finds the mark within 50 ms, ends the hold on its side and tells the window why.
 
 ### 5.2 Every way to get stuck
 
-"Until closed" is the time until the microphone counts as released. After that a word that is being spoken may still end, for 200 ms at most (the `tail` of the engine). [inferred, from the numbers above]
+"Until closed" is the time until the microphone counts as released. After that a word that is being spoken may still end, for 200 ms at most (the `tail` of the engine). **Not if the server ended it or the user is in another channel:** then nothing leaves any more, also not the last word after a key that went up just before. [inferred, from the numbers above]
 
 | What happens while the key is down | What closes it | Until closed |
 |---|---|---|
 | The "up" is lost | Layer 2 | 50 ms |
+| The "up" is lost, and a repeat of the "down" comes after that | Layer 2, if Windows ever confirmed this key | 50 ms |
 | The "up" of the right Ctrl is lost while the left Ctrl is down, or the other way round. The same for Shift and Alt | Layer 2, because it asks for the right one of the two | 50 ms |
 | The session locks, another user, a remote session starts or ends | `WM_WTSSESSION_CHANGE`, any code; layer 2 | at once, or 50 ms |
 | Windows asks for administrator rights | `EVENT_SYSTEM_DESKTOPSWITCH`: "the active desktop has been switched" [read]; layer 2 | at once, or 50 ms |
 | A program with administrator rights comes in front | Layer 2, asked at once when another window comes in front | 50 ms |
 | The keyboard is pulled out, or its receiver | `WM_INPUT_DEVICE_CHANGE`: any keyboard that goes, ends a hold | at once |
 | The PC goes to sleep | The suspend message. If that comes too late or never: the lease, right after waking up. The key must then go up before it works again | before sleep, or 330 ms after it |
-| The user mutes, deafens, changes mode or key, hangs up | `Call`, before it does anything else | at once |
-| **The server mutes the user or takes away the right to speak**, or the connection drops. **It ends while the key is still held** | The audio thread ends the hold when voice becomes impossible. What the server gives back later does not open the microphone: the key must be pressed again | 10 ms |
+| The user mutes, deafens, changes mode or key, hangs up. **He takes that back at once** | `Call`, before it does anything else. It counts the changes, so the key thread also sees what is over already | at once |
+| **The server mutes the user or takes away the right to speak**, or the connection drops. **It ends while the key is still held** | The audio thread ends the hold when voice becomes impossible. What the server gives back later does not open the microphone: the key must be pressed again. The network thread counts after every message, so it also ends if both come together | 10 ms |
 | The call is replaced | A new call starts with nothing held | at once |
-| The user changes channel, or is moved | The same as a mute by the server. The other channel should not hear the second half of a sentence [proposal] | 10 ms |
+| The user changes channel, or is moved, also if he is back at once | The same as a mute by the server. The other channel should not hear the second half of a sentence [proposal] | 10 ms |
 | **The microphone stops and comes back**, for example because another device was chosen | Nothing: the key is still down, and the user wants to be heard with the new one. The utterance ends, and a new one starts [read]. All layers go on | - |
-| The key thread hangs or panics | The lease | 330 ms |
+| The key thread hangs or panics | The lease. After a panic its end, which is earlier | 330 ms |
+| The network thread panics | Its end says that voice is impossible | 10 ms |
 | The audio thread hangs | No sound leaves. When it comes back, the lease has run out, and it looks at that before it takes sound | at once |
 | Reading an event fails | Counts as "up" | at once |
 | **Another program gives the key another meaning** and takes it away with a hook | If it takes the "down": nothing opens. If it starts in the middle of a hold and takes only the "up": Windows itself then believes that the key is down [inferred], so layer 5 | 30 s without speech |
-| Windows never says "down" for this hold | Nothing yet: the hold goes on. Ending it after some seconds would cut off the same people every time. The "up" ends it | - |
+| Windows never says "down" for this key | Nothing yet: the hold goes on. Ending it after some seconds would cut off the same people every time. The "up" ends it | - |
 | The same, and the "up" is lost as well | Layer 5, and all events of layer 3 | 30 s without speech |
 | **A wireless keyboard dies or goes out of reach, the receiver stays** | Layer 5: Windows itself believes that the key is down [inferred] | 30 s without speech |
 | Something lies on the keyboard | The same. That key is really down | 30 s without speech |
+| The key goes down and up, and the user is in another channel, before the audio thread looks | The order says where and when it was given, and does not count anywhere else | It never opens |
+
+**Known, and left as it is:**
+
+- When the user gets into another channel, one last packet that fades out still leaves (10 ms by default), and so does what is between the audio thread and the network thread. The server puts everything that is still on its way into the new channel, and that is more.
+- If the key thread hangs *and* the server ends the hold within the 300 ms of the lease, there is no sound. Those are two faults at once, and the window shows the mute.
+- If the loudspeaker goes away in the middle of the sound and is back within a second, the rest is played.
 
 ### 5.3 After a hold that ended by itself
 
@@ -197,13 +212,13 @@ The second one is needed because the "up" can happen on the lock screen, where w
 - *A lease that ran out is no exception.* If the PC was too busy for 300 ms, the rest of the sentence is lost, and the user presses again. Pressing it again by ourselves would open the microphone on the word of `GetAsyncKeyState` alone.
 - The same rule holds when Brmble starts to listen: a key that is down at that moment does not count.
 
-**The user sees and hears it.** The voice bar shows for some seconds that the microphone is closed, and why. There is also **a short, soft sound, only for the user**: he looks at his game and not at Brmble. It is made by the playout thread of the call and mixed into what the user hears anyway, so there is no other device and no sound file. It starts only when nothing is being sent any more and stops as soon as something is, so that a microphone near a loudspeaker does not send it. There is no sound when the user ended the hold: key up, mute, deafen, another mode, or the end of the call.
+**The user sees and hears it.** The voice bar shows for some seconds that the microphone is closed, and why. There is also **a short, soft sound, only for the user**: he looks at his game and not at Brmble. It is made by the playout thread of the call and mixed into what the user hears anyway, so there is no other device and no sound file. It starts only when nothing is being sent any more and stops as soon as something is, so that a microphone near a loudspeaker does not send it. The key thread asks for it, or the audio thread if the lease ran out, and never both for one hold. If the loudspeaker goes away in the middle, the rest is not played later. There is no sound when the user ended the hold: key up, mute, deafen, another mode, or the end of the call.
 
 ## 6. Choosing the key
 
 1. The user clicks "Choose a key". A hold ends, and talking with the key is off until this is over.
 2. The same reader listens, but it registers **without `RIDEV_INPUTSINK`**. Windows then sends keys only while Brmble has the focus [read]. So a password that is typed elsewhere cannot become the key, and Brmble does not even get it.
-3. The first key that goes down is taken. Listening ends then, or on Esc, when the window loses the focus, or after 10 s.
+3. The first key that goes down is taken. Listening ends then, or on Esc, when the window loses the focus, or after 10 s. The reader itself looks at the focus every 50 ms, and at both once more before a key counts.
 4. The window shows the name of that key in the present keyboard layout (`GetKeyNameTextW`). The key works after it was let go.
 
 The key is chosen and recognised by the same code, so both see the same number, also for unusual keyboards. This number is the **scan code with its prefix: the place on the keyboard**. What the layout prints there does not matter for the choice, only for the name that is shown.
@@ -260,14 +275,14 @@ They use an imagined keyboard and an imagined clock. **No test and no CI job reg
 
 - Every row of the table in 5.2, each with a limit on the sound that leaves after it, counted in packets behind a `Call` on imagined devices.
 - The same rows with the "up" missing, late, double, or before the "down".
-- Random series of events, lost events and pauses, one million steps: whenever the imagined key is up, the microphone is closed within the limit. This is the test for "never stays on the air".
+- Random series of events, lost events, repeats that come when the finger is up already, and pauses, one million steps: whenever the imagined key is up, the microphone is closed within the limit. This is the test for "never stays on the air".
 - Repeats after a hold that ended by itself never open the microphone; a real press does.
 - Other keys: a series with a million of them gives the same state, the same output and the same memory as one without.
 - A key thread that stops in the middle of a hold: the lease closes it. One that is late stays closed until the key was up.
 - The right Ctrl loses its "up" while the left Ctrl is down.
 - 30 seconds of silence end a hold, and speech after 29 seconds starts them again. A hold of an hour with speech goes on.
 - The sound: once for each hold that Brmble ended, never for one that the user ended, never in a packet, and not while something is sent.
-- Listening starts and stops exactly with the list in section 3.3.
+- Listening starts and stops exactly with the list in section 3.3. An end that Windows refuses is tried again and shown, and no key is read in the meantime.
 - Choosing: Esc, focus, 10 s and refused keys.
 - The promises of section 3.1: another key leaves no trace in the state, the output, the logs and the error texts, in debug builds too; muted means not registered.
 - Decoding of events from bytes: wrong sizes and kinds, all prefixes. The buffer comes from outside, so the test sees that it is wiped each time, also after our own key and after an error.
