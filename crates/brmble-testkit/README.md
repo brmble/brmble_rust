@@ -105,7 +105,9 @@ The files in `traces/` are the reference, also for the offline simulator. Versio
   "keep_order": true,
   "periods": [
     {"start_ms":0,"duration_ms":5000,"loss":0.005,"delay_ms":20.0,"jitter_ms":8.0},
-    {"start_ms":5000,"duration_ms":20,"loss":1.0}
+    {"start_ms":5000,"duration_ms":20,"loss":1.0},
+    {"start_ms":9000,"duration_ms":2000,"loss":1.0,"tcp_stalled":true},
+    {"start_ms":11000,"duration_ms":20,"new_source":"address"}
   ]
 }
 ```
@@ -116,15 +118,34 @@ The files in `traces/` are the reference, also for the offline simulator. Versio
 | `loss`, `reorder`, `duplicate` | Chance per slot, 0 to 1 |
 | `delay_ms`, `jitter_ms` | Evenly spread from `delay_ms - jitter_ms` to `delay_ms + jitter_ms`. Jitter may not exceed delay |
 | `reorder_min_ms`, `reorder_max_ms` | How long a reordered packet is held back, evenly spread |
+| `before_start` | `true`: UDP is also blocked before the start signal, so from the first packet. Only in the first period, with `start_ms` 0 and `loss` 1 |
+| `tcp_stalled` | `true`: TCP stands still, new connections too. What was sent goes on afterwards |
+| `new_source` | `"port"` or `"address"`: from the start of this period on, the server sees the clients somewhere else |
 
 - Time that no period covers is a perfect network.
 - `keep_order` (default true): the path is a queue, so a late packet holds up those behind it, and a delay spike empties at 1 ms per ms. With false, every slot has its own delay and packets can overtake.
-- **Before the start** only the fixed delay of the first moment applies: no loss, jitter, reordering or duplicates. Clients connect normally, and the delay does not jump at the start.
+- **Before the start** only the fixed delay of the first moment applies: no loss, jitter, reordering or duplicates, unless the first period has `before_start`. Clients connect normally, and the delay does not jump at the start.
 - **After the end** only the fixed delay of the last moment applies, and `phase` becomes `ended`.
 - An unknown field, version or impossible value is an error.
 - Recorded traces fit as well. Teams traces (N5, N6) are periods of 20 ms with `loss` 1; the 3GPP profiles (N7) are periods of 20 ms with their own `delay_ms` or `loss` 1, and `keep_order` false.
 
 `brmble-netproxy check FILE...` validates files and shows what they do.
+
+### Blocked UDP and another network
+
+The last three fields are for N10 and N12, and only work in the proxy: `brmble-sim` refuses them. They also follow the clock of the trace, so a run is repeatable.
+
+| To test | Periods |
+|---|---|
+| N10, UDP blocked from the first packet | `{"start_ms":0,"duration_ms":40000,"loss":1,"before_start":true}` |
+| N10, blocked during a call, then the same port | `{"start_ms":3000,"duration_ms":10000,"loss":1}` |
+| N12, new source port | `{"start_ms":3000,"duration_ms":20,"new_source":"port"}` |
+| N12, outage of 2 s, then a new source address | `{"start_ms":3000,"duration_ms":2000,"loss":1,"tcp_stalled":true}`, `{"start_ms":5000,"duration_ms":20,"new_source":"address"}` |
+
+- `loss` and `before_start` work in one direction, so give `--up` and `--down` the same file. `tcp_stalled` and `new_source` change the connection as a whole: one of the two files is enough, and two that differ are an error.
+- **A new port** only applies to UDP. The next packet of every client leaves from another port. The old one stays open: what the server still sends there counts as `lost`, and the server does not hear about it.
+- **A new address** applies to TCP as well. A connection from before gets a reset as soon as the client sends something. The server is not told: for it, that connection is still open and just silent, as after a real change of network. The clients come from `127.0.0.2`, then `127.0.0.3`, so the server has to be on `127.0.0.0/8`. macOS only has `127.0.0.1` by default.
+- `sources` per client in `/stats` lists where the server saw it, or `null` without a route to the server. `moved` in the TCP totals counts the connections that broke.
 
 ### How chance depends on time and seed
 
@@ -188,8 +209,6 @@ The image holds one static binary and `/traces`. A rig that runs everything in o
 
 ### Not there yet
 
-- **N10, blocking UDP** (milestone 2): a period with `loss` 1 already blocks UDP for a while after the start. Blocking it from the first packet needs a switch in `forward` in `src/proxy/udp.rs`.
-- **N12, another source port** (milestone 2): replace `Client::socket` during the run. An outage of 2 s is a period with `loss` 1.
 - N5, N6 and N7 need a converter for the original files.
 
 ## brmble-peer: a user without a screen
@@ -215,6 +234,41 @@ Runs the official client, a server and `brmble-peer` in containers. Both sides s
 
 `FakeServer` is a small Mumble server on localhost, and `Relay` a router that can change ports, cut connections and block UDP. The tests of `brmble-client` use both.
 
+### A call while the network changes: N10 and N12
+
+`tests/common/call.rs` in `brmble-client` holds a call of three people. Anna talks and Carl is muted with an open microphone, both behind a proxy with the same trace. Ben talks and has a good network. The same calls run against `FakeServer` in CI, and against the pinned Mumble server with the other tests that need Docker:
+
+```bash
+cargo test -p brmble-client --test fake_server -- n1 --nocapture
+cargo test -p brmble-client --test real_server -- --ignored n1 --nocapture
+```
+
+A call passes if:
+
+- no speech is lost outside the expected gaps, no packet comes more than 0.3 s late and nothing comes twice;
+- the client told the program about every gap;
+- all speech goes through TCP from the fallback until the reconnect or the return of UDP, in both directions, and over UDP at the end;
+- the fallback, the reconnect with its reason, and the return of UDP come when the rules say so;
+- nobody hears Carl, and in each of his sessions the others see him muted within 0.1 s and never unmuted after that.
+
+Measured 2026-12-26 on Windows 11, on localhost. Each range is over the three ways of the voice (Anna to Ben, Ben to Anna, Ben to Carl) in nine calls, five with `FakeServer` and four with Mumble 1.5.939; eight for the call without a pause. **Lost** is speech that never arrived. **Silence** is the longest time without new speech at the listener while the other was talking, so speech that is only held back counts as well. **Latest** is the packet that took longest.
+
+| Case | Lost | Silence | Latest | UDP is back | Reconnects |
+|---|---|---|---|---|---|
+| N10, UDP blocked from the first packet | None | 0.02-0.07 s | 48 ms | Never, all voice through TCP | 0 |
+| N10, blocked for 10 s, same port | 3.7-3.9 s | 3.8-3.9 s | 46 ms | 2-3 s after the block | 0 |
+| N10, blocked for 42 s, same port | 3.7-3.9 s | 3.7-3.9 s | 37 ms | 0-1 s after the block | 1, during the block and in a pause |
+| N12, new port, a pause in the call | 3.7-3.9 s | 3.8-4.0 s | 25 ms | 34 s after the change | 1, in the pause |
+| N12, new port, nobody ever pauses | 3.8-3.9 s, and 0.00-0.16 s for the reconnect | 3.8-4.0 s | 92 ms | 94 s after the change | 1 |
+| N12, outage of 2 s, then a new address | 4.0-5.9 s | 4.0-6.0 s | 37 ms | At once after the reconnect | 1 |
+
+- The gap of 3.7-3.9 s is the time in which three pings go unanswered. Until then nobody can know that UDP is dead.
+- The two servers differed by less than 0.2 s, except in the last case: 4.0-4.1 s with Mumble, 4.0-5.9 s with `FakeServer`.
+- **Mumble 1.5.939 sometimes damages a packet.** It sends UDP from two threads that encrypt into one static buffer without a lock (`Server::sendMessage`) [read]. So voice that came through the tunnel can get mixed up with the answer to a ping. The listener gets the packet and cannot decrypt it. With 50 pings a second, sent together with the voice, this hit 15, 15, 29 and at least 60 of about 1800 voice packets in four calls; without those pings 0 to 3 in four other calls. In the 24 calls with Mumble one packet was missing at such a moment, probably for this reason [inferred]. The calls now count such a packet apart, and only if the listener really got one that did not decrypt. With `FakeServer` there may be none.
+- Others now see Carl muted at once after a reconnect, in one session of all after 6 ms. Before the mute went along with the login, it took up to 31 ms here, and one round trip on a real network [inferred].
+- With a new address TCP is dead as well. The client notices when it sends something over TCP: a ping, every 5 s, or the first voice after UDP counts as dead. Then it waits 2 s, as after every lost connection. So the length depends on when the ping comes, up to about 6 s [inferred].
+- The real server runs in Docker, which hides the address of the clients behind its own. A new address is therefore only a new port and a new TCP connection for it. Only `FakeServer` sees `127.0.0.2`.
+
 ## The simulator: an hour of a call in seconds
 
 `brmble_testkit::sim` plays speech through a trace to a receiver, on a virtual clock. It uses the same traces and the same network code as the proxy. The same input always gives the same output, to the sample.
@@ -222,6 +276,14 @@ Runs the official client, a server and `brmble-peer` in containers. Both sides s
 ```text
 speech ─► talkers ─► network ─► receiver ─► device ─► sound, log, report
           encoder    trace      engine      callbacks
+```
+
+The talkers are perfect, for tests of the receiving side. With `record`, speech goes through a virtual microphone and our own sending side instead:
+
+```text
+speech ─► microphone ─► sending side ─► packets with the time they left
+          blocks,       engine
+          late, gaps
 ```
 
 It has any number of talkers, packets of 10 to 60 ms, a listener whose clock drifts, and callbacks of any size that come late. The log holds every concealed piece, every change of the delay and the delay over time.
@@ -249,6 +311,20 @@ cargo test --release -p brmble-testkit --test gates -- --ignored
 A delay only counts if all speech of that time was played from its packets and is in the sound, within 3 dB per half second.
 
 Deliberate faults must make them fail: a receiver that goes silent, a buffer that never waits, no concealment, no drift correction, another resampler. Only `margin` at zero is not noticed, because the virtual threads always wake in time. Those tests are in the same file. The feature `faults` of the engine exists only for them.
+
+### Both sides together
+
+`tests/sending.rs` plays words in a quiet room through both sides, over N0 and N1, and looks for them in the sound of the listener. The start and the end of every word must be there, nothing may be concealed, every packet must leave at the time of its number, and 1 s into a word the delay of its start must be gone. Deliberate faults make these fail: sending starts where speech was recognised, no packet is the last, no hold time, silence takes no numbers, the delay stays.
+
+The other tests are about the key, mute, a new limit of the server and sound that the microphone lost.
+
+`cargo run --release -p brmble-testkit --example sending -- SPEECH.f32` prints how long packets wait on the sending side for several kinds of microphone, and the delay from mouth to ear per part. With 73 s of one speaker in a quiet room, continuous transmission and blocks of 10 ms, without the devices [measured, means in ms]:
+
+| Trace | Packet | Look-ahead | Network | Receiver | Sum | With packets of 20 ms |
+|---|---|---|---|---|---|---|
+| N0 | 10 | 2.5 | 0.0 | 5.7 | 18.2 | 28.2 |
+| N1 | 10 | 2.5 | 10.2 | 5.6 | 28.2 | 38.2 |
+| N2 | 10 | 2.5 | 21.7 | 14.1 | 48.3 | 58.4 |
 
 **Not possible yet:** the cells of section 7.3, because they need the real client against real Mumble on the rig, and N5 and N6, whose traces do not exist yet. Dropouts are counted by the engine itself; the detector of the harness does not listen along yet.
 

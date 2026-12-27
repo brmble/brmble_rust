@@ -3,13 +3,14 @@
 
 mod common;
 
-use std::net::UdpSocket;
+use std::net::{SocketAddr, UdpSocket};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use brmble_client::*;
 use brmble_testkit::fake_server::{FakeServer, Seen};
 use brmble_testkit::relay::Relay;
+use common::call::{self, Case};
 use common::*;
 
 fn start() -> (FakeServer, Server) {
@@ -158,6 +159,72 @@ fn item_04_a_wrong_password_is_final() {
 fn item_07_survives_a_new_udp_port() {
     let (_fake, server) = start();
     survives_a_new_udp_port(&server);
+}
+
+/// Our own server damages nothing, so every packet counts.
+fn hold(server: &Server, case: &Case) {
+    assert_eq!(call::hold(server, case), 0, "{}", case.name);
+}
+
+#[test]
+fn n10_udp_blocked_from_the_first_packet() {
+    let (_fake, server) = start();
+    hold(&server, &Case::blocked_from_the_first_packet());
+}
+
+#[test]
+fn n10_udp_blocked_for_ten_seconds() {
+    let (_fake, server) = start();
+    hold(&server, &Case::blocked_for_ten_seconds());
+}
+
+#[test]
+fn n10_udp_blocked_past_the_reconnect() {
+    let (_fake, server) = start();
+    hold(&server, &Case::blocked_past_the_reconnect());
+}
+
+#[test]
+fn n12_new_port() {
+    let (fake, server) = start();
+    hold(&server, &Case::new_port());
+    for name in ["anna", "carl"] {
+        let [before, after] = udp_sources(&fake, name)[..] else {
+            panic!("{:?}", fake.seen());
+        };
+        assert_eq!(before.ip(), after.ip());
+        assert_ne!(before.port(), after.port());
+    }
+}
+
+#[test]
+#[ignore = "takes two minutes"]
+fn n12_new_port_without_a_pause() {
+    let (_fake, server) = start();
+    hold(&server, &Case::new_port_without_a_pause());
+}
+
+#[test]
+fn n12_new_address_after_an_outage() {
+    let (fake, server) = start();
+    hold(&server, &Case::new_address_after_an_outage());
+    let ips = |name| -> Vec<String> {
+        let sources = udp_sources(&fake, name).into_iter();
+        sources.map(|source| source.ip().to_string()).collect()
+    };
+    assert_eq!(ips("anna"), ["127.0.0.1", "127.0.0.2"]);
+    assert_eq!(ips("carl"), ["127.0.0.1", "127.0.0.2"]);
+    assert_eq!(ips("ben"), ["127.0.0.1"]);
+}
+
+/// Where the datagrams of this user came from, for each connection that used UDP.
+fn udp_sources(fake: &FakeServer, name: &str) -> Vec<SocketAddr> {
+    let seen = fake.seen().into_iter();
+    seen.filter_map(|(_, seen)| match seen {
+        Seen::Linked { name: who, address } if who == name => Some(address),
+        _ => None,
+    })
+    .collect()
 }
 
 /// Before UDP is proven, a ping of ours through the tunnel tells the server to use the tunnel. Here the

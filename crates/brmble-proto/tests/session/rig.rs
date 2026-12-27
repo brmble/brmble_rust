@@ -557,8 +557,9 @@ impl Rig {
                 };
                 vec![pong.into()]
             }
-            ControlMessage::UserState(state) => {
-                assert_eq!(state.session, Some(US));
+            ControlMessage::UserState(mut state) => {
+                // Without a session it is about the sender.
+                assert_eq!(*state.session.get_or_insert(US), US);
                 self.server.change_state(now, state).into_iter().collect()
             }
             ControlMessage::CryptSetup(setup) => match setup.client_nonce {

@@ -43,6 +43,8 @@ enum Engine {
         writer: PlaybackWriter,
         sent: u64,
         promises: Vec<(u64, Time)>,
+        /// From the moment that sound is written until it is heard.
+        delays: Vec<Duration>,
         fills: Vec<usize>,
     },
 }
@@ -79,6 +81,7 @@ impl Rig {
                     writer,
                     sent: 0,
                     promises: Vec::new(),
+                    delays: Vec::new(),
                     fills: Vec::new(),
                 };
                 (driver, engine)
@@ -146,6 +149,7 @@ impl Rig {
                 writer,
                 sent,
                 promises,
+                delays,
                 fills,
             } => {
                 let promise = writer.heard_at();
@@ -160,6 +164,7 @@ impl Rig {
                 if count > 0 {
                     fills.push(count);
                     promises.extend(promise.map(|time| (first, time)));
+                    delays.extend(promise.map(|time| time.saturating_sub(self.fake.now())));
                 }
             }
         }
@@ -250,9 +255,9 @@ fn stopped(device: Option<&DeviceId>, why: Failure, next: Next) -> Event {
 
 #[test]
 fn playback_has_no_fault_and_the_delay_that_the_design_says() {
-    // The device of the baseline measurement, an onboard device, and one that has 10 ms only.
-    // Period, frames in the buffer, and those in the ring.
-    for (shortest, filled) in [(144, 288), (128, 256), (480, 480)] {
+    // USB devices with the driver of Windows, an onboard device, one in between, and one that has
+    // 10 ms only. Period, and all frames that wait for the device.
+    for (shortest, filled) in [(336, 336), (128, 256), (144, 288), (480, 480)] {
         for seed in 0..3 {
             let fake = Fake::new(seed);
             let mut spec = Spec {
@@ -266,25 +271,35 @@ fn playback_has_no_fault_and_the_delay_that_the_design_says() {
             rig.engine_late = Duration::from_micros(700);
             rig.run_for(secs(10));
             assert!(rig.stream.stats().is_clean(), "{:?}", rig.stream.stats());
-            assert_eq!(rig.writer().level(), shortest as usize);
-            let Engine::Writer { promises, .. } = &rig.engine else {
+            assert_eq!(rig.writer().level(), filled);
+            let Engine::Writer {
+                promises, delays, ..
+            } = &rig.engine
+            else {
                 unreachable!()
             };
             let promises = promises.clone();
+            // The slack of 5 ms, or whole periods if that is less than 1 ms more, and the latency of
+            // the device. The jitter and the engine take a part of it.
+            let slack = if filled == 288 {
+                ms(6)
+            } else {
+                ms(5) + Duration::from_micros(400)
+            };
+            let longest = delays[10..].iter().max().unwrap();
+            assert!(*longest <= slack + ms(1), "{shortest}: {longest:?}");
 
             let played = rig.finish(&device).remove(0);
             assert_eq!(check(&played), (0, 0));
             assert_eq!(played.starved, 0);
-            // The first sample of a fill is heard after what is in the buffer and the ring, less the
-            // round that the device has just taken, and one latency.
+            // The device takes what waits, and then the first sample of the engine.
             let first = played.samples.iter().position(|s| *s != 0.0).unwrap();
             for (sent, promise) in &promises[10..] {
                 let heard = played.time(first + *sent as usize);
                 let error = heard.as_secs_f64() - promise.as_secs_f64();
                 assert!(error.abs() < 0.000_05, "{error}");
             }
-            let total = filled + shortest as usize;
-            assert!(first <= total, "{first} frames before the first sound");
+            assert!(first <= filled, "{first} frames before the first sound");
         }
     }
 }
@@ -323,9 +338,9 @@ fn the_phase_between_two_devices_matters_little() {
     let most = *ages.iter().max().unwrap();
     println!("{least:?} to {most:?}");
     assert!(most - least <= ms(10), "{least:?} to {most:?}");
-    // Buffer, ring and latency are 6 + 3 + 1 ms. The longest wait for a packet is 7 ms, and that for
-    // the next round of the loudspeaker 3 ms.
-    assert!(most <= ms(20), "{most:?}");
+    // Buffer and latency are 6 + 1 ms. The longest wait for a packet is 7 ms, and that for the next
+    // round of the loudspeaker 3 ms.
+    assert!(most <= ms(17), "{most:?}");
 }
 
 #[test]
@@ -444,6 +459,375 @@ fn any_size_of_callback_works() {
     }
 }
 
+/// The playout thread can begin at any moment: before the device starts, or many rounds later. Until
+/// then the device plays silence. None of that may stay behind as delay, and `heard_at` has to be
+/// right.
+#[test]
+fn no_start_leaves_delay_behind() {
+    for shortest in [144, 336, 480] {
+        let mut found = Vec::new();
+        for start in 0..120u64 {
+            let fake = Fake::new(start);
+            let mut spec = Spec {
+                jitter: Duration::from_micros(50),
+                ..Spec::default()
+            };
+            spec.periods.shortest = shortest;
+            let device = speaker(&fake, spec);
+            // Another program had a longer period until now, or had not.
+            fake.fix_period(&device, (start % 2 == 0).then_some(480));
+            let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+            rig.engine_due = Some(Duration::from_micros(start * 250));
+            rig.run_for(Duration::from_micros(start * 170));
+            fake.fix_period(&device, None);
+            rig.run_for(secs(1));
+            let level = rig.writer().level();
+            let Engine::Writer {
+                promises, delays, ..
+            } = &rig.engine
+            else {
+                unreachable!()
+            };
+            // Old enough to be heard by now, also if more waits after a shortage.
+            let (promise, last) = (promises[promises.len() - 60], delays[delays.len() - 60]);
+            if rig.stream.stats().is_clean() {
+                found.push((level, last));
+            }
+            // The last one, if the driver opened the device again.
+            let played = rig.finish(&device).pop().unwrap();
+            let heard = played.samples.iter().position(|s| *s == code(promise.0));
+            let off = played.time(heard.unwrap()).as_secs_f64() - promise.1.as_secs_f64();
+            assert!(off.abs() < 0.000_1, "{shortest} {start}: {off}");
+        }
+        assert!(found.len() > 30, "{}", found.len());
+        let least = found.iter().map(|f| f.1).min().unwrap();
+        let most = found.iter().map(|f| f.1).max().unwrap();
+        println!(
+            "{shortest}: {} clean starts, {least:?} to {most:?}",
+            found.len()
+        );
+        assert!(
+            most - least < Duration::from_micros(300),
+            "{least:?} {most:?}"
+        );
+    }
+}
+
+/// The device of the measurement: 7 ms at best, and a stream that starts before the device has
+/// changed to that period is heard 8 ms later for as long as it runs.
+fn slow_to_change(changes: Duration) -> Spec {
+    let mut spec = Spec {
+        jitter: Duration::from_micros(50),
+        changes,
+        extra: ms(8),
+        ..Spec::default()
+    };
+    spec.periods.shortest = 336;
+    spec
+}
+
+/// Opens the loudspeaker and lets it play. Returns how long it took to start and the delay from
+/// written until heard, after a check that `heard_at` was right about it.
+fn delay_of_a_start(fake: &Arc<Fake>, device: &DeviceId) -> (Duration, Duration) {
+    let begin = fake.now();
+    let mut rig = Rig::new(fake, PLAYBACK, StreamConfig::default());
+    rig.run_for(secs(1));
+    let started = rig.events.lock().unwrap()[0].0 - begin;
+    assert!(rig.stream.stats().is_clean(), "{:?}", rig.stream.stats());
+    let Engine::Writer {
+        promises, delays, ..
+    } = &rig.engine
+    else {
+        unreachable!()
+    };
+    let (promise, delay) = (promises[promises.len() - 30], delays[delays.len() - 30]);
+    let played = rig.finish(device).pop().unwrap();
+    let heard = played.samples.iter().position(|s| *s == code(promise.0));
+    let off = played.time(heard.unwrap()).as_secs_f64() - promise.1.as_secs_f64();
+    assert!(off.abs() < 0.000_1, "{off}");
+    (started, delay)
+}
+
+/// A user starts when the device works with its default period, a second start follows on the first.
+#[test]
+fn a_normal_start_has_the_delay_of_a_second_one() {
+    for changes in [0, 5, 20, 40, 80].map(ms) {
+        let fake = Fake::new(3);
+        let device = speaker(&fake, slow_to_change(changes));
+        let (waited, first) = delay_of_a_start(&fake, &device);
+        assert_eq!(fake.silences(&device), 1);
+        assert!(waited <= changes + ms(3), "{waited:?}");
+        let (at_once, second) = delay_of_a_start(&fake, &device);
+        assert_eq!((at_once, fake.silences(&device)), (ms(0), 1));
+        println!("{changes:?}: {first:?}, then {second:?}");
+        assert!(
+            first.abs_diff(second) < Duration::from_micros(200),
+            "{changes:?}: {first:?}, then {second:?}"
+        );
+        // The device is back at its default some time later, so it is a normal start again.
+        let later = fake.now() + secs(20);
+        fake.advance(later);
+        let (_, third) = delay_of_a_start(&fake, &device);
+        assert_eq!(fake.silences(&device), 2);
+        assert!(first.abs_diff(third) < Duration::from_micros(200));
+    }
+}
+
+/// The silent stream has to stay until the real one is there.
+#[test]
+fn a_device_that_changes_back_at_once_has_no_time_to() {
+    let mut found = Vec::new();
+    for lingers in [0, 10_000].map(ms) {
+        let fake = Fake::new(3);
+        let mut spec = slow_to_change(ms(20));
+        spec.lingers = lingers;
+        let device = speaker(&fake, spec);
+        found.push(delay_of_a_start(&fake, &device));
+    }
+    assert_eq!(found[0], found[1]);
+}
+
+/// Runs until the playout thread has delivered once more, and then makes its next call this late.
+fn next_call_is_late(rig: &mut Rig, late: Duration) {
+    let fills = |rig: &Rig| match &rig.engine {
+        Engine::Writer { fills, .. } => fills.len(),
+        Engine::Reader(..) => unreachable!(),
+    };
+    for late in [Duration::ZERO, late] {
+        let before = fills(rig);
+        rig.engine_late = late;
+        while fills(rig) == before {
+            rig.run_for(Duration::from_micros(50));
+        }
+    }
+    rig.engine_late = Duration::ZERO;
+}
+
+fn last_delay(rig: &Rig) -> Duration {
+    match &rig.engine {
+        Engine::Writer { delays, .. } => delays[delays.len() - 1],
+        Engine::Reader(..) => unreachable!(),
+    }
+}
+
+/// The silence before the first sound is no fault, but it may not hide one that follows.
+#[test]
+fn a_shortage_right_after_the_first_sound_is_counted_and_repaired() {
+    for begin in 0..80 {
+        for more in 0..3 {
+            let fake = Fake::new(begin);
+            let mut spec = Spec::default();
+            spec.periods.shortest = 336;
+            let device = speaker(&fake, spec);
+            let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+            rig.engine_due = Some(fake.now() + Duration::from_micros(30_000 + begin * 350));
+            for _ in 0..more {
+                next_call_is_late(&mut rig, Duration::ZERO);
+            }
+            next_call_is_late(&mut rig, ms(12));
+            rig.run_for(ms(500));
+            let stats = rig.stream.stats();
+            assert_eq!(
+                (stats.underruns, stats.late),
+                (1, 0),
+                "{begin} {more}: {stats:?}"
+            );
+            // The playout thread is called at once from now on, so there is a whole round.
+            let delay = last_delay(&rig);
+            assert!(
+                delay > Duration::from_micros(7_900),
+                "{begin} {more}: {delay:?}"
+            );
+            let played = rig.finish(&device).remove(0);
+            assert_eq!(check(&played).0, stats.missed, "{begin} {more}");
+        }
+    }
+}
+
+/// However long it takes, it is one fault, and the delay grows by one step for it.
+#[test]
+fn one_long_shortage_counts_once() {
+    for late in [20, 50, 100, 1_000].map(ms) {
+        let fake = Fake::new(1);
+        let mut spec = Spec::default();
+        spec.periods.shortest = 336;
+        let device = speaker(&fake, spec);
+        let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+        rig.run_for(ms(500));
+        for count in 1..=2 {
+            next_call_is_late(&mut rig, late);
+            rig.run_for(ms(500));
+            let stats = rig.stream.stats();
+            assert_eq!(
+                (stats.underruns, stats.late),
+                (count, 0),
+                "{late:?}: {stats:?}"
+            );
+            // First the time that was left over, then one period more.
+            assert_eq!(rig.writer().level(), 336 * count as usize, "{late:?}");
+        }
+        let stats = rig.stream.stats();
+        let played = rig.finish(&device).remove(0);
+        assert_eq!(check(&played).0, stats.missed);
+    }
+}
+
+/// Without an end to the waiting there would be no sound. With it there is sound, but later.
+#[test]
+fn a_device_that_does_not_change_in_time_plays_anyway() {
+    let fake = Fake::new(3);
+    let device = speaker(&fake, slow_to_change(secs(3)));
+    let (waited, first) = delay_of_a_start(&fake, &device);
+    assert_eq!(waited, ms(90));
+    let later = fake.now() + secs(5);
+    fake.advance(later);
+    let (_, second) = delay_of_a_start(&fake, &device);
+    let more = first - second;
+    assert!(
+        more.abs_diff(ms(8)) < Duration::from_micros(200),
+        "{more:?}"
+    );
+}
+
+/// Another device or format is a normal start too, also when the stream runs already.
+#[test]
+fn a_change_of_device_or_format_leaves_no_delay_behind() {
+    let fake = Fake::new(4);
+    let one = speaker(&fake, slow_to_change(ms(20)));
+    let two = fake.add(PLAYBACK, "headset", slow_to_change(ms(20)));
+    let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+    let mut found = Vec::new();
+    for step in 0..3 {
+        match step {
+            0 => {}
+            1 => fake.set_default(PLAYBACK, Some(&two)),
+            _ => {
+                // The format changes after the device had no stream for a while.
+                fake.refuse(&two, Some(Failure::Busy));
+                rig.run_for(secs(20));
+                fake.refuse(&two, None);
+                fake.change(&two, |spec| spec.layout.format = SampleFormat::I16);
+            }
+        }
+        rig.run_for(secs(10));
+        let Engine::Writer { delays, .. } = &rig.engine else {
+            unreachable!()
+        };
+        found.push(delays[delays.len() - 1]);
+    }
+    assert_eq!((fake.silences(&one), fake.silences(&two)), (1, 2));
+    println!("{found:?}");
+    let (least, most) = (found.iter().min().unwrap(), found.iter().max().unwrap());
+    assert!(*most - *least < Duration::from_micros(300), "{found:?}");
+}
+
+/// What another program holds is taken as it is, and costs no time.
+#[test]
+fn a_period_that_another_program_holds_is_no_reason_to_wait_long() {
+    for (fixed, silences, waited) in [(144, 0, 0), (336, 0, 0), (480, 1, 90)] {
+        let fake = Fake::new(5);
+        let device = speaker(&fake, slow_to_change(ms(20)));
+        fake.fix_period(&device, Some(fixed));
+        let begin = fake.now();
+        let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+        rig.run_for(ms(200));
+        assert_eq!(
+            rig.events.lock().unwrap()[0].0 - begin,
+            ms(waited),
+            "{fixed}"
+        );
+        assert_eq!(fake.silences(&device), silences, "{fixed}");
+        rig.finish(&device);
+    }
+    // Nor does anything go first for a stream that wants the default period.
+    let fake = Fake::new(5);
+    let device = speaker(&fake, slow_to_change(ms(20)));
+    let config = StreamConfig {
+        period: Period::Default,
+        ..StreamConfig::default()
+    };
+    let mut rig = Rig::new(&fake, PLAYBACK, config);
+    rig.run_for(ms(200));
+    assert_eq!(fake.silences(&device), 0);
+    assert!(rig.stream.stats().is_clean());
+}
+
+/// Both threads together have 5 ms, however long a round is.
+#[test]
+fn both_threads_share_the_time_of_one_round() {
+    for (engine, clean) in [(2_700, true), (3_400, true), (5_100, false)] {
+        let fake = Fake::new(6);
+        let mut spec = Spec {
+            jitter: Duration::from_micros(500),
+            ..Spec::default()
+        };
+        spec.periods.shortest = 336;
+        let device = speaker(&fake, spec);
+        let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+        rig.run_for(ms(500));
+        rig.engine_late = Duration::from_micros(engine);
+        rig.run_for(secs(10));
+        let stats = rig.stream.stats();
+        assert_eq!(stats.is_clean(), clean, "{engine}: {stats:?}");
+        // Once sound was missing, the engine is called at once. So that happens once.
+        assert_eq!(stats.underruns, u64::from(!clean));
+        assert!(stats.slowest >= Duration::from_micros(engine));
+        assert_eq!(rig.finish(&device).remove(0).starved == 0, clean);
+    }
+}
+
+/// A call that is still open must not be forgotten when the next one comes.
+#[test]
+fn the_slowest_time_counts_from_the_oldest_open_call() {
+    for engine in [3, 8, 16, 30] {
+        let fake = Fake::new(8);
+        let mut spec = Spec::default();
+        spec.periods.shortest = 336;
+        speaker(&fake, spec);
+        let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+        rig.run_for(ms(500));
+        rig.engine_late = ms(engine);
+        rig.run_for(ms(8));
+        rig.engine_late = Duration::ZERO;
+        rig.run_for(ms(200));
+        let slowest = rig.stream.stats().slowest;
+        assert!(slowest >= ms(engine), "{engine}: {slowest:?}");
+        assert!(slowest < ms(engine + 1), "{engine}: {slowest:?}");
+    }
+}
+
+/// The one who was too late gets the blame, because each has another cure.
+#[test]
+fn a_late_timer_is_no_fault_of_the_engine() {
+    for (timer, engine, late, underruns) in [
+        // Micro seconds that each is late, and what is counted.
+        (0, 0, 0, 0),
+        (2_000, 1_000, 0, 0),
+        (4_500, 1_000, 1, 0),
+        (9_000, 1_000, 1, 0),
+        (0, 5_500, 0, 1),
+        (500, 5_500, 0, 1),
+    ] {
+        let fake = Fake::new(8);
+        let mut spec = Spec {
+            jitter: Duration::from_micros(100),
+            ..Spec::default()
+        };
+        spec.periods.shortest = 336;
+        let device = speaker(&fake, spec);
+        let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+        rig.run_for(ms(500));
+        fake.delay_timer(&device, Duration::from_micros(timer));
+        rig.engine_late = Duration::from_micros(engine);
+        rig.run_for(ms(100));
+        let stats = rig.stream.stats();
+        let faults = (stats.late, stats.underruns);
+        assert_eq!(faults, (late, underruns), "{timer} {engine}: {stats:?}");
+        let starved = rig.finish(&device).remove(0).starved;
+        assert_eq!(starved, stats.starved + stats.missed);
+    }
+}
+
 #[test]
 fn a_loudspeaker_at_another_rate_gets_the_same_sound() {
     for rate in [44_100, 96_000, 192_000, 16_000] {
@@ -525,14 +909,22 @@ fn silence_of_the_device_is_counted_to_the_frame() {
         let device = speaker(&fake, spec);
         let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
         rig.run_for(ms(1_500 + seed * 31 % 97));
-        fake.delay(&device, Duration::from_micros(seed * 7_919 % 28_000));
+        let before = rig.stream.stats();
+        let delay = Duration::from_micros(seed * 7_919 % 28_000);
+        fake.delay(&device, delay);
         rig.run_for(ms(1_500));
         let stats = rig.stream.stats();
         let starved = rig.finish(&device).remove(0).starved;
         dry += u32::from(starved > 0);
+        let times = stats.late + stats.underruns;
+        let counted = stats.starved + stats.missed;
         // The wobble is at most 0.3 ms, which is 15 frames.
-        if stats.late != u64::from(starved > 0) || stats.starved.abs_diff(starved) > 16 {
-            wrong.push((seed, starved, stats.late, stats.starved));
+        if (times > 0) != (starved > 0) || counted.abs_diff(starved) > 16 * times {
+            wrong.push((seed, starved, stats));
+        }
+        // Less than this can also be the sum of small delays of both threads.
+        if before.is_clean() && starved > 0 && delay > ms(16) {
+            assert_eq!((stats.late, stats.missed), (1, 0), "{seed}: {stats:?}");
         }
     }
     let few = &wrong[..wrong.len().min(5)];
@@ -541,7 +933,8 @@ fn silence_of_the_device_is_counted_to_the_frame() {
         "{} of 500 wrong, such as {few:?}",
         wrong.len()
     );
-    assert!(dry > 100 && dry < 400, "{dry}");
+    // Enough cases of both kinds.
+    assert!(dry > 50 && 500 - dry > 50, "{dry}");
 }
 
 fn running(status: Status) -> (u32, u32) {
@@ -575,6 +968,85 @@ fn the_period_that_another_program_causes_is_reported_and_does_no_harm() {
     }
     assert!(rig.stream.stats().is_clean(), "{:?}", rig.stream.stats());
     assert_eq!(rig.finish(&device).remove(0).starved, 0);
+}
+
+/// Another program can do this at any moment: between two rounds, and while the playout thread is not
+/// called yet. As long as both threads are on time, no sound may be missing.
+#[test]
+fn a_change_of_the_period_at_any_moment_does_no_harm() {
+    let mut wrong = Vec::new();
+    for asked in [480, 384, 336] {
+        for other in [144, 240, 336, 400] {
+            if other >= asked {
+                continue;
+            }
+            // Each step is a bit longer than whole rounds of both lengths, so it moves through them.
+            for quarter in 0..48 {
+                let fake = Fake::new(31);
+                let mut spec = Spec {
+                    jitter: Duration::from_micros(300),
+                    ..Spec::default()
+                };
+                spec.periods.shortest = asked;
+                let device = speaker(&fake, spec);
+                let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+                rig.engine_late = ms(1);
+                rig.run_for(ms(500) + Duration::from_micros(quarter * 250));
+                for _ in 0..3 {
+                    fake.fix_period(&device, Some(other));
+                    rig.run_for(ms(200));
+                    fake.fix_period(&device, None);
+                    rig.run_for(ms(200));
+                }
+                let stats = rig.stream.stats();
+                let starved = rig.finish(&device).remove(0).starved;
+                if starved > 0 || !stats.is_clean() {
+                    wrong.push((asked, other, quarter, starved, stats.late, stats.underruns));
+                }
+            }
+        }
+    }
+    let few = &wrong[..wrong.len().min(5)];
+    assert!(wrong.is_empty(), "{} wrong: {few:?}", wrong.len());
+}
+
+/// If the engine is late while the period gets longer again, a part of a round can be missing.
+#[test]
+fn small_pieces_of_silence_are_counted_too() {
+    let (mut wrong, mut small) = (Vec::new(), 0);
+    for seed in 0..600u64 {
+        let fake = Fake::new(seed);
+        let asked = [480, 336, 384][seed as usize % 3];
+        let other = [144, 240, 304][seed as usize / 3 % 3];
+        let mut spec = Spec {
+            jitter: Duration::from_micros(seed % 5 * 100),
+            wobble: Duration::from_micros(seed % 7 * 50),
+            ppm: [-200.0, 0.0, 200.0][seed as usize / 9 % 3],
+            ..Spec::default()
+        };
+        spec.periods.shortest = asked;
+        let device = speaker(&fake, spec);
+        let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+        rig.run_for(ms(500));
+        fake.fix_period(&device, Some(other));
+        rig.run_for(ms(300) + Duration::from_micros(seed * 377 % 10_000));
+        rig.engine_late = Duration::from_micros(2_000 + seed * 617 % 6_000);
+        fake.fix_period(&device, None);
+        rig.run_for(ms(60));
+        rig.engine_late = Duration::ZERO;
+        rig.run_for(ms(300));
+        let stats = rig.stream.stats();
+        let starved = rig.finish(&device).remove(0).starved;
+        small += u32::from(starved > 0 && starved < u64::from(asked) / 2);
+        let times = stats.late + stats.underruns;
+        let counted = stats.starved + stats.missed;
+        if (times > 0) != (starved > 0) || counted.abs_diff(starved) > 16 * times {
+            wrong.push((seed, asked, other, starved, stats));
+        }
+    }
+    let few = &wrong[..wrong.len().min(4)];
+    assert!(wrong.is_empty(), "{} wrong: {few:?}", wrong.len());
+    assert!(small > 20, "{small}");
 }
 
 /// This should not happen, because our own request counts too. If it does, it must not last.
@@ -615,12 +1087,13 @@ fn an_engine_that_is_late_is_counted_and_gets_more_time() {
     assert!(stats.underruns > 0 && stats.missed > 0, "{stats:?}");
     assert_eq!(stats.late, 0);
     let level = rig.writer().level();
-    assert!(level > 144 && level <= 144 + 960, "{level}");
-    // It is still that late, but the ring is now deep enough.
+    assert!(level > 288 && level <= 1056 + 960, "{level}");
+    // It is still that late, but now enough is ready.
     rig.run_for(secs(5));
     assert_eq!(rig.stream.stats().underruns, stats.underruns);
     let played = rig.finish(&device).remove(0);
-    assert_eq!(played.starved, 0);
+    // The device plays the silence by itself, and what the engine makes is only later.
+    assert_eq!(played.starved, stats.missed);
     let (silent, skipped) = check(&played);
     assert_eq!((silent, skipped), (stats.missed, 0));
 }
@@ -899,15 +1372,17 @@ fn with_handler(
 ) -> impl FnMut(Duration) -> u64 {
     let stream = Arc::new(Mutex::new(None));
     let theirs = stream.clone();
-    let (mut driver, writer) = playback(fake.clone(), config, move |event| {
+    let (mut driver, mut writer) = playback(fake.clone(), config, move |event| {
         react(event, &mut theirs.lock().unwrap());
     });
     *stream.lock().unwrap() = Some(driver.handle());
     let (fake, mut due) = (fake.clone(), Time::ZERO);
     move |duration| {
-        let _ = &writer;
         let (end, mut steps) = (fake.now() + duration, 0);
         while fake.now() < end {
+            if writer.is_awake() {
+                writer.fill(|out| out.fill(0.5));
+            }
             if driver.is_awake() || fake.now() >= due {
                 due = driver.step(fake.now()).unwrap_or(Time::MAX);
                 steps += 1;

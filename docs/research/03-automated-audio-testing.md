@@ -225,7 +225,7 @@ The files in `traces/` are the reference for N0-N4 and N8. They follow these rul
 - **The path is a queue.** A late packet holds up the ones behind it, so jitter never changes the order. After the spike in N2 the delay falls by 1 ms per ms until it is normal again, and everything that was held up arrives together.
 - **N8** is the exception: a packet that is held back is overtaken. In the trace, 1 to 3 packets of 20 ms or 1 to 7 of 10 ms pass it.
 
-N10 and N12 are function tests for the rules in 01, section 3.4, items 6 and 7: voice continues through TCP, and UDP returns after at most one reconnect. Mumble is no reference there, because it does not fall back once UDP has worked in a connection (`ServerHandler.cpp:659`). [read]
+N10 and N12 are function tests for the rules in 01, section 3.4, items 6 and 7: voice continues through TCP, and UDP returns after at most one reconnect. Mumble is no reference there, because it does not fall back once UDP has worked in a connection (`ServerHandler.cpp:659`). [read] How they run and how long the gaps are: [README of the testkit](../../crates/brmble-testkit/README.md#a-call-while-the-network-changes-n10-and-n12).
 
 About the Teams traces: I downloaded the 2022 blind set, 194 MB. It holds 966 traces with 20 ms per entry. Median loss is 11% and median longest burst 110 ms. [ran] The set was deliberately balanced over loss levels, so it is **harder than normal use** and contains **no jitter**. The repository is MIT; no separate data licence is stated.
 

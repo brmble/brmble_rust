@@ -43,7 +43,7 @@ The container rig runs **1.5.857**. Between 1.5.857 and 1.5.939, `AudioInput`, `
 | Encoder reset | At the start of each talk spurt | `AudioInput.cpp` (`bResetEncoder`) |
 | Transmit mode | Voice activation, amplitude, thresholds 0.80/0.98, hold 20 frames (200 ms) | `Settings.h:219,260,273-274` |
 | Noise suppression | Speex by default, -30 dB; RNN optional | `Settings.h:263-264` |
-| AGC | Speex AGC **always on**, target 30000, maximum gain 20·log10(30000/1000) = 29.5 dB | `AudioInput.cpp:752-765`, `Settings.h:257` |
+| AGC | Speex AGC **always on**, target 30000, maximum gain 20·log10(30000/1000) = 29.5 dB. Its windows overlap by a frame, so all sound comes out **10 ms later**, also with noise suppression off [ran, SpeexDSP 1.2.1] | `AudioInput.cpp:752-765`, `Settings.h:257` |
 | Dereverb | Speex dereverb control always set | `AudioInput.cpp:755` |
 | Echo cancellation | Speex, mixed channel, default on where the backend supports it. Tail is 480 × (10 + 2) = 120 ms. The microphone goes through a resynchroniser with nominal lag 2 frames | `Settings.h:336`, `AudioInput.cpp:773`, `AudioInput.h` |
 | Resampler | Speex, quality 3, capture and playback | `AudioInput.cpp:507`, `AudioOutputSpeech.cpp:121` |
@@ -96,7 +96,7 @@ With echo cancellation on, the resynchroniser can add up to about 20 ms more. [i
 
 | Weakness | Improvement | Evidence |
 |---|---|---|
-| 60 ms render buffer | Two periods, at a small engine period | [ran] 60 ms gap between default and tuned |
+| 60 ms render buffer | One engine period of 7 or 10 ms, or two of 3 ms | [ran] 60 ms gap between default and tuned |
 | Plain PLC only | Deep PLC within a time budget, also for speech from Mumble senders | [ran] PLCMOS +0.13 [0.08, 0.19] at bursts up to 120 ms; not shown for longer bursts |
 | No FEC | In-band FEC between Brmble clients | [ran] PLCMOS +0.27 at bursts up to 120 ms, +0.29 at 120-320 ms, with plain PLC |
 | Jitter steps of 10 ms by insertion or skipping | Time stretching | [inferred] |
@@ -270,7 +270,7 @@ Rules: no `windows` dependency outside the `wasapi` module and marked parts of `
 | Render | MMCSS Pro Audio | Copy from the ring to WASAPI, count underruns | Anything else |
 | Control | Normal (tokio) | Name lookup, TLS | |
 
-Mumble decodes in the render callback. We do not, because of the concealment peaks in A.5: five talkers that lose the same packet already exceed a 2.7 ms device period. [inferred] A separate playout thread costs some extra buffering, about one device period.
+Mumble decodes in the render callback. We do not, because of the concealment peaks in A.5: five talkers that lose the same packet already exceed a 2.7 ms device period. [inferred] A separate playout thread first cost one device period of extra buffering. It no longer does: it renders right after the device has taken a round, and the render thread puts that sound in the buffer of the device within the same round. [ran, `crates/brmble-device`]
 
 Concealment also has a **time budget** per round. Talkers that do not fit get plain PLC for that frame. The budget is counted in talkers per round and set from a measurement at start-up, not from a clock inside the engine, so the simulator stays repeatable.
 
@@ -301,24 +301,30 @@ As sender we behave exactly like Mumble here, so official clients understand us.
 
 ### D.5 Latency budget
 
-Targets, not measurements. This PC reports an engine period of 128-480 frames for playback and 336-480 for the microphone. [ran] The smallest is 2.7 ms and 7 ms. Many devices may only offer 10 ms. [memory]
+Targets, unless a line says that it was measured.
 
-| Stage | Safe mode (10 ms periods) | Low-latency mode |
+**7 ms is the normal case for USB.** A USB playback device and a USB microphone on this PC both offer 336-480 frames in shared mode, so 7 ms at the shortest. [ran, asked from `IAudioClient3`, 2026-12-26] The category of the stream, raw mode and other programs make no difference, and the other formats that were tried are refused. Both use Microsoft's own driver for USB audio, `usbaudio2`, so other USB devices with that driver should be the same. [inferred] An earlier reading gave 128-480 frames, 2.7 ms, for a playback device of this PC. [ran] The inbox HD Audio driver can do that (below). The 3 ms that `GetDevicePeriod` gives for the USB devices is for exclusive mode. Many devices may only offer 10 ms. [memory]
+
+| Stage | Safe mode (10 ms periods) | Low-latency mode (7 ms, USB) |
 |---|---|---|
 | Capture period | 10 | 7 |
 | Packet | 10 | 10 |
 | Opus look-ahead (2.5 only at a high bitrate without FEC) | 6.5 | 6.5 |
 | Processing and hand-over | 1 | 1 |
 | Jitter buffer, clean network, own buffer | 10-20 | 10-15 |
-| Ring between playout and render | 10 | 3-5 |
-| Render, two periods | 20 | 5-10 |
-| Engine, driver, converter | 2-5 | 2-5 |
-| **Total without network** | **about 70-83** | **about 45-60** |
+| Ring between playout and render | 0 | 0 |
+| Render, one period, or 5 ms with a timer | 5-10 | 5-7 |
+| Engine and driver, until the position that the driver reports | 10-11 | 7 |
+| Converter, only for a device that is not at 48 kHz | 0-1 | 0-1 |
+| **Total without network** | **about 53-70** | **about 47-55** |
+
+- **Measured in this table:** both periods of 7 ms, the render buffer, and the engine and driver, on the USB devices above. The other numbers are inferred, among them all of safe mode.
+- **Playback has 12.1 ms from written until heard after a normal start** (4 starts, medians 12.11-12.17). With a round in a ring it was 20.9 ms from the same state of Windows, so leaving that out and calling the playout thread later saves 8.8 ms. A stream that starts while the engine still works with 480 frames, as it does when no program asks for less, was heard 8.0 ms later for as long as it ran: 20.2 ms (5 starts), and 21.9-36.0 ms with the ring. So a stream that plays nothing now goes first and changes the period. That makes the start 26 ms longer: 81-92 ms instead of 59-67. [ran, `audio_check`, 2026-12-26; the table is in the README of `crates/brmble-device`]
 
 - With `neteq` at 20-40 ms the low-latency total would be about 55-85 ms.
 - Devices that do not run at 48 kHz add resampler delay on top.
-- Windows' own engine adds about 1.3 ms on playback and about 0 ms on capture. The inbox HD Audio driver supports 128-480 frames. ([Microsoft](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/low-latency-audio))
-- **Matching tuned Mumble needs low-latency mode, and the margin is small.** Tuned Mumble measured 52-67 ms on Linux.
+- Microsoft says that Windows' own engine adds about 1.3 ms on playback and about 0 ms on capture. On the USB playback device the engine and driver together held 7 ms, or 15 ms if the stream started before the period had changed. [ran] The inbox HD Audio driver supports 128-480 frames. ([Microsoft](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/low-latency-audio))
+- **The gain over tuned Mumble comes from the render buffer.** Mumble keeps it full, 22 ms on the playback device of the Windows baseline [ran, PR #6], where we keep 7 ms or less. Whether the whole chain is faster has to be measured from end to end. Tuned Mumble measured 52-67 ms on Linux.
 - **Official Mumble 1.5.939 on Windows** [ran, `harness/windows`, 2026-12-26]. One PC, one session, USB microphone and USB playback device, shared mode, 10 ms engine period, server on the same PC. **Delay only.** Medians over runs:
 
   | Settings | Runs | Median | Range |
@@ -331,7 +337,7 @@ Targets, not measurements. This PC reports an engine period of 128-480 frames fo
   - From the time stamp of the microphone packet to that of the loopback recording, plus 10.0 ms for Mumble's own processing, measured apart on its library. The delay inside the devices is not in it.
   - **A constant error of one packet, 10 ms up or down, is possible** until the check with the sound itself has run. The data make it unlikely.
   - The ranges come mostly from the phase between the clocks of the two devices, which moves slowly. In neighbouring runs 72 kb/s was 4.0 ms faster (24 pairs, 3.0-5.0), which is what Opus' low-delay mode saves.
-- Safe mode will probably not match tuned Mumble. An adaptive render buffer starts small and grows after underruns.
+- Safe mode may match tuned Mumble now that the ring adds nothing. [inferred] An adaptive render buffer starts small and grows after underruns.
 - 10 ms packets cost more header bandwidth and switch off LACE and NoLACE. Use 20 ms when loss or the server limit calls for it.
 
 ### D.6 Mobile constraints to design for now

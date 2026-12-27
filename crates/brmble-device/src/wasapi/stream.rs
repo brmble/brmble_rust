@@ -26,16 +26,21 @@ use windows::Win32::Media::KernelStreaming::{KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORM
 use windows::Win32::Media::Multimedia::{KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, WAVE_FORMAT_IEEE_FLOAT};
 use windows::Win32::Storage::EnhancedStorage::PKEY_Devices_AudioDevice_RawProcessingSupported;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoTaskMemFree};
-use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateEventW, CreateWaitableTimerExW, SetEvent,
+    SetWaitableTimer, TIMER_ALL_ACCESS, WaitForMultipleObjects,
+};
 use windows::core::{Error, Interface, PCWSTR};
 
+use super::silence::Prepared;
 use super::{Boost, Clock, failure, find, property};
 use crate::audio_thread::{AudioThread, Life};
 use crate::backend::{
     Connect, Direction, Failure, OpenRequest, Periods, Processing, Running, StreamInfo,
 };
 use crate::capture::CaptureIn;
-use crate::playback::{PlaybackOut, Playing};
+use crate::playback::{Call, PlaybackOut, Playing};
+use crate::prepare::shorten;
 use crate::sample::{Layout, SampleFormat};
 use crate::wake::Wake;
 
@@ -44,8 +49,12 @@ const QUIET_MS: u32 = 1_000;
 /// Opening a device should take less. After this the caller gets an answer anyway.
 const OPENING: Duration = Duration::from_secs(10);
 
-/// An event of Windows that starts unset and resets itself.
-struct Event(HANDLE);
+/// A timer of Windows wakes a thread this much too late, usually: 0.5 ms, at most 1.1 ms, also with
+/// more busy threads than processors (measured on one PC).
+const TIMER_LATE: Duration = Duration::from_micros(500);
+
+/// An event or a timer of Windows that starts unset and resets itself.
+pub(super) struct Event(pub(super) HANDLE);
 
 // SAFETY: a handle is a number for the whole process, and every thread may use it.
 unsafe impl Send for Event {}
@@ -53,10 +62,55 @@ unsafe impl Send for Event {}
 unsafe impl Sync for Event {}
 
 impl Event {
-    fn new() -> Result<Self, Failure> {
+    pub(super) fn new() -> Result<Self, Failure> {
         // SAFETY: a plain call without attributes or name.
         let handle = unsafe { CreateEventW(None, false, false, PCWSTR::null()) };
         handle.map(Self).map_err(failure)
+    }
+
+    /// A timer that is precise enough for a part of a round. Older versions of Windows have none.
+    fn timer() -> Option<Self> {
+        let flags = CREATE_WAITABLE_TIMER_HIGH_RESOLUTION;
+        let access = TIMER_ALL_ACCESS.0;
+        // SAFETY: a plain call without attributes or name.
+        let handle = unsafe { CreateWaitableTimerExW(None, PCWSTR::null(), flags, access) };
+        handle.map(Self).ok()
+    }
+
+    /// Starts a timer. If that fails, it was no timer or something is very wrong. Returns whether it
+    /// runs.
+    fn start(&self, pause: Duration) -> bool {
+        let pause = pause.saturating_sub(TIMER_LATE).as_nanos() / 100;
+        // Below 0 means from now on. 0 would be a date.
+        let due = -(pause.max(1) as i64);
+        // SAFETY: a plain call with a pointer to a local.
+        unsafe { SetWaitableTimer(self.0, &due, 0, None, None, false) }.is_ok()
+    }
+}
+
+/// What ended the wait of the audio thread.
+#[derive(Debug, PartialEq)]
+enum Woken {
+    Call(Call),
+    Timer,
+}
+
+/// Waits for the device, for the playout thread and for the timer, as far as there are any.
+fn wait(device: &Event, filled: Option<&Event>, timer: Option<&Event>) -> Result<Woken, Failure> {
+    let mut events = [device.0; 3];
+    let mut count = 1;
+    for more in [filled, timer].into_iter().flatten() {
+        events[count] = more.0;
+        count += 1;
+    }
+    // SAFETY: the events live as long as this call. If several are set, the first one counts.
+    let result = unsafe { WaitForMultipleObjects(&events[..count], false, QUIET_MS) };
+    match result.0.wrapping_sub(WAIT_OBJECT_0.0) {
+        0 => Ok(Woken::Call(Call::Round)),
+        1 => Ok(Woken::Call(Call::Filled)),
+        2 => Ok(Woken::Timer),
+        _ if result == WAIT_TIMEOUT => Err(Failure::Stalled),
+        _ => Err(failure(Error::from_thread())),
     }
 }
 
@@ -92,7 +146,7 @@ pub(super) fn open<T: End>(
     let request = request.clone();
     let audio = move |life: &Life| {
         let boost = Boost::new();
-        let client = Client::open(&request, T::DIRECTION, event, boost.is_some())?;
+        let client = Client::open(&request, T::DIRECTION, event, boost.is_some(), clock)?;
         if life.must_stop() {
             return Ok(());
         }
@@ -145,7 +199,7 @@ fn activate(
 }
 
 /// The period that Windows uses at this moment, in frames.
-fn current_period(client: &IAudioClient3) -> Result<u32, Failure> {
+pub(super) fn current_period(client: &IAudioClient3) -> Result<u32, Failure> {
     let (mut format, mut period) = (std::ptr::null_mut(), 0);
     // SAFETY: a plain call with pointers to locals. The format is ours to free.
     unsafe {
@@ -206,14 +260,14 @@ impl Format {
 
 /// A client that knows its device but is not initialised. After an error in one of the `start`
 /// functions WASAPI wants a new one.
-struct Fresh {
-    client: IAudioClient,
+pub(super) struct Fresh {
+    pub(super) client: IAudioClient,
     format: Format,
-    info: StreamInfo,
+    pub(super) info: StreamInfo,
 }
 
 impl Fresh {
-    fn new(
+    pub(super) fn new(
         device: &IMMDevice,
         request: &OpenRequest,
         direction: Direction,
@@ -249,11 +303,10 @@ impl Fresh {
         })
     }
 
-    /// Initialises the client with a period below the default, if the device has one and `request`
-    /// wants it. Returns whether it did.
-    fn start_short(&mut self, request: &OpenRequest) -> Result<bool, Failure> {
+    /// The period below the default that the device has and `request` wants, if there is one.
+    pub(super) fn short(&mut self, request: &OpenRequest) -> Result<Option<Short>, Failure> {
         let Ok(client) = self.client.cast::<IAudioClient3>() else {
-            return Ok(false);
+            return Ok(None);
         };
         let (mut default, mut step, mut shortest, mut longest) = (0, 0, 0, 0);
         // SAFETY: a plain call with the format of this device and pointers to locals.
@@ -275,11 +328,18 @@ impl Fresh {
         };
         let period = periods.choose(request);
         if period >= default {
-            return Ok(false);
+            return Ok(None);
         }
-        self.start_with(&client, period)?;
         self.info.default_period = default;
-        Ok(true)
+        Ok(Some(Short { client, period }))
+    }
+
+    /// Initialises the client with that period. Returns whether there was one.
+    pub(super) fn start_short(&mut self, short: &Option<Short>) -> Result<bool, Failure> {
+        match short {
+            Some(short) => self.start_with(&short.client, short.period).map(|()| true),
+            None => Ok(false),
+        }
     }
 
     /// Initialises the client with the period that another program has fixed for this device.
@@ -323,6 +383,12 @@ impl Fresh {
     }
 }
 
+/// The same client as in [`Fresh`], by the interface that can ask for a period.
+pub(super) struct Short {
+    client: IAudioClient3,
+    period: u32,
+}
+
 /// A client that is initialised but silent. Dropping it stops the sound.
 pub(super) struct Client {
     client: IAudioClient,
@@ -336,6 +402,7 @@ impl Client {
         direction: Direction,
         event: Arc<Event>,
         realtime: bool,
+        clock: Clock,
     ) -> Result<Self, Failure> {
         // Always by its own id, also when it is the default. Windows turns down other programs when
         // a stream is opened on "the device for calls", which official Mumble avoids this way too.
@@ -344,7 +411,21 @@ impl Client {
             keep_level(&device);
         }
         let mut fresh = Fresh::new(&device, request, direction)?;
-        let mut started = fresh.start_short(request);
+        let short = fresh.short(request);
+        // Until the real client is initialised. Then that one keeps the period. If that hangs, the
+        // silent stream ends by itself.
+        let _silence = match &short {
+            Ok(Some(Short { client, period })) if direction == Direction::Playback => shorten(
+                &Prepared {
+                    request,
+                    client,
+                    clock,
+                },
+                *period,
+            ),
+            _ => None,
+        };
+        let mut started = short.and_then(|short| fresh.start_short(&short));
         if started == Err(Failure::Other(AUDCLNT_E_ENGINE_PERIODICITY_LOCKED.0)) {
             fresh = Fresh::new(&device, request, direction)?;
             started = fresh.start_current();
@@ -374,18 +455,18 @@ impl Client {
         })
     }
 
-    /// Waits for the device. Returns false when the stream has to end.
-    fn wait(&self, life: &Life) -> Result<bool, Failure> {
-        // SAFETY: the event lives as long as `self`.
-        let result = unsafe { WaitForSingleObject(self.event.0, QUIET_MS) };
+    /// Like the function [`wait`], but returns nothing when the stream has to end.
+    fn wait(
+        &self,
+        life: &Life,
+        filled: Option<&Event>,
+        timer: Option<&Event>,
+    ) -> Result<Option<Woken>, Failure> {
+        let woken = wait(&self.event, filled, timer);
         if life.must_stop() {
-            return Ok(false);
+            return Ok(None);
         }
-        match result {
-            WAIT_OBJECT_0 => Ok(true),
-            WAIT_TIMEOUT => Err(Failure::Stalled),
-            _ => Err(failure(Error::from_thread())),
-        }
+        woken.map(Some)
     }
 }
 
@@ -461,7 +542,7 @@ fn keep_level(device: &IMMDevice) {
 
 /// Asks Windows not to turn others down because of this stream. Only newer versions know this, so the
 /// category says the same.
-fn keep_others(client: &IAudioClient) {
+pub(super) fn keep_others(client: &IAudioClient) {
     // SAFETY: plain calls on an initialised client.
     let _ = unsafe {
         client
@@ -490,7 +571,7 @@ impl End for CaptureIn {
 
         // Where the next packet should begin, once there was one.
         let mut expected: Option<u64> = None;
-        while client.wait(life)? {
+        while client.wait(life, None, None)?.is_some() {
             // SAFETY: a plain call.
             while unsafe { device.GetNextPacketSize() }.map_err(failure)? > 0 {
                 let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
@@ -555,6 +636,14 @@ impl End for PlaybackOut {
         let info = &client.info;
         let frame_bytes = info.layout.frame_bytes();
         let silence = (self.before_start() as u32).min(info.buffer);
+        let filled = Arc::new(Event::new()?);
+        let theirs = filled.clone();
+        // SAFETY: the event lives as long as this closure.
+        self.when_filled(move || drop(unsafe { SetEvent(theirs.0) }));
+        let timer = Event::timer();
+        if timer.is_some() {
+            self.allow_hold();
+        }
         // SAFETY: plain calls on an initialised client. The silence is no longer than the buffer,
         // which is empty, and the flag says that its content does not matter.
         let (device, place, frequency) = unsafe {
@@ -574,7 +663,11 @@ impl End for PlaybackOut {
         unsafe { client.client.Start() }.map_err(failure)?;
         life.has_started();
 
-        while client.wait(life)? {
+        while let Some(woken) = client.wait(life, Some(&filled), timer.as_ref())? {
+            let Woken::Call(call) = woken else {
+                self.release(clock.now());
+                continue;
+            };
             // SAFETY: plain calls with pointers to locals.
             let (queued, playing) = unsafe {
                 let queued = client.client.GetCurrentPadding().map_err(failure)?;
@@ -590,18 +683,24 @@ impl End for PlaybackOut {
             };
             let now = clock.now();
             let room = info.buffer.saturating_sub(queued) as usize;
-            let count = self.plan(queued as usize, playing, now).min(room);
+            let count = self.plan(call, queued as usize, playing, now).min(room);
             if count == 0 {
                 self.write(&mut [], queued as usize, playing, now);
-                continue;
+            } else {
+                // SAFETY: no more than what is free. WASAPI promises that many frames of the format
+                // that the client was opened with, until `ReleaseBuffer`, and nobody else has them.
+                unsafe {
+                    let data = device.GetBuffer(count as u32).map_err(failure)?;
+                    let bytes = slice::from_raw_parts_mut(data, count * frame_bytes);
+                    self.write(bytes, queued as usize, playing, now);
+                    device.ReleaseBuffer(count as u32, 0).map_err(failure)?;
+                }
             }
-            // SAFETY: no more than what is free. WASAPI promises that many frames of the format
-            // that the client was opened with, until `ReleaseBuffer`, and nobody else has them.
-            unsafe {
-                let data = device.GetBuffer(count as u32).map_err(failure)?;
-                let bytes = slice::from_raw_parts_mut(data, count * frame_bytes);
-                self.write(bytes, queued as usize, playing, now);
-                device.ReleaseBuffer(count as u32, 0).map_err(failure)?;
+            self.done(clock.now());
+            if let (Call::Round, Some(pause)) = (call, self.hold())
+                && !timer.as_ref().is_some_and(|timer| timer.start(pause))
+            {
+                self.release(now);
             }
         }
         Ok(())
@@ -610,6 +709,9 @@ impl End for PlaybackOut {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+    use std::time::Instant;
+
     use super::*;
     use crate::backend::{DeviceId, Period};
 
@@ -621,6 +723,45 @@ mod tests {
             processing,
             duck_others,
         }
+    }
+
+    fn set(event: &Event) {
+        // SAFETY: a plain call with a handle that lives.
+        unsafe { SetEvent(event.0) }.unwrap();
+    }
+
+    #[test]
+    fn the_device_goes_before_the_playout_thread_and_the_timer() {
+        let (device, filled) = (Event::new().unwrap(), Event::new().unwrap());
+        let timer = Event::timer().expect("this Windows is new enough");
+        assert!(timer.start(Duration::from_millis(1)));
+        thread::sleep(Duration::from_millis(50));
+        set(&filled);
+        set(&device);
+        let next = || wait(&device, Some(&filled), Some(&timer));
+        assert_eq!(next().unwrap(), Woken::Call(Call::Round));
+        assert_eq!(next().unwrap(), Woken::Call(Call::Filled));
+        assert_eq!(next().unwrap(), Woken::Timer);
+        // Each of them only once.
+        assert!(matches!(next(), Err(Failure::Stalled)));
+    }
+
+    #[test]
+    fn the_timer_never_ends_much_too_early() {
+        let device = Event::new().unwrap();
+        let (filled, timer) = (Event::new().unwrap(), Event::timer().unwrap());
+        for pause in [1, 2, 5].map(Duration::from_millis) {
+            for _ in 0..20 {
+                let begin = Instant::now();
+                assert!(timer.start(pause));
+                let woken = wait(&device, Some(&filled), Some(&timer)).unwrap();
+                assert_eq!(woken, Woken::Timer);
+                // How late it can be depends on what else the computer does.
+                assert!(begin.elapsed() + TIMER_LATE + Duration::from_micros(100) >= pause);
+            }
+        }
+        // An event is no timer.
+        assert!(!filled.start(Duration::from_millis(1)));
     }
 
     #[test]

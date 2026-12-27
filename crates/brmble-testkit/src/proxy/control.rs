@@ -185,6 +185,8 @@ struct TraceReport {
 struct ClientReport {
     id: u32,
     address: String,
+    /// Where the server saw this client, oldest first. `null` if there is no route to the server.
+    sources: Vec<Option<String>>,
     up: CounterReport,
     down: CounterReport,
 }
@@ -225,6 +227,11 @@ pub(super) fn stats(shared: &Shared) -> Stats {
             .map(|client| ClientReport {
                 id: client.id,
                 address: client.address.to_string(),
+                sources: client
+                    .sources()
+                    .into_iter()
+                    .map(|address| Some(address?.to_string()))
+                    .collect(),
                 up: client.up.report(),
                 down: client.down.report(),
             })

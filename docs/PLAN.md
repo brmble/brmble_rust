@@ -35,6 +35,8 @@ Everything below is a proposal, including the choice of crates and the exact set
 | 4 | Is Brmble strictly non-commercial? | Avoid non-commercial models and datasets, so the answer does not matter | Nothing, if followed |
 | 5 | Noise suppression and automatic gain on by default? | Off until milestone 6 has measured them | Milestone 6 |
 | 6 | Mobile UI: Rust everywhere, or native per platform? | Decide when mobile starts | Milestone 10 |
+| 7 | How long to go on sending after the last speech, with voice activation? | 300 ms; Mumble has 200 ms. It cut 0.5% of the ends of words instead of 3.0%, and costs 100 ms more noise per utterance ([measured](../crates/brmble-engine/README.md#voice-activation)) | Nothing, it is the default now |
+| 8 | Push-to-talk: send a bit more than while the key is down? | Yes: 20 ms before it, and after it until the end of the word if somebody still speaks, at most 200 ms. Mumble sends nothing more by default. Without it, who lets go early loses the end of the word; with it, the last 200 ms after the key can be heard | Nothing, it is the default now |
 
 ## What we know
 
