@@ -467,8 +467,8 @@ fn a_loudspeaker_that_takes_time_to_open_costs_nothing() {
 /// In the middle of what anna says, ben's loudspeaker is gone for a while, his computer sleeps, or the
 /// thread that plays is held up. A second later everything is as before.
 ///
-/// Being held up for less than 100 ms is not here: nothing is left out then, and that time stays as delay
-/// for about 3 s.
+/// Being held up for so short that the loudspeaker misses less than 100 ms is not here: nothing is left out
+/// then, and that time stays as delay for about 3 s. It got sound for up to 10 ms before that.
 #[test]
 fn a_loudspeaker_that_was_away_costs_nothing_afterwards() {
     for (ben, away) in [
@@ -478,7 +478,9 @@ fn a_loudspeaker_that_was_away_costs_nothing_afterwards() {
         (Ben::Sleeps, 300),
         (Ben::Sleeps, 5000),
         (Ben::Sleeps, 60_000),
-        (Ben::IsHeldUp, 120),
+        (Ben::IsHeldUp, 110),
+        (Ben::IsHeldUp, 115),
+        (Ben::IsHeldUp, 119),
         (Ben::IsHeldUp, 600),
     ] {
         let mut waits = [0.0; 3];
