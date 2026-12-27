@@ -681,8 +681,7 @@ fn the_talk_button_always_goes_up(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_talk_button_works_with_the_keyboard(cx: &mut TestAppContext) {
     let mut bench = Bench::new(Scene::Key, cx);
-    bench.cx.simulate_keystrokes("tab tab tab");
-    assert_eq!(bench.focus(), "voice-talk");
+    bench.go_to("voice-talk");
     // Windows repeats a key that is held.
     bench.cx.simulate_keystrokes("space space space");
     assert_eq!(bench.intents(), [Intent::Press]);
@@ -702,7 +701,7 @@ fn the_arrow_keys_walk_through_the_channels(cx: &mut TestAppContext) {
         assert_eq!(marked.next().map(|(id, _)| id), None, "two marked lines");
         id
     };
-    bench.cx.simulate_keystrokes("tab tab");
+    bench.go_to("channels");
     assert_eq!(at(&mut bench), "channel-2", "it starts at our own channel");
     bench.cx.simulate_keystrokes("enter");
     assert_eq!(bench.intents(), [], "we are there already");

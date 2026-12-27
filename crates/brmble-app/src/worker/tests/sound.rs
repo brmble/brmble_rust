@@ -295,6 +295,60 @@ fn a_bluetooth_headset_opens_only_after_a_yes() {
     program.close();
 }
 
+/// Whoever chooses a headset goes on speaking until the answer.
+#[test]
+fn a_headset_that_the_user_chooses_asks_before_the_switch() {
+    let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+    let desk = Desk::new();
+    let spec = Spec {
+        connection: Connection::Bluetooth,
+        ..Spec::default()
+    };
+    let headset = desk.fake.add(Direction::Capture, "Headset", spec);
+    desk.fake.set_room(&headset, quiet);
+    let mut program = Program::on(&desk, &data);
+    program.enter(&server);
+    let listed = |model: &Model| model.settings.microphones.len() == 3;
+    program.wait("the list", listed);
+    let ask = |program: &mut Program| {
+        program.send(Intent::Microphone(headset.0.clone()));
+        program.wait("question", |model| has(model, "bluetooth"))
+    };
+    let ours = |model: &Model| {
+        assert_eq!(model.voice_state(true), Some(VoiceState::Ready));
+        assert_eq!(model.microphone.as_deref(), Some("Desk microphone"));
+        assert!(model.settings.microphones[0].chosen, "not chosen yet");
+    };
+    ours(&ask(&mut program));
+    thread::sleep(Duration::from_millis(300));
+    ours(&program.model());
+
+    // Another choice is a no.
+    program.send(Intent::Microphone(String::new()));
+    ours(&program.wait("no question", |model| !has(model, "bluetooth")));
+    assert_eq!(desk.fake.opened(&desk.microphone), 1, "without a gap");
+
+    // It is about this call, and nothing is remembered without an answer.
+    ask(&mut program);
+    program.send(Intent::Leave);
+    let model = program.wait_for(Stage::Connect);
+    assert!(!has(&model, "bluetooth"));
+    let model = program.enter(&server);
+    ours(&model);
+    assert!(!has(&model, "bluetooth"));
+    assert_eq!(desk.fake.opened(&headset), 0);
+
+    ask(&mut program);
+    program.send(Intent::UseHeadset(headset.0.clone()));
+    let model = program.wait("the headset", |model| {
+        model.microphone.as_deref() == Some("Headset")
+    });
+    let mut listed = model.settings.microphones.iter();
+    assert!(listed.any(|device| device.id == headset.0 && device.chosen));
+    assert!(!has(&model, "bluetooth"));
+    program.close();
+}
+
 #[test]
 fn a_device_that_does_not_work_gives_a_message() {
     let (data, server) = (Folder::new(), FakeServer::start("").unwrap());

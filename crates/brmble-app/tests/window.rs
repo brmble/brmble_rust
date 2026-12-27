@@ -300,9 +300,10 @@ fn the_real_worker_connects_and_leaves_with_the_window() {
     let headset = "settings-microphone-fake:Headset of Rook";
     app.wait_for(desk, "Desk microphone, in use");
     app.ask(&["click", headset]);
-    app.wait_for("voice-state", "No microphone");
     app.wait_for("notice-bluetooth-act", "Use it");
     app.wait_for(headset, "Headset of Rook");
+    app.wait_for(desk, "Desk microphone, in use");
+    app.wait_for("voice-state", "Speak to send");
     app.ask(&["click", "notice-bluetooth-act"]);
     app.wait_for(headset, "Headset of Rook, in use");
     app.wait_for("voice-state", "Speak to send");

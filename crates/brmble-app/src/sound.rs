@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use brmble_client::UserHash;
 use brmble_client::call::{
-    Backend, DeviceId, DeviceInfo, Direction, Failure, Level, Role, Selection, Status,
+    Backend, Connection, DeviceId, DeviceInfo, Direction, Failure, Level, Role, Selection, Status,
 };
 use serde::{Deserialize, Serialize};
 
@@ -80,6 +80,11 @@ impl Side {
         found
             .find(|info| info.id == *device)
             .map(|info| &info.name[..])
+    }
+
+    pub fn is_bluetooth(&self, id: &str) -> bool {
+        let mut found = self.found.iter();
+        found.any(|info| info.id.0 == id && info.connection == Connection::Bluetooth)
     }
 
     /// The list to choose from. `used` is the one that is open now.
@@ -265,6 +270,10 @@ impl Headsets {
         self.0.truncate(MOST_HEADSETS);
     }
 
+    pub fn contains(&self, id: &str) -> bool {
+        self.0.iter().any(|known| known == id)
+    }
+
     pub fn ids(&self) -> Vec<DeviceId> {
         self.0.iter().cloned().map(DeviceId).collect()
     }
@@ -272,8 +281,8 @@ impl Headsets {
 
 #[cfg(test)]
 mod tests {
+    use brmble_client::call::Next;
     use brmble_client::call::fake::{Fake, Spec};
-    use brmble_client::call::{Connection, Next};
 
     use super::*;
 

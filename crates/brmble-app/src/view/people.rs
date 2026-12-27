@@ -163,7 +163,8 @@ impl View {
     fn volume_button(&self, session: u32, name: &str, cx: &mut Context<Self>) -> Part {
         let open = self.adjusted == Some(session);
         let name = format!("Volume of {name}");
-        self.person_button(format!("person-{session}-sound"), name, "Volume", cx)
+        let id = format!("person-{session}-sound");
+        self.person_button(id, name, "Volume", false, cx)
             .about(self.who(session))
             .aria_expanded(open)
             .when(open, |button| button.bg(rgb(COBALT_SOFT)))
@@ -190,19 +191,14 @@ impl View {
             "unknown".into()
         };
         let id = |what: &str| format!("person-{session}-{what}");
+        let label = format!("Mute {name} for me");
         let mute = self
-            .person_button(id("mute"), format!("Mute {name} for me"), "Mute for me", cx)
+            .person_button(id("mute"), label, "Mute for me", muted, cx)
             .about(self.who(session))
             .aria_toggled(match (self.known, muted) {
                 (false, _) => Toggled::Mixed,
                 (true, true) => Toggled::True,
                 (true, false) => Toggled::False,
-            })
-            .when(muted, |button| {
-                button
-                    .bg(rgb(RED_LIGHT))
-                    .border_color(rgb(RED_LIGHT))
-                    .hover(|style| style.bg(rgb(RED_SOFT)))
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.set_level(session, cx, |level| Level {
@@ -211,7 +207,7 @@ impl View {
                 });
             }));
         let step = |what, name, text, change: fn(u32) -> u32, cx: &mut Context<Self>| {
-            self.person_button(id(what), name, text, cx)
+            self.person_button(id(what), name, text, false, cx)
                 .about(self.who(session))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_level(session, cx, |level| {
@@ -272,11 +268,20 @@ impl View {
     }
 
     /// `name` is for screen readers and says who it is about, `text` is on the button.
-    fn person_button(&self, id: String, name: String, text: &'static str, cx: &App) -> Part {
-        let button = button(id, name, FOCUS, BACKGROUND, HOVER)
+    fn person_button(
+        &self,
+        id: String,
+        name: String,
+        text: &'static str,
+        red: bool,
+        cx: &App,
+    ) -> Part {
+        let hover = if red { RED_SOFT } else { HOVER };
+        let button = button(id, name, FOCUS, BACKGROUND, hover)
             .h(px(32.))
-            .border_color(rgb(LINE))
+            .border_color(rgb(if red { RED_LIGHT } else { LINE }))
             .text_color(rgb(INK))
+            .when(red, |button| button.bg(rgb(RED_LIGHT)))
             .child(text);
         self.people_scroll.stop(button, cx)
     }

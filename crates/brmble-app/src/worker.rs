@@ -37,13 +37,14 @@ use crate::words::{self, Offline};
 const BUSY: Duration = Duration::from_millis(20);
 /// And otherwise. It is still a sign of life in time.
 const IDLE: Duration = Duration::from_millis(250);
-/// Reading events ends after this, so that a login with thousands of people delays no intent. The same
-/// for telling the engine how loud they are.
+/// Reading events ends after this, so that a login with thousands of people delays no intent.
 const READING: Duration = Duration::from_millis(5);
 /// Nothing listens to the keyboard for us yet, so the window may not promise it.
 const HEARS_KEYS: bool = false;
 /// How often the level of the microphone changes on the screen.
 const LEVEL: Duration = Duration::from_millis(100);
+/// How long the engine gets for a volume before it is asked again.
+const AGAIN: Duration = Duration::from_millis(100);
 /// How often the list of devices is read while somebody looks at it.
 const LIST: Duration = Duration::from_secs(2);
 /// Every connection starts in the tunnel, so only a longer time is worth a message.
@@ -120,6 +121,8 @@ struct Sound {
     watched: bool,
     /// When the level on the screen changed last.
     level: Option<Instant>,
+    /// A headset that the user chose during a call. The microphone in use goes on until the answer.
+    asked: Option<KeptDevice>,
 }
 
 /// A call and what we know about its connection.
@@ -146,8 +149,9 @@ struct Line {
     channels: BTreeMap<u32, Channel>,
     /// How loud we want somebody, by session. Only for this connection and until that person leaves.
     levels: BTreeMap<u32, Level>,
-    /// Those that the engine does not know yet.
+    /// Those that the engine does not have yet, and when it was asked for them.
     untold: BTreeSet<u32>,
+    told: Option<Instant>,
 }
 
 impl Line {
@@ -163,12 +167,14 @@ impl Line {
             channels: BTreeMap::new(),
             levels: BTreeMap::new(),
             untold: BTreeSet::new(),
+            told: None,
         }
     }
 
     fn want(&mut self, session: u32, level: Level) {
         if self.levels.insert(session, level) != Some(level) {
             self.untold.insert(session);
+            self.told = None;
         }
     }
 
@@ -215,6 +221,7 @@ impl State {
                 devices: Devices::default(),
                 watched: false,
                 level: None,
+                asked: None,
             },
         }
     }
@@ -295,25 +302,24 @@ impl State {
         }
     }
 
-    /// Tells the engine how loud people have to be. Each one can take a moment, so many of them take
-    /// several rounds.
+    /// Tells the engine how loud people have to be, until it says the same. An order can get lost.
     fn tell_levels(&mut self, now: Instant) {
         let online = self.model.stage == Stage::Online;
         let Some(call) = self.call.as_mut().filter(|_| online) else {
             return;
         };
         let line = &mut call.line;
-        while let Some(session) = line.untold.first().copied() {
-            let level = line.levels.get(&session).copied().unwrap_or_default();
-            if !call.voice.set_level(session, level) {
-                // Whoever left just now disappears with the next event. Otherwise try again.
-                return;
-            }
-            line.untold.remove(&session);
-            if now.elapsed() > READING {
-                return;
-            }
+        let wanted = |session: &u32| line.levels.get(session).copied().unwrap_or_default();
+        line.untold
+            .retain(|session| call.voice.level(*session) != wanted(session));
+        let old = |since: Instant| now.saturating_duration_since(since) >= AGAIN;
+        if line.untold.is_empty() || !line.told.is_none_or(old) {
+            return;
         }
+        for session in &line.untold {
+            call.voice.set_level(*session, wanted(session));
+        }
+        line.told = Some(now);
     }
 
     fn list_devices(&mut self, now: Instant) {
@@ -386,6 +392,15 @@ impl State {
             let stopped = call.microphone.look(input.as_ref(), now);
             // The question says why, and it has the answer next to it.
             let stopped = stopped.filter(|_| question.is_none());
+            let question = question.map(|device| KeptDevice {
+                id: device.id.0,
+                name: device.name,
+            });
+            // Nobody has to answer about a headset that was switched off.
+            let here = |id: &str| sound.devices.microphones.name(&DeviceId(id.into()));
+            sound.asked = sound.asked.take().filter(|asked| here(&asked.id).is_some());
+            // What the user chose just now goes first.
+            let question = sound.asked.clone().or(question);
             let trouble = |why, chosen: &Option<KeptDevice>| sound::trouble(why, chosen.as_ref());
             let dead = microphone.is_some() && meter.microphone == Microphone::Dead;
             let unheard = call.loudspeaker.look(output.as_ref(), now);
@@ -400,10 +415,7 @@ impl State {
                 ),
                 (
                     "bluetooth",
-                    question.map(|device| Notice::Bluetooth {
-                        id: device.id.0,
-                        name: device.name,
-                    }),
+                    question.map(|KeptDevice { id, name }| Notice::Bluetooth { id, name }),
                 ),
                 (
                     "loudspeaker",
@@ -582,6 +594,7 @@ impl State {
     /// Nothing leaves after this. The rest happens on another thread, because it waits for the threads
     /// of the call.
     fn hang_up(&mut self) {
+        self.sound.asked = None;
         let Some(call) = self.call.take() else {
             return;
         };
@@ -791,12 +804,17 @@ impl State {
             }
             Intent::Microphone(id) => {
                 let side = &self.sound.devices.microphones;
-                let chosen = chosen(id, side, self.kept.microphone.take());
-                if let Some(call) = &self.call {
-                    call.voice.set_microphone(sound::selection(chosen.as_ref()));
+                let chosen = chosen(id, side, self.kept.microphone.clone());
+                let is_headset = |device: &KeptDevice| {
+                    side.is_bluetooth(&device.id) && !self.kept.headsets.contains(&device.id)
+                };
+                // The other microphone would stop at once, so nobody would hear the user until the
+                // answer. The call asks too, for whatever this does not know.
+                if self.call.is_some() && chosen.as_ref().is_some_and(is_headset) {
+                    self.sound.asked = chosen;
+                } else {
+                    self.use_microphone(chosen);
                 }
-                self.kept.microphone = chosen;
-                self.keep();
             }
             Intent::Loudspeaker(id) => {
                 let side = &self.sound.devices.loudspeakers;
@@ -812,8 +830,14 @@ impl State {
                 if let Some(call) = &self.call {
                     call.voice.allow_bluetooth(DeviceId(id.clone()));
                 }
-                self.kept.headsets.agree(id);
-                self.keep();
+                self.kept.headsets.agree(id.clone());
+                match self.sound.asked.take() {
+                    Some(asked) if asked.id == id => self.use_microphone(Some(asked)),
+                    asked => {
+                        self.sound.asked = asked;
+                        self.keep();
+                    }
+                }
             }
             Intent::Level {
                 session,
@@ -827,6 +851,15 @@ impl State {
             }
             Intent::Close(seen) => self.model.other_notices.retain(|notice| *notice != seen),
         }
+    }
+
+    fn use_microphone(&mut self, chosen: Option<KeptDevice>) {
+        self.sound.asked = None;
+        if let Some(call) = &self.call {
+            call.voice.set_microphone(sound::selection(chosen.as_ref()));
+        }
+        self.kept.microphone = chosen;
+        self.keep();
     }
 
     /// Only for the person that the user saw: the server can have given the session to somebody else.

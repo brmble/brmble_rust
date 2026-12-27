@@ -1318,8 +1318,7 @@ fn a_refusal_is_told_once_and_with_the_reason() {
     let text = channel_notice(&told.model);
     assert_eq!(text, Some("You may not enter Raid Planning"));
     told.tell(failed(JoinError::NoAnswer));
-    let count = told.model.other_notices.len();
-    assert_eq!(count, 2, "one about channels, one about the sound");
+    assert_eq!(told.model.other_notices.len(), 1);
 }
 
 #[test]

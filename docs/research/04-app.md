@@ -64,7 +64,7 @@ Our own row in the channel list shows what the **server** says, because that is 
 ### The devices
 
 - **The microphone opens at each attempt to connect**, before the server answers, so that the first word is not lost. The page says so with the name of the microphone. On a page with a question about the certificate it is closed again.
-- **A Bluetooth headset asks first.** `Call` refuses its microphone until the user agrees, whatever made it the device, and goes on with the one in use meanwhile. The answer is remembered per headset. A device with an unknown connection opens, and the voice bar and the settings show its name.
+- **A Bluetooth headset asks first.** `Call` refuses its microphone until the user agrees, whatever made it the device. The microphone in use goes on until the answer: `Call` does that if the default moved, and the worker asks before the switch if the user chose the headset. The answer is remembered per headset. A device with an unknown connection opens, and the voice bar and the settings show its name.
 - The list is read again every 2 s while somebody looks at it, and when a device of the call changes.
 - A gap of less than 0.5 s gives no message, only the state in the voice bar.
 
@@ -150,11 +150,11 @@ Names and reasons come from the network. The model removes control characters an
 | Raw Input may not see keys while a program with administrator rights is in front [inferred] | Test it in step 4 and say it in the settings. Voice activation always works |
 | The default microphone becomes a Bluetooth headset during a call and opens without a question | `Call` stops it, see "The devices" |
 
-Questions for the owner (1, 3, 4 and 5 are open):
+Decisions. The owner agreed to 1, 3, 4 and 5 on 27 December 2026.
 
-1. **`deny.toml`:** may it accept git for `maui1911/gpui-driver` only, and check only Windows, Linux and Android? *Advice: yes to both.* The list of licences stays as it is, and the driver is fixed to one commit.
+1. **`deny.toml`** accepts git for `maui1911/gpui-driver` only, and checks only Windows, Linux and Android. The list of licences stays as it is, and the driver is fixed to one commit.
 2. **What is in the large column until there is chat?** *Decided for now, can be changed: the people in your channel, and no buttons that do nothing.* "Leave" then means: disconnect from the server.
-3. **The old account:** take it over at the first start? *Advice: ask once, copy it, and leave the old files alone.* As long as both programs use one account, the server throws out the one that was there first.
-4. **System-wide talk key:** the program then sees every key, compares it with the chosen one and keeps nothing. *Advice: yes, with Raw Input, and with no key set by default.* The old client uses a mouse hook [read], which can slow down the mouse for all programs [inferred].
-5. **`gpui-driver`:** may we add "key up" and "hold" on the branch `gpui-0.3`? *Advice: yes, as a separate PR there.* The installed program stays as it is.
+3. **The old account:** ask once at the first start, copy it, and leave the old files alone. As long as both programs use one account, the server throws out the one that was there first.
+4. **System-wide talk key:** the program then sees every key, compares it with the chosen one and keeps nothing. With Raw Input, and with no key set by default. The old client uses a mouse hook [read], which can slow down the mouse for all programs [inferred].
+5. **`gpui-driver`** gets "key up" and "hold" on the branch `gpui-0.3`, as a separate PR there. The installed program stays as it is.
 6. **Data folder:** *Decided for now, can be changed: `%LocalAppData%\Brmble Voice`.* `%AppData%\Brmble` holds the data of the old client, and `%LocalAppData%\Brmble` is where its installer puts the program [inferred from its package name].
