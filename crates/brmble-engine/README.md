@@ -112,7 +112,7 @@ A packet is made in the call that brings its last sample. Nothing waits for a cl
 | | Starts | Ends |
 |---|---|---|
 | `Continuous` | At once | Only by `mute` |
-| `PushToTalk` | 20 ms before the key was pressed [proposal] | At the release. Who still speaks then has until the end of the word, at most 200 ms [proposal] |
+| `PushToTalk` | 20 ms before the key was pressed [proposal] | At the release. Who still speaks then has until the end of the word, at most 200 ms [proposal]. More than 100 ms of lost sound end that too, and so does the caller when it shows the user as silent |
 | `VoiceActivation` | At the first sound of the word, up to 100 ms before it was recognised | 300 ms after the last speech [proposal] |
 
 The values marked as a proposal are for the owner to decide, see questions 7 and 8 in [PLAN.md](../../docs/PLAN.md#open-questions-for-the-owner).

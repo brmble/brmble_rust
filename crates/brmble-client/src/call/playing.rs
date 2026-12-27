@@ -13,7 +13,7 @@ use brmble_engine::playout::{Arrived, Budget, Costs, Counters, Event, Playout, R
 
 use super::costs::measure;
 use super::orders;
-use super::report::Board;
+use super::report::{Board, LatePacket};
 use crate::voice::{Incoming, VoiceReceiver};
 use crate::{Clock, Time};
 
@@ -30,6 +30,8 @@ const AWAY: Duration = Duration::from_millis(100);
 /// The first rounds of a device come at other moments than all later ones. After this time that is over.
 const STARTING: Duration = Duration::from_millis(100);
 const FRAME: Duration = Duration::from_millis(10);
+/// A packet that came longer ago than this has nothing to do with one that is late now.
+const RECENT: Duration = Duration::from_secs(2);
 /// Packets whose arrival is remembered, for the statistics.
 const REMEMBERED: usize = 512;
 
@@ -91,7 +93,7 @@ impl Notice {
     }
 }
 
-/// Turns the clock of the audio devices into the one of the client.
+/// Turns the clock of the audio devices into the one of the client, and back.
 #[derive(Clone, Copy)]
 pub(super) struct Clocks {
     /// The client shows this much more, or less.
@@ -123,6 +125,10 @@ impl Clocks {
 
     fn client(&self, device: Time) -> Time {
         (device + self.ahead).saturating_sub(self.behind)
+    }
+
+    fn device(&self, client: Time) -> Time {
+        (client + self.behind).saturating_sub(self.ahead)
     }
 }
 
@@ -193,8 +199,18 @@ impl Rhythm {
     }
 }
 
-/// When packets came in. Old ones make place for new ones.
-struct Arrivals(Box<[Option<(u32, u64, Time)>; REMEMBERED]>);
+/// When a packet came in, and whether its sound was made.
+#[derive(Clone, Copy)]
+struct Came {
+    talker: u32,
+    sequence: u64,
+    arrival: Time,
+    made: bool,
+}
+
+/// When packets came in. Old ones make place for new ones. If those were lost, the old ones are still here,
+/// and somebody who starts to count again uses the same numbers.
+struct Arrivals(Box<[Option<Came>; REMEMBERED]>);
 
 impl Arrivals {
     fn place(talker: u32, sequence: u64) -> usize {
@@ -206,14 +222,34 @@ impl Arrivals {
     }
 
     fn put(&mut self, talker: u32, sequence: u64, arrival: Time) {
-        self.0[Self::place(talker, sequence)] = Some((talker, sequence, arrival));
+        self.0[Self::place(talker, sequence)] = Some(Came {
+            talker,
+            sequence,
+            arrival,
+            made: false,
+        });
     }
 
     /// Each only once.
     fn take(&mut self, talker: u32, sequence: u64) -> Option<Time> {
-        let place = &mut self.0[Self::place(talker, sequence)];
-        let (_, _, arrival) = place.take_if(|(t, s, _)| (*t, *s) == (talker, sequence))?;
-        Some(arrival)
+        let came = self.0[Self::place(talker, sequence)].as_mut()?;
+        if (came.talker, came.sequence, came.made) != (talker, sequence, false) {
+            return None;
+        }
+        came.made = true;
+        Some(came.arrival)
+    }
+
+    /// When a packet that came at `arrival` would have come in the rhythm of the second before it.
+    fn due(&self, talker: u32, sequence: u64, arrival: Time) -> Option<Time> {
+        let came = |back: u64| {
+            let before = sequence.checked_sub(back)?;
+            let came = self.0[Self::place(talker, before)]?;
+            let is_it = (came.talker, came.sequence) == (talker, before);
+            let is_recent = arrival.saturating_sub(came.arrival) < RECENT;
+            (is_it && is_recent).then(|| came.arrival + FRAME * back as u32)
+        };
+        (1..=100).filter_map(came).min()
     }
 }
 
@@ -353,9 +389,23 @@ impl Playing {
                         opus: packet.opus(),
                         arrival: packet.arrival,
                     });
-                    if arrived == Arrived::Stored && !packet.opus().is_empty() {
-                        self.arrivals
-                            .put(packet.speaker, packet.sequence, packet.arrival);
+                    let (speaker, sequence, arrival) =
+                        (packet.speaker, packet.sequence, packet.arrival);
+                    match arrived {
+                        Arrived::Stored if !packet.opus().is_empty() => {
+                            self.arrivals.put(speaker, sequence, arrival);
+                        }
+                        Arrived::Late => {
+                            let due = self.arrivals.due(speaker, sequence, arrival);
+                            self.board.put_late(LatePacket {
+                                speaker,
+                                sequence,
+                                due: due.map(|due| self.clocks.device(due)),
+                                arrival: self.clocks.device(arrival),
+                                taken: self.backend.now(),
+                            });
+                        }
+                        _ => {}
                     }
                 }
                 // More than a thousand users with a level of their own: the rest keeps the usual one.
@@ -575,7 +625,7 @@ mod tests {
                 opus: self.encoder.encode(&sound, &mut buffer).unwrap().to_vec(),
             };
             self.sequence += 1;
-            let now = self.fake.now();
+            let now = self.playing.clocks.client(self.fake.now());
             let packet = VoicePacket::new(&voice, self.connection, Route::Udp, now).unwrap();
             assert!(self.network.give(Incoming::Voice(packet)));
         }
@@ -647,6 +697,50 @@ mod tests {
         assert!((1.0..12.0).contains(&loudspeaker.p50), "{loudspeaker}");
         assert_eq!(anna.playing.board.played().from_packets, 50 * 480);
         assert_eq!(anna.playing.board.unheard.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn a_late_packet_is_not_compared_with_the_same_numbers_of_long_ago() {
+        let mut arrivals = Arrivals(Box::new([None; REMEMBERED]));
+        for number in 0..50 {
+            arrivals.put(BEN, number, ms(10 * number));
+        }
+        assert_eq!(arrivals.due(BEN, 50, ms(560)), Some(ms(500)));
+        // He connects again and starts from the beginning. One packet is lost.
+        assert_eq!(arrivals.due(BEN, 40, ms(10_460)), None);
+        for number in (0..40).filter(|number| *number != 30) {
+            arrivals.put(BEN, number, ms(10_000 + 10 * number));
+        }
+        assert_eq!(arrivals.due(BEN, 40, ms(10_460)), Some(ms(10_400)));
+    }
+
+    /// Two calls with clients that started at other moments have only the clock of the devices together.
+    #[test]
+    fn a_late_packet_is_told_on_the_clock_of_the_devices() {
+        for (ahead, behind) in [(0, 0), (300, 0), (0, 300)] {
+            let mut anna = ByHand::new();
+            anna.run(ms(1000), false);
+            (anna.playing.clocks.ahead, anna.playing.clocks.behind) = (ms(ahead), ms(behind));
+            anna.run(ms(500), true);
+            let (missing, due) = (anna.sequence, anna.fake.now());
+            anna.sequence += 1;
+            anna.run(ms(60), true);
+            let next = std::mem::replace(&mut anna.sequence, missing);
+            let arrival = anna.fake.now();
+            anna.say(false);
+            anna.sequence = next;
+            anna.run(ms(20), true);
+            let late = anna.playing.board.late_since(&mut 0);
+            let [packet] = late[..] else {
+                panic!("{late:?}");
+            };
+            assert_eq!((packet.speaker, packet.sequence), (BEN, missing));
+            assert_eq!((packet.due, packet.arrival), (Some(due), arrival));
+            assert!(
+                (arrival..arrival + ms(11)).contains(&packet.taken),
+                "{packet:?}"
+            );
+        }
     }
 
     /// A loudspeaker that comes back plays what is said then, and not what waited for it.
@@ -901,5 +995,8 @@ mod tests {
         assert_eq!(clocks(300, 0).client(ms(1000)), ms(1300));
         assert_eq!(clocks(0, 300).client(ms(1000)), ms(700));
         assert_eq!(clocks(0, 300).client(ms(100)), ms(0));
+        for clocks in [clocks(300, 0), clocks(0, 300)] {
+            assert_eq!(clocks.device(clocks.client(ms(1000))), ms(1000));
+        }
     }
 }
