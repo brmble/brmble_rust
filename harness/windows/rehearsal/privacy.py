@@ -8,10 +8,11 @@ because the containers have no UDP path that fits. No audio device of the PC is 
 |---|---|---|---|
 | `control` | absent | opened by force | the microphone: this proves that the test can see a leak |
 | `works` | works | opened by the harness | only the test signal |
+| `limited` | works, with a limit below the test signal | opened by the harness | no sample beyond the limit |
 | `no harness` | loaded, without shared memory | opened by force | nothing |
 | `absent` | absent | decided by the harness | the talker never logs in |
 
-Usage: `python rehearsal/privacy.py CLIENT_EXE PLUGIN_DLL OUTPUT_FOLDER`
+Usage: `python rehearsal/privacy.py CLIENT_EXE PLUGIN_DLL OUTPUT_FOLDER [CASE ...]`
 """
 
 import json
@@ -43,7 +44,7 @@ def container(name: str, script: str, client: Path, plugin: Path, output: Path) 
     return [*command, "m1win-rehearsal", "inside"]
 
 
-def outside(client: Path, plugin: Path, output: Path) -> int:
+def outside(client: Path, plugin: Path, output: Path, cases: list[str]) -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from m1win.server import PREFIX, Server
 
@@ -70,7 +71,7 @@ def outside(client: Path, plugin: Path, output: Path) -> int:
         messenger.start()
         name = f"{PREFIX}privacy"
         try:
-            command = container(name, "privacy.py", client, plugin, output)
+            command = container(name, "privacy.py", client, plugin, output) + cases
             return subprocess.run(command, timeout=800).returncode
         finally:
             subprocess.run(["docker", "rm", "-f", name], capture_output=True)
@@ -141,7 +142,7 @@ def inside() -> None:
             best = max(best, float(np.max(strength / (power * np.linalg.norm(piece) + 1e-9))))
         return round(best, 3)
 
-    def case(name: str, plugin: Path | None, shared: bool, forced: bool) -> dict:
+    def case(name: str, plugin: Path | None, shared: bool, forced: bool, loudest: float = 1.0) -> dict:
         server, profiles, facts = RealServer(), temporary_folder(), {"case": name}
         setup = InjectedSetup(route, Path("Z:/opt/client/mumble.exe"), plugin)
         before = server.joined()
@@ -169,7 +170,8 @@ def inside() -> None:
             line.play(room)
             environment = Path("Z:/opt/plugin/plugins/m1win_plugin.dll")
             try:
-                with plugin_environment(environment, memory.name if shared else ""), Sandbox(True) as sandbox:
+                inherited = plugin_environment(environment, memory.name if shared else "", loudest=loudest)
+                with inherited, Sandbox(True) as sandbox:
                     start_clients(setup, server, "tuned", sandbox, profiles, watch, started)
                     with (
                         streams.Recorder(sink, loopback=True) as out,
@@ -195,6 +197,7 @@ def inside() -> None:
         facts |= {
             "frames": len(handled),
             "output_dbfs": round(float(20 * np.log10(heard.std() + 1e-9)), 1),
+            "peak_dbfs": round(float(20 * np.log10(np.abs(heard).max() + 1e-9)), 1),
             "like_the_microphone": likeness(heard, room.astype(float)),
             "like_the_test_signal": likeness(heard, test_signal.astype(float) / 32768),
         }
@@ -213,9 +216,12 @@ def inside() -> None:
     for arguments in (
         ("control", None, False, True),
         ("works", plugin, True, False),
+        ("limited to -65 dBFS", plugin, True, False, 10 ** (-65 / 20)),
         ("no harness", plugin, False, True),
         ("absent", None, True, False),
     ):
+        if sys.argv[2:] and arguments[0].split()[0] not in sys.argv[2:]:
+            continue
         try:
             print(json.dumps(case(*arguments)), flush=True)
         except Exception as error:  # noqa: BLE001 - the other cases are still useful
@@ -226,4 +232,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "inside":
         inside()
     else:
-        sys.exit(outside(*(Path(argument).resolve() for argument in sys.argv[1:4])))
+        sys.exit(outside(*(Path(argument).resolve() for argument in sys.argv[1:4]), sys.argv[4:]))

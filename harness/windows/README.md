@@ -151,7 +151,8 @@ mixer was 146 ms off in our test and is useless as `injected_sink`; a USB conver
 The plugin and the harness share memory. No level, time or sound goes to disk.
 
 `rehearsal/privacy.py` tests this with the real client under Wine and a null microphone that hears loud, known noise.
-Result on 2026-12-26, as the highest correlation of what the listener played:
+Result on 2026-12-26, and the same again on 2026-12-27 with the plugin that also limits the loudspeaker, as the highest
+correlation of what the listener played:
 
 | Case | With the microphone | With the test signal |
 |---|---|---|
@@ -303,6 +304,8 @@ Two numbers matter, both relative to full scale, with the listeners at 1% of the
   bedroom has 20 to 30 dB. The signal itself would be 5 dB below what a person can hear at all (*inferred*).
 - 1% is the lowest volume at which Mumble plays anything. Step 1 shows whether the loopback still sees the signal. If
   not, the session ends: it never plays louder.
+- The real Mumble uses the limit (*measured* under Wine, listener at full volume): its highest sample was -58.1 dBFS, and
+  -64.7 dBFS with a limit of -65. The 0.3 dB is one step of the 16-bit null device there.
 
 ### The microphone closes, whatever hangs
 
