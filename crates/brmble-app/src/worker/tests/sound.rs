@@ -1,0 +1,870 @@
+//! The sound of the program: complete calls on both sides, all on imagined devices.
+
+use std::net::TcpListener;
+
+use brmble_client::call::{Call, Connection, Failure};
+use brmble_client::{Credentials, Identity};
+use brmble_testkit::path::{Person, Stage as Room};
+
+use super::*;
+use crate::notice::Trouble;
+
+/// Syllables of a voice that goes up and down. Four seconds that can be repeated.
+fn speech() -> Vec<f32> {
+    use std::f64::consts::TAU;
+    let sample = |index: u32| {
+        let time = f64::from(index) / 48_000.;
+        let phase = 130. * time - 8. * (TAU * 0.5 * time).cos();
+        let wave = |n: u32| (TAU * phase * f64::from(n)).sin() / f64::from(n);
+        let loud = (TAU * 2.5 * time).sin().max(0.).sqrt();
+        (0.12 * loud * (1..12).map(wave).sum::<f64>()) as f32 + quiet(time)
+    };
+    (0..4 * 48_000).map(sample).collect()
+}
+
+impl Desk {
+    fn say(&self, sound: Vec<f32>) {
+        let begin = self.fake.now().as_secs_f64();
+        self.fake.set_room(&self.microphone, move |time| {
+            let place = ((time - begin) * 48_000.).max(0.) as usize;
+            sound[place % sound.len()]
+        });
+    }
+
+    /// Whether the loudspeaker played something since the last time.
+    fn hears(&self) -> bool {
+        let heard = self.fake.take_heard(&self.loudspeaker);
+        let mut samples = heard.iter().flat_map(|played| &played.samples);
+        samples.any(|sample| sample.abs() > 1e-3)
+    }
+}
+
+impl Program {
+    fn on(desk: &Arc<Desk>, data: &Folder) -> Self {
+        Self::at(desk, data, None, false, Arc::new(Hidden))
+    }
+
+    fn wait_for_voice(&mut self, state: VoiceState) -> Arc<Model> {
+        let what = format!("{state:?}");
+        self.wait(&what, |model| {
+            model.voice_state(true) == Some(state.clone())
+        })
+    }
+
+    /// Goes to the server, and waits until the microphone works.
+    fn enter(&mut self, server: &FakeServer) -> Arc<Model> {
+        self.connect(&place(server.address()), "");
+        self.wait_for(Stage::Online);
+        self.wait_for_voice(VoiceState::Ready)
+    }
+}
+
+/// Somebody else with a complete call.
+struct Friend {
+    person: Person,
+    _room: Room,
+}
+
+impl Friend {
+    fn enter(server: &FakeServer, name: &str, identity: &Identity) -> Self {
+        let client = ClientConfig {
+            server: place(server.address()),
+            identity: identity.clone(),
+            credentials: Credentials {
+                username: name.into(),
+                password: None,
+                tokens: vec![],
+            },
+            certificate: None,
+            release: "Brmble test".into(),
+            voice: VoiceSettings {
+                self_mute: false,
+                self_deaf: false,
+                transmit_mode: TransmitMode::VoiceActivity,
+                channel: None,
+            },
+        };
+        let mut config = CallConfig::default();
+        config.capture.transmit = Transmit::Continuous;
+        let room = Room::new().unwrap();
+        let person = room.enter(client, config, Spec::default(), Spec::default());
+        Self {
+            person: person.unwrap(),
+            _room: room,
+        }
+    }
+
+    fn call(&self) -> &Call {
+        &self.person.call
+    }
+}
+
+/// Somebody who speaks all the time in a call with push to talk. The test puts a window before it, so
+/// this is only there where the window is.
+#[cfg(windows)]
+pub(crate) struct Speaker {
+    server: FakeServer,
+    relay: Relay,
+    _ben: Friend,
+    desk: Arc<Desk>,
+    worker: Worker,
+    _changes: Receiver<()>,
+    _data: Folder,
+}
+
+#[cfg(windows)]
+impl Speaker {
+    pub(crate) fn new() -> (Front, Self) {
+        let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+        let relay = Relay::start(server.address()).unwrap();
+        let ben = Friend::enter(&server, "Ben", &Identity::create().unwrap());
+        let desk = Desk::new();
+        let mut program = Program::on(&desk, &data);
+        program.connect(&place(relay.address()), "");
+        program.wait_for_voice(VoiceState::Ready);
+        program.send(Intent::PushToTalk(true));
+        program.wait_for_voice(VoiceState::HoldKey(None));
+        desk.say(speech());
+        let speaker = Self {
+            server,
+            relay,
+            _ben: ben,
+            desk,
+            worker: program.worker,
+            _changes: program._changes,
+            _data: data,
+        };
+        (program.front, speaker)
+    }
+
+    pub(crate) fn session(&self) -> u32 {
+        self.server.session_of("Rook").unwrap()
+    }
+
+    /// The voice of this connection that the server got, with the end of each utterance.
+    pub(crate) fn sent(&self) -> Vec<bool> {
+        voice(&self.server, self.session())
+    }
+
+    pub(crate) fn is_recording(&self) -> bool {
+        self.desk.fake.is_open(&self.desk.microphone)
+    }
+
+    /// The connection breaks, and then the server has another certificate.
+    pub(crate) fn change_certificate(&self) {
+        self.server.set_certificate(ServerCertificate::create());
+        self.relay.cut();
+    }
+
+    pub(crate) fn certificate(&self) -> Fingerprint {
+        self.server.certificate().fingerprint()
+    }
+
+    /// The voice of this connection after `start`, and how long after it each time.
+    pub(crate) fn sent_since(&self, start: Instant) -> Vec<(Duration, bool)> {
+        voice_since(&self.server, self.session(), start)
+    }
+
+    /// The window of this connection is gone since `closed`, and so the program ends.
+    pub(crate) fn finish(self, me: u32, closed: Instant) {
+        self.worker.finish();
+        assert!(!self.desk.fake.is_open(&self.desk.microphone));
+        wait_until("the end", || {
+            self.server.count(|seen| *seen == Seen::Left(me)) == 1
+        });
+        assert_ends_at_once(&self.server, me, closed);
+    }
+}
+
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < SOON, "not in time: {what}");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Voice of this user that the server got, with the end of each utterance.
+fn voice(server: &FakeServer, me: u32) -> Vec<bool> {
+    let seen = server.seen().into_iter();
+    seen.filter_map(|(_, seen)| match seen {
+        Seen::Voice { speaker, last, .. } if speaker == me => Some(last),
+        _ => None,
+    })
+    .collect()
+}
+
+/// The voice that the server got after `start`, and how long after it each time.
+fn voice_since(server: &FakeServer, me: u32, start: Instant) -> Vec<(Duration, bool)> {
+    let seen = server.seen().into_iter();
+    seen.filter_map(|(at, seen)| match seen {
+        Seen::Voice { speaker, last, .. } if speaker == me && at > start => {
+            Some((at - start, last))
+        }
+        _ => None,
+    })
+    .collect()
+}
+
+/// The user goes on speaking after `closed`, and almost nothing of it leaves.
+fn assert_ends_at_once(server: &FakeServer, me: u32, closed: Instant) {
+    let late = voice_since(server, me, closed);
+    let (time, last) = *late.last().expect("the others hear an end");
+    assert!(last, "the others hear an end");
+    assert!(time < Duration::from_millis(500), "{late:?}");
+    assert!(late.len() <= 25, "{late:?}");
+}
+
+/// Nothing arrives any more, although somebody speaks. What left just before is still on its way.
+fn assert_silent(server: &FakeServer, me: u32) {
+    thread::sleep(Duration::from_millis(50));
+    let before = voice(server, me);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(voice(server, me).len(), before.len(), "still sending");
+}
+
+fn has(model: &Model, kind: &str) -> bool {
+    let mut notices = model.other_notices.iter();
+    notices.any(|notice| notice.kind() == kind)
+}
+
+#[test]
+fn after_you_are_muted_nothing_arrives() {
+    let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+    let ben = Friend::enter(&server, "Ben", &Identity::create().unwrap());
+    ben.call().set_muted(true);
+    let desk = Desk::new();
+    let mut program = Program::on(&desk, &data);
+    let model = program.enter(&server);
+    let me = model.me;
+    assert_eq!(model.microphone.as_deref(), Some("Desk microphone"));
+    assert!(voice(&server, me).is_empty(), "a quiet room");
+
+    desk.say(speech());
+    let model = program.wait_for_voice(VoiceState::Sending);
+    assert_eq!(model.person(me, true).text(), "Speaking");
+    wait_until("Ben hears it", || !ben.call().talking().is_empty());
+
+    for (intent, state) in [
+        (Intent::Mute(true), VoiceState::Muted),
+        (Intent::Deafen(true), VoiceState::Deafened),
+    ] {
+        program.send(intent.clone());
+        let model = program.wait_for_voice(state);
+        assert!(model.voice.as_ref().unwrap().silent);
+        assert_silent(&server, me);
+        assert_eq!(voice(&server, me).last(), Some(&true), "no clean end");
+        program.send(match intent {
+            Intent::Mute(_) => Intent::Mute(false),
+            _ => Intent::Deafen(false),
+        });
+        program.wait_for_voice(VoiceState::Sending);
+    }
+    program.close();
+}
+
+#[test]
+fn whoever_speaks_is_shown_and_heard() {
+    let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+    let ben = Friend::enter(&server, "Ben", &Identity::create().unwrap());
+    let desk = Desk::new();
+    let mut program = Program::on(&desk, &data);
+    program.enter(&server);
+    let id = server.session_of("Ben").unwrap();
+    ben.person.say(speech(), true);
+    let model = program.wait("Ben", |model| model.talking.contains(&id));
+    assert_eq!(model.person(id, true).text(), "Speaking");
+    wait_until("a sound", || desk.hears());
+    ben.call().set_muted(true);
+    program.wait("the end", |model| model.talking.is_empty());
+    program.close();
+}
+
+/// The window is gone, and nobody can mute or let go of a button any more.
+#[test]
+fn nobody_is_heard_after_the_window_is_closed() {
+    /// A disk that hangs while it saves the password.
+    struct Hangs(Mutex<()>);
+    impl Protector for Hangs {
+        fn protect(&self, plain: &[u8], purpose: &[u8]) -> Result<Vec<u8>, String> {
+            let is_password = plain.ends_with(PASSWORD.as_bytes());
+            let _turn = is_password.then(|| self.0.lock().unwrap());
+            Hidden.protect(plain, purpose)
+        }
+
+        fn unprotect(&self, hidden: &[u8], purpose: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
+            Hidden.unprotect(hidden, purpose)
+        }
+    }
+
+    let (data, server) = (Folder::new(), FakeServer::start(PASSWORD).unwrap());
+    let desk = Desk::new();
+    let disk = Arc::new(Hangs(Mutex::new(())));
+    let hanging = disk.0.lock().unwrap();
+    let mut program = Program::at(&desk, &data, None, false, disk.clone());
+    program.connect(&place(server.address()), PASSWORD);
+    let me = program.wait_for(Stage::Online).me;
+    program.send(Intent::PushToTalk(true));
+    program.wait_for_voice(VoiceState::HoldKey(None));
+    desk.say(speech());
+    program.send(Intent::Press);
+    program.wait_for_voice(VoiceState::Sending);
+    wait_until("voice", || !voice(&server, me).is_empty());
+    let Program { front, worker, .. } = program;
+    let closed = Instant::now();
+    drop(front);
+    wait_until("the end", || {
+        server.count(|seen| *seen == Seen::Left(me)) == 1
+    });
+    wait_until("nobody records", || !desk.fake.is_open(&desk.microphone));
+    assert!(closed.elapsed() < Duration::from_secs(2));
+    thread::sleep(Duration::from_millis(500));
+    assert_ends_at_once(&server, me, closed);
+
+    // All of that did not wait for the disk.
+    assert!(!worker.0.is_finished());
+    drop(hanging);
+    worker.finish();
+    assert!(!desk.fake.is_open(&desk.microphone));
+    assert!(!desk.fake.is_open(&desk.loudspeaker));
+}
+
+/// Whoever chose the talk button is not on the air because of a file. The settings that say so are
+/// lost, so nobody hears anything until the user wants that.
+#[test]
+fn without_the_old_settings_the_program_starts_muted() {
+    let settings = json!({"push_to_talk": true}).to_string();
+    type Loss = fn(&Path, &str);
+    let losses: [(&str, Loss); 3] = [
+        ("damaged", |path, settings| {
+            fs::write(path, &settings[..settings.len() - 1]).unwrap();
+        }),
+        // It was put aside, and the program ended before it saved anything.
+        ("damaged", |path, settings| {
+            fs::write(path.with_extension("damaged.json"), settings).unwrap();
+        }),
+        // A folder in the place of the file.
+        ("cannot be read", |path, _| fs::create_dir(path).unwrap()),
+    ];
+    for (word, lose) in losses {
+        let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+        let _ben = Friend::enter(&server, "Ben", &Identity::create().unwrap());
+        lose(&data.0.join("settings.json"), &settings);
+        let desk = Desk::new();
+        desk.say(speech());
+        let mut program = Program::on(&desk, &data);
+        let model = program.wait("message", |model| storage(model).is_some());
+        let text = storage(&model).unwrap();
+        assert!(text.contains(word), "{text}");
+        assert!(text.contains("You are muted"), "{text}");
+        program.connect(&place(server.address()), "");
+        program.wait_for(Stage::Online);
+        let me = program.wait_for_voice(VoiceState::Muted).me;
+        assert_silent(&server, me);
+        assert!(voice(&server, me).is_empty(), "{word}");
+        program.wait("mute on the server", |model| model.users[&me].self_mute);
+
+        program.send(Intent::Mute(false));
+        program.wait_for_voice(VoiceState::Sending);
+        wait_until("voice", || !voice(&server, me).is_empty());
+        program.close();
+    }
+}
+
+/// The new settings do not say how the user wants to talk either, until the user unmutes.
+#[test]
+fn it_stays_muted_over_a_new_start_until_the_user_unmutes() {
+    let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+    let _ben = Friend::enter(&server, "Ben", &Identity::create().unwrap());
+    fs::write(data.0.join("settings.json"), "damaged").unwrap();
+    let desk = Desk::new();
+    desk.say(speech());
+    let mut program = Program::on(&desk, &data);
+    program.wait("message", |model| storage(model).is_some());
+    program.send(Intent::Key("F13".into()));
+    // A window that closes goes before what still waits, and this is what `settle` waits for.
+    program.send(Intent::Mute(true));
+    program.settle();
+    program.close();
+
+    let mut program = Program::on(&desk, &data);
+    program.connect(&place(server.address()), "");
+    let model = program.wait_for_voice(VoiceState::Muted);
+    assert_eq!(storage(&model), None);
+    assert_silent(&server, model.me);
+    program.send(Intent::Mute(false));
+    program.wait_for_voice(VoiceState::Sending);
+    program.close();
+
+    let mut program = Program::on(&desk, &data);
+    program.connect(&place(server.address()), "");
+    program.wait_for_voice(VoiceState::Sending);
+    program.close();
+}
+
+#[test]
+fn the_talk_button_sends_only_while_it_is_down() {
+    let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+    let _ben = Friend::enter(&server, "Ben", &Identity::create().unwrap());
+    let desk = Desk::new();
+    let mut program = Program::on(&desk, &data);
+    let me = program.enter(&server).me;
+    // Nobody listens to a key yet, so the window does not promise it.
+    program.send(Intent::Key("F13".into()));
+    program.send(Intent::PushToTalk(true));
+    let model = program.wait_for_voice(VoiceState::HoldKey(None));
+    assert_eq!(model.settings.talk, Talk::Key(None));
+    assert!(!model.settings.hears_keys);
+    desk.say(speech());
+    assert_silent(&server, me);
+    assert!(voice(&server, me).is_empty());
+    for _ in 0..2 {
+        program.send(Intent::Press);
+        program.wait_for_voice(VoiceState::Sending);
+        program.send(Intent::Release);
+        program.wait_for_voice(VoiceState::HoldKey(None));
+        assert_silent(&server, me);
+    }
+
+    // The next call starts with the choice of the user.
+    program.close();
+    let mut program = Program::on(&desk, &data);
+    program.connect(&place(server.address()), "");
+    let model = program.wait_for_voice(VoiceState::HoldKey(None));
+    assert_eq!(voice(&server, model.me).len(), 0);
+    program.send(Intent::PushToTalk(false));
+    program.wait_for_voice(VoiceState::Sending);
+    program.close();
+}
+
+#[test]
+fn a_bluetooth_headset_opens_only_after_a_yes() {
+    let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+    let desk = Desk::new();
+    let spec = Spec {
+        connection: Connection::Bluetooth,
+        ..Spec::default()
+    };
+    let headset = desk.fake.add(Direction::Capture, "Headset", spec);
+    desk.fake.set_room(&headset, quiet);
+    let mut program = Program::on(&desk, &data);
+    // Everything is fine until somebody switches the headset on.
+    program.enter(&server);
+    desk.fake.set_default(Direction::Capture, Some(&headset));
+    let question = Notice::Bluetooth {
+        id: headset.0.clone(),
+        name: "Headset".into(),
+    };
+    let asked = |model: &Model| model.other_notices.contains(&question);
+    let model = program.wait("question", asked);
+    assert_eq!(model.voice_state(true), Some(VoiceState::Ready));
+    assert_eq!(model.microphone.as_deref(), Some("Desk microphone"));
+
+    // A new call has no other microphone. The question is the only message about it.
+    program.connect(&place(server.address()), "");
+    program.wait_for(Stage::Online);
+    program.wait_for_voice(VoiceState::NoMicrophone);
+    program.wait("question", asked);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(1) {
+        assert!(!has(&program.model(), "microphone"));
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(desk.fake.opened(&headset), 0);
+
+    // Another one than the user saw.
+    program.send(Intent::UseHeadset("another".into()));
+    program.send(Intent::Mute(false));
+    program.settle();
+    assert!(asked(&program.model()));
+    program.send(Intent::UseHeadset(headset.0.clone()));
+    let model = program.wait_for_voice(VoiceState::Ready);
+    assert!(!asked(&model));
+    assert_eq!(model.microphone.as_deref(), Some("Headset"));
+    program.close();
+
+    let mut program = Program::on(&desk, &data);
+    let model = program.enter(&server);
+    assert_eq!(model.microphone.as_deref(), Some("Headset"));
+    assert!(!has(&model, "bluetooth"), "asked only once");
+    program.close();
+}
+
+/// Whoever chooses a headset goes on speaking until the answer.
+#[test]
+fn a_headset_that_the_user_chooses_asks_before_the_switch() {
+    let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+    let desk = Desk::new();
+    let spec = Spec {
+        connection: Connection::Bluetooth,
+        ..Spec::default()
+    };
+    let headset = desk.fake.add(Direction::Capture, "Headset", spec);
+    desk.fake.set_room(&headset, quiet);
+    let mut program = Program::on(&desk, &data);
+    program.enter(&server);
+    let listed = |model: &Model| model.settings.microphones.len() == 3;
+    program.wait("the list", listed);
+    let ask = |program: &mut Program| {
+        program.send(Intent::Microphone(headset.0.clone()));
+        program.wait("question", |model| has(model, "bluetooth"))
+    };
+    let ours = |model: &Model| {
+        assert_eq!(model.voice_state(true), Some(VoiceState::Ready));
+        assert_eq!(model.microphone.as_deref(), Some("Desk microphone"));
+        assert!(model.settings.microphones[0].chosen, "not chosen yet");
+    };
+    ours(&ask(&mut program));
+    thread::sleep(Duration::from_millis(300));
+    ours(&program.model());
+
+    // Another choice is a no.
+    program.send(Intent::Microphone(String::new()));
+    ours(&program.wait("no question", |model| !has(model, "bluetooth")));
+    assert_eq!(desk.fake.opened(&desk.microphone), 1, "without a gap");
+
+    // It is about this call, and nothing is remembered without an answer.
+    ask(&mut program);
+    program.send(Intent::Leave);
+    let model = program.wait_for(Stage::Connect);
+    assert!(!has(&model, "bluetooth"));
+    let model = program.enter(&server);
+    ours(&model);
+    assert!(!has(&model, "bluetooth"));
+    assert_eq!(desk.fake.opened(&headset), 0);
+
+    ask(&mut program);
+    program.send(Intent::UseHeadset(headset.0.clone()));
+    let model = program.wait("the headset", |model| {
+        model.microphone.as_deref() == Some("Headset")
+    });
+    let mut listed = model.settings.microphones.iter();
+    assert!(listed.any(|device| device.id == headset.0 && device.chosen));
+    assert!(!has(&model, "bluetooth"));
+    program.close();
+}
+
+#[test]
+fn a_device_that_does_not_work_gives_a_message() {
+    let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+    let desk = Desk::new();
+    let mut program = Program::on(&desk, &data);
+    program.enter(&server);
+    let ends = |device: &DeviceId| desk.fake.refuse(device, Some(Failure::Busy));
+    let works = |device: &DeviceId| desk.fake.refuse(device, None);
+    ends(&desk.microphone);
+    let busy = Notice::Microphone(Trouble::InUse);
+    let model = program.wait("busy", |model| model.other_notices.contains(&busy));
+    assert_eq!(model.voice_state(true), Some(VoiceState::NoMicrophone));
+    assert_eq!(model.microphone, None);
+    works(&desk.microphone);
+    program.wait_for_voice(VoiceState::Ready);
+    program.wait("the end of it", |model| !has(model, "microphone"));
+
+    ends(&desk.loudspeaker);
+    let busy = Notice::Loudspeaker(Trouble::InUse);
+    program.wait("busy", |model| model.other_notices.contains(&busy));
+    works(&desk.loudspeaker);
+    program.wait("the end of it", |model| !has(model, "loudspeaker"));
+
+    // The one that the user chose is gone, and another one is there.
+    let other = Spec::default();
+    let other = desk.fake.add(Direction::Capture, "Webcam", other);
+    desk.fake.set_room(&other, quiet);
+    program.send(Intent::Microphone(desk.microphone.0.clone()));
+    program.wait("the choice", |model| {
+        let mut devices = model.settings.microphones.iter();
+        devices.any(|device| device.id == desk.microphone.0 && device.chosen)
+    });
+    desk.fake.unplug(&desk.microphone);
+    let gone = Notice::Microphone(Trouble::Gone("Desk microphone".into()));
+    program.wait("gone", |model| model.other_notices.contains(&gone));
+    program.send(Intent::Microphone(other.0.clone()));
+    let model = program.wait_for_voice(VoiceState::Ready);
+    assert_eq!(model.microphone.as_deref(), Some("Webcam"));
+    program.wait("the end of it", |model| !has(model, "microphone"));
+    program.close();
+}
+
+#[test]
+fn without_any_device_the_call_goes_on() {
+    let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+    let desk = Desk::new();
+    for (direction, device) in [
+        (Direction::Capture, &desk.microphone),
+        (Direction::Playback, &desk.loudspeaker),
+    ] {
+        desk.fake.set_default(direction, None);
+        desk.fake.unplug(device);
+    }
+    let mut program = Program::on(&desk, &data);
+    program.connect(&place(server.address()), "");
+    program.wait_for(Stage::Online);
+    let wanted = [
+        Notice::Microphone(Trouble::Missing),
+        Notice::Loudspeaker(Trouble::Missing),
+    ];
+    program.wait("both messages", |model| {
+        wanted
+            .iter()
+            .all(|notice| model.other_notices.contains(notice))
+    });
+    // Leaving takes the messages along: they are about the call.
+    program.send(Intent::Leave);
+    let model = program.wait_for(Stage::Connect);
+    assert!(!has(&model, "microphone") && !has(&model, "loudspeaker"));
+    program.close();
+}
+
+#[test]
+fn a_microphone_that_gives_nothing_is_told() {
+    let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+    let desk = Desk::new();
+    desk.fake.set_room(&desk.microphone, |_| 0.0);
+    let mut program = Program::on(&desk, &data);
+    program.connect(&place(server.address()), "");
+    program.wait("message", |model| has(model, "silent-microphone"));
+    desk.fake.set_room(&desk.microphone, quiet);
+    program.wait("the end of it", |model| !has(model, "silent-microphone"));
+    program.close();
+}
+
+#[test]
+fn a_volume_belongs_to_the_certificate_and_not_to_the_name() {
+    let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+    let [ben, carl] = [(); 2].map(|()| Identity::create().unwrap());
+    let quiet = Level {
+        volume: 0.5,
+        muted: true,
+    };
+    let desk = Desk::new();
+    let mut program = Program::on(&desk, &data);
+    let me = program.enter(&server).me;
+    let set = |program: &mut Program, session, hash: Option<UserHash>| {
+        program.send(Intent::Level {
+            session,
+            hash,
+            level: quiet,
+        });
+        program.send(Intent::Mute(false));
+        program.settle();
+    };
+    let hash_of = |identity: &Identity| Some(UserHash(identity.hash()));
+    let come = |program: &mut Program, name: &str, identity: &Identity| {
+        let friend = Friend::enter(&server, name, identity);
+        let known = |user: &User| user.name == name;
+        program.wait(name, |model| model.users.values().any(known));
+        (friend, server.session_of(name).unwrap())
+    };
+    let gone = |program: &mut Program, id: u32| {
+        program.wait("the end", |model| !model.users.contains_key(&id));
+    };
+
+    let (friend, id) = come(&mut program, "Ben", &ben);
+    // The user looked at somebody else, or it is about the user.
+    set(&mut program, id, hash_of(&carl));
+    let own = program.model().users[&me].hash;
+    assert!(own.is_some());
+    set(&mut program, me, own);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(program.model().levels.len(), 0);
+    set(&mut program, id, hash_of(&ben));
+    let model = program.wait("the level", |model| model.level(id) == quiet);
+    assert_eq!(model.person(id, true).text(), "Muted by you");
+    friend.person.say(speech(), true);
+    wait_until("Ben speaks", || !voice(&server, id).is_empty());
+    desk.hears();
+    thread::sleep(Duration::from_millis(500));
+    assert!(!desk.hears());
+    drop(friend);
+    gone(&mut program, id);
+
+    // The same one, and the server gives the same session again.
+    server.give_next(id);
+    let (friend, again) = come(&mut program, "Ben", &ben);
+    assert_eq!(again, id);
+    program.wait("the level", |model| model.level(id) == quiet);
+    drop(friend);
+    gone(&mut program, id);
+
+    // Somebody else with the same name, and even with the same session.
+    server.give_next(id);
+    let (friend, again) = come(&mut program, "Ben", &carl);
+    assert_eq!(again, id);
+    friend.person.say(speech(), true);
+    wait_until("Carl is heard", || desk.hears());
+    assert_eq!(program.model().level(id), Level::default());
+    drop(friend);
+    gone(&mut program, id);
+
+    // And the first one with another name.
+    let (friend, id) = come(&mut program, "Benny", &ben);
+    program.wait("the level", |model| model.level(id) == quiet);
+    program.close();
+
+    // The program remembers it, whoever comes first.
+    let mut program = Program::on(&desk, &data);
+    program.enter(&server);
+    program.wait("the level", |model| model.level(id) == quiet);
+    let usual = Intent::Level {
+        session: id,
+        hash: Some(UserHash(ben.hash())),
+        level: Level::default(),
+    };
+    program.send(usual);
+    program.wait("the end of it", |model| model.levels.is_empty());
+    program.close();
+    drop(friend);
+    let settings = fs::read_to_string(data.0.join("settings.json")).unwrap();
+    assert!(!settings.contains(&UserHash(ben.hash()).to_string()));
+}
+
+#[test]
+fn a_volume_that_got_lost_is_asked_again() {
+    let mut line = Line::new();
+    let start = Instant::now();
+    let quiet = Level {
+        volume: 0.5,
+        muted: false,
+    };
+    let deaf = |_| Level::default();
+    let due = |line: &mut Line, time, has: fn(u32) -> Level| {
+        let people = [1, 2].into_iter();
+        line.due(start + time, people, has).to_vec()
+    };
+    line.want(1, quiet);
+    assert_eq!(due(&mut line, Duration::ZERO, deaf), [(1, quiet)]);
+    assert_eq!(due(&mut line, AGAIN / 2, deaf), [], "it gets a moment");
+    assert_eq!(due(&mut line, AGAIN, deaf), [(1, quiet)]);
+    // A new wish does not wait for that.
+    line.want(2, quiet);
+    assert_eq!(due(&mut line, AGAIN, deaf), [(1, quiet), (2, quiet)]);
+    let has = |_| Level {
+        volume: 0.5,
+        muted: false,
+    };
+    assert_eq!(due(&mut line, AGAIN * 3, has), [], "it has them");
+    // Somebody left, and the order for that person got to the next one with this session.
+    line.levels.remove(&2);
+    assert_eq!(due(&mut line, AGAIN * 5, has), [(2, Level::default())]);
+}
+
+/// An order is on its way for a moment, and the engine still has what it had before.
+#[test]
+fn what_the_user_wanted_last_is_what_the_engine_gets() {
+    let quiet = Level {
+        volume: 1.0,
+        muted: true,
+    };
+    let start = Instant::now();
+    for late in [1, 3, 7] {
+        for wishes in [
+            vec![quiet, Level::default()],
+            vec![quiet, Level::default(), quiet, Level::default(), quiet],
+        ] {
+            let mut line = Line::new();
+            let mut engine = Level::default();
+            let mut on_the_way = std::collections::VecDeque::from(vec![None; late]);
+            let last = *wishes.last().unwrap();
+            let mut wishes = wishes.into_iter();
+            for round in 0..200 {
+                if let Some(wish) = wishes.next() {
+                    line.want(1, wish);
+                }
+                let now = start + Duration::from_millis(20) * round;
+                let order = line.due(now, [1].into_iter(), |_| engine);
+                on_the_way.push_back(order.first().map(|(_, level)| *level));
+                engine = on_the_way.pop_front().unwrap().unwrap_or(engine);
+            }
+            assert_eq!(engine, last, "{late} rounds late");
+        }
+    }
+}
+
+#[test]
+fn quick_clicks_on_a_volume_end_right() {
+    let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+    let ben = Friend::enter(&server, "Ben", &Identity::create().unwrap());
+    let desk = Desk::new();
+    let mut program = Program::on(&desk, &data);
+    program.enter(&server);
+    let model = program.wait("Ben", |model| model.users.len() == 2);
+    let id = server.session_of("Ben").unwrap();
+    let hash = model.users[&id].hash;
+    ben.person.say(speech(), true);
+    for _ in 0..30 {
+        for muted in [true, false] {
+            program.send(Intent::Level {
+                session: id,
+                hash,
+                level: Level {
+                    muted,
+                    ..Level::default()
+                },
+            });
+            program.send(Intent::Mute(false));
+            program.settle();
+        }
+        // The first order can still be on its way, and then the level looks right for a moment.
+        thread::sleep(AGAIN);
+        program.wait("the last click", |model| {
+            model.level(id) == Level::default()
+        });
+    }
+    desk.hears();
+    wait_until("Ben is heard", || desk.hears());
+    program.close();
+}
+
+#[test]
+fn the_settings_show_what_is_there_now() {
+    let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+    let desk = Desk::new();
+    let mut program = Program::on(&desk, &data);
+    let names = |model: &Model| {
+        let devices = model.settings.microphones.iter();
+        devices
+            .map(|device| (device.name.clone(), device.chosen, device.used))
+            .collect::<Vec<_>>()
+    };
+    let default = String::from("Default of Windows (Desk microphone)");
+    program.send(Intent::ShowLevel(true));
+    let model = program.wait("the list", |model| names(model).len() == 2);
+    let listed = names(&model);
+    assert_eq!(listed[0], (default.clone(), true, false));
+    assert_eq!(listed[1], ("Desk microphone".into(), false, false));
+    assert_eq!(model.settings.level, None, "nothing is open");
+
+    program.enter(&server);
+    let model = program.wait("the level", |model| model.settings.level.is_some());
+    assert!(model.settings.level.unwrap() < 0.3);
+    assert_eq!(names(&model)[1], ("Desk microphone".into(), false, true));
+    desk.say(speech());
+    program.wait("a higher level", |model| {
+        model.settings.level.is_some_and(|level| level > 0.4)
+    });
+    desk.fake.add(Direction::Capture, "Webcam", Spec::default());
+    program.wait("the new one", |model| names(model).len() == 3);
+    program.send(Intent::ShowLevel(false));
+    program.wait("no level", |model| model.settings.level.is_none());
+    program.close();
+}
+
+/// It opens before the server answers, so that the first word is not lost.
+#[test]
+fn a_microphone_that_is_open_while_connecting_is_shown() {
+    let data = Folder::new();
+    // It takes the connection and never says a word.
+    let deaf = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = place(deaf.local_addr().unwrap());
+    let mut program = Program::start(&data, None);
+    program.connect(&address, "");
+    let model = program.wait("the microphone", |model| model.microphone.is_some());
+    assert_eq!(model.stage, Stage::Connecting(address));
+    assert_eq!(model.voice, None);
+    program.send(Intent::Cancel);
+    let model = program.wait_for(Stage::Connect);
+    assert_eq!(model.microphone, None);
+    program.wait_until_closed();
+    program.close();
+}

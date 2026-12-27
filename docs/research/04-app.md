@@ -27,7 +27,8 @@ New crate `crates/brmble-app`, with exactly GPUI 0.3.0: it changes often before 
 |---|---|---|
 | `model` | All that the window shows. No clock, no threads, no I/O | No |
 | `worker` | Thread `brmble-app`. Owns the `Call`, puts its events into the model, and makes only calls with a fixed limit | No |
-| `files` | A thread of its own for the secrets (`brmble_client::storage`), the old account and the settings: a JSON file with servers, name, devices, mode and key, without secrets. One running copy per folder, with a lock that Windows ends with the program. **Who we are on a server is only with the secrets.** The old account is one entry there, so it comes along as a whole or not at all | No |
+| `sound` | The devices to choose from (read on a thread of its own), why one does not work, how loud somebody is | No |
+| `files` | A thread of its own for the secrets (`brmble_client::storage`), the old account and the settings: a JSON file with servers, name, devices, mode, key and the volume of others, without secrets. One running copy per folder, with a lock that Windows ends with the program. **Who we are on a server is only with the secrets.** The old account is one entry there, so it comes along as a whole or not at all | No |
 | `view`, `main` | Pages and controls: reads the model, sends intents. Options and start | Yes |
 
 ```text
@@ -60,12 +61,21 @@ The voice bar says what the engine says. A click only sends an intent; the butto
 
 Our own row in the channel list shows what the **server** says, because that is what others see. The two can differ for a moment. While the state is unknown, all people get "State unknown".
 
-### Needed from the voice branch
+### The devices
 
-1. `brmble_client::call` should re-export what its own API needs: `Backend`, `system`, `Selection`, `Role`, `Direction`, `DeviceInfo`, `DeviceId`, `Connection`, `Failure`, `Next`, `StreamConfig` and the device `Event`. Today they are only in `brmble-device`, which the window may not use. [read]
-2. Choosing a microphone in a call that started without one. Today nothing happens then. [read] We need it for a Bluetooth headset: its microphone may only open after the user agrees.
-3. A store for secrets without `cfg(windows)` in the caller, for example `storage::open(folder)`.
-4. **A talk key that works while a game has the focus.** GPUI only sees keys and Mouse 4 in its own window and has no global keys on Windows. [read] The repository rules allow such code only in a marked part of `brmble-client`. Step 4 adds it there, after the voice branch is merged.
+- **The microphone opens at each attempt to connect**, before the server answers, so that the first word is not lost. The page says so with the name of the microphone. On a page with a question about the certificate it is closed again.
+- **A Bluetooth headset asks first.** `Call` refuses its microphone until the user agrees, whatever made it the device. The microphone in use goes on until the answer: `Call` does that if the default moved, and the worker asks before the switch if the user chose the headset. The answer is remembered per headset. A device with an unknown connection opens, and the voice bar and the settings show its name.
+- The list is read again every 2 s while somebody looks at it, and when a device of the call changes.
+- A gap of less than 0.5 s gives no message, only the state in the voice bar.
+
+### How loud somebody is
+
+Volume (0 to 200 %) and mute per person are only for us. They are remembered **by the hash of the certificate** that the server tells, never by name: somebody else can have that name tomorrow. Without a hash they last until the connection ends. The window shows what the engine uses, not what was asked.
+
+### Needed from the client
+
+1. A store for secrets without `cfg(windows)` in the caller, for example `storage::open(folder)`.
+2. **A talk key that works while a game has the focus.** Until then the window offers only the talk button. GPUI only sees keys and Mouse 4 in its own window and has no global keys on Windows. [read] The repository rules allow such code only in a marked part of `brmble-client`. Step 4 adds it there, after the voice branch is merged.
 
 ## 2. Mockup against GPUI
 
@@ -96,25 +106,25 @@ One helper sets the id for GPUI, the driver and Windows together with role and n
 | Frame | Always | `window-minimize`, `window-maximize`, `window-close`, `open-settings` |
 | Old account | There is one, we have no certificate yet, and nobody answered. Comes back with the reason if it did not work. **Which account:** several came along, and nobody said which one this server knows. Until then nobody is contacted | `old-account-problem`, `old-account-text`, `old-account-otherwise`, `old-account-take`, `old-account-new`; `account-ID`, `account-cancel` |
 | Connect | No connection wanted, or the first attempt failed: then with the reason above the fields, which stay filled in, and the client does not go on unseen | `connect-problem`, `connect-address`, `connect-name`, `connect-password`, `connect-go`, `connect-recent-NAME@SERVER` |
-| Start, Connecting | Another copy uses the folder, or it cannot be used. Until the settings are read: a change would erase them. `Event::Connecting` | `refused-reason`, `refused-close`; `starting-state`; `connecting-state`, `connecting-cancel` |
-| Main | Online | `server`, `channels`, `channel-ID`, `channel-ID-fold`, `user-SESSION`, `people`, `person-SESSION` |
+| Start, Connecting | Another copy uses the folder, or it cannot be used. Until the settings are read: a change would erase them. `Event::Connecting` | `refused-reason`, `refused-close`; `starting-state`; `connecting-state`, `connecting-microphone`, `connecting-cancel` |
+| Main | Online | `server`, `channels`, `channel-ID`, `channel-ID-fold`, `user-SESSION`, `people`, `person-SESSION`, `person-SESSION-sound`; for one person at a time `person-SESSION-level` with `-mute`, `-quieter`, `-volume` and `-louder` |
 | Voice bar | A call exists | `voice-state`, `voice-talk`, `voice-mute`, `voice-deafen`, `voice-leave` |
 | Certificate changed | `CertificateChanged`. Full page, old and new fingerprint, focus on refuse | `certificate-old`, `certificate-new`, `certificate-refuse`, `certificate-trust` |
 | Refused or removed | `Rejected`, `Kicked`, `LoggedInElsewhere` or another end without `retry_at`, after we were online | `ended-reason`, `ended-retry`, `ended-change` |
 | Settings | Opened. Replaces the reading column; the voice bar stays | `settings-close`, `settings-microphone-ID`, `settings-loudspeaker-ID` with the id of the device, `settings-level`, `settings-mode-voice`, `settings-mode-key`, `settings-key` |
 
-Notices are a row above the people. Each has the id `notice-KIND`. Its buttons are `notice-KIND-act` and, if there is a second one, `notice-KIND-other`. A long one takes four lines and scrolls: `notice-KIND-text`. Without a sign of life the ones about this moment are gone, because "nobody hears you" may be wrong then. `first-visit` says that there is no earlier certificate of this server to compare with; we do not stop for that (`PLAN.md`). Until step 3 there is also `no-sound`.
+Notices are a row above the people. Each has the id `notice-KIND`. Its buttons are `notice-KIND-act` and, if there is a second one, `notice-KIND-other`. A long one takes four lines and scrolls: `notice-KIND-text`. Without a sign of life the ones about this moment are gone, because "nobody hears you" may be wrong then. `first-visit` says that there is no earlier certificate of this server to compare with; we do not stop for that (`PLAN.md`).
 
 | Kind | Shown when | Text and action |
 |---|---|---|
 | `reconnecting` | `Offline` with `retry_at` | "Connection lost. Trying again in 4 s" - Try now. The people go grey. The reason decides the text: a full server also has a `retry_at` [read] and says "The server is full" |
 | `tunnel` | `Route::Tunnel` for 10 s. Every connection starts that way [read] | "Voice takes the slower way (TCP)" |
-| `microphone` | Capture stopped | One text each for none, in use by another program, not allowed by Windows, other - Choose another |
+| `microphone` | Capture stopped | One text each for none, the chosen one is not connected, in use by another program, not allowed by Windows, other - Choose another |
 | `silent-microphone` | `Microphone::Dead` | "Your microphone gives only silence. Is it switched off?" |
 | `bluetooth` | The microphone would be a Bluetooth headset | "This makes all sound of the headset worse" - Use it, Choose another |
 | `loudspeaker` | Playback stopped | "You hear nothing: ..." - Choose another |
 | `channel` | `JoinFailed`, `PermissionDenied` | The reason. Nothing moved |
-| `storage` | Saving or reading secrets failed | What was not saved. Never a new identity without asking |
+| `storage` | Saving or reading secrets failed | What was not saved. Never a new identity without asking. If older settings are lost, the way to talk is lost with them, so every start is muted until the user unmutes once |
 
 Names and reasons come from the network. The model removes control characters and characters that change the writing direction, and cuts after 4,000 characters; the view cuts long names. A list has no positions as identity: a click that started on one device, server, message or certificate does nothing if another one came in its place. A typed password is gone when its page or its address is.
 
@@ -125,11 +135,11 @@ Names and reasons come from the network. The model removes control characters an
 | 1a | **Window without a client.** Crate, model, frame, main screen and voice bar from fixed examples, fonts, icons, `driver` feature, changes in CI and `deny.toml` | Every row of the voice bar. GPUI's own tests, without a window: every control has id and name, keyboard order, a click on Mute changes no state, a worker that hangs gives "unknown". Driver: pictures at 1280x800 and 960x600. The driver also runs on GitHub, without a graphics card: 16 pictures in 21 s. The large window is only 1024x720 there [measured] |
 | 1b | **The other screens**, text field and notices, still from examples | The same for each screen and notice |
 | 2 | **Connect.** Worker, files, settings, **the old account before a new identity is saved** (names on a server belong to its certificate; `old_client` is in `main`), pinned certificate, channels and users, join, all states of the connection. On `Client` from `main`, so it need not wait for the voice branch | Our fake server on this PC: wrong password, kick, other certificate, no UDP, server gone and back, 1,000 users. Nothing is sent after another certificate. Secrets are unreadable in the data folder. Import from made-up folders only. A file that is held for 5 s delays no intent |
-| 3 | **Voice.** `Client` becomes `Call`: speaking, mute, deafen, both modes, talk button, devices. *Needs the voice branch.* This is milestone 4b, with the key only in our own window | Imagined devices, fake server: after "You are muted" no voice packet arrives. An engine that does not answer never shows "muted". Unplug, refuse and change devices during a call. The talk button and the key let go when the window loses the focus |
+| 3 | **Voice.** `Client` becomes `Call`: speaking, mute, deafen, both modes, talk button, devices, volume per person. This is milestone 4b, without a key | Imagined devices, fake server: after "You are muted" no voice packet arrives, and none after the window is closed. Unplug, refuse and change devices during a call. A headset never opens without a yes. A volume does not go to somebody else with the same name or session |
 | 4 | **Talk key everywhere.** Part of `brmble-client` with Raw Input, a stub for other systems, choosing the key in the settings. See "A key that hangs" | Imagined keyboard: every row of that list, and change of key while held. By hand once: a game in front |
 | 5 | **First real use.** Program icon, notices of all licences, instructions for the team | Before a release also muting with the audio harness, as milestone 8 says |
 
-**A key that hangs.** The engine knows no longest hold, so a "key up" that never arrives would leave the microphone open. The talk button already asks Windows ten times a second for the real state (`brmble_client::input`), because any mouse button that goes up can take the message about the main one away. [read] A hold that Windows never confirms, such as a finger on the screen, ends with anything that goes up and after 60 s at most. A window that is gone means silence for the worker, whatever it was asked before. Step 4 lets go when the session locks, a window with higher rights gets the focus, the keyboard goes away or the call is replaced, and it asks Windows for the real state of the key while it is held. It listens only with push-to-talk on and a key set, to the mouse only if a mouse button was chosen, and it keeps nothing of other keys.
+**A key that hangs.** The engine knows no longest hold, so a "key up" that never arrives would leave the microphone open. The talk button already asks Windows ten times a second for the real state (`brmble_client::input`), because any mouse button that goes up can take the message about the main one away. [read] GPUI also sends "key up" to whatever has the keyboard at that moment, so the button goes up as well when it or the window loses the keyboard, when the window is minimized or hidden, when the mouse goes up anywhere, and when the button itself is gone. `view/tests/talk.rs` goes through these with the real worker and imagined devices. A window that stops working ends the hold too: ten times a second it tells the worker that the button is still held, and after 750 ms without that the worker lets go. Only a new press counts then. The limit is not shorter, because a press on the title bar can hold a window for about half a second [from memory, not measured]; while a window is moved or gets another size, GPUI goes on with a timer of 10 ms [read]. A hold that Windows never confirms, such as a finger on the screen, ends with anything that goes up and after 60 s at most. A window that is gone means silence for the worker, whatever it was asked before. Step 4 lets go when the session locks, a window with higher rights gets the focus, the keyboard goes away or the call is replaced, and it asks Windows for the real state of the key while it is held. It listens only with push-to-talk on and a key set, to the mouse only if a mouse button was chosen, and it keeps nothing of other keys.
 
 ## 5. Risks and questions
 
@@ -138,13 +148,13 @@ Names and reasons come from the network. The model removes control characters an
 | The voice branch changes | Steps 1 and 2 do not need it. Only the worker touches `Call` |
 | `gpui-driver` cannot press a button with a key: it sends only "down", and GPUI acts on "up". It cannot hold a mouse button either [measured for the key, read for both] | GPUI's own tests cover both; see question 5 |
 | Raw Input may not see keys while a program with administrator rights is in front [inferred] | Test it in step 4 and say it in the settings. Voice activation always works |
-| The default microphone becomes a Bluetooth headset during a call and opens without a question [inferred] | Ask the voice branch for a stop at that point |
+| The default microphone becomes a Bluetooth headset during a call and opens without a question | `Call` stops it, see "The devices" |
 
-Questions for the owner (1, 3, 4 and 5 are open):
+Decisions. The owner agreed to 1, 3, 4 and 5 on 27 December 2026.
 
-1. **`deny.toml`:** may it accept git for `maui1911/gpui-driver` only, and check only Windows, Linux and Android? *Advice: yes to both.* The list of licences stays as it is, and the driver is fixed to one commit.
+1. **`deny.toml`** accepts git for `maui1911/gpui-driver` only, and checks only Windows, Linux and Android. The list of licences stays as it is, and the driver is fixed to one commit.
 2. **What is in the large column until there is chat?** *Decided for now, can be changed: the people in your channel, and no buttons that do nothing.* "Leave" then means: disconnect from the server.
-3. **The old account:** take it over at the first start? *Advice: ask once, copy it, and leave the old files alone.* As long as both programs use one account, the server throws out the one that was there first.
-4. **System-wide talk key:** the program then sees every key, compares it with the chosen one and keeps nothing. *Advice: yes, with Raw Input, and with no key set by default.* The old client uses a mouse hook [read], which can slow down the mouse for all programs [inferred].
-5. **`gpui-driver`:** may we add "key up" and "hold" on the branch `gpui-0.3`? *Advice: yes, as a separate PR there.* The installed program stays as it is.
+3. **The old account:** ask once at the first start, copy it, and leave the old files alone. As long as both programs use one account, the server throws out the one that was there first.
+4. **System-wide talk key:** the program then sees every key, compares it with the chosen one and keeps nothing. With Raw Input, and with no key set by default. The old client uses a mouse hook [read], which can slow down the mouse for all programs [inferred].
+5. **`gpui-driver`** gets "key up" and "hold" on the branch `gpui-0.3`, as a separate PR there. The installed program stays as it is.
 6. **Data folder:** *Decided for now, can be changed: `%LocalAppData%\Brmble Voice`.* `%AppData%\Brmble` holds the data of the old client, and `%LocalAppData%\Brmble` is where its installer puts the program [inferred from its package name].

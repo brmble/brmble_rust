@@ -167,7 +167,7 @@ struct View {
 
     page_scroll: PageScroll,
     texts: Texts,
-    people_scroll: ScrollHandle,
+    people_scroll: PageScroll,
     channels: FocusHandle,
     scroll: ScrollHandle,
     /// Channels that hide their contents.
@@ -181,12 +181,15 @@ struct View {
     /// The real state of a key or button. Tests have their own.
     is_down: fn(Input) -> Option<bool>,
 
+    /// The person whose volume is open.
+    adjusted: Option<u32>,
+
     open_settings: FocusHandle,
     settings: bool,
     key: FocusHandle,
     /// The next key becomes the talk key.
     listening: bool,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 7],
 }
 
 impl View {
@@ -220,6 +223,12 @@ impl View {
             cx.on_focus_lost(window, |this, window, cx| window.focus(&this.root, cx)),
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
+                    this.release(cx);
+                }
+            }),
+            // A window can be minimized or hidden that did not have the keyboard.
+            cx.observe_window_visibility(window, |this, visibility, _, cx| {
+                if !visibility.is_visible() {
                     this.release(cx);
                 }
             }),
@@ -264,7 +273,7 @@ impl View {
             problem: None,
             page_scroll: PageScroll::default(),
             texts: Texts::default(),
-            people_scroll: ScrollHandle::new(),
+            people_scroll: PageScroll::default(),
             channels: stop(cx),
             scroll: ScrollHandle::new(),
             folded: BTreeSet::new(),
@@ -272,6 +281,7 @@ impl View {
             talk,
             held: None,
             is_down: input::is_down,
+            adjusted: None,
             open_settings: stop(cx),
             settings: false,
             key,
@@ -333,6 +343,8 @@ impl View {
             self.show_settings(false, window, cx);
             self.forget_password(cx);
             self.page_scroll.reset();
+            self.adjusted = None;
+            self.people_scroll.reset();
             self.fill_in(cx);
             self.start(window, cx);
             if let Some(channel) = self.model.own_channel() {
@@ -385,7 +397,8 @@ impl View {
         }
     }
 
-    /// Something can take the message away that a button went up, so this looks for itself.
+    /// Something can take the message away that a button went up, so this looks for itself. It also tells
+    /// the worker that the window still works. If that came too late, the hold is over here as well.
     fn check_hold(&mut self, cx: &mut Context<Self>) {
         let Some(hold) = &mut self.held else {
             return;
@@ -398,7 +411,7 @@ impl View {
             let now = cx.background_executor().now();
             now.saturating_duration_since(hold.since) >= LONGEST_UNSEEN
         };
-        if over {
+        if over || !self.front.still_held() {
             self.release(cx);
         }
     }
@@ -427,6 +440,10 @@ impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // After a time without drawing the last answer can be too old.
         self.known &= self.front.is_fresh(cx.background_executor().now());
+        if self.held.is_some() && !self.talk.is_focused(window) {
+            // GPUI does not tell who loses the keyboard in a window that is not active.
+            self.release(cx);
+        }
         let viewport = window.viewport_size();
         // The two breakpoints of the mockup.
         let narrow = viewport.width <= px(1100.);
@@ -441,17 +458,19 @@ impl Render for View {
             .child(self.notices(narrow, cx))
             .child(match self.page(low, cx) {
                 Some(page) => page,
-                None => self.people(narrow, low).into_any_element(),
+                None => self.people(narrow, low, cx).into_any_element(),
             });
         let voice = self.model.voice.as_ref().filter(|_| main).cloned();
         part("app", Role::Main, "Brmble")
             .track_focus(&self.root)
             .on_action(cx.listener(|this, _: &NextPart, window, cx| {
                 this.page_scroll.follow();
+                this.people_scroll.follow();
                 window.focus_next(cx);
             }))
             .on_action(cx.listener(|this, _: &PreviousPart, window, cx| {
                 this.page_scroll.follow();
+                this.people_scroll.follow();
                 window.focus_prev(cx);
             }))
             .size_full()

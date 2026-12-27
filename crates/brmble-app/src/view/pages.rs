@@ -310,6 +310,14 @@ impl View {
                     .font_weight(FontWeight::BOLD)
                     .child(text),
             )
+            // Windows shows that too, and nobody has to wonder about it.
+            .children(self.model.microphone.as_ref().map(|name| {
+                let text = format!(
+                    "Your microphone is open already ({}). Nobody hears you before you are connected.",
+                    words::clean(name)
+                );
+                part("connecting-microphone", Role::Label, text.clone()).child(text)
+            }))
             .child(
                 div().flex().child(
                     self.page_scroll

@@ -17,6 +17,11 @@ impl View {
     pub(super) fn settings_page(&self, low: bool, cx: &mut Context<Self>) -> Part {
         let settings = &self.model.settings;
         let by_key = matches!(settings.talk, Talk::Key(_));
+        let hold = if settings.hears_keys {
+            "While you hold a key"
+        } else {
+            "While you hold the talk button"
+        };
         page("settings", "Settings", low)
             .child(
                 div()
@@ -55,14 +60,15 @@ impl View {
                                 this.send(Intent::PushToTalk(false), cx);
                             })),
                     )
-                    .child(
-                        self.radio("settings-mode-key", "While you hold a key", by_key, cx)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.send(Intent::PushToTalk(true), cx);
-                            })),
-                    ),
+                    .child(self.radio("settings-mode-key", hold, by_key, cx).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.send(Intent::PushToTalk(true), cx);
+                        }),
+                    )),
             )
-            .when(by_key, |page| page.child(self.key(cx)))
+            .when(by_key && settings.hears_keys, |page| {
+                page.child(self.key(cx))
+            })
     }
 
     /// `None` without a list to choose from.
@@ -76,21 +82,21 @@ impl View {
         let microphone = id == "settings-microphone";
         let lines = devices.iter().map(|device| {
             let chosen = device.id.clone();
-            self.radio(
-                format!("{id}-{}", device.key()),
-                clean(&device.name),
-                device.chosen,
-                cx,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let device = chosen.clone();
-                let intent = if microphone {
-                    Intent::Microphone(device)
-                } else {
-                    Intent::Loudspeaker(device)
-                };
-                this.send(intent, cx);
-            }))
+            let mut name = clean(&device.name);
+            // Not for a model that is too old: another one can be open now.
+            if device.used && self.known {
+                name.push_str(", in use");
+            }
+            self.radio(format!("{id}-{}", device.key()), name, device.chosen, cx)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let device = chosen.clone();
+                    let intent = if microphone {
+                        Intent::Microphone(device)
+                    } else {
+                        Intent::Loudspeaker(device)
+                    };
+                    this.send(intent, cx);
+                }))
         });
         (!devices.is_empty()).then(|| group(id, name).children(lines))
     }
