@@ -48,7 +48,8 @@ struct Press {
 pub(super) struct Answer {
     /// The sound may leave.
     pub allowed: bool,
-    /// It may because of the key: that was the rule then, and the key was down or this belongs to it.
+    /// It may because of the key: that was the rule when it was recorded, and the key was down or this
+    /// belongs to it.
     pub by_key: bool,
     /// From when to when [`Recorded::at`] can be, and [`Recorded::place`].
     at: (Nanos, Nanos),
@@ -104,11 +105,11 @@ impl Permission {
         self.muted = true;
     }
 
-    /// Sound that is recorded from `at` on may leave again.
+    /// Sound that is recorded from `at` on may leave again, but none that an earlier one kept closed.
     pub(super) fn unmute(&mut self, at: Nanos) {
         if self.muted {
             self.muted = false;
-            self.open_from = at.max(self.received);
+            self.open_from = self.open_from.max(at).max(self.received);
         }
     }
 
@@ -237,8 +238,7 @@ impl Permission {
     fn between(&self, at: Nanos, place: Nanos) -> Answer {
         let presses = self.presses.iter().flatten();
         let held = presses.clone().any(|p| p.from <= at && place < p.until);
-        let rule = self.strictest(at, place);
-        let by_rule = match rule {
+        let by_rule = match self.strictest(at, place) {
             Some(Transmit::Continuous | Transmit::VoiceActivation) => true,
             Some(Transmit::PushToTalk) => held,
             None => false,
@@ -257,7 +257,7 @@ impl Permission {
         };
         Answer {
             allowed: !self.muted && at >= self.open_from && by_rule,
-            by_key: held && rule == Some(Transmit::PushToTalk),
+            by_key: held && self.rule(at) == Some(Transmit::PushToTalk),
             at: around(at),
             place: around(place),
         }
@@ -569,6 +569,39 @@ mod tests {
         assert!(!allows(&permission, 99, 210));
         assert!(!allows(&permission, 199, 210));
         assert!(allows(&permission, 200, 210));
+    }
+
+    /// The user unmutes twice, and the second time is from before the first one.
+    #[test]
+    fn an_unmute_opens_nothing_that_the_one_before_kept_closed() {
+        let mut permission = Permission::new(Continuous);
+        for (at, received) in [(500, 100), (150, 200)] {
+            permission.mute();
+            permission.receive(received);
+            permission.unmute(at);
+            assert_eq!(allowed(&permission, &[499, 500]), [false, true]);
+        }
+    }
+
+    /// The key was down all the time, and it was the rule only from 100 on and until 200.
+    #[test]
+    fn the_key_lets_out_only_what_it_was_the_rule_for() {
+        let mut permission = Permission::new(VoiceActivation);
+        permission.press(0, 0);
+        permission.receive(100);
+        permission.set_transmit(PushToTalk, 100);
+        permission.receive(200);
+        permission.set_transmit(VoiceActivation, 200);
+        let ask = |at, place| {
+            let answer = permission.ask(&recorded(at, place));
+            (answer.allowed, answer.by_key)
+        };
+        assert_eq!(ask(99, 99), (true, false));
+        // Its place is after the change, but it was recorded before that.
+        assert_eq!(ask(99, 100), (true, false));
+        assert_eq!(ask(100, 100), (true, true));
+        assert_eq!(ask(199, 200), (true, true));
+        assert_eq!(ask(200, 200), (true, false));
     }
 
     #[test]
