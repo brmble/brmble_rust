@@ -320,6 +320,7 @@ Targets, unless a line says that it was measured.
 
 - **Measured in this table:** both periods of 7 ms, the render buffer, and the engine and driver, on the USB devices above. The other numbers are inferred, among them all of safe mode.
 - **Playback has 12.1 ms from written until heard after a normal start** (4 starts, medians 12.11-12.17). With a round in a ring it was 20.9 ms from the same state of Windows, so leaving that out and calling the playout thread later saves 8.8 ms. A stream that starts while the engine still works with 480 frames, as it does when no program asks for less, was heard 8.0 ms later for as long as it ran: 20.2 ms (5 starts), and 21.9-36.0 ms with the ring. So a stream that plays nothing now goes first and changes the period. That makes the start 26 ms longer: 81-92 ms instead of 59-67. [ran, `audio_check`, 2026-12-26; the table is in the README of `crates/brmble-device`]
+- **It holds on a busy PC.** 20 minutes with the processors at 99% on average: 12.1 ms and one incident, 21 ms of silence, after ten minutes. [ran, 2026-12-27] Very likely a test program with many threads at the priority of an audio thread caused it. [inferred] The delay was 20.9 ms after that. It now takes one step per incident, and goes back after a quiet minute. [simulated, not yet run on a device]
 
 - With `neteq` at 20-40 ms the low-latency total would be about 55-85 ms.
 - Devices that do not run at 48 kHz add resampler delay on top.
@@ -337,7 +338,7 @@ Targets, unless a line says that it was measured.
   - From the time stamp of the microphone packet to that of the loopback recording, plus 10.0 ms for Mumble's own processing, measured apart on its library. The delay inside the devices is not in it.
   - **A constant error of one packet, 10 ms up or down, is possible** until the check with the sound itself has run. The data make it unlikely.
   - The ranges come mostly from the phase between the clocks of the two devices, which moves slowly. In neighbouring runs 72 kb/s was 4.0 ms faster (24 pairs, 3.0-5.0), which is what Opus' low-delay mode saves.
-- Safe mode may match tuned Mumble now that the ring adds nothing. [inferred] An adaptive render buffer starts small and grows after underruns.
+- Safe mode may match tuned Mumble now that the ring adds nothing. [inferred] The render buffer starts small, grows by one step per incident and gets smaller again after a quiet minute. [simulated]
 - 10 ms packets cost more header bandwidth and switch off LACE and NoLACE. Use 20 ms when loss or the server limit calls for it.
 
 ### D.6 Mobile constraints to design for now

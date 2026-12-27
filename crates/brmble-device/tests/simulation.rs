@@ -672,6 +672,233 @@ fn one_long_shortage_counts_once() {
     }
 }
 
+/// A loudspeaker as in the long run on a real one: a period of 7 ms and a buffer of 15 ms.
+fn seven_ms() -> Spec {
+    let mut spec = Spec {
+        buffer: 738,
+        ..Spec::default()
+    };
+    spec.periods.shortest = 336;
+    spec
+}
+
+/// Runs for `duration`, and says after how much of it the delay became less.
+fn time_until_less(rig: &mut Rig, duration: Duration) -> Option<Duration> {
+    let (begin, before) = (rig.fake.now(), last_delay(rig));
+    while rig.fake.now() < begin + duration {
+        rig.run_for(ms(100));
+        if last_delay(rig) + ms(1) < before {
+            return Some(rig.fake.now() - begin);
+        }
+    }
+    None
+}
+
+/// As seen on a real device: a busy computer left two holes with 33 ms in between.
+#[test]
+fn one_incident_is_one_step() {
+    let fake = Fake::new(1);
+    let device = speaker(&fake, seven_ms());
+    let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+    rig.run_for(ms(500));
+    for (count, level) in [(2, 336), (4, 672), (6, 1_008)] {
+        for _ in 0..2 {
+            next_call_is_late(&mut rig, ms(25));
+            rig.run_for(ms(33));
+        }
+        rig.run_for(ms(500));
+        let stats = rig.stream.stats();
+        assert_eq!((stats.underruns, stats.late), (count, 0), "{stats:?}");
+        assert_eq!(rig.writer().level(), level);
+    }
+    let stats = rig.stream.stats();
+    assert_eq!(check(&rig.finish(&device).remove(0)), (stats.missed, 0));
+}
+
+/// Three holes in a row are one bad moment, and no reason to open the device again.
+#[test]
+fn one_incident_is_one_reason_for_a_longer_period() {
+    let fake = Fake::new(4);
+    let device = speaker(&fake, seven_ms());
+    let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+    rig.run_for(ms(500));
+    for _ in 0..3 {
+        fake.delay(&device, ms(60));
+        rig.run_for(ms(93));
+    }
+    rig.run_for(secs(1));
+    assert!(rig.stream.stats().late > 2, "{:?}", rig.stream.stats());
+    assert_eq!(fake.opened(&device), 1);
+}
+
+/// Nobody has to keep the delay of one bad moment for the whole evening. The way back leaves out
+/// no sound and adds no silence.
+#[test]
+fn the_delay_goes_back_after_a_quiet_time() {
+    // With 10 ms the second period does not fit in the buffer, and a part of it waits in the ring.
+    for period in [336, 480] {
+        let fake = Fake::new(1);
+        let mut spec = seven_ms();
+        spec.periods.shortest = period;
+        let device = speaker(&fake, spec);
+        let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+        rig.run_for(secs(2));
+        let mut delays = vec![last_delay(&rig)];
+        for _ in 0..3 {
+            next_call_is_late(&mut rig, ms(40));
+            rig.run_for(ms(500));
+            delays.push(last_delay(&rig));
+        }
+        assert!(delays.is_sorted() && delays[3] > delays[0] + ms(15));
+        let stats = rig.stream.stats();
+        while let Some(before) = delays.pop() {
+            assert_eq!(last_delay(&rig), before);
+            let less = time_until_less(&mut rig, secs(100));
+            assert_eq!(less.is_some(), !delays.is_empty());
+            if let Some(waited) = less {
+                assert!(waited > secs(55) && waited < secs(61), "{waited:?}");
+            }
+        }
+        assert_eq!(rig.stream.stats().underruns, stats.underruns);
+        assert_eq!(check(&rig.finish(&device).remove(0)), (stats.missed, 0));
+    }
+}
+
+/// The shortage that comes back after the way down was heard. So each time it takes twice as long
+/// until that is tried again.
+#[test]
+fn a_shortage_that_comes_back_makes_the_next_wait_longer() {
+    let fake = Fake::new(1);
+    let device = speaker(&fake, seven_ms());
+    let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+    rig.run_for(secs(2));
+    for minutes in [1, 2, 4] {
+        next_call_is_late(&mut rig, ms(12));
+        rig.run_for(ms(500));
+        let waited = time_until_less(&mut rig, secs(600)).unwrap();
+        let expected = secs(60 * minutes);
+        assert!(waited <= expected && waited + secs(1) > expected);
+        // Soon after.
+        rig.run_for(secs(10));
+    }
+    assert_eq!(rig.stream.stats().underruns, 3);
+    assert_eq!(rig.finish(&device).len(), 1);
+}
+
+/// What a computer needs all the time it also keeps, without a new hole every few minutes to find
+/// that out.
+#[test]
+fn a_computer_that_stays_too_busy_is_not_tried_again() {
+    // How late the engine and the audio thread are, in micro seconds, and how often.
+    for (engine, audio, every) in [
+        (5_300, 0, secs(1)),
+        (8_000, 0, secs(1)),
+        (12_000, 0, secs(50)),
+        (17_000, 0, secs(20)),
+        (0, 8_000, secs(20)),
+        (0, 13_000, secs(50)),
+        (4_000, 5_000, secs(50)),
+    ] {
+        let fake = Fake::new(5);
+        let device = speaker(&fake, seven_ms());
+        let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+        rig.run_for(secs(2));
+        let busy = |rig: &mut Rig, duration: Duration| {
+            let end = rig.fake.now() + duration;
+            while rig.fake.now() < end {
+                if audio > 0 {
+                    fake.delay(&device, Duration::from_micros(audio));
+                }
+                rig.engine_late = Duration::from_micros(engine);
+                rig.run_for(ms(20));
+                rig.engine_late = Duration::ZERO;
+                rig.run_for(every - ms(20));
+            }
+        };
+        busy(&mut rig, secs(200));
+        let (stats, delay) = (rig.stream.stats(), last_delay(&rig));
+        assert!(
+            (1..=3).contains(&(stats.underruns + stats.late)),
+            "{stats:?}"
+        );
+        busy(&mut rig, secs(900));
+        let after = rig.stream.stats();
+        assert_eq!(after.underruns + after.late, stats.underruns + stats.late);
+        assert!(last_delay(&rig) + ms(1) > delay, "{engine} {audio}");
+        // And when it is no longer busy, it goes back.
+        assert!(
+            time_until_less(&mut rig, secs(61)).is_some(),
+            "{engine} {audio}"
+        );
+    }
+}
+
+/// A computer that is too slow once in a while, just when everything seemed well again.
+#[test]
+fn trouble_every_few_minutes_makes_no_swing() {
+    for every in [70, 100, 150].map(secs) {
+        let fake = Fake::new(5);
+        speaker(&fake, seven_ms());
+        let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+        rig.run_for(secs(2));
+        let mut heard = Vec::new();
+        while fake.now() < secs(20 * 60) {
+            let (before, minute) = (rig.stream.stats().underruns, fake.now().as_secs() / 60);
+            next_call_is_late(&mut rig, ms(12));
+            rig.run_for(every);
+            if rig.stream.stats().underruns > before {
+                heard.push(minute);
+            }
+        }
+        // The first ones have to teach it. After that, every wait is long enough to see the next.
+        assert!(heard.len() <= 4, "{every:?}: {heard:?}");
+        assert!(
+            heard.iter().all(|minute| *minute < 10),
+            "{every:?}: {heard:?}"
+        );
+    }
+}
+
+/// The same for a device that wants its sound at once, as on phones.
+#[test]
+fn the_ring_of_a_phone_gets_shorter_again() {
+    let fake = Fake::new(2);
+    let spec = Spec {
+        rounds: Rounds::Any(96, 96),
+        ..Spec::default()
+    };
+    let device = speaker(&fake, spec);
+    let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+    rig.run_for(secs(2));
+    let level = rig.writer().level();
+    for _ in 0..2 {
+        next_call_is_late(&mut rig, ms(5));
+        rig.run_for(ms(20));
+    }
+    rig.run_for(secs(1));
+    let stats = rig.stream.stats();
+    assert!(stats.underruns >= 2, "{stats:?}");
+    let more = rig.writer().level();
+    assert!(more > level && more <= level + 96, "{level} {more}");
+    // It stays as long as it is needed.
+    for _ in 0..8 {
+        next_call_is_late(&mut rig, ms(3));
+        rig.run_for(secs(30));
+    }
+    assert_eq!(rig.writer().level(), more);
+    rig.run_for(secs(61));
+    assert_eq!(rig.writer().level(), level);
+    assert_eq!(rig.stream.stats().underruns, stats.underruns);
+    assert_eq!(check(&rig.finish(&device).remove(0)), (stats.missed, 0));
+}
+
+/// Tests must not take the time of the threads that play the real sound of this computer.
+#[test]
+fn an_imagined_computer_raises_no_priority() {
+    use brmble_device::Backend;
+    assert!(Fake::new(1).raise_priority().is_none());
+}
+
 /// Without an end to the waiting there would be no sound. With it there is sound, but later.
 #[test]
 fn a_device_that_does_not_change_in_time_plays_anyway() {
