@@ -22,6 +22,7 @@ A Windows client that connects to the existing Mumble server and sends and recei
 | Clipping | Only our own detector decides. ViSQOL and PLCMOS do not have to drop for clipping and are reported as information. The pass criterion stays: 0 clipped samples added (2026-12-26, confirmed after the injector was corrected: it had cut 0.1% of the samples, against 2.1% in the first trial, and at the right strength ViSQOL does drop, by at least 0.47 behind the codecs and 0.34 in recordings of Mumble) |
 | Licence | Apache-2.0 for this repository (2026-12-26) |
 | Windows test PC | The owner's Windows PC may be used for testing, including the official Mumble client and the virtual audio devices already on it (2026-12-26) |
+| Talk key | It works while another program is in front, through Raw Input: Brmble sees every key press and keeps nothing. No default key. A hold ends after 30 seconds of continuous silence, without a limit on the total time. A short local sound tells the user that Brmble closed the microphone by itself. Mouse buttons come after the first version ([05](research/05-talk-key.md), 2026-12-27) |
 
 Everything below is a proposal, including the choice of crates and the exact settings of tuned Mumble. Those are the files in `harness/rig/settings/`, and they are frozen in milestone 1.
 
