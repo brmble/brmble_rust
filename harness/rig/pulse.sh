@@ -21,12 +21,14 @@ wait_for() { # seconds description command...
   done
 }
 
+# norewinds: when a stream has sound again after a silence, PulseAudio puts it in the place of silence that it made
+# already. A real device plays that, but whoever records this one got the silence before, and would miss up to 10 ms.
 start_pulse() {
   mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
   pulseaudio -n --daemonize=no --exit-idle-time=-1 --log-level=warning --realtime=no \
     -L "module-native-protocol-unix" \
-    -L "module-null-sink sink_name=bus rate=48000 channels=2 channel_map=front-left,front-right" \
-    -L "module-null-sink sink_name=trash rate=48000" \
+    -L "module-null-sink sink_name=bus rate=48000 channels=2 channel_map=front-left,front-right norewinds=1" \
+    -L "module-null-sink sink_name=trash rate=48000 norewinds=1" \
     -L "module-remap-source source_name=micA master=bus.monitor channels=1 channel_map=mono master_channel_map=front-left remix=no" \
     -L "module-remap-sink sink_name=playA master=bus channels=1 channel_map=mono master_channel_map=front-left remix=no" \
     -L "module-remap-sink sink_name=spkB master=bus channels=1 channel_map=mono master_channel_map=front-right remix=no" \

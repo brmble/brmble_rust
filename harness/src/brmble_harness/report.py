@@ -159,3 +159,83 @@ def baseline_md(r):
         "the spread measured here. That gate belongs to milestone 1; this table only shows the spread.",
     ]
     return "\n\n".join(parts) + "\n"
+
+
+def _from_to(x, digits=1):
+    return "-" if not x else f"{x['mean']:.{digits}f} ({x['min']:.{digits}f} to {x['max']:.{digits}f})"
+
+
+def _better(x, digits=2):
+    return "-" if not x else f"{x['mean']:+.{digits}f} ({x['low']:+.{digits}f} to {x['high']:+.{digits}f}, n {x['n']})"
+
+
+def compare_md(r):
+    """No verdict anywhere: the limits are proposals."""
+    parts = [
+        "# Brmble in the place of official Mumble",
+        "Talker + listener. The same speech, rig and detectors for all four. The differences are from the first line, "
+        "with their 95% interval: above 0 is better for a score, and slower for a delay.",
+        f"Brmble: commit {r['brmble']['commit'][:12]}, program {r['brmble']['sha256'][:12]}. "
+        f"Limits: {r['limits'] or 'none for these settings, so this only reports'}, proposed and not frozen. "
+        "**So this is no verdict.**",
+        *(
+            "Session {0}: {invalid} of {runs} runs were invalid because of the machine ({share:.0%}, a session with a "
+            "verdict may have {allowed:.0%}).".format(name, **s)
+            for name, s in r["sessions"].items()
+        ),
+    ]
+    rows = []
+    for v, x in r["variants"].items():
+        c, d = x["counts"], x["delay_beside"] or x["delay_alone"]
+        rows.append((
+            v, x["runs"], f"{x['visqol']['mean']:.2f}", _better(x["difference"].get("visqol")),
+            f"{x['plcmos']['mean']:.2f}", _better(x["difference"].get("plcmos")),
+            _from_to(d and d["medians"]), c["gap"], c["discontinuity"], c["delay_jump"], c["mismatch"],
+            c["onset_lost"], x["clip_runs"],
+        ))  # fmt: skip
+    head = "Combination|Runs|ViSQOL|Difference|PLCMOS|Difference|Delay ms|Gaps|Discont.|Jumps|Mismatch|Onsets|Clipped"
+    parts += ["## Quality, and the delay that it was bought with", _table(head.split("|"), rows)]
+    for v, x in r["variants"].items():
+        if silent := x["without_output"]:
+            parts.append(f"**{v}: no output at all in {len(silent)} of {x['runs']} runs**: {', '.join(silent)}.")
+    rows = [
+        (v, d["medians"]["n"], _from_to(d["medians"]), f"{d['p95_worst_run']:.1f}", _better(d["difference"], 1),
+         ", ".join(f"{m:.1f}" for m in d["each"]))
+        for v, x in r["variants"].items() if (d := x["delay_alone"])
+    ]  # fmt: skip
+    parts.append("## Delay, one recording at a time")
+    head = "Combination|Runs|Run median ms|Worst p95|Difference|Each run".split("|")
+    parts.append(_table(head, rows) if rows else "Not recorded: all runs had others beside them.")
+    parts.append("In a container, through PulseAudio with 10 ms at a time for both. Windows decides about delay.")
+    rows = [(v, _from_to(x["gain_db"]), _from_to(x["level_change_db"])) for v, x in r["variants"].items()]
+    parts += [
+        "## Level, as people would hear it",
+        _table(("Combination", "Gain dB", "Change of the speech level dB"), rows),
+        "The scores do not show this: every clip is brought to one level first.",
+    ]
+    rows = [
+        (v, name, f"{a['runs']} of {a['of']}", "-" if a["limit"] is None else a["limit"],
+         "-" if a["worst"] is None else f"{a['worst']:.1f}", a["expected"] or "**no**")
+        for v, x in r["variants"].items() for name, a in (x["alarms"] or {}).items()
+    ]  # fmt: skip
+    if r["limits"]:
+        parts.append("## Outside the proposed range")
+        head = ("Combination", "Measure", "Runs", "Limit", "Worst", "Expected")
+        parts.append(_table(head, rows) if rows else "Nothing.")
+    rows = [
+        (v, x["runs"], m["refused"], _from_to({k: 100 * m["cpu"][k] for k in ("mean", "min", "max")}, 0),
+         f"{100 * m['cpu_1s']:.0f}", _from_to(m["stall_ms"]))
+        for v, x in r["variants"].items() if (m := x["load"])
+    ]  # fmt: skip
+    head = ("Combination", "Runs", "Refused", "CPU % per run", "Busiest second %", "Longest stall per run ms")
+    lim = r["run_validity"]
+    parts += [
+        "## How busy the computer was",
+        _table(head, rows),
+        f"A recording is refused and made again above {lim['host_cpu_mean']:.0%} CPU on average or a stall of "
+        f"{lim['stall_ms']} ms. These limits were there before, and are the same for all combinations. A busy computer "
+        "probably hits Brmble first, because it keeps less sound in store.",
+    ]
+    told = ", ".join(f"{v} {x['own_dropouts']}" for v, x in r["variants"].items())
+    parts.append(f"Devices of Brmble that reported a dropout themselves: {told}.")
+    return "\n\n".join(parts) + "\n"

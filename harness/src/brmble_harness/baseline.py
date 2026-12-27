@@ -21,7 +21,8 @@ def clip_row(number, clip, found, score):
     return {"clip": number, "speaker": clip["speaker"], "found": found, **judged, "raw": score}
 
 
-def analyse_run(folder, run, scored=True):
+def analyse_run(folder, run, scored=True, kind=None):
+    """`kind` names the range of limits.json that the measures of a whole run are compared with."""
     lim = limits()
     case = trials.rig_case(folder, run)
     a, m = analysis.analyse(case.ref, case.deg, lim["detectors"])
@@ -48,6 +49,7 @@ def analyse_run(folder, run, scored=True):
         "host_cpu": run["host_cpu"]["mean"],
         "stall_ms_max": run["stall"]["late_ms_max"],
         "buffers": pulse_buffers(folder),
+        "alarms": trials.run_alarms(m, lim["ranges"][kind]) if kind else None,
         "clips": clips,
         **{k: v for k, v in m.items() if k not in ("bands",)},
     }
@@ -60,7 +62,7 @@ def pulse_buffers(folder):
         return []
     found = []
     for block in f.read_text(errors="replace").split("Sink Input #")[1:]:
-        if "Mumble" in block:
+        if 'application.name = "Mumble"' in block or 'application.name = "Brmble"' in block:
             m = re.search(r"Buffer Latency: (\d+) usec", block)
             found.append(int(m[1]) if m else None)
     return found

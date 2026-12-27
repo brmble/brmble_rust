@@ -1,6 +1,6 @@
 # Audio test harness
 
-Decides whether audio is as good as official Mumble, without human listeners. The specification is [docs/research/03-automated-audio-testing.md](../docs/research/03-automated-audio-testing.md); section numbers below refer to it. This is the measuring part of milestone 0 in [docs/PLAN.md](../docs/PLAN.md). Our own engine is not tested here yet.
+Decides whether audio is as good as official Mumble, without human listeners. The specification is [docs/research/03-automated-audio-testing.md](../docs/research/03-automated-audio-testing.md); section numbers below refer to it. This is the measuring part of milestone 0 in [docs/PLAN.md](../docs/PLAN.md). [Brmble in the place of Mumble](#brmble-in-the-place-of-mumble) says how our own client is compared.
 
 ## Run it
 
@@ -32,6 +32,7 @@ uv run harness selftest --offline --split calibration
 | `harness record --variant tuned default --seeds 10 --repeats 2` | Record official Mumble, in real time: about 85 s for each minute of audio |
 | `harness record --variant tuned default --split calibration --per-speaker 3 --parallel 8` | Three recordings of every speaker, eight side by side: the input of `calibrate` |
 | `harness report DIR` | Spread over repeated runs, Mumble against Mumble |
+| `harness compare --commit COMMIT` | Brmble in the place of official Mumble, in all four combinations. See [below](#brmble-in-the-place-of-mumble) |
 | `harness analyse FILE.wav [--reference IN.wav]` | All signal measures of one file as JSON, with the time of every event |
 | `harness trial gap_10ms codec-40k-10ms/p250/0` | Repeat one case of the self-test |
 | `harness calibrate DIR [--write]` | New limits from calibration speakers. Writing them is an owner decision |
@@ -194,9 +195,30 @@ Limits of what is covered:
 
 `packets_buffered_by_count` and `talker_missing` are made by mixing single-talker recordings. The rig has one talker.
 
+## Brmble in the place of Mumble
+
+`harness compare` records the same speech with Mumble to Mumble, Mumble to Brmble, Brmble to Mumble and Brmble to Brmble (document 03, section 3.4). Server, PulseAudio, devices, network and detectors are the same for all four. Every run starts everything anew. The texts and the combinations within a text come in random order.
+
+```sh
+# Quality: 3 recordings of every calibration speaker in each combination, six side by side.
+uv run harness compare --commit HEAD --texts 3 --parallel 6 --out out/compare-40k/quality
+# Delay: nothing may run beside it.
+uv run harness compare --commit HEAD --texts 1 --out out/compare-40k/delay
+# One report about both.
+uv run harness compare --recordings out/compare-40k
+```
+
+- **It gives no verdict.** The limits are proposals until the owner freezes them. The report shows what is outside them, and the difference from Mumble to Mumble on the same speech with its 95% interval.
+- **Which Brmble** follows from the commit, never from the files in the working folder. `brmble.Dockerfile` builds it once, and every recording keeps the commit and the hash of the program. One report is about one build. The program is not in the rig image, so a new Brmble does not change the rig.
+- **The settings follow from the name.** `brmble-40k-10ms` sends continuously at 40 kb/s in packets of 10 ms, like `tuned`. For 72 kb/s, use `--mumble tuned-72k --brmble brmble-72k-10ms`. There are no limits for that, so it is only reported. What Brmble says it sent is compared with its name.
+- **Brmble plays and records through PulseAudio** with 10 ms at a time, as Mumble does, with the backend of `brmble-device` that exists only for this.
+- **The level is reported as it is.** Until milestone 6 Brmble leaves it alone, while Mumble always makes speech louder. So the level alarm is expected for a Brmble that talks, and the report says so. No limit was changed for it. The scores do not depend on it: every clip is brought to one level first.
+- **Next to the quality stands the delay**, because a longer buffer buys quality in a bad network.
+- **`Devices of Brmble that reported a dropout`** counts what Brmble itself noticed at PulseAudio. Mumble has no such count.
+
 ## The rig
 
-One container with the Mumble server, two official Mumble clients and PulseAudio with virtual devices. It uses no real sound device and has no network, only loopback: a client cannot contact anything outside and can reach no other server than its own. Containers are named `m0rig-*` and remove themselves.
+One container with the Mumble server, two clients and PulseAudio with virtual devices. The clients are official Mumble, unless `compare` puts Brmble in the place of one or both. It uses no real sound device and has no network, only loopback: a client cannot contact anything outside and can reach no other server than its own. Containers are named `m0rig-*` and remove themselves.
 
 Runs are invalid when the machine or the rig is at fault: more than 50% processor load on the host, a wake-up more than 20 ms late, a wrong version, an incomplete recording, or a server, display, PulseAudio or proxy that stopped. A bad result is never a reason to drop a run. A client that crashes or never connects is a bad result: the run is valid, the recording is silent, and `client-error.txt` says why. Only when the machine was above 50% during the start can nobody tell, and then the run is invalid. Runs wait until the machine is below 40%.
 

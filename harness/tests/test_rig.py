@@ -45,8 +45,11 @@ def fake_docker(monkeypatch, left=None, output=True, settings=None):
             sf.write(out / "rec.wav", np.stack([x, y], 1), SR, subtype="PCM_16")
             env = dict(a.split("=", 1) for a in args if "=" in str(a))
             for side, (source, sink) in rig.DEVICES.items():
-                text = json.dumps(rig.client_settings(settings or env["SETTINGS"], source, sink))
-                (out / f"settings-{side}.json").write_text(text)
+                own = settings or env[f"SETTINGS_{side}"]
+                if "brmble" in own:
+                    (out / f"{side}.log").write_text("Sending: 9 packets of 10 ms in 1 utterances, 40 kb/s\n")
+                    continue
+                (out / f"settings-{side}.json").write_text(json.dumps(rig.client_settings(own, source, sink)))
             (out / "versions.txt").write_text("client_reports=1.5.939\nserver_reports=1.5.939\n")
             (out / "stall.json").write_text('{"late_ms_max": 1.0}')
         return subprocess.CompletedProcess(args, 0, "", "")
@@ -115,7 +118,7 @@ def test_recording_that_changed_afterwards_is_refused(tmp_path, monkeypatch, dam
 
 def test_only_the_proxy_can_be_set_from_outside(tmp_path, monkeypatch, mat):
     calls = fake_docker(monkeypatch)
-    for name in ("SETTINGS", "WARM", "NETEM", "PATH"):
+    for name in ("SETTINGS_A", "SETTINGS_B", "WARM", "NETEM", "PATH"):
         with pytest.raises(rig.RigError, match=name):
             rig.record(tmp_path / "a", mat, env={name: "{}"})
     assert calls == []
