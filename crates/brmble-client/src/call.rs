@@ -403,6 +403,13 @@ impl Call {
         self.wishes().0.muted
     }
 
+    /// Whether our voice was closed without an answer of the thread that sends, because that took more than
+    /// some 20 ms. Nothing leaves, but the last packet may be missing, so that others hear no clean end. It
+    /// goes back when the user speaks again.
+    pub fn closed_without_answer(&self) -> bool {
+        self.wishes().0.shut
+    }
+
     /// Whether the engine plays nothing, because the user is deafened.
     pub fn is_deafened(&self) -> bool {
         self.board.deafened.load(Relaxed)
@@ -978,14 +985,16 @@ mod tests {
     fn a_mute_that_was_refused_ends_the_utterance_before_the_next_one() {
         let mut anna = ByHand::online(Transmit::Continuous);
         anna.fill();
+        assert!(!anna.call.closed_without_answer());
         anna.call.set_muted(true);
-        assert!(anna.call.is_muted());
+        assert!(anna.call.is_muted() && anna.call.closed_without_answer());
         anna.run(100);
+        assert!(anna.call.closed_without_answer(), "until the user speaks");
         let utterances = |anna: &ByHand| anna.call.report().sending.counters.utterances;
         assert_eq!(utterances(&anna), 1);
         anna.call.set_muted(false);
         assert!(anna.run(100) > 5);
         assert_eq!(utterances(&anna), 2);
-        assert!(!anna.call.is_muted());
+        assert!(!anna.call.is_muted() && !anna.call.closed_without_answer());
     }
 }

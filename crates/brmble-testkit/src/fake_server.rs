@@ -103,6 +103,13 @@ pub enum Seen {
     ResyncRequest(u32),
     /// The TCP connection of a session ended.
     Left(u32),
+    /// Speech over UDP of a user who already left, so nobody hears it. Nothing keeps UDP and the end of TCP
+    /// in order.
+    TooLate {
+        speaker: u32,
+        sequence: u64,
+        last: bool,
+    },
 }
 
 struct Client {
@@ -123,6 +130,13 @@ struct Client {
     channel: u32,
     self_mute: bool,
     self_deaf: bool,
+}
+
+/// A user who left. Datagrams can still be on their way.
+struct Gone {
+    session: u32,
+    udp: SocketAddr,
+    crypt: CryptState,
 }
 
 /// Who is on a connection.
@@ -148,6 +162,7 @@ struct State {
     /// Names of people who are only there on paper, all in the lobby.
     crowd: Vec<String>,
     clients: BTreeMap<u32, Client>,
+    gone: Vec<Gone>,
     next_session: u32,
     seen: Vec<(Instant, Seen)>,
 }
@@ -182,6 +197,7 @@ impl FakeServer {
                 tcp_delay: Duration::ZERO,
                 crowd: Vec::new(),
                 clients: BTreeMap::new(),
+                gone: Vec::new(),
                 next_session: 1,
                 seen: Vec::new(),
             }),
@@ -437,7 +453,16 @@ async fn serve(stream: TcpStream, address: SocketAddr, shared: Arc<Shared>) {
     let _ = stream.shutdown().await;
     if let Some(session) = session {
         let mut state = shared.lock();
-        state.clients.remove(&session);
+        if let Some(client) = state.clients.remove(&session)
+            && let Some(udp) = client.udp
+        {
+            let crypt = client.crypt;
+            state.gone.push(Gone {
+                session,
+                udp,
+                crypt,
+            });
+        }
         state.note(Seen::Left(session));
         state.send_to_all(messages::UserRemove {
             session,
@@ -701,10 +726,26 @@ fn on_datagram(shared: &Shared, state: &mut State, sender: SocketAddr, datagram:
     if let Some(linked) = linked {
         state.note(linked);
     }
-    if let Some((session, packet)) = found
-        && !misread
-    {
+    let Some((session, packet)) = found else {
+        return note_too_late(state, sender, datagram);
+    };
+    if !misread {
         on_packet(shared, state, session, &packet, Route::Udp);
+    }
+}
+
+/// The real server would not know this address any more, and do nothing.
+fn note_too_late(state: &mut State, sender: SocketAddr, datagram: &[u8]) {
+    let mut gone = state.gone.iter_mut().filter(|gone| gone.udp == sender);
+    let found = gone.find_map(|gone| Some((gone.session, gone.crypt.decrypt(datagram).ok()?)));
+    if let Some((speaker, packet)) = found
+        && let Ok(Packet::Voice(voice)) = Legacy::Server.decode(&packet)
+    {
+        state.note(Seen::TooLate {
+            speaker,
+            sequence: voice.sequence,
+            last: voice.last,
+        });
     }
 }
 
