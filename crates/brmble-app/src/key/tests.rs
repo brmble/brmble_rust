@@ -197,6 +197,37 @@ fn a_keyboard_that_cannot_be_read_is_told() {
     test.at(9100);
     assert_eq!(test.at(20_000).trouble, None);
 
+    // It could be read again. A block after that has another reason, however soon it comes.
+    for between in [KeyState::Up, KeyState::Held, KeyState::Off] {
+        let mut test = Test::new(KeyState::Held);
+        test.at(0);
+        test.ends(KeyState::Blocked, Why::Unreadable);
+        test.at(1000);
+        test.status.state = between;
+        test.at(2000);
+        test.status.state = KeyState::Blocked;
+        for time in [2100, 7000, 9000, 20_000] {
+            assert_eq!(test.at(time).trouble, None, "{between:?} {time}");
+        }
+    }
+    let mut test = Test::new(KeyState::Held);
+    test.at(0);
+    test.ends(KeyState::Blocked, Why::Unreadable);
+    test.at(1000);
+    test.ends(KeyState::Blocked, Why::Silence);
+    for time in [2100, 7000, 9000, 20_000] {
+        assert_eq!(test.at(time).trouble, None, "{time}");
+    }
+    // The reason can be here a moment before the state.
+    let mut test = Test::new(KeyState::Held);
+    test.at(0);
+    test.ends(KeyState::Held, Why::Unreadable);
+    test.at(1000);
+    test.status.state = KeyState::Blocked;
+    test.at(1020);
+    test.at(6000);
+    assert_eq!(test.at(7500).trouble, trouble());
+
     // After another end the key is down for as long as the user wants.
     let mut test = Test::new(KeyState::Held);
     test.at(0);

@@ -77,6 +77,9 @@ pub enum Intent {
     PushToTalk(bool),
     /// Whether the next key becomes the talk key. The worker hears it, and not the window.
     ChooseKey(bool),
+    /// The user went away from this window during a choice. The next key is for something else, as after
+    /// `ChooseKey(false)`, and the user gets to know why nothing changed.
+    LeaveChoice,
     RemoveKey,
     /// Listens to the talk key once more.
     TryKey,
@@ -127,7 +130,7 @@ impl Intent {
             Self::Microphone(_) | Self::UseHeadset(_) => Kind::Microphone,
             Self::Loudspeaker(_) => Kind::Loudspeaker,
             Self::PushToTalk(_) => Kind::Mode,
-            Self::ChooseKey(_) => Kind::ChooseKey,
+            Self::ChooseKey(_) | Self::LeaveChoice => Kind::ChooseKey,
             Self::RemoveKey => Kind::RemoveKey,
             Self::TryKey => Kind::TryKey,
             Self::Level { session, .. } => Kind::Person(*session),
@@ -144,6 +147,7 @@ impl Intent {
     fn wish(&self) -> Option<bool> {
         match self {
             Self::Mute(on) | Self::Deafen(on) | Self::ChooseKey(on) => Some(*on),
+            Self::LeaveChoice => Some(false),
             _ => None,
         }
     }
@@ -176,12 +180,15 @@ struct Shared {
     /// Goes up as long as somebody holds the talk button. 0 means that nobody does. It is a number and
     /// not a time, so that both sides need only their own clock.
     held: AtomicU64,
-    /// The number of the intent for the choice of a key that the user still wants, or 0.
+    /// The number of the intent for the choice of a key that the user still wants, or 0, or [`TAKEN`].
     chooses: AtomicU64,
     /// What the call did until now, for a test that has to explain why it failed.
     #[cfg(test)]
     report: Mutex<String>,
 }
+
+/// The worker took a key for the choice.
+const TAKEN: u64 = u64::MAX;
 
 /// Does not wait, but gives the other side the time to finish its few instructions. `None` means that
 /// Windows stopped it right there; then there is a next time.
@@ -280,7 +287,10 @@ impl Front {
             Intent::Release => self.shared.held.store(0, Ordering::Release),
             Intent::ChooseKey(true) => self.shared.chooses.store(self.number, Ordering::SeqCst),
             // The next key that the user presses is for something else.
-            Intent::ChooseKey(false) | Intent::RemoveKey | Intent::PushToTalk(false) => {
+            Intent::ChooseKey(false)
+            | Intent::LeaveChoice
+            | Intent::RemoveKey
+            | Intent::PushToTalk(false) => {
                 self.shared.chooses.store(0, Ordering::SeqCst);
             }
             _ => {}
@@ -402,6 +412,16 @@ impl Front {
         self.wish(Kind::ChooseKey)
     }
 
+    /// From now on no key is for the choice, whatever the worker does. `false` if it took one just before:
+    /// the key that the window gets now is that one. The worker still has to hear that the choice is over.
+    pub fn withdraw_choice(&mut self) -> bool {
+        let end = |chooses| (chooses != TAKEN).then_some(0);
+        let chooses = &self.shared.chooses;
+        chooses
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, end)
+            .is_ok()
+    }
+
     /// The level that was asked for this person and not handled yet. The next click goes on from there.
     pub fn asked_level(&self, session: u32) -> Option<Level> {
         self.waiting(Kind::Person(session))?.level
@@ -437,8 +457,17 @@ pub struct Asked {
 }
 
 impl Asked {
+    /// The worker has a key for it. `false` if the user does not want it any more, and then the key was
+    /// for something else. A key goes to the choice or to the window, see [`Front::withdraw_choice`].
+    pub fn take(&self) -> bool {
+        let (old, new) = (self.number, TAKEN);
+        let chooses = &self.shared.chooses;
+        let taken = chooses.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst);
+        taken.is_ok() && !self.shared.closed.load(Ordering::Acquire)
+    }
+
     /// Whether the user still wants it. This says so at once, also while the message about it waits for
-    /// the worker. **Ask it after the key is there**, or a key that came later counts too.
+    /// the worker.
     pub fn is_wanted(&self) -> bool {
         // An old "no" is about another number, so it cannot stop a new choice.
         let same = self.shared.chooses.load(Ordering::SeqCst) == self.number;
@@ -813,6 +842,7 @@ mod tests {
         };
         for end in [
             Intent::ChooseKey(false),
+            Intent::LeaveChoice,
             Intent::RemoveKey,
             Intent::PushToTalk(false),
         ] {
@@ -823,13 +853,34 @@ mod tests {
             }
             front.send(end, now);
             assert!(front.is_behind(), "the message itself has to wait");
-            assert!(!old.is_wanted());
+            assert!(!old.is_wanted() && !old.take());
             let new = choose(&mut front);
-            assert!(!old.is_wanted() && new.is_wanted());
+            assert!(!old.is_wanted() && !old.take() && new.is_wanted());
         }
         let last = choose(&mut front);
         drop(front);
-        assert!(!last.is_wanted(), "nobody is there");
+        assert!(!last.is_wanted() && !last.take(), "nobody is there");
+    }
+
+    /// Whoever is first has the key, and the other one knows that.
+    #[test]
+    fn a_key_goes_to_the_choice_or_to_the_window() {
+        let now = Instant::now();
+        let (mut front, back, _changes) = link(call(), now);
+        front.send(Intent::ChooseKey(true), now);
+        let asked = back.asked(front.number);
+        assert!(asked.take());
+        assert!(!asked.take() && !asked.is_wanted(), "one key");
+        for _ in 0..2 {
+            assert!(!front.withdraw_choice(), "the worker has it");
+        }
+        front.send(Intent::ChooseKey(false), now);
+        assert!(front.withdraw_choice(), "the next one is another key");
+
+        front.send(Intent::ChooseKey(true), now);
+        let asked = back.asked(front.number);
+        assert!(front.withdraw_choice());
+        assert!(!asked.take() && !asked.is_wanted());
     }
 
     #[test]

@@ -6,7 +6,7 @@ use brmble_client::call::{Call, Connection, Failure};
 use brmble_client::{Credentials, Identity};
 use brmble_testkit::path::{Person, Stage as Room};
 
-use super::hang::SENDS;
+use super::hang::{Computer, SENDS};
 use super::*;
 use crate::notice::Trouble;
 
@@ -154,6 +154,14 @@ impl Speaker {
     /// The voice of this connection that the server got, with the end of each utterance.
     pub(crate) fn sent(&self) -> Vec<bool> {
         voice(&self.server, self.session())
+    }
+
+    pub(crate) fn computer(&self) -> Arc<Computer> {
+        self.desk.computer.clone()
+    }
+
+    pub(crate) fn keyboard(&self) -> Imagined {
+        self.desk.keyboard.clone()
     }
 
     pub(crate) fn is_recording(&self) -> bool {

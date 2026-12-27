@@ -549,6 +549,10 @@ impl World {
                 self.chooses = on.then_some(now);
                 model.settings.choice = if on { Choice::Waiting } else { Choice::None };
             }
+            Intent::LeaveChoice => {
+                self.chooses = None;
+                model.settings.choice = Choice::Unchanged(Unchosen::FocusLost);
+            }
             Intent::RemoveKey => {
                 (self.key, model.settings.kind) = (None, None);
                 model.settings.talk = Talk::Key(None);

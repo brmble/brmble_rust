@@ -220,6 +220,87 @@ fn only_the_new_key_itself_ends_or_keeps_its_silence(cx: &mut TestAppContext) {
     assert_ne!(bench.focus(), "settings-key");
 }
 
+/// The worker is faster than the message with the new key. What the window saw before is another key, and
+/// the new one still does nothing here.
+#[gpui::test]
+fn an_older_key_does_not_hide_the_new_one(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    bench.open_settings();
+    // The key of the choice before is still down, or goes up during this one.
+    for goes_up in [false, true] {
+        bench.start_to_choose();
+        bench.down("space");
+        bench.choice(Choice::Taken);
+        bench.start_to_choose();
+        assert!(bench.is_swallowed("space", true));
+        if goes_up {
+            bench.up("space");
+        }
+        bench.choice(Choice::Taken);
+        assert!(bench.is_swallowed("enter", false), "{goes_up}");
+        bench.up("enter");
+        bench.up("space");
+        assert!(!bench.is_swallowed("a", false), "only one");
+        bench.up("a");
+    }
+
+    // Nobody can choose the Windows key.
+    bench.start_to_choose();
+    let windows = Modifiers {
+        platform: true,
+        ..Modifiers::none()
+    };
+    bench.cx.simulate_modifiers_change(windows);
+    bench.cx.simulate_modifiers_change(Modifiers::none());
+    bench.choice(Choice::Taken);
+    assert!(bench.is_swallowed("enter", false));
+    bench.up("enter");
+
+    // Ctrl was down before this choice, and goes up now.
+    bench.cx.simulate_modifiers_change(Modifiers::control());
+    bench.start_to_choose();
+    bench.cx.simulate_modifiers_change(Modifiers::none());
+    bench.choice(Choice::Taken);
+    assert!(bench.is_swallowed("enter", false));
+    bench.up("enter");
+
+    // Nobody listened yet when this one went down, or it cannot be a talk key.
+    bench.start_to_choose();
+    bench.down("a");
+    bench.up("a");
+    bench.live(PATIENCE + Duration::from_millis(100));
+    bench.choice(Choice::Taken);
+    assert!(bench.is_swallowed("enter", false));
+    bench.up("enter");
+
+    // Caps Lock comes in the same way as Ctrl, and is a talk key.
+    bench.start_to_choose();
+    bench.cx.simulate_capslock_change(true);
+    bench.choice(Choice::Taken);
+    assert!(!bench.is_swallowed("enter", false));
+}
+
+/// The worker took the key just before it stood still, and the window gets it now.
+#[gpui::test]
+fn a_key_that_was_taken_does_nothing_on_the_page(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    bench.open_settings();
+    bench.start_to_choose();
+    assert!(bench.worker.asked(bench.handled).take());
+    bench.wait(PATIENCE + Duration::from_millis(200));
+    assert!(bench.is_swallowed("enter", false));
+    assert!(!bench.is_swallowed("a", false), "that is another key");
+
+    // Whoever leaves the window now does not hear that nothing changed.
+    bench.publish();
+    bench.choice(Choice::None);
+    bench.intents();
+    bench.start_to_choose();
+    assert!(bench.worker.asked(bench.handled).take());
+    bench.cx.deactivate_window();
+    assert_eq!(bench.intents(), []);
+}
+
 /// It takes no key, so the page has to work.
 #[gpui::test]
 fn a_worker_that_stands_still_does_not_silence_the_keys(cx: &mut TestAppContext) {
@@ -287,11 +368,11 @@ fn whoever_does_something_else_does_not_choose(cx: &mut TestAppContext) {
     bench.click("open-settings");
     bench.intents();
 
-    // The worker sees this too, and it says why the choice is over.
+    // The worker sees this too, but the window does not wait for that. The worker says why it is over.
     bench.start_to_choose();
     bench.cx.update(|window, _| window.activate_window());
     bench.cx.deactivate_window();
-    assert_eq!(bench.intents(), []);
+    assert_eq!(bench.intents(), [Intent::LeaveChoice]);
     bench.choice(Choice::Unchanged(Unchosen::FocusLost));
     assert_eq!(
         bench.says("settings-key-result"),

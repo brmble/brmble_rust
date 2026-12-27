@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use accesskit::Live;
 use gpui::{
-    App, Context, FontWeight, KeyDownEvent, Role, SharedString, Window, div, prelude::*, px, rgb,
+    App, Capslock, Context, FontWeight, KeyDownEvent, Modifiers, ModifiersChangedEvent, Role,
+    SharedString, Window, div, prelude::*, px, rgb,
 };
 
 use super::View;
@@ -14,7 +15,7 @@ use super::look::{COBALT, INK_SOFT};
 use super::pages::{choice, other_button};
 use super::part::{Part, part};
 use crate::key::{self, Choice, Unchosen};
-use crate::link::Intent;
+use crate::link::{Intent, PATIENCE};
 use crate::model::Talk;
 use crate::words::clean;
 
@@ -31,8 +32,10 @@ pub(super) struct Swallowed {
     /// A key ended the choice, and this window did not see it yet: the worker can be faster than the
     /// message that brings the same key here. So it is the next one, until this time.
     next: Option<Instant>,
-    /// The last key of this choice is up again.
-    went_up: bool,
+    /// When the last key of this choice went down, as far as this window saw it.
+    seen: Option<Instant>,
+    /// What was down, and whether Caps Lock was on.
+    modifiers: (Modifiers, Capslock),
 }
 
 impl Swallowed {
@@ -54,28 +57,38 @@ impl Swallowed {
         let takes = chooses || self.next.is_some();
         if takes && !is_held {
             self.down.push((key.to_owned(), now + LOST_UP));
-            (self.next, self.went_up) = (None, false);
+            (self.next, self.seen) = (None, Some(now));
         }
         takes
     }
 
     pub(super) fn up(&mut self, key: &str) {
-        let before = self.down.len();
         self.down.retain(|(old, _)| old != key);
-        self.went_up |= self.down.len() < before;
     }
 
-    /// Of Shift, Ctrl and Alt the window hears only this. They repeat nothing, so none is in the list.
-    pub(super) fn modifiers_up(&mut self) {
-        (self.next, self.went_up) = (None, true);
+    /// Of Shift, Ctrl, Alt and Caps Lock the window hears only this. They repeat nothing, so none is in
+    /// the list. The Windows keys come here too, and nobody can choose those.
+    pub(super) fn modifiers(&mut self, event: &ModifiersChangedEvent, now: Instant) {
+        let new = (event.modifiers, event.capslock);
+        let old = std::mem::replace(&mut self.modifiers, new);
+        let choosable = |modifiers| Modifiers {
+            platform: false,
+            ..modifiers
+        };
+        if !choosable(new.0).is_subset_of(&choosable(old.0)) || new.1 != old.1 {
+            (self.next, self.seen) = (None, Some(now));
+        }
     }
 
     fn begin(&mut self) {
-        (self.next, self.went_up) = (None, false);
+        (self.next, self.seen) = (None, None);
     }
 
+    /// If the window saw a key just now, it was that one. One from before did not end the choice, or the
+    /// worker would have said so: after this time the window does not believe it any more.
     fn ended_by_a_key(&mut self, now: Instant) {
-        if self.down.is_empty() && !self.went_up {
+        let is_new = |seen| now.saturating_duration_since(seen) < PATIENCE;
+        if !self.seen.is_some_and(is_new) {
             self.next = Some(now + LOST_UP);
         }
     }
@@ -161,11 +174,21 @@ impl View {
 
     /// A key goes down. Whether it is for the choice, so that the page does nothing with it. For
     /// `is_held` see [`Swallowed::takes`].
-    pub(super) fn swallows(&mut self, key: &str, is_held: Option<bool>, cx: &App) -> bool {
+    pub(super) fn swallows(
+        &mut self,
+        key: &str,
+        is_held: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.known {
-            // A worker that stands still takes no key, and then the page has to work.
+            // The worker stands still, so the page has to work. But somebody else reads the key for it, and
+            // when it goes on it would take what the user typed here.
             self.swallowed = Swallowed::default();
-            return false;
+            let is_ours = !self.is_choosing() || self.front.withdraw_choice();
+            if self.is_choosing() {
+                self.send(Intent::ChooseKey(false), cx);
+            }
+            return !is_ours;
         }
         let now = cx.background_executor().now();
         let chooses = self.is_choosing();
@@ -198,9 +221,19 @@ impl View {
 
     /// Something else on the page is more important than the choice.
     pub(super) fn stop_choosing(&mut self, window: &Window, cx: &mut Context<Self>) {
-        // In a window that is not active any more the worker ends it, and says why.
-        if window.is_window_active() && self.is_choosing() {
+        if !window.is_window_active() {
+            self.leave_choice(cx);
+        } else if self.is_choosing() {
             self.send(Intent::ChooseKey(false), cx);
+        }
+    }
+
+    /// The user goes to another program. The worker sees that too, but not while it stands still, and the
+    /// user can be back before it goes on.
+    pub(super) fn leave_choice(&mut self, cx: &mut Context<Self>) {
+        // If there is a key already, "nothing changed" would be wrong.
+        if self.is_choosing() && self.front.withdraw_choice() {
+            self.send(Intent::LeaveChoice, cx);
         }
     }
 }

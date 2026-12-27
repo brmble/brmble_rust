@@ -168,6 +168,8 @@ pub struct KeyWatch {
     /// How many holds had ended when this looked last.
     ended: u64,
     closed: Option<(Why, Instant)>,
+    /// The keyboard could not be read, and since then the key is blocked without a break.
+    unreadable: Option<Instant>,
     /// The call did not even take the key.
     refused: Option<String>,
     trouble: Option<Instant>,
@@ -194,10 +196,19 @@ impl KeyWatch {
         let passed = |since: Instant| now.saturating_duration_since(since);
         let state = status.state;
         let is_off = matches!(state, KeyState::Off | KeyState::Stuck);
+        if status.ended != self.ended {
+            self.ended = status.ended;
+            self.closed = status.why.map(|why| (why, now));
+            let is_unreadable = status.why == Some(Why::Unreadable);
+            self.unreadable = is_unreadable.then_some(now);
+        } else if state != KeyState::Blocked {
+            // It can be read again. If it is blocked later, that has another reason.
+            self.unreadable = None;
+        }
         let is_unreadable = state == KeyState::Blocked
             && self
-                .closed
-                .is_some_and(|(why, since)| why == Why::Unreadable && passed(since) >= UNREADABLE);
+                .unreadable
+                .is_some_and(|since| passed(since) >= UNREADABLE);
         let trouble = if state == KeyState::Stuck {
             Some(KeyTrouble::Stuck)
         } else if is_unreadable && wanted {
@@ -227,10 +238,6 @@ impl KeyWatch {
             real => real,
         };
 
-        if status.ended != self.ended {
-            self.ended = status.ended;
-            self.closed = status.why.map(|why| (why, now));
-        }
         // Whoever pressed it again knows.
         self.closed = self
             .closed

@@ -20,7 +20,7 @@ use brmble_client::call::{
     StartedCall, StreamConfig, Transmit,
 };
 use brmble_client::storage::{Protector, Secret};
-use brmble_client::talk_key::{Choosing, Key, Keyboard};
+use brmble_client::talk_key::{Choosing, Key, Keyboard, NotChosen};
 use brmble_client::{
     Channel, ClientConfig, Clock, DenyType, Event, Events, Fingerprint, JoinError, OfflineReason,
     ROOT_CHANNEL, Route, ServerAddress, Time, TransmitMode, User, UserHash, VoiceBlocked,
@@ -675,8 +675,15 @@ impl State {
             return;
         };
         let chosen = choosing.take();
-        // The message about that can still wait behind this key, which then was for something else.
-        if !asked.is_wanted() {
+        // The message that the choice is over can still wait behind this key, which then was for something
+        // else.
+        let by_key = matches!(chosen, Some(Ok(_) | Err(NotChosen::Cancelled)));
+        let is_wanted = if by_key {
+            asked.take()
+        } else {
+            asked.is_wanted()
+        };
+        if !is_wanted {
             return self.choose_key(None);
         }
         let chosen = match chosen {
@@ -944,6 +951,10 @@ impl State {
             Intent::ChooseKey(on) => {
                 let asked = self.keys.asked.take();
                 self.choose_key(asked.filter(|asked| on && asked.is_wanted()));
+            }
+            Intent::LeaveChoice => {
+                self.choose_key(None);
+                self.keys.choice = Choice::Unchanged(Unchosen::FocusLost);
             }
             Intent::RemoveKey => {
                 (self.keys.key, self.kept.key) = (None, None);

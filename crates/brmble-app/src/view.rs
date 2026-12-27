@@ -226,12 +226,14 @@ impl View {
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.release(cx);
+                    this.leave_choice(cx);
                 }
             }),
             // A window can be minimized or hidden that did not have the keyboard.
             cx.observe_window_visibility(window, |this, visibility, _, cx| {
                 if !visibility.is_visible() {
                     this.release(cx);
+                    this.leave_choice(cx);
                 }
             }),
         ];
@@ -470,11 +472,9 @@ impl Render for View {
             .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
                 this.swallowed.up(&event.keystroke.key);
             }))
-            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, _| {
-                // Shift, Ctrl and Alt have no other "up".
-                if !event.modifiers.modified() {
-                    this.swallowed.modifiers_up();
-                }
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                let now = cx.background_executor().now();
+                this.swallowed.modifiers(event, now);
             }))
             // GPUI looks for these two before it gives the key to anybody else.
             .on_action(cx.listener(|this, _: &NextPart, window, cx| {

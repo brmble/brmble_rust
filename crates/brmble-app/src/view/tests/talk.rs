@@ -8,9 +8,12 @@ use std::cell::Cell;
 use std::thread;
 
 use brmble_client::call::KeyConfig;
+use brmble_client::talk_key::Listen;
 use gpui::WindowVisibility;
 
 use super::*;
+use crate::key::{Choice, Unchosen};
+use crate::keyboard::Imagined;
 use crate::model::VoiceState;
 use crate::worker::tests::sound::Speaker;
 
@@ -322,6 +325,122 @@ fn a_hold_does_not_survive_the_question_about_a_certificate(cx: &mut TestAppCont
         program.step();
     }
     assert!(program.speaker.sent().is_empty(), "nobody pressed again");
+}
+
+const TAB: u16 = 0x0F;
+const F8: u16 = 0x42;
+
+fn wait_until_it_listens(keyboard: &Imagined, to: Option<Listen>) {
+    let start = Instant::now();
+    while keyboard.listens_to() != to {
+        assert!(start.elapsed() < SOON, "it does not listen to {to:?}");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The worker stands still, so it sees nothing of this, and the user is back before it goes on. The key
+/// after that is for something else.
+#[gpui::test]
+fn whoever_went_to_another_program_does_not_choose(cx: &mut TestAppContext) {
+    let mut program = Program::new(cx);
+    let (computer, keyboard) = (program.speaker.computer(), program.speaker.keyboard());
+    program.cx.simulate_resize(size(px(1280.), px(1300.)));
+    program.click("open-settings");
+    type Leave = fn(&mut Program);
+    let inactive: Leave = |program| {
+        program.cx.deactivate_window();
+        program.cx.update(|window, _| window.activate_window());
+        program.cx.run_until_parked();
+    };
+    let hidden: Leave = |program| {
+        program.see(WindowVisibility::Hidden);
+        program.see(WindowVisibility::Visible);
+    };
+    let ways = [("inactive", inactive), ("hidden", hidden)];
+    // The worker heard of the choice and somebody listens for it, or it did not.
+    for (way, leave) in ways {
+        for listens in [true, false] {
+            let case = format!("{way}, {listens}");
+            if listens {
+                program.click("settings-key");
+                program.wait("choice", |model, _| {
+                    model.settings.choice == Choice::Waiting
+                });
+                wait_until_it_listens(&keyboard, Some(Listen::Any));
+            }
+            let hang = computer.hang_worker();
+            program.send(Intent::Press);
+            hang.wait();
+            if !listens {
+                program.click("settings-key");
+            }
+            leave(&mut program);
+            keyboard.down(F8);
+            if listens {
+                wait_until_it_listens(&keyboard, None);
+            }
+            program.send(Intent::Release);
+            drop(hang);
+            let left = Choice::Unchanged(Unchosen::FocusLost);
+            program.wait(&case, |model, _| model.settings.choice == left);
+            keyboard.up(F8);
+            keyboard.down(F8);
+            keyboard.up(F8);
+            for _ in 0..10 {
+                program.step();
+            }
+            let settings = program.view.read_with(program.cx, |view, _| {
+                (
+                    view.model.settings.talk.clone(),
+                    view.model.settings.choice.clone(),
+                )
+            });
+            assert_eq!(settings, (Talk::Key(None), left), "{case}");
+            assert_eq!(keyboard.listens_to(), None, "{case}");
+        }
+    }
+}
+
+/// The worker stands still for so long that the page gets the keys again. Somebody still listens for the
+/// choice, and has the same key.
+#[gpui::test]
+fn a_key_that_the_page_gets_is_no_talk_key(cx: &mut TestAppContext) {
+    let mut program = Program::new(cx);
+    let (computer, keyboard) = (program.speaker.computer(), program.speaker.keyboard());
+    program.cx.simulate_resize(size(px(1280.), px(1300.)));
+    program.click("open-settings");
+    program.click("settings-key");
+    program.wait("choice", |model, _| {
+        model.settings.choice == Choice::Waiting
+    });
+    wait_until_it_listens(&keyboard, Some(Listen::Any));
+    let hang = computer.hang_worker();
+    program.send(Intent::Press);
+    hang.wait();
+    let start = Instant::now();
+    while program.view.read_with(program.cx, |view, _| view.known) {
+        assert!(start.elapsed() < SOON);
+        program.step();
+    }
+
+    keyboard.down(TAB);
+    wait_until_it_listens(&keyboard, None);
+    let has_focus = |program: &mut Program| {
+        let key = program
+            .view
+            .read_with(program.cx, |view, _| view.key.clone());
+        program.cx.update(|window, _| key.is_focused(window))
+    };
+    assert!(has_focus(&mut program));
+    program.cx.simulate_event(key_down("tab", false));
+    assert!(!has_focus(&mut program), "the page works");
+    program.send(Intent::Release);
+    drop(hang);
+    program.wait("end of the choice", |model, _| {
+        model.settings.choice == Choice::None
+    });
+    let talk = |view: &View, _: &gpui::App| view.model.settings.talk.clone();
+    assert_eq!(program.view.read_with(program.cx, talk), Talk::Key(None));
 }
 
 #[gpui::test]

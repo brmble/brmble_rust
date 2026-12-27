@@ -20,7 +20,7 @@ pub(super) const SENDS: &str = "brmble-send";
 pub(super) const WORKS: &str = "brmble-app";
 
 /// All answers come from [`Fake`]. Only the time can take as long as a [`Hang`] exists.
-pub(super) struct Computer {
+pub(crate) struct Computer {
     fake: Arc<Fake>,
     state: Mutex<State>,
     changed: Condvar,
@@ -37,7 +37,7 @@ struct State {
 }
 
 /// The thread goes on when this is dropped, also after a test that failed.
-pub(super) struct Hang<'a>(&'a Computer);
+pub(crate) struct Hang<'a>(&'a Computer);
 
 impl Computer {
     pub(super) fn new(fake: Arc<Fake>) -> Self {
@@ -56,6 +56,12 @@ impl Computer {
         format!("{SENDS} asked {count} times for the time, last {last:?} ago")
     }
 
+    /// For a test of the window. The worker stands still after the next press of the talk button.
+    #[cfg(windows)]
+    pub(crate) fn hang_worker(&self) -> Hang<'_> {
+        self.hang(WORKS)
+    }
+
     pub(super) fn hang(&self, thread: &'static str) -> Hang<'_> {
         self.state().hangs = Some(thread);
         Hang(self)
@@ -68,7 +74,7 @@ impl Computer {
 
 impl Hang<'_> {
     /// Returns when the thread really stands still.
-    pub(super) fn wait(&self) {
+    pub(crate) fn wait(&self) {
         let runs = |state: &mut State| !state.waits;
         let state = self.0.state();
         let waited = self.0.changed.wait_timeout_while(state, SOON, runs);
