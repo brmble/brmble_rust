@@ -453,7 +453,8 @@ mod tests {
         /// by the silence before it, for two seconds.
         fn speaking() -> Self {
             let mut this = Self::online(Transmit::PushToTalk);
-            let room = |time| if time < 1.0 { 0.0 } else { voice(time) };
+            let begins = this.fake.now().as_secs_f64() + 0.8;
+            let room = move |time| if time < begins { 0.0 } else { voice(time) };
             this.fake.set_room(&this.device, room);
             this.run(ms(900));
             assert_eq!(this.take(), []);
