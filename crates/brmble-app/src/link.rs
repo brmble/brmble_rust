@@ -4,6 +4,7 @@
 //! worker that hangs cannot say so. Each model therefore has the time at which the worker made it, and
 //! the window looks how old that is: see [`Front::is_known`].
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
@@ -72,6 +73,8 @@ fn put(inbox: &mut Inbox, number: u64, intent: Intent) {
 struct Shared {
     round: Mutex<Round>,
     inbox: Mutex<Inbox>,
+    /// The window is gone. This needs no lock, so it always gets through.
+    closed: AtomicBool,
 }
 
 /// Does not wait, but gives the other side the time to finish its few instructions. `None` means that
@@ -98,6 +101,7 @@ pub fn link(model: Model, now: Instant) -> (Front, Back, wake::Receiver<()>) {
     let shared = Arc::new(Shared {
         round: Mutex::new(round.clone()),
         inbox: Mutex::new(Inbox::new()),
+        closed: AtomicBool::new(false),
     });
     // Room for one in both: whoever is behind needs to wake up once.
     let (bell, rings) = mpsc::sync_channel(1);
@@ -229,7 +233,17 @@ impl Front {
     }
 }
 
-/// The window is gone.
+impl Drop for Front {
+    fn drop(&mut self) {
+        self.shared.closed.store(true, Ordering::Release);
+    }
+}
+
+/// The window is gone, and with it everybody who could mute or let go of the talk button.
+///
+/// **This means silence.** Whatever the worker was asked before, it first makes the engine silent and
+/// then ends the call. The last intents can be missing: the window may have closed before "release"
+/// got through. So those that still wait are void, and [`Back::wait`] gives none of them any more.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Closed;
 
@@ -247,22 +261,25 @@ pub struct Back {
 
 impl Back {
     /// Waits for an intent, but not longer than `limit`. It comes with its number. Now and then there
-    /// is none before that time.
+    /// is none before that time. [`Closed`] goes before every intent.
     pub fn wait(&self, limit: Duration) -> Result<Option<(u64, Intent)>, Closed> {
-        if let Some(next) = self.next() {
+        if let Some(next) = self.next()? {
             return Ok(Some(next));
         }
         match self.rings.recv_timeout(limit) {
-            Ok(()) => Ok(self.next()),
+            Ok(()) => self.next(),
             Err(RecvTimeoutError::Timeout) => Ok(None),
-            Err(RecvTimeoutError::Disconnected) => self.next().map(Some).ok_or(Closed),
+            Err(RecvTimeoutError::Disconnected) => Err(Closed),
         }
     }
 
-    fn next(&self) -> Option<(u64, Intent)> {
+    fn next(&self) -> Result<Option<(u64, Intent)>, Closed> {
+        if self.shared.closed.load(Ordering::Acquire) {
+            return Err(Closed);
+        }
         // If the window is busy with it: it rings after that.
-        let mut inbox = grab(&self.shared.inbox)?;
-        (!inbox.is_empty()).then(|| inbox.remove(0))
+        let inbox = grab(&self.shared.inbox);
+        Ok(inbox.and_then(|mut inbox| (!inbox.is_empty()).then(|| inbox.remove(0))))
     }
 
     /// Ends a round of the worker. `handled` is the number of the last intent whose result is in the
@@ -470,17 +487,35 @@ mod tests {
     }
 
     #[test]
-    fn the_worker_hears_that_the_window_is_gone() {
+    fn a_window_that_is_gone_means_silence_whatever_it_said_before() {
         let now = Instant::now();
-        let (mut front, back, _changes) = link(call(), now);
-        assert_eq!(back.wait(Duration::ZERO), Ok(None));
-        front.send(Intent::Release, now);
-        drop(front);
         let limit = Duration::from_secs(60);
-        assert_eq!(back.wait(limit), Ok(Some((1, Intent::Release))));
-        // The bell can still ring once for what it has already.
-        let next = back.wait(limit);
-        let next = next.and_then(|_| back.wait(limit));
-        assert_eq!(next, Err(Closed));
+        let (mut front, back, _changes) = link(call(), now);
+        front.send(Intent::Press, now);
+        let shared = front.shared.clone();
+        let inbox = shared.inbox.lock().unwrap();
+        // This one does not get into the inbox, and nobody is there to try again.
+        front.send(Intent::Release, now);
+        assert!(front.is_behind());
+        drop(front);
+        assert_eq!(
+            back.wait(limit),
+            Err(Closed),
+            "also while the inbox is busy"
+        );
+        drop(inbox);
+        // What is still in there does not open the microphone again.
+        assert_eq!(back.wait(limit), Err(Closed));
+    }
+
+    #[test]
+    fn a_worker_that_waits_hears_at_once_that_the_window_is_gone() {
+        let (front, back, _changes) = link(call(), Instant::now());
+        let (done, answer) = mpsc::channel();
+        std::thread::spawn(move || done.send(back.wait(Duration::from_secs(60))));
+        std::thread::sleep(Duration::from_millis(20));
+        drop(front);
+        let answer = answer.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(answer, Err(Closed));
     }
 }

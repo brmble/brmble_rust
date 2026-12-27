@@ -596,6 +596,9 @@ fn a_key_that_repeats_does_not_start_again(cx: &mut TestAppContext) {
 #[gpui::test]
 fn only_what_started_the_hold_ends_it(cx: &mut TestAppContext) {
     let mut bench = Bench::new(Scene::Key, cx);
+    // The system confirms what is down.
+    let view = bench.view.clone();
+    view.update(bench.cx, |view, _| view.is_down = |_| Some(true));
     bench.go_to("voice-talk");
     let place = bench.middle("voice-talk");
     let up = MouseUpEvent {
@@ -661,4 +664,58 @@ fn a_window_that_stood_still_does_not_show_an_old_state(cx: &mut TestAppContext)
         view.read(cx).known
     });
     assert!(!known);
+}
+
+/// A finger on the screen: the system never says that a button is down.
+#[gpui::test]
+fn a_hold_that_the_system_does_not_confirm_has_an_end(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    let place = bench.middle("voice-talk");
+    let view = bench.view.clone();
+    let states: [fn(Input) -> Option<bool>; 2] = [|_| None, |_| Some(false)];
+    for state in states {
+        view.update(bench.cx, |view, _| view.is_down = state);
+
+        // Its own message got lost. Whatever goes up then is a sign that nobody holds it.
+        bench.go_to("voice-talk");
+        bench.cx.simulate_event(key_down("space", false));
+        assert_eq!(bench.intents(), [Intent::Press]);
+        bench.cx.simulate_event(MouseUpEvent {
+            button: MouseButton::Right,
+            position: point(px(5.), px(500.)),
+            click_count: 1,
+            ..MouseUpEvent::default()
+        });
+        assert_eq!(bench.intents(), [Intent::Release], "a mouse button");
+        bench.cx.simulate_event(mouse_down(place));
+        assert_eq!(bench.intents(), [Intent::Press]);
+        bench.cx.simulate_event(key_up("x"));
+        assert_eq!(bench.intents(), [Intent::Release], "another key");
+
+        // And if nothing ever comes, it ends by itself.
+        bench.cx.simulate_event(mouse_down(place));
+        assert_eq!(bench.intents(), [Intent::Press]);
+        bench.wait(LONGEST_UNSEEN - LOOK * 2);
+        assert_eq!(bench.intents(), []);
+        bench.wait(LOOK * 3);
+        assert_eq!(bench.intents(), [Intent::Release], "after a minute");
+    }
+}
+
+#[gpui::test]
+fn a_hold_that_the_system_confirms_has_no_limit(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    let place = bench.middle("voice-talk");
+    let view = bench.view.clone();
+    // The message can be here before the system says it, too.
+    view.update(bench.cx, |view, _| view.is_down = |_| Some(false));
+    bench.cx.simulate_event(mouse_down(place));
+    view.update(bench.cx, |view, _| view.is_down = |_| Some(true));
+    for _ in 0..5 {
+        bench.wait(LONGEST_UNSEEN);
+    }
+    assert_eq!(bench.intents(), [Intent::Press]);
+    view.update(bench.cx, |view, _| view.is_down = |_| Some(false));
+    bench.wait(LOOK);
+    assert_eq!(bench.intents(), [Intent::Release]);
 }

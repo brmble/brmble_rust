@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use brmble_client::{Channel, ROOT_CHANNEL, User, VoiceBlocked};
 use futures::channel::mpsc::Receiver;
 
-use crate::link::{Back, Front, Intent, link};
+use crate::link::{Back, Closed, Front, Intent, link};
 use crate::model::{Model, Voice};
 
 /// How long a round of the worker waits for an intent.
@@ -131,11 +131,14 @@ fn night_shift() -> Model {
 pub fn start(scene: Scene) -> std::io::Result<(Front, Receiver<()>)> {
     let (front, back, changes) = link(scene.model(), Instant::now());
     let thread = std::thread::Builder::new().name("brmble-app".into());
-    thread.spawn(move || run(scene, back))?;
+    thread.spawn(move || {
+        run(scene, back);
+    })?;
     Ok((front, changes))
 }
 
-fn run(scene: Scene, mut back: Back) {
+/// Gives what is left when the window is gone.
+fn run(scene: Scene, mut back: Back) -> Model {
     let mut model = scene.model();
     let mut handled = 0;
     loop {
@@ -152,7 +155,10 @@ fn run(scene: Scene, mut back: Back) {
                 handle(&mut model, intent);
                 handled = number;
             }
-            Err(_) => return,
+            Err(Closed) => {
+                handle(&mut model, Intent::Mute(true));
+                return model;
+            }
         }
     }
 }
@@ -211,6 +217,22 @@ mod tests {
         let voice = front.model().voice.clone().unwrap();
         assert_eq!(voice.state(true), VoiceState::Muted);
         assert!(!voice.sending);
+    }
+
+    #[test]
+    fn nobody_hears_us_after_the_window_is_gone() {
+        let now = Instant::now();
+        let (mut front, back, _changes) = link(Scene::Key.model(), now);
+        front.send(Intent::Press, now);
+        drop(front);
+        let model = run(Scene::Key, back);
+        let voice = model.voice.unwrap();
+        assert!(voice.silent && !voice.sending);
+        let (mut front, back, _changes) = link(Scene::Sending.model(), now);
+        front.send(Intent::Mute(false), now);
+        drop(front);
+        let voice = run(Scene::Sending, back).voice.unwrap();
+        assert!(voice.silent && !voice.sending);
     }
 
     #[test]
