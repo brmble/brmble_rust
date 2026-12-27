@@ -8,7 +8,7 @@ use super::delay::Arrivals;
 use super::store::{Ends, Span, Store};
 use super::{Budget, Counters, Event, Playhead, PlayoutConfig, Received, Source, Stop};
 use crate::codec::{Concealment, Decoder, Error, FRAME_SAMPLES, MAX_PACKET_SAMPLES, Packet};
-use crate::dsp::{Fifo, HALF, Kernel, MAX_PERIOD, MIN_PERIOD, rise};
+use crate::dsp::{Cut, Fifo, HALF, Kernel, MAX_PERIOD, MIN_PERIOD, rise};
 use crate::{Time, samples};
 
 const FRAME: i64 = FRAME_SAMPLES as i64;
@@ -462,9 +462,11 @@ impl Stream {
         };
         // Above 0 there is too little delay.
         let mut error = self.needed() - round.clock - target;
-        // Silence needs no pause between two cuts.
-        if self.rest <= 0 || (self.behind.is_some() && self.fifo.is_quiet()) {
+        if self.rest <= 0 {
             error += self.stretch(error, round);
+        } else if self.behind.is_some() && error < -NEAR {
+            // Silence needs no pause between two cuts.
+            error += self.cut_silence(error, round);
         }
         let before = self.speed;
         self.speed = if error.abs() < CLOSE {
@@ -481,20 +483,15 @@ impl Stream {
     /// long. Returns by how much that changed the error.
     fn stretch(&mut self, error: i64, round: &mut Round) -> i64 {
         let force = self.wanting > PATIENCE;
+        let since = self.behind.map(|since| round.clock - since);
         let changed = if error > CLOSE && round.clock - self.late_at < RECENT {
             self.prefetch(Fifo::repeat_needs(), round);
             self.fifo.repeat(MAX_PERIOD, force) as i64
-        } else if error < -FAR || (error < -NEAR && (self.cutting || self.fifo.is_quiet())) {
-            if let Some(since) = self.behind
-                && round.clock - since < SILENCE_FIRST
-                && !self.fifo.is_quiet()
-            {
-                return 0;
-            }
-            let most = (-error) as usize;
+        } else if error < -NEAR && since.is_some_and(|since| since < SILENCE_FIRST) {
+            return self.cut_silence(error, round);
+        } else if error < -FAR || (error < -NEAR && (self.cutting || self.is_quiet(round))) {
             self.cutting = true;
-            self.prefetch(Fifo::cut_needs(most), round);
-            -(self.fifo.cut(most, force) as i64)
+            self.cut(error, if force { Cut::Any } else { Cut::Period }, round)
         } else {
             self.cutting = false;
             self.wanting = 0;
@@ -505,6 +502,33 @@ impl Stream {
             self.wanting += FRAME;
             return 0;
         }
+        self.stretched(changed, round)
+    }
+
+    /// Takes out only silence, if that comes next. Returns by how much that changed the error.
+    fn cut_silence(&mut self, error: i64, round: &mut Round) -> i64 {
+        let changed = self.cut(error, Cut::Silence, round);
+        if changed == 0 {
+            return 0;
+        }
+        self.cutting = true;
+        self.stretched(changed, round)
+    }
+
+    /// Takes out what is too much, or a part of it. What may go is decided when enough is decoded to tell.
+    fn cut(&mut self, error: i64, what: Cut, round: &mut Round) -> i64 {
+        let most = (-error) as usize;
+        self.prefetch(Fifo::cut_needs(most), round);
+        -(self.fifo.cut(most, what) as i64)
+    }
+
+    fn is_quiet(&mut self, round: &mut Round) -> bool {
+        self.prefetch(Fifo::quiet_needs(), round);
+        self.fifo.is_quiet()
+    }
+
+    /// Counts and tells what was taken out or repeated. Returns by how much that changed the error.
+    fn stretched(&mut self, changed: i64, round: &mut Round) -> i64 {
         self.wanting = 0;
         self.rest = REST;
         round.counters.stretched += changed.unsigned_abs();
