@@ -243,9 +243,11 @@ impl Client {
         self.command(Command::SetSelfDeaf(deaf));
     }
 
-    /// Mutes, deafens or both, after everything that the encoder has sent so far. For a caller that
-    /// has made sure that it sends nothing more.
+    /// Mutes, deafens, both or none of them, after the end of an utterance. Once this returns, only the
+    /// last packet that the encoder sent leaves, if it did not yet. For a caller that has made sure
+    /// that the encoder sends nothing more.
     pub(crate) fn end_voice(&self, mute: bool, deaf: bool) {
+        self.gate.keep_last();
         self.command(Command::EndVoice { mute, deaf });
     }
 

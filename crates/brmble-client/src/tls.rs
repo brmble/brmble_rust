@@ -26,7 +26,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
-use crate::gate::Gate;
+use crate::gate::{Gate, Ticket};
 use crate::{Clock, Identity, ServerAddress};
 
 /// Chunks that may wait for the network thread. After that the server has to wait.
@@ -97,8 +97,8 @@ pub(crate) struct Target {
 
 struct Message {
     bytes: Vec<u8>,
-    /// For our voice, the only period in which it may leave.
-    period: Option<u64>,
+    /// For our voice, whether it may still leave.
+    ticket: Option<Ticket>,
 }
 
 /// The network thread's side of the task.
@@ -159,15 +159,15 @@ impl TcpLink {
         self.enqueue(bytes, None);
     }
 
-    /// Drops it if it still waits at the end of this period.
-    pub fn send_voice(&self, bytes: Vec<u8>, period: u64) {
-        self.enqueue(bytes, Some(period));
+    /// Drops it if it still waits when it may not leave any more.
+    pub fn send_voice(&self, bytes: Vec<u8>, ticket: Ticket) {
+        self.enqueue(bytes, Some(ticket));
     }
 
-    fn enqueue(&self, bytes: Vec<u8>, period: Option<u64>) {
+    fn enqueue(&self, bytes: Vec<u8>, ticket: Option<Ticket>) {
         self.backlog.fetch_add(bytes.len(), Ordering::Relaxed);
         // Fails only if the connection is gone, which `Lost` reports.
-        let _ = self.outgoing.send(Message { bytes, period });
+        let _ = self.outgoing.send(Message { bytes, ticket });
     }
 
     pub fn backlog(&self) -> usize {
@@ -319,8 +319,8 @@ impl Write<'_> {
     /// Writes until that fails, and then waits for `read` to end. What the server said last, such as
     /// the reason of a kick, may still be on its way when writing already fails.
     async fn run(mut self, mut writer: impl AsyncWrite + Unpin) -> std::convert::Infallible {
-        while let Some(Message { bytes, period }) = self.queue.recv().await {
-            let mut pass = period.map(|period| self.gate.pass(period));
+        while let Some(Message { bytes, ticket }) = self.queue.recv().await {
+            let mut pass = ticket.map(|ticket| self.gate.pass(ticket));
             if !matches!(pass, Some(None)) {
                 let mut writing = pin!(async {
                     writer.write_all(&bytes).await?;
@@ -466,24 +466,25 @@ mod tests {
         listener.accept().unwrap();
     }
 
-    /// The server does not read, so the first packet is stuck halfway and the rest waits.
-    #[test]
-    fn voice_that_waits_when_the_user_mutes_is_not_written() {
-        let messages: [(&[u8], _); 5] = [
-            (b"stuck", Some(0)),
-            (b"waits", Some(0)),
-            (b"mute", None),
-            (b"waits", Some(0)),
-            (b"next", Some(1)),
-        ];
-        let (sender, queue) = mpsc::unbounded_channel();
-        for (bytes, period) in messages {
-            let bytes = bytes.to_vec();
-            assert!(sender.send(Message { bytes, period }).is_ok());
-        }
-        let length = messages.iter().map(|(bytes, _)| bytes.len()).sum();
-        let written = AtomicUsize::new(length);
+    /// What is written after a user mutes, of `messages` that waited then. The server does not read, so
+    /// the first is stuck halfway. The function makes them and tells how to mute.
+    fn written(
+        messages: impl Fn(&Gate) -> Vec<(&'static str, Option<Ticket>)>,
+        mute: fn(&Gate),
+    ) -> String {
         let gate = Gate::default();
+        let messages = messages(&gate);
+        let (sender, queue) = mpsc::unbounded_channel();
+        for (text, ticket) in &messages {
+            let message = Message {
+                bytes: text.as_bytes().to_vec(),
+                ticket: *ticket,
+            };
+            assert!(sender.send(message).is_ok());
+        }
+        drop(sender);
+        let length = messages.iter().map(|(text, _)| text.len()).sum();
+        let written = AtomicUsize::new(length);
         let write = Write {
             queue,
             written: &written,
@@ -494,24 +495,71 @@ mod tests {
             .enable_time()
             .build()
             .unwrap();
-        runtime.block_on(async {
+        let text = runtime.block_on(async {
             let (ours, mut theirs) = tokio::io::duplex(2);
             let mut writing = pin!(write.run(ours));
             let first = poll_fn(|context| Poll::Ready(writing.as_mut().poll(context)));
             assert!(first.await.is_pending());
             // Returns although the network is stuck.
-            gate.start_period();
+            mute(&gate);
 
-            let mut read = [0; 13];
-            let reading = theirs.read_exact(&mut read);
-            tokio::select! {
-                result = tokio::time::timeout(Duration::from_secs(5), reading) => {
-                    result.unwrap().unwrap();
+            let mut text = Vec::new();
+            let mut byte = [0];
+            loop {
+                let next =
+                    tokio::time::timeout(Duration::from_millis(200), theirs.read_exact(&mut byte));
+                tokio::select! {
+                    result = next => match result {
+                        Ok(result) => drop(result.unwrap()),
+                        Err(_) => break,
+                    },
+                    never = &mut writing => match never {},
                 }
-                never = writing => match never {},
+                text.push(byte[0]);
             }
-            assert_eq!(read, *b"stuckmutenext");
+            String::from_utf8(text).unwrap()
         });
         assert_eq!(written.into_inner(), 0, "nothing counts as waiting");
+        text
+    }
+
+    #[test]
+    fn voice_that_waits_when_the_user_mutes_is_not_written() {
+        let messages = |gate: &Gate| {
+            let voice = [(); 3].map(|()| Some(gate.ticket()));
+            gate.start_period();
+            let next = Some(gate.ticket());
+            let [stuck, waits, too] = voice;
+            // As if the period had not started yet when these came.
+            vec![
+                ("stuck", stuck),
+                ("waits", waits),
+                ("mute", None),
+                ("waits", too),
+                ("next", next),
+            ]
+        };
+        // The first of them is over already here, so it is not even begun.
+        assert_eq!(written(messages, |_| {}), "mutenext");
+        let messages = |gate: &Gate| {
+            let voice = || Some(gate.ticket());
+            vec![("stuck", voice()), ("waits", voice()), ("mute", None)]
+        };
+        assert_eq!(written(messages, Gate::start_period), "stuckmute");
+    }
+
+    #[test]
+    fn only_the_end_of_an_utterance_is_written_after_a_clean_end() {
+        let messages = |gate: &Gate| {
+            let voice = || Some(gate.ticket());
+            vec![
+                ("stuck", voice()),
+                ("waits", voice()),
+                ("waits", voice()),
+                ("ping", None),
+                ("last", voice()),
+            ]
+        };
+        assert_eq!(written(messages, Gate::keep_last), "stuckpinglast");
     }
 }

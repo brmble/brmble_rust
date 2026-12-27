@@ -17,7 +17,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::gate::Gate;
+use crate::gate::{Gate, Ticket};
 use crate::tls::{Target, TcpEvent, TcpLink};
 use crate::udp::UdpLink;
 use crate::voice::{Incoming, OutgoingPacket, Standing, VoicePacket};
@@ -48,7 +48,8 @@ pub(crate) enum Command {
     TrustCertificate(Fingerprint),
     SetSelfMute(bool),
     SetSelfDeaf(bool),
-    /// Mutes or deafens after what the encoder sent before, which did not start a new period.
+    /// Mutes or deafens after the end of an utterance. That did not start a new period, but of all that
+    /// waits only the last packet can still leave.
     EndVoice {
         mute: bool,
         deaf: bool,
@@ -94,6 +95,8 @@ struct State {
     /// Commands about muting that the session knows of. While this is behind the period of the gate,
     /// one is still waiting and no voice may leave.
     period: u64,
+    /// Of the packet that the session sends now.
+    ticket: Ticket,
     voice_blocked: Option<VoiceBlocked>,
     voice_overflow: u64,
     voice_late: u64,
@@ -139,6 +142,7 @@ impl State {
             connection: 0,
             error: None,
             period: 0,
+            ticket: Ticket::default(),
             voice_blocked: Some(VoiceBlocked::Offline),
             voice_overflow: 0,
             voice_late: 0,
@@ -176,10 +180,11 @@ impl State {
     fn send_voice(&mut self) {
         let gate = self.network.gate.clone();
         while let Ok(packet) = self.network.outgoing.pop() {
-            let pass = gate.pass(packet.period);
-            if pass.is_none() || packet.period != self.period {
+            let pass = gate.pass(packet.ticket);
+            if pass.is_none() || packet.ticket.period != self.period {
                 continue;
             }
+            self.ticket = packet.ticket;
             let backlog = self.link.as_ref().map_or(0, |link| link.tcp.backlog());
             if backlog > MAX_BACKLOG {
                 self.voice_late += 1;
@@ -350,7 +355,7 @@ impl State {
                 }
                 Output::TunnelVoice(bytes) => {
                     if let Some(link) = &self.link {
-                        link.tcp.send_voice(bytes, self.period);
+                        link.tcp.send_voice(bytes, self.ticket);
                     }
                 }
                 Output::Udp(datagram) => {
@@ -370,6 +375,7 @@ impl State {
 
     fn connect(&mut self) {
         self.connection = self.connection.wrapping_add(1);
+        self.network.standing.set_connection(self.connection);
         let target = Target {
             server: self.network.server.clone(),
             identity: self.network.identity.clone(),
@@ -633,5 +639,36 @@ mod tests {
 
         wait_until(|| heard(&fake).last() == Some(&6));
         assert_eq!(heard(&fake), [1, 6]);
+    }
+
+    /// This thread stood still while the user spoke, muted and spoke again.
+    #[test]
+    fn only_the_last_packet_leaves_after_a_clean_end() {
+        for deaf in [false, true] {
+            let fake = FakeServer::start("").unwrap();
+            let mut anna = ByHand::online(&fake);
+            for sequence in 1..=9 {
+                anna.say(sequence);
+            }
+            anna.voice.send(10, b"opus", true).unwrap();
+            anna.state.network.gate.keep_last();
+            let mute = !deaf;
+            anna.commands
+                .send(Command::EndVoice { mute, deaf })
+                .unwrap();
+            // The voice goes first in every round, before anybody reads the command.
+            anna.state.round();
+            anna.state.network.gate.start_period();
+            let on = match deaf {
+                false => Command::SetSelfMute(false),
+                true => Command::SetSelfDeaf(false),
+            };
+            anna.commands.send(on).unwrap();
+            anna.state.round();
+            anna.say(20);
+            anna.state.round();
+            wait_until(|| heard(&fake).last() == Some(&20));
+            assert_eq!(heard(&fake), [10, 20]);
+        }
     }
 }

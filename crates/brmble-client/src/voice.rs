@@ -13,7 +13,7 @@ use brmble_proto::{MAX_UDP_PACKET, ReceivedVoice, Route, Time};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::call::Histogram;
-use crate::gate::Gate;
+use crate::gate::{Gate, Ticket};
 
 /// Packets from the encoder that may wait for the network thread: 320 ms with packets of 10 ms.
 const OUTGOING: usize = 32;
@@ -50,6 +50,8 @@ pub(crate) struct Standing {
     turns: AtomicU32,
     /// What the server allows in bits per second. 0 before it said so.
     limit: AtomicU32,
+    /// Number of the present connection, or of the last one, see [`VoicePacket::connection`].
+    connection: AtomicU32,
     /// From the encoder until the packet left.
     pub queued: Histogram,
 }
@@ -72,13 +74,21 @@ impl Standing {
     pub fn limit(&self) -> Option<u32> {
         Some(self.limit.load(Ordering::Relaxed)).filter(|limit| *limit > 0)
     }
+
+    pub fn set_connection(&self, connection: u32) {
+        self.connection.store(connection, Ordering::Release);
+    }
+
+    pub fn connection(&self) -> u32 {
+        self.connection.load(Ordering::Acquire)
+    }
 }
 
 pub(crate) struct OutgoingPacket {
     pub sequence: u64,
     pub last: bool,
-    /// The only period in which it may leave, see [`Gate`].
-    pub period: u64,
+    /// Whether it may still leave, see [`Gate`].
+    pub ticket: Ticket,
     /// When the encoder handed it over.
     pub handed: Instant,
     opus: Opus,
@@ -136,7 +146,7 @@ impl VoiceSender {
         let packet = OutgoingPacket {
             sequence,
             last,
-            period: self.gate.period(),
+            ticket: self.gate.ticket(),
             handed: Instant::now(),
             opus: Opus::new(opus).ok_or(SendError::TooLong)?,
         };
