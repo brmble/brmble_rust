@@ -4,12 +4,15 @@
 //! chosen key and nothing about any other. It opens no microphone, connects to nothing and makes no keys.
 //! It writes no file: to keep the times, save what it prints. It ends by itself after 15 minutes.
 //!
+//! It also shows **what kind** of window is in front: this console, a program with more rights, or another
+//! one. It asks for no name and no title.
+//!
 //! ```text
 //! cargo run --release -p brmble-client --example talk_key_check -- --listen-to-my-keyboard
 //! ```
 //!
 //! What to type in its own window, each with Enter: nothing for the next part of the test, `ctrl` for the
-//! left Ctrl, `f8` for F8 again, another key as in the settings (`key:0042` is F8), or `q` to stop.
+//! left Ctrl, `f8` for F8 again, or `q` to stop.
 
 #[cfg(not(windows))]
 fn main() {
@@ -26,14 +29,27 @@ mod windows {
     use std::fmt;
     use std::io;
     use std::process::ExitCode;
+    use std::ptr;
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-    use std::sync::mpsc::{Receiver, channel};
+    use std::sync::mpsc::{Receiver, TryRecvError, channel};
     use std::thread;
     use std::time::{Duration, Instant};
 
     use brmble_client::talk_key::{Key, KeyEvent, Listen, Listener, Rules, Why, keyboard};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
+        TOKEN_QUERY, TokenIntegrityLevel,
+    };
+    use windows_sys::Win32::System::Console::GetConsoleWindow;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcessId, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GA_ROOTOWNER, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId,
     };
 
     const YES: &str = "--listen-to-my-keyboard";
@@ -44,6 +60,8 @@ mod windows {
     const POLL: Duration = Duration::from_millis(5);
     /// An "up" that comes this much after the system knew it was not lost.
     const DOUBT: Duration = Duration::from_millis(100);
+    /// How long it can take until something that was typed is done, or until the other thread is missed.
+    const PAUSE: Duration = Duration::from_millis(250);
 
     pub fn main() -> ExitCode {
         if std::env::args().nth(1).as_deref() != Some(YES) {
@@ -56,12 +74,14 @@ mod windows {
         let (stop, polled) = (AtomicBool::new(false), AtomicI32::new(virtual_key(F8)));
         let mut out = |time, what: &str| say(time, what);
         let result = thread::scope(|scope| {
-            scope.spawn(|| poll(&polled, start, &stop));
-            let result = listen(start, &mut out, |setting| {
-                polled.store(virtual_key(setting), Ordering::Relaxed);
+            scope.spawn(|| {
+                let _stop = StopBoth(&stop);
+                poll(&polled, start, &stop);
             });
-            stop.store(true, Ordering::Relaxed);
-            result
+            let _stop = StopBoth(&stop);
+            listen(start, &mut out, &stop, |key| {
+                polled.store(virtual_key(key), Ordering::Relaxed);
+            })
         });
         match result {
             Ok(()) => ExitCode::SUCCESS,
@@ -72,36 +92,44 @@ mod windows {
         }
     }
 
+    /// When one of the two threads ends, the other one does too. Also after a panic.
+    struct StopBoth<'a>(&'a AtomicBool);
+
+    impl Drop for StopBoth<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
     fn say(time: Duration, what: &str) {
         println!("{:8.3}  {what}", time.as_secs_f64());
     }
 
     /// The only function that asks for the real keyboard.
-    fn listen(start: Instant, out: Out, polls: impl Fn(&str)) -> io::Result<()> {
+    fn listen(start: Instant, out: Out, stop: &AtomicBool, polls: impl Fn(&str)) -> io::Result<()> {
         let keyboard = keyboard().ok_or(io::ErrorKind::Unsupported)?;
         let mut listener = keyboard.open()?;
         let (tell, typed) = channel();
-        let bell = listener.bell();
         thread::spawn(move || {
-            // Only what is typed in the window of this program.
+            // Only what is typed in the window of this program. Without that window there is no way to
+            // stop it, so the end of this is the end of the test.
             for line in io::stdin().lines().map_while(Result::ok) {
                 let Some(wish) = understand(&line) else {
-                    println!("Only Enter, ctrl, f8, a key like {F8}, or q");
+                    println!("Only Enter, ctrl, f8 or q");
                     continue;
                 };
                 if tell.send(wish).is_err() {
                     return;
                 }
-                bell();
             }
         });
         println!("Listens for 15 minutes. Enter: next part. ctrl: the left Ctrl. f8: F8. q: stop.");
-        Check::new(&mut *listener, start, out).run(&typed, LIMIT, polls)
+        Check::new(&mut *listener, start, out, &in_front).run(&typed, LIMIT, stop, polls)
     }
 
     enum Wish {
         NextPart,
-        Other(String),
+        Other(&'static str),
         Stop,
     }
 
@@ -109,9 +137,98 @@ mod windows {
         match line.trim() {
             "" => Some(Wish::NextPart),
             "q" => Some(Wish::Stop),
-            "ctrl" => Some(Wish::Other(LEFT_CTRL.into())),
-            "f8" => Some(Wish::Other(F8.into())),
-            setting => Key::parse(setting).map(|_| Wish::Other(setting.into())),
+            "ctrl" => Some(Wish::Other(LEFT_CTRL)),
+            "f8" => Some(Wish::Other(F8)),
+            _ => None,
+        }
+    }
+
+    /// Who gets the keys that somebody types now. **Only the kind.**
+    #[derive(Clone, Copy)]
+    enum Front {
+        ThisConsole,
+        MoreRights,
+        /// A program that may not be asked. That can also mean more rights.
+        Closed,
+        Other,
+        Nobody,
+    }
+
+    impl fmt::Display for Front {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(match self {
+                Self::ThisConsole => "in front: this console",
+                Self::MoreRights => "in front: a program with MORE RIGHTS",
+                Self::Closed => "in front: a program that MAY NOT BE ASKED",
+                Self::Other => "in front: another program",
+                Self::Nobody => "in front: nobody",
+            })
+        }
+    }
+
+    fn in_front() -> Front {
+        // SAFETY: these take and give numbers only. A window that is gone by now gives none.
+        let (window, console, owner) = unsafe {
+            let console = GetConsoleWindow();
+            // The console of today is a tab, and its window belongs to the program with the tabs.
+            let owner = GetAncestor(console, GA_ROOTOWNER);
+            (GetForegroundWindow(), console, owner)
+        };
+        if window.is_null() {
+            return Front::Nobody;
+        }
+        if window == console || window == owner {
+            return Front::ThisConsole;
+        }
+        let mut process = 0;
+        // SAFETY: the number is valid during the call.
+        unsafe { GetWindowThreadProcessId(window, &mut process) };
+        // SAFETY: only gives a number.
+        let ours = rights(unsafe { GetCurrentProcessId() });
+        match rights(process) {
+            None => Front::Closed,
+            Some(theirs) if Some(theirs) > ours => Front::MoreRights,
+            Some(_) => Front::Other,
+        }
+    }
+
+    /// The integrity level of a program. `None` if it may not be asked.
+    fn rights(process: u32) -> Option<u32> {
+        struct Open(HANDLE);
+        impl Drop for Open {
+            fn drop(&mut self) {
+                // SAFETY: only made with an open handle.
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+        // SAFETY: takes numbers only.
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process) };
+        let process = (!process.is_null()).then_some(Open(process))?;
+        let mut token = ptr::null_mut();
+        // SAFETY: the process is open, and the place for the token is valid during the call.
+        let opened = unsafe { OpenProcessToken(process.0, TOKEN_QUERY, &mut token) } != 0;
+        let token = opened.then_some(Open(token))?;
+        // Enough for the label and the longest number of an account, 68 bytes.
+        let mut label = [0_u64; 16];
+        let mut size = 0;
+        // SAFETY: the memory is valid during the call and aligned, and its size is right.
+        let known = unsafe {
+            GetTokenInformation(
+                token.0,
+                TokenIntegrityLevel,
+                label.as_mut_ptr().cast(),
+                size_of_val(&label) as u32,
+                &mut size,
+            )
+        } != 0;
+        if !known {
+            return None;
+        }
+        // SAFETY: Windows just wrote it there, together with the number that it points to.
+        unsafe {
+            let sid = (*label.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+            let last = (*GetSidSubAuthorityCount(sid)).checked_sub(1)?;
+            Some(*GetSidSubAuthority(sid, last.into()))
         }
     }
 
@@ -122,6 +239,8 @@ mod windows {
         start: Duration,
         /// How long it took until the system also said that the key is down.
         confirmed: Option<Duration>,
+        /// A key that is held says "down" again and again.
+        repeats: u32,
     }
 
     /// The holds since somebody pressed Enter.
@@ -133,6 +252,8 @@ mod windows {
         at_once: u32,
         later: u32,
         never: u32,
+        /// Presses that the reader heard, and that opened nothing.
+        refused: u32,
     }
 
     impl fmt::Display for Part {
@@ -140,14 +261,15 @@ mod windows {
             write!(
                 f,
                 "=== part {}: {} holds. Ended by the key: {}, by Brmble: {}. Confirmed at once: {}, later: \
-                 {}, never: {}",
+                 {}, never: {}. Presses that opened nothing: {}",
                 self.number,
                 self.by_key + self.by_brmble,
                 self.by_key,
                 self.by_brmble,
                 self.at_once,
                 self.later,
-                self.never
+                self.never,
+                self.refused
             )
         }
     }
@@ -157,20 +279,29 @@ mod windows {
         listener: &'a mut dyn Listener,
         start: Instant,
         out: Out<'a>,
+        front: &'a dyn Fn() -> Front,
         rules: Rules,
         hold: Option<Hold>,
         holds: u32,
         part: Part,
         /// A hold that ended because the system says "up", and the event was not here yet.
         doubt: Option<(u32, Duration)>,
+        /// The key goes down while the rules are blocked: how often it said that again.
+        refused: Option<u32>,
     }
 
     impl<'a> Check<'a> {
-        fn new(listener: &'a mut dyn Listener, start: Instant, out: Out<'a>) -> Self {
+        fn new(
+            listener: &'a mut dyn Listener,
+            start: Instant,
+            out: Out<'a>,
+            front: &'a dyn Fn() -> Front,
+        ) -> Self {
             Self {
                 listener,
                 start,
                 out,
+                front,
                 rules: Rules::new(Duration::ZERO, false),
                 hold: None,
                 holds: 0,
@@ -179,6 +310,7 @@ mod windows {
                     ..Part::default()
                 },
                 doubt: None,
+                refused: None,
             }
         }
 
@@ -186,32 +318,47 @@ mod windows {
             mut self,
             typed: &Receiver<Wish>,
             limit: Duration,
+            stop: &AtomicBool,
+            polls: impl Fn(&str),
+        ) -> io::Result<()> {
+            let result = self.follow(typed, limit, stop, polls);
+            // Before anything is written, and whatever happened.
+            let stopped = self.listener.listen(None);
+            self.next_part();
+            let now = self.start.elapsed();
+            match &stopped {
+                Ok(()) => (self.out)(now, "the system gives no keys any more"),
+                Err(error) => (self.out)(now, &format!("THE SYSTEM GOES ON: {error}")),
+            }
+            result.and(stopped)
+        }
+
+        fn follow(
+            &mut self,
+            typed: &Receiver<Wish>,
+            limit: Duration,
+            stop: &AtomicBool,
             polls: impl Fn(&str),
         ) -> io::Result<()> {
             self.listen_to(F8)?;
-            while self.start.elapsed() < limit {
+            while self.start.elapsed() < limit && !stop.load(Ordering::Relaxed) {
                 match typed.try_recv() {
                     Ok(Wish::NextPart) => self.next_part(),
-                    Ok(Wish::Other(setting)) => {
+                    Ok(Wish::Other(key)) => {
+                        self.listener.listen(None)?;
                         self.next_part();
-                        self.listen_to(&setting)?;
-                        polls(&setting);
+                        self.listen_to(key)?;
+                        polls(key);
                     }
-                    Ok(Wish::Stop) => break,
-                    Err(_) => self.round(limit),
+                    Ok(Wish::Stop) | Err(TryRecvError::Disconnected) => break,
+                    Err(TryRecvError::Empty) => self.round()?,
                 }
-            }
-            self.next_part();
-            let now = self.start.elapsed();
-            match self.listener.listen(None) {
-                Ok(()) => (self.out)(now, "the system gives no keys any more"),
-                Err(error) => (self.out)(now, &format!("THE SYSTEM GOES ON: {error}")),
             }
             Ok(())
         }
 
-        fn listen_to(&mut self, setting: &str) -> io::Result<()> {
-            let key = Key::parse(setting).ok_or(io::ErrorKind::InvalidInput)?;
+        fn listen_to(&mut self, key: &str) -> io::Result<()> {
+            let key = Key::parse(key).ok_or(io::ErrorKind::InvalidInput)?;
             self.listener.listen(Some(Listen::To(key)))?;
             let now = self.start.elapsed();
             self.rules = Rules::new(now, self.listener.is_down());
@@ -229,13 +376,14 @@ mod windows {
                 ..Part::default()
             };
             self.doubt = None;
+            self.refused = None;
         }
 
         /// Waits for one thing.
-        fn round(&mut self, limit: Duration) {
-            let next = self.rules.next_look().unwrap_or(limit);
-            let wait = next.saturating_sub(self.start.elapsed());
-            let event = self.listener.next(Some(wait));
+        fn round(&mut self) -> io::Result<()> {
+            let now = self.start.elapsed();
+            let next = self.rules.next_look().map(|next| next.saturating_sub(now));
+            let event = self.listener.next(Some(next.unwrap_or(PAUSE).min(PAUSE)));
             let now = self.start.elapsed();
             let mut look = self.rules.next_look().is_some_and(|next| next <= now);
             match event {
@@ -245,35 +393,72 @@ mod windows {
                         number: self.holds,
                         start: now,
                         confirmed: None,
+                        repeats: 0,
                     });
+                    self.doubt = None;
                     // Before anything is written: this is the question right after the press.
                     self.look(now);
-                    (self.out)(now, &format!("hold {}", self.holds));
+                    let front = (self.front)();
+                    (self.out)(now, &format!("hold {}, {front}", self.holds));
                     look = false;
                 }
-                KeyEvent::Up => {
-                    self.rules.up();
-                    self.end_hold(now, None);
-                    let late = self.doubt.take();
-                    if let Some((number, ended)) = late.filter(|(_, ended)| now - *ended <= DOUBT) {
-                        let late = (now - ended).as_secs_f64() * 1000.0;
-                        let what = format!("the \"up\" of hold {number} came {late:.1} ms later");
+                KeyEvent::Down => {
+                    if let Some(hold) = &mut self.hold {
+                        hold.repeats += 1;
+                    } else if let Some(more) = &mut self.refused {
+                        *more += 1;
+                    } else {
+                        self.refused = Some(0);
+                        self.part.refused += 1;
+                        let front = (self.front)();
+                        let what = format!("OPENS NOTHING: down, the rules are blocked, {front}");
                         (self.out)(now, &what);
-                        self.part.by_brmble = self.part.by_brmble.saturating_sub(1);
-                        self.part.by_key += 1;
                     }
                 }
+                KeyEvent::Up => self.up(now),
                 KeyEvent::End(why) => {
                     if self.rules.end(now) {
                         self.end_hold(now, Some(&format!("{why:?}")));
                     }
+                    if why == Why::Unreadable {
+                        return Err(io::Error::other("an event could not be read"));
+                    }
                     look = true;
                 }
-                KeyEvent::Look => look = true,
+                KeyEvent::Look => {
+                    let state = if self.listener.is_down() {
+                        "DOWN"
+                    } else {
+                        "up"
+                    };
+                    let front = (self.front)();
+                    let what = format!("    another window: the key is {state}, {front}");
+                    (self.out)(now, &what);
+                    look = true;
+                }
                 _ => {}
             }
             if look {
                 self.look(now);
+            }
+            Ok(())
+        }
+
+        fn up(&mut self, now: Duration) {
+            let was_held = self.rules.up();
+            self.end_hold(now, None);
+            let doubt = self.doubt.take();
+            if let Some((number, ended)) = doubt.filter(|(_, ended)| now - *ended <= DOUBT) {
+                let late = (now - ended).as_secs_f64() * 1000.0;
+                let what = format!("the \"up\" of hold {number} came {late:.1} ms later");
+                (self.out)(now, &what);
+                self.part.by_brmble = self.part.by_brmble.saturating_sub(1);
+                self.part.by_key += 1;
+            } else if let Some(more) = self.refused.take() {
+                let what = format!("opens nothing: up, after {more} more \"down\"");
+                (self.out)(now, &what);
+            } else if !was_held {
+                (self.out)(now, "opens nothing: up, and no \"down\" before it");
             }
         }
 
@@ -282,11 +467,15 @@ mod windows {
             if let Some(hold) = self.hold.as_mut().filter(|_| down) {
                 hold.confirmed.get_or_insert(now - hold.start);
             }
+            let was_blocked = self.rules.is_blocked();
             if let Some(why) = self.rules.look(now, down, Duration::ZERO) {
                 if why == Why::NotDown {
                     self.doubt = self.hold.as_ref().map(|hold| (hold.number, now));
                 }
                 self.end_hold(now, Some(&format!("{why:?}")));
+            } else if !was_blocked && self.rules.is_blocked() {
+                let what = "BLOCKED until it goes up: the key is down, and no press was heard";
+                (self.out)(now, what);
             }
         }
 
@@ -319,16 +508,16 @@ mod windows {
                 }
             };
             let length = (now - hold.start).as_secs_f64();
-            let number = hold.number;
-            (self.out)(
-                now,
-                &format!("hold {number} ended after {length:.3} s, {confirmed}. {why}"),
+            let (number, repeats) = (hold.number, hold.repeats);
+            let what = format!(
+                "hold {number} ended after {length:.3} s, {repeats} repeats, {confirmed}. {why}"
             );
+            (self.out)(now, &what);
         }
     }
 
-    fn virtual_key(setting: &str) -> i32 {
-        let code = setting.trim_start_matches("key:");
+    fn virtual_key(key: &str) -> i32 {
+        let code = key.trim_start_matches("key:");
         let code = u32::from_str_radix(code, 16).unwrap_or_default();
         // SAFETY: takes and gives numbers only.
         unsafe { MapVirtualKeyW(code, MAPVK_VSC_TO_VK_EX) }.cast_signed()
@@ -336,14 +525,23 @@ mod windows {
 
     /// Only looks at the state of the same key, to compare the times.
     fn poll(virtual_key: &AtomicI32, start: Instant, stop: &AtomicBool) {
-        let mut before = false;
-        while !stop.load(Ordering::Relaxed) {
+        let mut before = (0, false);
+        while !stop.load(Ordering::Relaxed) && start.elapsed() < LIMIT {
+            let key = virtual_key.load(Ordering::Relaxed);
+            if key != before.0 {
+                before = (key, false);
+            }
             // SAFETY: takes and gives numbers only.
-            let down = unsafe { GetAsyncKeyState(virtual_key.load(Ordering::Relaxed)) } < 0;
-            if down != before {
-                before = down;
-                let state = if down { "down" } else { "up" };
-                say(start.elapsed(), &format!("    the system says: {state}"));
+            let down = unsafe { GetAsyncKeyState(key) } < 0;
+            if down != before.1 {
+                before.1 = down;
+                let time = start.elapsed();
+                let state = if down {
+                    format!("down, {}", in_front())
+                } else {
+                    "up".into()
+                };
+                say(time, &format!("    the system says: {state}"));
             }
             thread::sleep(POLL);
         }
@@ -367,7 +565,8 @@ mod windows {
             steps: VecDeque<Step>,
             down: bool,
             open: Vec<bool>,
-            tell: Sender<Wish>,
+            /// Without it nobody can type any more.
+            tell: Option<Sender<Wish>>,
         }
 
         impl Listener for Imagined {
@@ -394,7 +593,7 @@ mod windows {
 
             fn next(&mut self, wait: Option<Duration>) -> KeyEvent {
                 let Some((event, down)) = self.steps.pop_front() else {
-                    self.tell.send(Wish::Stop).unwrap();
+                    self.tell = None;
                     return KeyEvent::Nothing;
                 };
                 self.down = down;
@@ -406,7 +605,13 @@ mod windows {
             }
         }
 
-        fn run(steps: &[Step], wishes: Vec<Wish>) -> (Vec<String>, Vec<bool>) {
+        struct Test {
+            text: String,
+            open: Vec<bool>,
+            result: io::Result<()>,
+        }
+
+        fn run(steps: &[Step], wishes: Vec<Wish>, stop: bool) -> Test {
             let (tell, typed) = channel();
             for wish in wishes {
                 tell.send(wish).unwrap();
@@ -415,19 +620,25 @@ mod windows {
                 steps: steps.iter().copied().collect(),
                 down: false,
                 open: Vec::new(),
-                tell,
+                tell: Some(tell),
             };
-            let mut lines = Vec::new();
-            let mut out = |_, what: &str| lines.push(what.to_string());
-            let check = Check::new(&mut imagined, Instant::now(), &mut out);
-            check.run(&typed, Duration::from_secs(10), |_| {}).unwrap();
-            (lines, imagined.open)
+            let mut text = String::new();
+            let mut out = |_, what: &str| text = format!("{text}{what}\n");
+            let front = || Front::Other;
+            let start = Instant::now();
+            let check = Check::new(&mut imagined, start, &mut out, &front);
+            let stop = AtomicBool::new(stop);
+            let result = check.run(&typed, Duration::from_secs(10), &stop, |_| {});
+            // Not because the time is over: nobody can type any more, or something stopped it.
+            assert!(start.elapsed() < Duration::from_secs(5));
+            let open = imagined.open;
+            Test { text, open, result }
         }
 
         #[test]
         fn a_part_counts_how_its_holds_ended() {
             use KeyEvent::{Down, End, Nothing, Up};
-            let (lines, open) = run(
+            let Test { text, open, result } = run(
                 &[
                     (Down, true),
                     (Down, true),
@@ -440,43 +651,118 @@ mod windows {
                     (Down, true),
                     (End(Why::Session), true),
                     (Down, true),
+                    (Down, true),
                     (Up, false),
                     // The system knows the "up" first.
                     (Down, true),
                     (Nothing, false),
                     (Up, false),
-                    // And here it is lost.
+                    // And here it is lost. The next press has nothing to do with that.
                     (Down, true),
                     (Nothing, false),
+                    (Down, true),
+                    (Up, false),
                 ],
                 vec![],
+                false,
             );
-            let text = lines.join("\n");
-            let summary = "=== part 1: 5 holds. Ended by the key: 3, by Brmble: 2. Confirmed at once: 4, \
-                           later: 1, never: 0";
+            let summary = "=== part 1: 6 holds. Ended by the key: 4, by Brmble: 2. Confirmed at once: 5, \
+                           later: 1, never: 0. Presses that opened nothing: 1\n";
             assert!(text.contains(summary), "{text}");
-            assert!(text.contains("BRMBLE: Session"), "{text}");
-            assert!(text.contains("the \"up\" of hold 4 came"), "{text}");
+            for line in [
+                "hold 1 ended after 0.000 s, 1 repeats",
+                "BRMBLE: Session",
+                "OPENS NOTHING: down, the rules are blocked, in front: another program",
+                "opens nothing: up, after 1 more \"down\"",
+                "the \"up\" of hold 4 came",
+            ] {
+                assert_eq!(text.matches(line).count(), 1, "{line}: {text}");
+            }
+            assert_eq!(text.matches("came").count(), 1, "{text}");
             assert!(
-                text.ends_with("the system gives no keys any more"),
+                text.ends_with("the system gives no keys any more\n"),
                 "{text}"
             );
             assert_eq!(open, [true, false]);
+            assert!(result.is_ok());
+        }
+
+        /// What went wrong in the first real test: another window, and the key is down before it is heard.
+        #[test]
+        fn a_press_that_is_swallowed_is_seen() {
+            use KeyEvent::{Down, Look, Nothing, Up};
+            let steps = [
+                (Look, false),
+                (Down, true),
+                (Up, false),
+                (Look, true),
+                (Down, true),
+                (Up, false),
+                (Up, false),
+                (Look, true),
+                (Nothing, false),
+            ];
+            let text = run(&steps, vec![], false).text;
+            let expected = "    another window: the key is up, in front: another program\n\
+                            hold 1, in front: another program\n";
+            assert!(text.contains(expected), "{text}");
+            let expected = "    another window: the key is DOWN, in front: another program\n\
+                            BLOCKED until it goes up: the key is down, and no press was heard\n\
+                            OPENS NOTHING: down, the rules are blocked, in front: another program\n\
+                            opens nothing: up, after 0 more \"down\"\n\
+                            opens nothing: up, and no \"down\" before it\n";
+            assert!(text.contains(expected), "{text}");
+            assert_eq!(text.matches("BLOCKED").count(), 2, "{text}");
         }
 
         #[test]
         fn what_is_typed_begins_a_part_or_chooses_a_key() {
-            let wishes = ["", "ctrl", "f8", " key:0043 "].map(|line| understand(line).unwrap());
-            let (lines, open) = run(&[(KeyEvent::Down, true)], wishes.into());
-            let parts = lines.iter().filter(|line| line.starts_with("==="));
-            assert_eq!(parts.count(), 5);
-            let last = "=== part 5: 1 holds. Ended by the key: 0, by Brmble: 1.";
-            assert!(lines.iter().any(|line| line.starts_with(last)), "{lines:?}");
-            assert_eq!(open, [true, true, true, true, false]);
+            let wishes = ["", "ctrl", "f8"].map(|line| understand(line).unwrap());
+            let Test { text, open, .. } = run(&[(KeyEvent::Down, true)], wishes.into(), false);
+            assert_eq!(text.matches("===").count(), 4, "{text}");
+            let last = "=== part 4: 1 holds. Ended by the key: 0, by Brmble: 1.";
+            assert!(text.contains(last), "{text}");
+            // It never writes while it listens to a key that is over.
+            assert_eq!(open, [true, false, true, false, true, false]);
             assert!(matches!(understand("q\r"), Some(Wish::Stop)));
-            for wrong in ["x", "key:0001", "hello"] {
+            for wrong in ["x", "key:0001", "key:0042", "key:001c", "hello"] {
                 assert!(understand(wrong).is_none(), "{wrong}");
             }
+        }
+
+        #[test]
+        fn it_ends_when_it_cannot_go_on() {
+            let steps = [
+                (KeyEvent::Down, true),
+                (KeyEvent::End(Why::Unreadable), true),
+                (KeyEvent::Down, true),
+            ];
+            let test = run(&steps, vec![], false);
+            assert!(test.result.is_err());
+            assert!(test.text.contains("BRMBLE: Unreadable"), "{}", test.text);
+            assert!(test.text.contains("part 1: 1 holds"), "{}", test.text);
+            assert_eq!(test.open, [true, false]);
+            // The other thread is gone.
+            let test = run(&steps, vec![], true);
+            assert!(test.text.contains("part 1: 0 holds"), "{}", test.text);
+            assert_eq!(test.open, [true, false]);
+
+            let stop = AtomicBool::new(false);
+            let died = std::panic::catch_unwind(|| {
+                let _stop = StopBoth(&stop);
+                panic!("on purpose");
+            });
+            assert!(died.is_err() && stop.load(Ordering::Relaxed));
+        }
+
+        /// It asks Windows about this program only.
+        #[test]
+        fn we_have_no_more_rights_than_ourselves() {
+            // SAFETY: only gives a number.
+            let ours = rights(unsafe { GetCurrentProcessId() });
+            // From low to system.
+            assert!((0x1000..=0x4000).contains(&ours.unwrap()), "{ours:?}");
+            assert_eq!(rights(0), None);
         }
     }
 }
