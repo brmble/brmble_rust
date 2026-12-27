@@ -28,6 +28,8 @@ const LOOK: Duration = Duration::from_millis(20);
 const GRACE: Duration = Duration::from_secs(5);
 /// Time for the end of a file to arrive.
 const AFTER_FILE: Duration = Duration::from_millis(1500);
+/// Time for the last packet of a check to be played.
+const AFTER_CHECK: Duration = Duration::from_millis(300);
 
 const COMMANDS: &str = "\
   (empty)        moves the key, or mutes if there is no key
@@ -108,20 +110,66 @@ pub fn talk(options: Options, backend: Arc<dyn Backend>) -> Result<(), Error> {
         }
         false => None,
     };
+    match &listener {
+        // We follow when this one is there, so every packet of ours has to arrive.
+        Some(listener) => listener.call.connect(),
+        None => me.call.connect(),
+    }
 
-    let ended = converse(&options, &mut me, &mut listener, &mut files);
+    let mut ended = converse(&options, &mut me, &mut listener, &mut files);
     // Before the counters, so that nothing is said while they are read.
     me.call.set_muted(true);
+    if listener.is_some() {
+        thread::sleep(AFTER_CHECK);
+    }
     println!("\n{}", me.report());
     if let Some(listener) = &listener {
         println!("What arrived at the other user\n{}", listener.report());
         println!("{}", show::way(&me.call.report(), &listener.call.report()));
+        let verdict = verdict(&options, &me, listener);
+        let (Ok(text) | Err(text)) = &verdict;
+        println!("\nRESULT: {text}");
+        if ended.is_ok() && verdict.is_err() {
+            ended = Err("this check failed, see the result above".into());
+        }
     }
     drop(me);
     if let Some(files) = files {
         files.close()?;
     }
     ended
+}
+
+/// Whether a check proves something, or what went wrong.
+fn verdict(options: &Options, me: &Peer, listener: &Peer) -> Result<String, String> {
+    let (from, to) = (me.call.report(), listener.call.report());
+    let snapshots = (
+        me.call.client().snapshot(),
+        listener.call.client().snapshot(),
+    );
+    let utterances = from.sending.counters.utterances;
+    let interrupted = match options.transmit {
+        Transmit::Continuous => utterances.saturating_sub(1),
+        _ => 0,
+    };
+    let lost = me.lost + listener.lost;
+    let mut faults = show::faults(
+        (&from, &snapshots.0),
+        (&to, &snapshots.1),
+        interrupted,
+        lost,
+    );
+    let whole = from.microphone.is_some() && to.loudspeaker.is_some();
+    if whole && options.transmit == Transmit::Continuous && to.receiving.counters.packets == 0 {
+        faults.push("nothing arrived at all".into());
+    }
+    match faults.is_empty() {
+        true => Ok(format!(
+            "good. All {} packets were heard in time, and no device lost anything",
+            from.sending.counters.packets
+        )),
+        false => Err(format!("FAILED\n  {}", faults.join("\n  "))),
+    }
 }
 
 /// Whatever hangs, the microphone does not stay open: the process ends if this is not dropped soon
@@ -171,12 +219,16 @@ struct Peer {
     /// Names by session and by number.
     users: BTreeMap<u32, String>,
     channels: BTreeMap<u32, String>,
+    online: bool,
+    /// Times that the connection was lost.
+    lost: u64,
     /// The channel to go to after the login.
     channel: Option<String>,
     trusts_anybody: bool,
 }
 
 impl Peer {
+    /// Opens the devices. Does not connect yet.
     fn start(
         options: &Options,
         name: String,
@@ -211,7 +263,6 @@ impl Peer {
             events,
             devices,
         } = Call::start(backend, client, config)?;
-        call.connect();
         Ok(Self {
             name,
             call,
@@ -219,6 +270,8 @@ impl Peer {
             devices,
             users: BTreeMap::new(),
             channels: BTreeMap::new(),
+            online: false,
+            lost: 0,
             channel: options.channel.clone(),
             trusts_anybody: options.certificate.is_none(),
         })
@@ -232,7 +285,9 @@ impl Peer {
     fn dropouts(&self) -> u64 {
         let report = self.call.report();
         let devices = [report.microphone, report.loudspeaker];
-        let faults = |stats: Stats| stats.late + stats.underruns + stats.gaps;
+        let faults = |stats: Stats| {
+            stats.late + stats.underruns + stats.gaps + stats.dropped + stats.opened.max(1) - 1
+        };
         devices
             .into_iter()
             .flatten()
@@ -287,6 +342,7 @@ impl Peer {
                 format!("the certificate of the server: {hex}")
             }
             Event::Online { .. } => {
+                self.online = true;
                 if let Some(wanted) = &self.channel {
                     self.join(wanted)?;
                 }
@@ -297,6 +353,8 @@ impl Peer {
                 error,
                 retry_at,
             } => {
+                self.online = false;
+                self.lost += 1;
                 self.users.clear();
                 self.channels.clear();
                 let why = match (reason, error) {
@@ -413,10 +471,15 @@ fn converse(
     // was sound is nobody's business.
     let mut sound = Sounded(options.check.then_some(false));
     let mut spoken = false;
+    let mut follows = false;
     for round in 0u64.. {
         me.look(true)?;
         if let Some(listener) = listener {
             listener.look(false)?;
+            if !follows && listener.online {
+                follows = true;
+                me.call.connect();
+            }
             let hears = !listener.call.talking().is_empty();
             if hears != heard_by_listener {
                 heard_by_listener = hears;

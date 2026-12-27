@@ -97,6 +97,7 @@ struct State {
     voice_blocked: Option<VoiceBlocked>,
     voice_overflow: u64,
     voice_late: u64,
+    voice_rejected: u64,
 }
 
 enum Round {
@@ -141,6 +142,7 @@ impl State {
             voice_blocked: Some(VoiceBlocked::Offline),
             voice_overflow: 0,
             voice_late: 0,
+            voice_rejected: 0,
         }
     }
 
@@ -184,14 +186,17 @@ impl State {
                 continue;
             }
             // Why voice is blocked goes to the application as `Event::VoiceBlocked`.
-            let _ = self.session.send_voice(
+            let result = self.session.send_voice(
                 self.network.clock.now(),
                 packet.sequence,
                 packet.opus(),
                 packet.last,
             );
             self.handle_outputs(None);
-            self.network.standing.queued.note(packet.handed.elapsed());
+            match result {
+                Ok(()) => self.network.standing.queued.note(packet.handed.elapsed()),
+                Err(_) => self.voice_rejected += 1,
+            }
         }
     }
 
@@ -324,6 +329,7 @@ impl State {
             statistics: self.session.statistics(),
             voice_overflow: self.voice_overflow,
             voice_late: self.voice_late,
+            voice_rejected: self.voice_rejected,
         }
     }
 

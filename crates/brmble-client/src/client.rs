@@ -126,6 +126,8 @@ pub struct Snapshot {
     pub voice_overflow: u64,
     /// Packets of ours that were dropped because the tunnel was over a second behind.
     pub voice_late: u64,
+    /// Packets of ours that the session did not send, because voice was not possible at that moment.
+    pub voice_rejected: u64,
 }
 
 /// A client of one server for one user.
