@@ -26,6 +26,8 @@ pub(crate) const LEASE: Duration = Duration::from_millis(300);
 const SILENCE: Duration = Duration::from_secs(30);
 /// Longest time for choosing a key.
 const CHOICE: Duration = Duration::from_secs(10);
+/// Until a keyboard is tried again that somebody else still has.
+const BUSY: Duration = Duration::from_millis(20);
 
 const ESCAPE: u16 = 0x01;
 
@@ -117,7 +119,7 @@ pub enum KeyEvent {
     Up,
     /// A key with this scan code went down. Only with [`Listen::Any`].
     Pressed(u16),
-    /// Another window is in front, so what [`Listener::is_down`] said before may not count any more.
+    /// Another window came in front, so what [`Listener::is_down`] said before may not count any more.
     Look,
     /// A hold cannot go on.
     End(Why),
@@ -129,8 +131,17 @@ pub enum KeyEvent {
 pub trait Listener {
     fn bell(&self) -> Bell;
 
-    /// Starts to listen, goes on with something else, or stops. After an error it does not listen.
+    /// Starts to listen, goes on with something else, or stops. After an error it does not listen. The
+    /// system can still give it keys then, if it did not want to stop, and all of them are thrown away.
+    /// See [`Listener::is_open`].
     fn listen(&mut self, to: Option<Listen>) -> io::Result<()>;
+
+    /// Whether the system gives keys. While this is `true` and nobody wants them, call
+    /// [`Listener::listen`] with `None` again. If that does not help, drop this.
+    fn is_open(&self) -> bool;
+
+    /// Whether a window of this program has the focus.
+    fn is_in_front(&self) -> bool;
 
     /// Whether the system says that the key of [`Listen::To`] is down now. It also says `false` if it
     /// cannot look.
@@ -160,6 +171,8 @@ pub enum Why {
     Interrupted,
     /// The system could not tell what happened with the keyboard.
     Unreadable,
+    /// The part of Brmble that hears the key broke down.
+    Failed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,7 +180,9 @@ enum State {
     /// The next "down" counts.
     Up,
     Held {
-        /// The system once said that the key is down. Only then it is believed when it says "up".
+        /// When the hold began.
+        began: Time,
+        /// The system said since then that the key is down.
         seen: bool,
         /// When the hold began, or when somebody spoke last.
         spoke: Time,
@@ -185,6 +200,11 @@ enum State {
 #[derive(Debug, Clone, Copy)]
 pub struct Rules {
     state: State,
+    /// The system once said that this key is down. Only then it is believed when it says "up".
+    ///
+    /// That is about the key and not about one hold: after a lost "up" a "down" can still come that waited
+    /// somewhere. The system never confirms that hold, and no "up" ends it.
+    known: bool,
 }
 
 impl Rules {
@@ -195,7 +215,16 @@ impl Rules {
         } else {
             State::Up
         };
-        Self { state }
+        Self { state, known: down }
+    }
+
+    /// Starts to listen again to the same key.
+    pub fn restart(&mut self, now: Time, down: bool) {
+        let known = self.known || down;
+        *self = Self {
+            known,
+            ..Self::new(now, down)
+        };
     }
 
     pub fn is_held(&self) -> bool {
@@ -211,6 +240,7 @@ impl Rules {
         let opens = self.state == State::Up;
         if opens {
             self.state = State::Held {
+                began: now,
                 seen: false,
                 spoke: now,
                 looked: now,
@@ -238,6 +268,7 @@ impl Rules {
     /// Goes by what the system says about the key. `heard` is when somebody spoke last. Returns why the
     /// microphone closes, if it does.
     pub fn look(&mut self, now: Time, down: bool, heard: Time) -> Option<Why> {
+        self.known |= down;
         match &mut self.state {
             State::Up => {
                 if down {
@@ -253,16 +284,19 @@ impl Rules {
                 None
             }
             State::Held {
+                began,
                 seen,
                 spoke,
                 looked,
             } => {
                 *seen |= down;
+                // Just after the press the system may not know it yet.
+                let has_to_know = *seen || self.known && now.saturating_sub(*began) >= LOOK;
                 *spoke = heard.clamp(*spoke, now.max(*spoke));
                 let why = if now.saturating_sub(*looked) > LEASE {
                     // Whoever looks this late cannot know what happened in between.
                     Why::Late
-                } else if *seen && !down {
+                } else if has_to_know && !down {
                     self.state = State::Up;
                     return Some(Why::NotDown);
                 } else if now.saturating_sub(*spoke) >= SILENCE {
@@ -281,6 +315,13 @@ impl Rules {
     pub fn next_look(&self) -> Option<Time> {
         match self.state {
             State::Up => None,
+            // The first look that has to find the key, also if there was one in between.
+            State::Held {
+                began,
+                seen: false,
+                looked,
+                ..
+            } if looked < began + LOOK => Some(began + LOOK),
             State::Held { looked, .. } | State::Blocked { looked } => Some(looked + LOOK),
         }
     }
@@ -294,11 +335,13 @@ pub enum NotChosen {
     Cancelled,
     /// Nobody pressed a key for 10 seconds.
     TimeOver,
+    /// The user went to another program.
+    FocusLost,
     Failed(io::Error),
 }
 
-/// Waits until the user presses the key that is to be the talk key, for 10 seconds at most. Drop it to
-/// stop, for example when the window loses the focus.
+/// Waits until the user presses the key that is to be the talk key, for 10 seconds at most, and only
+/// while a window of this program has the focus. Drop it to stop earlier.
 ///
 /// A call listens with the same keyboard, so take its key away first:
 /// [`Call::set_talk_key`](crate::call::Call::set_talk_key) with `None`.
@@ -365,7 +408,9 @@ impl Choice {
         // Whoever stops this before the bell is here is seen in the first round.
         let _ = self.bell.set(listener.bell());
         let mut listens = false;
+        let mut event = KeyEvent::Nothing;
         loop {
+            // Before the event: a key that came too late does not count.
             if self.stop.load(Ordering::SeqCst) {
                 return None;
             }
@@ -373,6 +418,18 @@ impl Choice {
             let Some(left) = limit.checked_sub(time).filter(|left| !left.is_zero()) else {
                 return Some(Err(NotChosen::TimeOver));
             };
+            if !listener.is_in_front() {
+                return Some(Err(NotChosen::FocusLost));
+            }
+            match event {
+                KeyEvent::Pressed(ESCAPE) => return Some(Err(NotChosen::Cancelled)),
+                KeyEvent::Pressed(code) => {
+                    if let Some(key) = Key::from_code(code) {
+                        return Some(Ok(key));
+                    }
+                }
+                _ => {}
+            }
             if !listens {
                 match listener.listen(Some(Listen::Any)) {
                     Ok(()) => listens = true,
@@ -383,20 +440,8 @@ impl Choice {
                     Err(error) => return Some(Err(NotChosen::Failed(error))),
                 }
             }
-            let wait = if listens {
-                left
-            } else {
-                Duration::from_millis(20)
-            };
-            match listener.next(Some(wait)) {
-                KeyEvent::Pressed(ESCAPE) => return Some(Err(NotChosen::Cancelled)),
-                KeyEvent::Pressed(code) => {
-                    if let Some(key) = Key::from_code(code) {
-                        return Some(Ok(key));
-                    }
-                }
-                _ => {}
-            }
+            // Nobody tells when the focus goes, so this looks again and again.
+            event = listener.next(Some(if listens { left.min(LOOK) } else { BUSY }));
         }
     }
 }

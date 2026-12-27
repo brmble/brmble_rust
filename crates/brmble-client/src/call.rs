@@ -42,7 +42,7 @@ mod playing;
 mod report;
 mod sending;
 #[cfg(test)]
-mod whole;
+pub(crate) mod whole;
 
 use std::io;
 use std::sync::atomic::Ordering::Relaxed;

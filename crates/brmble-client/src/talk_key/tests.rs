@@ -22,6 +22,11 @@ pub(crate) struct Script {
     pub broken: AtomicBool,
     /// Refuses to listen this often.
     pub busy: AtomicU32,
+    /// The user is in another program.
+    away: AtomicBool,
+    /// What happens while the next key is on its way: the user goes away, or this much time.
+    leaves: AtomicBool,
+    takes: Mutex<Duration>,
     pub opened: AtomicU32,
     listening: Mutex<Option<Listen>>,
 }
@@ -86,6 +91,14 @@ impl Listener for Reading {
         Ok(())
     }
 
+    fn is_open(&self) -> bool {
+        self.0.listening.lock().unwrap().is_some()
+    }
+
+    fn is_in_front(&self) -> bool {
+        !self.0.away.load(Ordering::SeqCst)
+    }
+
     fn is_down(&mut self) -> bool {
         false
     }
@@ -93,6 +106,10 @@ impl Listener for Reading {
     fn next(&mut self, wait: Option<Duration>) -> KeyEvent {
         let any = *self.0.listening.lock().unwrap() == Some(Listen::Any);
         if let Some(code) = self.0.presses.lock().unwrap().pop_front_if(|_| any) {
+            thread::sleep(*self.0.takes.lock().unwrap());
+            if self.0.leaves.load(Ordering::SeqCst) {
+                self.0.away.store(true, Ordering::SeqCst);
+            }
             return KeyEvent::Pressed(code);
         }
         match wait {
@@ -170,6 +187,49 @@ fn choosing_waits_a_moment_for_the_call() {
     assert!(start.elapsed() < CHOICE / 2);
 }
 
+/// Whoever goes to another program does not choose any more, whatever he types there.
+#[test]
+fn choosing_ends_when_the_focus_goes() {
+    let gone = Imagined::presses(&[0x1E]);
+    gone.0.away.store(true, Ordering::SeqCst);
+    let chosen = gone.choose(CHOICE);
+    assert!(matches!(chosen, Some(Err(NotChosen::FocusLost))));
+    assert_eq!(gone.0.presses.lock().unwrap().len(), 1, "it was read");
+
+    // Just when a key was pressed, also the one that would cancel it.
+    for code in [0x1E, ESCAPE] {
+        let leaves = Imagined::presses(&[code]);
+        leaves.0.leaves.store(true, Ordering::SeqCst);
+        let chosen = leaves.choose(CHOICE);
+        assert!(matches!(chosen, Some(Err(NotChosen::FocusLost))));
+        assert_eq!(leaves.listening(), None);
+    }
+
+    // While it waits.
+    let keyboard = Imagined::default();
+    let choosing = Choosing::start(Arc::new(keyboard.clone())).unwrap();
+    keyboard.expect(Some(Listen::Any));
+    keyboard.0.away.store(true, Ordering::SeqCst);
+    keyboard.expect(None);
+    let start = Instant::now();
+    while start.elapsed() < CHOICE / 2 {
+        if let Some(chosen) = choosing.take() {
+            assert!(matches!(chosen, Err(NotChosen::FocusLost)));
+            return;
+        }
+        thread::sleep(ms(1));
+    }
+    panic!("it still waits");
+}
+
+#[test]
+fn a_key_after_the_end_of_the_time_does_not_count() {
+    let slow = Imagined::presses(&[0x1E]);
+    *slow.0.takes.lock().unwrap() = ms(60);
+    let chosen = slow.choose(ms(30));
+    assert!(matches!(chosen, Some(Err(NotChosen::TimeOver))));
+}
+
 #[test]
 fn choosing_stops_when_it_is_dropped() {
     let keyboard = Imagined::default();
@@ -218,6 +278,42 @@ fn an_up_that_was_lost_is_found_by_looking() {
     assert_eq!(end, Some((ms(60), Why::NotDown)));
     // It was up, so the next press counts.
     assert!(rules.down(ms(70)));
+}
+
+/// The finger is up and that was found by looking. Then a repeat comes that waited somewhere, and nothing
+/// ever says "up" again.
+#[test]
+fn a_repeat_after_a_lost_up_does_not_stay_open() {
+    let mut rules = Rules::new(ms(0), false);
+    rules.down(ms(0));
+    rules.look(ms(0), true, ms(0));
+    assert_eq!(rules.look(ms(50), false, ms(0)), Some(Why::NotDown));
+    assert!(rules.down(ms(55)));
+    // Just after a real press the system may not know it yet.
+    assert_eq!(rules.look(ms(55), false, ms(55)), None);
+    // Another window comes in front, and that does not make it longer.
+    assert_eq!(rules.look(ms(90), false, ms(90)), None);
+    let end = go_on(&mut rules, ms(60_000), false, ms(60_000));
+    assert_eq!(end, Some((ms(105), Why::NotDown)));
+
+    // The user was muted for a moment. It is still the same key.
+    rules.restart(ms(200), false);
+    assert!(rules.down(ms(210)));
+    let end = go_on(&mut rules, ms(60_000), false, ms(60_000));
+    assert_eq!(end, Some((ms(260), Why::NotDown)));
+
+    // A real press is confirmed, and goes on.
+    assert!(rules.down(ms(300)));
+    assert_eq!(rules.look(ms(300), false, ms(300)), None);
+    assert_eq!(go_on(&mut rules, ms(5000), true, ms(5000)), None);
+    assert!(rules.is_held());
+
+    // Known from the start: it was down when Brmble began to listen.
+    let mut rules = Rules::new(ms(0), true);
+    rules.look(ms(50), false, ms(0));
+    assert!(rules.down(ms(60)));
+    let end = go_on(&mut rules, ms(60_000), false, ms(60_000));
+    assert_eq!(end, Some((ms(110), Why::NotDown)));
 }
 
 /// The system does not know of some keys, and their users have to be able to talk.
@@ -315,7 +411,8 @@ impl Dice {
 }
 
 /// The promise of the plan: **the microphone never stays open.** A million steps with events that are
-/// lost or come twice, a system that sometimes cannot look, and a thread that sometimes comes late.
+/// lost, come twice or come when the finger is up already, a system that sometimes cannot look, and a
+/// thread that sometimes comes late.
 #[test]
 fn a_million_random_steps_never_leave_the_microphone_open() {
     const STEP: u64 = 20;
@@ -330,6 +427,9 @@ fn a_million_random_steps_never_leave_the_microphone_open() {
     let mut blind = false;
     let mut spoke = now;
     let (mut opened, mut not_down, mut late) = (0_u32, 0_u32, 0_u32);
+    // When a repeat comes that waited somewhere, and how often one opened the microphone.
+    let mut waits: Option<Time> = None;
+    let mut mistakes = 0_u32;
     for _ in 0..1_000_000 {
         let hangs = dice.roll(5000) == 0;
         now += ms(if hangs { 400 } else { 1 + dice.roll(STEP) });
@@ -344,13 +444,18 @@ fn a_million_random_steps_never_leave_the_microphone_open() {
             }
         }
 
-        let mut events = [None; 2];
+        let mut events = [None; 3];
+        events[2] = waits.take_if(|time| *time <= now).map(|_| true);
         match dice.roll(12) {
             0 => {
                 (down, since) = (!down, now);
                 press += u64::from(down);
                 // One of eight is lost, and one of eight comes twice.
-                events = [dice.roll(8) > 0, dice.roll(8) == 0].map(|comes| comes.then_some(down));
+                events[0] = (dice.roll(8) > 0).then_some(down);
+                events[1] = (dice.roll(8) == 0).then_some(down);
+                if !down && dice.roll(2) == 0 {
+                    waits = Some(now + ms(dice.roll(150)));
+                }
             }
             // It repeats itself.
             1..=4 if down => events[0] = Some(true),
@@ -367,11 +472,16 @@ fn a_million_random_steps_never_leave_the_microphone_open() {
             if !event {
                 rules.up();
             } else if rules.down(now) {
-                assert!(down, "nobody pressed it");
-                assert_ne!(press, used, "one press opened it twice");
-                used = press;
-                opened += 1;
-                rules.look(now, true, spoke);
+                if down {
+                    assert_ne!(press, used, "one press opened it twice");
+                    used = press;
+                    opened += 1;
+                } else {
+                    // Nobody can know that yet.
+                    mistakes += 1;
+                    since = now;
+                }
+                rules.look(now, down, spoke);
             }
         }
         if rules.is_held() && !down {
@@ -379,6 +489,7 @@ fn a_million_random_steps_never_leave_the_microphone_open() {
             assert!(open <= LOOK + ms(STEP), "open for {open:?} without a key");
         }
     }
-    println!("{opened} holds. Ended by looking: {not_down}, too late: {late}");
-    assert!(opened > 5000 && not_down > 500 && late > 10);
+    println!("{opened} holds, and {mistakes} by mistake");
+    println!("Ended by looking: {not_down}, too late: {late}");
+    assert!(opened > 5000 && mistakes > 500 && not_down > 500 && late > 10);
 }

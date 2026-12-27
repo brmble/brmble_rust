@@ -59,7 +59,7 @@ pub(crate) struct Standing {
     limit: AtomicU32,
     /// Number of the present connection, or of the last one, see [`VoicePacket::connection`].
     connection: AtomicU32,
-    /// The channel that the user is in.
+    /// Another number each time that the user gets into another channel, so also after a way back.
     channel: AtomicU32,
     /// From the encoder until the packet left.
     pub queued: Histogram,
@@ -92,6 +92,14 @@ impl Standing {
     pub fn set_open(&self, open: bool) {
         if self.turns.load(Ordering::Relaxed) % 2 != u32::from(open) {
             self.turns.fetch_add(1, Ordering::Release);
+            self.bell.ring();
+        }
+    }
+
+    /// Voice was impossible for a moment, and nobody saw that.
+    pub fn interrupt(&self) {
+        if self.turns.load(Ordering::Relaxed) % 2 == 1 {
+            self.turns.fetch_add(2, Ordering::Release);
             self.bell.ring();
         }
     }
@@ -507,8 +515,12 @@ mod tests {
         standing.set_open(true);
         assert_eq!(standing.turns(), 1);
         standing.set_open(false);
+        standing.interrupt();
+        assert_eq!(standing.turns(), 2, "it was impossible anyway");
         standing.set_open(true);
         assert_eq!(standing.turns(), 3);
+        standing.interrupt();
+        assert_eq!(standing.turns(), 5);
     }
 
     #[test]

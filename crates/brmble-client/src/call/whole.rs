@@ -38,6 +38,11 @@ thread_local! {
     static CALLS: Cell<u64> = const { Cell::new(0) };
 }
 
+/// Calls to the allocator by this thread.
+pub(crate) fn allocations() -> u64 {
+    CALLS.get()
+}
+
 struct Counting;
 
 #[global_allocator]
@@ -420,13 +425,20 @@ fn a_hold_ends_when_the_key_thread_hangs() {
     let last = line.iter().rposition(|sample| sample.abs() > 1e-3).unwrap();
     assert!((300..300 + 200 + 60).contains(&(last / 48)), "{last}");
 
-    path.to_playing
-        .give(playing::Order::Closed(path.fake.now()));
-    path.run(ms(500), delay);
-    let played = path.fake.take_heard(&path.speaker);
-    let samples = played.iter().flat_map(|played| &played.samples);
-    let loudest = samples.fold(0.0, |most: f32, sample| most.max(sample.abs()));
-    assert!((0.05..0.07).contains(&loudest), "{loudest}");
+    // Both sides of one call have one board.
+    let asked = path.sent.take_notice().unwrap();
+    assert!((ms(300)..ms(310)).contains(&(asked - down)), "{asked:?}");
+    path.played.ask_for_notice(path.fake.now());
+    for _ in 0..2 {
+        path.run(ms(500), delay);
+        let played = path.fake.take_heard(&path.speaker);
+        let samples = played.iter().flat_map(|played| &played.samples);
+        let loudest = samples.fold(0.0, |most: f32, sample| most.max(sample.abs()));
+        assert!((0.05..0.07).contains(&loudest), "{loudest}");
+        // And as the key thread asks for it.
+        path.to_playing
+            .give(playing::Order::Closed(path.fake.now()));
+    }
     assert_eq!(path.allocated, 0);
 }
 

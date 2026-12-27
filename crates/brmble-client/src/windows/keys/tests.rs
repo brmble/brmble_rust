@@ -2,7 +2,7 @@
 //! messages come from the test itself, to its own window.
 
 use std::sync::Mutex;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::thread;
 
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -12,6 +12,7 @@ use windows_sys::Win32::UI::Input::{RIDEV_NOLEGACY, RIM_TYPEMOUSE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{PBT_APMRESUMEAUTOMATIC, PostMessageW};
 
 use super::*;
+use crate::call::whole::allocations;
 use crate::talk_key::tests::{Dice, key};
 
 const F8: u16 = 0x42;
@@ -25,6 +26,12 @@ struct Imagined {
     /// Flags, and whether there was a window.
     registered: Mutex<Vec<(RAWINPUTDEVICE_FLAGS, bool)>>,
     refuses: AtomicBool,
+    /// It goes on giving keys, whatever anybody says.
+    goes_on: AtomicBool,
+    /// So many keys come one after the other, always the next one before this one was looked at. The
+    /// window gets them.
+    typed: AtomicU64,
+    window: AtomicUsize,
     /// A message has the number of its event.
     events: Mutex<Vec<Vec<u8>>>,
     read: AtomicU64,
@@ -38,11 +45,20 @@ impl Windows for Imagined {
         assert_eq!((device.usUsagePage, device.usUsage), (1, 6));
         let mut registered = self.registered.lock().unwrap();
         registered.push((device.dwFlags, !device.hwndTarget.is_null()));
-        !self.refuses.load(Ordering::SeqCst)
+        let refuses = if device.dwFlags == RIDEV_REMOVE {
+            &self.goes_on
+        } else {
+            &self.refuses
+        };
+        !refuses.load(Ordering::SeqCst)
     }
 
     fn read(&self, input: HRAWINPUT, buffer: &mut Buffer) -> u32 {
-        self.read.fetch_add(1, Ordering::SeqCst);
+        let read = self.read.fetch_add(1, Ordering::SeqCst);
+        if read < self.typed.load(Ordering::SeqCst) {
+            let window = self.window.load(Ordering::SeqCst) as HWND;
+            post(window, WM_INPUT, BEHIND, input as usize);
+        }
         let events = self.events.lock().unwrap();
         let Some(event) = events.get(input as usize) else {
             return u32::MAX;
@@ -54,6 +70,10 @@ impl Windows for Imagined {
     fn is_down(&self, key: VIRTUAL_KEY) -> bool {
         self.asked.lock().unwrap().push(key);
         self.down.lock().unwrap().contains(&key)
+    }
+
+    fn is_in_front(&self) -> bool {
+        true
     }
 
     fn watch(&self, _: &Window) -> Option<Alarms> {
@@ -209,30 +229,145 @@ fn the_window_hears_the_key() {
     assert!(next(&mut test.1) == KeyEvent::End(Why::Unreadable));
 }
 
-/// They leave nothing behind, and they cannot keep the thread from its other work.
+/// Everything that a reader is and did, after 400 presses of the talk key with this many other keys around
+/// each. The last number is how often its thread asked for memory or gave it back.
+fn typed_around(others: u64) -> (Vec<KeyEvent>, impl PartialEq, u64) {
+    const TALK: [usize; 2] = [0, 1];
+    let mut test = listening(Listen::To(key(F8)));
+    let mut events = vec![event(F8, 0, VK_F8), event(F8, RI_KEY_BREAK, VK_F8)];
+    for code in (1..0x7F).filter(|code| *code != F8) {
+        events.push(event(code, 0, code + 0x20));
+        events.push(event(code, RI_KEY_BREAK | RI_KEY_E0, code + 0x20));
+    }
+    let count = events.len() as u64;
+    *test.0.events.lock().unwrap() = events;
+    let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+    let windows = test.0.clone();
+    let read = || windows.read.load(Ordering::SeqCst);
+    let mut heard = Vec::new();
+    let (mut allocated, mut all) = (0, 0);
+    for _ in 0..400 {
+        for talk in TALK {
+            for part in 0..2 {
+                for _ in 0..others / 4 {
+                    let other = 2 + dice.roll(count - 2) as usize;
+                    post(test.1.window.0, WM_INPUT, BEHIND, other);
+                }
+                if part == 0 {
+                    post(test.1.window.0, WM_INPUT, BEHIND, talk);
+                }
+            }
+            all += 1 + others / 4 * 2;
+            let before = allocations();
+            let event = next(&mut test.1);
+            while read() < all {
+                assert!(test.1.next(Some(Duration::ZERO)) == KeyEvent::Nothing);
+            }
+            allocated += allocations() - before;
+            heard.push(event);
+        }
+    }
+    assert_eq!(read(), 800 + 400 * others);
+    assert!(is_quiet(&mut test.1));
+    let ear = &test.1;
+    let state = (ear.is_open, ear.to, ear.meanings, ear.alarms.is_none());
+    let registered = windows.registered.lock().unwrap().clone();
+    let asked = windows.asked.lock().unwrap().clone();
+    (heard, (state, registered, asked), allocated)
+}
+
+/// A million of them make no difference to a run without any.
 #[test]
 fn other_keys_leave_no_trace() {
+    let (heard, state, allocated) = typed_around(2500);
+    let (alone, untouched, nothing) = typed_around(0);
+    assert_eq!(heard.len(), 800);
+    assert!(
+        heard
+            .chunks(2)
+            .all(|press| press == [KeyEvent::Down, KeyEvent::Up])
+    );
+    assert!(heard == alone);
+    assert!(state == untouched);
+    assert_eq!((allocated, nothing), (0, 0));
+}
+
+/// Somebody types without end. The thread still does its other work, and the call can still end.
+#[test]
+fn other_keys_do_not_hold_the_thread() {
+    const ALL: u64 = 20_000;
     let mut test = listening(Listen::To(key(F8)));
-    let before = (test.1.to, test.1.meanings);
-    let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
-    for round in 1..=50 {
-        for _ in 0..2000 {
-            let code = 1 + dice.roll(0x40) as u16;
-            moves(&test, event(code, dice.roll(2) as u32, code + 0x20));
-        }
-        let read = || test.0.read.load(Ordering::SeqCst);
-        // It is late already, so it comes back after the first one.
-        assert!(test.1.next(Some(Duration::ZERO)) == KeyEvent::Nothing);
-        assert_eq!(read(), 2000 * (round - 1) + 1);
-        while read() < 2000 * round {
-            assert!(is_quiet(&mut test.1));
-        }
-        test.0.events.lock().unwrap().clear();
+    let window = test.1.window.0;
+    test.0.window.store(window as usize, Ordering::SeqCst);
+    test.0.typed.store(ALL, Ordering::SeqCst);
+    moves(&test, event(0x1E, 0, 0x41));
+    let windows = test.0.clone();
+    let read = || windows.read.load(Ordering::SeqCst);
+    // It is late already, so it comes back after the first one.
+    assert!(test.1.next(Some(Duration::ZERO)) == KeyEvent::Nothing);
+    assert_eq!(read(), 1);
+    // Somebody rings before the wait, and then during it.
+    let bell = test.1.bell();
+    bell();
+    assert!(test.1.next(None) == KeyEvent::Nothing);
+    assert_eq!(read(), 1);
+    let ringer = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(5));
+        bell();
+    });
+    assert!(test.1.next(None) == KeyEvent::Nothing);
+    ringer.join().unwrap();
+    assert!((2..ALL).contains(&read()), "{}", read());
+}
+
+/// Windows says no when it is asked to stop.
+#[test]
+fn a_stop_that_failed_is_no_stop() {
+    const CALL: (RAWINPUTDEVICE_FLAGS, bool) = (RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, true);
+    const END: (RAWINPUTDEVICE_FLAGS, bool) = (RIDEV_REMOVE, false);
+    let reader = Reader::new(Imagined::default());
+    let windows = reader.windows.clone();
+    let mut ear = reader.ear().unwrap();
+    assert!(!ear.is_open());
+    let f8 = Some(Listen::To(key(F8)));
+    ear.listen(f8).unwrap();
+    assert!(ear.is_open());
+    windows.goes_on.store(true, Ordering::SeqCst);
+    for _ in 0..2 {
+        assert!(ear.listen(None).is_err());
+        assert!(ear.is_open());
     }
-    assert!((test.1.to, test.1.meanings) == before);
-    assert!(test.0.asked.lock().unwrap().is_empty());
+    // Nobody looks at what still comes, also not at the talk key.
+    let mut test = (windows.clone(), ear);
+    moves(&test, event(F8, 0, VK_F8));
+    assert!(is_quiet(&mut test.1));
+    assert_eq!(windows.read.load(Ordering::SeqCst), 0);
+    // And nobody else gets the keyboard.
+    let mut other = reader.ear().unwrap();
+    let error = other.listen(f8).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::ResourceBusy);
+    assert!(!other.is_open());
+
+    // The user wants the key back in the meantime.
+    test.1.listen(f8).unwrap();
     moves(&test, event(F8, 0, VK_F8));
     assert!(next(&mut test.1) == KeyEvent::Down);
+    let registered = || windows.registered.lock().unwrap().split_off(0);
+    assert_eq!(registered(), [CALL, END, END, END, CALL]);
+    assert!(other.listen(f8).is_err());
+
+    windows.goes_on.store(false, Ordering::SeqCst);
+    test.1.listen(None).unwrap();
+    assert!(!test.1.is_open());
+    test.1.listen(None).unwrap();
+    assert_eq!(registered(), [END]);
+
+    // The window goes, and that is the end in any case.
+    test.1.listen(f8).unwrap();
+    windows.goes_on.store(true, Ordering::SeqCst);
+    drop(test);
+    assert_eq!(registered(), [CALL, END, END, END]);
+    other.listen(f8).unwrap();
 }
 
 #[test]

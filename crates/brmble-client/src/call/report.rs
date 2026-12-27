@@ -4,7 +4,8 @@
 //! whether anybody reads. Numbers of one moment can be mixed with those of the next.
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64};
 use std::time::Duration;
 
 use brmble_device::{Stats, Status, Time};
@@ -195,6 +196,9 @@ pub(super) struct Board {
     heard: AtomicU64,
     /// Of the talk key.
     pub lease: Lease,
+    /// When the microphone thread closed the microphone by itself, in nanoseconds. 0 when the thread of
+    /// the loudspeaker knows it.
+    closed: AtomicU64,
     sent: Latest<7>,
     format: Latest<2>,
     /// Packets that the network thread had no room for.
@@ -220,6 +224,23 @@ pub(super) struct Board {
 }
 
 impl Board {
+    /// The user has to hear that nobody hears him any more.
+    pub fn ask_for_notice(&self, now: Time) {
+        let now = (now.as_nanos() as u64).max(1);
+        self.closed.store(now, Release);
+    }
+
+    /// Since when somebody waits for that, once.
+    pub fn take_notice(&self) -> Option<Time> {
+        // Usually there is nothing, and reading costs less.
+        if self.closed.load(Relaxed) == 0 {
+            return None;
+        }
+        Some(self.closed.swap(0, Acquire))
+            .filter(|closed| *closed > 0)
+            .map(Time::from_nanos)
+    }
+
     pub fn put_meter(&self, meter: Meter) {
         self.meter.put([
             meter.level.to_bits().into(),

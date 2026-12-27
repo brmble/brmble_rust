@@ -24,6 +24,9 @@ use crate::voice::Standing;
 
 /// How long to wait after the keyboard refused.
 const AGAIN: Duration = Duration::from_secs(1);
+/// If the system goes on giving keys although nobody wants them, it is asked this often to stop. Then the
+/// thread ends, and with it all that could take a key.
+const STUCK: u32 = 3;
 /// The system can say that the key is up just before the event for that comes. The microphone closes at
 /// once, but only after this long it counts as an "up" that was lost.
 const DOUBT: Duration = Duration::from_millis(100);
@@ -37,10 +40,21 @@ pub(super) struct Lease(AtomicU64);
 const NONE: u64 = 0;
 /// The thread of the microphone ended the hold. The key thread finds this when it wants to renew it.
 const ENDED: u64 = u64::MAX;
+/// The same because nobody renewed it, and it already told the user.
+const EXPIRED: u64 = u64::MAX - 1;
+/// The lowest bit of a time: the key thread knows about this end.
+const KNOWN: u64 = 1;
 
 fn number(time: Time) -> u64 {
-    // 1 is as good as 0, and the end of the range is centuries away.
-    (time.as_nanos() as u64).clamp(NONE + 1, ENDED - 1)
+    // The first times are as good as 0, and the end of the range is centuries away.
+    (time.as_nanos() as u64).clamp(NONE + 2, EXPIRED - 2) & !KNOWN
+}
+
+/// A hold that nobody renewed.
+pub(super) struct Expired {
+    pub since: Time,
+    /// The key thread ended it, and there was no room for the order.
+    pub is_known: bool,
 }
 
 impl Lease {
@@ -58,33 +72,42 @@ impl Lease {
         change.is_ok()
     }
 
-    /// The key thread ends the hold by an order.
-    fn stop(&self) {
-        self.0.store(NONE, Ordering::Release);
+    /// The key thread ends the hold, by an order or without one. `true` if it had expired before, so
+    /// the user knows that it is over.
+    fn stop(&self, ordered: bool, now: Time) -> bool {
+        let next = if ordered { NONE } else { number(now) | KNOWN };
+        self.0.swap(next, Ordering::AcqRel) == EXPIRED
+    }
+
+    fn is_over(until: u64) -> bool {
+        matches!(until, NONE | ENDED | EXPIRED)
     }
 
     /// Whether the thread of the microphone may still open for a hold. One that is over already counts
     /// too: its end is the next order.
     pub fn is_ours(&self) -> bool {
-        self.0.load(Ordering::Acquire) != ENDED
+        !matches!(self.0.load(Ordering::Acquire), ENDED | EXPIRED)
     }
 
-    /// For the thread of the microphone: ends a hold that nobody confirmed. Returns since when.
-    pub fn expire(&self, now: Time) -> Option<Time> {
+    /// For the thread of the microphone: ends a hold that nobody confirmed.
+    pub fn expire(&self, now: Time) -> Option<Expired> {
         let until = self.0.load(Ordering::Acquire);
-        if until == NONE || until == ENDED || until >= number(now) {
+        if Self::is_over(until) || until >= number(now) {
             return None;
         }
         // If it was renewed just now, it is valid.
         let change = self
             .0
-            .compare_exchange(until, ENDED, Ordering::AcqRel, Ordering::Acquire);
-        change.is_ok().then_some(Duration::from_nanos(until))
+            .compare_exchange(until, EXPIRED, Ordering::AcqRel, Ordering::Acquire);
+        change.is_ok().then(|| Expired {
+            since: Duration::from_nanos(until),
+            is_known: until & KNOWN != 0,
+        })
     }
 
     /// For the thread of the microphone: ends the hold whatever the key does. `false` if there is none.
     pub fn end(&self) -> bool {
-        let end = |until| (until != NONE && until != ENDED).then_some(ENDED);
+        let end = |until| (!Self::is_over(until)).then_some(ENDED);
         self.0
             .try_update(Ordering::AcqRel, Ordering::Acquire, end)
             .is_ok()
@@ -99,7 +122,8 @@ pub struct TalkKeyStatus {
     /// goes up, tell the user that nobody hears him.
     pub ended: u64,
     pub why: Option<Why>,
-    /// Why the key does not work, if it should.
+    /// Why the key does not work, if it should. Or why somebody still listens, if nobody should. If this
+    /// stays, set the key again.
     pub problem: Option<String>,
 }
 
@@ -113,6 +137,9 @@ pub enum KeyState {
     Held,
     /// The key has to go up before it counts again.
     Blocked,
+    /// Nobody needs the keyboard, but the system did not stop giving keys yet. They are thrown away
+    /// without a look at them. The problem says more.
+    Stuck,
 }
 
 /// What the call wants from the key thread.
@@ -123,6 +150,9 @@ struct Wish {
     /// The user does not want to be heard.
     silent: bool,
     stop: bool,
+    /// Goes up when the key that the user can talk with is another one, or none. So the key thread also
+    /// sees what was taken back before it looked.
+    changes: u32,
 }
 
 impl Wish {
@@ -169,6 +199,7 @@ impl TalkKey {
             push_to_talk: transmit == Transmit::PushToTalk,
             silent,
             stop: false,
+            changes: 0,
         };
         Self {
             keyboard,
@@ -228,7 +259,14 @@ impl TalkKey {
     }
 
     fn wish(&self, change: impl FnOnce(&mut Wish)) {
-        change(&mut lock(&self.shared.wish));
+        {
+            let mut wish = lock(&self.shared.wish);
+            let before = wish.key();
+            change(&mut wish);
+            if wish.key() != before {
+                wish.changes = wish.changes.wrapping_add(1);
+            }
+        }
         self.ends.standing.bell.ring();
     }
 
@@ -243,6 +281,7 @@ impl TalkKey {
 #[derive(Clone, Copy)]
 struct Hold {
     until: Time,
+    changes: u32,
     turns: u32,
     channel: u32,
 }
@@ -252,28 +291,58 @@ pub(super) struct Watch {
     ends: Ends,
     shared: Arc<Shared>,
     listener: Box<dyn Listener>,
+    /// After the listener, so that nobody says too early that no key is read.
+    _off: Off,
     listening: Option<Key>,
+    /// The rules are about this key.
+    key: Option<Key>,
     rules: Rules,
+    /// See [`Wish::changes`].
+    changes: u32,
     hold: Option<Hold>,
+    /// The thread of the microphone ended the last hold, and the user knows that.
+    is_told: bool,
     /// The system said that the key is up, and the event is not here yet. Until when that is normal.
     doubt: Option<Time>,
     /// The keyboard refused, and is asked again then.
     again: Option<Time>,
+    /// How often the system did not stop giving keys, one after the other.
+    stuck: u32,
+}
+
+/// The end of the key thread, also by a panic.
+struct Off(Arc<Shared>);
+
+impl Drop for Off {
+    fn drop(&mut self) {
+        let mut status = lock(&self.0.status);
+        status.state = KeyState::Off;
+        if thread::panicking() {
+            status.problem = Some("the thread that hears the talk key broke down".into());
+        }
+    }
 }
 
 impl Watch {
     fn new(listener: Box<dyn Listener>, ends: Ends, shared: Arc<Shared>) -> Self {
         // A wish from before the bell was there is seen in the first round.
         ends.standing.bell.hang(listener.bell());
+        // What was wrong with the thread before is over.
+        lock(&shared.status).problem = None;
         Self {
             ends,
+            _off: Off(shared.clone()),
             shared,
             listener,
             listening: None,
+            key: None,
             rules: Rules::new(Time::ZERO, false),
+            changes: 0,
             hold: None,
+            is_told: false,
             doubt: None,
             again: None,
+            stuck: 0,
         }
     }
 
@@ -307,7 +376,12 @@ impl Watch {
                 self.open(now);
                 self.look(now);
             }
-            KeyEvent::Up if self.rules.up() => self.close(now),
+            KeyEvent::Up if self.rules.up() => {
+                self.close(now);
+                if self.is_told {
+                    self.tell(now, Why::Late);
+                }
+            }
             KeyEvent::End(why) if self.rules.is_held() => self.end(now, Some(why)),
             KeyEvent::End(_) | KeyEvent::Look => self.look(now),
             _ => {
@@ -329,21 +403,22 @@ impl Watch {
         {
             self.end(now, why);
         }
+        self.changes = wish.changes;
         let can_talk = self.ends.standing.turns() % 2 == 1;
         let key = wish.key().filter(|_| can_talk);
-        if key == self.listening {
+        if key == self.listening && key.is_some() == self.listener.is_open() {
             self.again = None;
         } else if self.again.is_none_or(|again| again <= now) {
             self.listen(key, now);
         }
-        !wish.stop
+        !wish.stop && self.stuck < STUCK
     }
 
     /// Whether the call still agrees to a hold. If not, and the user did not do that himself, it says
     /// why.
     fn check(&self, hold: Hold, wish: Wish) -> Result<(), Option<Why>> {
         let standing = &self.ends.standing;
-        if wish.key() != self.listening {
+        if hold.changes != wish.changes {
             Err(None)
         } else if (hold.turns, hold.channel) != (standing.turns(), standing.channel()) {
             Err(Some(Why::Interrupted))
@@ -357,9 +432,16 @@ impl Watch {
         self.listening = key.filter(|_| listens.is_ok());
         self.doubt = None;
         self.again = listens.is_err().then(|| now + AGAIN);
+        let is_stuck = self.listening.is_none() && self.listener.is_open();
+        self.stuck = if is_stuck { self.stuck + 1 } else { 0 };
         // A key that is down by now belongs to something else.
         let down = self.listening.is_some() && self.listener.is_down();
-        self.rules = Rules::new(now, down);
+        if key.is_none() || key == self.key {
+            self.rules.restart(now, down);
+        } else {
+            self.key = key;
+            self.rules = Rules::new(now, down);
+        }
         lock(&self.shared.status).problem = listens.err().map(|error| error.to_string());
         self.show();
     }
@@ -370,6 +452,7 @@ impl Watch {
         self.ends.board.lease.start(until);
         self.hold = Some(Hold {
             until,
+            changes: self.changes,
             turns: self.ends.standing.turns(),
             channel: self.ends.standing.channel(),
         });
@@ -381,13 +464,10 @@ impl Watch {
 
     /// The key is up as of now.
     fn close(&mut self, now: Time) {
-        if self.hold.take().is_none() {
-            return;
-        }
-        if self.ends.sending.give(Order::Release(now)).is_some() {
-            self.ends.board.lease.stop();
-        } else {
-            self.ends.board.lease.start(now);
+        self.is_told = false;
+        if self.hold.take().is_some() {
+            let ordered = self.ends.sending.give(Order::Release(now)).is_some();
+            self.is_told = self.ends.board.lease.stop(ordered, now);
         }
     }
 
@@ -396,21 +476,24 @@ impl Watch {
     fn end(&mut self, now: Time, why: Option<Why>) {
         self.rules.end(now);
         self.close(now);
-        match why {
+        // Nobody did it himself if the thread of the microphone was first.
+        match why.or(self.is_told.then_some(Why::Late)) {
             Some(Why::NotDown) => self.doubt = Some(now + DOUBT),
             Some(why) => self.tell(now, why),
             None => {}
         }
     }
 
-    /// The user looks at something else, so he also hears it.
+    /// The user looks at something else, so he also hears it, once.
     fn tell(&self, now: Time, why: Why) {
         {
             let mut status = lock(&self.shared.status);
             status.ended += 1;
             status.why = Some(why);
         }
-        self.ends.playing.give(playing::Order::Closed(now));
+        if !self.is_told {
+            self.ends.playing.give(playing::Order::Closed(now));
+        }
     }
 
     /// Asks the system about the key, and renews the lease if all is well.
@@ -435,6 +518,7 @@ impl Watch {
 
     fn show(&self) {
         let state = match () {
+            _ if self.listening.is_none() && self.listener.is_open() => KeyState::Stuck,
             _ if self.listening.is_none() => KeyState::Off,
             _ if self.rules.is_held() => KeyState::Held,
             _ if self.rules.is_blocked() => KeyState::Blocked,
@@ -446,9 +530,10 @@ impl Watch {
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        let now = self.ends.backend.now();
-        self.close(now);
-        lock(&self.shared.status).state = KeyState::Off;
+        // Without a panic a hold ended before this.
+        if self.hold.is_some() {
+            self.end(self.ends.backend.now(), Some(Why::Failed));
+        }
     }
 }
 

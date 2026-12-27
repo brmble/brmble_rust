@@ -171,10 +171,14 @@ impl Mouth {
             self.choose_format();
         }
         // The key thread hangs, or the computer was asleep.
-        if let Some(since) = self.exit.board.lease.expire(self.exit.backend.now()) {
+        let now = self.exit.backend.now();
+        if let Some(end) = self.exit.board.lease.expire(now) {
             let exit = &mut self.exit;
             self.capture
-                .release(since, &mut |packet| exit.hand_over(packet));
+                .release(end.since, &mut |packet| exit.hand_over(packet));
+            if !end.is_known {
+                self.exit.board.ask_for_notice(now);
+            }
         }
     }
 
@@ -198,11 +202,20 @@ impl Mouth {
             if self.by_key {
                 let now = self.exit.backend.now();
                 let exit = &mut self.exit;
-                let send = &mut |packet: Outgoing<'_>| exit.hand_over(packet);
-                self.capture.mute(send);
-                self.capture.release(now, send);
+                self.capture.mute(&mut |packet| exit.hand_over(packet));
+                self.cut(now);
                 self.decide(now);
             }
+        }
+    }
+
+    /// Ends what the talk key opened, whatever it does. That also counts for the last word after a key
+    /// that went up already. A key that is still down does not open the microphone again.
+    fn cut(&mut self, now: Time) {
+        self.exit.board.lease.end();
+        if self.by_key {
+            let exit = &mut self.exit;
+            self.capture.cut(now, &mut |packet| exit.hand_over(packet));
         }
     }
 
@@ -256,17 +269,14 @@ impl Mouth {
     /// Opens or closes the capture. `at` only counts for opening.
     fn decide(&mut self, at: Time) {
         let possible = self.turns % 2 == 1;
-        let (board, now) = (self.exit.board.clone(), self.exit.backend.now());
+        let now = self.exit.backend.now();
         match (possible && !self.silent, self.capture.is_muted()) {
             (true, true) => self.capture.unmute(at),
             (false, false) => {
                 let exit = &mut self.exit;
                 let send = &mut |packet: Outgoing<'_>| exit.hand_over(packet);
                 self.capture.mute(send);
-                // A talk key that is still down later does not open the microphone again.
-                if board.lease.end() {
-                    self.capture.release(now, send);
-                }
+                self.cut(now);
             }
             _ => {}
         }

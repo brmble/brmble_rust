@@ -23,7 +23,9 @@ use windows_sys::Win32::System::Power::{
 use windows_sys::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
 };
-use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, GetCurrentProcessId, INFINITE, SetEvent, WaitForSingleObject,
+};
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyNameTextW, MAPVK_VK_TO_VSC_EX, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW,
@@ -37,11 +39,11 @@ use windows_sys::Win32::UI::Input::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_FOREGROUND, GIDC_REMOVAL, HWND_MESSAGE, MSG,
-    MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PBT_APMSUSPEND, PM_REMOVE, PeekMessageW,
-    QS_ALLINPUT, RI_KEY_BREAK, RI_KEY_E0, RI_KEY_E1, RIM_INPUT, RegisterClassW,
-    WINEVENT_OUTOFCONTEXT, WM_INPUT, WM_INPUT_DEVICE_CHANGE, WM_POWERBROADCAST,
-    WM_WTSSESSION_CHANGE, WNDCLASSW,
+    EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_FOREGROUND, GIDC_REMOVAL, GetForegroundWindow,
+    GetWindowThreadProcessId, HWND_MESSAGE, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
+    PBT_APMSUSPEND, PM_REMOVE, PeekMessageW, QS_ALLINPUT, RI_KEY_BREAK, RI_KEY_E0, RI_KEY_E1,
+    RIM_INPUT, RegisterClassW, WINEVENT_OUTOFCONTEXT, WM_INPUT, WM_INPUT_DEVICE_CHANGE,
+    WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WNDCLASSW,
 };
 use windows_sys::core::w;
 use zeroize::Zeroize;
@@ -52,6 +54,8 @@ use crate::talk_key::{Bell, Key, KeyEvent, Keyboard, Listen, Listener, Why};
 const OVERRUN: u16 = 0xFF;
 /// From here on a virtual key is a part of a longer code, and no key.
 const NO_KEY: u16 = 0xFF;
+/// At the end Windows is asked this often to stop giving keys. After that the window is gone.
+const LAST_TRIES: u32 = 3;
 
 /// See [`crate::talk_key::keyboard`]. Windows gives the keys of a process to one window only, so there is
 /// one reader for all.
@@ -85,6 +89,9 @@ trait Windows: Send + Sync + 'static {
 
     fn is_down(&self, key: VIRTUAL_KEY) -> bool;
 
+    /// Whether the window that has the focus is one of this program.
+    fn is_in_front(&self) -> bool;
+
     /// Everything that is no key.
     fn watch(&self, window: &Window) -> Option<Alarms>;
 }
@@ -110,6 +117,14 @@ impl Windows for System {
         let state = unsafe { GetAsyncKeyState(key.into()) };
         // The highest bit. The lowest one says that it was pressed since somebody asked last.
         state < 0
+    }
+
+    fn is_in_front(&self) -> bool {
+        let mut process = 0;
+        // SAFETY: the number is valid during the call. No window gives no number.
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
+        // SAFETY: only gives a number.
+        process == unsafe { GetCurrentProcessId() }
     }
 
     fn watch(&self, window: &Window) -> Option<Alarms> {
@@ -246,6 +261,7 @@ impl<W: Windows> Reader<W> {
             alarms: None,
             window: Window::new()?,
             signal: Arc::new(Signal::new()?),
+            is_open: false,
             to: None,
             meanings: [0; 2],
         })
@@ -266,6 +282,9 @@ struct Ear<W: Windows> {
     alarms: Option<Alarms>,
     window: Window,
     signal: Arc<Signal>,
+    /// Windows gives keys. It can refuse to stop, and only when it did stop this is over.
+    is_open: bool,
+    /// What an event is compared with. Without it none is read, whatever Windows gives.
     to: Option<Listen>,
     /// The virtual keys to ask about.
     meanings: [VIRTUAL_KEY; 2],
@@ -282,13 +301,20 @@ impl<W: Windows> Ear<W> {
         })
     }
 
-    fn stop(&mut self) {
+    fn stop(&mut self) -> io::Result<()> {
         self.alarms = None;
-        if self.to.take().is_some() {
+        self.to = None;
+        if self.is_open {
             // Windows wants no window here.
-            self.register(RIDEV_REMOVE, ptr::null_mut());
+            if !self.register(RIDEV_REMOVE, ptr::null_mut()) {
+                let error = io::Error::last_os_error();
+                let text = format!("Windows does not stop giving keys: {error}");
+                return Err(io::Error::new(error.kind(), text));
+            }
+            self.is_open = false;
             self.busy.store(false, Ordering::Release);
         }
+        Ok(())
     }
 
     /// `None` if it was another key.
@@ -325,14 +351,15 @@ impl<W: Windows> Listener for Ear<W> {
     }
 
     fn listen(&mut self, to: Option<Listen>) -> io::Result<()> {
-        if to == self.to {
+        if to == self.to && to.is_some() == self.is_open {
             return Ok(());
         }
-        self.stop();
+        let stopped = self.stop();
         let Some(to) = to else {
-            return Ok(());
+            return stopped;
         };
-        if self.busy.swap(true, Ordering::Acquire) {
+        // If Windows did not stop, it is still ours, and what comes now takes the place of that.
+        if !self.is_open && self.busy.swap(true, Ordering::Acquire) {
             return Err(io::ErrorKind::ResourceBusy.into());
         }
         // Never `RIDEV_NOLEGACY`: our own window would get no keys any more.
@@ -343,9 +370,10 @@ impl<W: Windows> Listener for Ear<W> {
         };
         if !self.register(flags, self.window.0) {
             let error = io::Error::last_os_error();
-            self.busy.store(false, Ordering::Release);
+            self.busy.store(self.is_open, Ordering::Release);
             return Err(error);
         }
+        self.is_open = true;
         self.to = Some(to);
         if let Listen::To(key) = to {
             self.meanings = meanings(key.code());
@@ -353,6 +381,14 @@ impl<W: Windows> Listener for Ear<W> {
         }
         SEEN.set(None);
         Ok(())
+    }
+
+    fn is_open(&self) -> bool {
+        self.is_open
+    }
+
+    fn is_in_front(&self) -> bool {
+        self.windows.is_in_front()
     }
 
     fn is_down(&mut self) -> bool {
@@ -365,6 +401,10 @@ impl<W: Windows> Listener for Ear<W> {
         loop {
             if let Some(event) = SEEN.take() {
                 return event;
+            }
+            // Before every message, so that nobody waits until there are no more keys.
+            if self.signal.rang() {
+                return KeyEvent::Nothing;
             }
             let mut message = MSG::default();
             // SAFETY: the message is valid during the call. This thread has only our own window.
@@ -413,7 +453,13 @@ impl<W: Windows> Listener for Ear<W> {
 
 impl<W: Windows> Drop for Ear<W> {
     fn drop(&mut self) {
-        self.stop();
+        for _ in 0..LAST_TRIES {
+            if self.stop().is_ok() {
+                return;
+            }
+        }
+        // The window goes now, and Windows has nobody left to give a key to.
+        self.busy.store(false, Ordering::Release);
     }
 }
 
@@ -438,6 +484,12 @@ impl Signal {
     fn ring(&self) {
         // SAFETY: the handle is open until this is dropped.
         unsafe { SetEvent(self.0) };
+    }
+
+    /// Whether somebody rang since the last time.
+    fn rang(&self) -> bool {
+        // SAFETY: the handle is open until this is dropped.
+        unsafe { WaitForSingleObject(self.0, 0) == WAIT_OBJECT_0 }
     }
 }
 

@@ -43,7 +43,8 @@ pub(super) enum Order {
 /// A short, soft sound that tells the user that nobody hears him any more: two notes, the second one
 /// lower. It never leaves: it waits until nothing is sent, and stops when something is.
 struct Notice {
-    asked: Time,
+    /// When somebody asked for it, and after its first sample when that was.
+    since: Time,
     /// Samples that were heard.
     place: usize,
 }
@@ -57,6 +58,13 @@ impl Notice {
     const EDGE: usize = 10 * 48;
     /// After this long the user knows, or it says nothing any more.
     const LATEST: Duration = Duration::from_secs(1);
+
+    fn new(asked: Time) -> Self {
+        Self {
+            since: asked,
+            place: 0,
+        }
+    }
 
     fn mix(&mut self, out: &mut [f32]) {
         for sample in out {
@@ -226,10 +234,13 @@ impl Playing {
         let budget = self.budget();
         let now = self.clocks.client(start);
         let sending = self.board.is_sending();
+        if let Some(asked) = self.board.take_notice() {
+            self.notice = Some(Notice::new(asked));
+        }
         self.notice.take_if(|notice| {
-            let late = start.saturating_sub(notice.asked) > Notice::LATEST;
+            let late = start.saturating_sub(notice.since) > Notice::LATEST;
             let begun = notice.place > 0;
-            notice.is_over() || if begun { sending } else { late }
+            notice.is_over() || late || begun && sending
         });
         let mut notice = self.notice.as_mut().filter(|_| !sending);
         let (playout, board, away) = (&mut self.playout, &self.board, self.away);
@@ -244,6 +255,9 @@ impl Playing {
             let budget = budget(out.len());
             playout.render_with(out, now, budget, &mut |event| note(board, event));
             if let Some(notice) = &mut notice {
+                if notice.place == 0 {
+                    notice.since = start;
+                }
                 notice.mix(out);
             }
         });
@@ -319,7 +333,7 @@ impl Playing {
                 self.notice = None;
             }
             Order::Volume(volume) => self.playout.set_volume(volume),
-            Order::Closed(asked) => self.notice = Some(Notice { asked, place: 0 }),
+            Order::Closed(asked) => self.notice = Some(Notice::new(asked)),
         }
     }
 
