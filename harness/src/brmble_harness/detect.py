@@ -375,10 +375,10 @@ def onsets(a, active_db=25, quiet_ms=150, floor_db=20):
         active[max(0, int(s * 1000)) : int(e * 1000)] = False
     gain = np.median((have - want)[active]) if active.any() else 0.0
     out = []
-    for s, _ in _merge(runs(active), quiet_ms):
+    for s, e in _merge(runs(active), quiet_ms):
         if s < quiet_ms or active[s - quiet_ms : s].any() or _ignored(a, s / 1000):
             continue
-        w = slice(s, s + 200)
+        w = slice(s, min(s + 200, e))  # what is missing after the next pause belongs to the next start
         missing = active[w] & (have[w] - want[w] - gain < -floor_db)
         # Lost from the start: missing speech before the output is first present for a whole packet.
         present = runs(active[w] & ~missing)

@@ -248,6 +248,22 @@ def test_start_that_is_lost_after_a_scrap_of_output(clean, left_ms, lost):
     assert events(x, z, "gap")
 
 
+@pytest.mark.parametrize("pause_ms", [160, 180, 400])
+def test_a_hole_in_the_next_word_does_not_make_a_short_sound_lost(pause_ms):
+    """A sound of 8 ms that arrives intact, a pause, and a word without its first 60 ms: one lost start, not two."""
+    rng = np.random.default_rng(1)
+    sound, word = (0.1 * rng.normal(0, 1, ms * 48) for ms in (8, 500))
+    # The frames of 5 ms reach into the pause from both sides.
+    x = np.concatenate([np.zeros(400 * 48), sound, np.zeros((pause_ms + 4) * 48), word, np.zeros(400 * 48)])
+    at = 408 + pause_ms + 4
+    y = x.copy()
+    y[at * 48 : (at + 60) * 48] = 0
+    a = detect.Aligned(x, y, [], [], [], [], near=x, level=-20.0)
+    got = detect.onsets(a)
+    assert [o["at_s"] for o in got] == pytest.approx([0.4, at / 1000], abs=0.006)
+    assert got[0]["lost_ms"] <= 1 and got[1]["lost_ms"] == pytest.approx(60, abs=6)
+
+
 def test_delay_that_stays_high_and_delay_that_recovers():
     x, clips = recording(clips=2, clip_seconds=9, seed=5)
     y = opus.roundtrip(x)
