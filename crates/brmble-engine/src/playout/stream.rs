@@ -36,6 +36,9 @@ const NEAR: i64 = 240;
 /// Time between two of those corrections, and how long to look for a good place.
 const REST: i64 = 1440;
 const PATIENCE: i64 = 4800;
+/// After a hold-up only silence is taken out for this long, and only then also speech: 300 ms. So with real
+/// speech 55 to 75% of it comes out of silence, and the usual delay is back within a second (measured).
+const SILENCE_FIRST: i64 = 300 * 48;
 /// Packets that came too late in this time ask for a quick correction.
 const RECENT: i64 = SECOND / 2;
 
@@ -118,6 +121,8 @@ pub(super) struct Stream {
     rest: i64,
     wanting: i64,
     cutting: bool,
+    /// Since when it plays later because this side was held up, until that is made up for.
+    behind: Option<i64>,
     late_at: i64,
     /// Recent share of audio that did not arrive.
     loss: f32,
@@ -175,6 +180,7 @@ impl Stream {
             rest: 0,
             wanting: 0,
             cutting: false,
+            behind: None,
             late_at: -RECENT,
             loss: 0.0,
             fec: 0,
@@ -393,6 +399,7 @@ impl Stream {
         self.concealed = 0;
         self.deep_running = false;
         self.cutting = false;
+        self.behind = None;
         self.wanting = 0;
         self.state = State::Playing;
         round.counters.spurts += 1;
@@ -453,7 +460,8 @@ impl Stream {
         };
         // Above 0 there is too little delay.
         let mut error = self.needed() - round.clock - target;
-        if self.rest <= 0 {
+        // Silence needs no pause between two cuts.
+        if self.rest <= 0 || (self.behind.is_some() && self.fifo.is_quiet()) {
             error += self.stretch(error, round);
         }
         let before = self.speed;
@@ -475,6 +483,12 @@ impl Stream {
             self.prefetch(Fifo::repeat_needs(), round);
             self.fifo.repeat(MAX_PERIOD, force) as i64
         } else if error < -FAR || (error < -NEAR && (self.cutting || self.fifo.is_quiet())) {
+            if let Some(since) = self.behind
+                && round.clock - since < SILENCE_FIRST
+                && !self.fifo.is_quiet()
+            {
+                return 0;
+            }
             let most = (-error) as usize;
             self.cutting = true;
             self.prefetch(Fifo::cut_needs(most), round);
@@ -482,6 +496,7 @@ impl Stream {
         } else {
             self.cutting = false;
             self.wanting = 0;
+            self.behind = self.behind.filter(|_| error < -NEAR);
             return 0;
         };
         if changed == 0 {
@@ -831,8 +846,11 @@ impl Stream {
     }
 
     /// See [`Playout::shift_rounds`](super::Playout::shift_rounds).
-    pub fn shift_rounds(&mut self, count: i64) {
+    pub fn shift_rounds(&mut self, count: i64, clock: i64) {
         self.arrivals.shift(count);
+        if count > 0 && self.state == State::Playing {
+            self.behind.get_or_insert(clock);
+        }
     }
 
     /// Places the packets of the last round in time, before a new round of `length` samples.

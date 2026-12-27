@@ -453,11 +453,12 @@ impl Playout {
     /// Says that all rounds from now on come `count` samples later than before, because this thread was held up
     /// and the loudspeaker had nothing to play for so long. Below 0 they come earlier.
     ///
-    /// Nothing is left out for that, so everybody is heard later by that time. But how long packets have to
-    /// wait is known at once, so the way back begins now and not when enough new packets have told it.
+    /// No speech is left out for that, so everybody is heard later by that time. But how long packets have to
+    /// wait is known at once, so the way back begins now and not when enough new packets have told it. It
+    /// takes out silence first.
     pub fn shift_rounds(&mut self, count: i64) {
         for stream in self.streams.iter_mut().filter(|s| s.talker.is_some()) {
-            stream.shift_rounds(count);
+            stream.shift_rounds(count, self.clock);
         }
     }
 
