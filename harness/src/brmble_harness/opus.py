@@ -57,13 +57,16 @@ def application(bitrate):
     return RESTRICTED_LOWDELAY if bitrate >= 64000 else AUDIO if bitrate >= 32000 else VOIP
 
 
-def encode(x, bitrate=40000, frame_ms=10):
-    """Encode mono float audio to a list of packets, configured like Mumble: CBR, no FEC, no DTX."""
+def encode(x, bitrate=40000, frame_ms=10, mode=None):
+    """Encode mono float audio to a list of packets, configured like Mumble: CBR, no FEC, no DTX.
+
+    `mode` is for another one than Mumble picks for this bitrate.
+    """
     n = SR * frame_ms // 1000
     pcm = to_int16(x)
     pcm = np.pad(pcm, (0, -len(pcm) % n))
     err = c_int()
-    enc = lib().opus_encoder_create(SR, 1, application(bitrate), byref(err))
+    enc = lib().opus_encoder_create(SR, 1, mode or application(bitrate), byref(err))
     _check(err.value)
     try:
         ctl = lib().opus_encoder_ctl  # variadic, so arguments are wrapped by hand
@@ -106,8 +109,8 @@ def decode(packets, frame_ms=10):
     return to_float(np.concatenate([dec.decode(p, n if p is None else 5760) for p in packets]))
 
 
-def roundtrip(x, bitrate=40000, frame_ms=10):
-    return decode(encode(x, bitrate, frame_ms), frame_ms)[: len(x)]
+def roundtrip(x, bitrate=40000, frame_ms=10, mode=None):
+    return decode(encode(x, bitrate, frame_ms, mode), frame_ms)[: len(x)]
 
 
 def lookahead(bitrate):

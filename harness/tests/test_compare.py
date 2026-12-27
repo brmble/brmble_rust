@@ -4,10 +4,11 @@ import json
 import subprocess
 from collections import Counter
 
+import numpy as np
 import pytest
 from test_rig import STUBS, fake_docker, mat, shell, speech  # noqa: F401
 
-from brmble_harness import cli, compare, corpus, metrics, report, rig
+from brmble_harness import cli, compare, corpus, metrics, opus, report, rig
 from brmble_harness.config import limits
 
 OURS = "brmble-40k-10ms"
@@ -142,6 +143,7 @@ def row(variant, seed, parallel=6, score=4.0, delay=60.0, gain=4.0, alarms=None)
         "load": {"cpu": 0.2, "cpu_1s": 0.4, "stall_ms": 3.0}, "refused": 0,
         "session": f"x{parallel}", "client_error": [],
         "parallel": parallel, "brmble": BUILD if OURS in variant else None, "own_words": {},
+        "device_ms": 9.7 if variant.endswith(OURS) else 0.4,
         "seconds_judged": 60.0, "buffers": [], "clips": clips, "events": [], "alarms": alarms or {},
         "delay_ms": {"speech": {"median": delay, "p5": delay, "p95": delay + 1, "max": delay}, "chirps": None,
                      "chirps_unclear": 0, "chirps_sent": 5},
@@ -284,6 +286,129 @@ def test_the_load_of_one_at_a_time_is_told_apart():
     assert text.count("| 6 | 6 | 0 | 20 (20 to 20) | 40 |") == text.count("| 1 | 6 | 0 | 10 (10 to 10) | 15 |") == 4
 
 
+def step_rows():
+    """Mumble 4.0, Opus as Mumble sets it 4.3, as Brmble sets it 4.5, Brmble 4.4. Texts differ much more than that."""
+    rows, codec = [], []
+    for i, t in enumerate(TEXTS):
+        rows += [row(v, t, score=3 + 0.1 * i + s) for v, s in zip(FOUR, (1.0, 1.0, 1.4, 1.4), strict=True)]
+        codec += [row(n, t, score=3 + 0.1 * i + s) for n, s in zip(compare.CODEC.values(), (1.3, 1.5), strict=True)]
+    return rows, codec
+
+
+def test_the_steps_from_mumble_to_brmble_add_up():
+    rows, codec = step_rows()
+    steps = compare.why(rows, codec, [], FOUR)["steps"]
+    got = {name: d["visqol"]["mean"] for name, d in steps.items()}
+    assert list(got.values()) == [pytest.approx(x) for x in (0.3, 0.2, -0.1, 0.4)]
+    *parts, together = got.values()
+    assert sum(parts) == pytest.approx(together)
+    assert together == compare.summary(rows, FOUR, None)["variants"][FOUR[2]]["difference"]["visqol"]["mean"]
+
+
+def test_what_belongs_to_the_first_table_stands_below_it():
+    rows, codec = step_rows()
+    for r in rows:
+        r["level_change_db"] = 0.1 if r["variant"].startswith(OURS) else 5.4
+    r = compare.summary(rows, FOUR, None) | {"sessions": {}}
+    text = report.compare_md(r | {"why": compare.why(rows, codec, [], FOUR)})
+    below = text.split("## Quality")[1].split("## Delay")[0]
+    assert "| The mode of Opus | +0.20 (+0.20 to +0.20, n 12) |" in below and "was not measured" in below
+    assert "5.3 dB softer" in below
+    assert "needs a good network" in report.compare_md(r)
+
+
+SNAPSHOT = """Sink Input #0
+\tDriver: module-remap-sink.c
+\tSink: 0
+\tBuffer Latency: 20 usec
+\tSink Latency: 1500 usec
+Sink Input #2
+\tSink: 1
+\tBuffer Latency: 0 usec
+\tSink Latency: 9999 usec
+\t\tapplication.name = "Mumble"
+Sink Input #3
+\tSink: 3
+\tBuffer Latency: 9000 usec
+\tSink Latency: 7250 usec
+"""
+
+
+def test_the_block_of_the_device_comes_from_the_right_device(tmp_path):
+    assert compare.baseline.device_latency(tmp_path) is None
+    (tmp_path / "sink-inputs.txt").write_text(SNAPSHOT)
+    assert compare.baseline.device_latency(tmp_path) == 7.25  # not the 9.999 of the one that nobody listens to
+
+
+def test_the_hidden_part_of_a_delay_is_added_for_each_listener():
+    """The rig hid 10 ms with Brmble as the listener and 0.5 ms with tuned Mumble, and so it flattered Brmble."""
+    ms = dict(zip(FOUR, (67.0, 27.1, 53.0, 13.1), strict=True))
+    rows = [row(v, t, parallel=p, delay=ms[v]) for v in FOUR for t in TEXTS for p in (1, 4)]
+    assert compare.blocks(rows) == {"tuned": 0.5, OURS: 10.0}
+    r = compare.summary(rows, FOUR, None)
+    assert [x["hidden_ms"] for x in r["variants"].values()] == [0.5, 10.0, 0.5, 10.0]
+    text = report.compare_md(r | {"sessions": {}})
+    # Corrected and as it was in the recording, beside each other in both tables.
+    first = text.split("## Quality")[1].split("## Delay")[0]
+    assert "| 23.1 (23.1 to 23.1) | 13.1 (13.1 to 13.1) |" in first and "looks 9.5 ms faster than it is" in first
+    alone = text.split("## Delay")[1].split("## Level")[0]
+    assert "| 23.1 (23.1 to 23.1) | -44.4 (-44.4 to -44.4, n 6) | 10.0 | 13.1 (13.1 to 13.1) | -53.9 " in alone
+    assert "| 53.5 (53.5 to 53.5) | -14.0 (-14.0 to -14.0, n 6) | 0.5 |" in alone
+    rows[-1]["device_ms"] = None
+    lost = compare.summary(rows, FOUR, None)
+    assert lost["variants"][FOUR[3]]["hidden_ms"] is None
+    assert "unknown part" in report.compare_md(lost | {"sessions": {}})
+
+
+def test_equal_blocks_give_no_warning():
+    rows = [row(v, t) | {"device_ms": 0.45} for v in FOUR for t in TEXTS]
+    text = report.compare_md(compare.summary(rows, FOUR, None) | {"sessions": {}})
+    assert "it was added here" in text and "faster than it is" not in text
+
+
+def test_an_explanation_is_compared_with_mumble_of_its_own_session():
+    rows, codec = step_rows()
+    first, changed = compare.explained("tuned")
+    assert first == FOUR[0] and rig.explanation(rig.clients(changed)[0])
+    other = [row(first, t, score=2.0, gain=5.0) | {"session": "explain"} for t in TEXTS]
+    other += [row(changed, t, score=2.25, gain=0.0) | {"session": "explain"} for t in TEXTS]
+    alone = [row(compare.CODEC["mumble"], t, score=2.35) | {"session": "explain"} for t in TEXTS]
+    why = compare.why(rows, codec + alone, other, FOUR)
+    x = why["explained"]
+    assert x["variant"] == changed and x["runs"] == len(TEXTS)
+    assert x["difference"]["visqol"]["mean"] == pytest.approx(0.25)
+    assert x["left"]["visqol"]["mean"] == pytest.approx(0.1)
+    assert [g["mean"] for g in x["gain_db"].values()] == [5.0, 0.0]
+    before = compare.why(rows, codec, [], FOUR)
+    assert (why["steps"], why["scores"]) == (before["steps"], before["scores"])  # it changes nothing else
+    text = report.compare_md(compare.summary(rows, FOUR, None) | {"sessions": {}, "why": why})
+    assert "never an opponent" in text and "0.0 dB instead of 5.0 dB" in text
+
+
+@pytest.mark.parametrize(
+    ("mumble", "own", "whose", "want"),
+    [
+        ("tuned", OURS, "mumble", (40000, 10, opus.AUDIO)),
+        ("tuned", OURS, "brmble", (40000, 10, opus.RESTRICTED_LOWDELAY)),
+        ("tuned-72k", "brmble-72k-20ms", "mumble", (72000, 10, opus.RESTRICTED_LOWDELAY)),
+        ("tuned-72k", "brmble-72k-20ms", "brmble", (72000, 20, opus.RESTRICTED_LOWDELAY)),
+    ],
+)
+def test_opus_alone_is_set_as_the_client_sets_it(tmp_path, monkeypatch, mumble, own, whose, want):
+    asked = []
+    monkeypatch.setattr(opus, "roundtrip", lambda ref, *a: asked.append(a))
+    monkeypatch.setattr(compare.baseline, "analyse_run", lambda folder, run, instead: instead("input") or {"seed": 1})
+    name = compare.CODEC[whose]
+    r = compare.codec_alone(tmp_path / "session" / "run" / "try1", {"netem": None, "env": {}}, name, mumble, own)
+    assert asked == [want] and r["session"] == "session" and r["variant"] == name
+
+
+def test_the_mode_of_opus_makes_a_difference():
+    x = np.random.default_rng(1).normal(0, 0.1, 48000)
+    assert opus.roundtrip(x, mode=opus.AUDIO).tolist() == opus.roundtrip(x).tolist()
+    assert opus.roundtrip(x, mode=opus.RESTRICTED_LOWDELAY).tolist() != opus.roundtrip(x).tolist()
+
+
 def test_one_comparison_has_one_build_and_all_combinations():
     runs = [row(v, t) for v in FOUR for t in TEXTS]
     assert compare._variants(runs) == FOUR
@@ -320,8 +445,22 @@ def test_the_whole_command(tmp_path, monkeypatch):
     assert all(a["runs"] == 3 for a in alarms.values())
     text = (out / "report.md").read_text()
     assert "no verdict" in text and "milestone 6" in text and "Not recorded" not in text
-    # A second look at the same recordings needs no build.
-    assert cli.main(["compare", "--recordings", str(out), "--workers", "1"]) == cli.PASS
+    assert "was not measured" in text
+    # The session that explains needs no build, and gets no place in the tables.
+    both = tmp_path / "both"
+    both.mkdir()
+    out.rename(both / "delay")
+    more = ["--texts", "2", "--parallel", "2", "--out", str(both / "quality")]
+    assert cli.main(["compare", "--commit", "a", "--workers", "1", *more]) == cli.PASS
+    assert cli.main(["compare", "--explain", "--out", str(both / "explain")]) == cli.PASS
+    assert cli.main(["compare", "--recordings", str(both), "--workers", "1"]) == cli.PASS
+    r = json.loads((both / "report.json").read_text())
+    assert list(r["variants"]) == FOUR and [x["runs"] for x in r["variants"].values()] == [6] * 4
+    # The delay series has the same texts under the same names. The steps are about the clips of the table only.
+    clips = {x["difference"]["visqol"]["n"] for x in list(r["variants"].values())[1:]}
+    assert {d["visqol"]["n"] for d in r["why"]["steps"].values()} == clips and len(clips) == 1
+    assert {s["visqol"]["n"] for s in r["why"]["scores"].values()} == clips
+    assert r["why"]["explained"]["runs"] == 3 and r["why"]["explained"]["difference"]["visqol"]["mean"] == 0
 
 
 @pytest.mark.parametrize("split", ["proof", "evaluation"])

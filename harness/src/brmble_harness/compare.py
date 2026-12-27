@@ -5,10 +5,11 @@ limits. The limits are not frozen, so this gives no verdict, only numbers and wh
 """
 
 import json
+import math
 import random
 import re
 
-from . import baseline, rig
+from . import baseline, opus, rig
 from .config import limits
 from .pool import run_all
 
@@ -33,6 +34,11 @@ def plan(variants, split, texts, seed):
     same_text = list(zip(*(rig.speaker_plan(v, split, texts) for v in variants), strict=True))
     rng.shuffle(same_text)
     return [run for group in same_text for run in rng.sample(group, len(group))]
+
+
+def explained(mumble):
+    """Mumble without its volume control as the talker, beside Mumble as it is. Only to explain a difference."""
+    return [f"{mumble}+{mumble}", f"explain-no-agc-{mumble}+{mumble}"]
 
 
 def range_name(variants):
@@ -65,6 +71,7 @@ def analyse_run(folder, run, kind):
         "parallel": run["parallel"],
         "brmble": run["brmble"],
         "own_words": own_words(folder),
+        "device_ms": baseline.device_latency(folder),
         "load": {"cpu": cpu["mean"], "cpu_1s": cpu["max_1s"], "stall_ms": stall["late_ms_max"]},
         "refused": refused(folder),
     }
@@ -91,17 +98,105 @@ def _load(rows):
     }
 
 
+def blocks(rows):
+    """{listener: how long the blocks of the virtual device are with it, in ms}, inferred from the snapshots.
+
+    The device makes a block at once and gives it to the microphone before it sounds, so a delay in a recording is one
+    block too short. The listener decides how long a block is, because microphone and loudspeaker share the device.
+    """
+    seen = {}
+    for r in rows:
+        listener = rig.clients(r["variant"])[1]
+        seen.setdefault(listener, []).append(r["device_ms"])
+    if any(None in x for x in seen.values()):
+        return dict.fromkeys(seen)
+    return {name: math.ceil(max(x) * 2) / 2 for name, x in seen.items()}  # PulseAudio makes them of 0.5 ms or more
+
+
 def refused(folder):
     """How often this recording was made again because of the machine. The limits are the same for everybody."""
     return sum(bool(json.loads(p.read_text())["invalid"]) for p in folder.parent.glob("try*/run.json"))
 
 
+CODEC = {"mumble": "Opus alone, as Mumble sets it", "brmble": "Opus alone, as Brmble sets it"}
+
+
+def codec_alone(folder, run, name, mumble, own):
+    """What Opus alone makes of the microphone of this recording: no client and no rig. A row for _difference()."""
+    client = mumble if name == CODEC["mumble"] else own
+    # Brmble always takes the mode with the least look-ahead (`Format::coding` in capture.rs of the engine).
+    mode = opus.application(rig.bitrate(client)) if client == mumble else opus.RESTRICTED_LOWDELAY
+
+    def through(ref):
+        return opus.roundtrip(ref, rig.bitrate(client), rig.frame_ms(client), mode)
+
+    row = baseline.analyse_run(folder, run, instead=through)
+    return row | {"variant": name, "session": folder.parents[1].name, "trace": network(run)}
+
+
 def report(found, workers=None):
+    # A session that explains is judged apart: in it are no combinations.
+    aside = {f.parents[1] for f, r in found if any(map(rig.explanation, rig.clients(r["variant"])))}
+    extra = [(f, r) for f, r in found if f.parents[1] in aside]
+    found = [(f, r) for f, r in found if f.parents[1] not in aside]
     variants = _variants([r for _, r in found])
-    _require_one_rig([r for _, r in found])
+    _require_one_rig([r for _, r in found + extra])
     kind = range_name(variants)
     rows = run_all(analyse_run, [(f, r, kind) for f, r in found], workers, "recordings")
-    return summary(rows, variants, kind)
+    r = summary(rows, variants, kind)
+    if any(r["networks"]):
+        return r  # Opus alone says nothing about lost packets
+    # The delay series has recordings with the same names, so the session belongs to it.
+    judged = {(x["session"], x["run"]) for x in _judged(complete(rows, variants)[0])[0] if x["variant"] == variants[0]}
+    mumble, own = rig.clients(variants[1])
+    mine = [(f, x) for f, x in found if (f.parents[1].name, f.parent.name) in judged]
+    jobs = [(f, x, n, mumble, own) for f, x in mine for n in CODEC.values()]
+    changed = [(f, x) for f, x in extra if rig.explanation(rig.clients(x["variant"])[0])]
+    jobs += [(f, x, CODEC["mumble"], mumble, own) for f, x in changed]
+    codec = run_all(codec_alone, jobs, workers, "Opus alone")
+    other = run_all(analyse_run, [(f, x, None) for f, x in extra], workers, "explanations")
+    return r | {"why": why(rows, codec, other, variants)}
+
+
+def _judged(rows):
+    """(what the scores are about, the recordings that were made one at a time)."""
+    alone = [r for r in rows if r["parallel"] == 1]
+    return [r for r in rows if r["parallel"] > 1] or alone, alone
+
+
+def why(rows, codec, other, variants):
+    """Where the difference comes from between Brmble and Mumble as talkers, both heard by Mumble.
+
+    Three steps from the one to the other, so they add up to it. `other` is the session that explains, if there is
+    one: its difference is from Mumble as it is in the same session, and `left` is what still lies between it and Opus
+    alone.
+    """
+    judged = _judged(complete(rows, variants)[0])[0]
+    texts, sessions = {_text(r) for r in judged}, {r["session"] for r in other}
+    beside = [r for r in codec if r["session"] in sessions]  # Opus alone with the speech of the session that explains
+    codec = [r for r in codec if _text(r) in texts]
+    everything = judged + codec
+    steps = [
+        ("What Mumble does to the voice, apart from Opus", variants[0], CODEC["mumble"]),
+        ("The mode of Opus", CODEC["mumble"], CODEC["brmble"]),
+        ("What Brmble does, apart from Opus", CODEC["brmble"], variants[2]),
+        ("Together", variants[0], variants[2]),
+    ]
+    out = {"steps": {name: _difference(everything, a, b) for name, a, b in steps}, "scores": {}, "explained": None}
+    for name in CODEC.values():
+        clips = [c for r in codec if r["variant"] == name for c in r["clips"]]
+        out["scores"][name] = {m: baseline._summary([c[m] for c in clips]) for m in ("visqol", "plcmos")}
+    if other:
+        first, changed = sorted({r["variant"] for r in other}, key=lambda v: bool(rig.explanation(rig.clients(v)[0])))
+        out["explained"] = {
+            "variant": changed,
+            "runs": sum(r["variant"] == changed for r in other),
+            "difference": _difference(other, first, changed),
+            "left": _difference(other + beside, changed, CODEC["mumble"]),
+            "gain_db": {v: baseline._summary([r["gain_db"] for r in other if r["variant"] == v])
+                        for v in (first, changed)},
+        }  # fmt: skip
+    return out
 
 
 def _variants(runs):
@@ -151,9 +246,9 @@ def summary(every, variants, kind):
     first = variants[0]
     # A series with recordings beside each other says little about delay, and one without them is for that. The
     # series counts and not the moment: the last recording of the first kind has nothing beside it either.
-    alone = [r for r in rows if r["parallel"] == 1]
+    judged, alone = _judged(rows)
     beside = [r for r in rows if r["parallel"] > 1]
-    judged = beside or alone
+    hidden = blocks(every)
     whole = baseline.by_variant(judged)
     out = {}
     for v in variants:
@@ -162,6 +257,7 @@ def summary(every, variants, kind):
         out[v] = {
             **{k: x for k, x in whole[v].items() if k != "against_itself"},
             "recorded": len(all_mine),
+            "hidden_ms": hidden[rig.clients(v)[1]],
             "without_output": [r["run"] for r in all_mine if not r["delay_ms"]["speech"]],
             "client_failed": [{"run": r["run"], "why": r["client_error"]} for r in all_mine if r["client_error"]],
             "alarms": _alarms(mine, v) if kind else None,

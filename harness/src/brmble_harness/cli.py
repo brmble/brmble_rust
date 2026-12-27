@@ -114,10 +114,15 @@ def compare(args):
     proof.allow(args.split)
     root = args.recordings or args.out or _stamp("compare")
     if not args.recordings:
-        if not args.commit:
+        if not args.commit and not args.explain:
             raise ValueError("--commit says which Brmble to compare")
         corpus.verify()
         env = dict(e.partition("=")[::2] for e in args.env)
+        if args.explain:
+            runs = four.plan(four.explained(args.mumble), args.split, args.texts, args.order)
+            rig.record_plan(root, runs, None, args.parallel, netem=args.netem, env=env)
+            print(f"recorded in {root}. The report of a comparison takes it when it lies beside its other sessions")
+            return PASS
         runs = four.plan(four.combinations(args.mumble, args.brmble), args.split, args.texts, args.order)
         rig.record_plan(root, runs, None, args.parallel, rig.build_brmble(args.commit), netem=args.netem, env=env)
     args.recordings = root
@@ -278,6 +283,10 @@ def parser():
     s.add_argument("--commit", help="of Brmble. It is built once")
     s.add_argument("--mumble", default="tuned", help="settings of official Mumble, from rig/settings")
     s.add_argument("--brmble", default="brmble-40k-10ms", help="bit rate and packet length of Brmble")
+    s.add_argument(
+        "--explain", action="store_true",
+        help="record Mumble without its volume control beside Mumble as it is, instead of the four combinations",
+    )  # fmt: skip
     # The evaluation speakers stay unused until the owner decides about the rehearsal (document 03, section 8.4).
     s.add_argument("--split", choices=("calibration",), default="calibration")
     s.add_argument("--texts", type=int, default=1, help="recordings of every speaker, each in all combinations")

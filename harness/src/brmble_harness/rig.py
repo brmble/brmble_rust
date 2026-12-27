@@ -156,8 +156,25 @@ def clients(variant):
     return talker, listener or talker
 
 
+# Mumble with one thing changed, to explain a difference. Never an opponent: these are not in settings/, where every
+# file defines a reference, and only the report of a comparison takes them.
+# Speex may make the voice louder by at most 30000 / loudness (AudioInput.cpp:760 of 1.5.939), so here by nothing. The
+# rest of its work stays. Noise suppression is off in the tuned settings already.
+EXPLAIN = {"explain-no-agc": {"audio": {"loudness": 30000}}}
+
+
+def explanation(name):
+    """(what is changed, in which reference) of "explain-no-agc-tuned", or None for everybody else."""
+    return next(((e, name[len(e) + 1 :]) for e in EXPLAIN if name.startswith(e + "-")), None)
+
+
 def settings(name):
     """The settings of one client as text: the frozen ones of official Mumble, or the options of Brmble."""
+    if found := explanation(name):
+        own = json.loads(settings(found[1]))
+        for group, values in EXPLAIN[found[0]].items():
+            own[group] = own.get(group, {}) | values
+        return json.dumps(own)
     if own := re.fullmatch(r"brmble-(\d+)k-(\d+)ms", name):
         # Continuous, as Mumble in the rig: whether speech is noticed in time is another question.
         options = ["--bitrate", own[1], "--packet", own[2], "--mode", "continuous"]
@@ -175,6 +192,14 @@ def frame_ms(name):
     if "brmble" in own:
         return int(own["brmble"][own["brmble"].index("--packet") + 1])
     return 10 * own.get("network", {}).get("frames_per_packet", 2)  # 2 is the default of Mumble
+
+
+def bitrate(name):
+    """Bits per second that this client asks of Opus."""
+    own = json.loads(settings(name))
+    if "brmble" in own:
+        return 1000 * int(own["brmble"][own["brmble"].index("--bitrate") + 1])
+    return own.get("audio", {}).get("audio_quality", 40000)  # the default of Mumble
 
 
 def build_brmble(commit):
