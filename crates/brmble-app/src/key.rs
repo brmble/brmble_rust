@@ -142,8 +142,7 @@ pub fn remark(kind: KeyKind) -> &'static str {
             "While you hold it, other keys do something else in the program in front. After many or \
              long presses Windows can ask about Sticky Keys or Filter Keys."
         }
-        // Both Ctrl and Alt. If AltGr turns out to open the microphone for whoever chose the left Ctrl,
-        // that one needs a kind and a remark of its own.
+        // Both Ctrl and Alt. AltGr does not count as the left Ctrl, so that one needs no other remark.
         KeyKind::Modifier => {
             "While you hold it, other keys do something else in the program in front."
         }

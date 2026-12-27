@@ -86,7 +86,7 @@ Our own row in the channel list shows what the **server** says, because that is 
 - The page says what happens with the keys of the user (`05-talk-key.md`, section 3.1, word for word), what else the chosen key does, and that it does not work while a program with administrator rights is in front.
 - A key that does not work for 1.5 s, or a keyboard that goes on although nobody listens, is a message with "Try again". So is a key that stays blocked without a break for some 6 s after `Why::Unreadable` ended a hold: to let go does not help then.
 - **Known:** if the keyboard cannot be read while nobody holds the key, the client blocks the key too, but does not say why. Then the bar only says "Let go of KEY first". The window can tell more when the client puts the reason in `TalkKeyStatus`.
-- **No build listens to the real keyboard yet.** `main.rs` gives the worker none, and then the page does not speak of a key and a stored one stays as it is. One commit changes that when the reader has passed the real test (`05-talk-key.md`, section 8.3).
+- **The program listens to the real keyboard** since the reader passed the real test (`05-talk-key.md`, section 8.3), and only after the user chose a key. `main.rs` is the only place that asks for it, and not in a build with `driver`; a test looks after both. Without a keyboard the page does not speak of a key, and a stored one stays as it is.
 
 ### How loud somebody is
 
