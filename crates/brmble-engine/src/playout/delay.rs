@@ -86,6 +86,12 @@ impl Arrivals {
         self.waiting_count = 0;
     }
 
+    /// Forgets how early packets were for the rounds so far, because the next ones are at other moments.
+    pub(super) fn new_rounds(&mut self) {
+        (self.first, self.count, self.audio) = (0, 0, 0);
+        self.overtaken = 0;
+    }
+
     pub(super) fn spread(&self) -> i64 {
         self.spread
     }
@@ -113,12 +119,21 @@ impl Arrivals {
     /// samples have been played, and plays `length` more.
     ///
     /// A packet that came only just before `now` counts as too late for this round: next time it
-    /// would be.
+    /// would be. It can also have come long after `now`, if nobody listens and the rounds of some
+    /// time are made at once.
     pub(super) fn settle(&mut self, now: Time, clock: i64, length: i64, config: &DelayConfig) {
         for n in 0..self.waiting_count {
             let packet = self.waiting[n];
-            let in_time = packet.arrival.saturating_add(config.margin) <= now;
-            let clock = if in_time { clock } else { clock + length };
+            let early = packet
+                .arrival
+                .saturating_add(config.margin)
+                .saturating_sub(now);
+            let rounds = if early.is_zero() {
+                0
+            } else {
+                1 + (samples(early) - 1).max(0) / length.max(1)
+            };
+            let clock = clock.saturating_add(rounds.saturating_mul(length));
             self.add(
                 Arrival {
                     room: packet.position - clock,
@@ -302,6 +317,44 @@ mod tests {
             let expected = if n < 99 { -2 * PACKET } else { 0 };
             assert_eq!(arrivals.target(&config), Some(expected), "{n}");
         }
+    }
+
+    /// Nobody listens, and the rounds of some time are made at once: `now` is in the past.
+    #[test]
+    fn a_packet_from_after_the_round_counts_for_the_one_that_it_is_in_time_for() {
+        let config = DelayConfig::default();
+        let now = Time::from_secs(1);
+        let ms = Time::from_millis;
+        for (after, rounds) in [
+            (0, 1),
+            (8, 1),
+            (9, 2),
+            (18, 2),
+            (48, 5),
+            (3_600_000, 360_001),
+        ] {
+            let mut arrivals = Arrivals::new();
+            arrivals.arrived(0, PACKET, now + ms(after));
+            arrivals.settle(now, 0, PACKET, &config);
+            let room = arrivals.target(&config);
+            assert_eq!(room, Some(-rounds * PACKET), "{after} ms");
+        }
+    }
+
+    #[test]
+    fn with_new_rounds_only_the_variation_still_counts() {
+        let config = DelayConfig::default();
+        let mut arrivals = learn((0..500).map(|i| if i % 10 == 0 { 20 } else { 0 }));
+        assert_eq!(arrivals.target(&config), Some(-2 * PACKET));
+        arrivals.new_rounds();
+        assert_eq!(arrivals.target(&config), None);
+        // What came before is not forgotten, so a packet that was overtaken still is one.
+        arrivals.arrived(499 * PACKET, PACKET, Time::from_secs(1));
+        arrivals.arrived(500 * PACKET, PACKET, Time::from_secs(1));
+        arrivals.arrived(498 * PACKET, PACKET, Time::from_secs(1));
+        arrivals.settle(Time::from_secs(2), 499 * PACKET, PACKET, &config);
+        assert_eq!(arrivals.overtaken, 1);
+        assert_eq!(arrivals.target(&config), Some(-2 * PACKET));
     }
 
     #[test]

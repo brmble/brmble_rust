@@ -6,22 +6,31 @@
 //!
 //! What it leaves out, because the rig does not need it:
 //!
-//! - It always uses [`PERIOD`], whatever is asked for.
+//! - It always asks for [`PERIOD`], whatever it is told to use.
 //! - It does not notice new devices by itself. The driver looks every few seconds anyway.
 //! - It gives no time stamps and no position, because PulseAudio only estimates them. So a thread that
-//!   is late by more than half a period can count as silence that was not there. That makes the delay
-//!   longer for a while, and never shorter.
+//!   is late by more than half of what the device takes at a time can count as silence that was not
+//!   there. That makes the delay longer for a while, and never shorter.
+//!
+//! All programs share a device, and it takes as little at a time as any of them wants. That can change
+//! at every moment, and what PulseAudio says about our stream is only what we asked for. So this asks
+//! about the device of a loudspeaker, when it opens and each time that a round has another length than
+//! before ([`Pace`]). Both sides of a call in the rig play on virtual devices that pass everything on to
+//! one other device. Those only know what their own streams want, so it asks about the one behind them.
+//! A microphone keeps the [`PERIOD`] that it asked for: its sound comes in smaller pieces then, and
+//! nothing waits for more.
 //!
 //! libpulse allocates memory in its calls, also on the audio thread. That cannot be avoided, and it is
 //! the same for Mumble.
 //!
 //! Source: the documentation of libpulse, <https://freedesktop.org/software/pulseaudio/doxygen/>.
 
+use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::ptr::{null, null_mut};
 use std::slice;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use libpulse_sys::*;
@@ -43,6 +52,9 @@ use crate::wake::Wake;
 const PERIOD: Duration = Duration::from_millis(10);
 /// PulseAudio tells about a round only when it was at least this long.
 const STEP: Duration = Duration::from_millis(1);
+/// The server is not asked more often than this how much the device takes at a time, unless the rounds
+/// became longer.
+const ASK: Duration = Duration::from_millis(100);
 /// A running device that does nothing for this long has stopped.
 const QUIET: Duration = Duration::from_secs(1);
 /// The server should answer sooner. Opening takes several answers, and less than [`OPENING`].
@@ -205,25 +217,20 @@ impl Server {
         }
     }
 
+    fn begun(&self, operation: *mut pa_operation) -> Result<Operation, Failure> {
+        match operation.is_null() {
+            true => Err(self.why()),
+            false => Ok(Operation(operation)),
+        }
+    }
+
     /// Waits for something that was asked for. After this its callback is never called.
     fn finish(&self, operation: *mut pa_operation) -> Result<(), Failure> {
-        struct Operation(*mut pa_operation);
+        let operation = self.begun(operation)?;
+        self.await_end(&operation)
+    }
 
-        impl Drop for Operation {
-            fn drop(&mut self) {
-                // SAFETY: it is ours, and this is its last use. Cancelling one that is done does
-                // nothing.
-                unsafe {
-                    pa_operation_cancel(self.0);
-                    pa_operation_unref(self.0);
-                }
-            }
-        }
-
-        if operation.is_null() {
-            return Err(self.why());
-        }
-        let operation = Operation(operation);
+    fn await_end(&self, operation: &Operation) -> Result<(), Failure> {
         // SAFETY: the operation lives until the end of this function.
         self.until(|| match unsafe { pa_operation_get_state(operation.0) } {
             PA_OPERATION_RUNNING => None,
@@ -269,6 +276,28 @@ impl Server {
         }
     }
 
+    /// The device that takes the sound of this loudspeaker. That is another one if it only passes
+    /// everything on.
+    fn behind(&self, loudspeaker: CString) -> Result<CString, Failure> {
+        let mut name = loudspeaker;
+        // Nobody makes a longer chain, and one without an end is not possible.
+        for _ in 0..8 {
+            let mut next: Option<String> = None;
+            let place = (&raw mut next).cast();
+            // SAFETY: the name lives during the call. `next` lives longer than the callback, because
+            // `finish` ends it.
+            self.finish(unsafe {
+                let name = name.as_ptr();
+                pa_context_get_sink_info_by_name(self.context, name, Some(note_behind), place)
+            })?;
+            let Some(next) = next.and_then(|next| CString::new(next).ok()) else {
+                break;
+            };
+            name = next;
+        }
+        Ok(name)
+    }
+
     fn default_device(&self, direction: Direction) -> Result<Option<DeviceId>, Failure> {
         let mut names = Defaults::default();
         let place = (&raw mut names).cast();
@@ -291,6 +320,167 @@ impl Drop for Server {
             pa_context_disconnect(self.context);
             pa_context_unref(self.context);
         }
+    }
+}
+
+/// Something that the server was asked for. Its callback is never called after this is gone.
+struct Operation(*mut pa_operation);
+
+impl Operation {
+    /// The answer did not come yet. If the connection ends, this ends too.
+    fn is_open(&self) -> bool {
+        // SAFETY: it is ours.
+        unsafe { pa_operation_get_state(self.0) == PA_OPERATION_RUNNING }
+    }
+}
+
+impl Drop for Operation {
+    fn drop(&mut self) {
+        // SAFETY: it is ours, and this is its last use. Cancelling one that is done does nothing.
+        unsafe {
+            pa_operation_cancel(self.0);
+            pa_operation_unref(self.0);
+        }
+    }
+}
+
+/// When the server is asked. Apart from the rest, because a test with a real server does not find the
+/// moments that matter.
+struct Asking {
+    /// When the last question was, and the round that it was about.
+    since: Time,
+    about: usize,
+}
+
+impl Asking {
+    /// The device `took` this much in a round. Should the server be asked, if it `told` this before? `open`
+    /// says that the last question has no answer yet.
+    fn wants(&mut self, took: usize, told: usize, open: bool, now: Time) -> bool {
+        // A new question would end the open one. If an answer takes longer than a round, none would come.
+        if took == told || open {
+            return false;
+        }
+        // For longer rounds too little is ready until the server tells them, so that does not wait. But
+        // a late thread sees two rounds as one. If the last question was about such a round, the server
+        // has just said that it was no longer one.
+        let longer = took > told.max(self.about);
+        if !longer && now < self.since + ASK {
+            return false;
+        }
+        (self.since, self.about) = (now, took);
+        true
+    }
+}
+
+/// How much a loudspeaker takes at a time, as the server says.
+struct Pace<'a> {
+    server: &'a Server,
+    device: &'a CStr,
+    // Goes before the answer, which its callback writes.
+    asked: Option<Operation>,
+    answer: Box<Cell<Option<u64>>>,
+    asking: Asking,
+    rate: u32,
+    /// Frames in a round, and how long after a round its sound is heard.
+    told: (u32, Duration),
+}
+
+impl<'a> Pace<'a> {
+    /// The stream tells what it asked for. That is the most, because our own wish counts too.
+    fn new(stream: &'a Stream, info: &StreamInfo) -> Self {
+        Self {
+            server: stream.server,
+            device: &stream.behind,
+            asked: None,
+            answer: Box::default(),
+            asking: Asking {
+                since: Time::ZERO,
+                about: 0,
+            },
+            rate: info.rate,
+            told: (info.longest, info.latency),
+        }
+    }
+
+    /// Asks the server. It does not wait for the answer.
+    fn ask(&mut self) -> Result<&Operation, Failure> {
+        // The one before has its answer.
+        self.asked = None;
+        let answer = (&raw const *self.answer).cast_mut().cast();
+        // SAFETY: the name lives during the call. The answer lives longer than the callback, because
+        // `asked` goes first and ends that.
+        let asked = unsafe {
+            let (context, name) = (self.server.context, self.device.as_ptr());
+            pa_context_get_sink_info_by_name(context, name, Some(note_latency), answer)
+        };
+        Ok(self.asked.insert(self.server.begun(asked)?))
+    }
+
+    /// The device took this much in a round. If that is not what the server said, it asks again.
+    fn note(&mut self, took: usize, now: Time) -> Result<(), Failure> {
+        let open = self.asked.as_ref().is_some_and(Operation::is_open);
+        if self.asking.wants(took, self.told.0 as usize, open, now) {
+            self.ask()?;
+        }
+        Ok(())
+    }
+
+    /// The new length and latency, if an answer came that is not the same as before.
+    fn news(&mut self) -> Option<(u32, Duration)> {
+        // 0 is a device that sleeps, and the highest number one that nobody wants anything of.
+        let latency = self
+            .answer
+            .take()
+            .filter(|told| (1..1_000_000).contains(told))?;
+        let told = round(latency, self.rate);
+        if told == self.told {
+            return None;
+        }
+        self.told = told;
+        Some(told)
+    }
+}
+
+/// What a stream sees of a device that takes this much at a time, in microseconds: the server tells
+/// about it when that adds up to a [`STEP`]. And the latency.
+fn round(latency: u64, rate: u32) -> (u32, Duration) {
+    let latency = Duration::from_micros(latency);
+    let once = frames(latency, rate);
+    (
+        frames(STEP, rate).div_ceil(once).saturating_mul(once),
+        latency,
+    )
+}
+
+extern "C" fn note_latency(
+    _: *mut pa_context,
+    info: *const pa_sink_info,
+    _: i32,
+    answer: *mut c_void,
+) {
+    // The end of the list.
+    if info.is_null() {
+        return;
+    }
+    // SAFETY: `Pace` gave the answer, and it still lives. libpulse gives a valid description, of which
+    // only this field is read.
+    unsafe { (*answer.cast::<Cell<Option<u64>>>()).set(Some((*info).configured_latency)) };
+}
+
+extern "C" fn note_behind(
+    _: *mut pa_context,
+    info: *const pa_sink_info,
+    _: i32,
+    next: *mut c_void,
+) {
+    if info.is_null() {
+        return;
+    }
+    // SAFETY: `Server::behind` gave `next`, and nobody else has it during a callback. libpulse gives a
+    // valid description, with a list that lives as long.
+    unsafe {
+        let name = pa_proplist_gets((*info).proplist, c"device.master_device".as_ptr());
+        *next.cast::<Option<String>>() = read(name);
     }
 }
 
@@ -444,17 +634,35 @@ impl Pulse {
         };
         let (address, clock) = (self.address.clone(), self.clock);
         let device = request.device.clone();
+        let period = Arc::new(AtomicU32::new(0));
+        let told = period.clone();
         let audio = move |life: &Life| {
             let server = Server::connect(address.as_deref(), mainloop, clock)?;
             let (stream, info) = Stream::open(&server, &device, T::DIRECTION)?;
             if life.must_stop() {
                 return Ok(());
             }
-            connect(&info)?.run(&stream, &info, life)
+            told.store(info.period, Ordering::Relaxed);
+            connect(&info)?.run(&stream, &info, life, &told)
         };
-        Ok(Box::new(AudioThread::start(
-            OPENING, interrupt, wake, audio,
-        )?))
+        let thread = AudioThread::start(OPENING, interrupt, wake, audio)?;
+        Ok(Box::new(Open { thread, period }))
+    }
+}
+
+struct Open {
+    thread: AudioThread,
+    /// What the audio thread knows about it.
+    period: Arc<AtomicU32>,
+}
+
+impl Running for Open {
+    fn failure(&self) -> Option<Failure> {
+        self.thread.failure()
+    }
+
+    fn period(&self) -> Option<u32> {
+        Some(self.period.load(Ordering::Relaxed))
     }
 }
 
@@ -532,6 +740,8 @@ fn attributes(rate: u32, frame_bytes: u32) -> pa_buffer_attr {
 struct Stream<'a> {
     stream: *mut pa_stream,
     server: &'a Server,
+    /// The device that takes its sound, see [`Server::behind`]. Only for a loudspeaker.
+    behind: CString,
     frame_bytes: usize,
 }
 
@@ -553,6 +763,10 @@ impl<'a> Stream<'a> {
             channels: found.channels,
         };
         let name = CString::new(device.0.as_str()).map_err(|_| Failure::NoDevice)?;
+        let behind = match direction {
+            Direction::Playback => server.behind(name.clone())?,
+            Direction::Capture => CString::default(),
+        };
         // SAFETY: the pointers are valid during the call. Without a channel map it is the usual one
         // for that number of channels.
         let stream =
@@ -563,6 +777,7 @@ impl<'a> Stream<'a> {
         let stream = Self {
             stream,
             server,
+            behind,
             frame_bytes: layout.frame_bytes(),
         };
         let wanted = attributes(found.rate, layout.frame_bytes() as u32);
@@ -586,7 +801,15 @@ impl<'a> Stream<'a> {
             Ok(true) => Some(Ok(())),
             Err(why) => Some(Err(why)),
         })?;
-        let info = stream.describe(device, direction, found.rate, layout)?;
+        let mut info = stream.describe(device, direction, found.rate, layout)?;
+        if direction == Direction::Playback {
+            let mut pace = Pace::new(&stream, &info);
+            server.await_end(pace.ask()?)?;
+            if let Some((period, latency)) = pace.news() {
+                info.latency = latency;
+                (info.period, info.longest, info.default_period) = (period, period, period);
+            }
+        }
         Ok((stream, info))
     }
 
@@ -742,8 +965,14 @@ trait End: Sized + 'static {
     const DIRECTION: Direction;
 
     /// Starts the device if `life` allows it, and runs until `life` says stop. Returns why it cannot
-    /// start or go on.
-    fn run(self, stream: &Stream, info: &StreamInfo, life: &Life) -> Result<(), Failure>;
+    /// start or go on. Puts the length of a round in `told` when it changes.
+    fn run(
+        self,
+        stream: &Stream,
+        info: &StreamInfo,
+        life: &Life,
+        told: &AtomicU32,
+    ) -> Result<(), Failure>;
 }
 
 /// What the server gives of a recording: sound, and holes where it lost some.
@@ -787,7 +1016,13 @@ impl Drop for Pieces<'_> {
 impl End for CaptureIn {
     const DIRECTION: Direction = Direction::Capture;
 
-    fn run(mut self, stream: &Stream, _: &StreamInfo, life: &Life) -> Result<(), Failure> {
+    fn run(
+        mut self,
+        stream: &Stream,
+        _: &StreamInfo,
+        life: &Life,
+        _: &AtomicU32,
+    ) -> Result<(), Failure> {
         let clock = stream.server.clock;
         if !life.may_start() {
             return Ok(());
@@ -813,10 +1048,17 @@ impl End for CaptureIn {
 impl End for PlaybackOut {
     const DIRECTION: Direction = Direction::Playback;
 
-    fn run(mut self, stream: &Stream, info: &StreamInfo, life: &Life) -> Result<(), Failure> {
+    fn run(
+        mut self,
+        stream: &Stream,
+        info: &StreamInfo,
+        life: &Life,
+        told: &AtomicU32,
+    ) -> Result<(), Failure> {
         let clock = stream.server.clock;
         let buffer = info.buffer as usize;
-        let period = info.time(info.period as usize);
+        let mut period = info.time(info.period as usize);
+        let mut pace = Pace::new(stream, info);
         let filled = Arc::new(AtomicBool::new(false));
         self.when_filled({
             let (filled, mainloop) = (filled.clone(), stream.server.mainloop.clone());
@@ -856,12 +1098,19 @@ impl End for PlaybackOut {
             let Some(now) = stream.wait(end, life, is_filled)? else {
                 return Ok(());
             };
+            let news = pace.news();
+            if let Some((frames, latency)) = news {
+                period = info.time(frames as usize);
+                told.store(frames, Ordering::Relaxed);
+                self.set_rounds(frames, latency);
+            }
             // Before the look at the buffer. What comes later wakes this thread again.
             let is_filled = filled.swap(false, Ordering::Acquire);
             let queued = buffer.saturating_sub(stream.room()?);
             let call = if queued < standing {
                 took = now;
                 round = now;
+                pace.note(standing - queued, now)?;
                 Call::Round
             } else if standing == 0 && now >= round + period {
                 // At the pace of the device, however late this thread is. Otherwise a long silence adds
@@ -873,7 +1122,7 @@ impl End for PlaybackOut {
                 // it, the silence until then would count as missing sound, and the shared code would
                 // make the buffer longer for nothing.
                 Call::Round
-            } else if is_filled {
+            } else if is_filled || news.is_some() {
                 Call::Filled
             } else {
                 if release.is_some_and(|release| now >= release) {
@@ -929,6 +1178,91 @@ mod tests {
             assert_eq!(asked.fragsize / 8, rate / 100);
             assert!(asked.minreq >= 8 && asked.prebuf == 8);
         }
+    }
+
+    #[test]
+    fn small_rounds_are_told_together() {
+        let frames = |micros| round(micros, 48_000).0;
+        assert_eq!([500, 1000, 1500, 10_000].map(frames), [48, 48, 72, 480]);
+        assert_eq!(round(500, 48_000).1, Duration::from_micros(500));
+        // Nonsense from a server.
+        assert_eq!(frames(1), 48);
+    }
+
+    /// A device takes `rounds`, each of this many frames, and is away for that long. The server answers
+    /// `delay` after the question. Returns for each round what was told when the device took it, and how
+    /// often the server was asked.
+    fn ask_about(rounds: &[usize], delay: Duration) -> (Vec<usize>, u32) {
+        let mut asking = Asking {
+            since: Time::ZERO,
+            about: 0,
+        };
+        let mut now = Duration::from_secs(1);
+        let (mut told, mut questions) = (480, 0);
+        let mut answer: Option<(Time, usize)> = None;
+        let mut seen = Vec::new();
+        for took in rounds {
+            if let Some((_, length)) = answer.take_if(|(time, _)| *time <= now) {
+                told = length;
+            }
+            seen.push(told);
+            if asking.wants(*took, told, answer.is_some(), now) {
+                questions += 1;
+                // A new question ends the one before.
+                answer = Some((now + delay, *took));
+            }
+            now += Duration::from_micros(*took as u64 * 1_000_000 / 48_000);
+        }
+        (seen, questions)
+    }
+
+    /// Too little is ready for longer rounds until the server told them, so each of them has a hole.
+    #[test]
+    fn longer_rounds_are_told_at_once() {
+        // The other program goes this many short rounds after the first one, so also right after the answer.
+        for short in [2, 5, 10, 50, 98, 200] {
+            let rounds = [&vec![48; short][..], &[480; 20]].concat();
+            for delay in [300, 1_000, 4_000, 9_000].map(Duration::from_micros) {
+                let (told, questions) = ask_about(&rounds, delay);
+                // Only the first one, or the next if the answer about the short ones was still under way.
+                let late = told[short..].iter().filter(|told| **told != 480);
+                let late = late.count();
+                assert!(late <= 1, "{short}, {delay:?}: {late} rounds");
+                assert!(questions <= 3, "{short}, {delay:?}: {questions}");
+                assert_eq!(told.last(), Some(&480), "{short}, {delay:?}");
+            }
+        }
+    }
+
+    /// Otherwise each round ends the question of the one before, and no answer ever comes.
+    #[test]
+    fn a_slow_answer_is_waited_for() {
+        for delay in [3, 15, 45, 150].map(Duration::from_millis) {
+            let rounds = [&[48; 300][..], &[480; 40]].concat();
+            let (told, questions) = ask_about(&rounds, delay);
+            assert_eq!(told[299], 48, "{delay:?}");
+            assert_eq!(told[339], 480, "{delay:?}");
+            assert_eq!(questions, 2, "{delay:?}");
+        }
+    }
+
+    /// A late thread sees two rounds as one, and that can happen often. The server says the same each time.
+    #[test]
+    fn rounds_that_only_seem_longer_are_no_reason_to_ask_each_time() {
+        let mut asking = Asking {
+            since: Time::ZERO,
+            about: 0,
+        };
+        let mut questions = 0;
+        for round in 0..1_000 {
+            let took = if round % 3 == 0 { 96 } else { 48 };
+            let now = Duration::from_millis(1_000 + round);
+            questions += u32::from(asking.wants(took, 48, false, now));
+        }
+        assert!((5..=11).contains(&questions), "{questions}");
+        // A round that is longer than those is news.
+        let now = Duration::from_millis(2_001);
+        assert!(asking.wants(480, 48, false, now));
     }
 
     #[test]

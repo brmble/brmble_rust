@@ -438,6 +438,31 @@ impl Playout {
         self.end();
     }
 
+    /// Says that the calls of [`render`](Self::render) come from another device from now on, or from
+    /// none. How long packets have to wait depends on when those calls are, so that is learned again.
+    pub fn new_rounds(&mut self) {
+        for stream in self.streams.iter_mut().filter(|s| s.talker.is_some()) {
+            stream.new_rounds();
+        }
+    }
+
+    /// Lets `count` samples pass from `now` on that nobody hears, because the computer slept or this thread
+    /// was held up for long. Whoever is talking goes on where he is by then, with the same delay as before.
+    pub fn skip(&mut self, now: Time, count: usize, events: &mut dyn FnMut(Event)) {
+        // As if there had been rounds all the time.
+        self.start(now, FRAME_SAMPLES);
+        self.clock += count as i64;
+        self.resume(events);
+    }
+
+    /// Somebody listens again, and heard nothing of what was rendered of late. So whoever is talking goes
+    /// on with the best delay at once. Otherwise that takes time, to be inaudible.
+    pub fn resume(&mut self, events: &mut dyn FnMut(Event)) {
+        for stream in self.streams.iter_mut().filter(|s| s.talker.is_some()) {
+            stream.resume(self.clock, &self.config, &mut self.counters, events);
+        }
+    }
+
     /// Starts a round of `length` samples.
     fn start(&mut self, now: Time, length: usize) {
         for stream in self.streams.iter_mut().filter(|s| s.talker.is_some()) {
