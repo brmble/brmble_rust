@@ -2089,7 +2089,7 @@ dependencies = [
 [[package]]
 name = "gpui-driver"
 version = "0.1.0"
-source = "git+https://github.com/maui1911/gpui-driver?rev=73e48b25dbb0b1bc94d48a2310039e66b0ecd183#73e48b25dbb0b1bc94d48a2310039e66b0ecd183"
+source = "git+https://github.com/maui1911/gpui-driver?rev=5f433d5e8898f545ccffd87209e59b6c7724e0ab#5f433d5e8898f545ccffd87209e59b6c7724e0ab"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2109,7 +2109,7 @@ dependencies = [
 [[package]]
 name = "gpui-driver-protocol"
 version = "0.1.0"
-source = "git+https://github.com/maui1911/gpui-driver?rev=73e48b25dbb0b1bc94d48a2310039e66b0ecd183#73e48b25dbb0b1bc94d48a2310039e66b0ecd183"
+source = "git+https://github.com/maui1911/gpui-driver?rev=5f433d5e8898f545ccffd87209e59b6c7724e0ab#5f433d5e8898f545ccffd87209e59b6c7724e0ab"
 dependencies = [
  "serde",
  "serde_json",

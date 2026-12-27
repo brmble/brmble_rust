@@ -285,6 +285,20 @@ impl Front {
         self.deliver();
     }
 
+    /// As [`Front::send`] while the worker has the inbox, so the message has to wait.
+    #[cfg(test)]
+    pub fn send_too_late(&mut self, intent: Intent, now: Instant) {
+        let shared = self.shared.clone();
+        let _inbox = shared.inbox.lock().unwrap();
+        self.send(intent, now);
+    }
+
+    /// The number of the last message that the worker took and decided about.
+    #[cfg(test)]
+    pub fn handled(&self) -> u64 {
+        self.shared.round.lock().unwrap().handled
+    }
+
     fn deliver(&mut self) {
         if self.unsent.is_empty() {
             return;
