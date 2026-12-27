@@ -5,7 +5,7 @@
 //! a delay that the test chooses.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -22,7 +22,7 @@ use brmble_testkit::path::{Found, LongCheck, line_up};
 use rtrb::Consumer;
 
 use super::orders::{Orders, orders};
-use super::playing::{self, Clocks, Playing};
+use super::playing::{self, Clocks, Playing, WAIT};
 use super::report::Board;
 use super::sending::{self, Sending};
 use crate::voice::{
@@ -66,6 +66,19 @@ fn us(count: u64) -> Duration {
     Duration::from_micros(count)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ben {
+    Hears,
+    /// It is not open yet.
+    HasNoLoudspeaker,
+    /// The loudspeaker, in the middle of the call.
+    HasUnpluggedIt,
+    /// His whole computer does. What anna says meanwhile never comes.
+    Sleeps,
+    /// Only the thread that plays gets no processor. Packets come in, and the loudspeaker goes on.
+    IsHeldUp,
+}
+
 /// Anna speaks and ben listens.
 struct Path {
     fake: Arc<Fake>,
@@ -81,6 +94,9 @@ struct Path {
     outgoing: Consumer<OutgoingPacket>,
     /// Packets on their way, and when they arrive.
     line: VecDeque<(Time, Incoming)>,
+    ben: Ben,
+    /// When the thread between the network and the loudspeaker ran the last time.
+    round: Time,
     incoming: IncomingSender,
     /// Calls of the allocator in the audio threads.
     allocated: u64,
@@ -161,6 +177,8 @@ impl Path {
             played,
             outgoing,
             line: VecDeque::new(),
+            ben: Ben::Hears,
+            round: Time::ZERO,
             incoming,
             allocated: 0,
         }
@@ -171,23 +189,36 @@ impl Path {
     fn run(&mut self, time: Duration, delay: impl Fn(u64) -> Option<Duration>) {
         let end = self.fake.now() + time;
         while self.fake.now() < end {
-            for driver in &mut self.drivers {
-                driver.step(self.fake.now());
+            let now = self.fake.now();
+            let there = match self.ben {
+                Ben::Hears | Ben::HasUnpluggedIt | Ben::IsHeldUp => 2,
+                Ben::HasNoLoudspeaker | Ben::Sleeps => 1,
+            };
+            for driver in &mut self.drivers[..there] {
+                driver.step(now);
             }
             // At least every 5 s, because the drivers want to be asked.
             let next = self.fake.next().unwrap_or(end).min(end);
             let next = self.line.front().map_or(next, |(time, _)| next.min(*time));
+            let next = next.min(self.round + WAIT);
             self.fake.advance(next.max(self.fake.now()));
             while let Some((_, packet)) = self.line.pop_front_if(|(time, _)| *time <= next) {
-                assert!(self.incoming.give(packet));
+                if self.ben != Ben::Sleeps {
+                    assert!(self.incoming.give(packet));
+                }
             }
 
             let before = CALLS.get();
             if self.sending.is_awake() {
                 self.sending.round();
             }
-            if self.playing.is_awake() {
-                self.playing.round();
+            // Without a loudspeaker it wakes up by itself.
+            let now = self.fake.now();
+            if self.playing.is_awake() || now >= self.round + WAIT {
+                self.round = now;
+                if !matches!(self.ben, Ben::Sleeps | Ben::IsHeldUp) {
+                    self.playing.round();
+                }
             }
             self.allocated += CALLS.get() - before;
 
@@ -397,4 +428,211 @@ fn a_hold_ends_when_the_key_thread_hangs() {
     let loudest = samples.fold(0.0, |most: f32, sample| most.max(sample.abs()));
     assert!((0.05..0.07).contains(&loudest), "{loudest}");
     assert_eq!(path.allocated, 0);
+}
+
+/// Packets that came too late, and pieces of 10 ms that were guessed.
+fn flaws(path: &Path) -> (u64, u64) {
+    let played = path.played.played();
+    (played.late, (played.deep + played.plain).div_ceil(480))
+}
+
+/// How long packets waited on average before they were played, in the time that `run` takes.
+fn waited(path: &mut Path, run: impl FnOnce(&mut Path)) -> f64 {
+    let sum = |path: &Path| {
+        let read = path.played.buffered.read();
+        (read.mean * read.count as f64, read.count as f64)
+    };
+    let before = sum(path);
+    run(path);
+    let after = sum(path);
+    (after.0 - before.0) / (after.1 - before.1)
+}
+
+/// Anna speaks already or begins to, and ben's loudspeaker is still being opened. Nothing is guessed,
+/// nothing counts as late, and he hears her with the same delay as with a loudspeaker that was there.
+#[test]
+fn a_loudspeaker_that_takes_time_to_open_costs_nothing() {
+    for shortest in [144, 336, 480] {
+        let mut usual = [0.0; 2];
+        for opening in [0, 20, 80, 300, 1000] {
+            let mut waits = [0.0; 2];
+            const TIMES: u64 = 12;
+            for n in 0..TIMES {
+                let (microphone, mut speaker) = devices();
+                speaker.periods.shortest = shortest;
+                let voice = sound::speech(20.0);
+                let mut path =
+                    Path::new(Transmit::Continuous, microphone, speaker, repeated(voice));
+                let (clock, begins) = (path.fake.clone(), us(n * 5170 % 60_000));
+                let delay = move |number: u64| {
+                    let speaks = clock.now() >= begins;
+                    speaks.then(|| ms(1) + us(number * 7919 % 2000))
+                };
+                path.ben = Ben::HasNoLoudspeaker;
+                path.run(ms(opening) + us(n * 730 % 10_000), &delay);
+                path.ben = Ben::Hears;
+                path.run(ms(1000), &delay);
+                for wait in &mut waits {
+                    *wait += waited(&mut path, |path| path.run(ms(1000), &delay)) / TIMES as f64;
+                }
+                assert_eq!(flaws(&path), (0, 0), "{shortest}, {opening} ms, {n}");
+                assert_eq!(path.allocated, 0);
+            }
+            println!("{shortest} samples, open after {opening} ms: a packet waits {waits:.1?} ms");
+            if opening == 0 {
+                usual = waits;
+            }
+            for (wait, usual) in waits.iter().zip(usual) {
+                assert!(
+                    *wait < usual + 1.0,
+                    "{shortest}, {opening} ms: {wait} and {usual}"
+                );
+            }
+        }
+    }
+}
+
+/// In the middle of what anna says, ben's loudspeaker is gone for a while, his computer sleeps, or the
+/// thread that plays is held up. A second later everything is as before.
+///
+/// Being held up for so short that the loudspeaker misses less than 100 ms is not here: nothing is left out
+/// then, and that time stays as delay for about 3 s. It got sound for up to 10 ms before that.
+#[test]
+fn a_loudspeaker_that_was_away_costs_nothing_afterwards() {
+    for (ben, away) in [
+        (Ben::HasUnpluggedIt, 50),
+        (Ben::HasUnpluggedIt, 300),
+        (Ben::HasUnpluggedIt, 5000),
+        (Ben::Sleeps, 300),
+        (Ben::Sleeps, 5000),
+        (Ben::Sleeps, 60_000),
+        (Ben::IsHeldUp, 110),
+        (Ben::IsHeldUp, 600),
+    ] {
+        let mut waits = [0.0; 3];
+        const TIMES: u64 = 12;
+        for n in 0..TIMES {
+            let (microphone, speaker) = devices();
+            let voice = sound::speech(20.0);
+            let mut path = Path::new(Transmit::Continuous, microphone, speaker, repeated(voice));
+            let delay = |number: u64| Some(ms(1) + us(number * 7919 % 2000));
+            path.run(ms(3000) + us(n * 1730), delay);
+            waits[0] += waited(&mut path, |path| path.run(ms(1000), delay)) / TIMES as f64;
+            let before = flaws(&path);
+            assert_eq!(before, (0, 0));
+            path.ben = ben;
+            if ben == Ben::HasUnpluggedIt {
+                path.fake.unplug(&path.speaker);
+            }
+            path.run(ms(away) + us(n * 730 % 10_000), delay);
+            path.fake.plug_in(&path.speaker);
+            path.ben = Ben::Hears;
+            path.run(ms(1000), delay);
+            if ben != Ben::Sleeps {
+                // What he missed is counted, as sound or as packets.
+                let packets = path.played.played().discarded;
+                let missed = path.played.unheard.load(Relaxed) / 48 + packets * 10;
+                assert!(missed + 50 > away, "{missed} of {away} ms");
+            }
+            let after = flaws(&path);
+            for wait in &mut waits[1..] {
+                *wait += waited(&mut path, |path| path.run(ms(1000), delay)) / TIMES as f64;
+            }
+            assert_eq!(flaws(&path), after, "{ben:?}, {away} ms, {n}");
+            if ben != Ben::Sleeps {
+                assert_eq!(after, before, "{away} ms, {n}");
+            }
+            assert_eq!(path.allocated, 0);
+        }
+        println!("{ben:?} for {away} ms: a packet waits {waits:.1?} ms");
+        assert!(
+            waits[1..].iter().all(|wait| *wait < waits[0] + 1.0),
+            "{waits:?}"
+        );
+    }
+}
+
+/// Every word begins at once and whole. When nobody spoke for more than 30 s, it is forgotten when his
+/// packets come, and only how much that varies is still known. The first packet can then be one that waits
+/// less than most, and a later one comes too late. That is because of the network, but more because of a
+/// loudspeaker whose rounds do not fit to packets of 10 ms: one of 3 ms hardly has it, one of 7 ms does.
+/// This is what it costs.
+#[test]
+fn a_word_after_a_long_silence_costs_at_most_one_packet() {
+    for (shortest, limit) in [(144, 1), (336, 5)] {
+        let (mut words, mut flawed) = (0, 0);
+        for n in 0..8 {
+            let (microphone, mut speaker) = devices();
+            speaker.periods.shortest = shortest;
+            let voice = sound::speech(20.0);
+            let mut path = Path::new(Transmit::PushToTalk, microphone, speaker, repeated(voice));
+            let noise = RefCell::new(sound::Noise::new(n as u32 + 1));
+            let delay = |_| {
+                let random = noise.borrow_mut().next() * 0.5 + 0.5;
+                Some(ms(1) + us(n * 1250 + (random * 3000.0) as u64))
+            };
+            path.run(ms(300), delay);
+            for silence in [0, 700, 35_000, 35_000, 35_000, 35_000, 700] {
+                path.run(ms(silence), delay);
+                let before = flaws(&path);
+                path.to_sending.give(sending::Order::Press(path.fake.now()));
+                path.run(ms(1000), delay);
+                path.to_sending
+                    .give(sending::Order::Release(path.fake.now()));
+                path.run(ms(300), delay);
+                let after = flaws(&path);
+                let flaws = (after.0 - before.0, after.1 - before.1);
+                if silence > 30_000 {
+                    words += 1;
+                    flawed += u64::from(flaws != (0, 0));
+                    assert!(flaws.0 <= 1 && flaws.1 <= 1, "{n}: {flaws:?}");
+                } else {
+                    assert_eq!(flaws, (0, 0), "{n}, after {silence} ms");
+                }
+            }
+            let played = path.played.played();
+            assert!(played.from_packets > 7 * 48_000, "{played:?}");
+        }
+        println!("{shortest} samples: {flawed} of {words} words after a long silence have a flaw");
+        assert!(flawed <= limit, "{shortest}: {flawed} of {words}");
+    }
+}
+
+/// The first packets of a talker come earlier than all later ones, so the delay that they ask for is too
+/// short. This is what that costs now, until the longer one is followed.
+#[test]
+fn first_packets_that_come_early_cost_a_few() {
+    for (early, limit) in [(10, (1, 1)), (15, (2, 2)), (20, (3, 4))] {
+        for count in [1, 3, 10, 30] {
+            let mut most = (0, 0);
+            for n in 0..6 {
+                let (microphone, speaker) = devices();
+                let voice = sound::speech(20.0);
+                let mut path =
+                    Path::new(Transmit::Continuous, microphone, speaker, repeated(voice));
+                path.run(ms(300) + us(n * 1370), |_| None);
+                let first = Cell::new(None);
+                let delay = |number: u64| {
+                    let first = first.get().unwrap_or_else(|| {
+                        first.set(Some(number));
+                        number
+                    });
+                    let later = if number - first < count { 0 } else { early };
+                    Some(ms(1 + later) + us(number * 7919 % 1000))
+                };
+                path.run(ms(1000), delay);
+                let (late, guessed) = flaws(&path);
+                most = (most.0.max(late), most.1.max(guessed));
+                path.run(ms(3000), delay);
+                assert_eq!(flaws(&path), (late, guessed), "{early} ms, {count}, {n}");
+            }
+            println!(
+                "the first {count} packets {early} ms early: at most {most:?} late and guessed"
+            );
+            assert!(
+                most.0 <= limit.0 && most.1 <= limit.1,
+                "{early} ms, {count}: {most:?}"
+            );
+        }
+    }
 }

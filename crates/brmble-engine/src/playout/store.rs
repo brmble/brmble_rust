@@ -200,6 +200,12 @@ impl Ends {
         self.waiting().iter().min().copied()
     }
 
+    /// The last one at `position` or before.
+    pub fn last_until(&self, position: i64) -> Option<i64> {
+        let over = self.waiting().iter().filter(|end| **end <= position);
+        over.max().copied()
+    }
+
     /// Forgets those at `position` or before.
     pub fn drop_until(&mut self, position: i64) {
         let mut kept = 0;
