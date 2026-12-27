@@ -41,9 +41,16 @@ impl Test {
     }
 
     fn ends(&mut self, state: KeyState, why: Why) {
-        self.status.state = state;
         self.status.ended += 1;
         self.status.why = Some(why);
+        self.is(state);
+        self.status.is_unreadable = state == KeyState::Blocked && why == Why::Unreadable;
+    }
+
+    /// The client only calls it unreadable as long as it is blocked for that.
+    fn is(&mut self, state: KeyState) {
+        self.status.state = state;
+        self.status.is_unreadable = false;
     }
 }
 
@@ -190,9 +197,9 @@ fn a_keyboard_that_cannot_be_read_is_told() {
     assert_eq!(test.at(time - 1).trouble, None);
     assert_eq!(test.at(time).trouble, trouble());
     // It helps to let go after all, or the user wants no key now.
-    test.status.state = KeyState::Up;
+    test.is(KeyState::Up);
     assert_eq!(test.at(9000).trouble, None);
-    test.status.state = KeyState::Blocked;
+    test.ends(KeyState::Blocked, Why::Unreadable);
     test.wanted = false;
     test.at(9100);
     assert_eq!(test.at(20_000).trouble, None);
@@ -203,13 +210,41 @@ fn a_keyboard_that_cannot_be_read_is_told() {
         test.at(0);
         test.ends(KeyState::Blocked, Why::Unreadable);
         test.at(1000);
-        test.status.state = between;
+        test.is(between);
         test.at(2000);
-        test.status.state = KeyState::Blocked;
+        test.is(KeyState::Blocked);
         for time in [2100, 7000, 9000, 20_000] {
             assert_eq!(test.at(time).trouble, None, "{between:?} {time}");
         }
     }
+    // Also if nobody looked in between.
+    let mut test = Test::new(KeyState::Held);
+    test.at(0);
+    test.ends(KeyState::Blocked, Why::Unreadable);
+    test.at(1000);
+    test.is(KeyState::Blocked);
+    for time in [2100, 7000, 9000, 20_000] {
+        assert_eq!(test.at(time).trouble, None, "{time}");
+    }
+    // Two that follow each other have their time each.
+    let mut test = Test::new(KeyState::Held);
+    test.at(0);
+    for start in [1000, 5000] {
+        test.ends(KeyState::Blocked, Why::Unreadable);
+        test.at(start);
+        assert_eq!(test.at(start + 3900).trouble, None);
+    }
+    test.at(10_000);
+    assert_eq!(test.at(11_500).trouble, trouble());
+    // Nobody held the key.
+    let mut test = Test::new(KeyState::Up);
+    test.at(0);
+    test.is(KeyState::Blocked);
+    test.status.is_unreadable = true;
+    test.at(1000);
+    test.at(6000);
+    assert_eq!(test.at(7499).trouble, None);
+    assert_eq!(test.at(7500).trouble, trouble());
     let mut test = Test::new(KeyState::Held);
     test.at(0);
     test.ends(KeyState::Blocked, Why::Unreadable);
@@ -223,10 +258,11 @@ fn a_keyboard_that_cannot_be_read_is_told() {
     test.at(0);
     test.ends(KeyState::Held, Why::Unreadable);
     test.at(1000);
-    test.status.state = KeyState::Blocked;
+    test.is(KeyState::Blocked);
+    test.status.is_unreadable = true;
     test.at(1020);
-    test.at(6000);
-    assert_eq!(test.at(7500).trouble, trouble());
+    test.at(6020);
+    assert_eq!(test.at(7520).trouble, trouble());
 
     // After another end the key is down for as long as the user wants.
     let mut test = Test::new(KeyState::Held);

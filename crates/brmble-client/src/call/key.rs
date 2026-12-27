@@ -122,6 +122,9 @@ pub struct TalkKeyStatus {
     /// goes up, tell the user that nobody hears him.
     pub ended: u64,
     pub why: Option<Why>,
+    /// The key is blocked because the keyboard could not be read, whether somebody held it or not. If this
+    /// stays, to let go does not help.
+    pub is_unreadable: bool,
     /// Why the key does not work, if it should. Or why somebody still listens, if nobody should. If this
     /// stays, set the key again.
     pub problem: Option<String>,
@@ -304,6 +307,8 @@ pub(super) struct Watch {
     is_told: bool,
     /// The system said that the key is up, and the event is not here yet. Until when that is normal.
     doubt: Option<Time>,
+    /// See [`TalkKeyStatus::is_unreadable`].
+    is_unreadable: bool,
     /// The keyboard refused, and is asked again then.
     again: Option<Time>,
     /// How often the system did not stop giving keys, one after the other.
@@ -317,6 +322,7 @@ impl Drop for Off {
     fn drop(&mut self) {
         let mut status = lock(&self.0.status);
         status.state = KeyState::Off;
+        status.is_unreadable = false;
         if thread::panicking() {
             status.problem = Some("the thread that hears the talk key broke down".into());
         }
@@ -341,6 +347,7 @@ impl Watch {
             hold: None,
             is_told: false,
             doubt: None,
+            is_unreadable: false,
             again: None,
             stuck: 0,
         }
@@ -367,6 +374,9 @@ impl Watch {
         }
         if event == KeyEvent::Up {
             self.doubt = None;
+        }
+        if matches!(event, KeyEvent::End(_)) {
+            self.is_unreadable = event == KeyEvent::End(Why::Unreadable);
         }
         if self.doubt.take_if(|until| *until <= now).is_some() {
             self.tell(now, Why::NotDown);
@@ -432,6 +442,7 @@ impl Watch {
         let listens = self.listener.listen(key.map(Listen::To));
         self.listening = key.filter(|_| listens.is_ok());
         self.doubt = None;
+        self.is_unreadable = false;
         self.again = listens.is_err().then(|| now + AGAIN);
         let is_stuck = self.listening.is_none() && self.listener.is_open();
         self.stuck = if is_stuck { self.stuck + 1 } else { 0 };
@@ -524,7 +535,7 @@ impl Watch {
         }
     }
 
-    fn show(&self) {
+    fn show(&mut self) {
         let state = match () {
             _ if self.listening.is_none() && self.listener.is_open() => KeyState::Stuck,
             _ if self.listening.is_none() => KeyState::Off,
@@ -532,7 +543,11 @@ impl Watch {
             _ if self.rules.is_blocked() => KeyState::Blocked,
             _ => KeyState::Up,
         };
-        lock(&self.shared.status).state = state;
+        // Whatever blocks it after this has another reason.
+        self.is_unreadable &= state == KeyState::Blocked;
+        let mut status = lock(&self.shared.status);
+        status.state = state;
+        status.is_unreadable = self.is_unreadable;
     }
 }
 

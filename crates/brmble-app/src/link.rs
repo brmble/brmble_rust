@@ -451,6 +451,7 @@ impl Drop for Front {
 pub struct Closed;
 
 /// The choice of a key that one intent asked for.
+#[derive(Clone)]
 pub struct Asked {
     shared: Arc<Shared>,
     number: u64,
