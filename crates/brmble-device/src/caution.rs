@@ -213,4 +213,22 @@ mod tests {
             assert!(holes.len() <= 9, "{every}: {holes:?}");
         }
     }
+
+    /// The same for incidents that take several steps. Each gets one step, also when that is too
+    /// little, and so there are enough in the end.
+    #[test]
+    fn what_needs_several_steps_is_learned_too() {
+        for needed in 2..=4 {
+            for every in (45..2_000).step_by(37) {
+                let (holes, _) = run(secs(4 * 3600), |now| {
+                    if is_start(now, secs(every)) {
+                        needed
+                    } else {
+                        0
+                    }
+                });
+                assert!(holes.len() <= 9, "{needed}, {every}: {holes:?}");
+            }
+        }
+    }
 }

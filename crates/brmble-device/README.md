@@ -283,8 +283,11 @@ that in the minute. So those delays depend on the start.
 The delay grows by one step for each incident, and only there. Everything within 250 ms is one incident, and a longer
 silence too: a computer that stops for a moment often leaves two or three holes.
 
-1. The first step is that the playout thread is called at once again, if it was called later. That costs 2 ms.
+1. The first step is that the playout thread is called at once again, if it was called later. That costs 2 ms with a
+   period of 7 ms, and 5 ms with 10.
 2. Every other step is one period more. What does not fit in the buffer of the device waits in the ring, up to 20 ms.
+   That limit was *chosen and not measured*. With a period of 7 ms the steps together prevent holes from hold-ups of up
+   to 27 ms (*simulation*).
 3. If the audio thread itself was too late in three incidents within 10 s, the driver opens the device with twice the
    period, up to the default.
 
@@ -310,6 +313,46 @@ Step 3 stays until the device is opened again. Going back would mean to open it 
 
 After the incident of the long run above this would be one step, 2 ms, for one minute (*inferred*). It has only run on
 the imagined computer: *not measured* on a real device.
+
+**Tried and not taken: no step after a single long hold-up** (2026-12-27, *simulation*, no real device). If the playout
+thread stands still for 33 ms, one step would not have prevented the hole. It gets one all the same, and for the next
+minute the delay is 2 ms higher, or 5 ms with a period of 10. In four other rules such a hole gets no step the first
+time. If another one is close enough, both get theirs. A hole that steps do prevent gets all of them at once.
+
+How to choose was fixed before the numbers of the last three were there:
+
+1. Hold-ups of 25 and 30 ms that come back every 45 s to 10 minutes, exactly or at random, in calls of one hour and of
+   four, with periods of 7 and 10 ms: in none of these 112 rows more than 1.25 times the holes or the silence of now.
+2. No delay stays after a single long hold-up.
+3. Not more holes than now in a recorded night and in the older scenes, apart from chance.
+4. If several pass, the lowest delay. If none passes, the rule stays as it is.
+
+| Another long one counts as close | Why it is out |
+|---|---|
+| Within 1 minute | 25 ms every 2 minutes is heard every time, for hours |
+| Within 5 minutes | 34 of the 112 rows are over the limit |
+| Within 10 minutes | 17 of the 112 rows are over the limit |
+| For as long as the step would have stayed now, so longer each time | 1 of the 112 rows is over the limit, with 15 holes against 12. **With a period of 3 ms, short hold-ups that come back have more holes in 7 of 8 scenes**, up to 0.8 per hour, and that is not chance |
+
+Holes per hour, and in the first two rows the delay in ms one second later. It is 11.4 ms before that:
+
+| The playout thread stands still | Period | Now | 1 minute | 5 minutes | 10 minutes | As long as the step |
+|---|---|---|---|---|---|---|
+| Once, 33 ms | 7 ms | 13.5 ms | 11.4 ms | 11.4 ms | 11.4 ms | 11.4 ms |
+| Once, 33 ms | 10 ms | 16.5 ms | 11.4 ms | 11.4 ms | 11.4 ms | 11.4 ms |
+| 25 ms about every 2 minutes, for 1 hour | 7 ms | 7.0 | 30.3 | 7.8 | 7.8 | 7.0 |
+| 25 ms every 5 minutes, for 4 hours | 7 ms | 2.3 | not run | 12.0 | 2.8 | 2.3 |
+| 25 ms every 10 minutes, for 4 hours | 7 ms | 2.3 | not run | 6.0 | 6.0 | 2.3 |
+| 10 ms about every 30 s, for 1 hour | 3 ms | 3.8 | 4.5 | 4.5 | 4.5 | 4.5 |
+| 10 ms about every 2 minutes, for 1 hour | 3 ms | 5.3 | 9.8 | 6.5 | 6.3 | 5.8 |
+
+- **There was little to win.** In the 128 rows with 20 minutes too, the last rule had a mean delay of 30.8 ms, and now it
+  is 30.9. Only after a single long hold-up it was clearly lower.
+- **Why a rule needs to remember for long:** what comes back less often than that is the first one every time.
+- These are the numbers of the search, with seeds 0 to 3 for the calls of one hour and seed 0 for those of four. A last
+  table with other seeds and more calls was planned. It was not run, because the period of 3 ms had already decided.
+- Whoever tries this again: `what_needs_several_steps_is_learned_too` and
+  `a_long_hold_up_that_comes_back_is_heard_less_in_the_end` show what the rule does now.
 
 Each fault is counted in `Stats`: `underruns` if the playout thread was too late, `late` if it was the audio thread,
 also when that was because its timer ended late. `Stats::missed` and `Stats::starved` are the frames of silence that go
@@ -504,7 +547,10 @@ not contain it, and only the example `brmble-pulse` of `brmble-cli` uses it.
 - **No position and no time stamps.** PulseAudio only estimates them. So a hole is found by what the device took and by the
   clock, and an audio thread that is late can count as silence that was not there. That takes more than half of the
   present period: 5 ms with rounds of 10 ms, but only 0.5 ms with the shortest. It can only make Brmble slower, for a
-  while.
+  while. Since it asks at once about longer rounds, that did not visibly get worse (*measured*, 10 runs of three tests
+  with a real PulseAudio, in turns with the version before): 8 of the tests had to be repeated and 6 with the version
+  before, nearly all because a thread was late. At most 372 frames too much were counted as silence, and 307 before. So
+  few runs cannot exclude a small difference.
 - **Load a virtual device with `norewinds=1`.** Otherwise two things happen (*measured*). When sound starts after a
   silence, a recording of the device misses up to 10 ms of it. PulseAudio puts the sound in the place of silence that it
   made already, and the recorder has had that silence (*inferred*). And a device that was not in use does nothing for up to
