@@ -384,10 +384,7 @@ impl Capture {
         let certain = self
             .stamps
             .certain(time, length, gap, in_nanos(input.arrived));
-        let start = Moment {
-            at: certain,
-            place: time.max(certain),
-        };
+        let start = Moment::new(certain, time.max(certain));
         if input.first {
             let away = samples(Time::from_nanos(time).saturating_sub(self.recorded));
             self.interrupt(away.unsigned_abs(), send);
@@ -641,9 +638,9 @@ impl Capture {
                 if !answer.covers(recorded) {
                     answer = self.permission.ask(recorded);
                 }
-                // With the key, only what belongs to it. What was allowed before that by another
-                // rule was not worth sending then.
-                answer.allowed && (rule != Transmit::PushToTalk || answer.held)
+                // With the key, only what may leave because of it. What was allowed before that by
+                // another rule was not worth sending then, whether the key was down or not.
+                answer.allowed && (rule != Transmit::PushToTalk || answer.by_key)
             })
             .last();
         first.map(|(n, _)| n + 1)
@@ -868,11 +865,7 @@ impl Capture {
                 done += frames * FRAME_SAMPLES;
                 continue;
             }
-            let start = Moment {
-                at: until.at.saturating_sub(nanos(left)),
-                place: until.place.saturating_sub(nanos(left)),
-            };
-            let (count, whole) = self.line.lose(left, start);
+            let (count, whole) = self.line.lose(left, until.before(left));
             done += count;
             if whole {
                 self.frame(false, send);

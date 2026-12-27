@@ -48,8 +48,8 @@ struct Press {
 pub(super) struct Answer {
     /// The sound may leave.
     pub allowed: bool,
-    /// The key was held then, or this belongs to it.
-    pub held: bool,
+    /// It may because of the key: that was the rule then, and the key was down or this belongs to it.
+    pub by_key: bool,
     /// From when to when [`Recorded::at`] can be, and [`Recorded::place`].
     at: (Nanos, Nanos),
     place: (Nanos, Nanos),
@@ -237,7 +237,8 @@ impl Permission {
     fn between(&self, at: Nanos, place: Nanos) -> Answer {
         let presses = self.presses.iter().flatten();
         let held = presses.clone().any(|p| p.from <= at && place < p.until);
-        let by_rule = match self.strictest(at, place) {
+        let rule = self.strictest(at, place);
+        let by_rule = match rule {
             Some(Transmit::Continuous | Transmit::VoiceActivation) => true,
             Some(Transmit::PushToTalk) => held,
             None => false,
@@ -256,7 +257,7 @@ impl Permission {
         };
         Answer {
             allowed: !self.muted && at >= self.open_from && by_rule,
-            held,
+            by_key: held && rule == Some(Transmit::PushToTalk),
             at: around(at),
             place: around(place),
         }

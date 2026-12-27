@@ -1432,6 +1432,28 @@ proptest! {
     }
 }
 
+/// Found by random input. The clock of one block is ahead by a number of whole samples, so its end is at
+/// the very moment of a sample that comes in later, after an unmute. That sample stays here, and it may
+/// not depend on how blocks are cut into frames.
+#[test]
+fn a_sample_at_the_moment_that_opens_is_not_let_out_by_rounding() {
+    let mut settings = config(Transmit::Continuous, 1);
+    settings.voice.hold = ms(1);
+    (settings.key.lead, settings.key.tail) = (Duration::ZERO, Duration::ZERO);
+    let sizes = [
+        545, 1100, 925, 1014, 914, 996, 398, 455, 1045, 330, 306, 1072, 326, 546, 44, 269,
+    ];
+    let mut blocks = sizes.map(|samples| block(samples, 0));
+    blocks[2].missing = 4999;
+    blocks[10].late = 2020;
+    for ahead in 2300..2350 {
+        blocks[9].off = ahead;
+        let acts = vec![deed(5712, Act::Mute), deed(15_046, Act::Unmute)];
+        let sent = Series::new(settings, acts, blocks.to_vec()).check();
+        assert!(!sent.is_empty());
+    }
+}
+
 /// The comparison says nothing where the detector decided otherwise. That may not be the rule.
 #[test]
 fn most_series_are_compared() {
