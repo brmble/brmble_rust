@@ -246,12 +246,12 @@ Whoever passes this table on, passes this on too:
 
    At 40 kb/s Mumble uses another mode of Opus than Brmble, with as many bytes. The scores punish every change to the voice, also one that people like. Mumble always makes speech louder, and Brmble does nothing to the voice until milestone 6. So what comes from the first step may go away then.
 
-   **That first step is Mumble's volume control, all of it.** The part of Speex that does it was taken out of the source of Mumble 1.5.939 and put in front of Opus alone, without a client or a rig, on ten of the texts:
+   **That first step is Mumble's volume control, all of it.** These numbers do not come from the rig, but from Mumble's own code for it in front of Opus alone, without a client: ten texts, one of each speaker, with 40 clips together. The code is `3rdparty/speexdsp/libspeexdsp/preprocess.c` from the release of Mumble 1.5.939, set up as `AudioInput.cpp` does with the settings `tuned`: at most 29 dB louder, 12 dB per second up and 60 dB per second down, no noise suppression. Opus has 40 kb/s, packets of 10 ms and the mode that Mumble takes. None of this code is in this repository.
 
    | In front of Opus, in Mumble's mode | ViSQOL | From Opus alone | The same in the rig |
    |---|---|---|---|
    | The volume control, as Mumble sets it | 4.04 | -0.28 | -0.29, official Mumble |
-   | The same, but it may not make speech louder | 4.19 | -0.13 | -0.12, Mumble with `--explain` |
+   | The same, but at most 0 dB louder | 4.19 | -0.13 | -0.12, Mumble with `--explain` |
    | The same part of Speex with the volume control off | 4.33 | +0.01 | Mumble has no such setting |
 
    About half comes from making speech louder. The other half comes from going up and down with it: also when it may not make speech louder, it makes loud speech up to 9 dB softer and comes back.
