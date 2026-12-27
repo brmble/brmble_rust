@@ -5,14 +5,19 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::thread;
 
+use windows_sys::Win32::UI::Accessibility::NotifyWinEvent;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_F8, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
 };
 use windows_sys::Win32::UI::Input::{RIDEV_NOLEGACY, RIM_TYPEMOUSE};
-use windows_sys::Win32::UI::WindowsAndMessaging::{PBT_APMRESUMEAUTOMATIC, PostMessageW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EVENT_OEM_DEFINED_START, OBJID_WINDOW, PBT_APMRESUMEAUTOMATIC, PostMessageW,
+};
 
 use super::*;
+use crate::Time;
 use crate::call::whole::allocations;
+use crate::talk_key::Rules;
 use crate::talk_key::tests::{Dice, key};
 
 const F8: u16 = 0x42;
@@ -484,6 +489,104 @@ fn what_happens_to_the_computer_ends_a_hold() {
     happens(EVENT_SYSTEM_FOREGROUND);
     assert!(next(&mut test.1) == KeyEvent::End(Why::Session));
     assert!(is_quiet(&mut test.1));
+}
+
+/// The same way that Windows tells about another window in front, with an event that no program uses, and
+/// only from this process.
+struct Front(HWINEVENTHOOK);
+
+impl Front {
+    const EVENT: u32 = EVENT_OEM_DEFINED_START;
+
+    fn new() -> Self {
+        // SAFETY: the function is there for ever, and Windows calls it on this thread.
+        let hook = unsafe {
+            SetWinEventHook(
+                Self::EVENT,
+                Self::EVENT,
+                ptr::null_mut(),
+                Some(on_event),
+                GetCurrentProcessId(),
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            )
+        };
+        assert!(!hook.is_null());
+        Self(hook)
+    }
+
+    fn changes(window: HWND) {
+        // SAFETY: takes numbers only, and it is a window of this test.
+        unsafe { NotifyWinEvent(Self::EVENT, window, OBJID_WINDOW, 0) };
+    }
+}
+
+impl Drop for Front {
+    fn drop(&mut self) {
+        // SAFETY: made on this thread.
+        unsafe { UnhookWinEvent(self.0) };
+    }
+}
+
+/// The user goes to another window and presses the key there, some time later. Windows tells about the
+/// window while the reader waits, and gives no message with that. If it is looked at only when the key
+/// comes, that key is down already, and it seems to belong to something else.
+#[test]
+fn the_first_press_in_another_window_counts() {
+    let mut test = listening(Listen::To(key(F8)));
+    let _front = Front::new();
+    let start = Instant::now();
+    let now = || start.elapsed();
+    let mut rules = Rules::new(Time::ZERO, false);
+    let window = test.1.window.0 as usize;
+    let windows = test.0.clone();
+    windows.events.lock().unwrap().push(event(F8, 0, VK_F8));
+    let user = thread::spawn(move || {
+        for _ in 0..3 {
+            thread::sleep(Duration::from_millis(50));
+            Front::changes(window as HWND);
+        }
+        thread::sleep(Duration::from_millis(200));
+        windows.down.lock().unwrap().push(VK_F8);
+        post(window as HWND, WM_INPUT, BEHIND, 0);
+    });
+    let mut looks = 0;
+    loop {
+        match test.1.next(Some(Duration::from_secs(5))) {
+            KeyEvent::Look => {
+                looks += 1;
+                assert!(now() < Duration::from_millis(340), "too late: {:?}", now());
+                rules.look(now(), test.1.is_down(), Time::ZERO);
+            }
+            KeyEvent::Down => break,
+            _ => panic!("something else"),
+        }
+    }
+    user.join().unwrap();
+    assert_eq!(looks, 3);
+    assert!(rules.down(now()));
+}
+
+/// The thread was busy, and all of it waits: the other window, some other key, and the press. A look
+/// before the press is heard would find that the key is down.
+#[test]
+fn a_press_that_waits_comes_before_the_look() {
+    let mut test = listening(Listen::To(key(F8)));
+    see(KeyEvent::Look);
+    for _ in 0..3 {
+        moves(&test, event(0x1E, 0, 0x41));
+    }
+    moves(&test, event(F8, 0, VK_F8));
+    assert!(next(&mut test.1) == KeyEvent::Down);
+    assert!(next(&mut test.1) == KeyEvent::Look);
+    // What ends a hold does not wait for keys.
+    moves(&test, event(0x1E, 0, 0x41));
+    moves(&test, event(F8, RI_KEY_BREAK, VK_F8));
+    post(test.1.window.0, WM_WTSSESSION_CHANGE, 7, 0);
+    moves(&test, event(F8, 0, VK_F8));
+    see(KeyEvent::End(Why::Session));
+    assert!(next(&mut test.1) == KeyEvent::End(Why::Session));
+    assert!(next(&mut test.1) == KeyEvent::Up);
 }
 
 #[test]
