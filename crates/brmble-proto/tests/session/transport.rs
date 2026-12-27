@@ -131,8 +131,10 @@ fn item_06_dead_udp_is_noticed_when_no_ping_is_answered() {
     assert_eq!(rig.events, [Event::Route(Route::Tunnel)]);
     // The first ping without an answer, and then one every 50 ms from the moment that is late.
     let pings = rig.times(&Sent::Ping(Route::Udp));
-    let after = pings[..16].iter().map(|time| *time - pings[0]);
-    let expected = std::iter::once(0).chain((100..=800).step_by(50)).map(ms);
+    let after = pings[..16]
+        .iter()
+        .map(|time| (*time - pings[0]).as_micros());
+    let expected = std::iter::once(0).chain((100_000..=800_000).step_by(50_000));
     assert_eq!(after.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
     assert_eq!(pings[15], notices[0]);
 }
@@ -333,6 +335,229 @@ fn item_06_dead_udp_is_noticed_after_a_pause() {
     }
     let took = rig.now - woke;
     assert!((ms(800)..=ms(860)).contains(&took), "{took:?}");
+}
+
+/// The network is gone in both ways, and TCP with it. Returns the pings over TCP since then.
+fn all_is_silent(rig: &mut Rig, time: Duration) -> Vec<messages::Ping> {
+    talk(rig, 5);
+    rig.forget();
+    rig.server.uplink = false;
+    rig.server.downlink = false;
+    rig.server.answers_tcp = false;
+    speak_for(rig, time);
+    tcp_pings(rig)
+}
+
+fn speak_for(rig: &mut Rig, time: Duration) {
+    for _ in 0..time.as_millis() / 10 {
+        rig.speak().unwrap();
+        rig.run(ms(10));
+    }
+}
+
+/// TCP crosses the same network, so voice through the tunnel would get there later or not at all.
+#[test]
+fn item_06_voice_stays_on_udp_while_tcp_is_silent_too() {
+    let mut rig = Rig::online();
+    let stuck = all_is_silent(&mut rig, secs(12));
+    assert!(
+        stuck.len() <= 4,
+        "one more than usual at most, because each can get stuck: {}",
+        stuck.len()
+    );
+    // UDP is back first. What was stuck in TCP comes after it and changes nothing.
+    rig.server.uplink = true;
+    rig.server.downlink = true;
+    speak_for(&mut rig, ms(100));
+    for ping in stuck {
+        rig.receive(ping);
+    }
+    rig.server.answers_tcp = true;
+    talk(&mut rig, 5);
+    assert_eq!(rig.events.iter().filter(is_route).count(), 0);
+    assert_eq!(rig.times(&Sent::Ping(Route::Tunnel)), []);
+}
+
+/// TCP is back first. A ping that was stuck in it does not say how it is now, so we ask again.
+#[test]
+fn item_06_the_first_way_that_answers_gets_the_voice() {
+    // In the longest one two pings got stuck.
+    for silent in [1500, 2500, 3500, 6500] {
+        let mut rig = Rig::online();
+        let stuck = all_is_silent(&mut rig, ms(silent));
+        assert_eq!(rig.route(), Route::Udp);
+        rig.server.answers_tcp = true;
+        for ping in stuck {
+            rig.receive(ping);
+        }
+        // A question and a decision at the next pings.
+        speak_for(&mut rig, ms(50));
+        assert_eq!(rig.route(), Route::Udp, "{silent} ms");
+        speak_for(&mut rig, ms(60));
+        assert_eq!(rig.route(), Route::Tunnel, "{silent} ms");
+        assert!(!rig.server.use_udp);
+    }
+}
+
+/// The regular ping over TCP leaves together with the first one over UDP that gets lost. The server
+/// returns our time in microseconds, and that must not make the answer seem older than the silence.
+#[test]
+fn item_06_a_ping_over_tcp_from_the_begin_of_the_silence_counts() {
+    let mut rig = Rig::online();
+    speak_for(&mut rig, ms(4990));
+    rig.forget();
+    rig.server.uplink = false;
+    rig.server.downlink = false;
+    let died = rig.now;
+    speak_for(&mut rig, ms(10));
+    let pings = rig.sent.iter().filter(|(_, sent)| {
+        let over_tcp = matches!(sent, Sent::Message(ControlMessage::Ping(_)));
+        over_tcp || *sent == Sent::Ping(Route::Udp)
+    });
+    let times: Vec<Time> = pings.map(|(time, _)| *time).collect();
+    assert_eq!(times, [died + ms(10); 2], "one over TCP and one over UDP");
+    while rig.route() == Route::Udp {
+        assert!(rig.now - died <= ms(900), "still on UDP");
+        speak_for(&mut rig, ms(10));
+    }
+    assert_eq!(tcp_pings(&rig).len(), 1, "no reason to ask again");
+}
+
+/// Every answer counts once.
+#[test]
+fn item_06_a_second_copy_of_an_answer_over_tcp_changes_nothing() {
+    // Of one that was stuck: it is not the answer to our second question.
+    let mut rig = Rig::online();
+    let stuck = all_is_silent(&mut rig, ms(1500));
+    assert_eq!(stuck.len(), 1);
+    rig.receive(stuck[0]);
+    rig.receive(stuck[0]);
+    speak_for(&mut rig, ms(1000));
+    assert_eq!(rig.route(), Route::Udp);
+    let asked = tcp_pings(&rig);
+    assert_eq!(asked.len(), 2);
+    rig.receive(asked[1]);
+    speak_for(&mut rig, ms(60));
+    assert_eq!(rig.route(), Route::Tunnel);
+
+    // Of one that was answered at once: we do not have to ask again.
+    let mut rig = Rig::online();
+    talk(&mut rig, 4);
+    speak_for(&mut rig, ms(700));
+    rig.forget();
+    rig.server.uplink = false;
+    rig.server.downlink = false;
+    speak_for(&mut rig, ms(310));
+    let answered = tcp_pings(&rig);
+    assert_eq!(answered.len(), 1);
+    speak_for(&mut rig, ms(300));
+    rig.receive(answered[0]);
+    while rig.route() == Route::Udp {
+        speak_for(&mut rig, ms(10));
+    }
+    assert_eq!(tcp_pings(&rig).len(), 1);
+}
+
+/// The regular ping from just before the silence got stuck. When it is answered, the question that
+/// left after it is still on its way.
+#[test]
+fn item_06_a_late_answer_from_before_the_silence_is_no_reason_to_ask_again() {
+    let mut rig = Rig::online();
+    talk(&mut rig, 4);
+    rig.forget();
+    rig.server.answers_tcp = false;
+    speak_for(&mut rig, ms(1300));
+    assert_eq!(tcp_pings(&rig).len(), 1);
+    rig.server.uplink = false;
+    rig.server.downlink = false;
+    speak_for(&mut rig, ms(1100));
+    let stuck = tcp_pings(&rig);
+    assert_eq!(stuck.len(), 2, "the regular one and the question");
+    rig.receive(stuck[0]);
+    speak_for(&mut rig, ms(500));
+    assert_eq!(tcp_pings(&rig).len(), 2);
+    assert_eq!(rig.route(), Route::Udp);
+}
+
+/// A TCP that is always a second slower than UDP is still better than a dead UDP.
+#[test]
+fn item_06_a_slow_tunnel_replaces_a_dead_udp() {
+    let mut rig = Rig::online();
+    all_is_silent(&mut rig, Duration::ZERO);
+    let died = rig.now;
+    let mut answered = 0;
+    while rig.route() == Route::Udp {
+        // Until we ask, and twice the time for an answer.
+        assert!(rig.now - died <= ms(3100), "still on UDP");
+        speak_for(&mut rig, ms(10));
+        let pings = tcp_pings(&rig);
+        if let Some(ping) = pings.get(answered)
+            && rig.now >= Duration::from_micros(ping.timestamp()) + secs(1)
+        {
+            rig.receive(*ping);
+            answered += 1;
+        }
+    }
+}
+
+/// We stood still while packets got lost. TCP is read first after that, but the answers over UDP
+/// are there as well.
+#[test]
+fn item_06_a_pause_before_an_answer_over_tcp_is_no_silence() {
+    for pause in [160, 500, 3000] {
+        let mut rig = Rig::online();
+        talk(&mut rig, 5);
+        rig.server.answers_tcp = false;
+        rig.forget();
+        while tcp_pings(&rig).is_empty() {
+            speak_for(&mut rig, ms(10));
+        }
+        let ping = tcp_pings(&rig)[0];
+        // The one before it is lost too.
+        rig.server.uplink = false;
+        speak_for(&mut rig, ms(700));
+        rig.server.uplink = true;
+        rig.server.answers_tcp = true;
+        rig.now += ms(pause);
+        rig.receive(messages::Ping {
+            timestamp: Some(ping.timestamp() + 250_000),
+            ..ping
+        });
+        talk(&mut rig, 5);
+        assert_eq!(
+            rig.events.iter().filter(is_route).count(),
+            0,
+            "{pause} ms without us"
+        );
+    }
+}
+
+/// In a network that loses packets each one more over TCP is a chance that it stands still.
+#[test]
+fn item_06_the_question_over_tcp_takes_the_place_of_the_next_ping() {
+    let mut rig = Rig::online();
+    let asked = all_is_silent(&mut rig, ms(900));
+    assert_eq!(asked.len(), 1);
+    rig.server.uplink = true;
+    rig.server.downlink = true;
+    rig.server.answers_tcp = true;
+    talk(&mut rig, 11);
+    let times: Vec<u64> = tcp_pings(&rig)
+        .iter()
+        .map(|ping| ping.timestamp())
+        .collect();
+    let between: Vec<u64> = times.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert_eq!(between, [5_000_000; 2]);
+}
+
+/// The question whether the tunnel works must not move the voice of the others. Only what goes
+/// through the tunnel does that.
+#[test]
+fn item_06_a_ping_over_tcp_does_not_change_the_way_of_the_server() {
+    let mut rig = Rig::online();
+    all_is_silent(&mut rig, ms(900));
+    assert_eq!(tcp_pings(&rig).len(), 1);
+    assert!(rig.server.use_udp);
 }
 
 fn is_route(event: &&Event) -> bool {
