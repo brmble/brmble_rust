@@ -189,7 +189,7 @@ struct Taken {
     longer: bool,
     /// Frames that the last call took on top of a round.
     spare: usize,
-    /// What the last round took, if that was all that there was.
+    /// What the last round took and the silence that was counted for it, if it took all that there was.
     all: Option<usize>,
     /// Silence in that round, which is known since the device said how long it was.
     owed: usize,
@@ -210,9 +210,9 @@ impl Taken {
     /// The device says what it takes, after a round that was like that already. If that found too little,
     /// the rest of it was silence.
     fn set_period(&mut self, period: usize) {
-        let took = self.all.filter(|_| period > self.period);
+        let known = self.all.filter(|_| period > self.period);
         *self = Self {
-            owed: took.map_or(0, |took| period.saturating_sub(took)),
+            owed: known.map_or(0, |known| period.saturating_sub(known)),
             ..Self::new(period)
         };
     }
@@ -235,7 +235,7 @@ impl Taken {
                 self.round = took;
             }
         }
-        self.all = (drained && took > 0).then_some(seen);
+        self.all = (drained && took > 0).then_some(seen.max(round));
         let owed = std::mem::take(&mut self.owed);
         let silence = if drained {
             round.saturating_sub(seen)
@@ -1237,6 +1237,22 @@ mod tests {
             let frame = round * 480 + u64::from(round >= 5) * 100;
             let at = Playing { frame, time };
             assert_eq!(starvation.note(at, round >= 5, EMPTY, 240), None);
+        }
+    }
+
+    /// The device takes longer rounds and says so after the first one, which found too little.
+    #[test]
+    fn the_silence_of_the_first_long_round_is_counted_once() {
+        for ready in [1, 24, 47, 48, 49, 240, 479, 480] {
+            let mut taken = Taken::new(480);
+            taken.set_period(48);
+            taken.note(48, false, false);
+            let first = taken.note(ready, true, false);
+            taken.set_period(480);
+            let rest = taken.note(480, false, false);
+            assert_eq!(first.silence + rest.silence, 480 - ready, "{ready}");
+            // And never again.
+            assert_eq!(taken.note(480, false, false).silence, 0, "{ready}");
         }
     }
 

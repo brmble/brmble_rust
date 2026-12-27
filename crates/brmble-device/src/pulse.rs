@@ -6,11 +6,11 @@
 //!
 //! What it leaves out, because the rig does not need it:
 //!
-//! - It always uses [`PERIOD`], whatever is asked for.
+//! - It always asks for [`PERIOD`], whatever it is told to use.
 //! - It does not notice new devices by itself. The driver looks every few seconds anyway.
 //! - It gives no time stamps and no position, because PulseAudio only estimates them. So a thread that
-//!   is late by more than half a period can count as silence that was not there. That makes the delay
-//!   longer for a while, and never shorter.
+//!   is late by more than half of what the device takes at a time can count as silence that was not
+//!   there. That makes the delay longer for a while, and never shorter.
 //!
 //! All programs share a device, and it takes as little at a time as any of them wants. That can change
 //! at every moment, and what PulseAudio says about our stream is only what we asked for. So this asks
@@ -52,7 +52,8 @@ use crate::wake::Wake;
 const PERIOD: Duration = Duration::from_millis(10);
 /// PulseAudio tells about a round only when it was at least this long.
 const STEP: Duration = Duration::from_millis(1);
-/// The server is not asked more often than this how much the device takes at a time.
+/// The server is not asked more often than this how much the device takes at a time, unless the rounds
+/// became longer.
 const ASK: Duration = Duration::from_millis(100);
 /// A running device that does nothing for this long has stopped.
 const QUIET: Duration = Duration::from_secs(1);
@@ -325,6 +326,14 @@ impl Drop for Server {
 /// Something that the server was asked for. Its callback is never called after this is gone.
 struct Operation(*mut pa_operation);
 
+impl Operation {
+    /// The answer did not come yet. If the connection ends, this ends too.
+    fn is_open(&self) -> bool {
+        // SAFETY: it is ours.
+        unsafe { pa_operation_get_state(self.0) == PA_OPERATION_RUNNING }
+    }
+}
+
 impl Drop for Operation {
     fn drop(&mut self) {
         // SAFETY: it is ours, and this is its last use. Cancelling one that is done does nothing.
@@ -335,6 +344,34 @@ impl Drop for Operation {
     }
 }
 
+/// When the server is asked. Apart from the rest, because a test with a real server does not find the
+/// moments that matter.
+struct Asking {
+    /// When the last question was, and the round that it was about.
+    since: Time,
+    about: usize,
+}
+
+impl Asking {
+    /// The device `took` this much in a round. Should the server be asked, if it `told` this before? `open`
+    /// says that the last question has no answer yet.
+    fn wants(&mut self, took: usize, told: usize, open: bool, now: Time) -> bool {
+        // A new question would end the open one. If an answer takes longer than a round, none would come.
+        if took == told || open {
+            return false;
+        }
+        // For longer rounds too little is ready until the server tells them, so that does not wait. But
+        // a late thread sees two rounds as one. If the last question was about such a round, the server
+        // has just said that it was no longer one.
+        let longer = took > told.max(self.about);
+        if !longer && now < self.since + ASK {
+            return false;
+        }
+        (self.since, self.about) = (now, took);
+        true
+    }
+}
+
 /// How much a loudspeaker takes at a time, as the server says.
 struct Pace<'a> {
     server: &'a Server,
@@ -342,7 +379,7 @@ struct Pace<'a> {
     // Goes before the answer, which its callback writes.
     asked: Option<Operation>,
     answer: Box<Cell<Option<u64>>>,
-    since: Time,
+    asking: Asking,
     rate: u32,
     /// Frames in a round, and how long after a round its sound is heard.
     told: (u32, Duration),
@@ -356,17 +393,19 @@ impl<'a> Pace<'a> {
             device: &stream.behind,
             asked: None,
             answer: Box::default(),
-            since: Time::ZERO,
+            asking: Asking {
+                since: Time::ZERO,
+                about: 0,
+            },
             rate: info.rate,
             told: (info.longest, info.latency),
         }
     }
 
     /// Asks the server. It does not wait for the answer.
-    fn ask(&mut self, now: Time) -> Result<&Operation, Failure> {
-        // The one before has no use any more.
+    fn ask(&mut self) -> Result<&Operation, Failure> {
+        // The one before has its answer.
         self.asked = None;
-        self.since = now;
         let answer = (&raw const *self.answer).cast_mut().cast();
         // SAFETY: the name lives during the call. The answer lives longer than the callback, because
         // `asked` goes first and ends that.
@@ -379,8 +418,9 @@ impl<'a> Pace<'a> {
 
     /// The device took this much in a round. If that is not what the server said, it asks again.
     fn note(&mut self, took: usize, now: Time) -> Result<(), Failure> {
-        if took != self.told.0 as usize && now >= self.since + ASK {
-            self.ask(now)?;
+        let open = self.asked.as_ref().is_some_and(Operation::is_open);
+        if self.asking.wants(took, self.told.0 as usize, open, now) {
+            self.ask()?;
         }
         Ok(())
     }
@@ -764,7 +804,7 @@ impl<'a> Stream<'a> {
         let mut info = stream.describe(device, direction, found.rate, layout)?;
         if direction == Direction::Playback {
             let mut pace = Pace::new(&stream, &info);
-            server.await_end(pace.ask(server.clock.now())?)?;
+            server.await_end(pace.ask()?)?;
             if let Some((period, latency)) = pace.news() {
                 info.latency = latency;
                 (info.period, info.longest, info.default_period) = (period, period, period);
@@ -1147,6 +1187,90 @@ mod tests {
         assert_eq!(round(500, 48_000).1, Duration::from_micros(500));
         // Nonsense from a server.
         assert_eq!(frames(1), 48);
+    }
+
+    /// Rounds as an imagined server sees them: `rounds` says how long each is, in frames, and an answer
+    /// comes `delay` after the question. Returns for each round what was told when it began, and how often
+    /// the server was asked.
+    fn ask_about(rounds: &[usize], delay: Duration) -> (Vec<usize>, u32) {
+        let mut asking = Asking {
+            since: Time::ZERO,
+            about: 0,
+        };
+        let mut now = Duration::from_secs(1);
+        let (mut told, mut questions) = (480, 0);
+        let mut answer: Option<(Time, usize)> = None;
+        let mut seen = Vec::new();
+        for took in rounds {
+            if let Some((_, length)) = answer.take_if(|(time, _)| *time <= now) {
+                told = length;
+            }
+            seen.push(told);
+            now += Duration::from_micros(*took as u64 * 1_000_000 / 48_000);
+            if let Some((_, length)) = answer.take_if(|(time, _)| *time <= now) {
+                told = length;
+            }
+            if asking.wants(*took, told, answer.is_some(), now) {
+                questions += 1;
+                // A new question ends the one before.
+                answer = Some((now + delay, *took));
+            }
+        }
+        (seen, questions)
+    }
+
+    /// Too little is ready for longer rounds until the server told them, so each of them has a hole.
+    #[test]
+    fn longer_rounds_are_told_at_once() {
+        // The other program goes this many short rounds after the first one, so also right after the answer.
+        for short in [2, 5, 10, 50, 98, 200] {
+            let rounds = [&vec![48; short][..], &[480; 20]].concat();
+            for delay in [300, 1_000, 4_000, 9_000].map(Duration::from_micros) {
+                let (told, questions) = ask_about(&rounds, delay);
+                let late = told[short..].iter().take_while(|told| **told != 480);
+                // The first long round, and one more if the answer about the short ones came during it.
+                let most = if delay > Duration::from_millis(1) {
+                    2
+                } else {
+                    1
+                };
+                let late = late.count();
+                assert!(late <= most, "{short}, {delay:?}: {late} rounds");
+                assert!(questions <= 3, "{short}, {delay:?}: {questions}");
+                assert_eq!(told.last(), Some(&480), "{short}, {delay:?}");
+            }
+        }
+    }
+
+    /// Otherwise each round ends the question of the one before, and no answer ever comes.
+    #[test]
+    fn a_slow_answer_is_waited_for() {
+        for delay in [3, 15, 45, 150].map(Duration::from_millis) {
+            let rounds = [&[48; 300][..], &[480; 40]].concat();
+            let (told, questions) = ask_about(&rounds, delay);
+            assert_eq!(told[299], 48, "{delay:?}");
+            assert_eq!(told[339], 480, "{delay:?}");
+            assert_eq!(questions, 2, "{delay:?}");
+        }
+    }
+
+    /// A late thread sees two rounds as one, and that can happen often. The server says the same each time.
+    #[test]
+    fn rounds_that_only_seem_longer_are_no_reason_to_ask_each_time() {
+        let mut asking = Asking {
+            since: Time::ZERO,
+            about: 0,
+        };
+        let mut questions = 0;
+        for round in 0..1_000 {
+            let took = if round % 3 == 0 { 96 } else { 48 };
+            let now = Duration::from_millis(1_000 + round);
+            questions += u32::from(asking.wants(took, 48, false, now));
+        }
+        assert!((5..=11).contains(&questions), "{questions}");
+        // A round that is longer than those is news.
+        let now = Duration::from_millis(2_001);
+        assert!(asking.wants(480, 48, false, now));
     }
 
     #[test]

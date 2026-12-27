@@ -481,23 +481,29 @@ there (rule 5 in [document 03](../../docs/research/03-automated-audio-testing.md
 than a real one. `Pulse` is for that and nothing else. It is no Linux support: `system()` does not know it, `brmble` does
 not contain it, and only the example `brmble-pulse` of `brmble-cli` uses it.
 
-- **The period is always 10 ms**, which is what official Mumble takes from its microphone (*measured* in the rig: a buffer
+- **It always asks for 10 ms**, which is what official Mumble takes from its microphone (*measured* in the rig: a buffer
   of 10000 µs). All devices of the rig end in one, and PulseAudio runs that at the shortest period that anybody wants. With
-  less, Brmble would change the timing of Mumble in a call between the two.
+  less, Brmble would change the timing of Mumble in a call between the two. So 10 ms is the most that the device takes at
+  a time, and it takes less as long as another program wants that.
 - **The buffer** holds 12 ms and the device has another 10 (*measured* in the tests: what PulseAudio 16.1 answers). As with
   every backend, only one period of it is used at first.
 - **It asks how much the device really takes at a time.** What PulseAudio says about our stream is only what we asked
   for, also if the device takes 0.5 ms because another program wants that (*read* in the source of 16.1). And a virtual
   device that passes everything on, as in the rig, only knows its own streams. So this asks about the device behind it:
-  at the opening, and when a round has another length than the last answer. Short rounds are told together until there
-  is 1 ms, so the shortest that it says is 1 ms. The latency comes from the same answer. What happens then is
-  [above](#when-another-program-wants-shorter-rounds). A microphone keeps saying 10 ms: its sound comes in smaller
-  pieces, and nothing waits for more.
+  at the opening, and when a round has another length than the last answer. For a shorter one it asks once in 100 ms at
+  most. For a longer one it asks at once, because each of those has a hole until the answer is here. Short rounds are
+  told together until there is 1 ms, so the shortest that it says is 1 ms. The latency comes from the same answer. What
+  happens then is [above](#when-another-program-wants-shorter-rounds). A microphone keeps saying 10 ms: its sound comes
+  in smaller pieces, and nothing waits for more.
+- **Known: a change between 0.5 and 1 ms is not noticed.** Both give rounds of 1 ms here, so it does not ask again, and
+  `heard_at` keeps the latency of before. That is 0.5 ms wrong until the rounds get another length. In the rig every
+  recording checks what the device takes.
 - **Official Mumble makes the rounds short** if its output delay is 1 or less: it asks for no latency at all, and
   PulseAudio makes that 0.5 ms (*read* in Mumble 1.5.735 and PulseAudio 16.1).
 - **No position and no time stamps.** PulseAudio only estimates them. So a hole is found by what the device took and by the
-  clock, and an audio thread that is late by more than 5 ms can count as silence that was not there. That can only make
-  Brmble slower, for a while.
+  clock, and an audio thread that is late can count as silence that was not there. That takes more than half of the
+  present period: 5 ms with rounds of 10 ms, but only 0.5 ms with the shortest. It can only make Brmble slower, for a
+  while.
 - **Load a virtual device with `norewinds=1`.** Otherwise two things happen (*measured*). When sound starts after a
   silence, a recording of the device misses up to 10 ms of it. PulseAudio puts the sound in the place of silence that it
   made already, and the recorder has had that silence (*inferred*). And a device that was not in use does nothing for up to

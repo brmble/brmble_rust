@@ -17,8 +17,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use brmble_device::{
-    Backend, Connection, DeviceId, Direction, Event, Failure, Next, Pulse, Role, Selection, Stats,
-    StreamConfig, capture, playback,
+    Backend, Connection, DeviceId, Direction, Event, Failure, Next, PlaybackWriter, Pulse, Role,
+    Selection, Stats, Stream, StreamConfig, capture, playback,
 };
 
 const SOON: Duration = Duration::from_secs(20);
@@ -364,30 +364,21 @@ impl Drop for Hurry {
     }
 }
 
-/// As in the rig, where official Mumble wants less than we do: it plays on the same device, and both
-/// get there through a virtual one.
-#[test]
-fn how_much_the_device_takes_is_told_and_followed() {
-    let faults = once(|| {
-        let server = Server::start();
-        let ear = [
-            "load-module",
-            "module-remap-sink",
-            "sink_name=ear",
-            "master=out",
-        ];
-        server.pactl(&ear).unwrap();
-        let backend = server.backend();
-        let (events, received) = channel();
-        let on_event = move |event| events.send(event).unwrap();
-        let (driver, mut writer) = playback(backend.clone(), on("ear"), on_event);
-        let stream = driver.spawn().unwrap();
+/// Plays all the time. It ends with this, also if a test fails or tries again: otherwise the threads of
+/// that attempt would play on during the next one.
+struct Player {
+    done: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+    /// What is ready, in samples, and the time until the next sample is heard, in microseconds.
+    state: Arc<[AtomicU64; 2]>,
+}
 
+impl Player {
+    fn start(backend: Arc<dyn Backend>, mut writer: PlaybackWriter) -> Self {
         let done = Arc::new(AtomicBool::new(false));
-        // What is ready, in samples, and the time until the next sample is heard, in microseconds.
         let state = Arc::new([AtomicU64::new(0), AtomicU64::new(0)]);
         let (their_done, their_state) = (done.clone(), state.clone());
-        let player = thread::spawn(move || {
+        let thread = thread::spawn(move || {
             while !their_done.load(SeqCst) {
                 writer.wait(Duration::from_millis(100));
                 let now = backend.now();
@@ -399,29 +390,105 @@ fn how_much_the_device_takes_is_told_and_followed() {
                 }
             }
         });
-        let look = |what: &str| {
-            thread::sleep(Duration::from_secs(1));
-            let [level, heard] = [0, 1].map(|n: usize| state[n].load(SeqCst));
-            let stats = stream.stats();
-            println!("{what}: {level} samples ready, heard after {heard} us, {stats:?}");
-            (level, stats.late + stats.underruns)
-        };
-        let period = || loop {
-            match received.recv_timeout(SOON).unwrap() {
+        Self {
+            done,
+            thread: Some(thread),
+            state,
+        }
+    }
+
+    fn state(&self) -> [u64; 2] {
+        [0, 1].map(|n: usize| self.state[n].load(SeqCst))
+    }
+
+    /// Waits until this much is ready.
+    fn await_level(&self, level: u64) {
+        let start = Instant::now();
+        while self.state()[0] != level {
+            assert!(start.elapsed() < SOON, "{:?}, not {level}", self.state());
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.done.store(true, SeqCst);
+        let end = self.thread.take().map(thread::JoinHandle::join);
+        if !thread::panicking() {
+            end.unwrap().unwrap();
+        }
+    }
+}
+
+/// Somebody who plays through a virtual device, as in the rig.
+struct Ear {
+    // Ends first, and the server last.
+    player: Player,
+    stream: Stream,
+    events: Receiver<Event>,
+    server: Server,
+}
+
+impl Ear {
+    fn start() -> Self {
+        let server = Server::start();
+        let ear = [
+            "load-module",
+            "module-remap-sink",
+            "sink_name=ear",
+            "master=out",
+        ];
+        server.pactl(&ear).unwrap();
+        let backend = server.backend();
+        let (events, received) = channel();
+        // Nobody listens any more when the test ends.
+        let on_event = move |event| drop(events.send(event));
+        let (driver, writer) = playback(backend.clone(), on("ear"), on_event);
+        let stream = driver.spawn().unwrap();
+        Self {
+            player: Player::start(backend, writer),
+            stream,
+            events: received,
+            server,
+        }
+    }
+
+    /// The next period that is told.
+    fn period(&self) -> u32 {
+        loop {
+            match self.events.recv_timeout(SOON).unwrap() {
                 Event::Started(info) | Event::Period(info) => break info.period,
                 other => println!("{other:?}"),
             }
-        };
+        }
+    }
 
-        assert_eq!(period(), 480);
-        let mut before = look("alone");
+    /// What is ready after a second, and the holes until then.
+    fn look(&self, what: &str) -> (u64, u64) {
+        thread::sleep(Duration::from_secs(1));
+        let [level, heard] = self.player.state();
+        let stats = self.stream.stats();
+        println!("{what}: {level} samples ready, heard after {heard} us, {stats:?}");
+        (level, stats.late + stats.underruns)
+    }
+}
+
+/// As in the rig, where official Mumble wants less than we do: it plays on the same device, and both
+/// get there through a virtual one.
+#[test]
+fn how_much_the_device_takes_is_told_and_followed() {
+    let faults = once(|| {
+        let ear = Ear::start();
+        assert_eq!(ear.period(), 480);
+        let mut before = ear.look("alone");
         for _ in 0..2 {
-            let other = Hurry::start(&server);
-            assert_eq!(period(), 48);
-            let short = look("with a program in a hurry");
+            let other = Hurry::start(&ear.server);
+            assert_eq!(ear.period(), 48);
+            let short = ear.look("with a program in a hurry");
             drop(other);
-            assert_eq!(period(), 480);
-            let after = look("alone again");
+            assert_eq!(ear.period(), 480);
+            let after = ear.look("alone again");
             if (before.0, short.0, after.0) != (480, 240, 480) {
                 return Err(format!("{before:?} {short:?} {after:?}"));
             }
@@ -431,11 +498,41 @@ fn how_much_the_device_takes_is_told_and_followed() {
             }
             before = after;
         }
-        done.store(true, SeqCst);
-        player.join().unwrap();
         Ok(before.1)
     });
     println!("{faults} holes in two changes");
+}
+
+/// The server was asked a moment ago, because the rounds got short. Each long round has a hole until it is
+/// asked again.
+#[test]
+fn a_program_that_goes_right_after_the_answer_costs_one_hole_too() {
+    let silent = once(|| {
+        let ear = Ear::start();
+        ear.player.await_level(480);
+        thread::sleep(Duration::from_millis(500));
+        let mut most = 0;
+        for pause in [0, 10, 30, 60] {
+            let before = ear.stream.stats();
+            let other = Hurry::start(&ear.server);
+            // So the answer is here.
+            ear.player.await_level(240);
+            thread::sleep(Duration::from_millis(pause));
+            drop(other);
+            ear.player.await_level(480);
+            thread::sleep(Duration::from_millis(500));
+            let after = ear.stream.stats();
+            let holes = after.late + after.underruns - before.late - before.underruns;
+            let silent = after.starved + after.missed - before.starved - before.missed;
+            println!("gone after {pause} ms: {holes} holes, {silent} samples");
+            if holes > 1 || silent > 480 {
+                return Err(format!("{pause} ms: {holes} holes, {silent} samples"));
+            }
+            most = most.max(silent);
+        }
+        Ok(most)
+    });
+    println!("{silent} samples of silence at most");
 }
 
 fn next(events: &Receiver<Event>) -> Event {
