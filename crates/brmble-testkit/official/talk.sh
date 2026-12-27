@@ -19,6 +19,15 @@ record() { # source channels file
   parecord --device="$1" --file-format=wav --rate=48000 --channels="$2" --format=s16le --latency-msec=20 "$3" &
 }
 
+# Now and then parecord does not react to the first signal.
+finish() { # process...
+  local process
+  for process in "$@"; do
+    while kill "$process" 2> /dev/null; do sleep 0.5; done
+    wait "$process" || true
+  done
+}
+
 start_official mirror speaker.monitor speaker
 sleep 8 # until its voice goes over UDP
 
@@ -26,8 +35,7 @@ record speaker.monitor 1 there.wav
 recording=$!
 brmble talk --server server:64738 --name brmble --mode continuous --from speech.wav --to back.wav \
   < /dev/null | tee brmble.txt
-kill "$recording"
-wait "$recording" || true
+finish "$recording"
 begins=$(sed -n 's/^the input begins at \([0-9.]*\) s.*/\1/p' brmble.txt)
 
 # Afresh, so that both have the same mirror.
@@ -43,8 +51,7 @@ recordings="$recording $!"
 sleep 1
 paplay --device=voice --latency-msec=50 speech.wav
 sleep 1.5
-kill $recordings
-wait $recordings || true
+finish $recordings
 
 {
   echo "brmble to the official client"

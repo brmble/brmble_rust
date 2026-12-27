@@ -63,7 +63,7 @@ Everything below is a proposal, including the choice of crates and the exact set
 
 ## Structure
 
-Five crates to start: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-client`, `brmble-testkit`. Contents are in [02, section D.2](research/02-audio-stack.md). The UI becomes a separate crate later.
+Six crates: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-client`, `brmble-testkit`, and `brmble-cli`, a program without UI for tests. Contents are in [02, section D.2](research/02-audio-stack.md). `brmble_client::call` joins the network, the engine and the devices, so a UI needs only that crate. The UI becomes a separate crate later.
 
 ## Milestones
 
