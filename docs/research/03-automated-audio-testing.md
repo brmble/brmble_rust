@@ -565,6 +565,37 @@ The limit was meant to give about 1 false alarm per hour.
 | 2. Set the limit with the setting of Brmble too | Fewer false alarms perhaps, but the limit can only become looser, for Mumble as well. Then it finds fewer real swaps |
 | **3. Freeze it as it is, and compare Brmble with Opus alone (advice)** | We know exactly how Brmble sets Opus, so in a good network a recording must be the same as Opus alone. If it is, the mismatch is marked as one of Opus. If it is not, something is wrong in Brmble, however small. This is much sharper than any limit, and it changes no limit. It does not work with lost packets, nor when Brmble works on the voice from milestone 6 on. To build: about 60 lines and tests (estimate) |
 
+#### The ranges after the new calibration
+
+The rig keeps the blocks of the virtual devices at 0.5 ms now, so Mumble was recorded again: 30 recordings of each variant, 60 pieces. The ranges of recordings come from those, with the middle way of question B (*measured*, 2026-12-27).
+
+| Limit | Tuned: before, now | Default: before, now |
+|---|---|---|
+| Lowest gain (dB) | 1.3, **1.9** | 0.9, **1.6** |
+| Highest gain (dB) | 8.4, 8.5 | 8.4, 8.5 |
+| Weakest treble (dB) | -5.1, **-3.7** | -6.2, **-4.9** |
+| Noise in pauses (dBFS) | -65.2, -64.3 | -67.6, -67.1 |
+| Energy above 20.4 kHz (dB) | -76.1, -75.2 | -73.5, -77.6 |
+| Clock drift (ppm) | 26.6, 23.3 | 23.0, 22.6 |
+| Clipped peaks per minute | 2.0, 2.0 | 9.4, 6.0 |
+| Highest delay (ms) | 71.4, *72.4* | 131.4, *111.9* |
+
+"Before" is the file as it was, without the middle way. Five numbers became looser, by 0.1 dB to 0.9 dB: both highest gains, both noise floors, and tuned Mumble above 20.4 kHz. The rule that makes them did not change, except for one thing: a piece with a click does not set the band above 20.4 kHz any more, because a click is loud there too and has its own detector. With it, one click would have made that limit -71.6 for tuned Mumble.
+
+#### E. Two limits that wait for the owner
+
+**1. The highest delay.** The numbers in italics are not in the file. The delay of Mumble depends on how the steps of its two clients happen to lie, so a few recordings do not show the highest one. The next series gives 30 more starts of each combination, and then both numbers are put to the owner at once.
+
+**2. How far apart the talkers of one mix may be.** The self-test mixes recordings to imitate several talkers, and demands that all of them have the same delay to within 10.1 ms. That limit was the largest difference in the calibration, 0.06 ms, plus a margin of 10 ms. In the old rig every start gave the same delay. Now every recording has its own, so mixed recordings differ by up to 9.6 ms with tuned Mumble and 17.0 ms with default Mumble. The same rule would make the limit 27.0 ms.
+
+| Choice | Effect |
+|---|---|
+| 1. Leave it at 10.1 ms | Healthy mixes of default Mumble are called wrong when their recordings started in different steps |
+| 2. 27.0 ms, by the same rule | Looser. The fault that it has to find, packets that are buffered by count, adds 0, 30, 90 and 150 ms to the four talkers of the self-test. That is still found, but a smaller difference in a real client could be missed |
+| **3. Take the known delay of each recording off before the mix (advice)** | The limit stays at about 10 ms (*inferred*), and the mix is what one client would play for several talkers. To build: about 10 lines and a test (estimate) |
+
+The file keeps 10.1 ms until he has decided.
+
 #### How much speech for the proof
 
 The owner agreed to a rehearsal first, and to 512 pieces instead of 128 with the same demand. After that a count showed that the chosen speech is too little: 20 sentences of each of the 64 proof speakers make 4 to 6 pieces each. So the choice was put to the owner again. **He chose 512 pieces, with more sentences of the same speakers (2026-12-27).** This text and the program that draws them were committed before the draw.

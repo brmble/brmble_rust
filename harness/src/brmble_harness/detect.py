@@ -55,14 +55,14 @@ class Aligned:
     def small(self):
         """How the delay moves by less than what makes a new segment, and the steps in it: (per block, [(s, samples)]).
 
-        Around a new segment there are two candidates for the input, and the step has many ms and its own event. So
-        nothing small is looked for there, and what is wrong there stays wrong.
+        Around a new segment there are two candidates for the input, and the step has its own event. So nothing small
+        is looked for there, and the input stays as it is: what is wrong there must not be explained away.
         """
         lag, steps = delay.small_changes(self.near, self.deg)
         steps = [(k * delay.SLOWLY / SR, samples) for k, samples in steps]
         for at, _ in self.jumps:
             a, b = (int(np.clip((at + by) * SR / delay.SLOWLY, 0, len(lag) - 1)) for by in (-NEAR_JUMP, NEAR_JUMP))
-            lag[a : b + 1] = np.round(np.linspace(lag[a], lag[b], b + 1 - a))
+            lag[a : b + 1] = 0
             steps = [(t, samples) for t, samples in steps if abs(t - at) > NEAR_JUMP]
         return lag, steps
 
