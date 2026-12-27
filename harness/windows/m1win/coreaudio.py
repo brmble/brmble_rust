@@ -203,6 +203,15 @@ class IAudioClient3(IAudioClient2):
             (["out"], POINTER(POINTER(WAVEFORMATEX))),
             (["out"], POINTER(c_uint32)),
         ),
+        COMMETHOD(
+            [],
+            HRESULT,
+            "InitializeSharedAudioStream",
+            (["in"], c_uint32),
+            (["in"], c_uint32),
+            (["in"], POINTER(WAVEFORMATEX)),
+            (["in"], c_void_p),
+        ),
     ]
 
 

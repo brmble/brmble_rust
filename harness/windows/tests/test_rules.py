@@ -12,9 +12,11 @@ from cryptography.hazmat.primitives.serialization import pkcs12
 
 from m1win import coreaudio as ca
 from m1win import guard, measure, mumble, session
+from m1win.ending import LIMIT_CODE
 from m1win.guard import OwnerState, Refused, Route, route_problems
 from m1win.measure import Repeats, current_route_problems, main, schedule
-from m1win.session import Invalid, unexpected_windows
+from m1win.outcome import ClientFailed, Invalid
+from m1win.session import unexpected_windows
 
 MIX = {"mix_format": "48000 Hz, 2 ch, 32 bit ext", "volume": 1.0, "muted": False}
 CABLE_IN = ca.Endpoint("feed", ca.RENDER, "active", "in", "Cable", "ROOT", **MIX)
@@ -203,19 +205,23 @@ def test_voice_over_tcp_is_noticed_at_the_packet_rate_of_the_variant(monkeypatch
     clock[0], server.packets = 5.0, 5 * expected
     meter.check()
     clock[0], server.packets = 10.0, 8 * expected  # two of five seconds went over TCP
-    with pytest.raises(Invalid, match="UDP"):
+    with pytest.raises(ClientFailed, match="UDP"):  # that is its result, not a reason to repeat
         meter.check()
 
 
 def test_the_time_limit_is_absolute_and_notices_sleep(monkeypatch):
-    for jump, reason in ((3600.0, "slept"), (0.0, "limit")):
-        ended, now = threading.Event(), [1000.0]
+    def end(code: int) -> None:
+        codes.append(code)
+        ended.set()
+        threading.Event().wait()  # the real one never comes back either
+
+    monkeypatch.setattr(guard, "end_now", end)
+    for limit, jump in ((100000.0, 3600.0), (100000.0, -3600.0), (5.0, 5.0)):
+        ended, codes, now = threading.Event(), [], [10000.0]
         monkeypatch.setattr(guard.time, "time", lambda now=now: now[0])
-        monkeypatch.setattr(guard.os, "_exit", lambda _, ended=ended: ended.set())
-        printed = []
-        monkeypatch.setattr("builtins.print", lambda *a, printed=printed, **_: printed.append(a[0]))
-        guard.TimeLimit(100000.0 if jump else 5.0, lambda: None)
+        guard.TimeLimit(limit)
         time.sleep(0.2)
-        now[0] += jump or 5.0
+        assert not codes
+        now[0] += jump
         assert ended.wait(3)
-        assert reason in printed[0]
+        assert codes == [LIMIT_CODE]
