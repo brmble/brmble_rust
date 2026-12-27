@@ -322,11 +322,12 @@ impl Drop for FakeServer {
 /// TCP and UDP on the same free port.
 ///
 /// They take turns in choosing it. Windows gives out ports in order, so with one side choosing, a
-/// program that holds hundreds of ports of the other kind would block every attempt.
+/// program that holds hundreds of ports of the other kind would block every attempt. Windows itself also
+/// keeps rows of a hundred for only one of the two, and both sides can be in such a row at once.
 pub(crate) async fn bind_both() -> io::Result<(TcpListener, UdpSocket)> {
     const ANY: (Ipv4Addr, u16) = (Ipv4Addr::LOCALHOST, 0);
     let mut result = Err(io::ErrorKind::AddrInUse.into());
-    for attempt in 0..100 {
+    for attempt in 0..1000 {
         result = if attempt % 2 == 0 {
             let tcp = TcpListener::bind(ANY).await?;
             let udp = UdpSocket::bind(tcp.local_addr()?).await;
@@ -846,5 +847,28 @@ impl ClientCertVerifier for AnyClient {
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.0.supported_schemes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net;
+
+    use super::*;
+
+    /// The next ports that the system gives to one protocol are all taken for the other.
+    #[tokio::test]
+    async fn a_row_of_refused_ports_is_not_the_end() {
+        let at = |port| (Ipv4Addr::LOCALHOST, port);
+        let row = |from: net::SocketAddr| (1..=120).filter_map(move |n| from.port().checked_add(n));
+        let tcp = net::TcpListener::bind(at(0)).unwrap();
+        let udp = net::UdpSocket::bind(at(0)).unwrap();
+        let no_udp = row(tcp.local_addr().unwrap()).map(|port| net::UdpSocket::bind(at(port)));
+        let no_udp: Vec<_> = no_udp.collect();
+        let no_tcp = row(udp.local_addr().unwrap()).map(|port| net::TcpListener::bind(at(port)));
+        let no_tcp: Vec<_> = no_tcp.collect();
+        let (tcp, udp) = bind_both().await.unwrap();
+        assert_eq!(tcp.local_addr().unwrap(), udp.local_addr().unwrap());
+        drop((no_udp, no_tcp));
     }
 }
