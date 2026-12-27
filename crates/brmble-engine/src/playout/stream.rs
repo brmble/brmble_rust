@@ -70,14 +70,6 @@ enum State {
     Ending(Stop),
 }
 
-/// A last packet: its place, when it came, and the clock when it was taken.
-#[derive(Clone, Copy)]
-struct Ended {
-    span: Span,
-    arrival: Time,
-    clock: i64,
-}
-
 pub(super) struct Stream {
     pub talker: Option<u32>,
     /// The talker left, so this place becomes free once the audio has faded.
@@ -100,8 +92,6 @@ pub(super) struct Stream {
 
     /// Sequence number at position 0, if there was a packet yet.
     base: Option<u64>,
-    /// The base of what lies before a position, from before [`silence_before`](Self::silence_before) moved it.
-    old_base: Option<(i64, u64)>,
     /// A number that did not fit, with the clock at that moment. A second one that fits to it wins.
     stray: Option<(u64, i64)>,
     /// Position of the next sample to decode.
@@ -112,8 +102,6 @@ pub(super) struct Stream {
     passed: i64,
     /// Where speech ends, from the packets that say so.
     ends: Ends,
-    /// The last packet of a piece of speech, until the next piece begins.
-    ended: Option<Ended>,
     /// The encoder of the talker starts afresh with the next speech.
     fresh: bool,
 
@@ -170,13 +158,11 @@ impl Stream {
             arrivals: Arrivals::new(),
             fifo: Fifo::new(longest_wait + 2 * MAX_PACKET_SAMPLES),
             base: None,
-            old_base: None,
             stray: None,
             decode_at: 0,
             offset: 0,
             passed: i64::MIN,
             ends: Ends::new(),
-            ended: None,
             fresh: true,
             concealed: 0,
             deep_running: false,
@@ -201,7 +187,6 @@ impl Stream {
         self.loudness = 0.0;
         self.state = State::Idle;
         self.base = None;
-        self.old_base = None;
         self.stray = None;
         self.store.clear();
         self.arrivals.restart();
@@ -209,7 +194,6 @@ impl Stream {
         self.fifo.restart();
         self.passed = i64::MIN;
         self.ends.clear();
-        self.ended = None;
         self.fresh = true;
         self.loss = 0.0;
         self.fec = 0;
@@ -234,10 +218,10 @@ impl Stream {
     pub fn playhead(&self) -> Option<Playhead> {
         // After a jump the numbers of what still fades out are gone.
         let silent = matches!(self.state, State::Idle | State::Ending(Stop::Jump));
-        self.base.filter(|_| !silent)?;
+        let base = self.base.filter(|_| !silent)?;
         let position = self.needed() - HALF as i64;
         Some(Playhead {
-            sequence: self.sequence(position),
+            sequence: base.wrapping_add_signed(position.div_euclid(FRAME)),
             samples: position.rem_euclid(FRAME) as usize,
         })
     }
@@ -245,8 +229,6 @@ impl Stream {
     /// Takes a packet whose Opus data has been checked. `length` is 0 for a packet without sound.
     pub fn insert(&mut self, packet: &Received, length: i64, clock: i64) -> Arrived {
         let place = self.base.and_then(|base| self.place(base, packet, clock));
-        let silence = place.map_or(0, |start| self.silence_before(start, packet.arrival, clock));
-        let place = place.map(|start| start + silence);
         let fits = |start: &i64| {
             let span = Span {
                 start: *start,
@@ -260,15 +242,7 @@ impl Stream {
             !begins || clock + self.offset - start <= UNCOUNTED
         };
         let start = match place.filter(fits).filter(counts) {
-            Some(start) => {
-                if silence > 0
-                    && let Some(base) = &mut self.base
-                {
-                    self.old_base = Some((start, *base));
-                    *base = base.wrapping_sub((silence / FRAME) as u64);
-                }
-                start
-            }
+            Some(start) => start,
             None => {
                 let busy = self.state != State::Idle && clock - self.heard < SECOND / 10;
                 if busy && !self.confirms_stray(packet.sequence, clock) {
@@ -283,13 +257,6 @@ impl Stream {
         let span = Span { start, length };
         if packet.last && span.end() > self.passed {
             self.ends.add(span.end());
-        }
-        if self.ended.is_none_or(|ended| start > ended.span.start) {
-            self.ended = packet.last.then_some(Ended {
-                span,
-                arrival: packet.arrival,
-                clock,
-            });
         }
         if length == 0 {
             return Arrived::Stored;
@@ -327,30 +294,6 @@ impl Stream {
         (-BEHIND..AHEAD).contains(&early).then_some(start)
     }
 
-    /// The number of the audio at `position`.
-    fn sequence(&self, position: i64) -> u64 {
-        let old = self.old_base.filter(|(end, _)| position < *end);
-        let base = old.map(|(_, base)| base).or(self.base).unwrap_or(0);
-        base.wrapping_add_signed(position.div_euclid(FRAME))
-    }
-
-    /// How long the talker was silent before the packet at `start` without giving that time a number, if
-    /// nobody asked for sound meanwhile. In whole frames, rather too long than too short.
-    ///
-    /// Otherwise that silence was played, and the clock says how long it was.
-    fn silence_before(&self, start: i64, arrival: Time, clock: i64) -> i64 {
-        let Some(ended) = self.ended.filter(|ended| start >= ended.span.end()) else {
-            return 0;
-        };
-        let time = samples(arrival.saturating_sub(ended.arrival));
-        let uncounted = time - (start - ended.span.start);
-        let unplayed = time - (clock - ended.clock);
-        if uncounted.min(unplayed) <= UNCOUNTED {
-            return 0;
-        }
-        (uncounted + FRAME - 1) / FRAME * FRAME
-    }
-
     fn confirms_stray(&self, sequence: u64, clock: i64) -> bool {
         let Some((stray, at)) = self.stray else {
             return false;
@@ -367,13 +310,11 @@ impl Stream {
         // Positions stay near the clock, so they never overflow, and packets start at whole frames.
         let due = (clock + self.offset).div_euclid(FRAME);
         self.base = Some(sequence.wrapping_sub(due as u64));
-        self.old_base = None;
         self.offset = due * FRAME - clock;
         self.store.clear();
         self.arrivals.restart();
         self.passed = i64::MIN;
         self.ends.clear();
-        self.ended = None;
         self.fresh = true;
         self.decode_at = i64::MIN / 2;
         self.stop(Stop::Jump);
@@ -797,11 +738,11 @@ impl Stream {
 
     fn report(&self, round: &mut Round, source: Source, position: i64, count: usize, extra: bool) {
         round.counters.add(source, count);
-        let sequence = self.sequence(position);
+        let base = self.base.unwrap_or(0);
         self.tell(round, |talker| Event::Frame {
             talker,
             source,
-            sequence,
+            sequence: base.wrapping_add_signed(position.div_euclid(FRAME)),
             skip: position.rem_euclid(FRAME) as usize,
             samples: count,
             extra,
