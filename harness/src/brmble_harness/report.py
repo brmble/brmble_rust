@@ -231,11 +231,12 @@ def compare_md(r):
         head = ("Combination", "Measure", "Runs", "Limit", "Worst", "Expected")
         parts.append(_table(head, rows) if rows else "Nothing.")
     rows = [
-        (v, x["recorded"], m["refused"], _from_to({k: 100 * m["cpu"][k] for k in ("mean", "min", "max")}, 0),
+        (v, " or ".join(map(str, m["at_once"])), m["recorded"], m["refused"],
+         _from_to({k: 100 * m["cpu"][k] for k in ("mean", "min", "max")}, 0),
          f"{100 * m['cpu_1s']:.0f}", _from_to(m["stall_ms"]))
-        for v, x in r["variants"].items() if (m := x["load"])
+        for series in ("load_beside", "load_alone") for v, x in r["variants"].items() if (m := x[series])
     ]  # fmt: skip
-    head = ("Combination", "Runs", "Refused", "CPU % per run", "Busiest second %", "Longest stall per run ms")
+    head = "Combination|At once|Runs|Refused|CPU % per run|Busiest second %|Longest stall per run ms".split("|")
     lim = r["run_validity"]
     parts += [
         "## How busy the computer was",

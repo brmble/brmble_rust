@@ -264,10 +264,24 @@ def test_the_load_is_told_and_every_refused_recording_counts(tmp_path):
     rows = [row(v, t) for v in FOUR for t in TEXTS]
     rows[-1] |= {"refused": 2, "load": {"cpu": 0.45, "cpu_1s": 0.9, "stall_ms": 12.0}}
     r = compare.summary(rows, FOUR, "rig-tuned")
-    assert [x["load"]["refused"] for x in r["variants"].values()] == [0, 0, 0, 2]
-    assert r["variants"][FOUR[3]]["load"]["cpu"]["max"] == 0.45
+    assert [x["load_beside"]["refused"] for x in r["variants"].values()] == [0, 0, 0, 2]
+    assert r["variants"][FOUR[3]]["load_beside"]["cpu"]["max"] == 0.45
+    assert r["variants"][FOUR[3]]["load_alone"] is None
     text = report.compare_md(r | {"sessions": {}})
-    assert "| 2 | 24 (20 to 45) | 90 | 4.5 (3.0 to 12.0) |" in text and "50% CPU" in text
+    assert "| 6 | 6 | 2 | 24 (20 to 45) | 90 | 4.5 (3.0 to 12.0) |" in text and "50% CPU" in text
+
+
+def test_the_load_of_one_at_a_time_is_told_apart():
+    calm = {"cpu": 0.1, "cpu_1s": 0.15, "stall_ms": 1.0}
+    rows = [row(v, t) for v in FOUR for t in TEXTS]
+    rows += [row(v, t, parallel=1) | {"load": calm} for v in FOUR for t in TEXTS]
+    r = compare.summary(rows, FOUR, None)
+    for x in r["variants"].values():
+        assert x["load_beside"]["cpu"]["mean"] == pytest.approx(0.2) and x["load_beside"]["cpu_1s"] == 0.4
+        assert x["load_alone"]["cpu"]["mean"] == pytest.approx(0.1) and x["load_alone"]["cpu_1s"] == 0.15
+        assert x["load_alone"]["recorded"] == x["load_beside"]["recorded"] == len(TEXTS)
+    text = report.compare_md(r | {"sessions": {}})
+    assert text.count("| 6 | 6 | 0 | 20 (20 to 20) | 40 |") == text.count("| 1 | 6 | 0 | 10 (10 to 10) | 15 |") == 4
 
 
 def test_one_comparison_has_one_build_and_all_combinations():

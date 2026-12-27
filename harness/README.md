@@ -200,8 +200,8 @@ Limits of what is covered:
 `harness compare` records the same speech with Mumble to Mumble, Mumble to Brmble, Brmble to Mumble and Brmble to Brmble (document 03, section 3.4). Server, PulseAudio, devices, network and detectors are the same for all four. Every run starts everything anew. The texts and the combinations within a text come in random order.
 
 ```sh
-# Quality: 3 recordings of every calibration speaker in each combination, six side by side.
-uv run harness compare --commit HEAD --texts 3 --parallel 6 --out out/compare-40k/quality
+# Quality: 3 recordings of every calibration speaker in each combination, four side by side.
+uv run harness compare --commit HEAD --texts 3 --parallel 4 --out out/compare-40k/quality
 # Delay: nothing may run beside it.
 uv run harness compare --commit HEAD --texts 1 --out out/compare-40k/delay
 # One report about both.
@@ -213,7 +213,8 @@ uv run harness compare --recordings out/compare-40k
 - **The settings follow from the name.** `brmble-40k-10ms` sends continuously at 40 kb/s in packets of 10 ms, like `tuned`. For 72 kb/s, use `--mumble tuned-72k --brmble brmble-72k-10ms`. There are no limits for that, so it is only reported. What Brmble says it sent is compared with its name.
 - **Brmble plays and records through PulseAudio** with 10 ms at a time, as Mumble does, with the backend of `brmble-device` that exists only for this.
 - **A client that fails is a result.** Its recording keeps its scores and events, and the report names it per combination and is no `pass`. Only trouble of the rig or the machine makes a recording invalid.
-- **All numbers of a table come from the same texts.** A text that misses one of the combinations is named and left out. The delay of recordings that were made alone has its own table.
+- **All numbers of a table come from the same texts.** A text that misses one of the combinations is named and left out. The delay of recordings that were made alone has its own table. So has their load, because a computer that makes one recording at a time is calmer.
+- **How many side by side** depends on the computer. A session with more than 10% refused recordings is no use. With 16 threads, six at once came to 47 to 55% CPU, around the limit of 50%. Four came to 30 to 34%, and none was refused.
 - **Only the calibration speakers.** The others stay unused until the owner decides about the rehearsal.
 - **`out/brmble/<commit>/build.json`** says which program that folder has. If the program or the commit is another one, nothing is recorded.
 - **The level is reported as it is.** Until milestone 6 Brmble leaves it alone, while Mumble always makes speech louder. So the level alarm is expected for a Brmble that talks, and the report says so. No limit was changed for it. The scores do not depend on it: every clip is brought to one level first.
@@ -223,6 +224,15 @@ uv run harness compare --recordings out/compare-40k
 ## The rig
 
 One container with the Mumble server, two clients and PulseAudio with virtual devices. The clients are official Mumble, unless `compare` puts Brmble in the place of one or both. It uses no real sound device and has no network, only loopback: a client cannot contact anything outside and can reach no other server than its own. Containers are named `m0rig-*` and remove themselves.
+
+**The virtual devices are loaded with `norewinds=1`.** When a stream has sound again after it ran empty, PulseAudio puts that sound in the place of silence that it made already. A real device plays it, but whoever records this one got the silence before, and misses the first milliseconds. Measured in the rig with numbered samples, five recordings each:
+
+| | Missing at the start of a stream | Missing where it goes on after running empty |
+|---|---|---|
+| with `norewinds=1` | nothing | nothing (seen once) |
+| without | 33 to 240 samples, up to 5 ms | 130 to 199 samples, 3 to 4 ms (seen three times) |
+
+In the tests of the backend for Brmble it was 403 to 464 samples, 8 to 10 ms. For one text from Mumble to Mumble, twice with and twice without, the detector found nothing missing at any of the 12 starts of speech, and the scores differed by about 0.01. Mumble probably never lets its stream run empty (*inferred*). So this is no advantage for Brmble: without it, a fault of the recording would count against it.
 
 Runs are invalid when the machine or the rig is at fault: more than 50% processor load on the host, a wake-up more than 20 ms late, a wrong version, an incomplete recording, or a server, display, PulseAudio or proxy that stopped. A bad result is never a reason to drop a run. A client that crashes or never connects is a bad result: the run is valid, the recording is silent, and `client-error.txt` says why. Only when the machine was above 50% during the start can nobody tell, and then the run is invalid. Runs wait until the machine is below 40%.
 

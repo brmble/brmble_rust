@@ -76,6 +76,21 @@ def network(run):
     return "; ".join(([f"netem {run['netem']}"] if run["netem"] else []) + env)
 
 
+def _load(rows):
+    """How busy the computer was. A series of one at a time is much calmer than one with recordings beside each
+    other, so the two are never put together."""
+    if not rows:
+        return None
+    return {
+        "recorded": len(rows),
+        "at_once": sorted({r["parallel"] for r in rows}),
+        "refused": sum(r["refused"] for r in rows),
+        "cpu": baseline._summary([r["load"]["cpu"] for r in rows]),
+        "cpu_1s": max(r["load"]["cpu_1s"] for r in rows),
+        "stall_ms": baseline._summary([r["load"]["stall_ms"] for r in rows]),
+    }
+
+
 def refused(folder):
     """How often this recording was made again because of the machine. The limits are the same for everybody."""
     return sum(bool(json.loads(p.read_text())["invalid"]) for p in folder.parent.glob("try*/run.json"))
@@ -151,12 +166,8 @@ def summary(every, variants, kind):
             "client_failed": [{"run": r["run"], "why": r["client_error"]} for r in all_mine if r["client_error"]],
             "alarms": _alarms(mine, v) if kind else None,
             "difference": _difference(judged, first, v) if v != first else {},
-            "load": {
-                "refused": sum(r["refused"] for r in all_mine),
-                "cpu": baseline._summary([r["load"]["cpu"] for r in all_mine]),
-                "cpu_1s": max(r["load"]["cpu_1s"] for r in all_mine),
-                "stall_ms": baseline._summary([r["load"]["stall_ms"] for r in all_mine]),
-            },
+            "load_alone": _load([r for r in all_mine if r["parallel"] == 1]),
+            "load_beside": _load([r for r in all_mine if r["parallel"] > 1]),
             "delay_alone": _delay(alone, first, v),
             "delay_beside": _delay(beside, first, v),
             "level_change_db": baseline._summary([x for r in mine if (x := r["level_change_db"]) is not None]),
