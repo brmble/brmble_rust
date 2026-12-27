@@ -194,12 +194,13 @@ impl Permission {
     }
 
     /// As [`Permission::release`], but nobody is heard to the end, also not who still was after an
-    /// earlier release.
+    /// earlier release. And no later press reaches back past this, whether the key was down or not.
     pub(super) fn cut(&mut self, at: Nanos) -> Nanos {
         let from = self.release(at, 0, false);
         for press in self.presses.iter_mut().flatten() {
             press.latest = None;
         }
+        self.closed = self.closed.max(from);
         from
     }
 
@@ -550,6 +551,35 @@ mod tests {
             permission.press(140, 20);
             assert_eq!(allowed(&permission, &[119, 120, 140]), [true, true, true]);
             assert_eq!(permission.presses[PRESSES - 1].unwrap().from, 120);
+        }
+    }
+
+    #[test]
+    fn a_press_does_not_reach_back_past_a_cut() {
+        // The key was never down, still is, or went up a moment ago and the last word ended at 110.
+        let cases = [
+            (false, false, [false, false, false]),
+            (true, false, [true, true, true]),
+            (true, true, [true, false, false]),
+        ];
+        for (pressed, released, before) in cases {
+            let mut permission = Permission::new(PushToTalk);
+            if pressed {
+                permission.press(0, 0);
+            }
+            permission.receive(100);
+            if released {
+                permission.release(100, 50, true);
+            }
+            permission.receive(120);
+            permission.hear(110, true);
+            permission.hear(120, false);
+            assert_eq!(permission.cut(120), 120);
+            assert_eq!(allowed(&permission, &[109, 110, 119]), before);
+            // Its lead begins at 100.
+            permission.press(130, 30);
+            assert_eq!(allowed(&permission, &[109, 110, 119]), before);
+            assert_eq!(allowed(&permission, &[120, 130]), [true, true]);
         }
     }
 
