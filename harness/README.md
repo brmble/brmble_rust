@@ -310,15 +310,19 @@ Written before it was recorded. Every client now finds virtual devices with bloc
 
 Starting the clients on an even grid was tried and dropped. PulseAudio started both devices at the chosen distance to within 0.1 ms. Whether the delay follows that distance is not decided: of eight recordings on a busy computer only one was valid. Distance 0 gave 66.5, 66.9 and 67.0 ms and once 127.9, and distance 5 gave 62.0 and 76.2.
 
-**Expected of the next series,** with a Brmble that asks PulseAudio for shorter rounds and knows how long they are. Written before it was recorded. The delays are those in the recordings.
+**Expected of the next series,** with commit `9336e64d9ca7` of Brmble. It asks PulseAudio for shorter rounds and knows how long they are. Written before it was recorded. The delays are those in the recordings.
 
 | Combination | Expected | Why |
 |---|---|---|
-| Brmble to Brmble | 19 to 20 ms, and nearly the same at every start | It was 13.1 ms in the old rig, which hid 9.5 ms. The shorter rounds save about 4 (*inferred*) |
+| Brmble to Brmble | 19 to 20 ms, and nearly the same at every start. It is not as expected outside 18 to 21 ms, or if two starts are more than 2 ms apart | It was 13.1 ms in the old rig, which hid 9.5 ms. The shorter rounds save about 4 (*inferred*) |
 | Mumble to Brmble | About 32 ms, and nearly the same at every start | 27.1 ms, and the same two changes. The steps that decide lie in a listening Mumble (*inferred*) |
 | Brmble to Mumble | Any delay from 43 to 53 ms, mean about 48 | 53.0 ms was the highest case of a listening Mumble |
 | Mumble to Mumble | Any delay from 57 to 67 ms, mean about 62.5 | As in the new calibration |
-| Mismatches of Brmble to Brmble | Not known. If they stay, the changes of speed that Brmble reports say whether they come from those | |
+| "Until it is heard", which Brmble reports itself | About 5 ms instead of 10.85 | One round of 10 ms less, and one of 1 ms more (*inferred*). Short starts without a recording had 4.5 ms, and 5.4 and 7.7 on a busy computer (*measured*) |
+| Mismatches of Brmble to Brmble, 24 before | At most half as many, and those in the seconds in which Brmble changes its speed. They do not come from that if they are elsewhere, or if there are as many as before | A guess: Brmble corrected for rounds that it did not know, and now it knows them. It still changes its speed often |
+| Dropouts that Brmble reports | None. In four short starts without a recording there were none at 48% processor load, some at 71 and 75%, and 41 in the first one, of which the load was not noted (*measured*) | A recording above 50% is invalid anyway |
+
+The order: five times the same text from Brmble to Brmble, alone. If a delay or a dropout is not as expected, or if the mismatches fall together with the changes of speed, it stops there. Then six times the same text with three side by side, which may move the median by at most 1 ms. Then five texts in every combination alone, and then the 30 texts with three side by side.
 
 A Brmble as the listener on a sound device that works in steps of 10 ms, such as many real ones, is **not measured** here. Then it may have such cases as well.
 
