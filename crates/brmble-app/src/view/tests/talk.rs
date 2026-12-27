@@ -7,6 +7,7 @@
 use std::cell::Cell;
 use std::thread;
 
+use brmble_client::call::KeyConfig;
 use gpui::WindowVisibility;
 
 use super::*;
@@ -27,6 +28,8 @@ struct Program<'a> {
     /// The worker wakes the window from another thread, and the test platform refuses that. So this
     /// bell never rings, and [`Program::step`] does what it would do.
     _bell: Back,
+    /// Until when the time went on for the window.
+    looked: Instant,
     cx: &'a mut VisualTestContext,
 }
 
@@ -46,6 +49,7 @@ impl<'a> Program<'a> {
             view,
             speaker,
             _bell: bell,
+            looked: Instant::now(),
             cx,
         };
         program.wait_for_silence("the call");
@@ -55,7 +59,10 @@ impl<'a> Program<'a> {
     /// Lets the time go on for the window too.
     fn step(&mut self) {
         thread::sleep(STEP);
-        self.cx.executor().advance_clock(STEP);
+        // As much as really went by: a busy computer sleeps longer.
+        let now = Instant::now();
+        self.cx.executor().advance_clock(now - self.looked);
+        self.looked = now;
         let view = self.view.clone();
         self.cx
             .update(|window, cx| view.update(cx, |view, cx| view.look(window, cx)));
@@ -137,16 +144,20 @@ impl<'a> Program<'a> {
     /// The others heard an end, and nothing after it.
     fn assert_over(&mut self, case: &str) {
         self.wait_for_silence(case);
-        self.wait(case, |_, speaker| speaker.sent().last() == Some(&true));
-        let before = self.speaker.sent().len();
-        for _ in 0..30 {
+        let silent = Instant::now();
+        // Who still speaks is heard for this much longer, and that needs a moment to arrive.
+        let longest = KeyConfig::default().tail + Duration::from_millis(200);
+        while silent.elapsed() < longest * 2 {
             self.step();
         }
-        assert_eq!(
-            self.speaker.sent().len(),
-            before,
-            "{case}: still on the air"
+        // An end alone proves nothing: there is also one if a busy computer keeps the sound of the
+        // microphone for a moment.
+        let late = self.speaker.sent_since(silent);
+        assert!(
+            late.iter().all(|(time, _)| *time < longest),
+            "{case}: {late:?}"
         );
+        assert_eq!(self.speaker.sent().last(), Some(&true), "{case}");
         assert!(!self.is_held(), "{case}");
     }
 }
@@ -314,6 +325,41 @@ fn a_hold_does_not_survive_the_question_about_a_certificate(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn a_window_that_stands_still_ends_the_talking(cx: &mut TestAppContext) {
+    let mut program = Program::new(cx);
+    for input in [Input::Space, Input::MouseButton] {
+        program.hold(input);
+        // Nothing ends it while the window works.
+        let start = Instant::now();
+        while start.elapsed() < HOLD * 2 {
+            program.step();
+        }
+        assert!(program.is_held());
+
+        // From here on the window does nothing.
+        let start = Instant::now();
+        thread::sleep(HOLD * 4);
+        let sent = program.speaker.sent_since(start);
+        let (took, last) = *sent.last().unwrap();
+        assert!(last, "the others hear an end");
+        assert!(took > HOLD / 2, "that is only a slow picture: {took:?}");
+        assert!(took < HOLD * 2, "still on the air: {took:?}");
+
+        // It works again, and the hand never let go. That is not enough.
+        program.assert_over("the window works again");
+        program.cx.simulate_event(key_down("space", true));
+        program.assert_over("the key repeats");
+        DOWN.set(None);
+        program.cx.simulate_event(key_up("space"));
+        let place = program.middle("voice-talk");
+        program.cx.simulate_event(mouse_up(place));
+    }
+    program.hold(Input::Space);
+    program.cx.simulate_event(key_up("space"));
+    program.assert_over("a hold like any other");
+}
+
+#[gpui::test]
 fn a_window_that_closes_ends_the_talking(cx: &mut TestAppContext) {
     let mut program = Program::new(cx);
     program.hold(Input::MouseButton);
@@ -323,9 +369,9 @@ fn a_window_that_closes_ends_the_talking(cx: &mut TestAppContext) {
     let me = speaker.session();
     let page = view.downgrade();
     drop(view);
+    let closed = Instant::now();
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
     assert!(page.upgrade().is_none(), "nothing keeps the page");
-    let sent = speaker.finish(me);
-    assert_eq!(sent.last(), Some(&true), "the others hear an end");
+    speaker.finish(me, closed);
 }

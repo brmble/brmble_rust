@@ -476,7 +476,7 @@ fn the_real_server_gets_another_certificate() {
     let first = Container::start();
     let app = App::with_data(&folder, "1280x800");
     app.connect(first.address, "Rook", &first.password);
-    app.wait_for("voice-state", "Nobody hears you");
+    app.wait_for("voice-state", "Speak to send");
     app.ask(&["wait-idle"]);
     app.picture(&pictures.join("real-online.png"));
     app.ask(&["click", "voice-leave"]);
@@ -493,7 +493,7 @@ fn the_real_server_gets_another_certificate() {
     app.connect(second.address, "Rook", &second.password);
     app.wait_for("certificate-title", "This may be another server");
     app.ask(&["click", "certificate-trust"]);
-    app.wait_for("voice-state", "Nobody hears you");
+    app.wait_for("voice-state", "Speak to send");
     assert!(second.log().contains("Rook"), "{}", second.log());
     app.close();
 }

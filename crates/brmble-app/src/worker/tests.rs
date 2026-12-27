@@ -183,7 +183,9 @@ impl Program {
         self.front.send(intent, Instant::now());
     }
 
+    /// Looks, as the window does all the time.
     fn model(&mut self) -> Arc<Model> {
+        self.front.still_held();
         self.front.is_known(Instant::now());
         self.front.model()
     }
@@ -342,7 +344,9 @@ fn a_wrong_password_is_not_kept() {
     assert_eq!((model.recent.len(), model.voice.clone()), (0, None));
 
     program.connect(&address, "");
-    program.wait_for(Stage::Connecting(address.clone()));
+    // The next refusal can come before anybody sees that it connects. After this it is not the old one.
+    program.send(Intent::Mute(false));
+    program.settle();
     program.wait("refusal", failed);
     assert_eq!(logins(&server)[1].1, "", "the wrong one was not saved");
     program.connect(&address, PASSWORD);

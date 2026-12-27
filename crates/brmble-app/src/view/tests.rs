@@ -15,7 +15,7 @@ use serde_json::Value;
 use super::scroll::SHORT;
 use super::*;
 use crate::demo::Scene;
-use crate::link::{Back, PATIENCE, Password, link};
+use crate::link::{Back, HOLD, PATIENCE, Password, link};
 use crate::model::{Login, Refusal, Voice};
 use crate::notice::{Notice, Trouble};
 use crate::sound::{MOST, from_percent};

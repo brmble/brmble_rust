@@ -397,7 +397,8 @@ impl View {
         }
     }
 
-    /// Something can take the message away that a button went up, so this looks for itself.
+    /// Something can take the message away that a button went up, so this looks for itself. It also tells
+    /// the worker that the window still works. If that came too late, the hold is over here as well.
     fn check_hold(&mut self, cx: &mut Context<Self>) {
         let Some(hold) = &mut self.held else {
             return;
@@ -410,7 +411,7 @@ impl View {
             let now = cx.background_executor().now();
             now.saturating_duration_since(hold.since) >= LONGEST_UNSEEN
         };
-        if over {
+        if over || !self.front.still_held() {
             self.release(cx);
         }
     }

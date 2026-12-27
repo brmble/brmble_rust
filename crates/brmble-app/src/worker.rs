@@ -6,7 +6,7 @@
 //! **What the window says about sound comes from the engine**, asked again in every round. An intent
 //! changes only what we want, and never the model.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io;
 use std::mem;
 use std::net::IpAddr;
@@ -106,6 +106,8 @@ struct State {
     /// What the user wants. The next call starts with it.
     muted: bool,
     deafened: bool,
+    /// The talk button is down, as far as the call knows.
+    pressed: bool,
     /// Calls that end. That waits for their threads.
     leaving: Vec<JoinHandle<()>>,
     sound: Sound,
@@ -149,9 +151,9 @@ struct Line {
     channels: BTreeMap<u32, Channel>,
     /// How loud we want somebody, by session. Only for this connection and until that person leaves.
     levels: BTreeMap<u32, Level>,
-    /// Those that the engine does not have yet, and when it was asked for them.
-    untold: BTreeSet<u32>,
-    told: Option<Instant>,
+    /// Who had another level in the engine at the last comparison, with the one that we want.
+    different: Vec<(u32, Level)>,
+    compared: Option<Instant>,
 }
 
 impl Line {
@@ -166,38 +168,44 @@ impl Line {
             users: BTreeMap::new(),
             channels: BTreeMap::new(),
             levels: BTreeMap::new(),
-            untold: BTreeSet::new(),
-            told: None,
+            different: Vec::new(),
+            compared: None,
         }
     }
 
     fn want(&mut self, session: u32, level: Level) {
         if self.levels.insert(session, level) != Some(level) {
-            self.untold.insert(session);
-            self.told = None;
+            self.compared = None;
         }
     }
 
-    /// What the engine has to be asked for now. `has` tells what it uses. An order can get lost, so
-    /// this goes on until it is the same.
-    fn due(&mut self, now: Instant, has: impl Fn(u32) -> Level) -> Vec<(u32, Level)> {
-        let levels = &self.levels;
-        let wanted = |session: u32| levels.get(&session).copied().unwrap_or_default();
-        self.untold
-            .retain(|session| has(*session) != wanted(*session));
+    /// What the engine has to be asked for now. `has` tells what it uses. This compares everybody who is
+    /// there again and again, and remembers nothing about orders: one can get lost, and one can still be
+    /// on its way when the user wants something else.
+    fn due(
+        &mut self,
+        now: Instant,
+        people: impl Iterator<Item = u32>,
+        has: impl Fn(u32) -> Level,
+    ) -> &[(u32, Level)] {
         let old = |since: Instant| now.saturating_duration_since(since) >= AGAIN;
-        if self.untold.is_empty() || !self.told.is_none_or(old) {
-            return vec![];
+        if !self.compared.is_none_or(old) {
+            return &[];
         }
-        self.told = Some(now);
-        let untold = self.untold.iter();
-        untold.map(|session| (*session, wanted(*session))).collect()
+        self.compared = Some(now);
+        let wanted = |session| self.levels.get(&session).copied().unwrap_or_default();
+        let people = people.map(|session| (session, wanted(session)));
+        self.different = people
+            .filter(|(session, level)| has(*session) != *level)
+            .collect();
+        &self.different
     }
 
     /// The server may give the sessions to others now.
     fn forget_levels(&mut self) {
         self.levels.clear();
-        self.untold.clear();
+        self.different.clear();
+        self.compared = None;
     }
 }
 
@@ -229,6 +237,7 @@ impl State {
             call: None,
             muted: false,
             deafened: false,
+            pressed: false,
             leaving: Vec::new(),
             sound: Sound {
                 backend,
@@ -246,6 +255,9 @@ impl State {
         let mut handled = 0;
         loop {
             let at = Instant::now();
+            if self.pressed && !back.is_held(at) {
+                self.release();
+            }
             let more = self.pass(at);
             back.publish(&self.model, handled, at);
             let limit = match (more, self.call.is_some() || self.files.is_busy()) {
@@ -256,7 +268,11 @@ impl State {
             match back.wait(limit) {
                 Ok(None) => {}
                 Ok(Some((number, intent))) => {
-                    self.handle(intent);
+                    // Somebody can have let go already, or the window stands still since then.
+                    let void = matches!(intent, Intent::Press) && !back.is_held(Instant::now());
+                    if !void {
+                        self.handle(intent);
+                    }
                     handled = number;
                 }
                 Err(Closed) => break,
@@ -321,8 +337,8 @@ impl State {
         let Some(call) = self.call.as_mut().filter(|_| online) else {
             return;
         };
-        let voice = &call.voice;
-        for (session, level) in call.line.due(now, |session| voice.level(session)) {
+        let (voice, people) = (&call.voice, self.model.users.keys().copied());
+        for &(session, level) in call.line.due(now, people, |session| voice.level(session)) {
             voice.set_level(session, level);
         }
     }
@@ -442,8 +458,11 @@ impl State {
             if model.stage == Stage::Online {
                 let talking = call.voice.talking().into_iter();
                 model.talking = talking.filter(|id| model.users.contains_key(id)).collect();
-                let levels = line.levels.keys().map(|id| (*id, call.voice.level(*id)));
-                model.levels = levels
+                let different = line.different.iter().map(|(id, _)| id);
+                let known = line.levels.keys().chain(different);
+                let here = known.filter(|id| model.users.contains_key(id));
+                model.levels = here
+                    .map(|id| (*id, call.voice.level(*id)))
                     .filter(|(_, level)| *level != Level::default())
                     .collect();
             }
@@ -550,6 +569,7 @@ impl State {
 
     fn take(&mut self, kept: Kept) {
         self.kept = kept;
+        self.muted |= self.kept.lost;
         self.model.recent = self.kept.logins();
         self.show_talk();
     }
@@ -600,6 +620,7 @@ impl State {
     /// of the call.
     fn hang_up(&mut self) {
         self.sound.asked = None;
+        self.pressed = false;
         let Some(call) = self.call.take() else {
             return;
         };
@@ -772,6 +793,9 @@ impl State {
                 if let Some(call) = &self.call {
                     call.voice.set_muted(on);
                 }
+                if !on && mem::take(&mut self.kept.lost) {
+                    self.keep();
+                }
             }
             Intent::Deafen(on) => {
                 self.deafened = on;
@@ -782,13 +806,10 @@ impl State {
             Intent::Press => {
                 if let Some(call) = &self.call {
                     call.voice.press();
+                    self.pressed = true;
                 }
             }
-            Intent::Release => {
-                if let Some(call) = &self.call {
-                    call.voice.release();
-                }
-            }
+            Intent::Release => self.release(),
             Intent::Join(channel) => {
                 if let Some(call) = &self.call {
                     forget(&mut self.model, "channel");
@@ -855,6 +876,13 @@ impl State {
                 self.sound.listed = self.sound.listed.filter(|_| !on);
             }
             Intent::Close(seen) => self.model.other_notices.retain(|notice| *notice != seen),
+        }
+    }
+
+    fn release(&mut self) {
+        self.pressed = false;
+        if let Some(call) = &self.call {
+            call.voice.release();
         }
     }
 
@@ -981,7 +1009,6 @@ fn apply(
             };
             users.remove(&session);
             line.levels.remove(&session);
-            line.untold.remove(&session);
         }
         Event::Channel { id, mut channel } => {
             cut(&mut channel.name);

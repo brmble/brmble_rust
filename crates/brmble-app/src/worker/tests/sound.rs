@@ -160,14 +160,19 @@ impl Speaker {
         self.server.certificate().fingerprint()
     }
 
-    /// Without its window the program ends. Returns what the server got.
-    pub(crate) fn finish(self, me: u32) -> Vec<bool> {
+    /// The voice of this connection after `start`, and how long after it each time.
+    pub(crate) fn sent_since(&self, start: Instant) -> Vec<(Duration, bool)> {
+        voice_since(&self.server, self.session(), start)
+    }
+
+    /// The window of this connection is gone since `closed`, and so the program ends.
+    pub(crate) fn finish(self, me: u32, closed: Instant) {
         self.worker.finish();
         assert!(!self.desk.fake.is_open(&self.desk.microphone));
         wait_until("the end", || {
             self.server.count(|seen| *seen == Seen::Left(me)) == 1
         });
-        voice(&self.server, me)
+        assert_ends_at_once(&self.server, me, closed);
     }
 }
 
@@ -187,6 +192,27 @@ fn voice(server: &FakeServer, me: u32) -> Vec<bool> {
         _ => None,
     })
     .collect()
+}
+
+/// The voice that the server got after `start`, and how long after it each time.
+fn voice_since(server: &FakeServer, me: u32, start: Instant) -> Vec<(Duration, bool)> {
+    let seen = server.seen().into_iter();
+    seen.filter_map(|(at, seen)| match seen {
+        Seen::Voice { speaker, last, .. } if speaker == me && at > start => {
+            Some((at - start, last))
+        }
+        _ => None,
+    })
+    .collect()
+}
+
+/// The user goes on speaking after `closed`, and almost nothing of it leaves.
+fn assert_ends_at_once(server: &FakeServer, me: u32, closed: Instant) {
+    let late = voice_since(server, me, closed);
+    let (time, last) = *late.last().expect("the others hear an end");
+    assert!(last, "the others hear an end");
+    assert!(time < Duration::from_millis(500), "{late:?}");
+    assert!(late.len() <= 25, "{late:?}");
 }
 
 /// Nothing arrives any more, although somebody speaks. What left just before is still on its way.
@@ -283,15 +309,17 @@ fn nobody_is_heard_after_the_window_is_closed() {
     desk.say(speech());
     program.send(Intent::Press);
     program.wait_for_voice(VoiceState::Sending);
-    let before = voice(&server, me).len();
+    wait_until("voice", || !voice(&server, me).is_empty());
     let Program { front, worker, .. } = program;
+    let closed = Instant::now();
     drop(front);
     wait_until("the end", || {
         server.count(|seen| *seen == Seen::Left(me)) == 1
     });
-    let voice = voice(&server, me);
-    assert!(voice.len() >= before);
-    assert_eq!(voice.last(), Some(&true), "the others hear an end");
+    wait_until("nobody records", || !desk.fake.is_open(&desk.microphone));
+    assert!(closed.elapsed() < Duration::from_secs(2));
+    thread::sleep(Duration::from_millis(500));
+    assert_ends_at_once(&server, me, closed);
 
     // All of that did not wait for the disk.
     assert!(!worker.0.is_finished());
@@ -299,6 +327,79 @@ fn nobody_is_heard_after_the_window_is_closed() {
     worker.finish();
     assert!(!desk.fake.is_open(&desk.microphone));
     assert!(!desk.fake.is_open(&desk.loudspeaker));
+}
+
+/// Whoever chose the talk button is not on the air because of a file. The settings that say so are
+/// lost, so nobody hears anything until the user wants that.
+#[test]
+fn without_the_old_settings_the_program_starts_muted() {
+    let settings = json!({"push_to_talk": true}).to_string();
+    type Loss = fn(&Path, &str);
+    let losses: [(&str, Loss); 3] = [
+        ("damaged", |path, settings| {
+            fs::write(path, &settings[..settings.len() - 1]).unwrap();
+        }),
+        // It was put aside, and the program ended before it saved anything.
+        ("damaged", |path, settings| {
+            fs::write(path.with_extension("damaged.json"), settings).unwrap();
+        }),
+        // A folder in the place of the file.
+        ("cannot be read", |path, _| fs::create_dir(path).unwrap()),
+    ];
+    for (word, lose) in losses {
+        let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+        let _ben = Friend::enter(&server, "Ben", &Identity::create().unwrap());
+        lose(&data.0.join("settings.json"), &settings);
+        let desk = Desk::new();
+        desk.say(speech());
+        let mut program = Program::on(&desk, &data);
+        let model = program.wait("message", |model| storage(model).is_some());
+        let text = storage(&model).unwrap();
+        assert!(text.contains(word), "{text}");
+        assert!(text.contains("You are muted"), "{text}");
+        program.connect(&place(server.address()), "");
+        program.wait_for(Stage::Online);
+        let me = program.wait_for_voice(VoiceState::Muted).me;
+        assert_silent(&server, me);
+        assert!(voice(&server, me).is_empty(), "{word}");
+        program.wait("mute on the server", |model| model.users[&me].self_mute);
+
+        program.send(Intent::Mute(false));
+        program.wait_for_voice(VoiceState::Sending);
+        wait_until("voice", || !voice(&server, me).is_empty());
+        program.close();
+    }
+}
+
+/// The new settings do not say how the user wants to talk either, until the user unmutes.
+#[test]
+fn it_stays_muted_over_a_new_start_until_the_user_unmutes() {
+    let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+    let _ben = Friend::enter(&server, "Ben", &Identity::create().unwrap());
+    fs::write(data.0.join("settings.json"), "damaged").unwrap();
+    let desk = Desk::new();
+    desk.say(speech());
+    let mut program = Program::on(&desk, &data);
+    program.wait("message", |model| storage(model).is_some());
+    program.send(Intent::Key("F13".into()));
+    // A window that closes goes before what still waits, and this is what `settle` waits for.
+    program.send(Intent::Mute(true));
+    program.settle();
+    program.close();
+
+    let mut program = Program::on(&desk, &data);
+    program.connect(&place(server.address()), "");
+    let model = program.wait_for_voice(VoiceState::Muted);
+    assert_eq!(storage(&model), None);
+    assert_silent(&server, model.me);
+    program.send(Intent::Mute(false));
+    program.wait_for_voice(VoiceState::Sending);
+    program.close();
+
+    let mut program = Program::on(&desk, &data);
+    program.connect(&place(server.address()), "");
+    program.wait_for_voice(VoiceState::Sending);
+    program.close();
 }
 
 #[test]
@@ -627,15 +728,92 @@ fn a_volume_that_got_lost_is_asked_again() {
         muted: false,
     };
     let deaf = |_| Level::default();
+    let due = |line: &mut Line, time, has: fn(u32) -> Level| {
+        let people = [1, 2].into_iter();
+        line.due(start + time, people, has).to_vec()
+    };
     line.want(1, quiet);
-    assert_eq!(line.due(start, deaf), [(1, quiet)]);
-    assert_eq!(line.due(start + AGAIN / 2, deaf), [], "it gets a moment");
-    assert_eq!(line.due(start + AGAIN, deaf), [(1, quiet)]);
+    assert_eq!(due(&mut line, Duration::ZERO, deaf), [(1, quiet)]);
+    assert_eq!(due(&mut line, AGAIN / 2, deaf), [], "it gets a moment");
+    assert_eq!(due(&mut line, AGAIN, deaf), [(1, quiet)]);
     // A new wish does not wait for that.
     line.want(2, quiet);
-    assert_eq!(line.due(start + AGAIN, deaf), [(1, quiet), (2, quiet)]);
-    assert_eq!(line.due(start + 3 * AGAIN, |_| quiet), [], "it has them");
-    assert_eq!(line.due(start + 5 * AGAIN, deaf), []);
+    assert_eq!(due(&mut line, AGAIN, deaf), [(1, quiet), (2, quiet)]);
+    let has = |_| Level {
+        volume: 0.5,
+        muted: false,
+    };
+    assert_eq!(due(&mut line, AGAIN * 3, has), [], "it has them");
+    // Somebody left, and the order for that person got to the next one with this session.
+    line.levels.remove(&2);
+    assert_eq!(due(&mut line, AGAIN * 5, has), [(2, Level::default())]);
+}
+
+/// An order is on its way for a moment, and the engine still has what it had before.
+#[test]
+fn what_the_user_wanted_last_is_what_the_engine_gets() {
+    let quiet = Level {
+        volume: 1.0,
+        muted: true,
+    };
+    let start = Instant::now();
+    for late in [1, 3, 7] {
+        for wishes in [
+            vec![quiet, Level::default()],
+            vec![quiet, Level::default(), quiet, Level::default(), quiet],
+        ] {
+            let mut line = Line::new();
+            let mut engine = Level::default();
+            let mut on_the_way = std::collections::VecDeque::from(vec![None; late]);
+            let last = *wishes.last().unwrap();
+            let mut wishes = wishes.into_iter();
+            for round in 0..200 {
+                if let Some(wish) = wishes.next() {
+                    line.want(1, wish);
+                }
+                let now = start + Duration::from_millis(20) * round;
+                let order = line.due(now, [1].into_iter(), |_| engine);
+                on_the_way.push_back(order.first().map(|(_, level)| *level));
+                engine = on_the_way.pop_front().unwrap().unwrap_or(engine);
+            }
+            assert_eq!(engine, last, "{late} rounds late");
+        }
+    }
+}
+
+#[test]
+fn quick_clicks_on_a_volume_end_right() {
+    let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+    let ben = Friend::enter(&server, "Ben", &Identity::create().unwrap());
+    let desk = Desk::new();
+    let mut program = Program::on(&desk, &data);
+    program.enter(&server);
+    let model = program.wait("Ben", |model| model.users.len() == 2);
+    let id = server.session_of("Ben").unwrap();
+    let hash = model.users[&id].hash;
+    ben.person.say(speech(), true);
+    for _ in 0..30 {
+        for muted in [true, false] {
+            program.send(Intent::Level {
+                session: id,
+                hash,
+                level: Level {
+                    muted,
+                    ..Level::default()
+                },
+            });
+            program.send(Intent::Mute(false));
+            program.settle();
+        }
+        // The first order can still be on its way, and then the level looks right for a moment.
+        thread::sleep(AGAIN);
+        program.wait("the last click", |model| {
+            model.level(id) == Level::default()
+        });
+    }
+    desk.hears();
+    wait_until("Ben is heard", || desk.hears());
+    program.close();
 }
 
 #[test]
