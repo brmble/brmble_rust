@@ -106,6 +106,12 @@ impl Default for Format {
     }
 }
 
+/// As far as Opus and the longest packet allow.
+fn possible_bitrate(wanted: u32, frames: usize) -> u32 {
+    let most = (MAX_PACKET_BYTES * 8 * 100 / frames) as u32;
+    wanted.clamp(8_000, most.min(510_000))
+}
+
 impl Format {
     fn frames(self) -> usize {
         let wanted = self.frames_per_packet as usize;
@@ -113,14 +119,21 @@ impl Format {
         fitting.unwrap_or(LENGTHS[0])
     }
 
+    /// What the encoder makes of it. Opus has its limits, and a packet has a largest size.
+    pub fn possible(self) -> Self {
+        let frames = self.frames();
+        Self {
+            bitrate: possible_bitrate(self.bitrate, frames),
+            frames_per_packet: frames as u32,
+        }
+    }
+
     /// Always with the least look-ahead. Mumble uses the speech coder below 64 kb/s, which takes 4 ms
     /// more and never scored measurably better without loss, see the README.
     fn coding(self, frames: usize) -> EncoderConfig {
-        // As far as Opus and the longest packet allow.
-        let most = (MAX_PACKET_BYTES * 8 * 100 / frames) as u32;
         EncoderConfig {
             application: Application::LowDelay,
-            ..EncoderConfig::new(self.bitrate.clamp(8_000, most.min(510_000)))
+            ..EncoderConfig::new(possible_bitrate(self.bitrate, frames))
         }
     }
 }
