@@ -7,6 +7,7 @@
 //! ```
 #![cfg(target_os = "linux")]
 
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -31,14 +32,26 @@ struct Server {
 
 impl Server {
     fn start() -> Self {
-        static NUMBER: AtomicU32 = AtomicU32::new(0);
-        let number = NUMBER.fetch_add(1, SeqCst);
-        let folder = std::env::temp_dir().join(format!("pulse-{}-{number}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = Self::new_folder();
         let process = Self::run(&folder);
         let server = Self { folder, process };
         server.await_answer();
         server
+    }
+
+    /// Never one that is there already, because it is removed afterwards with everything in it.
+    fn new_folder() -> PathBuf {
+        static NUMBER: AtomicU32 = AtomicU32::new(0);
+        loop {
+            let number = NUMBER.fetch_add(1, SeqCst);
+            let name = format!("pulse-{}-{number}", std::process::id());
+            let folder = std::env::temp_dir().join(name);
+            match std::fs::create_dir(&folder) {
+                Ok(()) => return folder,
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("{}: {error}", folder.display()),
+            }
+        }
     }
 
     fn run(folder: &PathBuf) -> Child {

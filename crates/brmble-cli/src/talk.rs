@@ -19,7 +19,7 @@ use brmble_device::{
 
 use crate::files::Files;
 use crate::options::{Error, Options, Sound, parse_mode};
-use crate::show::{self, clean, report};
+use crate::show::{self, clean, kbps, report};
 use crate::watch::Watch;
 
 /// Time between two looks at everything.
@@ -415,9 +415,9 @@ fn allowed(wanted: Format, limit: u32) -> String {
     };
     let shown = |format: AudioFormat| {
         let length = format.frames_per_packet * 10;
-        format!("{} kb/s in packets of {length} ms", format.bitrate / 1000)
+        format!("{} in packets of {length} ms", kbps(format.bitrate))
     };
-    let text = format!("the server allows {} kb/s with overhead", limit / 1000);
+    let text = format!("the server allows {} with overhead", kbps(limit));
     // The same choice as in the call.
     match wanted.quickest_within(limit) {
         format if format == wanted => text,
@@ -719,12 +719,13 @@ mod tests {
             bitrate: 40_000,
             frames_per_packet: 1,
         };
-        let enough = "the server allows 68 kb/s with overhead";
+        let enough = "the server allows 68.8 kb/s with overhead";
         assert_eq!(allowed(wanted, 68_800), enough);
         let text = allowed(wanted, 64_000);
+        assert!(text.starts_with("the server allows 64 kb/s with overhead."));
         assert!(text.contains("TOO LITTLE for 40 kb/s in packets of 10 ms"));
         assert!(
-            text.ends_with("we send 35 kb/s in packets of 10 ms"),
+            text.ends_with("we send 35.2 kb/s in packets of 10 ms"),
             "{text}"
         );
         let text = allowed(wanted, 48_000);

@@ -21,6 +21,14 @@ pub fn clean(text: &str) -> String {
 const ROUNDING: &str =
     "  (p50, p95 and p99 are rounded up: to 0.01 ms, and to 0.25 ms from 2 ms on)";
 
+/// A bit rate for people: "72 kb/s" or "35.2 kb/s".
+pub fn kbps(bitrate: u32) -> String {
+    match bitrate % 1000 {
+        0 => format!("{} kb/s", bitrate / 1000),
+        _ => format!("{:.1} kb/s", f64::from(bitrate) / 1000.0),
+    }
+}
+
 /// All delays and counters.
 pub fn report(report: &Report, snapshot: &Snapshot) -> String {
     let mut text = String::new();
@@ -31,11 +39,11 @@ pub fn report(report: &Report, snapshot: &Snapshot) -> String {
         text.push('\n');
     };
     line(format!(
-        "Sending: {} packets of {} ms in {} utterances, {} kb/s",
+        "Sending: {} packets of {} ms in {} utterances, {}",
         counters.packets,
         sending.format.frames_per_packet * 10,
         counters.utterances,
-        sending.format.bitrate / 1000
+        kbps(sending.format.bitrate)
     ));
     line(format!("  from the microphone  {}", sending.microphone));
     line(format!("  until it is encoded  {}", sending.waited));

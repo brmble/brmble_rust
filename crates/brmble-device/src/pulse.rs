@@ -746,6 +746,44 @@ trait End: Sized + 'static {
     fn run(self, stream: &Stream, info: &StreamInfo, life: &Life) -> Result<(), Failure>;
 }
 
+/// What the server gives of a recording: sound, and holes where it lost some.
+struct Pieces<'a> {
+    half: &'a mut CaptureIn,
+    clock: Clock,
+    /// Frames of holes that no sound has followed yet.
+    lost: u64,
+}
+
+impl<'a> Pieces<'a> {
+    fn new(half: &'a mut CaptureIn, clock: Clock) -> Self {
+        Self {
+            half,
+            clock,
+            lost: 0,
+        }
+    }
+
+    fn take(&mut self, bytes: Option<&[u8]>, frames: usize) {
+        match bytes {
+            Some(_) => {
+                let lost = std::mem::take(&mut self.lost);
+                self.half.push(bytes, frames, None, self.clock.now(), lost);
+            }
+            None => self.lost += frames as u64,
+        }
+    }
+}
+
+/// However the stream ends, a hole right before that counts too.
+impl Drop for Pieces<'_> {
+    fn drop(&mut self) {
+        if self.lost > 0 {
+            let now = self.clock.now();
+            self.half.push(None, 0, None, now, self.lost);
+        }
+    }
+}
+
 impl End for CaptureIn {
     const DIRECTION: Direction = Direction::Capture;
 
@@ -758,17 +796,11 @@ impl End for CaptureIn {
         life.has_started();
 
         let mut last = clock.now();
-        let mut lost = 0;
+        let mut pieces = Pieces::new(&mut self, clock);
         while let Some(now) = stream.wait(last + QUIET, life, || false)? {
             while stream.ready()? > 0 {
                 last = now;
-                stream.read(|bytes, frames| match bytes {
-                    Some(bytes) => {
-                        let lost = std::mem::take(&mut lost);
-                        self.push(Some(bytes), frames, None, clock.now(), lost);
-                    }
-                    None => lost += frames as u64,
-                })?;
+                stream.read(|bytes, frames| pieces.take(bytes, frames))?;
             }
             if now >= last + QUIET {
                 return Err(Failure::Stalled);
@@ -896,6 +928,47 @@ mod tests {
             assert_eq!((asked.tlength - 2 * asked.minreq) / 2, asked.fragsize);
             assert_eq!(asked.fragsize / 8, rate / 100);
             assert!(asked.minreq >= 8 && asked.prebuf == 8);
+        }
+    }
+
+    #[test]
+    fn a_hole_counts_also_when_no_sound_follows() {
+        let info = StreamInfo {
+            device: DeviceId("one".into()),
+            rate: 48_000,
+            layout: Layout {
+                format: SampleFormat::F32,
+                channels: 1,
+            },
+            period: 480,
+            longest: 480,
+            default_period: 480,
+            buffer: 480,
+            latency: Duration::ZERO,
+            raw: false,
+            realtime: false,
+        };
+        let sound = [0; 4 * 480];
+        // What the server gives, how many holes that has, and their length.
+        for (given, gaps, lost) in [
+            (&[Some(&sound[..]), None][..], 1, 480),
+            (&[None, None], 1, 960),
+            (&[None, Some(&sound[..]), None], 2, 960),
+            (&[None, Some(&sound[..])], 1, 480),
+            (&[Some(&sound[..])], 0, 0),
+        ] {
+            let (mut outbox, _inbox) = crate::link::mailbox();
+            let counters = Arc::new(crate::stats::Counters::default());
+            let (wake, trouble) = (Arc::default(), Arc::default());
+            let half = crate::capture::connect(&info, counters.clone(), wake, trouble, &mut outbox);
+            let mut half = half.unwrap();
+            let mut pieces = Pieces::new(&mut half, Clock::new());
+            for bytes in given {
+                pieces.take(*bytes, 480);
+            }
+            drop(pieces);
+            let count = |counter: &std::sync::atomic::AtomicU64| counter.load(Ordering::SeqCst);
+            assert_eq!((count(&counters.gaps), count(&counters.lost)), (gaps, lost));
         }
     }
 
