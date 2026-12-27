@@ -582,23 +582,33 @@ The rig keeps the blocks of the virtual devices at 0.5 ms now, so Mumble was rec
 | Energy above 20.4 kHz (dB) | -76.1, -75.2 | -73.5, -77.6 |
 | Clock drift (ppm) | 26.6, 23.3 | 23.0, 22.6 |
 | Clipped peaks per minute | 2.0, 2.0 | 9.4, 6.0 |
-| Highest delay (ms) | 71.4, *72.4* | 131.4, *111.9* |
+| Highest delay (ms), see question E | 71.4, 72.4 | 131.4, **111.9** |
 
 "Before" is the file as it was, without the middle way. Five numbers became looser, by 0.1 dB to 0.9 dB: both highest gains, both noise floors, and tuned Mumble above 20.4 kHz. The rule that makes them did not change, except for one thing: a piece with a click does not set the band above 20.4 kHz any more, because a click is loud there too and has its own detector. With it, one click would have made that limit -71.6 for tuned Mumble.
 
-#### E. Two limits that wait for the owner
+#### E. Delay limits and the talkers of one mix
 
-**1. The highest delay.** The numbers in italics are not in the file. The delay of Mumble depends on how the steps of its two clients happen to lie, so a few recordings do not show the highest one. The next series gives 30 more starts of each combination, and then both numbers are put to the owner at once.
+**The owner agreed to all three on 2026-12-27:**
 
-**2. How far apart the talkers of one mix may be.** The self-test mixes recordings to imitate several talkers, and demands that all of them have the same delay to within 10.1 ms. That limit was the largest difference in the calibration, 0.06 ms, plus a margin of 10 ms. In the old rig every start gave the same delay. Now every recording has its own, so mixed recordings differ by up to 9.6 ms with tuned Mumble and 17.0 ms with default Mumble. The same rule would make the limit 27.0 ms.
+| Limit | Before | Now | Rule | Recordings behind it (median delays) |
+|---|---|---|---|---|
+| Highest delay, tuned Mumble | 71.4 ms | **72.4 ms** | Lowest recording + 15 ms | Before: 30, from 56.4 to 66.5 ms. Now: 30, from 57.5 to 67.0 ms |
+| Highest delay, default Mumble | 131.4 ms | **111.9 ms** | Lowest recording + 15 ms | Before: 30, all 116.4 to 116.5 ms. Now: 30, from 97.0 to 106.0 ms |
+| Difference between the talkers of one mix | 10.1 ms | **10.1 ms**, and the known delay of each recording is taken off before the mix | Largest difference + 10 ms | Before: 0.06 ms. Now, without taking anything off: 9.6 ms with tuned and 17.0 ms with default Mumble, which would have made it 27.0 ms |
 
-| Choice | Effect |
-|---|---|
-| 1. Leave it at 10.1 ms | Healthy mixes of default Mumble are called wrong when their recordings started in different steps |
-| 2. 27.0 ms, by the same rule | Looser. The fault that it has to find, packets that are buffered by count, adds 0, 30, 90 and 150 ms to the four talkers of the self-test. That is still found, but a smaller difference in a real client could be missed |
-| **3. Take the known delay of each recording off before the mix (advice)** | The limit stays at about 10 ms (*inferred*), and the mix is what one client would play for several talkers. To build: about 10 lines and a test (estimate) |
+The limit for tuned Mumble is 1 ms looser. The one for default Mumble is 19.5 ms stricter: with the old one, a client that is 20 ms slower than the fastest default Mumble would have passed. In 26 more recordings of tuned Mumble, made one at a time, the delays were again 57.5 to 67.0 ms (*measured*).
 
-The file keeps 10.1 ms until he has decided.
+**Why the talkers differ.** The self-test mixes recordings to imitate several talkers in one client. In the old rig every start gave the same delay. Now each recording has its own, because it was another start of the clients. The talkers in one client do not differ like that.
+
+**How it is taken off.** The delay is measured in each recording by itself, before there is a mix. A fault that is put into the mix comes later, so it stays. All mixes that the self-test makes of calibration speech (*measured*):
+
+| Mixes | Healthy, called wrong | Largest difference | One talker 12 ms late, found |
+|---|---|---|---|
+| Default Mumble, 30 | 0 | 0.12 ms | 120 of 120 |
+| Tuned Mumble, 30 | 0 | 0.12 ms | 120 of 120 |
+| Opus alone, 90 | 0 | 0.12 ms | 360 of 360 |
+
+One recording of default Mumble steps by 10 ms within the clip. Its delay in the longest part of the clip is taken off, as the mix is measured in the same way.
 
 #### How much speech for the proof
 

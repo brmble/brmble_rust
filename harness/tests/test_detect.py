@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from synth import recording, speech
 
-from brmble_harness import analysis, delay, detect, opus
+from brmble_harness import analysis, delay, detect, faults, opus, trials
 from brmble_harness.config import limits
 from brmble_harness.signals import SR, db, frame_power
 
@@ -361,6 +361,53 @@ def test_missing_talker():
     assert min(t["peak_ratio_db"] for t in everyone) > LIM["talker_peak_db"]
     less = detect.talkers(talk, talk[0] + talk[2])
     assert [t["peak_ratio_db"] > LIM["talker_peak_db"] for t in less] == [True, False, True]
+
+
+def started_apart(*delays_ms):
+    """One recording per talker, each from another start of the clients, so with another delay."""
+    cases = []
+    for seed, ms in enumerate(delays_ms, 21):
+        x, clips = recording(seed=seed)
+        late = np.concatenate([np.zeros(int(ms * 48)), x])[: len(x)]
+        cases.append(faults.Case(x, late, [(s + ms / 1000, e + ms / 1000) for s, e in clips], None))
+    return cases
+
+
+def judged(pairs):
+    return trials.talker_trial(pairs, ("mix", 0), LIM)
+
+
+def test_talkers_from_different_starts_can_be_mixed():
+    """Default Mumble has any delay from 97 to 106 ms, and once it was 17 ms between two recordings of one mix."""
+    delays = (97.0, 101.5, 114.0, 106.0)
+    pairs = trials.talker_pairs(started_apart(*delays))
+    got = judged(pairs)
+    assert not got["talker_control"]["found"]
+    assert trials._spread(got["good"]) < 0.2
+    assert got["good"][0]["delay_ms"] == pytest.approx(min(delays), abs=0.2)
+    assert got["talker_missing"]["found"] and got["packets_buffered_by_count"]["found"]
+
+
+def test_a_recording_that_steps_to_another_delay_within_the_clip_can_be_mixed():
+    """Default Mumble did that in one of 30 recordings. It is a fault of that recording at most, and not of the mix."""
+    cases = started_apart(97.0, 101.0, 106.0, 91.0)
+    c = cases[3]
+    k = int((c.clips[0][0] + 1.5) * SR)
+    cases[3] = faults.Case(c.ref, np.concatenate([c.deg[:k], np.zeros(480), c.deg[k:-480]]), c.clips, None)
+    got = judged(trials.talker_pairs(cases))
+    assert not got["talker_control"]["found"]
+    assert trials._spread(got["good"]) < 0.2  # and not 10 ms, which is just within the limit
+
+
+@pytest.mark.parametrize("who", range(4))
+def test_a_talker_who_is_late_in_the_mix_is_still_found(who):
+    """What is taken off comes from each recording by itself, so a fault in the mix is not taken off with it."""
+    pairs = trials.talker_pairs(started_apart(97.0, 101.5, 114.0, 106.0))
+    ref, deg = pairs[who]
+    pairs[who] = ref, np.concatenate([np.zeros(12 * 48), deg])[: len(deg)]
+    got = judged(pairs)
+    assert got["talker_control"]["found"]
+    assert trials._spread(got["good"]) == pytest.approx(12, abs=0.2)
 
 
 def test_events_during_a_chirp_do_not_count(clean):
