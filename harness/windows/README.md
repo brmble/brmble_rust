@@ -7,7 +7,92 @@ in [docs/PLAN.md](../../docs/PLAN.md). There are three routes:
 |---|---|---|---|
 | `m1win.measure`, virtual cable | Delay, dropouts, level, quality | Two playback devices enabled by the owner | Prepared, not measured |
 | `m1win.injected`, plugin | **Delay only** | Any microphone and playback device, and our plugin | Measured, see below |
-| `m1win.side`, [Brmble next to Mumble](#brmble-next-to-mumble) | Which of the two is faster | The same, and our own client | Rehearsed without devices, not measured |
+| `m1win.side`, [Brmble next to Mumble](#brmble-next-to-mumble) | Which of the two is faster, and if sound is lost | The same, and our own client | Measured, see below |
+
+## Results of Brmble next to Mumble, 2026-12-27
+
+**On this PC the voice of Brmble arrived 47.9 ms sooner than that of tuned Mumble, and 42.7 ms sooner than that of tuned
+Mumble at 72 kb/s.** It may be at most 5 ms later, so in this session it is good enough against both. In every run Brmble
+did lose a little sound, most likely at the start of the call. A short session found no loss once the client waited for
+its loudspeaker, in one run. See below.
+
+| Client | Runs | Without a delay | Median | sd | Min - max | Bursts that were clear |
+|---|---|---|---|---|---|---|
+| `tuned`, 40 kb/s | 10 | 0 | 83.8 ms | 2.8 | 79.3 - 87.3 | 94 of 94 |
+| `tuned-72k` | 12 | 0 | 78.8 ms | 3.0 | 75.3 - 84.3 | 116 of 116 |
+| `brmble`, 72 kb/s | 22 | 0 | 36.1 ms | 0.3 | 35.7 - 36.4 | 210 of 210 |
+
+| Brmble minus | Median | 95% interval | Pairs | Limit |
+|---|---|---|---|---|
+| `tuned` | -47.9 ms | -51.1 to -45.3 | 10 | At most +5.0 |
+| `tuned-72k` | -42.7 ms | -47.1 to -41.1 | 12 | At most +5.0 |
+
+All of this is *measured*, in one session of 29 minutes at night, 04:44 to 05:13. No run failed or was repeated. The
+loopback was the same before and after, and no setting of the PC changed.
+
+**What the 36.1 ms is, and what it is not**
+
+- It holds for a calm PC (15 to 23% busy), with this USB microphone and this USB loudspeaker. The server ran on the same
+  PC, so there was no real network: no distance, no jitter and no loss. Wi-Fi and a busy PC were not measured.
+- It runs from the first sample that the microphone gives to Windows until the time that Windows gives for the sound at
+  the loudspeaker. The time inside both devices and on the USB bus comes on top, for every client.
+- This loudspeaker lets Brmble use a period of 7 ms, where Mumble has 10 ms. Another loudspeaker may not.
+- What Brmble times itself adds up to 35.0 ms: 10 for the packet, 2.5 for the look-ahead of the encoder, 0.3 until it is
+  sent, 10.1 in its jitter buffer and 12.1 for the loudspeaker (medians of 22 runs, *measured*, except the first two,
+  which are fixed). The other 1.1 ms would be the server and the way there and back (*inferred*).
+- It says nothing about how the voice sounds.
+
+**Brmble lost sound in every run**
+
+- *Measured*: in each of the 22 runs 2 to 5 packets came too late, and Brmble made up 20 to 70 ms of sound instead. Another
+  60 to 90 ms was played while its loudspeaker was not open yet. That is what Brmble counted over the whole run, without
+  the time at which it happened.
+- *Inferred*: it happened at the start of the call, before the 20 s that count. Brmble connected first and opened its
+  loudspeaker after that. Once the loudspeaker was there, it caught up in one go, for packets that had not come yet. With
+  the same programs and an imagined loudspeaker that opens after 80 ms the same losses came, all within 0.2 s of the
+  first packet (*measured*). The number hardly changed from run to run and did not depend on how long the clients ran before
+  the recording, which fits a cause at the start.
+- Mumble opens its loudspeaker before it connects (`main.cpp:731`, read), so it should not have this (*inferred*).
+- **For Mumble this session cannot tell if sound was lost.** Mumble does not count it, and the numbers that we kept do not
+  show it. That is why the measure of [lost sound](#is-sound-lost) and the short session came.
+- The product is not repaired yet; that work has begun. In the short session only our client of the harness waited for its
+  loudspeaker before it connected.
+
+**The short session: is sound lost during a call?**
+
+**No loss was found, but this is one run of each client.** It ran on the same day from 06:48 to 06:51, with the microphone
+open for 118 s and the PC 17 to 18% busy.
+
+| Client | Runs | Packets looked at | Lost | At most, with 95% confidence | Jumps | Least alike (limit 0.5) | Delay |
+|---|---|---|---|---|---|---|---|
+| `tuned`, 40 kb/s | 1 | 351 | 0 | 0.85% | 0 | 0.698 | 87.3 ms |
+| `tuned-72k` | 1 | 390 | 0 | 0.77% | 0 | 0.937 | 77.6 ms |
+| `brmble` | 1 | 390 | 0 | 0.77% | 0 | 0.926 | 35.7 ms |
+
+- *Measured*: Brmble counted 0 late packets, 0 concealed samples and 0 samples without a loudspeaker, in the whole run and
+  not only in the 20 s. In the first session it lost sound in 22 of 22 runs. So on this real loudspeaker the loss was gone
+  once the client waited for it. That fits the cause above, but it is one run, and the time of the losses in the first
+  session stays *inferred*.
+- This looked at 3.5 to 3.9 s of sound per client. A client that loses 0.77% of its packets loses 46 per minute, so this
+  is no proof that nothing is lost, and it does not replace the gate for dropouts.
+- The packets at 40 kb/s stayed well above the limit on real devices too: the lowest of 351 was 0.698. In the simulation
+  the lowest of 23,010 was 0.57.
+- The delays lie within those of the first session. One run of each says nothing new about the difference.
+- Two runs of Brmble were planned. One run of `tuned` was repeated, because the time stamps of our own recording of the
+  microphone were just over the fixed limit of 1.0 ms. After that the second run of Brmble did not fit in the 150 s.
+- It says nothing about Wi-Fi, a busy PC, or another microphone or loudspeaker.
+
+**Were the 10.0 ms that we add to Mumble right?** Yes, both of them.
+
+- *The processing of Mumble.* The packet check ran on the real Windows client with the real microphone: the sound in a frame
+  is exactly 1 packet old, in all of 818 frames (right packet 1.000 alike, next best 0.085). In all of them the harness had
+  picked the packet that Mumble really had (*measured*). So no delay of Mumble is one packet too low.
+- *The time stamp of the microphone.* When Mumble took a packet, its stamp was 0.16 ms old (median). A stamp of the first
+  sample would be at least 10 ms old, so it belongs to the end of the packet (*measured* in this session, *inferred* for the
+  first series).
+- The first series agrees. With the same correction for the loopback it had 82.5 ms for `tuned` and 78.2 ms for
+  `tuned-72k`, and this session 83.8 and 78.8 ms. That supports the correction but does not prove it by itself, because
+  the phase of the clocks moves these numbers by several ms.
 
 ## Results of the plugin route, 2026-12-26
 
@@ -44,10 +129,8 @@ processing, which was measured separately. So it is a sum of two measurements, n
 
 Read the rest of this section with that in mind.
 
-- **A constant error of one packet more is still possible: 10 ms slower, not faster.** The harness matched packets and
-  frames by time only. If Mumble had always been one packet behind, nothing in this series would show it. The time
-  between packet and frame, a median of 0.01-0.02 ms in every run, makes it unlikely. It also excludes the other
-  direction, because the next packet did not exist yet. The next session checks it with the sound itself.
+- **No constant error of one packet more.** In this series the harness matched packets and frames by time only, so Mumble
+  could always have been one packet behind. The packet check of 2026-12-27 excluded that, see above.
 - One PC, one afternoon, one microphone (USB) and one playback device (USB), shared mode, engine period 10 ms, own
   server on the same PC. 9 or 10 bursts per run, all clear. The PC was 17-26% busy.
 - **The runs are not independent.** The delay depends on the phase between the clocks of the two devices, and that
@@ -175,7 +258,8 @@ new one can, see [below](#the-packet-check-without-a-sound-in-the-room).
 ## Brmble next to Mumble
 
 `python -m m1win.side` compares the voice path of Brmble with two tuned Mumbles. All clients get the same signal,
-server, devices and recorder, so what they share cancels out. **Nothing here is measured yet.**
+server, devices and recorder, so what they share cancels out. The results are
+[above](#results-of-brmble-next-to-mumble-2026-12-27).
 
 | Opponent | Bitrate | Why |
 |---|---|---|
@@ -215,7 +299,8 @@ on 2026-12-27, about 820 frames each (*measured*, but in Wine, so it does not re
 | `default` | 1 packet old | 100% | 0.95 | 0.10 |
 | `tuned`, with a microphone that does not exist | No answer, as it should be | - | - | - |
 
-So the harness counted from the right packet there, and Mumble holds the sound back by its own processing only.
+So the harness counted from the right packet there, and Mumble holds the sound back by its own processing only. On the
+real Windows client the answer was the same: 1 packet old, 100% clear, right packet 1.000, next best 0.085.
 
 ### One session
 
