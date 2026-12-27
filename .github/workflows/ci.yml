@@ -29,6 +29,23 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
+  # The backend for the test rig. No release has it, so the job above does not see it. The tests that need a server
+  # work in real time, so they are not here: see crates/brmble-device/README.md.
+  pulse:
+    runs-on: ubuntu-latest
+    env:
+      FEATURES: brmble-device/pulse,brmble-cli/pulse
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libpulse-dev
+      - run: cargo clippy -p brmble-device -p brmble-cli --features "$FEATURES" --all-targets --locked -- -D warnings
+      - run: cargo test -p brmble-device -p brmble-cli --features "$FEATURES" --lib --locked
+      - run: cargo build -p brmble-cli --features "$FEATURES" --example brmble-pulse --locked
+
   # The portable crates must keep compiling for Android (docs/PLAN.md, principle 6).
   android:
     runs-on: ubuntu-latest
