@@ -197,6 +197,7 @@ The rule: **if Brmble is not certain that the key is down, the microphone is clo
 - When the user gets into another channel, one last packet that fades out still leaves (10 ms by default), and so does what is between the audio thread and the network thread. The server puts everything that is still on its way into the new channel, and that is more.
 - If the key thread hangs *and* the server ends the hold within the 300 ms of the lease, there is no sound. Those are two faults at once, and the window shows the mute.
 - If the loudspeaker goes away in the middle of the sound and is back within a second, the rest is played.
+- A key that is held repeats itself about every 33 ms at the usual speed [memory]. Windows can be set to as slow as every 500 ms [memory]. If it is slower than 50 ms, *and* Windows still says "up" after unlocking for a key that is held, its next repeat opens the microphone.
 - Brmble asks about the key when another window comes in front, and that can meet a press that has just begun. The keys that wait are heard before that question. So a press only gets lost if it comes in the microseconds between the two, and then the next one works. The other way round, a repeat that waits there opens the microphone although the key went down in a program with administrator rights. That takes a thread that is late, and a user who holds his talk key.
 
 ### 5.3 After a hold that ended by itself
@@ -210,7 +211,7 @@ The second one is needed because the "up" can happen on the lock screen, where w
 
 - *Why not just take the next "down":* a held key repeats its "down", and Raw Input does not mark those as repeats [read].
 - *Windows also says "up" when it cannot look*, for example on the lock screen. So when another desktop or another window comes in front, an "up" from before no longer counts, and Brmble asks again, at once. The first version asked too late, see section 8.3.
-- **After unlocking, that is not enough.** Nobody knows whether Windows already says "down" at that moment for a key that is still held, and its next repeat would open the microphone. So after everything that ends a hold, also when there was none, the key stays closed until the regular question 50 ms later. A key that repeats itself at the usual speed did that by then, and Windows knows it. A real press in those 50 ms is lost. Another window alone does not do this, or the first press after it would be lost.
+- **After unlocking, that is not enough.** Nobody knows whether Windows already says "down" at that moment for a key that is still held, and its next repeat would open the microphone. So after everything that ends a hold, also when there was none, the key stays closed until the regular question 50 ms later. **Each repeat in the meantime proves that the key is held, whatever Windows says**, and puts that question off for another 50 ms. A real press in that time is lost. Another window alone does not do this, or the first press after it would be lost.
 - *A lease that ran out is no exception.* If the PC was too busy for 300 ms, the rest of the sentence is lost, and the user presses again. Pressing it again by ourselves would open the microphone on the word of `GetAsyncKeyState` alone.
 - The same rule holds when Brmble starts to listen: a key that is down at that moment does not count.
 

@@ -238,16 +238,24 @@ impl Rules {
 
     /// The key went down. `true` if the microphone opens.
     pub fn down(&mut self, now: Time) -> bool {
-        let opens = self.state == State::Up;
-        if opens {
-            self.state = State::Held {
-                began: now,
-                seen: false,
-                spoke: now,
-                looked: now,
-            };
+        match &mut self.state {
+            State::Up => {
+                self.state = State::Held {
+                    began: now,
+                    seen: false,
+                    spoke: now,
+                    looked: now,
+                };
+                true
+            }
+            State::Held { .. } => false,
+            State::Blocked { looked } => {
+                // It is held, whatever the system says about it. So that is only asked when no repeats
+                // come any more.
+                *looked = now;
+                false
+            }
         }
-        opens
     }
 
     /// The key went up. `true` if the microphone closes.
@@ -270,7 +278,7 @@ impl Rules {
     /// the key has to go up first now, and the system is only believed about that after [`LOOK`].
     ///
     /// On the lock screen it says "up" for a key that is held. It is not known whether it says "down" at
-    /// once after that. A key that is held repeats itself by then, at the usual speed.
+    /// once after that. But the key repeats itself, and each repeat makes this longer, see [`Rules::down`].
     pub fn block(&mut self, now: Time) {
         self.state = State::Blocked { looked: now };
     }

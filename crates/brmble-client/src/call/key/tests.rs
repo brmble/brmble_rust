@@ -792,8 +792,9 @@ fn nobody_speaks_for_half_a_minute() {
 #[test]
 fn a_key_that_is_held_through_the_lock_screen_does_not_open() {
     for held_before in [true, false] {
-        for other_window in [false, true] {
-            let name = format!("held before {held_before}, other window {other_window}");
+        for (other_window, late) in [(false, 0), (true, 0), (false, 1000), (true, 1000)] {
+            let name =
+                format!("held before {held_before}, other window {other_window}, late {late}");
             let mut anna = Anna::online();
             if held_before {
                 anna.press();
@@ -809,7 +810,10 @@ fn a_key_that_is_held_through_the_lock_screen_does_not_open() {
             if other_window {
                 anna.event(KeyEvent::Look);
             }
-            assert_eq!(anna.run(20), 0, "{name}");
+            // The first repeat, before the first look.
+            assert_eq!(anna.run(40), 0, "{name}");
+            // For so long the system still says "up".
+            assert_eq!(anna.repeat(late), 0, "{name}");
             anna.system(true);
             assert_eq!(anna.repeat(600), 0, "{name}");
             assert_eq!(anna.state(), KeyState::Blocked, "{name}");

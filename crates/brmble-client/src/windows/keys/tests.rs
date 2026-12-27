@@ -558,9 +558,11 @@ fn the_first_press_in_another_window_counts() {
         windows.down.lock().unwrap().push(VK_F8);
         post(window as HWND, WM_INPUT, BEHIND, 0);
     });
+    let mut looks = 0;
     loop {
         match test.1.next(Some(Duration::from_secs(5))) {
             KeyEvent::Look => {
+                looks += 1;
                 rules.look(now(), test.1.is_down(), Time::ZERO);
                 tell.send(()).unwrap();
             }
@@ -569,6 +571,7 @@ fn the_first_press_in_another_window_counts() {
         }
     }
     user.join().unwrap();
+    assert_eq!(looks, 3);
     assert!(rules.down(now()));
 }
 
