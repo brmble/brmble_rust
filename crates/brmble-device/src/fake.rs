@@ -889,7 +889,7 @@ impl Stream {
                     let one = mono.frame_bytes();
                     for (sample, frame) in sound.iter().zip(self.bytes.chunks_exact_mut(size)) {
                         for channel in frame.chunks_exact_mut(one) {
-                            mono.spread(&[*sample], channel);
+                            mono.spread(&[*sample], channel, f32::INFINITY);
                         }
                     }
                     let time = start + Duration::from_secs_f64(stamped as f64 / rate);

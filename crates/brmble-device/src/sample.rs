@@ -53,17 +53,24 @@ impl Layout {
     }
 
     /// Puts one channel on the first two, front left and right, at full level. The others are
-    /// silent.
-    pub(crate) fn spread(self, mono: &[f32], bytes: &mut [u8]) {
+    /// silent. No sample goes beyond `loudest`, and what is no number becomes silence.
+    pub(crate) fn spread(self, mono: &[f32], bytes: &mut [u8], loudest: f32) {
         let channels = usize::from(self.channels);
-        // `as` keeps an integer within its range and makes 0 of what is no number.
+        let mono = mono.iter().map(|sample| match sample.is_nan() {
+            true => 0.0,
+            false => sample.clamp(-loudest, loudest),
+        });
+        // `as` keeps an integer within its range.
         match self.format {
             SampleFormat::F32 => up(mono, channels, bytes, f32::to_le_bytes),
             SampleFormat::I16 => up(mono, channels, bytes, |s| {
                 ((s * 32_768.0) as i16).to_le_bytes()
             }),
             SampleFormat::I24 => up(mono, channels, bytes, |s| {
-                let [_, a, b, c] = ((s * 2_147_483_648.0) as i32).to_le_bytes();
+                // Toward zero, as the others. To cut off the lowest of four bytes rounds down, and
+                // then a negative sample goes beyond `loudest`.
+                let sample = (s * 8_388_608.0).clamp(-8_388_608.0, 8_388_607.0) as i32;
+                let [a, b, c, _] = sample.to_le_bytes();
                 [a, b, c]
             }),
             SampleFormat::I32 => up(mono, channels, bytes, |s| {
@@ -90,14 +97,14 @@ fn down<const N: usize>(
 }
 
 fn up<const N: usize>(
-    mono: &[f32],
+    mono: impl Iterator<Item = f32>,
     channels: usize,
     bytes: &mut [u8],
     write: impl Fn(f32) -> [u8; N],
 ) {
     let frames = bytes.chunks_exact_mut((N * channels).max(1));
     for (frame, mono) in frames.zip(mono) {
-        let sample = write(*mono);
+        let sample = write(mono);
         for (channel, out) in frame.as_chunks_mut::<N>().0.iter_mut().enumerate() {
             *out = if channel < 2 { sample } else { [0; N] };
         }
@@ -122,7 +129,7 @@ mod tests {
             for channels in [1, 2, 6, 8] {
                 let layout = Layout { format, channels };
                 let mut bytes = vec![0xaa; mono.len() * layout.frame_bytes()];
-                layout.spread(&mono, &mut bytes);
+                layout.spread(&mono, &mut bytes, f32::INFINITY);
                 let mut back = vec![9.0; mono.len()];
                 layout.mix_down(&bytes, &mut back);
                 // The sound is on at most two channels, and the average is over all.
@@ -143,12 +150,33 @@ mod tests {
                 channels: 1,
             };
             let mut bytes = vec![0; 5 * layout.frame_bytes()];
-            layout.spread(&[1.0, -1.0, 1.5, -1.5, f32::NAN], &mut bytes);
+            layout.spread(&[1.0, -1.0, 1.5, -1.5, f32::NAN], &mut bytes, f32::INFINITY);
             let mut back = [9.0; 5];
             layout.mix_down(&bytes, &mut back);
             assert!(back[0] >= 1.0 - step && back[1] == -1.0, "{back:?}");
             assert!(back[2] >= 1.0 - step && back[3] <= -1.0, "{back:?}");
             assert_eq!(back[4], 0.0);
+        }
+    }
+
+    #[test]
+    fn nothing_goes_beyond_the_limit() {
+        let loudest = 10f32.powf(-90.0 / 20.0);
+        for (format, step) in FORMATS {
+            let layout = Layout {
+                format,
+                channels: 2,
+            };
+            let mut bytes = vec![0; 5 * layout.frame_bytes()];
+            let mono = [1.0, -70.0, f32::NAN, f32::INFINITY, loudest / 2.0];
+            layout.spread(&mono, &mut bytes, loudest);
+            let mut back = [9.0; 5];
+            layout.mix_down(&bytes, &mut back);
+            let wanted = [loudest, -loudest, 0.0, loudest, loudest / 2.0];
+            for (back, wanted) in back.iter().zip(wanted) {
+                assert!(back.abs() <= loudest, "{layout:?}: {back}");
+                assert!((back - wanted).abs() <= step, "{layout:?}: {back}");
+            }
         }
     }
 
@@ -162,7 +190,7 @@ mod tests {
         layout.mix_down(&[0; 20], &mut mono);
         assert_eq!(mono, [0.0, 0.0, 7.0, 7.0]);
         let mut bytes = [1; 20];
-        layout.spread(&[0.0; 9], &mut bytes);
+        layout.spread(&[0.0; 9], &mut bytes, f32::INFINITY);
         assert_eq!(bytes[..16], [0; 16]);
     }
 }
