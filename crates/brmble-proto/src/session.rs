@@ -410,6 +410,20 @@ pub struct Session {
     refusals: u32,
     /// The one reconnect to get UDP back was used (item 7).
     udp_restore_used: bool,
+
+    changes: Changes,
+    /// Whether voice was possible at the last count, and in which channel.
+    counted: (bool, Option<u32>),
+}
+
+/// How often something changed so far. The server can mute a user and take that back in one breath. Who
+/// only looks at the end of that sees nothing, but these numbers went up. They wrap around.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// Voice became possible or impossible, see [`Session::voice_blocked`].
+    pub voice: u32,
+    /// The user got into another channel, or has none any more.
+    pub channel: u32,
 }
 
 /// Calls of the user.
@@ -430,6 +444,8 @@ impl Session {
             retries: 0,
             refusals: 0,
             udp_restore_used: false,
+            changes: Changes::default(),
+            counted: (false, None),
         }
     }
 
@@ -576,6 +592,21 @@ impl Session {
         }
     }
 
+    /// Everything until now is counted, and after each message of the server too.
+    pub fn changes(&mut self) -> Changes {
+        self.count_changes();
+        self.changes
+    }
+
+    fn count_changes(&mut self) {
+        let voice = self.voice_blocked().is_none();
+        let channel = self.own_session().and(self.connection.own_channel());
+        let (before, place) = std::mem::replace(&mut self.counted, (voice, channel));
+        let changes = &mut self.changes;
+        changes.voice = changes.voice.wrapping_add(u32::from(voice != before));
+        changes.channel = changes.channel.wrapping_add(u32::from(channel != place));
+    }
+
     pub fn voice_settings(&self) -> VoiceSettings {
         self.voice
     }
@@ -715,7 +746,10 @@ impl Session {
             match self.connection.decoder.next(&mut input) {
                 Ok(Some(Frame::Tunnel(packet))) => self.on_packet(now, &packet, Route::Tunnel),
                 Ok(Some(Frame::OversizedTunnel)) => self.dropped.oversized += 1,
-                Ok(Some(Frame::Control(message))) => self.on_message(now, message),
+                Ok(Some(Frame::Control(message))) => {
+                    self.on_message(now, message);
+                    self.count_changes();
+                }
                 Ok(None) => break,
                 Err(error) => self.close(now, OfflineReason::Protocol(error)),
             }

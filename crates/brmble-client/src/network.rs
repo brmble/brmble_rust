@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use brmble_engine::playout::Level;
 use brmble_proto::{
-    Config, Credentials, Event as SessionEvent, Fingerprint, OfflineReason, Output, Route, Session,
-    Time, TransmitMode, VoiceBlocked,
+    Changes, Config, Credentials, Event as SessionEvent, Fingerprint, OfflineReason, Output, Route,
+    Session, Time, TransmitMode, VoiceBlocked,
 };
 use rtrb::Consumer;
 use tokio::runtime::Runtime;
@@ -105,6 +105,8 @@ struct State {
     /// Of the packet that the session sends now.
     ticket: Ticket,
     voice_blocked: Option<VoiceBlocked>,
+    /// What the audio side knows about.
+    changes: Changes,
     voice_overflow: u64,
     voice_late: u64,
     voice_rejected: u64,
@@ -122,6 +124,7 @@ impl Network {
     pub fn run(self, config: Config) {
         #[cfg(windows)]
         crate::windows::raise_thread_priority();
+        let _end = Silent(self.standing.clone());
         let mut state = State::new(self, config);
         loop {
             match state.round() {
@@ -138,6 +141,16 @@ impl Network {
     }
 }
 
+/// Without this thread nobody is heard, also if it ends by a panic. The audio side has to know that, or
+/// it would go on, and the talk key with it.
+struct Silent(Arc<Standing>);
+
+impl Drop for Silent {
+    fn drop(&mut self) {
+        self.0.set_open(false);
+    }
+}
+
 impl State {
     fn new(network: Network, config: Config) -> Self {
         Self {
@@ -151,6 +164,7 @@ impl State {
             period: 0,
             ticket: Ticket::default(),
             voice_blocked: Some(VoiceBlocked::Offline),
+            changes: Changes::default(),
             voice_overflow: 0,
             voice_late: 0,
             voice_rejected: 0,
@@ -488,12 +502,21 @@ impl State {
         self.event(event);
     }
 
+    /// One look stands for many messages, so it also tells what is over again by now.
     fn report_voice_blocked(&mut self) {
+        let changes = self.session.changes();
+        let before = std::mem::replace(&mut self.changes, changes);
+        // First, so that nobody can speak in a channel that the audio side does not know.
+        if changes.channel != before.channel {
+            self.network.standing.set_channel(changes.channel);
+        }
         let blocked = self.session.voice_blocked();
         if blocked != self.voice_blocked {
             self.voice_blocked = blocked;
             self.network.standing.set_open(blocked.is_none());
             self.event(Event::VoiceBlocked(blocked));
+        } else if changes.voice != before.voice {
+            self.network.standing.interrupt();
         }
     }
 
@@ -516,18 +539,23 @@ struct ClientGone;
 
 /// The network thread by hand, to choose the moment between two steps.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{Sender, channel};
     use std::time::Instant;
 
     use brmble_proto::VoiceSettings;
-    use brmble_testkit::fake_server::{FakeServer, Seen};
+    use brmble_proto::control::ControlMessage;
+    use brmble_proto::control::messages::{ChannelState, UserState};
+    use brmble_testkit::fake_server::{FakeServer, LOBBY, Seen, TEAM};
 
     use super::*;
     use crate::voice::{VoiceReceiver, VoiceSender, incoming_queue, outgoing_queue};
 
-    struct ByHand {
+    pub(crate) struct ByHand {
         state: State,
+        /// Channels that the server made to show how far it is.
+        marks: u32,
         commands: Sender<Command>,
         voice: VoiceSender,
         _events: mpsc::Receiver<Event>,
@@ -537,47 +565,28 @@ mod tests {
     impl ByHand {
         /// Logged in, with voice over UDP.
         fn online(fake: &FakeServer) -> Self {
+            Self::online_as(fake, Arc::default())
+        }
+
+        /// The audio side already has `standing`.
+        pub fn online_as(fake: &FakeServer, standing: Arc<Standing>) -> Self {
             let gate = Arc::new(Gate::default());
-            let standing = Arc::new(Standing::default());
             let (commands, received_commands) = channel();
             let (outgoing, to_network) = outgoing_queue();
             let (incoming, receiver) = incoming_queue();
             let (event_sender, events) = mpsc::channel(EVENTS);
             let network = Network {
-                server: ServerAddress {
-                    host: fake.address().ip().to_string(),
-                    port: fake.address().port(),
-                },
-                identity: Identity::create().unwrap(),
-                clock: Clock::start(),
                 gate: gate.clone(),
-                standing: standing.clone(),
-                commands: received_commands,
-                outgoing: to_network,
-                incoming,
-                events: event_sender,
-                runtime: tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(1)
-                    .enable_all()
-                    .build()
-                    .unwrap(),
+                ..network(
+                    fake,
+                    standing.clone(),
+                    received_commands,
+                    to_network,
+                    incoming,
+                    event_sender,
+                )
             };
-            let config = Config {
-                credentials: Credentials {
-                    username: "anna".into(),
-                    password: None,
-                    tokens: vec![],
-                },
-                certificate: None,
-                release: "Brmble test".into(),
-                voice: VoiceSettings {
-                    self_mute: false,
-                    self_deaf: false,
-                    transmit_mode: TransmitMode::Continuous,
-                    channel: None,
-                },
-            };
-            let mut state = State::new(network, config);
+            let mut state = State::new(network, config());
             commands.send(Command::Connect).unwrap();
             wait_until(|| {
                 state.round();
@@ -586,6 +595,7 @@ mod tests {
             });
             Self {
                 state,
+                marks: 1000,
                 commands,
                 voice: VoiceSender::new(outgoing, thread::current(), gate, standing),
                 _events: events,
@@ -593,8 +603,83 @@ mod tests {
             }
         }
 
+        /// The server changes the user, and all of it is here before this thread looks.
+        pub fn server_says(&mut self, fake: &FakeServer, changes: &[Change]) {
+            let own = self.state.session.own_session().unwrap();
+            let mut messages: Vec<ControlMessage> = Vec::new();
+            for change in changes {
+                let mut user = UserState {
+                    session: Some(own),
+                    ..Default::default()
+                };
+                change(&mut user);
+                messages.push(user.into());
+            }
+            self.marks += 1;
+            let mark = ChannelState {
+                channel_id: Some(self.marks),
+                parent: Some(0),
+                name: Some("mark".into()),
+                ..Default::default()
+            };
+            messages.push(mark.into());
+            fake.tell(own, messages);
+            thread::sleep(Duration::from_millis(50));
+            wait_until(|| {
+                self.state.round();
+                self.state.session.channels().contains_key(&self.marks)
+            });
+        }
+
         fn say(&mut self, sequence: u64) {
             self.voice.send(sequence, b"opus", false).unwrap();
+        }
+    }
+
+    fn network(
+        fake: &FakeServer,
+        standing: Arc<Standing>,
+        commands: Receiver<Command>,
+        outgoing: Consumer<OutgoingPacket>,
+        incoming: IncomingSender,
+        events: mpsc::Sender<Event>,
+    ) -> Network {
+        Network {
+            server: ServerAddress {
+                host: fake.address().ip().to_string(),
+                port: fake.address().port(),
+            },
+            identity: Identity::create().unwrap(),
+            clock: Clock::start(),
+            gate: Arc::default(),
+            standing,
+            commands,
+            outgoing,
+            incoming,
+            events,
+            runtime: tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap(),
+        }
+    }
+
+    fn config() -> Config {
+        Config {
+            credentials: Credentials {
+                username: "anna".into(),
+                password: None,
+                tokens: vec![],
+            },
+            certificate: None,
+            release: "Brmble test".into(),
+            voice: VoiceSettings {
+                self_mute: false,
+                self_deaf: false,
+                transmit_mode: TransmitMode::Continuous,
+                channel: None,
+            },
         }
     }
 
@@ -613,6 +698,73 @@ mod tests {
             _ => None,
         })
         .collect()
+    }
+
+    pub(crate) type Change = fn(&mut UserState);
+    pub(crate) const MUTE: Change = |user| user.mute = Some(true);
+    pub(crate) const UNMUTE: Change = |user| user.mute = Some(false);
+    pub(crate) const TO_TEAM: Change = |user| user.channel_id = Some(TEAM);
+    pub(crate) const TO_LOBBY: Change = |user| user.channel_id = Some(LOBBY);
+
+    #[test]
+    fn the_audio_side_hears_of_what_is_over_already() {
+        let fake = FakeServer::start("").unwrap();
+        let mut anna = ByHand::online(&fake);
+        anna.server_says(&fake, &[TO_LOBBY]);
+        let standing = anna.state.network.standing.clone();
+        let rang = Arc::new(AtomicBool::new(false));
+        let bell = rang.clone();
+        standing
+            .bell
+            .hang(Arc::new(move || bell.store(true, Ordering::SeqCst)));
+        let mut before = (standing.turns(), standing.channel());
+        assert_eq!(before.0 % 2, 1);
+        let cases: [(&[Change], bool, bool); 6] = [
+            (&[], false, false),
+            (&[|_| {}, UNMUTE, TO_LOBBY], false, false),
+            (&[MUTE, UNMUTE], true, false),
+            (&[TO_TEAM, TO_LOBBY], false, true),
+            (&[TO_TEAM], false, true),
+            (&[TO_LOBBY, MUTE, TO_TEAM, UNMUTE], true, true),
+        ];
+        for (number, (changes, turns, channel)) in cases.into_iter().enumerate() {
+            rang.store(false, Ordering::SeqCst);
+            anna.server_says(&fake, changes);
+            let now = (standing.turns(), standing.channel());
+            assert_eq!(now.0 % 2, 1, "{number}");
+            let changed = (now.0 != before.0, now.1 != before.1);
+            assert_eq!(changed, (turns, channel), "{number}");
+            assert_eq!(rang.load(Ordering::SeqCst), turns || channel, "{number}");
+            before = now;
+        }
+        anna.server_says(&fake, &[UNMUTE, MUTE]);
+        assert_eq!(standing.turns() % 2, 0);
+    }
+
+    /// The thread ends at the worst moment: just after it said that voice is possible.
+    #[test]
+    fn nobody_is_heard_after_a_panic() {
+        let fake = FakeServer::start("").unwrap();
+        let standing = Arc::new(Standing::default());
+        let known = Arc::downgrade(&standing);
+        let bell = move || assert_eq!(known.upgrade().unwrap().turns() % 2, 0, "on purpose");
+        standing.bell.hang(Arc::new(bell));
+        let (commands, received) = channel();
+        let (_outgoing, to_network) = outgoing_queue();
+        let (incoming, _receiver) = incoming_queue();
+        let (events, _events) = mpsc::channel(EVENTS);
+        let network = network(
+            &fake,
+            standing.clone(),
+            received,
+            to_network,
+            incoming,
+            events,
+        );
+        commands.send(Command::Connect).unwrap();
+        let ended = thread::spawn(move || network.run(config())).join();
+        assert!(ended.is_err());
+        assert_eq!(standing.turns(), 2, "possible, and not any more");
     }
 
     /// The user stops talking and leaves, just after this round sent the voice that was there.

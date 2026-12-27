@@ -34,6 +34,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::storage::Protector;
 
 pub mod input;
+pub mod keys;
 
 /// Lets the current thread go before normal ones. If Windows refuses, it stays normal.
 pub fn raise_thread_priority() {

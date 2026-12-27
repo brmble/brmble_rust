@@ -17,6 +17,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::call::Histogram;
 use crate::gate::{Gate, Ticket};
+use crate::talk_key::Bell;
 
 /// Packets from the encoder that may wait for the network thread: 320 ms with packets of 10 ms.
 const OUTGOING: usize = 32;
@@ -58,15 +59,59 @@ pub(crate) struct Standing {
     limit: AtomicU32,
     /// Number of the present connection, or of the last one, see [`VoicePacket::connection`].
     connection: AtomicU32,
+    /// Another number each time that the user gets into another channel, so also after a way back.
+    channel: AtomicU32,
     /// From the encoder until the packet left.
     pub queued: Histogram,
+    /// Rings when voice becomes possible or impossible, and when the user is in another channel. Not
+    /// for an audio thread.
+    pub bell: Doorbell,
+}
+
+/// Wakes a thread that has to know about a change. Nobody has to be there.
+#[derive(Default)]
+pub(crate) struct Doorbell(Mutex<Option<Bell>>);
+
+impl Doorbell {
+    pub fn hang(&self, bell: Bell) {
+        *self.lock() = Some(bell);
+    }
+
+    pub fn ring(&self) {
+        if let Some(bell) = &*self.lock() {
+            bell();
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<Bell>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl Standing {
     pub fn set_open(&self, open: bool) {
         if self.turns.load(Ordering::Relaxed) % 2 != u32::from(open) {
             self.turns.fetch_add(1, Ordering::Release);
+            self.bell.ring();
         }
+    }
+
+    /// Voice was impossible for a moment, and nobody saw that.
+    pub fn interrupt(&self) {
+        if self.turns.load(Ordering::Relaxed) % 2 == 1 {
+            self.turns.fetch_add(2, Ordering::Release);
+            self.bell.ring();
+        }
+    }
+
+    pub fn set_channel(&self, channel: u32) {
+        if self.channel.swap(channel, Ordering::Release) != channel {
+            self.bell.ring();
+        }
+    }
+
+    pub fn channel(&self) -> u32 {
+        self.channel.load(Ordering::Acquire)
     }
 
     pub fn turns(&self) -> u32 {
@@ -470,8 +515,12 @@ mod tests {
         standing.set_open(true);
         assert_eq!(standing.turns(), 1);
         standing.set_open(false);
+        standing.interrupt();
+        assert_eq!(standing.turns(), 2, "it was impossible anyway");
         standing.set_open(true);
         assert_eq!(standing.turns(), 3);
+        standing.interrupt();
+        assert_eq!(standing.turns(), 5);
     }
 
     #[test]
