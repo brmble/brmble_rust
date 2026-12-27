@@ -3,7 +3,7 @@
 use brmble_client::talk_key::{Key, Listen, Listener, Why};
 
 use super::hang::WORKS;
-use super::sound::Friend;
+use super::sound::{Friend, wait_until};
 use super::*;
 use crate::key::KeyTrouble;
 
@@ -597,10 +597,8 @@ impl Keyboard for Falls {
     }
 }
 
-/// The window swallows its keys as long as the choice goes on.
-#[test]
-fn a_choice_that_broke_down_has_an_end() {
-    let data = Folder::new();
+/// A worker without a thread of its own, just after the user began to choose a key.
+fn choosing(data: &Folder, keyboard: Arc<dyn Keyboard>) -> (State, Front) {
     let folders = Folders {
         data: data.0.clone(),
         old: None,
@@ -609,7 +607,7 @@ fn a_choice_that_broke_down_has_an_end() {
     let files = Files::start(place, Arc::new(Hidden)).unwrap();
     let lister = Lister::start(Devices::default).unwrap();
     let mut state = State::new(files, Fake::new(1), lister, false);
-    state.keys.keyboard = Some(Arc::new(Falls));
+    state.keys.keyboard = Some(keyboard);
     let start = Instant::now();
     while state.model.stage == Stage::Starting {
         assert!(start.elapsed() < SOON);
@@ -619,6 +617,35 @@ fn a_choice_that_broke_down_has_an_end() {
     front.send(Intent::ChooseKey(true), start);
     state.keys.asked = Some(back.asked(1));
     state.handle(Intent::ChooseKey(true));
+    (state, front)
+}
+
+/// The window ends it too, and faster. Here it has not said so, and the worker does not rely on that.
+#[test]
+fn the_worker_ends_the_choice_by_itself() {
+    for end in [
+        Intent::ChooseKey(false),
+        Intent::LeaveChoice,
+        Intent::RemoveKey,
+        Intent::PushToTalk(false),
+    ] {
+        let (data, keyboard) = (Folder::new(), Imagined::default());
+        let (mut state, _front) = choosing(&data, Arc::new(keyboard.clone()));
+        wait_until("a reader", || keyboard.listens_to() == Some(Listen::Any));
+        let name = format!("{end:?}");
+        state.handle(end);
+        assert_ne!(state.keys.choice, Choice::Waiting, "{name}");
+        assert!(state.keys.choosing.is_none(), "{name}");
+        wait_until("no reader", || keyboard.listens_to().is_none());
+        state.files.finish();
+    }
+}
+
+/// The window swallows its keys as long as the choice goes on.
+#[test]
+fn a_choice_that_broke_down_has_an_end() {
+    let data = Folder::new();
+    let (mut state, _front) = choosing(&data, Arc::new(Falls));
     // The client has 10 seconds for it.
     state.pass(Instant::now() + Duration::from_secs(11));
     assert_eq!(state.model.settings.choice, Choice::Waiting);
