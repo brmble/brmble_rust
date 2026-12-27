@@ -1,0 +1,377 @@
+//! The backend for PulseAudio with a real server, but without a sound card: every test starts a server
+//! of its own with imagined devices. Needs the programs `pulseaudio` and `pactl`.
+//!
+//! ```text
+//! docker build -f crates/brmble-device/tests/pulse.Dockerfile -t brmble-pulse-test .
+//! docker run --rm brmble-pulse-test
+//! ```
+#![cfg(target_os = "linux")]
+
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+use std::sync::mpsc::{Receiver, channel};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use brmble_device::{
+    Backend, Connection, DeviceId, Direction, Event, Failure, Next, Pulse, Role, Selection, Stats,
+    StreamConfig, capture, playback,
+};
+
+const SOON: Duration = Duration::from_secs(20);
+
+/// A server with one loudspeaker, `out`. Its microphone `out.monitor` hears what that plays. Samples
+/// stay as they are, so a test can recognise each of them.
+struct Server {
+    folder: PathBuf,
+    process: Child,
+}
+
+impl Server {
+    fn start() -> Self {
+        static NUMBER: AtomicU32 = AtomicU32::new(0);
+        let number = NUMBER.fetch_add(1, SeqCst);
+        let folder = std::env::temp_dir().join(format!("pulse-{}-{number}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let process = Self::run(&folder);
+        let server = Self { folder, process };
+        server.await_answer();
+        server
+    }
+
+    fn run(folder: &PathBuf) -> Child {
+        let socket = folder.join("socket");
+        Command::new("pulseaudio")
+            .args(["-n", "--daemonize=no", "--exit-idle-time=-1"])
+            .args([
+                "--realtime=no",
+                "--log-level=error",
+                "--use-pid-file=no",
+                "-L",
+            ])
+            .arg(format!(
+                "module-native-protocol-unix auth-anonymous=1 socket={}",
+                socket.display()
+            ))
+            .args([
+                "-L",
+                // Without `norewinds`, PulseAudio replaces silence that it made already when a stream has
+                // sound again. A real device plays that, but whoever records this one got the silence
+                // before, and misses the first milliseconds of the sound. And an unused device then does
+                // nothing for up to 2 s.
+                "module-null-sink sink_name=out rate=48000 format=float32le norewinds=1",
+            ])
+            .env("XDG_RUNTIME_DIR", folder)
+            .env("HOME", folder)
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("the program `pulseaudio`")
+    }
+
+    fn address(&self) -> String {
+        format!("unix:{}", self.folder.join("socket").display())
+    }
+
+    fn pactl(&self, arguments: &[&str]) -> Option<String> {
+        let output = Command::new("pactl")
+            .args(["--server", &self.address()])
+            .args(arguments)
+            .output()
+            .expect("the program `pactl`");
+        let text = String::from_utf8(output.stdout).unwrap();
+        output.status.success().then_some(text)
+    }
+
+    fn await_answer(&self) {
+        let start = Instant::now();
+        while self.pactl(&["info"]).is_none() {
+            assert!(start.elapsed() < SOON, "the server does not start");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn stop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+
+    fn start_again(&mut self) {
+        self.process = Self::run(&self.folder);
+        self.await_answer();
+    }
+
+    fn backend(&self) -> Arc<dyn Backend> {
+        Arc::new(Pulse::new(Some(&self.address())))
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop();
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+fn id(name: &str) -> DeviceId {
+    DeviceId(name.into())
+}
+
+fn on(name: &str) -> StreamConfig {
+    StreamConfig {
+        device: Selection::Fixed(id(name)),
+        ..StreamConfig::default()
+    }
+}
+
+/// Number `n` of a sound in which every sample differs from its neighbours, and none is 0.
+fn sample(n: u32) -> f32 {
+    (n % 32_749 + 1) as f32 / 32_768.0
+}
+
+/// Pieces of that sound, by the number of their first sample and their length, and the silence between
+/// them.
+#[derive(Debug, PartialEq)]
+enum Piece {
+    Silence(usize),
+    Sound(u32, usize),
+}
+
+fn pieces(heard: &[f32]) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    for sample in heard {
+        let number = (sample * 32_768.0) as u32;
+        match (number.checked_sub(1), pieces.last_mut()) {
+            (None, Some(Piece::Silence(length))) => *length += 1,
+            (None, _) => pieces.push(Piece::Silence(1)),
+            (Some(number), Some(Piece::Sound(first, length)))
+                if (*first + *length as u32) % 32_749 == number =>
+            {
+                *length += 1;
+            }
+            (Some(number), _) => pieces.push(Piece::Sound(number, 1)),
+        }
+    }
+    pieces
+}
+
+/// Plays the sound for that long and records it at the same time. After half of it, the thread that
+/// plays does nothing for `pause`.
+fn play_and_record(length: Duration, pause: Duration) -> (Vec<f32>, Stats, Stats) {
+    let server = Server::start();
+    let backend = server.backend();
+    let (events, started) = channel();
+    let playing = events.clone();
+    let on_event = move |event| events.send((Direction::Capture, event)).unwrap();
+    let (driver, mut reader) = capture(backend.clone(), on("out.monitor"), on_event);
+    let microphone = driver.spawn().unwrap();
+    let on_event = move |event| playing.send((Direction::Playback, event)).unwrap();
+    let (driver, mut writer) = playback(backend, on("out"), on_event);
+    let loudspeaker = driver.spawn().unwrap();
+    for _ in 0..2 {
+        match started.recv_timeout(SOON).unwrap() {
+            (direction, Event::Started(info)) => {
+                println!("{direction:?}: {info:?}");
+                assert_eq!((info.rate, info.layout.channels), (48_000, 2));
+                assert_eq!((info.period, info.longest), (480, 480));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    // The first packets of a microphone go nowhere, until it is known what their time means.
+    let mut heard = Vec::new();
+    let start = Instant::now();
+    while heard.is_empty() {
+        assert!(start.elapsed() < SOON, "the microphone gives nothing");
+        reader.wait(Duration::from_millis(100));
+        reader.read(|block| heard.extend_from_slice(block.samples));
+    }
+
+    let done = Arc::new(AtomicBool::new(false));
+    let theirs = done.clone();
+    let player = thread::spawn(move || {
+        let start = Instant::now();
+        let mut pause = Some(pause);
+        let mut next = 0;
+        while !theirs.load(SeqCst) {
+            if start.elapsed() > length / 2
+                && let Some(pause) = pause.take()
+            {
+                thread::sleep(pause);
+            }
+            writer.wait(Duration::from_millis(100));
+            writer.fill(|out| {
+                for out in out {
+                    *out = sample(next);
+                    next += 1;
+                }
+            });
+        }
+    });
+    let start = Instant::now();
+    while start.elapsed() < length {
+        reader.wait(Duration::from_millis(100));
+        reader.read(|block| {
+            assert_eq!(block.lost, 0);
+            heard.extend_from_slice(block.samples);
+        });
+    }
+    let stats = (microphone.stats(), loudspeaker.stats());
+    done.store(true, SeqCst);
+    player.join().unwrap();
+    println!("{stats:?}");
+    assert_eq!((stats.0.opened, stats.1.opened), (1, 1));
+    (heard, stats.0, stats.1)
+}
+
+/// In real time, so a busy computer makes a thread late now and then. What the backend itself does wrong
+/// goes wrong every time, so once is enough to prove that it does not.
+fn once<T>(mut attempt: impl FnMut() -> Result<T, String>) -> T {
+    let mut errors = Vec::new();
+    while errors.len() < 10 {
+        match attempt() {
+            Ok(result) => return result,
+            Err(error) => {
+                println!("once more: {error}");
+                errors.push(error);
+            }
+        }
+    }
+    panic!("{errors:#?}");
+}
+
+#[test]
+fn every_sample_arrives_once_and_in_order() {
+    once(|| {
+        let (heard, microphone, loudspeaker) =
+            play_and_record(Duration::from_secs(3), Duration::ZERO);
+        let pieces = pieces(&heard);
+        match pieces[..] {
+            [Piece::Silence(_), Piece::Sound(0, length)]
+                if length > 2 * 48_000 && microphone.is_clean() && loudspeaker.is_clean() =>
+            {
+                // The device takes 10 ms at a time.
+                let round = loudspeaker.frames / loudspeaker.rounds;
+                assert!((450..=490).contains(&round), "{loudspeaker:?}");
+                Ok(())
+            }
+            _ => Err(format!("{pieces:?} {loudspeaker:?}")),
+        }
+    });
+}
+
+#[test]
+fn a_hole_is_as_long_as_the_engine_was_late_and_loses_nothing() {
+    hole(200);
+}
+
+/// The backend gives up on a device that does nothing for a second. This one had nothing to do.
+#[test]
+fn a_hole_of_more_than_a_second_does_not_open_the_device_again() {
+    hole(1_200);
+}
+
+fn hole(millis: usize) {
+    once(|| {
+        let pause = Duration::from_millis(millis as u64);
+        let length = 2 * (pause + Duration::from_millis(1_300));
+        let (heard, _, loudspeaker) = play_and_record(length, pause);
+        let pieces = pieces(&heard);
+        let start = pieces
+            .iter()
+            .position(|piece| matches!(piece, Piece::Sound(0, _)))
+            .ok_or("no sound at all")?;
+        match pieces[start..] {
+            [
+                Piece::Sound(0, before),
+                Piece::Silence(hole),
+                Piece::Sound(after, rest),
+            ] if after as usize == before % 32_749
+                && rest > 48_000
+                && (loudspeaker.underruns, loudspeaker.late) == (1, 0) =>
+            {
+                // The sound that was ready covers a part of the pause, one or two periods.
+                let missed = loudspeaker.missed as usize;
+                println!("silent for {hole} samples, counted {missed}");
+                let longest = (millis + 20) * 48;
+                assert!((longest - 2_880..=longest).contains(&hole), "{hole}");
+                assert!(missed.abs_diff(hole) <= 960, "{missed} of {hole}");
+                Ok(())
+            }
+            _ => Err(format!("{pieces:?} {loudspeaker:?}")),
+        }
+    });
+}
+
+#[test]
+fn devices_are_found_by_direction() {
+    let server = Server::start();
+    let backend = server.backend();
+    for (direction, name, other) in [
+        (Direction::Playback, "out", "out.monitor"),
+        (Direction::Capture, "out.monitor", "out"),
+    ] {
+        let devices = backend.devices(direction).unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(
+            (&devices[0].id, devices[0].direction),
+            (&id(name), direction)
+        );
+        assert_eq!(devices[0].connection, Connection::Virtual);
+        assert!(!devices[0].name.is_empty());
+        let usual = backend.default_device(direction, Role::Voice).unwrap();
+        assert_eq!(usual, Some(id(name)));
+        assert_eq!(backend.is_present(direction, &id(name)), Ok(true));
+        assert_eq!(backend.is_present(direction, &id("nothing")), Ok(false));
+        let wrong = backend.is_present(direction, &id(other));
+        assert_eq!(wrong, Err(Failure::WrongDirection));
+    }
+}
+
+fn next(events: &Receiver<Event>) -> Event {
+    events.recv_timeout(SOON).unwrap()
+}
+
+#[test]
+fn a_device_or_a_server_that_goes_away_is_told_and_comes_back() {
+    let mut server = Server::start();
+    let (events, received) = channel();
+    let on_event = move |event| events.send(event).unwrap();
+    let (driver, _writer) = playback(server.backend(), on("out"), on_event);
+    let stream = driver.spawn().unwrap();
+    assert!(matches!(next(&received), Event::Started(_)));
+
+    let modules = server.pactl(&["list", "short", "modules"]).unwrap();
+    let sink = modules.lines().find(|line| line.contains("null-sink"));
+    let number = sink.unwrap().split_whitespace().next().unwrap();
+    server.pactl(&["unload-module", number]).unwrap();
+    match next(&received) {
+        Event::Stopped { why, next, .. } => {
+            assert!(matches!(why, Failure::Changed | Failure::NoDevice), "{why}");
+            println!("without the device: {why}, {next:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let sink = ["load-module", "module-null-sink", "sink_name=out"];
+    server.pactl(&sink).unwrap();
+    // It may tell first that the device is gone.
+    let start = Instant::now();
+    while !matches!(next(&received), Event::Started(_)) {
+        assert!(start.elapsed() < SOON);
+    }
+
+    server.stop();
+    match next(&received) {
+        Event::Stopped { why, next, .. } => {
+            assert_eq!((why, next), (Failure::NoService, Next::Retry));
+        }
+        other => panic!("{other:?}"),
+    }
+    server.start_again();
+    while !matches!(next(&received), Event::Started(_)) {
+        assert!(start.elapsed() < 2 * SOON);
+    }
+    stream.close();
+}

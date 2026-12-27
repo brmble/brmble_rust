@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use brmble_client::ServerAddress;
-use brmble_client::call::Transmit;
+use brmble_client::call::{Format, Transmit};
 use brmble_device::{DeviceId, Role, Selection};
 use lexopt::prelude::*;
 
@@ -39,6 +39,9 @@ OPTIONS
   --channel NAME      channel to join
   --mode MODE         when to send: `voice` when somebody speaks (default), `key` while the key is
                       down, or `continuous`
+  --bitrate N         kb/s of the voice, without overhead; default 72. The server may allow less, and
+                      then it says so
+  --packet N          length of a packet: 10 (default), 20, 40 or 60 ms
   --mute              start muted
   --seconds N         stop after this time
   --identity FILE     PFX without password; default: a new user
@@ -86,6 +89,8 @@ pub struct Options {
     pub name: String,
     pub channel: Option<String>,
     pub transmit: Transmit,
+    /// The best that we send. The server can make it less.
+    pub format: Format,
     pub mute: bool,
     pub sound: Sound,
     pub time: Option<Duration>,
@@ -120,6 +125,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, E
     let (mut microphone, mut loudspeaker): (Choice, Choice) = (None, None);
     let (mut from, mut to) = (None, None);
     let mut transmit = None;
+    let mut format = Format::default();
     let (mut time, mut identity, mut certificate) = (None, None, None);
     let (mut mute, mut allow_bluetooth, mut audible) = (false, false, false);
     while let Some(argument) = arguments.next()? {
@@ -137,6 +143,10 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, E
             Long("from") if !check => from = Some(PathBuf::from(arguments.value()?)),
             Long("to") if !check => to = Some(PathBuf::from(arguments.value()?)),
             Long("mode") => transmit = Some(parse_mode(&arguments.value()?.string()?, check)?),
+            Long("bitrate") => format.bitrate = parse_bitrate(&arguments.value()?.string()?)?,
+            Long("packet") => {
+                format.frames_per_packet = parse_packet(&arguments.value()?.string()?)?;
+            }
             Long("mute") => mute = true,
             Long("audible") if check => audible = true,
             Long("seconds") => {
@@ -151,6 +161,15 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, E
         }
     }
 
+    let possible = format.possible();
+    if possible != format {
+        return Err(format!(
+            "packets of {} ms have room for {} kb/s at most",
+            format.frames_per_packet * 10,
+            possible.bitrate / 1000
+        )
+        .into());
+    }
     let sound = match (microphone, loudspeaker) {
         (None, None) if from.is_some() || to.is_some() => Sound::Files { from, to },
         (Some(microphone), Some(loudspeaker)) if from.is_none() && to.is_none() => Sound::Devices {
@@ -177,6 +196,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, E
             true => Transmit::PushToTalk,
             false => Transmit::VoiceActivation,
         }),
+        format,
         mute,
         sound,
         time,
@@ -243,6 +263,25 @@ pub fn parse_mode(text: &str, check: bool) -> Result<Transmit, Error> {
         "key" => Ok(Transmit::PushToTalk),
         "continuous" => Ok(Transmit::Continuous),
         _ => Err("the mode is `voice`, `key` or `continuous`".into()),
+    }
+}
+
+/// In bits per second. What Opus can do, so that nobody measures something else than was asked for.
+fn parse_bitrate(text: &str) -> Result<u32, Error> {
+    match text.parse() {
+        Ok(kilobits @ 8..=510) => Ok(kilobits * 1000),
+        _ => Err("the bit rate is a whole number from 8 to 510, in kb/s".into()),
+    }
+}
+
+/// In units of 10 ms.
+fn parse_packet(text: &str) -> Result<u32, Error> {
+    match text {
+        "10" => Ok(1),
+        "20" => Ok(2),
+        "40" => Ok(4),
+        "60" => Ok(6),
+        _ => Err("a packet is 10, 20, 40 or 60 ms long".into()),
     }
 }
 
@@ -331,6 +370,41 @@ mod tests {
                 "{wrong}"
             );
         }
+    }
+
+    #[test]
+    fn only_a_format_that_the_encoder_makes_is_taken() {
+        let talk = "talk --server a --name b --from x.wav";
+        assert_eq!(options(talk).format, Format::default());
+        for (line, bitrate, frames_per_packet) in [
+            ("--bitrate 40", 40_000, 1),
+            ("--packet 20", 72_000, 2),
+            ("--bitrate 8 --packet 60", 8_000, 6),
+            ("--packet 60 --bitrate 128", 128_000, 6),
+            ("--bitrate 510", 510_000, 1),
+        ] {
+            let expected = Format {
+                bitrate,
+                frames_per_packet,
+            };
+            assert_eq!(options(&format!("{talk} {line}")).format, expected);
+        }
+        for wrong in [
+            "--bitrate 7",
+            "--bitrate 511",
+            "--bitrate 40000",
+            "--bitrate 40.5",
+            "--bitrate -40",
+            "--packet 1",
+            "--packet 30",
+            "--packet 129 --bitrate 60",
+            "--packet 60 --bitrate 129",
+            "--bitrate 510 --packet 20",
+        ] {
+            assert!(read(&format!("{talk} {wrong}")).is_err(), "{wrong}");
+        }
+        let error = read(&format!("{talk} --bitrate 200 --packet 40")).unwrap_err();
+        assert_eq!(error, "packets of 40 ms have room for 192 kb/s at most");
     }
 
     #[test]

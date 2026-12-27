@@ -7,11 +7,11 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use brmble_client::call::{Call, CallConfig, Level, StartedCall, Transmit};
+use brmble_client::call::{Call, CallConfig, Format, Level, StartedCall, Transmit};
 use brmble_client::process::{avoid_crash_reports, end_now};
 use brmble_client::{
-    ClientConfig, Credentials, Event, Events, Fingerprint, Identity, OfflineReason, TransmitMode,
-    VoiceSettings,
+    AudioFormat, ClientConfig, Credentials, Event, Events, Fingerprint, Identity, OfflineReason,
+    TransmitMode, VoiceSettings,
 };
 use brmble_device::{
     Backend, Connection, DeviceId, Direction, Selection, Stats, Status, StreamConfig,
@@ -83,6 +83,7 @@ pub fn talk(options: Options, backend: Arc<dyn Backend>) -> Result<(), Error> {
     config.microphone = choose(config.microphone, microphone);
     config.loudspeaker = choose(config.loudspeaker, loudspeaker);
     config.capture.transmit = options.transmit;
+    config.capture.format = options.format;
     let listening = CallConfig {
         microphone: None,
         volume: if options.audible { 1.0 } else { 0.0 },
@@ -220,6 +221,8 @@ struct Peer {
     /// The channel to go to after the login.
     channel: Option<String>,
     trusts_anybody: bool,
+    /// What we want to send.
+    format: Format,
 }
 
 impl Peer {
@@ -269,6 +272,7 @@ impl Peer {
             lost: 0,
             channel: options.channel.clone(),
             trusts_anybody: options.certificate.is_none(),
+            format: options.format,
         })
     }
 
@@ -365,9 +369,7 @@ impl Peer {
             Event::VoiceBlocked(Some(why)) => format!("others cannot hear you: {why}"),
             Event::VoiceBlocked(None) => "others can hear you".into(),
             Event::Route(route) => format!("voice goes over {route:?}"),
-            Event::BandwidthLimit(limit) => {
-                format!("the server allows {} kb/s", limit / 1000)
-            }
+            Event::BandwidthLimit(limit) => allowed(self.format, limit),
             Event::User { session, user } => {
                 let new = self.users.insert(session, user.name).is_none();
                 if !new {
@@ -402,6 +404,28 @@ impl Peer {
         let (id, _) = channel.ok_or_else(|| format!("there is no channel {}", clean(wanted)))?;
         self.call.client().join_channel(*id);
         Ok(())
+    }
+}
+
+/// What the limit of the server means for us.
+fn allowed(wanted: Format, limit: u32) -> String {
+    let wanted = AudioFormat {
+        bitrate: wanted.bitrate,
+        frames_per_packet: wanted.frames_per_packet,
+    };
+    let shown = |format: AudioFormat| {
+        let length = format.frames_per_packet * 10;
+        format!("{} kb/s in packets of {length} ms", format.bitrate / 1000)
+    };
+    let text = format!("the server allows {} kb/s with overhead", limit / 1000);
+    // The same choice as in the call.
+    match wanted.quickest_within(limit) {
+        format if format == wanted => text,
+        format => format!(
+            "{text}. That is TOO LITTLE for {}: we send {}",
+            shown(wanted),
+            shown(format)
+        ),
     }
 }
 
@@ -688,6 +712,24 @@ mod tests {
     use brmble_device::fake::{Fake, Spec};
 
     use super::*;
+
+    #[test]
+    fn a_limit_that_changes_what_we_send_is_told() {
+        let wanted = Format {
+            bitrate: 40_000,
+            frames_per_packet: 1,
+        };
+        let enough = "the server allows 68 kb/s with overhead";
+        assert_eq!(allowed(wanted, 68_800), enough);
+        let text = allowed(wanted, 64_000);
+        assert!(text.contains("TOO LITTLE for 40 kb/s in packets of 10 ms"));
+        assert!(
+            text.ends_with("we send 35 kb/s in packets of 10 ms"),
+            "{text}"
+        );
+        let text = allowed(wanted, 48_000);
+        assert!(text.ends_with("in packets of 20 ms"), "{text}");
+    }
 
     /// For the test below, in a process of its own.
     #[test]

@@ -10,6 +10,7 @@ the backend is tested on the imagined computer. Numbers below are marked *read* 
 | Platform | Backend |
 |---|---|
 | Windows 10 and later | `Wasapi`: shared mode, driven by events, shortest period |
+| Linux, only for the test rig | `Pulse`: PulseAudio, behind the feature `pulse`, which is off. See [below](#pulseaudio-for-the-test-rig) |
 | Android, iOS, Linux, macOS | Not yet. There `system()` has no devices, which is a normal state |
 | Tests, CI and sound from files | `fake::Fake`: a virtual clock, or the real one for programs with threads of their own (`follow_real_time`) |
 
@@ -403,6 +404,39 @@ The interface leaves room for what phones need (*read*, not built):
 - iOS and Android can interrupt for a phone call: `Failure::Interrupted`.
 - The rate can change with a Bluetooth headset. Each `Event::Started` has a new `StreamInfo`.
 - On phones `Processing::Voice` selects the echo cancellation of the system.
+
+## PulseAudio for the test rig
+
+The rig compares Brmble with official Mumble in a container. For the delay both have to go through the same PulseAudio
+there (rule 5 in [document 03](../../docs/research/03-automated-audio-testing.md)), because an imagined device is faster
+than a real one. `Pulse` is for that and nothing else. It is no Linux support: `system()` does not know it, `brmble` does
+not contain it, and only the example `brmble-pulse` of `brmble-cli` uses it.
+
+- **The period is always 10 ms**, which is what official Mumble takes from its microphone (*measured* in the rig: a buffer
+  of 10000 µs). All devices of the rig end in one, and PulseAudio runs that at the shortest period that anybody wants. With
+  less, Brmble would change the timing of Mumble in a call between the two.
+- **The buffer** holds 12 ms and the device has another 10 (*measured* in the tests: what PulseAudio 16.1 answers). As with
+  every backend, only one period of it is used at first.
+- **No position and no time stamps.** PulseAudio only estimates them. So a hole is found by what the device took and by the
+  clock, and an audio thread that is late by more than 5 ms can count as silence that was not there. That can only make
+  Brmble slower, for a while.
+- **Load a virtual device with `norewinds=1`.** Otherwise two things happen (*measured*). When sound starts after a
+  silence, a recording of the device misses up to 10 ms of it. PulseAudio puts the sound in the place of silence that it
+  made already, and the recorder has had that silence (*inferred*). And a device that was not in use does nothing for up to
+  2 s, so the backend opens it once more.
+- **New devices are not noticed at once**, only when the driver looks, every few seconds.
+- **libpulse allocates** on the audio thread. It does that for Mumble too.
+
+It needs `libpulse-dev` to build. The tests start a server of their own:
+
+```
+docker build -f crates/brmble-device/tests/pulse.Dockerfile -t brmble-pulse-test .
+docker run --rm brmble-pulse-test
+```
+
+They need a computer with time to spare. When it is three quarters busy, a thread is late every few seconds (*measured*),
+and then they try again. In the rig Brmble probably suffers from that before Mumble does, because it keeps less sound in
+store (*inferred*). So record there on a quiet computer.
 
 ## Checking a real device
 

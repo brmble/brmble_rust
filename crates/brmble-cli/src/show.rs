@@ -244,12 +244,8 @@ pub fn way(from: &Report, to: &Report) -> String {
     if receiving.loudspeaker.count == 0 {
         return "No delay to tell, because nothing was played".into();
     }
-    // What the encoder looks ahead: less for a high bit rate, because then it only has one mode.
-    let ahead = if sending.format.bitrate >= 64_000 {
-        2.5
-    } else {
-        6.5
-    };
+    // What the encoder looks ahead, at every bit rate.
+    let ahead = 2.5;
     let packet = f64::from(sending.format.frames_per_packet) * 10.0;
     // `microphone` is a part of `waited`.
     let parts = [
