@@ -163,7 +163,8 @@ fn compare(buffer: &Buffer, size: u32, to: Listen) -> Heard {
         return Heard::Other;
     }
     // MakeCode, Flags, Reserved, VKey.
-    let (make, flags) = (buffer.word(HEADER), buffer.word(HEADER + 2).into());
+    let make = buffer.word(HEADER);
+    let flags = u32::from(buffer.word(HEADER + 2));
     let virtual_key = buffer.word(HEADER + 6);
     if make == OVERRUN || virtual_key >= NO_KEY {
         return Heard::Other;

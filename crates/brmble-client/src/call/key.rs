@@ -86,7 +86,7 @@ impl Lease {
     pub fn end(&self) -> bool {
         let end = |until| (until != NONE && until != ENDED).then_some(ENDED);
         self.0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, end)
+            .try_update(Ordering::AcqRel, Ordering::Acquire, end)
             .is_ok()
     }
 }

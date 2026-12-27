@@ -75,10 +75,10 @@ impl Key {
     /// What the present keyboard layout calls this key.
     pub fn name(self) -> String {
         #[cfg(windows)]
-        let name = crate::windows::keys::name(self);
-        #[cfg(not(windows))]
-        let name: Option<String> = None;
-        name.unwrap_or_else(|| format!("Key {:X}", self.code()))
+        if let Some(name) = crate::windows::keys::name(self) {
+            return name;
+        }
+        format!("Key {:X}", self.code())
     }
 }
 
