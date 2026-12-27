@@ -13,7 +13,7 @@ use super::scroll::SHORT;
 use super::*;
 use crate::demo::Scene;
 use crate::link::{Back, PATIENCE, Password, link};
-use crate::model::{Login, Voice};
+use crate::model::{Login, Refusal, Voice};
 use crate::notice::{Notice, Trouble};
 use crate::words::Offline;
 
@@ -168,7 +168,9 @@ fn expected(model: &Model, settings: bool) -> BTreeMap<String, (Role, String)> {
     };
     add("app", Role::Main, "Brmble");
     add("window-title", Role::Label, "Brmble");
-    add("open-settings", Role::Button, "Settings");
+    if !matches!(model.stage, Stage::Refused(_)) {
+        add("open-settings", Role::Button, "Settings");
+    }
     add("window-minimize", Role::Button, "Minimize");
     add("window-maximize", Role::Button, "Maximize");
     add("window-close", Role::Button, "Close");
@@ -190,6 +192,28 @@ fn expected(model: &Model, settings: bool) -> BTreeMap<String, (Role, String)> {
         return parts;
     }
     match &model.stage {
+        Stage::Refused(refusal) => {
+            add("refused", Role::Group, "Not started");
+            add("refused-reason", Role::Alert, refusal.title());
+            expect_text("refused-reason", &refusal.text(), &mut add);
+            add("refused-close", Role::Button, "Close");
+        }
+        Stage::Starting => {
+            add("starting", Role::Group, "Starting");
+            add("starting-state", Role::Status, "One moment");
+        }
+        Stage::OldAccount(problem) => {
+            add("old-account", Role::Group, "Old account");
+            add("old-account-title", Role::Heading, "before");
+            if let Some(problem) = problem {
+                add("old-account-problem", Role::Alert, "did not come along");
+                expect_text("old-account-problem", problem, &mut add);
+            }
+            add("old-account-text", Role::Label, "certificate");
+            add("old-account-otherwise", Role::Label, "somebody new");
+            add("old-account-take", Role::Button, "Take it along");
+            add("old-account-new", Role::Button, "somebody new");
+        }
         Stage::Connect | Stage::Failed(_) => {
             add("connect", Role::Group, "Connect");
             add("connect-title", Role::Heading, "Connect");
@@ -213,6 +237,17 @@ fn expected(model: &Model, settings: bool) -> BTreeMap<String, (Role, String)> {
                     &name,
                 );
             }
+        }
+        Stage::Account { server, accounts } => {
+            add("account", Role::Group, "account");
+            add("account-title", Role::Heading, "Who are you");
+            add("account-text", Role::Label, &words::shown(server));
+            for account in accounts {
+                let name = words::clean(&account.name);
+                let name = format!("Be {name}. {}", account.known_on());
+                add(&format!("account-{}", account.id), Role::Button, &name);
+            }
+            add("account-cancel", Role::Button, "Do not connect");
         }
         Stage::Connecting(server) => {
             add("connecting", Role::Group, "Connecting");
@@ -291,7 +326,9 @@ fn expect_settings(model: &Model, add: &mut impl FnMut(&str, Role, &str)) {
         ("microphone", "Microphone", &settings.microphones),
         ("loudspeaker", "Loudspeaker", &settings.loudspeakers),
     ] {
-        add(&format!("settings-{kind}"), Role::RadioGroup, name);
+        if !devices.is_empty() {
+            add(&format!("settings-{kind}"), Role::RadioGroup, name);
+        }
         for device in devices {
             add(
                 &format!("settings-{kind}-{}", device.key()),
@@ -337,6 +374,9 @@ fn everything_has_an_id_a_role_and_a_name(cx: &mut TestAppContext) {
     for (name, scene) in Scene::ALL {
         let mut bench = Bench::new(scene, cx);
         check_parts(&mut bench, name, false);
+        if scene == Scene::Twice {
+            continue;
+        }
         bench.click("open-settings");
         assert_eq!(bench.intents(), [Intent::ShowLevel(true)]);
         bench.model.settings.level = Some(0.4);
@@ -601,6 +641,14 @@ fn stretch(model: &mut Model) {
         login.server.host = long("voice.");
         login.name = long("A long name ");
     }
+    if let Stage::Account { accounts, .. } = &mut model.stage {
+        for account in accounts {
+            account.name = long("A long name ");
+            for server in &mut account.used_on {
+                *server = long("voice.");
+            }
+        }
+    }
     let settings = &mut model.settings;
     for device in settings
         .microphones
@@ -624,15 +672,17 @@ fn everything_fits_in_the_smallest_window(cx: &mut TestAppContext) {
         // Pages and lists scroll, so only the width of what is in them has to fit.
         let online = Page::from(&bench.model.stage) == Page::Main;
         let scrolls = ["channel-", "user-", "person-", "settings-"];
-        bench.click("open-settings");
-        let mut parts = expected(&bench.model, true);
-        parts.retain(|id, _| id.starts_with("settings"));
-        let widths: Vec<_> = parts.into_keys().map(|id| bench.bounds(id)).collect();
-        for bounds in widths {
-            let fits = bounds.left() >= px(0.) && bounds.right() <= px(SMALLEST.0);
-            assert!(fits, "{name}: the settings at {bounds:?}");
+        if scene != Scene::Twice {
+            bench.click("open-settings");
+            let mut parts = expected(&bench.model, true);
+            parts.retain(|id, _| id.starts_with("settings"));
+            let widths: Vec<_> = parts.into_keys().map(|id| bench.bounds(id)).collect();
+            for bounds in widths {
+                let fits = bounds.left() >= px(0.) && bounds.right() <= px(SMALLEST.0);
+                assert!(fits, "{name}: the settings at {bounds:?}");
+            }
+            bench.click("settings-close");
         }
-        bench.click("settings-close");
         for id in expected(&bench.model, false).into_keys() {
             let bounds = bench.bounds(id.clone());
             let fits = bounds.left() >= px(0.) && bounds.right() <= px(SMALLEST.0);
@@ -1402,4 +1452,84 @@ fn a_long_message_leaves_room_for_the_rest(cx: &mut TestAppContext) {
     bench.go_to("ended-reason-text");
     bench.cx.simulate_keystrokes("end");
     assert!(at_the_end(&mut bench, "ended-reason-text"));
+}
+
+#[gpui::test]
+fn the_question_about_the_old_account_gets_one_answer(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::OldAccount, cx);
+    assert_eq!(bench.focus(), "old-account-take");
+    bench.click("old-account-new");
+    assert_eq!(bench.intents(), [Intent::OldAccount(false)]);
+    bench.click("old-account-take");
+    assert_eq!(bench.intents(), [Intent::OldAccount(true)]);
+    let problem = "The certificate cannot be read. ".repeat(20);
+    bench.model.stage = Stage::OldAccount(Some(problem.trim().into()));
+    bench.publish();
+    check_parts(&mut bench, "problem", false);
+}
+
+#[gpui::test]
+fn an_account_is_only_chosen_on_purpose(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Account, cx);
+    assert_eq!(bench.focus(), "account-cancel");
+    bench.cx.simulate_keystrokes("enter");
+    bench.cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+    });
+    assert_eq!(bench.intents(), [Intent::Cancel]);
+    bench.click("account-2");
+    assert_eq!(bench.intents(), [Intent::UseAccount("2".into())]);
+}
+
+#[gpui::test]
+fn a_program_that_does_not_start_only_says_why(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Twice, cx);
+    assert_eq!(bench.focus(), "refused-close");
+    let reason = "read-only filesystem or storage medium".to_owned();
+    bench.model.stage = Stage::Refused(Refusal::Folder(reason));
+    bench.publish();
+    check_parts(&mut bench, "folder", false);
+    assert_eq!(bench.intents(), []);
+}
+
+#[gpui::test]
+fn the_fields_are_filled_in_when_the_settings_are_there(cx: &mut TestAppContext) {
+    let model = Model {
+        stage: Stage::Starting,
+        ..Model::default()
+    };
+    let mut bench = Bench::with(model, cx);
+    let text = |bench: &mut Bench, field: fn(&View) -> &Entity<Field>| {
+        let view = bench.view.clone();
+        bench
+            .cx
+            .update(|_, cx| field(view.read(cx)).read(cx).text().to_owned())
+    };
+    assert_eq!(text(&mut bench, |view| &view.address), "");
+    bench.model = Scene::Connect.model();
+    bench.publish();
+    assert_eq!(text(&mut bench, |view| &view.address), "voice.example.com");
+    assert_eq!(text(&mut bench, |view| &view.name), "Rook");
+    assert_eq!(bench.focus(), "connect-address");
+
+    // What somebody typed stays.
+    bench.view.clone().update(bench.cx, |view, cx| {
+        view.address
+            .update(cx, |field, cx| field.set("localhost", cx));
+    });
+    bench.model.stage = Stage::Connecting(bench.model.recent[0].server.clone());
+    bench.publish();
+    bench.model.stage = Stage::Connect;
+    bench.publish();
+    assert_eq!(text(&mut bench, |view| &view.address), "localhost");
+}
+
+#[gpui::test]
+fn without_a_list_of_devices_there_is_nothing_to_choose(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Connect, cx);
+    bench.model.settings.microphones.clear();
+    bench.model.settings.loudspeakers.clear();
+    bench.publish();
+    bench.click("open-settings");
+    check_parts(&mut bench, "no devices", true);
 }

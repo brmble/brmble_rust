@@ -33,7 +33,7 @@ impl View {
                             })),
                     ),
             )
-            .child(self.devices(
+            .children(self.devices(
                 "settings-microphone",
                 "Microphone",
                 &settings.microphones,
@@ -41,7 +41,7 @@ impl View {
             ))
             // An old level would look like a microphone that works.
             .children(settings.level.filter(|_| self.known).map(level))
-            .child(self.devices(
+            .children(self.devices(
                 "settings-loudspeaker",
                 "Loudspeaker",
                 &settings.loudspeakers,
@@ -65,15 +65,16 @@ impl View {
             .when(by_key, |page| page.child(self.key(cx)))
     }
 
+    /// `None` without a list to choose from.
     fn devices(
         &self,
         id: &'static str,
         name: &'static str,
         devices: &[Device],
         cx: &mut Context<Self>,
-    ) -> Part {
+    ) -> Option<Part> {
         let microphone = id == "settings-microphone";
-        group(id, name).children(devices.iter().map(|device| {
+        let lines = devices.iter().map(|device| {
             let chosen = device.id.clone();
             self.radio(
                 format!("{id}-{}", device.key()),
@@ -90,7 +91,8 @@ impl View {
                 };
                 this.send(intent, cx);
             }))
-        }))
+        });
+        (!devices.is_empty()).then(|| group(id, name).children(lines))
     }
 
     /// Shows the talk key. After a click it takes the next key, or the next extra mouse button.

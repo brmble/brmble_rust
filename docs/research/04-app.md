@@ -25,9 +25,9 @@ New crate `crates/brmble-app`, with exactly GPUI 0.3.0: it changes often before 
 
 | Part | Contents | GPUI |
 |---|---|---|
-| `model` | All that the window shows. `Model::apply(input, now)` takes events of the client, the devices and the engine. No clock, no threads, no I/O | No |
-| `worker` | Thread `brmble-app`. Owns the `Call` and makes only calls with a fixed limit | No |
-| `files` | A thread of its own for the secrets (`brmble_client::storage`), the old account and the settings: a JSON file with servers, name, devices, mode and key, without secrets | No |
+| `model` | All that the window shows. No clock, no threads, no I/O | No |
+| `worker` | Thread `brmble-app`. Owns the `Call`, puts its events into the model, and makes only calls with a fixed limit | No |
+| `files` | A thread of its own for the secrets (`brmble_client::storage`), the old account and the settings: a JSON file with servers, name, devices, mode and key, without secrets. One running copy per folder, with a lock that Windows ends with the program. **Who we are on a server is only with the secrets.** The old account is one entry there, so it comes along as a whole or not at all | No |
 | `view`, `main` | Pages and controls: reads the model, sends intents. Options and start | Yes |
 
 ```text
@@ -43,7 +43,7 @@ screen ◄── view ◄── newest Model ◄──┴── Events, device e
 - **The view keeps the time.** A worker that hangs cannot say so. In every round it leaves the model together with the time at which it asked the engine, and the number of the last intent that it handled. The view looks ten times a second during a call, and in every frame, and judges the age of the model that it shows.
 - **Only the newest model counts.** The worker compares and copies first, then swaps one pointer and wakes one GPUI task. Neither side waits for the other: what does not get through now comes 100 ms later. A login with thousands of events gives a few redraws. The client stops reading from the server after 12,000 unread events [read]; a slow window cannot cause that, because the worker reads them.
 - **The mode of the talk key belongs to the engine.** `Call` sets the session to voice activity and decides per sample. [read] The window uses `Call::set_transmit`, never `Client::set_transmit_mode`.
-- **`driver` feature:** off by default. With `driver` the crate does not compile as a release, nor without debug assertions. A driver build needs `--data DIR`, uses the imagined computer of `brmble-device` and refuses any server that is not on this PC.
+- **`driver` feature:** off by default. With `driver` the crate does not compile as a release, nor without debug assertions. A driver build uses the imagined computer of `brmble-device` and refuses any server that is not on this PC. Every build for development needs `--data DIR`, so no test ever touches the data of a user.
 
 ### Muted and sending
 
@@ -85,8 +85,7 @@ Our own row in the channel list shows what the **server** says, because that is 
 
 **Screen readers.** GPUI gives Windows roles, names, states and ids. In the probe UI Automation could press Mute, and saw "Muted" only after the confirmation. [measured]
 - Text without a role is invisible to a screen reader [measured], so every text that matters gets one.
-- There is no call for announcements, "disabled" or "modal" [read]. We can set them on the AccessKit node below: that compiles and runs, but neither Narrator nor NVDA was tried.
-- A text field does not report cursor and selection unless we add them [read]. First version: its value only.
+- There is no call for announcements, "disabled" or "modal" [read]. We can set them on the AccessKit node below: that compiles and runs, but neither Narrator nor NVDA was tried. A text field does not report cursor and selection unless we add them [read]. First version: its value only.
 
 ## 3. Screens, states and ids
 
@@ -95,15 +94,16 @@ One helper sets the id for GPUI, the driver and Windows together with role and n
 | Screen | Shown when | Ids |
 |---|---|---|
 | Frame | Always | `window-minimize`, `window-maximize`, `window-close`, `open-settings` |
-| Connect | No connection wanted, or the first attempt failed: then with the reason above the fields, which stay filled in | `connect-problem`, `connect-address`, `connect-name`, `connect-password`, `connect-go`, `connect-recent-NAME@SERVER` |
-| Connecting | `Event::Connecting` | `connecting-state`, `connecting-cancel` |
+| Old account | There is one, we have no certificate yet, and nobody answered. Comes back with the reason if it did not work. **Which account:** several came along, and nobody said which one this server knows. Until then nobody is contacted | `old-account-problem`, `old-account-text`, `old-account-otherwise`, `old-account-take`, `old-account-new`; `account-ID`, `account-cancel` |
+| Connect | No connection wanted, or the first attempt failed: then with the reason above the fields, which stay filled in, and the client does not go on unseen | `connect-problem`, `connect-address`, `connect-name`, `connect-password`, `connect-go`, `connect-recent-NAME@SERVER` |
+| Start, Connecting | Another copy uses the folder, or it cannot be used. Until the settings are read: a change would erase them. `Event::Connecting` | `refused-reason`, `refused-close`; `starting-state`; `connecting-state`, `connecting-cancel` |
 | Main | Online | `server`, `channels`, `channel-ID`, `channel-ID-fold`, `user-SESSION`, `people`, `person-SESSION` |
 | Voice bar | A call exists | `voice-state`, `voice-talk`, `voice-mute`, `voice-deafen`, `voice-leave` |
 | Certificate changed | `CertificateChanged`. Full page, old and new fingerprint, focus on refuse | `certificate-old`, `certificate-new`, `certificate-refuse`, `certificate-trust` |
 | Refused or removed | `Rejected`, `Kicked`, `LoggedInElsewhere` or another end without `retry_at`, after we were online | `ended-reason`, `ended-retry`, `ended-change` |
 | Settings | Opened. Replaces the reading column; the voice bar stays | `settings-close`, `settings-microphone-ID`, `settings-loudspeaker-ID` with the id of the device, `settings-level`, `settings-mode-voice`, `settings-mode-key`, `settings-key` |
 
-Notices are a row above the people. Each has the id `notice-KIND`. Its buttons are `notice-KIND-act` and, if there is a second one, `notice-KIND-other`. A long one takes four lines and scrolls: `notice-KIND-text`. Without a sign of life the ones about this moment are gone, because "nobody hears you" may be wrong then.
+Notices are a row above the people. Each has the id `notice-KIND`. Its buttons are `notice-KIND-act` and, if there is a second one, `notice-KIND-other`. A long one takes four lines and scrolls: `notice-KIND-text`. Without a sign of life the ones about this moment are gone, because "nobody hears you" may be wrong then. `first-visit` says that there is no earlier certificate of this server to compare with; we do not stop for that (`PLAN.md`). Until step 3 there is also `no-sound`.
 
 | Kind | Shown when | Text and action |
 |---|---|---|
@@ -127,7 +127,7 @@ Names and reasons come from the network. The model removes control characters an
 | 2 | **Connect.** Worker, files, settings, **the old account before a new identity is saved** (names on a server belong to its certificate; `old_client` is in `main`), pinned certificate, channels and users, join, all states of the connection. On `Client` from `main`, so it need not wait for the voice branch | Our fake server on this PC: wrong password, kick, other certificate, no UDP, server gone and back, 1,000 users. Nothing is sent after another certificate. Secrets are unreadable in the data folder. Import from made-up folders only. A file that is held for 5 s delays no intent |
 | 3 | **Voice.** `Client` becomes `Call`: speaking, mute, deafen, both modes, talk button, devices. *Needs the voice branch.* This is milestone 4b, with the key only in our own window | Imagined devices, fake server: after "You are muted" no voice packet arrives. An engine that does not answer never shows "muted". Unplug, refuse and change devices during a call. The talk button and the key let go when the window loses the focus |
 | 4 | **Talk key everywhere.** Part of `brmble-client` with Raw Input, a stub for other systems, choosing the key in the settings. See "A key that hangs" | Imagined keyboard: every row of that list, and change of key while held. By hand once: a game in front |
-| 5 | **First real use.** One running copy, program icon, notices of all licences, instructions for the team | Before a release also muting with the audio harness, as milestone 8 says |
+| 5 | **First real use.** Program icon, notices of all licences, instructions for the team | Before a release also muting with the audio harness, as milestone 8 says |
 
 **A key that hangs.** The engine knows no longest hold, so a "key up" that never arrives would leave the microphone open. The talk button already asks Windows ten times a second for the real state (`brmble_client::input`), because any mouse button that goes up can take the message about the main one away. [read] A hold that Windows never confirms, such as a finger on the screen, ends with anything that goes up and after 60 s at most. A window that is gone means silence for the worker, whatever it was asked before. Step 4 lets go when the session locks, a window with higher rights gets the focus, the keyboard goes away or the call is replaced, and it asks Windows for the real state of the key while it is held. It listens only with push-to-talk on and a key set, to the mouse only if a mouse button was chosen, and it keeps nothing of other keys.
 
