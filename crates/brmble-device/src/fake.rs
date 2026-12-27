@@ -248,10 +248,6 @@ struct Inner {
     now: Time,
     /// The clock follows the real one, which showed this when it was that.
     real: Option<(Instant, Time)>,
-    /// See [`Fake::take_overslept`].
-    overslept: Duration,
-    /// When the thread of the real clock has to be awake again, while there is one.
-    awake: Option<Instant>,
     random: u64,
     service: bool,
     devices: Vec<Device>,
@@ -265,6 +261,35 @@ struct Inner {
 /// another to a driver.
 pub struct Fake {
     inner: Arc<Mutex<Inner>>,
+    /// Has a lock of its own, so that nobody who holds the other one makes the thread look asleep.
+    rest: Mutex<Sleep>,
+}
+
+/// How well the thread of [`Fake::follow_real_time`] wakes up.
+#[derive(Default)]
+struct Sleep {
+    /// Set while it sleeps: when it has to be awake. What is late from then on was not told yet.
+    until: Option<Instant>,
+    longest: Duration,
+}
+
+impl Sleep {
+    fn ends(&mut self, now: Instant) {
+        self.look(now);
+        self.until = None;
+    }
+
+    fn look(&mut self, now: Instant) {
+        let late = self.until.map(|until| now.saturating_duration_since(until));
+        self.longest = self.longest.max(late.unwrap_or_default());
+    }
+
+    /// The longest since the last time. If it still sleeps, the rest counts for the next time.
+    fn take(&mut self, now: Instant) -> Duration {
+        self.look(now);
+        self.until = self.until.map(|until| until.max(now));
+        std::mem::take(&mut self.longest)
+    }
 }
 
 fn lock(inner: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
@@ -277,8 +302,6 @@ impl Fake {
         let inner = Inner {
             now: Duration::from_secs(1),
             real: None,
-            overslept: Duration::ZERO,
-            awake: None,
             random: seed,
             service: true,
             devices: Vec::new(),
@@ -289,6 +312,7 @@ impl Fake {
         };
         Arc::new(Self {
             inner: Arc::new(Mutex::new(inner)),
+            rest: Mutex::default(),
         })
     }
 
@@ -541,26 +565,24 @@ impl Fake {
     pub fn follow_real_time(self: &Arc<Self>) -> std::io::Result<RealTime> {
         let mut inner = self.inner();
         inner.real = Some((Instant::now(), inner.now));
-        inner.awake = Some(Instant::now());
         drop(inner);
+        self.rest().until = Some(Instant::now());
         let stop = Arc::new(AtomicBool::new(false));
         let (fake, stopped) = (self.clone(), stop.clone());
         let thread = thread::Builder::new()
             .name("fake-audio".into())
             .spawn(move || {
-                let mut overslept = Duration::ZERO;
+                fake.rest().ends(Instant::now());
                 while !stopped.load(Ordering::Relaxed) {
                     let mut inner = fake.inner();
-                    inner.overslept = inner.overslept.max(overslept);
                     inner.catch_up();
                     let next = inner.next().map(|(time, _)| time);
                     let pause = next.map_or(LOOK, |next| next.saturating_sub(inner.clock()));
-                    // Often, because a stream can be opened meanwhile.
-                    let end = Instant::now() + pause.min(LOOK);
-                    inner.awake = Some(end);
                     drop(inner);
+                    // Often, because a stream can be opened meanwhile.
+                    fake.rest().until = Some(Instant::now() + pause.min(LOOK));
                     thread::sleep(pause.min(LOOK));
-                    overslept = end.elapsed();
+                    fake.rest().ends(Instant::now());
                 }
             })?;
         Ok(RealTime {
@@ -576,9 +598,11 @@ impl Fake {
     /// that somebody asked, also if it still sleeps. That is only the fault of this computer: no work of any
     /// device is in it.
     pub fn take_overslept(&self) -> Duration {
-        let mut inner = self.inner();
-        let still = inner.awake.map_or(Duration::ZERO, |awake| awake.elapsed());
-        std::mem::take(&mut inner.overslept).max(still)
+        self.rest().take(Instant::now())
+    }
+
+    fn rest(&self) -> MutexGuard<'_, Sleep> {
+        self.rest.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -599,7 +623,6 @@ impl Drop for RealTime {
         let mut inner = self.fake.inner();
         inner.now = inner.clock();
         inner.real = None;
-        inner.awake = None;
     }
 }
 
@@ -1238,16 +1261,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_sleep_that_is_not_over_counts_too() {
+    fn a_late_sleep_counts_once_also_if_it_is_not_over() {
+        let start = Instant::now();
+        let after = |ms| start + Duration::from_millis(ms);
+        let late = Duration::from_millis;
+        let mut sleep = Sleep::default();
+        assert_eq!(sleep.take(after(0)), late(0));
+        sleep.until = Some(after(10));
+        assert_eq!(sleep.take(after(5)), late(0));
+        assert_eq!(sleep.take(after(60)), late(50));
+        // Only what came after that.
+        sleep.ends(after(67));
+        assert_eq!(sleep.take(after(90)), late(7));
+        // The longest one, and nothing while it is awake.
+        for (until, end) in [(100, 103), (110, 121), (130, 130)] {
+            sleep.until = Some(after(until));
+            sleep.ends(after(end));
+        }
+        assert_eq!(sleep.take(after(200)), late(11));
+        assert_eq!(sleep.take(after(300)), late(0));
+    }
+
+    /// Somebody else has the computer, so the thread waits, but it is awake.
+    #[test]
+    fn waiting_for_the_computer_is_no_sleep() {
         let fake = Fake::new(1);
-        assert_eq!(fake.take_overslept(), Duration::ZERO);
-        let late = Duration::from_millis(50);
-        fake.inner().awake = Instant::now().checked_sub(late);
-        assert!(fake.take_overslept() >= late);
-        // Without a thread nobody oversleeps.
-        drop(fake.follow_real_time().unwrap());
+        let begin = fake.now();
+        let clock = fake.follow_real_time().unwrap();
+        let start = Instant::now();
+        let wait = || {
+            assert!(start.elapsed() < Duration::from_secs(10), "it hangs");
+            thread::sleep(Duration::from_micros(100));
+        };
+        // Takes the computer while the thread sleeps, not before its first round, and keeps it until that is
+        // awake.
+        let inner = loop {
+            let inner = fake.inner();
+            if inner.now > begin && fake.rest().until.is_some() {
+                break inner;
+            }
+            drop(inner);
+            wait();
+        };
+        while fake.rest().until.is_some() {
+            wait();
+        }
         fake.take_overslept();
-        thread::sleep(Duration::from_millis(2));
+        thread::sleep(Duration::from_millis(20));
         assert_eq!(fake.take_overslept(), Duration::ZERO);
+        drop(inner);
+        drop(clock);
     }
 }

@@ -67,6 +67,8 @@ fn play_what_is_heard() -> (Result<(), String>, Duration) {
         thread::sleep(ms(50));
         heard.extend(fake.take_heard(&speaker));
     }
+    // What is late while everything ends is no excuse.
+    let late = fake.take_overslept();
     let before = fake.now();
     thread::sleep(ms(5));
     assert!(fake.now() >= before + ms(5));
@@ -74,7 +76,6 @@ fn play_what_is_heard() -> (Result<(), String>, Duration) {
     waker.call();
     engine.join().unwrap();
     let stats = (recording.stats(), playing.stats());
-    let late = fake.take_overslept();
     recording.close();
     playing.close();
     drop(clock);
