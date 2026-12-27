@@ -77,7 +77,7 @@ impl Listener for Reading {
         let busy = &self.0.busy;
         let fewer = |left: u32| left.checked_sub(1);
         if busy
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, fewer)
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, fewer)
             .is_ok()
         {
             return Err(io::ErrorKind::ResourceBusy.into());
