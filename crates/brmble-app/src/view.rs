@@ -223,6 +223,8 @@ impl View {
             // The part with the keyboard is gone, for example the button of a message. Without this
             // Tab would do nothing until somebody clicks.
             cx.on_focus_lost(window, |this, window, cx| window.focus(&this.root, cx)),
+            // For the choice of a key this is a second safeguard: its button loses the keyboard at the same
+            // moment, and that ends the choice too. So no test notices if `leave_choice` is missing here.
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.release(cx);

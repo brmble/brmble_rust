@@ -235,6 +235,7 @@ fn a_keyboard_that_cannot_be_read_is_told() {
         assert_eq!(test.at(start + 3900).trouble, None);
     }
     test.at(10_000);
+    assert_eq!(test.at(11_499).trouble, None);
     assert_eq!(test.at(11_500).trouble, trouble());
     // Nobody held the key.
     let mut test = Test::new(KeyState::Up);

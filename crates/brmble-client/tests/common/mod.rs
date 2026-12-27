@@ -570,13 +570,20 @@ impl Protector for TestProtector {
 }
 
 impl TemporaryFolder {
+    /// A test program that was stopped leaves its folders behind, and the system gives its id to another
+    /// program later. So a name can be taken already.
     pub fn new(name: &str) -> Self {
         static COUNT: AtomicU32 = AtomicU32::new(0);
-        let number = COUNT.fetch_add(1, Ordering::Relaxed);
-        let name = format!("brmble-test-{name}-{}-{number}", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
+        loop {
+            let number = COUNT.fetch_add(1, Ordering::Relaxed);
+            let name = format!("brmble-test-{name}-{}-{number}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(problem) if problem.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(problem) => panic!("{}: {problem}", path.display()),
+            }
+        }
     }
 
     pub fn path(&self) -> &Path {
