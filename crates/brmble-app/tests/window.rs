@@ -329,6 +329,59 @@ fn the_real_worker_connects_and_leaves_with_the_window() {
     app.close();
 }
 
+/// With the mouse and with the space bar. The driver presses in the program and not in Windows.
+#[test]
+fn the_talk_button_sends_while_somebody_holds_it() {
+    let folder = data("talk");
+    let server = FakeServer::start("").unwrap();
+    let app = App::with_data(&folder, "1280x800");
+    app.connect(server.address(), "Rook", "");
+    app.wait_for("voice-state", "Speak to send");
+    app.ask(&["click", "open-settings"]);
+    app.ask(&["click", "settings-mode-key"]);
+    app.ask(&["click", "settings-close"]);
+    let silence = "Hold the button to talk";
+    app.wait_for("voice-state", silence);
+
+    let voice = |start: Instant| {
+        let seen = server.seen().into_iter();
+        let voice = seen.filter(|(at, seen)| *at > start && matches!(seen, Seen::Voice { .. }));
+        voice.map(|(at, _)| at - start).collect::<Vec<_>>()
+    };
+    let sent = || server.count(|seen| matches!(seen, Seen::Voice { .. }));
+    let ends = || server.count(|seen| matches!(seen, Seen::Voice { last: true, .. }));
+    assert_eq!(sent(), 0);
+    app.ask(&["focus", "voice-talk"]);
+    for hold in [
+        ["click", "voice-talk", "--hold", "3000"],
+        ["key", "space", "--hold", "3000"],
+    ] {
+        let before = ends();
+        let pressed = Instant::now();
+        std::thread::scope(|scope| {
+            let hand = scope.spawn(|| app.ask(&hold));
+            app.wait_for("voice-state", "Sending");
+            assert!(!hand.is_finished(), "{hold:?}: it did not last");
+        });
+        app.wait_for("voice-state", silence);
+        let start = Instant::now();
+        while ends() == before {
+            assert!(start.elapsed() < PATIENCE, "{hold:?}: still on the air");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let after = sent();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(sent(), after, "{hold:?}: still on the air");
+        // The window has to say all the time that it still works, or the worker lets go early.
+        let voice = voice(pressed);
+        let lasted = *voice.last().unwrap() - voice[0];
+        assert!(lasted > Duration::from_millis(2500), "{hold:?}: {lasted:?}");
+        println!("{hold:?}: {lasted:?} on the air");
+    }
+    app.close();
+}
+
 #[test]
 fn only_one_copy_uses_a_folder() {
     let folder = data("twice");

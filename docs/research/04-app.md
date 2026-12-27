@@ -146,7 +146,7 @@ Names and reasons come from the network. The model removes control characters an
 | Risk | Answer |
 |---|---|
 | The voice branch changes | Steps 1 and 2 do not need it. Only the worker touches `Call` |
-| `gpui-driver` cannot press a button with a key: it sends only "down", and GPUI acts on "up". It cannot hold a mouse button either [measured for the key, read for both] | GPUI's own tests cover both; see question 5 |
+| `gpui-driver` holds a key or a button in the program and not in Windows, so Windows never confirms such a hold [read] | The window test holds the talk button both ways. The unusual ways in which a hold ends are for GPUI's own tests |
 | Raw Input may not see keys while a program with administrator rights is in front [inferred] | Test it in step 4 and say it in the settings. Voice activation always works |
 | The default microphone becomes a Bluetooth headset during a call and opens without a question | `Call` stops it, see "The devices" |
 
@@ -156,5 +156,5 @@ Decisions. The owner agreed to 1, 3, 4 and 5 on 27 December 2026.
 2. **What is in the large column until there is chat?** *Decided for now, can be changed: the people in your channel, and no buttons that do nothing.* "Leave" then means: disconnect from the server.
 3. **The old account:** ask once at the first start, copy it, and leave the old files alone. As long as both programs use one account, the server throws out the one that was there first.
 4. **System-wide talk key:** the program then sees every key, compares it with the chosen one and keeps nothing. With Raw Input, and with no key set by default. The old client uses a mouse hook [read], which can slow down the mouse for all programs [inferred].
-5. **`gpui-driver`** gets "key up" and "hold" on the branch `gpui-0.3`, as a separate PR there. The installed program stays as it is.
+5. **`gpui-driver`** has "key up" and "hold" on the branch `gpui-0.3`. The installed program stays as it is.
 6. **Data folder:** *Decided for now, can be changed: `%LocalAppData%\Brmble Voice`.* `%AppData%\Brmble` holds the data of the old client, and `%LocalAppData%\Brmble` is where its installer puts the program [inferred from its package name].
