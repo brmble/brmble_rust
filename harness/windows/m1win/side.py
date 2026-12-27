@@ -28,6 +28,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import numpy as np
+from scipy.stats import beta
 
 from . import brmble, injected, mumble, packetcheck
 from . import coreaudio as ca
@@ -49,6 +50,8 @@ MICROPHONE_SECONDS = 25 * 60
 LONGEST_RUN = 90  # seconds; an open microphone ends after this, whatever happens
 USUAL_RUN = 34  # seconds, with 4 s to start the clients and 5.5 s of warm-up on average (inferred)
 LONGEST_CHECK, USUAL_CHECK = 60, 15
+# A short session answers one question: is sound lost? Two runs of Brmble and one of each Mumble.
+SHORT_SECONDS, LONGEST_SHORT_RUN, SHORT_MINUTES = 150, 45, 15
 VOLUME = 0.01  # of every listener. The lowest at which Mumble plays anything
 PACKET_MS = 10.0
 SAME_OFFSET_MS = 0.5  # between the loopback before and after the pairs
@@ -112,11 +115,17 @@ def orders(pairs: int, rng: np.random.Generator) -> list[tuple[str, str]]:
     return [four[number] for _ in range(pairs // 2) for number in rng.permutation(4)]
 
 
+def short_order(rng: np.random.Generator) -> list[tuple[str]]:
+    """Each run on its own: these are no pairs, and there is no verdict about the delay."""
+    return [(str(variant),) for variant in rng.permutation([*OPPONENTS, brmble.VARIANT, brmble.VARIANT])]
+
+
 def compare(
-    order: list[tuple[str, str]],
+    order: list[tuple[str, ...]],
     room: Callable[[], float],
     run: Callable[[str], dict],
     keep: Callable[[dict], None],
+    longest: float = LONGEST_RUN,
 ) -> None:
     """Runs in pairs of neighbours. `keep` gets everything at once, so it survives whatever comes later.
 
@@ -127,7 +136,7 @@ def compare(
     for number, variants in enumerate(order, 1):
         for place, variant in enumerate(variants):
             while True:
-                if room() < LONGEST_RUN * (len(variants) - place):
+                if room() < longest * (len(variants) - place):
                     print(f"no more time for pair {number} of {len(order)}")
                     return
                 try:
@@ -214,7 +223,9 @@ def report(entries: list[dict], offsets: dict[int, float], packets_old: int | No
     runs = [entry for entry in entries if "pair" in entry]
     good = [corrected(entry, offsets, known) for entry in runs if "repeated" not in entry]
     lines = [injected.summary(good)]
-    lines += [judge(opponent, pairs) for opponent, pairs in pairs_of(good).items()]
+    pairs = pairs_of(good)
+    lines += [judge(opponent, pairs[opponent]) for opponent in pairs if any(pairs.values())]
+    lines += sound_report(good)
     for word, title in (("failed", "failed runs, which count"), ("repeated", "repeated runs, which do not")):
         found = [run for run in runs if word in run]
         lines.append(f"{title}: {len(found)}")
@@ -225,6 +236,47 @@ def report(entries: list[dict], offsets: dict[int, float], packets_old: int | No
     if packets_old is None:
         lines.append("the packet check gave no answer: Mumble may be 10 ms slower than this says, not faster")
     return "\n".join(lines)
+
+
+def sound_report(runs: list[dict]) -> list[str]:
+    """Lost sound, by the same measure for all of them, and what Brmble itself counted."""
+    lines = ["lost sound, looked for in the bursts only, a fifth of the time:"]
+    for variant in (*OPPONENTS, brmble.VARIANT):
+        found = [run["sound"] for run in runs if run["variant"] == variant and "sound" in run]
+        if not found:
+            continue
+        packets, lost, jumps = (sum(sound[name] for sound in found) for name in ("packets", "lost", "jumps"))
+        least = min(sound["least_alike"] for sound in found)
+        lines.append(
+            f"  {variant}: {lost} of {packets} packets lost, at most {most_lost(lost, packets):.1%} of all"
+            f" with 95% confidence; {jumps} jumps of the delay; least alike {least}"
+        )
+    for run in runs:
+        listener = run.get("clients", {}).get(mumble.LISTENER, {})
+        if inside := listener.get("while_recording"):
+            before = {name: listener[name] - inside[name] for name in inside}
+            lines.append(
+                f"  brmble counted in run {run['pair']}: while we recorded {inside}, outside it {before}"
+            )
+    return lines
+
+
+def most_lost(lost: int, packets: int) -> float:
+    """The share that can be lost in reality, with 95% confidence, if each packet has the same chance."""
+    return float(beta.ppf(0.95, lost + 1, packets - lost)) if lost < packets else 1.0
+
+
+def plan_short(seed: int) -> str:
+    order = [variant for (variant,) in short_order(np.random.default_rng(seed))]
+    return "\n".join(
+        [
+            f"runs, in this order: {', '.join(order)}; each about {USUAL_RUN} s of microphone",
+            f"before and after them the loopback at both periods, without microphone; {level()}",
+            f"microphone: about {len(order) * USUAL_RUN} s, never more than {SHORT_SECONDS} s; one run at"
+            f" most {LONGEST_SHORT_RUN} s",
+            "no packet check: the first session gave the answer for this PC",
+        ]
+    )
 
 
 def plan(pairs: int, seed: int) -> str:
@@ -315,18 +367,24 @@ def _measure(arguments: argparse.Namespace, setup, folder: Path, watch: AwayWatc
     if setup.brmble is None or not setup.brmble.exists():
         raise Refused("local.toml names no Brmble client; build it with `cargo build --release` in brmble/")
     rng = np.random.default_rng(arguments.seed)
-    microphone, route, packets_old = Microphone(folder / "microphone.jsonl"), setup.route, None
+    route, short, packets_old = setup.route, arguments.short, None
+    microphone = Microphone(folder / "microphone.jsonl", SHORT_SECONDS if short else MICROPHONE_SECONDS)
+    longest = LONGEST_SHORT_RUN if short else LONGEST_RUN
     offsets = loopback_offsets(route, watch, signal(rng), keep)
     try:
-        packets_old = packet_check(setup, arguments.seed, watch, microphone, keep)
-        order = orders(arguments.pairs, np.random.default_rng(arguments.seed))  # the same as `plan` prints
+        chance = np.random.default_rng(arguments.seed)  # so the order is the one that `plan` prints
+        if short:
+            packets_old, order = PROCESSING_PACKETS, short_order(chance)  # as the first session found
+        else:
+            packets_old = packet_check(setup, arguments.seed, watch, microphone, keep)
+            order = orders(arguments.pairs, chance)
         with Server(limit_seconds=7200, gated=True) as server:
 
             def run(variant: str) -> dict:
                 wait_for_quiet(watch, 300, injected.HIGHEST_START_LOAD, 3)
                 usual_period(route, watch)
                 samples = signal(rng)
-                with microphone.open(variant, LONGEST_RUN):
+                with microphone.open(variant, longest):
                     result = injected.run_once(setup, server, variant, samples, rng, watch)
                 frames = result.get("engine_frames", {}).get("sink")
                 if "delay_ms" in result and frames not in offsets:
@@ -334,13 +392,14 @@ def _measure(arguments: argparse.Namespace, setup, folder: Path, watch: AwayWatc
                 shown = {
                     key: result[key] for key in ("delay_ms", "clear", "bursts", "failed") if key in result
                 }
+                shown |= {key: result["sound"][key] for key in ("lost", "jumps") if "sound" in result}
                 print(f"{variant}: {shown}, microphone {microphone.used:.0f} s")
                 return result
 
             def room() -> float:
                 return min(microphone.room, arguments.end - time.monotonic())
 
-            compare(order, room, run, keep)
+            compare(order, room, run, keep, longest)
     finally:
         print(f"the microphone was open for {microphone.used:.0f} s")
         print(report(entries, offsets, packets_old))
@@ -394,6 +453,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m m1win.side", description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=("plan", "dry-run", "check", "run"))
     parser.add_argument("--pairs", type=int, default=12, help="of each opponent, an even number")
+    parser.add_argument("--short", action="store_true", help="four runs, only to see if sound is lost")
     parser.add_argument("--minutes", type=float, default=60, help="for everything, also without microphone")
     parser.add_argument("--seed", type=int, default=20261227)
     parser.add_argument("--quiet-file", type=Path, help="exists while we measure, for other agents")
@@ -402,8 +462,10 @@ def main(argv: list[str] | None = None) -> int:
     arguments = parser.parse_args(words)
     if arguments.pairs < 2 or arguments.pairs % 2:
         parser.error("--pairs must be even, or one order comes more often than the other")
+    if arguments.short:
+        arguments.minutes = min(arguments.minutes, SHORT_MINUTES)
     if arguments.command == "plan":
-        print(plan(arguments.pairs, arguments.seed))
+        print(plan_short(arguments.seed) if arguments.short else plan(arguments.pairs, arguments.seed))
         return 0
     if arguments.command == "dry-run":
         return reporting_failures(dry_run)

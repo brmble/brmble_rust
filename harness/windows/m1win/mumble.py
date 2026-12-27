@@ -22,6 +22,8 @@ from cryptography.x509.oid import NameOID
 # The frozen reference settings. They hold only the differences from Mumble's defaults and are shared with
 # the Linux rig. Never edit them here: they are the owner's reference.
 REFERENCE_SETTINGS = Path(__file__).parents[2] / "rig" / "settings"
+DEFAULT_BITRATE = 40000
+LOOK_AHEAD, LOW_DELAY_LOOK_AHEAD = 312, 120  # samples of libopus: 6.5 and 2.5 ms
 VARIANTS = ("default", "tuned", "tuned-72k", "tuned-ns-on")
 
 TALKER, LISTENER = "m1win-talker", "m1win-listener"
@@ -150,6 +152,12 @@ def _write_database(path: Path, host: str, port: int, certificate_sha1: str) -> 
             (host, port, certificate_sha1),
         )
     database.close()
+
+
+def look_ahead(variant: str) -> int:
+    """Samples that the encoder looks ahead. From 64 kb/s on it is the low-delay one (AudioInput.cpp:227)."""
+    quality = variant_settings(variant).get("audio", {}).get("audio_quality", DEFAULT_BITRATE)
+    return LOW_DELAY_LOOK_AHEAD if quality >= 64000 else LOOK_AHEAD
 
 
 def write_profile(

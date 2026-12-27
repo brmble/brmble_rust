@@ -55,6 +55,7 @@ from .bursts import (
     packets_between,
     processing_delay,
     signal,
+    sound_lost,
 )
 from .guard import Child, OwnerState, Refused, Route, Sandbox, TimeLimit, accept_ctrl_c, refuse_store_python
 from .link import STALL_SECONDS, PluginMemory, PluginWatch, wait_for_proof
@@ -74,7 +75,7 @@ from .session import (
     verify_server,
     watch_clients,
 )
-from .streams import COUNTER_FREQUENCY, Line, PacketClock, Recorder, Relay
+from .streams import COUNTER_FREQUENCY, Line, PacketClock, Recorder, Relay, performance_counter
 from .timeline import RATE, TIMING_BUDGET_MS, Block, ClockError, align
 
 RECORD_SECONDS = 20
@@ -280,10 +281,12 @@ def sound_shift(
     return older
 
 
-def client_facts(variant: str, role: str, profiles: Path) -> dict:
-    """What a client tells about its run, once it has ended."""
+def client_facts(
+    variant: str, role: str, profiles: Path, recorded: tuple[float, float] | None = None
+) -> dict:
+    """What a client tells about its run, once it has ended. We `recorded` from and until these moments."""
     if variant == brmble.VARIANT:
-        return brmble.parse((profiles / f"{role}.out").read_text("utf-8", errors="replace"))
+        return brmble.parse((profiles / f"{role}.out").read_text("utf-8", errors="replace"), recorded)
     return mumble.parse_log((profiles / role / "Console.txt").read_text("utf-8", errors="replace"))
 
 
@@ -351,12 +354,14 @@ def converse(
                     watch.pause(warm_up)
                     look()
                     voice, cpu = VoiceMeter(server, variant), CpuMeter(sandbox, children)
+                    begin = performance_counter()
                     with listen(route) as recorded:
                         for second in range(1, RECORD_SECONDS + 1):
                             watch.pause(1.0)
                             look()
                             if second % 5 == 0 and second < RECORD_SECONDS:
                                 voice.check()
+                    end = performance_counter()
                     used, packets = cpu.read(), voice.finish()
                     verify_server(server)
                     look()
@@ -366,7 +371,9 @@ def converse(
                     }
                     handled, processed = memory.handled() / COUNTER_FREQUENCY, memory.levels()
                     if ours:  # before it notices that the gate shuts
-                        logs = {role: client_facts(variant, role, profiles) for role in children}
+                        watch.pause(2 * brmble.LINE_SECONDS)  # so that it wrote a line after the end
+                        times = (begin, end)
+                        logs = {role: client_facts(variant, role, profiles, times) for role in children}
                 finally:
                     server.gate.shut()  # before anything else ends
                     if ours:
@@ -442,9 +449,13 @@ def delay_of(run: dict, variant: str, samples: np.ndarray) -> dict:
         raise ClientFailed(f"the loudspeaker played only {played:.1f} of {RECORD_SECONDS} s")
     recorded = as_recorded(frames, packets, clock.packets, samples)
     source, result, quality = aligned(recorded, out.blocks, ClientFailed)
-    found = describe(delays(source, result))
+    bursts = delays(source, result)
+    found = describe(bursts)
     if "delay_ms" not in found:
         found["failed"] = f"only {found['clear']} of {found['bursts']} bursts came through clearly"
+    # The same measure for every client. Only where the packets lie depends on the encoder.
+    look_ahead = brmble.LOOK_AHEAD if ours else mumble.look_ahead(variant)
+    found["sound"] = sound_lost(source, result, bursts, look_ahead)
     return found | {"lag": lag, "processing_in_place_packets": older, "clock": quality}
 
 

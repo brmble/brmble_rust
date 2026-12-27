@@ -265,3 +265,47 @@ def test_a_run_without_delay_stays_visible():
         [{"variant": "tuned", "delay_ms": 50.0, "min": 49, "max": 51}, {"variant": "tuned"}]
     )
     assert text.splitlines()[1].split()[:3] == ["tuned", "2", "1"]
+
+
+def with_losses(sound, lost, look_ahead, delay=1920, seed=3):
+    """As a decoder: each packet gives 10 ms of its own, or of something else that is as loud."""
+    loud = 10 ** (bursts.LEVEL_DBFS / 20)
+    other = np.random.default_rng(seed).standard_normal(len(sound)) * loud
+    out = sound + 0.7 * other  # coding noise, about as much as at 40 kb/s
+    for number in lost:
+        first = number * bursts.FRAME - look_ahead
+        out[first : first + bursts.FRAME] = other[first : first + bursts.FRAME]
+    return np.concatenate([np.zeros(delay), out])[: len(sound)]
+
+
+def judged(result, look_ahead=120):
+    return bursts.sound_lost(played(), result, bursts.delays(played(), result), look_ahead)
+
+
+@pytest.mark.parametrize("look_ahead", [120, 312])
+def test_every_lost_packet_in_a_burst_is_found_and_no_other(look_ahead):
+    lost = [203, 204, 217, 239, 430, 700]  # the last one is between two bursts, where nothing can be seen
+    found = judged(with_losses(played(), lost, look_ahead), look_ahead)
+    assert found["at_s"] == [round((n * 480 - look_ahead) / RATE, 2) for n in lost[:5]]
+    assert found["lost"] == 5 and found["packets"] % 39 == 0 and found["least_alike"] < bursts.HEARD
+    whole = judged(with_losses(played(), [], look_ahead), look_ahead)
+    assert (whole["lost"], whole["jumps"]) == (0, 0) and whole["least_alike"] > bursts.HEARD
+
+
+def test_a_jump_of_the_delay_is_no_lost_packet():
+    result = with_losses(played(), [], 120)
+    at = 220 * bursts.FRAME + 1920 - 120
+    result[at + 480 :] = result[at:-480].copy()  # 10 ms of sound twice
+    found = judged(result)
+    assert found["jumps"] == 1 and found["lost"] <= 1
+    assert not all(burst.clear for burst in bursts.delays(played(), result))
+
+
+def test_a_burst_that_did_not_come_through_is_lost_as_a_whole():
+    result = with_losses(played(), range(200, 240), 120)
+    assert judged(result)["lost"] == 39
+    assert judged(np.zeros(len(result)))["lost"] == judged(np.zeros(len(result)))["packets"] > 0
+
+
+def test_the_encoder_of_each_variant_has_its_own_look_ahead():
+    assert [mumble.look_ahead(name) for name in ("default", "tuned", "tuned-72k")] == [312, 312, 120]

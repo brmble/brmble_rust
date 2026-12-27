@@ -4,8 +4,8 @@
 //!
 //! It is `brmble talk` without its keyboard and with two differences, both for the measurement: the talker
 //! sends the signal of the harness and never the microphone (`inject.rs`), and the numbers come out as one line
-//! of JSON per second. The harness ends the process; SECONDS is a second stop. No sample that goes to the
-//! loudspeaker is beyond LOUDEST, where full scale is 1.
+//! of JSON every 0.1 s, with the time on the performance counter. The harness ends the process; SECONDS is a
+//! second stop. No sample that goes to the loudspeaker is beyond LOUDEST, where full scale is 1.
 //!
 //! CERTIFICATE is the SHA-256 of the server's certificate. The password is in `BRMBLE_PASSWORD`. With
 //! `--imagined` the devices are imagined too, so a dry run needs no sound card. The first line then says what
@@ -29,6 +29,15 @@ use brmble_device::{DeviceId, Direction, Selection, Stats, Status, StreamConfig,
 use m1win_plugin::{connect, ticks};
 
 use crate::inject::Injecting;
+
+/// Between two lines of numbers.
+const EVERY: Duration = Duration::from_millis(100);
+/// An imagined loudspeaker needs this long to open.
+const OPENING: Duration = Duration::from_millis(80);
+/// The longest that we wait for a loudspeaker.
+const PATIENCE: Duration = Duration::from_secs(10);
+/// Of the performance counter, on every PC with Windows 10 or later.
+const TICKS_PER_SECOND: f64 = 1e7;
 
 fn main() -> Result<(), Box<dyn Error>> {
     avoid_crash_reports();
@@ -74,6 +83,15 @@ fn main() -> Result<(), Box<dyn Error>> {
             false => Direction::Playback,
         };
         device = fake.add(direction, "imagined", Spec::default());
+        if !talks {
+            // A real one is not there at once either.
+            fake.unplug(&device);
+            let (fake, device) = (fake.clone(), device.clone());
+            thread::spawn(move || {
+                thread::sleep(OPENING);
+                fake.plug_in(&device);
+            });
+        }
         clock = Some(fake.follow_real_time()?);
         real = fake;
     }
@@ -130,6 +148,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     let StartedCall {
         call, mut events, ..
     } = Call::start(backend, client, config)?;
+    // As Mumble, which opens its audio when it starts. Otherwise the voice of others is there before the
+    // loudspeaker is, and the start of it is lost.
+    let begin = Instant::now();
+    while !talks && !matches!(call.report().loudspeaker, Some((Status::Running(_), _))) {
+        if begin.elapsed() > PATIENCE {
+            return Err("the loudspeaker did not open".into());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
     call.connect();
 
     let (end, mut next) = (
@@ -148,9 +175,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         if Instant::now() >= next {
             println!("{}", line(&call, &route, lost));
-            next += Duration::from_secs(1);
+            next += EVERY;
         }
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(10));
     }
     drop(call);
     drop(clock);
@@ -195,7 +222,8 @@ fn line(call: &Call, route: &str, connections_lost: u32) -> String {
         None => "null".into(),
     };
     [
-        format!("{{\"route\": \"{route}\", \"connections_lost\": {connections_lost}"),
+        format!("{{\"at\": {:.4}", ticks() as f64 / TICKS_PER_SECOND),
+        format!("\"route\": \"{route}\", \"connections_lost\": {connections_lost}"),
         format!("\"bitrate\": {}", sent.format.bitrate),
         format!("\"frames_per_packet\": {}", sent.format.frames_per_packet),
         format!("\"packets_sent\": {}", sent.counters.packets),
@@ -206,6 +234,7 @@ fn line(call: &Call, route: &str, connections_lost: u32) -> String {
             heard.counters.deep + heard.counters.plain
         ),
         format!("\"unheard\": {}", heard.unheard),
+        format!("\"from_packets\": {}", heard.counters.from_packets),
         format!("\"impossible_times\": {impossible:?}"),
         // The second one is counted from the microphone too, so it contains the first.
         format!("\"microphone_ms\": {:.3}", sent.microphone.mean),

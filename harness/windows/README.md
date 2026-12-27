@@ -287,6 +287,49 @@ In doubt it was the client. The report names every repeated run with its client,
 More than 3 for one client or 10% of all runs, and the session stops.
 Each run of Brmble also says what it lost. That is shown next to the delays.
 
+### Is sound lost?
+
+Written on 2026-12-27, after the first session and before any recording was judged this way. The delay of a burst says
+nothing about this: ten lost packets change neither it nor how clear it is. And only Brmble counts what it loses, Mumble
+does not. So `bursts.sound_lost` looks for every packet in the recording, by the same rule for all clients.
+
+- **The rule**: a packet is lost if its 10 ms of sound are less than 0.5 alike (correlation) to what was sent, anywhere
+  within 12 ms of their place. Concealment cannot pass: the signal is noise that never repeats. The only thing that
+  differs between the clients is where the 10 ms begin, 6.5 or 2.5 ms before the packet: the look-ahead of the encoder.
+- **It sees only the bursts, 20% of the time.** Four of five losses happen where it cannot look. In a run of 20 s it sees
+  about 350 packets, so *0 lost* in one run means: less than 0.9% of all packets, with 95% confidence, if each has the
+  same chance. Losses that come together can still be missed as a whole.
+- A **jump** is a packet that is heard more than 3 ms from where the one before it was: the client put sound in between
+  or left some out. A packet that comes more than 12 ms from its place counts as lost.
+
+The limit was chosen from losses made on purpose (seed 1), and then tried on others (seed 2). Both went through the
+encoder and decoder of libopus with the settings of each client, a delay of a part of a sample, and 24 bits (*measured*,
+but without devices or a jitter buffer):
+
+| Setting | A packet that was heard, least alike | A lost packet, most alike (seed 1) | Lost packets found (seed 2) | Wrongly called lost, without losses (seed 2) |
+|---|---|---|---|---|
+| `tuned`, 40 kb/s | 0.57 | 0.39 | 1201 of 1201 | 0 of 23,010 |
+| `tuned-72k` | 0.84 | 0.38 | 1206 of 1206 | 0 of 23,010 |
+| `brmble`, 72 kb/s | 0.83 | 0.42 | 1182 of 1182 | 0 of 23,010 |
+
+So one lost packet inside a burst is found with at least 99.7% certainty, also at 40 kb/s (95% confidence). There the
+distance to the limit is much smaller. Other sound or noise in a recording makes the packets less alike, so on a real
+device `tuned` is the first to get packets wrongly called lost. `least_alike` shows how close it came. At 72 kb/s about 3
+of 100 losses make a packet next to them count as lost too.
+
+Brmble says itself when it lost something: `while_recording` is what it counted during the 20 s, the rest was before or
+after. Its listener connects only once its loudspeaker runs, as Mumble does by itself. Before that, 2 to 4 packets came
+too late in the first 0.2 s of every run with an imagined loudspeaker that opens after 80 ms. Since then there were none
+in 8 of 8 (*measured*). What is left there comes later, about 2 per minute on a PC at 67 to 81% load. An imagined
+loudspeaker has no priority over other programs, so this says nothing about a real one.
+
+### A short session
+
+`python -m m1win.side plan --short` prints it: one run of each Mumble and two of Brmble in a random order, only to see if
+sound is lost. It says nothing new about the delay. The microphone is open for about 2.3 minutes and never longer than
+150 s; one run can take 45 s at most. The packet check is left out, because the first session gave its answer for this PC.
+Everything else is as in the long one.
+
 ### Nobody can hear it
 
 Two numbers matter, both relative to full scale, with the listeners at 1% of their volume:
@@ -326,7 +369,7 @@ Two numbers matter, both relative to full scale, with the listeners at 1% of the
 
 ```bash
 cd plugin && cargo build --release && cd ../brmble && cargo build --release     # then fill in local.toml
-uv run python -m m1win.side plan
+uv run python -m m1win.side plan           # with --short: four runs
 uv run python -m m1win.side dry-run        # our own server and Brmble on imagined devices; opens no audio device
 uv run python -m m1win.side check          # silent, opens no audio device
 uv run python -m m1win.side run --owner-agreed --quiet-file FILE

@@ -1,9 +1,12 @@
 """Brmble next to Mumble: packet check, use of the microphone, and order of the runs. No audio."""
 
+import argparse
+import contextlib
 import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -12,7 +15,7 @@ from test_link import local
 
 from m1win import brmble, bursts, mumble, packetcheck, side
 from m1win.bursts import Unclear
-from m1win.guard import Refused
+from m1win.guard import Refused, Route
 from m1win.outcome import Invalid
 from m1win.server import ServerError
 from m1win.streams import COUNTER_FREQUENCY
@@ -237,6 +240,63 @@ def test_the_plan_shows_the_order_of_the_runs_and_fits():
     assert "-110 dBFS, no sample above -90" in text
 
 
+def test_a_short_session_is_four_runs_within_its_own_limit(monkeypatch, tmp_path):
+    orders = {tuple(side.short_order(RNG(seed))) for seed in range(20)}
+    assert {tuple(sorted(order)) for order in orders} == {
+        (("brmble",), ("brmble",), ("tuned",), ("tuned-72k",))
+    }
+    assert len(orders) > 5
+    text = side.plan_short(5)
+    assert ", ".join(variant for (variant,) in side.short_order(RNG(5))) in text
+    assert "never more than 150 s" in text
+
+    asked, clock = [], Clock()
+    seconds = {"tuned": 31.0, "tuned-72k": 31.0, "brmble": 31.0}
+
+    class Counted(side.Microphone):
+        def __init__(self, ledger, limit):
+            super().__init__(ledger, limit, clock)
+            asked.append(limit)
+
+    def run_once(setup, server, variant, *_):
+        asked.append(variant)
+        clock.now += seconds[variant]
+        sound = {"packets": 351, "lost": 0, "jumps": 0, "least_alike": 0.7, "at_s": []}
+        return run_of(variant, 50.0, min=50, max=50, sound=sound)
+
+    monkeypatch.setattr(side, "Microphone", Counted)
+    monkeypatch.setattr(side, "loopback_offsets", lambda *_: {480: 2.0, 336: 1.0})
+    monkeypatch.setattr(side, "packet_check", lambda *_: pytest.fail("not in a short session"))
+    monkeypatch.setattr(side, "Server", lambda **_: contextlib.nullcontext())
+    monkeypatch.setattr(side, "wait_for_quiet", lambda *_: None)
+    monkeypatch.setattr(side, "usual_period", lambda *_: None)
+    monkeypatch.setattr(side.injected, "run_once", run_once)
+    setup = side.injected.InjectedSetup(Route("", "a", "b"), Path("c"), Path("p"), Path(__file__))
+    arguments = argparse.Namespace(short=True, seed=5, pairs=12, end=time.monotonic() + 900)
+    assert side._measure(arguments, setup, tmp_path, None) == 0
+    assert asked == [150, *(variant for (variant,) in side.short_order(RNG(5)))]
+    del asked[:]
+    seconds["brmble"] = 45.0  # the longest that a run can be: then the last one has no room
+    assert side._measure(arguments, setup, tmp_path, None) == 0
+    assert len(asked) == 4
+
+
+def test_lost_sound_is_told_for_every_client_and_never_as_none():
+    sound = {"packets": 351, "lost": 0, "jumps": 0, "least_alike": 0.7, "at_s": []}
+    inside = {"packets_late": 0, "concealed": 0, "unheard": 0}
+    ours = {mumble.LISTENER: {"packets_late": 3, "concealed": 960, "unheard": 0, "while_recording": inside}}
+    runs = [
+        {"pair": 1} | run_of("tuned", 80.0, min=80, max=80, sound=sound | {"lost": 2, "jumps": 1}),
+        {"pair": 2} | run_of("brmble", 40.0, min=40, max=40, sound=sound, clients=ours),
+        {"pair": 3} | run_of("brmble", 40.0, min=40, max=40, sound=sound),
+    ]
+    text = side.report(runs, {480: 2.0}, 1)
+    assert "tuned: 2 of 351 packets lost, at most 1.8% of all with 95% confidence; 1 jumps" in text
+    assert "brmble: 0 of 702 packets lost, at most 0.4% of all with 95% confidence" in text
+    assert "outside it {'packets_late': 3, 'concealed': 960, 'unheard': 0}" in text
+    assert "minus" not in text  # no pairs, so no verdict
+
+
 def test_the_two_opponents_differ_in_nothing_before_the_encoder():
     """So one packet check is for both."""
     first, second = (mumble.variant_settings(name) for name in side.OPPONENTS)
@@ -333,6 +393,21 @@ def test_the_numbers_of_brmble_are_read_also_if_it_was_ended_in_a_line():
     text = "\n".join(["thread x panicked", json.dumps(GOOD | {"packets_sent": 7}), '{"route": "Ud'])
     assert brmble.parse(text)["packets_sent"] == 7
     assert brmble.parse("")["said_nothing"]
+
+
+def test_what_brmble_counts_is_split_by_when_we_recorded():
+    lines = [
+        HEARD | {"at": at / 10, "packets_late": at // 9, "concealed": 0, "unheard": 7} for at in range(50)
+    ]
+    facts = brmble.parse("\n".join(map(json.dumps, lines)), (1.05, 3.55))
+    assert facts["while_recording"] == {"packets_late": 3, "concealed": 0, "unheard": 0}  # from 1.0 to 3.6
+    assert brmble.faults(GOOD, facts) == [
+        "packets_late: 5, 3 of them while we recorded",
+        "unheard: 7, 0 of them while we recorded",
+    ]
+    assert "while_recording" not in brmble.parse(
+        "\n".join(map(json.dumps, lines)), (1.0, 9.0)
+    )  # it ended early
 
 
 def test_every_fault_of_brmble_is_told():

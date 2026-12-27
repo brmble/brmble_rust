@@ -29,6 +29,9 @@ PROCESSING_PACKETS = 1  # Mumble's own processing holds the sound back by 10 ms 
 SMOOTHING = 5  # packets; only faster changes count, since slow ones look the same one packet later
 QUIET = 2.0  # mean square in 16 bits; below this Mumble hears hardly more than rounding noise
 SAME_SHAPE, MARGIN = 0.6, 0.2  # correlation that the best shift needs, and its lead over the second
+HEARD = 0.5  # how much 10 ms of the recording must be like a packet that was heard, see `sound_lost`
+AROUND = 576  # samples; so far from its place in the burst a packet is still looked for: 12 ms
+JUMP = 144  # samples; a packet that is only heard farther than this from the last one jumped: 3 ms
 MOST_LAG = 0.004  # seconds between a packet and its frame; more could mean the packet before it
 
 
@@ -162,6 +165,55 @@ def delays(source: np.ndarray, result: np.ndarray) -> list[Found]:
         contrast = float(strength[best] / others.max()) if others.max() > 0 else 0.0
         found.append(Found(first / RATE, 1000 * (best + shift - before) / RATE, contrast))
     return found
+
+
+def sound_lost(source: np.ndarray, result: np.ndarray, found: list[Found], look_ahead: int) -> dict:
+    """Which packets of the bursts were not heard. The same rule for every client.
+
+    A decoder makes 10 ms of sound from a packet, `look_ahead` samples later than the encoder got it. So each
+    such piece belongs to exactly one packet, and it is like the source if that packet was there. Concealment
+    is not: it cannot know noise that never repeats. The limit was fixed with losses made on purpose, before
+    any real recording, see the README.
+
+    It sees only the bursts, a fifth of the time. A jump is a change of the delay between two packets: sound
+    was put in between or left out. A burst with a jump has no single delay, but its packets were heard. What
+    comes more than `AROUND` from its place counts as lost.
+    """
+    times, jumps, least, packets = [], 0, 1.0, 0
+    for burst in found:
+        first, before = round(burst.start * RATE), None
+        middle = round(burst.delay_ms * RATE / 1000)
+        for number in range(1, BURST_FRAMES):
+            at = first + number * FRAME - look_ahead
+            low, high = at + middle - AROUND, at + middle + FRAME + AROUND
+            if at < 0 or low < 0 or high > len(result):
+                continue
+            packets += 1
+            piece, place = result[low:high].astype(float), source[at : at + FRAME].astype(float)
+            energy = np.concatenate([[0.0], np.cumsum(piece**2)])
+            power = np.sqrt(np.maximum(energy[FRAME:] - energy[:-FRAME], 0)) * np.linalg.norm(place)
+            strength = np.abs(correlate(piece, place, "valid")) / np.maximum(power, 1e-15)
+            best = int(np.argmax(strength))
+            alike = float(strength[best])
+            least = min(least, alike)
+            if alike < HEARD:
+                times.append(round(at / RATE, 2))
+                continue
+            if before is not None:
+                # Concealment repeats sound. So a packet can be there twice, and then it did not jump.
+                near = slice(max(0, before - JUMP), before + JUMP + 1)
+                if strength[near].max() >= HEARD:
+                    best = near.start + int(np.argmax(strength[near]))
+                else:
+                    jumps += 1
+            before = best
+    return {
+        "packets": packets,
+        "lost": len(times),
+        "jumps": jumps,
+        "least_alike": round(least, 3),
+        "at_s": times,
+    }
 
 
 def describe(found: list[Found]) -> dict:
