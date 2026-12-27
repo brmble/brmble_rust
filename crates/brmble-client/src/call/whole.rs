@@ -524,11 +524,15 @@ fn a_loudspeaker_that_was_away_costs_nothing_afterwards() {
     }
 }
 
-/// The thread that plays is held up for a short time in the middle of what anna says. Nothing of that is left
-/// out, so ben hears her later at first. A second later it is as before.
+/// The thread that plays is held up for a short time in the middle of what anna says, or a few times within a
+/// second. Nothing of that is left out, so ben hears her later at first. A second later it is as before.
 #[test]
 fn a_short_hold_up_is_no_delay_a_second_later() {
-    for held in [10, 30, 50, 80, 99] {
+    let several: [&[u64]; 2] = [&[40; 5], &[30, 60, 90, 45, 75]];
+    for held in [&[10][..], &[30], &[50], &[80], &[99]]
+        .into_iter()
+        .chain(several)
+    {
         const TIMES: u64 = 12;
         let (mut usual, mut waits) = (0.0, [0.0; 3]);
         let mut stretched = 0;
@@ -540,24 +544,29 @@ fn a_short_hold_up_is_no_delay_a_second_later() {
             path.run(ms(3000) + us(n * 1730), delay);
             usual += waited(&mut path, |path| path.run(ms(1000), delay)) / TIMES as f64;
             let before = path.played.played().stretched;
-            path.ben = Ben::IsHeldUp;
-            path.run(ms(held), delay);
-            path.ben = Ben::Hears;
+            for (index, held) in held.iter().enumerate() {
+                if index > 0 {
+                    path.run(ms(100), delay);
+                }
+                path.ben = Ben::IsHeldUp;
+                path.run(ms(*held), delay);
+                path.ben = Ben::Hears;
+            }
             for wait in &mut waits {
                 *wait += waited(&mut path, |path| path.run(ms(1000), delay)) / TIMES as f64;
             }
             let played = path.played.played();
             stretched += (played.stretched - before) / 48;
-            assert_eq!(flaws(&path), (0, 0), "{held} ms, {n}");
+            assert_eq!(flaws(&path), (0, 0), "{held:?} ms, {n}");
             assert_eq!(path.allocated, 0);
         }
         let taken_out = stretched / TIMES;
         println!(
-            "Held up for {held} ms: a packet waits {usual:.1} ms, then {waits:.1?} ms. Taken out: {taken_out} ms"
+            "Held up for {held:?} ms: a packet waits {usual:.1} ms, then {waits:.1?} ms. Taken out: {taken_out} ms"
         );
         assert!(
             waits[1..].iter().all(|wait| *wait < usual + 1.0),
-            "{held} ms: {usual}, {waits:?}"
+            "{held:?} ms: {usual}, {waits:?}"
         );
     }
 }
