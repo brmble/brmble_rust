@@ -9,7 +9,7 @@ import soundfile as sf
 from m1win import analysis
 from m1win.session import chirp_train, invalid_reasons
 from m1win.streams import Line
-from m1win.timeline import RATE, Block, ClockError, align, place
+from m1win.timeline import RATE, Block, ClockError, FirstSample, align, place
 
 
 def recorded(signal, start, ppm=0.0, frames=480, jitter=0.0, first=0.0, seed=1):
@@ -121,3 +121,21 @@ def test_only_causes_outside_the_client_make_a_run_invalid():
     assert invalid_reasons(run(chirps_sent=8), 9)
     assert invalid_reasons(run(windows={"cpu": {"system_share": 0.8}}), 9)
     assert invalid_reasons(run(windows={"feed_starved": 1}), 9)
+
+
+@pytest.mark.parametrize("stamp_of_end", [False, True])
+def test_the_stamp_of_a_packet_is_that_of_its_first_sample_or_its_end(stamp_of_end):
+    # The least and the most that was measured on a real microphone, and a thread that is late.
+    first_sample = FirstSample()
+    for index, late in enumerate([0.000036, 0.000742, 0.009, 0.025, 0.0003]):
+        truth = 1000 + 0.01 * index
+        stamp = truth + 0.01 * stamp_of_end
+        assert first_sample(stamp, truth + 0.01 + late, 0.01) == pytest.approx(truth, abs=1e-9)
+    assert first_sample.of_end == stamp_of_end
+
+
+def test_a_packet_never_holds_sound_from_after_its_arrival():
+    first_sample = FirstSample()
+    # A thread that is late from the start cannot know it yet. The error is then at most one packet.
+    assert first_sample(1000.01, 1000.016, 0.01) == pytest.approx(1000.006)
+    assert first_sample(1000.02, 1000.0203, 0.01) == pytest.approx(1000.01)
