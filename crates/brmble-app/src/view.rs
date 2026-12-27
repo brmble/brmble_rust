@@ -189,7 +189,7 @@ struct View {
     key: FocusHandle,
     /// The next key becomes the talk key.
     listening: bool,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 7],
 }
 
 impl View {
@@ -223,6 +223,12 @@ impl View {
             cx.on_focus_lost(window, |this, window, cx| window.focus(&this.root, cx)),
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
+                    this.release(cx);
+                }
+            }),
+            // A window can be minimized or hidden that did not have the keyboard.
+            cx.observe_window_visibility(window, |this, visibility, _, cx| {
+                if !visibility.is_visible() {
                     this.release(cx);
                 }
             }),

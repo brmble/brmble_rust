@@ -1194,4 +1194,4 @@ fn is_here(server: &ServerAddress) -> bool {
 
 #[cfg(test)]
 #[path = "worker/tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -2,7 +2,7 @@
 //! all devices are imagined.
 
 #[path = "tests/sound.rs"]
-mod sound;
+pub(crate) mod sound;
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};

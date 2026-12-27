@@ -1,5 +1,8 @@
 //! These open no window: GPUI draws for its test platform. The test itself plays the worker.
 
+#[path = "tests/talk.rs"]
+mod talk;
+
 use std::collections::BTreeMap;
 
 use brmble_client::OfflineReason;

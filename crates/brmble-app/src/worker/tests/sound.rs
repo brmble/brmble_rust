@@ -99,6 +99,75 @@ impl Friend {
     }
 }
 
+/// Somebody who speaks all the time in a call with push to talk. The test puts a window before it.
+pub(crate) struct Speaker {
+    server: FakeServer,
+    relay: Relay,
+    _ben: Friend,
+    desk: Arc<Desk>,
+    worker: Worker,
+    _changes: Receiver<()>,
+    _data: Folder,
+}
+
+impl Speaker {
+    pub(crate) fn new() -> (Front, Self) {
+        let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+        let relay = Relay::start(server.address()).unwrap();
+        let ben = Friend::enter(&server, "Ben", &Identity::create().unwrap());
+        let desk = Desk::new();
+        let mut program = Program::on(&desk, &data);
+        program.connect(&place(relay.address()), "");
+        program.wait_for_voice(VoiceState::Ready);
+        program.send(Intent::PushToTalk(true));
+        program.wait_for_voice(VoiceState::HoldKey(None));
+        desk.say(speech());
+        let speaker = Self {
+            server,
+            relay,
+            _ben: ben,
+            desk,
+            worker: program.worker,
+            _changes: program._changes,
+            _data: data,
+        };
+        (program.front, speaker)
+    }
+
+    pub(crate) fn session(&self) -> u32 {
+        self.server.session_of("Rook").unwrap()
+    }
+
+    /// The voice of this connection that the server got, with the end of each utterance.
+    pub(crate) fn sent(&self) -> Vec<bool> {
+        voice(&self.server, self.session())
+    }
+
+    pub(crate) fn is_recording(&self) -> bool {
+        self.desk.fake.is_open(&self.desk.microphone)
+    }
+
+    /// The connection breaks, and then the server has another certificate.
+    pub(crate) fn change_certificate(&self) {
+        self.server.set_certificate(ServerCertificate::create());
+        self.relay.cut();
+    }
+
+    pub(crate) fn certificate(&self) -> Fingerprint {
+        self.server.certificate().fingerprint()
+    }
+
+    /// Without its window the program ends. Returns what the server got.
+    pub(crate) fn finish(self, me: u32) -> Vec<bool> {
+        self.worker.finish();
+        assert!(!self.desk.fake.is_open(&self.desk.microphone));
+        wait_until("the end", || {
+            self.server.count(|seen| *seen == Seen::Left(me)) == 1
+        });
+        voice(&self.server, me)
+    }
+}
+
 fn wait_until(what: &str, done: impl Fn() -> bool) {
     let start = Instant::now();
     while !done() {
