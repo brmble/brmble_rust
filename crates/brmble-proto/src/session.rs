@@ -21,7 +21,7 @@ use crate::packet::{Legacy, Packet, PacketError, PacketFormat, TARGET_NORMAL, Vo
 use crate::{MAX_UDP_PACKET, Time};
 
 use limiter::RateLimiter;
-pub use roster::{Channel, ROOT_CHANNEL, User};
+pub use roster::{Channel, NoUserHash, ROOT_CHANNEL, User, UserHash};
 use roster::{Roster, text};
 pub use udp::Route;
 use udp::{Fallback, PING_INTERVAL, UdpLink};

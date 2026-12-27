@@ -3,6 +3,7 @@
 //! A ring of fixed size. Callers take turns with a lock; the audio thread only takes from the ring,
 //! and says how far it is.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -32,6 +33,33 @@ pub(super) struct Received<T> {
     stop: Arc<AtomicBool>,
     /// The order that was taken last is not finished yet.
     busy: bool,
+}
+
+/// A setting as the audio thread has it: the last one that it obeyed, not the last one that was asked.
+pub(super) struct InForce<S> {
+    now: S,
+    /// What it did not obey yet, with the numbers of the orders. Not more than the queue holds.
+    given: VecDeque<(u64, S)>,
+    done: Arc<AtomicU64>,
+}
+
+impl<S: Copy> InForce<S> {
+    /// Remembers an order with this number. The numbers have to go up.
+    pub fn give(&mut self, number: u64, setting: S) {
+        self.read();
+        self.given.push_back((number, setting));
+    }
+
+    pub fn read(&mut self) -> S {
+        let done = self.done.load(Ordering::Acquire);
+        while let Some(&(number, setting)) = self.given.front()
+            && number <= done
+        {
+            self.now = setting;
+            self.given.pop_front();
+        }
+        self.now
+    }
 }
 
 /// `wake` ends the wait of the audio thread.
@@ -72,6 +100,15 @@ impl<T> Orders<T> {
         *count += 1;
         self.wake.call();
         (!queue.is_abandoned()).then_some(*count)
+    }
+
+    /// Follows a setting that starts like this.
+    pub fn in_force<S>(&self, now: S) -> InForce<S> {
+        InForce {
+            now,
+            given: VecDeque::new(),
+            done: self.done.clone(),
+        }
     }
 
     /// Waits until this order was obeyed. Usually that takes less than a millisecond.
@@ -160,6 +197,30 @@ mod tests {
         assert_eq!(received.done.load(Ordering::Acquire), 0);
         assert_eq!(received.next(), None);
         assert_eq!(received.done.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn a_setting_is_in_force_when_its_order_was_obeyed() {
+        let (orders, mut received) = orders(Arc::new(Wake::new()));
+        let mut setting = orders.in_force("start");
+        // Others have a number too.
+        orders.give("other").unwrap();
+        for order in ["first", "second"] {
+            setting.give(orders.give(order).unwrap(), order);
+        }
+        for in_force in ["start", "start", "first"] {
+            assert!(received.next().is_some());
+            assert_eq!(setting.read(), in_force);
+        }
+        assert_eq!(received.next(), None);
+        assert_eq!(setting.read(), "second");
+
+        // Also if nobody looks for a long time.
+        for _ in 0..10 * WAITING {
+            setting.give(orders.give("again").unwrap(), "again");
+            while received.next().is_some() {}
+        }
+        assert!(setting.given.len() <= 1);
     }
 
     #[test]
