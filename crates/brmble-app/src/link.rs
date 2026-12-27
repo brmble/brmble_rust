@@ -4,20 +4,44 @@
 //! worker that hangs cannot say so. Each model therefore has the time at which the worker made it, and
 //! the window looks how old that is: see [`Front::is_known`].
 
+use std::fmt;
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
+use brmble_client::Fingerprint;
 use futures::channel::mpsc as wake;
 
-use crate::model::Model;
+use crate::model::{Login, Model};
 
 /// Without a sign of life for this long, nobody knows what our voice does.
 pub const PATIENCE: Duration = Duration::from_millis(500);
 
+/// A password on its way to the worker. It does not show up in messages for developers.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Password(pub String);
+
+impl fmt::Debug for Password {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Password(..)")
+    }
+}
+
 /// What the user wants.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Intent {
+    Connect(Login, Password),
+    /// To a server from the list, with the password from last time.
+    Again(Login),
+    /// Ends an attempt that goes on.
+    Cancel,
+    /// Tries now, after an end or while the client waits.
+    Retry,
+    /// Back to the page for another server or name.
+    Change,
+    /// With the certificate that the user saw.
+    TrustCertificate(Fingerprint),
+    RefuseCertificate,
     Mute(bool),
     Deafen(bool),
     /// The talk button goes down and up.
@@ -25,6 +49,18 @@ pub enum Intent {
     Release,
     Join(u32),
     Leave,
+    /// Device by its id.
+    Microphone(String),
+    Loudspeaker(String),
+    /// Agrees to the microphone of a Bluetooth headset.
+    UseHeadset,
+    PushToTalk(bool),
+    /// The talk key, by its name.
+    Key(String),
+    /// Whether somebody looks at the level of the microphone.
+    ShowLevel(bool),
+    /// Takes a message away, by its kind.
+    Close(&'static str),
 }
 
 /// Of each kind only the last intent counts. So there is always room for the next one, and a worker
@@ -35,7 +71,14 @@ enum Kind {
     Deafen,
     Talk,
     Join,
-    Leave,
+    /// Where we want to be connected, if anywhere.
+    Connection,
+    Microphone,
+    Loudspeaker,
+    Mode,
+    Key,
+    Level,
+    Close(&'static str),
 }
 
 impl Intent {
@@ -45,7 +88,20 @@ impl Intent {
             Self::Deafen(_) => Kind::Deafen,
             Self::Press | Self::Release => Kind::Talk,
             Self::Join(_) => Kind::Join,
-            Self::Leave => Kind::Leave,
+            Self::Connect(..)
+            | Self::Again(_)
+            | Self::Cancel
+            | Self::Retry
+            | Self::Change
+            | Self::TrustCertificate(_)
+            | Self::RefuseCertificate
+            | Self::Leave => Kind::Connection,
+            Self::Microphone(_) | Self::UseHeadset => Kind::Microphone,
+            Self::Loudspeaker(_) => Kind::Loudspeaker,
+            Self::PushToTalk(_) => Kind::Mode,
+            Self::Key(_) => Kind::Key,
+            Self::ShowLevel(_) => Kind::Level,
+            Self::Close(kind) => Kind::Close(kind),
         }
     }
 }
@@ -155,7 +211,7 @@ impl Front {
         }
         self.open.push(Open {
             number: self.number,
-            intent,
+            intent: intent.clone(),
             sent: now,
             first,
         });
@@ -467,6 +523,35 @@ mod tests {
         assert!((1..=2).contains(&woken), "{woken}");
         front.is_known(now);
         assert_eq!(*front.model(), muted());
+    }
+
+    #[test]
+    fn a_password_does_not_show_up_in_a_message() {
+        let server = crate::words::address("localhost").unwrap();
+        let name = "Rook".into();
+        let login = Login { server, name };
+        let intent = Intent::Connect(login, Password("swordfish".into()));
+        assert!(!format!("{intent:?}").contains("swordfish"));
+    }
+
+    #[test]
+    fn a_cancelled_attempt_never_starts() {
+        let now = Instant::now();
+        let (mut front, back, _changes) = link(call(), now);
+        front.send(Intent::Retry, now);
+        front.send(Intent::Close("channel"), now);
+        front.send(Intent::Close("storage"), now);
+        front.send(Intent::Cancel, now);
+        let mut found = Vec::new();
+        while let Ok(Some((_, intent))) = back.wait(Duration::ZERO) {
+            found.push(intent);
+        }
+        let last = [
+            Intent::Close("channel"),
+            Intent::Close("storage"),
+            Intent::Cancel,
+        ];
+        assert_eq!(found, last);
     }
 
     #[test]

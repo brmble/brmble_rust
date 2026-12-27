@@ -26,6 +26,7 @@ accesskit = "0.24"
 gpui = { version = "=0.3.0", default-features = false, features = ["windows-manifest"] }
 gpui-driver = { git = "https://github.com/maui1911/gpui-driver", rev = "73e48b25dbb0b1bc94d48a2310039e66b0ecd183", optional = true }
 gpui_platform = "=0.3.0"
+unicode-segmentation = "1"
 
 [target.'cfg(windows)'.dev-dependencies]
 gpui = { version = "=0.3.0", default-features = false, features = ["test-support"] }

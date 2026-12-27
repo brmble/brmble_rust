@@ -103,7 +103,7 @@ One helper sets the id for GPUI, the driver and Windows together with role and n
 | Refused or removed | `Rejected`, `Kicked`, `LoggedInElsewhere` or another end without `retry_at`, after we were online | `ended-reason`, `ended-retry`, `ended-change` |
 | Settings | Opened. Replaces the reading column; the voice bar stays | `settings-close`, `settings-microphone-N`, `settings-loudspeaker-N`, `settings-level`, `settings-mode-voice`, `settings-mode-key`, `settings-key` |
 
-Notices are a row above the people. Each has the id `notice-KIND`, and `notice-KIND-act` if there is something to do.
+Notices are a row above the people. Each has the id `notice-KIND`. Its buttons are `notice-KIND-act` and, if there is a second one, `notice-KIND-other`.
 
 | Kind | Shown when | Text and action |
 |---|---|---|

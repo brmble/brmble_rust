@@ -5,6 +5,7 @@ use gpui::{Div, FontWeight, Role, div, prelude::*, px, rgb};
 use super::View;
 use super::look::{COBALT, COBALT_SOFT, INK_SOFT, LINE, RED, picture};
 use super::part::{Part, part};
+use super::scroll::scrolls;
 use crate::model::PersonState;
 
 /// The picture and the colour for a state. The words always stand next to it or in the name.
@@ -24,9 +25,7 @@ pub fn sign(state: PersonState) -> (Option<&'static str>, u32) {
 impl View {
     pub(super) fn people(&self, narrow: bool, low: bool) -> Div {
         let channel = self.model.own_channel();
-        let name = channel
-            .map_or("", |id| self.model.channel_name(id))
-            .to_owned();
+        let name = channel.map_or_else(String::new, |id| self.model.channel_name(id));
         let people = channel.map_or_else(Vec::new, |id| self.model.people(id));
         let count = count(people.len());
         let side = px(if narrow { 20. } else { 32. });
@@ -57,19 +56,20 @@ impl View {
                     )
                     .child(div().flex_none().text_color(rgb(INK_SOFT)).child(count)),
             )
-            .child(
+            .child(scrolls(
+                &self.people_scroll,
                 part("people", Role::List, format!("People in {name}"))
-                    .flex_1()
-                    .min_h_0()
+                    .track_scroll(&self.people_scroll)
+                    .size_full()
                     .overflow_y_scroll()
                     .px(side)
                     .py(px(if low { 8. } else { 16. }))
                     .children(people.iter().map(|(session, _)| self.person(*session, low))),
-            )
+            ))
     }
 
     fn person(&self, session: u32, low: bool) -> Part {
-        let name = self.name(session);
+        let name = self.model.user_name(session);
         let state = self.model.person(session, self.known);
         let (sign, colour) = sign(state);
         let first: String = name

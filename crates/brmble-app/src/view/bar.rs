@@ -30,7 +30,7 @@ impl View {
         low: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let state = voice.state(self.known);
+        let state = voice.state(&self.model.settings.talk, self.known);
         let text = state.text();
         let ground = match state {
             VoiceState::Sending => Ground {
@@ -61,7 +61,7 @@ impl View {
             .model
             .own_channel()
             .map(|id| self.model.channel_name(id));
-        let place = channel.map(|name| format!("in {name}, {}", self.model.server));
+        let place = channel.map(|name| format!("in {name}, {}", self.model.server_name()));
         div()
             .h(px(if low { 56. } else { 64. }))
             .flex_none()
@@ -93,7 +93,7 @@ impl View {
                     .truncate()
                     .children(place),
             )
-            .when(voice.key.is_some(), |bar| {
+            .when(self.has_talk_button(), |bar| {
                 bar.child(self.talk_button(ground, cx))
             })
             .child(self.mute_button(voice, ground, cx))

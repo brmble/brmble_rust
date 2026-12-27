@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use brmble_client::OfflineReason;
 use gpui::{
     Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseUpEvent, TestAppContext, VisualTestContext, point,
@@ -10,8 +11,10 @@ use serde_json::Value;
 
 use super::*;
 use crate::demo::Scene;
-use crate::link::{Back, PATIENCE, link};
-use crate::model::Voice;
+use crate::link::{Back, PATIENCE, Password, link};
+use crate::model::{Login, Voice};
+use crate::notice::{Notice, Trouble};
+use crate::words::Offline;
 
 struct Bench<'a> {
     view: Entity<View>,
@@ -108,6 +111,13 @@ impl<'a> Bench<'a> {
             .center()
     }
 
+    /// Where a part is. GPUI wants names that stay, and a test is short.
+    fn bounds(&mut self, id: String) -> Bounds<gpui::Pixels> {
+        let id = id.leak();
+        let bounds = self.cx.debug_bounds(id);
+        bounds.unwrap_or_else(|| panic!("no part {id}"))
+    }
+
     fn click(&mut self, id: &'static str) {
         let place = self.middle(id);
         self.cx.simulate_click(place, Modifiers::default());
@@ -150,77 +160,171 @@ fn plain(id: &Value) -> String {
 /// Everything that has to be there, with its role and a text that has to be in its name. This comes
 /// from the scene and not from the window, so that a part without a role is missed: GPUI shows it to
 /// nobody.
-fn expected(model: &Model) -> BTreeMap<String, (Role, String)> {
+fn expected(model: &Model, settings: bool) -> BTreeMap<String, (Role, String)> {
     let mut parts = BTreeMap::new();
-    let mut add = |id: String, role, name: &str| {
-        assert_eq!(parts.insert(id, (role, name.to_owned())), None);
+    let mut add = |id: &str, role, name: &str| {
+        let double = parts.insert(id.to_owned(), (role, name.to_owned()));
+        assert_eq!(double, None, "{id}");
     };
-    add("app".into(), Role::Main, "Brmble");
-    add("window-title".into(), Role::Label, "Brmble");
-    add("window-minimize".into(), Role::Button, "Minimize");
-    add("window-maximize".into(), Role::Button, "Maximize");
-    add("window-close".into(), Role::Button, "Close");
-
-    add("server".into(), Role::Label, &model.server);
-    add("channels".into(), Role::Tree, "Channels");
-    let own = model.users[&model.me].channel;
-    let inside = |id| model.users.values().filter(move |user| user.channel == id);
-    for (id, channel) in &model.channels {
-        add(format!("channel-{id}"), Role::TreeItem, &channel.name);
-        let below = model
-            .channels
-            .values()
-            .any(|other| other.parent == Some(*id));
-        // The root channel hides only people: its channels are always there.
-        if inside(*id).next().is_some() || (below && *id != ROOT_CHANNEL) {
-            add(format!("channel-{id}-fold"), Role::Button, &channel.name);
+    add("app", Role::Main, "Brmble");
+    add("window-title", Role::Label, "Brmble");
+    add("open-settings", Role::Button, "Settings");
+    add("window-minimize", Role::Button, "Minimize");
+    add("window-maximize", Role::Button, "Maximize");
+    add("window-close", Role::Button, "Close");
+    for notice in model.notices() {
+        let id = format!("notice-{}", notice.kind());
+        add(&id, Role::Status, &notice.text());
+        for (act, place) in notice.acts().iter().zip(["act", "other"]) {
+            add(&format!("{id}-{place}"), Role::Button, act.text());
         }
     }
-    for (session, user) in &model.users {
-        add(format!("user-{session}"), Role::TreeItem, &user.name);
-        if user.channel == own {
-            add(format!("person-{session}"), Role::ListItem, &user.name);
-        }
+    let online = matches!(model.stage, Stage::Online | Stage::Reconnecting(..));
+    if online {
+        expect_side_and_bar(model, &mut add);
     }
-    add(
-        "people-title".into(),
-        Role::Heading,
-        &model.channels[&own].name,
-    );
-    add("people".into(), Role::List, &model.channels[&own].name);
-
-    let voice = model.voice.as_ref().unwrap();
-    add("voice-state".into(), Role::Status, "");
-    add("voice-mute".into(), Role::Button, "Mute");
-    add("voice-deafen".into(), Role::Button, "Deafen");
-    add("voice-leave".into(), Role::Button, "Leave");
-    if voice.key.is_some() {
-        add("voice-talk".into(), Role::Button, "Hold to talk");
+    if settings {
+        expect_settings(model, &mut add);
+        return parts;
+    }
+    match &model.stage {
+        Stage::Connect | Stage::Failed(_) => {
+            add("connect", Role::Group, "Connect");
+            add("connect-title", Role::Heading, "Connect");
+            if let Stage::Failed(offline) = &model.stage {
+                add("connect-problem", Role::Alert, offline.title());
+            }
+            add("connect-address", Role::TextInput, "Address");
+            add("connect-name", Role::TextInput, "Your name");
+            add("connect-password", Role::PasswordInput, "Password");
+            add("connect-go", Role::Button, "Connect");
+            if !model.recent.is_empty() {
+                add("connect-recent", Role::Heading, "Servers");
+            }
+            for (index, login) in model.recent.iter().enumerate() {
+                let name = format!("{} as {}", words::shown(&login.server), login.name);
+                add(&format!("connect-recent-{index}"), Role::Button, &name);
+            }
+        }
+        Stage::Connecting(server) => {
+            add("connecting", Role::Group, "Connecting");
+            add("connecting-state", Role::Status, &words::shown(server));
+            add("connecting-cancel", Role::Button, "Cancel");
+        }
+        Stage::Certificate { server, old, new } => {
+            let sum = |sum: &brmble_client::Fingerprint| words::fingerprint(&sum.0);
+            add("certificate", Role::Group, "certificate");
+            add("certificate-title", Role::Heading, "another server");
+            add("certificate-text", Role::Alert, &words::shown(server));
+            add("certificate-old", Role::Label, &sum(old));
+            add("certificate-new", Role::Label, &sum(new));
+            add("certificate-refuse", Role::Button, "Do not connect");
+            add("certificate-trust", Role::Button, "Trust");
+        }
+        Stage::Ended(offline) => {
+            add("ended", Role::Group, "Disconnected");
+            add("ended-reason", Role::Alert, offline.title());
+            add("ended-retry", Role::Button, "Connect again");
+            add("ended-change", Role::Button, "Another");
+        }
+        Stage::Online | Stage::Reconnecting(..) => {
+            let own = model.users[&model.me].channel;
+            add("people-title", Role::Heading, &model.channels[&own].name);
+            add("people", Role::List, &model.channels[&own].name);
+            for (session, user) in &model.users {
+                if user.channel == own {
+                    add(&format!("person-{session}"), Role::ListItem, &user.name);
+                }
+            }
+        }
     }
     parts
 }
 
-#[gpui::test]
-fn everything_has_an_id_a_role_and_a_name(cx: &mut TestAppContext) {
-    for (scene, model) in Scene::ALL.map(|(name, scene)| (name, scene.model())) {
-        let mut expected = expected(&model);
-        let mut bench = Bench::with(model, cx);
-        for (id, node) in bench.nodes() {
-            let Some((role, name)) = expected.remove(&id) else {
-                panic!("{scene}: nobody expects {id:?}, or it is there twice: {node}");
-            };
-            assert_eq!(node["role"], format!("{role:?}"), "{scene}: {id}");
-            let label = node["label"].as_str().unwrap_or_default();
-            assert!(
-                !label.is_empty() && label.contains(&name),
-                "{scene}: {id} says {label:?}"
+fn expect_side_and_bar(model: &Model, add: &mut impl FnMut(&str, Role, &str)) {
+    add("server", Role::Label, &model.server);
+    add("channels", Role::Tree, "Channels");
+    for (id, channel) in &model.channels {
+        add(&format!("channel-{id}"), Role::TreeItem, &channel.name);
+        let people = model.users.values().any(|user| user.channel == *id);
+        let below = |other: &brmble_client::Channel| other.parent == Some(*id);
+        // The root channel hides only people: its channels are always there.
+        if people || (model.channels.values().any(below) && *id != ROOT_CHANNEL) {
+            add(&format!("channel-{id}-fold"), Role::Button, &channel.name);
+        }
+    }
+    for (session, user) in &model.users {
+        add(&format!("user-{session}"), Role::TreeItem, &user.name);
+    }
+    add("voice-state", Role::Status, "");
+    add("voice-mute", Role::Button, "Mute");
+    add("voice-deafen", Role::Button, "Deafen");
+    add("voice-leave", Role::Button, "Leave");
+    if model.settings.talk != Talk::Voice {
+        add("voice-talk", Role::Button, "Hold to talk");
+    }
+}
+
+fn expect_settings(model: &Model, add: &mut impl FnMut(&str, Role, &str)) {
+    let settings = &model.settings;
+    add("settings", Role::Group, "Settings");
+    add("settings-title", Role::Heading, "Settings");
+    add("settings-close", Role::Button, "Done");
+    for (kind, name, devices) in [
+        ("microphone", "Microphone", &settings.microphones),
+        ("loudspeaker", "Loudspeaker", &settings.loudspeakers),
+    ] {
+        add(&format!("settings-{kind}"), Role::RadioGroup, name);
+        for (index, device) in devices.iter().enumerate() {
+            add(
+                &format!("settings-{kind}-{index}"),
+                Role::RadioButton,
+                &device.name,
             );
         }
-        assert!(
-            expected.is_empty(),
-            "{scene}: not there: {:?}",
-            expected.keys()
+    }
+    if settings.level.is_some() {
+        add("settings-level", Role::Meter, "Level");
+    }
+    add("settings-mode", Role::RadioGroup, "hear you");
+    add("settings-mode-voice", Role::RadioButton, "speak");
+    add("settings-mode-key", Role::RadioButton, "key");
+    if let Talk::Key(key) = &settings.talk {
+        add(
+            "settings-key",
+            Role::Button,
+            key.as_deref().unwrap_or("none"),
         );
+    }
+}
+
+fn check_parts(bench: &mut Bench, scene: &str, settings: bool) {
+    let mut expected = expected(&bench.model, settings);
+    for (id, node) in bench.nodes() {
+        let Some((role, name)) = expected.remove(&id) else {
+            panic!("{scene}: nobody expects {id:?}, or it is there twice: {node}");
+        };
+        assert_eq!(node["role"], format!("{role:?}"), "{scene}: {id}");
+        let label = node["label"].as_str().unwrap_or_default();
+        assert!(
+            !label.is_empty() && label.contains(&name),
+            "{scene}: {id} says {label:?} and not {name:?}"
+        );
+    }
+    let missing: Vec<_> = expected.keys().collect();
+    assert!(missing.is_empty(), "{scene}: not there: {missing:?}");
+}
+
+#[gpui::test]
+fn everything_has_an_id_a_role_and_a_name(cx: &mut TestAppContext) {
+    for (name, scene) in Scene::ALL {
+        let mut bench = Bench::new(scene, cx);
+        check_parts(&mut bench, name, false);
+        bench.click("open-settings");
+        assert_eq!(bench.intents(), [Intent::ShowLevel(true)]);
+        bench.model.settings.level = Some(0.4);
+        bench.publish();
+        check_parts(&mut bench, name, true);
     }
 }
 
@@ -228,12 +332,13 @@ fn everything_has_an_id_a_role_and_a_name(cx: &mut TestAppContext) {
 fn tab_goes_to_every_control_and_around(cx: &mut TestAppContext) {
     let mut bench = Bench::new(Scene::Key, cx);
     let order = [
+        "open-settings",
         "channels",
         "voice-talk",
         "voice-mute",
         "voice-deafen",
         "voice-leave",
-        "channels",
+        "open-settings",
     ];
     for id in order {
         bench.cx.simulate_keystrokes("tab");
@@ -376,7 +481,7 @@ fn the_talk_button_always_goes_up(cx: &mut TestAppContext) {
     bench.cx.simulate_event(up(place));
     bench.cx.simulate_event(down.clone());
     assert_eq!(bench.intents(), [Intent::Press]);
-    bench.voice().key = None;
+    bench.model.settings.talk = Talk::Voice;
     bench.publish();
     assert_eq!(bench.intents(), [Intent::Release], "the button is gone");
 }
@@ -384,7 +489,7 @@ fn the_talk_button_always_goes_up(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_talk_button_works_with_the_keyboard(cx: &mut TestAppContext) {
     let mut bench = Bench::new(Scene::Key, cx);
-    bench.cx.simulate_keystrokes("tab tab");
+    bench.cx.simulate_keystrokes("tab tab tab");
     assert_eq!(bench.focus(), "voice-talk");
     // Windows repeats a key that is held.
     bench.cx.simulate_keystrokes("space space space");
@@ -405,7 +510,7 @@ fn the_arrow_keys_walk_through_the_channels(cx: &mut TestAppContext) {
         assert_eq!(marked.next().map(|(id, _)| id), None, "two marked lines");
         id
     };
-    bench.cx.simulate_keystrokes("tab");
+    bench.cx.simulate_keystrokes("tab tab");
     assert_eq!(at(&mut bench), "channel-2", "it starts at our own channel");
     bench.cx.simulate_keystrokes("enter");
     assert_eq!(bench.intents(), [], "we are there already");
@@ -465,50 +570,72 @@ fn a_double_click_joins_and_a_click_does_not(cx: &mut TestAppContext) {
     assert_eq!(bench.intents(), []);
 }
 
+/// Makes every text from outside as long as somebody could make it.
+fn stretch(model: &mut Model) {
+    let long = |text: &str| text.repeat(20);
+    for user in model.users.values_mut() {
+        user.name = long("A name that somebody made as long as the server allows ");
+    }
+    for channel in model.channels.values_mut() {
+        channel.name = long("A channel that needs no such name at all ");
+    }
+    model.server = long("Server ");
+    for login in &mut model.recent {
+        login.server.host = long("voice.");
+        login.name = long("A long name ");
+    }
+    let settings = &mut model.settings;
+    for device in settings
+        .microphones
+        .iter_mut()
+        .chain(&mut settings.loudspeakers)
+    {
+        device.name = long("A device with a long name ");
+    }
+    if let Talk::Key(Some(key)) = &mut settings.talk {
+        *key = "Mouse 4".into();
+    }
+}
+
 #[gpui::test]
 fn everything_fits_in_the_smallest_window(cx: &mut TestAppContext) {
     for (name, scene) in Scene::ALL {
         let mut model = scene.model();
-        for user in model.users.values_mut() {
-            user.name = "A name that somebody made as long as the server allows ".repeat(20);
-        }
-        for channel in model.channels.values_mut() {
-            channel.name = "A channel that needs no such name at all ".repeat(20);
-        }
-        model.server = "Server ".repeat(100);
+        stretch(&mut model);
         let mut bench = Bench::with(model, cx);
         bench.resize(SMALLEST.0, SMALLEST.1);
-        let ids = [
-            "window-close",
-            "server",
-            "channel-2",
-            "person-2",
-            "people-title",
-        ];
-        for id in ids
-            .into_iter()
-            .chain(["voice-state", "voice-mute", "voice-leave"])
-        {
-            let bounds = bench.cx.debug_bounds(id).unwrap();
+        // Pages and lists scroll, so only the width of what is in them has to fit.
+        let online = Page::from(&bench.model.stage) == Page::Main;
+        let scrolls = ["channel-", "user-", "person-", "settings-"];
+        bench.click("open-settings");
+        let mut parts = expected(&bench.model, true);
+        parts.retain(|id, _| id.starts_with("settings"));
+        let widths: Vec<_> = parts.into_keys().map(|id| bench.bounds(id)).collect();
+        for bounds in widths {
+            let fits = bounds.left() >= px(0.) && bounds.right() <= px(SMALLEST.0);
+            assert!(fits, "{name}: the settings at {bounds:?}");
+        }
+        bench.click("settings-close");
+        for id in expected(&bench.model, false).into_keys() {
+            let bounds = bench.bounds(id.clone());
+            let fits = bounds.left() >= px(0.) && bounds.right() <= px(SMALLEST.0);
+            assert!(fits, "{name}: {id} at {bounds:?}");
+            let inside = scrolls.iter().any(|start| id.starts_with(start));
             assert!(
-                bounds.right() <= px(SMALLEST.0),
-                "{name}: {id} at {bounds:?}"
-            );
-            assert!(
-                bounds.bottom() <= px(SMALLEST.1),
+                !online || inside || bounds.bottom() <= px(SMALLEST.1),
                 "{name}: {id} at {bounds:?}"
             );
         }
-        let state = bench.cx.debug_bounds("voice-state").unwrap();
-        let next = if scene == Scene::Key {
-            "voice-talk"
-        } else {
-            "voice-mute"
-        };
-        assert!(
-            state.right() < bench.cx.debug_bounds(next).unwrap().left(),
-            "{name}"
-        );
+        if online {
+            let state = bench.cx.debug_bounds("voice-state").unwrap();
+            let next = if scene == Scene::Key {
+                "voice-talk"
+            } else {
+                "voice-mute"
+            };
+            let next = bench.cx.debug_bounds(next).unwrap();
+            assert!(state.right() < next.left(), "{name}");
+        }
     }
 }
 
@@ -518,12 +645,316 @@ fn leaving_shows_that_we_left(cx: &mut TestAppContext) {
     bench.click("voice-leave");
     assert_eq!(bench.intents(), [Intent::Leave]);
     assert_eq!(bench.says("voice-state"), "Speak to send");
-    bench.model.voice = None;
+    bench.model = Scene::Connect.model();
     bench.publish();
-    assert_eq!(bench.says("not-connected"), "Not connected");
+    assert_eq!(bench.focus(), "connect-address");
     // Without a call there is nothing to hear, so nobody has to answer.
     bench.wait(PATIENCE * 4);
-    assert_eq!(bench.says("not-connected"), "Not connected");
+    assert!(bench.nodes().iter().all(|(id, _)| id != "voice-state"));
+}
+
+#[gpui::test]
+fn the_page_and_not_the_mouse_gets_the_keyboard(cx: &mut TestAppContext) {
+    for (scene, first, then) in [
+        (Scene::Connect, "connect-address", "connect-name"),
+        (Scene::Failed, "connect-address", "connect-name"),
+        (Scene::Connecting, "connecting-cancel", "open-settings"),
+        // The safe choice comes first.
+        (
+            Scene::Certificate,
+            "certificate-refuse",
+            "certificate-trust",
+        ),
+        (Scene::Kicked, "ended-retry", "ended-change"),
+    ] {
+        let mut bench = Bench::new(scene, cx);
+        assert_eq!(bench.focus(), first);
+        bench.cx.simulate_keystrokes("tab");
+        assert_eq!(bench.focus(), then);
+    }
+}
+
+#[gpui::test]
+fn somebody_can_connect_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let mut bench = Bench::with(Model::default(), cx);
+    bench.cx.simulate_keystrokes("enter");
+    let problem = bench.says("connect-problem");
+    assert_eq!(problem, "Fill in the address of the server");
+    bench.cx.simulate_input("localhost:1234");
+    bench.cx.simulate_keystrokes("enter");
+    assert_eq!(bench.says("connect-problem"), "Fill in your name");
+    bench.cx.simulate_keystrokes("tab");
+    bench.cx.simulate_input("Róók 🎧");
+    bench.cx.simulate_keystrokes("tab");
+    bench.cx.simulate_input("swordfish");
+    assert_eq!(bench.intents(), []);
+    // No part of the window tells the password to other programs.
+    for (id, node) in bench.nodes() {
+        assert!(!node.to_string().contains("swordfish"), "{id}");
+    }
+    assert_eq!(bench.node("connect-name")["value"], "Róók 🎧");
+    bench.cx.simulate_keystrokes("enter");
+    let server = crate::words::address("localhost:1234").unwrap();
+    let login = Login {
+        server,
+        name: "Róók 🎧".into(),
+    };
+    let password = |text: &str| Password(text.into());
+    assert_eq!(
+        bench.intents(),
+        [Intent::Connect(login.clone(), password("swordfish"))]
+    );
+    assert!(bench.nodes().iter().all(|(id, _)| id != "connect-problem"));
+
+    // The window forgets the password, and keeps the rest for another try.
+    bench.cx.simulate_keystrokes("enter");
+    assert_eq!(bench.intents(), [Intent::Connect(login, password(""))]);
+}
+
+#[gpui::test]
+fn the_text_field_edits_whole_letters(cx: &mut TestAppContext) {
+    let mut bench = Bench::with(Model::default(), cx);
+    let text = |bench: &mut Bench| {
+        let value = bench.node("connect-address")["value"].clone();
+        value.as_str().unwrap_or_default().to_owned()
+    };
+    bench.cx.simulate_input("ab👩‍🚀c");
+    bench.cx.simulate_keystrokes("left backspace");
+    assert_eq!(
+        text(&mut bench),
+        "abc",
+        "the picture is one letter of three characters"
+    );
+    bench.cx.simulate_keystrokes("home delete shift-right");
+    bench.cx.simulate_input("X");
+    assert_eq!(text(&mut bench), "Xc");
+    bench.cx.simulate_keystrokes("ctrl-a ctrl-x");
+    assert_eq!(text(&mut bench), "");
+    bench.cx.simulate_keystrokes("ctrl-v ctrl-v");
+    assert_eq!(text(&mut bench), "XcXc");
+    let lines = gpui::ClipboardItem::new_string("one\r\ntwo\0".into());
+    bench.cx.write_to_clipboard(lines);
+    bench.cx.simulate_keystrokes("ctrl-a ctrl-v");
+    assert_eq!(text(&mut bench), "onetwo");
+    let long = gpui::ClipboardItem::new_string("é".repeat(5000));
+    bench.cx.write_to_clipboard(long);
+    bench.cx.simulate_keystrokes("ctrl-a ctrl-v end left");
+    assert_eq!(text(&mut bench), "é".repeat(128));
+
+    // A password does not get to the clipboard.
+    bench.cx.simulate_keystrokes("tab tab");
+    assert_eq!(bench.focus(), "connect-password");
+    bench.cx.simulate_input("swordfish");
+    let before = bench.cx.read_from_clipboard().and_then(|item| item.text());
+    bench.cx.simulate_keystrokes("ctrl-a ctrl-c ctrl-x");
+    let after = bench.cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(before, after);
+}
+
+#[gpui::test]
+fn only_the_certificate_that_was_shown_is_trusted(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Certificate, cx);
+    let Stage::Certificate { new, .. } = bench.model.stage.clone() else {
+        panic!("no certificate");
+    };
+    bench.cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+    });
+    assert_eq!(
+        bench.intents(),
+        [],
+        "a key that was down before is no answer"
+    );
+    bench.click("certificate-trust");
+    assert_eq!(bench.intents(), [Intent::TrustCertificate(new)]);
+    bench.click("certificate-refuse");
+    assert_eq!(bench.intents(), [Intent::RefuseCertificate]);
+}
+
+#[gpui::test]
+fn without_a_connection_nobody_speaks(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Reconnecting, cx);
+    assert_eq!(bench.says("person-1"), "Fennel, State unknown");
+    assert_eq!(bench.says("voice-state"), "Nobody hears you: not connected");
+    let text = bench.says("notice-reconnecting");
+    assert_eq!(text, "The connection was lost. Trying again in 4 s");
+    bench.click("notice-reconnecting-act");
+    assert_eq!(bench.intents(), [Intent::Retry]);
+
+    let full = Bench::new(Scene::Full, cx).says("notice-reconnecting");
+    assert_eq!(full, "The server is full. Trying again in 30 s");
+}
+
+#[gpui::test]
+fn a_message_does_not_take_the_keyboard_along(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Ready, cx);
+    let notice = Notice::Channel("You may not enter Raid Planning".into());
+    bench.model.other_notices = vec![notice];
+    bench.publish();
+    bench.cx.simulate_keystrokes("tab tab");
+    assert_eq!(bench.focus(), "notice-channel-act");
+    bench.cx.simulate_keystrokes("enter");
+    bench.cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+    });
+    assert_eq!(bench.intents(), [Intent::Close("channel")]);
+    bench.model.other_notices.clear();
+    bench.publish();
+    bench.cx.simulate_keystrokes("tab");
+    assert_eq!(bench.focus(), "open-settings");
+}
+
+#[gpui::test]
+fn text_of_the_server_stays_harmless(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Ready, cx);
+    let bad = "gone\r\n\u{202e}away".to_owned();
+    let user = bench.model.users.get_mut(&1).unwrap();
+    user.name = bad.clone();
+    bench.model.server = bad.clone();
+    let trouble = Trouble::Other(bad.clone());
+    bench.model.other_notices = vec![Notice::Channel(bad.clone()), Notice::Loudspeaker(trouble)];
+    bench.publish();
+    let odd = |text: &str| text.contains(['\r', '\n', '\u{202e}']);
+    for (id, node) in bench.nodes() {
+        assert!(!node["label"].as_str().is_some_and(odd), "{id}: {node}");
+    }
+    let reason = OfflineReason::Kicked {
+        by: Some(bad.clone()),
+        reason: bad,
+        banned: true,
+    };
+    bench.model.stage = Stage::Ended(Offline {
+        reason,
+        error: None,
+    });
+    bench.publish();
+    let text = bench.says("ended-reason");
+    assert_eq!(
+        text,
+        "You were banned from the server. By gone  away: \"gone  away\""
+    );
+}
+
+#[gpui::test]
+fn the_settings_say_what_the_worker_says(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Ready, cx);
+    bench.click("open-settings");
+    assert_eq!(bench.focus(), "settings-close");
+    bench.click("settings-microphone-1");
+    bench.click("settings-loudspeaker-2");
+    bench.click("settings-mode-key");
+    let device = |id: &str| id.to_owned();
+    assert_eq!(
+        bench.intents(),
+        [
+            Intent::ShowLevel(true),
+            Intent::Microphone(device("1")),
+            Intent::Loudspeaker(device("2")),
+            Intent::PushToTalk(true),
+        ]
+    );
+    assert_eq!(bench.node("settings-microphone-0")["toggled"], "True");
+    assert_eq!(bench.node("settings-mode-key")["toggled"], "False");
+    bench.model.settings.talk = Talk::Key(None);
+    bench.publish();
+    assert_eq!(bench.node("settings-mode-key")["toggled"], "True");
+    assert_eq!(bench.says("settings-key"), "Key: none");
+    assert_eq!(bench.says("voice-state"), "Hold the button to talk");
+
+    bench.click("settings-close");
+    assert_eq!(bench.intents(), [Intent::ShowLevel(false)]);
+    assert_eq!(bench.focus(), "open-settings");
+}
+
+#[gpui::test]
+fn the_next_key_becomes_the_talk_key(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    bench.resize(1280., 1100.);
+    bench.click("open-settings");
+    bench.intents();
+    let listening = "Press a key, or Esc to keep the old one";
+
+    bench.click("settings-key");
+    assert_eq!(bench.says("settings-key"), listening);
+    bench.cx.simulate_keystrokes("f13");
+    assert_eq!(bench.intents(), [Intent::Key("F13".into())]);
+    assert_eq!(
+        bench.says("settings-key"),
+        "Key: Mouse 4",
+        "until the worker says so"
+    );
+
+    bench.click("settings-key");
+    bench.cx.simulate_keystrokes("escape");
+    assert_eq!(bench.says("settings-key"), "Key: Mouse 4");
+    bench.cx.simulate_keystrokes("f14");
+    assert_eq!(bench.intents(), []);
+
+    // The space bar is a key like the others, and lets the button alone.
+    bench.click("settings-key");
+    bench.cx.simulate_keystrokes("space");
+    bench.cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("space").unwrap(),
+    });
+    assert_eq!(bench.intents(), [Intent::Key("Space".into())]);
+    assert_eq!(bench.says("settings-key"), "Key: Mouse 4");
+
+    bench.click("settings-key");
+    let position = bench.middle("settings-key");
+    let button = MouseButton::Navigate(gpui::NavigationDirection::Forward);
+    bench.cx.simulate_event(MouseDownEvent {
+        button,
+        position,
+        ..MouseDownEvent::default()
+    });
+    assert_eq!(bench.intents(), [Intent::Key("Mouse 5".into())]);
+
+    bench.click("settings-key");
+    bench.cx.simulate_keystrokes("tab");
+    assert_eq!(bench.says("settings-key"), "Key: Mouse 4", "Tab goes on");
+    assert_eq!(bench.intents(), []);
+}
+
+#[gpui::test]
+fn a_page_follows_the_keyboard(cx: &mut TestAppContext) {
+    let mut model = Scene::Key.model();
+    let device = model.settings.microphones[1].clone();
+    model.settings.microphones = vec![device; 12];
+    let mut bench = Bench::with(model, cx);
+    bench.resize(SMALLEST.0, SMALLEST.1);
+    bench.click("open-settings");
+    let seen = |bench: &mut Bench, id: &'static str| {
+        let bar = bench.cx.debug_bounds("voice-state").unwrap();
+        let part = bench.cx.debug_bounds(id).unwrap();
+        part.top() > px(44.) && part.bottom() < bar.top()
+    };
+    assert!(seen(&mut bench, "settings-microphone-0"));
+    assert!(!seen(&mut bench, "settings-key"));
+
+    let mut stops = 0;
+    while bench.focus() != "settings-key" {
+        bench.cx.simulate_keystrokes("tab");
+        bench.wait(LOOK);
+        stops += 1;
+        assert!(stops < 40, "Tab does not get to the talk key");
+    }
+    assert_eq!(stops, 12 + 3 + 2 + 1);
+    assert!(seen(&mut bench, "settings-key"));
+    assert!(!seen(&mut bench, "settings-microphone-0"));
+    for _ in 0..stops {
+        bench.cx.simulate_keystrokes("shift-tab");
+        bench.wait(LOOK);
+    }
+    assert_eq!(bench.focus(), "settings-close");
+    assert!(seen(&mut bench, "settings-close"));
+
+    // The next page starts at the top.
+    bench
+        .cx
+        .simulate_keystrokes("shift-tab shift-tab shift-tab");
+    bench.click("settings-close");
+    bench.click("open-settings");
+    assert!(seen(&mut bench, "settings-close"));
 }
 
 fn key_down(key: &'static str, is_held: bool) -> KeyDownEvent {

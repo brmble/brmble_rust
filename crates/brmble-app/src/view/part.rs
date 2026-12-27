@@ -10,7 +10,6 @@ use gpui::{
 /// Windows (`AutomationId`), and never changes. Screen readers say the role and the name; GPUI shows
 /// them no text that has neither.
 pub struct Part {
-    #[cfg(feature = "driver")]
     id: SharedString,
     #[cfg(feature = "driver")]
     name: SharedString,
@@ -26,11 +25,16 @@ pub fn part(id: impl Into<SharedString>, role: Role, name: impl Into<SharedStrin
         .aria_label(name.clone())
         .accessibility_id(id.clone());
     Part {
-        #[cfg(feature = "driver")]
         id,
         #[cfg(feature = "driver")]
         name,
         element,
+    }
+}
+
+impl Part {
+    pub fn own_id(&self) -> SharedString {
+        self.id.clone()
     }
 }
 
@@ -71,9 +75,9 @@ impl ParentElement for Part {
     }
 }
 
-/// A button of the voice bar. The ring for the keyboard is `front`, with a gap in `back` around it.
+/// A button. The ring for the keyboard is `front`, with a gap in `back` around it.
 pub fn button(
-    id: &'static str,
+    id: impl Into<SharedString>,
     name: impl Into<SharedString>,
     front: u32,
     back: u32,

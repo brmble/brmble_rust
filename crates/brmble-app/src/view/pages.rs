@@ -1,0 +1,326 @@
+//! The pages for a time without a connection: connect, connecting, another certificate, the end.
+
+use brmble_client::{Fingerprint, ServerAddress};
+use gpui::{Context, Div, Entity, FontWeight, Role, SharedString, div, prelude::*, px, rgb};
+
+use super::View;
+use super::field::Field;
+use super::look::{
+    BACKGROUND, COBALT, COBALT_LIGHT, FOCUS, HOVER, INK, INK_SOFT, LINE, PALE, RED, RED_SOFT,
+};
+use super::part::{Part, button, part, ring};
+use crate::link::{Intent, Password};
+use crate::model::Login;
+use crate::words::{self, Offline};
+
+/// Wide enough for a long address, and narrow enough to read.
+const WIDTH: f32 = 480.;
+
+impl View {
+    pub(super) fn connect_page(
+        &self,
+        failed: Option<&Offline>,
+        low: bool,
+        cx: &mut Context<Self>,
+    ) -> Part {
+        // What we say about the fields comes first: it is newer than the last attempt.
+        let problem = self.problem.map(|problem| (problem.to_owned(), None));
+        let problem =
+            problem.or_else(|| failed.map(|failed| (failed.title().to_owned(), failed.detail())));
+        page("connect", "Connect", low)
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let in_field = [&this.address, &this.name, &this.password]
+                    .iter()
+                    .any(|field| field.read(cx).focus_handle().is_focused(window));
+                if in_field && event.keystroke.key == "enter" && !event.is_held {
+                    this.connect(cx);
+                }
+            }))
+            .child(heading("connect-title", "Connect to a server"))
+            .when_some(problem, |page, (title, detail)| {
+                page.child(message("connect-problem", title, detail))
+            })
+            .child(self.labelled("Address", &self.address, cx))
+            .child(self.labelled("Your name", &self.name, cx))
+            .child(self.labelled("Password, if the server has one", &self.password, cx))
+            .child(
+                div().flex().pt(px(4.)).child(
+                    self.page_scroll
+                        .stop(main_button("connect-go", "Connect"), cx)
+                        .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
+                ),
+            )
+            .when(!self.model.recent.is_empty(), |page| {
+                page.child(heading("connect-recent", "Servers you used").pt(px(12.)))
+                    .children(self.model.recent.iter().enumerate().map(|(index, login)| {
+                        let login = login.clone();
+                        let place = words::shown(&login.server);
+                        let name = words::clean(&login.name);
+                        let line = choice(
+                            format!("connect-recent-{index}"),
+                            Role::Button,
+                            format!("Connect to {place} as {name}"),
+                        );
+                        self.page_scroll
+                            .stop(line, cx)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.problem = None;
+                                this.send(Intent::Again(login.clone()), cx);
+                            }))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(place),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .max_w(px(180.))
+                                    .truncate()
+                                    .text_color(rgb(INK_SOFT))
+                                    .child(name),
+                            )
+                    }))
+            })
+    }
+
+    fn labelled(&self, name: &'static str, field: &Entity<Field>, cx: &Context<Self>) -> Div {
+        div()
+            .relative()
+            .flex_none()
+            .child(div().pb(px(4.)).font_weight(FontWeight::BOLD).child(name))
+            .child(field.clone())
+            .child(self.page_scroll.eye(field.read(cx).focus_handle()))
+    }
+
+    /// Sends what is in the fields, or says what is wrong with it.
+    pub(super) fn connect(&mut self, cx: &mut Context<Self>) {
+        let server = words::address(self.address.read(cx).text());
+        let name = self.name.read(cx).text().trim().to_owned();
+        self.problem = match &server {
+            Err(problem) => Some(problem),
+            Ok(_) if name.is_empty() => Some("Fill in your name"),
+            Ok(_) => None,
+        };
+        if let (Ok(server), None) = (server, self.problem) {
+            let password = Password(self.password.read(cx).text().to_owned());
+            // The worker has it now, so it need not stay here.
+            self.password.update(cx, |field, cx| field.set("", cx));
+            self.send(Intent::Connect(Login { server, name }, password), cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn connecting_page(
+        &self,
+        server: &ServerAddress,
+        low: bool,
+        cx: &mut Context<Self>,
+    ) -> Part {
+        let text = format!("Connecting to {}", words::shown(server));
+        page("connecting", "Connecting", low)
+            .child(
+                part("connecting-state", Role::Status, text.clone())
+                    .text_size(px(24.))
+                    .line_height(px(32.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(text),
+            )
+            .child(
+                div().flex().child(
+                    self.page_scroll
+                        .stop_with(other_button("connecting-cancel", "Cancel"), &self.first)
+                        .on_click(cx.listener(|this, _, _, cx| this.send(Intent::Cancel, cx))),
+                ),
+            )
+    }
+
+    /// Nothing was sent to this server. The safe choice has the keyboard.
+    pub(super) fn certificate_page(
+        &self,
+        server: &ServerAddress,
+        old: &Fingerprint,
+        new: &Fingerprint,
+        low: bool,
+        cx: &mut Context<Self>,
+    ) -> Part {
+        let text = format!(
+            "{} shows another certificate than before. The administrator may have replaced it, or \
+             somebody stands between you and the server and can listen. Your name and password were \
+             not sent. Ask the administrator before you trust it.",
+            words::shown(server)
+        );
+        let sum = |id, title: &'static str, value: &Fingerprint| {
+            let value = words::fingerprint(&value.0);
+            part(id, Role::Label, format!("{title}: {value}"))
+                .p(px(12.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(rgb(LINE))
+                .child(div().text_color(rgb(INK_SOFT)).child(title))
+                .children(lines(&value))
+        };
+        page("certificate", "Another certificate", low)
+            .child(heading("certificate-title", "This may be another server"))
+            .child(
+                part("certificate-text", Role::Alert, text.clone())
+                    .text_size(px(16.))
+                    .line_height(px(24.))
+                    .child(text),
+            )
+            .child(sum("certificate-old", "Until now", old))
+            .child(sum("certificate-new", "Now", new))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        self.page_scroll
+                            .stop_with(
+                                main_button("certificate-refuse", "Do not connect"),
+                                &self.first,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.send(Intent::RefuseCertificate, cx);
+                            })),
+                    )
+                    .child(
+                        self.page_scroll
+                            .stop(
+                                other_button("certificate-trust", "Trust the new certificate"),
+                                cx,
+                            )
+                            .text_color(rgb(RED))
+                            .border_color(rgb(RED))
+                            .on_click({
+                                // What was shown, and not what comes in at this moment.
+                                let new = *new;
+                                cx.listener(move |this, _, _, cx| {
+                                    this.send(Intent::TrustCertificate(new), cx);
+                                })
+                            }),
+                    ),
+            )
+    }
+
+    pub(super) fn ended_page(&self, offline: &Offline, low: bool, cx: &mut Context<Self>) -> Part {
+        page("ended", "Disconnected", low)
+            .child(message(
+                "ended-reason",
+                offline.title().to_owned(),
+                offline.detail(),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        self.page_scroll
+                            .stop_with(main_button("ended-retry", "Connect again"), &self.first)
+                            .on_click(cx.listener(|this, _, _, cx| this.send(Intent::Retry, cx))),
+                    )
+                    .child(
+                        self.page_scroll
+                            .stop(other_button("ended-change", "Another server or name"), cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.send(Intent::Change, cx))),
+                    ),
+            )
+    }
+}
+
+/// Two lines, with every group at the same place in each fingerprint.
+fn lines(fingerprint: &str) -> Vec<Div> {
+    let groups: Vec<_> = fingerprint.split(' ').collect();
+    let group = |text: &&str| div().w(px(56.)).child((*text).to_owned());
+    groups
+        .chunks(8)
+        .map(|line| {
+            div()
+                .flex()
+                .text_size(px(16.))
+                .line_height(px(24.))
+                .children(line.iter().map(group))
+        })
+        .collect()
+}
+
+/// A column in the middle.
+pub fn page(id: &'static str, name: &'static str, low: bool) -> Part {
+    part(id, Role::Group, name)
+        .w_full()
+        .max_w(px(WIDTH + 64.))
+        .mx_auto()
+        .px(px(32.))
+        .py(px(if low { 20. } else { 48. }))
+        .flex()
+        .flex_col()
+        .gap(px(if low { 12. } else { 16. }))
+}
+
+pub fn heading(id: &'static str, text: &'static str) -> Part {
+    part(id, Role::Heading, text)
+        .aria_level(1)
+        .flex_none()
+        .text_size(px(18.))
+        .line_height(px(28.))
+        .font_weight(FontWeight::BOLD)
+        .child(text)
+}
+
+/// Something went wrong. Screen readers say it at once.
+fn message(id: &'static str, title: String, detail: Option<String>) -> Part {
+    let name = match &detail {
+        Some(detail) => format!("{title}. {detail}"),
+        None => title.clone(),
+    };
+    part(id, Role::Alert, name)
+        .flex_none()
+        .p(px(12.))
+        .rounded(px(8.))
+        .bg(rgb(RED_SOFT))
+        .text_size(px(16.))
+        .line_height(px(24.))
+        .child(
+            div()
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(RED))
+                .child(title),
+        )
+        .children(detail.map(|detail| div().child(detail)))
+}
+
+/// What most people want to do on this page.
+fn main_button(id: &'static str, name: &'static str) -> Part {
+    button(id, name, FOCUS, BACKGROUND, COBALT_LIGHT)
+        .border_color(rgb(COBALT))
+        .bg(rgb(COBALT))
+        .text_color(rgb(PALE))
+        .child(name)
+}
+
+pub fn other_button(id: impl Into<SharedString>, name: &'static str) -> Part {
+    button(id, name, FOCUS, BACKGROUND, HOVER)
+        .border_color(rgb(INK_SOFT))
+        .text_color(rgb(INK))
+        .child(name)
+}
+
+/// One line of a list to choose from. The page makes it a stop for Tab.
+pub fn choice(id: impl Into<SharedString>, role: Role, name: impl Into<SharedString>) -> Part {
+    part(id, role, name)
+        .flex_none()
+        .min_h(px(40.))
+        .px(px(12.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(rgb(LINE))
+        .cursor_pointer()
+        .hover(|style| style.bg(rgb(HOVER)))
+        .focus_visible(|style| ring(style, FOCUS, BACKGROUND))
+}
