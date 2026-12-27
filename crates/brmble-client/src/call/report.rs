@@ -4,50 +4,69 @@
 //! whether anybody reads. Numbers of one moment can be mixed with those of the next.
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::Relaxed};
 
-use brmble_device::{Stats, Status};
+use brmble_device::{Stats, Status, Time};
 use brmble_engine::capture::{self, Format, Meter, Microphone};
 use brmble_engine::playout;
 
-/// Width of a step in [`Histogram`].
-const STEP: Duration = Duration::from_micros(250);
-const STEPS: usize = 400;
 /// Talkers that can be shown at the same time.
 const TALKING: usize = 64;
 
-/// Times, sorted into steps of 0.25 ms up to 100 ms.
+/// Steps of a [`Histogram`]: how many there are, and how long each is in nanoseconds. The first ones
+/// are for what cannot be, the next ones are fine because most of our own times are far below 1 ms.
+const STEPS: [(usize, i64); 3] = [(BELOW, 250_000), (200, 10_000), (392, 250_000)];
+/// Steps for times below zero.
+const BELOW: usize = 80;
+const ALL_STEPS: usize = BELOW + 200 + 392;
+/// The clocks of devices count in 100 ns, so this much below zero is still zero.
+const ROUNDED: i64 = 1_000;
+
+/// How long things took, sorted into steps up to 100 ms.
+///
+/// **It keeps the sign.** A block of the microphone that came before it was recorded shows that the
+/// device tells the wrong time, and then nothing that builds on that time is right.
 pub(crate) struct Histogram {
-    steps: [AtomicU64; STEPS],
-    sum: AtomicU64,
-    most: AtomicU64,
+    steps: [AtomicU64; ALL_STEPS],
+    sum: AtomicI64,
+    least: AtomicI64,
+    most: AtomicI64,
 }
 
 impl Default for Histogram {
     fn default() -> Self {
         Self {
-            steps: [const { AtomicU64::new(0) }; STEPS],
-            sum: AtomicU64::new(0),
-            most: AtomicU64::new(0),
+            steps: [const { AtomicU64::new(0) }; ALL_STEPS],
+            sum: AtomicI64::new(0),
+            least: AtomicI64::new(i64::MAX),
+            most: AtomicI64::new(i64::MIN),
         }
     }
 }
 
 impl Histogram {
-    pub fn note(&self, time: Duration) {
-        let step = (time.as_nanos() / STEP.as_nanos()).min(STEPS as u128 - 1);
-        self.steps[step as usize].fetch_add(1, Relaxed);
-        let nanos = u64::try_from(time.as_nanos()).unwrap_or(u64::MAX);
-        self.sum.fetch_add(nanos, Relaxed);
-        self.most.fetch_max(nanos, Relaxed);
+    pub fn note(&self, from: Time, to: Time) {
+        let nanos = |time: Time| i64::try_from(time.as_nanos()).unwrap_or(i64::MAX);
+        let took = nanos(to) - nanos(from);
+        let took = if (-ROUNDED..0).contains(&took) {
+            0
+        } else {
+            took
+        };
+        self.steps[step(took)].fetch_add(1, Relaxed);
+        self.sum.fetch_add(took, Relaxed);
+        self.least.fetch_min(took, Relaxed);
+        self.most.fetch_max(took, Relaxed);
     }
 
     pub fn read(&self) -> Times {
         let steps = self.steps.each_ref().map(|step| step.load(Relaxed));
         let count: u64 = steps.iter().sum();
-        let most = Duration::from_nanos(self.most.load(Relaxed));
-        // The upper end of the step, so never too good.
+        if count == 0 {
+            return Times::default();
+        }
+        let ms = |nanos: i64| nanos as f64 / 1e6;
+        let most = self.most.load(Relaxed);
         let at = |share: f64| {
             let wanted = ((count as f64 * share).ceil() as u64).max(1);
             let mut seen = 0;
@@ -55,31 +74,65 @@ impl Histogram {
                 seen += step;
                 seen >= wanted
             });
-            match step {
-                Some(step) if step + 1 < STEPS => (STEP * (step as u32 + 1)).min(most),
-                _ => most,
-            }
+            ms(step.map_or(most, |step| end(step).min(most)))
         };
         Times {
             count,
-            mean: Duration::from_nanos(self.sum.load(Relaxed) / count.max(1)),
+            impossible: steps[..BELOW].iter().sum(),
+            mean: ms(self.sum.load(Relaxed)) / count as f64,
+            least: ms(self.least.load(Relaxed)),
             p50: at(0.5),
             p95: at(0.95),
             p99: at(0.99),
-            most,
+            most: ms(most),
         }
     }
 }
 
-/// How long something took, since the start. Percentiles are rounded up to 0.25 ms.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// The step for a time in nanoseconds.
+fn step(took: i64) -> usize {
+    let mut first = 0;
+    let mut start = -(BELOW as i64) * STEPS[0].1;
+    for (count, width) in STEPS {
+        let place = ((took - start).max(0) / width) as usize;
+        if place < count {
+            return first + place;
+        }
+        first += count;
+        start += count as i64 * width;
+    }
+    ALL_STEPS - 1
+}
+
+/// Where a step ends, so that nothing is ever shown too short. Beyond the last one only the longest
+/// time is known.
+fn end(step: usize) -> i64 {
+    let mut first = 0;
+    let mut start = -(BELOW as i64) * STEPS[0].1;
+    for (count, width) in STEPS {
+        if step < first + count && step + 1 < ALL_STEPS {
+            return start + (step - first + 1) as i64 * width;
+        }
+        first += count;
+        start += count as i64 * width;
+    }
+    i64::MAX
+}
+
+/// How long something took, since the start, in milliseconds. The percentiles are rounded up: to
+/// 0.01 ms, and to 0.25 ms from 2 ms on. The rest is exact.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Times {
     pub count: u64,
-    pub mean: Duration,
-    pub p50: Duration,
-    pub p95: Duration,
-    pub p99: Duration,
-    pub most: Duration,
+    /// How many of them were below zero. That cannot be, so a device told the wrong time, and the
+    /// others can be wrong by the same.
+    pub impossible: u64,
+    pub mean: f64,
+    pub least: f64,
+    pub p50: f64,
+    pub p95: f64,
+    pub p99: f64,
+    pub most: f64,
 }
 
 impl fmt::Display for Times {
@@ -87,15 +140,18 @@ impl fmt::Display for Times {
         if self.count == 0 {
             return f.write_str("nothing yet");
         }
-        let ms = |time: Duration| time.as_secs_f64() * 1e3;
+        if self.impossible > 0 {
+            return write!(
+                f,
+                "NOT KNOWN: {} of {} were below zero, from {:.2} to {:.2} ms, so the device tells \
+                 the wrong time",
+                self.impossible, self.count, self.least, self.most
+            );
+        }
         write!(
             f,
-            "mean {:.1} ms, p50 {:.1}, p95 {:.1}, p99 {:.1}, most {:.1}",
-            ms(self.mean),
-            ms(self.p50),
-            ms(self.p95),
-            ms(self.p99),
-            ms(self.most)
+            "mean {:.2} ms, p50 {:.2}, p95 {:.2}, p99 {:.2}, most {:.2}",
+            self.mean, self.p50, self.p95, self.p99, self.most
         )
     }
 }
@@ -140,7 +196,7 @@ pub(super) struct Board {
     pub broken_off: AtomicU64,
     /// From the end of a block in the device until we have it.
     pub microphone: Histogram,
-    /// From the last sample of a packet until it is handed to the network thread.
+    /// From the end of a packet in the device until it is handed to the network thread.
     pub waited: Histogram,
 
     played: Latest<16>,
@@ -152,6 +208,8 @@ pub(super) struct Board {
     pub loudspeaker: Histogram,
     /// Work of one round of the playout thread.
     pub round: Histogram,
+    /// Samples of others that came while there was no loudspeaker.
+    pub unheard: AtomicU64,
 }
 
 impl Board {
@@ -357,8 +415,10 @@ pub struct Report {
     pub loudspeaker: Option<(Status, Stats)>,
 }
 
-/// The delay of our voice is: one packet, plus the three times here, plus the look-ahead of the
-/// codec.
+/// The delay of our voice is: one packet, plus `waited` and `queued`, plus the look-ahead of the codec.
+///
+/// `microphone` is a part of `waited`. All of this starts at the time that the device gives for its
+/// sound. If `microphone` has times below zero, that is wrong, and `waited` is too short.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SendingReport {
     pub counters: capture::Counters,
@@ -366,10 +426,14 @@ pub struct SendingReport {
     pub format: Format,
     /// From the end of a block in the microphone until we have it.
     pub microphone: Times,
-    /// From the last sample of a packet until the network thread has it, with the encoder. More
-    /// than a block at the start of an utterance, when the sound is behind.
+    /// From the end of a packet in the microphone until the network thread has it, with all that is
+    /// in between: the time above, the wait for the rest of a frame, and the encoder. More than a
+    /// block at the start of an utterance, when the sound is behind. Without the last packet of each
+    /// utterance, because the end of that is only a filling.
     pub waited: Times,
-    /// From there until the packet left.
+    /// From there until the system has taken the packet to send it over UDP. Over the tunnel it only
+    /// goes to the thread of that connection, and what waits there is not in here. Packets that
+    /// did not leave because voice was not possible do not count.
     pub queued: Times,
     /// Packets that were lost because the network thread was over 300 ms behind.
     pub refused: u64,
@@ -387,28 +451,81 @@ pub struct ReceivingReport {
     pub loudspeaker: Times,
     /// Work of one round of the playout thread. The sound has to be there within 5 ms.
     pub round: Times,
+    /// Samples of others that nobody heard, because there was no loudspeaker that ran then. The
+    /// counters have them as well, as if they were played.
+    pub unheard: u64,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Notes a time of so many microseconds.
+    fn note(times: &Histogram, micros: i64) {
+        let from = Time::from_secs(10);
+        let to = Time::from_micros((10_000_000 + micros) as u64);
+        times.note(from, to);
+    }
+
     #[test]
     fn times_are_never_shown_too_short() {
         let times = Histogram::default();
         assert_eq!(times.read(), Times::default());
         for ms in 1..=100 {
-            times.note(Duration::from_millis(ms));
+            note(&times, ms * 1000);
         }
-        times.note(Duration::from_secs(3));
+        note(&times, 3_000_000);
         let read = times.read();
-        assert_eq!((read.count, read.most), (101, Duration::from_secs(3)));
+        assert_eq!((read.count, read.impossible), (101, 0));
+        assert_eq!((read.least, read.most), (1.0, 3000.0));
         for (shown, right) in [(read.p50, 51.0), (read.p95, 96.0), (read.mean, 79.7)] {
-            let shown = shown.as_secs_f64() * 1e3;
             assert!((right - 0.1..right + 0.3).contains(&shown), "{shown}");
         }
         // Beyond the last step only the longest is known.
-        assert_eq!(read.p99, Duration::from_secs(3));
+        assert_eq!(read.p99, 3000.0);
+    }
+
+    #[test]
+    fn every_time_has_its_step() {
+        for micros in (-25_000..105_000).step_by(3) {
+            let nanos = micros * 1000;
+            let end = end(step(nanos));
+            let width = if (0..2_000_000).contains(&nanos) {
+                10_000
+            } else {
+                250_000
+            };
+            assert!(end > nanos, "{micros}");
+            assert!(
+                end - nanos <= width || !(-20_000..99_750).contains(&micros),
+                "{micros}"
+            );
+        }
+    }
+
+    /// 10 ms of sound that came right after its first sample: the end was 10 ms later than that.
+    #[test]
+    fn a_time_below_zero_is_not_hidden() {
+        let times = Histogram::default();
+        for micros in [-9_900, -9_700, -9_600] {
+            note(&times, micros);
+        }
+        let read = times.read();
+        assert_eq!((read.count, read.impossible), (3, 3));
+        assert_eq!((read.least, read.most), (-9.9, -9.6));
+        assert!((read.mean + 9.733).abs() < 0.001 && read.p50 < -9.4);
+        let shown = read.to_string();
+        assert!(shown.starts_with("NOT KNOWN") && shown.contains("-9.90 to -9.60"));
+
+        // One is enough, because then the others can be wrong as well.
+        let times = Histogram::default();
+        note(&times, -300);
+        (0..1000).for_each(|_| note(&times, 200));
+        assert!(times.read().to_string().starts_with("NOT KNOWN"));
+        // This is only the rounding of the clocks.
+        let times = Histogram::default();
+        times.note(Time::from_nanos(900), Time::from_nanos(100));
+        assert_eq!((times.read().impossible, times.read().least), (0, 0.0));
     }
 
     #[test]

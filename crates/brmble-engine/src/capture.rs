@@ -31,6 +31,7 @@ mod line;
 mod permission;
 mod processing;
 mod seam;
+mod stamps;
 mod tape;
 
 use std::time::Duration;
@@ -42,6 +43,7 @@ use line::{Kind, Line, nanos};
 use permission::{Nanos, Permission};
 use processing::Processing;
 use seam::{SEAM, Seam, fade_out};
+use stamps::Stamps;
 use tape::Tape;
 
 /// Lengths of a packet that Opus and we can make, in frames.
@@ -190,8 +192,11 @@ pub struct Faults {
 #[derive(Debug, Clone, Copy)]
 pub struct Input<'a> {
     pub samples: &'a [f32],
-    /// When the first sample was recorded.
+    /// When the first sample was recorded, as the device has it.
     pub time: Time,
+    /// When the block was here, on the same clock. The last sample cannot be from after this, so a
+    /// `time` that says it is gets corrected.
+    pub arrived: Time,
     /// Samples that were lost just before this block.
     pub lost: u64,
     /// The first block of a device. It has nothing to do with what came before.
@@ -264,6 +269,7 @@ pub struct Counters {
 /// The sending side: see the [module](self).
 pub struct Capture {
     config: CaptureConfig,
+    stamps: Stamps,
     line: Line,
     processing: Processing,
     detector: Detector,
@@ -330,6 +336,7 @@ impl Capture {
     pub fn new(config: CaptureConfig) -> Result<Self, Error> {
         Ok(Self {
             config,
+            stamps: Stamps::default(),
             line: Line::new(HISTORY),
             processing: Processing::new(),
             detector: Detector::new(config.voice.above_noise),
@@ -366,10 +373,17 @@ impl Capture {
         self.counters.lost = self.counters.lost.saturating_add(input.lost);
         let gap = if input.first { 0 } else { input.lost };
         let gap = nanos(usize::try_from(gap).unwrap_or(usize::MAX));
-        // Sound follows on what came before, also if the clock went back.
-        let start = in_nanos(input.time).max(self.line.ends().saturating_add(gap));
         if input.first {
-            let away = samples(input.time.saturating_sub(self.recorded));
+            self.stamps = Stamps::default();
+        }
+        let length = nanos(input.samples.len());
+        let time = self
+            .stamps
+            .correct(in_nanos(input.time), length, in_nanos(input.arrived));
+        // Sound follows on what came before, also if the clock went back.
+        let start = time.max(self.line.ends().saturating_add(gap));
+        if input.first {
+            let away = samples(Time::from_nanos(time).saturating_sub(self.recorded));
             self.interrupt(away.unsigned_abs(), send);
             self.detector.restart();
         } else if input.lost > LONGEST_GAP {
@@ -927,6 +941,7 @@ mod tests {
             let input = Input {
                 samples: &[level; 700],
                 time: Time::from_millis(10) * n,
+                arrived: Time::from_millis(10) * (n + 2),
                 lost: 0,
                 first: n == 0,
             };

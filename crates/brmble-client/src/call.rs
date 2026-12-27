@@ -517,6 +517,7 @@ impl Call {
                 buffered: board.buffered.read(),
                 loudspeaker: board.loudspeaker.read(),
                 round: board.round.read(),
+                unheard: board.unheard.load(Relaxed),
             },
             microphone: self.microphone.as_ref().map(state),
             loudspeaker: self.loudspeaker.as_ref().map(state),

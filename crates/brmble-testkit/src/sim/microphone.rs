@@ -134,6 +134,7 @@ pub fn record(
         let input = Input {
             samples: &speech[start..end],
             time: time(start),
+            arrived: now,
             lost: std::mem::take(&mut lost),
             first: start == 0,
         };

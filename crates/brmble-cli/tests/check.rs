@@ -59,7 +59,8 @@ fn a_check_ends_by_itself_and_closes_the_microphone() {
     let devices = "--name anna --microphone default --loudspeaker default";
 
     // Nobody pressed the key.
-    let (_, time) = run(&format!("check --server SERVER {devices} --seconds 2"));
+    let (good, time) = run(&format!("check --server SERVER {devices} --seconds 2"));
+    assert!(!good, "a check without a word proves nothing");
     assert!(time < Duration::from_secs(4), "{time:?}");
     assert_eq!((fake.opened(&microphone), voice()), (1, 0));
     assert!(!fake.is_open(&microphone));

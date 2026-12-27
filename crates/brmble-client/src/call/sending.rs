@@ -72,8 +72,11 @@ impl Exit {
         if sent == Err(SendError::QueueFull) {
             self.board.refused.fetch_add(1, Relaxed);
         }
-        let waited = self.backend.now().saturating_sub(packet.recorded + length);
-        self.board.waited.note(waited);
+        // The last one of an utterance is filled up with silence that nobody recorded.
+        if !packet.last {
+            let recorded = packet.recorded + length;
+            self.board.waited.note(recorded, self.backend.now());
+        }
     }
 }
 
@@ -234,11 +237,12 @@ impl Mouth {
     fn hear(&mut self, block: &Captured<'_>) {
         let now = self.exit.backend.now();
         let end = block.time + Duration::from_micros(block.samples.len() as u64 * 1000 / 48);
-        self.exit.board.microphone.note(now.saturating_sub(end));
+        self.exit.board.microphone.note(end, now);
         self.newest = now;
         let input = Input {
             samples: block.samples,
             time: block.time,
+            arrived: now,
             lost: block.lost,
             first: block.first,
         };
@@ -395,7 +399,25 @@ mod tests {
         }
         let waited = anna.sending.mouth.exit.board.waited.read();
         // A block of 3 ms does not end with a packet, and the steps of this test are 1 ms.
-        assert!(waited.most <= ms(4), "{waited}");
+        assert!(waited.most <= 4.0, "{waited}");
+    }
+
+    /// An utterance ends in the middle of a packet, and the rest of that was not recorded yet.
+    #[test]
+    fn no_time_is_below_zero_with_a_good_device() {
+        let mut anna = ByHand::online(Transmit::Continuous);
+        for _ in 0..20 {
+            anna.give(Order::Silence);
+            anna.round();
+            anna.give(Order::Speak(anna.fake.now()));
+            anna.run(ms(33));
+        }
+        anna.fake.unplug(&anna.device);
+        anna.run(ms(500));
+        let board = &anna.sending.mouth.exit.board;
+        for times in [board.microphone.read(), board.waited.read()] {
+            assert!(times.count > 40 && times.impossible == 0, "{times}");
+        }
     }
 
     #[test]

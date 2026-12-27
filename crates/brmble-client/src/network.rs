@@ -199,7 +199,11 @@ impl State {
             );
             self.handle_outputs(None);
             match result {
-                Ok(()) => self.network.standing.queued.note(packet.handed.elapsed()),
+                Ok(()) => self
+                    .network
+                    .standing
+                    .queued
+                    .note(Time::ZERO, packet.handed.elapsed()),
                 Err(_) => self.voice_rejected += 1,
             }
         }
@@ -639,6 +643,27 @@ mod tests {
 
         wait_until(|| heard(&fake).last() == Some(&6));
         assert_eq!(heard(&fake), [1, 6]);
+    }
+
+    /// A packet that did not leave has no time until it left.
+    #[test]
+    fn what_the_session_rejects_is_counted_apart() {
+        let fake = FakeServer::start("").unwrap();
+        let mut anna = ByHand::online(&fake);
+        let counts = |state: &State| {
+            let left = state.network.standing.queued.read().count;
+            (left, state.voice_rejected)
+        };
+        anna.say(1);
+        anna.state.send_voice();
+        assert_eq!(counts(&anna.state), (1, 0));
+        // As if the server muted: only the session knows.
+        let now = anna.state.now();
+        anna.state.session.set_self_mute(now, true);
+        anna.say(2);
+        anna.say(3);
+        anna.state.send_voice();
+        assert_eq!(counts(&anna.state), (1, 2));
     }
 
     /// This thread stood still while the user spoke, muted and spoke again.

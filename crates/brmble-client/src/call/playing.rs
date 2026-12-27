@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use brmble_device::{Backend, PlaybackWriter};
 use brmble_engine::codec::FRAME_SAMPLES;
-use brmble_engine::playout::{Arrived, Budget, Costs, Event, Level, Playout, Received};
+use brmble_engine::playout::{Arrived, Budget, Costs, Counters, Event, Level, Playout, Received};
 
 use super::costs::measure;
 use super::orders;
@@ -179,11 +179,9 @@ impl Playing {
         if count > 0 {
             self.rendered = start;
             self.note_delay(now + samples(count));
-            self.board
-                .round
-                .note(self.backend.now().saturating_sub(start));
+            self.board.round.note(start, self.backend.now());
             if let Some(heard_at) = heard_at {
-                self.board.loudspeaker.note(heard_at.saturating_sub(start));
+                self.board.loudspeaker.note(start, heard_at);
             }
         } else {
             self.go_on(start);
@@ -273,11 +271,12 @@ impl Playing {
         if now.saturating_sub(self.rendered) < AWAY.max(3 * period.unwrap_or_default()) {
             return;
         }
+        let before = voiced(self.playout.counters());
         let mut nobody = [0.0; FRAME_SAMPLES];
         // Not more at once than a few packets, also after the computer has slept.
         for _ in 0..10 {
             if self.rendered + FRAME > now {
-                return;
+                break;
             }
             self.rendered += FRAME;
             let (time, board) = (self.clocks.client(now), &self.board);
@@ -286,7 +285,11 @@ impl Playing {
                     note(board, event)
                 });
         }
-        self.rendered = now;
+        if self.rendered + FRAME <= now {
+            self.rendered = now;
+        }
+        let unheard = voiced(self.playout.counters()) - before;
+        self.board.unheard.fetch_add(unheard, Relaxed);
     }
 
     /// Notes how long the packets waited that began to play in this round. `end` is when it ends, if
@@ -297,7 +300,7 @@ impl Playing {
                 && let Some(arrival) = self.arrivals.take(talker, head.sequence)
             {
                 let begun = end.saturating_sub(samples(head.samples));
-                self.board.buffered.note(begun.saturating_sub(arrival));
+                self.board.buffered.note(arrival, begun);
             }
         }
     }
@@ -309,6 +312,11 @@ fn note(board: &Board, event: Event) {
         Event::Stopped { talker, .. } => board.set_talking(talker, false),
         _ => {}
     }
+}
+
+/// Samples of others that came out of the playout so far.
+fn voiced(counters: &Counters) -> u64 {
+    counters.from_packets + counters.from_fec + counters.deep + counters.plain
 }
 
 /// A number of samples as time.
@@ -466,9 +474,10 @@ mod tests {
             anna.playing.board.loudspeaker.read(),
         );
         assert!((48..=50).contains(&buffered.count), "{buffered}");
-        assert!(buffered.p50 < ms(16), "{buffered}");
-        assert!((ms(1)..ms(12)).contains(&loudspeaker.p50), "{loudspeaker}");
+        assert!(buffered.p50 < 16.0, "{buffered}");
+        assert!((1.0..12.0).contains(&loudspeaker.p50), "{loudspeaker}");
         assert_eq!(anna.playing.board.played().from_packets, 50 * 480);
+        assert_eq!(anna.playing.board.unheard.load(Relaxed), 0);
     }
 
     /// What was said while there was no loudspeaker is not heard afterwards.
@@ -482,6 +491,9 @@ mod tests {
         assert!(anna.playing.voice.recv_all().is_none());
         let before = anna.playing.board.played();
         assert!(before.from_packets > 300 * 480, "{before:?}");
+        // Said, and never heard. Up to two frames were still waiting when the loudspeaker went.
+        let unheard = anna.playing.board.unheard.load(Relaxed);
+        assert!((280 * 480..=302 * 480).contains(&unheard), "{unheard}");
         anna.heard();
         anna.fake.plug_in(&device);
         anna.run(ms(1000), false);

@@ -83,12 +83,12 @@ use brmble_engine::capture::*;
 let mut capture = Capture::new(CaptureConfig::default())?; // all memory
 
 // Thread of the microphone, after every wake-up, for every block:
-capture.push(&Input { samples, time, lost, first }, &mut |packet| {
+capture.push(&Input { samples, time, arrived: now, lost, first }, &mut |packet| {
     session.send_voice(now, packet.sequence, packet.opus, packet.last);
 });
 ```
 
-The fields of `Input` are those that `CaptureReader` of `brmble-device` gives. Numbers in this section come from recorded speech, see [how they were measured](#how-this-was-measured).
+`arrived` is the moment that the block was read, on the clock of `time`. The other fields of `Input` are those that `CaptureReader` of `brmble-device` gives. Numbers in this section come from recorded speech, see [how they were measured](#how-this-was-measured).
 
 ### Delay
 
@@ -133,6 +133,7 @@ What the user did can reach `Capture` late or in the wrong order, and a clock ca
 
 - **A restriction counts at once for everything that has not left.** `mute` takes no time at all. `release` and a stricter `set_transmit` hold from their time on, and for all sound that comes in after the call, whatever their time says. If sound of after that time waits already, also in a packet that is half full, it is taken back and the packet fades out.
 - **A permission counts for sound that comes in after it.** `unmute`, `press` and a looser `set_transmit` never open sound that came in before the call, except the 20 ms that belong to a key press, and those end at the last restriction. A press from before the last release came too late and changes nothing. If two changes of the rule come in the wrong order, the stricter one stays.
+- **A block cannot be from after it came.** Some devices say so: a Shure MV6 gives the moment at which a block of 10 ms ended for the moment at which it began. Then up to 10 ms from before `unmute` or a key would count as sound from after it. So `stamps.rs` takes the time back until the last sample is not from after `arrived`, and does the same with the blocks after it. What is left is how long the fastest of the last 100 to 200 blocks was on its way, because nothing shows that: with a time that is 0 to 10 ms too late, nothing from before leaves if that is 0 ms, at most 1 ms if it is 1, and at most 3 if it is 3 [measured, `tests/permission.rs`].
 - **Sound that comes in while muted is not kept.** The detector hears it, for the meter and the level of the noise. After that only silence is left of it.
 
 The price is small: a release is known up to one block before the sound of that moment is there. That sound only leaves if somebody was speaking, as part of the 200 ms that the end of a word gets.

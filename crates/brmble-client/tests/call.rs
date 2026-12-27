@@ -17,7 +17,7 @@ use brmble_device::fake::Spec;
 use brmble_device::{Periods, Stats, Status};
 use brmble_engine::codec::EncoderConfig;
 use brmble_testkit::fake_server::{FakeServer, Seen};
-use brmble_testkit::path::{Stage, compare, line_up};
+use brmble_testkit::path::{LongCheck, Person, Stage, line_up};
 use brmble_testkit::relay::Relay;
 use common::*;
 
@@ -155,6 +155,7 @@ fn a_call_goes_on_after_the_connection_was_lost() {
     wait_until("both are heard", || {
         !anna.call.talking().is_empty() && !ben.call.talking().is_empty()
     });
+    say_and_compare(&anna, &ben);
 }
 
 #[test]
@@ -178,6 +179,7 @@ fn a_microphone_that_disappears_ends_the_utterance() {
     wait_until("anna is back", || !ben.call.talking().is_empty());
     ben.heard();
     wait_until("the loudspeaker is back", || !ben.heard().is_empty());
+    say_and_compare(&anna, &ben);
 }
 
 /// Dropping a call in the middle of a word: a clean end, and it does not take long.
@@ -295,7 +297,7 @@ fn ten_people_who_lose_the_same_packets() {
         println!("{:?}", report.receiving.counters);
         assert_eq!((stats.underruns, stats.late), (0, 0));
         assert!(report.receiving.counters.deep > 100 * 480);
-        assert!(report.receiving.round.most < ms(5));
+        assert!(report.receiving.round.most < 5.0);
     }
 }
 
@@ -306,8 +308,6 @@ fn ten_people_who_lose_the_same_packets() {
 #[test]
 #[ignore = "takes an hour"]
 fn an_hour_in_real_time() {
-    const PART: Duration = Duration::from_secs(20);
-    const LENGTH: usize = 20 * 48_000;
     let minutes = std::env::var("BRMBLE_TEST_MINUTES").map_or(60, |text| text.parse().unwrap());
     let (_fake, server) = start();
     let stage = Stage::new().unwrap();
@@ -332,32 +332,27 @@ fn an_hour_in_real_time() {
     let voice = sound::speech(20.0);
     let start = anna.say(voice.clone(), true);
     thread::sleep(ms(5000));
+    let before = faults(&anna, &ben);
     ben.heard();
+    let begin = stage.fake.now();
+    let mut check = LongCheck::new(voice, start, begin);
     let (mut pieces, mut delays) = (0, Vec::new());
-    let mut before = [None, None];
-    for part in 0..minutes * 3 {
+    let mut seen = before;
+    while start + check.checked() < begin + Duration::from_secs(60 * minutes) {
         // One thread looks while the others work, so this does not hold them up.
-        thread::sleep(PART);
-        let heard = ben.heard();
-        let from = heard[0].start + ms(200);
-        let first = ((from - start).as_secs_f64() * 48_000.0).round() as usize;
-        let from = start + Duration::from_secs_f64(first as f64 / 48_000.0);
-        let length = LENGTH - 48_000;
-        let said: Vec<f32> = (0..length).map(|n| voice[(first + n) % LENGTH]).collect();
-        let found = compare(&said, &line_up(&heard, from, length + 9600), 9600, 9600);
-        pieces += found.len();
-        for piece in &found {
+        thread::sleep(Duration::from_secs(20));
+        let at = (stage.fake.now() - begin).as_secs();
+        for piece in check.hear(&ben.heard()) {
+            pieces += 1;
             match piece.likeness > 0.8 {
                 true => delays.push(piece.delay as f64 / 48.0),
-                false => println!("{part}: {piece:?}"),
+                false => println!("{at} s: {piece:?}"),
             }
         }
-        let now = [anna.call.report().microphone, ben.call.report().loudspeaker];
-        let faults = |stats: Stats| (stats.late, stats.underruns, stats.gaps, stats.dropped);
-        let now = now.map(|device| device.map(|(_, stats)| faults(stats)));
-        if now != before {
-            println!("{part}: late, underruns, gaps, dropped of both: {now:?}");
-            before = now;
+        let now = faults(&anna, &ben);
+        if now != seen {
+            println!("{at} s: {now:?}");
+            seen = now;
         }
     }
     delays.sort_by(f64::total_cmp);
@@ -384,5 +379,38 @@ fn an_hour_in_real_time() {
         "round      {}\n{:?}\n{:?}",
         played.round, sent.counters, played.counters
     );
+    // A third of the speech is pauses.
+    assert!(pieces > minutes as usize * 180, "{pieces}");
     assert_eq!(delays.len(), pieces);
+    assert_eq!(seen, before);
+}
+
+/// Everything that can go wrong between anna's microphone and ben's loudspeaker.
+fn faults(anna: &Person, ben: &Person) -> [u64; 20] {
+    let (sent, played) = (anna.call.report(), ben.call.report());
+    let device = |device: Option<(Status, Stats)>| device.unwrap().1;
+    let (microphone, speaker) = (device(sent.microphone), device(played.loudspeaker));
+    let (sending, heard) = (sent.sending, played.receiving.counters);
+    [
+        microphone.gaps,
+        microphone.lost,
+        microphone.dropped,
+        speaker.late,
+        speaker.starved,
+        speaker.underruns,
+        speaker.missed,
+        sending.refused,
+        sending.broken_off,
+        sending.counters.failed,
+        heard.late,
+        heard.duplicates,
+        heard.strays,
+        heard.invalid,
+        heard.no_room,
+        heard.discarded,
+        heard.from_fec,
+        heard.deep,
+        heard.plain,
+        played.receiving.unheard,
+    ]
 }

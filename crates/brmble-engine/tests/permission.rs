@@ -357,6 +357,8 @@ impl Series {
                     let input = Input {
                         samples: &sound[from..to],
                         time,
+                        // These clocks are wrong on purpose, and nothing may correct them.
+                        arrived: Duration::MAX,
                         lost: lost as u64,
                         first,
                     };
@@ -866,6 +868,7 @@ fn the_moment_of_a_release_belongs_to_the_time_after_it() {
             let input = Input {
                 samples,
                 time: ms(10 * n as u64),
+                arrived: ms(10 * n as u64 + 10),
                 lost: 0,
                 first: n == 0,
             };
@@ -1002,6 +1005,74 @@ fn unmute_opens_nothing_from_before_it() {
     }
 }
 
+/// The device says that each block was recorded `stamped` later than it was. The blocks take at least
+/// `took` to get here, and sometimes 6 ms more. Returns how much sound from before the user opened
+/// the microphone leaves, at the worst moment for that.
+fn leaves_from_before(stamped: Duration, took: Duration, opening: Act) -> Duration {
+    let mut most = 0;
+    for opened in (48_000..48_960).step_by(60) {
+        let transmit = match opening {
+            Act::Unmute => Transmit::Continuous,
+            _ => Transmit::PushToTalk,
+        };
+        let mut settings = config(transmit, 1);
+        settings.key.lead = Duration::ZERO;
+        let mut capture = Capture::new(settings).unwrap();
+        capture.mute(&mut |_| ());
+        if transmit == Transmit::PushToTalk {
+            capture.unmute(Duration::ZERO);
+        }
+        // Only what may not leave can be heard.
+        let sound: Vec<f32> = (0..60_000)
+            .map(|n| if n < opened { 0.25 } else { 0.0 })
+            .collect();
+        let mut closed = true;
+        let mut count = 0;
+        for (n, samples) in sound.chunks(480).enumerate() {
+            let arrived = at(480 * (n + 1)) + took + ms(if n % 5 == 0 { 0 } else { 6 });
+            if closed && at(opened) < arrived {
+                closed = false;
+                match opening {
+                    Act::Unmute => capture.unmute(at(opened)),
+                    Act::Press => capture.press(at(opened)),
+                    _ => capture.set_transmit(Transmit::Continuous, at(opened), &mut |_| ()),
+                }
+            }
+            let input = Input {
+                samples,
+                time: at(480 * n) + stamped,
+                arrived,
+                lost: 0,
+                first: n == 0,
+            };
+            capture.push(&input, &mut |packet| {
+                count += packet.sound.iter().filter(|sample| **sample != 0.0).count();
+            });
+        }
+        assert!(capture.counters().packets > 10);
+        most = most.max(count);
+    }
+    at(most)
+}
+
+/// Some devices give the moment at which a block came for the moment at which it began. Then sound
+/// from before the user opened the microphone would seem to be from after it.
+#[test]
+fn a_device_whose_clock_is_late_lets_nothing_out_that_it_can_be_caught_on() {
+    let sample = at(1);
+    for opening in [Act::Unmute, Act::Press, Act::Transmit(Transmit::Continuous)] {
+        for took in [0, 1, 3] {
+            for stamped in 0..=10 {
+                let leaves = leaves_from_before(ms(stamped), ms(took), opening);
+                println!("{opening:?}: {stamped} ms late, here after {took} ms: {leaves:?}");
+                // What cannot be known is how long the fastest block took.
+                let unknown = ms(stamped.min(took));
+                assert!(leaves <= unknown + sample, "{leaves:?}");
+            }
+        }
+    }
+}
+
 /// The key goes up for good, and the program hears of it before it hears that the key went down.
 #[test]
 fn a_release_before_its_press_does_not_leave_the_key_down() {
@@ -1107,6 +1178,7 @@ fn no_piece_that_is_missing_makes_a_click() {
                 let input = Input {
                     samples: &sound[position..position + count],
                     time: at(position),
+                    arrived: at(position + count),
                     lost: lost as u64,
                     first: n == 0,
                 };

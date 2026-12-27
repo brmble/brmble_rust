@@ -629,12 +629,23 @@ pub fn hear_each_other(server: &Server) -> u32 {
     let ben = enter(&stage, server, "ben", Transmit::Continuous);
     until_both_are_heard(&anna, &ben);
     assert!(!anna.call.is_muted() && anna.call.meter().sending);
+    say_and_compare(&anna, &ben);
 
+    let report = anna.call.report();
+    assert!(report.sending.counters.packets > 400, "{report:?}");
+    assert!(report.receiving.buffered.count > 100, "{report:?}");
+    assert!(report.sending.queued.p50 < 5.0, "{report:?}");
+    report.sending.format.bitrate
+}
+
+/// Both say something else, and each hears what the other said. Any other sound, or none, is not
+/// enough.
+pub fn say_and_compare(anna: &Person, ben: &Person) {
     let said = sound::speech(4.0);
     let other: Vec<f32> = said.iter().rev().copied().collect();
     let starts = [anna.say(said.clone(), false), ben.say(other.clone(), false)];
     thread::sleep(ms(4300));
-    for (sound, start, listener) in [(said, starts[0], &ben), (other, starts[1], &anna)] {
+    for (sound, start, listener) in [(said, starts[0], ben), (other, starts[1], anna)] {
         let heard = line_up(&listener.heard(), start, sound.len() + 9600);
         let found = compare(&sound, &heard, 9600, 9600);
         let alike: Vec<_> = found.iter().filter(|piece| piece.likeness > 0.7).collect();
@@ -644,10 +655,4 @@ pub fn hear_each_other(server: &Server) -> u32 {
         let usual = delays[delays.len() / 2];
         assert!((15..120).contains(&usual), "{delays:?}");
     }
-
-    let report = anna.call.report();
-    assert!(report.sending.counters.packets > 400, "{report:?}");
-    assert!(report.receiving.buffered.count > 100, "{report:?}");
-    assert!(report.sending.queued.p50 < ms(5), "{report:?}");
-    report.sending.format.bitrate
 }

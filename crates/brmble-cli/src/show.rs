@@ -4,7 +4,7 @@ use std::fmt::Write;
 use std::time::Duration;
 
 use brmble_client::Snapshot;
-use brmble_client::call::Report;
+use brmble_client::call::{Report, Times};
 use brmble_device::{Stats, Status};
 
 /// Text from the network or a device, without anything that could steer the terminal.
@@ -17,6 +17,9 @@ pub fn clean(text: &str) -> String {
     };
     text.chars().take(200).map(safe).collect()
 }
+
+const ROUNDING: &str =
+    "  (p50, p95 and p99 are rounded up: to 0.01 ms, and to 0.25 ms from 2 ms on)";
 
 /// All delays and counters.
 pub fn report(report: &Report, snapshot: &Snapshot) -> String {
@@ -35,7 +38,11 @@ pub fn report(report: &Report, snapshot: &Snapshot) -> String {
         sending.format.bitrate / 1000
     ));
     line(format!("  from the microphone  {}", sending.microphone));
-    line(format!("  waiting, encoding    {}", sending.waited));
+    line(format!("  until it is encoded  {}", sending.waited));
+    line(
+        "                       (counted from the microphone too, so it contains the line above)"
+            .into(),
+    );
     line(format!("  to the network       {}", sending.queued));
     line(format!(
         "  lost: {} samples by the device, {} packets by us, {} utterances broken off",
@@ -51,6 +58,7 @@ pub fn report(report: &Report, snapshot: &Snapshot) -> String {
     line(format!("  waiting for others   {}", receiving.buffered));
     line(format!("  until it is heard    {}", receiving.loudspeaker));
     line(format!("  work in each round   {}", receiving.round));
+    line(ROUNDING.into());
     let frames = |samples: u64| samples as f64 / 480.0;
     line(format!(
         "  frames of 10 ms: {:.0} from packets, {:.1} repaired from the next one, {:.1} concealed \
@@ -69,11 +77,18 @@ pub fn report(report: &Report, snapshot: &Snapshot) -> String {
         heard.discarded + snapshot.voice_overflow,
         heard.no_room
     ));
+    if receiving.unheard > 0 {
+        line(format!(
+            "  {:.0} of these frames came while there was no loudspeaker, and nobody heard them",
+            frames(receiving.unheard)
+        ));
+    }
     let statistics = &snapshot.statistics;
     let trip = statistics.udp_round_trip.or(statistics.tcp_round_trip);
     let trip = trip.map_or("unknown".into(), |trip| format!("{:.1} ms", ms(trip)));
     line(format!(
-        "Network: {:?}, there and back {trip}; {} packets lost to us, {} to the server",
+        "Network: {:?}, there and back {trip}; {} UDP packets lost on the way to us and {} on the way \
+         to the server, voice and pings together",
         statistics.route, statistics.received.lost, statistics.received_by_server.lost
     ));
     for (name, device) in [
@@ -184,7 +199,33 @@ pub fn faults(
     count(heard.discarded, "packets that came but were never played");
     count(heard.from_fec, "samples repaired from the next packet");
     count(heard.deep + heard.plain, "samples concealed");
+    if to.loudspeaker.is_some() {
+        count(
+            to.receiving.unheard,
+            "samples that came while there was no loudspeaker",
+        );
+    }
     found
+}
+
+/// What a check proves. Everything but a call that was heard without any fault is an error, also a
+/// call in which nothing was said.
+pub fn verdict(faults: &[String], from: &Report, to: &Report) -> Result<String, String> {
+    if !faults.is_empty() {
+        return Err(format!("FAILED\n  {}", faults.join("\n  ")));
+    }
+    let sent = from.sending.counters.packets;
+    let why = match (&from.microphone, &to.loudspeaker) {
+        (None, _) => "there was no microphone",
+        (_, None) => "there was no loudspeaker",
+        _ if sent == 0 => "nothing was sent",
+        _ => {
+            return Ok(format!(
+                "good. All {sent} packets were heard in time, and no device lost anything"
+            ));
+        }
+    };
+    Err(format!("NOTHING WAS TESTED, because {why}"))
 }
 
 /// The delay from the microphone of one user to the loudspeaker of the other, without the network.
@@ -200,19 +241,32 @@ pub fn way(from: &Report, to: &Report) -> String {
         6.5
     };
     let packet = f64::from(sending.format.frames_per_packet) * 10.0;
+    // `microphone` is a part of `waited`.
     let parts = [
-        sending.microphone.mean,
-        sending.waited.mean,
-        sending.queued.mean,
-        receiving.buffered.mean,
-        receiving.loudspeaker.mean,
+        &sending.waited,
+        &sending.queued,
+        &receiving.buffered,
+        &receiving.loudspeaker,
     ];
-    let ours: f64 = parts.into_iter().map(ms).sum();
+    let ours: f64 = parts.iter().map(|part| part.mean).sum();
+    let total = packet + ahead + ours;
+    let cannot_be = |times: &Times| times.impossible > 0;
+    if parts.into_iter().any(cannot_be) {
+        return "From the microphone to the loudspeaker: NOT MEASURED, because the times above cannot \
+                be true"
+            .into();
+    }
+    if cannot_be(&sending.microphone) {
+        return format!(
+            "From the microphone to the loudspeaker: NOT MEASURED, but more than {total:.1} ms. The \
+             microphone says that its sound is younger than it can be, by at least {:.2} ms",
+            -sending.microphone.least
+        );
+    }
     format!(
-        "From the microphone to the loudspeaker: {:.1} ms on average. That is {packet} ms for a packet, \
-         {ahead} for the encoder and {ours:.1} for all parts above, without the network and without \
-         what the hardware adds before Windows has the sound",
-        packet + ahead + ours
+        "From the microphone to the loudspeaker: {total:.1} ms on average. That is {packet} ms for a \
+         packet, {ahead} for the encoder and {ours:.1} for the parts above, without the network and \
+         without what the hardware adds before Windows has the sound"
     )
 }
 
@@ -337,7 +391,7 @@ mod tests {
         };
         assert_eq!(look(&report, &snapshot), [""; 0]);
 
-        let changes: [Change; 31] = [
+        let changes: [Change; 32] = [
             |report, _| microphone(report).gaps = 7,
             |report, _| microphone(report).lost = 7,
             |report, _| microphone(report).dropped = 7,
@@ -361,6 +415,7 @@ mod tests {
             |report, _| report.receiving.counters.from_fec = 7,
             |report, _| report.receiving.counters.deep = 7,
             |report, _| report.receiving.counters.plain = 7,
+            |report, _| report.receiving.unheard = 7,
             |_, snapshot| snapshot.voice_late = 7,
             |_, snapshot| snapshot.voice_rejected = 7,
             |_, snapshot| snapshot.voice_overflow = 7,
@@ -374,7 +429,7 @@ mod tests {
             let (mut report, mut snapshot) = (report.clone(), snapshot.clone());
             change(&mut report, &mut snapshot);
             let found = look(&report, &snapshot);
-            let number = if index == 30 { "1 " } else { "7 " };
+            let number = if index == 31 { "1 " } else { "7 " };
             assert!(
                 found.len() == 1 && found[0].starts_with(number),
                 "{index}: {found:?}"
@@ -383,6 +438,52 @@ mod tests {
         let pair = (&report, &snapshot);
         assert_eq!(faults(pair, pair, 7, 0).len(), 1);
         assert_eq!(faults(pair, pair, 0, 7).len(), 1);
+    }
+
+    #[test]
+    fn only_a_call_that_was_heard_is_good() {
+        let (mut report, _) = unused();
+        let look = |report: &Report| verdict(&[], report, report);
+        assert!(look(&report).unwrap_err().contains("nothing was sent"));
+        report.sending.counters.packets = 7;
+        assert!(look(&report).unwrap().contains("All 7 packets"));
+        let faults = ["1 fault".to_owned()];
+        assert!(verdict(&faults, &report, &report).is_err());
+        let mut without = report.clone();
+        without.loudspeaker = None;
+        assert!(look(&without).unwrap_err().contains("NOTHING WAS TESTED"));
+        report.microphone = None;
+        assert!(look(&report).unwrap_err().contains("NOTHING WAS TESTED"));
+    }
+
+    /// The time of the microphone is in the sum once, and a sum of times that cannot be is none.
+    #[test]
+    fn the_delay_is_only_shown_when_it_was_measured() {
+        let (mut report, snapshot) = unused();
+        assert!(way(&report, &report).contains("nothing was played"));
+        let times = |mean| Times {
+            count: 9,
+            mean,
+            ..Times::default()
+        };
+        report.sending.microphone = times(3.0);
+        report.sending.waited = times(4.0);
+        report.sending.queued = times(0.5);
+        report.receiving.buffered = times(10.0);
+        report.receiving.loudspeaker = times(8.0);
+        let shown = way(&report, &report);
+        assert!(shown.contains(": 35.0 ms on average"), "{shown}");
+
+        report.sending.microphone.impossible = 1;
+        report.sending.microphone.least = -9.9;
+        let shown = way(&report, &report);
+        assert!(shown.contains("NOT MEASURED, but more than 35.0 ms"));
+        assert!(shown.contains("at least 9.90 ms"), "{shown}");
+        assert!(super::report(&report, &snapshot).contains("NOT KNOWN: 1 of 9"));
+
+        report.receiving.loudspeaker.impossible = 1;
+        let shown = way(&report, &report);
+        assert!(shown.contains("NOT MEASURED") && !shown.contains(" ms"));
     }
 
     #[test]

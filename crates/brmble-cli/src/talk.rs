@@ -153,23 +153,13 @@ fn verdict(options: &Options, me: &Peer, listener: &Peer) -> Result<String, Stri
         _ => 0,
     };
     let lost = me.lost + listener.lost;
-    let mut faults = show::faults(
+    let faults = show::faults(
         (&from, &snapshots.0),
         (&to, &snapshots.1),
         interrupted,
         lost,
     );
-    let whole = from.microphone.is_some() && to.loudspeaker.is_some();
-    if whole && options.transmit == Transmit::Continuous && to.receiving.counters.packets == 0 {
-        faults.push("nothing arrived at all".into());
-    }
-    match faults.is_empty() {
-        true => Ok(format!(
-            "good. All {} packets were heard in time, and no device lost anything",
-            from.sending.counters.packets
-        )),
-        false => Err(format!("FAILED\n  {}", faults.join("\n  "))),
-    }
+    show::verdict(&faults, &from, &to)
 }
 
 /// Whatever hangs, the microphone does not stay open: the process ends if this is not dropped soon

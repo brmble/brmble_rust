@@ -18,7 +18,7 @@ use brmble_device::{
 use brmble_engine::capture::{Capture, CaptureConfig, Transmit};
 use brmble_engine::playout::{Playout, PlayoutConfig};
 use brmble_proto::ReceivedVoice;
-use brmble_testkit::path::{Found, compare, line_up};
+use brmble_testkit::path::{Found, LongCheck, line_up};
 use rtrb::{Consumer, Producer};
 
 use super::orders::{Orders, orders};
@@ -258,7 +258,7 @@ fn delay_in_ms(found: &[Found]) -> Vec<f64> {
     delays
 }
 
-/// Speaks for `time`, and checks every second of it: all is there, on time, and no thread allocated.
+/// Speaks for `time`, and checks every sample of it: all is there, on time, and no thread allocated.
 fn conversation(transmit: Transmit, time: Duration) {
     const PART: Duration = Duration::from_secs(20);
     let voice = sound::speech(20.0);
@@ -267,22 +267,14 @@ fn conversation(transmit: Transmit, time: Duration) {
     // On a quiet network, up to 2 ms later than usual.
     let delay = |number: u64| Some(ms(10) + us(number * 7919 % 2000));
     path.run(ms(1000), delay);
+    // The room says it since the start of the clock, and from here on everything has to be there.
     let start = path.fake.now();
-    path.run(PART, delay);
+    path.fake.take_heard(&path.speaker);
+    let mut check = LongCheck::new(voice, Duration::ZERO, start);
     let mut all = Vec::new();
-    while path.fake.now() < start + time {
+    while check.checked() < start + time {
         path.run(PART, delay);
-        // The part that has been heard for certain.
-        let heard = path.fake.take_heard(&path.speaker);
-        let from = (heard[0].start + ms(100)).max(start);
-        let length = PART.as_secs() as usize * 48_000;
-        let first = (from.as_secs_f64() * 48_000.0).round() as usize;
-        let said: Vec<f32> = (0..length)
-            .map(|n| voice[(first + n) % voice.len()])
-            .collect();
-        let from = Duration::from_secs_f64(first as f64 / 48_000.0);
-        let line = line_up(&heard, from, length + 9600);
-        all.extend(compare(&said, &line, 9600, 9600));
+        all.extend(check.hear(&path.fake.take_heard(&path.speaker)));
     }
     let delays = delay_in_ms(&all);
     let at = |share: f64| delays[((delays.len() - 1) as f64 * share) as usize];
@@ -312,15 +304,11 @@ fn conversation(transmit: Transmit, time: Duration) {
     assert!(at(1.0) < at(0.5) + 10.0);
     // The parts that the report shows are all there is: with the length of a packet, the look-ahead
     // of the encoder and the network.
-    let parts = [
-        &sent.microphone,
-        &sent.waited,
-        &played.buffered,
-        &played.loudspeaker,
-    ];
-    let parts = parts.map(|part| part.read().mean.as_secs_f64() * 1e3);
+    let parts = [&sent.waited, &played.buffered, &played.loudspeaker];
+    let parts = parts.map(|part| part.read().mean);
     let sum = 10.0 + 2.5 + 11.0 + parts.iter().sum::<f64>();
-    assert!((sum - at(0.5)).abs() < 1.5, "{sum} {parts:?}");
+    println!("the parts make {sum:.2} ms");
+    assert!((sum - at(0.5)).abs() < 0.1, "{sum} {parts:?}");
 }
 
 #[test]
