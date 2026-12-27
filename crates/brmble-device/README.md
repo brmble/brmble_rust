@@ -332,7 +332,7 @@ How to choose was fixed before the numbers of the last three were there:
 | Within 1 minute | 25 ms every 2 minutes is heard every time, for hours |
 | Within 5 minutes | 34 of the 112 rows are over the limit |
 | Within 10 minutes | 17 of the 112 rows are over the limit |
-| For as long as the step would have stayed now, so longer each time | 1 of the 112 rows is over the limit, with 15 holes against 12. **With a period of 3 ms, short hold-ups that come back have more holes in 7 of 8 scenes**, up to 0.8 per hour, and that is not chance |
+| For as long as the step would have stayed now, so longer each time | 1 of the 112 rows is over the limit, with 57.5 ms of silence per hour against 42.5. **With a period of 3 ms, short hold-ups that come back have more holes in 7 of 8 scenes**, up to 0.8 per hour, and that is not chance |
 
 Holes per hour, and in the first two rows the delay in ms one second later. It is 11.4 ms before that:
 

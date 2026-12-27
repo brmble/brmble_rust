@@ -903,18 +903,31 @@ fn trouble_every_few_minutes_makes_no_swing() {
 #[test]
 fn a_long_hold_up_that_comes_back_is_heard_less_in_the_end() {
     let fake = Fake::new(5);
-    speaker(&fake, seven_ms());
+    let device = speaker(&fake, seven_ms());
     let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
     rig.run_for(secs(2));
+    // What the loudspeaker itself had nothing to play for, since the last time.
+    let starved = || -> u64 {
+        fake.take_heard(&device)
+            .iter()
+            .map(|part| part.starved)
+            .sum()
+    };
+    starved();
     let mut heard = Vec::new();
     for count in 0..12 {
-        let before = rig.stream.stats().underruns;
+        let before = rig.stream.stats();
         next_call_is_late(&mut rig, ms(25));
         rig.run_for(secs(120));
-        if rig.stream.stats().underruns > before {
+        let after = rig.stream.stats();
+        let missing = starved();
+        assert_eq!(after.missed - before.missed, missing, "{count}");
+        assert_eq!(after.underruns > before.underruns, missing > 0, "{count}");
+        if missing > 0 {
             heard.push(count);
         }
     }
+    assert_eq!(heard.first(), Some(&0), "{heard:?}");
     assert!(heard.iter().all(|count| *count < 8), "{heard:?}");
 }
 
@@ -1205,7 +1218,7 @@ fn silence_of_the_device_is_counted_to_the_frame() {
         let stats = rig.stream.stats();
         (before, stats, rig.finish(&device).remove(0).starved)
     };
-    let (mut wrong, mut dry) = (Vec::new(), 0);
+    let (mut wrong, mut dry, mut own) = (Vec::new(), 0, Vec::new());
     for seed in 0..500u64 {
         let delay = Duration::from_micros(seed * 7_919 % 28_000);
         let (before, stats, starved) = play(seed, delay);
@@ -1221,6 +1234,9 @@ fn silence_of_the_device_is_counted_to_the_frame() {
             // With much jitter a case can have a hole of its own. The hold-up moves the rounds after
             // it, so such a hole can be at another place. That is why this counts per case.
             let (_, calm, _) = play(seed, Duration::ZERO);
+            if !calm.is_clean() {
+                own.push(seed);
+            }
             let name = format!("{seed}: {stats:?}, without the hold-up {calm:?}");
             assert_eq!(stats.late, calm.late + 1, "{name}");
             assert!(stats.missed <= calm.missed, "{name}");
@@ -1234,6 +1250,8 @@ fn silence_of_the_device_is_counted_to_the_frame() {
     );
     // Enough cases of both kinds.
     assert!(dry > 50 && 500 - dry > 50, "{dry}");
+    // More would say that the queue got worse without any hold-up.
+    assert!(own.len() <= 2, "{own:?}");
 }
 
 fn running(status: Status) -> (u32, u32) {

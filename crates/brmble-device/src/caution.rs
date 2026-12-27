@@ -215,19 +215,23 @@ mod tests {
     }
 
     /// The same for incidents that take several steps. Each gets one step, also when that is too
-    /// little, and so there are enough in the end.
+    /// little, and so there are enough in the end. What comes back less often than the longest wait is
+    /// not learned.
     #[test]
     fn what_needs_several_steps_is_learned_too() {
         for needed in 2..=4 {
-            for every in (45..2_000).step_by(37) {
-                let (holes, _) = run(secs(4 * 3600), |now| {
+            for every in (45..LONGEST_WAIT.as_secs()).step_by(37) {
+                let (holes, _) = run(secs(16 * every), |now| {
                     if is_start(now, secs(every)) {
                         needed
                     } else {
                         0
                     }
                 });
-                assert!(holes.len() <= 9, "{needed}, {every}: {holes:?}");
+                // The first one is heard, and none of the last six.
+                assert!(!holes.is_empty(), "{needed}, {every}");
+                let is_early = |minute: &u64| minute * 60 < 10 * every;
+                assert!(holes.iter().all(is_early), "{needed}, {every}: {holes:?}");
             }
         }
     }
