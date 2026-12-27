@@ -462,7 +462,7 @@ mod windows {
                 let what = format!("opens nothing: up, after {more} more \"down\"");
                 (self.out)(now, &what);
             } else if !was_held {
-                (self.out)(now, "opens nothing: up, and no \"down\" before it");
+                (self.out)(now, "opens nothing: an up that belongs to nothing that is open");
             }
         }
 
@@ -723,7 +723,7 @@ mod windows {
                             \x20   another window: the key is DOWN, in front: another program\n\
                             OPENS NOTHING: down, the rules are blocked, in front: another program\n\
                             opens nothing: up, after 0 more \"down\"\n\
-                            opens nothing: up, and no \"down\" before it\n";
+                            opens nothing: an up that belongs to nothing that is open\n";
             assert!(text.contains(expected), "{text}");
             assert_eq!(text.matches("BLOCKED").count(), 2, "{text}");
 
