@@ -77,6 +77,7 @@ pub fn config(server: &Server, name: &str) -> ClientConfig {
 /// A client with everything it reported.
 pub struct TestUser {
     pub name: String,
+    pub hash: UserHash,
     pub client: Client,
     pub events: Events,
     pub receiver: VoiceReceiver,
@@ -90,10 +91,12 @@ pub struct TestUser {
 impl TestUser {
     pub fn start(config: ClientConfig) -> Self {
         let name = config.credentials.username.clone();
+        let hash = UserHash(config.identity.hash());
         let started = Client::start(config).unwrap();
         started.client.connect();
         Self {
             name,
+            hash,
             client: started.client,
             events: started.events,
             receiver: started.voice_receiver,
@@ -333,6 +336,16 @@ pub fn voice_both_ways(server: &Server, route: Route, names: [&str; 2]) {
         user
     });
     warm_up(&mut users, route);
+
+    // What somebody remembers about another person belongs to the certificate and not to the name.
+    for user in &mut users {
+        user.catch_up();
+    }
+    for (listener, other) in [(0, 1), (1, 0)] {
+        let mut known = users[listener].users.values();
+        let known = known.find(|user| user.name == users[other].name).unwrap();
+        assert_eq!(known.hash, Some(users[other].hash));
+    }
 
     let start = Instant::now();
     let mut sent = [vec![], vec![]];

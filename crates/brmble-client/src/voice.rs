@@ -5,8 +5,9 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::mem;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::Thread;
 use std::time::Instant;
 
@@ -255,6 +256,63 @@ pub enum Incoming {
 /// [`Snapshot::voice_overflow`](crate::Snapshot::voice_overflow).
 pub struct VoiceReceiver {
     queue: Consumer<Incoming>,
+    /// What was taken last is not voice, and the caller is not done with it yet.
+    busy: bool,
+    levels: Arc<LevelsInForce>,
+}
+
+/// The levels as the playout thread has them. That thread only counts, so it never waits for a lock.
+#[derive(Default)]
+pub(crate) struct LevelsInForce {
+    /// What the playout thread did, without voice.
+    done: AtomicU64,
+    told: Mutex<Told>,
+}
+
+#[derive(Default)]
+struct Told {
+    count: u64,
+    /// In the queue or just taken from it, with its number. Not more than the queue holds.
+    given: VecDeque<(u64, Incoming)>,
+    /// Everybody who does not have the usual level.
+    levels: BTreeMap<u32, Level>,
+}
+
+impl LevelsInForce {
+    pub fn get(&self, session: u32) -> Level {
+        let level = self.told().levels.get(&session).copied();
+        level.unwrap_or_default()
+    }
+
+    /// The next one went into the queue.
+    fn give(&self, incoming: Incoming) {
+        let mut told = self.told();
+        told.count += 1;
+        let number = told.count;
+        told.given.push_back((number, incoming));
+    }
+
+    fn told(&self) -> MutexGuard<'_, Told> {
+        let mut guard = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        let told = &mut *guard;
+        let done = self.done.load(Ordering::Acquire);
+        while let Some(&(number, incoming)) = told.given.front()
+            && number <= done
+        {
+            told.given.pop_front();
+            match incoming {
+                Incoming::Level { session, level, .. } if level != Level::default() => {
+                    told.levels.insert(session, level);
+                }
+                Incoming::Level { session, .. } | Incoming::Left(session) => {
+                    told.levels.remove(&session);
+                }
+                Incoming::Ended => told.levels.clear(),
+                Incoming::Voice(_) => {}
+            }
+        }
+        guard
+    }
 }
 
 impl VoiceReceiver {
@@ -270,8 +328,19 @@ impl VoiceReceiver {
 
     /// The same, and also who left and how loud somebody has to be. When the queue is full these come
     /// later, before any new voice, but they are never missing.
+    ///
+    /// The one before counts as done now, so go on until there is none.
     pub fn recv_all(&mut self) -> Option<Incoming> {
-        self.queue.pop().ok()
+        if mem::take(&mut self.busy) {
+            self.levels.done.fetch_add(1, Ordering::Release);
+        }
+        let incoming = self.queue.pop().ok()?;
+        self.busy = !matches!(incoming, Incoming::Voice(_));
+        Some(incoming)
+    }
+
+    pub(crate) fn levels(&self) -> &Arc<LevelsInForce> {
+        &self.levels
     }
 }
 
@@ -281,12 +350,19 @@ pub(crate) fn outgoing_queue() -> (Producer<OutgoingPacket>, Consumer<OutgoingPa
 
 pub(crate) fn incoming_queue() -> (IncomingSender, VoiceReceiver) {
     let (producer, queue) = RingBuffer::new(INCOMING);
+    let in_force = Arc::new(LevelsInForce::default());
     let sender = IncomingSender {
         queue: producer,
         owed: VecDeque::new(),
         levels: BTreeMap::new(),
+        in_force: in_force.clone(),
     };
-    (sender, VoiceReceiver { queue })
+    let receiver = VoiceReceiver {
+        queue,
+        busy: false,
+        levels: in_force,
+    };
+    (sender, receiver)
 }
 
 /// The side of the network thread.
@@ -296,10 +372,12 @@ pub(crate) struct IncomingSender {
     owed: VecDeque<Incoming>,
     /// The connection and the level of everybody who is there and does not have the usual one.
     levels: BTreeMap<u32, (u32, Level)>,
+    in_force: Arc<LevelsInForce>,
 }
 
 impl IncomingSender {
-    /// Hands over what happened. Only voice is refused, if the queue is full.
+    /// Hands over what happened. `false` for voice if the queue is full, and for a level if more people
+    /// have one than the engine remembers. Nothing else is refused.
     pub fn give(&mut self, incoming: Incoming) -> bool {
         if let Incoming::Voice(_) = incoming {
             return self.settle() && self.queue.push(incoming).is_ok();
@@ -310,6 +388,10 @@ impl IncomingSender {
                 session,
                 level,
             } if level != Level::default() => {
+                let known = self.levels.contains_key(&session);
+                if !known && self.levels.len() >= Level::MAX_CHOSEN {
+                    return false;
+                }
                 self.levels.insert(session, (connection, level));
             }
             Incoming::Level { session, .. } | Incoming::Left(session) => {
@@ -346,6 +428,7 @@ impl IncomingSender {
             if self.queue.push(*first).is_err() {
                 return false;
             }
+            self.in_force.give(*first);
             self.owed.pop_front();
         }
         true
@@ -504,6 +587,53 @@ mod tests {
         // The next connection begins without any.
         sender.give(Incoming::Ended);
         assert!(sender.levels.is_empty());
+    }
+
+    /// What the program shows is what the playout thread does, not what was asked.
+    #[test]
+    fn a_level_is_in_force_when_the_playout_thread_did_it() {
+        let level = |session, volume| Incoming::Level {
+            connection: 5,
+            session,
+            level: Level {
+                volume,
+                ..Level::default()
+            },
+        };
+        let (mut sender, mut receiver) = incoming_queue();
+        let in_force = receiver.levels().clone();
+        let volume = |session| in_force.get(session).volume;
+        assert!(sender.give(level(1, 0.5)) && sender.give(level(2, 0.25)));
+        assert_eq!((volume(1), volume(2)), (1.0, 1.0));
+        receiver.recv_all();
+        assert_eq!(volume(1), 1.0, "taken, but not done");
+        receiver.recv_all();
+        assert_eq!((volume(1), volume(2)), (0.5, 1.0));
+        assert!(receiver.recv_all().is_none());
+        assert_eq!(volume(2), 0.25);
+
+        // Somebody leaves, and the next one with the same id has the usual level.
+        sender.give(Incoming::Left(1));
+        sender.give(level(2, 1.0));
+        assert!(left(&mut receiver) == [1]);
+        assert_eq!((volume(1), volume(2)), (1.0, 1.0));
+        sender.give(level(3, 0.5));
+        sender.give(Incoming::Ended);
+        assert!(left(&mut receiver) == [0]);
+        assert_eq!(volume(3), 1.0);
+
+        // More than the engine remembers is refused, and not promised.
+        let most = Level::MAX_CHOSEN as u32;
+        for session in 0..most {
+            assert!(sender.give(level(session, 0.5)));
+            assert!(receiver.recv_all().is_some() && receiver.recv_all().is_none());
+        }
+        assert!(!sender.give(level(most, 0.5)));
+        assert!(sender.give(level(0, 0.25)), "this one has a place");
+        assert!(sender.give(level(1, 1.0)) && sender.give(level(most, 0.5)));
+        while receiver.recv_all().is_some() {}
+        assert_eq!((volume(0), volume(1), volume(most)), (0.25, 1.0, 0.5));
+        assert!(in_force.told().given.is_empty());
     }
 
     #[test]

@@ -1138,6 +1138,7 @@ impl Told {
             mute: false,
             deaf: false,
             suppress: false,
+            hash: None,
         };
         self.tell(Event::User { session, user });
     }

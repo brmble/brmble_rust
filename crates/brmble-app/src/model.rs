@@ -460,6 +460,7 @@ mod tests {
             mute: false,
             deaf: false,
             suppress: false,
+            hash: None,
         }
     }
 

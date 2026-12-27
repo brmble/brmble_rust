@@ -275,6 +275,7 @@ fn connected(name: &str) -> Model {
             mute: false,
             deaf: false,
             suppress: false,
+            hash: None,
         };
         model.users.insert(session, user);
     };

@@ -26,6 +26,8 @@ impl Default for Level {
 impl Level {
     /// 30 dB, the most that official Mumble can add to one user.
     pub const MAX: f32 = 31.7;
+    /// So many talkers can have another level than the usual one.
+    pub const MAX_CHOSEN: usize = PLACES;
 
     pub(crate) fn factor(self) -> f32 {
         if self.muted {
@@ -35,7 +37,8 @@ impl Level {
         }
     }
 
-    pub(crate) fn limit(volume: f32) -> f32 {
+    /// The volume that is used for this number.
+    pub fn limit(volume: f32) -> f32 {
         if volume.is_nan() {
             0.0
         } else {
