@@ -309,6 +309,8 @@ pub struct Capture {
 struct Utterance {
     /// Number of the packet that is being filled.
     sequence: u64,
+    /// The key began it, and no other rule came since then. It has only sound from under the key.
+    by_key: bool,
     /// Its length in frames, how much of it is there, and when that began.
     frames: usize,
     filled: usize,
@@ -384,10 +386,7 @@ impl Capture {
         let certain = self
             .stamps
             .certain(time, length, gap, in_nanos(input.arrived));
-        let start = Moment {
-            at: certain,
-            place: time.max(certain),
-        };
+        let start = Moment::new(certain, time.max(certain));
         if input.first {
             let away = samples(Time::from_nanos(time).saturating_sub(self.recorded));
             self.interrupt(away.unsigned_abs(), send);
@@ -516,13 +515,16 @@ impl Capture {
         self.recorded = Time::from_nanos(end);
         self.permission.hear(end, self.quiet < ENDED);
 
-        if self.utterance.is_none() {
+        let by_key = self.permission.rule(self.line.newest()) == Some(Transmit::PushToTalk);
+        if let Some(now) = &mut self.utterance {
+            now.by_key &= by_key;
+        } else {
             let Some(count) = self.begins(began) else {
                 self.line.keep(HISTORY);
                 self.silence();
                 return;
             };
-            self.begin(number, count);
+            self.begin(number, count, by_key);
         }
         self.pass();
         self.go_on(send);
@@ -533,15 +535,17 @@ impl Capture {
     fn pass(&mut self) {
         let mut sound = [0.0; FRAME_SAMPLES];
         let mut answer = self.permission.start();
+        let by_key = self.utterance.as_ref().is_some_and(|now| now.by_key);
         for part in self.line.passing().chunks(FRAME_SAMPLES) {
             for (sound, recorded) in sound.iter_mut().zip(part) {
                 if !answer.covers(recorded) {
                     answer = self.permission.ask(recorded);
                 }
-                let there = answer.allowed && recorded.kind != Kind::Lost;
+                let allowed = answer.allowed && (answer.by_key || !by_key);
+                let there = allowed && recorded.kind != Kind::Lost;
                 let sample = there.then_some(recorded.sample);
                 *sound = self.seam.next(sample, recorded.kind == Kind::Sound);
-                self.outside = if answer.allowed { 0 } else { self.outside + 1 };
+                self.outside = if allowed { 0 } else { self.outside + 1 };
             }
             self.tape.push(&sound[..part.len()]);
             self.passed += part.len() as u64;
@@ -633,24 +637,29 @@ impl Capture {
         };
         let passing = self.line.passing();
         let mut answer = self.permission.start();
-        let first = passing[passing.len().saturating_sub(back)..]
+        let mut first = None;
+        for (n, recorded) in passing[passing.len().saturating_sub(back)..]
             .iter()
             .rev()
             .enumerate()
-            .filter(|(_, recorded)| {
-                if !answer.covers(recorded) {
-                    answer = self.permission.ask(recorded);
-                }
-                // With the key, only what belongs to it. What was allowed before that by another
-                // rule was not worth sending then.
-                answer.allowed && (rule != Transmit::PushToTalk || answer.held)
-            })
-            .last();
-        first.map(|(n, _)| n + 1)
+        {
+            if !answer.covers(recorded) {
+                answer = self.permission.ask(recorded);
+            }
+            // What was allowed by another rule was not worth sending then, whether the key was down or
+            // not. The key brings nothing of that, and nothing from before it.
+            if rule == Transmit::PushToTalk && answer.allowed && !answer.by_key {
+                break;
+            }
+            if answer.allowed {
+                first = Some(n + 1);
+            }
+        }
+        first
     }
 
     /// An utterance begins, `count` samples back. The frame that came last has this `number`.
-    fn begin(&mut self, number: u64, count: usize) {
+    fn begin(&mut self, number: u64, count: usize, by_key: bool) {
         self.counters.utterances += 1;
         let frames = self.config.format.frames();
         // Mumble resets here too. The settings are always valid, see `Format`.
@@ -672,6 +681,7 @@ impl Capture {
         let sequence = number.saturating_add(1).saturating_sub(there);
         self.utterance = Some(Utterance {
             sequence: sequence.max(self.unused),
+            by_key,
             frames,
             filled: 0,
             recorded: Time::ZERO,
@@ -868,11 +878,7 @@ impl Capture {
                 done += frames * FRAME_SAMPLES;
                 continue;
             }
-            let start = Moment {
-                at: until.at.saturating_sub(nanos(left)),
-                place: until.place.saturating_sub(nanos(left)),
-            };
-            let (count, whole) = self.line.lose(left, start);
+            let (count, whole) = self.line.lose(left, until.before(left));
             done += count;
             if whole {
                 self.frame(false, send);
