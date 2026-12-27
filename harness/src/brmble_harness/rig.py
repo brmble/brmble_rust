@@ -137,7 +137,9 @@ def wait_for_quiet(patience_s=1800):
             raise RigError(f"host CPU stayed above {limit:.0%} for {patience_s / 60:.0f} minutes")
 
 
-LOAD_PER_RUN = 0.04  # of a PC with 16 threads: one recording gave 35%, six gave 54%, beside the same other work
+# Of a PC with 16 threads: one recording gave 28%, three gave 41% and four 47%. It was 0.04 before the blocks of the
+# virtual devices were kept small.
+LOAD_PER_RUN = 0.07
 
 
 def batch_size(most, load):
@@ -330,6 +332,7 @@ def record(
         "exit_code": r.returncode,
         "host_cpu": load.summary(),
         "stall": json.loads((out / "stall.json").read_text()) if (out / "stall.json").exists() else None,
+        "block_ms": _read_blocks(out),
         "client_error": error.read_text().splitlines() if error.exists() else [],
         "material": mat.meta(),
     }
@@ -341,6 +344,22 @@ def record(
     (out / "run.json").write_text(json.dumps(run, indent=1))
     (out / "in.wav").unlink()  # the left channel of the recording is the reference
     return run
+
+
+BLOCK_MS = 0.5  # the shortest that PulseAudio makes, and the one that pulse.sh keeps for every client
+
+
+def _read_blocks(out):
+    """{virtual device: the longest block that it made around the playback, in ms}."""
+    blocks = {}
+    for f in (out / "sinks-before.txt", out / "sinks-after.txt"):
+        if not f.exists():
+            return {}
+        found = re.findall(r"^\s+Name: (\S+)$.*?configured (\d+) usec", f.read_text(errors="replace"), re.M | re.S)
+        for name in ("bus", "trash"):
+            ms = int(dict(found).get(name, 0)) / 1000
+            blocks[name] = max(ms, blocks.get(name, 0))
+    return blocks
 
 
 def _read_versions(out):
@@ -389,6 +408,11 @@ def invalid_reasons(run, out):
         why.append("recording is shorter than its input")
     else:
         why += input_problems(sf.read(out / "rec.wav", always_2d=True)[0][:, 0], run["material"])
+    # A longer block hides more of the delay. That is the rig, whoever the client is.
+    if not run["block_ms"]:
+        why.append("the blocks of the virtual devices are not known")
+    why += [f"virtual device {name} made blocks of {ms} ms, not {BLOCK_MS}"
+            for name, ms in run["block_ms"].items() if ms != BLOCK_MS]  # fmt: skip
     if run["floor_ms"] is None:
         for side in ("client_reports", "server_reports"):
             if run["versions"].get(side) != VERSION:
@@ -503,13 +527,14 @@ def record_plan(root, runs, seconds=60, parallel=1, brmble=None, **kw):
         if not tries or tries[-1]["invalid"]:
             todo.append((folder, variant, split, source, repeat, len(tries)))
 
-    def one(job, wait_s):
+    def one(job, wait_s, together):
         folder, variant, split, source, repeat, tried = job
         time.sleep(wait_s)  # not everything starts in the same second
         mat = make_material(split, source, seconds)
         out = folder / f"try{tried + 1}"
         run = record(out, mat, variant, source, **of(variant), **programs(variant))
-        run |= {"split": split, "repeat": repeat, "parallel": parallel}
+        # `parallel` is what was asked for, and `together` how many really started together.
+        run |= {"split": split, "repeat": repeat, "parallel": parallel, "together": together}
         (out / "run.json").write_text(json.dumps(run, indent=1))
         return run
 
@@ -521,7 +546,7 @@ def record_plan(root, runs, seconds=60, parallel=1, brmble=None, **kw):
             if tried >= MAX_TRIES:
                 raise SpoiltSession(f"{folder.name} was invalid {tried} times: the machine is too busy")
         with ThreadPoolExecutor(size) as pool:
-            done = list(pool.map(one, batch, [0.7 * i for i in range(len(batch))]))
+            done = list(pool.map(one, batch, [0.7 * i for i in range(len(batch))], [len(batch)] * len(batch)))
         again = []
         for job, run in zip(batch, done, strict=True):
             left -= not run["invalid"]

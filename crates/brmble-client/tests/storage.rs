@@ -9,6 +9,7 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
+use brmble_client::old_client::{OldProfile, OldServer, OldSettings};
 use brmble_client::storage::*;
 use brmble_client::*;
 use brmble_testkit::fake_server::{FakeServer, ServerCertificate};
@@ -399,6 +400,92 @@ fn memory_keeps_everything_until_the_end() {
     assert_eq!(secrets.password(&address()), Ok(None));
 }
 
+fn old_settings(identity: &Identity) -> OldSettings {
+    let server = OldServer {
+        id: "s1".into(),
+        label: "Home \u{2615}".into(),
+        address: Some(address()),
+        api_url: Some("https://brmble.example".into()),
+        password: Some(Secret::new(PASSWORD)),
+        registered_name: Some("Anna".into()),
+        profile: Some("p2".into()),
+    };
+    let elsewhere = ServerAddress {
+        host: "elsewhere.example".into(),
+        port: 1,
+    };
+    let nothing = OldServer {
+        id: "s2".into(),
+        label: String::new(),
+        address: None,
+        api_url: None,
+        password: None,
+        registered_name: None,
+        profile: None,
+    };
+    let profile = |id: &str, name: &str, identity: Option<&Identity>| OldProfile {
+        id: id.into(),
+        name: name.into(),
+        identity: identity.cloned(),
+    };
+    OldSettings {
+        servers: vec![server, nothing],
+        profiles: vec![
+            profile("p1", "Anna", Some(identity)),
+            profile("p2", "Ben", None),
+        ],
+        active_profile: Some("p1".into()),
+        last_server: Some("s1".into()),
+        channel_passwords: vec![
+            (address(), vec![channel(CHANNEL_PASSWORD), channel("other")]),
+            (elsewhere, vec![channel(CHANNEL_PASSWORD)]),
+        ],
+        problems: Vec::new(),
+    }
+}
+
+/// Everything in it, with what a secret hides.
+fn told(old: &OldSettings) -> String {
+    let passwords = old.servers.iter().map(|server| server.password.as_ref());
+    let passwords: Vec<_> = passwords.map(|secret| secret.map(Secret::expose)).collect();
+    let channels = old.channel_passwords.iter();
+    let channels: Vec<_> = channels
+        .flat_map(|(_, channels)| channels.iter().map(|channel| channel.password.expose()))
+        .collect();
+    let identities = old.profiles.iter().map(|profile| profile.identity.as_ref());
+    let identities: Vec<_> = identities.map(|known| known.map(Identity::hash)).collect();
+    format!("{old:?} {passwords:?} {channels:?} {identities:?}")
+}
+
+#[test]
+fn the_old_account_is_one_entry_that_stays() {
+    let folder = TemporaryFolder::new("storage");
+    let open = || Secrets::new(EncryptedFolder::new(folder.path(), TestProtector).unwrap());
+    let secrets = open();
+    assert!(secrets.old_settings().unwrap().is_none());
+    let old = old_settings(&Identity::create().unwrap());
+    let kept = secrets.save_first_old_settings(&old).unwrap();
+    assert_eq!(told(&kept), told(&old));
+    assert_eq!(files(folder.path()).len(), 1);
+    let kept = open().old_settings().unwrap().unwrap();
+    assert_eq!(told(&kept), told(&old));
+    let kept = secrets.save_first_old_settings(&OldSettings::default());
+    assert_eq!(told(&kept.unwrap()), told(&old));
+
+    assert_eq!(secrets.chosen_profiles(), Ok(vec![]));
+    let chosen = [("Anna", "p1"), ("Ben", "p2")].map(|(name, profile)| ChosenProfile {
+        server: address(),
+        name: name.into(),
+        profile: profile.into(),
+    });
+    secrets.save_chosen_profiles(&chosen).unwrap();
+    assert_eq!(open().chosen_profiles(), Ok(chosen.to_vec()));
+
+    // Who we are does not go with a server.
+    secrets.forget_server(&address()).unwrap();
+    assert_eq!(files(folder.path()).len(), 2);
+}
+
 /// The existing client writes plain text here.
 #[test]
 fn without_encryption_nothing_is_written() {
@@ -421,6 +508,8 @@ fn without_encryption_nothing_is_written() {
     assert_eq!(broken.replace_identity("anna", &identity), refused);
     let first = broken.save_first_identity("anna", &identity);
     assert_eq!(first.map(|_| ()), refused);
+    let old = broken.save_first_old_settings(&old_settings(&identity));
+    assert_eq!(old.map(|_| ()), refused);
     assert_eq!(files(folder.path()).len(), 0);
 
     // What was there stays.

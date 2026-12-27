@@ -167,13 +167,31 @@ def _from_to(x, digits=1):
     return "-" if not x else f"{x['mean']:.{digits}f} ({x['min']:.{digits}f} to {x['max']:.{digits}f})"
 
 
+SPREAD = ("min", "median", "max")
+
+
+def _spread(x):
+    return "-" if not x else ", ".join(f"{x[k]:.1f}" for k in SPREAD)
+
+
 def _whole(x, hidden, keys=("mean", "min", "max")):
     """A delay with the block that the virtual device hides, see compare.blocks(). None if that is not known."""
     return {**x, **{k: x[k] + hidden for k in keys}} if x and hidden is not None else None
 
 
+def _starts(x):
+    if not x:
+        return "too few runs"
+    return f"{'**no**' if x['chance'] < 0.05 else 'not ruled out'}, p {x['chance']:.3f}, sd {x['sd']:.1f}"
+
+
 def _better(x, digits=2):
     return "-" if not x else f"{x['mean']:+.{digits}f} ({x['low']:+.{digits}f} to {x['high']:+.{digits}f}, n {x['n']})"
+
+
+def _louder(x):
+    """The gain over the recordings in which something was heard."""
+    return f"{x['mean']:.1f} dB (n {x['n']})" if x else "unknown (n 0)"
 
 
 def _in_mind(r):
@@ -201,11 +219,18 @@ def _in_mind(r):
                 f"Mumble that may not make speech louder ({x['variant']}, {x['runs']} runs, only to explain and never "
                 f"an opponent), against Mumble as it is in the same session: ViSQOL "
                 f"{_better(x['difference'].get('visqol'))}, PLCMOS {_better(x['difference'].get('plcmos'))}. "
-                f"Its gain is {after['mean']:.1f} dB instead of {before['mean']:.1f} dB. From there to Opus alone, on "
+                f"Its gain is {_louder(after)} instead of {_louder(before)}. From there to Opus alone, on "
                 f"the same speech, is another {_better(x['left'].get('visqol'))} in ViSQOL and "
                 f"{_better(x['left'].get('plcmos'))} in PLCMOS. Its volume control still makes "
                 "speech softer and back, so a part of that can be left here."
             )
+            parts += [
+                f"**Left out of that, because one of the two is missing:** {t['text']}: no {', '.join(t['missing'])}."
+                for t in x["incomplete"]
+            ]
+            parts += [f"**There a client failed** in {f['run']}: {'; '.join(f['why'])}." for f in x["client_failed"]]
+            if silent := x["without_output"]:
+                parts.append(f"**There was no output at all** in {', '.join(silent)}.")
         else:
             parts.append(
                 "How much of the first step is its volume control was not measured (`harness compare --explain`)."
@@ -215,7 +240,9 @@ def _in_mind(r):
     hidden = {v.partition("+")[2]: x["hidden_ms"] for v, x in r["variants"].items()}
     if None in hidden.values():
         parts.append(
-            "2. **The delays are too short by an unknown part**: how long the blocks of the device were is lost."
+            "2. **The delays are too short by an unknown part, and that part can differ per listener.** How long the "
+            "blocks of the device were is not known, because there are too few recordings or their snapshots are lost. "
+            "So only the delay in the recording is shown."
         )
     else:
         told = " and ".join(f"{ms:.1f} ms with {name} as the listener" for name, ms in hidden.items())
@@ -315,16 +342,28 @@ def compare_md(r):
         return None if None in (first, x["hidden_ms"]) else x["hidden_ms"] - first
 
     rows = [
-        (v, d["medians"]["n"], _from_to(_whole(d["medians"], x["hidden_ms"])),
+        (v, series, d["medians"]["n"], _spread(_whole(d["medians"], x["hidden_ms"], SPREAD)),
          _better(_whole(d["difference"], more(x), ("mean", "low", "high")), 1),
-         "?" if x["hidden_ms"] is None else f"{x['hidden_ms']:.1f}", _from_to(d["medians"]),
-         _better(d["difference"], 1), f"{d['p95_worst_run']:.1f}", ", ".join(f"{m:.1f}" for m in d["each"]))
-        for v, x in r["variants"].items() if (d := x["delay_alone"])
+         "?" if x["hidden_ms"] is None else f"{x['hidden_ms']:.1f}", _spread(d["medians"]),
+         _better(d["difference"], 1), f"{d['p95_worst_run']:.1f}", _starts(d["starts"]))
+        for series, key in (("beside others", "delay_beside"), ("alone", "delay_alone"))
+        for v, x in r["variants"].items() if (d := x[key])
     ]  # fmt: skip
-    parts.append("## Delay, one recording at a time")
-    head = "Combination|Runs|Delay ms|Difference|Hidden block ms|In the recording|Difference there|Worst p95 there"
-    head = [*head.split("|"), "Each run there"]
-    parts.append(_table(head, rows) if rows else "Not recorded: all runs had others beside them.")
+    head = (
+        "Combination|Recorded|Runs|Lowest, median, highest ms|Difference of the means|Hidden block ms|In the recording"
+    )
+    head = [*head.split("|"), "Difference there", "Worst p95 there", "Starts spread over 10 ms"]
+    parts += [
+        "## Delay",
+        _table(head, rows),
+        "Every run is a separate start of both clients, and a call keeps the delay that it starts with. So a user can "
+        "get any of them, also the highest. If recordings beside others are not slower than those that were made "
+        "alone, the larger series says the most.",
+        "The delay with official Mumble depends on how the steps of 10 ms of both clients happen to lie, so its starts "
+        'have to be spread evenly over 10 ms, with an sd of 2.9. The last column tests that. "**no**" means that '
+        "chance gives such a series less than once in 20 times. Then either this rig starts the clients in step, and "
+        "the median is one case out of many, or that combination has no such phases. The table cannot tell which.",
+    ]
     parts.append("In a container, through PulseAudio with 10 ms at a time for both. Windows decides about delay.")
     rows = [(v, _from_to(x["gain_db"]), _from_to(x["level_change_db"])) for v, x in r["variants"].items()]
     parts += [
@@ -343,7 +382,7 @@ def compare_md(r):
         parts.append(_table(head, rows) if rows else "Nothing.")
     parts += _beside_opus(r["runs"])
     rows = [
-        (v, " or ".join(map(str, m["at_once"])), m["recorded"], m["refused"],
+        (v, " or ".join(m["at_once"]), m["recorded"], m["refused"],
          _from_to({k: 100 * m["cpu"][k] for k in ("mean", "min", "max")}, 0),
          f"{100 * m['cpu_1s']:.0f}", _from_to(m["stall_ms"]))
         for series in ("load_beside", "load_alone") for v, x in r["variants"].items() if (m := x[series])

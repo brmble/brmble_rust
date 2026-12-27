@@ -20,6 +20,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 pub use zeroize::Zeroizing;
 
+use crate::old_client::OldSettings;
 use crate::{Identity, ServerAddress};
 
 #[cfg(windows)]
@@ -60,6 +61,15 @@ pub struct ChannelPassword {
     pub channel: u32,
     pub name: String,
     pub password: Secret,
+}
+
+/// The profile of the old client that the user chose for a name on a server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChosenProfile {
+    pub server: ServerAddress,
+    pub name: String,
+    /// Its [`id`](crate::old_client::OldProfile::id).
+    pub profile: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,12 +286,82 @@ impl Secrets {
         self.0.save(&name, &content)
     }
 
-    /// Forgets the password, the channel passwords and the certificate of a server.
+    /// Keeps what the old client had: certificates, passwords, and which of them belongs to which
+    /// server. Returns the one to use. If there is one already, that one stays and comes back.
+    ///
+    /// It is one entry. So if this fails or the program ends, all of it is there or nothing, and
+    /// nobody has to clean up. [`OldSettings::problems`] are not kept.
+    pub fn save_first_old_settings(
+        &self,
+        settings: &OldSettings,
+    ) -> Result<OldSettings, StorageError> {
+        let content = settings.to_bytes();
+        while !self.0.save_new(OLD_SETTINGS, &content)? {
+            if let Some(existing) = self.old_settings()? {
+                return Ok(existing);
+            }
+        }
+        Ok(settings.clone())
+    }
+
+    pub fn old_settings(&self) -> Result<Option<OldSettings>, StorageError> {
+        let Some(content) = self.0.load(OLD_SETTINGS)? else {
+            return Ok(None);
+        };
+        let settings = OldSettings::from_bytes(&content);
+        let damaged = || StorageError::Unreadable("not the settings of the old client".into());
+        settings.map(Some).ok_or_else(damaged)
+    }
+
+    /// Who the user is on servers that the old client did not know.
+    pub fn chosen_profiles(&self) -> Result<Vec<ChosenProfile>, StorageError> {
+        let Some(content) = self.0.load(CHOSEN_PROFILES)? else {
+            return Ok(Vec::new());
+        };
+        let stored: Vec<StoredChoice<'_>> = serde_json::from_slice(&content)
+            .map_err(|_| StorageError::Unreadable("not a list of profiles".into()))?;
+        let chosen = stored.into_iter().map(|stored| ChosenProfile {
+            server: ServerAddress {
+                host: stored.host.into_owned(),
+                port: stored.port,
+            },
+            name: stored.name.into_owned(),
+            profile: stored.profile.into_owned(),
+        });
+        Ok(chosen.collect())
+    }
+
+    /// Replaces the whole list.
+    pub fn save_chosen_profiles(&self, chosen: &[ChosenProfile]) -> Result<(), StorageError> {
+        let stored = chosen.iter().map(|chosen| StoredChoice {
+            host: chosen.server.host.as_str().into(),
+            port: chosen.server.port,
+            name: chosen.name.as_str().into(),
+            profile: chosen.profile.as_str().into(),
+        });
+        let stored: Vec<_> = stored.collect();
+        let content = serde_json::to_vec(&stored).expect("only text and numbers");
+        self.0.save(CHOSEN_PROFILES, &content)
+    }
+
+    /// Forgets the password, the channel passwords and the certificate of a server. Who we are there
+    /// stays, and so does what came from the old client.
     pub fn forget_server(&self, server: &ServerAddress) -> Result<(), StorageError> {
         self.save_password(server, None)?;
         self.save_channel_passwords(server, &[])?;
         self.0.remove(&server_name("certificate", server))
     }
+}
+
+const OLD_SETTINGS: &str = "old-settings";
+const CHOSEN_PROFILES: &str = "chosen-profiles";
+
+#[derive(Serialize, Deserialize)]
+struct StoredChoice<'a> {
+    host: std::borrow::Cow<'a, str>,
+    port: u16,
+    name: std::borrow::Cow<'a, str>,
+    profile: std::borrow::Cow<'a, str>,
 }
 
 #[derive(Serialize, Deserialize)]

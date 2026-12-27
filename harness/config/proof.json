@@ -16,7 +16,7 @@
   ],
   "gates": 170
  },
- "side_by_side": 6,
+ "side_by_side": 3,
  "workers": 8,
  "speech": "split \"proof\" of corpus/vctk-subset.json: 64 speakers, pieces 0 to 7 of each. The sentences of a piece are drawn with random.Random(\"proof/<speaker>\")",
  "speech_sha256": "630c54dce2278cabbec11bafd4ca876cc8caad241a611393d21a0f26746999db",

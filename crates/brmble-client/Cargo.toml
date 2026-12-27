@@ -27,7 +27,7 @@ tokio = { version = "1.52", features = ["io-util", "macros", "net", "rt-multi-th
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 zeroize = "1.9"
 
-# Only for src/windows.rs.
+# Only for src/windows.rs and src/windows/.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
@@ -38,6 +38,8 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_ErrorReporting",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]
