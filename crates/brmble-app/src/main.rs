@@ -79,6 +79,7 @@ fn run() -> Result<(), String> {
     };
     // Nobody listens to it, and no thread for it exists, before the user has chosen a key.
     #[cfg(not(feature = "driver"))]
+    #[expect(clippy::disallowed_methods, reason = "see clippy.toml")]
     let keyboard = brmble_client::talk_key::keyboard();
     let (front, changes, worker) = worker::start(worker::Options {
         place,

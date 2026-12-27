@@ -289,7 +289,14 @@ fn a_key_that_was_taken_does_nothing_on_the_page(cx: &mut TestAppContext) {
     assert!(bench.worker.asked(bench.handled).take());
     bench.wait(PATIENCE + Duration::from_millis(200));
     assert!(bench.is_swallowed("enter", false));
+    // The window has ended the choice by now, but the key is still down and repeats itself.
+    for _ in 0..3 {
+        bench.wait(Duration::from_millis(500));
+        assert!(bench.is_swallowed("enter", true));
+    }
     assert!(!bench.is_swallowed("a", false), "that is another key");
+    bench.up("enter");
+    assert!(!bench.is_swallowed("enter", false));
 
     // Whoever leaves the window now does not hear that nothing changed.
     bench.publish();
@@ -309,6 +316,7 @@ fn a_worker_that_stands_still_does_not_silence_the_keys(cx: &mut TestAppContext)
     bench.start_to_choose();
     bench.down("tab");
     assert_eq!(bench.focus(), "settings-key");
+    bench.up("tab");
     bench.wait(PATIENCE + Duration::from_millis(200));
     bench.down("tab");
     assert_ne!(bench.focus(), "settings-key");
@@ -320,7 +328,13 @@ fn a_worker_that_stands_still_does_not_silence_the_keys(cx: &mut TestAppContext)
     bench.choice(Choice::Taken);
     assert!(bench.is_swallowed("a", true));
     bench.wait(PATIENCE + Duration::from_millis(200));
-    assert!(!bench.is_swallowed("a", true));
+    assert!(
+        bench.is_swallowed("a", true),
+        "it still belongs to the choice"
+    );
+    assert!(!bench.is_swallowed("b", false));
+    bench.up("a");
+    assert!(!bench.is_swallowed("a", false));
 }
 
 /// Windows closes a window with Alt+F4 only if the window did not want that key.

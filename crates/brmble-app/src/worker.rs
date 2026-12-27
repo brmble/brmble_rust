@@ -660,7 +660,9 @@ impl State {
             self.keys.choice = Choice::Waiting;
             // Both listen with the same keyboard, so the call has to stop first.
             self.set_key();
-            match Choosing::start(keyboard) {
+            // The reader hears the end from the window itself: this thread can stand still then.
+            let still = asked.clone();
+            match Choosing::start(keyboard, move || still.is_wanted()) {
                 Ok(choosing) => self.keys.choosing = Some((choosing, asked, Instant::now())),
                 Err(error) => {
                     self.keys.choice = Choice::Unchanged(Unchosen::Failed(error.to_string()));

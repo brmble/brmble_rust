@@ -413,16 +413,22 @@ pub struct Choosing {
     thread: Option<JoinHandle<()>>,
 }
 
-#[derive(Default)]
 struct Choice {
+    /// Whether somebody still wants a key.
+    wanted: Box<dyn Fn() -> bool + Send + Sync>,
     stop: AtomicBool,
     bell: OnceLock<Bell>,
     chosen: Mutex<Option<Result<Key, NotChosen>>>,
 }
 
 impl Choosing {
-    pub fn start(keyboard: Arc<dyn Keyboard>) -> io::Result<Self> {
-        let choice = Arc::new(Choice::default());
+    /// The thread that listens asks `wanted` again and again, and with each key. So whoever says "no" there
+    /// stops it within a moment, also if the owner of this cannot drop it now.
+    pub fn start(
+        keyboard: Arc<dyn Keyboard>,
+        wanted: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        let choice = Arc::new(Choice::new(wanted));
         let ours = choice.clone();
         let thread = thread::Builder::new()
             .name("brmble-choose".into())
@@ -461,6 +467,15 @@ impl Drop for Choosing {
 }
 
 impl Choice {
+    fn new(wanted: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            wanted: Box::new(wanted),
+            stop: AtomicBool::default(),
+            bell: OnceLock::default(),
+            chosen: Mutex::default(),
+        }
+    }
+
     /// `None` if somebody stopped it.
     fn run(&self, keyboard: &dyn Keyboard, limit: Duration) -> Option<Result<Key, NotChosen>> {
         let start = Instant::now();
@@ -474,7 +489,7 @@ impl Choice {
         let mut event = KeyEvent::Nothing;
         loop {
             // Before the event: a key that came too late does not count.
-            if self.stop.load(Ordering::SeqCst) {
+            if self.stop.load(Ordering::SeqCst) || !(self.wanted)() {
                 return None;
             }
             let time = start.elapsed();
@@ -503,7 +518,7 @@ impl Choice {
                     Err(error) => return Some(Err(NotChosen::Failed(error))),
                 }
             }
-            // Nobody tells when the focus goes, so this looks again and again.
+            // Nobody tells when the focus goes or the wish, so this looks again and again.
             event = listener.next(Some(if listens { left.min(LOOK) } else { BUSY }));
         }
     }

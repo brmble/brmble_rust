@@ -271,6 +271,11 @@ impl Mouth {
                     self.by_key = true;
                     self.forget_a_break(at.min(latest));
                     self.capture.press(at.min(latest));
+                    // What ended every press until then can be faster too. Without this the key would be
+                    // down for nothing, and nobody would know.
+                    if !self.capture.is_down() {
+                        board.lease.refuse(at);
+                    }
                 }
             }
             Order::Transmit(transmit, at) => {

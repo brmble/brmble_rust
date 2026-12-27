@@ -1,0 +1,5 @@
+# Only the program itself listens to the real keyboard: see the one exception in src/main.rs. Tests and builds with the
+# feature `driver` get an imagined one.
+disallowed-methods = [
+    { path = "brmble_client::talk_key::keyboard", reason = "tests get `keyboard::Imagined`" },
+]
