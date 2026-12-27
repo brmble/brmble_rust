@@ -21,7 +21,9 @@ from cryptography.x509.oid import NameOID
 
 # The frozen reference settings. They hold only the differences from Mumble's defaults and are shared with
 # the Linux rig. Never edit them here: they are the owner's reference.
-REFERENCE_SETTINGS = Path(__file__).parents[3] / "spikes" / "audio-research" / "rig" / "settings"
+REFERENCE_SETTINGS = Path(__file__).parents[2] / "rig" / "settings"
+DEFAULT_BITRATE = 40000
+LOOK_AHEAD, LOW_DELAY_LOOK_AHEAD = 312, 120  # samples of libopus: 6.5 and 2.5 ms
 VARIANTS = ("default", "tuned", "tuned-72k", "tuned-ns-on")
 
 TALKER, LISTENER = "m1win-talker", "m1win-listener"
@@ -152,6 +154,12 @@ def _write_database(path: Path, host: str, port: int, certificate_sha1: str) -> 
     database.close()
 
 
+def look_ahead(variant: str) -> int:
+    """Samples that the encoder looks ahead. From 64 kb/s on it is the low-delay one (AudioInput.cpp:227)."""
+    quality = variant_settings(variant).get("audio", {}).get("audio_quality", DEFAULT_BITRATE)
+    return LOW_DELAY_LOOK_AHEAD if quality >= 64000 else LOOK_AHEAD
+
+
 def write_profile(
     folder: Path,
     role: str,
@@ -163,14 +171,24 @@ def write_profile(
     certificate_sha1: str,
     path_in_client=str,
     plugin: Path | None = None,
+    volume: float = 1.0,
 ) -> dict:
-    """Create a fresh profile folder: settings, certificate and database. Returns the settings."""
+    """Create a fresh profile folder: settings, certificate and database. Returns the settings.
+
+    Below a volume of 0.01 Mumble plays nothing at all (AudioOutput.cpp:432). With `plugin` every client gets
+    our plugin: it replaces the microphone of the talker, and is a hard limit on what a client plays.
+    """
     folder.mkdir(parents=True)
+    # When Mumble crashes, it writes a part of its memory to this file (os_win.cpp:85 and :291). That can hold
+    # sound of the microphone. A folder of that name makes it impossible.
+    (folder / "mumble.dmp").mkdir()
     database = folder / "mumble.sqlite"
     settings = merge(
         base_settings(input_id, output_id, role, path_in_client(database)), variant_settings(variant)
     )
-    if plugin and role == TALKER:
+    if volume != 1.0:
+        settings["audio"]["volume"] = volume
+    if plugin:
         # Mumble knows a plugin by the hash of its path (PluginManager.cpp:350).
         settings["plugins"] = {
             hashlib.sha1(plugin.as_posix().encode()).hexdigest(): {

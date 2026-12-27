@@ -19,10 +19,11 @@ cfg = {
         "echo_cancel_mode": "Disabled",
     },
     "audio_backend": {"pulseaudio_input": src, "pulseaudio_output": sink},
-    "updates": {"check_for_updates": False, "check_for_plugin_updates": False,
-                "auto_update_plugins": False},
+    # Mumble ignores names that it does not know: these groups are called "update" and "ui".
+    "update": {"check_for_updates": False, "check_for_plugin_updates": False,
+               "auto_update_plugins": False},
     "tts": {"enable_tts": False},
-    "privacy": {"send_usage_statistics": False},
+    "ui": {"send_usage_statistics": False},
 }
 for group, values in over.items():
     cfg.setdefault(group, {}).update(values)

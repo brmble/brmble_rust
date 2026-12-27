@@ -1,0 +1,24 @@
+[package]
+name = "m1win-brmble"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+brmble-client = { path = "../../../crates/brmble-client" }
+brmble-device = { path = "../../../crates/brmble-device" }
+m1win-plugin = { path = "../plugin" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+# The same as in the client. Without it the codec would be slow, and the comparison unfair.
+[profile.release.package.opusic-sys]
+debug = true
+
+# Not part of the client: only the Windows harness builds this.
+[workspace]

@@ -621,6 +621,32 @@ fn a_removed_talker_fades_out_and_can_come_back() {
     assert_eq!(rig.playout.playhead(1), None);
 }
 
+/// The next one with this id is somebody else, whom nobody muted.
+#[test]
+fn a_level_goes_with_whoever_leaves() {
+    let packets = packets(&speech(1.0), 1);
+    let muted = Level {
+        muted: true,
+        ..Level::default()
+    };
+    for speaks in [true, false] {
+        let mut rig = Rig::small();
+        rig.playout.set_level(1, muted).unwrap();
+        for (sequence, opus) in packets.iter().filter(|_| speaks) {
+            rig.insert(1, *sequence, false, opus);
+            rig.round();
+        }
+        rig.playout.remove(1);
+        rig.rounds(10);
+        assert!(rig.sound.iter().all(|sample| *sample == 0.0));
+        for (sequence, opus) in &packets {
+            rig.insert(1, *sequence, false, opus);
+            rig.round();
+        }
+        assert!(rig.sound.iter().any(|sample| sample.abs() > 0.05));
+    }
+}
+
 #[test]
 fn a_thousand_people_come_and_go_in_a_few_places() {
     let packets = packets(&speech(0.5), 1);

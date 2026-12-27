@@ -236,6 +236,8 @@ struct Inner {
     now: Time,
     /// The clock follows the real one, which showed this when it was that.
     real: Option<(Instant, Time)>,
+    /// See [`Fake::take_overslept`].
+    overslept: Duration,
     random: u64,
     service: bool,
     devices: Vec<Device>,
@@ -261,6 +263,7 @@ impl Fake {
         let inner = Inner {
             now: Duration::from_secs(1),
             real: None,
+            overslept: Duration::ZERO,
             random: seed,
             service: true,
             devices: Vec::new(),
@@ -523,14 +526,18 @@ impl Fake {
         let thread = thread::Builder::new()
             .name("fake-audio".into())
             .spawn(move || {
+                let mut overslept = Duration::ZERO;
                 while !stopped.load(Ordering::Relaxed) {
                     let mut inner = fake.inner();
+                    inner.overslept = inner.overslept.max(overslept);
                     inner.catch_up();
                     let next = inner.next().map(|(time, _)| time);
                     let pause = next.map_or(LOOK, |next| next.saturating_sub(inner.clock()));
                     drop(inner);
                     // Often, because a stream can be opened meanwhile.
+                    let end = Instant::now() + pause.min(LOOK);
                     thread::sleep(pause.min(LOOK));
+                    overslept = end.elapsed();
                 }
             })?;
         Ok(RealTime {
@@ -538,6 +545,14 @@ impl Fake {
             stop,
             thread: Some(thread),
         })
+    }
+}
+
+impl Fake {
+    /// How much too late the thread of [`Fake::follow_real_time`] woke up at most, since the last time
+    /// that somebody asked. That is only the fault of this computer: no work of any device is in it.
+    pub fn take_overslept(&self) -> Duration {
+        std::mem::take(&mut self.inner().overslept)
     }
 }
 
@@ -874,7 +889,7 @@ impl Stream {
                     let one = mono.frame_bytes();
                     for (sample, frame) in sound.iter().zip(self.bytes.chunks_exact_mut(size)) {
                         for channel in frame.chunks_exact_mut(one) {
-                            mono.spread(&[*sample], channel);
+                            mono.spread(&[*sample], channel, f32::INFINITY);
                         }
                     }
                     let time = start + Duration::from_secs_f64(stamped as f64 / rate);

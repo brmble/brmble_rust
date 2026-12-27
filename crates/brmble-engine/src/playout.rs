@@ -509,8 +509,8 @@ impl Playout {
         self.end();
     }
 
-    /// Volume and mute of one talker. Remembered while the talker has no place, until it is set
-    /// back to [`Level::default`].
+    /// Volume and mute of one talker. Remembered while the talker has no place, until
+    /// [`Playout::remove`] or [`Playout::clear`].
     pub fn set_level(&mut self, talker: u32, level: Level) -> Result<(), TooManyLevels> {
         self.levels.set(talker, level)
     }
@@ -525,12 +525,15 @@ impl Playout {
         self.deafened = deafened;
     }
 
-    /// Lets a talker go who has left: fades out and forgets the state.
+    /// Lets a talker go who has left: fades out and forgets the state, and the level too. Somebody else
+    /// can get the same id later.
     pub fn remove(&mut self, talker: u32) {
         if let Some(place) = self.place_of(talker) {
             self.streams[place].stop(Stop::Removed);
             self.streams[place].leaving = true;
         }
+        // Going back to the usual level needs no room.
+        let _ = self.levels.set(talker, Level::default());
     }
 
     /// Lets everybody go, because the session ended or was replaced. The ids of a new session have
