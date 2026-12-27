@@ -480,7 +480,6 @@ pub struct ReceivingReport {
 
 #[cfg(test)]
 mod tests {
-    use super::super::key::Lease;
     use super::*;
 
     /// Notes a time of so many microseconds.
