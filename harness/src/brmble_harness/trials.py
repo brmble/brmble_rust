@@ -9,7 +9,7 @@ import zlib
 import numpy as np
 import soundfile as sf
 
-from . import analysis, detect, faults, material, opus
+from . import analysis, detect, faults, material, opus, rig
 from .signals import SR
 
 # Faults that must stay unnoticed. If one is found, the injector or a detector is wrong.
@@ -63,7 +63,7 @@ def rig_case(folder, run, part=None):
     for c in run["material"]["clips"]:
         shift = offset + detect._delay_at(a.segs, c["start"] + offset + 1) / 1000
         clips.append((c["start"] + shift, c["end"] + shift))
-    frame = 10 if run["variant"].startswith("tuned") else 20
+    frame = rig.frame_ms(rig.clients(run["variant"])[0])
     if part is not None:
         i, n = material.CLIPS_PER_PIECE * part, material.CLIPS_PER_PIECE
         mine = part_clips(run, part)

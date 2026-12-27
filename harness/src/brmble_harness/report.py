@@ -159,3 +159,182 @@ def baseline_md(r):
         "the spread measured here. That gate belongs to milestone 1; this table only shows the spread.",
     ]
     return "\n\n".join(parts) + "\n"
+
+
+def _from_to(x, digits=1):
+    return "-" if not x else f"{x['mean']:.{digits}f} ({x['min']:.{digits}f} to {x['max']:.{digits}f})"
+
+
+def _whole(x, hidden, keys=("mean", "min", "max")):
+    """A delay with the block that the virtual device hides, see compare.blocks(). None if that is not known."""
+    return {**x, **{k: x[k] + hidden for k in keys}} if x and hidden is not None else None
+
+
+def _better(x, digits=2):
+    return "-" if not x else f"{x['mean']:+.{digits}f} ({x['low']:+.{digits}f} to {x['high']:+.{digits}f}, n {x['n']})"
+
+
+def _louder(x):
+    """The gain over the recordings in which something was heard."""
+    return f"{x['mean']:.1f} dB (n {x['n']})" if x else "unknown (n 0)"
+
+
+def _in_mind(r):
+    """What nobody may leave out who passes the first table on. So it stands right below it."""
+    first, _, talks, _ = r["variants"].values()
+    levels = [x["level_change_db"] for x in (first, talks)]
+    parts = ["**Whoever passes this table on, passes this on too:**"]
+    if why := r.get("why"):
+        rows = [(name, _better(d.get("visqol")), _better(d.get("plcmos"))) for name, d in why["steps"].items()]
+        scores = "; ".join(
+            f"{name}: ViSQOL {s['visqol']['mean']:.2f}, PLCMOS {s['plcmos']['mean']:.2f}"
+            for name, s in why["scores"].items()
+        )
+        parts += [
+            "1. **Where the difference in score with Brmble as the talker comes from.** The same speech also went "
+            "through Opus alone, without any client. The scores punish every change to the voice, also one that "
+            "people like, such as making it louder. Brmble does nothing to the voice until milestone 6, so what it "
+            "gains there may go away.",
+            _table(("Step", "ViSQOL", "PLCMOS"), rows),
+            scores + ".",
+        ]
+        if x := why["explained"]:
+            before, after = x["gain_db"].values()
+            parts.append(
+                f"Mumble that may not make speech louder ({x['variant']}, {x['runs']} runs, only to explain and never "
+                f"an opponent), against Mumble as it is in the same session: ViSQOL "
+                f"{_better(x['difference'].get('visqol'))}, PLCMOS {_better(x['difference'].get('plcmos'))}. "
+                f"Its gain is {_louder(after)} instead of {_louder(before)}. From there to Opus alone, on "
+                f"the same speech, is another {_better(x['left'].get('visqol'))} in ViSQOL and "
+                f"{_better(x['left'].get('plcmos'))} in PLCMOS. Its volume control still makes "
+                "speech softer and back, so a part of that can be left here."
+            )
+            parts += [
+                f"**Left out of that, because one of the two is missing:** {t['text']}: no {', '.join(t['missing'])}."
+                for t in x["incomplete"]
+            ]
+            parts += [f"**There a client failed** in {f['run']}: {'; '.join(f['why'])}." for f in x["client_failed"]]
+            if silent := x["without_output"]:
+                parts.append(f"**There was no output at all** in {', '.join(silent)}.")
+        else:
+            parts.append(
+                "How much of the first step is its volume control was not measured (`harness compare --explain`)."
+            )
+    else:
+        parts.append("1. **Where a difference in score comes from** was not looked at: that needs a good network.")
+    hidden = {v.partition("+")[2]: x["hidden_ms"] for v, x in r["variants"].items()}
+    if None in hidden.values():
+        parts.append(
+            "2. **The delays are too short by an unknown part, and that part can differ per listener.** How long the "
+            "blocks of the device were is not known, because there are too few recordings or their snapshots are lost. "
+            "So only the delay in the recording is shown."
+        )
+    else:
+        told = " and ".join(f"{ms:.1f} ms with {name} as the listener" for name, ms in hidden.items())
+        parts.append(
+            "2. **The virtual device hides a part of every delay, and it was added here** (inferred, see the README). "
+            f"It gives away a block before it sounds: {told}."
+        )
+        if (gap := max(hidden.values()) - min(hidden.values())) >= 1:
+            parts.append(
+                f"**So the rig does not treat both listeners the same.** In the recordings themselves "
+                f"{max(hidden, key=hidden.get)} looks {gap:.1f} ms faster than it is."
+            )
+    if all(levels):
+        softer = levels[0]["mean"] - levels[1]["mean"]
+        parts.append(
+            f"3. **With Brmble as the talker, speech is {softer:.1f} dB softer than with Mumble.** The scores do not "
+            "show it, because every clip is brought to one level first."
+        )
+    return parts
+
+
+def compare_md(r):
+    """No verdict anywhere: the limits are proposals."""
+    parts = [
+        "# Brmble in the place of official Mumble",
+        "Talker + listener. The same speech, rig and detectors for all four. The differences are from the first line, "
+        "with their 95% interval: above 0 is better for a score, and slower for a delay.",
+        f"Brmble: commit {r['brmble']['commit'][:12]}, program {r['brmble']['sha256'][:12]}. "
+        f"Limits: {r['limits'] or 'none for these settings, so this only reports'}, proposed and not frozen. "
+        "**So this is no verdict.**",
+        *(
+            "Session {0}: {invalid} of {runs} runs were invalid because of the machine ({share:.0%}, a session with a "
+            "verdict may have {allowed:.0%}).".format(name, **s)
+            for name, s in r["sessions"].items()
+        ),
+    ]
+    if any(r["networks"]):
+        parts.append("Networks, together in every number below: " + "; ".join(n or "good" for n in r["networks"]) + ".")
+    if r["incomplete"]:
+        told = "\n".join(f"- {t['text']}: no {', '.join(t['missing'])}" for t in r["incomplete"])
+        parts.append(f"**Left out of all scores and delays, because a combination is missing:**\n\n{told}")
+    rows = []
+    for v, x in r["variants"].items():
+        c, d = x["counts"], x["delay_beside"] or x["delay_alone"]
+        rows.append((
+            v, x["runs"], f"{x['visqol']['mean']:.2f}", _better(x["difference"].get("visqol")),
+            f"{x['plcmos']['mean']:.2f}", _better(x["difference"].get("plcmos")),
+            _from_to(_whole(d and d["medians"], x["hidden_ms"])), _from_to(d and d["medians"]),
+            c["gap"], c["discontinuity"], c["delay_jump"], c["mismatch"], c["onset_lost"],
+            x["clip_runs"], f"{len(x['client_failed'])} of {x['recorded']}",
+        ))  # fmt: skip
+    head = "Combination|Runs|ViSQOL|Difference|PLCMOS|Difference|Delay ms|In the recording|Gaps|Discont.|Jumps|Mismatch"
+    head += "|Onsets|Clipped|Client failed"
+    parts += ["## Quality, and the delay that it was bought with", _table(head.split("|"), rows)]
+    parts += _in_mind(r)
+    for v, x in r["variants"].items():
+        if silent := x["without_output"]:
+            parts.append(f"**{v}: no output at all in {len(silent)} of {x['recorded']} runs**: {', '.join(silent)}.")
+        for f in x["client_failed"]:
+            parts.append(f"**{v}: a client failed** in {f['run']}: {'; '.join(f['why'])}. Its scores count.")
+    first = next(iter(r["variants"].values()))["hidden_ms"]
+
+    def more(x):
+        return None if None in (first, x["hidden_ms"]) else x["hidden_ms"] - first
+
+    rows = [
+        (v, d["medians"]["n"], _from_to(_whole(d["medians"], x["hidden_ms"])),
+         _better(_whole(d["difference"], more(x), ("mean", "low", "high")), 1),
+         "?" if x["hidden_ms"] is None else f"{x['hidden_ms']:.1f}", _from_to(d["medians"]),
+         _better(d["difference"], 1), f"{d['p95_worst_run']:.1f}", ", ".join(f"{m:.1f}" for m in d["each"]))
+        for v, x in r["variants"].items() if (d := x["delay_alone"])
+    ]  # fmt: skip
+    parts.append("## Delay, one recording at a time")
+    head = "Combination|Runs|Delay ms|Difference|Hidden block ms|In the recording|Difference there|Worst p95 there"
+    head = [*head.split("|"), "Each run there"]
+    parts.append(_table(head, rows) if rows else "Not recorded: all runs had others beside them.")
+    parts.append("In a container, through PulseAudio with 10 ms at a time for both. Windows decides about delay.")
+    rows = [(v, _from_to(x["gain_db"]), _from_to(x["level_change_db"])) for v, x in r["variants"].items()]
+    parts += [
+        "## Level, as people would hear it",
+        _table(("Combination", "Gain dB", "Change of the speech level dB"), rows),
+        "The scores do not show this: every clip is brought to one level first.",
+    ]
+    rows = [
+        (v, name, f"{a['runs']} of {a['of']}", "-" if a["limit"] is None else a["limit"],
+         "-" if a["worst"] is None else f"{a['worst']:.1f}", a["expected"] or "**no**")
+        for v, x in r["variants"].items() for name, a in (x["alarms"] or {}).items()
+    ]  # fmt: skip
+    if r["limits"]:
+        parts.append("## Outside the proposed range")
+        head = ("Combination", "Measure", "Runs", "Limit", "Worst", "Expected")
+        parts.append(_table(head, rows) if rows else "Nothing.")
+    rows = [
+        (v, " or ".join(m["at_once"]), m["recorded"], m["refused"],
+         _from_to({k: 100 * m["cpu"][k] for k in ("mean", "min", "max")}, 0),
+         f"{100 * m['cpu_1s']:.0f}", _from_to(m["stall_ms"]))
+        for series in ("load_beside", "load_alone") for v, x in r["variants"].items() if (m := x[series])
+    ]  # fmt: skip
+    head = "Combination|At once|Runs|Refused|CPU % per run|Busiest second %|Longest stall per run ms".split("|")
+    lim = r["run_validity"]
+    parts += [
+        "## How busy the computer was",
+        _table(head, rows),
+        f"A recording is refused and made again above {lim['host_cpu_mean']:.0%} CPU on average or a stall of "
+        f"{lim['stall_ms']} ms. These limits were there before, and are the same for all combinations. A busy computer "
+        "probably hits Brmble first, because it keeps less sound in store.",
+    ]
+    told = ", ".join(f"{v} {x['own_dropouts']}" for v, x in r["variants"].items())
+    parts.append(f"Devices of Brmble that reported a dropout themselves: {told}.")
+    return "\n\n".join(parts) + "\n"
