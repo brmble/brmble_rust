@@ -572,6 +572,90 @@ mod tests {
         assert!(!anna.take().is_empty());
     }
 
+    /// What left after the key went up, in a room where somebody speaks all the time.
+    #[derive(Debug)]
+    struct Rest {
+        /// How often there was more after the user was shown as silent.
+        again: usize,
+        /// When the last of it was recorded, in ms after the release. Up to 20 ms too much.
+        until: Option<i64>,
+    }
+
+    /// The sound card hangs for this long, and the key goes up this long after that began.
+    fn release_during_a_hang(hang: u64, before: u64) -> Rest {
+        let mut anna = ByHand::online(Transmit::PushToTalk);
+        anna.give(Order::Press(anna.fake.now()));
+        anna.run(ms(200));
+        // Its last sample was recorded a moment ago, and the numbers go on with the time.
+        let (newest, ..) = *anna.take().last().expect("the key opens the microphone");
+        let zero = anna.fake.now();
+
+        let (device, board) = (anna.device.clone(), anna.sending.mouth.exit.board.clone());
+        anna.fake.delay(&device, ms(hang));
+        anna.run(ms(before));
+        anna.take();
+        let released = anna.fake.now();
+        anna.give(Order::Release(released));
+        let mut rest = Rest {
+            again: 0,
+            until: None,
+        };
+        let mut ended = true;
+        let mut is_silent = !board.meter().sending;
+        for _ in 0..hang + 600 {
+            anna.run(STEP);
+            for (sequence, last, _) in anna.take() {
+                rest.again += usize::from(is_silent);
+                is_silent = false;
+                ended = last;
+                let recorded = zero + ms(10) * (sequence - newest) as u32;
+                rest.until = Some(recorded.as_millis() as i64 - released.as_millis() as i64);
+            }
+            is_silent = !board.meter().sending;
+        }
+        assert!(ended && is_silent, "{hang} ms, {before} ms: {rest:?}");
+        rest
+    }
+
+    /// Also when a sound card is late, nothing leaves that was recorded after the last word.
+    #[test]
+    fn a_card_that_hangs_at_the_release_does_not_keep_the_microphone_open() {
+        let tail = KeyConfig::default().tail.as_millis() as i64;
+        let mut again = 0;
+        for hang in [
+            0, 20, 40, 55, 65, 80, 100, 120, 136, 160, 200, 260, 400, 1000,
+        ] {
+            for before in (0..=hang.min(300) + 20).step_by(10) {
+                let rest = release_during_a_hang(hang, before);
+                println!("hangs {hang} ms, the key goes up after {before} ms: {rest:?}");
+                assert!(
+                    rest.until.is_none_or(|until| until <= tail + 30),
+                    "{hang} ms, {before} ms: {rest:?}"
+                );
+                again += rest.again;
+            }
+        }
+        println!("more after the user was shown as silent: {again} times");
+    }
+
+    /// Whatever the sound card does, only a key opens the microphone.
+    #[test]
+    fn without_a_press_a_card_that_hangs_sends_nothing() {
+        for hang in [0, 20, 40, 65, 100, 136, 200, 400, 1000] {
+            let mut anna = ByHand::online(Transmit::PushToTalk);
+            let device = anna.device.clone();
+            for _ in 0..3 {
+                anna.fake.delay(&device, ms(hang));
+                anna.run(ms(hang + 300));
+            }
+            assert_eq!(anna.take(), [], "{hang} ms");
+            // It would have been heard.
+            anna.give(Order::Press(anna.fake.now()));
+            anna.run(ms(100));
+            assert!(!anna.take().is_empty());
+        }
+    }
+
     /// Every order has a time that is an hour too late. Then only the present counts.
     #[test]
     fn a_time_in_the_future_keeps_nobody_silent() {

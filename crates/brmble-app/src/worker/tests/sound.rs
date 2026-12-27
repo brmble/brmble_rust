@@ -224,6 +224,23 @@ fn voice_since(server: &FakeServer, me: u32, start: Instant) -> Vec<(Duration, b
     .collect()
 }
 
+/// All voice of this user that the server got, for a message: how many ms after `moment`, and whether an
+/// utterance ended with it.
+fn times_around(server: &FakeServer, me: u32, moment: Instant) -> String {
+    let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+    let seen = server.seen().into_iter();
+    let times = seen.filter_map(|(at, seen)| match seen {
+        Seen::Voice { speaker, last, .. } if speaker == me => {
+            let after = at.saturating_duration_since(moment);
+            let before = moment.saturating_duration_since(at);
+            let end = if last { " end" } else { "" };
+            Some(format!("{:.1}{end}", ms(after) - ms(before)))
+        }
+        _ => None,
+    });
+    times.collect::<Vec<_>>().join(", ")
+}
+
 /// The user goes on speaking after `closed`, and almost nothing of it leaves.
 fn assert_ends_at_once(server: &FakeServer, me: u32, closed: Instant) {
     let late = voice_since(server, me, closed);
@@ -234,11 +251,18 @@ fn assert_ends_at_once(server: &FakeServer, me: u32, closed: Instant) {
 }
 
 /// Nothing arrives any more, although somebody speaks. What left just before is still on its way.
+#[track_caller]
 pub(super) fn assert_silent(server: &FakeServer, me: u32) {
+    let start = Instant::now();
     thread::sleep(Duration::from_millis(50));
     let before = voice(server, me);
     thread::sleep(Duration::from_millis(300));
-    assert_eq!(voice(server, me).len(), before.len(), "still sending");
+    assert_eq!(
+        voice(server, me).len(),
+        before.len(),
+        "still sending, in ms since this looks: {}",
+        times_around(server, me, start)
+    );
 }
 
 fn has(model: &Model, kind: &str) -> bool {
