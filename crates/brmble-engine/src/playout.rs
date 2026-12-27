@@ -450,6 +450,17 @@ impl Playout {
         }
     }
 
+    /// Says that all rounds from now on come `count` samples later than before, because this thread was held up
+    /// and the loudspeaker had nothing to play for so long. Below 0 they come earlier.
+    ///
+    /// Nothing is left out for that, so everybody is heard later by that time. But how long packets have to
+    /// wait is known at once, so the way back begins now and not when enough new packets have told it.
+    pub fn shift_rounds(&mut self, count: i64) {
+        for stream in self.streams.iter_mut().filter(|s| s.talker.is_some()) {
+            stream.shift_rounds(count);
+        }
+    }
+
     /// Lets `count` samples pass from `now` on that nobody hears, because the computer slept or this thread
     /// was held up for long. Whoever is talking goes on where he is by then, with the same delay as before.
     pub fn skip(&mut self, now: Time, count: usize, events: &mut dyn FnMut(Event)) {

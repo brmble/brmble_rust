@@ -92,6 +92,16 @@ impl Arrivals {
         self.overtaken = 0;
     }
 
+    /// The rounds come later by `count` samples than those so far, so packets are earlier for them.
+    pub(super) fn shift(&mut self, count: i64) {
+        for n in 0..self.count {
+            self.recent[(self.first + n) % CAPACITY].room += count;
+        }
+        for room in &mut self.sorted[..self.count] {
+            *room += count;
+        }
+    }
+
     pub(super) fn spread(&self) -> i64 {
         self.spread
     }
@@ -355,6 +365,25 @@ mod tests {
         arrivals.settle(Time::from_secs(2), 499 * PACKET, PACKET, &config);
         assert_eq!(arrivals.overtaken, 1);
         assert_eq!(arrivals.target(&config), Some(-2 * PACKET));
+    }
+
+    #[test]
+    fn when_all_rounds_come_later_only_the_place_changes() {
+        let config = DelayConfig::default();
+        // More than the window, so the ring has gone around.
+        let mut arrivals = learn((0..900).map(|i| if i % 10 == 0 { 20 } else { 0 }));
+        let before = arrivals.target(&config).unwrap();
+        for count in [2400, -480] {
+            arrivals.shift(count);
+        }
+        assert_eq!(arrivals.target(&config), Some(before + 1920));
+        // The old ones still leave as they came.
+        for n in 900..1800 {
+            let now = Time::from_millis(1000 + 10 * n as u64);
+            arrivals.arrived(n * PACKET, PACKET, now);
+            arrivals.settle(now + Time::from_millis(5), n * PACKET, PACKET, &config);
+        }
+        assert_eq!(arrivals.target(&config), Some(0));
     }
 
     #[test]

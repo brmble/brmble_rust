@@ -1433,6 +1433,7 @@ enum Step {
     Deafen(bool),
     NewRounds,
     Resume,
+    ShiftRounds(i64),
     /// Time passes without a round.
     Skip(usize),
     /// The network delivers nothing for a while.
@@ -1467,6 +1468,7 @@ fn step() -> impl Strategy<Value = Step> {
         1 => any::<bool>().prop_map(Step::Deafen),
         1 => Just(Step::NewRounds),
         1 => Just(Step::Resume),
+        1 => (-9600..9600i64).prop_map(Step::ShiftRounds),
         1 => prop_oneof![0..20_000usize, any::<u32>().prop_map(|n| n as usize)].prop_map(Step::Skip),
         1 => (0..100usize).prop_map(Step::Wait),
     ]
@@ -1552,6 +1554,7 @@ fn run(steps: &[Step], real: &[Vec<u8>]) -> (Vec<f32>, Counters) {
             Step::Deafen(deafened) => playout.set_deafened(*deafened),
             Step::NewRounds => playout.new_rounds(),
             Step::Resume => playout.resume(&mut |_| ()),
+            Step::ShiftRounds(count) => playout.shift_rounds(*count),
             Step::Skip(count) => {
                 playout.skip(now, *count, &mut |_| ());
                 now += Duration::from_micros(*count as u64 * 125 / 6);

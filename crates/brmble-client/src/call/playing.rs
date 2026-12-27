@@ -92,6 +92,51 @@ pub(super) struct Playing {
     away: bool,
     /// The device is still starting, and has rounds as usual from this moment on.
     regular: Option<Time>,
+    rhythm: Rhythm,
+}
+
+/// When rounds come, compared to the sound that was made for them. Without a hold-up that stays the same, and
+/// the network has no part in it.
+#[derive(Default)]
+struct Rhythm {
+    /// Samples made since this began.
+    made: i64,
+    /// Time in samples minus `made`, for a round that waited for nothing.
+    usual: Option<i64>,
+    /// Rounds in a row that came later than that, and by how much at least.
+    late: (u32, i64),
+}
+
+impl Rhythm {
+    /// Less than 5 ms can be the way in which a device asks.
+    const LATE: i64 = 240;
+    /// After so many late rounds in a row it is no single one that had to wait: it is the new rhythm.
+    const SURE: u32 = 3;
+
+    /// Notes a round. Returns how late it is, and how much later all are from the next one on.
+    fn note(&mut self, start: Time, count: usize) -> (i64, i64) {
+        self.made += count as i64;
+        let place = (start.as_nanos() * 48 / 1_000_000) as i64 - self.made;
+        let usual = *self.usual.get_or_insert(place);
+        let late = place - usual;
+        if late < Self::LATE {
+            self.late = (0, 0);
+            // Nothing makes a round too early, so this counts at once. Otherwise it follows the clock of the
+            // device, which is a bit different.
+            let earlier = late <= -Self::LATE;
+            self.usual = Some(place.min(usual + 1));
+            return (0, if earlier { late } else { 0 });
+        }
+        let (rounds, least) = self.late;
+        let least = if rounds == 0 { late } else { least.min(late) };
+        if rounds + 1 < Self::SURE {
+            self.late = (rounds + 1, least);
+            return (late, 0);
+        }
+        self.late = (0, 0);
+        self.usual = Some(usual + least);
+        (late, least)
+    }
 }
 
 /// When packets came in. Old ones make place for new ones.
@@ -140,6 +185,7 @@ impl Playing {
             board,
             away: false,
             regular: Some(rendered + STARTING),
+            rhythm: Rhythm::default(),
             connection: 0,
             arrivals: Arrivals(Box::new([None; REMEMBERED])),
             rendered,
@@ -180,6 +226,10 @@ impl Playing {
         let now = self.clocks.client(start);
         let (playout, board, away) = (&mut self.playout, &self.board, self.away);
         let other_rounds = self.away || self.regular.is_some_and(|regular| start >= regular);
+        if other_rounds {
+            self.rhythm = Rhythm::default();
+        }
+        let (rhythm, starting) = (&mut self.rhythm, self.regular.is_some());
         let count = self.writer.fill(|out| {
             if away {
                 playout.resume(&mut |event| note(board, event));
@@ -188,7 +238,18 @@ impl Playing {
                 playout.new_rounds();
             }
             let budget = budget(out.len());
-            playout.render_with(out, now, budget, &mut |event| note(board, event));
+            let (late, later) = if starting {
+                (0, 0)
+            } else {
+                rhythm.note(start, out.len())
+            };
+            // Packets count for the round in which they would have been needed. Otherwise those of a
+            // hold-up seem to be late.
+            let due = now.saturating_sub(samples(late as usize));
+            playout.render_with(out, due, budget, &mut |event| note(board, event));
+            if later != 0 {
+                playout.shift_rounds(later);
+            }
         });
         if count > 0 {
             self.rendered = start + samples(count);

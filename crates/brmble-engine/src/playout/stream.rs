@@ -830,6 +830,11 @@ impl Stream {
         }
     }
 
+    /// See [`Playout::shift_rounds`](super::Playout::shift_rounds).
+    pub fn shift_rounds(&mut self, count: i64) {
+        self.arrivals.shift(count);
+    }
+
     /// Places the packets of the last round in time, before a new round of `length` samples.
     pub fn settle(&mut self, now: Time, clock: i64, length: i64, config: &PlayoutConfig) {
         self.arrivals.settle(now, clock, length, &config.delay);
