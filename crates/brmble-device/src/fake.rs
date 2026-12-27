@@ -66,6 +66,11 @@ pub struct Spec {
     /// How long it keeps the short period after the last stream that asked for it. On Windows about
     /// 10 s (seen in the times of the runs).
     pub lingers: Duration,
+    /// The audio thread hears how long the rounds are, this much after the first one of another length. As
+    /// with PulseAudio, which is asked then. Windows never says it.
+    pub tells: Option<Duration>,
+    /// It never gives a position, as PulseAudio. Only for a loudspeaker.
+    pub blind: bool,
     pub connection: Connection,
 }
 
@@ -95,6 +100,8 @@ impl Default for Spec {
             changes: Duration::ZERO,
             extra: Duration::ZERO,
             lingers: Duration::from_secs(10),
+            tells: None,
+            blind: false,
             connection: Connection::BuiltIn,
         }
     }
@@ -140,8 +147,8 @@ struct Device {
     spec: Spec,
     present: bool,
     refuses: Option<Failure>,
-    /// Another program has fixed this period.
-    fixed: Option<u32>,
+    /// Another program has fixed the period: the shortest round and the longest.
+    fixed: Option<(u32, u32)>,
     short: Option<Short>,
     /// Silent streams that are open, and all that ever were.
     silences: (u32, u64),
@@ -164,7 +171,7 @@ impl Device {
             .short
             .filter(|short| short.from <= now && short.until.is_none_or(|until| now < until));
         let usual = short.map_or(self.spec.periods.default, |short| short.period);
-        self.fixed.unwrap_or(usual)
+        self.fixed.map_or(usual, |(_, most)| most)
     }
 
     /// A stream starts that asks for this period. Returns whether the device still has to change.
@@ -226,6 +233,11 @@ struct Stream {
     filled: Option<Time>,
     /// When its timer ends.
     held: Option<Time>,
+    /// The longest round that it knows of, and when it hears that this is another one now.
+    known: u32,
+    told: Option<Time>,
+    /// See [`Spec::blind`].
+    blind: bool,
     end: End,
     failure: Option<Failure>,
     wake: Arc<Wake>,
@@ -369,9 +381,15 @@ impl Fake {
     /// Another program makes the device work with this period from the next round, or it ends. Nobody
     /// is told.
     pub fn fix_period(&self, device: &DeviceId, period: Option<u32>) {
+        self.vary_period(device, period.map(|period| (period, period)));
+    }
+
+    /// Like [`Fake::fix_period`], but every round has another length between these two. What a program
+    /// sees of PulseAudio is like that.
+    pub fn vary_period(&self, device: &DeviceId, rounds: Option<(u32, u32)>) {
         let mut inner = self.inner();
         let index = inner.index(device);
-        inner.devices[index].fixed = period;
+        inner.devices[index].fixed = rounds;
     }
 
     /// Stops or starts the audio service. Nobody is told that it is back.
@@ -654,13 +672,14 @@ impl Inner {
         ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
     }
 
-    fn round(&mut self, info: &StreamInfo, rounds: Rounds, fixed: Option<u32>) -> u32 {
-        match rounds {
-            Rounds::Period => fixed.unwrap_or(info.longest),
-            Rounds::Any(least, most) => {
-                least + (self.random() * f64::from(most - least + 1)) as u32
-            }
-        }
+    fn round(&mut self, info: &StreamInfo, rounds: Rounds, fixed: Option<(u32, u32)>) -> u32 {
+        let (least, most) = match (rounds, fixed) {
+            (Rounds::Any(least, most), _) => (least, most),
+            (Rounds::Period, Some((least, most))) if least < most => (least, most),
+            (Rounds::Period, Some((_, most))) => return most,
+            (Rounds::Period, None) => return info.longest,
+        };
+        least + (self.random() * f64::from(most - least + 1)) as u32
     }
 
     /// The next thing that happens: when, and to which stream.
@@ -674,6 +693,7 @@ impl Inner {
                     stream.wakes,
                     stream.filled,
                     stream.held,
+                    stream.told,
                 ];
                 (
                     times.into_iter().flatten().min().unwrap_or(Time::MAX),
@@ -695,6 +715,11 @@ impl Inner {
             let late = self.devices[device].spec.jitter.mul_f64(self.random());
             let device = &mut self.devices[device];
             let stream = &mut self.streams[index];
+            let (least, longest) = fixed.unwrap_or((info.longest, info.longest));
+            if stream.known != longest && (least..=longest).contains(&stream.round) {
+                stream.known = longest;
+                stream.told = device.spec.tells.map(|tells| now + tells);
+            }
             stream.tick(device, rounds, next);
             // Several calls before the thread runs count as one.
             if stream.wakes.is_none() {
@@ -707,9 +732,16 @@ impl Inner {
             let wobble = wobble.mul_f64(self.random());
             let late = jitter.mul_f64(self.random());
             let held = self.streams[index].held;
-            self.streams[index].run(now, rounds, &room, wobble, late);
-            // A new timer.
             let stream = &mut self.streams[index];
+            if stream.told.is_some_and(|time| time <= now) {
+                stream.told = None;
+                if let End::Playback { half, .. } = &mut stream.end {
+                    half.set_rounds(stream.known, stream.info.latency);
+                    stream.filled = Some(now);
+                }
+            }
+            stream.run(now, rounds, &room, wobble, late);
+            // A new timer.
             if let (None, Some(ends)) = (held, &mut stream.held) {
                 *ends += std::mem::take(&mut self.devices[stream.device].timer_late);
             }
@@ -774,6 +806,7 @@ impl Inner {
             realtime: true,
         };
         let end = connect(&info, device, self.now)?;
+        let blind = spec.blind;
         let mut extra = Duration::ZERO;
         if spec.rounds == Rounds::Period && device.ask(info.period, self.now) {
             extra = spec.extra;
@@ -796,6 +829,9 @@ impl Inner {
             wakes: None,
             filled: None,
             held: None,
+            known: info.longest,
+            told: None,
+            blind,
             end,
             failure: None,
             wake,
@@ -902,7 +938,7 @@ impl Stream {
                 // What the device took in a round is heard one latency later. When it has nothing to
                 // play, its position stands still.
                 let begun = Duration::from_secs_f64(self.begun as f64 / rate);
-                let playing = (taken.0 + taken.1 > 0).then_some(Playing {
+                let playing = (taken.0 + taken.1 > 0 && !self.blind).then_some(Playing {
                     frame: taken.0,
                     time: start + begun + self.info.latency + self.extra + wobble,
                 });
@@ -1033,7 +1069,7 @@ impl Running for Open {
         let stream = streams.find(|stream| stream.number == self.number)?;
         let device = &inner.devices[stream.device];
         match device.spec.rounds {
-            Rounds::Period => Some(device.fixed.unwrap_or(stream.info.longest)),
+            Rounds::Period => Some(device.fixed.map_or(stream.info.longest, |(_, most)| most)),
             Rounds::Any(..) => None,
         }
     }

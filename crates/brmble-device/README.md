@@ -210,6 +210,74 @@ between the clocks of the two devices (*measured* in PR #6). A packet waits for 
 here that is at most one period plus one of the microphone. The test
 `the_phase_between_two_devices_matters_little` checks it on the imagined computer.
 
+### When another program wants shorter rounds
+
+All programs share a device, and it works with the shortest period that any of them wants. In the middle of a call that
+can become shorter, and long again.
+
+- **Windows does that**: "if one application requests the usage of small buffers [...] all applications that use the
+  same endpoint and mode will automatically switch to that small buffer size", and "when the low latency application
+  exits, the audio engine will switch to 10-ms buffers again"
+  ([*read*](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/low-latency-audio)). With us to the
+  shortest that is still wanted, so our own 7 ms (*inferred*).
+- **Windows does not say so.** We found no event for it, and
+  [`GetCurrentSharedModeEnginePeriod`](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient3-getcurrentsharedmodeengineperiod)
+  only gives "instantaneous values" that may be invalid right after the call (*read*). The driver asks every few
+  seconds, for `Event::Period`.
+- **PulseAudio can be asked**, see [below](#pulseaudio-for-the-test-rig).
+
+**On Windows a whole period of ours stays ready, also when the rounds are shorter.** The next round can be a long one
+again, and then a hole would be heard. That costs delay for as long as the other program runs, because the playout
+thread is not called later for short rounds:
+
+| Our period | Rounds of the other program | Ready now | Enough for those rounds | What less would win |
+|---|---|---|---|---|
+| 7 ms | 3 ms | 7 ms | 6 ms | 1 ms |
+| 7 ms | 2.67 ms | 7 ms | 5.33 ms | 1.7 ms |
+| 10 ms | 3 ms | 10 ms | 6 ms | 4 ms |
+| 10 ms | 2.67 ms | 10 ms | 5.33 ms | 4.7 ms |
+
+The price would be a hole of up to 4.7 ms each time that the other program ends. For 1 or 2 ms that is not worth it, and
+for a device that has only 10 ms it is a choice that nobody has made yet.
+
+**A device that says how long its rounds are gets what those need**, by the rule above: `PlaybackOut::set_rounds`.
+
+- *Shorter*: less is kept ready. Nothing is thrown away, and nobody hears it: the playout thread is asked for nothing
+  until the rest was played. What comes in waits in the engine then, and that brings its delay down as always.
+- *Longer*: the playout thread is called at once for all that is missing. But the first long round came before the
+  device could say it, and it finds too little. So there is one hole, of 5 ms with rounds of 10 ms, or up to 7 ms if the
+  playout thread was just at work. It is counted, but nobody was late, so it is no reason for a step.
+
+With PulseAudio 16.1, no sound card and another program that asks for 1 ms (*measured*, the test
+`how_much_the_device_takes_is_told_and_followed`): 5 ms ready instead of 10, and `heard_at` 4.5 ms later than the call,
+against 4.8 ms with rounds of 10 ms. Each time that the other program ended there was one hole of 5 ms. If it ended
+within 60 ms after the server had told the short rounds, that was one hole of 5 to 6 ms (*measured*, 4 changes).
+
+**What it does to a call**, from a simulation with the engine (`crates/brmble-client/tests/rounds.rs`): a minute of
+speech, packets up to 2 ms late, a loudspeaker with a latency of 1 ms and a clock that is 60 ppm slow. *Measured* there,
+not on a real device.
+
+| The backend says | The device takes | From made until heard | From the packet until heard: 5%, median, 95% | The engine changes its speed, times in a minute |
+|---|---|---|---|---|
+| 10 ms | 10 ms | 5.75 ms | 12.1, 13.7, 15.3 ms | 0 |
+| 10 ms | 0.5 to 1 ms | 10.85 ms | 15.3, 15.5, 15.7 ms | 41 |
+| **1 ms** | 0.5 to 1 ms | 5.85 ms | 10.3, 10.5, 10.7 ms | 50 |
+| 1 ms | 1 ms | 5.85 ms | 10.0, 10.4, 10.9 ms | 6 |
+| 7 ms | 7 ms | 5.75 ms | 16.9, 17.3, 17.7 ms | 7 |
+| 7 ms | 3 ms | 7.85 ms | 15.0, 15.4, 15.8 ms | 6 |
+| 7 ms | 2.67 ms | 7.85 ms | 15.0, 15.2, 15.5 ms | 10 |
+| 10 ms | 3 ms | 10.85 ms | 18.0, 18.4, 18.8 ms | 6 |
+| 10 ms | 2.67 ms | 10.85 ms | 17.9, 18.2, 18.5 ms | 10 |
+
+With rounds of 10 ms a packet waits for the next one between 0 and 10 ms, and here the clocks move through a third of
+that in the minute. So those delays depend on the start.
+
+- **Open: with irregular rounds the engine changes its speed about 50 times a minute.** It measures the network at the
+  moments that it is called, and there those are not regular. The speed is 0.4% off at most, and the delay moves by 0.4
+  ms. Whether anybody can hear it is *not measured*.
+- **Calling the playout thread for groups of rounds does not help.** With at least 1 ms at a time there were 52 changes
+  and 0.7 ms more delay, with 2.5 ms 44 changes and 3 ms more. A group of irregular rounds is irregular too.
+
 ### When a computer is too slow
 
 The delay grows by one step for each incident, and only there. Everything within 250 ms is one incident, and a longer
@@ -414,14 +482,29 @@ there (rule 5 in [document 03](../../docs/research/03-automated-audio-testing.md
 than a real one. `Pulse` is for that and nothing else. It is no Linux support: `system()` does not know it, `brmble` does
 not contain it, and only the example `brmble-pulse` of `brmble-cli` uses it.
 
-- **The period is always 10 ms**, which is what official Mumble takes from its microphone (*measured* in the rig: a buffer
+- **It always asks for 10 ms**, which is what official Mumble takes from its microphone (*measured* in the rig: a buffer
   of 10000 µs). All devices of the rig end in one, and PulseAudio runs that at the shortest period that anybody wants. With
-  less, Brmble would change the timing of Mumble in a call between the two.
+  less, Brmble would change the timing of Mumble in a call between the two. So 10 ms is the most that the device takes at
+  a time, and it takes less as long as another program wants that.
 - **The buffer** holds 12 ms and the device has another 10 (*measured* in the tests: what PulseAudio 16.1 answers). As with
   every backend, only one period of it is used at first.
+- **It asks how much the device really takes at a time.** What PulseAudio says about our stream is only what we asked
+  for, also if the device takes 0.5 ms because another program wants that (*read* in the source of 16.1). And a virtual
+  device that passes everything on, as in the rig, only knows its own streams. So this asks about the device behind it:
+  at the opening, and when a round has another length than the last answer. For a shorter one it asks once in 100 ms at
+  most. For a longer one it asks at once, because each of those has a hole until the answer is here. Short rounds are
+  told together until there is 1 ms, so the shortest that it says is 1 ms. The latency comes from the same answer. What
+  happens then is [above](#when-another-program-wants-shorter-rounds). A microphone keeps saying 10 ms: its sound comes
+  in smaller pieces, and nothing waits for more.
+- **Known: a change between 0.5 and 1 ms is not noticed.** Both give rounds of 1 ms here, so it does not ask again, and
+  `heard_at` keeps the latency of before. That is 0.5 ms wrong until the rounds get another length. In the rig every
+  recording checks what the device takes.
+- **Official Mumble makes the rounds short** if its output delay is 1 or less: it asks for no latency at all, and
+  PulseAudio makes that 0.5 ms (*read* in Mumble 1.5.735 and PulseAudio 16.1).
 - **No position and no time stamps.** PulseAudio only estimates them. So a hole is found by what the device took and by the
-  clock, and an audio thread that is late by more than 5 ms can count as silence that was not there. That can only make
-  Brmble slower, for a while.
+  clock, and an audio thread that is late can count as silence that was not there. That takes more than half of the
+  present period: 5 ms with rounds of 10 ms, but only 0.5 ms with the shortest. It can only make Brmble slower, for a
+  while.
 - **Load a virtual device with `norewinds=1`.** Otherwise two things happen (*measured*). When sound starts after a
   silence, a recording of the device misses up to 10 ms of it. PulseAudio puts the sound in the place of silence that it
   made already, and the recorder has had that silence (*inferred*). And a device that was not in use does nothing for up to

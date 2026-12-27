@@ -76,6 +76,7 @@ pub enum Call {
 /// After an incident there is a step more, see [`Caution`]. The first one costs the least: the
 /// playout thread is no longer called later than it could be. Every other one is a period.
 struct Fill {
+    rate: u32,
     period: usize,
     buffer: usize,
     /// What it is without any step.
@@ -90,21 +91,34 @@ struct Fill {
 
 impl Fill {
     fn new(info: &StreamInfo) -> Self {
-        let period = (info.longest as usize).max(1);
-        let buffer = (info.buffer as usize).max(period);
-        let mut target = period;
-        while info.time(target) < SLACK && target + period <= buffer {
-            target += period;
-        }
-        Self {
-            period,
+        let buffer = info.buffer.max(info.longest).max(1) as usize;
+        let mut fill = Self {
+            rate: info.rate,
+            period: 0,
             buffer,
-            least: target,
-            target,
+            least: 0,
+            target: 0,
             timer: false,
             hurry: false,
             most: buffer + (MOST_EXTRA.as_secs_f64() * f64::from(info.rate)) as usize,
+        };
+        fill.set_period(info.longest);
+        fill
+    }
+
+    /// The device takes this much at a time from now on. What an incident added stays, in whole periods.
+    /// Less than one is forgotten: the first long round finds too little, and that adds a short step
+    /// although nobody was late.
+    fn set_period(&mut self, period: u32) {
+        let period = (period as usize).max(1);
+        let more = self.target - self.least;
+        let mut least = period;
+        while frames_to_time(least as u64, self.rate) < SLACK && least + period <= self.buffer {
+            least += period;
         }
+        self.period = period;
+        self.least = least;
+        self.target = least + more / period * period;
     }
 
     /// The part that is in the buffer of the device.
@@ -166,7 +180,7 @@ struct Lack {
 /// The device takes a whole round, or what is there. So if it took everything and that is less than
 /// a round, the rest was silence. This is exact, and the position is not needed for it.
 struct Taken {
-    /// The period that we asked for. No round is longer.
+    /// The period that we asked for, or that the device told. No round is longer.
     period: usize,
     /// What the device takes in a round. Less than the period while another program wants that.
     round: usize,
@@ -175,6 +189,10 @@ struct Taken {
     longer: bool,
     /// Frames that the last call took on top of a round.
     spare: usize,
+    /// What the last round took and the silence that was counted for it, if it took all that there was.
+    all: Option<usize>,
+    /// Silence in that round, which is known since the device said how long it was.
+    owed: usize,
 }
 
 impl Taken {
@@ -184,7 +202,19 @@ impl Taken {
             round: period,
             longer: false,
             spare: 0,
+            all: None,
+            owed: 0,
         }
+    }
+
+    /// The device says what it takes, after a round that was like that already. If that found too little,
+    /// the rest of it was silence.
+    fn set_period(&mut self, period: usize) {
+        let known = self.all.filter(|_| period > self.period);
+        *self = Self {
+            owed: known.map_or(0, |known| period.saturating_sub(known)),
+            ..Self::new(period)
+        };
     }
 
     /// The device `took` this many frames. `drained` says that nothing was left, and `quick` that
@@ -205,15 +235,18 @@ impl Taken {
                 self.round = took;
             }
         }
+        self.all = (drained && took > 0).then_some(seen.max(round));
+        let owed = std::mem::take(&mut self.owed);
+        let silence = if drained {
+            round.saturating_sub(seen)
+        } else {
+            0
+        };
         Lack {
-            silence: if drained {
-                round.saturating_sub(seen)
-            } else {
-                0
-            },
+            silence: silence + owed,
             drained,
             nothing: took == 0,
-            unsure: drained && seen < self.period && round < self.period,
+            unsure: owed > 0 || drained && seen < self.period && round < self.period,
         }
     }
 }
@@ -407,6 +440,10 @@ pub struct PlaybackOut {
     left: Duration,
     /// The round that it will be told about then, and when that should be.
     held: Option<(Round, Time)>,
+    /// The rounds got longer. The playout thread has to deliver what that needs, before the next one.
+    more: bool,
+    /// Rounds since then.
+    since_longer: u32,
     /// The calls that are not done, the oldest first. Never longer than it was made.
     open: VecDeque<Open>,
     /// Frames written to the device since the start, and those of them that came from the ring.
@@ -445,6 +482,24 @@ impl PlaybackOut {
     /// Says that the backend has a precise timer, and asks [`PlaybackOut::hold`] after every round.
     pub fn allow_hold(&mut self) {
         self.fill.timer = true;
+    }
+
+    /// The device takes at most `longest` frames at a time from now on, and they are heard `latency`
+    /// after that. For a system that says so while it plays. After this, call [`PlaybackOut::plan`] and
+    /// [`PlaybackOut::write`], with [`Call::Filled`] if there is no other reason.
+    ///
+    /// For shorter rounds less is kept ready. Nothing is thrown away: the engine is asked for nothing
+    /// until the rest was played. For longer rounds the playout thread is called at once, for all that
+    /// they need more. If the first long round comes before that, a part of it is missing.
+    pub fn set_rounds(&mut self, longest: u32, latency: Duration) {
+        self.latency = latency;
+        let before = self.fill.target;
+        self.fill.set_period(longest);
+        self.taken_by_device.set_period(self.fill.period);
+        self.more = self.fill.target > before;
+        if self.more {
+            self.since_longer = 0;
+        }
     }
 
     /// After [`PlaybackOut::write`]: call [`PlaybackOut::release`] this much later. Nothing if the
@@ -522,21 +577,27 @@ impl PlaybackOut {
         let round = frames_to_time(round as u64, self.rate);
         let late = now.saturating_sub(last).saturating_sub(round);
         self.since_late = self.since_late.saturating_add(1);
+        self.since_longer = self.since_longer.saturating_add(1);
         self.note_late(late, round);
         if let Some((_, asked)) = &self.held {
             // The timer has not even ended yet.
             self.note_late(now.saturating_sub(*asked), SLACK);
         }
-        // Without a position, take what the device took from its buffer. That is less precise: a
-        // late round without any silence can count too.
-        let at = playing.unwrap_or(Playing {
-            frame: self.written.saturating_sub(queued as u64),
-            time: now,
-        });
         let took = std::mem::take(&mut self.took);
         // If the buffer still holds exactly what went into it while it was empty, the device came
         // before that.
         let drained = queued == 0 || queued == self.refilled;
+        // Without a position, take what the device took from its buffer. That is less precise: a
+        // late round without any silence can count too. It only begins to play this round now, so
+        // without that. Otherwise shorter rounds would look as if it fell behind.
+        let at = playing.unwrap_or_else(|| {
+            let round = self.taken_by_device.round;
+            let round = if drained { round } else { took.min(round) };
+            Playing {
+                frame: self.written.saturating_sub((queued + round) as u64),
+                time: now,
+            }
+        });
         let round = frames_to_time(self.taken_by_device.round as u64, self.rate);
         let quick = now.saturating_sub(last) < round / 4;
         let lack = self.taken_by_device.note(took, drained, quick);
@@ -556,6 +617,8 @@ impl PlaybackOut {
         if new {
             self.by_engine = self.since_late > Starvation::ROUNDS;
         }
+        // The first long round found what short ones need. Nobody was late.
+        let expected = self.since_longer <= Starvation::ROUNDS;
         let counters = &self.counters;
         let (times, amount) = if self.by_engine {
             (&counters.underruns, &counters.missed)
@@ -565,12 +628,12 @@ impl PlaybackOut {
         add(amount, frames);
         if new {
             add(times, 1);
-            if !self.by_engine {
+            if !self.by_engine && !expected {
                 self.trouble.call();
             }
         }
         // The later parts of a long hole are no reason for another step.
-        if self.caution.shortage(now, new) {
+        if !expected && self.caution.shortage(now, new) {
             self.fill.step_up();
         }
         self.left = self.time_left_over(late);
@@ -639,13 +702,17 @@ impl PlaybackOut {
         self.standing = queued + frames;
         self.refilled = if queued == 0 { frames } else { 0 };
         add(&self.counters.frames, frames as u64);
+        let more = std::mem::take(&mut self.more);
         if self.call == Some(Call::Filled) {
-            return;
-        }
-        add(&self.counters.rounds, 1);
-        if self.begun && found < frames {
-            add(&self.counters.underruns, 1);
-            add(&self.counters.missed, (frames - found) as u64);
+            if !more {
+                return;
+            }
+        } else {
+            add(&self.counters.rounds, 1);
+            if self.begun && found < frames {
+                add(&self.counters.underruns, 1);
+                add(&self.counters.missed, (frames - found) as u64);
+            }
         }
 
         let end = match playing {
@@ -661,7 +728,7 @@ impl PlaybackOut {
             playing,
         };
         // A round that is still held means that the timer is late, so do not wait for it again.
-        if self.held.take().is_some() || self.left.is_zero() {
+        if self.held.take().is_some() || self.left.is_zero() || more {
             self.pass_on(round, now);
         } else {
             self.held = Some((round, now + self.left));
@@ -755,6 +822,8 @@ pub(crate) fn connect(
         close: false,
         left: Duration::ZERO,
         held: None,
+        more: false,
+        since_longer: u32::MAX,
         open: VecDeque::with_capacity(MOST_OPEN),
         written: 0,
         taken: 0,
@@ -1168,6 +1237,22 @@ mod tests {
             let frame = round * 480 + u64::from(round >= 5) * 100;
             let at = Playing { frame, time };
             assert_eq!(starvation.note(at, round >= 5, EMPTY, 240), None);
+        }
+    }
+
+    /// The device takes longer rounds and says so after the first one, which found too little.
+    #[test]
+    fn the_silence_of_the_first_long_round_is_counted_once() {
+        for ready in [1, 24, 47, 48, 49, 240, 479, 480] {
+            let mut taken = Taken::new(480);
+            taken.set_period(48);
+            taken.note(48, false, false);
+            let first = taken.note(ready, true, false);
+            taken.set_period(480);
+            let rest = taken.note(480, false, false);
+            assert_eq!(first.silence + rest.silence, 480 - ready, "{ready}");
+            // And never again.
+            assert_eq!(taken.note(480, false, false).silence, 0, "{ready}");
         }
     }
 
