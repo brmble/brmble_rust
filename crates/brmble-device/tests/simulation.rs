@@ -1,5 +1,6 @@
 //! Whole streams on an imagined computer: sound, delay, faults and recovery.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -526,6 +527,48 @@ fn slow_to_change(changes: Duration) -> Spec {
     };
     spec.periods.shortest = 336;
     spec
+}
+
+/// How much later than told each delivery was heard, in ms.
+fn told_too_early(mut rig: Rig, device: &DeviceId) -> Vec<f64> {
+    let Engine::Writer { promises, .. } = &rig.engine else {
+        unreachable!()
+    };
+    let promises = promises.clone();
+    let played = rig.finish(device).pop().unwrap();
+    let mut numbers = HashMap::new();
+    for (at, sample) in played.samples.iter().enumerate() {
+        numbers.extend(number(*sample).map(|number| (number, at)));
+    }
+    let heard = |(first, told): &(u64, Time)| {
+        let at = numbers.get(first)?;
+        Some((played.time(*at).as_secs_f64() - told.as_secs_f64()) * 1e3)
+    };
+    // The last ones were still waiting at the end.
+    promises.iter().filter_map(heard).collect()
+}
+
+/// PulseAudio gives no position. Then the time comes from what waits, and the latency that it tells.
+#[test]
+fn heard_at_is_right_without_a_position() {
+    for shortest in [48, 144, 336, 480] {
+        for blind in [false, true] {
+            let fake = Fake::new(6);
+            let mut spec = Spec {
+                blind,
+                ..seven_ms()
+            };
+            spec.periods.shortest = shortest;
+            let device = speaker(&fake, spec);
+            let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+            rig.run_for(ms(300));
+            let wrong = told_too_early(rig, &device);
+            assert!(wrong.len() > 20, "{shortest}, {blind}: {}", wrong.len());
+            let is_wrong = |off: &f64| off.abs() > 0.01;
+            let found = wrong.iter().find(|off| is_wrong(off));
+            assert_eq!(found, None, "{shortest}, {blind}");
+        }
+    }
 }
 
 /// Opens the loudspeaker and lets it play. Returns how long it took to start and the delay from
