@@ -136,8 +136,14 @@ impl Permission {
         let between = old.filter(|(since, _)| *since > from && *since < until);
         let between = start.into_iter().chain(between);
         let between = between.map(|(since, rule)| (since, stricter(transmit, rule)));
+        // A rule for the time after that ends before it begins. It still holds for what was recorded
+        // before `until` and has its place after it, see `strictest`.
+        let after = self.rules.iter().flatten();
+        let after = after.filter(|(since, _)| *since >= until);
+        let after = after.map(|(_, rule)| *rule).reduce(stricter);
+        let after = after.map(|rule| (until, stricter(rule, last)));
         self.rules = [None; RULES];
-        for rule in before.chain(between).chain([(until, last)]) {
+        for rule in before.chain(between).chain(after).chain([(until, last)]) {
             self.add_rule(rule);
         }
         self.closed = self.closed.max(from);
@@ -569,6 +575,23 @@ mod tests {
         assert!(!allows(&permission, 99, 210));
         assert!(!allows(&permission, 199, 210));
         assert!(allows(&permission, 200, 210));
+    }
+
+    /// The changes come in the wrong order. The last one opens what is recorded from 200 on, but not what
+    /// was recorded before that and comes in only now: the key was needed for that.
+    #[test]
+    fn a_change_from_before_the_last_one_opens_nothing_older() {
+        let mut permission = Permission::new(Continuous);
+        permission.receive(200);
+        permission.set_transmit(PushToTalk, 300);
+        permission.set_transmit(Continuous, 300);
+        permission.set_transmit(Continuous, 100);
+        let allows = |at, place| permission.ask(&recorded(at, place)).allowed;
+        assert!(allows(190, 199));
+        assert!(!allows(190, 200));
+        assert!(!allows(199, 250));
+        assert!(allows(200, 250));
+        assert_eq!(permission.newest_rule(), Continuous);
     }
 
     /// The user unmutes twice, and the second time is from before the first one.

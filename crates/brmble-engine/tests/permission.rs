@@ -288,11 +288,6 @@ impl Series {
 
         let (lead, tail) = (self.config.key.lead, self.config.key.tail);
         let (lead, tail) = (lead.as_nanos() as u64, tail.as_nanos() as u64);
-        // Nothing is older than what came in before it, also if its time says so.
-        let mut reached = recorded.clone();
-        for n in 1..count {
-            reached[n] = reached[n].max(reached[n - 1]);
-        }
         let mut rules = vec![self.config.transmit; count];
         // The rule when it was recorded, and the one at its place on the line.
         let (mut under, mut placed) = (rules.clone(), rules.clone());
@@ -355,7 +350,7 @@ impl Series {
                             *rule = strictest(new, *rule);
                         }
                     }
-                    for (rules, times) in [(&mut under, &reached), (&mut placed, &times)] {
+                    for (rules, times) in [(&mut under, &recorded), (&mut placed, &times)] {
                         for (rule, time) in rules.iter_mut().zip(times) {
                             if *time >= later {
                                 *rule = newest;
@@ -1634,6 +1629,39 @@ fn the_key_brings_nothing_from_under_another_rule() {
     ];
     let compared = Series::new(settings, acts, blocks).compare().unwrap();
     assert!(compared.by_key > 0, "{compared:?}");
+}
+
+/// Somebody speaks by voice activation, and the key becomes the rule while it is down. That speech goes
+/// on without a hole, also if the device says that all is later than it was.
+#[test]
+fn speech_goes_on_when_the_key_becomes_the_rule() {
+    let settings = config(Transmit::VoiceActivation, 1);
+    for ahead in [0, 240, 4000] {
+        let mut blocks = vec![block(480, 0); 60];
+        blocks[30..].iter_mut().for_each(|block| block.off = ahead);
+        let acts = vec![
+            deed(10_000, Act::Press),
+            deed(20_000, Act::Transmit(Transmit::PushToTalk)),
+        ];
+        let series = Series::new(settings, acts, blocks);
+        let sent = series
+            .play(&series.steps(), &marked(&[true; 60 * 480]))
+            .sent;
+        assert_eq!(
+            sent.iter().filter(|packet| packet.last).count(),
+            1,
+            "{ahead}"
+        );
+        // The first one fades in and the last one fades out.
+        for packet in &sent[1..sent.len() - 1] {
+            let mut parts = packet.sound.chunks(48);
+            assert!(
+                parts.all(|part| part.iter().any(|sample| *sample != 0.0)),
+                "{ahead}"
+            );
+        }
+        assert!(sent.len() > 45, "{ahead}: {}", sent.len());
+    }
 }
 
 /// The comparison says nothing where the detector decided otherwise. That may not be the rule.
