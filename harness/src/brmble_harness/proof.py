@@ -121,10 +121,8 @@ def require_ready(d):
     for name, now in (("limits_sha256", limits_sha256()), ("speech_sha256", speech_sha256()), ("plan", plan())):
         if d[name] != now:
             raise ProofError(f"{name} is {now}, but {PATH.name} declares {d[name]}")
-    if lim["false_alarms"].get("settings_sha256") != calibrate.settings_sha256(lim["detectors"]):
-        raise ProofError(
-            "the false alarms were counted with other detector settings. Run: harness false-alarms --write"
-        )
+    if lim["false_alarms"].get("detectors_sha256") != calibrate.detectors_sha256(lim["detectors"]):
+        raise ProofError("the false alarms were counted with other detectors. Run: harness false-alarms --write")
     if changed := _changes():
         raise ProofError(f"commit these first, so that the code of the proof is known: {', '.join(changed)}")
     corpus.verify()
@@ -217,5 +215,7 @@ def check_result(r):
     if made != planned:
         wrong = sorted(k for k in made.keys() | planned.keys() if made.get(k) != planned.get(k))
         raise ProofError(f"not the planned number of trials: {wrong[:5]}")
+    if r["status"] not in FINAL:
+        raise ProofError(f"{r['status']!r} is no verdict")
     if r["scored"] != dict.fromkeys(selftest.profiles(True), speakers):
         raise ProofError(f"not the planned number of scores: {r['scored']}")

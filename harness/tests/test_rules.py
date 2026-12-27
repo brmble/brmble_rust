@@ -310,9 +310,10 @@ def test_missing_speech_is_a_broken_harness(no_corpus, capsys):
     assert "no verdict" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize(("status", "code"), [("pass", 0), ("fail", 1)])
+@pytest.mark.parametrize(("status", "code"), [("pass", 0), ("fail", 1), (selftest.FEW, 2)])
 def test_exit_code_follows_the_gates(monkeypatch, tmp_path, status, code):
-    result = {"status": status, "gates": [{"id": "x", "pass": status == "pass", "value": 0, "limit": 1, "repro": []}],
+    result = {"status": status, "gates": [{"id": "x", "pass": status == "pass", "value": 0, "limit": 1, "repro": [],
+                                           "state": {"pass": "passed", "fail": "failed"}.get(status, "unproven")}],
               "seconds": 1, "recordings": [], "faults": [], "not_covered": {}, "perceptual": {}, "clean": {},
               "mode": "offline only", "split": "proof", "speakers": 64,
               "clipping_ladder": {"samples": [], "found_of": {}}}  # fmt: skip

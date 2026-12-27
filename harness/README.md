@@ -20,7 +20,7 @@ uv run harness selftest --offline --split calibration
 |---|---|
 | 0 | Every gate passed |
 | 1 | A gate failed. `report.md` names it, with a command that repeats one failing case and keeps its audio |
-| 2 | The harness is broken or its input is invalid. There is no verdict about the audio |
+| 2 | There is no verdict: the harness is broken, its input is invalid, or nothing failed but there were not enough speakers to prove it |
 
 `selftest` and `report` write `report.json` and a short `report.md` to a new folder under `out/`.
 
@@ -78,6 +78,8 @@ All limits are in [config/limits.json](config/limits.json). Changing one is an o
 A fault with a time is only "found" when the right detector reports it at that time. A fault without a time must move its own measure outside the calibrated range, in the right direction.
 
 Each codec setting and each variant of Mumble is a **profile** and is judged on its own. A row passes when at least 95% right is proven with 95% confidence. Two pieces of one speaker are not independent, so the count is per speaker: with 64 speakers and 128 trials there may be two misses. Controls, which must stay quiet, have the same rule. Mixes of talkers share their speakers, so for them the share must be 95% and no interval is given. The list of gates is fixed, and one without a result fails.
+
+A gate has **passed**, has **failed**, or there were **not enough speakers to prove** it. The last is for development on the ten calibration speakers: the report shows the share that was found, which must be 95% as well. In the final proof it does not exist, and what is not proven has failed.
 
 ViSQOL and PLCMOS must drop for a bad resampler and for noise. For clipping they are only reported: the owner decided on 2026-12-26 that our own detector decides there.
 
@@ -252,7 +254,7 @@ The proof speakers can prove something only once, so there is one command for th
 
 **The limits are not frozen yet**, so `limits_sha256` is empty and the command refuses.
 
-It starts only when no limit is listed under `not_final`, speech, limits and plan are the declared ones, the false alarms were counted with the present detector settings, and every file of the harness is committed. Before a verdict it checks that exactly the planned recordings, speakers, trials and gates are there.
+It starts only when no limit is listed under `not_final`, speech, limits and plan are the declared ones, the false alarms were counted with the present detectors, code included, and every file of the harness is committed. Before a verdict it checks that exactly the planned recordings, speakers, trials and gates are there.
 
 `attempts` in the same file is the log. The start is written there before the first recording, and the verdict before anything is shown. Commit the file after each of them.
 

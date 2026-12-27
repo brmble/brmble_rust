@@ -7,15 +7,17 @@ false_alarms   "false_alarms" speakers only, with the limits already fixed.
 Good by construction means: the test material through libopus without loss, with Mumble's encoder settings.
 """
 
+import ast
 import hashlib
 import itertools
 import json
 import math
 import time
+from pathlib import Path
 
 import numpy as np
 
-from . import analysis, corpus, delay, detect, material, opus, stats, trials
+from . import analysis, corpus, delay, detect, material, opus, signals, stats, trials
 from .pool import run_all
 from .rig import RigError
 
@@ -259,10 +261,15 @@ def good_audio(number, codec, lim):
     return {"codec": codec, "speakers": speakers, "events": events}
 
 
-def settings_sha256(detectors):
-    """The detector settings that a count of false alarms belongs to. Those about several talkers are not used in it."""
+def detectors_sha256(detectors):
+    """What a count of false alarms belongs to: the settings of the detectors and their code, comments aside.
+
+    The settings about several talkers are not used in that count.
+    """
     used = {k: v for k, v in detectors.items() if not k.startswith("talker_")}
-    return hashlib.sha256(json.dumps(used, sort_keys=True).encode()).hexdigest()
+    code = [Path(m.__file__).read_text(encoding="utf-8") for m in (analysis, delay, detect, signals)]
+    what = [json.dumps(used, sort_keys=True), *(ast.dump(ast.parse(c)) for c in code)]
+    return hashlib.sha256("\n".join(what).encode()).hexdigest()
 
 
 def false_alarms(lim, workers=None, pieces=None):
@@ -274,7 +281,7 @@ def false_alarms(lim, workers=None, pieces=None):
     count = len(material.pieces("false_alarms")[:pieces])
     rows = run_all(good_audio, [(n, c, lim) for n in range(count) for c in trials.OFFLINE], workers, "false alarms")
     codecs = {c: rates([r for r in rows if r["codec"] == c]) for c in trials.OFFLINE}
-    return {"settings_sha256": settings_sha256(lim), "codecs": codecs}
+    return {"detectors_sha256": detectors_sha256(lim), "codecs": codecs}
 
 
 def rates(rows):

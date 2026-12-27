@@ -1,6 +1,7 @@
 """harness: fetch, selftest, proof, record, report, analyse, trial, calibrate, false-alarms.
 
-Exit codes: 0 pass, 1 a gate failed, 2 the harness itself is broken or its input is invalid.
+Exit codes: 0 pass, 1 a gate failed, 2 the harness itself is broken, its input is invalid, or no gate failed but
+there were not enough speakers to prove anything.
 After a 2 there is no verdict about the audio at all.
 """
 
@@ -13,6 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PASS, FAILED, BROKEN = 0, 1, 2
+NOTHING_PROVEN = BROKEN  # no verdict either
 
 
 def _stamp(name):
@@ -69,10 +71,12 @@ def _judged(r, out):
 
     report.write(out, r, report.selftest_md(r))
     for g in r["gates"]:
-        if not g["pass"]:
+        if g["state"] == "failed":
             print(f"FAILED {g['id']}: {g['value']}, limit {g['limit']}")
+    if few := sum(g["state"] == "unproven" for g in r["gates"]):
+        print(f"{few} gates: enough was found, but there were too few speakers to prove it")
     print(f"{r['status']}: {out / 'report.md'}")
-    return PASS if r["status"] == "pass" else FAILED
+    return {"pass": PASS, "fail": FAILED}.get(r["status"], NOTHING_PROVEN)
 
 
 def record(args):

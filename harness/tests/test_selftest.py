@@ -75,6 +75,49 @@ def test_too_few_trials_prove_nothing(perfect):
     assert "found.rig-default.gap_10ms" in ids and "found.codec-40k-10ms.talker_missing" in ids
 
 
+def states(data, final=False):
+    got = selftest.gates(data["results"], data["clean"], data["drops"], True, final=final)
+    return {g["id"]: g for g in got}
+
+
+def of_ten_speakers(data):
+    """Six pieces each, as calibration has them."""
+    more = [r | {"key": (*r["key"][:2], n)} for r in data["results"] if r["unit"] in SPEAKERS[:10] and r["key"][2] == 0
+            for n in range(6 if r["fault"] in faults.FAULTS else 1)]  # fmt: skip
+    return data | {"results": more}
+
+
+def test_too_few_speakers_is_no_failure_and_no_pass(perfect):
+    ten = of_ten_speakers(perfect)
+    got = states(ten)
+    faulty = [g for i, g in got.items() if i.startswith(("found.", "quiet."))]
+    assert {g["state"] for g in faulty} == {"unproven"} and not any(g["pass"] for g in faulty)
+    assert "60/60 (100%)" in got["found.rig-tuned.gap_10ms"]["value"]
+    assert {g["state"] for i, g in got.items() if not i.startswith(("found.", "quiet."))} == {"passed"}
+    # The share itself still has to be good enough, and a missing result is a failure.
+    who = SPEAKERS[:4]
+    assert states(miss(ten, "rig-tuned", "gap_10ms", *who[:3]))["found.rig-tuned.gap_10ms"]["state"] == "unproven"
+    assert states(miss(ten, "rig-tuned", "gap_10ms", *who))["found.rig-tuned.gap_10ms"]["state"] == "failed"
+    none = ten | {"results": [r for r in ten["results"] if r["fault"] != "gap_10ms"]}
+    assert states(none)["found.rig-tuned.gap_10ms"]["state"] == "failed"
+
+
+def test_with_enough_speakers_there_is_only_passed_and_failed(perfect):
+    assert {g["state"] for g in states(perfect).values()} == {"passed"}
+    weak = states(miss(perfect, "rig-tuned", "gap_10ms", *SPEAKERS[:3]))  # 98%, but three misses
+    assert weak["found.rig-tuned.gap_10ms"]["state"] == "failed"
+
+
+def test_the_proof_knows_only_passed_and_failed(perfect):
+    assert {g["state"] for g in states(of_ten_speakers(perfect), final=True).values()} == {"passed", "failed"}
+
+
+def test_state_of_the_whole_selftest():
+    assert selftest.status([{"state": "passed"}] * 2) == "pass"
+    assert selftest.status([{"state": "passed"}, {"state": "unproven"}]) == selftest.FEW
+    assert selftest.status([{"state": "failed"}, {"state": "unproven"}]) == "fail"
+
+
 @pytest.mark.parametrize("fault", ["gap_10ms", "plc_procedure_only", "talker_missing", "talker_control"])
 def test_a_gate_without_trials_fails(perfect, fault):
     less = perfect | {"results": [r for r in perfect["results"] if (r["profile"], r["fault"]) != ("rig-tuned", fault)]}

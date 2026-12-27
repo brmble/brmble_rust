@@ -166,6 +166,10 @@ def tabulate(results):
         # Mixes share their speakers, so their trials are not independent and an interval would be wrong.
         t["proven"] = None if fault in trials.TALKERS else round(stats.lower_limit(units), 4)
         t["enough"] = t["trials"] >= MIN_TRIALS if fault in trials.TALKERS else stats.proven(units, MIN_FOUND)
+        # Whether so many speakers could prove it at all, if every trial were right.
+        t["provable"] = (
+            t["trials"] >= MIN_TRIALS if fault in trials.TALKERS else stats.proven([(n, n) for _, n in units])
+        )
         right = sum(h for h, _ in units)
         t["share_ok"] = stats.at_least(right, t["trials"], MIN_FOUND)
         t["skipped_ok"] = stats.at_least(t["trials"], t["trials"] + t["skipped"], 1 - MAX_SKIPPED)
@@ -176,16 +180,29 @@ def _missing(gate):
     return gate | {"pass": False, "value": "no result", "limit": "a result"}
 
 
-def _fault_gate(gate, t, fault, repro):
+FEW = "not enough speakers to prove"
+
+
+def status(judged):
+    states = {g["state"] for g in judged}
+    return "fail" if "failed" in states else FEW if "unproven" in states else "pass"
+
+
+def _fault_gate(gate, t, fault, repro, final):
     if not t or not t["trials"]:
         return _missing(gate)
     value = f"{t['found']}/{t['trials']}"
-    if t["proven"] is not None:
+    good = t["share_ok"] and t["skipped_ok"]
+    state = "passed" if good and t["enough"] else "failed" if final or t["provable"] or not good else "unproven"
+    if state == "unproven":
+        value += f" ({t['found'] / t['trials']:.0%}), {FEW}"
+    elif t["proven"] is not None:
         value += f", {t['proven']:.1%} right is proven"
     if not t["skipped_ok"]:
         value += f", {t['skipped']} more found no place"
     return gate | {
-        "pass": bool(t["enough"] and t["share_ok"] and t["skipped_ok"]),
+        "state": state,
+        "pass": state == "passed",
         "value": value,
         "limit": f"{MIN_FOUND:.0%}" + (f" of {MIN_TRIALS} or more" if t["proven"] is None else " proven"),
         "evidence": t["misses"],
@@ -212,17 +229,21 @@ def _drop_gate(gate, scores, metric, fault):
     return gate | {"pass": drop >= MIN_DROP[metric], "value": round(drop, 3), "limit": MIN_DROP[metric]}
 
 
-def gates(results, clean, drops, with_rig, repro=lambda *a: ""):
+def gates(results, clean, drops, with_rig, repro=lambda *a: "", final=False):
+    """Every gate, with its state: passed, failed, or unproven when too few speakers were there to prove it.
+
+    In the `final` proof the last one does not exist: what is not proven has failed.
+    """
     table, frozen, out = tabulate(results), limits()["false_alarms"]["codecs"], []
     for name, sort, profile, what in expected(with_rig):
         gate = {"id": name, "profile": profile, "evidence": [], "repro": []}
         if sort == "fault":
-            out.append(_fault_gate(gate, table.get((profile, what)), what, repro))
+            out.append(_fault_gate(gate, table.get((profile, what)), what, repro, final))
         elif sort == "alarms":
             out.append(_alarm_gate(gate, [c for c in clean if c["profile"] == profile], what, frozen[profile]))
         else:
             out.append(_drop_gate(gate, [d for d in drops if d["profile"] == profile], *what))
-    return out
+    return [{"state": "passed" if g["pass"] else "failed"} | g for g in out]
 
 
 def clean_table(rows):
@@ -287,9 +308,9 @@ def run(recordings, split, speakers=None, workers=None):
         where = f"--recordings {folder.as_posix()}" if profile.startswith("rig-") else f"--split {split}"
         return f"uv run harness trial {fault} {'/'.join(map(str, key))} {where}"
 
-    judged = gates(results, clean, drops, bool(recordings), repro)
+    judged = gates(results, clean, drops, bool(recordings), repro, final=split == "proof")
     return {
-        "status": "pass" if all(g["pass"] for g in judged) else "fail",
+        "status": status(judged),
         "mode": "offline and recordings" if recordings else "offline only",
         "split": split,
         "speakers": len(who),

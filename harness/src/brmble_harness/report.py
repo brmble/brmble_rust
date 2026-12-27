@@ -36,8 +36,8 @@ def _rate(t):
 ROLES = ("must be found", "must stay quiet", "reported only")
 
 
-def fault_table(rows, failed=()):
-    """One column per profile. A result that fails its gate is bold."""
+def fault_table(rows, failed=(), unproven=()):
+    """One column per profile. A result that fails its gate is bold, one that proves nothing is in italics."""
     from .trials import CONTROLS, INFORMATION
 
     profiles, by = list(dict.fromkeys(t["profile"] for t in rows)), {}
@@ -46,16 +46,20 @@ def fault_table(rows, failed=()):
     out = []
     for name, w in by.items():
         role = ROLES[1] if name in CONTROLS else ROLES[2] if name in INFORMATION else ROLES[0]
-        bad = {p for p in profiles for word in ("found", "quiet") if f"{word}.{p}.{name}" in failed}
-        out.append((name, role, *(f"**{_rate(w.get(p))}**" if p in bad else _rate(w.get(p)) for p in profiles)))
+        mark = {}
+        for p in profiles:
+            ids = {f"found.{p}.{name}", f"quiet.{p}.{name}"}
+            mark[p] = "**" if ids & set(failed) else "_" if ids & set(unproven) else ""
+        out.append((name, role, *(mark[p] + _rate(w.get(p)) + mark[p] for p in profiles)))
     return _table(("Fault", "Role", *profiles), sorted(out, key=lambda r: ROLES.index(r[1])))
 
 
 def selftest_md(r):
-    failed = [g for g in r["gates"] if not g["pass"]]
+    failed, few = ([g for g in r["gates"] if g["state"] == s] for s in ("failed", "unproven"))
     parts = [
         f"# Self-test: {r['status']}",
-        f"{len(r['gates']) - len(failed)} of {len(r['gates'])} gates passed in {r['seconds']:.0f} s. "
+        f"{len(r['gates']) - len(failed) - len(few)} of {len(r['gates'])} gates passed, {len(failed)} failed, and for "
+        f"{len(few)} there were not enough speakers to prove what was found. It took {r['seconds']:.0f} s. "
         f"Mode: {r['mode']}. Speech: {r['speakers']} speakers of the {r['split']} split. "
         f"Recordings: {len(r['recordings'])}.",
     ]
@@ -64,7 +68,8 @@ def selftest_md(r):
         parts += ["## Failed gates", _table(("Gate", "Value", "Limit", "Repeat one case"), rows)]
     parts += [
         "## Faults found, per profile",
-        fault_table(r["faults"], {g["id"] for g in failed}),
+        fault_table(r["faults"], {g["id"] for g in failed}, {g["id"] for g in few}),
+        "Bold failed. In italics: at least 95% was right, but so few speakers cannot prove it.",
         "A profile passes a row when at least 95% right is proven with 95% confidence, counted per speaker: with 64 "
         "speakers that allows two misses in 128 trials. Mixes of talkers share speakers, so for them only the share "
         "is judged.",

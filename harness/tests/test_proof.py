@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from brmble_harness import calibrate, cli, config, corpus, metrics, proof, report, rig, selftest, trials
+from brmble_harness import calibrate, cli, config, corpus, detect, metrics, proof, report, rig, selftest, trials
 
 
 def reached(*a, **k):
@@ -38,9 +38,10 @@ def recorded():
 
 
 def result(status="pass"):
-    gates = [{"id": g[0], "pass": True, "value": 1, "limit": 1, "repro": []} for g in selftest.expected(True)]
+    gates = [{"id": g[0], "pass": True, "state": "passed", "value": 1, "limit": 1, "repro": []}
+             for g in selftest.expected(True)]  # fmt: skip
     if status == "fail":
-        gates[3] |= {"pass": False, "value": "120/128"}
+        gates[3] |= {"pass": False, "state": "failed", "value": "120/128"}
     number = {f: 64 if f in trials.TALKERS else 128 for f in (*selftest.faults.FAULTS, *trials.TALKERS)}
     faults = [{"profile": p, "fault": f, "trials": n - 1, "skipped": 1} for p in selftest.profiles(True)
               for f, n in number.items()]  # fmt: skip
@@ -52,7 +53,7 @@ def ready(tmp_path, monkeypatch):
     """A repository in which everything is frozen, and a rig and a self-test that only note that they ran."""
     lim = json.loads(config.PATH.read_text())
     lim.pop("not_final", None)
-    lim["false_alarms"] = {"settings_sha256": calibrate.settings_sha256(lim["detectors"]), "codecs": {}}
+    lim["false_alarms"] = {"detectors_sha256": calibrate.detectors_sha256(lim["detectors"]), "codecs": {}}
     monkeypatch.setattr(config, "PATH", tmp_path / "limits.json")
     config.PATH.write_text(json.dumps(lim))
     monkeypatch.setattr(proof, "PATH", tmp_path / "proof.json")
@@ -178,8 +179,21 @@ def test_false_alarms_of_other_settings_stop_the_proof(ready, capsys):
     change(proof.PATH, limits_sha256=proof.limits_sha256())
     refused(ready, capsys, "false alarms were counted with other")
     # The limits about several talkers play no part in that count.
-    talkers = calibrate.settings_sha256(lim["detectors"] | {"talker_peak_db": 99})
-    assert talkers == calibrate.settings_sha256(lim["detectors"])
+    talkers = calibrate.detectors_sha256(lim["detectors"] | {"talker_peak_db": 99})
+    assert talkers == calibrate.detectors_sha256(lim["detectors"])
+
+
+def test_false_alarms_of_other_detector_code_stop_the_proof(ready, tmp_path, monkeypatch, capsys):
+    source = open(detect.__file__, encoding="utf-8").read()
+    changed = tmp_path / "detect.py"
+    monkeypatch.setattr(detect, "__file__", str(changed))
+    changed.write_text("# only a comment\n" + source, encoding="utf-8")
+    assert cli.main(["proof"]) == cli.PASS
+    change(proof.PATH, attempts=[])
+    (proof.OUT / "1").rename(tmp_path / "elsewhere")
+    ready[0].clear()
+    changed.write_text(source.replace("BEGUN_MS = 20", "BEGUN_MS = 5"), encoding="utf-8")
+    refused(ready, capsys, "false alarms were counted with other")
 
 
 def test_changed_code_stops_the_proof(ready, monkeypatch, capsys):
@@ -306,7 +320,8 @@ def test_no_verdict_from_other_recordings_than_planned(ready, what):
     assert "test" not in [s[0] for s in steps]
 
 
-@pytest.mark.parametrize("what", ["gate missing", "gate twice", "trials missing", "row missing", "scores missing"])
+@pytest.mark.parametrize("what", ["gate missing", "gate twice", "trials missing", "row missing", "scores missing",
+                                  "no verdict"])  # fmt: skip
 def test_no_verdict_from_an_incomplete_result(ready, what):
     r = result()
     if what == "gate missing":
@@ -317,6 +332,8 @@ def test_no_verdict_from_an_incomplete_result(ready, what):
         r["faults"][7]["trials"] -= 1
     elif what == "row missing":
         r["faults"].pop()
+    elif what == "no verdict":
+        r["status"] = selftest.FEW
     else:
         r["scored"]["rig-tuned"] = 63
     ready[1](test=r)
