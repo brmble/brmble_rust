@@ -213,7 +213,7 @@ impl Path {
                 }
             }
 
-            let before = CALLS.get();
+            let before = allocations();
             if self.sending.is_awake() {
                 self.sending.round();
             }
@@ -225,7 +225,7 @@ impl Path {
                     self.playing.round();
                 }
             }
-            self.allocated += CALLS.get() - before;
+            self.allocated += allocations() - before;
 
             while let Ok(packet) = self.outgoing.pop() {
                 let voice = ReceivedVoice {
