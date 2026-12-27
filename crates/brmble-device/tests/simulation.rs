@@ -571,6 +571,61 @@ fn heard_at_is_right_without_a_position() {
     }
 }
 
+/// The device plays a silent round while its buffer is empty, and sound that comes then is heard after it. At
+/// the start, and after a hole by either thread, at each moment within a round.
+#[test]
+fn heard_at_is_right_after_an_empty_buffer() {
+    for (shortest, blind) in [48, 144, 336, 480]
+        .map(|p| [(p, false), (p, true)])
+        .concat()
+    {
+        for (at, what) in ["start", "playout thread", "audio thread"]
+            .iter()
+            .enumerate()
+        {
+            for moment in 0..20 {
+                let fake = Fake::new(moment);
+                let mut spec = Spec {
+                    blind,
+                    ..seven_ms()
+                };
+                spec.periods.shortest = shortest;
+                let device = speaker(&fake, spec);
+                let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+                let round = Duration::from_secs_f64(f64::from(shortest) / 48e3);
+                let late = ms(30) + round.mul_f64(moment as f64 / 20.0);
+                if at == 0 {
+                    rig.engine_late = late;
+                    while fills(&rig) == 0 {
+                        rig.run_for(Duration::from_micros(50));
+                    }
+                    rig.engine_late = Duration::ZERO;
+                }
+                rig.run_for(ms(200));
+                match at {
+                    0 => {}
+                    1 => next_call_is_late(&mut rig, late),
+                    _ => fake.delay(&device, late),
+                }
+                rig.run_for(ms(200));
+                let stats = rig.stream.stats();
+                let holes = stats.underruns + stats.late;
+                assert_eq!(holes > 0, at > 0, "{shortest}, {blind}, {what}, {moment}");
+                let wrong = told_too_early(rig, &device);
+                // Without a position the time counts from when the audio thread ran, and that was late.
+                let early = if blind && at == 2 {
+                    round
+                } else {
+                    Duration::ZERO
+                };
+                let allowed = -early.as_secs_f64() * 1e3 - 0.01..0.01;
+                let found = wrong.iter().find(|off| !allowed.contains(off));
+                assert_eq!(found, None, "{shortest}, {blind}, {what}, {moment}");
+            }
+        }
+    }
+}
+
 /// Opens the loudspeaker and lets it play. Returns how long it took to start and the delay from
 /// written until heard, after a check that `heard_at` was right about it.
 fn delay_of_a_start(fake: &Arc<Fake>, device: &DeviceId) -> (Duration, Duration) {
@@ -632,12 +687,16 @@ fn a_device_that_changes_back_at_once_has_no_time_to() {
     assert_eq!(found[0], found[1]);
 }
 
-/// Runs until the playout thread has delivered once more, and then makes its next call this late.
-fn next_call_is_late(rig: &mut Rig, late: Duration) {
-    let fills = |rig: &Rig| match &rig.engine {
+/// How often the engine has delivered.
+fn fills(rig: &Rig) -> usize {
+    match &rig.engine {
         Engine::Writer { fills, .. } => fills.len(),
         Engine::Reader(..) => unreachable!(),
-    };
+    }
+}
+
+/// Runs until the playout thread has delivered once more, and then makes its next call this late.
+fn next_call_is_late(rig: &mut Rig, late: Duration) {
     for late in [Duration::ZERO, late] {
         let before = fills(rig);
         rig.engine_late = late;
