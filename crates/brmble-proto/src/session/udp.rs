@@ -31,6 +31,9 @@ const PROBE: Duration = Duration::from_millis(50);
 /// UDP counts as dead when a ping and all after it were not answered for this long, on top of the
 /// round trip.
 const DEAD_AFTER: Duration = Duration::from_millis(800);
+/// An answer over TCP within this time, on top of the round trip, shows that nothing had to be sent
+/// twice. TCP waits at least 0.2 s before it does that.
+const PROMPT: Duration = Duration::from_millis(200);
 /// A ping that leaves this much too late means that the program or the computer stood still. The
 /// answers of that time may still wait in the socket, so silence only counts from here on.
 const STOOD_STILL: Duration = Duration::from_millis(100);
@@ -103,6 +106,12 @@ pub(super) struct UdpLink {
     hold: Duration,
     /// Last answer, and since when they come without a long break.
     last_answer: Option<Time>,
+    /// When the latest ping over TCP left.
+    tunnel_asked: Option<Time>,
+    /// When the latest one left with an answer that took long, and the latest one that shows that the
+    /// tunnel works.
+    tunnel_slow: Option<Time>,
+    tunnel_worked: Option<Time>,
     good_since: Time,
     failures: u32,
     last_good: Time,
@@ -114,6 +123,9 @@ pub(super) struct UdpLink {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Fallback {
     None,
+    /// Send a ping over TCP. Voice leaves UDP only when one is answered that left since UDP is
+    /// silent.
+    AskTunnel,
     /// UDP just died.
     ToTunnel {
         /// It had worked long enough to be worth a reconnect, also after an earlier one.
@@ -136,6 +148,9 @@ impl UdpLink {
             down_since: now,
             hold: FIRST_HOLD,
             last_answer: None,
+            tunnel_asked: None,
+            tunnel_slow: None,
+            tunnel_worked: None,
             good_since: now,
             failures: 0,
             last_good: now,
@@ -206,12 +221,16 @@ impl UdpLink {
         if self.route == Route::Tunnel {
             return Fallback::None;
         }
-        let dead = self
-            .first_unanswered()
-            .is_some_and(|first| now >= first + DEAD_AFTER);
-        if !dead {
+        if !self.is_dead(now) {
             self.unanswered.push_back(now);
-            return Fallback::None;
+            // The answer comes a round trip later. That is just before UDP counts as dead.
+            let first = self.unanswered.front().copied();
+            let soon = first.is_some_and(|first| now + PROBE >= first + DEAD_AFTER);
+            return if soon && self.tunnel_asked < first {
+                Fallback::AskTunnel
+            } else {
+                Fallback::None
+            };
         }
         let was_stable = self
             .up_since
@@ -224,6 +243,41 @@ impl UdpLink {
         self.route = Route::Tunnel;
         self.down_since = now;
         Fallback::ToTunnel { was_stable }
+    }
+
+    /// UDP is silent for too long, and the tunnel is not.
+    ///
+    /// TCP crosses the same network. If it is silent as well, UDP is not the problem, and what goes
+    /// through the tunnel gets there later or not at all. So the tunnel first has to answer a ping
+    /// that left since UDP is silent. Until then voice stays on UDP, and the first of the two that
+    /// answers gets it.
+    ///
+    /// This is only asked when the next ping over UDP leaves. So when the network is back, an answer
+    /// over UDP that comes together with the one over TCP still counts.
+    fn is_dead(&self, now: Time) -> bool {
+        let silent = self
+            .first_unanswered()
+            .is_some_and(|first| now >= first + DEAD_AFTER);
+        silent && self.tunnel_worked >= self.unanswered.front().copied()
+    }
+
+    /// A ping leaves over TCP.
+    pub fn tunnel_asked(&mut self, now: Time) {
+        self.tunnel_asked = Some(now);
+    }
+
+    /// The server sent a ping back over TCP that left at `sent`.
+    pub fn tunnel_answered(&mut self, now: Time, sent: Time) {
+        let prompt = now <= sent + self.round_trip.unwrap_or_default() + PROMPT;
+        let first = self.unanswered.front().copied();
+        if prompt || first.is_some() && self.tunnel_slow >= first {
+            self.tunnel_worked = self.tunnel_worked.max(Some(sent));
+        } else {
+            // It may have been stuck, and then it does not say how the tunnel is now. Ask again if
+            // UDP stays silent. If that one takes long too, the tunnel is just slow.
+            self.tunnel_slow = Some(sent);
+            self.tunnel_asked = None;
+        }
     }
 
     /// The server sent a ping back. Returns true if voice now goes over UDP again.

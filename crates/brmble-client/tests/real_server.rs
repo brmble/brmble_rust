@@ -174,6 +174,36 @@ fn two_people_hear_each_other() {
     assert_eq!(bitrate, BANDWIDTH - 28_800);
 }
 
+/// Only voice through the tunnel makes the server use it, not a ping that asks whether it works.
+#[test]
+#[ignore = "needs Docker"]
+fn a_ping_over_tcp_leaves_the_voice_of_the_server_on_udp() {
+    let container = Container::start();
+    let mut users = ["anna", "ben"].map(|name| {
+        let mut user = TestUser::start(config(&container.server, name));
+        user.wait_for_voice(Route::Udp);
+        user
+    });
+    warm_up(&mut users, Route::Udp);
+    let [anna, ben] = &mut users;
+
+    // Anna is silent, so nothing of hers brings the server back to UDP. Every answer over TCP says
+    // how many of her datagrams the server got.
+    let got = |anna: &TestUser| anna.client.snapshot().statistics.received_by_server.good;
+    let talker = ben.talk();
+    let deadline = Instant::now() + secs(30);
+    let mut pings = 0;
+    let mut before = got(anna);
+    while pings < 4 {
+        assert!(Instant::now() < deadline, "{pings} pings answered");
+        assert_eq!(anna.hears("ben").route, Route::Udp, "after {pings} pings");
+        let now = got(anna);
+        pings += u32::from(now != before);
+        before = now;
+    }
+    ben.stop(talker);
+}
+
 #[test]
 #[ignore = "needs Docker"]
 fn reconnects_after_the_network_was_gone() {
