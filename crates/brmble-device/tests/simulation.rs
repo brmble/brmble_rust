@@ -529,8 +529,8 @@ fn slow_to_change(changes: Duration) -> Spec {
     spec
 }
 
-/// How much later than told each delivery was heard, in ms.
-fn told_too_early(mut rig: Rig, device: &DeviceId) -> Vec<f64> {
+/// How much later than told each delivery was heard, in ms, with the number of its first sample.
+fn told_too_early(mut rig: Rig, device: &DeviceId) -> Vec<(u64, f64)> {
     let Engine::Writer { promises, .. } = &rig.engine else {
         unreachable!()
     };
@@ -542,7 +542,8 @@ fn told_too_early(mut rig: Rig, device: &DeviceId) -> Vec<f64> {
     }
     let heard = |(first, told): &(u64, Time)| {
         let at = numbers.get(first)?;
-        Some((played.time(*at).as_secs_f64() - told.as_secs_f64()) * 1e3)
+        let off = played.time(*at).as_secs_f64() - told.as_secs_f64();
+        Some((*first, off * 1e3))
     };
     // The last ones were still waiting at the end.
     promises.iter().filter_map(heard).collect()
@@ -564,8 +565,7 @@ fn heard_at_is_right_without_a_position() {
             rig.run_for(ms(300));
             let wrong = told_too_early(rig, &device);
             assert!(wrong.len() > 20, "{shortest}, {blind}: {}", wrong.len());
-            let is_wrong = |off: &f64| off.abs() > 0.01;
-            let found = wrong.iter().find(|off| is_wrong(off));
+            let found = wrong.iter().find(|(_, off)| off.abs() > 0.01);
             assert_eq!(found, None, "{shortest}, {blind}");
         }
     }
@@ -602,11 +602,18 @@ fn heard_at_is_right_after_an_empty_buffer() {
                     rig.engine_late = Duration::ZERO;
                 }
                 rig.run_for(ms(200));
-                match at {
-                    0 => {}
-                    1 => next_call_is_late(&mut rig, late),
-                    _ => fake.delay(&device, late),
-                }
+                // The first sample that comes after the silence.
+                let next = match at {
+                    0 => 0,
+                    1 => {
+                        next_call_is_late(&mut rig, late);
+                        last_delivery(&rig).start
+                    }
+                    _ => {
+                        fake.delay(&device, late);
+                        last_delivery(&rig).end
+                    }
+                };
                 rig.run_for(ms(200));
                 let stats = rig.stream.stats();
                 let holes = stats.underruns + stats.late;
@@ -619,7 +626,10 @@ fn heard_at_is_right_after_an_empty_buffer() {
                     Duration::ZERO
                 };
                 let allowed = -early.as_secs_f64() * 1e3 - 0.01..0.01;
-                let found = wrong.iter().find(|off| !allowed.contains(off));
+                // It has a time, and somebody heard it.
+                let is_there = wrong.iter().any(|(first, _)| *first == next);
+                assert!(is_there, "{shortest}, {blind}, {what}, {moment}: {next}");
+                let found = wrong.iter().find(|(_, off)| !allowed.contains(off));
                 assert_eq!(found, None, "{shortest}, {blind}, {what}, {moment}");
             }
         }
@@ -685,6 +695,14 @@ fn a_device_that_changes_back_at_once_has_no_time_to() {
         found.push(delay_of_a_start(&fake, &device));
     }
     assert_eq!(found[0], found[1]);
+}
+
+/// The numbers of the samples that the engine delivered last.
+fn last_delivery(rig: &Rig) -> std::ops::Range<u64> {
+    match &rig.engine {
+        Engine::Writer { sent, fills, .. } => *sent - *fills.last().unwrap() as u64..*sent,
+        Engine::Reader(..) => unreachable!(),
+    }
 }
 
 /// How often the engine has delivered.
