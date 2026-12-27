@@ -342,8 +342,9 @@ After 128 lost datagrams neither side can read UDP until TCP brings the nonce. S
 | Rounds 9-16 | 6.3 | 34 | 16 | | |
 | Together | 12.7 | 61 | 54 | | |
 
-- **No difference between asking first and staying:** 39% fewer to 28% more (95%). Rounds 9-16 were added after 3 rounds, when the count was 20 against 9 with failed logins, to find out whether that was chance.
-- The client asks 108 times per hour on N6. The first trial sent about 4400 extra pings per hour. In the calls with a log of TCP, failed logins included, 44 of its 48 breaks began at one, and 17 of 71 now. That is why the trial broke more often.
+- **No difference found between asking first and staying:** 39% fewer to 28% more (95%). A small one is likely: a model of TCP gives 14% more, 14.5 against 12.7 per hour [simulated, 400 hours]. Rounds 9-16 were added after 3 rounds, when the count was 20 against 9 with failed logins, to find out whether that was chance.
+- The first trial broke more often than staying: 48 against 27, and the chance of that between equals is 2%. The order was random and the network and the PC were the same, so it was the trial. It sent about 4400 extra pings per hour. The client now asks 108 times per hour.
+- What counts is how many pings leave. A single early ping in a burst of losses started a break as often as a regular one: 9 of 664 and 17 of 1377, with the rule of now.
 - After a break, a login can fail as well on this network: 46 times when staying, 44 times when asking first. Those are not in the table.
 
 **Shorter is possible, but not without leaving UDP for nothing.** With a limit of 0.6 s a failure costs 0.73 s (median) and N4 leaves UDP 0.3 times per hour; with 0.4 s that is 0.53 s and 5 times. [simulated, 3000 hours, without asking TCP first] A shorter limit also means more questions over TCP.
