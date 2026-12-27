@@ -1,4 +1,5 @@
-//! What only Windows has. This is the only file of the crate with platform code.
+//! What only Windows has. This file and the folder next to it are the only ones of the crate with
+//! platform code.
 
 use std::ffi::c_void;
 use std::io;
@@ -31,6 +32,8 @@ use windows_sys::core::{BOOL, s, w};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::storage::Protector;
+
+pub mod input;
 
 /// Lets the current thread go before normal ones. If Windows refuses, it stays normal.
 pub fn raise_thread_priority() {

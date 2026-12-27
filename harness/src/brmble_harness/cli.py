@@ -1,4 +1,4 @@
-"""harness: fetch, selftest, proof, record, report, analyse, trial, calibrate, false-alarms.
+"""harness: fetch, selftest, proof, record, report, compare, analyse, trial, calibrate, false-alarms.
 
 Exit codes: 0 pass, 1 a gate failed, 2 the harness itself is broken, its input is invalid, or no gate failed but
 there were not enough speakers to prove anything.
@@ -103,6 +103,33 @@ def baseline(args):
     r = report.rounded(baseline.report(found, args.workers))
     r["sessions"] = shares
     out = report.write(args.out or _stamp("baseline"), r, report.baseline_md(r))
+    print(out / "report.md")
+    return PASS if r["status"] == "pass" else FAILED
+
+
+def compare(args):
+    from . import compare as four
+    from . import corpus, proof, report, rig
+
+    proof.allow(args.split)
+    root = args.recordings or args.out or _stamp("compare")
+    if not args.recordings:
+        if not args.commit and not args.explain:
+            raise ValueError("--commit says which Brmble to compare")
+        corpus.verify()
+        env = dict(e.partition("=")[::2] for e in args.env)
+        if args.explain:
+            runs = four.plan(four.explained(args.mumble), args.split, args.texts, args.order)
+            rig.record_plan(root, runs, None, args.parallel, netem=args.netem, env=env)
+            print(f"recorded in {root}. The report of a comparison takes it when it lies beside its other sessions")
+            return PASS
+        runs = four.plan(four.combinations(args.mumble, args.brmble), args.split, args.texts, args.order)
+        rig.record_plan(root, runs, None, args.parallel, rig.build_brmble(args.commit), netem=args.netem, env=env)
+    args.recordings = root
+    found, shares = _recordings(args, args.split, any_network=True)
+    r = report.rounded(four.report(found, args.workers))
+    r["sessions"] = shares
+    out = report.write(args.out or root, r, report.compare_md(r))
     print(out / "report.md")
     return PASS if r["status"] == "pass" else FAILED
 
@@ -249,6 +276,24 @@ def parser():
     s = add("report", baseline, "spread over repeated runs, Mumble against Mumble")
     s.add_argument("recordings")
     s.add_argument("--split", choices=("calibration", "evaluation", "proof"), default="evaluation")
+    s.add_argument("--out")
+
+    s = add("compare", compare, "Brmble in the place of official Mumble, in all four combinations. No verdict yet")
+    s.add_argument("--recordings", help="report about a folder that exists, with one or more sessions")
+    s.add_argument("--commit", help="of Brmble. It is built once")
+    s.add_argument("--mumble", default="tuned", help="settings of official Mumble, from rig/settings")
+    s.add_argument("--brmble", default="brmble-40k-10ms", help="bit rate and packet length of Brmble")
+    s.add_argument(
+        "--explain", action="store_true",
+        help="record Mumble that may not make speech louder beside Mumble as it is, instead of the four combinations",
+    )  # fmt: skip
+    # The evaluation speakers stay unused until the owner decides about the rehearsal (document 03, section 8.4).
+    s.add_argument("--split", choices=("calibration",), default="calibration")
+    s.add_argument("--texts", type=int, default=1, help="recordings of every speaker, each in all combinations")
+    s.add_argument("--parallel", type=int, default=1, help="recordings at the same time. Not for comparing delay")
+    s.add_argument("--order", type=int, default=1, help="another number gives another random order")
+    s.add_argument("--netem", help="tc netem arguments, applied per hop")
+    s.add_argument("--env", nargs="*", default=[], metavar="NAME=VALUE", help="passed to rig/run.sh: the proxy hook")
     s.add_argument("--out")
 
     s = add("analyse", analyse, "all signal measures of one file as JSON")

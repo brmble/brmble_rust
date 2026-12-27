@@ -1,0 +1,45 @@
+[package]
+name = "brmble-app"
+description = "The window of Brmble"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# A server on this PC that lets a test look at the window and click in it. build.rs and src/lib.rs
+# refuse it in a release build.
+driver = ["dep:gpui-driver", "gpui_platform/test-support"]
+
+[dependencies]
+brmble-client.workspace = true
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+brmble-testkit.workspace = true
+p12-keystore = "0.4.4"
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring"] }
+ring = "0.17.14"
+
+# The window exists on Windows only. The rest then builds and is tested on Linux without the system
+# libraries for graphics.
+[target.'cfg(windows)'.dependencies]
+accesskit = "0.24"
+gpui = { version = "=0.3.0", default-features = false, features = ["windows-manifest"] }
+gpui-driver = { git = "https://github.com/maui1911/gpui-driver", rev = "73e48b25dbb0b1bc94d48a2310039e66b0ecd183", optional = true }
+gpui_platform = "=0.3.0"
+unicode-segmentation = "1"
+
+[target.'cfg(windows)'.dev-dependencies]
+gpui = { version = "=0.3.0", default-features = false, features = ["test-support"] }
+
+# Opens real windows, see the file.
+[[test]]
+name = "window"
+required-features = ["driver"]
