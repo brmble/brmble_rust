@@ -41,6 +41,12 @@ const STOOD_STILL: Duration = Duration::from_millis(100);
 /// the round trip: two of them could call the same network good and dead in turn.
 const TOO_LATE: Duration = Duration::from_secs(3);
 
+/// Most pings without an answer that are remembered: all that leave until an answer to the first one
+/// would be [`TOO_LATE`]. UDP can stay silent for longer than that when the tunnel cannot take over.
+/// Then later ones are left out: the first one says since when UDP is silent, and an answer to any of
+/// them takes away all that are older.
+const MAX_UNANSWERED: usize = (TOO_LATE.as_millis() / PROBE.as_millis()) as usize;
+
 /// Time between pings after UDP died.
 const RETRY_PING: Duration = Duration::from_millis(500);
 /// Answers have to come for this long before voice takes UDP again.
@@ -89,7 +95,8 @@ pub(super) struct UdpLink {
     pub route: Route,
     pub round_trip: Option<Duration>,
     last_ping: Option<Time>,
-    /// While UDP is in use: the pings since the last one that was answered, oldest first.
+    /// While UDP is in use: the pings since the last one that was answered, oldest first. At most
+    /// [`MAX_UNANSWERED`].
     unanswered: VecDeque<Time>,
     /// Last voice in either direction, over UDP or the tunnel.
     last_voice: Option<Time>,
@@ -222,7 +229,9 @@ impl UdpLink {
             return Fallback::None;
         }
         if !self.is_dead(now) {
-            self.unanswered.push_back(now);
+            if self.unanswered.len() < MAX_UNANSWERED {
+                self.unanswered.push_back(now);
+            }
             // The answer comes a round trip later. That is just before UDP counts as dead.
             let first = self.unanswered.front().copied();
             let soon = first.is_some_and(|first| now + PROBE >= first + DEAD_AFTER);
@@ -372,5 +381,56 @@ impl UdpLink {
         }
         self.next_resync = now + RESYNC_INTERVAL;
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// UDP works for a moment and then never again. The server answers over TCP, but always after the
+    /// next ping left there, so that voice stays on UDP.
+    fn dead_udp_and_a_tunnel_that_is_too_slow() -> (UdpLink, Time) {
+        let mut now = Duration::from_secs(100);
+        let mut link = UdpLink::new(CryptState::new(&[0; 16], [0; 16], [0; 16]), now);
+        link.ping_sent(now);
+        assert!(link.answered(now, crate::session::timestamp(now)));
+
+        let end = now + Duration::from_secs(600);
+        let mut asked = now;
+        while now < end {
+            now = link.next_ping();
+            let fallback = link.ping_sent(now);
+            if fallback == Fallback::AskTunnel || now >= asked + PING_INTERVAL {
+                link.tunnel_asked(now);
+                link.tunnel_answered(now, crate::session::timestamp(asked));
+                asked = now;
+            }
+        }
+        assert_eq!(link.route, Route::Udp);
+        (link, now)
+    }
+
+    #[test]
+    fn pings_without_an_answer_do_not_pile_up() {
+        let (link, _) = dead_udp_and_a_tunnel_that_is_too_slow();
+        assert_eq!(link.unanswered.len(), MAX_UNANSWERED);
+        // It still knows since when UDP is silent.
+        assert_eq!(link.unanswered[0], Duration::from_secs(105));
+    }
+
+    #[test]
+    fn the_first_way_that_answers_gets_the_voice_after_a_long_silence() {
+        let (mut link, now) = dead_udp_and_a_tunnel_that_is_too_slow();
+        link.tunnel_asked(now);
+        link.tunnel_answered(now, crate::session::timestamp(now));
+        let fallback = link.ping_sent(link.next_ping());
+        assert_eq!(fallback, Fallback::ToTunnel { was_stable: true });
+
+        let (mut link, now) = dead_udp_and_a_tunnel_that_is_too_slow();
+        link.answered(now, crate::session::timestamp(now));
+        assert!(link.unanswered.is_empty());
+        assert_eq!(link.ping_sent(link.next_ping()), Fallback::None);
+        assert_eq!(link.route, Route::Udp);
     }
 }

@@ -133,8 +133,8 @@ fn item_06_dead_udp_is_noticed_when_no_ping_is_answered() {
     let pings = rig.times(&Sent::Ping(Route::Udp));
     let after = pings[..16]
         .iter()
-        .map(|time| (*time - pings[0]).as_millis());
-    let expected = std::iter::once(0).chain((100..=800).step_by(50));
+        .map(|time| (*time - pings[0]).as_micros());
+    let expected = std::iter::once(0).chain((100_000..=800_000).step_by(50_000));
     assert_eq!(after.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
     assert_eq!(pings[15], notices[0]);
 }
