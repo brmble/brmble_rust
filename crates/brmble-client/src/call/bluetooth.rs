@@ -57,9 +57,11 @@ impl Guard {
     /// The user chose a microphone. Call it before the stream hears of it.
     pub fn choose(&self, selection: Selection) {
         let mut state = self.state();
+        if state.selection != selection {
+            // Whoever comes back to the default means the present one, and not that of before.
+            state.used = None;
+        }
         state.selection = selection;
-        // Whoever chooses the default now means the present one.
-        state.used = None;
     }
 
     /// The headset that would be used now if it was allowed.
@@ -383,6 +385,33 @@ mod tests {
         assert!(desk.was_never_open() && desk.fake.is_open(&desk.usb));
         desk.select(Selection::Fixed(desk.headset.clone()));
         assert!(desk.fake.is_open(&desk.headset));
+    }
+
+    #[test]
+    fn a_yes_is_for_one_headset() {
+        let mut desk = Desk::new(|_| DEFAULT, true);
+        let another = DeviceId("another headset".into());
+        assert_eq!(desk.guard.allow(another), None);
+        desk.run(6_000);
+        assert!(desk.asks());
+        desk.select(Selection::Fixed(desk.headset.clone()));
+        assert!(desk.was_never_open() && desk.asks());
+    }
+
+    #[test]
+    fn the_default_of_now_and_not_that_of_before() {
+        let mut desk = Desk::new(|_| DEFAULT, false);
+        desk.fake
+            .set_default(Direction::Capture, Some(&desk.headset));
+        // The same choice once more is no reason to be silent.
+        desk.select(DEFAULT);
+        assert!(desk.fake.is_open(&desk.usb) && desk.asks());
+
+        // That one was left for another, which does not even work.
+        desk.select(Selection::Fixed(DeviceId("gone".into())));
+        assert!(desk.is_silent() && !desk.asks());
+        desk.select(DEFAULT);
+        assert!(desk.is_silent() && desk.asks() && desk.was_never_open());
     }
 
     #[test]
