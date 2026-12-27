@@ -12,7 +12,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use brmble_client::{Fingerprint, Route};
+use brmble_client::{Fingerprint, Route, UserHash};
 use brmble_proto::control::messages::{self, reject::RejectType};
 use brmble_proto::control::{ControlMessage, tunnel_frame};
 use brmble_proto::crypt::CryptState;
@@ -105,6 +105,8 @@ pub enum Seen {
 
 struct Client {
     name: String,
+    /// Hash of the certificate, as text.
+    hash: Option<String>,
     ip: IpAddr,
     to_client: mpsc::UnboundedSender<ToClient>,
     crypt: CryptState,
@@ -117,6 +119,14 @@ struct Client {
     channel: u32,
     self_mute: bool,
     self_deaf: bool,
+}
+
+/// Who is on a connection.
+#[derive(Clone, Copy)]
+struct Origin {
+    ip: IpAddr,
+    /// SHA-1 of the certificate.
+    identity: Option<[u8; 20]>,
 }
 
 enum ToClient {
@@ -355,6 +365,10 @@ async fn serve(stream: TcpStream, address: SocketAddr, shared: Arc<Shared>) {
         hash.as_ref().try_into().expect("20 bytes")
     });
     shared.note(Seen::Handshake { identity });
+    let from = Origin {
+        ip: address.ip(),
+        identity,
+    };
 
     let (to_client, mut outgoing) = mpsc::unbounded_channel();
     let mut session = None;
@@ -368,7 +382,7 @@ async fn serve(stream: TcpStream, address: SocketAddr, shared: Arc<Shared>) {
                 let Ok(length @ 1..) = received else { break };
                 input.extend_from_slice(&buffer[..length]);
                 while let Some((kind, content)) = next_frame(&mut input) {
-                    on_frame(&shared, &mut session, address.ip(), &to_client, kind, &content);
+                    on_frame(&shared, &mut session, from, &to_client, kind, &content);
                 }
             }
             Some(message) = outgoing.recv() => {
@@ -425,7 +439,7 @@ fn next_frame(input: &mut Vec<u8>) -> Option<(u16, Vec<u8>)> {
 fn on_frame(
     shared: &Shared,
     session: &mut Option<u32>,
-    ip: IpAddr,
+    from: Origin,
     to_client: &mpsc::UnboundedSender<ToClient>,
     kind: u16,
     content: &[u8],
@@ -439,7 +453,7 @@ fn on_frame(
         (VERSION, _) => {}
         (AUTHENTICATE, None) => {
             let login = messages::Authenticate::decode(content).expect("a valid login");
-            *session = log_in(&mut state, &login, ip, to_client);
+            *session = log_in(&mut state, &login, from, to_client);
         }
         (TUNNEL, Some(session)) => {
             let Some(client) = state.clients.get_mut(&session) else {
@@ -460,7 +474,7 @@ fn on_frame(
 fn log_in(
     state: &mut State,
     login: &messages::Authenticate,
-    ip: IpAddr,
+    from: Origin,
     to_client: &mpsc::UnboundedSender<ToClient>,
 ) -> Option<u32> {
     let name = String::from_utf8_lossy(login.username()).into_owned();
@@ -494,7 +508,8 @@ fn log_in(
         session,
         Client {
             name: name.clone(),
-            ip,
+            hash: from.identity.map(|hash| UserHash(hash).to_string()),
+            ip: from.ip,
             to_client: to_client.clone(),
             crypt: CryptState::new(&key, ours, theirs),
             last_good: Instant::now(),
@@ -532,6 +547,7 @@ fn log_in(
         let user = messages::UserState {
             session: Some(*id),
             name: Some(client.name.clone().into()),
+            hash: client.hash.clone().map(Into::into),
             channel_id: Some(client.channel),
             self_mute: Some(client.self_mute),
             self_deaf: Some(client.self_deaf),

@@ -1,6 +1,8 @@
 //! Users and channels of the server, as far as voice needs them.
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::str::FromStr;
 
 use crate::control::messages::{ChannelState, UserState};
 
@@ -13,10 +15,67 @@ const MAX_TEXT: usize = 1024;
 /// The channel that always exists.
 pub const ROOT_CHANNEL: u32 = 0;
 
+/// SHA-1 of the certificate of a user in DER form, as the server tells it. It stays the same under
+/// another name and after a new login, so what we remember about somebody belongs to this. That it is
+/// true is the word of the server.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UserHash(pub [u8; 20]);
+
+/// Not 40 hexadecimal digits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoUserHash;
+
+impl fmt::Display for NoUserHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the hash of a user has 40 hexadecimal digits")
+    }
+}
+
+impl std::error::Error for NoUserHash {}
+
+impl TryFrom<&[u8]> for UserHash {
+    type Error = NoUserHash;
+
+    /// From text that anybody can have written.
+    fn try_from(text: &[u8]) -> Result<Self, NoUserHash> {
+        let digit = |byte: u8| char::from(byte).to_digit(16).ok_or(NoUserHash);
+        let mut hash = [0; 20];
+        if text.len() != 2 * hash.len() {
+            return Err(NoUserHash);
+        }
+        for (byte, digits) in hash.iter_mut().zip(text.chunks_exact(2)) {
+            *byte = (digit(digits[0])? << 4 | digit(digits[1])?) as u8;
+        }
+        Ok(Self(hash))
+    }
+}
+
+impl FromStr for UserHash {
+    type Err = NoUserHash;
+
+    fn from_str(text: &str) -> Result<Self, NoUserHash> {
+        text.as_bytes().try_into()
+    }
+}
+
+impl fmt::Display for UserHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+impl fmt::Debug for UserHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "UserHash({self})")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct User {
     /// Untrusted text.
     pub name: String,
+    /// `None` for somebody without a certificate, or if the server says something impossible.
+    pub hash: Option<UserHash>,
     pub channel: u32,
     /// Muted or deafened by the user.
     pub self_mute: bool,
@@ -69,6 +128,7 @@ impl Roster {
             }
             let user = User {
                 name,
+                hash: None,
                 channel: ROOT_CHANNEL,
                 self_mute: false,
                 self_deaf: false,
@@ -81,6 +141,9 @@ impl Roster {
         let user = self.users.get_mut(&session)?;
         if let Some(name) = &state.name {
             user.name = text(name);
+        }
+        if let Some(hash) = &state.hash {
+            user.hash = UserHash::try_from(&hash[..]).ok();
         }
         if let Some(channel) = state.channel_id {
             let known = self.channels.contains_key(&channel);
@@ -219,6 +282,45 @@ mod tests {
 
         roster.update_user(&user(1, 77));
         assert_eq!(roster.users[&1].channel, ROOT_CHANNEL, "unknown channel");
+    }
+
+    #[test]
+    fn a_hash_is_only_kept_if_it_can_be_one() {
+        const HASH: &str = "00112233445566778899aabbccddeeff01234567";
+        let known: UserHash = HASH.parse().unwrap();
+        assert_eq!((known.0[1], known.0[15], known.0[19]), (0x11, 0xff, 0x67));
+        assert_eq!(known.to_string(), HASH);
+        assert_eq!(HASH.to_uppercase().parse(), Ok(known));
+
+        let mut roster = Roster::default();
+        let mut state = user(1, 0);
+        roster.update_user(&state);
+        assert_eq!(roster.users[&1].hash, None);
+        let mut told = |hash: Option<&[u8]>| {
+            state.hash = hash.map(Into::into);
+            roster.update_user(&state);
+            roster.users[&1].hash
+        };
+        assert_eq!(told(Some(HASH.as_bytes())), Some(known));
+        assert_eq!(told(None), Some(known), "said once is enough");
+
+        let long = "0".repeat(1_000_000);
+        for wrong in [
+            "",
+            &HASH[1..],
+            &HASH[2..],
+            &format!("{HASH}0"),
+            &format!("{HASH}00"),
+            &long,
+            &HASH.replace("00", "0x"),
+            &HASH.replace("00", "+0"),
+            &HASH.replace("00", " 0"),
+            &HASH.replace("00", "é"),
+        ] {
+            assert_eq!(told(Some(HASH.as_bytes())), Some(known));
+            assert_eq!(told(Some(wrong.as_bytes())), None, "{wrong:.50}");
+        }
+        assert_eq!(told(Some(&[0xff; 40])), None);
     }
 
     /// At login the server says only "deaf" about somebody who is also muted.

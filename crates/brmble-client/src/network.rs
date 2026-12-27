@@ -63,6 +63,8 @@ pub(crate) enum Command {
         connection: u32,
         session: u32,
         level: Level,
+        /// Whether it is on its way to the playout thread.
+        answer: SyncSender<bool>,
     },
     Snapshot(SyncSender<Snapshot>),
 }
@@ -331,16 +333,18 @@ impl State {
                     connection,
                     session,
                     level,
+                    answer,
                 } => {
                     // For somebody who just left it would wait for the next one with the same id.
                     let here = self.session.users().contains_key(&session);
-                    if here && connection == self.connection {
-                        self.network.incoming.give(Incoming::Level {
+                    let arrived = here
+                        && connection == self.connection
+                        && self.network.incoming.give(Incoming::Level {
                             connection,
                             session,
                             level,
                         });
-                    }
+                    let _ = answer.try_send(arrived);
                 }
                 Command::Snapshot(answer) => {
                     let _ = answer.try_send(self.snapshot());
