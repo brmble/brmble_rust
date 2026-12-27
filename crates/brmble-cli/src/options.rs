@@ -69,6 +69,19 @@ pub enum Command {
     Talk(Box<Options>),
 }
 
+impl Options {
+    /// Whether the user agreed to the microphone of a Bluetooth headset.
+    pub fn allows_bluetooth(&self) -> bool {
+        matches!(
+            self.sound,
+            Sound::Devices {
+                allow_bluetooth: true,
+                ..
+            }
+        )
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Sound {
     /// `None` is a call without that device.
