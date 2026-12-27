@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
-use brmble_device::{Backend, CaptureReader, Captured, raise_priority};
+use brmble_device::{Backend, CaptureReader, Captured};
 use brmble_engine::capture::{Capture, Format, Input, KeyConfig, Outgoing, Transmit, VoiceConfig};
 
 use super::orders::Received;
@@ -114,7 +114,7 @@ impl Sending {
 
     /// Runs until [`Order::Stop`].
     pub fn run(mut self) {
-        let _priority = raise_priority();
+        let _priority = self.mouth.exit.backend.raise_priority();
         while !self.mouth.stopped {
             let sending = self.mouth.capture.meter().sending;
             self.reader.wait(if sending { GONE / 2 } else { REST });

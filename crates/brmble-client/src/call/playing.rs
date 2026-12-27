@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
-use brmble_device::{Backend, PlaybackWriter, raise_priority};
+use brmble_device::{Backend, PlaybackWriter};
 use brmble_engine::codec::FRAME_SAMPLES;
 use brmble_engine::playout::{Arrived, Budget, Costs, Event, Level, Playout, Received};
 
@@ -141,7 +141,7 @@ impl Playing {
 
     /// Runs until [`Order::Stop`].
     pub fn run(mut self) {
-        let _priority = raise_priority();
+        let _priority = self.backend.raise_priority();
         // The device takes longer than this to open.
         self.costs = measure().ok();
         while !self.stopped {

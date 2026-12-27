@@ -9,8 +9,8 @@
 //! ```
 //!
 //! [`Call::start`] starts all of it. The audio threads belong to `brmble-device`, those of the network
-//! to [`Client`]. The two in between are made here, each with the priority of an audio thread. They
-//! sleep until there is work, so sound never waits for a timer or for its turn.
+//! to [`Client`]. The two in between are made here, each with the priority of an audio thread if the
+//! devices are real. They sleep until there is work, so sound never waits for a timer or for its turn.
 //!
 //! **Every queue is bounded, and full means that something hangs.** Then the newest sound is lost and
 //! counted, and nobody waits:

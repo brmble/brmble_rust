@@ -69,8 +69,11 @@ fn a_check_ends_by_itself_and_closes_the_microphone() {
     let (played, loud) = heard();
     assert!(loud > 24_000, "{loud} of {played}");
 
-    // Another computer: refused before anything opens.
+    // Another computer: refused before anything opens. Before that a busy computer can have opened
+    // the loudspeaker again, with a longer period.
+    let opened = || (fake.opened(&microphone), fake.opened(&speaker));
+    let before = opened();
     let (ended, _) = run(&format!("check --server 192.0.2.1 {devices}"));
     assert!(!ended);
-    assert_eq!((fake.opened(&microphone), fake.opened(&speaker)), (3, 3));
+    assert_eq!(opened(), before);
 }

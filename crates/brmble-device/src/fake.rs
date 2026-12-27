@@ -495,6 +495,9 @@ impl Fake {
     /// audio threads. When it is late, the devices keep their pace and notice.
     ///
     /// Do not call [`Fake::advance`] or [`Fake::sleep`] in the meantime.
+    ///
+    /// Neither this thread nor those of a call on it get the priority of an audio thread, because tests
+    /// must not disturb the real sound of the computer. When it is busy, everything here is late.
     pub fn follow_real_time(self: &Arc<Self>) -> std::io::Result<RealTime> {
         let mut inner = self.inner();
         inner.real = Some((Instant::now(), inner.now));
@@ -504,7 +507,6 @@ impl Fake {
         let thread = thread::Builder::new()
             .name("fake-audio".into())
             .spawn(move || {
-                let _priority = crate::raise_priority();
                 while !stopped.load(Ordering::Relaxed) {
                     let mut inner = fake.inner();
                     inner.catch_up();

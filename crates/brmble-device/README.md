@@ -3,16 +3,15 @@
 Microphone and loudspeaker for the engine: one interface, a backend for each platform, and an imagined computer for
 tests. Part of milestone 4 in [docs/PLAN.md](../../docs/PLAN.md).
 
-**Status: the Windows backend has run on one PC, with one USB playback device and one USB microphone.** One small
-change came after the last run, see [below](#where-the-delay-is). Everything above the backend is tested on the
-imagined computer. Numbers below are marked *read* (documentation or source), *inferred* (follows from the design) or
+**Status: the Windows backend has run on one PC, with one USB playback device and one USB microphone.** Everything above
+the backend is tested on the imagined computer. Numbers below are marked *read* (documentation or source), *inferred* (follows from the design) or
 *measured*.
 
 | Platform | Backend |
 |---|---|
 | Windows 10 and later | `Wasapi`: shared mode, driven by events, shortest period |
 | Android, iOS, Linux, macOS | Not yet. There `system()` has no devices, which is a normal state |
-| Tests and CI | `fake::Fake`: virtual clock |
+| Tests, CI and sound from files | `fake::Fake`: a virtual clock, or the real one for programs with threads of their own (`follow_real_time`) |
 
 ## The interface
 
@@ -31,12 +30,15 @@ imagined computer. Numbers below are marked *read* (documentation or source), *i
 - `wait()` sleeps until the audio thread has passed something on. A thread that also waits for the network can poll
   `is_awake()` instead.
 
-With the engine of milestone 3 that is as follows. The first line is the plan, because the capture side of the engine
-is not there yet:
+With the engine that is as follows. `brmble_client::call` is the complete version, with orders of the user, mute and
+the clocks:
 
 ```rust
-reader.read(|piece| capture.push(piece.samples, piece.time, |packet| send(packet)));
-writer.fill(|out| playout.render(out, backend.now(), budget));
+reader.read(|block| {
+    let input = Input { samples: block.samples, time: block.time, lost: block.lost, first: block.first };
+    capture.push(&input, &mut |packet| send(packet));
+});
+writer.fill(|out| playout.render(out, now, budget));
 ```
 
 `fill` calls the closure once per round with everything that is missing, because `Playout` has a time budget per round.
