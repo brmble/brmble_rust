@@ -770,11 +770,11 @@ impl Stream {
         };
         let first = self.store.next(i64::MIN);
         if self.state == State::Playing || first.is_some() {
-            // Not by the present offset: that never waits longer than `DelayConfig::max`, and can be far
-            // from what is best.
-            let due = clock + self.wanted(config).unwrap_or(self.offset);
-            let from = self.decode_at.max(due);
-            let end = self.ends.last_until(from);
+            let wanted = self.wanted(config).unwrap_or(self.offset);
+            // Not further than the best delay says. The present one never waits longer than
+            // `DelayConfig::max`, so it can be past speech that is only due now.
+            let from = self.decode_at.max(clock + wanted.min(self.offset));
+            let end = self.ends.last_until(self.decode_at.max(clock + wanted));
             let over = end.filter(|end| self.store.next(*end).is_none());
             let missed = if let Some(end) = over {
                 // As if all of it had been played.
