@@ -209,6 +209,16 @@ Taking the noise out of the sound is another matter, and comes with noise suppre
 - **It does not notice a missing start** (4.55), so it cannot be what decides here.
 - **PLCMOS**, which judges how natural speech sounds, finds no difference in any row.
 
+**Only what is quiet everywhere goes as noise.** Catching up takes out any length where there is only noise: less than six times its power in the quietest moments, or 24 dB below the voice. Each millisecond of the piece has to be below that limit. If a sound begins in it, only what comes before goes. [measured, 2026-12-27, ten minutes of clean sentences (VCTK) and 7 minutes with noise (PLC challenge), voice activation]
+
+| | Only the first and last 5 ms looked at | Each millisecond |
+|---|---|---|
+| The loudest 1 ms that went as noise, above the limit, clean / noisy | 19.2 / 7.4 dB | 1.9 / 2.1 dB |
+| Cuts that took more than 3 dB above it | 36 of 345 / 14 of 194 | 0 of 424 / 0 of 211 |
+| Mean delay | 1.82 / 0.64 ms | 1.94 / 0.73 ms |
+
+The table with the scores above is from before that.
+
 So catching up stays as it is. The other ways cost delay or the start of the word, and what they win is mostly that ViSQOL sees the same timing. Both scores are predictions by a computer; nobody has listened.
 
 `Capture::meter` has all that a user interface needs: level, noise, how clearly somebody stands out, whether that counts as speech and whether it is sent. It also says what is wrong with the microphone: `Dead` if it gives only zeros, `Weak` if others will hardly hear the voice. The meter goes on while muted.

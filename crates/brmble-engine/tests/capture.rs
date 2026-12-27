@@ -614,7 +614,8 @@ fn a_short_press_ends_with_its_sound() {
 #[test]
 fn a_word_right_after_the_end_keeps_its_start() {
     let mut gaps = Vec::new();
-    for pause in (20..100).step_by(10) {
+    // Each of them, because only one or a few leave no gap at all.
+    for pause in 20..100 {
         let (end, next) = (1560, 1560 + pause);
         let sound = room(2500, &[(1500, end), (next, next + 300)]);
         let mut settings = config(Transmit::VoiceActivation);

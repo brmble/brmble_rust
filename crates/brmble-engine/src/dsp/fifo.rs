@@ -136,7 +136,7 @@ impl Fifo {
             return 0;
         }
         let from = self.read + HALF;
-        let quiet = quiet_from_the_start(self.samples[from..from + most + FADE].chunks(STEP));
+        let quiet = quiet_start(&self.samples[from..from + most + FADE], QUIET * QUIET);
         let after = |from: usize, period: usize| from + period;
         let Some(period) = self.best(from, most, force, quiet, after) else {
             return 0;
@@ -164,7 +164,8 @@ impl Fifo {
         }
         let from = self.read + HALF;
         let most = most.min(MAX_PERIOD);
-        let quiet = quiet_from_the_start(self.samples[from - most..from + FADE].rchunks(STEP));
+        let backwards = self.samples[from - most..from + FADE].rchunks(STEP);
+        let quiet = quiet_samples(backwards, QUIET * QUIET);
         let before = |from: usize, period: usize| from - period;
         let Some(period) = self.best(from, most, force, quiet, before) else {
             return 0;
@@ -187,7 +188,7 @@ impl Fifo {
     pub(crate) fn is_quiet(&self) -> bool {
         let from = self.read + HALF;
         let next = &self.samples[from.min(self.end)..(from + FADE).min(self.end)];
-        !next.is_empty() && quiet_from_the_start(next.chunks(STEP)) == next.len()
+        !next.is_empty() && quiet_start(next, QUIET * QUIET) == next.len()
     }
 
     /// `quiet` is how far it is quiet from the far end of the cross-fade at `from` towards the other place.
@@ -217,10 +218,14 @@ impl Fifo {
     }
 }
 
-/// How many samples are close to silence before the first step that is not.
-fn quiet_from_the_start<'a>(steps: impl Iterator<Item = &'a [f32]>) -> usize {
+/// How many samples at the start of this piece have a power below `limit`, looked at in steps of 1 ms.
+pub(crate) fn quiet_start(piece: &[f32], limit: f32) -> usize {
+    quiet_samples(piece.chunks(STEP), limit)
+}
+
+fn quiet_samples<'a>(steps: impl Iterator<Item = &'a [f32]>, limit: f32) -> usize {
     steps
-        .take_while(|step| power(step) < QUIET * QUIET * step.len() as f32)
+        .take_while(|step| power(step) < limit * step.len() as f32)
         .map(<[f32]>::len)
         .sum()
 }
