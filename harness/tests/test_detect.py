@@ -178,11 +178,10 @@ def test_playing_a_bit_faster_or_slower_is_no_fault(clean, samples):
     x, y, clips = clean
     z = slid(y, loud_place(y, clips), samples)
     assert events(x, z, "mismatch") == []
-    lag, steps = delay.small_changes(y, z)
-    assert steps == [] and np.median(lag[:240]) - np.median(lag[-1000:]) == pytest.approx(samples, abs=1)
+    lag, steps, unsure = delay.small_changes(y, z)
+    assert steps == unsure == [] and np.median(lag[:240]) - np.median(lag[-1000:]) == pytest.approx(samples, abs=1)
     a = detect.prepare(x, z, LIM["jump_cost"])
-    a.__dict__["followed"] = a.inputs  # as it was before: then the same speech is another waveform
-    assert detect.mismatches(a, LIM)
+    assert detect.mismatches(a, LIM, follow=False)  # then the same speech is another waveform
 
 
 def test_a_cut_while_the_client_slides_and_changes_the_level_is_found(clean):
@@ -191,6 +190,29 @@ def test_a_cut_while_the_client_slides_and_changes_the_level_is_found(clean):
     z = slid(y, k - 9600, 30) * np.linspace(0.3, 1.0, len(y))
     found = events(x, np.r_[z[:k], z[k + 20 :], np.zeros(20)], "mismatch")
     assert [e["at_s"] for e in found] == [pytest.approx(k / SR, abs=0.03)]
+
+
+def test_a_moment_of_other_sound_is_no_cut(clean):
+    """It may look more like the speech beside it. But the delay is the same before and after it."""
+    x, y, clips = clean
+    k, z = loud_place(y, clips), y.copy()
+    z[k : k + 1440] = y[k + 40 : k + 1480]  # 30 ms from a bit later, and then on as if nothing happened
+    lag, steps, unsure = delay.small_changes(y, z)
+    assert steps == unsure == [] and abs(lag).max() <= 1
+    assert events(x, z, "mismatch")  # so it is still another waveform there
+
+
+@pytest.mark.parametrize("samples", [11, 36, -11, -36])
+def test_what_happens_in_a_pause_is_counted_apart(samples):
+    """A cut and a slide give the same recording there. It is no event, but it is not lost either."""
+    x = np.r_[speech(5, 1), np.zeros(SR // 2), speech(5, 2)]
+    y = opus.roundtrip(x)
+    k = 5 * SR + SR // 4
+    z = np.r_[y[:k], y[k + samples :], np.zeros(max(0, samples))][: len(y)]
+    m = analysis.analyse(x, z, LIM)[1]
+    assert m["counts"]["mismatch"] == 0 and m["mismatch_not_followed"]
+    ((at, n),) = m["moved_unseen"]
+    assert 4.9 < at < 5.6 and n == pytest.approx(samples, abs=5)  # somewhere in the pause, and about as large
 
 
 def test_a_new_segment_is_not_also_a_small_cut(clean):
@@ -202,8 +224,8 @@ def test_a_new_segment_is_not_also_a_small_cut(clean):
 
 @pytest.mark.parametrize("n", [0, 1, 199, 200, 5000])
 def test_short_or_silent_output_has_no_small_changes(n):
-    lag, steps = delay.small_changes(np.zeros(n), np.zeros(n))
-    assert steps == [] and not lag.any() and len(delay.moved(np.zeros(n), lag)) == n
+    lag, steps, unsure = delay.small_changes(np.zeros(n), np.zeros(n))
+    assert steps == unsure == [] and not lag.any() and len(delay.moved(np.zeros(n), lag)) == n
 
 
 @pytest.mark.parametrize("scale", [1.0, 0.25])

@@ -278,15 +278,17 @@ FITS = 0.5  # and at most. A stretch that fits worse is another waveform, and sa
 
 
 def small_changes(expected, deg):
-    """How the delay moves within its segments: (samples per block, [(block, samples)] of the steps).
+    """How the delay moves within its segments: (samples per block, steps, moves of which nobody can tell how).
+
+    Both lists hold (block, samples).
 
     A client that plays a bit faster or slower moves its delay by a few tenths of a millisecond, and nobody hears it.
     A cut or a repeat of as many samples is a fault. So every block may slide by one sample, and a step has a price.
-    Where nothing is said, the two cannot be told apart, and a slide is the cheaper one if there is time for it.
+    In a pause the two cannot be told apart, if there is time for a slide. Those moves are in the last list.
     """
     count = len(deg) // SLOWLY
     if count < 10:
-        return np.zeros(max(count, 1), int), []
+        return np.zeros(max(count, 1), int), [], []
     sos = butter(4, SMALL_BAND, "bandpass", fs=SR, output="sos")
     x, y = (sosfiltfilt(sos, v) for v in (expected, deg))
     power_x, power_y = (uniform_filter1d(v * v, SR // 10) for v in (x, y))
@@ -317,31 +319,40 @@ def small_changes(expected, deg):
     at[-1] = np.argmin(total)
     for t in range(count - 1, 0, -1):
         at[t - 1] = way[t, at[t]]
-    _cut_or_slide(cost, at)
+    unsure = _cut_or_slide(cost, at)
     moved = np.diff(at)
-    return at - SMALL, [(int(t) + 1, int(moved[t])) for t in np.flatnonzero(np.abs(moved) > 1)]
+    return at - SMALL, [(int(t) + 1, int(moved[t])) for t in np.flatnonzero(np.abs(moved) > 1)], unsure
 
 
 def _cut_or_slide(cost, at):
-    """Puts a step in the path `at` in the place of a slide, where the delay cannot have slid.
+    """Repairs the path `at` where it moves: a cut that looks like a slide, and a step that leads nowhere.
 
     The price of a step keeps a moment of bad sound from looking like two cuts. But a slide moved the delay for good,
     so there the only question is how, and the two explain the same blocks. A small cut would hide in a slide.
+    And if the delay is back within a moment, nothing was cut: another place just looked more like the bad sound.
+    Returns the moves that both explain equally well.
     """
+    unsure = []
     moving = np.flatnonzero(np.diff(at)) + 1
     for run in np.split(moving, np.flatnonzero(np.diff(moving) > PAUSED) + 1):
         if not len(run):
             continue
         a, b = max(0, run[0] - PAUSED), min(len(at), run[-1] + PAUSED)
         was, becomes = at[a], at[b - 1]
-        if abs(becomes - was) < LEAST or np.any(np.abs(np.diff(at[a:b])) > 1):
+        stepped = np.any(np.abs(np.diff(at[a:b])) > 1)
+        if stepped and abs(becomes - was) < LEAST:
+            at[a:b] = np.round(np.linspace(was, becomes, b - a))
+        if stepped or abs(becomes - was) < LEAST:
             continue
-        slide = cost[np.arange(a, b), at[a:b]].sum() + SLIDE * abs(becomes - was)
+        slide = cost[np.arange(a, b), at[a:b]].sum()
         before, after = np.cumsum(np.append(0, cost[a:b, was])), np.cumsum(np.append(0, cost[a:b, becomes]))
         step = before + after[-1] - after
         k = int(np.argmin(step))
         if step[k] + SURE < slide:
             at[a : a + k], at[a + k : b] = was, becomes
+        elif step[k] - SURE < slide:
+            unsure.append((int(a + b) // 2, int(becomes - was)))
+    return unsure
 
 
 def moved(expected, lag):

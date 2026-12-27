@@ -51,6 +51,9 @@ def measures(a, lim):
         "drift_ppm": ppm,
         "drift_evidence_s": float(evidence),
         "counts": kinds,
+        # The two ways to count, see the README. Neither is an event of its own.
+        "mismatch_not_followed": [e["at_s"] for e in detect.mismatches(a, lim, follow=False)],
+        "moved_unseen": [[t, samples] for t, samples in a.small[2] if not detect._ignored(a, t)],
         "events_per_minute": (kinds["gap"] + kinds["discontinuity"] + kinds["delay_jump"]) / minutes
         if minutes
         else None,

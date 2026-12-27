@@ -272,7 +272,8 @@ def good_audio(number, codec, lim):
     for e in events:
         near = min(m.clips, key=lambda c: max(c.start - e["at_s"], e["at_s"] - c.end))
         speakers[near.speaker]["counts"][e["kind"]] += 1
-    return {"codec": codec, "speakers": speakers, "events": events}
+    unsure = {k: len(got[k]) for k in ("mismatch_not_followed", "moved_unseen")}
+    return {"codec": codec, "speakers": speakers, "events": events, **unsure}
 
 
 def detectors_sha256(detectors):
@@ -314,5 +315,9 @@ def rates(rows):
             "upper_95_per_hour": round(upper, 3),
             "allowed_in_one_hour": stats.allowance(0, 1, upper),
         }
+    # For comparison only: no gate looks at these.
+    for k in ("mismatch_not_followed", "moved_unseen"):
+        count = sum(r[k] for r in rows)
+        out[k] = {"count": count, "per_hour": round(count / sum(hours), 3)}
     out["events"] = [e for r in rows for e in r["events"]][:50]
     return out

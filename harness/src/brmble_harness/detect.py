@@ -53,18 +53,20 @@ class Aligned:
 
     @functools.cached_property
     def small(self):
-        """How the delay moves by less than what makes a new segment, and the steps in it: (per block, [(s, samples)]).
+        """How the delay moves by less than what makes a new segment: (samples per block, steps, unsure moves).
+
+        Both lists hold (second, samples). See delay.small_changes().
 
         Around a new segment there are two candidates for the input, and the step has its own event. So nothing small
         is looked for there, and the input stays as it is: what is wrong there must not be explained away.
         """
-        lag, steps = delay.small_changes(self.near, self.deg)
-        steps = [(k * delay.SLOWLY / SR, samples) for k, samples in steps]
+        lag, *moves = delay.small_changes(self.near, self.deg)
+        moves = [[(k * delay.SLOWLY / SR, samples) for k, samples in x] for x in moves]
         for at, _ in self.jumps:
             a, b = (int(np.clip((at + by) * SR / delay.SLOWLY, 0, len(lag) - 1)) for by in (-NEAR_JUMP, NEAR_JUMP))
             lag[a : b + 1] = 0
-            steps = [(t, samples) for t, samples in steps if abs(t - at) > NEAR_JUMP]
-        return lag, steps
+            moves = [[(t, samples) for t, samples in x if abs(t - at) > NEAR_JUMP] for x in moves]
+        return lag, *moves
 
     @functools.cached_property
     def followed(self):
@@ -267,12 +269,12 @@ def _correlation(x, y, size):
     return _frame_sum(x * y, size) / np.sqrt(_frame_sum(x * x, size) * _frame_sum(y * y, size) + 1e-9)
 
 
-def match_scores(a):
+def match_scores(a, follow=True):
     """Correlation of output and input over 20 ms, per band and per ms. 1 where the input is too quiet."""
     size, out = MATCH_MS * MS, {}
     for name, (lo, hi, down) in MATCH_BANDS.items():
         sos = butter(4, [lo, hi], "bandpass", fs=SR, output="sos")
-        d, *inputs = (sosfiltfilt(sos, x) for x in (a.deg, *a.followed))
+        d, *inputs = (sosfiltfilt(sos, x) for x in (a.deg, *(a.followed if follow else a.inputs)))
         match = np.max([_correlation(d, r, size) for r in inputs], axis=0)
         level = db(np.min([_frame_sum(r * r, size) for r in inputs], axis=0) / size)
         out[name] = np.where(level > a.level - down, match, 1.0)
@@ -310,12 +312,13 @@ def other_mode(a, bitrate, frame_ms, mode=None):
     return [(s * frame_ms / 1000 + lag - 0.02, e * frame_ms / 1000 + lag + 0.04) for s, e in runs(differs)]
 
 
-def mismatches(a, limits):
+def mismatches(a, limits, follow=True):
     """Stretches where the output holds a different waveform: swapped, concealed, spliced or replaced.
 
     A small change of the delay is no other waveform, if the client slid there. A step is a fault, and an event.
+    Without `follow` all speech behind such a change is another waveform.
     """
-    scores = match_scores(a)
+    scores = match_scores(a, follow)
     hit = np.any([scores[k] < limits[f"match_{k}"] for k in scores], axis=0)
     out = []
     for s, e in _merge(runs(hit), MATCH_MS):
@@ -332,7 +335,7 @@ def mismatches(a, limits):
         if swapped > max(0.6, min(event["match"].values()) + 0.3):
             event["looks_like"] = "swapped packets"
         out.append(event)
-    for t, samples in a.small[1]:
+    for t, samples in a.small[1] if follow else ():
         if _ignored(a, t) or any(s <= t <= e for s, e in a.other_mode):
             continue
         what = f"{abs(samples)} samples {'repeated' if samples < 0 else 'cut out'}"
