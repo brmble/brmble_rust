@@ -19,14 +19,15 @@ use brmble_engine::capture::{Capture, CaptureConfig, Transmit};
 use brmble_engine::playout::{Playout, PlayoutConfig};
 use brmble_proto::ReceivedVoice;
 use brmble_testkit::path::{Found, LongCheck, line_up};
-use rtrb::{Consumer, Producer};
+use rtrb::Consumer;
 
 use super::orders::{Orders, orders};
 use super::playing::{self, Clocks, Playing};
 use super::report::Board;
 use super::sending::{self, Sending};
 use crate::voice::{
-    Incoming, OutgoingPacket, Standing, VoicePacket, VoiceSender, incoming_queue, outgoing_queue,
+    Incoming, IncomingSender, OutgoingPacket, Standing, VoicePacket, VoiceSender, incoming_queue,
+    outgoing_queue,
 };
 use crate::{Route, Time};
 
@@ -80,7 +81,7 @@ struct Path {
     outgoing: Consumer<OutgoingPacket>,
     /// Packets on their way, and when they arrive.
     line: VecDeque<(Time, Incoming)>,
-    incoming: Producer<Incoming>,
+    incoming: IncomingSender,
     /// Calls of the allocator in the audio threads.
     allocated: u64,
 }
@@ -178,7 +179,7 @@ impl Path {
             let next = self.line.front().map_or(next, |(time, _)| next.min(*time));
             self.fake.advance(next.max(self.fake.now()));
             while let Some((_, packet)) = self.line.pop_front_if(|(time, _)| *time <= next) {
-                self.incoming.push(packet).unwrap();
+                assert!(self.incoming.give(packet));
             }
 
             let before = CALLS.get();
