@@ -5,7 +5,7 @@ import copy
 import numpy as np
 import pytest
 
-from brmble_harness import calibrate, corpus, faults, selftest, stats, trials
+from brmble_harness import calibrate, cli, corpus, faults, material, rig, selftest, stats, trials
 
 PROFILES = selftest.profiles(with_rig=True)
 SPEAKERS = [f"p{i}" for i in range(64)]
@@ -217,3 +217,19 @@ def test_cases_use_a_speaker_as_often_as_any_other_and_no_sentence_twice():
     cases = selftest.cases("proof")
     assert len(cases) == len(set(cases)) == 512
     assert np.unique([s for s, _ in cases], return_counts=True)[1].tolist() == [8] * 64
+
+
+def test_the_rehearsal_has_the_pieces_that_were_planned(monkeypatch):
+    """docs/research/03, section 8.4: 24 speakers with 6 pieces each, which are 3 recordings with every variant."""
+    todo = selftest.cases("evaluation")
+    assert len(todo) == len(set(todo)) == 144 and len({s for s, _ in todo}) == 24
+    for speaker, piece in todo:
+        assert len(material.speaker_piece("evaluation", speaker, piece)) == material.CLIPS_PER_PIECE
+    assert selftest.PIECES["evaluation"] == 3 * rig.PIECES
+
+    asked = []
+    monkeypatch.setattr(corpus, "verify", lambda: None)
+    monkeypatch.setattr(selftest, "run", lambda found, split, *_: asked.append(split) or {"status": "unproven"})
+    monkeypatch.setattr(cli, "_judged", lambda r, out: cli.BROKEN)
+    assert cli.main(["selftest", "--offline", "--split", "evaluation"]) == cli.BROKEN
+    assert asked == ["evaluation"]

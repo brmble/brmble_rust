@@ -26,7 +26,7 @@ SCORED = (*METRIC_FAULTS, "clipping")
 MAX_SKIPPED = 0.25
 # Per speaker, as many as four or three recordings of each hold. For the proof that is 512 in all: with the same
 # demand, a good self-test then passes more often than with 128 (docs/research/03, section 8.4).
-PIECES = {"proof": 8, "calibration": 6}
+PIECES = {"proof": 8, "evaluation": 6, "calibration": 6}
 
 
 def profiles(with_rig):

@@ -43,7 +43,7 @@ def selftest(args):
     from . import corpus, proof, report, rig, trials
     from . import selftest as test
 
-    proof.allow(args.split)
+    proof.allow(args.split, corpus.speakers(args.split))
     corpus.verify()
     out = Path(args.out) if args.out else _stamp("selftest")
     found = []
@@ -252,7 +252,10 @@ def parser():
     how = s.add_mutually_exclusive_group()
     how.add_argument("--offline", action="store_true", help="without the rig, so only the offline gates")
     how.add_argument("--recordings", help="use recordings that exist already, one per speaker and variant")
-    s.add_argument("--split", choices=("calibration", "proof"), default="proof", help="calibration while developing")
+    s.add_argument(
+        "--split", choices=("calibration", "evaluation", "proof"), default="proof",
+        help="calibration while developing, evaluation for the rehearsal of the proof",
+    )  # fmt: skip
     s.add_argument("--speakers", type=int, help="use fewer. That is quicker, but too little to pass")
     s.add_argument("--parallel", type=int, default=4, help="recordings at the same time")
     s.add_argument("--out")

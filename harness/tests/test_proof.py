@@ -119,6 +119,7 @@ def test_other_commands_refuse_the_proof_speakers(ready, capsys, command):
     [
         ["trial", "gap_10ms", "a_r1/0", "--recordings"],
         ["selftest", "--split", "calibration", "--recordings"],
+        ["selftest", "--split", "evaluation", "--recordings"],
         ["report"],
         ["calibrate"],
     ],
@@ -134,6 +135,17 @@ def test_the_recordings_themselves_say_whose_they_are(ready, tmp_path, monkeypat
            "material": {"clips": [{"speaker": speaker}]}}  # fmt: skip
     (out / "run.json").write_text(json.dumps(run))
     assert cli.main([*command, str(tmp_path / "s")]) == cli.BROKEN
+    assert "proof speakers are still unused" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("more", [["--offline"], ["--recordings", "x"], []])
+def test_the_rehearsal_refuses_a_proof_speaker_in_its_own_list(ready, monkeypatch, capsys, more):
+    speakers = corpus.speakers
+    assert not set(speakers("evaluation")) & set(speakers("proof"))
+    mixed = [*speakers("evaluation")[1:], speakers("proof")[0]]
+    monkeypatch.setattr(corpus, "speakers", lambda split: mixed if split == "evaluation" else speakers(split))
+    monkeypatch.setattr(corpus, "verify", reached)
+    assert cli.main(["selftest", "--split", "evaluation", *more]) == cli.BROKEN
     assert "proof speakers are still unused" in capsys.readouterr().err
 
 
