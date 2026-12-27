@@ -238,7 +238,7 @@ Runs the official client, a server and `brmble-peer` in containers. Both sides s
 
 ## path: everybody of a call on one clock
 
-`Stage` is an imagined computer that follows the real clock. `Stage::enter` starts a complete call on it, with all threads and real sockets, and `compare` finds what one user said in what another one heard. `LongCheck` does that for as long as it takes and leaves no sample out. `tests/call.rs` of `brmble-client` uses it. The strict tests, on a virtual clock, are in `src/call/whole.rs` there.
+`Stage` is an imagined computer that follows the real clock. `Stage::enter` starts a complete call on it, with all threads and real sockets, and `compare` finds what one user said in what another one heard. `LongCheck` does that for as long as it takes and leaves no sample out. `tests/call.rs` of `brmble-client` uses it. On a busy computer the imagined sound card itself is late, and then missing sound proves nothing. `Fake::take_overslept` tells how much too late its thread woke up, without any work of ours in it. Only if that was 10 ms or more, a comparison that failed is done again, at most twice. The tests about muting never get another try. The strict tests, on a virtual clock, are in `src/call/whole.rs` there.
 
 ## fake_server and relay: for tests of the client
 

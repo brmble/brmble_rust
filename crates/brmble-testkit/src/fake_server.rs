@@ -257,6 +257,11 @@ impl FakeServer {
         }
     }
 
+    /// The next user gets this id. The real server gives an id again as well, after it gave all others.
+    pub fn give_next(&self, session: u32) {
+        self.shared.lock().next_session = session;
+    }
+
     /// A voice packet for `session`, encrypted as the server would do it, but not sent.
     pub fn encrypt_voice(&self, session: u32, speaker: u32, sequence: u64) -> Option<Vec<u8>> {
         let mut state = self.shared.lock();
