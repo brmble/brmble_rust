@@ -73,16 +73,31 @@ struct Deed {
     comes: usize,
     /// How much later than that it says it was. Negative is the usual case: it was before that.
     off: i64,
+    /// It says that it was at the very end of all that came in, to the nanosecond, whatever `off` is.
+    exact: bool,
     act: Act,
 }
 
 const fn deed(comes: usize, act: Act) -> Deed {
-    Deed { comes, off: 0, act }
+    late(comes, 0, act)
 }
 
 const fn late(comes: usize, by: i64, act: Act) -> Deed {
-    let off = -by;
-    Deed { comes, off, act }
+    let (off, exact) = (-by, false);
+    Deed {
+        comes,
+        off,
+        exact,
+        act,
+    }
+}
+
+/// See [`Deed::exact`].
+const fn at_the_end(comes: usize, act: Act) -> Deed {
+    Deed {
+        exact: true,
+        ..deed(comes, act)
+    }
 }
 
 /// A block of the microphone.
@@ -223,15 +238,21 @@ impl Series {
     /// The user is always muted in the end.
     fn steps(&self) -> Vec<Step> {
         let mut steps = Vec::new();
+        let mut exact = Vec::new();
         let mut acts = self.acts.iter().peekable();
         let (mut position, mut now) = (0, 0);
-        let act = |deed: &Deed| Step::Act(deed.act, moment(deed.comes, deed.off));
+        let mut act = |steps: &mut Vec<Step>, deed: &Deed| {
+            if deed.exact {
+                exact.push(steps.len());
+            }
+            steps.push(Step::Act(deed.act, moment(deed.comes, deed.off)));
+        };
         for (n, block) in self.blocks.iter().enumerate() {
             let from = position + block.missing;
             position = from + block.samples;
             now = now.max(position + block.late);
             while let Some(deed) = acts.next_if(|deed| deed.comes < now) {
-                steps.push(act(deed));
+                act(&mut steps, deed);
             }
             let first = n == 0 || block.first;
             steps.push(Step::Block {
@@ -242,19 +263,27 @@ impl Series {
                 first,
             });
         }
-        steps.extend(acts.map(act));
+        acts.for_each(|deed| act(&mut steps, deed));
         steps.push(Step::Act(Act::Mute, moment(now, 0)));
+        if !exact.is_empty() {
+            let (_, times) = self.times(&steps);
+            for n in exact {
+                let came = steps[..n].iter().rev().find_map(|step| match step {
+                    Step::Block { from, to, .. } if to > from => Some(times[to - 1] + 1),
+                    _ => None,
+                });
+                if let Step::Act(_, time) = &mut steps[n] {
+                    *time = Duration::from_nanos(came.unwrap_or(0));
+                }
+            }
+        }
         steps
     }
 
-    /// The model: for every sample, from which step on it may not leave any more.
-    ///
-    /// A restriction holds from its time on, and for all that comes in after it. A permission holds
-    /// from its time on, for what comes in after it, or `lead` before that for the key.
-    fn model(&self, steps: &[Step]) -> Model {
+    /// When each sample was recorded at the latest, and when the device says that it was, in the order in
+    /// which they came. What opens has to agree with the first and what closes with the second.
+    fn times(&self, steps: &[Step]) -> (Vec<u64>, Vec<u64>) {
         let count = self.length();
-        // When each sample was recorded at the latest, and when the device says that it was, in the order
-        // in which they came. What opens has to agree with the first and what closes with the second.
         let mut recorded = vec![0; count];
         let mut times = vec![0; count];
         let (mut end, mut certain) = (0, 0);
@@ -285,7 +314,16 @@ impl Series {
                 }
             }
         }
+        (recorded, times)
+    }
 
+    /// The model: for every sample, from which step on it may not leave any more.
+    ///
+    /// A restriction holds from its time on, and for all that comes in after it. A permission holds
+    /// from its time on, for what comes in after it, or `lead` before that for the key.
+    fn model(&self, steps: &[Step]) -> Model {
+        let count = self.length();
+        let (recorded, times) = self.times(steps);
         let (lead, tail) = (self.config.key.lead, self.config.key.tail);
         let (lead, tail) = (lead.as_nanos() as u64, tail.as_nanos() as u64);
         let mut rules = vec![self.config.transmit; count];
@@ -296,7 +334,7 @@ impl Series {
         let mut gone = vec![false; count];
         let mut closed: Closed = vec![None; count];
         let mut came = vec![usize::MAX; count];
-        let (mut muted, mut down, mut newest) = (false, false, self.config.transmit);
+        let (mut muted, mut down) = (false, false);
         let (mut changed, mut released, mut restricted, mut opened) = (0, 0, 0, 0);
         // So much came in, and that is where it ends.
         let (mut here, mut received) = (0, 0);
@@ -336,28 +374,21 @@ impl Series {
                     }
                 }
                 Act::Transmit(new) => {
-                    newest = if time < changed {
-                        strictest(new, newest)
-                    } else {
-                        new
-                    };
+                    // One from before the last one opens nothing, whenever something is recorded.
+                    let newest = time >= changed;
                     changed = changed.max(time);
                     restricted = restricted.max(soon);
-                    for (n, rule) in rules.iter_mut().enumerate() {
-                        if recorded[n] >= later {
-                            *rule = newest;
-                        } else if times[n] >= soon {
+                    let change = |rule: &mut Transmit, at, place| {
+                        if newest && at >= later {
+                            *rule = new;
+                        } else if place >= soon {
                             *rule = strictest(new, *rule);
                         }
-                    }
-                    for (rules, times) in [(&mut under, &recorded), (&mut placed, &times)] {
-                        for (rule, time) in rules.iter_mut().zip(times) {
-                            if *time >= later {
-                                *rule = newest;
-                            } else if *time >= soon {
-                                *rule = strictest(new, *rule);
-                            }
-                        }
+                    };
+                    for n in 0..count {
+                        change(&mut rules[n], recorded[n], times[n]);
+                        change(&mut under[n], recorded[n], recorded[n]);
+                        change(&mut placed[n], times[n], times[n]);
                     }
                 }
                 Act::Press if !down && time >= released => {
@@ -1485,23 +1516,23 @@ fn series() -> impl Strategy<Value = Series> {
         let mut time = 0;
         let acts = acts.into_iter().map(|(wait, off, act)| {
             time += wait;
-            Deed {
-                comes: time,
-                off,
-                act,
-            }
+            late(time, -off, act)
         });
         Series::new(config, acts.collect(), blocks)
     })
 }
 
+/// The rule that says the same without a detector.
+fn plain(transmit: Transmit) -> Transmit {
+    match transmit {
+        Transmit::VoiceActivation => Transmit::Continuous,
+        other => other,
+    }
+}
+
 /// A series in which nothing depends on the detector.
 fn plain_series() -> impl Strategy<Value = Series> {
     series().prop_map(|mut series| {
-        let plain = |transmit| match transmit {
-            Transmit::VoiceActivation => Transmit::Continuous,
-            other => other,
-        };
         series.config.transmit = plain(series.config.transmit);
         series.config.key.lead = Duration::ZERO;
         series.config.key.tail = Duration::ZERO;
@@ -1515,34 +1546,66 @@ fn plain_series() -> impl Strategy<Value = Series> {
 }
 
 /// The rule and the key change again and again in a pause between two words, so sound from under one rule
-/// is still there when the next one begins. The device can say that all is later than it was.
-fn switching_series() -> impl Strategy<Value = Series> {
+/// is still there when the next one begins. Some of it happens at once, with nothing that comes in between.
+/// The device can say that all is later than it was, and stop that at any moment. Then nobody can tell
+/// exactly when something was recorded. Some of it is at the very moment up to which everything came in.
+///
+/// With `only_rules` nobody presses the key and nothing depends on the detector, so everything that a change
+/// lets out is heard.
+fn switching_series(only_rules: bool) -> impl Strategy<Value = Series> {
     let act = prop_oneof![
-        8 => transmit().prop_map(Act::Transmit),
+        12 => transmit().prop_map(Act::Transmit),
         4 => Just(Act::Press),
         1 => Just(Act::Release),
         1 => Just(Act::Mute),
         3 => Just(Act::Unmute),
     ];
+    let off = prop_oneof![2 => Just(0), 1 => -4000i64..0, 1 => 0i64..8000, 1 => off()];
     let wait = prop_oneof![0usize..500, 0usize..3000];
-    let acts = prop::collection::vec((wait, off(), act), 1..40);
-    let ahead = prop_oneof![Just(0), 0i64..4000];
-    let all = (series(), 36_000usize..50_000, acts, ahead);
-    all.prop_map(|(mut series, start, acts, ahead)| {
+    let exact = prop::bool::weighted(0.4);
+    let at_once = (
+        prop::collection::vec((off, exact, act), 1..5),
+        any::<bool>(),
+    );
+    let acts = prop::collection::vec((wait, at_once), 1..20);
+    let ahead = prop_oneof![1 => Just(0), 2 => 0i64..4000];
+    let until = prop_oneof![Just(usize::MAX), Just(36_000), 36_000usize..80_000];
+    let device = (ahead, until);
+    let all = (series(), 36_000usize..50_000, acts, device);
+    all.prop_map(move |(mut series, start, acts, (ahead, until))| {
         let mut time = start;
-        let acts = acts.into_iter().map(|(wait, off, act)| {
+        series.acts.clear();
+        for (wait, (mut at_once, in_order)) in acts {
             time += wait;
-            Deed {
+            if in_order {
+                at_once.sort_by_key(|(off, ..)| *off);
+            }
+            let deeds = at_once.into_iter().map(|(off, exact, act)| Deed {
                 comes: time,
                 off,
+                exact,
                 act,
-            }
-        });
-        series.acts = acts.collect();
+            });
+            series.acts.extend(deeds);
+        }
+        if only_rules {
+            series.config.transmit = plain(series.config.transmit);
+            series.acts.retain_mut(|deed| match &mut deed.act {
+                Act::Transmit(transmit) => {
+                    *transmit = plain(*transmit);
+                    true
+                }
+                _ => false,
+            });
+        }
         series.config.key.lead = Duration::ZERO;
-        series.blocks[1..]
-            .iter_mut()
-            .for_each(|block| block.off += ahead);
+        let mut there = 0;
+        for block in &mut series.blocks[1..] {
+            there += block.samples;
+            if there < until {
+                block.off += ahead;
+            }
+        }
         series
     })
 }
@@ -1559,7 +1622,12 @@ proptest! {
     }
     #[test]
     fn what_is_forbidden_changes_nothing(
-        series in prop_oneof![plain_series(), series(), switching_series()]
+        series in prop_oneof![
+            plain_series(),
+            series(),
+            switching_series(false),
+            switching_series(true)
+        ]
     ) {
         let compared = series.compare();
         prop_assert!(compared.is_ok(), "{}", compared.unwrap_err());
@@ -1664,6 +1732,33 @@ fn speech_goes_on_when_the_key_becomes_the_rule() {
     }
 }
 
+/// The key is the rule at one moment only, and then nothing changes any more. What was recorded before that
+/// moment and comes in after it needs the key, also when a third change comes at once. There is only such
+/// sound if the clock of the device went back, 38 ms here.
+#[test]
+fn a_rule_for_one_moment_still_counts_after_the_next_change() {
+    let key = at_the_end(50_000, Act::Transmit(Transmit::PushToTalk));
+    let back = at_the_end(50_000, Act::Transmit(Transmit::Continuous));
+    let again = deed(50_000, Act::Transmit(Transmit::Continuous));
+    let mut blocks = vec![block(480, 0); 120];
+    blocks[99].off = -1800;
+    let mut settings = config(Transmit::Continuous, 1);
+    (settings.key.lead, settings.key.tail) = (Duration::ZERO, Duration::ZERO);
+    for acts in [
+        vec![key, back],
+        vec![key, back, again],
+        vec![key, back, again, again],
+    ] {
+        let series = Series::new(settings, acts, blocks.clone());
+        let model = series.model(&series.steps());
+        let never = model.closed.iter().zip(&model.came);
+        let never = never.filter(|(closed, came)| closed.is_some_and(|closed| closed <= **came));
+        let never = never.count();
+        assert!((1700..=1800).contains(&never), "{never}");
+        series.compare().unwrap();
+    }
+}
+
 /// The comparison says nothing where the detector decided otherwise. That may not be the rule.
 #[test]
 fn most_series_are_compared() {
@@ -1683,6 +1778,7 @@ fn most_series_are_compared() {
     assert!(plain.unclear * 50 < plain.times, "{plain:?}");
     let all = count(series().boxed());
     assert!(all.unclear * 2 < all.times, "{all:?}");
-    let switching = count(switching_series().boxed());
+    let switching = count(switching_series(false).boxed());
+    println!("{switching:?}");
     assert!(switching.by_key > 15, "{switching:?}");
 }

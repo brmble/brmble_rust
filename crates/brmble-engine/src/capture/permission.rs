@@ -63,6 +63,7 @@ impl Answer {
     }
 }
 
+#[cfg_attr(test, derive(Clone))]
 pub(super) struct Permission {
     muted: bool,
     /// Sound from before this moment stays here.
@@ -119,31 +120,22 @@ impl Permission {
 
     /// Changes the rule. Returns from when on what came in has to be asked about again.
     pub(super) fn set_transmit(&mut self, transmit: Transmit, at: Nanos) -> Nanos {
-        // A change from before the last one can only make it stricter.
-        let last = if at < self.changed {
-            stricter(transmit, self.newest_rule())
-        } else {
-            transmit
-        };
-        self.changed = self.changed.max(at);
-
-        // Until both the user and the sound are at the new rule, the stricter one holds.
-        let (from, until) = (at.min(self.received), at.max(self.received));
+        // Until both the user and the sound are at the new rule, the stricter one holds. No rule from then
+        // on may go, also not one that held for no time at all: sound that was recorded before it can
+        // have its place after it, see `strictest`.
+        let from = at.min(self.received);
         let old = self.rules;
         let old = old.iter().flatten().copied();
         let before = old.clone().filter(|(since, _)| *since < from);
-        let start = self.rule(from).map(|rule| (from, rule));
-        let between = old.filter(|(since, _)| *since > from && *since < until);
-        let between = start.into_iter().chain(between);
-        let between = between.map(|(since, rule)| (since, stricter(transmit, rule)));
-        // A rule for the time after that ends before it begins. It still holds for what was recorded
-        // before `until` and has its place after it, see `strictest`.
-        let after = self.rules.iter().flatten();
-        let after = after.filter(|(since, _)| *since >= until);
-        let after = after.map(|(_, rule)| *rule).reduce(stricter);
-        let after = after.map(|rule| (until, stricter(rule, last)));
+        let start = before.clone().next_back().map(|(_, rule)| (from, rule));
+        let both = old.filter(|(since, _)| *since >= from);
+        let both = start.into_iter().chain(both);
+        let both = both.map(|(since, rule)| (since, stricter(transmit, rule)));
+        // A change from before the last one can only make it stricter.
+        let new = (at >= self.changed).then_some((at.max(self.received), transmit));
+        self.changed = self.changed.max(at);
         self.rules = [None; RULES];
-        for rule in before.chain(between).chain(after).chain([(until, last)]) {
+        for rule in before.chain(both).chain(new) {
             self.add_rule(rule);
         }
         self.closed = self.closed.max(from);
@@ -291,6 +283,8 @@ fn push<T: Copy>(list: &mut [Option<T>], new: T) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::super::line::Kind;
     use super::Transmit::*;
     use super::*;
@@ -577,8 +571,31 @@ mod tests {
         assert!(allows(&permission, 200, 210));
     }
 
-    /// The changes come in the wrong order. The last one opens what is recorded from 200 on, but not what
-    /// was recorded before that and comes in only now: the key was needed for that.
+    /// The key was needed at one moment, so what was recorded before that and has its place after it stays
+    /// here, whatever comes after that and in whatever order.
+    #[test]
+    fn a_rule_that_held_for_no_time_still_counts() {
+        for later in [
+            &[(Continuous, 300)][..],
+            &[(Continuous, 400)],
+            &[(VoiceActivation, 300); 3],
+        ] {
+            let mut permission = Permission::new(Continuous);
+            permission.receive(300);
+            permission.set_transmit(PushToTalk, 300);
+            for (transmit, at) in later {
+                permission.set_transmit(Continuous, 300);
+                permission.set_transmit(*transmit, *at);
+            }
+            let allows = |at, place| permission.ask(&recorded(at, place)).allowed;
+            assert!(allows(290, 299), "{later:?}");
+            assert!(!allows(290, 300), "{later:?}");
+            assert!(!allows(299, 500), "{later:?}");
+            assert!(allows(300, 500), "{later:?}");
+        }
+    }
+
+    /// The changes come in the wrong order. The last one opens nothing.
     #[test]
     fn a_change_from_before_the_last_one_opens_nothing_older() {
         let mut permission = Permission::new(Continuous);
@@ -590,8 +607,71 @@ mod tests {
         assert!(allows(190, 199));
         assert!(!allows(190, 200));
         assert!(!allows(199, 250));
-        assert!(allows(200, 250));
+        assert!(!allows(200, 250));
+        assert!(!allows(299, 300));
+        assert!(allows(300, 300));
         assert_eq!(permission.newest_rule(), Continuous);
+    }
+
+    /// All series of up to four changes at seven moments, with and without sound that comes in between, in
+    /// order or not. For each pair of times the rule afterwards is exactly what these words say, and so no
+    /// change can let out what had to stay here before.
+    #[test]
+    fn no_change_loosens_the_rule_for_what_was_recorded_before_it() {
+        const LAST: Nanos = 6;
+        let all = [PushToTalk, VoiceActivation, Continuous];
+        let pairs = || (0..=LAST).flat_map(|at| (at..=LAST).map(move |place| (at, place)));
+        let known = |permission: &Permission| {
+            let rules = permission.rules.iter().flatten().copied();
+            let rules: Vec<_> = rules.map(|(since, rule)| (since, rule as u8)).collect();
+            (rules, permission.received, permission.changed)
+        };
+        let mut states: Vec<_> = all.map(Permission::new).into();
+        let mut seen: HashSet<_> = states.iter().map(known).collect();
+        let mut tried = 0;
+        for _ in 0..4 {
+            let mut next = Vec::new();
+            for old in &states {
+                let times =
+                    || (old.received..=LAST).flat_map(|r| (0..=LAST).map(move |at| (r, at)));
+                for ((received, at), transmit) in times().flat_map(|t| all.map(|rule| (t, rule))) {
+                    let mut new = old.clone();
+                    new.receive(received);
+                    new.set_transmit(transmit, at);
+                    // What comes in after a change that is the newest one, and is recorded after it, is under
+                    // the new rule. All that can have its place after it is under the stricter one of both.
+                    let (from, until) = (at.min(received), at.max(received));
+                    let newest = at >= old.changed;
+                    for (recorded, place) in pairs() {
+                        let before = old.strictest(recorded, place).unwrap();
+                        let expected = if newest && recorded >= until {
+                            transmit
+                        } else if place >= from {
+                            stricter(transmit, before)
+                        } else {
+                            before
+                        };
+                        let after = new.strictest(recorded, place).unwrap();
+                        assert_eq!(
+                            after,
+                            expected,
+                            "{:?}, received {received}, {transmit:?} at {at}: ({recorded}, {place})",
+                            old.rules.iter().flatten().collect::<Vec<_>>()
+                        );
+                        let opened = new.between(recorded, place).allowed
+                            && !old.between(recorded, place).allowed;
+                        assert!(!opened || newest && recorded >= until);
+                    }
+                    tried += 1;
+                    if seen.insert(known(&new)) {
+                        next.push(new);
+                    }
+                }
+            }
+            states = next;
+        }
+        println!("{tried} changes, {} states", seen.len());
+        assert!(tried > 10_000, "{tried}");
     }
 
     /// The user unmutes twice, and the second time is from before the first one.
