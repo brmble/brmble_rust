@@ -31,7 +31,6 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{BSTR, Error, HSTRING, Interface, PCWSTR, PWSTR, implement, w};
 
-use crate::Time;
 use crate::backend::{
     Backend, Connect, Connection, DeviceId, DeviceInfo, Direction, Failure, Kind, OpenRequest,
     Role, Running,
@@ -39,6 +38,7 @@ use crate::backend::{
 use crate::capture::CaptureIn;
 use crate::playback::PlaybackOut;
 use crate::wake::Wake;
+use crate::{Priority, Time};
 
 mod silence;
 mod stream;
@@ -264,6 +264,10 @@ impl Wasapi {
 }
 
 impl Backend for Wasapi {
+    fn raise_priority(&self) -> Option<Priority> {
+        crate::raise_priority()
+    }
+
     fn now(&self) -> Time {
         self.clock.now()
     }

@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use brmble_device::{
     Backend, CaptureReader, ClockRate, Connection, DeviceInfo, Direction, Event, Period,
     PlaybackWriter, Processing, Role, Selection, Stats, Status, Stream, StreamConfig, capture,
-    playback, raise_priority, system,
+    playback, system,
 };
 
 const HELP: &str = "\
@@ -175,7 +175,7 @@ struct Measured {
 }
 
 fn listen(mut reader: CaptureReader, backend: &dyn Backend, stop: &AtomicBool) -> Measured {
-    let _priority = raise_priority();
+    let _priority = backend.raise_priority();
     let mut delays = Vec::with_capacity(1 << 20);
     while !stop.load(Ordering::Relaxed) {
         reader.wait(Duration::from_millis(100));
@@ -203,7 +203,7 @@ fn play(
     tone: bool,
     work: Duration,
 ) -> Measured {
-    let _priority = raise_priority();
+    let _priority = backend.raise_priority();
     let mut delays = Vec::with_capacity(1 << 20);
     let mut phase = 0.0f32;
     while !stop.load(Ordering::Relaxed) {
