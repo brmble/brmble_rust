@@ -1,6 +1,6 @@
 # Audio test harness
 
-Decides whether audio is as good as official Mumble, without human listeners. The specification is [docs/research/03-automated-audio-testing.md](../docs/research/03-automated-audio-testing.md); section numbers below refer to it. This is the measuring part of milestone 0 in [docs/PLAN.md](../docs/PLAN.md). Our own engine is not tested here yet.
+Decides whether audio is as good as official Mumble, without human listeners. The specification is [docs/research/03-automated-audio-testing.md](../docs/research/03-automated-audio-testing.md); section numbers below refer to it. This is the measuring part of milestone 0 in [docs/PLAN.md](../docs/PLAN.md). [Brmble in the place of Mumble](#brmble-in-the-place-of-mumble) says how our own client is compared.
 
 ## Run it
 
@@ -32,6 +32,7 @@ uv run harness selftest --offline --split calibration
 | `harness record --variant tuned default --seeds 10 --repeats 2` | Record official Mumble, in real time: about 85 s for each minute of audio |
 | `harness record --variant tuned default --split calibration --per-speaker 3 --parallel 8` | Three recordings of every speaker, eight side by side: the input of `calibrate` |
 | `harness report DIR` | Spread over repeated runs, Mumble against Mumble |
+| `harness compare --commit COMMIT` | Brmble in the place of official Mumble, in all four combinations. See [below](#brmble-in-the-place-of-mumble) |
 | `harness analyse FILE.wav [--reference IN.wav]` | All signal measures of one file as JSON, with the time of every event |
 | `harness trial gap_10ms codec-40k-10ms/p250/0` | Repeat one case of the self-test |
 | `harness calibrate DIR [--write]` | New limits from calibration speakers. Writing them is an owner decision |
@@ -194,9 +195,112 @@ Limits of what is covered:
 
 `packets_buffered_by_count` and `talker_missing` are made by mixing single-talker recordings. The rig has one talker.
 
+## Brmble in the place of Mumble
+
+`harness compare` records the same speech with Mumble to Mumble, Mumble to Brmble, Brmble to Mumble and Brmble to Brmble (document 03, section 3.4). Server, PulseAudio, devices, network and detectors are the same for all four. Every run starts everything anew. The texts and the combinations within a text come in random order.
+
+```sh
+# Quality: 3 recordings of every calibration speaker in each combination, four side by side.
+uv run harness compare --commit HEAD --texts 3 --parallel 4 --out out/compare-40k/quality
+# Delay: nothing may run beside it.
+uv run harness compare --commit HEAD --texts 1 --out out/compare-40k/delay
+# One report about both.
+uv run harness compare --recordings out/compare-40k
+```
+
+- **It gives no verdict.** The limits are proposals until the owner freezes them. The report shows what is outside them, and the difference from Mumble to Mumble on the same speech with its 95% interval.
+- **Which Brmble** follows from the commit, never from the files in the working folder. `brmble.Dockerfile` builds it once, and every recording keeps the commit and the hash of the program. One report is about one build. The program is not in the rig image, so a new Brmble does not change the rig.
+- **The settings follow from the name.** `brmble-40k-10ms` sends continuously at 40 kb/s in packets of 10 ms, like `tuned`. For 72 kb/s, use `--mumble tuned-72k --brmble brmble-72k-10ms`. There are no limits for that, so it is only reported. What Brmble says it sent is compared with its name.
+- **Brmble plays and records through PulseAudio** with 10 ms at a time, as Mumble does, with the backend of `brmble-device` that exists only for this.
+- **A client that fails is a result.** Its recording keeps its scores and events, and the report names it per combination and is no `pass`. Only trouble of the rig or the machine makes a recording invalid.
+- **All numbers of a table come from the same texts.** A text that misses one of the combinations is named and left out. The delay of recordings that were made alone has its own table. So has their load, because a computer that makes one recording at a time is calmer.
+- **How many side by side** depends on the computer. A session with more than 10% refused recordings is no use. Measured with 16 threads: at most six at once came to 47 to 55% CPU, around the limit of 50%. At most four came to 30 to 34%, and none was refused. The rig takes fewer when the computer is busy. New recordings keep how many really started together (`together` in `run.json`), and the report shows that. For older ones it says "at most".
+- **Only the calibration speakers.** The others stay unused until the owner decides about the rehearsal.
+- **`out/brmble/<commit>/build.json`** says which program that folder has. If the program or the commit is another one, nothing is recorded.
+- **The level is reported as it is.** Until milestone 6 Brmble leaves it alone, while Mumble always makes speech louder. So the level alarm is expected for a Brmble that talks, and the report says so. No limit was changed for it. The scores do not depend on it: every clip is brought to one level first.
+- **Next to the quality stands the delay**, because a longer buffer buys quality in a bad network.
+- **The recordings hide a part of the delay, and not the same for every listener.** The virtual device makes a block of sound at once and gives it to the microphone before it sounds (`process_render` in `module-null-sink.c` of PulseAudio 17). Microphone and loudspeaker share one device, so the client that listens decides how long a block is: 0.5 ms with tuned Mumble, and 10 ms with Brmble and with default Mumble. That was measured: after each of 160 recordings the latency of the device was at most 0.48 and 9.98 ms. The report adds the block to every delay (*inferred*). It needs 40 recordings of each listener for that. With 10 of these 80, the largest latency is 1 ms or more too small in 38% of the draws (*computed*). With fewer, the report shows only the delay in the recording and says that the block is unknown. One check fits: from Brmble to Brmble the recordings show 13.1 ms, so 23.1 ms with the block, and Brmble itself counts 23.1 ms. That is 10 ms for the packet, 2.5 ms look-ahead of Opus, 0.1 ms of work, 5.5 ms of waiting for the next round and 5.0 ms until it is heard (medians). Without the correction a Brmble that listens looks 9.5 ms faster than it is. The next rig gives every client the same block.
+- **`Devices of Brmble that reported a dropout`** counts what Brmble itself noticed at PulseAudio. Mumble has no such count.
+
+### First results, at 40 kb/s in a good network
+
+Measured on 2026-12-27 with commit `a9fce6138d19` of Brmble, on the ten calibration speakers: 30 texts for the scores and 10 for the delay, in each combination. None of the 160 recordings was refused and no client failed. **This is no verdict**, because the limits are not frozen. In brackets the 95% interval of the difference from Mumble to Mumble.
+
+| Talker to listener | ViSQOL | Difference | PLCMOS | Difference | Delay | In the recording | Speech gets louder by |
+|---|---|---|---|---|---|---|---|
+| Mumble to Mumble | 4.03 | - | 3.89 | - | 67.5 ms | 67.0 ms | +5.4 dB |
+| Mumble to Brmble | 4.03 | -0.00 (-0.01 to +0.01) | 3.91 | +0.02 (-0.01 to +0.06) | 37.1 ms | 27.1 ms | +5.4 dB |
+| Brmble to Mumble | 4.49 | +0.46 (+0.36 to +0.55) | 4.21 | +0.32 (+0.25 to +0.40) | 53.5 ms | 53.0 ms | +0.1 dB |
+| Brmble to Brmble | 4.49 | +0.46 (+0.37 to +0.55) | 4.17 | +0.28 (+0.22 to +0.35) | 23.1 ms | 13.1 ms | +0.1 dB |
+
+Whoever passes this table on, passes this on too:
+
+1. **The better scores are not all merit.** The same speech also went through Opus alone, without a client. That splits the difference between Brmble and Mumble as the talker into steps that add up:
+
+   | Step | ViSQOL | PLCMOS |
+   |---|---|---|
+   | What Mumble does to the voice, apart from Opus | +0.30 (+0.23 to +0.36) | +0.09 (+0.05 to +0.13) |
+   | The mode of Opus | +0.16 (+0.12 to +0.21) | +0.17 (+0.14 to +0.22) |
+   | What Brmble does, apart from Opus | -0.00 (-0.02 to +0.01) | +0.05 (+0.02 to +0.09) |
+   | Together | +0.46 (+0.36 to +0.55) | +0.32 (+0.25 to +0.40) |
+
+   At 40 kb/s Mumble uses another mode of Opus than Brmble, with as many bytes. The scores punish every change to the voice, also one that people like. Mumble always makes speech louder, and Brmble does nothing to the voice until milestone 6. So what comes from the first step may go away then.
+
+   **On ten texts, Mumble's volume control explains the first step in ViSQOL, and about half of it in PLCMOS.** Those numbers do not come from the rig, but from Mumble's own code for it in front of Opus alone, without a client: one text of each speaker, with 40 clips together. The code is `3rdparty/speexdsp/libspeexdsp/preprocess.c` from the release of Mumble 1.5.939, set up as `AudioInput.cpp` does with the settings `tuned`: at most 29 dB louder, 12 dB per second up and 60 dB per second down, no noise suppression (*read* in the source). Opus has 40 kb/s, packets of 10 ms and the mode that Mumble takes. None of this code is in this repository. (Another part of speexdsp is, the jitter buffer in `crates/brmble-testkit`.)
+
+   All of it against Opus alone on the same ten texts, measured, with the 95% interval:
+
+   | | ViSQOL | PLCMOS | Gain |
+   |---|---|---|---|
+   | The volume control as Mumble sets it, in front of Opus | -0.28 (-0.37 to -0.21) | -0.05 (-0.09 to -0.01) | +4.7 dB |
+   | Official Mumble in the rig | -0.29 (-0.38 to -0.21) | -0.09 (-0.13 to -0.04) | +4.8 dB |
+   | The volume control, but at most 0 dB louder | -0.13 (-0.18 to -0.08) | +0.04 (+0.00 to +0.08) | -0.3 dB |
+   | Mumble in the rig that may not make speech louder (`--explain`) | -0.12 (-0.17 to -0.07) | +0.03 (-0.04 to +0.07) | -0.3 dB |
+   | The same part of Speex with the volume control off. Mumble has no such setting | +0.01 (-0.01 to +0.04) | +0.04 (+0.00 to +0.08) | -0.2 dB |
+
+   Between official Mumble in the rig and its volume control alone, -0.01 (-0.03 to +0.01) is left in ViSQOL and -0.04 (-0.06 to +0.01) in PLCMOS. So in PLCMOS something else may play a part, but that is not shown. That it is the same for all 30 texts of the table above is *inferred*.
+
+   In ViSQOL a bit more than half comes from making speech louder. The rest comes from going up and down with it: also when it may not make speech louder, it makes loud speech up to 9 dB softer and comes back.
+2. **The delay is corrected for what the virtual device hides** (*inferred*, see above): 0.5 ms with Mumble as the listener and 10 ms with Brmble. Whoever takes the numbers from the recordings themselves makes a listening Brmble 9.5 ms too fast. Real sound devices add their own delay.
+
+   **The delays of this series can be up to 10 ms off for another reason.** It was found afterwards, with a rig that keeps every block at 0.5 ms: in 30 new recordings tuned Mumble to itself has any delay from 57.5 to 67.0 ms, with a median of 63.5, and it stays the same within a recording (*measured*). Mumble works in steps of 10 ms, and it depends on the start how the steps of the two clients lie (*inferred*). This rig started them nearly always in the same way: 29 of 30 older recordings had 67 ms and one had 57. So its small spread says nothing about the delay of another start. That can go for Brmble as well. The next series shows it.
+3. **With Brmble as the talker, speech is 5.3 dB softer** than with Mumble. The scores do not show it.
+
+**Clicks.** The detector found 5 clicks from Mumble to Brmble, at 4 texts, and 1 from Mumble to Mumble. All 6 are at a place where the volume control of Mumble drove the voice to full scale and one or two samples were cut off. There were 8 such places with Brmble as the listener and 4 with Mumble, in 40 recordings each. The difference per recording is +0.1 (-0.2 to +0.4), so it is not shown that one of them has more. Speech from Brmble has none.
+
+**Mismatches.** Brmble to Brmble has 6, at 4 texts. At those moments the recording is the same as Opus alone, once the packets start at the same place in the text. So the detector reacts to Opus. See [document 03, section 8.4](../docs/research/03-automated-audio-testing.md), question D.
+
+### What is expected of the next two series
+
+Written before they were recorded, so that they can prove the explanation wrong.
+
+| Series | Expected if the explanation is right | The explanation is wrong or not complete if |
+|---|---|---|
+| Mumble without its volume control as the talker, 10 texts at 40 kb/s | Its gain is about 0 dB instead of about 5. ViSQOL rises by 0.2 to 0.3 | ViSQOL rises by less than 0.15: then something else in Mumble does it. If the gain is not about 0 dB, Mumble does not obey and the series says nothing |
+| The same | No sample at full scale, not even in the test tones, where Mumble now has more than 100 places in every recording. Clicks prove nothing here: with 1 in 40 recordings, none in 10 is normal anyway | Full scale is still reached |
+| 72 kb/s, 30 texts, both in the same mode of Opus | A Brmble talker leads by about 0.30 in ViSQOL instead of 0.46 | The lead is above 0.40 or below 0.20 |
+| The same | Mumble has 4 ms less look-ahead. So its delay to itself falls from 67 to about 63 ms, and a Brmble talker wins about 10 ms instead of 14 | Mumble does not get about 4 ms faster |
+
+What the first series showed:
+
+- **As expected:** Mumble obeyed. Speech got -0.3 dB louder instead of +4.8.
+- **Less than expected:** ViSQOL rose by 0.16, not by 0.2 to 0.3. The setting only forbids making speech louder, and the volume control still makes it softer and back. With all of it off, in front of Opus alone, nothing of the difference in ViSQOL is left (the table above).
+- **Not as expected:** the test tones still reach full scale. That was a bad test: Opus alone makes these tones about 5 dB louder, so they say nothing about the volume control.
+
+The step "The mode of Opus" is 0 at 72 kb/s by definition, because both get the same setting. That is no test.
+
 ## The rig
 
-One container with the Mumble server, two official Mumble clients and PulseAudio with virtual devices. It uses no real sound device and has no network, only loopback: a client cannot contact anything outside and can reach no other server than its own. Containers are named `m0rig-*` and remove themselves.
+One container with the Mumble server, two clients and PulseAudio with virtual devices. The clients are official Mumble, unless `compare` puts Brmble in the place of one or both. It uses no real sound device and has no network, only loopback: a client cannot contact anything outside and can reach no other server than its own. Containers are named `m0rig-*` and remove themselves.
+
+**The virtual devices are loaded with `norewinds=1`.** When a stream has sound again after it ran empty, PulseAudio puts that sound in the place of silence that it made already. A real device plays it, but whoever records this one got the silence before, and misses the first milliseconds. Measured in the rig with numbered samples, five recordings each:
+
+| | Missing at the start of a stream | Missing where it goes on after running empty |
+|---|---|---|
+| with `norewinds=1` | nothing | nothing (seen once) |
+| without | 33 to 240 samples, up to 5 ms | 130 to 199 samples, 3 to 4 ms (seen three times) |
+
+In the tests of the backend for Brmble it was 403 to 464 samples, 8 to 10 ms (*measured*, five starts). For one text from Mumble to Mumble, twice with and twice without, the detector found nothing missing at any of the 12 starts of speech, and the scores differed by about 0.01. Mumble probably never lets its stream run empty (*inferred*). So this is no advantage for Brmble: without it, a fault of the recording would count against it.
 
 Runs are invalid when the machine or the rig is at fault: more than 50% processor load on the host, a wake-up more than 20 ms late, a wrong version, an incomplete recording, or a server, display, PulseAudio or proxy that stopped. A bad result is never a reason to drop a run. A client that crashes or never connects is a bad result: the run is valid, the recording is silent, and `client-error.txt` says why. Only when the machine was above 50% during the start can nobody tell, and then the run is invalid. Runs wait until the machine is below 40%.
 

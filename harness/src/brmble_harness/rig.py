@@ -1,6 +1,7 @@
 """Run the container rig and keep everything needed to judge whether a recording is usable."""
 
 import ctypes
+import functools
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import random
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -56,6 +58,13 @@ def docker(*args, **kw):
         )
     except FileNotFoundError as e:
         raise RigError("docker is not installed") from e
+
+
+@functools.cache
+def image_id(name):
+    """Of the image itself. Another one can get the same name, if it is built again."""
+    r = docker("image", "inspect", "--format", "{{.Id}}", name)
+    return r.stdout.strip() if r.returncode == 0 else None
 
 
 def ensure_image():
@@ -141,9 +150,91 @@ PROXY_HOOK = ("CLIENT_A_PORT", "CLIENT_B_PORT", "PROXY_CMD", "PROXY_READY_PORT",
 DEVICES = {"A": ("micA", "trash"), "B": ("trash.monitor", "spkB")}  # what run.sh gives each client
 
 
-def settings(variant):
-    """The frozen reference settings of one variant, as text."""
-    return (RIG / "settings" / f"{variant}.json").read_text()
+def clients(variant):
+    """The names of the talker and of the listener. "tuned+brmble-40k-10ms" has two, "tuned" is both."""
+    talker, _, listener = variant.partition("+")
+    return talker, listener or talker
+
+
+# Mumble with one thing changed, to explain a difference. Never an opponent: these are not in settings/, where every
+# file defines a reference, and only the report of a comparison takes them.
+# Speex may make the voice louder by at most 30000 / loudness (AudioInput.cpp:760 of 1.5.939), so here by nothing. The
+# rest of its work stays: it still makes loud speech softer and comes back. Mumble has no setting to stop that. Noise
+# suppression is off in the tuned settings already.
+EXPLAIN = {"explain-no-agc": {"audio": {"loudness": 30000}}}
+
+
+def explanation(name):
+    """(what is changed, in which reference) of "explain-no-agc-tuned", or None for everybody else."""
+    return next(((e, name[len(e) + 1 :]) for e in EXPLAIN if name.startswith(e + "-")), None)
+
+
+def settings(name):
+    """The settings of one client as text: the frozen ones of official Mumble, or the options of Brmble."""
+    if found := explanation(name):
+        own = json.loads(settings(found[1]))
+        for group, values in EXPLAIN[found[0]].items():
+            own[group] = own.get(group, {}) | values
+        return json.dumps(own)
+    if own := re.fullmatch(r"brmble-(\d+)k-(\d+)ms", name):
+        # Continuous, as Mumble in the rig: whether speech is noticed in time is another question.
+        options = ["--bitrate", own[1], "--packet", own[2], "--mode", "continuous"]
+        return json.dumps({"brmble": options})
+    return (RIG / "settings" / f"{name}.json").read_text()
+
+
+def is_brmble(name):
+    return "brmble" in json.loads(settings(name))
+
+
+def frame_ms(name):
+    """Length of the packets that this client sends."""
+    own = json.loads(settings(name))
+    if "brmble" in own:
+        return int(own["brmble"][own["brmble"].index("--packet") + 1])
+    return 10 * own.get("network", {}).get("frames_per_packet", 2)  # 2 is the default of Mumble
+
+
+def bitrate(name):
+    """Bits per second that this client asks of Opus."""
+    own = json.loads(settings(name))
+    if "brmble" in own:
+        return 1000 * int(own["brmble"][own["brmble"].index("--bitrate") + 1])
+    return own.get("audio", {}).get("audio_quality", 40000)  # the default of Mumble
+
+
+def build_brmble(commit):
+    """Brmble as one commit has it: ({"commit", "sha256"}, the folder with the program). Builds it once."""
+
+    def git(*args):
+        r = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
+        if r.returncode:
+            raise RigError(f"git {args[0]}: {r.stderr.strip()}")
+        return r.stdout.strip()
+
+    commit = git("rev-parse", "--verify", f"{commit}^{{commit}}")
+    top, folder = git("rev-parse", "--show-toplevel"), ROOT / "out" / "brmble" / commit[:12]
+    program, note = folder / "brmble-pulse", folder / "build.json"
+    if not program.exists():
+        print(f"building Brmble {commit[:12]}, some minutes", file=sys.stderr)
+        with tempfile.TemporaryDirectory() as source:
+            archive = Path(source) / "source.tar"
+            # The same bytes on every machine, whatever git does with line ends there.
+            files = ("Cargo.toml", "Cargo.lock", "crates")
+            git("-C", top, "-c", "core.autocrlf=false", "archive", "-o", str(archive), commit, *files)
+            with tarfile.open(archive) as tar:
+                tar.extractall(Path(source) / "src", filter="data")
+            jobs = os.environ.get("CARGO_BUILD_JOBS", "default")
+            r = docker("build", "-f", str(ROOT / "brmble.Dockerfile"), "--build-arg", f"CARGO_BUILD_JOBS={jobs}",
+                       "--output", f"type=local,dest={folder}", str(Path(source) / "src"))  # fmt: skip
+        if r.returncode or not program.exists():
+            raise RigError("Brmble does not build:\n" + r.stderr[-3000:])
+        note.write_text(json.dumps({"commit": commit, "sha256": _sha256(program.read_bytes())}))
+    build = {"commit": commit, "sha256": _sha256(program.read_bytes())}
+    noted = json.loads(note.read_text()) if note.exists() else {}
+    if {k: noted.get(k) for k in build} != build:
+        raise RigError(f"{program} is not the program that {note} is about. Remove the folder to build it again")
+    return build, folder
 
 
 def client_settings(text, source, sink):
@@ -158,19 +249,22 @@ def _sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def recipe(mat, variant="tuned", netem=None, env=None, floor_ms=None):
+def recipe(mat, variant="tuned", netem=None, env=None, floor_ms=None, brmble=None):
     """Everything that decides what a recording is, except chance. Only the same recipe is the same recording."""
     foreign = sorted(set(env or {}) - set(PROXY_HOOK))
     if foreign:
         raise RigError(f"{', '.join(foreign)} may not be set from outside. Only the proxy hook can: {PROXY_HOOK}")
-    return conditions(variant, netem, env, floor_ms) | {"material_sha256": _material_sha256(mat)}
+    return conditions(variant, netem, env, floor_ms, brmble) | {"material_sha256": _material_sha256(mat)}
 
 
-def conditions(variant, netem=None, env=None, floor_ms=None):
-    """The part of a recipe that does not depend on the speech."""
+def conditions(variant, netem=None, env=None, floor_ms=None, brmble=None):
+    """The part of a recipe that does not depend on the speech. `brmble` says which build took part, if any."""
+    if (brmble is not None) != any(map(is_brmble, clients(variant))):
+        raise RigError(f"{variant} needs {'no' if brmble else 'a'} build of Brmble")
     return {
         "variant": "pulse-only" if floor_ms is not None else variant,
-        "settings_sha256": _sha256(settings(variant).encode()),
+        "settings_sha256": _sha256("\0".join(dict.fromkeys(map(settings, clients(variant)))).encode()),
+        "brmble": brmble,
         "floor_ms": floor_ms,
         "netem": netem,
         "env": env or {},
@@ -182,24 +276,29 @@ def _material_sha256(mat):
     return _sha256(np.round(mat.audio * 32768).astype("<i4").tobytes())
 
 
-def record(out, mat, variant="tuned", seed=0, warm=None, netem=None, env=None, floor_ms=None):
+def record(
+    out, mat, variant="tuned", seed=0, warm=None, netem=None, env=None, floor_ms=None, brmble=None, program=None
+):
     """One run. Writes rec.wav, the logs and run.json to `out` and returns run.json's content.
 
     The container has loopback only. So a client cannot contact anything outside, and it can reach no other
     server than its own.
 
     env passes the proxy hook of run.sh through, and nothing else. With floor_ms the clients are left out, and
-    only the PulseAudio path is recorded.
+    only the PulseAudio path is recorded. `brmble` and `program` are what build_brmble() returns.
     """
-    what = recipe(mat, variant, netem, env, floor_ms)
+    what = recipe(mat, variant, netem, env, floor_ms, brmble)
     out = Path(out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     sf.write(out / "in.wav", mat.audio, material.SR, subtype="PCM_16")
     # Tuned Mumble settles in 10 ms steps that differ per run, so the start is random by design.
     warm = round(random.uniform(2, 5), 3) if warm is None else warm
     name = f"m0rig-{os.getpid()}-{uuid.uuid4().hex[:10]}"
-    values = {**what["env"], "SETTINGS": settings(variant), "WARM": warm, "NETEM": netem or ""}
+    talker, listener = map(settings, clients(variant))
+    values = {**what["env"], "SETTINGS_A": talker, "SETTINGS_B": listener, "WARM": warm, "NETEM": netem or ""}
     cmd = ["run", "--rm", "--name", name, "--network", "none", "--cap-add", "NET_ADMIN", "-v", f"{out}:/out"]
+    if brmble is not None:
+        cmd += ["-v", f"{program}:/brmble:ro"]
     for k, v in values.items():
         cmd += ["-e", f"{k}={v}"]
     if floor_ms is not None:
@@ -219,6 +318,7 @@ def record(out, mat, variant="tuned", seed=0, warm=None, netem=None, env=None, f
         "seed": seed,
         "warm": warm,
         "versions": _read_versions(out),
+        "image_id": image_id(what["image"]),
         "started": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(started)),
         "exit_code": r.returncode,
         "host_cpu": load.summary(),
@@ -242,11 +342,31 @@ def _read_versions(out):
 
 
 def _check_settings(out, variant):
-    """The settings that each client really got must be the frozen ones."""
-    for side, devices in DEVICES.items():
+    """The settings that each client really got must be those of the variant."""
+    if (out / "rig-error.txt").exists():
+        return  # the run is invalid, and maybe no client was even started
+    errors = out / "client-error.txt"
+    failed = errors.read_text() if errors.exists() else ""
+    for (side, devices), name in zip(DEVICES.items(), clients(variant), strict=True):
+        if is_brmble(name):
+            _check_brmble(out / f"{side}.log", name, failed=f"client {side} " in failed)
+            continue
         used = out / f"settings-{side}.json"
-        if used.exists() and json.loads(used.read_text()) != client_settings(settings(variant), *devices):
-            raise RigError(f"client {side} did not run with the settings of {variant}: see {used}")
+        if used.exists() and json.loads(used.read_text()) != client_settings(settings(name), *devices):
+            raise RigError(f"client {side} did not run with the settings of {name}: see {used}")
+
+
+SENT = re.compile(r"^Sending: (\d+) packets of (\d+) ms in \d+ utterances, ([\d.]+) kb/s$", re.M)
+
+
+def _check_brmble(log, name, failed=False):
+    """What Brmble says at its end that it sent. One that `failed` before its end is a result of that client, and
+    nobody knows what it sent. Without that, a missing line means that this check does not work."""
+    sent = SENT.search(log.read_text(encoding="utf-8", errors="replace")) if log.exists() else None
+    if not sent and not failed:
+        raise RigError(f"{name} ended well and does not say what it sent: see {log}")
+    if sent and f"brmble-{sent[3]}k-{sent[2]}ms" != name:
+        raise RigError(f"Brmble sent {sent[3]} kb/s in packets of {sent[2]} ms, and not as {name}: see {log}")
 
 
 def invalid_reasons(run, out):
@@ -346,13 +466,22 @@ def make_material(split, source, seconds):
 MAX_TRIES = 3  # per planned run (docs/research/03, section 7.1)
 
 
-def record_plan(root, runs, seconds=60, parallel=1, **kw):
+def record_plan(root, runs, seconds=60, parallel=1, brmble=None, **kw):
     """Record every planned run once. Invalid runs are repeated right away, bad results never are.
 
     A stopped session can be continued: a valid run that is present is kept, if it was made by the same recipe.
     With `parallel` above 1 up to so many runs share the machine. That is for material in which faults are
-    injected, not for comparing delay (docs/research/03, section 9).
+    injected, not for comparing delay (docs/research/03, section 9). `brmble` is what build_brmble() returns,
+    for the variants with a client of our own.
     """
+    build, program = brmble or (None, None)
+
+    def of(variant):
+        return kw | ({"brmble": build} if any(map(is_brmble, clients(variant))) else {})
+
+    def programs(variant):
+        return {"program": program} if any(map(is_brmble, clients(variant))) else {}
+
     root, todo, folders = Path(root), [], []
     for variant, split, source, repeat in runs:
         name = f"{source:03d}" if isinstance(source, int) else source
@@ -360,19 +489,21 @@ def record_plan(root, runs, seconds=60, parallel=1, **kw):
         folders.append(folder)
         tries = [json.loads(p.read_text()) for p in sorted(folder.glob("try*/run.json"))]
         if tries:
-            now = recipe(make_material(split, source, seconds), variant, **kw)
+            now = recipe(make_material(split, source, seconds), variant, **of(variant))
             other = sorted({k for t in tries for k in now if t.get(k) != now[k]})
             if other:
                 raise RigError(f"{folder} holds a run of another recipe: other {', '.join(other)}. Use another folder")
         if not tries or tries[-1]["invalid"]:
             todo.append((folder, variant, split, source, repeat, len(tries)))
 
-    def one(job, wait_s):
+    def one(job, wait_s, together):
         folder, variant, split, source, repeat, tried = job
         time.sleep(wait_s)  # not everything starts in the same second
         mat = make_material(split, source, seconds)
         out = folder / f"try{tried + 1}"
-        run = record(out, mat, variant, source, **kw) | {"split": split, "repeat": repeat}
+        run = record(out, mat, variant, source, **of(variant), **programs(variant))
+        # `parallel` is what was asked for, and `together` how many really started together.
+        run |= {"split": split, "repeat": repeat, "parallel": parallel, "together": together}
         (out / "run.json").write_text(json.dumps(run, indent=1))
         return run
 
@@ -384,7 +515,7 @@ def record_plan(root, runs, seconds=60, parallel=1, **kw):
             if tried >= MAX_TRIES:
                 raise SpoiltSession(f"{folder.name} was invalid {tried} times: the machine is too busy")
         with ThreadPoolExecutor(size) as pool:
-            done = list(pool.map(one, batch, [0.7 * i for i in range(len(batch))]))
+            done = list(pool.map(one, batch, [0.7 * i for i in range(len(batch))], [len(batch)] * len(batch)))
         again = []
         for job, run in zip(batch, done, strict=True):
             left -= not run["invalid"]
@@ -428,7 +559,8 @@ def session(root, split=None, workers=None, any_network=False):
         raise RigError(f"no valid {split or ''} recordings in {root}")
     for folder, run in found:
         network = {k: run.get(k) for k in ("netem", "env")} if any_network else {}
-        want = conditions(run["variant"], **network)
+        # Which build of Brmble took part is what a comparison is about, so any may be here.
+        want = conditions(run["variant"], brmble=run.get("brmble"), **network)
         if other := [k for k in want if k not in run or run[k] != want[k]]:
             raise RigError(f"{folder} was not made by the present recipe: other {', '.join(other)}")
     run_all(check_recording, found, workers, "checking recordings")
