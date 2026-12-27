@@ -350,16 +350,19 @@ BLOCK_MS = 0.5  # the shortest that PulseAudio makes, and the one that pulse.sh 
 
 
 def _read_blocks(out):
-    """{virtual device: the longest block that it made around the playback, in ms}."""
-    blocks = {}
+    """{virtual device: how long its blocks were, in ms}. Of before and after the playback, the one that is further
+    from BLOCK_MS. Empty if one of the two snapshots does not tell it for both devices."""
+    seen = {name: [] for name in ("bus", "trash")}
     for f in (out / "sinks-before.txt", out / "sinks-after.txt"):
-        if not f.exists():
-            return {}
-        found = re.findall(r"^\s+Name: (\S+)$.*?configured (\d+) usec", f.read_text(errors="replace"), re.M | re.S)
-        for name in ("bus", "trash"):
-            ms = int(dict(found).get(name, 0)) / 1000
-            blocks[name] = max(ms, blocks.get(name, 0))
-    return blocks
+        text = f.read_text(errors="replace") if f.exists() else ""
+        for sink in re.split(r"^Sink #\d+$", text, flags=re.M)[1:]:
+            name = re.search(r"^\s+Name: (\S+)$", sink, re.M)
+            block = re.search(r"^\s+Latency: \d+ usec, configured (\d+) usec$", sink, re.M)
+            if name and block and name[1] in seen:
+                seen[name[1]].append(int(block[1]) / 1000)
+    if any(len(x) != 2 for x in seen.values()):
+        return {}
+    return {name: max(x, key=lambda ms: abs(ms - BLOCK_MS)) for name, x in seen.items()}
 
 
 def _read_versions(out):

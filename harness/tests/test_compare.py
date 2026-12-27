@@ -388,12 +388,24 @@ def test_starts_that_lie_together_are_seen():
     assert compare.starts([67.0] * 9) is None
 
 
+def test_it_does_not_matter_where_a_step_of_10_ms_begins():
+    delays = [57.4, 58.9, 61.4, 63.9, 64.4, 64.9, 66.0, 66.5, 67.0, 67.0]
+    seen = [compare.starts([d + move for d in delays])["chance"] for move in (0, 0.7, 3, 5, 9.99, 10)]
+    assert max(seen) == min(seen)
+
+
+def test_chance_calls_one_even_series_in_twenty_uneven():
+    rng = np.random.default_rng(2)
+    called = np.mean([compare.starts(rng.uniform(50, 60, 30).tolist())["chance"] < 0.05 for _ in range(2000)])
+    assert 0.035 < called < 0.065
+
+
 def test_the_report_shows_the_lowest_the_middle_and_the_highest_start():
     rows = [row(v, f"p{n}.0", delay=57 + n if v == FOUR[0] else 40.0) for v in FOUR for n in range(10)]
-    rows = [r | {"block_ms": 0.5} for r in rows]
+    rows = [r | {"block_ms": 0.5, "together": 1 if r["seed"] == "p3.0" else 3} for r in rows]
     delay = report.compare_md(compare.summary(rows, FOUR, None) | {"sessions": {}}).split("## Delay")[1]
     first, second = (next(x for x in delay.splitlines() if x.startswith(f"| {v} | beside")) for v in FOUR[:2])
-    assert "| 57.5, 62.0, 66.5 |" in first and "not ruled out" in first
+    assert "| 10 | 9 | 57.5, 62.0, 66.5 |" in first and "not ruled out" in first
     assert "| 40.5, 40.5, 40.5 | -21.5 " in second and "**no**" in second
 
 
@@ -410,7 +422,9 @@ def test_equal_blocks_give_no_warning(monkeypatch):
     monkeypatch.setattr(compare, "ENOUGH_FOR_A_BLOCK", 12)
     rows = [row(v, t) | {"device_ms": 0.45} for v in FOUR for t in TEXTS]
     text = report.compare_md(compare.summary(rows, FOUR, None) | {"sessions": {}})
-    assert "it was added here" in text and "faster than it is" not in text
+    assert "it was added here" in text and "faster than it is" not in text and "inferred from its latency" in text
+    text = report.compare_md(compare.summary([r | {"block_ms": 0.5} for r in rows], FOUR, None) | {"sessions": {}})
+    assert "measured in every recording" in text and "inferred" not in text
 
 
 def test_an_explanation_is_compared_with_mumble_of_its_own_session():

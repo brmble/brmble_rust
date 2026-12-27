@@ -1,4 +1,8 @@
-//! With the real client and a server in this process. All folders are made up and disappear again.
+//! With the real client and a server in this process. All folders are made up and disappear again, and
+//! all devices are imagined.
+
+#[path = "tests/sound.rs"]
+pub(crate) mod sound;
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -6,6 +10,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use brmble_client::Identity;
+use brmble_client::call::fake::{Fake, RealTime, Spec};
 use brmble_client::storage::Zeroizing;
 use brmble_testkit::fake_server::{FakeServer, LOBBY, Seen, ServerCertificate, TEAM};
 use brmble_testkit::relay::Relay;
@@ -89,11 +94,42 @@ impl Protector for Hidden {
     }
 }
 
+/// An imagined computer with a microphone and a loudspeaker. No test opens a real one.
+struct Desk {
+    fake: Arc<Fake>,
+    _clock: RealTime,
+    microphone: DeviceId,
+    loudspeaker: DeviceId,
+}
+
+impl Desk {
+    fn new() -> Arc<Self> {
+        let fake = Fake::new(1);
+        let microphone = fake.add(Direction::Capture, "Desk microphone", Spec::default());
+        let loudspeaker = fake.add(Direction::Playback, "Speakers", Spec::default());
+        fake.set_room(&microphone, quiet);
+        fake.set_default(Direction::Capture, Some(&microphone));
+        fake.set_default(Direction::Playback, Some(&loudspeaker));
+        Arc::new(Self {
+            _clock: fake.follow_real_time().unwrap(),
+            fake,
+            microphone,
+            loudspeaker,
+        })
+    }
+}
+
+/// A room without speech. A microphone that gives nothing at all is switched off.
+fn quiet(time: f64) -> f32 {
+    (time * 7919.0).sin() as f32 * 0.001
+}
+
 /// The program without its window.
 struct Program {
     front: Front,
     _changes: Receiver<()>,
     worker: Worker,
+    desk: Arc<Desk>,
 }
 
 impl Program {
@@ -111,6 +147,16 @@ impl Program {
         only_here: bool,
         protector: Arc<dyn Protector>,
     ) -> Self {
+        Self::at(&Desk::new(), data, old, only_here, protector)
+    }
+
+    fn at(
+        desk: &Arc<Desk>,
+        data: &Folder,
+        old: Option<&Folder>,
+        only_here: bool,
+        protector: Arc<dyn Protector>,
+    ) -> Self {
         let folders = Folders {
             data: data.0.clone(),
             old: old.map(|old| old.0.clone()),
@@ -119,6 +165,7 @@ impl Program {
             // The one before has to be done with it.
             place: folders.claim(Duration::ZERO).unwrap(),
             protector,
+            backend: desk.fake.clone(),
             only_here,
         };
         let (front, changes, worker) = start(options).unwrap();
@@ -126,6 +173,7 @@ impl Program {
             front,
             _changes: changes,
             worker,
+            desk: desk.clone(),
         };
         program.wait("settings", |model| model.stage != Stage::Starting);
         program
@@ -135,7 +183,9 @@ impl Program {
         self.front.send(intent, Instant::now());
     }
 
+    /// Looks, as the window does all the time.
     fn model(&mut self) -> Arc<Model> {
+        self.front.still_held();
         self.front.is_known(Instant::now());
         self.front.model()
     }
@@ -160,6 +210,15 @@ impl Program {
     fn connect(&mut self, server: &ServerAddress, password: &str) {
         let login = login(server, "Rook");
         self.send(Intent::Connect(login, Password(password.into())));
+    }
+
+    /// Nobody uses the microphone any more. The threads of the call end a moment after it.
+    fn wait_until_closed(&mut self) {
+        let start = Instant::now();
+        while self.desk.fake.is_open(&self.desk.microphone) {
+            assert!(start.elapsed() < SOON, "the microphone stays open");
+            thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// Waits until the mute that was sent last is handled, and with it everything before it.
@@ -242,8 +301,7 @@ fn a_login_is_remembered_and_the_password_stays_secret() {
     assert_eq!(model.server_name(), words::shown(&address), "not \"Root\"");
     assert_eq!(model.recent, [login(&address, "Rook")]);
     let voice = model.voice.as_ref().unwrap();
-    assert!(voice.silent && !voice.sending, "there is no engine");
-    assert!(model.other_notices.contains(&Notice::NoSound));
+    assert!(!voice.sending);
     assert!(model.other_notices.contains(&Notice::FirstVisit));
     program.close();
     let gone = Instant::now();
@@ -286,7 +344,9 @@ fn a_wrong_password_is_not_kept() {
     assert_eq!((model.recent.len(), model.voice.clone()), (0, None));
 
     program.connect(&address, "");
-    program.wait_for(Stage::Connecting(address.clone()));
+    // The next refusal can come before anybody sees that it connects. After this it is not the old one.
+    program.send(Intent::Mute(false));
+    program.settle();
     program.wait("refusal", failed);
     assert_eq!(logins(&server)[1].1, "", "the wrong one was not saved");
     program.connect(&address, PASSWORD);
@@ -335,7 +395,8 @@ fn another_certificate_gets_nothing_before_the_user_trusts_it() {
     program.wait_for(Stage::Connect);
     program.connect(&address, PASSWORD);
     let model = program.wait_for(question.clone());
-    assert_eq!(model.voice, None);
+    assert_eq!((&model.voice, &model.microphone), (&None, &None));
+    program.wait_until_closed();
     program.send(Intent::RefuseCertificate);
     program.wait_for(Stage::Connect);
     program.send(Intent::Again(login(&address, "Rook")));
@@ -356,6 +417,31 @@ fn another_certificate_gets_nothing_before_the_user_trusts_it() {
     program.wait_for(Stage::Connect);
     program.send(Intent::Again(login(&address, "Rook")));
     program.wait_for(Stage::Online);
+    program.close();
+}
+
+/// The user said yes. That it cannot be saved is a message and no reason to ask again.
+#[test]
+fn a_trusted_certificate_counts_also_if_it_is_not_saved() {
+    let (data, server) = (Folder::new(), FakeServer::start(PASSWORD).unwrap());
+    let address = place(server.address());
+    let mut program = Program::start(&data, None);
+    program.connect(&address, PASSWORD);
+    program.wait_for(Stage::Online);
+    program.close();
+
+    let new = ServerCertificate::create();
+    server.set_certificate(new.clone());
+    let full = Arc::new(Stops(Mutex::new(0)));
+    let mut program = Program::run(&data, None, false, full);
+    program.send(Intent::Again(login(&address, "Rook")));
+    program.wait("question", |model| {
+        matches!(model.stage, Stage::Certificate { .. })
+    });
+    program.send(Intent::TrustCertificate(new.fingerprint()));
+    let model = program.wait_for(Stage::Online);
+    let problem = storage(&model).expect("a message");
+    assert!(problem.contains("was not saved"), "{problem}");
     program.close();
 }
 
@@ -539,7 +625,8 @@ fn a_change_before_the_settings_are_read_does_not_erase_them() {
     };
     let place = folders.claim(Duration::ZERO).unwrap();
     let files = Files::start(place, Arc::new(Hidden));
-    let mut state = State::new(files.unwrap(), false);
+    let lister = Lister::start(Devices::default).unwrap();
+    let mut state = State::new(files.unwrap(), Fake::new(1), lister, false);
     state.handle(Intent::Key("F13".into()));
     state.handle(Intent::PushToTalk(true));
     let login = login(&words::address("localhost").unwrap(), "Rook");
@@ -1132,13 +1219,13 @@ impl Told {
     fn user(&mut self, session: u32, name: &str) {
         let user = User {
             name: name.into(),
+            hash: None,
             channel: ROOT_CHANNEL,
             self_mute: false,
             self_deaf: false,
             mute: false,
             deaf: false,
             suppress: false,
-            hash: None,
         };
         self.tell(Event::User { session, user });
     }
@@ -1235,8 +1322,7 @@ fn a_refusal_is_told_once_and_with_the_reason() {
     let text = channel_notice(&told.model);
     assert_eq!(text, Some("You may not enter Raid Planning"));
     told.tell(failed(JoinError::NoAnswer));
-    let count = told.model.other_notices.len();
-    assert_eq!(count, 2, "one about channels, one about the sound");
+    assert_eq!(told.model.other_notices.len(), 1);
 }
 
 #[test]
@@ -1259,10 +1345,8 @@ fn another_certificate_during_a_call_ends_the_call() {
         expected: certificates[0],
         presented: certificates[1],
     };
-    assert_eq!(told.offline(changed, false), None);
+    // Whoever trusts it starts again: without channels there is nothing to come back to.
+    assert_eq!(told.offline(changed, false), Some(Follow::Drop));
     assert!(matches!(&told.model.stage, Stage::Certificate { new, .. } if *new == certificates[1]));
     assert!(told.model.users.is_empty());
-    // Whoever trusts it starts again: without channels there is nothing to come back to.
-    assert_eq!(told.offline(full(), true), Some(Follow::Drop));
-    assert!(matches!(told.model.stage, Stage::Failed(_)));
 }

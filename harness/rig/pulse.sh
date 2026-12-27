@@ -32,11 +32,22 @@ keep_blocks_small() {
   for device in bus trash; do
     sleep infinity | pacat --playback --device="$device" --rate=48000 --channels=1 --format=s16le \
       --latency=96 --process-time=48 --client-name=small-blocks 2>> /work/pulse.log &
+    small_blocks+=($!)
   done
   wait_for 10 "small blocks" blocks_are_small
 }
+small_blocks=()
 blocks_are_small() {
-  [ "$(pactl list sinks | grep -c 'configured 500 usec')" = 2 ]
+  [ "$(pactl list sinks | awk '/^\tName: /{ name = $2 } /configured 500 usec/{ print name }' | grep -cx 'bus\|trash')" = 2 ]
+}
+# With tuned Mumble as the listener the blocks stay small without these streams, and with Brmble they do not. So the
+# length of the blocks alone does not tell whether the streams were there for everybody.
+blocks_were_kept() {
+  local stream
+  for stream in "${small_blocks[@]}"; do
+    kill -0 "$stream" 2>/dev/null || return 1
+  done
+  [ "${#small_blocks[@]}" = 2 ]
 }
 
 start_pulse() {
@@ -61,15 +72,16 @@ play_and_record() {
   python3 /rig/stall.py > /work/stall.json &
   local stall=$!
   sleep 1
+  pactl list sinks > /work/sinks-before.txt
   # Hook: tells a proxy that the audio starts now, so its trace runs on audio time.
   # Without its trace a bad network looks like a good one, so then there is no recording at all.
   if [ -n "$AUDIO_START_CMD" ] && ! bash -c "$AUDIO_START_CMD" >> /work/proxy.log 2>&1; then
     echo "rig: AUDIO_START_CMD failed, see proxy.log" >> /work/rig-error.txt
     exit 3
   fi
-  pactl list sinks > /work/sinks-before.txt
   paplay --device=playA --latency-msec=50 "$1" || echo "rig: playback failed" >> /work/rig-error.txt
   pactl list sinks > /work/sinks-after.txt
+  blocks_were_kept || echo "rig: a stream that keeps the blocks small stopped" >> /work/rig-error.txt
   sleep 1.2
   kill -INT "$stall"
   kill "$rec"

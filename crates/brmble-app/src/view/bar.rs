@@ -14,6 +14,7 @@ use super::look::{
 use super::part::{Part, button, part};
 use crate::link::Intent;
 use crate::model::{Voice, VoiceState};
+use crate::words::clean;
 
 /// The colours behind and under the mouse.
 #[derive(Clone, Copy)]
@@ -62,6 +63,12 @@ impl View {
             .own_channel()
             .map(|id| self.model.channel_name(id));
         let place = channel.map(|name| format!("in {name}, {}", self.model.server_name()));
+        // Whoever has several microphones wants to see which one it is.
+        let microphone = self.model.microphone.as_ref().filter(|_| self.known);
+        let place = match (place, microphone) {
+            (Some(place), Some(name)) => Some(format!("{place}. {}", clean(name))),
+            (place, _) => place,
+        };
         div()
             .h(px(if low { 56. } else { 64. }))
             .flex_none()

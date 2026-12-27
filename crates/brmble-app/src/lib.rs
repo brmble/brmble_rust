@@ -7,6 +7,7 @@
 //! | [`link`] | Intents to the worker, models and signs of life back |
 //! | [`worker`], [`files`] | The real client, and everything on the disk |
 //! | [`accounts`] | Who we are on a server |
+//! | [`sound`] | Devices to choose from, why one does not work, how loud somebody is |
 //! | [`demo`] | A made-up server, to look at every state |
 //! | `view` | The window itself, on Windows only |
 //!
@@ -24,6 +25,7 @@ pub mod files;
 pub mod link;
 pub mod model;
 pub mod notice;
+pub mod sound;
 #[cfg(windows)]
 pub mod view;
 pub mod words;

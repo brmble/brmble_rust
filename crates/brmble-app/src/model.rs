@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use brmble_client::call::Level;
 use brmble_client::{Channel, Fingerprint, ROOT_CHANNEL, ServerAddress, User, VoiceBlocked};
 
 use crate::notice::Notice;
@@ -23,8 +24,12 @@ pub struct Model {
     pub channels: BTreeMap<u32, Channel>,
     /// The others that we hear right now, by session.
     pub talking: BTreeSet<u32>,
+    /// How loud the engine makes the others, by session. Whoever is not here has the usual level.
+    pub levels: BTreeMap<u32, Level>,
     /// `None` without a call.
     pub voice: Option<Voice>,
+    /// Name of the microphone that is open now. That can be before we are connected.
+    pub microphone: Option<String>,
 }
 
 /// Which page the window shows.
@@ -143,6 +148,9 @@ pub struct Settings {
     /// How loud the microphone is, from 0 to 1. Only while somebody looks at it.
     pub level: Option<f32>,
     pub talk: Talk,
+    /// The program hears a talk key, also while another window has the keyboard. Without that the page
+    /// offers only the button.
+    pub hears_keys: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,6 +160,8 @@ pub struct Device {
     /// For people.
     pub name: String,
     pub chosen: bool,
+    /// It is open now. That can be another one than was chosen, for example while a question is open.
+    pub used: bool,
 }
 
 impl Device {
@@ -253,6 +263,8 @@ impl VoiceState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PersonState {
     Unknown,
+    /// We do not want to hear this person.
+    MutedByUs,
     Deafened,
     DeafenedByAdministrator,
     Muted,
@@ -266,6 +278,7 @@ impl PersonState {
     pub fn text(self) -> &'static str {
         match self {
             Self::Unknown => "State unknown",
+            Self::MutedByUs => "Muted by you",
             Self::Deafened => "Deafened",
             Self::DeafenedByAdministrator => "Deafened by an administrator",
             Self::Muted => "Muted",
@@ -370,6 +383,8 @@ impl Model {
         let speaks = sends || (!own && self.talking.contains(&session));
         if sends {
             PersonState::Speaking
+        } else if !own && self.level(session).muted {
+            PersonState::MutedByUs
         } else if user.deaf {
             PersonState::DeafenedByAdministrator
         } else if user.self_deaf {
@@ -385,6 +400,11 @@ impl Model {
         } else {
             PersonState::Quiet
         }
+    }
+
+    /// How loud the engine makes this person.
+    pub fn level(&self, session: u32) -> Level {
+        self.levels.get(&session).copied().unwrap_or_default()
     }
 
     /// The channel list: every channel, then its people, then the channels in it. Channels in `folded`
@@ -454,13 +474,13 @@ mod tests {
     fn user(name: &str, channel: u32) -> User {
         User {
             name: name.into(),
+            hash: None,
             channel,
             self_mute: false,
             self_deaf: false,
             mute: false,
             deaf: false,
             suppress: false,
-            hash: None,
         }
     }
 
@@ -617,7 +637,10 @@ mod tests {
                 Notice::Microphone(Trouble::Missing),
                 Notice::SilentMicrophone,
                 Notice::Loudspeaker(Trouble::InUse),
-                Notice::Bluetooth("Headset".into()),
+                Notice::Bluetooth {
+                    id: "1".into(),
+                    name: "Headset".into(),
+                },
                 Notice::Channel("You may not enter".into()),
                 Notice::Storage("Nothing was saved".into()),
             ],

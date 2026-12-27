@@ -4,7 +4,7 @@
 //!
 //! | In the folder | Contents |
 //! |---|---|
-//! | `settings.json` | [`Kept`]: servers, names and devices. Nothing secret |
+//! | `settings.json` | [`Kept`]: servers, names, devices and how loud others are. Nothing secret |
 //! | `secrets` | Our certificate, the old account, passwords and the certificates of servers, encrypted by the system |
 //! | `lock` | Nothing. The copy of the program that uses the folder holds it |
 //!
@@ -28,8 +28,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::accounts::{self, Accounts, Who};
 use crate::model::{Account, Login, Refusal};
+use crate::sound::{Headsets, KeptDevice, People};
 
 const SETTINGS: &str = "settings.json";
+/// What settings get in place of `json` that nobody can use.
+const DAMAGED: &str = "damaged.json";
 /// Larger than any list of servers. A larger file is not ours.
 const LARGEST_SETTINGS: u64 = 1024 * 1024;
 const MOST_SERVERS: usize = 50;
@@ -120,10 +123,16 @@ pub struct Kept {
     pub servers: Vec<KeptServer>,
     /// The answer to the question about the old account.
     pub old_account: Option<bool>,
-    pub microphone: Option<String>,
-    pub loudspeaker: Option<String>,
+    /// Without one it is the default of the system.
+    pub microphone: Option<KeptDevice>,
+    pub loudspeaker: Option<KeptDevice>,
+    pub headsets: Headsets,
     pub push_to_talk: bool,
     pub key: Option<String>,
+    pub people: People,
+    /// Older settings are lost, and with them how the user wants to talk. So every start is muted until
+    /// the user unmutes once.
+    pub lost: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -365,6 +374,13 @@ impl Disk {
             Err(problem) => (Kept::default(), Some(problem)),
         };
         let mut problems: Vec<_> = problem.into_iter().collect();
+        let lose = |kept: &mut Kept, problems: &mut Vec<String>| {
+            kept.lost = true;
+            problems.push("You are muted until you unmute yourself".into());
+        };
+        if !problems.is_empty() {
+            lose(&mut kept, &mut problems);
+        }
         let mut question = false;
         match self.accounts().map(|accounts| accounts.servers()) {
             Ok(None) => {
@@ -384,6 +400,7 @@ impl Disk {
             Ok(Some(servers)) if kept.old_account != Some(true) => {
                 if problems.is_empty() {
                     problems.push("Your settings are gone".into());
+                    lose(&mut kept, &mut problems);
                 }
                 problems.push("The servers are those of your old account".into());
                 kept.take_over(&servers);
@@ -592,9 +609,12 @@ impl Disk {
     }
 
     fn read_settings(&mut self) -> Result<Kept, String> {
+        let damaged = || "Your settings are damaged. The program starts without them".to_owned();
         let path = self.place.folders.data.join(SETTINGS);
         let content = match patiently(|| read(&path)) {
             Ok(Some(content)) => content,
+            // They were put aside, and nothing was saved after that.
+            Ok(None) if path.with_extension(DAMAGED).exists() => return Err(damaged()),
             Ok(None) => return Ok(Kept::default()),
             Err(error) => {
                 self.read_only = true;
@@ -606,8 +626,8 @@ impl Disk {
         };
         serde_json::from_slice(&content).map_err(|_| {
             // Somebody can still look into it.
-            self.read_only = fs::rename(&path, path.with_extension("damaged.json")).is_err();
-            "Your settings are damaged. The program starts without them".into()
+            self.read_only = fs::rename(&path, path.with_extension(DAMAGED)).is_err();
+            damaged()
         })
     }
 

@@ -179,6 +179,11 @@ def _whole(x, hidden, keys=("mean", "min", "max")):
     return {**x, **{k: x[k] + hidden for k in keys}} if x and hidden is not None else None
 
 
+def _beside(n, series):
+    """The last recording of a series, and those on a busy computer, have nothing beside them."""
+    return "-" if series == "delay_alone" else "?" if n is None else n
+
+
 def _starts(x):
     if not x:
         return "too few runs"
@@ -247,8 +252,9 @@ def _in_mind(r):
     else:
         told = " and ".join(f"{ms:.1f} ms with {name} as the listener" for name, ms in hidden.items())
         parts.append(
-            "2. **The virtual device hides a part of every delay, and it was added here** (inferred, see the README). "
-            f"It gives away a block before it sounds: {told}."
+            "2. **The virtual device hides a part of every delay, and it was added here.** It gives away a block "
+            f"before it sounds: {told}. How long a block is was "
+            + ("measured in every recording." if r["block_measured"] else "inferred from its latency, see the README.")
         )
         if (gap := max(hidden.values()) - min(hidden.values())) >= 1:
             parts.append(
@@ -342,29 +348,30 @@ def compare_md(r):
         return None if None in (first, x["hidden_ms"]) else x["hidden_ms"] - first
 
     rows = [
-        (v, series, d["medians"]["n"], _spread(_whole(d["medians"], x["hidden_ms"], SPREAD)),
+        (v, series, d["medians"]["n"], _beside(d["beside_another"], key),
+         _spread(_whole(d["medians"], x["hidden_ms"], SPREAD)),
          _better(_whole(d["difference"], more(x), ("mean", "low", "high")), 1),
          "?" if x["hidden_ms"] is None else f"{x['hidden_ms']:.1f}", _spread(d["medians"]),
          _better(d["difference"], 1), f"{d['p95_worst_run']:.1f}", _starts(d["starts"]))
         for series, key in (("beside others", "delay_beside"), ("alone", "delay_alone"))
         for v, x in r["variants"].items() if (d := x[key])
     ]  # fmt: skip
-    head = (
-        "Combination|Recorded|Runs|Lowest, median, highest ms|Difference of the means|Hidden block ms|In the recording"
-    )
-    head = [*head.split("|"), "Difference there", "Worst p95 there", "Starts spread over 10 ms"]
+    head = ["Combination", "Recorded", "Runs", "Really beside another", "Lowest, median, highest ms"]
+    head += ["Difference of the means", "Hidden block ms", "In the recording", "Difference there", "Worst p95 there"]
+    head += ["Spread over 10 ms"]
     parts += [
         "## Delay",
         _table(head, rows),
-        "Every run is a separate start of both clients, and a call keeps the delay that it starts with. So a user can "
-        "get any of them, also the highest. If recordings beside others are not slower than those that were made "
-        "alone, the larger series says the most.",
-        "The delay with official Mumble depends on how the steps of 10 ms of both clients happen to lie, so its starts "
-        'have to be spread evenly over 10 ms, with an sd of 2.9. The last column tests that. "**no**" means that '
-        "chance gives such a series less than once in 20 times. Then either this rig starts the clients in step, and "
-        "the median is one case out of many, or that combination has no such phases. The table cannot tell which.",
+        "Every run is a separate start of both clients, and these are the median delays of the runs. So a user can get "
+        "any of them, also the highest. If recordings beside others are not slower than those that were made alone, "
+        "the larger series says the most.",
+        "The delay with official Mumble depends on how the steps of 10 ms of both clients happen to lie. If that is by "
+        "chance, the median delays are spread evenly over 10 ms, with an sd of 2.9. The last column tests that. "
+        '"**no**" means that chance gives such a series less than once in 20 times. Then either this rig starts the '
+        "clients in step, and the median is one case out of many, or that combination has no such phases. The table "
+        "cannot tell which. A delay that changes during a run is not looked at in this test.",
+        "In a container, through PulseAudio. Windows decides about delay.",
     ]
-    parts.append("In a container, through PulseAudio with 10 ms at a time for both. Windows decides about delay.")
     rows = [(v, _from_to(x["gain_db"]), _from_to(x["level_change_db"])) for v, x in r["variants"].items()]
     parts += [
         "## Level, as people would hear it",
