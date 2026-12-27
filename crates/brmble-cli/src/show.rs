@@ -289,7 +289,8 @@ pub fn verdict(
 /// The delay from the microphone of one user to the loudspeaker of the other, without the network.
 pub fn way(from: &Report, to: &Report) -> String {
     let (sending, receiving) = (&from.sending, &to.receiving);
-    if receiving.loudspeaker.count == 0 {
+    // Rounds of silence are in the time of the loudspeaker too, but `buffered` needs a packet.
+    if receiving.buffered.count == 0 || receiving.loudspeaker.count == 0 {
         return "No delay to tell, because nothing was played".into();
     }
     // What the encoder looks ahead, at every bit rate.
@@ -517,14 +518,14 @@ mod tests {
     #[test]
     fn the_delay_is_only_shown_when_it_was_measured() {
         let (mut report, snapshot) = unused();
-        // The loudspeaker may have had its first round, of silence, before the report was taken.
-        report.receiving.loudspeaker = Times::default();
-        assert!(way(&report, &report).contains("nothing was played"));
         let times = |mean| Times {
             count: 9,
             mean,
             ..Times::default()
         };
+        // The loudspeaker only had rounds of silence.
+        report.receiving.loudspeaker = times(8.0);
+        assert!(way(&report, &report).contains("nothing was played"));
         report.sending.microphone = times(3.0);
         report.sending.waited = times(4.0);
         report.sending.queued = times(0.5);
