@@ -540,12 +540,8 @@ mod tests {
             permission.mute();
             permission.unmute(120);
         };
-        let ends: [(fn(&mut Permission), bool); 3] = [
-            (|_| {}, true),
-            (Permission::end_last_word, false),
-            (mute, false),
-        ];
-        for (end, goes_on) in ends {
+        let ends: [fn(&mut Permission); 3] = [|_| {}, Permission::end_last_word, mute];
+        for (end, goes_on) in ends.into_iter().zip([true, false, false]) {
             let mut permission = Permission::new(PushToTalk);
             permission.press(0, 0);
             permission.receive(100);

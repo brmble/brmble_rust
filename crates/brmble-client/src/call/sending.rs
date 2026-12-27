@@ -241,8 +241,6 @@ impl Mouth {
         // A release of the future would make every press before it too late.
         let latest = self.exit.backend.now();
         let board = self.exit.board.clone();
-        let exit = &mut self.exit;
-        let send = &mut |packet: Outgoing<'_>| exit.hand_over(packet);
         match order {
             Order::Silence => {
                 self.silent = true;
