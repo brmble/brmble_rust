@@ -833,6 +833,43 @@ fn a_computer_that_stays_too_busy_is_not_tried_again() {
     }
 }
 
+/// The sound for a round was there in time, but the audio thread gave it to the device just after
+/// that took the round. The step more was needed then, although nothing was missing.
+#[test]
+fn sound_that_did_not_reach_the_device_in_time_does_not_count() {
+    // With 10 ms a part of the second period always waits in the ring, and that is no lateness.
+    for (period, incidents) in [(336, 2), (336, 3), (480, 2), (480, 3)] {
+        let fake = Fake::new(5);
+        let mut spec = seven_ms();
+        spec.periods.shortest = period;
+        let device = speaker(&fake, spec);
+        let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+        rig.run_for(secs(2));
+        for _ in 0..incidents {
+            next_call_is_late(&mut rig, ms(40));
+            rig.run_for(ms(500));
+        }
+        let stats = rig.stream.stats();
+        let needed = 2 * period as usize;
+        assert_eq!(rig.writer().level(), incidents * period as usize);
+        for _ in 0..30 {
+            fake.delay_filled(&device, ms(10));
+            rig.run_for(secs(30));
+            assert!(
+                rig.writer().level() >= needed,
+                "{period} {:?}",
+                rig.fake.now()
+            );
+        }
+        // One step was enough, so a second one is not kept.
+        assert_eq!(rig.writer().level(), needed);
+        let after = rig.stream.stats();
+        assert_eq!((after.underruns, after.late), (stats.underruns, stats.late));
+        // And without that it goes back.
+        assert!(time_until_less(&mut rig, secs(61)).is_some());
+    }
+}
+
 /// A computer that is too slow once in a while, just when everything seemed well again.
 #[test]
 fn trouble_every_few_minutes_makes_no_swing() {

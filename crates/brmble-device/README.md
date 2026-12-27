@@ -151,8 +151,10 @@ silence too: a computer that stops for a moment often leaves two or three holes.
 **Then it goes back**, one step at a time (`src/caution.rs`):
 
 - **After a quiet minute.** Quiet means that no round would have gone wrong with that step less. The buffer tells that:
-  if there was always a period left, a period less would have been enough. For the first step it is the time: both
-  threads were done within 5 ms. So a computer that stays too busy keeps what it needs, and no hole is made to find out.
+  if there was always a period left, a period less would have been enough. What lies in the ring only counts if it was
+  there because the buffer was full. If it came later, the device could not have it for its round. For the first step it
+  is the time: both threads were done within 5 ms. So a computer that stays too busy keeps what it needs, and no hole is
+  made to find out.
 - **Later each time.** If the shortage comes back after a step down, the next wait is twice as long: 1, 2, 4, ... up to
   32 minutes. After 32 minutes at the lowest delay without any trouble it starts at 1 again. So at worst, with an
   incident right after every step down, there are 6 in the first hour and then 2 per hour. In four simulated hours with

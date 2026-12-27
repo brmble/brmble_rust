@@ -141,7 +141,7 @@ impl Fill {
     }
 
     /// Whether the device would have run out of sound with one period less. It took a round, and
-    /// `left` frames are still in its buffer and in the ring.
+    /// `left` frames are still in its buffer, or were waiting for room in it.
     fn is_close(&self, left: usize) -> bool {
         self.target > self.least && left < self.period
     }
@@ -393,6 +393,9 @@ pub struct PlaybackOut {
     took: usize,
     /// The same as `standing` if the buffer was empty before that, and otherwise 0.
     refilled: usize,
+    /// Frames that this thread left in the ring because the buffer of the device was full. Anything
+    /// else in the ring came later, and the device could not have it for its round.
+    waiting: usize,
     /// What the device took in its last rounds. The next call comes that much later.
     rounds_taken: [usize; 3],
     caution: Caution,
@@ -495,7 +498,9 @@ impl PlaybackOut {
             self.look(queued, playing, now);
         }
         let room = self.fill.device().saturating_sub(queued);
-        let count = self.samples.slots().min(room);
+        let ready = self.samples.slots();
+        let count = ready.min(room);
+        self.waiting = ready - count;
         self.missing = self.fill.target.saturating_sub(queued + count);
         count
     }
@@ -532,7 +537,7 @@ impl PlaybackOut {
         self.rounds_taken.rotate_right(1);
         self.rounds_taken[0] = took;
         let Some((frames, new)) = found.filter(|_| self.begun) else {
-            let close = self.fill.is_close(queued + self.samples.slots());
+            let close = self.fill.is_close(queued + self.waiting);
             let close = std::mem::take(&mut self.close) || close;
             if self.caution.round(now, close, self.fill.is_raised()) {
                 self.fill.step_down();
@@ -735,6 +740,7 @@ pub(crate) fn connect(
         standing: 0,
         took: 0,
         refilled: 0,
+        waiting: 0,
         rounds_taken: [0; 3],
         caution: Caution::new(),
         close: false,
