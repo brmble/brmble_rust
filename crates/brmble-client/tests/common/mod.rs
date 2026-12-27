@@ -654,14 +654,17 @@ pub fn say_and_compare(anna: &Person, ben: &Person) {
 /// The imagined sound card does its work in time, unless it wakes up this much too late.
 const TOO_LATE: Duration = Duration::from_millis(10);
 
-/// Does `test`. If it fails, and `overslept` says that the imagined sound card woke up too late, that
-/// proves nothing. Only then there are two more tries, after `again`.
+/// Does `test`. If it fails, and `overslept` says that the imagined sound card woke up too late during
+/// that, it proves nothing. Only then there are two more tries, after `again`. `overslept` tells the
+/// longest since it was asked before.
 pub fn unless_too_busy(
     mut test: impl FnMut() -> Result<(), String>,
     mut overslept: impl FnMut() -> Duration,
     mut again: impl FnMut(),
 ) -> Result<(), String> {
     for left in (0..3).rev() {
+        // What was late before this is no excuse.
+        overslept();
         let result = test();
         let late = overslept();
         let Err(why) = result else {

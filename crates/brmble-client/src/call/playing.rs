@@ -591,6 +591,24 @@ mod tests {
         }
     }
 
+    /// So much happens at once that the network thread can no longer tell who left. What the user chose
+    /// for somebody who is still there goes on.
+    #[test]
+    fn who_stays_keeps_the_level_when_very_many_leave() {
+        for (muted, speaks) in [(true, true), (true, false), (false, true)] {
+            let mut anna = ByHand::new();
+            anna.mute(1, muted);
+            anna.run(ms(200), speaks);
+            // Our thread does not run for a while. 512 of them fit in the queue.
+            for session in 1000..1000 + 512 + 300 {
+                anna.network.give(Incoming::Left(session));
+            }
+            anna.run(ms(50), false);
+            anna.run(ms(300), true);
+            assert_eq!(anna.heard() == 0, muted, "{speaks}");
+        }
+    }
+
     /// The levels belong to a connection. Those of the next one count, although the end of the one
     /// before is still in the queue when the user chooses them.
     #[test]

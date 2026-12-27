@@ -236,20 +236,18 @@ fn nobody_inherits_the_level_of_somebody_else() {
 #[test]
 fn only_a_busy_computer_gets_another_try() {
     // How late the sound card is in each try, and how many of them fail. Returns the number of tries.
-    let run = |late: [u64; 3], failures: usize| {
-        let (tries, asked) = (Cell::new(0), Cell::new(0));
+    // It is also very late before the first one and between them, which excuses nothing.
+    let run = |during: [u64; 3], failures: usize| {
+        let (tries, late) = (Cell::new(0), Cell::new(ms(500)));
         let test = || {
+            late.set(late.get().max(ms(during[tries.get()])));
             tries.set(tries.get() + 1);
             if tries.get() > failures {
                 return Ok(());
             }
             Err("wrong".to_owned())
         };
-        let overslept = || {
-            asked.set(asked.get() + 1);
-            ms(late[asked.get() - 1])
-        };
-        let result = unless_too_busy(test, overslept, || ());
+        let result = unless_too_busy(test, || late.take(), || late.set(ms(500)));
         (tries.get(), result.is_ok())
     };
     assert_eq!(run([500, 0, 0], 0), (1, true));
