@@ -9,6 +9,7 @@ use gpui::{
 };
 use serde_json::Value;
 
+use super::scroll::SHORT;
 use super::*;
 use crate::demo::Scene;
 use crate::link::{Back, PATIENCE, Password, link};
@@ -149,12 +150,11 @@ impl<'a> Bench<'a> {
     }
 }
 
-/// GPUI writes an id as `Name("id")`.
+/// GPUI writes an id as `Name("id")`, or as `NamedInteger("id", 5)`.
 fn plain(id: &Value) -> String {
     let id = id.as_str().unwrap_or_default();
-    id.trim_start_matches("Name(\"")
-        .trim_end_matches("\")")
-        .to_owned()
+    let inside = id.split_once('"').and_then(|(_, id)| id.rsplit_once('"'));
+    inside.map_or(id, |(id, _)| id).to_owned()
 }
 
 /// Everything that has to be there, with its role and a text that has to be in its name. This comes
@@ -172,9 +172,11 @@ fn expected(model: &Model, settings: bool) -> BTreeMap<String, (Role, String)> {
     add("window-minimize", Role::Button, "Minimize");
     add("window-maximize", Role::Button, "Maximize");
     add("window-close", Role::Button, "Close");
-    for notice in model.notices() {
+    for notice in model.notices(true) {
         let id = format!("notice-{}", notice.kind());
-        add(&id, Role::Status, &notice.text());
+        let text = words::clean(&notice.text());
+        add(&id, Role::Status, &words::start(&text, SHORT));
+        expect_text(&id, &text, &mut add);
         for (act, place) in notice.acts().iter().zip(["act", "other"]) {
             add(&format!("{id}-{place}"), Role::Button, act.text());
         }
@@ -193,6 +195,8 @@ fn expected(model: &Model, settings: bool) -> BTreeMap<String, (Role, String)> {
             add("connect-title", Role::Heading, "Connect");
             if let Stage::Failed(offline) = &model.stage {
                 add("connect-problem", Role::Alert, offline.title());
+                let detail = offline.detail().unwrap_or_default();
+                expect_text("connect-problem", &detail, &mut add);
             }
             add("connect-address", Role::TextInput, "Address");
             add("connect-name", Role::TextInput, "Your name");
@@ -201,9 +205,13 @@ fn expected(model: &Model, settings: bool) -> BTreeMap<String, (Role, String)> {
             if !model.recent.is_empty() {
                 add("connect-recent", Role::Heading, "Servers");
             }
-            for (index, login) in model.recent.iter().enumerate() {
+            for login in &model.recent {
                 let name = format!("{} as {}", words::shown(&login.server), login.name);
-                add(&format!("connect-recent-{index}"), Role::Button, &name);
+                add(
+                    &format!("connect-recent-{}", login.key()),
+                    Role::Button,
+                    &name,
+                );
             }
         }
         Stage::Connecting(server) => {
@@ -224,6 +232,8 @@ fn expected(model: &Model, settings: bool) -> BTreeMap<String, (Role, String)> {
         Stage::Ended(offline) => {
             add("ended", Role::Group, "Disconnected");
             add("ended-reason", Role::Alert, offline.title());
+            let detail = offline.detail().unwrap_or_default();
+            expect_text("ended-reason", &detail, &mut add);
             add("ended-retry", Role::Button, "Connect again");
             add("ended-change", Role::Button, "Another");
         }
@@ -239,6 +249,13 @@ fn expected(model: &Model, settings: bool) -> BTreeMap<String, (Role, String)> {
         }
     }
     parts
+}
+
+/// The whole of a text that is too long to show at once.
+fn expect_text(id: &str, text: &str, add: &mut impl FnMut(&str, Role, &str)) {
+    if text.chars().count() > SHORT {
+        add(&format!("{id}-text"), Role::Document, text);
+    }
 }
 
 fn expect_side_and_bar(model: &Model, add: &mut impl FnMut(&str, Role, &str)) {
@@ -275,9 +292,9 @@ fn expect_settings(model: &Model, add: &mut impl FnMut(&str, Role, &str)) {
         ("loudspeaker", "Loudspeaker", &settings.loudspeakers),
     ] {
         add(&format!("settings-{kind}"), Role::RadioGroup, name);
-        for (index, device) in devices.iter().enumerate() {
+        for device in devices {
             add(
-                &format!("settings-{kind}-{index}"),
+                &format!("settings-{kind}-{}", device.key()),
                 Role::RadioButton,
                 &device.name,
             );
@@ -789,7 +806,7 @@ fn without_a_connection_nobody_speaks(cx: &mut TestAppContext) {
 fn a_message_does_not_take_the_keyboard_along(cx: &mut TestAppContext) {
     let mut bench = Bench::new(Scene::Ready, cx);
     let notice = Notice::Channel("You may not enter Raid Planning".into());
-    bench.model.other_notices = vec![notice];
+    bench.model.other_notices = vec![notice.clone()];
     bench.publish();
     bench.cx.simulate_keystrokes("tab tab");
     assert_eq!(bench.focus(), "notice-channel-act");
@@ -797,7 +814,7 @@ fn a_message_does_not_take_the_keyboard_along(cx: &mut TestAppContext) {
     bench.cx.simulate_event(KeyUpEvent {
         keystroke: Keystroke::parse("enter").unwrap(),
     });
-    assert_eq!(bench.intents(), [Intent::Close("channel")]);
+    assert_eq!(bench.intents(), [Intent::Close(notice)]);
     bench.model.other_notices.clear();
     bench.publish();
     bench.cx.simulate_keystrokes("tab");
@@ -853,7 +870,8 @@ fn the_settings_say_what_the_worker_says(cx: &mut TestAppContext) {
             Intent::PushToTalk(true),
         ]
     );
-    assert_eq!(bench.node("settings-microphone-0")["toggled"], "True");
+    let default = bench.node("settings-microphone-default");
+    assert_eq!(default["toggled"], "True");
     assert_eq!(bench.node("settings-mode-key")["toggled"], "False");
     bench.model.settings.talk = Talk::Key(None);
     bench.publish();
@@ -919,7 +937,11 @@ fn the_next_key_becomes_the_talk_key(cx: &mut TestAppContext) {
 fn a_page_follows_the_keyboard(cx: &mut TestAppContext) {
     let mut model = Scene::Key.model();
     let device = model.settings.microphones[1].clone();
-    model.settings.microphones = vec![device; 12];
+    let numbered = |number: u32| crate::model::Device {
+        id: number.to_string(),
+        ..device.clone()
+    };
+    model.settings.microphones = (0..12).map(numbered).collect();
     let mut bench = Bench::with(model, cx);
     bench.resize(SMALLEST.0, SMALLEST.1);
     bench.click("open-settings");
@@ -1149,4 +1171,235 @@ fn a_hold_that_the_system_confirms_has_no_limit(cx: &mut TestAppContext) {
     view.update(bench.cx, |view, _| view.is_down = |_| Some(false));
     bench.wait(LOOK);
     assert_eq!(bench.intents(), [Intent::Release]);
+}
+
+fn mouse_up(position: gpui::Point<gpui::Pixels>) -> MouseUpEvent {
+    MouseUpEvent {
+        button: MouseButton::Left,
+        position,
+        click_count: 1,
+        ..MouseUpEvent::default()
+    }
+}
+
+/// Presses on a part, lets the worker change something, and lets go at the same place.
+fn click_around(
+    bench: &mut Bench,
+    id: &'static str,
+    change: impl FnOnce(&mut Model),
+) -> Vec<Intent> {
+    let place = bench.middle(id);
+    bench.cx.simulate_event(mouse_down(place));
+    change(&mut bench.model);
+    bench.publish();
+    bench.cx.simulate_event(mouse_up(place));
+    bench.intents()
+}
+
+#[gpui::test]
+fn a_click_counts_only_for_what_it_started_on(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Ready, cx);
+    bench.click("open-settings");
+    assert_eq!(bench.intents(), [Intent::ShowLevel(true)]);
+    let desk = "settings-microphone-1";
+    let same = click_around(&mut bench, desk, |_| {});
+    assert_eq!(same, [Intent::Microphone("1".into())]);
+    // The desk microphone is unplugged, and the headset takes its place.
+    let gone = click_around(&mut bench, desk, |model| {
+        model.settings.microphones.remove(1);
+    });
+    assert_eq!(gone, []);
+
+    let mut bench = Bench::new(Scene::Connect, cx);
+    let first = "connect-recent-Rook@voice.example.com";
+    let turned = click_around(&mut bench, first, |model| model.recent.reverse());
+    assert_eq!(turned, []);
+    let same = click_around(&mut bench, first, |_| {});
+    assert_eq!(same, [Intent::Again(bench.model.recent[1].clone())]);
+
+    let mut bench = Bench::new(Scene::Certificate, cx);
+    let trust = "certificate-trust";
+    let third = brmble_client::Fingerprint([9; 32]);
+    let other = click_around(&mut bench, trust, |model| {
+        if let Stage::Certificate { new, .. } = &mut model.stage {
+            *new = third;
+        }
+    });
+    assert_eq!(other, [], "nobody saw that one");
+    let same = click_around(&mut bench, trust, |_| {});
+    assert_eq!(same, [Intent::TrustCertificate(third)]);
+
+    let mut bench = Bench::new(Scene::Notices, cx);
+    let refused = |text: &str| Notice::Channel(text.into());
+    let newer = click_around(&mut bench, "notice-channel-act", |model| {
+        *model.other_notices.last_mut().unwrap() = refused("You may not enter Lobby");
+    });
+    assert_eq!(newer, []);
+    let same = click_around(&mut bench, "notice-channel-act", |_| {});
+    assert_eq!(same, [Intent::Close(refused("You may not enter Lobby"))]);
+}
+
+fn typed_password(bench: &mut Bench) -> String {
+    let view = bench.view.clone();
+    view.read_with(bench.cx, |view, cx| {
+        view.password.read(cx).text().to_owned()
+    })
+}
+
+fn type_password(bench: &mut Bench) {
+    bench.click("connect-password");
+    bench.cx.simulate_input("swordfish");
+    assert_eq!(typed_password(bench), "swordfish");
+}
+
+#[gpui::test]
+fn a_password_does_not_wait_for_another_server(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Connect, cx);
+    type_password(&mut bench);
+    bench.click("connect-recent-Rook the tester@127.0.0.1:50000");
+    let again = Intent::Again(bench.model.recent[1].clone());
+    assert_eq!(bench.intents(), [again]);
+    assert_eq!(typed_password(&mut bench), "", "a server from the list");
+
+    type_password(&mut bench);
+    bench.click("open-settings");
+    bench.click("settings-close");
+    assert_eq!(typed_password(&mut bench), "", "the settings");
+    bench.intents();
+
+    type_password(&mut bench);
+    let connect = bench.model.clone();
+    bench.model = Scene::Ready.model();
+    bench.publish();
+    bench.model = connect;
+    bench.publish();
+    assert_eq!(typed_password(&mut bench), "", "a connection");
+
+    type_password(&mut bench);
+    bench.click("connect-name");
+    bench.cx.simulate_input("x");
+    assert_eq!(typed_password(&mut bench), "swordfish", "another name");
+    bench.click("connect-address");
+    let same = gpui::ClipboardItem::new_string("voice.example.com:64738".into());
+    bench.cx.write_to_clipboard(same);
+    bench.cx.simulate_keystrokes("ctrl-a ctrl-v home end");
+    let kept = typed_password(&mut bench);
+    assert_eq!(kept, "swordfish", "the same server, written in full");
+    bench.cx.simulate_keystrokes("backspace");
+    assert_eq!(typed_password(&mut bench), "", "another address");
+}
+
+#[gpui::test]
+fn somebody_can_start_with_the_password(cx: &mut TestAppContext) {
+    let mut bench = Bench::with(Model::default(), cx);
+    type_password(&mut bench);
+    bench.click("connect-address");
+    bench.cx.simulate_input("localhost");
+    bench.click("connect-name");
+    bench.cx.simulate_input("Rook");
+    bench.cx.simulate_keystrokes("enter");
+    let login = Login {
+        server: words::address("localhost").unwrap(),
+        name: "Rook".into(),
+    };
+    let password = Password("swordfish".into());
+    assert_eq!(bench.intents(), [Intent::Connect(login, password)]);
+}
+
+#[gpui::test]
+fn no_message_promises_silence_without_signs_of_life(cx: &mut TestAppContext) {
+    for (name, scene) in Scene::ALL {
+        let mut bench = Bench::new(scene, cx);
+        if Page::from(&bench.model.stage) != Page::Main {
+            continue;
+        }
+        bench.publish();
+        let promise = |(_, node): &(String, Value)| {
+            let text = node["label"].as_str().unwrap_or_default();
+            [
+                "obody hears",
+                "only silence",
+                "connection was lost",
+                "server is full",
+            ]
+            .iter()
+            .any(|words| text.contains(words))
+        };
+        if [Scene::NoMicrophone, Scene::Reconnecting, Scene::Notices].contains(&scene) {
+            assert!(bench.nodes().iter().any(promise), "{name}: nothing to test");
+        }
+        bench.wait(PATIENCE + LOOK);
+        assert_eq!(
+            bench.says("voice-state"),
+            "State unknown. Others may hear you",
+            "{name}"
+        );
+        let found = bench.nodes().into_iter().find(promise);
+        assert_eq!(found, None, "{name}");
+    }
+}
+
+#[gpui::test]
+fn a_message_stays_while_the_worker_lives(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Reconnecting, cx);
+    // Without a voice, as long as there is no engine.
+    bench.model.voice = None;
+    for _ in 0..10 {
+        bench.publish();
+        bench.wait(LOOK);
+    }
+    bench.resize(1200., 800.);
+    let text = bench.says("notice-reconnecting");
+    assert_eq!(text, "The connection was lost. Trying again in 4 s");
+}
+
+#[gpui::test]
+fn a_long_message_leaves_room_for_the_rest(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    bench.resize(SMALLEST.0, SMALLEST.1);
+    let long = "Read the rules of this server first. ".repeat(10_000);
+    let refused = Notice::Channel(long.clone());
+    bench.model.other_notices = vec![refused.clone(), Notice::Storage(long.clone())];
+    bench.publish();
+    for id in ["notice-channel", "notice-storage"] {
+        let height = bench.bounds(id.into()).size.height;
+        assert!(height <= px(100.), "{id}: {height:?}");
+        assert!(bench.says(id).chars().count() <= SHORT + 1);
+    }
+    let bar = bench.bounds("voice-talk".into());
+    assert!(bar.bottom() <= px(SMALLEST.1));
+    assert!(bench.bounds("person-1".into()).bottom() < bar.top());
+
+    fn at_the_end(bench: &mut Bench, id: &str) -> bool {
+        let view = bench.view.clone();
+        view.read_with(bench.cx, |view, _| view.texts.is_at_the_end(id))
+    }
+    let text = "notice-channel-text";
+    bench.go_to(text);
+    assert!(!at_the_end(&mut bench, text));
+    bench.cx.simulate_keystrokes("end");
+    assert!(at_the_end(&mut bench, text));
+    bench.cx.simulate_keystrokes("up");
+    assert!(!at_the_end(&mut bench, text));
+    bench.cx.simulate_keystrokes("pagedown");
+    assert!(at_the_end(&mut bench, text));
+    bench.click("notice-channel-act");
+    assert_eq!(bench.intents(), [Intent::Close(refused)]);
+
+    let reason = OfflineReason::Kicked {
+        by: Some(long.clone()),
+        reason: long,
+        banned: false,
+    };
+    bench.model.other_notices.clear();
+    bench.model.stage = Stage::Ended(Offline {
+        reason,
+        error: None,
+    });
+    bench.publish();
+    let button = bench.bounds("ended-retry".into());
+    assert!(button.bottom() <= px(SMALLEST.1), "{button:?}");
+    bench.go_to("ended-reason-text");
+    bench.cx.simulate_keystrokes("end");
+    assert!(at_the_end(&mut bench, "ended-reason-text"));
 }

@@ -73,10 +73,10 @@ impl View {
         cx: &mut Context<Self>,
     ) -> Part {
         let microphone = id == "settings-microphone";
-        group(id, name).children(devices.iter().enumerate().map(|(index, device)| {
+        group(id, name).children(devices.iter().map(|device| {
             let chosen = device.id.clone();
             self.radio(
-                format!("{id}-{index}"),
+                format!("{id}-{}", device.key()),
                 clean(&device.name),
                 device.chosen,
                 cx,
@@ -140,6 +140,8 @@ impl View {
             return;
         }
         self.settings = on;
+        // The page with the password is not visible now.
+        self.forget_password(cx);
         self.page_scroll.reset();
         self.listening = false;
         // The level costs a new picture ten times a second, so it comes only while it is visible.

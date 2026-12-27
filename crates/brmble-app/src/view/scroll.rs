@@ -5,12 +5,16 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Div, FocusHandle, Pixels, ScrollHandle, SharedString, Window, canvas, div, fill,
-    point, prelude::*, px, rgb, size,
+    AnyElement, App, Bounds, Div, FocusHandle, KeyDownEvent, Pixels, Role, ScrollHandle,
+    SharedString, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
 };
 
-use super::look::INK_SOFT;
-use super::part::Part;
+use super::look::{BACKGROUND, FOCUS, INK_SOFT};
+use super::part::{Part, part, ring};
+
+/// What we say ourselves is shorter than this. A screen reader says this much of a message without
+/// being asked.
+pub const SHORT: usize = 160;
 
 /// The page and the parts of it that Tab reaches.
 #[derive(Default)]
@@ -81,6 +85,96 @@ impl PageScroll {
             window.defer(cx, |window, _| window.refresh());
         };
         canvas(look, |_, (), _, _| ()).absolute().inset_0()
+    }
+}
+
+/// Texts that somebody else wrote, so that they can be long. Each one takes a few lines and leaves the
+/// rest of the window alone. The mouse wheel shows more of it, and so do Tab and then the arrow keys.
+#[derive(Default)]
+pub struct Texts(RefCell<BTreeMap<SharedString, LongText>>);
+
+struct LongText {
+    text: String,
+    scroll: ScrollHandle,
+    focus: FocusHandle,
+}
+
+impl Texts {
+    /// `page` is the page that it is on, if that scrolls as well.
+    pub fn show(
+        &self,
+        id: String,
+        text: &str,
+        highest: Pixels,
+        page: Option<&PageScroll>,
+        cx: &App,
+    ) -> Div {
+        let id = SharedString::from(id);
+        let mut texts = self.0.borrow_mut();
+        let known = texts.entry(id.clone()).or_insert_with(|| LongText {
+            text: String::new(),
+            scroll: ScrollHandle::new(),
+            focus: cx.focus_handle().tab_index(0).tab_stop(true),
+        });
+        if known.text != text {
+            text.clone_into(&mut known.text);
+            known.scroll.set_offset(point(px(0.), px(0.)));
+        }
+        let (text, scroll) = (SharedString::from(text.to_owned()), &known.scroll);
+        let contents = if text.chars().nth(SHORT).is_none() {
+            low(div().id(id), text, highest, scroll)
+        } else {
+            let reader = part(id, Role::Document, text.clone())
+                .track_focus(&known.focus)
+                .focus_visible(|style| ring(style, FOCUS, BACKGROUND))
+                .on_key_down(read_with_keys(scroll.clone()));
+            low(reader, text, highest, scroll)
+        };
+        div()
+            .relative()
+            .min_w_0()
+            .child(contents)
+            .child(position(scroll.clone()))
+            .children(page.map(|page| page.eye(&known.focus)))
+    }
+
+    /// Whether the end of a text is visible.
+    #[cfg(test)]
+    pub fn is_at_the_end(&self, id: &str) -> bool {
+        let scroll = &self.0.borrow()[id].scroll;
+        scroll.max_offset().y + scroll.offset().y < px(1.)
+    }
+}
+
+fn low<E>(element: E, text: SharedString, highest: Pixels, scroll: &ScrollHandle) -> AnyElement
+where
+    E: StatefulInteractiveElement + Styled + ParentElement + IntoElement,
+{
+    element
+        .track_scroll(scroll)
+        .overflow_y_scroll()
+        .max_h(highest)
+        .pr(px(8.))
+        .child(text)
+        .into_any_element()
+}
+
+fn read_with_keys(scroll: ScrollHandle) -> impl Fn(&KeyDownEvent, &mut Window, &mut App) {
+    move |event, window, cx| {
+        let (place, end) = (scroll.offset().y, -scroll.max_offset().y);
+        let (line, page) = (window.line_height(), scroll.bounds().size.height);
+        let place = match event.keystroke.key.as_str() {
+            "up" => place + line,
+            "down" => place - line,
+            "pageup" => place + page,
+            "pagedown" => place - page,
+            "home" => px(0.),
+            "end" => end,
+            _ => return,
+        };
+        scroll.set_offset(point(px(0.), place.max(end).min(px(0.))));
+        cx.stop_propagation();
+        window.refresh();
     }
 }
 

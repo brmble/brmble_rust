@@ -183,9 +183,9 @@ fn somebody_connects_leaves_and_comes_back() {
     app.wait_for("person-2", "Wren two (you), Not speaking");
     app.ask(&["click", "voice-leave"]);
     app.wait_for(
-        "connect-recent-0",
+        "connect-recent-Wren two@voice.example.com",
         "Connect to voice.example.com as Wren two",
     );
-    app.ask(&["click", "connect-recent-1"]);
+    app.ask(&["click", "connect-recent-Rook@voice.example.com"]);
     app.wait_for("voice-state", "Speak to send");
 }

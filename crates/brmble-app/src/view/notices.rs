@@ -1,19 +1,23 @@
 //! The messages above the page.
 
 use accesskit::Live;
-use gpui::{Context, Div, FontWeight, Role, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FontWeight, Pixels, Role, div, prelude::*, px, rgb};
 
 use super::View;
 use super::look::{COBALT_SOFT, INK, LINE, RED, RED_LIGHT, RED_SOFT};
 use super::pages::other_button;
 use super::part::{Part, part};
+use super::scroll::SHORT;
 use crate::link::Intent;
 use crate::notice::{Act, Notice};
-use crate::words::clean;
+use crate::words::{clean, start};
+
+/// Four lines.
+const HIGHEST: Pixels = px(80.);
 
 impl View {
     pub(super) fn notices(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
-        let notices = self.model.notices();
+        let notices = self.model.notices(self.known);
         div()
             .flex_none()
             .children(notices.iter().map(|notice| self.notice(notice, narrow, cx)))
@@ -27,7 +31,8 @@ impl View {
         } else {
             COBALT_SOFT
         };
-        part(format!("notice-{kind}"), Role::Status, text.clone())
+        let id = format!("notice-{kind}");
+        part(id.clone(), Role::Status, start(&text, SHORT))
             .a11y_synthetic_children(|tree| tree.parent_node().set_live(Live::Polite))
             .flex()
             .flex_none()
@@ -41,12 +46,11 @@ impl View {
             .bg(rgb(back))
             .text_size(px(15.))
             .child(
-                div()
+                self.texts
+                    .show(format!("{id}-text"), &text, HIGHEST, None, cx)
                     .flex_1()
-                    .min_w_0()
                     .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(if notice.is_trouble() { RED } else { INK }))
-                    .child(text),
+                    .text_color(rgb(if notice.is_trouble() { RED } else { INK })),
             )
             .children(
                 notice
@@ -54,14 +58,19 @@ impl View {
                     .iter()
                     .zip(["act", "other"])
                     .map(|(act, place)| {
-                        let act = *act;
-                        other_button(format!("notice-{kind}-{place}"), act.text())
+                        let (act, seen) = (*act, notice.clone());
+                        other_button(format!("{id}-{place}"), act.text())
+                            .about(&text)
                             .h(px(32.))
                             .on_click(cx.listener(move |this, _, window, cx| match act {
                                 Act::TryNow => this.send(Intent::Retry, cx),
-                                Act::UseHeadset => this.send(Intent::UseHeadset, cx),
+                                Act::UseHeadset => {
+                                    if let Notice::Bluetooth(name) = &seen {
+                                        this.send(Intent::UseHeadset(name.clone()), cx);
+                                    }
+                                }
                                 Act::ChooseDevice => this.show_settings(true, window, cx),
-                                Act::Close => this.send(Intent::Close(kind), cx),
+                                Act::Close => this.send(Intent::Close(seen.clone()), cx),
                             }))
                     }),
             )

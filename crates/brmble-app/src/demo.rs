@@ -398,10 +398,11 @@ impl World {
                     .other_notices
                     .retain(|notice| notice.kind() != "loudspeaker");
             }
-            Intent::UseHeadset => model
-                .other_notices
-                .retain(|notice| notice.kind() != "bluetooth"),
-            Intent::Close(kind) => model.other_notices.retain(|notice| notice.kind() != kind),
+            Intent::UseHeadset(name) => {
+                let seen = Notice::Bluetooth(name);
+                model.other_notices.retain(|notice| *notice != seen);
+            }
+            Intent::Close(seen) => model.other_notices.retain(|notice| *notice != seen),
             Intent::PushToTalk(on) => {
                 model.settings.talk = if on {
                     Talk::Key(self.key.clone())
@@ -433,7 +434,7 @@ impl World {
             _ => {}
         }
         voice.silent = voice.blocked.is_some() || voice.muted || voice.deafened;
-        voice.sending &= !voice.silent;
+        voice.sending &= !voice.silent && !voice.no_microphone;
         if let Some(user) = model.users.get_mut(&model.me) {
             user.self_mute = voice.muted || voice.deafened;
             user.self_deaf = voice.deafened;
@@ -501,6 +502,28 @@ mod tests {
             world.handle(intent, now);
             assert_eq!(world.model.voice.as_ref().unwrap().sending, sends);
         }
+    }
+
+    #[test]
+    fn without_a_microphone_nothing_is_sent() {
+        let mut model = Scene::NoMicrophone.model();
+        model.settings.talk = Talk::Key(None);
+        let mut world = World::new(model);
+        world.handle(Intent::Press, Instant::now());
+        assert!(!world.model.voice.unwrap().sending);
+    }
+
+    #[test]
+    fn a_message_that_came_after_the_click_stays() {
+        let mut world = World::new(Scene::Notices.model());
+        let count = world.model.other_notices.len();
+        let now = Instant::now();
+        world.handle(Intent::Close(Notice::Channel("An older one".into())), now);
+        world.handle(Intent::UseHeadset("Another headset".into()), now);
+        assert_eq!(world.model.other_notices.len(), count);
+        let seen = world.model.other_notices[count - 1].clone();
+        world.handle(Intent::Close(seen), now);
+        assert_eq!(world.model.other_notices.len(), count - 1);
     }
 
     #[test]

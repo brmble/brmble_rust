@@ -14,6 +14,7 @@ use brmble_client::Fingerprint;
 use futures::channel::mpsc as wake;
 
 use crate::model::{Login, Model};
+use crate::notice::Notice;
 
 /// Without a sign of life for this long, nobody knows what our voice does.
 pub const PATIENCE: Duration = Duration::from_millis(500);
@@ -29,7 +30,7 @@ impl fmt::Debug for Password {
 }
 
 /// What the user wants.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Intent {
     Connect(Login, Password),
     /// To a server from the list, with the password from last time.
@@ -53,15 +54,15 @@ pub enum Intent {
     /// Device by its id.
     Microphone(String),
     Loudspeaker(String),
-    /// Agrees to the microphone of a Bluetooth headset.
-    UseHeadset,
+    /// Agrees to the microphone of the Bluetooth headset with this name.
+    UseHeadset(String),
     PushToTalk(bool),
     /// The talk key, by its name.
     Key(String),
     /// Whether somebody looks at the level of the microphone.
     ShowLevel(bool),
-    /// Takes a message away, by its kind.
-    Close(&'static str),
+    /// Takes this message away, and not a newer one that the user did not see yet.
+    Close(Notice),
 }
 
 /// Of each kind only the last intent counts. So there is always room for the next one, and a worker
@@ -97,12 +98,19 @@ impl Intent {
             | Self::TrustCertificate(_)
             | Self::RefuseCertificate
             | Self::Leave => Kind::Connection,
-            Self::Microphone(_) | Self::UseHeadset => Kind::Microphone,
+            Self::Microphone(_) | Self::UseHeadset(_) => Kind::Microphone,
             Self::Loudspeaker(_) => Kind::Loudspeaker,
             Self::PushToTalk(_) => Kind::Mode,
             Self::Key(_) => Kind::Key,
             Self::ShowLevel(_) => Kind::Level,
-            Self::Close(kind) => Kind::Close(kind),
+            Self::Close(notice) => Kind::Close(notice.kind()),
+        }
+    }
+
+    fn wish(&self) -> Option<bool> {
+        match self {
+            Self::Mute(on) | Self::Deafen(on) => Some(*on),
+            _ => None,
         }
     }
 }
@@ -182,10 +190,14 @@ pub fn link(model: Model, now: Instant) -> (Front, Back, wake::Receiver<()>) {
     (front, back, changes)
 }
 
-/// An intent that the worker did not handle yet.
+/// An intent that the worker did not handle yet. The intent itself is not here, because it can have a
+/// password in it, and the worker can take long.
+#[derive(Clone, Copy)]
 struct Open {
     number: u64,
-    intent: Intent,
+    kind: Kind,
+    /// Of a mute and a deafen.
+    wish: Option<bool>,
     sent: Instant,
     /// The oldest one of this kind that still waits. Somebody who keeps clicking does not start the
     /// time again.
@@ -209,13 +221,14 @@ impl Front {
     pub fn send(&mut self, intent: Intent, now: Instant) {
         self.number += 1;
         let mut first = (self.number, now);
-        let same = |open: &Open| open.intent.kind() == intent.kind();
-        if let Some(index) = self.open.iter().position(same) {
+        let kind = intent.kind();
+        if let Some(index) = self.open.iter().position(|open| open.kind == kind) {
             first = self.open.remove(index).first;
         }
         self.open.push(Open {
             number: self.number,
-            intent: intent.clone(),
+            kind,
+            wish: intent.wish(),
             sent: now,
             first,
         });
@@ -275,17 +288,16 @@ impl Front {
 
     /// The mute that was asked for and not handled yet, as of the last [`is_known`](Self::is_known).
     pub fn asked_to_mute(&self) -> Option<bool> {
-        self.open.iter().find_map(|open| match open.intent {
-            Intent::Mute(on) => Some(on),
-            _ => None,
-        })
+        self.wish(Kind::Mute)
     }
 
     pub fn asked_to_deafen(&self) -> Option<bool> {
-        self.open.iter().find_map(|open| match open.intent {
-            Intent::Deafen(on) => Some(on),
-            _ => None,
-        })
+        self.wish(Kind::Deafen)
+    }
+
+    fn wish(&self, kind: Kind) -> Option<bool> {
+        let open = self.open.iter().find(|open| open.kind == kind);
+        open.and_then(|open| open.wish)
     }
 }
 
@@ -549,6 +561,16 @@ mod tests {
         let login = Login { server, name };
         let intent = Intent::Connect(login, Password("swordfish".into()));
         assert!(!format!("{intent:?}").contains("swordfish"));
+
+        // The window hands it over and keeps nothing: a copy cannot have a text in it.
+        fn no_text<T: Copy>(_: &[T]) {}
+        let now = Instant::now();
+        let (mut front, back, _changes) = link(call(), now);
+        front.send(intent.clone(), now);
+        no_text(&front.open);
+        assert!(front.unsent.is_empty());
+        assert_eq!(back.wait(Duration::ZERO), Ok(Some((1, intent))));
+        assert!(front.shared.inbox.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -556,16 +578,17 @@ mod tests {
         let now = Instant::now();
         let (mut front, back, _changes) = link(call(), now);
         front.send(Intent::Retry, now);
-        front.send(Intent::Close("channel"), now);
-        front.send(Intent::Close("storage"), now);
+        let close = |notice: fn(String) -> Notice| Intent::Close(notice("Too late".into()));
+        front.send(close(Notice::Channel), now);
+        front.send(close(Notice::Storage), now);
         front.send(Intent::Cancel, now);
         let mut found = Vec::new();
         while let Ok(Some((_, intent))) = back.wait(Duration::ZERO) {
             found.push(intent);
         }
         let last = [
-            Intent::Close("channel"),
-            Intent::Close("storage"),
+            close(Notice::Channel),
+            close(Notice::Storage),
             Intent::Cancel,
         ];
         assert_eq!(found, last);

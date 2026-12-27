@@ -5,15 +5,34 @@ use brmble_client::{ConnectionError, OfflineReason, RejectType, ServerAddress};
 /// The port of Mumble.
 pub const PORT: u16 = 64738;
 
+/// Longer text from the network is cut. Nobody reads more than this in a window, and the window lays
+/// it out again for every picture.
+const LONGEST: usize = 4000;
+
 /// Text from the network as the window may show it: on one line, without control characters and
-/// without characters that change the order of the text around it.
+/// without characters that change the order of the text around it, and not endless.
 pub fn clean(text: &str) -> String {
-    let text: String = text
+    let letters = text
         .chars()
         .map(|letter| if letter.is_whitespace() { ' ' } else { letter })
         .filter(|letter| !letter.is_control() && !turns(*letter))
-        .collect();
-    text.trim().to_owned()
+        .skip_while(|letter| *letter == ' ');
+    let text: String = letters.take(LONGEST + 1).collect();
+    start(text.trim_end(), LONGEST)
+}
+
+/// The first letters of a text, with a sign that there is more.
+pub fn start(text: &str, letters: usize) -> String {
+    match text.char_indices().nth(letters) {
+        Some((end, _)) => format!("{}\u{2026}", text[..end].trim_end()),
+        None => text.to_owned(),
+    }
+}
+
+/// Whether both are the address of one server, although somebody typed them in another way.
+pub fn same_server(one: &str, other: &str) -> bool {
+    one.trim() == other.trim()
+        || matches!((address(one), address(other)), (Ok(one), Ok(other)) if one == other)
 }
 
 /// With a large first letter: "F13", "Space", "A".
@@ -87,7 +106,7 @@ impl Offline {
                 quoted(reason).map(|reason| format!("The server says: \"{reason}\""))
             }
             OfflineReason::Kicked { by, reason, .. } => {
-                let by = by.as_deref().and_then(quoted);
+                let by = by.as_deref().and_then(quoted).map(|by| start(&by, 100));
                 match (by, quoted(reason)) {
                     (Some(by), Some(reason)) => Some(format!("By {by}: \"{reason}\"")),
                     (Some(by), None) => Some(format!("By {by}")),
@@ -219,6 +238,25 @@ mod tests {
         for text in bad {
             assert!(address(text).is_err(), "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_server_is_the_same_however_it_was_typed() {
+        assert!(same_server("voice.example.com", " voice.example.com:64738"));
+        assert!(same_server("half a", "half a"));
+        for other in ["voice.example.co", "voice.example.com:1", "", "half a"] {
+            assert!(!same_server("voice.example.com", other), "{other}");
+        }
+    }
+
+    #[test]
+    fn text_from_the_network_has_an_end() {
+        let long = clean(&"\u{e9}1 ".repeat(1_000_000));
+        assert_eq!(long.chars().count(), LONGEST + 1);
+        assert!(long.starts_with("\u{e9}1 \u{e9}1") && long.ends_with("\u{2026}"));
+        assert_eq!(clean(&"a".repeat(LONGEST)), "a".repeat(LONGEST));
+        assert_eq!(start("two words", 4), "two\u{2026}");
+        assert_eq!(start("two", 3), "two");
     }
 
     #[test]

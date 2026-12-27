@@ -51,11 +51,11 @@ The voice bar says what the engine says. A click only sends an intent; the butto
 
 | Bar | Shown when | Colour |
 |---|---|---|
-| Sending | `meter().sending` and not `is_muted()` | Cobalt |
+| Sending | `meter().sending`, whatever else the engine says: if two answers contradict each other, the worst one counts | Cobalt |
 | Ready: speak to send / Hold KEY to talk | Not muted, not sending | Dark |
 | You are muted / You are deafened | `is_muted()` / `is_deafened()`, after our call returned | Dark, button light red |
 | Nobody hears you, with the reason: muted by an administrator, not allowed here, not connected, not back in the channel | `is_muted()` and the last `VoiceBlocked` | Dark |
-| No microphone | Capture stopped, see the notices | Dark |
+| No microphone | Capture stopped and nothing is sent, see the notices | Dark |
 | **State unknown. Others may hear you** | During a call: no sign of life for 500 ms, or an intent that was not handled for 500 ms. Goes before every other row | Red |
 
 Our own row in the channel list shows what the **server** says, because that is what others see. The two can differ for a moment. While the state is unknown, all people get "State unknown".
@@ -95,15 +95,15 @@ One helper sets the id for GPUI, the driver and Windows together with role and n
 | Screen | Shown when | Ids |
 |---|---|---|
 | Frame | Always | `window-minimize`, `window-maximize`, `window-close`, `open-settings` |
-| Connect | No connection wanted, or the first attempt failed: then with the reason above the fields, which stay filled in | `connect-problem`, `connect-address`, `connect-name`, `connect-password`, `connect-go`, `connect-recent-N` |
+| Connect | No connection wanted, or the first attempt failed: then with the reason above the fields, which stay filled in | `connect-problem`, `connect-address`, `connect-name`, `connect-password`, `connect-go`, `connect-recent-NAME@SERVER` |
 | Connecting | `Event::Connecting` | `connecting-state`, `connecting-cancel` |
 | Main | Online | `server`, `channels`, `channel-ID`, `channel-ID-fold`, `user-SESSION`, `people`, `person-SESSION` |
 | Voice bar | A call exists | `voice-state`, `voice-talk`, `voice-mute`, `voice-deafen`, `voice-leave` |
 | Certificate changed | `CertificateChanged`. Full page, old and new fingerprint, focus on refuse | `certificate-old`, `certificate-new`, `certificate-refuse`, `certificate-trust` |
 | Refused or removed | `Rejected`, `Kicked`, `LoggedInElsewhere` or another end without `retry_at`, after we were online | `ended-reason`, `ended-retry`, `ended-change` |
-| Settings | Opened. Replaces the reading column; the voice bar stays | `settings-close`, `settings-microphone-N`, `settings-loudspeaker-N`, `settings-level`, `settings-mode-voice`, `settings-mode-key`, `settings-key` |
+| Settings | Opened. Replaces the reading column; the voice bar stays | `settings-close`, `settings-microphone-ID`, `settings-loudspeaker-ID` with the id of the device, `settings-level`, `settings-mode-voice`, `settings-mode-key`, `settings-key` |
 
-Notices are a row above the people. Each has the id `notice-KIND`. Its buttons are `notice-KIND-act` and, if there is a second one, `notice-KIND-other`.
+Notices are a row above the people. Each has the id `notice-KIND`. Its buttons are `notice-KIND-act` and, if there is a second one, `notice-KIND-other`. A long one takes four lines and scrolls: `notice-KIND-text`. Without a sign of life the ones about this moment are gone, because "nobody hears you" may be wrong then.
 
 | Kind | Shown when | Text and action |
 |---|---|---|
@@ -116,7 +116,7 @@ Notices are a row above the people. Each has the id `notice-KIND`. Its buttons a
 | `channel` | `JoinFailed`, `PermissionDenied` | The reason. Nothing moved |
 | `storage` | Saving or reading secrets failed | What was not saved. Never a new identity without asking |
 
-Names and reasons come from the network. The model removes control characters and characters that change the writing direction, and the view cuts long names.
+Names and reasons come from the network. The model removes control characters and characters that change the writing direction, and cuts after 4,000 characters; the view cuts long names. A list has no positions as identity: a click that started on one device, server, message or certificate does nothing if another one came in its place. A typed password is gone when its page or its address is.
 
 ## 4. Steps, one PR each
 

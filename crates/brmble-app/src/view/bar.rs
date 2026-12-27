@@ -109,7 +109,7 @@ impl View {
     }
 
     fn mute_button(&self, voice: &Voice, ground: Ground, cx: &mut Context<Self>) -> Part {
-        let on = voice.muted && voice.silent;
+        let on = voice.muted && voice.is_silent();
         let asked = self.front.asked_to_mute();
         let name = match asked {
             Some(true) => "Muting",

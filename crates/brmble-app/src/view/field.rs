@@ -220,8 +220,11 @@ impl Field {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Without a place the cursor stays where it is.
+        let Some(place) = self.at(event.position) else {
+            return;
+        };
         self.selecting = true;
-        let place = self.at(event.position);
         if event.modifiers.shift {
             self.select_to(place, window, cx);
         } else {
@@ -237,8 +240,8 @@ impl Field {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selecting {
-            self.select_to(self.at(event.position), window, cx);
+        if let (true, Some(place)) = (self.selecting, self.at(event.position)) {
+            self.select_to(place, window, cx);
         }
     }
 
@@ -250,7 +253,20 @@ impl Field {
         }
     }
 
+    /// The start of the letter that this place is in, or the end of the text.
+    fn border(&self, offset: usize) -> usize {
+        if offset >= self.content.len() {
+            return self.content.len();
+        }
+        let starts = self.content.grapheme_indices(true).map(|(start, _)| start);
+        starts
+            .take_while(|start| *start <= offset)
+            .last()
+            .unwrap_or(0)
+    }
+
     fn move_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
+        let offset = self.border(offset);
         self.selected = offset..offset;
         self.reversed = false;
         window.notify_text_selection_changed(&self.focus);
@@ -258,6 +274,7 @@ impl Field {
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
+        let offset = self.border(offset);
         if self.reversed {
             self.selected.start = offset;
         } else {
@@ -313,12 +330,15 @@ impl Field {
         starts.nth(offset / DOT.len()).unwrap_or(self.content.len())
     }
 
-    /// The place in the text under the mouse.
-    fn at(&self, position: Point<Pixels>) -> usize {
-        let Some((line, bounds)) = &self.drawn else {
-            return 0;
-        };
-        self.in_text(line.closest_index_for_x(position.x - bounds.left() + self.scrolled))
+    /// The place in the text under the mouse. `None` if what is on the screen is another text: it can
+    /// have changed since the last picture.
+    fn at(&self, position: Point<Pixels>) -> Option<usize> {
+        let (line, bounds) = self.drawn.as_ref()?;
+        if line.text != self.shown() {
+            return None;
+        }
+        let place = line.closest_index_for_x(position.x - bounds.left() + self.scrolled);
+        Some(self.border(self.in_text(place)))
     }
 
     fn bytes(&self, range: &Range<usize>) -> Range<usize> {
@@ -463,8 +483,7 @@ impl EntityInputHandler for Field {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
-        let (line, _) = self.drawn.as_ref()?;
-        (line.text == self.shown()).then(|| self.units(&(0..self.at(point))).end)
+        self.at(point).map(|place| self.units(&(0..place)).end)
     }
 }
 
@@ -651,6 +670,61 @@ impl Element for Text {
         self.field.update(cx, |field, _| {
             field.drawn = Some((line, bounds));
             field.scrolled = scrolled;
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    #[gpui::test]
+    fn a_click_does_not_trust_an_old_picture(cx: &mut TestAppContext) {
+        let (field, cx) = cx.add_window_view(|_, cx| Field::new("field", "Field", false, cx));
+        field.update(cx, |field, cx| field.set("abcdef", cx));
+        cx.run_until_parked();
+        let drawn = |field: &Field, _: &App| field.drawn.clone().unwrap();
+        let (line, bounds) = field.read_with(cx, drawn);
+        let click = MouseDownEvent {
+            position: point(bounds.left() + line.x_for_index(3), bounds.center().y),
+            click_count: 1,
+            ..MouseDownEvent::default()
+        };
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.mouse_down(&click, window, cx);
+                assert_eq!(field.selected, 3..3);
+                field.selecting = false;
+
+                // Three letters of two bytes each, and no picture of them yet.
+                field.set("\u{e9}\u{e9}\u{e9}", cx);
+                field.mouse_down(&click, window, cx);
+                assert_eq!(field.selected, 6..6, "the cursor stays where it was");
+                assert!(!field.selecting);
+                field.replace_text_in_range(None, "x", window, cx);
+                assert_eq!(field.text(), "\u{e9}\u{e9}\u{e9}x");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn the_cursor_is_never_inside_a_letter(cx: &mut TestAppContext) {
+        let (field, cx) = cx.add_window_view(|_, cx| Field::new("field", "Field", false, cx));
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                // The first letter is an "e" and a sign on top of it: three bytes.
+                field.set("e\u{301}\u{1f3a7}x", cx);
+                for (offset, border) in [(0, 0), (1, 0), (2, 0), (3, 3), (5, 3), (7, 7), (99, 8)] {
+                    field.move_to(offset, window, cx);
+                    assert_eq!(field.selected, border..border, "{offset}");
+                }
+                field.move_to(7, window, cx);
+                field.select_to(5, window, cx);
+                field.replace_text_in_range(None, "", window, cx);
+                assert_eq!(field.text(), "e\u{301}x");
+            });
         });
     }
 }

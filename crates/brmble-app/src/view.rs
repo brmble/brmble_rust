@@ -32,7 +32,7 @@ use crate::words;
 use field::Field;
 use look::{BACKGROUND, FONT, INK};
 use part::part;
-use scroll::PageScroll;
+use scroll::{PageScroll, Texts};
 
 actions!(brmble, [NextPart, PreviousPart]);
 
@@ -152,10 +152,13 @@ struct View {
     address: Entity<Field>,
     name: Entity<Field>,
     password: Entity<Field>,
+    /// The address that was in its field when somebody typed the password.
+    password_for: String,
     /// What is wrong with the fields.
     problem: Option<&'static str>,
 
     page_scroll: PageScroll,
+    texts: Texts,
     people_scroll: ScrollHandle,
     channels: FocusHandle,
     scroll: ScrollHandle,
@@ -175,7 +178,7 @@ struct View {
     key: FocusHandle,
     /// The next key becomes the talk key.
     listening: bool,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 6],
 }
 
 impl View {
@@ -188,7 +191,14 @@ impl View {
         // GPUI ignores the tab index of a part that gets its handle from outside.
         let stop = |cx: &mut Context<Self>| cx.focus_handle().tab_index(0).tab_stop(true);
         let (talk, key) = (stop(cx), stop(cx));
+        let field = |id, name, secret, cx: &mut Context<Self>| {
+            cx.new(|cx| Field::new(id, name, secret, cx))
+        };
+        let address = field("connect-address", "Address of the server", false, cx);
+        let password = field("connect-password", "Password of the server", true, cx);
         let subscriptions = [
+            cx.observe(&address, |this, _, cx| this.address_changed(cx)),
+            cx.observe(&password, |this, _, cx| this.password_changed(cx)),
             cx.on_blur(&talk, window, |this, window, cx| {
                 this.release(cx);
                 draw_again(window, cx);
@@ -220,7 +230,7 @@ impl View {
             loop {
                 cx.background_executor().timer(LOOK).await;
                 let looked = this.update_in(cx, |this, window, cx| {
-                    if this.model.voice.is_some() || this.front.is_behind() {
+                    if this.shows_now() || this.front.is_behind() {
                         this.look(window, cx);
                     }
                     this.check_hold(cx);
@@ -234,19 +244,18 @@ impl View {
 
         let known = front.is_known(cx.background_executor().now());
         let model = front.model();
-        let field = |id, name, secret, cx: &mut Context<Self>| {
-            cx.new(|cx| Field::new(id, name, secret, cx))
-        };
         let view = Self {
             front,
             known,
             root: cx.focus_handle(),
             first: stop(cx),
-            address: field("connect-address", "Address of the server", false, cx),
+            address,
             name: field("connect-name", "Your name", false, cx),
-            password: field("connect-password", "Password of the server", true, cx),
+            password,
+            password_for: String::new(),
             problem: None,
             page_scroll: PageScroll::default(),
+            texts: Texts::default(),
             people_scroll: ScrollHandle::new(),
             channels: stop(cx),
             scroll: ScrollHandle::new(),
@@ -300,6 +309,7 @@ impl View {
         }
         if Page::from(&self.model.stage) != Page::from(&before.stage) {
             self.show_settings(false, window, cx);
+            self.forget_password(cx);
             self.page_scroll.reset();
             self.start(window, cx);
             if let Some(channel) = self.model.own_channel() {
@@ -307,6 +317,12 @@ impl View {
             }
         }
         cx.notify();
+    }
+
+    /// Something on the screen is about this very moment, so it has to go when it gets too old.
+    fn shows_now(&self) -> bool {
+        let online = Page::from(&self.model.stage) == Page::Main;
+        online || self.settings || self.model.voice.is_some()
     }
 
     fn has_talk_button(&self) -> bool {

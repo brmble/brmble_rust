@@ -1,7 +1,9 @@
 //! The pages for a time without a connection: connect, connecting, another certificate, the end.
 
 use brmble_client::{Fingerprint, ServerAddress};
-use gpui::{Context, Div, Entity, FontWeight, Role, SharedString, div, prelude::*, px, rgb};
+use gpui::{
+    App, Context, Div, Entity, FontWeight, Pixels, Role, SharedString, div, prelude::*, px, rgb,
+};
 
 use super::View;
 use super::field::Field;
@@ -9,12 +11,15 @@ use super::look::{
     BACKGROUND, COBALT, COBALT_LIGHT, FOCUS, HOVER, INK, INK_SOFT, LINE, PALE, RED, RED_SOFT,
 };
 use super::part::{Part, button, part, ring};
+use super::scroll::SHORT;
 use crate::link::{Intent, Password};
 use crate::model::Login;
 use crate::words::{self, Offline};
 
 /// Wide enough for a long address, and narrow enough to read.
 const WIDTH: f32 = 480.;
+/// Of what a server says: six lines.
+const HIGHEST: Pixels = px(144.);
 
 impl View {
     pub(super) fn connect_page(
@@ -38,7 +43,7 @@ impl View {
             }))
             .child(heading("connect-title", "Connect to a server"))
             .when_some(problem, |page, (title, detail)| {
-                page.child(message("connect-problem", title, detail))
+                page.child(self.message("connect-problem", title, detail, cx))
             })
             .child(self.labelled("Address", &self.address, cx))
             .child(self.labelled("Your name", &self.name, cx))
@@ -52,12 +57,12 @@ impl View {
             )
             .when(!self.model.recent.is_empty(), |page| {
                 page.child(heading("connect-recent", "Servers you used").pt(px(12.)))
-                    .children(self.model.recent.iter().enumerate().map(|(index, login)| {
+                    .children(self.model.recent.iter().map(|login| {
                         let login = login.clone();
                         let place = words::shown(&login.server);
                         let name = words::clean(&login.name);
                         let line = choice(
-                            format!("connect-recent-{index}"),
+                            format!("connect-recent-{}", login.key()),
                             Role::Button,
                             format!("Connect to {place} as {name}"),
                         );
@@ -65,6 +70,8 @@ impl View {
                             .stop(line, cx)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.problem = None;
+                                // It was typed for the server in the field.
+                                this.forget_password(cx);
                                 this.send(Intent::Again(login.clone()), cx);
                             }))
                             .child(
@@ -107,10 +114,32 @@ impl View {
         if let (Ok(server), None) = (server, self.problem) {
             let password = Password(self.password.read(cx).text().to_owned());
             // The worker has it now, so it need not stay here.
-            self.password.update(cx, |field, cx| field.set("", cx));
+            self.forget_password(cx);
             self.send(Intent::Connect(Login { server, name }, password), cx);
         }
         cx.notify();
+    }
+
+    pub(super) fn forget_password(&mut self, cx: &mut Context<Self>) {
+        self.password_for.clear();
+        self.password.update(cx, |field, cx| field.set("", cx));
+    }
+
+    /// Notes for which server the password is that somebody types.
+    pub(super) fn password_changed(&mut self, cx: &mut Context<Self>) {
+        if self.password.read(cx).text().is_empty() {
+            self.password_for.clear();
+        } else if self.password_for.is_empty() {
+            self.password_for = self.address.read(cx).text().trim().to_owned();
+        }
+    }
+
+    /// A password that was typed for one server does not go to another one.
+    pub(super) fn address_changed(&mut self, cx: &mut Context<Self>) {
+        let address = self.address.read(cx).text();
+        if !self.password_for.is_empty() && !words::same_server(&self.password_for, address) {
+            self.forget_password(cx);
+        }
     }
 
     pub(super) fn connecting_page(
@@ -189,7 +218,8 @@ impl View {
                     .child(
                         self.page_scroll
                             .stop(
-                                other_button("certificate-trust", "Trust the new certificate"),
+                                other_button("certificate-trust", "Trust the new certificate")
+                                    .about((words::shown(server), new.0)),
                                 cx,
                             )
                             .text_color(rgb(RED))
@@ -207,10 +237,11 @@ impl View {
 
     pub(super) fn ended_page(&self, offline: &Offline, low: bool, cx: &mut Context<Self>) -> Part {
         page("ended", "Disconnected", low)
-            .child(message(
+            .child(self.message(
                 "ended-reason",
                 offline.title().to_owned(),
                 offline.detail(),
+                cx,
             ))
             .child(
                 div()
@@ -227,6 +258,32 @@ impl View {
                             .on_click(cx.listener(|this, _, _, cx| this.send(Intent::Change, cx))),
                     ),
             )
+    }
+
+    /// Something went wrong. Screen readers say it at once.
+    fn message(&self, id: &'static str, title: String, detail: Option<String>, cx: &App) -> Part {
+        let name = match &detail {
+            Some(detail) => format!("{title}. {}", words::start(detail, SHORT)),
+            None => title.clone(),
+        };
+        part(id, Role::Alert, name)
+            .flex_none()
+            .p(px(12.))
+            .rounded(px(8.))
+            .bg(rgb(RED_SOFT))
+            .text_size(px(16.))
+            .line_height(px(24.))
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(RED))
+                    .child(title),
+            )
+            .children(detail.map(|detail| {
+                let page = Some(&self.page_scroll);
+                let id = format!("{id}-text");
+                self.texts.show(id, &detail, HIGHEST, page, cx)
+            }))
     }
 }
 
@@ -267,28 +324,6 @@ pub fn heading(id: &'static str, text: &'static str) -> Part {
         .line_height(px(28.))
         .font_weight(FontWeight::BOLD)
         .child(text)
-}
-
-/// Something went wrong. Screen readers say it at once.
-fn message(id: &'static str, title: String, detail: Option<String>) -> Part {
-    let name = match &detail {
-        Some(detail) => format!("{title}. {detail}"),
-        None => title.clone(),
-    };
-    part(id, Role::Alert, name)
-        .flex_none()
-        .p(px(12.))
-        .rounded(px(8.))
-        .bg(rgb(RED_SOFT))
-        .text_size(px(16.))
-        .line_height(px(24.))
-        .child(
-            div()
-                .font_weight(FontWeight::BOLD)
-                .text_color(rgb(RED))
-                .child(title),
-        )
-        .children(detail.map(|detail| div().child(detail)))
 }
 
 /// What most people want to do on this page.

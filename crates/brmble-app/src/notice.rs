@@ -102,6 +102,19 @@ impl Notice {
         }
     }
 
+    /// Whether it says how things are now with the connection or with our voice. Those are the ones
+    /// that are wrong if the worker stopped.
+    pub fn is_about_now(&self) -> bool {
+        match self {
+            Self::Reconnecting(..)
+            | Self::Tunnel
+            | Self::Microphone(_)
+            | Self::SilentMicrophone
+            | Self::Loudspeaker(_) => true,
+            Self::Bluetooth(_) | Self::Channel(_) | Self::Storage(_) => false,
+        }
+    }
+
     /// Whether something does not work, and not only works in another way.
     pub fn is_trouble(&self) -> bool {
         !matches!(self, Self::Tunnel | Self::Bluetooth(_))
