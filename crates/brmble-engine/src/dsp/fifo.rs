@@ -15,9 +15,23 @@ const HISTORY: usize = MAX_PERIOD + HALF;
 const FRONT: usize = HISTORY + MAX_PERIOD;
 /// Quieter than this (-50 dBFS), two pieces need not look alike to be joined.
 const QUIET: f32 = 0.003;
+/// Silence is quiet in each step of this length: 1 ms. In a longer one the start of a "t" or a click of the
+/// tongue would be lost in the average.
+const STEP: usize = 48;
 
 /// How well two pieces must match, from -1 to 1.
 const ALIKE: f32 = 0.7;
+
+/// What [`Fifo::cut`] may take out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cut {
+    /// Only silence.
+    Silence,
+    /// Also a pitch period, if two places match well enough.
+    Period,
+    /// Also the piece that matches best.
+    Any,
+}
 
 pub(crate) struct Fifo {
     samples: Box<[f32]>,
@@ -120,17 +134,30 @@ impl Fifo {
         most.min(MAX_PERIOD) + FADE
     }
 
+    /// Samples ahead that [`is_quiet`](Self::is_quiet) needs.
+    pub(crate) fn quiet_needs() -> usize {
+        FADE
+    }
+
     /// Samples ahead that [`repeat`](Self::repeat) needs.
     pub(crate) fn repeat_needs() -> usize {
         FADE
     }
 
-    /// Takes out one pitch period of at most `most` samples, just after the playhead. Returns how
-    /// many samples went, or 0 if no two places match well enough. With `force` the best one will do.
-    pub(crate) fn cut(&mut self, most: usize, force: bool) -> usize {
+    /// Takes out silence or one pitch period of at most `most` samples, just after the playhead. Returns
+    /// how many samples went, or 0 if there is nothing that `what` allows.
+    pub(crate) fn cut(&mut self, most: usize, what: Cut) -> usize {
         let most = most.min(MAX_PERIOD).min(self.ahead().saturating_sub(FADE));
+        if most < MIN_PERIOD {
+            return 0;
+        }
         let from = self.read + HALF;
-        let Some(period) = self.best(from, most, force, |from, period| from + period) else {
+        let quiet = quiet_from_the_start(self.samples[from..from + most + FADE].chunks(STEP));
+        if quiet < FADE && what == Cut::Silence {
+            return 0;
+        }
+        let after = |from: usize, period: usize| from + period;
+        let Some(period) = self.best(from, most, what == Cut::Any, quiet, after) else {
             return 0;
         };
         let fade = FADE.min(period);
@@ -156,7 +183,9 @@ impl Fifo {
         }
         let from = self.read + HALF;
         let most = most.min(MAX_PERIOD);
-        let Some(period) = self.best(from, most, force, |from, period| from - period) else {
+        let quiet = quiet_from_the_start(self.samples[from - most..from + FADE].rchunks(STEP));
+        let before = |from: usize, period: usize| from - period;
+        let Some(period) = self.best(from, most, force, quiet, before) else {
             return 0;
         };
         // Everything before `from` moves to the front. The last period of it stays behind as well,
@@ -173,27 +202,26 @@ impl Fifo {
         period
     }
 
-    /// Whether the next samples are close to silence.
+    /// Whether the next 5 ms are there and close to silence.
     pub(crate) fn is_quiet(&self) -> bool {
         let from = self.read + HALF;
-        let next = &self.samples[from.min(self.end)..(from + FADE).min(self.end)];
-        power(next) < QUIET * QUIET * next.len() as f32
+        self.ahead() >= FADE
+            && quiet_from_the_start(self.samples[from..from + FADE].chunks(STEP)) == FADE
     }
 
+    /// `quiet` is how far it is quiet from the far end of the cross-fade at `from` towards the other place.
     fn best(
         &self,
         from: usize,
         most: usize,
         force: bool,
+        quiet: usize,
         other: impl Fn(usize, usize) -> usize,
     ) -> Option<usize> {
-        // In silence any length will do.
-        let quiet = |from: usize| {
-            let piece = &self.samples[from..from + FADE];
-            power(piece) < QUIET * QUIET * FADE as f32
-        };
-        if most >= MIN_PERIOD && quiet(from) && quiet(other(from, most)) {
-            return Some(most);
+        // In silence any length will do, but not beyond it: a sound in the middle would go too, or come twice.
+        if quiet >= FADE {
+            let period = (quiet - FADE).min(most);
+            return (period >= MIN_PERIOD).then_some(period);
         }
         best_period(&self.samples, from, most, force, other)
     }
@@ -206,6 +234,14 @@ impl Fifo {
         self.end = self.end - self.read + FRONT;
         self.read = FRONT;
     }
+}
+
+/// How many samples are close to silence before the first step that is not.
+fn quiet_from_the_start<'a>(steps: impl Iterator<Item = &'a [f32]>) -> usize {
+    steps
+        .take_while(|step| power(step) < QUIET * QUIET * step.len() as f32)
+        .map(<[f32]>::len)
+        .sum()
 }
 
 /// The period up to `most` for which the audio at `from` looks most like that at `other`. Looks at
@@ -308,7 +344,7 @@ mod tests {
             let period = if repeat {
                 fifo.repeat(MAX_PERIOD, false)
             } else {
-                fifo.cut(MAX_PERIOD, false)
+                fifo.cut(MAX_PERIOD, Cut::Period)
             };
             assert!(period.abs_diff(384) <= 1, "{period}");
             let change = fifo.ahead() as i64 - before as i64;
@@ -326,16 +362,102 @@ mod tests {
         // A sweep looks like no other part of itself.
         let sweep = |n: usize| (0.000_2 * (n * n) as f32).sin();
         let mut fifo = filled(4000, sweep);
-        assert_eq!(fifo.cut(MAX_PERIOD, false), 0);
-        assert!(fifo.cut(MAX_PERIOD, true) >= MIN_PERIOD);
-        assert_eq!(fifo.cut(MIN_PERIOD - 1, true), 0);
+        assert_eq!(fifo.cut(MAX_PERIOD, Cut::Period), 0);
+        assert!(fifo.cut(MAX_PERIOD, Cut::Any) >= MIN_PERIOD);
+        assert_eq!(fifo.cut(MIN_PERIOD - 1, Cut::Any), 0);
+    }
+
+    /// A "t" or a click of the tongue between two silences. It may not go with the silence around it, and it may
+    /// not come twice.
+    #[test]
+    fn a_short_sound_in_a_silence_is_heard_once() {
+        let mut seed = 1_u32;
+        let mut noise = |level: f32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            level * ((seed >> 8) as f32 / 8_388_608.0 - 1.0)
+        };
+        let kernel = Kernel::new();
+        // From far before the piece to far after it.
+        const AHEAD: usize = 2000;
+        for (length, room) in [96, 192, 384]
+            .into_iter()
+            .flat_map(|length| [0.0, 0.002].map(|room| (length, room)))
+        {
+            let (mut shortened, mut lengthened) = (0, 0);
+            for place in (1000 - 700..1000 + MAX_PERIOD + FADE + 50).step_by(12) {
+                let sound: Vec<f32> = (0..AHEAD + 1000)
+                    .map(|n| {
+                        noise(if (place..place + length).contains(&n) {
+                            0.05
+                        } else {
+                            room
+                        })
+                    })
+                    .collect();
+                // Without the noise of the room.
+                let loud = |sound: &[f32]| -> f32 {
+                    let loud = sound.iter().filter(|s| s.abs() > 0.004);
+                    loud.map(|s| s * s).sum()
+                };
+                for repeat in [false, true] {
+                    let mut fifo = filled(sound.len(), |n| sound[n]);
+                    let mut out = vec![0.0; sound.len() + MAX_PERIOD];
+                    let (first, rest) = out.split_at_mut(1000);
+                    fifo.read(first, 1.0, &kernel);
+                    let changed = if repeat {
+                        fifo.repeat(MAX_PERIOD, false)
+                    } else {
+                        fifo.cut(MAX_PERIOD, Cut::Period)
+                    };
+                    let left = fifo.ahead();
+                    fifo.read(&mut rest[..left], 1.0, &kernel);
+                    let heard = loud(&out) / loud(&sound);
+                    let what =
+                        format!("{length} at {place}, room {room}, repeat {repeat}: {changed}");
+                    assert!((0.98..1.02).contains(&heard), "{what}, {heard} heard");
+                    *(if repeat {
+                        &mut lengthened
+                    } else {
+                        &mut shortened
+                    }) += changed;
+                }
+            }
+            // What is quiet before or after it can still go or come again.
+            assert!(shortened > 20 * MAX_PERIOD, "{length}, {room}: {shortened}");
+            assert!(
+                lengthened > 20 * MAX_PERIOD,
+                "{length}, {room}: {lengthened}"
+            );
+        }
     }
 
     #[test]
     fn silence_is_cut_at_full_length() {
         let mut fifo = filled(4000, |_| 0.0);
         assert!(fifo.is_quiet());
-        assert_eq!(fifo.cut(500, false), 500);
+        assert_eq!(fifo.cut(500, Cut::Silence), 500);
+    }
+
+    /// 2.5 ms of silence and 2.5 ms of sound in turn match at each 5 ms, so they can go as a period. But not
+    /// where only silence may go, also if there was nothing but silence before the next packet was decoded.
+    #[test]
+    fn where_only_silence_may_go_nothing_else_goes() {
+        let sound = |n: usize| {
+            if (n / 120).is_multiple_of(2) {
+                0.0
+            } else {
+                0.1
+            }
+        };
+        let mut fifo = filled(120, sound);
+        assert_eq!(fifo.ahead(), 120);
+        assert!(!fifo.is_quiet(), "not enough to tell");
+        for (n, sample) in fifo.push(3000).iter_mut().enumerate() {
+            *sample = sound(120 + n);
+        }
+        assert!(!fifo.is_quiet());
+        assert_eq!(fifo.cut(MAX_PERIOD, Cut::Silence), 0);
+        assert!(fifo.cut(MAX_PERIOD, Cut::Period) > 0);
     }
 
     #[test]
@@ -351,7 +473,7 @@ mod tests {
                 fifo.push(push).fill(0.1);
             }
             match n % 5 {
-                0 => drop(fifo.cut(400, true)),
+                0 => drop(fifo.cut(400, Cut::Any)),
                 1 => drop(fifo.repeat(MAX_PERIOD, true)),
                 2 => fifo.unpush(n % 300),
                 _ => {}

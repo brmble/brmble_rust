@@ -276,7 +276,8 @@ pub struct Counters {
     pub invalid: u64,
     /// Packets of talkers for whom there was no place.
     pub no_room: u64,
-    /// Packets that came but were never played.
+    /// Packets that came but were never played. All others of `packets` and `late` with sound were played, or
+    /// still wait.
     pub discarded: u64,
     pub spurts: u64,
     /// Samples by origin.
@@ -395,7 +396,10 @@ impl Playout {
                 None => return Arrived::NoRoom,
             },
         };
-        self.streams[place].insert(packet, length, self.clock)
+        let stream = &mut self.streams[place];
+        let arrived = stream.insert(packet, length, self.clock);
+        self.counters.discarded += stream.unplayed();
+        arrived
     }
 
     fn place_of(&self, talker: u32) -> Option<usize> {
@@ -446,6 +450,22 @@ impl Playout {
         }
     }
 
+    /// Says that all rounds from now on come `count` samples later than before, because this thread was held up
+    /// and the loudspeaker had nothing to play for so long. Below 0 they come earlier.
+    ///
+    /// No speech is left out for that, so everybody is heard later by that time. But how long packets have to
+    /// wait is known at once, so the way back begins now and not when enough new packets have told it. It
+    /// takes out silence first.
+    ///
+    /// More than a second is no hold-up, and counts as a second.
+    pub fn shift_rounds(&mut self, count: i64) {
+        let second = i64::from(crate::codec::SAMPLE_RATE);
+        let count = count.clamp(-second, second);
+        for stream in self.streams.iter_mut().filter(|s| s.talker.is_some()) {
+            stream.shift_rounds(count, self.clock);
+        }
+    }
+
     /// Lets `count` samples pass from `now` on that nobody hears, because the computer slept or this thread
     /// was held up for long. Whoever is talking goes on where he is by then, with the same delay as before.
     pub fn skip(&mut self, now: Time, count: usize, events: &mut dyn FnMut(Event)) {
@@ -460,6 +480,7 @@ impl Playout {
     pub fn resume(&mut self, events: &mut dyn FnMut(Event)) {
         for stream in self.streams.iter_mut().filter(|s| s.talker.is_some()) {
             stream.resume(self.clock, &self.config, &mut self.counters, events);
+            self.counters.discarded += stream.unplayed();
         }
     }
 
@@ -475,6 +496,7 @@ impl Playout {
             if stream.is_idle() && (stream.leaving || self.clock - stream.heard > FORGET) {
                 stream.assign(None, 0, self.clock);
             }
+            self.counters.discarded += stream.unplayed();
         }
     }
 
