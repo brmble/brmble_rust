@@ -11,6 +11,14 @@ publish.workspace = true
 name = "brmble"
 path = "src/main.rs"
 
+[[example]]
+name = "brmble-pulse"
+required-features = ["pulse"]
+
+[features]
+# For the example `brmble-pulse`, which only the test rig uses. `brmble` itself stays the same.
+pulse = ["brmble-device/pulse"]
+
 [lints]
 workspace = true
 
