@@ -8,6 +8,18 @@ permissions:
   contents: read
 
 jobs:
+  clock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p brmble-client --lib --locked call::sending
+      - run: cargo test -p brmble-engine --locked
+      - name: The tests fail without the change
+        if: success() || failure()
+        run: bash .github/late-sound.sh
+
   repeat:
     strategy:
       fail-fast: false

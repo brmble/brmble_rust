@@ -428,7 +428,8 @@ impl Capture {
     }
 
     /// Stops sending at once. What was recorded but not sent is thrown away, up to one packet that
-    /// fades out. Nothing that is recorded later leaves until [`Capture::unmute`].
+    /// fades out. Nothing that is recorded later leaves until [`Capture::unmute`], and a last word after
+    /// [`Capture::release`] does not go on then.
     ///
     /// For everything that keeps the user from being heard: mute, deafen, both by the server too,
     /// suppression, and no connection. Call it before the session refuses packets, or the last one
@@ -883,6 +884,8 @@ impl Capture {
     fn interrupt(&mut self, away: u64, send: &mut dyn FnMut(Outgoing<'_>)) {
         let frames = (away / 48).saturating_add(5) / 10;
         self.stop(0, send);
+        // Nobody knows whether it is still the same word.
+        self.permission.end_last_word();
         self.counter = self.counter.saturating_add(frames);
         self.line.restart();
         self.quiet = LONG;
