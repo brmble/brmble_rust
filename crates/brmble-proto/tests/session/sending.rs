@@ -273,20 +273,20 @@ fn item_10_sequence_and_end_of_an_utterance() {
     assert_eq!(sent, [voice(2, false), voice(4, false), voice(8, true)]);
 }
 
-/// The server misreads one of 256 datagrams. None of them may be voice.
+/// The server misreads one of 256 datagrams. None of them may be voice, and it may not count one as
+/// lost either: that number is what tells how good the network is.
 #[test]
 fn item_10_every_packet_reaches_the_server() {
     let mut rig = Rig::online();
     let before = rig.server.understood;
     let mut spoken = 0;
-    // Sometimes the server takes such a datagram for a public ping and counts it as lost. Go on
-    // until that happened.
-    while spoken < 1000 || rig.server.crypt.stats().lost == 0 {
+    // Without a choice, the server would take about 30 of the 390 for a public ping.
+    while spoken < 100_000 {
         rig.speak().unwrap();
         spoken += 1;
-        assert!(spoken < 1_000_000);
     }
     assert_eq!(rig.server.understood - before, spoken);
+    assert_eq!(rig.server.crypt.stats().lost, 0);
 }
 
 #[test]
