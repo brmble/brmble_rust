@@ -46,9 +46,10 @@ pub(crate) mod whole;
 
 use std::io;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 /// What a caller needs of the devices, so that it does not have to know the crate behind it. `fake` is
 /// an imagined computer: with that the tests of a caller open no real device.
@@ -62,7 +63,7 @@ use brmble_engine::capture::Capture;
 pub use brmble_engine::capture::{
     CaptureConfig, Format, KeyConfig, Meter, Microphone, Transmit, VoiceConfig,
 };
-use brmble_engine::playout::Playout;
+use brmble_engine::playout::{Costs, Playout};
 pub use brmble_engine::playout::{Level, PlayoutConfig};
 
 use crate::talk_key::{Key, Keyboard};
@@ -77,6 +78,10 @@ use report::Board;
 pub(crate) use report::Histogram;
 pub use report::{LatePacket, ReceivingReport, Report, SendingReport, Times};
 use sending::Sending;
+
+/// The loudspeaker opens after this in any case, also if the thread that plays is not ready. It usually is
+/// after about 20 ms.
+const READY: Duration = Duration::from_millis(500);
 
 /// The sound of a call. The default follows the devices that the user chose for calls.
 #[derive(Debug, Clone)]
@@ -194,6 +199,19 @@ impl Call {
         client: ClientConfig,
         config: CallConfig,
     ) -> io::Result<StartedCall> {
+        let measure = || costs::measure().ok();
+        Self::start_with(backend, client, config, READY, measure)
+    }
+
+    /// The thread that plays first measures how fast this computer is. The loudspeaker opens after that,
+    /// because its second round needs sound within milliseconds. But it waits at most for `patience`.
+    fn start_with(
+        backend: Arc<dyn Backend>,
+        client: ClientConfig,
+        config: CallConfig,
+        patience: Duration,
+        measure: impl FnOnce() -> Option<Costs> + Send + 'static,
+    ) -> io::Result<StartedCall> {
         // From here on dropping it cleans up, also if one of the threads does not start.
         let Assembled {
             mut started,
@@ -206,9 +224,18 @@ impl Call {
         let thread = |name: &str| thread::Builder::new().name(name.into());
         let send = thread("brmble-send").spawn(move || sending.run())?;
         call.threads.push(send);
-        let play = thread("brmble-play").spawn(move || playing.run())?;
+        let (ready, is_ready) = channel();
+        let measure = move || {
+            let costs = measure();
+            let _ = ready.send(());
+            costs
+        };
+        let play = thread("brmble-play").spawn(move || playing.run(measure))?;
         call.threads.push(play);
         call.microphone = microphone.map(Driver::spawn).transpose()?;
+        if is_ready.recv_timeout(patience) == Err(RecvTimeoutError::Disconnected) {
+            return Err(io::Error::other("the thread that plays has ended"));
+        }
         call.loudspeaker = loudspeaker.map(Driver::spawn).transpose()?;
         Ok(started)
     }
@@ -718,6 +745,30 @@ mod tests {
         microphone: Driver,
     }
 
+    /// Of somebody who does not connect.
+    fn client() -> ClientConfig {
+        ClientConfig {
+            server: ServerAddress {
+                host: "127.0.0.1".into(),
+                port: 1,
+            },
+            identity: Identity::create().unwrap(),
+            credentials: Credentials {
+                username: "anna".into(),
+                password: None,
+                tokens: vec![],
+            },
+            certificate: None,
+            release: String::new(),
+            voice: VoiceSettings {
+                self_mute: false,
+                self_deaf: false,
+                transmit_mode: TransmitMode::VoiceActivity,
+                channel: None,
+            },
+        }
+    }
+
     impl ByHand {
         /// As if the server lets the user speak.
         fn online(transmit: Transmit) -> Self {
@@ -727,32 +778,12 @@ mod tests {
             fake.set_room(&device, |time| {
                 0.2 * (time * 300.0 * std::f64::consts::TAU).sin() as f32
             });
-            let client = ClientConfig {
-                server: ServerAddress {
-                    host: "127.0.0.1".into(),
-                    port: 1,
-                },
-                identity: Identity::create().unwrap(),
-                credentials: Credentials {
-                    username: "anna".into(),
-                    password: None,
-                    tokens: vec![],
-                },
-                certificate: None,
-                release: String::new(),
-                voice: VoiceSettings {
-                    self_mute: false,
-                    self_deaf: false,
-                    transmit_mode: TransmitMode::VoiceActivity,
-                    channel: None,
-                },
-            };
             let mut config = CallConfig {
                 loudspeaker: None,
                 ..CallConfig::default()
             };
             config.capture.transmit = transmit;
-            let assembled = Call::assemble(fake.clone(), client, config).unwrap();
+            let assembled = Call::assemble(fake.clone(), client(), config).unwrap();
             assembled.started.call.standing.set_open(true);
             let mut this = Self {
                 fake,
@@ -785,6 +816,83 @@ mod tests {
             let order = || sending::Order::Key(KeyConfig::default());
             while self.call.sending.give(order()).is_some() {}
         }
+    }
+
+    /// A computer with a microphone and a loudspeaker, on which every thread runs.
+    fn devices() -> (Arc<Fake>, DeviceId, DeviceId) {
+        let fake = Fake::new(1);
+        let [microphone, speaker] = [
+            (Direction::Capture, "microphone"),
+            (Direction::Playback, "speaker"),
+        ]
+        .map(|(direction, name)| {
+            let device = fake.add(direction, name, Spec::default());
+            fake.set_default(direction, Some(&device));
+            device
+        });
+        (fake, microphone, speaker)
+    }
+
+    /// Whether it opens within this time.
+    fn opens(fake: &Fake, device: &DeviceId, time: Duration) -> bool {
+        let end = std::time::Instant::now() + time;
+        while !fake.is_open(device) && std::time::Instant::now() < end {
+            thread::sleep(Duration::from_millis(1));
+        }
+        fake.is_open(device)
+    }
+
+    const LONG: Duration = Duration::from_secs(20);
+
+    /// With silence in its second round, whoever speaks first is heard too late until his first pause.
+    #[test]
+    fn the_loudspeaker_opens_when_its_thread_is_ready() {
+        let (fake, microphone, speaker) = devices();
+        let (tell, told) = channel();
+        let theirs = (fake.clone(), microphone, speaker.clone());
+        let measure = move || {
+            let (fake, microphone, speaker) = theirs;
+            // Nothing else waits for this.
+            let recorded = opens(&fake, &microphone, LONG);
+            let played = opens(&fake, &speaker, Duration::from_millis(200));
+            tell.send((recorded, played)).unwrap();
+            None
+        };
+        let config = CallConfig::default();
+        let started = Call::start_with(fake.clone(), client(), config, LONG, measure).unwrap();
+        assert_eq!(told.recv(), Ok((true, false)));
+        assert!(opens(&fake, &speaker, LONG));
+        drop(started);
+    }
+
+    #[test]
+    fn a_thread_that_hangs_does_not_keep_the_loudspeaker_closed() {
+        let (fake, _, speaker) = devices();
+        let (tell, told) = channel();
+        let theirs = (fake.clone(), speaker);
+        let measure = move || {
+            tell.send(opens(&theirs.0, &theirs.1, LONG)).unwrap();
+            None
+        };
+        let (config, patience) = (CallConfig::default(), Duration::from_millis(10));
+        let started = Call::start_with(fake.clone(), client(), config, patience, measure).unwrap();
+        assert_eq!(told.recv(), Ok(true));
+        drop(started);
+    }
+
+    #[test]
+    fn a_call_without_the_thread_that_plays_does_not_start() {
+        let (fake, microphone, speaker) = devices();
+        let theirs = (fake.clone(), microphone.clone());
+        let measure = move || {
+            assert!(opens(&theirs.0, &theirs.1, LONG));
+            panic!("this is a test");
+        };
+        let config = CallConfig::default();
+        let started = Call::start_with(fake.clone(), client(), config, LONG, measure);
+        assert!(started.is_err());
+        assert_eq!((fake.opened(&microphone), fake.opened(&speaker)), (1, 0));
+        assert!(!fake.is_open(&microphone));
     }
 
     /// Nothing of what the user did in the meantime is forgotten when the thread goes on.

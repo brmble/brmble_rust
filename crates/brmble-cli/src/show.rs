@@ -517,6 +517,8 @@ mod tests {
     #[test]
     fn the_delay_is_only_shown_when_it_was_measured() {
         let (mut report, snapshot) = unused();
+        // The loudspeaker may have had its first round, of silence, before the report was taken.
+        report.receiving.loudspeaker = Times::default();
         assert!(way(&report, &report).contains("nothing was played"));
         let times = |mean| Times {
             count: 9,
