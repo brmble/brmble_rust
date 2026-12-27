@@ -5,7 +5,7 @@
 
 use std::fmt;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, fence};
 use std::time::Duration;
 
 use brmble_device::{Stats, Status, Time};
@@ -181,6 +181,105 @@ impl<const N: usize> Latest<N> {
     }
 }
 
+/// Late packets that are kept until somebody looks.
+const LATE: usize = 16;
+/// Packets of ours of which the time is kept: about 5 seconds of 10 ms each.
+const HANDED: usize = 512;
+
+/// A packet of somebody else that came too late to be played. To find out where it lost its time.
+///
+/// All times are on the clock of the audio devices. That is the same one for every call of a program with
+/// the same devices, so they can be compared with [`Call::handed_over`](super::Call::handed_over) of the
+/// speaker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LatePacket {
+    /// Session id.
+    pub speaker: u32,
+    /// Its number, in units of 10 ms.
+    pub sequence: u64,
+    /// When it would have come with the shortest way of all packets in the second before it. `None` if
+    /// there were none.
+    pub due: Option<Time>,
+    /// When our network thread took it out of the socket.
+    pub arrival: Time,
+    /// When the thread that plays took it.
+    pub taken: Time,
+}
+
+/// The newest late packets. One thread writes and never waits, others read.
+#[derive(Default)]
+struct LatePackets {
+    places: [Latest<5>; LATE],
+    count: AtomicU64,
+}
+
+impl LatePackets {
+    fn put(&self, packet: LatePacket) {
+        let count = self.count.load(Relaxed);
+        // Whoever reads a number from below also sees that the count has reached its place.
+        fence(Release);
+        self.places[count as usize % LATE].put([
+            packet.speaker.into(),
+            packet.sequence,
+            packet.due.map_or(0, |due| due.as_nanos() as u64),
+            packet.arrival.as_nanos() as u64,
+            packet.taken.as_nanos() as u64,
+        ]);
+        self.count.store(count + 1, Release);
+    }
+
+    fn since(&self, seen: &mut u64) -> Vec<LatePacket> {
+        let count = self.count.load(Acquire);
+        let first = (*seen).max(count.saturating_sub(LATE as u64));
+        let read = |number: u64| (number, self.places[number as usize % LATE].get());
+        let found: Vec<_> = (first..count).map(read).collect();
+        *seen = count;
+        fence(Acquire);
+        // What the other thread may have replaced meanwhile is a mix of two packets.
+        let newest = self.count.load(Relaxed);
+        let whole = found
+            .into_iter()
+            .filter(|(number, _)| number + LATE as u64 > newest);
+        whole
+            .map(|(_, [speaker, sequence, due, arrival, taken])| LatePacket {
+                speaker: speaker as u32,
+                sequence,
+                due: (due > 0).then(|| Time::from_nanos(due)),
+                arrival: Time::from_nanos(arrival),
+                taken: Time::from_nanos(taken),
+            })
+            .collect()
+    }
+}
+
+/// When our last packets went to the network thread.
+struct Handed([Latest<2>; HANDED]);
+
+impl Default for Handed {
+    fn default() -> Self {
+        Self(std::array::from_fn(|_| Latest::default()))
+    }
+}
+
+impl Handed {
+    fn put(&self, sequence: u64, now: Time) {
+        let [number, time] = &self.0[sequence as usize % HANDED].0;
+        number.store(0, Relaxed);
+        fence(Release);
+        time.store(now.as_nanos() as u64, Relaxed);
+        number.store(sequence.wrapping_add(1), Release);
+    }
+
+    fn get(&self, sequence: u64) -> Option<Time> {
+        let [number, time] = &self.0[sequence as usize % HANDED].0;
+        let is_it = |number: u64| number != 0 && number == sequence.wrapping_add(1);
+        let before = number.load(Acquire);
+        let time = time.load(Relaxed);
+        fence(Acquire);
+        (is_it(before) && is_it(number.load(Relaxed))).then(|| Time::from_nanos(time))
+    }
+}
+
 /// Where both audio threads leave their numbers.
 #[derive(Default)]
 pub(super) struct Board {
@@ -221,6 +320,8 @@ pub(super) struct Board {
     pub round: Histogram,
     /// Samples of others that came while there was no loudspeaker.
     pub unheard: AtomicU64,
+    late: LatePackets,
+    handed: Handed,
 }
 
 impl Board {
@@ -293,6 +394,23 @@ impl Board {
     /// When somebody spoke last.
     pub fn heard(&self) -> Time {
         Duration::from_nanos(self.heard.load(Relaxed))
+    }
+
+    pub fn put_late(&self, packet: LatePacket) {
+        self.late.put(packet);
+    }
+
+    /// The late packets after the first `seen`, at most the newest 15.
+    pub fn late_since(&self, seen: &mut u64) -> Vec<LatePacket> {
+        self.late.since(seen)
+    }
+
+    pub fn put_handed(&self, sequence: u64, now: Time) {
+        self.handed.put(sequence, now);
+    }
+
+    pub fn handed(&self, sequence: u64) -> Option<Time> {
+        self.handed.get(sequence)
     }
 
     pub fn put_sent(&self, counters: capture::Counters) {
@@ -522,6 +640,80 @@ mod tests {
         let from = Time::from_secs(10);
         let to = Time::from_micros((10_000_000 + micros) as u64);
         times.note(from, to);
+    }
+
+    fn late(number: u64) -> LatePacket {
+        LatePacket {
+            speaker: number as u32,
+            sequence: number,
+            due: Some(Time::from_nanos(number)),
+            arrival: Time::from_nanos(number),
+            taken: Time::from_nanos(number),
+        }
+    }
+
+    #[test]
+    fn late_packets_are_told_once_and_the_newest_of_many() {
+        let packets = LatePackets::default();
+        let mut seen = 0;
+        assert_eq!(packets.since(&mut seen), []);
+        packets.put(late(1));
+        packets.put(LatePacket {
+            due: None,
+            ..late(2)
+        });
+        assert_eq!(
+            packets.since(&mut seen)[..],
+            [
+                late(1),
+                LatePacket {
+                    due: None,
+                    ..late(2)
+                }
+            ]
+        );
+        assert_eq!((packets.since(&mut seen), seen), (vec![], 2));
+        (3..=30).for_each(|number| packets.put(late(number)));
+        // The oldest of the 16 can be replaced at any moment, so that one is left out.
+        assert_eq!(
+            packets.since(&mut seen),
+            (16..=30).map(late).collect::<Vec<_>>()
+        );
+        assert_eq!(seen, 30);
+    }
+
+    #[test]
+    fn nobody_reads_a_mix_of_two_late_packets() {
+        let packets = LatePackets::default();
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| (1..=300_000).for_each(|number| packets.put(late(number))));
+            let (mut seen, mut last) = (0, 0);
+            while !writer.is_finished() || last < 300_000 {
+                for packet in packets.since(&mut seen) {
+                    assert_eq!(packet, late(packet.sequence));
+                    assert!(packet.sequence > last);
+                    last = packet.sequence;
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn the_time_of_sending_is_that_of_this_packet() {
+        let handed = Handed::default();
+        assert_eq!(handed.get(0), None);
+        handed.put(0, Time::from_nanos(5));
+        assert_eq!(
+            (handed.get(0), handed.get(HANDED as u64)),
+            (Some(Time::from_nanos(5)), None)
+        );
+        handed.put(HANDED as u64, Time::from_nanos(6));
+        assert_eq!(
+            (handed.get(0), handed.get(HANDED as u64)),
+            (None, Some(Time::from_nanos(6)))
+        );
+        handed.put(u64::MAX, Time::from_nanos(7));
+        assert_eq!(handed.get(u64::MAX), None);
     }
 
     #[test]

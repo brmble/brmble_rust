@@ -82,10 +82,11 @@ impl Exit {
         if sent == Err(SendError::QueueFull) {
             self.board.refused.fetch_add(1, Relaxed);
         }
+        let now = self.backend.now();
+        self.board.put_handed(packet.sequence, now);
         // The last one of an utterance is filled up with silence that nobody recorded.
         if !packet.last {
-            let recorded = packet.recorded + length;
-            self.board.waited.note(recorded, self.backend.now());
+            self.board.waited.note(packet.recorded + length, now);
         }
     }
 }

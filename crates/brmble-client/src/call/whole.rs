@@ -353,6 +353,33 @@ fn a_minute_of_talking_is_heard_completely() {
     conversation(Transmit::Continuous, Duration::from_secs(60));
 }
 
+/// One packet is on its way for long, and holds up those behind it just before we take them: so it is late
+/// because of the way, and they are because of us.
+#[test]
+fn a_late_packet_tells_where_it_lost_its_time() {
+    let (microphone, speaker) = devices();
+    let voice = repeated(sound::speech(20.0));
+    let mut path = Path::new(Transmit::Continuous, microphone, speaker, voice);
+    path.run(ms(4000), |number| {
+        Some(ms(if number == 300 { 81 } else { 1 }))
+    });
+    let late = path.played.late_since(&mut 0);
+    assert_eq!(late.len() as u64, path.played.played().late);
+    assert!((2..=8).contains(&late.len()), "{late:?}");
+    for (packet, number) in late.iter().zip(300..) {
+        assert_eq!((packet.speaker, packet.sequence), (1, number));
+        let handed = path.sent.handed(number).unwrap();
+        let way = if number == 300 { ms(81) } else { ms(1) };
+        assert_eq!(packet.arrival - handed, way);
+        // The blocks of the microphone come a bit unevenly.
+        let more = packet.arrival.saturating_sub(packet.due.unwrap());
+        assert!(more <= way && way - more < ms(3), "{number}: {more:?}");
+        let waited = packet.taken - packet.arrival;
+        assert_eq!(waited < ms(11), number == 300, "{number}: {waited:?}");
+    }
+    assert_eq!(path.allocated, 0);
+}
+
 /// `cargo test --release -p brmble-client --lib an_hour -- --ignored --nocapture`
 #[test]
 #[ignore = "takes a minute, and more without --release"]
