@@ -176,7 +176,7 @@ impl Speaker {
     }
 }
 
-fn wait_until(what: &str, done: impl Fn() -> bool) {
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
         assert!(start.elapsed() < SOON, "not in time: {what}");
@@ -435,6 +435,64 @@ fn the_talk_button_sends_only_while_it_is_down() {
     program.send(Intent::PushToTalk(false));
     program.wait_for_voice(VoiceState::Sending);
     program.close();
+}
+
+/// The user let go before the worker got to the press, and the message about that is still on its way.
+/// A message that arrived would have taken the place of the press. This makes the worker by hand, so
+/// that all of that is so before it looks.
+#[test]
+fn a_press_that_is_over_sends_nothing() {
+    let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+    let _ben = Friend::enter(&server, "Ben", &Identity::create().unwrap());
+    let desk = Desk::new();
+    desk.say(speech());
+    let folders = Folders {
+        data: data.0.clone(),
+        old: None,
+    };
+    let place_of_files = folders.claim(Duration::ZERO).unwrap();
+    let files = Files::start(place_of_files, Arc::new(Hidden)).unwrap();
+    let backend = desk.fake.clone();
+    let lister = Lister::start(move || Devices::list(&*backend)).unwrap();
+    let mut state = State::new(files, desk.fake.clone(), lister, false);
+    let pass_until = |state: &mut State, what: &str, done: fn(&Model) -> bool| {
+        wait_until(what, || {
+            state.pass(Instant::now());
+            done(&state.model)
+        });
+    };
+    pass_until(&mut state, "settings", |model| {
+        model.stage == Stage::Connect
+    });
+    state.handle(Intent::PushToTalk(true));
+    let login = login(&place(server.address()), "Rook");
+    state.handle(Intent::Connect(login, Password(String::new())));
+    pass_until(&mut state, "the call", |model| {
+        model.voice_state(true) == Some(VoiceState::HoldKey(None))
+    });
+    let me = state.model.me;
+    // A press also sends a bit of what was recorded before it, so there has to be something.
+    let start = Instant::now();
+    wait_until("some sound", || {
+        state.pass(Instant::now());
+        start.elapsed() > Duration::from_millis(300)
+    });
+
+    let (mut front, back, _changes) = link(state.model.clone(), Instant::now());
+    front.send(Intent::Press, Instant::now());
+    front.send_too_late(Intent::Release, Instant::now());
+    assert!(front.is_behind());
+    let worker = thread::spawn(move || state.run(back));
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(voice(&server, me), [false; 0]);
+
+    // The next one is heard.
+    front.send(Intent::Press, Instant::now());
+    wait_until("voice", || {
+        front.still_held() && !voice(&server, me).is_empty()
+    });
+    drop(front);
+    worker.join().unwrap();
 }
 
 #[test]
