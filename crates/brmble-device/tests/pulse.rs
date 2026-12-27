@@ -11,7 +11,7 @@ use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -341,6 +341,101 @@ fn devices_are_found_by_direction() {
         let wrong = backend.is_present(direction, &id(other));
         assert_eq!(wrong, Err(Failure::WrongDirection));
     }
+}
+
+/// A program that wants its sound as soon as possible. The device takes little at a time as long as this
+/// plays.
+struct Hurry(Child);
+
+impl Hurry {
+    fn start(server: &Server) -> Self {
+        let mut program = Command::new("pacat");
+        program
+            .args(["--server", &server.address(), "--device=out"])
+            .args(["--playback", "--raw", "--latency-msec=1", "/dev/zero"]);
+        Self(program.spawn().expect("the program `pacat`"))
+    }
+}
+
+impl Drop for Hurry {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// As in the rig, where official Mumble wants less than we do: it plays on the same device, and both
+/// get there through a virtual one.
+#[test]
+fn how_much_the_device_takes_is_told_and_followed() {
+    let faults = once(|| {
+        let server = Server::start();
+        let ear = [
+            "load-module",
+            "module-remap-sink",
+            "sink_name=ear",
+            "master=out",
+        ];
+        server.pactl(&ear).unwrap();
+        let backend = server.backend();
+        let (events, received) = channel();
+        let on_event = move |event| events.send(event).unwrap();
+        let (driver, mut writer) = playback(backend.clone(), on("ear"), on_event);
+        let stream = driver.spawn().unwrap();
+
+        let done = Arc::new(AtomicBool::new(false));
+        // What is ready, in samples, and the time until the next sample is heard, in microseconds.
+        let state = Arc::new([AtomicU64::new(0), AtomicU64::new(0)]);
+        let (their_done, their_state) = (done.clone(), state.clone());
+        let player = thread::spawn(move || {
+            while !their_done.load(SeqCst) {
+                writer.wait(Duration::from_millis(100));
+                let now = backend.now();
+                let heard = writer.heard_at().map(|time| time.saturating_sub(now));
+                if writer.fill(|out| out.fill(0.25)) > 0 {
+                    their_state[0].store(writer.level() as u64, SeqCst);
+                    let heard = heard.unwrap_or_default().as_micros() as u64;
+                    their_state[1].store(heard, SeqCst);
+                }
+            }
+        });
+        let look = |what: &str| {
+            thread::sleep(Duration::from_secs(1));
+            let [level, heard] = [0, 1].map(|n: usize| state[n].load(SeqCst));
+            let stats = stream.stats();
+            println!("{what}: {level} samples ready, heard after {heard} us, {stats:?}");
+            (level, stats.late + stats.underruns)
+        };
+        let period = || loop {
+            match received.recv_timeout(SOON).unwrap() {
+                Event::Started(info) | Event::Period(info) => break info.period,
+                other => println!("{other:?}"),
+            }
+        };
+
+        assert_eq!(period(), 480);
+        let mut before = look("alone");
+        for _ in 0..2 {
+            let other = Hurry::start(&server);
+            assert_eq!(period(), 48);
+            let short = look("with a program in a hurry");
+            drop(other);
+            assert_eq!(period(), 480);
+            let after = look("alone again");
+            if (before.0, short.0, after.0) != (480, 240, 480) {
+                return Err(format!("{before:?} {short:?} {after:?}"));
+            }
+            // What was ready for short rounds is less than the first long one, so that has a hole.
+            if short.1 > before.1 || after.1 > short.1 + 1 {
+                return Err(format!("holes: {} {} {}", before.1, short.1, after.1));
+            }
+            before = after;
+        }
+        done.store(true, SeqCst);
+        player.join().unwrap();
+        Ok(before.1)
+    });
+    println!("{faults} holes in two changes");
 }
 
 fn next(events: &Receiver<Event>) -> Event {
