@@ -67,6 +67,8 @@ Repeated runs are compared in pairs. The intervals draw speakers, traces and run
 
 `mismatch` is reported but does not count in `events_per_minute`: it also reacts to correct loss concealment.
 
+A lost start is speech that is missing before the output has been present for 20 ms, one packet of default Mumble. A shorter scrap of output is not a start.
+
 ### Limits
 
 All limits are in [config/limits.json](config/limits.json). Changing one is an owner decision.
@@ -85,66 +87,81 @@ ViSQOL and PLCMOS must drop for a bad resampler and for noise. For clipping they
 
 ## Results
 
-**Nothing here is final yet.** The proof on unused speakers has not been run, and the recordings of Mumble have to be made again with the present rig. Until then:
+**Nothing here is final yet.** The owner has not frozen the limits, and the proof on unused speakers has not been run.
 
-| Part of [config/limits.json](config/limits.json) | State |
-|---|---|
-| `detectors`, except the two talker limits | Final for this proposal. Calibration speech through Opus, 3.1 hours. The same values as before |
-| `ranges` of the three codec settings | Final for this proposal. 151 pieces of the ten calibration speakers per codec |
-| `ranges` of `rig-tuned` and `rig-default` | **Not final.** Made from 7 recordings with an older rig |
-| `talker_peak_db`, `talker_spread_ms` | **Not final.** Recordings also count for these |
-| `false_alarms` | Final for this proposal. Counted with the detector settings above |
+The limits in [config/limits.json](config/limits.json) come from the ten calibration speakers: 3.1 hours of speech through Opus, 151 pieces per codec setting, and 30 valid recordings of each variant of Mumble, made on 2026-12-26.
 
-### Faults found, calibration speech, offline
+### Self-test on calibration speech
 
-Measured on 2026-12-26 on the speakers that the limits come from, so this says that the parts work and not how good they are. Six pieces of each of ten speakers. Ten speakers cannot prove 95%, whatever the result, so every gate about a fault is red in this mode. The clipping rule was widened afterwards, which can only add cases that it finds.
+Measured on 2026-12-27 on the speakers that the limits come from. So this says that the parts work, and not how good they are. Six pieces of each of ten speakers.
 
-| Fault | 40 kb/s, 10 ms | 72 kb/s, 10 ms | 40 kb/s, 20 ms |
-|---|---|---|---|
-| Gap of 10 ms; five gaps; dropout of 2 s; output that dies | 60/60 each | 60/60 each | 60/60 each |
-| 10 ms skipped; step of 20 ms; 20 ms more delay | 60/60 each | 60/60 each | 60/60 each |
-| Delay that stays after a stall | 58/58 | 58/58 | 58/58 |
-| Drift of +200 and -200 ppm | 60/60 each | 60/60 each | 60/60 each |
-| Bad resampler; treble lost; 6 dB too quiet; noise at -50 dBFS | 60/60 each | 60/60 each | 60/60 each |
-| Clipping of all speech, 2% of the samples | 60/60 | 60/60 | 60/60 |
-| First 60 ms of speech lost | 59/59 | 59/59 | 59/59 |
-| Five swaps of two packets | 60/60 | 60/60 | 60/60 |
-| Concealment that restarts; silence in place of late callbacks | 60/60 each | 60/60 each | 60/60 each |
-| Missing talker; packets buffered by count | 10/10 each | 10/10 each | 10/10 each |
-| Must stay quiet: four controls | 0 alarms | 0 alarms | 0 alarms |
-| For information: one single swap | 48/60 | 55/60 | 59/60 |
-| For information: correct concealment that is flagged | 38/60 | 22/60 | 34/60 |
+| Fault | 40 kb/s, 10 ms | 72 kb/s, 10 ms | 40 kb/s, 20 ms | Mumble tuned | Mumble default |
+|---|---|---|---|---|---|
+| Gap of 10 ms; five gaps; dropout of 2 s; output that dies | 60/60 each | 60/60 each | 60/60 each | 60/60 each | 60/60 each |
+| 10 ms skipped; step of 20 ms; 20 ms more delay | 60/60 each | 60/60 each | 60/60 each | 60/60 each | 60/60 each |
+| Delay that stays after a stall | 58/58 | 58/58 | 58/58 | 59/59 | 57/57 |
+| Drift of +200 and -200 ppm | 60/60 each | 60/60 each | 60/60 each | 60/60 each | 60/60 each |
+| Bad resampler; treble lost; noise at -50 dBFS | 60/60 each | 60/60 each | 60/60 each | 60/60 each | 60/60 each |
+| 6 dB too quiet | 60/60 | 60/60 | 60/60 | 59/60 | 59/60 |
+| Clipping of all speech, 2% of the samples | 60/60 | 60/60 | 60/60 | 60/60 | 60/60 |
+| Clipping of one word by 2 dB | 60/60 | 59/60 | 60/60 | 60/60 | 60/60 |
+| First 60 ms of speech lost | 59/59 | 59/59 | 59/59 | 58/58 | 58/58 |
+| Five swaps of two packets | 60/60 | 60/60 | 60/60 | 60/60 | 60/60 |
+| Concealment that restarts | 60/60 | 60/60 | 60/60 | 60/60 | 59/59 |
+| Silence in place of late callbacks | 60/60 | 60/60 | 60/60 | 60/60 | 60/60 |
+| Missing talker; packets buffered by count | 10/10 each | 10/10 each | 10/10 each | 30/30 each | 30/30 each |
+| Must stay quiet: four controls | 60/60, 58/58, 60/60, 10/10 | 60/60, 58/58, 60/60, 10/10 | 60/60, 58/58, 60/60, 10/10 | 60/60, 59/59, 60/60, 30/30 | 60/60, 57/57, 60/60, 30/30 |
+| For information: one word clipped by 1 dB | 58/60 | 59/60 | 57/60 | 59/60 | 57/60 |
+| For information: one word clipped by 0.5 dB | 51/60 | 50/60 | 48/60 | 50/60 | 56/60 |
+| For information: one single swap | 48/60 | 55/60 | 59/60 | 59/60 | 59/60 |
+| For information: correct concealment that is flagged | 38/60 | 22/60 | 34/60 | 24/60 | 17/60 |
 
-So one single swap of two packets is **not** detected reliably, and `mismatch` cannot tell correct concealment from a fault.
+For 130 gates ten speakers are not enough to prove what was found. 2 failed:
+
+| Gate | Result | Limit |
+|---|---|---|
+| `false_alarms.codec-40k-10ms.mismatch` | 6 | 5 |
+| `visqol.drops_for.rig-default.bad_resampler` | 0.075 | 0.1 |
+
+One single swap of two packets is **not** detected reliably, and `mismatch` cannot tell correct concealment from a fault.
 
 ### False alarms
 
-Counted on 2026-12-27 in speech of 28 speakers that no limit comes from, through Opus without loss: 10.4 hours per codec setting. The same speech goes through each codec, so the columns may not be added up.
+Speech of 28 speakers that no limit comes from, through Opus without loss: 10.4 hours per codec setting. In brackets the 95% upper limit per hour. The same speech goes through each codec, so the columns may not be added up.
 
-| Detector | 40 kb/s, 10 ms | 72 kb/s, 10 ms | 40 kb/s, 20 ms | Highest 95% limit per hour |
-|---|---|---|---|---|
-| Clipping | 2 | 0 | 3 | 0.7 |
-| Gap | 3 | 4 | 3 | 1.4 |
-| Discontinuity, delay jump, delay that stays, lost onset | 0 each | 0 each | 0 each | 0.3 |
-| Mismatch | 50 | 3 | 54 | 7.0 |
+| Detector | 40 kb/s, 10 ms | 72 kb/s, 10 ms | 40 kb/s, 20 ms |
+|---|---|---|---|
+| Clipping | 2 (0.63) | 0 (0.29) | 3 (0.75) |
+| Gap | 3 (1.00) | 4 (1.44) | 3 (1.00) |
+| Discontinuity | 0 (0.29) | 0 (0.29) | 0 (0.29) |
+| Delay jump | 0 (0.29) | 0 (0.29) | 0 (0.29) |
+| Delay that stays | 0 (0.29) | 0 (0.29) | 0 (0.29) |
+| Lost start of speech | 0 (0.29) | 0 (0.29) | 0 (0.29) |
+| Mismatch | 50 (6.68) | 3 (1.21) | 54 (6.95) |
 
 The clipping detector gave 1.2 per hour on such speech before it was changed. The change was made on calibration speech.
 
-`mismatch` got a budget of one per hour on calibration speech and gives about five at 40 kb/s on other speakers. It is reported only, and does not count in the events per minute.
+`mismatch` does not count in the events per minute, but the self-test does have a gate on its false alarms. At 40 kb/s our own test signal causes most of them: Opus takes a chirp for music, and codes about 0.8 s of the speech behind it in another mode. In all 11 calibration pieces with such an alarm at 10 ms it was gone without the chirp in front, and up to 3 s more silence behind the chirp did not help. At 72 kb/s Opus did not change its mode in any of the 151 calibration pieces.
+
+**So these alarms come per piece and not per hour.** The count above used pieces of 62 s, and the self-test uses pieces of 14 s. The limit is therefore too strict for `mismatch` at 40 kb/s: about 9 to 12 alarms are expected in the final proof, where 8 or 9 are allowed. The choices are in [document 03, section 8.4](../docs/research/03-automated-audio-testing.md), with two other decisions that the owner has to take first.
 
 ### Clipping
 
-Only the detector decides about clipping. What it can see, in words of calibration speech with a ceiling on their highest peaks (measured, 530 words through each of the three codecs, nine ceilings each):
+Only the detector decides about clipping. How much it needs to see, in words with a ceiling 2, 1 and 0.5 dB below their highest peak, by the number of samples that were cut:
 
-| Samples cut in the word | 3 or fewer | 4-5 | 6-10 | 11-20 | 21 or more |
+| Profile | 1-5 | 6-10 | 11-20 | 21-50 | 51 or more |
 |---|---|---|---|---|---|
-| Found | 0% | 18% | 77% | 98% | 100% |
+| 40 kb/s, 10 ms | 1/8 | 24/28 | 38/38 | 44/44 | 62/62 |
+| 72 kb/s, 10 ms | 5/11 | 20/25 | 42/43 | 41/41 | 60/60 |
+| 40 kb/s, 20 ms | 4/13 | 21/27 | 32/32 | 40/40 | 68/68 |
+| Mumble tuned | 2/8 | 22/27 | 33/33 | 46/46 | 66/66 |
+| Mumble default | 1/6 | 25/27 | 36/36 | 54/54 | 57/57 |
 
-A ceiling 2 dB below the peak of the word is found in 100% (rounded), 1 dB in 98%, 0.5 dB in 85%. In a hiss each peak is only one or two samples wide, and there clipping can stay unseen.
+In a hiss each peak is only one or two samples wide, and there clipping can stay unseen.
 
-The two alarms in the earlier calibration recordings of Mumble were real: Mumble amplifies the first word after a pause about four times and reaches full scale for three samples, in both variants at the same word. The input is at 24% of full scale there.
+Mumble clips by itself: it amplifies the first word after a pause about four times and reaches full scale for three samples. Where the input is at 24% of full scale, that is not a false alarm.
 
-The injected clipping used to cut 0.1% of the samples of this material, against 2.1% in the first trial. It now follows the level of the speech and cuts 2%. ViSQOL then drops by 0.47 to 0.74 and PLCMOS by 0.61 to 0.69, so the earlier failure of that gate came from the injector. The owner knew this when he confirmed that only the detector decides.
+The injected clipping used to cut 0.1% of the samples of this material, against 2.1% in the first trial. It now follows the level of the speech and cuts 2%. ViSQOL then drops by at least 0.34 and PLCMOS by at least 0.53, so the earlier failure of that gate came from the injector. The owner knew this when he confirmed that only the detector decides.
 
 ### Mumble against Mumble
 
