@@ -93,10 +93,13 @@ fn closed(model: &Model) -> Option<Why> {
     model.voice.as_ref().and_then(|voice| voice.closed)
 }
 
-/// Only the program itself asks for the real keyboard, and not if it has the driver. The window test has
+/// Only the program itself may ask for the real keyboard, and not if it has the driver. The window test has
 /// the driver (`required-features` in `Cargo.toml`), and all other tests get [`Imagined`] from [`Desk`].
+///
+/// `clippy.toml` of this crate forbids the function itself, whatever name somebody gives it. So this only looks
+/// after the one exception. It does not stop a test that nobody ran clippy for.
 #[test]
-fn no_test_can_get_the_real_keyboard() {
+fn only_the_program_has_leave_to_ask_for_the_real_keyboard() {
     fn sources(folder: &Path, found: &mut Vec<(PathBuf, String)>) {
         for entry in fs::read_dir(folder).unwrap() {
             let path = entry.unwrap().path();
@@ -114,7 +117,9 @@ fn no_test_can_get_the_real_keyboard() {
         sources(&home.join(folder), &mut found);
     }
     // In two pieces, or this file has it too.
-    let real = ["talk_key::", "keyboard"].concat();
+    let real = ["disallowed", "_methods"].concat();
+    let rules = fs::read_to_string(home.join("clippy.toml")).unwrap();
+    assert!(rules.contains("path = \"brmble_client::talk_key::keyboard\""));
     let has_it = |(_, text): &&(PathBuf, String)| text.contains(&real);
     let users: Vec<_> = found.iter().filter(has_it).collect();
     let [(path, text)] = users[..] else {
@@ -356,6 +361,11 @@ fn while_the_worker_stands_still(
     meanwhile(&mut program);
     program.send(Intent::Release);
     drop(hang);
+    // Until the button is up for the call too, or that would end the next hold of the key.
+    sound::wait_until("an answer to everything", || {
+        program.model();
+        program.front.is_handled()
+    });
     after(&mut program);
     program.close();
     kept_key(&data)
@@ -366,6 +376,32 @@ impl Desk {
     fn choose_unnoticed(&self, code: u16) {
         self.keyboard.down(code);
         self.wait_until_it_listens(None);
+    }
+}
+
+/// Whoever says "Done" or leaves the window is sure that nobody reads his keys any more, whatever the worker
+/// does.
+#[test]
+fn nobody_listens_after_the_end_of_the_choice() {
+    for end in [
+        Intent::ChooseKey(false),
+        Intent::LeaveChoice,
+        Intent::RemoveKey,
+        Intent::PushToTalk(false),
+    ] {
+        let meanwhile = |program: &mut Program| {
+            let desk = program.desk.clone();
+            assert_eq!(desk.keyboard.listens_to(), Some(Listen::Any));
+            let start = Instant::now();
+            program.send(end);
+            desk.wait_until_it_listens(None);
+            // The choice itself ends after ten seconds.
+            assert!(start.elapsed() < Duration::from_secs(5));
+        };
+        while_the_worker_stands_still(meanwhile, |program| {
+            let is_over = |model: &Model| model.settings.choice != Choice::Waiting;
+            program.wait("end", is_over);
+        });
     }
 }
 
@@ -457,7 +493,8 @@ fn a_hold_that_ends_by_itself_says_why() {
     program.close();
 }
 
-/// Whichever is let go first ends both. The other one is then down for nothing, and the window says so.
+/// Whichever is let go first ends both. If that is the button, the key has to go up before it counts again,
+/// and the window says so.
 #[test]
 fn the_button_in_the_window_works_next_to_the_key() {
     let (data, (server, _ben)) = (Folder::new(), room());
@@ -472,7 +509,7 @@ fn the_button_in_the_window_works_next_to_the_key() {
     program.talk(F8);
     program.send(Intent::Press);
     program.send(Intent::Release);
-    let model = program.wait_for_voice(VoiceState::InVain(name(F8)));
+    let model = program.wait_for_voice(VoiceState::LetGo(name(F8)));
     assert_eq!(closed(&model), None, "the user let go");
     sound::assert_silent(&server, me);
     desk.keyboard.up(F8);

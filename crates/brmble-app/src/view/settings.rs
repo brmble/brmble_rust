@@ -67,6 +67,7 @@ impl View {
             .when(by_key && settings.hears_keys, |page| {
                 page.child(self.talk_key(cx))
             })
+            .child(build())
     }
 
     /// `None` without a list to choose from.
@@ -163,6 +164,20 @@ impl View {
             )
             .child(div().min_w_0().truncate().child(name))
     }
+}
+
+/// For somebody who reports a problem. Only the workflow for releases gives a name.
+const BUILD: &str = match option_env!("BRMBLE_BUILD") {
+    Some(name) => name,
+    None => concat!(env!("CARGO_PKG_VERSION"), ", not a release"),
+};
+
+fn build() -> Part {
+    let text = format!("Brmble {BUILD}");
+    part("settings-build", Role::Label, text.clone())
+        .flex_none()
+        .text_color(rgb(INK_SOFT))
+        .child(text)
 }
 
 /// How loud the microphone is, from 0 to 1.

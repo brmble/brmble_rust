@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Licences of the Rust crates in Brmble</title>
+<style>
+body { font-family: sans-serif; max-width: 800px; margin: 2em auto; padding: 0 1em; }
+pre { white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>Licences of the Rust crates in Brmble</h1>
+<ul>
+{{#each overview}}
+<li>{{name}}: {{count}} crates</li>
+{{/each}}
+</ul>
+{{#each licenses}}
+<h2>{{name}}</h2>
+<ul>
+{{#each used_by}}
+<li><a href="https://crates.io/crates/{{crate.name}}/{{crate.version}}">{{crate.name}} {{crate.version}}</a></li>
+{{/each}}
+</ul>
+<pre>{{text}}</pre>
+{{/each}}
+</body>
+</html>

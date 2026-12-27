@@ -43,7 +43,7 @@ impl Imagined {
     }
 
     fn choose(&self, limit: Duration) -> Option<Result<Key, NotChosen>> {
-        Choice::default().run(self, limit)
+        Choice::new(|| true).run(self, limit)
     }
 
     pub fn listening(&self) -> Option<Listen> {
@@ -231,7 +231,7 @@ fn choosing_ends_when_the_focus_goes() {
 
     // While it waits.
     let keyboard = Imagined::default();
-    let choosing = Choosing::start(Arc::new(keyboard.clone())).unwrap();
+    let choosing = Choosing::start(Arc::new(keyboard.clone()), || true).unwrap();
     keyboard.expect(Some(Listen::Any));
     keyboard.0.away.store(true, Ordering::SeqCst);
     keyboard.expect(None);
@@ -254,10 +254,39 @@ fn a_key_after_the_end_of_the_time_does_not_count() {
     assert!(matches!(chosen, Some(Err(NotChosen::TimeOver))));
 }
 
+/// Whoever has the choice can be busy with something else, and so cannot drop it.
+#[test]
+fn choosing_stops_when_nobody_wants_a_key_any_more() {
+    let keyboard = Imagined::default();
+    let wanted = Arc::new(AtomicBool::new(true));
+    let ours = wanted.clone();
+    let wanted_now = move || ours.load(Ordering::SeqCst);
+    let choosing = Choosing::start(Arc::new(keyboard.clone()), wanted_now).unwrap();
+    keyboard.expect(Some(Listen::Any));
+    wanted.store(false, Ordering::SeqCst);
+    let start = Instant::now();
+    keyboard.expect(None);
+    assert!(
+        start.elapsed() < CHOICE / 2,
+        "it was not the end of the time"
+    );
+    assert!(choosing.take().is_none());
+
+    // A key that comes with the "no" is not kept.
+    let pressed = Imagined::presses(&[0x1E]);
+    assert!(Choice::new(|| false).run(&pressed, CHOICE).is_none());
+    assert_eq!(pressed.listening(), None);
+    let asked = AtomicU32::new(0);
+    let until_the_key = move || asked.fetch_add(1, Ordering::SeqCst) == 0;
+    let pressed = Imagined::presses(&[0x1E]);
+    assert!(Choice::new(until_the_key).run(&pressed, CHOICE).is_none());
+    assert_eq!(pressed.listening(), None);
+}
+
 #[test]
 fn choosing_stops_when_it_is_dropped() {
     let keyboard = Imagined::default();
-    let choosing = Choosing::start(Arc::new(keyboard.clone())).unwrap();
+    let choosing = Choosing::start(Arc::new(keyboard.clone()), || true).unwrap();
     keyboard.expect(Some(Listen::Any));
     assert!(choosing.take().is_none());
     let (tell, dropped) = mpsc::channel();

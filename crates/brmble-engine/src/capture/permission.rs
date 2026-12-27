@@ -155,10 +155,14 @@ impl Permission {
         self.rules[RULES - 1].map_or(Transmit::PushToTalk, |(_, rule)| rule)
     }
 
+    /// The key went down, and nothing ended that.
+    pub(super) fn is_down(&self) -> bool {
+        self.presses[PRESSES - 1].is_some_and(|press| !press.released)
+    }
+
     /// The key went down, and sound from `lead` before that belongs to it.
     pub(super) fn press(&mut self, at: Nanos, lead: Nanos) {
-        let held = self.presses[PRESSES - 1].is_some_and(|press| !press.released);
-        if held || at < self.released {
+        if self.is_down() || at < self.released {
             return;
         }
         let from = at.max(self.received).saturating_sub(lead);
@@ -454,10 +458,12 @@ mod tests {
         permission.release(200, 50, true);
         permission.press(100, 20);
         permission.press(199, 20);
+        assert!(!permission.is_down());
         permission.receive(300);
         permission.hear(300, true);
         assert_eq!(allowed(&permission, &[90, 100, 199, 200, 5000]), [false; 5]);
         permission.press(200, 0);
+        assert!(permission.is_down());
         assert_eq!(allowed(&permission, &[300]), [true]);
     }
 
