@@ -17,12 +17,12 @@
   "gates": 170
  },
  "side_by_side": 3,
- "workers": 8,
+ "workers": 14,
  "speech": "split \"proof\" of corpus/vctk-subset.json: 64 speakers, pieces 0 to 7 of each. The sentences of a piece are drawn with random.Random(\"proof/<speaker>\")",
  "speech_sha256": "630c54dce2278cabbec11bafd4ca876cc8caad241a611393d21a0f26746999db",
  "faults": "placed with numpy default_rng(crc32(\"<fault>/<key>\")), where the key is codec/speaker/piece, or recording/part",
  "not_seeded": "the 2 to 5 s before a recording starts. Tuned Mumble settles in steps of 10 ms that differ per run, and that must stay visible",
- "limits_sha256": null,
+ "limits_sha256": "f9529806e4df08a438dd958b0eeda8cbc78937bd30f5b5b9fb1ff32adc5d952a",
  "pass": "every gate of selftest.expected(with_rig=True)",
  "rule": "A verdict is final, good or bad. Only a session that the machine spoilt gives none and may be made again. No limit, detector, injector or gate changes because of the result. What fails is reported as failed",
  "attempts": []
