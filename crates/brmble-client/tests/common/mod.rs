@@ -639,26 +639,66 @@ pub fn hear_each_other(server: &Server) -> u32 {
 }
 
 /// Both say something else, and each hears what the other said. Any other sound, or none, is not
-/// enough.
+/// enough. If this computer was too busy to follow the clock, they say it again.
 pub fn say_and_compare(anna: &Person, ben: &Person) {
+    let again = || {
+        // What was late is over after this.
+        thread::sleep(ms(1000));
+        anna.heard();
+        ben.heard();
+    };
+    let overslept = || anna.fake.take_overslept();
+    unless_too_busy(|| say_once(anna, ben), overslept, again).unwrap();
+}
+
+/// The imagined sound card does its work in time, unless it wakes up this much too late.
+const TOO_LATE: Duration = Duration::from_millis(10);
+
+/// Does `test`. If it fails, and `overslept` says that the imagined sound card woke up too late during
+/// that, it proves nothing. Only then there are two more tries, after `again`. `overslept` tells the
+/// longest since it was asked before.
+pub fn unless_too_busy(
+    mut test: impl FnMut() -> Result<(), String>,
+    mut overslept: impl FnMut() -> Duration,
+    mut again: impl FnMut(),
+) -> Result<(), String> {
+    for left in (0..3).rev() {
+        // What was late before this is no excuse.
+        overslept();
+        let result = test();
+        let late = overslept();
+        let Err(why) = result else {
+            return Ok(());
+        };
+        let why = format!("the imagined sound card overslept {late:?}, {why}");
+        if late < TOO_LATE || left == 0 {
+            return Err(why);
+        }
+        println!("the computer was too busy, so once more: {why}");
+        again();
+    }
+    unreachable!("the last try returns")
+}
+
+fn say_once(anna: &Person, ben: &Person) -> Result<(), String> {
     let said = sound::speech(4.0);
     let other: Vec<f32> = said.iter().rev().copied().collect();
     let starts = [anna.say(said.clone(), false), ben.say(other.clone(), false)];
     thread::sleep(ms(4300));
+    // The counters of the devices tell what else can have happened.
+    let reports = || [anna, ben].map(|person| person.call.report());
     for (sound, start, listener) in [(said, starts[0], ben), (other, starts[1], anna)] {
         let heard = line_up(&listener.heard(), start, sound.len() + 9600);
         let found = compare(&sound, &heard, 9600, 9600);
         let alike: Vec<_> = found.iter().filter(|piece| piece.likeness > 0.7).collect();
-        // The counters of the devices tell whether this computer was too busy to follow the clock.
-        let reports = || [anna, ben].map(|person| person.call.report());
-        assert!(
-            alike.len() * 10 >= found.len() * 8,
-            "{found:?}, {:#?}",
-            reports()
-        );
+        if alike.len() * 10 < found.len() * 8 {
+            return Err(format!("{found:?}, {:#?}", reports()));
+        }
         let mut delays: Vec<usize> = alike.iter().map(|piece| piece.delay / 48).collect();
         delays.sort();
-        let usual = delays[delays.len() / 2];
-        assert!((15..120).contains(&usual), "{delays:?}, {:#?}", reports());
+        if !(15..120).contains(&delays[delays.len() / 2]) {
+            return Err(format!("{delays:?}, {:#?}", reports()));
+        }
     }
+    Ok(())
 }

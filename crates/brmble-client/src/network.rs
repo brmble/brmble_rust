@@ -8,11 +8,12 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
 use std::thread::{self, Thread};
 use std::time::Duration;
 
+use brmble_engine::playout::Level;
 use brmble_proto::{
     Config, Credentials, Event as SessionEvent, Fingerprint, OfflineReason, Output, Route, Session,
     Time, TransmitMode, VoiceBlocked,
 };
-use rtrb::{Consumer, Producer};
+use rtrb::Consumer;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -20,7 +21,7 @@ use tokio::task::JoinHandle;
 use crate::gate::{Gate, Ticket};
 use crate::tls::{Target, TcpEvent, TcpLink};
 use crate::udp::UdpLink;
-use crate::voice::{Incoming, OutgoingPacket, Standing, VoicePacket};
+use crate::voice::{Incoming, IncomingSender, OutgoingPacket, Standing, VoicePacket};
 use crate::{Clock, ConnectionError, Event, Identity, ServerAddress, Snapshot};
 
 /// Events that may wait for the application.
@@ -57,6 +58,12 @@ pub(crate) enum Command {
     SetTransmitMode(TransmitMode),
     SetPushToTalk(bool),
     JoinChannel(u32),
+    /// See [`Incoming::Level`].
+    SetLevel {
+        connection: u32,
+        session: u32,
+        level: Level,
+    },
     Snapshot(SyncSender<Snapshot>),
 }
 
@@ -76,7 +83,7 @@ pub(crate) struct Network {
     pub standing: Arc<Standing>,
     pub commands: Receiver<Command>,
     pub outgoing: Consumer<OutgoingPacket>,
-    pub incoming: Producer<Incoming>,
+    pub incoming: IncomingSender,
     pub events: mpsc::Sender<Event>,
     pub runtime: Runtime,
 }
@@ -156,6 +163,7 @@ impl State {
 
     fn round(&mut self) -> Round {
         self.send_voice();
+        self.network.incoming.settle();
         let mut busy = self.receive_datagrams();
         if self.obey_commands().is_err() {
             return Round::Stop;
@@ -319,6 +327,21 @@ impl State {
                 Command::SetTransmitMode(mode) => self.session.set_transmit_mode(mode),
                 Command::SetPushToTalk(down) => self.session.set_push_to_talk(down),
                 Command::JoinChannel(channel) => self.session.join_channel(now, channel),
+                Command::SetLevel {
+                    connection,
+                    session,
+                    level,
+                } => {
+                    // For somebody who just left it would wait for the next one with the same id.
+                    let here = self.session.users().contains_key(&session);
+                    if here && connection == self.connection {
+                        self.network.incoming.give(Incoming::Level {
+                            connection,
+                            session,
+                            level,
+                        });
+                    }
+                }
                 Command::Snapshot(answer) => {
                     let _ = answer.try_send(self.snapshot());
                 }
@@ -405,7 +428,7 @@ impl State {
                 };
                 let packet = VoicePacket::new(&voice, self.connection, route, arrival);
                 let packet = packet.map(Incoming::Voice);
-                if packet.is_some_and(|packet| self.network.incoming.push(packet).is_err()) {
+                if packet.is_some_and(|packet| !self.network.incoming.give(packet)) {
                     self.voice_overflow += 1;
                 }
                 return;
@@ -426,7 +449,7 @@ impl State {
                 None => return,
             },
             SessionEvent::Offline { reason, retry_at } => {
-                let _ = self.network.incoming.push(Incoming::Ended);
+                self.network.incoming.give(Incoming::Ended);
                 Event::Offline {
                     error: match reason {
                         OfflineReason::ConnectionLost => self.error.take(),
@@ -444,7 +467,7 @@ impl State {
                 Event::BandwidthLimit(limit)
             }
             SessionEvent::UserLeft(session) => {
-                let _ = self.network.incoming.push(Incoming::Left(session));
+                self.network.incoming.give(Incoming::Left(session));
                 Event::UserLeft(session)
             }
             SessionEvent::ChannelRemoved(channel) => Event::ChannelRemoved(channel),
