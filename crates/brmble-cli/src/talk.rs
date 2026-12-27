@@ -24,6 +24,8 @@ use crate::watch::Watch;
 
 /// Time between two looks at everything.
 const LOOK: Duration = Duration::from_millis(20);
+/// Lines per second about packets that came too late. Who sends them decides how many there are.
+const LATE_LINES: usize = 10;
 /// After the time that was asked for, the process gets this long to end by itself.
 const GRACE: Duration = Duration::from_secs(5);
 /// Time for the end of a file to arrive.
@@ -508,6 +510,8 @@ fn converse(
     let mut spoken = false;
     let mut follows = false;
     let mut corrected = String::new();
+    let mut late = 0;
+    let (mut told, mut untold) = (0, 0);
     for round in 0u64.. {
         me.look(true)?;
         if let Some(listener) = listener {
@@ -534,6 +538,25 @@ fn converse(
         }
         if let Some(sound) = &mut sound.0 {
             *sound |= meter.peak > 0.0;
+        }
+        // Of whoever has the loudspeaker. Rare, and only then it says something.
+        let hears = listener.as_ref().unwrap_or(me);
+        if round % 50 == 0 {
+            if untold > 0 {
+                println!("and {untold} more packets that came too late");
+            }
+            (told, untold) = (0, 0);
+        }
+        let before = late;
+        let mut packets = hears.call.late_packets(&mut late);
+        packets.truncate(LATE_LINES - told);
+        told += packets.len();
+        untold += late - before - packets.len() as u64;
+        for packet in &packets {
+            let ours = me.call.client().snapshot().own_session == Some(packet.speaker);
+            let handed = me.call.handed_over(packet.sequence).filter(|_| ours);
+            let what = show::late(packet, &hears.who(packet.speaker), handed);
+            println!("late at {:.1} s: {what}", start.elapsed().as_secs_f64());
         }
         // Once a second, and only what is new. The numbers are totals.
         if round % 50 == 0 {

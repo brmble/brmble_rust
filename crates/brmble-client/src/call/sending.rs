@@ -82,6 +82,8 @@ struct Exit {
 impl Exit {
     fn hand_over(&mut self, packet: Outgoing<'_>) {
         let length = Duration::from_millis(10) * packet.frames as u32;
+        // Before it leaves, or it could arrive before that.
+        self.board.put_handed(packet.sequence, self.backend.now());
         // `Stopped` is only possible when the call ends.
         let sent = self.voice.send(packet.sequence, packet.opus, packet.last);
         if sent == Err(SendError::QueueFull) {

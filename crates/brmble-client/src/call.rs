@@ -75,7 +75,7 @@ use orders::{InForce, Orders, orders};
 use playing::{Clocks, Playing};
 use report::Board;
 pub(crate) use report::Histogram;
-pub use report::{ReceivingReport, Report, SendingReport, Times};
+pub use report::{LatePacket, ReceivingReport, Report, SendingReport, Times};
 use sending::Sending;
 
 /// The sound of a call. The default follows the devices that the user chose for calls.
@@ -641,6 +641,18 @@ impl Call {
     /// Session ids of everybody whose voice is playing now.
     pub fn talking(&self) -> Vec<u32> {
         self.board.talking().collect()
+    }
+
+    /// Packets that came too late to be played, after the first `seen`. That starts at 0 and moves on by
+    /// itself. If there are more than 15 new ones, the oldest are missing.
+    pub fn late_packets(&self, seen: &mut u64) -> Vec<LatePacket> {
+        self.board.late_since(seen)
+    }
+
+    /// When a packet of ours with this number went to the network thread, for about the last 5 seconds. On
+    /// the same clock as [`LatePacket`].
+    pub fn handed_over(&self, sequence: u64) -> Option<Time> {
+        self.board.handed(sequence)
     }
 
     pub fn report(&self) -> Report {
