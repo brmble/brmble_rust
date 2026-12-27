@@ -50,7 +50,8 @@ pub struct Spec {
     /// The time that a loudspeaker gives with its position is off by a random time up to this.
     pub wobble: Duration,
     /// The time stamp of a microphone packet is that of its end, not of its first sample. Windows does
-    /// this with a USB microphone (measured), although it documents the other.
+    /// this with a USB microphone (measured), although it documents the other. If it is not, the
+    /// sound begins about five packets later, see [`CaptureIn::push`].
     pub stamps_end: bool,
     /// How long a device with a period needs to change it, after a stream starts that asks for less.
     pub changes: Duration,
@@ -85,7 +86,7 @@ impl Default for Spec {
             jitter: Duration::ZERO,
             latency: Duration::from_millis(1),
             wobble: Duration::ZERO,
-            stamps_end: false,
+            stamps_end: true,
             changes: Duration::ZERO,
             extra: Duration::ZERO,
             lingers: Duration::from_secs(10),

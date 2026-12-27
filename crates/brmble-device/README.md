@@ -73,14 +73,21 @@ steps between two stamps of 10 ms were within 0.05 ms of that.
 Another driver may do what is documented. So `CaptureIn::push` takes no fixed packet off, but uses what is certain: no
 sample was recorded after its packet arrived.
 
-- A stamp that is less than half a packet old cannot be that of the first sample. From then on, for as long as the
-  device is open, one packet is taken off every stamp.
-- A device that follows the documentation never gives such a stamp, and keeps its own.
+- A stamp that is younger than a packet cannot be that of the first sample, apart from an inaccuracy of 1 ms. From then
+  on, for as long as the device is open, one packet is taken off every stamp.
+- A stamp that is a whole packet old can be either, because the audio thread can be late. **Until it is known, no sound
+  goes to the engine.** A guess would be a leak: with an audio thread that was 8 ms late right after opening, 6 ms from
+  before an unmute seemed to be from after it (a test shows it).
+- It is known at the first packet that is taken in time. The microphone above did that with all 7,520, so there the
+  opening takes no longer. A device that follows the documentation is known after five times in which even the newest
+  packet was old, at most 100 ms of sound. If the thread takes several packets at once, only the last one counts.
+- For the engine the device just opens a little later. It gets no silence instead, because a voice detector would learn
+  that as the noise of the room, and no gap is reported: there was nothing before it.
 - No time is ever so late that the last sample would come from after the arrival. A device without stamps gets that
-  latest possible time.
-- *What is left*: if the audio thread is more than half a packet late from the start, the first times are too late by at
-  most one packet, until it was in time once. A broken stamp from the future makes all later times one packet too
-  early. That is the safe side: less sound leaves after a key press.
+  latest possible time. A stamp from the future counts as none.
+- *What is left*: a driver that gives every packet a whole packet too late, with a stamp of the end, looks like one that
+  follows the documentation. The times are then one packet too late, until one packet is in time. And one stamp of the
+  first sample that is more than 1 ms too late makes the later times one packet too early. Neither was seen.
 
 *Unknown* is how long the sound was in the microphone and on the USB bus before Windows had it. That comes on top.
 

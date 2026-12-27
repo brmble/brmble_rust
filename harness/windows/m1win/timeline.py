@@ -37,8 +37,9 @@ class FirstSample:
     Windows documents its time stamp as exactly that. On the USB microphone of the first series it was the
     time of the *end* (measured on 2026-12-27, see the README). Another driver can do what is documented, so
     the stamps themselves have to show it: no sample was recorded after its packet arrived. A stamp of the
-    first sample is at least one packet old, and one of the end can be new. The client does the same
-    (`capture.rs` in `crates/brmble-device`).
+    first sample is at least one packet old, and one of the end can be new. The client uses the same fact
+    (`capture.rs` in `crates/brmble-device`), but lets no sound out before it knows. Here a wrong time in the
+    first packets does no harm, because `bursts.match` leaves out the first 20.
 
     Not for a loopback recording: that is made before the sound is played.
     """

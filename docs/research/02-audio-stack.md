@@ -90,7 +90,7 @@ Estimated budget for default Mumble on Windows, no network, 10 ms engine period.
 | Engine and driver | 2-10 |
 | **Total** | **about 110-130** |
 
-With echo cancellation on, the resynchroniser can add up to about 20 ms more. [inferred] The Linux and Windows backends use the same (delay + 1) × 10 ms formula, but its share has not been measured on Windows. Default Mumble with echo cancellation off measured 134.7 ms there, a little above this estimate (D.5).
+With echo cancellation on, the resynchroniser can add up to about 20 ms more. [inferred] The Linux and Windows backends use the same (delay + 1) × 10 ms formula, but its share has not been measured on Windows. Default Mumble with echo cancellation off measured 144.7 ms there, about 15 ms above this estimate (corrected, D.5).
 
 ### A.4 Where Mumble can be beaten
 
