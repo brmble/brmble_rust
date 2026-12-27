@@ -64,7 +64,9 @@ struct Mouth {
     wanted: Format,
     /// When the microphone gave something last.
     newest: Time,
-    /// Then it gave nothing for so long that the utterance ended, and no other began since.
+    /// It can give nothing for this long.
+    longest: Duration,
+    /// Once it gave nothing for longer, and nobody was heard since.
     is_gone: bool,
     stopped: bool,
 }
@@ -90,6 +92,11 @@ impl Exit {
             self.board.waited.note(recorded, self.backend.now());
         }
     }
+}
+
+/// How long the thread sleeps if nothing wakes it.
+fn pause(sending: bool) -> Duration {
+    if sending { GONE / 2 } else { REST }
 }
 
 impl Sending {
@@ -119,6 +126,7 @@ impl Sending {
             limit: None,
             wanted,
             newest: Time::ZERO,
+            longest: GONE,
             is_gone: false,
             stopped: false,
         };
@@ -133,7 +141,7 @@ impl Sending {
         let _priority = self.mouth.exit.backend.raise_priority();
         while !self.mouth.stopped {
             let sending = self.mouth.capture.meter().sending;
-            self.reader.wait(if sending { GONE / 2 } else { REST });
+            self.reader.wait(pause(sending));
             self.round();
         }
     }
@@ -215,8 +223,8 @@ impl Mouth {
         }
     }
 
-    /// The key or the button went up. Who speaks now is heard to the end, but nobody knows that if the
-    /// microphone gives nothing. The user was already told then that he is not heard, so that stays true.
+    /// The key or the button went up. Who speaks now is heard to the end. But if the microphone gave nothing
+    /// for a while and the user is shown as silent, that stays true.
     fn release(&mut self, at: Time) {
         let exit = &mut self.exit;
         let send = &mut |packet: Outgoing<'_>| exit.hand_over(packet);
@@ -326,6 +334,11 @@ impl Mouth {
         let now = self.exit.backend.now();
         let end = block.time + Duration::from_micros(block.samples.len() as u64 * 1000 / 48);
         self.exit.board.microphone.note(end, now);
+        // While nothing is sent this thread sleeps until there is sound, so nobody looked before. And who is
+        // shown as sending all the time goes on, as far as the engine can bridge what is missing.
+        if !self.capture.meter().sending {
+            self.look_for_a_break(now);
+        }
         self.newest = now;
         let input = Input {
             samples: block.samples,
@@ -343,18 +356,25 @@ impl Mouth {
         }
     }
 
+    /// If the microphone gave nothing for too long, the user is silent, and stays that if his key is up.
+    fn look_for_a_break(&mut self, now: Time) {
+        if now.saturating_sub(self.newest) <= self.longest {
+            return;
+        }
+        if self.capture.meter().sending {
+            let exit = &mut self.exit;
+            self.capture.mute(&mut |packet| exit.hand_over(packet));
+            self.decide(now);
+            self.exit.board.broken_off.fetch_add(1, Relaxed);
+        }
+        self.capture.end_last_word();
+        self.is_gone = true;
+    }
+
     /// `period` is how often the microphone gives sound.
     fn finish(&mut self, period: Duration) {
-        if self.capture.meter().sending {
-            let now = self.exit.backend.now();
-            if now.saturating_sub(self.newest) > GONE.max(3 * period) {
-                let exit = &mut self.exit;
-                self.capture.mute(&mut |packet| exit.hand_over(packet));
-                self.decide(now);
-                self.is_gone = true;
-                self.exit.board.broken_off.fetch_add(1, Relaxed);
-            }
-        }
+        self.longest = GONE.max(3 * period);
+        self.look_for_a_break(self.exit.backend.now());
         self.exit.board.put_meter(self.capture.meter());
         self.exit.board.put_sent(self.capture.counters());
     }
@@ -383,6 +403,8 @@ mod tests {
         orders: Orders<Order>,
         standing: Arc<Standing>,
         network: Consumer<OutgoingPacket>,
+        /// When the thread wakes up by itself, see [`ByHand::step`].
+        due: Time,
         /// Sequence, end of the utterance, and size of what was sent.
         sent: Vec<(u64, bool, usize)>,
     }
@@ -438,6 +460,7 @@ mod tests {
                 orders,
                 standing,
                 network,
+                due: Time::ZERO,
                 sent: Vec::new(),
             }
         }
@@ -462,6 +485,17 @@ mod tests {
             this
         }
 
+        /// She holds the key too. Also says when the end of a packet was recorded, up to 20 ms too late.
+        fn holding() -> (Self, impl Fn(u64) -> Time) {
+            let mut this = Self::speaking();
+            this.give(Order::Press(this.fake.now()));
+            this.run(ms(200));
+            // Its last sample was recorded a moment ago, and the numbers go on with the time.
+            let (newest, ..) = *this.take().last().expect("the key opens the microphone");
+            let now = this.fake.now();
+            (this, move |number| now + ms(10) * (number - newest) as u32)
+        }
+
         fn round(&mut self) {
             self.sending.round();
             while let Ok(packet) = self.network.pop() {
@@ -477,6 +511,21 @@ mod tests {
                 self.fake.advance(self.fake.now() + STEP);
                 self.round();
             }
+        }
+
+        /// One step of time. The thread only `runs` when the real one would wake up.
+        fn step(&mut self, runs: bool) {
+            self.driver.step(self.fake.now());
+            self.fake.advance(self.fake.now() + STEP);
+            if runs && (self.sending.is_awake() || self.fake.now() >= self.due) {
+                self.round();
+                self.due = self.fake.now() + pause(self.is_sending());
+            }
+        }
+
+        /// What the user sees.
+        fn is_sending(&self) -> bool {
+            self.sending.mouth.exit.board.meter().sending
         }
 
         fn give(&self, order: Order) {
@@ -600,84 +649,120 @@ mod tests {
         assert!(!anna.take().is_empty());
     }
 
-    /// What left after the key went up, in a room where somebody speaks all the time.
+    /// What happened around a release, while somebody spoke all the time.
     #[derive(Debug)]
     struct Rest {
-        /// How often there was more after the user was shown as silent.
+        /// The user was shown as silent before the card worked again.
+        silent: bool,
+        /// How often there was more after the user was shown as silent and the key was up.
         again: usize,
         /// When the last of it was recorded, in ms after the release. Up to 20 ms too much.
-        until: Option<i64>,
+        until: i64,
     }
 
     /// The sound card hangs for this long, or the `whole` computer and with it the thread that sends. The
     /// key goes up this long after that began.
     fn release_during_a_hang(whole: bool, hang: u64, before: u64) -> Rest {
-        let mut anna = ByHand::speaking();
-        anna.give(Order::Press(anna.fake.now()));
-        anna.run(ms(200));
-        // Its last sample was recorded a moment ago, and the numbers go on with the time.
-        let (newest, ..) = *anna.take().last().expect("the key opens the microphone");
-        let zero = anna.fake.now();
-
-        let (device, board) = (anna.device.clone(), anna.sending.mouth.exit.board.clone());
-        anna.fake.delay(&device, ms(hang));
-        let step = |anna: &mut ByHand, time: u64| {
-            anna.driver.step(anna.fake.now());
-            anna.fake.advance(anna.fake.now() + STEP);
-            if !whole || time > hang {
-                anna.round();
-            }
-        };
-        for time in 0..before {
-            step(&mut anna, time);
-        }
-        anna.take();
-        let released = anna.fake.now();
-        anna.give(Order::Release(released));
+        let (mut anna, recorded) = ByHand::holding();
+        anna.fake.delay(&anna.device, ms(hang));
         let mut rest = Rest {
+            silent: false,
             again: 0,
-            until: None,
+            until: i64::MIN,
         };
-        let mut ended = true;
-        let mut is_silent = !board.meter().sending;
-        for time in before..hang.max(before) + 350 {
-            step(&mut anna, time);
-            for (sequence, last, _) in anna.take() {
-                rest.again += usize::from(is_silent);
-                is_silent = false;
-                ended = last;
-                let recorded = zero + ms(10) * (sequence - newest) as u32;
-                rest.until = Some(recorded.as_millis() as i64 - released.as_millis() as i64);
+        let (mut released, mut ended, mut works) = (None, true, hang == 0);
+        for time in 0..hang.max(before) + 350 {
+            if time == before {
+                released = Some(anna.fake.now());
+                anna.give(Order::Release(anna.fake.now()));
             }
-            is_silent = !board.meter().sending;
+            let was_silent = !anna.is_sending();
+            rest.silent |= was_silent && !works;
+            let newest = anna.sending.mouth.newest;
+            anna.step(!whole || time > hang);
+            works |= anna.sending.mouth.newest.saturating_sub(newest) > ms(20);
+            for (number, last, _) in anna.take() {
+                ended = last;
+                if let Some(released) = released {
+                    rest.again += usize::from(was_silent);
+                    rest.until = recorded(number).as_millis() as i64 - released.as_millis() as i64;
+                }
+            }
         }
-        assert!(ended && is_silent, "{hang} ms, {before} ms: {rest:?}");
-        let tail = KeyConfig::default().tail.as_millis() as i64;
-        let until = rest.until.unwrap_or(i64::MIN);
-        assert!(until <= tail + 20, "{hang} ms, {before} ms: {rest:?}");
-        // The card works again, and so little was lost that it is still the same word.
-        if hang <= 80 && before >= hang + 20 {
-            assert!(until >= tail, "{hang} ms, {before} ms: {rest:?}");
-        }
+        assert!(ended && !anna.is_sending(), "{hang}, {before}: {rest:?}");
         rest
     }
 
-    /// Whoever let go and is shown as silent stays silent, also when the last piece of sound comes later.
+    /// Whoever let go and is shown as silent stays silent, also when the sound of that moment comes later.
+    /// The same after more than 100 ms of lost sound. Otherwise the last word goes on.
     #[test]
     fn a_card_that_hangs_at_the_release_does_not_open_the_microphone_again() {
-        let mut again = Vec::new();
+        let tail = KeyConfig::default().tail.as_millis() as i64;
         for whole in [false, true] {
             for hang in [0, 40, 65, 80, 100, 120, 136, 200, 600] {
                 for before in (0..=hang.min(200) + 20).step_by(10) {
                     let rest = release_during_a_hang(whole, hang, before);
+                    let case =
+                        format!("whole {whole}, {hang} ms, key up after {before} ms: {rest:?}");
                     // If the card worked again before the release, the sound of that moment may leave.
-                    if rest.again > 0 && rest.until > Some(20) {
-                        again.push((whole, hang, before, rest));
+                    assert!(rest.again == 0 || rest.until <= 20, "{case}");
+                    // The thread looks every 30 ms whether 60 ms are over.
+                    assert!(rest.silent || whole || hang < 100, "{case}");
+                    // The card keeps the last 22 ms.
+                    let broke = rest.silent || hang >= 120;
+                    if before <= hang && broke {
+                        assert!(rest.until <= 40, "{case}");
+                    } else if before <= hang {
+                        // The 200 ms count from the last sound that was here at the release.
+                        assert!(rest.until >= tail - before as i64 - 20, "{case}");
+                    } else if before >= hang + 20 && hang <= 80 {
+                        assert!(rest.until >= tail - 10, "{case}");
+                    }
+                    assert!(rest.until <= tail + 20, "{case}");
+                }
+            }
+        }
+    }
+
+    /// Somebody speaks with the key up, and presses it for a moment while the card hangs. He is shown as
+    /// silent all the time.
+    #[test]
+    fn a_short_press_while_the_card_hangs_has_no_last_word() {
+        for whole in [false, true] {
+            for (hang, press) in [65, 80, 100, 136]
+                .into_iter()
+                .flat_map(|hang| (0..hang - 10).step_by(20).map(move |press| (hang, press)))
+            {
+                for release in [press + 10, press + 40] {
+                    let (mut anna, recorded) = ByHand::holding();
+                    anna.give(Order::Release(anna.fake.now()));
+                    anna.run(ms(400));
+                    anna.take();
+                    assert!(anna.sending.mouth.capture.meter().speech && !anna.is_sending());
+                    anna.fake.delay(&anna.device, ms(hang));
+                    let mut released = Time::MAX;
+                    for time in 0..hang.max(release) + 350 {
+                        let now = anna.fake.now();
+                        if time == press {
+                            anna.give(Order::Press(now));
+                        }
+                        if time == release {
+                            anna.give(Order::Release(now));
+                            released = now;
+                        }
+                        anna.step(!whole || time > hang);
+                        for (number, ..) in anna.take() {
+                            // If the card worked again before that, it is a press as any other.
+                            let is_late = recorded(number) > released.saturating_add(ms(20));
+                            assert!(
+                                !is_late || release > hang,
+                                "whole {whole}, {hang} ms, from {press} to {release}"
+                            );
+                        }
                     }
                 }
             }
         }
-        assert!(again.is_empty(), "{} times: {again:?}", again.len());
     }
 
     /// Whatever the sound card does, only a key opens the microphone.

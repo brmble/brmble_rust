@@ -474,6 +474,12 @@ impl Capture {
         self.take_back(from, send);
     }
 
+    /// Who is heard to the end after a [`Capture::release`] is not heard any more. A key that is down stays as
+    /// it is. For a user who was shown as silent, because the microphone gives nothing.
+    pub fn end_last_word(&mut self) {
+        self.permission.end_last_word();
+    }
+
     /// Changes when to send, for sound recorded from `at` on. An utterance that is going on
     /// continues if the new rule agrees.
     ///
