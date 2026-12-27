@@ -655,7 +655,7 @@ pub fn hear_each_other(server: &Server) -> u32 {
 /// enough. If this computer was too busy to follow the clock, they say it again.
 pub fn say_and_compare(anna: &Person, ben: &Person) {
     let again = || {
-        // What was late is over after this.
+        // The usual delay is back about a second after a hold-up, and a bit later after many of them.
         thread::sleep(ms(1000));
         anna.heard();
         ben.heard();

@@ -348,7 +348,7 @@ fn speech_that_begins_while_nobody_asks_goes_on_where_it_is_by_then() {
         (300, 30, (20, 0)),
         (300, 90, (20, 0)),
         (300, 200, (20, 0)),
-        (600, 400, (438, 340)),
+        (600, 400, (433, 340)),
     ] {
         for numbered in [true, false] {
             let mut worst = (0, 0);
@@ -522,6 +522,42 @@ fn nothing_that_comes_while_nobody_asks_moves_the_numbers() {
         );
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The longest hold-ups: more comes in than there is room for, and the numbers start again. Still each packet is
+/// played or counted.
+#[test]
+fn nothing_is_lost_without_a_count_after_a_long_hold_up() {
+    for units in [1, 2] {
+        let all = packets(&speech(8.0), units);
+        let regular = 400 / units;
+        for held in [300, 640, 660, 700, 1000, 2000] {
+            let mut rig = Rig::small();
+            for (sequence, opus) in &all[..regular] {
+                rig.insert(1, *sequence, false, opus);
+                rig.rounds(units);
+            }
+            let came = regular + held / 10 / units;
+            let begin = Duration::from_millis(rig.round * 10);
+            for (n, (sequence, opus)) in all[regular..came].iter().enumerate() {
+                rig.playout.insert(&Received {
+                    talker: 1,
+                    sequence: *sequence,
+                    last: false,
+                    opus,
+                    arrival: begin + Duration::from_millis((n * units * 10) as u64),
+                });
+            }
+            rig.held_up(held as u64 / 10, &[]);
+            rig.rounds(100);
+            let counters = rig.counters();
+            assert_eq!(
+                rig.played().len() as u64 + counters.discarded + counters.strays,
+                came as u64,
+                "{held} ms, packets of {units}: {counters:?}"
+            );
+        }
+    }
 }
 
 /// The network held up speech that was given up, and all of it is over when it comes. It is counted.
@@ -1397,6 +1433,7 @@ enum Step {
     Deafen(bool),
     NewRounds,
     Resume,
+    ShiftRounds(i64),
     /// Time passes without a round.
     Skip(usize),
     /// The network delivers nothing for a while.
@@ -1431,6 +1468,7 @@ fn step() -> impl Strategy<Value = Step> {
         1 => any::<bool>().prop_map(Step::Deafen),
         1 => Just(Step::NewRounds),
         1 => Just(Step::Resume),
+        1 => prop_oneof![9 => -9600..9600i64, 1 => any::<i64>()].prop_map(Step::ShiftRounds),
         1 => prop_oneof![0..20_000usize, any::<u32>().prop_map(|n| n as usize)].prop_map(Step::Skip),
         1 => (0..100usize).prop_map(Step::Wait),
     ]
@@ -1447,6 +1485,8 @@ fn run(steps: &[Step], real: &[Vec<u8>]) -> (Vec<f32>, Counters) {
     let mut now = Duration::ZERO;
     let mut next = [0u64; 5];
     let mut sound = Vec::new();
+    // Packets that were played, and packets without sound.
+    let (mut played, mut empty) = (0, 0);
     let mut out = vec![0.0; 4096];
     for (n, step) in steps.iter().enumerate() {
         let mut render = |playout: &mut Playout, now: &mut Duration, count: usize| {
@@ -1456,7 +1496,10 @@ fn run(steps: &[Step], real: &[Vec<u8>]) -> (Vec<f32>, Counters) {
                 frames: n % 5,
             };
             let mut made = 0;
-            playout.render_with(&mut out[..count], *now, budget, &mut |_| made += 1);
+            playout.render_with(&mut out[..count], *now, budget, &mut |event| {
+                made += 1;
+                played += u64::from(is_packet(&event));
+            });
             assert!(made < 2000, "{made} events in one round");
             assert!(out[..count].iter().all(|sample| sample.abs() <= 1.0));
             sound.extend_from_slice(&out[..count]);
@@ -1468,13 +1511,14 @@ fn run(steps: &[Step], real: &[Vec<u8>]) -> (Vec<f32>, Counters) {
                 last,
                 opus,
             } => {
-                playout.insert(&Received {
+                let arrived = playout.insert(&Received {
                     talker: *talker,
                     sequence: *sequence,
                     last: *last,
                     opus,
                     arrival: now,
                 });
+                empty += u64::from(opus.is_empty() && arrived == Arrived::Stored);
             }
             Step::Speech {
                 talker,
@@ -1510,6 +1554,7 @@ fn run(steps: &[Step], real: &[Vec<u8>]) -> (Vec<f32>, Counters) {
             Step::Deafen(deafened) => playout.set_deafened(*deafened),
             Step::NewRounds => playout.new_rounds(),
             Step::Resume => playout.resume(&mut |_| ()),
+            Step::ShiftRounds(count) => playout.shift_rounds(*count),
             Step::Skip(count) => {
                 playout.skip(now, *count, &mut |_| ());
                 now += Duration::from_micros(*count as u64 * 125 / 6);
@@ -1521,7 +1566,35 @@ fn run(steps: &[Step], real: &[Vec<u8>]) -> (Vec<f32>, Counters) {
         assert!(playout.talkers() <= 3);
     }
     let counters = *playout.counters();
+
+    // When nobody is left, each packet with sound was played or is counted.
+    playout.clear();
+    for _ in 0..20 {
+        let budget = Budget::UNLIMITED;
+        now += Duration::from_millis(10);
+        playout.render_with(&mut out[..FRAME], now, budget, &mut |event| {
+            played += u64::from(is_packet(&event));
+        });
+    }
+    assert_eq!(playout.talkers(), 0);
+    let end = playout.counters();
+    assert_eq!(
+        played + end.discarded,
+        end.packets + end.late - empty,
+        "{end:?}"
+    );
     (sound, counters)
+}
+
+/// A packet was played. Each is played at most once.
+fn is_packet(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Frame {
+            source: Source::Packet,
+            ..
+        }
+    )
 }
 
 /// Packets of every length, with and without copies of the one before.
