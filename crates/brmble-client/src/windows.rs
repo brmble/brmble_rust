@@ -1,6 +1,5 @@
-//! What only Windows has. Only this file and its folder have platform code.
-
-pub mod keys;
+//! What only Windows has. This file and the folder next to it are the only ones of the crate with
+//! platform code.
 
 use std::ffi::c_void;
 use std::io;
@@ -33,6 +32,9 @@ use windows_sys::core::{BOOL, s, w};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::storage::Protector;
+
+pub mod input;
+pub mod keys;
 
 /// Lets the current thread go before normal ones. If Windows refuses, it stays normal.
 pub fn raise_thread_priority() {

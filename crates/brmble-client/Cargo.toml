@@ -27,7 +27,7 @@ tokio = { version = "1.52", features = ["io-util", "macros", "net", "rt-multi-th
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 zeroize = "1.9"
 
-# Only for src/windows.rs and its folder.
+# Only for src/windows.rs and src/windows/.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
