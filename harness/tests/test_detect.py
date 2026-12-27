@@ -197,7 +197,7 @@ def test_a_new_segment_is_not_also_a_small_cut(clean):
     x, y, clips = clean
     k = loud_place(y, clips)
     a = detect.prepare(x, np.r_[y[:k], np.zeros(20 * 48 + 17), y[k:]][: len(y)], LIM["jump_cost"])
-    assert len(a.jumps) == 1 and detect.small_cuts(a) == []
+    assert len(a.jumps) == 1 and a.small[1] == []
 
 
 @pytest.mark.parametrize("n", [0, 1, 199, 200, 5000])

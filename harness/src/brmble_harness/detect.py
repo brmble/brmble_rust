@@ -25,6 +25,9 @@ RESIDUAL_FLOOR, STOPBAND_FLOOR = -80.0, -105.0
 SILENCE = -90.0  # dBFS. Rounding to 16 bits alone gives about -101
 
 
+NEAR_JUMP = 0.06  # s, as far as delay.align() has two candidates
+
+
 @dataclass
 class Aligned:
     """Two signals with everything the detectors share."""
@@ -50,8 +53,18 @@ class Aligned:
 
     @functools.cached_property
     def small(self):
-        """How the delay moves by less than what makes a new segment, and the steps in it."""
-        return delay.small_changes(self.near, self.deg)
+        """How the delay moves by less than what makes a new segment, and the steps in it: (per block, [(s, samples)]).
+
+        Around a new segment there are two candidates for the input, and the step has many ms and its own event. So
+        nothing small is looked for there, and what is wrong there stays wrong.
+        """
+        lag, steps = delay.small_changes(self.near, self.deg)
+        steps = [(k * delay.SLOWLY / SR, samples) for k, samples in steps]
+        for at, _ in self.jumps:
+            a, b = (int(np.clip((at + by) * SR / delay.SLOWLY, 0, len(lag) - 1)) for by in (-NEAR_JUMP, NEAR_JUMP))
+            lag[a : b + 1] = np.round(np.linspace(lag[a], lag[b], b + 1 - a))
+            steps = [(t, samples) for t, samples in steps if abs(t - at) > NEAR_JUMP]
+        return lag, steps
 
     @functools.cached_property
     def followed(self):
@@ -297,18 +310,6 @@ def other_mode(a, bitrate, frame_ms, mode=None):
     return [(s * frame_ms / 1000 + lag - 0.02, e * frame_ms / 1000 + lag + 0.04) for s, e in runs(differs)]
 
 
-def small_cuts(a):
-    """[(second, samples)] where the output misses or repeats a few samples: the delay steps, and does not slide.
-
-    Around a new segment the step is one of many ms, which has its own event, and its moment is known to 20 ms.
-    """
-    steps = [(k * delay.SLOWLY / SR, samples) for k, samples in a.small[1]]
-    return [(t, n) for t, n in steps if all(abs(t - at) > NEAR_JUMP for at, _ in a.jumps)]
-
-
-NEAR_JUMP = 0.06  # s, as far as delay.align() has two candidates
-
-
 def mismatches(a, limits):
     """Stretches where the output holds a different waveform: swapped, concealed, spliced or replaced.
 
@@ -331,7 +332,7 @@ def mismatches(a, limits):
         if swapped > max(0.6, min(event["match"].values()) + 0.3):
             event["looks_like"] = "swapped packets"
         out.append(event)
-    for t, samples in small_cuts(a):
+    for t, samples in a.small[1]:
         if _ignored(a, t) or any(s <= t <= e for s, e in a.other_mode):
             continue
         what = f"{abs(samples)} samples {'repeated' if samples < 0 else 'cut out'}"

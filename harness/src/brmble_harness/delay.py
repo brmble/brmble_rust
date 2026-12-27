@@ -266,9 +266,12 @@ def align(ref, segs, length):
 # Changes of the delay that segments() takes for one delay. Found in blocks, as the likeliest path.
 SMALL = 64  # samples to each side
 SLOWLY = 200  # samples. One sample per block is 0.5%: a client that plays 0.4% faster or slower slides, a cut does not
-# What a step, and one sample of sliding, has to explain. Set on 40 calibration pieces and 103 recordings: with 30
-# clean speech had two false steps. With 40 it had none, and every cut of 11 samples or more was still found.
+# What a step, and one sample of sliding, has to explain. These numbers were chosen on 40 calibration pieces and 103
+# recordings. With a price of 30 clean speech had two false steps. With 40 it had none, and one was left in a recording.
 STEP, SLIDE = 40.0, 0.3
+PAUSED = 5  # blocks. A slide that rests longer is two slides
+LEAST = 5  # samples. Below that the path moves by itself
+SURE = 10.0  # how much better than a slide a cut must explain it. With 3 there were two false cuts, with 10 none
 SMALL_BAND = (300, 5000)  # Hz, where Opus keeps the waveform and a few samples make a difference
 AT_BEST = 0.01  # noise of the codec against the speech, at least
 FITS = 0.5  # and at most. A stretch that fits worse is another waveform, and says nothing about the delay
@@ -280,7 +283,6 @@ def small_changes(expected, deg):
     A client that plays a bit faster or slower moves its delay by a few tenths of a millisecond, and nobody hears it.
     A cut or a repeat of as many samples is a fault. So every block may slide by one sample, and a step has a price.
     Where nothing is said, the two cannot be told apart, and a slide is the cheaper one if there is time for it.
-    A step of 8 samples or fewer is often taken for a slide.
     """
     count = len(deg) // SLOWLY
     if count < 10:
@@ -315,8 +317,31 @@ def small_changes(expected, deg):
     at[-1] = np.argmin(total)
     for t in range(count - 1, 0, -1):
         at[t - 1] = way[t, at[t]]
+    _cut_or_slide(cost, at)
     moved = np.diff(at)
     return at - SMALL, [(int(t) + 1, int(moved[t])) for t in np.flatnonzero(np.abs(moved) > 1)]
+
+
+def _cut_or_slide(cost, at):
+    """Puts a step in the path `at` in the place of a slide, where the delay cannot have slid.
+
+    The price of a step keeps a moment of bad sound from looking like two cuts. But a slide moved the delay for good,
+    so there the only question is how, and the two explain the same blocks. A small cut would hide in a slide.
+    """
+    moving = np.flatnonzero(np.diff(at)) + 1
+    for run in np.split(moving, np.flatnonzero(np.diff(moving) > PAUSED) + 1):
+        if not len(run):
+            continue
+        a, b = max(0, run[0] - PAUSED), min(len(at), run[-1] + PAUSED)
+        was, becomes = at[a], at[b - 1]
+        if abs(becomes - was) < LEAST or np.any(np.abs(np.diff(at[a:b])) > 1):
+            continue
+        slide = cost[np.arange(a, b), at[a:b]].sum() + SLIDE * abs(becomes - was)
+        before, after = np.cumsum(np.append(0, cost[a:b, was])), np.cumsum(np.append(0, cost[a:b, becomes]))
+        step = before + after[-1] - after
+        k = int(np.argmin(step))
+        if step[k] + SURE < slide:
+            at[a : a + k], at[a + k : b] = was, becomes
 
 
 def moved(expected, lag):
