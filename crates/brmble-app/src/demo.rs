@@ -108,6 +108,7 @@ fn night_shift() -> Model {
             mute: false,
             deaf: false,
             suppress: false,
+            hash: None,
         };
         model.users.insert(session, user);
     };

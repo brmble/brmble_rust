@@ -32,19 +32,45 @@ pub(super) enum Kind {
 }
 
 /// When something was recorded: at the latest, and as the device has it. See [`Recorded`].
+///
+/// It counts samples from the start of a block, and is rounded only at the end. So a sample has the same
+/// time however its block is cut into frames, and what closes and what opens agree to the nanosecond.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Moment {
-    pub at: Nanos,
-    pub place: Nanos,
+    at: Nanos,
+    place: Nanos,
+    later: usize,
 }
 
 impl Moment {
+    pub(super) fn new(at: Nanos, place: Nanos) -> Self {
+        Self {
+            at,
+            place,
+            later: 0,
+        }
+    }
+
     /// So many samples later.
     pub(super) fn after(self, count: usize) -> Self {
         Self {
-            at: self.at.saturating_add(nanos(count)),
-            place: self.place.saturating_add(nanos(count)),
+            later: self.later.saturating_add(count),
+            ..self
         }
+    }
+
+    /// So many samples earlier.
+    pub(super) fn before(self, count: usize) -> Self {
+        let less = |time: Nanos| time.saturating_sub(nanos(count));
+        Self::new(less(self.at()), less(self.place()))
+    }
+
+    fn at(self) -> Nanos {
+        self.at.saturating_add(nanos(self.later))
+    }
+
+    fn place(self) -> Nanos {
+        self.place.saturating_add(nanos(self.later))
     }
 }
 
@@ -194,8 +220,8 @@ impl Line {
         for (n, sample) in free.iter_mut().enumerate() {
             *sample = new(n);
             let when = start.after(n);
-            sample.place = when.place.max(self.ends);
-            sample.at = when.at.min(sample.place);
+            sample.place = when.place().max(self.ends);
+            sample.at = when.at().min(sample.place);
             self.ends = sample.place.saturating_add(1);
         }
         self.end += count;
@@ -319,7 +345,7 @@ mod tests {
 
     /// A clock that is right.
     fn right(at: Nanos) -> Moment {
-        Moment { at, place: at }
+        Moment::new(at, at)
     }
 
     /// Puts blocks through and returns everything, with the number of samples that waited after
@@ -503,6 +529,26 @@ mod tests {
         let (_, waited) = feed(&mut line, &[&sound[..]; 70]);
         assert_eq!(waited.iter().min(), Some(&4));
         assert_eq!(waited.iter().max(), Some(&436));
+    }
+
+    /// A block has any length, and is cut at the end of each frame.
+    #[test]
+    fn the_time_of_a_sample_does_not_depend_on_the_frames() {
+        for waiting in 0..FRAME_SAMPLES {
+            let mut line = Line::new(0);
+            line.take(&vec![0.1; waiting], right(0), false);
+            let (block, start) = ([0.2; 1000], right(1_000_000_007));
+            let mut done = 0;
+            while done < block.len() {
+                let (count, _) = line.take(&block[done..], start.after(done), false);
+                let there = &line.samples[line.end - count..line.end];
+                for (n, recorded) in there.iter().enumerate() {
+                    let time = 1_000_000_007 + nanos(done + n);
+                    assert_eq!((recorded.at, recorded.place), (time, time));
+                }
+                done += count;
+            }
+        }
     }
 
     #[test]
