@@ -1,7 +1,7 @@
-//! Volume, mute and the sum of all talkers.
+//! Volume and mute.
 //!
-//! The sum is made in `f32` and may go beyond full scale without harm. Only [`finish`] brings it
-//! back, so that is where the limiter of milestone 5 goes.
+//! The sum of all talkers is made in `f32` and may go beyond full scale without harm. Only
+//! [`crate::limiter`] brings it back.
 
 /// Talkers whose level differs from the default, at most.
 const PLACES: usize = 1024;
@@ -138,7 +138,7 @@ impl Smooth {
         self.heard = heard;
     }
 
-    fn next(&mut self) -> f32 {
+    pub(crate) fn next(&mut self) -> f32 {
         self.now += (self.goal - self.now) * (1.0 / 150.0);
         if (self.goal - self.now).abs() < 1e-5 {
             self.now = self.goal;
@@ -146,34 +146,19 @@ impl Smooth {
         self.now
     }
 
-    /// Adds `voice` times this factor to `sum`.
-    pub(crate) fn add(&mut self, voice: &[f32], sum: &mut [f32]) {
+    /// Multiplies `voice` by this factor.
+    pub(crate) fn scale(&mut self, voice: &mut [f32]) {
         if self.now == self.goal {
             let factor = self.now;
-            for (sum, voice) in sum.iter_mut().zip(voice) {
-                *sum += voice * factor;
+            for sample in voice {
+                *sample *= factor;
             }
         } else {
-            for (sum, voice) in sum.iter_mut().zip(voice) {
-                *sum += voice * self.next();
+            for sample in voice {
+                *sample *= self.next();
             }
         }
     }
-}
-
-/// The last step before the device: the volume of everything, and nothing beyond full scale.
-/// Returns how many samples were cut off.
-///
-/// Milestone 5 puts its limiter here, between the two. Until then loud mixes are cut off hard, as
-/// in official Mumble.
-pub(crate) fn finish(mix: &mut [f32], volume: &mut Smooth) -> u64 {
-    let mut clipped = 0;
-    for sample in mix {
-        let loud = *sample * volume.next();
-        *sample = loud.clamp(-1.0, 1.0);
-        clipped += u64::from(*sample != loud);
-    }
-    clipped
 }
 
 #[cfg(test)]
@@ -223,18 +208,10 @@ mod tests {
         let mut factor = Smooth::new(1.0);
         factor.hear(true);
         factor.aim(0.0);
-        let mut sum = [0.0; 4800];
-        factor.add(&[1.0; 4800], &mut sum);
-        assert!(sum.windows(2).all(|w| (w[0] - w[1]).abs() < 0.01));
-        assert!(sum[960] < 0.01);
-        assert_eq!(sum[4799], 0.0);
-    }
-
-    #[test]
-    fn only_samples_beyond_full_scale_are_cut_off() {
-        let mut mix = [0.5, 1.0, -1.0, 1.5, -3.0];
-        assert_eq!(finish(&mut mix, &mut Smooth::new(1.0)), 2);
-        assert_eq!(mix, [0.5, 1.0, -1.0, 1.0, -1.0]);
-        assert_eq!(finish(&mut mix, &mut Smooth::new(2.0)), 4);
+        let mut voice = [1.0; 4800];
+        factor.scale(&mut voice);
+        assert!(voice.windows(2).all(|w| (w[0] - w[1]).abs() < 0.01));
+        assert!(voice[960] < 0.01);
+        assert_eq!(voice[4799], 0.0);
     }
 }

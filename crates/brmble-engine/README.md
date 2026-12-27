@@ -378,7 +378,24 @@ The gate is a p99.9 below 5 ms, half of a period of 10 ms. Without a limit it fa
 
 ### Output
 
-`mixer.rs` adds the talkers with their volume in `f32`, which has unlimited headroom. `finish` is the last step and the only place that limits the sum, now by cutting it off as Mumble does. **The limiter of milestone 5 goes there.**
+The playout adds the talkers with their volume in `f32`, which has unlimited headroom. `limiter.rs` is the last step and the only place that limits the sum. Official Mumble cuts it off there.
+
+**The limiter adds no delay and leaves one talker alone.** A usual limiter looks ahead for the peak. This one knows how loud each talker was of late, and they cannot get louder together than the sum of their peaks. As long as that is within full scale, every sample stays the same to the bit. Otherwise it leaves room for the peaks that a mix with this power is likely to have, and presses the rare higher ones together. The gain comes back by at most 20 dB per second. The blocks in which the device asks for sound make no difference.
+
+[measured: `cargo run --release -p brmble-testkit --example limiter`, 20 mixes of 10 s for each number, calibration speakers, every talker at -3 dBFS peak, 72 kb/s, no loss]
+
+| Talkers | Loudest sum | Mixes with clipping, by the detector of the harness: limiter, cut off | Lowest gain, needed for the loudest sum | Error against the sum without a limit, worst mix: limiter, cut off |
+|---|---|---|---|---|
+| 2 | 0.89 | 0, 0 | 0 dB, 0 dB | none, none |
+| 4 | 1.20 | 0, 3 | -2.3 dB, -1.6 dB | -39.5 dB, -45.6 dB |
+| 8 | 1.72 | 0, 18 (113 events) | -4.9 dB, -4.7 dB | -34.5 dB, -35.0 dB |
+
+- **By the size of the error it is not better than cutting off.** In none of these mixes the error is smaller, although each 20 ms first gets the gain that fits best. Voices have their peaks together so seldom that cutting off changes only 0 to 209 samples in 10 s, and a gain that moves changes thousands a little. What the limiter takes away is the flat tops, which is what the gate counts. Whether anybody hears either is not measured.
+- **The largest step of the gain** from one sample to the next is 1.2 dB, both here and when cutting off. In half of the mixes with four and eight talkers it is larger here.
+- The settings were chosen in a model on this same speech and on eight held vowels, so other speech can come out a little worse. That nothing is cut off does not depend on them.
+- **With talkers at -12 dBFS peak it does nothing**, also with eight.
+- **A volume above 100% can make one talker louder than full scale.** There is nothing to know before the first such peak, so that one gets a flat top. The gain then stays down for the next ones.
+- An echo canceller needs the sound after this step as its reference.
 
 ## Cost
 
@@ -421,6 +438,7 @@ Its cost cannot be spread or avoided through the documented interface of libopus
 |---|---|
 | `tests/codec.rs` | Round trip at every packet duration and 14 bitrates from 8 to 510 kb/s, delay, changes of settings, reset, equal output on any thread, wrong use |
 | `tests/mumble.rs` | Packets equal to those of libopus, called as Mumble 1.5.939 calls it, at every packet duration and every step of Mumble's slider (8 to 192 kb/s). It uses the libopus of this workspace, so a Mumble release with another version can still differ. |
+| `src/limiter.rs` | One talker to the bit, nothing cut off whatever is said, the same result for blocks of 1 to 480 samples, a steady gain for eight steady voices |
 | `tests/loss.rs` | FEC against concealment, edges, choice per frame, fading out |
 | `tests/packets.rs` | Broken, unusual and stereo packets |
 | `tests/playout.rs` | Order, copies, wrapped and absurd numbers, ends of speech, places for talkers, volume, the budget, the output queue; and random series of packets and calls, which must never panic, grow or give invalid samples |
