@@ -252,9 +252,10 @@ pub fn way(from: &Report, to: &Report) -> String {
     let total = packet + ahead + ours;
     let cannot_be = |times: &Times| times.impossible > 0;
     if parts.into_iter().any(cannot_be) {
-        return "From the microphone to the loudspeaker: NOT MEASURED, because the times above cannot \
-                be true"
-            .into();
+        return format!(
+            "From the microphone to the loudspeaker: NOT MEASURED. It would be {total:.1} ms, but some \
+             of the times above cannot be true"
+        );
     }
     if cannot_be(&sending.microphone) {
         return format!(
@@ -479,11 +480,14 @@ mod tests {
         let shown = way(&report, &report);
         assert!(shown.contains("NOT MEASURED, but more than 35.0 ms"));
         assert!(shown.contains("at least 9.90 ms"), "{shown}");
-        assert!(super::report(&report, &snapshot).contains("NOT KNOWN: 1 of 9"));
+        assert!(super::report(&report, &snapshot).contains("NOT RIGHT, 1 of 9"));
 
         report.receiving.loudspeaker.impossible = 1;
         let shown = way(&report, &report);
-        assert!(shown.contains("NOT MEASURED") && !shown.contains(" ms"));
+        assert!(
+            shown.contains("NOT MEASURED. It would be 35.0 ms"),
+            "{shown}"
+        );
     }
 
     #[test]

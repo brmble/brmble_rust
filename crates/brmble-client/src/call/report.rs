@@ -124,8 +124,9 @@ fn end(step: usize) -> i64 {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Times {
     pub count: u64,
-    /// How many of them were below zero. That cannot be, so a device told the wrong time, and the
-    /// others can be wrong by the same.
+    /// How many of them were below zero. That cannot be. A microphone then tells the wrong time, and
+    /// the others can be wrong by the same. For a loudspeaker it is a moment for which our sound came
+    /// too late.
     pub impossible: u64,
     pub mean: f64,
     pub least: f64,
@@ -141,12 +142,11 @@ impl fmt::Display for Times {
             return f.write_str("nothing yet");
         }
         if self.impossible > 0 {
-            return write!(
+            write!(
                 f,
-                "NOT KNOWN: {} of {} were below zero, from {:.2} to {:.2} ms, so the device tells \
-                 the wrong time",
-                self.impossible, self.count, self.least, self.most
-            );
+                "NOT RIGHT, {} of {} are below zero, from {:.2} ms: ",
+                self.impossible, self.count, self.least
+            )?;
         }
         write!(
             f,
@@ -515,13 +515,14 @@ mod tests {
         assert_eq!((read.least, read.most), (-9.9, -9.6));
         assert!((read.mean + 9.733).abs() < 0.001 && read.p50 < -9.4);
         let shown = read.to_string();
-        assert!(shown.starts_with("NOT KNOWN") && shown.contains("-9.90 to -9.60"));
+        assert!(shown.starts_with("NOT RIGHT, 3 of 3") && shown.contains("from -9.90 ms"));
+        assert!(shown.ends_with("most -9.60"), "{shown}");
 
         // One is enough, because then the others can be wrong as well.
         let times = Histogram::default();
         note(&times, -300);
         (0..1000).for_each(|_| note(&times, 200));
-        assert!(times.read().to_string().starts_with("NOT KNOWN"));
+        assert!(times.read().to_string().starts_with("NOT RIGHT, 1 of 1001"));
         // This is only the rounding of the clocks.
         let times = Histogram::default();
         times.note(Time::from_nanos(900), Time::from_nanos(100));

@@ -89,6 +89,8 @@ pub(super) struct Playing {
     arrivals: Arrivals,
     /// Everything up to this moment was rendered.
     rendered: Time,
+    /// Nobody takes the sound at the moment, and time passes for the talkers without that.
+    away: bool,
 }
 
 /// When packets came in. Old ones make place for new ones.
@@ -135,6 +137,7 @@ impl Playing {
             voice,
             orders,
             board,
+            away: false,
             connection: 0,
             arrivals: Arrivals(Box::new([None; REMEMBERED])),
             rendered,
@@ -178,6 +181,7 @@ impl Playing {
         });
         if count > 0 {
             self.rendered = start;
+            self.away = false;
             self.note_delay(now + samples(count));
             self.board.round.note(start, self.backend.now());
             if let Some(heard_at) = heard_at {
@@ -268,9 +272,13 @@ impl Playing {
             .writer
             .info()
             .map(|info| info.time(info.longest as usize));
-        if now.saturating_sub(self.rendered) < AWAY.max(3 * period.unwrap_or_default()) {
+        if !self.away
+            && now.saturating_sub(self.rendered) < AWAY.max(3 * period.unwrap_or_default())
+        {
             return;
         }
+        // From here on in every round. What waits when the device comes back is heard late.
+        self.away = true;
         let before = voiced(self.playout.counters());
         let mut nobody = [0.0; FRAME_SAMPLES];
         // Not more at once than a few packets, also after the computer has slept.
@@ -478,6 +486,24 @@ mod tests {
         assert!((1.0..12.0).contains(&loudspeaker.p50), "{loudspeaker}");
         assert_eq!(anna.playing.board.played().from_packets, 50 * 480);
         assert_eq!(anna.playing.board.unheard.load(Relaxed), 0);
+    }
+
+    /// A loudspeaker that comes back plays what is said then, and not what waited for it.
+    #[test]
+    fn nothing_waits_for_a_loudspeaker_that_was_away() {
+        for away in (2000..2100).step_by(9) {
+            let mut anna = ByHand::new();
+            let device = anna.device.clone();
+            anna.run(ms(500), true);
+            let usual = anna.playing.board.buffered.read().most;
+            anna.fake.unplug(&device);
+            anna.run(ms(away), true);
+            anna.fake.plug_in(&device);
+            anna.run(ms(1000), true);
+            let buffered = anna.playing.board.buffered.read();
+            assert!(buffered.count > 120, "{buffered}");
+            assert!(buffered.most < usual + 15.0, "{away}: {usual}, {buffered}");
+        }
     }
 
     /// What was said while there was no loudspeaker is not heard afterwards.

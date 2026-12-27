@@ -216,6 +216,7 @@ impl Mouth {
         // Whoever waits for this order may look at it as soon as it is done.
         let open = !self.capture.is_muted();
         self.exit.board.open.store(open, Relaxed);
+        self.exit.board.put_meter(self.capture.meter());
     }
 
     fn choose_format(&mut self) {
@@ -541,6 +542,17 @@ mod tests {
             after(&mut |anna| anna.standing.set_open(true)),
             (false, true)
         );
+    }
+
+    /// Whoever waited for the order looks before the round is over.
+    #[test]
+    fn nobody_is_shown_as_sending_after_the_end() {
+        let mut anna = ByHand::online(Transmit::Continuous);
+        let board = anna.sending.mouth.exit.board.clone();
+        assert!(board.meter().sending);
+        anna.give(Order::Silence);
+        anna.sending.mouth.look();
+        assert!(!board.meter().sending);
     }
 
     #[test]
