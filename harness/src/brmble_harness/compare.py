@@ -8,6 +8,9 @@ import json
 import math
 import random
 import re
+import statistics
+
+from scipy.stats import kstest
 
 from . import baseline, opus, rig
 from .config import limits
@@ -72,7 +75,8 @@ def analyse_run(folder, run, kind):
         "together": run.get("together"),  # older recordings do not say it
         "brmble": run["brmble"],
         "own_words": own_words(folder),
-        "device_ms": run["block_ms"]["bus"] if run.get("block_ms") else baseline.device_latency(folder),
+        "device_ms": baseline.device_latency(folder),
+        "block_ms": (run.get("block_ms") or {}).get("bus"),  # older recordings did not measure it
         "load": {"cpu": cpu["mean"], "cpu_1s": cpu["max_1s"], "stall_ms": stall["late_ms_max"]},
         "refused": refused(folder),
     }
@@ -105,12 +109,18 @@ ENOUGH_FOR_A_BLOCK = 40
 
 
 def blocks(rows):
-    """{listener: how long the blocks of the virtual device are with it, in ms}, inferred from the snapshots.
+    """{listener: how long the blocks of the virtual device are with it, in ms}.
+
+    New recordings measure it, and are refused unless it is rig.BLOCK_MS for everybody. For older ones it is inferred
+    from the latency of the device after each recording.
 
     The device makes a block at once and gives it to the microphone before it sounds, so a delay in a recording is one
     block too short. The listener decides how long a block is, because microphone and loudspeaker share the device.
     If it is unknown for one listener, it is for all: with half a correction they cannot be compared.
     """
+    if all(r.get("block_ms") for r in rows):
+        return {name: max(r["block_ms"] for r in rows if rig.clients(r["variant"])[1] == name)
+                for name in {rig.clients(r["variant"])[1] for r in rows}}  # fmt: skip
     seen = {}
     for r in rows:
         listener = rig.clients(r["variant"])[1]
@@ -353,6 +363,26 @@ def _difference(rows, first, variant):
     return out
 
 
+STEP_MS = 10  # both clients of official Mumble work in steps of this length
+ENOUGH_STARTS = 10  # with fewer, even delays that are all the same can look spread
+
+
+def starts(delays):
+    """Do these delays look like starts at any moment? {"sd", "chance"}, or None with too few.
+
+    The delay of a call depends on how the steps of the two clients happen to lie. Then it is spread evenly over one
+    step, and `chance` is how often such starts look at least as uneven as these. A low one means that the starts lie
+    together: the rig may start everybody in step, and then a median is one phase out of many. Or the program has no
+    phases, and then it is a result.
+    """
+    if len(delays) < ENOUGH_STARTS:
+        return None
+    return {
+        "sd": statistics.stdev(delays),
+        "chance": float(kstest([d % STEP_MS for d in delays], "uniform", args=(0, STEP_MS)).pvalue),
+    }
+
+
 def _delay(rows, first, variant):
     mine = [r for r in rows if r["variant"] == variant and r["delay_ms"]["speech"]]
     if not mine:
@@ -364,8 +394,10 @@ def _delay(rows, first, variant):
         "trace": [a["trace"] for a, _ in both],
     }
     return {
-        "medians": baseline._summary([r["delay_ms"]["speech"]["median"] for r in mine]),
-        "each": sorted(r["delay_ms"]["speech"]["median"] for r in mine),
+        "medians": baseline._summary([r["delay_ms"]["speech"]["median"] for r in mine])
+        | {"median": statistics.median(r["delay_ms"]["speech"]["median"] for r in mine)},
+        "each": (each := sorted(r["delay_ms"]["speech"]["median"] for r in mine)),
+        "starts": starts(each),
         "p95_worst_run": max(r["delay_ms"]["speech"]["p95"] for r in mine),
         "difference": baseline._interval(d, factors) if variant != first else None,
     }

@@ -157,7 +157,7 @@ def test_only_the_same_recording_is_used_again(tmp_path, monkeypatch, change):
         rig.record_plan(tmp_path, PLAN, **({"seconds": 12} | kw.get(change, {})))
 
 
-@pytest.mark.parametrize(("load", "size"), [(0.05, 8), (0.30, 4), (0.39, 2), (0.47, 1)])
+@pytest.mark.parametrize(("load", "size"), [(0.05, 6), (0.20, 3), (0.30, 2), (0.47, 1)])
 def test_a_busy_machine_gets_fewer_recordings_side_by_side(load, size):
     """The limit of 50% stays what it is, so recordings that would break it are not started."""
     assert rig.batch_size(8, load) == size
@@ -379,7 +379,8 @@ def test_load_at_the_start_is_kept_apart():
     ((500, 500), (500, 20000), "device trash made blocks of 20.0 ms"),
     ((500, 500), None, "not known"),
 ])  # fmt: skip
-def test_a_recording_with_another_block_is_invalid_for_every_client(tmp_path, before, after, told):
+def test_a_recording_with_another_block_is_invalid_for_every_client(tmp_path, monkeypatch, before, after, told):
+    monkeypatch.setattr(rig, "input_problems", lambda *a: [])  # another test is about those
     (tmp_path / "sinks-before.txt").write_text(sinks(*before))
     if after:
         (tmp_path / "sinks-after.txt").write_text(sinks(*after))
@@ -389,7 +390,7 @@ def test_a_recording_with_another_block_is_invalid_for_every_client(tmp_path, be
                "host_cpu": {"mean": 0.1, "start": 0.1}, "client_error": [], "stall": {"late_ms_max": 1},
                "block_ms": rig._read_blocks(tmp_path)}  # fmt: skip
         why = rig.invalid_reasons(run, tmp_path)
-        assert why == [] if told is None else [w for w in why if told in w] == why and why
+        assert (why == []) if told is None else (why and all(told in w for w in why))
 
 
 def test_a_failed_client_does_not_make_the_run_invalid(tmp_path, monkeypatch, mat):

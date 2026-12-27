@@ -300,7 +300,27 @@ Written before it was recorded. Every client now finds virtual devices with bloc
 | Scores | As before, within 0.03 in ViSQOL | They move more: then the blocks did something to the sound |
 | Dropouts that Brmble notices | None, also with four recordings side by side | There are any: then the small blocks are too much for this computer |
 
-**Five texts are enough for the delay, one of each of the first five speakers.** In the first series all ten texts of a combination were within 0.1 ms of each other. The only spread is that a listening Mumble sometimes settles 9.5 ms lower: in 4 of 60 recordings of the quality series. That is a standard deviation of 2.4 ms per recording, so with five texts the 95% interval is at most about 3 ms to each side. The differences are 14 to 44 ms. How often Mumble settles lower follows from the quality series.
+**What came of it so far** (*measured* with commit `a9fce6138d19` of Brmble, before the series was recorded):
+
+- **Wrong for Mumble as the listener.** In 30 new recordings tuned Mumble to itself has any delay from 57.5 to 67.0 ms, with a median of 63.5, and not 67. The default settings give 97.0 to 106.0 ms, median 101.0, where the old rig always gave 106.5. Within a recording the delay stays the same, except in 3 of the 30 with the default settings. So the old rig nearly always showed one case out of many.
+- **Brmble to Brmble** had 24.2 ms in the one recording that there is. That is 1.2 ms more than expected, and one recording decides nothing. It also had 24 mismatches, in the seconds in which its delay moved. The cause is not known yet.
+- **The small blocks are kept:** 0.5 ms on both devices, before and after each of 60 valid recordings with three side by side. The processor load was 35 to 50%, and 2 of 62 attempts were refused.
+
+**So the delay needs many starts, and not a few texts.** How the steps of 10 ms of the two clients lie is decided when they start. The second client connects 17 to 155 ms after the first with the tuned settings, and -658 to +128 ms with the default ones (*measured*). That is much more than one step, so the starts are random enough by themselves, and the report tests that every time. The delays come from the 30 recordings per combination of the quality series, if a check shows that recordings side by side are not slower. With 30 the mean is known to about 1 ms and a difference to about 1.5 ms (*computed*, 95%).
+
+Starting the clients on an even grid was tried and dropped. PulseAudio started both devices at the chosen distance to within 0.1 ms. Whether the delay follows that distance is not decided: of eight recordings on a busy computer only one was valid. Distance 0 gave 66.5, 66.9 and 67.0 ms and once 127.9, and distance 5 gave 62.0 and 76.2.
+
+**Expected of the next series,** with a Brmble that asks PulseAudio for shorter rounds and knows how long they are. Written before it was recorded. The delays are those in the recordings.
+
+| Combination | Expected | Why |
+|---|---|---|
+| Brmble to Brmble | 19 to 20 ms, and nearly the same at every start | It was 13.1 ms in the old rig, which hid 9.5 ms. The shorter rounds save about 4 (*inferred*) |
+| Mumble to Brmble | About 32 ms, and nearly the same at every start | 27.1 ms, and the same two changes. The steps that decide lie in a listening Mumble (*inferred*) |
+| Brmble to Mumble | Any delay from 43 to 53 ms, mean about 48 | 53.0 ms was the highest case of a listening Mumble |
+| Mumble to Mumble | Any delay from 57 to 67 ms, mean about 62.5 | As in the new calibration |
+| Mismatches of Brmble to Brmble | Not known. If they stay, the changes of speed that Brmble reports say whether they come from those | |
+
+A Brmble as the listener on a sound device that works in steps of 10 ms, such as many real ones, is **not measured** here. Then it may have such cases as well.
 
 ## The rig
 
@@ -315,11 +335,13 @@ One container with the Mumble server, two clients and PulseAudio with virtual de
 
 In the tests of the backend for Brmble it was 403 to 464 samples, 8 to 10 ms (*measured*, five starts). For one text from Mumble to Mumble, twice with and twice without, the detector found nothing missing at any of the 12 starts of speech, and the scores differed by about 0.01. Mumble probably never lets its stream run empty (*inferred*). So this is no advantage for Brmble: without it, a fault of the recording would count against it.
 
+**Both virtual devices work in blocks of 0.5 ms, whoever listens.** Such a device makes a block of sound at once, and a recording gets it before it would sound. So the length of a block is missing from every delay. The stream that asks for the shortest block decides for all: tuned Mumble got 0.5 ms, and Brmble and the default settings 10 ms. That made a listening Brmble look 9.5 ms faster than it is. Now a stream without any sound keeps the blocks at 0.5 ms. Every recording notes the blocks before and after the speech, and one with another block is invalid. It costs more processor time: about 7% of a PC with 16 threads for each recording instead of 4%, so three run side by side here instead of six (*measured*).
+
 Runs are invalid when the machine or the rig is at fault: more than 50% processor load on the host, a wake-up more than 20 ms late, a wrong version, an incomplete recording, or a server, display, PulseAudio or proxy that stopped. A bad result is never a reason to drop a run. A client that crashes or never connects is a bad result: the run is valid, the recording is silent, and `client-error.txt` says why. Only when the machine was above 50% during the start can nobody tell, and then the run is invalid. Runs wait until the machine is below 40%.
 
 An existing recording is used again only if duration, network, proxy, image, settings and material are the same. The settings that each client really got are compared with the frozen ones.
 
-Recordings can run side by side for the self-test (`--parallel`). Do not do that to compare delay.
+Recordings can run side by side (`--parallel`). To compare delay, first check that it changes nothing: the report shows both apart.
 
 The delay measured here is indicative. PulseAudio in a container is not Windows with WASAPI.
 

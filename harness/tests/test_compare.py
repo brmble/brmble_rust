@@ -353,9 +353,13 @@ def test_a_block_is_unknown_with_few_recordings():
     few = report.compare_md(
         compare.summary([row(v, t, parallel=1) for v in FOUR for t in TEXTS], FOUR, None) | {"sessions": {}}
     )
-    assert (
-        "unknown part" in few and "| - | 60.0 (60.0 to 60.0) |" in few and "| - | - | ? | 60.0 (60.0 to 60.0) |" in few
-    )
+    assert "unknown part" in few and "| - | 60.0 (60.0 to 60.0) |" in few and "| - | - | ? | 60.0, 60.0, 60.0 |" in few
+
+
+def test_a_block_that_was_measured_needs_no_estimate():
+    rows = [row(v, TEXTS[0]) | {"block_ms": 0.5} for v in FOUR]
+    assert compare.blocks(rows) == {"tuned": 0.5, OURS: 0.5}
+    assert compare.blocks([*rows, row(FOUR[0], TEXTS[1])]) == {"tuned": None, OURS: None}
 
 
 def test_the_hidden_part_of_a_delay_is_added_for_each_listener(monkeypatch):
@@ -371,8 +375,31 @@ def test_the_hidden_part_of_a_delay_is_added_for_each_listener(monkeypatch):
     first = text.split("## Quality")[1].split("## Delay")[0]
     assert "| 23.1 (23.1 to 23.1) | 13.1 (13.1 to 13.1) |" in first and "looks 9.5 ms faster than it is" in first
     alone = text.split("## Delay")[1].split("## Level")[0]
-    assert "| 23.1 (23.1 to 23.1) | -44.4 (-44.4 to -44.4, n 6) | 10.0 | 13.1 (13.1 to 13.1) | -53.9 " in alone
-    assert "| 53.5 (53.5 to 53.5) | -14.0 (-14.0 to -14.0, n 6) | 0.5 |" in alone
+    assert "| 23.1, 23.1, 23.1 | -44.4 (-44.4 to -44.4, n 6) | 10.0 | 13.1, 13.1, 13.1 | -53.9 " in alone
+    assert "| 53.5, 53.5, 53.5 | -14.0 (-14.0 to -14.0, n 6) | 0.5 |" in alone
+
+
+def test_starts_that_lie_together_are_seen():
+    """The rig once started both clients in step: 29 of 30 calls had one delay, and it looked like the only one."""
+    even = [57 + 10 * n / 30 for n in range(30)]
+    assert compare.starts(even)["chance"] > 0.9
+    for together in ([67.0] * 29 + [57.0], [60 + 0.05 * n for n in range(30)], [69.9, 70.1] * 15, [36.1] * 10):
+        assert compare.starts(together)["chance"] < 0.05
+    assert compare.starts([67.0] * 9) is None
+
+
+def test_the_report_shows_the_lowest_the_middle_and_the_highest_start():
+    rows = [row(v, f"p{n}.0", delay=57 + n if v == FOUR[0] else 40.0) for v in FOUR for n in range(10)]
+    rows = [r | {"block_ms": 0.5} for r in rows]
+    delay = report.compare_md(compare.summary(rows, FOUR, None) | {"sessions": {}}).split("## Delay")[1]
+    first, second = (next(x for x in delay.splitlines() if x.startswith(f"| {v} | beside")) for v in FOUR[:2])
+    assert "| 57.5, 62.0, 66.5 |" in first and "not ruled out" in first
+    assert "| 40.5, 40.5, 40.5 | -21.5 " in second and "**no**" in second
+
+
+def test_an_unknown_block_stays_unknown(monkeypatch):
+    monkeypatch.setattr(compare, "ENOUGH_FOR_A_BLOCK", 24)
+    rows = [row(v, t, parallel=p) for v in FOUR for t in TEXTS for p in (1, 4)]
     rows[-1]["device_ms"] = None
     lost = compare.summary(rows, FOUR, None)
     assert lost["variants"][FOUR[3]]["hidden_ms"] is None

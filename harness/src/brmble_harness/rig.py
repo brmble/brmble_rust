@@ -137,7 +137,9 @@ def wait_for_quiet(patience_s=1800):
             raise RigError(f"host CPU stayed above {limit:.0%} for {patience_s / 60:.0f} minutes")
 
 
-LOAD_PER_RUN = 0.04  # of a PC with 16 threads: one recording gave 35%, six gave 54%, beside the same other work
+# Of a PC with 16 threads: one recording gave 28%, three gave 41% and four 47%. It was 0.04 before the blocks of the
+# virtual devices were kept small.
+LOAD_PER_RUN = 0.07
 
 
 def batch_size(most, load):
