@@ -37,6 +37,9 @@ pub enum KeyNow {
     /// Nothing: nobody listens to it.
     #[default]
     Off,
+    /// Nothing yet: the keyboard starts. Whoever presses it now has to let go first, so nobody may call
+    /// it ready.
+    Starts,
     /// It opens the microphone, or did.
     Works,
     /// It is down, and still nothing is sent.
@@ -160,9 +163,8 @@ pub struct Seen {
 /// Looks at the key of one call, again and again.
 #[derive(Debug, Default)]
 pub struct KeyWatch {
-    now: KeyNow,
-    /// Something else is true now, since then.
-    next: Option<(KeyNow, Instant)>,
+    /// What is true now, and since when. Nothing while the user cannot talk anyway.
+    now: Option<(KeyNow, Instant)>,
     /// How many holds had ended when this looked last.
     ended: u64,
     closed: Option<(Why, Instant)>,
@@ -205,26 +207,25 @@ impl KeyWatch {
             problem.filter(|_| wanted && is_off).map(KeyTrouble::Broken)
         };
 
-        let next = match state {
+        let real = match state {
             KeyState::Up => KeyNow::Works,
             KeyState::Held if sending => KeyNow::Works,
             KeyState::Held => KeyNow::InVain,
             KeyState::Blocked => KeyNow::LetGo,
             KeyState::Off | KeyState::Stuck => KeyNow::Off,
         };
-        if !can_talk {
-            // Nobody listens then, and the window says something else. After that the keyboard gets
-            // its moment to start.
-            (self.now, self.next) = (KeyNow::Works, None);
-        } else if self.next.is_none_or(|(before, _)| before != next) {
-            self.next = Some((next, now));
-        }
-        let has_time = matches!(next, KeyNow::InVain | KeyNow::Off) && trouble.is_none();
-        if let Some((next, since)) = self.next
-            && (!has_time || passed(since) >= MOMENT)
-        {
-            self.now = next;
-        }
+        // Nobody listens while the user cannot talk, and the window says something else. After that the
+        // keyboard gets its moment to start.
+        let same = self.now.filter(|(before, _)| can_talk && *before == real);
+        let since = same.map_or(now, |(_, since)| since);
+        self.now = can_talk.then_some((real, since));
+        let is_new = passed(since) < MOMENT;
+        let shown = match real {
+            // The microphone opens.
+            KeyNow::InVain if is_new => KeyNow::Works,
+            KeyNow::Off if is_new && trouble.is_none() => KeyNow::Starts,
+            real => real,
+        };
 
         if status.ended != self.ended {
             self.ended = status.ended;
@@ -244,7 +245,7 @@ impl KeyWatch {
             *trouble == KeyTrouble::Stuck || passed(since) >= STAYS
         };
         Seen {
-            now: self.now,
+            now: shown,
             closed: self.closed.map(|(why, _)| why),
             trouble: trouble.filter(stays),
         }

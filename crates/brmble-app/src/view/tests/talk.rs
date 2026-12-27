@@ -336,8 +336,11 @@ fn a_window_that_stands_still_ends_the_talking(cx: &mut TestAppContext) {
         }
         assert!(program.is_held());
 
-        // From here on the window does nothing.
+        // The last sign of life comes in this step, because a tenth of a second went by before it. And
+        // from here on the window does nothing.
+        thread::sleep(Duration::from_millis(100));
         let start = Instant::now();
+        program.step();
         thread::sleep(HOLD * 4);
         let sent = program.speaker.sent_since(start);
         let (took, last) = *sent.last().unwrap();

@@ -5,6 +5,8 @@
 mod hang;
 #[path = "tests/key.rs"]
 mod key;
+#[path = "tests/pace.rs"]
+mod pace;
 #[path = "tests/sound.rs"]
 pub(crate) mod sound;
 
@@ -112,10 +114,12 @@ struct Desk {
     /// The loudest sample that the microphone heard since somebody asked, how many samples, and the
     /// last moment of it in seconds.
     heard: Arc<Mutex<(f32, u64, f64)>>,
+    start: Instant,
 }
 
 impl Desk {
     fn new() -> Arc<Self> {
+        pace::watch();
         let fake = Fake::new(1);
         let microphone = fake.add(Direction::Capture, "Desk microphone", Spec::default());
         let loudspeaker = fake.add(Direction::Playback, "Speakers", Spec::default());
@@ -130,14 +134,17 @@ impl Desk {
             loudspeaker,
             keyboard: Imagined::default(),
             heard: Arc::default(),
+            start: Instant::now(),
         })
     }
 
-    /// Everything that can be the reason why nothing is sent.
+    /// Everything that can be the reason of a failure. The first number is about this computer: if it is
+    /// large, a time on the clock proves nothing.
     fn explain(&self) -> String {
         format!(
-            "{}; imagined sound card: overslept {:?}, open {}, opened {}, now {:?}; the microphone \
-             heard (loudest, samples, last) {:?}",
+            "6 ms of work took up to {:?} since this test began; {}; imagined sound \
+             card: overslept {:?}, open {}, opened {}, now {:?}; the microphone heard (loudest, samples, last) {:?}",
+            pace::longest_since(self.start),
             self.computer.take_rounds(),
             self.fake.take_overslept(),
             self.fake.is_open(&self.microphone),
@@ -145,6 +152,14 @@ impl Desk {
             self.fake.now(),
             std::mem::take(&mut *self.heard.lock().unwrap()),
         )
+    }
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            eprintln!("while this failed: {}", self.explain());
+        }
     }
 }
 

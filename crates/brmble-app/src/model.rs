@@ -215,6 +215,8 @@ pub enum VoiceState {
     Sending,
     /// A press opens the microphone: of this key, or only of the button in the window.
     HoldKey(Option<String>),
+    /// Nobody listens to this key yet.
+    Starts(String),
     /// This key is down, and nothing is sent.
     InVain(String),
     /// This key is down, and counts again when it was up.
@@ -245,6 +247,7 @@ impl Voice {
         } else if let Talk::Key(key) = talk {
             match (key.clone(), self.key) {
                 (Some(key), KeyNow::Works) => VoiceState::HoldKey(Some(key)),
+                (Some(key), KeyNow::Starts) => VoiceState::Starts(key),
                 (Some(key), KeyNow::InVain) => VoiceState::InVain(key),
                 (Some(key), KeyNow::LetGo) => VoiceState::LetGo(key),
                 (Some(_), KeyNow::Off) | (None, _) => VoiceState::HoldKey(None),
@@ -275,6 +278,7 @@ impl VoiceState {
             Self::Sending => "Sending".into(),
             Self::HoldKey(Some(key)) => format!("Hold {} to talk", clean(key)),
             Self::HoldKey(None) => "Hold the button to talk".into(),
+            Self::Starts(key) => format!("{} is not ready yet", clean(key)),
             Self::InVain(key) => format!("{} is down, but nothing is sent", clean(key)),
             Self::LetGo(key) => format!("Let go of {} first", clean(key)),
             Self::Ready => "Speak to send".into(),
@@ -373,6 +377,7 @@ impl Model {
         let is_news = matches!(
             voice.state(&self.settings.talk, known),
             VoiceState::HoldKey(_)
+                | VoiceState::Starts(_)
                 | VoiceState::InVain(_)
                 | VoiceState::LetGo(_)
                 | VoiceState::Kept(_)
@@ -551,6 +556,14 @@ mod tests {
                 },
                 key(Some("F13")),
                 hold(Some("F13")),
+            ),
+            (
+                Voice {
+                    key: KeyNow::Starts,
+                    ..voice()
+                },
+                key(Some("F13")),
+                VoiceState::Starts("F13".into()),
             ),
             (
                 Voice {

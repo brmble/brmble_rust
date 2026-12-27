@@ -81,11 +81,14 @@ fn a_key_that_has_to_go_up_first_says_so_at_once() {
 #[test]
 fn a_key_that_nobody_listens_to_does_not_work() {
     let mut test = Test::new(KeyState::Off);
-    assert_eq!(test.at(0).now, KeyNow::Off, "from the start");
+    // It can still come, but a press before that does not count.
+    assert_eq!(test.at(0).now, KeyNow::Starts);
+    assert_eq!(test.at(299).now, KeyNow::Starts);
+    assert_eq!(test.at(300).now, KeyNow::Off);
     test.status.state = KeyState::Up;
     assert_eq!(test.at(1000).now, KeyNow::Works);
     test.status.state = KeyState::Off;
-    assert_eq!(test.at(1001).now, KeyNow::Works);
+    assert_eq!(test.at(1001).now, KeyNow::Starts);
     assert_eq!(test.at(1301).now, KeyNow::Off);
     test.status.state = KeyState::Up;
     test.at(1302);
@@ -95,19 +98,22 @@ fn a_key_that_nobody_listens_to_does_not_work() {
     assert_eq!(test.at(1303).now, KeyNow::Off);
 }
 
-/// Muted, nobody listens. The keyboard starts again after it, and that is no news.
+/// Muted, nobody listens. The keyboard starts again after it. Nobody hears a press in between, so the bar
+/// may not promise the key before that.
 #[test]
-fn an_unmute_does_not_flash() {
+fn after_an_unmute_the_key_is_ready_when_somebody_listens() {
     let mut test = Test::new(KeyState::Up);
     test.at(0);
     (test.can_talk, test.status.state) = (false, KeyState::Off);
     for time in [10, 1000, 5000] {
-        assert_eq!(test.at(time).now, KeyNow::Works);
+        assert_eq!(test.at(time).now, KeyNow::Starts);
     }
     test.can_talk = true;
-    assert_eq!(test.at(5020).now, KeyNow::Works);
-    assert_eq!(test.at(5319).now, KeyNow::Works);
+    assert_eq!(test.at(5020).now, KeyNow::Starts);
+    assert_eq!(test.at(5319).now, KeyNow::Starts);
     assert_eq!(test.at(5320).now, KeyNow::Off, "it did not start");
+    test.status.state = KeyState::Up;
+    assert_eq!(test.at(5321).now, KeyNow::Works);
 }
 
 #[test]

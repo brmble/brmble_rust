@@ -54,6 +54,7 @@ impl View {
             VoiceState::Muted
             | VoiceState::Kept(_)
             | VoiceState::NoMicrophone
+            | VoiceState::Starts(_)
             | VoiceState::InVain(_)
             | VoiceState::LetGo(_) => "mic-off",
         };

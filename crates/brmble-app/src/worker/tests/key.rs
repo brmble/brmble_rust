@@ -48,26 +48,12 @@ impl Program {
         self.wait("key", |model| model.settings.choice == Choice::Taken)
     }
 
-    /// The user presses his talk key, and the microphone opens. The bar promises the key up to 300 ms
-    /// before somebody listens, so that it does not flash. Whoever is faster than that has to let go
-    /// first, as the bar then says. The second time the key has to count.
+    /// The user presses his talk key as soon as the bar promises it, and the microphone opens. That has
+    /// to work the first time.
     fn talk(&mut self, code: u16) -> Arc<Model> {
-        let desk = self.desk.clone();
-        let too_early = Some(VoiceState::LetGo(name(code)));
-        for _ in 0..2 {
-            desk.wait_until_it_listens(Some(Listen::To(key(code))));
-            desk.keyboard.down(code);
-            let model = self.wait("answer to the key", |model| {
-                let state = model.voice_state(true);
-                state == Some(VoiceState::Sending) || state == too_early
-            });
-            if model.voice_state(true) != too_early {
-                return model;
-            }
-            desk.keyboard.up(code);
-            self.wait_for_voice(hold(code));
-        }
-        panic!("somebody listens to the key, and it does not count");
+        self.wait_for_voice(hold(code));
+        self.desk.keyboard.down(code);
+        self.wait_for_voice(VoiceState::Sending)
     }
 
     /// With push-to-talk, on a server where somebody listens, and with a user who speaks all the time.
@@ -460,6 +446,8 @@ fn a_keyboard_that_does_not_open_is_told_and_tried_again() {
     let model = program.wait("message", |model| trouble(model).is_some());
     let broken = KeyTrouble::Broken("no keyboard".into());
     assert_eq!(trouble(&model), Some(broken.clone()));
+    // The thread that sends has nothing to do with it, and can open later than the message comes.
+    let model = program.wait_for_voice(VoiceState::HoldKey(None));
     let state = model.voice_state(true);
     assert_eq!(state, Some(VoiceState::HoldKey(None)), "the button works");
 

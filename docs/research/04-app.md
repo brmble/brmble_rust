@@ -55,6 +55,7 @@ The voice bar says what the engine says. A click only sends an intent; the butto
 |---|---|---|
 | Sending | `meter().sending`, and `is_muted()` is false. The meter is what the thread that sends said last. If that hangs it is old, while a mute is already complete: the client closes the gate in front of the sockets itself. So the mute goes first | Cobalt |
 | Ready: speak to send / Hold KEY to talk / Hold the button to talk | Not muted, not sending. The key only if somebody really listens to it | Dark |
+| KEY is not ready yet | Nobody listens to the key yet, such as just after an unmute. A press in that time does not count, so the bar may not promise it. After 300 ms it says "Hold the button to talk" | Dark |
 | KEY is down, but nothing is sent | The key is held for 300 ms already. Shorter is normal while the microphone opens | Dark |
 | Let go of KEY first | The key was down from the start, or Brmble ended the hold | Dark |
 | You are muted / You are deafened | `is_muted()` / `is_deafened()`, after our call returned | Dark, button light red |
@@ -168,6 +169,8 @@ Names and reasons come from the network. The model removes control characters an
 | The voice branch changes | Steps 1 and 2 do not need it. Only the worker touches `Call` |
 | `gpui-driver` holds a key or a button in the program and not in Windows, so Windows never confirms such a hold [read] | The window test holds the talk button both ways. The unusual ways in which a hold ends are for GPUI's own tests |
 | Raw Input may not see keys while a program with administrator rights is in front [inferred] | Test it in step 4 and say it in the settings. Voice activation always works |
+| **Open, not explained:** once, in a run of all app tests on a PC at 100 %, a program with voice activation sent nothing for 20 s while an imagined voice spoke [measured]. The microphone was open, and the user was not muted | It did not come back: 64 runs of that test alone or under load, and 12 runs of all tests. How much sound was lost in that run is not known. A test that fails this way now writes down the sound, the losses, the level and how late the PC was |
+| A microphone that loses more than half of its sound can stop voice activation, because the level of the noise does not come down between two words [measured in the engine, **synthetic voice**, regular losses] | Up to 50 % lost it sends after 0.55 s at most, with 60 to 68 % after 2 to 7 s, and with 75 % never in 20 s if the voice does not rest for longer than 200 ms. Not repaired, not urgent |
 | The default microphone becomes a Bluetooth headset during a call and opens without a question | `Call` stops it, see "The devices" |
 
 Decisions. The owner agreed to 1, 3, 4 and 5 on 27 December 2026.

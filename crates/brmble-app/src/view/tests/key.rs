@@ -344,6 +344,7 @@ fn the_bar_says_what_the_key_does(cx: &mut TestAppContext) {
         for (key, text) in [
             (KeyNow::Works, format!("Hold {name} to talk")),
             (KeyNow::Off, "Hold the button to talk".into()),
+            (KeyNow::Starts, format!("{name} is not ready yet")),
             (
                 KeyNow::InVain,
                 format!("{name} is down, but nothing is sent"),
