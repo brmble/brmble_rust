@@ -67,7 +67,7 @@ Repeated runs are compared in pairs. The intervals draw speakers, traces and run
 
 `mismatch` is reported but does not count in `events_per_minute`: it also reacts to correct loss concealment.
 
-A lost start is speech that is missing before the output has been present for 20 ms, one packet of default Mumble. A shorter scrap of output is not a start.
+A lost start is speech that is missing before the output has been present for 20 ms, one packet of default Mumble. A shorter scrap of output is not a start. **Known fault:** after a very short intact sound and a pause of about 160 ms, a hole in the next word is counted for both starts (document 03, section 8.4).
 
 ### Limits
 

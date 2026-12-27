@@ -439,7 +439,7 @@ The self-test demands that ViSQOL drops by 0.1 when a bad resampler is injected.
 
 | Choice | Effect |
 |---|---|
-| 1. Keep the demand | The proof almost certainly fails here (inferred) |
+| 1. Keep the demand | The proof probably fails here: the chance to pass is about 1 in 4 (inferred from the mean, its standard error and 64 new speakers) |
 | **2. Only report ViSQOL for this one case (advice)** | One of 171 gates less. Our detector and PLCMOS keep deciding |
 | 3. Only report it in all five profiles, as for clipping | Five gates less. Not needed: the other four drop by 0.19 to 0.38 |
 
@@ -447,41 +447,55 @@ The self-test demands that ViSQOL drops by 0.1 when a bad resampler is injected.
 
 The old ranges came from 7 recordings with an older rig, the new ones from 60 with the present rig, with the same margins. The old ones call 1 of 60 good pieces of tuned Mumble bad, and 5 of 60 of default Mumble. The new ones call none bad.
 
-At the strengths of our self-test only one thing changes: 6 dB too quiet is found in 59 of 60 pieces instead of 60, for both variants. Weaker faults, found in 60 pieces (inferred: the known effect of the fault, added to the measured clean value):
+**The middle way** is the new ranges with less room where people would hear the difference most (judged: level and treble). The margin is 0.5 dB instead of 1 dB for "too quiet", and 0.5 dB instead of 2 dB for treble that is too weak.
+
+What is found of a fault, in 60 pieces (inferred: the known effect of the fault, added to the measured clean value). The strengths are a selection. For both variants there is a row for every kind of fault of which the new ranges find less:
 
 | Fault | Tuned: old, new, middle way | Default: old, new, middle way |
 |---|---|---|
-| 3 dB too quiet | 41, 16, 30 | 54, 16, 27 |
-| 4 dB too quiet | 57, 36, 49 | 59, 33, 43 |
-| 5 dB too quiet | 60, 57, 59 | 60, 52, 58 |
+| 3 dB too quiet | 41, 16, 30 | 54, 16, 26 |
+| 4 dB too quiet | 57, 36, 48 | 59, 33, 42 |
+| 5 dB too quiet | 60, 57, 58 | 60, 52, 58 |
+| **6 dB too quiet, as in the self-test** | 60, 59, 60 | 60, 59, 59 |
+| 3 dB too loud | 27, 21, 21 | 27, 18, 18 |
+| 4 dB too loud | 47, 41, 41 | 44, 34, 34 |
+| 5 dB too loud | 57, 55, 55 | 57, 53, 53 |
+| 6 dB too loud | 60, 59, 59 | 60, 59, 59 |
+| Treble 4 dB weaker | 15, 11, 30 | 11, 14, 26 |
+| Treble 6 dB weaker | 43, 39, 47 | 30, 33, 46 |
+| Treble 8 dB weaker | 57, 52, 60 | 47, 47, 59 |
 | Noise in pauses at -72 dBFS | 0, 0, 0 | 60, 0, 0 |
 | Noise in pauses at -67 dBFS | 60, 0, 0 | 60, 60, 60 |
 | Clock drift of 24 ppm | 52, 0, 0 | 56, 40, 40 |
-| 7 clipped peaks per minute | 60, 60, 60 | 60, 4, 4 |
 | 3 clipped peaks per minute | 0, 60, 60 | 3, 1, 1 |
-| Energy above 20.4 kHz at -76 dB | 60, 60, 60 | 60, 0, 0 |
+| 7 clipped peaks per minute | 60, 60, 60 | 60, 4, 4 |
+| Energy above 20.4 kHz at -77 dB | 22, 3, 3 | 60, 0, 0 |
 
-All are found in every piece from: noise -65 dBFS, drift 35 ppm, 10 clipped peaks per minute, energy at -73 dB. The bad resampler is at -45 dB or higher.
+With all three sets every piece is found from: 7 dB too quiet or too loud, treble 10 dB weaker, noise at -65 dBFS, drift of 35 ppm, 10 clipped peaks per minute, and energy at -73 dB. The bad resampler of the self-test is at -45 dB or higher.
 
-The smallest widening that keeps all 60 good pieces, for the limits that a good piece breaks:
+The limits themselves. "Smallest" widens only what a good piece breaks, and no further than needed for all 60:
 
-| Limit | Old | Smallest | Halfway the margin | New |
+| Limit | Old | Smallest | Middle way | New |
 |---|---|---|---|---|
-| Tuned, lowest gain | 2.5 dB | 2.35 | 1.85 | 1.3 |
-| Default, lowest gain | 3.0 dB | 1.9 | 1.4 | 0.9 |
-| Default, noise in pauses | -75.5 dBFS | -73.5 | -70.5 | -67.6 |
-| Default, clipped peaks per minute | 6.6 | 7.4 | 8.4 | 9.4 |
-| 4 dB too quiet still found, tuned and default | 57 and 59 | 57 and 53 | 49 and 43 | 36 and 33 |
-| Good pieces called bad, of a speaker that the limits do not know | 1 and 5 | 1 and 3 | 0 and 2 | 0 and 1 |
+| Tuned, lowest and highest gain (dB) | 2.5 and 8.0 | **2.3** and 8.0 | 1.8 and 8.4 | 1.3 and 8.4 |
+| Default, lowest and highest gain (dB) | 3.0 and 7.9 | **1.9** and 7.9 | 1.4 and 8.4 | 0.9 and 8.4 |
+| Weakest treble, tuned and default (dB) | -4.7 and -6.3 | -4.7 and -6.3 | -3.6 and -4.7 | -5.1 and -6.2 |
+| Default, noise in pauses (dBFS) | -75.5 | **-73.5** | -67.6 | -67.6 |
+| Default, clipped peaks per minute | 6.6 | **7.5** | 9.4 | 9.4 |
+| 4 dB too quiet still found, tuned and default | 57 and 59 | 57 and 52 | 48 and 42 | 36 and 33 |
+| Good pieces of an unknown speaker called bad, tuned and default | 1 and 5 | 1 and 3 | 0 and 1 | 0 and 1 |
+| Chance that healthy Mumble passes the proof, tuned and default (inferred) | 0.5 and 0.02 | 0.5 and 0.1 | 0.9 and 0.5 | 0.9 and 0.5 |
 
-The last row leaves out each speaker in turn, with the other limits at their old value. The proof allows 2 in 128, so the smallest widening is too tight.
+An "unknown speaker" is one that was left out when the limits were made. For the chance: at most 2 of the 128 pieces of the proof may be called bad. It is rough. It treats pieces as independent, and it is on the low side for the last three columns, because there each limit came from nine speakers instead of ten. The one piece of default Mumble that remains is clipped by Mumble itself, at 7.4 peaks per minute.
+
+**The same margin of 0.5 dB for "too loud"** would find 4 dB too loud in 50 and 44 pieces. But one more good piece of an unknown speaker is then called bad in both variants (1 and 2), and the chances drop to about 0.5 and 0.3. So it is not in the middle way.
 
 | Choice | Effect |
 |---|---|
 | 1. The new ranges | One procedure for all limits, no exceptions |
-| 2. The old ranges | Default Mumble fails the proof: 55 of 60 is 92%, and 95% must be proven |
-| 3. The smallest widening | Finds the most, but the proof probably fails on good recordings (inferred) |
-| **4. Middle way: the new ranges, with 0.5 dB instead of 1 dB as the margin for "too quiet" (advice)** | "Too quiet" is the only one of these faults that people would hear (judged), and this brings back about half of what the new ranges lose. Good pieces of an unknown speaker called bad: 0 and 1 of 60, the same as with the new ranges |
+| 2. The old ranges | Default Mumble very probably fails the proof: the chance to pass is about 0.02 (inferred) |
+| 3. The smallest widening | Finds the most. The chance that default Mumble passes is about 0.1 (inferred) |
+| **4. The middle way (advice)** | Good recordings do as well as with the new ranges. At 4 dB too quiet it brings back about half (tuned) or a third (default) of what those lose, and it finds weak treble better than the old ranges did. "Too loud" stays as with the new ranges |
 
 #### C. False alarms of `mismatch` that our own chirp causes
 
@@ -513,6 +527,14 @@ So every fault that must be found is still found in every piece where it had a p
 | 2. No gate on these false alarms | Three gates less, and nobody notices when `mismatch` gets noisier |
 | 3. Count per piece of 14 s | With the ten calibration speakers 40 alarms would be allowed instead of 8 or 9, about 20 with 28 speakers (inferred). The gate hardly protects then (judged) |
 | **4. Leave out the disturbed stretch (advice)** | The number allowed does not go up. `mismatch` misses what happens only in that stretch. To build: about 30 lines and tests, then count the false alarms again |
+
+#### Where else the proof can fail
+
+Two more gates missed one of 60 in the self-test: one word clipped by 2 dB at 72 kb/s, and 6 dB too quiet with default Mumble. With tuned Mumble the last one is also missed once under the new ranges, but not with the middle way. A gate may miss 2 of 128. If one in 60 is the true rate, each passes with a chance of about 0.6, and about 0.5 when that rate is as uncertain as it is (inferred). No limit was moved for this: a fault that is really missed more often than that should fail the proof.
+
+#### Known fault in the detector for lost starts
+
+It looks at the first 200 ms of an utterance, and that window can run into the next one. After a very short sound that arrived intact (less than 20 ms), a pause of about 160 ms and a hole at the start of the next word, it calls **both** starts lost. The hole is real and the first start is not. This came up in review. The counts of false alarms cannot show it, because it takes a real hole. The repair waits for the answers, because it changes the detector: the false alarms have to be counted again then anyway.
 
 ## 9. The loop for an AI coding agent
 
