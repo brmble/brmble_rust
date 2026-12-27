@@ -30,7 +30,8 @@ mod windows {
     use std::io;
     use std::process::ExitCode;
     use std::ptr;
-    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{Receiver, TryRecvError, channel};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -71,7 +72,7 @@ mod windows {
             return ExitCode::FAILURE;
         }
         let start = Instant::now();
-        let (stop, polled) = (AtomicBool::new(false), AtomicI32::new(virtual_key(F8)));
+        let (stop, polled) = (AtomicBool::new(false), Mutex::new(None));
         let mut out = |time, what: &str| say(time, what);
         let result = thread::scope(|scope| {
             scope.spawn(|| {
@@ -80,7 +81,8 @@ mod windows {
             });
             let _stop = StopBoth(&stop);
             listen(start, &mut out, &stop, |key| {
-                polled.store(virtual_key(key), Ordering::Relaxed);
+                // Waits until the other thread has written what it saw last.
+                *polled.lock().unwrap() = key.map(virtual_key);
             })
         });
         match result {
@@ -106,7 +108,12 @@ mod windows {
     }
 
     /// The only function that asks for the real keyboard.
-    fn listen(start: Instant, out: Out, stop: &AtomicBool, polls: impl Fn(&str)) -> io::Result<()> {
+    fn listen(
+        start: Instant,
+        out: Out,
+        stop: &AtomicBool,
+        polls: impl Fn(Option<&str>),
+    ) -> io::Result<()> {
         let keyboard = keyboard().ok_or(io::ErrorKind::Unsupported)?;
         let mut listener = keyboard.open()?;
         let (tell, typed) = channel();
@@ -319,11 +326,12 @@ mod windows {
             typed: &Receiver<Wish>,
             limit: Duration,
             stop: &AtomicBool,
-            polls: impl Fn(&str),
+            polls: impl Fn(Option<&str>),
         ) -> io::Result<()> {
-            let result = self.follow(typed, limit, stop, polls);
+            let result = self.follow(typed, limit, stop, &polls);
             // Before anything is written, and whatever happened.
             let stopped = self.listener.listen(None);
+            polls(None);
             self.next_part();
             let now = self.start.elapsed();
             match &stopped {
@@ -338,17 +346,19 @@ mod windows {
             typed: &Receiver<Wish>,
             limit: Duration,
             stop: &AtomicBool,
-            polls: impl Fn(&str),
+            polls: &impl Fn(Option<&str>),
         ) -> io::Result<()> {
             self.listen_to(F8)?;
+            polls(Some(F8));
             while self.start.elapsed() < limit && !stop.load(Ordering::Relaxed) {
                 match typed.try_recv() {
                     Ok(Wish::NextPart) => self.next_part(),
                     Ok(Wish::Other(key)) => {
                         self.listener.listen(None)?;
+                        polls(None);
                         self.next_part();
                         self.listen_to(key)?;
-                        polls(key);
+                        polls(Some(key));
                     }
                     Ok(Wish::Stop) | Err(TryRecvError::Disconnected) => break,
                     Err(TryRecvError::Empty) => self.round()?,
@@ -424,15 +434,11 @@ mod windows {
                     }
                 }
                 KeyEvent::Look => {
-                    let state = if self.listener.is_down() {
-                        "DOWN"
-                    } else {
-                        "up"
-                    };
+                    let state = if self.look(now) { "DOWN" } else { "up" };
                     let front = (self.front)();
                     let what = format!("    another window: the key is {state}, {front}");
                     (self.out)(now, &what);
-                    look = true;
+                    look = false;
                 }
                 _ => {}
             }
@@ -460,7 +466,8 @@ mod windows {
             }
         }
 
-        fn look(&mut self, now: Duration) {
+        /// Asks the system once, and gives the answer to the rules. Returns whether the key is down.
+        fn look(&mut self, now: Duration) -> bool {
             let down = self.listener.is_down();
             if let Some(hold) = self.hold.as_mut().filter(|_| down) {
                 hold.confirmed.get_or_insert(now - hold.start);
@@ -474,7 +481,10 @@ mod windows {
             } else if !was_blocked && self.rules.is_blocked() {
                 let what = "BLOCKED until it goes up: the key is down, and no press was heard";
                 (self.out)(now, what);
+            } else if was_blocked && !self.rules.is_blocked() {
+                self.refused = None;
             }
+            down
         }
 
         /// `why` if it was not the key.
@@ -522,15 +532,16 @@ mod windows {
     }
 
     /// Only looks at the state of the same key, to compare the times.
-    fn poll(virtual_key: &AtomicI32, start: Instant, stop: &AtomicBool) {
-        let mut before = (0, false);
+    fn poll(virtual_key: &Mutex<Option<i32>>, start: Instant, stop: &AtomicBool) {
+        let mut before = (None, false);
         while !stop.load(Ordering::Relaxed) && start.elapsed() < LIMIT {
-            let key = virtual_key.load(Ordering::Relaxed);
-            if key != before.0 {
-                before = (key, false);
+            let key = virtual_key.lock().unwrap();
+            if *key != before.0 {
+                before = (*key, false);
             }
             // SAFETY: takes and gives numbers only.
-            let down = unsafe { GetAsyncKeyState(key) } < 0;
+            let is_down = |key: i32| unsafe { GetAsyncKeyState(key) } < 0;
+            let down = key.is_some_and(is_down);
             if down != before.1 {
                 before.1 = down;
                 let time = start.elapsed();
@@ -541,6 +552,7 @@ mod windows {
                 };
                 say(time, &format!("    the system says: {state}"));
             }
+            drop(key);
             thread::sleep(POLL);
         }
     }
@@ -548,6 +560,7 @@ mod windows {
     /// With an imagined keyboard. **No test here asks for the real one.**
     #[cfg(test)]
     mod tests {
+        use std::cell::RefCell;
         use std::collections::VecDeque;
         use std::sync::Arc;
         use std::sync::mpsc::Sender;
@@ -620,13 +633,15 @@ mod windows {
                 open: Vec::new(),
                 tell: Some(tell),
             };
-            let mut text = String::new();
-            let mut out = |_, what: &str| text = format!("{text}{what}\n");
+            let text = RefCell::new(String::new());
+            let mut out = |_, what: &str| *text.borrow_mut() += &format!("{what}\n");
+            let polls = |key: Option<&str>| *text.borrow_mut() += &format!("polls {key:?}\n");
             let front = || Front::Other;
             let start = Instant::now();
             let check = Check::new(&mut imagined, start, &mut out, &front);
             let stop = AtomicBool::new(stop);
-            let result = check.run(&typed, Duration::from_secs(10), &stop, |_| {});
+            let result = check.run(&typed, Duration::from_secs(10), &stop, polls);
+            let text = text.into_inner();
             // Not because the time is over: nobody can type any more, or something stopped it.
             assert!(start.elapsed() < Duration::from_secs(5));
             let open = imagined.open;
@@ -704,13 +719,18 @@ mod windows {
             let expected = "    another window: the key is up, in front: another program\n\
                             hold 1, in front: another program\n";
             assert!(text.contains(expected), "{text}");
-            let expected = "    another window: the key is DOWN, in front: another program\n\
-                            BLOCKED until it goes up: the key is down, and no press was heard\n\
+            let expected = "BLOCKED until it goes up: the key is down, and no press was heard\n\
+                            \x20   another window: the key is DOWN, in front: another program\n\
                             OPENS NOTHING: down, the rules are blocked, in front: another program\n\
                             opens nothing: up, after 0 more \"down\"\n\
                             opens nothing: up, and no \"down\" before it\n";
             assert!(text.contains(expected), "{text}");
             assert_eq!(text.matches("BLOCKED").count(), 2, "{text}");
+
+            // It went up without a word, so the next one is another press.
+            let steps = [(Look, true), (Down, true), (Nothing, false)].repeat(2);
+            let text = run(&steps, vec![], false).text;
+            assert!(text.contains("Presses that opened nothing: 2"), "{text}");
         }
 
         #[test]
@@ -720,7 +740,13 @@ mod windows {
             assert_eq!(text.matches("===").count(), 4, "{text}");
             let last = "=== part 4: 1 holds. Ended by the key: 0, by Brmble: 1.";
             assert!(text.contains(last), "{text}");
-            // It never writes while it listens to a key that is over.
+            // It never writes while it listens to a key that is over, or looks at it.
+            assert_eq!(text.matches("polls None\n===").count(), 2, "{text}");
+            assert_eq!(
+                text.matches("polls None\nhold 1 ended").count(),
+                1,
+                "{text}"
+            );
             assert_eq!(open, [true, false, true, false, true, false]);
             assert!(matches!(understand("q\r"), Some(Wish::Stop)));
             for wrong in ["x", "key:0001", "key:0042", "key:001c", "hello"] {

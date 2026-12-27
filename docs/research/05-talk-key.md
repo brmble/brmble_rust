@@ -13,7 +13,7 @@ Agreed with the owner: the key also works while another program has the focus, B
 - **After a hold that Brmble ended itself, the microphone stays closed** until the key has really been up.
 - **One case is left that no program can see:** a wireless keyboard that dies while the key is down. Windows itself then believes that it is held. 30 seconds without speech end that.
 - **Other keys** get as far as one comparison in one buffer, which is then wiped. Brmble listens only while a call can use the key.
-- **While a program with administrator rights is in front, the key does not work** [measured]. Mumble solves this with a signed program and a special right; I advise against that for now.
+- **While a program with administrator rights is in front, the key does not work**, and a hold ends at once [both measured]. Mumble solves this with a signed program and a special right; I advise against that for now.
 - The first version has keys only. Mouse buttons come after it. All questions were answered, see [section 9](#9-decisions).
 
 ## 1. What others do
@@ -136,7 +136,7 @@ The thread looks at every turn whether the call wants something else, and not on
 |---|---|---|
 | Normal programs and games | Yes. Exclusive full screen makes no difference for Raw Input [inferred] | Works. One game in the real test |
 | A program that takes keys away or gives them another meaning with a hook | A key that a low-level hook swallows gives no Raw Input at all, says one developer ([CodeProject](https://www.codeproject.com/Messages/4746044/Very-nice), seen as a search result only) | A key that it takes away does nothing here. A key that it makes counts, see `SendInput` below |
-| A program with administrator rights in front | No [measured, 5 presses]. `GetAsyncKeyState` should then always say "up" [read], but it seems to say "down" for such a press (section 8.3) | A new press does nothing. The settings say so. A hold from before ends within 50 ms, or goes on until the key is up: not known yet |
+| A program with administrator rights in front | No, and `GetAsyncKeyState` then always says "up" [measured, section 8.3] | A hold ends at once. A new press does nothing. The settings say so |
 | Lock screen, question for administrator rights | No, that is another desktop [inferred] | A hold ends |
 | Another user on this PC | No: another session [inferred] | A hold ends |
 | Brmble runs in a remote desktop session | Yes, the keys that arrive there [inferred] | Works. Connecting or disconnecting ends a hold |
@@ -173,7 +173,7 @@ The rule: **if Brmble is not certain that the key is down, the microphone is clo
 | The "up" of the right Ctrl is lost while the left Ctrl is down, or the other way round. The same for Shift and Alt | Layer 2, because it asks for the right one of the two | 50 ms |
 | The session locks, another user, a remote session starts or ends | `WM_WTSSESSION_CHANGE`, any code; layer 2 | at once, or 50 ms |
 | Windows asks for administrator rights | `EVENT_SYSTEM_DESKTOPSWITCH`: "the active desktop has been switched" [read]; layer 2 | at once, or 50 ms |
-| A program with administrator rights comes in front | Layer 2, asked at once when another window comes in front. If Windows still says "down" then, the user is still holding the key, and layer 2 also sees when he lets go | 50 ms |
+| A program with administrator rights comes in front | Layer 2, asked at once when another window comes in front | at once [measured, 2 times], or 50 ms |
 | The keyboard is pulled out, or its receiver | `WM_INPUT_DEVICE_CHANGE`: any keyboard that goes, ends a hold | at once |
 | The PC goes to sleep | The suspend message. If that comes too late or never: the lease, right after waking up. The key must then go up before it works again | before sleep, or 330 ms after it |
 | The user mutes, deafens, changes mode or key, hangs up. **He takes that back at once** | `Call`, before it does anything else. It counts the changes, so the key thread also sees what is over already | at once |
@@ -197,7 +197,8 @@ The rule: **if Brmble is not certain that the key is down, the microphone is clo
 - When the user gets into another channel, one last packet that fades out still leaves (10 ms by default), and so does what is between the audio thread and the network thread. The server puts everything that is still on its way into the new channel, and that is more.
 - If the key thread hangs *and* the server ends the hold within the 300 ms of the lease, there is no sound. Those are two faults at once, and the window shows the mute.
 - If the loudspeaker goes away in the middle of the sound and is back within a second, the rest is played.
-- A key that is held repeats itself about every 33 ms at the usual speed [memory]. Windows can be set to as slow as every 500 ms [memory]. If it is slower than 50 ms, *and* Windows still says "up" after unlocking for a key that is held, its next repeat opens the microphone.
+- While somebody types other keys, the question after a change of window waits behind them. During a hold the regular question still comes after 50 ms. If an "up" was lost and the user presses again within that time, the key is down in the end, and the hold goes on.
+- A key that is held repeats itself every 33 ms, after half a second (*measured* on one PC, from two holds with 49 and 83 repeats). Windows can be set to as slow as every 500 ms [memory]. If it is slower than 50 ms, *and* Windows still says "up" after unlocking for a key that is held, its next repeat opens the microphone.
 - Brmble asks about the key when another window comes in front, and that can meet a press that has just begun. The keys that wait are heard before that question. So a press only gets lost if it comes in the microseconds between the two, and then the next one works. The other way round, a repeat that waits there opens the microphone although the key went down in a program with administrator rights. That takes a thread that is late, and a user who holds his talk key.
 
 ### 5.3 After a hold that ended by itself
@@ -230,7 +231,7 @@ The key is chosen and recognised by the same code, so both see the same number, 
 |---|---|
 | **One key only**, no combinations | Other keys that are down at the same time are ignored: whoever holds Shift to run can still talk. Combinations would mean that we also follow other keys |
 | Ctrl, Alt, Shift | Allowed. Left and right are different keys. While the user talks, they change what other keys do in the program in front. Windows may show its questions for Sticky Keys or Filter Keys after many or long presses of Shift [memory], and we say so |
-| **AltGr** | On layouts that have it, Windows adds a left Ctrl of its own [memory], also on US International. Whether Raw Input shows that Ctrl is not certain: in the real test Windows said ten times that it was down, and the reader heard one press, but nobody noted which window was in front. If it does, **AltGr would open the microphone for whoever chose the left Ctrl**, so this is in the real test. Repair if needed: refuse the left Ctrl if the layout has AltGr |
+| **AltGr** | On layouts that have it, Windows adds a left Ctrl of its own: `GetAsyncKeyState` says that it is down. **The reader does not hear it as the left Ctrl** [measured, 5 presses in a normal window, US International, one PC], so AltGr does not open the microphone for whoever chose that key. Whether Raw Input leaves it out or gives it another code is not known, and makes no difference here. With polling it would open. If another layout or keyboard does show it: refuse the left Ctrl there |
 | Caps Lock, Num Lock, Scroll Lock | Allowed, and they still switch. We say so |
 | Letters, digits, space, Enter | Allowed with a remark: Raw Input takes nothing away, so the key also types in the program in front |
 | Number block | The same key with and without Num Lock, because of the place. For layer 2 we ask with the meaning that the event itself carried. If Num Lock or Shift changes that during a hold, the "up" event still ends it |
@@ -266,7 +267,7 @@ The sound from 20 ms before the press also leaves (`KeyConfig::lead`) [read]. So
 | # | Contents | Needs |
 |---|---|---|
 | 1 | Rules, imagined keyboard, lease, the sound. No platform code | `main` |
-| 2 | Reader for Windows and choosing a key, the program for the real test, delay measurement. **The real reader ran once, in the real test. After the repair it did not run yet** | Together with step 1. `windows/input.rs` of the app branch already asks for the state of keys; whoever merges second joins the two |
+| 2 | Reader for Windows and choosing a key, the program for the real test, delay measurement. **The real reader ran twice, in the real test, the second time with the repair of the first** | Together with step 1. `windows/input.rs` of the app branch already asks for the state of keys; whoever merges second joins the two |
 | 3 | Window: choose a key, show it, say why a hold ended, call `avoid_crash_reports` | Step 2 and the app on `main` |
 | 4 | Mouse buttons 3, 4 and 5, only for who chooses one, with a measurement of the cost at 1,000 to 8,000 movements per second. The kind of a key has room for them; nothing of it is built before | After the first version |
 
@@ -319,22 +320,29 @@ What is not certain without it: steps 3, 5, 7, 8 and 10. All others only confirm
 - **All 55 holds were confirmed at once**, the shortest of 40 ms too. So the question right after the press does not come too early.
 - Locking ended a hold twice. The question for administrator rights ended one, 25 ms after Windows said "up".
 - **The keyboard was switched off during a hold: that ended it at once** (`KeyboardGone`). `GetAsyncKeyState` said "down" for another 7.5 s. With polling alone the microphone would have stayed open for that time.
-- With Notepad as administrator in front, none of 5 presses was heard. Windows agreed to stop at the end.
-- **The reader missed presses that Windows knew.** Six times `GetAsyncKeyState` said "down" while a program without more rights could have been in front, and there was no hold. The next press worked each time.
+- Windows agreed to stop at the end.
+- **The reader missed presses that Windows knew.** Eleven times `GetAsyncKeyState` said that F8 was down, and there was no hold. For one of them that was probably right: it fits the step in which the key stays held until after unlocking.
+- Five of these seemed to be the presses with Notepad as administrator in front. The second run shows that Windows says "up" there. So they were *probably* made in a normal window.
 
-**The cause of the missed presses: Brmble looked too late at another window.** Windows tells the thread about that while the thread takes messages, and gives no message with it. The reader then went back to sleep without looking, so the question "is the key down?" was only asked when the next message came. That was the press. The key was down by then, it seemed to be an old one, and the rules kept the microphone closed until it was up. So **the first press after each change of window was lost**, unless another key was typed in between. Now it looks before it sleeps, and it hears the keys that wait before that. The rules did not change.
+**The cause of the missed presses: Brmble looked too late at another window.** Windows tells the thread about that while the thread takes messages, and gives no message with it. The reader then went back to sleep without looking, so the question "is the key down?" was only asked when the next message came. That was the press. The key was down by then, it seemed to be an old one, and the rules kept the microphone closed until it was up. So **the first press after each change of window was lost**, unless another key was typed in between. Now it looks before it sleeps, and it hears the keys that wait before that.
 
 - That the reader did this is shown by a test with a real event of Windows that only concerns its own process: before the repair the reader looked 300 ms after the change of window, together with the key.
-- That this was the reason in the real test is *inferred*. Each of the six came after a pause in which the steps ask for another window, but no line says that it changed. For one of them Notepad as administrator may have been in front, which explains it too.
+- That this was the reason in the first run is *inferred*. That version did not write when another window came in front. The second run fits: with the repair no press was missed.
 
-**Open, for a second and very short run.** The program now prints a line for each press that opens nothing, and the kind of window.
+**The second run**, with the repair (*measured*, the same day, PC and keyboard, 3 minutes, 17 holds, all confirmed at once). This version writes each press that opens nothing, and what kind of window is in front.
 
-| # | The owner does | Expected |
-|---|---|---|
-| A | Click in Notepad, wait a second, press once. Then the same in another program, and so on, 10 times. No other key in between | 10 holds. This is the repair |
-| B | Lock, unlock with the mouse if that is possible, and press once | 1 hold |
-| C | Notepad as administrator in front: 3 presses. Then hold in a normal window, click on that Notepad, and let go after 2 s | 3 presses that only `GetAsyncKeyState` sees, or none. **Not known:** whether the last hold ends at the click or when the key goes up |
-| D | `ctrl`, then a normal window in front: press AltGr 5 times | **Not known:** 0 is good, 5 means the repair from section 6 |
+| The owner did | What happened |
+|---|---|
+| Another window, and then one press. 11 times | **11 holds.** Every first press was heard |
+| Locked, unlocked, and pressed once | 1 hold |
+| Held the key in a normal window, and clicked on Notepad as administrator. 2 times | Both holds ended in the same millisecond in which the program noticed that window, because Windows said "up" from then on |
+| Notepad as administrator in front for 8 s. The step asks for 3 presses | Neither the reader nor `GetAsyncKeyState` saw one |
+| Chose the left Ctrl, and pressed AltGr 5 times in a normal window | 5 times "down" from `GetAsyncKeyState`, **no hold** |
+
+- In the whole run no press opened nothing that the reader had heard.
+- After the five presses of AltGr there are six more: three that the reader heard and three that only `GetAsyncKeyState` saw. That fits the left Ctrl and AltGr in turn (*inferred*).
+
+**Not tried:** holding the key until after unlocking. At the usual speed of the repeats, the rules no longer depend on what Windows says then, see section 5.3. The program of this run still had the rule from before that. Also not tried: another keyboard, another layout, a wireless keyboard that goes out of reach.
 
 ## 9. Decisions
 
@@ -355,7 +363,7 @@ Technical, after the review:
 | Programs with administrator rights in front | We accept that the key does not work there, and the settings say so. Look again when Brmble has an installer and a signature |
 | Combinations of keys | No, single keys. Combinations would mean following other keys too |
 
-Still needed from the owner: the second, short run of the real test (section 8.3).
+The real test was done twice (section 8.3), and nothing more is needed from the owner for this part.
 
 ## Sources
 
