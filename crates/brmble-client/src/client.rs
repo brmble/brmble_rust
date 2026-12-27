@@ -9,6 +9,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
+use brmble_engine::playout::Level;
 use brmble_proto::control::messages::permission_denied::DenyType;
 use brmble_proto::{
     Channel, Config, Credentials, Fingerprint, JoinError, OfflineReason, Route, Statistics, Time,
@@ -265,6 +266,16 @@ impl Client {
     /// Goes to a channel, now or after the next connection.
     pub fn join_channel(&self, channel: u32) {
         self.command(Command::JoinChannel(channel));
+    }
+
+    /// How loud somebody is for us, for whoever takes [`Incoming::Level`](crate::Incoming::Level). It
+    /// goes through the network thread because that knows whether this user is still there.
+    pub(crate) fn set_level(&self, connection: u32, session: u32, level: Level) {
+        self.command(Command::SetLevel {
+            connection,
+            session,
+            level,
+        });
     }
 
     /// Asks the network thread for the current state. It answers in between two packets.
