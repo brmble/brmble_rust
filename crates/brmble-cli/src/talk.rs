@@ -674,7 +674,7 @@ fn obey(line: &str, me: &Peer, keys: &mut Keys) -> Result<Then, Error> {
                 volume: volume.parse()?,
                 ..Level::default()
             };
-            arrived(call.set_level(*session, level))?;
+            call.set_level(*session, level);
         }
         "who" => {
             let snapshot = call.client().snapshot();

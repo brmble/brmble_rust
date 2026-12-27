@@ -5,8 +5,9 @@
 //! was switched on during a call. So this stands between the call and the devices, where all of these
 //! come together.
 //!
-//! Only a device that says that it is Bluetooth has to ask. [`Connection::Unknown`] can be one too, but
-//! it can be anything.
+//! Only a device that says that it is Bluetooth has to ask, and once is enough for the whole call.
+//! [`Connection::Unknown`] can be one too, but it can be anything, so it opens. If the system did not
+//! tell the connection at all, nobody can judge: the microphone stays closed and the stream tries again.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -29,11 +30,38 @@ struct State {
     refused: Option<DeviceInfo>,
     /// The microphone that opened last, if the call follows the default.
     used: Option<DeviceId>,
+    /// Whatever said once that it is Bluetooth. A later answer can be worse.
+    headsets: Vec<DeviceId>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Verdict {
+    Open,
+    Ask,
+    /// Nobody knows now. The next answer of the system counts.
+    Wait,
 }
 
 impl State {
-    fn may_open(&self, device: &DeviceInfo) -> bool {
-        device.connection != Connection::Bluetooth || self.allowed.contains(&device.id)
+    fn judge(&self, device: &DeviceInfo) -> Verdict {
+        match device.connection {
+            _ if self.allowed.contains(&device.id) => Verdict::Open,
+            Connection::Bluetooth => Verdict::Ask,
+            Connection::Unread => Verdict::Wait,
+            Connection::BuiltIn | Connection::Usb | Connection::Virtual | Connection::Unknown => {
+                Verdict::Open
+            }
+        }
+    }
+
+    /// Adds what the device said before.
+    fn remember(&mut self, device: &mut DeviceInfo) {
+        let known = self.headsets.contains(&device.id);
+        if known {
+            device.connection = Connection::Bluetooth;
+        } else if device.connection == Connection::Bluetooth {
+            self.headsets.push(device.id.clone());
+        }
     }
 }
 
@@ -46,6 +74,7 @@ impl Guard {
                 selection,
                 refused: None,
                 used: None,
+                headsets: vec![],
             }),
         }
     }
@@ -54,14 +83,17 @@ impl Guard {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The user chose a microphone. Call it before the stream hears of it.
-    pub fn choose(&self, selection: Selection) {
+    /// The user chose a microphone. Call it before the stream hears of it. `false` if it is the same
+    /// choice as before.
+    pub fn choose(&self, selection: Selection) -> bool {
         let mut state = self.state();
-        if state.selection != selection {
+        let is_new = state.selection != selection;
+        if is_new {
             // Whoever comes back to the default means the present one, and not that of before.
             state.used = None;
         }
         state.selection = selection;
+        is_new
     }
 
     /// The headset that would be used now if it was allowed.
@@ -72,7 +104,7 @@ impl Guard {
             Selection::Fixed(device) => *device == refused.id,
             Selection::Default(_) => true,
         };
-        (wanted && !state.may_open(refused)).then(|| refused.clone())
+        (wanted && state.judge(refused) == Verdict::Ask).then(|| refused.clone())
     }
 
     /// The user agrees. Returns what has to be chosen again if the call waits for this one.
@@ -85,8 +117,17 @@ impl Guard {
         waits.then(|| state.selection.clone())
     }
 
+    fn microphones(&self) -> Result<Vec<DeviceInfo>, Failure> {
+        let mut devices = self.inner.devices(Direction::Capture)?;
+        let mut state = self.state();
+        for device in &mut devices {
+            state.remember(device);
+        }
+        Ok(devices)
+    }
+
     fn find(&self, device: &DeviceId) -> Result<Option<DeviceInfo>, Failure> {
-        let devices = self.inner.devices(Direction::Capture)?;
+        let devices = self.microphones()?;
         Ok(devices.into_iter().find(|info| info.id == *device))
     }
 
@@ -95,19 +136,20 @@ impl Guard {
     fn default_microphone(&self, role: Role) -> Result<Option<DeviceId>, Failure> {
         let default = self.inner.default_device(Direction::Capture, role)?;
         let used = self.state().used.clone();
-        let refused = match &default {
+        let closed = match &default {
             // It is open, so it may be.
             Some(device) if used.as_ref() == Some(device) => None,
             Some(device) => self
                 .find(device)?
-                .filter(|info| !self.state().may_open(info)),
+                .filter(|info| self.state().judge(info) != Verdict::Open),
             None => None,
         };
         let stays = used.filter(|used| {
             let is_present = || self.inner.is_present(Direction::Capture, used);
-            refused.is_some() && is_present() == Ok(true)
+            closed.is_some() && is_present() == Ok(true)
         });
-        self.state().refused = refused;
+        let mut state = self.state();
+        state.refused = closed.filter(|info| state.judge(info) == Verdict::Ask);
         Ok(stays.or(default))
     }
 }
@@ -122,7 +164,10 @@ impl Backend for Guard {
     }
 
     fn devices(&self, direction: Direction) -> Result<Vec<DeviceInfo>, Failure> {
-        self.inner.devices(direction)
+        match direction {
+            Direction::Capture => self.microphones(),
+            Direction::Playback => self.inner.devices(direction),
+        }
     }
 
     fn default_device(
@@ -160,9 +205,14 @@ impl Backend for Guard {
         let device = self.find(&request.device)?.ok_or(Failure::NoDevice)?;
         {
             let mut state = self.state();
-            if !state.may_open(&device) {
-                state.refused = Some(device);
-                return Err(Failure::Denied);
+            match state.judge(&device) {
+                Verdict::Open => {}
+                Verdict::Ask => {
+                    state.refused = Some(device);
+                    return Err(Failure::Denied);
+                }
+                // The stream tries again soon.
+                Verdict::Wait => return Err(Failure::NoService),
             }
         }
         let running = self.inner.open_capture(request, connect, wake)?;
@@ -199,8 +249,52 @@ mod tests {
 
     const DEFAULT: Selection = Selection::Default(Role::Voice);
 
+    /// What the system says about its devices, in place of the truth.
+    type Change = fn(Vec<DeviceInfo>) -> Result<Vec<DeviceInfo>, Failure>;
+
+    struct Lies(Arc<Fake>, Mutex<Change>);
+
+    impl Backend for Lies {
+        fn now(&self) -> Time {
+            self.0.now()
+        }
+        fn stamp(&self, time: Time) -> u64 {
+            self.0.stamp(time)
+        }
+        fn devices(&self, direction: Direction) -> Result<Vec<DeviceInfo>, Failure> {
+            let change = *self.1.lock().unwrap();
+            change(self.0.devices(direction)?)
+        }
+        fn default_device(&self, d: Direction, r: Role) -> Result<Option<DeviceId>, Failure> {
+            self.0.default_device(d, r)
+        }
+        fn is_present(&self, d: Direction, device: &DeviceId) -> Result<bool, Failure> {
+            self.0.is_present(d, device)
+        }
+        fn watch(&self, wake: Arc<Wake>) -> Result<Box<dyn Send>, Failure> {
+            self.0.watch(wake)
+        }
+        fn open_capture(
+            &self,
+            request: &OpenRequest,
+            connect: Connect<CaptureIn>,
+            wake: Arc<Wake>,
+        ) -> Result<Box<dyn Running>, Failure> {
+            self.0.open_capture(request, connect, wake)
+        }
+        fn open_playback(
+            &self,
+            request: &OpenRequest,
+            connect: Connect<PlaybackOut>,
+            wake: Arc<Wake>,
+        ) -> Result<Box<dyn Running>, Failure> {
+            self.0.open_playback(request, connect, wake)
+        }
+    }
+
     struct Desk {
         fake: Arc<Fake>,
+        system: Arc<Lies>,
         guard: Arc<Guard>,
         driver: Driver,
         stream: Stream,
@@ -213,6 +307,13 @@ mod tests {
     impl Desk {
         /// The headset is switched on. `default` says which of the two is the default.
         fn new(selection: impl Fn(&DeviceId) -> Selection, headset_is_default: bool) -> Self {
+            let mut this = Self::before(selection, headset_is_default);
+            this.run(100);
+            this
+        }
+
+        /// The same, but nothing happened yet.
+        fn before(selection: impl Fn(&DeviceId) -> Selection, headset_is_default: bool) -> Self {
             let fake = Fake::new(1);
             let add = |name, connection| {
                 let spec = Spec {
@@ -226,7 +327,8 @@ mod tests {
             let default = if headset_is_default { &headset } else { &usb };
             fake.set_default(Direction::Capture, Some(default));
             let selection = selection(&headset);
-            let guard = Arc::new(Guard::new(fake.clone(), selection.clone(), vec![]));
+            let system = Arc::new(Lies(fake.clone(), Mutex::new(Ok)));
+            let guard = Arc::new(Guard::new(system.clone(), selection.clone(), vec![]));
             let config = StreamConfig {
                 device: selection,
                 ..StreamConfig::default()
@@ -235,18 +337,21 @@ mod tests {
             let (driver, reader) = capture(guard.clone(), config, move |event| {
                 let _ = tell.send(event);
             });
-            let mut this = Self {
+            Self {
                 stream: driver.handle(),
                 fake,
+                system,
                 guard,
                 driver,
                 events,
                 _reader: reader,
                 usb,
                 headset,
-            };
-            this.run(100);
-            this
+            }
+        }
+
+        fn says(&self, change: Change) {
+            *self.system.1.lock().unwrap() = change;
         }
 
         fn run(&mut self, ms: u64) {
@@ -430,62 +535,89 @@ mod tests {
     /// Whatever is not known to be harmless stays closed.
     #[test]
     fn without_a_list_of_devices_nothing_opens() {
-        struct NoList(Arc<Fake>, Mutex<Result<Vec<DeviceInfo>, Failure>>);
-        impl Backend for NoList {
-            fn now(&self) -> Time {
-                self.0.now()
-            }
-            fn stamp(&self, time: Time) -> u64 {
-                self.0.stamp(time)
-            }
-            fn devices(&self, _: Direction) -> Result<Vec<DeviceInfo>, Failure> {
-                self.1.lock().unwrap().clone()
-            }
-            fn default_device(&self, d: Direction, r: Role) -> Result<Option<DeviceId>, Failure> {
-                self.0.default_device(d, r)
-            }
-            fn is_present(&self, d: Direction, device: &DeviceId) -> Result<bool, Failure> {
-                self.0.is_present(d, device)
-            }
-            fn watch(&self, wake: Arc<Wake>) -> Result<Box<dyn Send>, Failure> {
-                self.0.watch(wake)
-            }
-            fn open_capture(
-                &self,
-                _: &OpenRequest,
-                _: Connect<CaptureIn>,
-                _: Arc<Wake>,
-            ) -> Result<Box<dyn Running>, Failure> {
-                panic!("opened")
-            }
-            fn open_playback(
-                &self,
-                _: &OpenRequest,
-                _: Connect<PlaybackOut>,
-                _: Arc<Wake>,
-            ) -> Result<Box<dyn Running>, Failure> {
-                panic!("opened")
-            }
-        }
-
-        let fake = Fake::new(1);
-        let device = fake.add(Direction::Capture, "headset", Spec::default());
-        fake.set_default(Direction::Capture, Some(&device));
-        for answer in [Ok(vec![]), Err(Failure::NoService)] {
-            for selection in [DEFAULT, Selection::Fixed(device.clone())] {
-                let list = NoList(fake.clone(), Mutex::new(answer.clone()));
-                let guard = Arc::new(Guard::new(Arc::new(list), selection.clone(), vec![]));
-                let config = StreamConfig {
-                    device: selection,
-                    ..StreamConfig::default()
-                };
-                let (mut driver, _reader) = capture(guard, config, |_| {});
-                for second in 1..20 {
-                    driver.step(Duration::from_secs(second));
-                }
-                let status = driver.handle().status();
+        let chosen = |headset: &DeviceId| Selection::Fixed(headset.clone());
+        let default = |_: &DeviceId| DEFAULT;
+        let nothing: Change = |_| Ok(vec![]);
+        for change in [nothing, |_| Err(Failure::NoService)] {
+            for selection in [&chosen as &dyn Fn(&DeviceId) -> Selection, &default] {
+                let mut desk = Desk::before(selection, true);
+                desk.says(change);
+                desk.run(20_000);
+                let status = desk.stream.status();
                 assert!(matches!(status, Status::Stopped { .. }), "{status:?}");
+                assert!(desk.was_never_open());
             }
         }
+    }
+
+    fn connected(devices: Vec<DeviceInfo>, connection: Connection) -> Vec<DeviceInfo> {
+        let change = |device| match device {
+            DeviceInfo { name, .. } if name == "headset" => DeviceInfo {
+                name,
+                connection,
+                ..device
+            },
+            _ => device,
+        };
+        devices.into_iter().map(change).collect()
+    }
+
+    /// Windows did not tell how it is connected. That says nothing, so nothing opens and nobody is
+    /// asked. The next answer counts.
+    #[test]
+    fn a_connection_that_could_not_be_read_is_asked_again() {
+        let chosen = |headset: &DeviceId| Selection::Fixed(headset.clone());
+        let default = |_: &DeviceId| DEFAULT;
+        for selection in [&chosen as &dyn Fn(&DeviceId) -> Selection, &default] {
+            let mut desk = Desk::before(selection, true);
+            desk.says(|list| Ok(connected(list, Connection::Unread)));
+            desk.run(20_000);
+            assert!(desk.was_never_open() && desk.is_silent() && !desk.asks());
+            desk.says(|list| Ok(connected(list, Connection::Usb)));
+            desk.run(6_000);
+            assert!(desk.fake.is_open(&desk.headset) && !desk.asks());
+        }
+    }
+
+    #[test]
+    fn a_microphone_in_use_goes_on_while_the_new_default_cannot_be_read() {
+        let mut desk = Desk::before(|_| DEFAULT, false);
+        desk.says(|list| Ok(connected(list, Connection::Unread)));
+        desk.run(100);
+        desk.fake
+            .set_default(Direction::Capture, Some(&desk.headset));
+        desk.run(20_000);
+        assert!(desk.was_never_open() && desk.fake.is_open(&desk.usb) && !desk.asks());
+        desk.says(Ok);
+        desk.run(6_000);
+        assert!(desk.was_never_open() && desk.fake.is_open(&desk.usb) && desk.asks());
+        assert_eq!(desk.fake.opened(&desk.usb), 1, "without a gap");
+    }
+
+    /// A later answer can be worse than the first one.
+    #[test]
+    fn who_said_bluetooth_once_stays_bluetooth() {
+        let chosen = |headset: &DeviceId| Selection::Fixed(headset.clone());
+        let default = |_: &DeviceId| DEFAULT;
+        for selection in [&chosen as &dyn Fn(&DeviceId) -> Selection, &default] {
+            for change in [
+                (|list| Ok(connected(list, Connection::Unknown))) as Change,
+                |list| Ok(connected(list, Connection::Unread)),
+            ] {
+                let mut desk = Desk::new(selection, true);
+                assert!(desk.asks());
+                desk.says(change);
+                desk.run(20_000);
+                assert!(desk.was_never_open() && desk.is_silent() && desk.asks());
+                desk.allow();
+                assert!(desk.fake.is_open(&desk.headset));
+            }
+        }
+        // Also if only the list for the user said so.
+        let mut desk = Desk::before(|_| DEFAULT, false);
+        desk.guard.devices(Direction::Capture).unwrap();
+        desk.says(|list| Ok(connected(list, Connection::Unknown)));
+        desk.select(Selection::Fixed(desk.headset.clone()));
+        assert!(desk.was_never_open() && desk.asks());
     }
 }
