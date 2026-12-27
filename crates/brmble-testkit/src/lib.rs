@@ -11,4 +11,5 @@ pub mod profiles;
 pub mod proxy;
 pub mod relay;
 pub mod sim;
+pub mod suppression;
 pub mod trace;

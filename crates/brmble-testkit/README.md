@@ -419,6 +419,50 @@ The other tests are about the key, mute, a new limit of the server and sound tha
 
 **Not possible yet:** the cells of section 7.3, because they need the real client against real Mumble on the rig, and N5 and N6, whose traces do not exist yet. Dropouts are counted by the engine itself; the detector of the harness does not listen along yet.
 
+## Noise suppression: which one keeps the speech
+
+`src/suppression.rs` judges candidates for the noise suppression of milestone 6. Nothing of it is in the engine. It answers two questions: does speech stay whole, and is the click of a mouse gone? It does not compare with Mumble. The rows for noise of section 7.5 in `docs/research/03` need DNSMOS and the word error rate, and those for echo and level are about other parts. All of that comes later.
+
+```bash
+P="uv run --project harness --extra metrics python crates/brmble-testkit/suppression/score.py"
+$P prepare SPEECH      # the calibration sentences: 10 speakers, 60 each
+cargo run --release -p brmble-testkit --example suppression -- SPEECH OUT
+$P score OUT           # ViSQOL, behind Opus at 72 kb/s
+```
+
+### What is judged
+
+| Name | What it is | Delay |
+|---|---|---|
+| `nothing`, `mute` | Two fakes. The first has to fail on clicks, the second on speech | 0 |
+| `rnnoise` | [`nnnoiseless`](https://crates.io/crates/nnnoiseless) 0.5.2 | 10 ms |
+| `rnnoise-24`, `rnnoise-12` | The same, but nothing gets more than 24 or 12 dB weaker. The second is not meant to pass on clicks | 10 ms |
+| `webrtc-veryhigh`, `webrtc-moderate` | [`sonora`](https://crates.io/crates/sonora) 0.3.0, the suppressor of WebRTC, at most 21 and 12 dB. For steady noise only: it learns too slowly for a click | 6.8 ms |
+| `…-key800`, `…-key20` | It hears only what may leave: from 800 or 20 ms before a sentence until 200 ms after it, with 4 empty frames around that | The same |
+
+The last ones matter for privacy. A suppressor keeps some sound in its memory. If it also hears what the gate keeps back, up to 36 ms of that can still leave when the gate opens.
+
+### The limits
+
+They were fixed before the first result, and only the owner changes them.
+
+| Measure | Limit |
+|---|---|
+| Starts, and ends: the first and the last 100 ms of a sentence, in pieces of 5 ms. A piece is lost if it gets more than 10 dB weaker. More than 20 ms lost is a cut | At most 1% of the starts and 1% of the ends, in a quiet room (noise 40 dB below the voice) and with noise 15 dB below it. At 5 dB it is only reported |
+| A click in a word: speech that is lost around it, and is not lost without the click | More than 20 ms at no more than 1% of the clicks |
+| A click far from speech, in the quiet room | At least 95% gone: 20 dB weaker, or not above the noise that is left |
+| ViSQOL in the quiet room, with minus without the suppressor | The lower end of the 95% interval is above -0.10 |
+
+- Only pieces above the noise count, by 6 dB, and at most 30 dB below the voice. Taking out what is below the noise is no fault.
+- Levels are measured from 100 Hz on, because a suppressor may take out rumble. For clicks from 1 kHz on.
+- What is left of a click is the sound with the click minus the same sound without it, both behind the suppressor. For a click in a word there is a third run with the click upside down: half the sum of both is the speech.
+- **What this cannot show:** 1% of 600 starts is 6, and 10 speakers only show gross faults. 20 dB weaker is much quieter, not inaudible, so the level above the noise that is left is reported too. ViSQOL hears nothing above 8 kHz, and both sounds get the same level first; so the change of level, and that of 8 to 16 kHz, are reported.
+- **The clicks are made, not recorded**, and so is the noise. How loud a real click is, and how long before the event of the button it sounds, is not known. So this says nothing about the click of the talk button itself.
+
+**The choice:** of those that pass everything, the one that leaves the least noise; within 1 dB the one with less delay. The way behind the gate is good enough if it passes every limit that the same suppressor passes when it hears everything, and leaves at most 1 dB more noise at 40 and at 15 dB, before and just after a sentence.
+
+`tests/suppression.rs` proves on synthetic speech that both fakes fail, that smaller faults are found, and that a perfect suppressor passes.
+
 ## brmble-sim: compare jitter buffers on the same packets
 
 ```bash
