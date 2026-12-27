@@ -52,7 +52,17 @@ def test_one_packet_that_is_not_as_sent_is_found_with_its_time(call, damage):
     assert abs(got["other"][0][0] - at) <= 0.011
     # Opus remembers a little, so some packets behind it differ too, and nothing in front of it or long after it.
     assert got["other"][-1][0] - at < 0.5
-    assert not bare.from_opus(at, got["other"]) and bare.from_opus(at - 0.2, got["other"])
+    assert bare.from_opus(at, got) is False and bare.from_opus(at - 0.2, got) is True
+
+
+def test_where_nothing_was_compared_nothing_is_said(call):
+    """In a pause every packet is too quiet. That is no proof that a mismatch there comes from Opus."""
+    x, packets, (start, _) = call
+    got = bare.compare(x, heard(packets, len(x)), BOTH)
+    loudest = int(np.argmax(np.abs(x[int(start * SR) :]))) / SR + start
+    assert bare.from_opus(loudest, got) is True
+    # Between the chirp and the speech, and after the end.
+    assert bare.from_opus(start - 0.1, got) is None and bare.from_opus(len(x) / SR + 1, got) is None
 
 
 def test_a_voice_that_was_changed_on_purpose_differs_everywhere(call):

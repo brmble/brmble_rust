@@ -12,6 +12,7 @@ nothing about a bad network, where Brmble repairs packets and changes its speed.
 import numpy as np
 
 from . import opus, rig
+from .signals import runs
 
 SR = 48000
 STEP = SR // 100  # one packet of 10 ms
@@ -54,7 +55,7 @@ def _loudest(x, seconds):
 
 def compare(ref, deg, variant):
     """{"packets": how many had sound, "other": [(second, dB)] of those that Opus alone would not give, "worst_db": the
-    most that a packet differs}
+    most that a packet differs, "compared": [(start, end)] in seconds, where packets had sound}
 
     The microphone cuts the speech into packets at a place that differs per call, and Opus gives something else for
     another place. So first all places within one PERIOD are tried on a short piece of loud speech.
@@ -86,13 +87,17 @@ def compare(ref, deg, variant):
     whole = [_far(deg[first + shift :], alone(ref[first:])) for first in starts]
     first, far = min(zip(starts, whole, strict=True), key=lambda x: np.sum(x[1] > SAME_DB))
     other = np.flatnonzero(far > SAME_DB)
+    compared = runs(np.isfinite(far)) * STEP + first + shift
     return {
         "packets": int(np.isfinite(far).sum()),
         "other": [(round((first + shift + i * STEP) / SR, 2), round(float(far[i]), 1)) for i in other],
         "worst_db": round(float(far.max()), 1),
+        "compared": [(round(float(s), 2), round(float(e), 2)) for s, e in compared / SR],
     }
 
 
-def from_opus(event_s, other, near_s=0.05):
-    """Whether everything around this moment is what Opus alone makes."""
-    return all(abs(s - event_s) > near_s for s, _ in other)
+def from_opus(event_s, result, near_s=0.05):
+    """Whether everything around this moment is what Opus alone makes. None if nothing around it was compared."""
+    if any(abs(s - event_s) <= near_s for s, _ in result["other"]):
+        return False
+    return True if any(s - near_s <= event_s <= e + near_s for s, e in result["compared"]) else None

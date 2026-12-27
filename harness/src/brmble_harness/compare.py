@@ -1,7 +1,7 @@
 """Brmble in the place of official Mumble: the same speech with all four combinations of talker and listener.
 
-The rules are those of docs/research/03, section 3.4. Every combination uses the same rig, detectors and proposed
-limits. The limits are not frozen, so this gives no verdict, only numbers and what they would mean.
+The rules are those of docs/research/03, section 3.4. Every combination uses the same rig, detectors and
+limits. The rules for a verdict on a client belong to a later milestone, so this gives only numbers.
 """
 
 import functools
@@ -305,7 +305,7 @@ def summary(every, variants, kind):
             "mismatch_ways": {
                 "followed": sum(r["counts"]["mismatch"] for r in mine),
                 "not_followed": sum(len(r["mismatch_not_followed"]) for r in mine),
-                "moved_unseen": sum(len(r["moved_unseen"]) for r in mine),
+                "cut_or_slide": sum(len(r["cut_or_slide"]) for r in mine),
             },
             "hidden_ms": hidden[rig.clients(v)[1]],
             "without_output": [r["run"] for r in all_mine if not r["delay_ms"]["speech"]],
@@ -335,7 +335,7 @@ def summary(every, variants, kind):
 
 
 def _alarms(rows, variant):
-    """How many runs were outside the proposed range of each measure, and why that was to be expected."""
+    """How many runs were outside the range of each measure, and why that was to be expected."""
     talker = rig.clients(variant)[0]
     out = {}
     for r in rows:

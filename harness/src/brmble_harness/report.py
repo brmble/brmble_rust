@@ -279,7 +279,7 @@ def _beside_opus(runs):
     clear = {r["run"]: [s for s, db in r["bare"]["other"] if db > bare.CLEARLY_DB] for r in mine}
     worst = max(r["bare"]["worst_db"] for r in mine)
     found = [(r, e) for r in mine for e in r["events"] if e["kind"] == "mismatch"]
-    of_opus = sum(bare.from_opus(e["at_s"], r["bare"]["other"]) for r, e in found)
+    whose = [bare.from_opus(e["at_s"], r["bare"]) for r, e in found]
     parts = [
         "## Brmble beside Opus alone",
         "In a good network Brmble to Brmble has to give what Opus alone makes of the same speech, because Brmble "
@@ -288,8 +288,9 @@ def _beside_opus(runs):
         "first 40 recordings it was 0.9%, mostly at the same places when a text was recorded again. "
         f"{sum(map(len, clear.values()))} differ by more than {bare.CLEARLY_DB:.0f} dB, as a lost or changed packet "
         f"does. The worst has {worst:.0f} dB. "
-        f"Of {len(found)} mismatches, {of_opus} are at a place where nothing differs, so they come from Opus. This "
-        "decides nothing and changes no limit.",
+        f"Of {len(found)} mismatches, {whose.count(True)} are at a place where nothing differs, so they come from "
+        f"Opus. {whose.count(False)} are where a packet differs, and {whose.count(None)} where it was too quiet to "
+        "compare, so nothing is known about those. This decides nothing and changes no limit.",
     ]
     for r in mine:
         if len(r["bare"]["other"]) > bare.TOO_MANY * r["bare"]["packets"]:
@@ -304,14 +305,15 @@ def _beside_opus(runs):
 
 
 def compare_md(r):
-    """No verdict anywhere: the limits are proposals."""
+    """No verdict anywhere, also when the limits are frozen: the rules for one belong to a later milestone."""
+    state = f"not final: {', '.join(r['not_final'])}" if r["not_final"] else "frozen by the owner"
     parts = [
         "# Brmble in the place of official Mumble",
         "Talker + listener. The same speech, rig and detectors for all four. The differences are from the first line, "
         "with their 95% interval: above 0 is better for a score, and slower for a delay.",
         f"Brmble: commit {r['brmble']['commit'][:12]}, program {r['brmble']['sha256'][:12]}. "
-        f"Limits: {r['limits'] or 'none for these settings, so this only reports'}, proposed and not frozen. "
-        "**So this is no verdict.**",
+        f"Limits: {r['limits'] or 'none for these settings, so this only reports'} ({state}). "
+        "**This compares, and gives no verdict.**",
         *(
             "Session {0}: {invalid} of {runs} runs were invalid because of the machine ({share:.0%}, a session with a "
             "verdict may have {allowed:.0%}).".format(name, **s)
@@ -379,14 +381,14 @@ def compare_md(r):
         "The scores do not show this: every clip is brought to one level first.",
     ]
     rows = [(v, x["runs"], *x["mismatch_ways"].values()) for v, x in r["variants"].items()]
-    head = ("Combination", "Runs", "Small changes followed", "Not followed", "Moved in a pause")
+    head = ("Combination", "Runs", "Small changes followed", "Not followed", "Cut or slide")
     parts += [
         "## Mismatches, counted in two ways",
         _table(head, rows),
         "A client that plays 0.4% faster or slower moves its delay by less than 1 ms. The first way follows that, and "
-        "it is the number in the first table. In the second way all speech behind such a change is a mismatch. In a "
-        "pause nobody can tell whether the client changed its speed or lost a few samples. The first way does not see "
-        "those, so they are counted on their own. None of these numbers decides anything about a client.",
+        "it is the number in the first table. In the second way all speech behind such a change is a mismatch. The "
+        "last column has the moves that a cut and a change of speed explain equally well, mostly in a pause. They are "
+        "no events. None of these numbers decides anything about a client.",
     ]
     rows = [
         (v, name, f"{a['runs']} of {a['of']}", "-" if a["limit"] is None else a["limit"],
@@ -394,7 +396,7 @@ def compare_md(r):
         for v, x in r["variants"].items() for name, a in (x["alarms"] or {}).items()
     ]  # fmt: skip
     if r["limits"]:
-        parts.append("## Outside the proposed range")
+        parts.append("## Outside the limits")
         head = ("Combination", "Measure", "Runs", "Limit", "Worst", "Expected")
         parts.append(_table(head, rows) if rows else "Nothing.")
     parts += _beside_opus(r["runs"])

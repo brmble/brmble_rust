@@ -44,7 +44,7 @@ def measures(a, lim):
             "chirps": _spread([d for _, d in a.chirps if d is not None]),
             "chirps_sent": len(a.chirps),
             "chirps_unclear": sum(d is None for _, d in a.chirps),
-            "speech": _spread(_path_delays(a.segs, a.sliding)),
+            "speech": speech_delay(a),
             "per_chirp": [[t, d] for t, d in a.chirps],
             "over_time": [[t, d, c] for t, d, c in a.sliding],
         },
@@ -53,7 +53,7 @@ def measures(a, lim):
         "counts": kinds,
         # The two ways to count, see the README. Neither is an event of its own.
         "mismatch_not_followed": [e["at_s"] for e in detect.mismatches(a, lim, follow=False)],
-        "moved_unseen": [[t, samples] for t, samples in a.small[2] if not detect._ignored(a, t)],
+        "cut_or_slide": [[t, n] for t, n in a.small_moves(lim["jump_ms"])[1] if not detect._ignored(a, t)],
         "events_per_minute": (kinds["gap"] + kinds["discontinuity"] + kinds["delay_jump"]) / minutes
         if minutes
         else None,
@@ -68,6 +68,11 @@ def measures(a, lim):
         **detect.levels(a),
         "events": events,
     }
+
+
+def speech_delay(a):
+    """What is judged, and what the limits come from: {"median": ms, ...}, or None if no speech came out."""
+    return _spread(_path_delays(a.segs, a.sliding))
 
 
 def _path_delays(segs, sliding=None):

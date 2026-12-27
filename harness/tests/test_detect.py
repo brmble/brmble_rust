@@ -173,6 +173,46 @@ def test_a_few_samples_cut_out_or_repeated_are_a_fault(clean, samples):
     assert abs(int(size) - abs(samples)) <= 2 and how == ("cut out" if samples > 0 else "repeated")
 
 
+def cut(y, k, samples):
+    return np.r_[y[:k], y[k + samples :], np.zeros(max(0, samples))][: len(y)]
+
+
+def test_two_cuts_within_50_ms_are_two(clean):
+    x, y, clips = clean
+    k = loud_place(y, clips)
+    found = events(x, cut(cut(y, k, 20), k + 1920, 20), "mismatch")
+    assert [e["at_s"] for e in found] == [pytest.approx(t, abs=0.02) for t in (k / SR, k / SR + 0.04)]
+
+
+@pytest.mark.parametrize("samples", [60, 120, 180, -60, -120, -180])
+def test_a_cut_of_1_to_4_ms_is_one_fault(clean, samples):
+    """It makes a new segment, but it is too small for a delay jump. So no other detector has it."""
+    x, y, clips = clean
+    k = loud_place(y, clips)
+    z = cut(y, k, samples)
+    assert events(x, z, "delay_jump") == []
+    (found,) = events(x, z, "mismatch")
+    assert found["at_s"] == pytest.approx(k / SR, abs=0.05)
+    assert abs(int(found["looks_like"].split()[0]) - abs(samples)) <= 6
+
+
+@pytest.mark.parametrize("samples", [60, 120, 180, -60, -120, -180])
+def test_a_long_slide_of_1_to_4_ms_is_no_fault(clean, samples):
+    x, y, clips = clean
+    m = analysis.analyse(x, slid(y, loud_place(y, clips) - 4800, samples), LIM)[1]
+    assert m["counts"]["mismatch"] == m["counts"]["delay_jump"] == 0
+
+
+def test_following_never_adds_a_mismatch_in_the_waveform(clean):
+    """The path can lie a sample beside the best place, and then good sound fits less well."""
+    x, y, clips = clean
+    k = loud_place(y, clips)
+    a = detect.prepare(x, slid(cut(y, k, 20), k + SR, 25), LIM["jump_cost"])
+    a.small[0][:] += np.random.default_rng(1).integers(-2, 3, len(a.small[0]))
+    with_it, without = detect.match_scores(a), detect.match_scores(a, follow=False)
+    assert all((with_it[band] >= without[band] - 1e-9).all() for band in without)
+
+
 @pytest.mark.parametrize("samples", [11, 20, 36, -11, -20, -36])
 def test_playing_a_bit_faster_or_slower_is_no_fault(clean, samples):
     x, y, clips = clean
@@ -211,8 +251,16 @@ def test_what_happens_in_a_pause_is_counted_apart(samples):
     z = np.r_[y[:k], y[k + samples :], np.zeros(max(0, samples))][: len(y)]
     m = analysis.analyse(x, z, LIM)[1]
     assert m["counts"]["mismatch"] == 0 and m["mismatch_not_followed"]
-    ((at, n),) = m["moved_unseen"]
+    ((at, n),) = m["cut_or_slide"]
     assert 4.9 < at < 5.6 and n == pytest.approx(samples, abs=5)  # somewhere in the pause, and about as large
+
+
+def test_1_to_4_ms_in_a_pause_is_a_cut_only_if_there_is_no_time_for_a_slide():
+    for pause_s, samples, is_cut in ((1.2, 120, False), (0.2, 120, True)):
+        x = np.r_[speech(5, 1), np.zeros(int(pause_s * SR)), speech(5, 2), np.zeros(SR // 4)]
+        y = opus.roundtrip(x)
+        m = analysis.analyse(x, cut(y, 5 * SR + int(pause_s * SR / 2), samples), LIM)[1]
+        assert (m["counts"]["mismatch"] == 1) == is_cut and len(m["cut_or_slide"]) == (not is_cut)
 
 
 def test_a_new_segment_is_not_also_a_small_cut(clean):

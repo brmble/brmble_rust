@@ -147,7 +147,7 @@ def row(variant, seed, parallel=6, score=4.0, delay=60.0, gain=4.0, alarms=None)
         "seconds_judged": 60.0, "buffers": [], "clips": clips, "events": [], "alarms": alarms or {},
         "delay_ms": {"speech": {"median": delay, "p5": delay, "p95": delay + 1, "max": delay}, "chirps": None,
                      "chirps_unclear": 0, "chirps_sent": 5},
-        "counts": dict.fromkeys(kinds, 0), "mismatch_not_followed": [], "moved_unseen": [],
+        "counts": dict.fromkeys(kinds, 0), "mismatch_not_followed": [], "cut_or_slide": [],
         "events_per_minute": 0.0, "gap_ms": 0, "clip_runs": 0,
         "gain_db": gain, "level_change_db": gain, "bare": None,
     }  # fmt: skip
@@ -393,11 +393,11 @@ def test_mismatches_are_shown_in_both_ways():
     rows = [row(v, f"p{n}.0") for n in range(3) for v in FOUR]
     for r in rows:
         if r["variant"] == FOUR[1]:
-            r["counts"]["mismatch"], r["mismatch_not_followed"], r["moved_unseen"] = 1, [1.0, 2.0, 3.0], [[4.0, 20]] * 2
+            r["counts"]["mismatch"], r["mismatch_not_followed"], r["cut_or_slide"] = 1, [1.0, 2.0, 3.0], [[4.0, 20]] * 2
     text = report.compare_md(compare.summary(rows, FOUR, "tuned") | {"sessions": {}})
     part = text[text.index("counted in two ways") :]
     assert f"| {FOUR[1]} | 3 | 3 | 9 | 6 |" in part and f"| {FOUR[0]} | 3 | 0 | 0 | 0 |" in part
-    assert "## Outside the proposed range" in part
+    assert "## Outside the limits" in part
 
 
 def test_it_does_not_matter_where_a_step_of_10_ms_begins():
@@ -561,20 +561,29 @@ def test_what_opus_alone_would_not_give_is_told_and_decides_nothing():
     assert "beside Opus alone" not in report.compare_md(compare.summary(rows, FOUR, None) | {"sessions": {}})
     mine = [r for r in rows if r["variant"] == FOUR[3]]
     for r in mine:
-        r["bare"] = {"packets": 100, "other": [], "worst_db": -46.0}
+        r["bare"] = {"packets": 100, "other": [], "worst_db": -46.0, "compared": [(1.0, 9.0)]}
         r["events"] = [{"kind": "mismatch", "at_s": 3.0}]
-    mine[0]["bare"] = {"packets": 100, "other": [(3.01, -5.0)], "worst_db": -5.0}
-    mine[1]["bare"] = {"packets": 100, "other": [(i / 10, -9.0) for i in range(60)], "worst_db": -9.0}
-    mine[2]["bare"] = {"packets": 100, "other": [(5.0, -20.0)], "worst_db": -20.0}
+    mine[0]["bare"] |= {"other": [(3.01, -5.0)], "worst_db": -5.0}
+    mine[1]["bare"] |= {"other": [(i / 10, -9.0) for i in range(60)], "worst_db": -9.0}
+    mine[2]["bare"] |= {"other": [(5.0, -20.0)], "worst_db": -20.0}
+    mine[3]["bare"] |= {"compared": [(4.0, 9.0)]}
     r = compare.summary(rows, FOUR, None)
     text = report.compare_md(r | {"sessions": {}})
     assert r["status"] == "pass"
     assert "Of 600 packets with sound in 6 recordings, 62 (10.3%) differ by more than -30 dB" in text
     assert "61 differ by more than -10 dB" in text and "The worst has -5 dB" in text
     assert mine[2]["run"] not in text.split("## Brmble beside Opus alone")[1].split("## ")[0]
-    assert "Of 6 mismatches, 4 are at a place where nothing differs" in text
+    assert "Of 6 mismatches, 3 are at a place where nothing differs" in text
+    assert "2 are where a packet differs, and 1 where it was too quiet to compare" in text
     assert f"{mine[0]['run']}: 1 packet differs clearly**, at 3.01 s" in text
     assert text.count("no longer holds") == 1 and f"{mine[1]['run']}: most packets differ" in text
+
+
+def test_the_report_says_whether_the_limits_are_frozen():
+    r = compare.summary([row(v, t) for v in FOUR for t in TEXTS], FOUR, "rig-tuned") | {"sessions": {}}
+    for left, says in (([], "(frozen by the owner)"), (["ranges.rig-tuned"], "(not final: ranges.rig-tuned)")):
+        text = report.compare_md(r | {"not_final": left})
+        assert says in text and "gives no verdict" in text
 
 
 def test_the_whole_command(tmp_path, monkeypatch):
@@ -584,7 +593,7 @@ def test_the_whole_command(tmp_path, monkeypatch):
     monkeypatch.setattr(corpus, "speakers", lambda split, real=corpus.speakers: real(split)[:3])
     monkeypatch.setattr(metrics, "score_clip", lambda *a: {"visqol": 4.0, "plcmos": 4.0})
     asked = []  # it takes seconds per recording, and test_bare.py tests it
-    same = {"packets": 100, "other": [], "worst_db": -90.0}
+    same = {"packets": 100, "other": [], "worst_db": -90.0, "compared": [(0.0, 9.0)]}
     monkeypatch.setattr(bare, "compare", lambda ref, deg, variant: asked.append(variant) or same)
     out = tmp_path / "out"
     assert cli.main(["compare", "--out", str(out), "--workers", "1"]) == cli.BROKEN  # which Brmble?
@@ -599,7 +608,7 @@ def test_the_whole_command(tmp_path, monkeypatch):
     assert all(a["runs"] == 3 for a in alarms.values())
     text = (out / "report.md").read_text()
     assert "no verdict" in text and "milestone 6" in text and "Not recorded" not in text
-    assert asked == [FOUR[3]] * 3 and "Of 300 packets with sound in 3 recordings, 0 differ" in text
+    assert asked == [FOUR[3]] * 3 and "Of 300 packets with sound in 3 recordings, 0 (0.0%) differ" in text
     assert "was not measured" in text
     # The session that explains needs no build, and gets no place in the tables.
     both = tmp_path / "both"

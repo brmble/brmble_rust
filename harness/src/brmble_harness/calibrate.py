@@ -94,9 +94,9 @@ def _chirp_errors(a):
 
 def run_values(a, lv):
     ppm, _ = delay.drift_ppm(a.ref16, a.deg16, a.segs)
-    path = analysis._path_delays(a.segs)
+    heard = analysis.speech_delay(a)
     return {
-        "delay_ms": float(np.median(path)) if len(path) else None,
+        "delay_ms": heard["median"] if heard else None,
         "drift_ppm": ppm,
         "stopband_level_db": lv["bands"]["20400-24000"]["output_db"],
         "treble_db": lv["bands"]["9000-12000"]["change_db"],
@@ -272,7 +272,7 @@ def good_audio(number, codec, lim):
     for e in events:
         near = min(m.clips, key=lambda c: max(c.start - e["at_s"], e["at_s"] - c.end))
         speakers[near.speaker]["counts"][e["kind"]] += 1
-    unsure = {k: len(got[k]) for k in ("mismatch_not_followed", "moved_unseen")}
+    unsure = {k: len(got[k]) for k in ("mismatch_not_followed", "cut_or_slide")}
     return {"codec": codec, "speakers": speakers, "events": events, **unsure}
 
 
@@ -316,7 +316,7 @@ def rates(rows):
             "allowed_in_one_hour": stats.allowance(0, 1, upper),
         }
     # For comparison only: no gate looks at these.
-    for k in ("mismatch_not_followed", "moved_unseen"):
+    for k in ("mismatch_not_followed", "cut_or_slide"):
         count = sum(r[k] for r in rows)
         out[k] = {"count": count, "per_hour": round(count / sum(hours), 3)}
     out["events"] = [e for r in rows for e in r["events"]][:50]

@@ -53,11 +53,11 @@ class Aligned:
 
     @functools.cached_property
     def small(self):
-        """How the delay moves by less than what makes a new segment: (samples per block, steps, unsure moves).
+        """How the delay moves by less than what makes a new segment: (samples per block, steps, moves that are either).
 
         Both lists hold (second, samples). See delay.small_changes().
 
-        Around a new segment there are two candidates for the input, and the step has its own event. So nothing small
+        Around a new segment there are two candidates for the input, and small_moves() has the step. So nothing small
         is looked for there, and the input stays as it is: what is wrong there must not be explained away.
         """
         lag, *moves = delay.small_changes(self.near, self.deg)
@@ -70,8 +70,27 @@ class Aligned:
 
     @functools.cached_property
     def followed(self):
-        """The candidates again, but they also follow those small changes. For comparing the waveform itself."""
-        return tuple(delay.moved(x, self.small[0]) for x in self.inputs)
+        """The candidates again, and each also as it follows those small changes. For comparing the waveform itself.
+
+        Those that do not follow stay, because the path can be a sample beside the best place. So following explains
+        more, and never less.
+        """
+        return *self.inputs, *(delay.moved(x, self.small[0]) for x in self.inputs)
+
+    def small_moves(self, jump_ms):
+        """(steps, moves that a cut and a slide explain equally well), of everything that is no delay jump yet.
+
+        A change of more than 1 ms makes a new segment, but a jump is an event only from `jump_ms`. What is in between
+        belongs here too. Between two segments there is a pause, or nothing. If there is time for a slide in it, nobody
+        can tell which of the two it was.
+        """
+        _, steps, either = self.small
+        steps, either = list(steps), list(either)
+        for (t, ms), before, after in zip(self.jumps, self.segs[:-1], self.segs[1:], strict=True):
+            if abs(ms) < jump_ms:
+                slid = abs(ms) / 1000 * delay.SLOWLY <= after.start - before.end
+                (either if slid else steps).append((float(t), -round(ms * SR / 1000)))
+        return sorted(steps), sorted(either)
 
     @property
     def seconds(self):
@@ -286,7 +305,7 @@ def _looks_swapped(a, at_ms, block_ms):
     b, best = block_ms * MS, -1.0
     for t in range(max(0, at_ms - 5), at_ms + MATCH_MS + 5, 2):
         i = t * MS
-        d, r = a.deg[i : i + 2 * b], a.followed[0][i : i + 2 * b]
+        d, r = a.deg[i : i + 2 * b], a.followed[len(a.inputs)][i : i + 2 * b]
         if len(d) == 2 * b:
             s = np.concatenate([r[b:], r[:b]])
             best = max(best, float(d @ s / np.sqrt((d @ d) * (s @ s) + 1e-9)))
@@ -315,7 +334,8 @@ def other_mode(a, bitrate, frame_ms, mode=None):
 def mismatches(a, limits, follow=True):
     """Stretches where the output holds a different waveform: swapped, concealed, spliced or replaced.
 
-    A small change of the delay is no other waveform, if the client slid there. A step is a fault, and an event.
+    A small change of the delay is no other waveform, if the client slid there. A step is a fault, and an event. If the
+    waveform is wrong at the same place, the two are one event, but every other step there is one more.
     Without `follow` all speech behind such a change is another waveform.
     """
     scores = match_scores(a, follow)
@@ -335,12 +355,14 @@ def mismatches(a, limits, follow=True):
         if swapped > max(0.6, min(event["match"].values()) + 0.3):
             event["looks_like"] = "swapped packets"
         out.append(event)
-    for t, samples in a.small[1] if follow else ():
+    waveform = list(out)
+    for t, samples in a.small_moves(limits["jump_ms"])[0] if follow else ():
         if _ignored(a, t) or any(s <= t <= e for s, e in a.other_mode):
             continue
         what = f"{abs(samples)} samples {'repeated' if samples < 0 else 'cut out'}"
-        if beside := [e for e in out if e["at_s"] - 0.05 <= t <= e["at_s"] + e["ms"] / 1000 + 0.05]:
+        if beside := [e for e in waveform if e["at_s"] - 0.05 <= t <= e["at_s"] + e["ms"] / 1000 + 0.05]:
             beside[0].setdefault("looks_like", what)
+            waveform.remove(beside[0])
         else:
             out.append({"kind": "mismatch", "at_s": t, "ms": 0, "match": {}, "looks_like": what})
     return sorted(out, key=lambda e: e["at_s"])
