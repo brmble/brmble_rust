@@ -21,11 +21,12 @@
 //! | `brmble-send` to `brmble-net` | 32 packets | [`SendingReport::refused`] |
 //! | Into the tunnel, over TCP | 16 kB | [`Snapshot::voice_late`](crate::Snapshot::voice_late) |
 //! | `brmble-net` to `brmble-play` | 512 packets | [`Snapshot::voice_overflow`](crate::Snapshot::voice_overflow) |
-//! | Orders of the user | 256 | The user is muted, because nobody knows what the thread still does |
+//! | Orders of the user | 256 | The user is muted. What was refused goes first when the user speaks again |
 //!
 //! **Muting does not depend on any of these threads.** [`Call::set_muted`] first asks for a clean end,
 //! which usually takes less than a millisecond. If there is no answer within 20 ms, it closes the gate
-//! in front of the sockets.
+//! in front of the sockets. Of what waits in a queue at that moment only the end of the utterance still
+//! leaves, one packet.
 //!
 //! **One clock.** Keys, changes and samples all have times of [`Backend::now`]. A time in the future
 //! counts as now where it comes in, so no mistake with a clock can keep the user silent.
@@ -45,7 +46,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use brmble_device::{
-    Backend, Direction, Period, Selection, Stream, StreamConfig, capture, playback,
+    Backend, Direction, Driver, Period, Selection, Stream, StreamConfig, capture, playback,
 };
 use brmble_engine::capture::Capture;
 pub use brmble_engine::capture::{
@@ -55,7 +56,7 @@ use brmble_engine::playout::Playout;
 pub use brmble_engine::playout::{Level, PlayoutConfig};
 
 use crate::voice::Standing;
-use crate::{Client, ClientConfig, Events, Started, TransmitMode};
+use crate::{Client, ClientConfig, Events, Started, Time, TransmitMode};
 use orders::{Orders, orders};
 use playing::{Clocks, Playing};
 use report::Board;
@@ -101,6 +102,16 @@ pub struct StartedCall {
     pub devices: Receiver<(Direction, brmble_device::Event)>,
 }
 
+/// Restrictions that the thread of the microphone did not take, because its queue was full. Without
+/// them it would go on under the old rule when the user speaks again, with a key that is up for example.
+#[derive(Default)]
+struct Owed {
+    silence: bool,
+    /// The last time that the key went up.
+    release: Option<Time>,
+    transmit: Option<(Transmit, Time)>,
+}
+
 /// What the user wants.
 #[derive(Clone, Copy)]
 struct Wishes {
@@ -129,12 +140,21 @@ pub struct Call {
     board: Arc<Board>,
     standing: Arc<Standing>,
     /// Whoever changes something holds this until the threads know.
-    wishes: Mutex<Wishes>,
+    wishes: Mutex<(Wishes, Owed)>,
     sending: Orders<sending::Order>,
     playing: Orders<playing::Order>,
     microphone: Option<Stream>,
     loudspeaker: Option<Stream>,
     threads: Vec<JoinHandle<()>>,
+}
+
+/// A call whose threads do not run yet.
+struct Assembled {
+    started: StartedCall,
+    sending: Sending,
+    playing: Playing,
+    microphone: Option<Driver>,
+    loudspeaker: Option<Driver>,
 }
 
 impl Call {
@@ -144,9 +164,33 @@ impl Call {
     /// the engine decides about that by itself, for each sample.
     pub fn start(
         backend: Arc<dyn Backend>,
-        mut client: ClientConfig,
+        client: ClientConfig,
         config: CallConfig,
     ) -> io::Result<StartedCall> {
+        // From here on dropping it cleans up, also if one of the threads does not start.
+        let Assembled {
+            mut started,
+            sending,
+            playing,
+            microphone,
+            loudspeaker,
+        } = Self::assemble(backend, client, config)?;
+        let call = &mut started.call;
+        let thread = |name: &str| thread::Builder::new().name(name.into());
+        let send = thread("brmble-send").spawn(move || sending.run())?;
+        call.threads.push(send);
+        let play = thread("brmble-play").spawn(move || playing.run())?;
+        call.threads.push(play);
+        call.microphone = microphone.map(Driver::spawn).transpose()?;
+        call.loudspeaker = loudspeaker.map(Driver::spawn).transpose()?;
+        Ok(started)
+    }
+
+    fn assemble(
+        backend: Arc<dyn Backend>,
+        mut client: ClientConfig,
+        config: CallConfig,
+    ) -> io::Result<Assembled> {
         // The last packet comes after the key went up, so the session must not look at the key.
         client.voice.transmit_mode = TransmitMode::VoiceActivity;
         let wishes = Wishes {
@@ -210,13 +254,12 @@ impl Call {
             received,
             board.clone(),
         );
-        // From here on dropping it cleans up, also if one of the threads does not start.
-        let mut call = Self {
+        let call = Self {
             client: Some(client),
             backend,
             board,
             standing,
-            wishes: Mutex::new(wishes),
+            wishes: Mutex::new((wishes, Owed::default())),
             sending: to_sending,
             playing: to_playing,
             microphone: None,
@@ -226,17 +269,16 @@ impl Call {
         if wishes.deafened {
             call.playing.give(playing::Order::Deafen(true));
         }
-        let thread = |name: &str| thread::Builder::new().name(name.into());
-        let send = thread("brmble-send").spawn(move || sending.run())?;
-        call.threads.push(send);
-        let play = thread("brmble-play").spawn(move || playing.run())?;
-        call.threads.push(play);
-        call.microphone = microphone.map(|driver| driver.spawn()).transpose()?;
-        call.loudspeaker = loudspeaker.map(|driver| driver.spawn()).transpose()?;
-        Ok(StartedCall {
-            call,
-            events,
-            devices,
+        Ok(Assembled {
+            started: StartedCall {
+                call,
+                events,
+                devices,
+            },
+            sending,
+            playing,
+            microphone,
+            loudspeaker,
         })
     }
 
@@ -261,7 +303,11 @@ impl Call {
     }
 
     /// Stops our voice, or lets it go on. **Once this returns, nothing leaves that was recorded
-    /// later.** What was recorded before still does, up to one packet, so others hear a clean end.
+    /// later.** Of what was recorded before one packet still can, so that others hear a clean end. Over
+    /// the tunnel that is one more, if its message was already given to TLS and waits for the network.
+    ///
+    /// If the audio thread has not taken what the user wanted before, the user stays muted. See
+    /// [`Call::is_muted`], and try again.
     pub fn set_muted(&self, muted: bool) {
         self.wish(|wishes| wishes.muted = muted);
     }
@@ -270,14 +316,16 @@ impl Call {
     /// [`Call::set_muted`], and the two do not change each other.
     pub fn set_deafened(&self, deafened: bool) {
         self.wish(|wishes| wishes.deafened = deafened);
-        self.playing.give_and_wait(playing::Order::Deafen(deafened));
+        if let Some(number) = self.playing.give(playing::Order::Deafen(deafened)) {
+            self.playing.wait(number);
+        }
     }
 
     /// Whether the engine keeps back all that is recorded now: because the user is muted or deafened,
     /// or because the server does not let us speak, see [`Snapshot`](crate::Snapshot). It is what the
     /// engine does and not what the user asked for, so this is what a program has to show.
     pub fn is_muted(&self) -> bool {
-        self.wishes().shut || !self.board.open.load(Relaxed)
+        self.wishes().0.shut || !self.board.open.load(Relaxed)
     }
 
     /// Whether the engine plays nothing, because the user is deafened.
@@ -285,24 +333,28 @@ impl Call {
         self.board.deafened.load(Relaxed)
     }
 
-    fn wishes(&self) -> MutexGuard<'_, Wishes> {
+    fn wishes(&self) -> MutexGuard<'_, (Wishes, Owed)> {
         self.wishes.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn wish(&self, change: impl FnOnce(&mut Wishes)) {
-        let mut wishes = self.wishes();
+        let mut guard = self.wishes();
+        let (wishes, owed) = &mut *guard;
         let before = *wishes;
-        change(&mut wishes);
+        change(wishes);
+        let speaks = before.silent() && !wishes.silent();
+        if speaks && !self.settle(owed) {
+            // The thread would speak under a rule that the user already changed.
+            wishes.muted = true;
+        }
         let client = self.client();
         let mute = wishes.muted && !before.muted;
         let deafen = wishes.deafened && !before.deafened;
+        let ends = wishes.silent() && !before.silent();
         // The thread ends the utterance and hands over the last packet. The session closes after that
         // packet, or at once if the thread does not answer.
-        let ended = !wishes.silent()
-            || before.silent()
-            || self.sending.give_and_wait(sending::Order::Silence);
-        if !ended {
-            self.shut(&mut wishes);
+        if ends && !self.silence(owed) {
+            self.shut(wishes);
         } else if mute || deafen {
             client.end_voice(mute, deafen);
         }
@@ -315,8 +367,40 @@ impl Call {
         }
         if before.silent() && !wishes.silent() {
             wishes.shut = false;
-            self.sending.give(sending::Order::Speak(self.backend.now()));
+            let speak = sending::Order::Speak(self.backend.now());
+            if self.sending.give(speak).is_none() {
+                self.shut(wishes);
+            }
         }
+    }
+
+    /// Ends the utterance. `false` if the thread of the microphone does not answer.
+    fn silence(&self, owed: &mut Owed) -> bool {
+        let number = self
+            .settle(owed)
+            .then(|| self.sending.give(sending::Order::Silence))
+            .flatten();
+        owed.silence |= number.is_none();
+        number.is_some_and(|number| self.sending.wait(number))
+    }
+
+    /// Gives the thread of the microphone what it refused before. `false` if it still does.
+    fn settle(&self, owed: &mut Owed) -> bool {
+        let give = |order| self.sending.give(order).is_some();
+        if owed.silence {
+            owed.silence = !give(sending::Order::Silence);
+        }
+        if let Some(at) = owed.release
+            && give(sending::Order::Release(at))
+        {
+            owed.release = None;
+        }
+        if let Some((transmit, at)) = owed.transmit
+            && give(sending::Order::Transmit(transmit, at))
+        {
+            owed.transmit = None;
+        }
+        !owed.silence && owed.release.is_none() && owed.transmit.is_none()
     }
 
     /// Closes the gate in front of the sockets, whatever the audio thread does.
@@ -334,24 +418,32 @@ impl Call {
 
     /// The push-to-talk key goes down now. Call it at the moment that the key moves.
     pub fn press(&self) {
-        self.sending.give(sending::Order::Press(self.backend.now()));
+        let at = self.backend.now();
+        if self.settle(&mut self.wishes().1) {
+            self.sending.give(sending::Order::Press(at));
+        }
     }
 
     /// The key goes up now. Who still speaks is heard for a moment longer, see [`KeyConfig::tail`].
     pub fn release(&self) {
-        self.restrict(sending::Order::Release(self.backend.now()));
+        let at = self.backend.now();
+        self.restrict(|owed| owed.release = Some(at));
     }
 
     /// Changes when our voice is sent.
     pub fn set_transmit(&self, transmit: Transmit) {
-        self.restrict(sending::Order::Transmit(transmit, self.backend.now()));
+        let at = self.backend.now();
+        self.restrict(|owed| owed.transmit = Some((transmit, at)));
     }
 
-    /// An order that can make the rules stricter. If the thread does not take it any more, the user is
-    /// muted.
-    fn restrict(&self, order: sending::Order) {
-        if self.sending.give(order).is_none() {
-            self.shut(&mut self.wishes());
+    /// Something that can make the rules stricter. If the thread does not take it, the user is muted, and
+    /// it goes first when the user speaks again.
+    fn restrict(&self, change: impl FnOnce(&mut Owed)) {
+        let mut guard = self.wishes();
+        let (wishes, owed) = &mut *guard;
+        change(owed);
+        if !self.settle(owed) {
+            self.shut(wishes);
         }
     }
 
@@ -375,7 +467,11 @@ impl Call {
 
     /// Volume and mute of one user, by session id. It lasts until the connection ends.
     pub fn set_level(&self, session: u32, level: Level) {
-        self.playing.give(playing::Order::Level(session, level));
+        self.playing.give(playing::Order::Level {
+            connection: self.standing.connection(),
+            talker: session,
+            level,
+        });
     }
 
     /// Goes to another microphone. Nothing happens in a call that started without one.
@@ -431,14 +527,153 @@ impl Call {
 impl Drop for Call {
     fn drop(&mut self) {
         // The utterance ends first, then the connection, which sends what still waits.
-        self.sending.give_and_wait(sending::Order::Stop);
+        self.sending.stop_and_wait();
         self.client = None;
-        self.playing.give(playing::Order::Stop);
+        self.playing.stop();
         self.microphone = None;
         self.loudspeaker = None;
         for thread in self.threads.drain(..) {
             // A panic there was already reported by the thread itself.
             let _ = thread.join();
         }
+    }
+}
+
+/// The thread of the microphone by hand, so that it can stand still.
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use brmble_device::fake::{Fake, Spec};
+
+    use super::*;
+    use crate::{Credentials, Identity, ServerAddress, VoiceSettings};
+
+    struct ByHand {
+        fake: Arc<Fake>,
+        call: Call,
+        sending: Sending,
+        microphone: Driver,
+    }
+
+    impl ByHand {
+        /// As if the server lets the user speak.
+        fn online(transmit: Transmit) -> Self {
+            let fake = Fake::new(1);
+            let device = fake.add(Direction::Capture, "microphone", Spec::default());
+            fake.set_default(Direction::Capture, Some(&device));
+            fake.set_room(&device, |time| {
+                0.2 * (time * 300.0 * std::f64::consts::TAU).sin() as f32
+            });
+            let client = ClientConfig {
+                server: ServerAddress {
+                    host: "127.0.0.1".into(),
+                    port: 1,
+                },
+                identity: Identity::create().unwrap(),
+                credentials: Credentials {
+                    username: "anna".into(),
+                    password: None,
+                    tokens: vec![],
+                },
+                certificate: None,
+                release: String::new(),
+                voice: VoiceSettings {
+                    self_mute: false,
+                    self_deaf: false,
+                    transmit_mode: TransmitMode::VoiceActivity,
+                    channel: None,
+                },
+            };
+            let mut config = CallConfig {
+                loudspeaker: None,
+                ..CallConfig::default()
+            };
+            config.capture.transmit = transmit;
+            let assembled = Call::assemble(fake.clone(), client, config).unwrap();
+            assembled.started.call.standing.set_open(true);
+            let mut this = Self {
+                fake,
+                call: assembled.started.call,
+                sending: assembled.sending,
+                microphone: assembled.microphone.unwrap(),
+            };
+            this.run(200);
+            this
+        }
+
+        /// Returns how many packets were made.
+        fn run(&mut self, ms: u64) -> u64 {
+            let before = self.packets();
+            for _ in 0..ms {
+                self.microphone.step(self.fake.now());
+                self.fake
+                    .advance(self.fake.now() + Duration::from_millis(1));
+                self.sending.round();
+            }
+            self.packets() - before
+        }
+
+        fn packets(&self) -> u64 {
+            self.call.report().sending.counters.packets
+        }
+
+        /// The thread stands still for so long that it takes no more orders.
+        fn fill(&self) {
+            let order = || sending::Order::Key(KeyConfig::default());
+            while self.call.sending.give(order()).is_some() {}
+        }
+    }
+
+    /// Nothing of what the user did in the meantime is forgotten when the thread goes on.
+    #[test]
+    fn a_restriction_that_was_refused_counts_when_the_user_speaks_again() {
+        type Act = fn(&Call);
+        let up: Act = Call::release;
+        let key: Act = |call| call.set_transmit(Transmit::PushToTalk);
+        for (transmit, restrict) in [(Transmit::PushToTalk, up), (Transmit::Continuous, key)] {
+            let mut anna = ByHand::online(transmit);
+            anna.call.press();
+            assert!(anna.run(100) > 5);
+            if transmit == Transmit::Continuous {
+                anna.call.release();
+                assert!(anna.run(100) > 5);
+            }
+
+            anna.fill();
+            restrict(&anna.call);
+            assert!(anna.call.is_muted());
+            // It still stands still, so the user stays muted.
+            anna.call.set_muted(false);
+            assert!(anna.call.is_muted());
+            anna.run(300);
+            assert!(anna.call.is_muted());
+
+            anna.call.set_muted(false);
+            // The end of the utterance before, and nothing new.
+            assert!(anna.run(20) <= 1);
+            assert_eq!(anna.run(300), 0);
+            assert!(!anna.call.is_muted());
+            anna.call.press();
+            assert!(anna.run(100) > 5);
+            anna.call.release();
+            anna.run(300);
+            assert_eq!(anna.run(100), 0);
+        }
+    }
+
+    #[test]
+    fn a_mute_that_was_refused_ends_the_utterance_before_the_next_one() {
+        let mut anna = ByHand::online(Transmit::Continuous);
+        anna.fill();
+        anna.call.set_muted(true);
+        assert!(anna.call.is_muted());
+        anna.run(100);
+        let utterances = |anna: &ByHand| anna.call.report().sending.counters.utterances;
+        assert_eq!(utterances(&anna), 1);
+        anna.call.set_muted(false);
+        assert!(anna.run(100) > 5);
+        assert_eq!(utterances(&anna), 2);
+        assert!(!anna.call.is_muted());
     }
 }

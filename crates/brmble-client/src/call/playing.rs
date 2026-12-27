@@ -31,8 +31,12 @@ const REMEMBERED: usize = 512;
 pub(super) enum Order {
     Deafen(bool),
     Volume(f32),
-    Level(u32, Level),
-    Stop,
+    /// Of a user of this connection, see [`VoicePacket::connection`](crate::VoicePacket::connection).
+    Level {
+        connection: u32,
+        talker: u32,
+        level: Level,
+    },
 }
 
 /// Turns the clock of the audio devices into the one of the client.
@@ -80,12 +84,11 @@ pub(super) struct Playing {
     voice: VoiceReceiver,
     orders: orders::Received<Order>,
     board: Arc<Board>,
-    /// The connection of the packets that came last.
-    connection: Option<u32>,
+    /// The newest connection that a packet or an order belonged to.
+    connection: u32,
     arrivals: Arrivals,
     /// Everything up to this moment was rendered.
     rendered: Time,
-    stopped: bool,
 }
 
 /// When packets came in. Old ones make place for new ones.
@@ -132,19 +135,18 @@ impl Playing {
             voice,
             orders,
             board,
-            connection: None,
+            connection: 0,
             arrivals: Arrivals(Box::new([None; REMEMBERED])),
             rendered,
-            stopped: false,
         }
     }
 
-    /// Runs until [`Order::Stop`].
+    /// Runs until [`Orders::stop`](orders::Orders::stop).
     pub fn run(mut self) {
         let _priority = self.backend.raise_priority();
         // The device takes longer than this to open.
         self.costs = measure().ok();
-        while !self.stopped {
+        while !self.orders.stopped() {
             self.writer.wait(WAIT);
             self.round();
         }
@@ -159,11 +161,12 @@ impl Playing {
     /// Does everything that there is to do. Nothing in here allocates, locks or waits.
     pub fn round(&mut self) {
         let start = self.backend.now();
-        // In this order: levels for the users of a new connection come after the end of the old one.
-        self.receive();
         while let Some(order) = self.orders.next() {
+            // What the user knew goes first. The level can be for somebody with the id of one who left.
+            self.receive();
             self.obey(order);
         }
+        self.receive();
 
         let heard_at = self.writer.heard_at();
         let budget = self.budget();
@@ -192,10 +195,8 @@ impl Playing {
         while let Some(incoming) = self.voice.recv_all() {
             match incoming {
                 Incoming::Voice(packet) => {
-                    // The end of the connection before can have been lost in a full queue.
-                    if self.connection != Some(packet.connection) {
-                        self.connection = Some(packet.connection);
-                        self.playout.clear();
+                    if !self.is_present(packet.connection) {
+                        continue;
                     }
                     let arrived = self.playout.insert(&Received {
                         talker: packet.speaker,
@@ -215,6 +216,20 @@ impl Playing {
         }
     }
 
+    /// Whether something belongs to the present connection. The first of a new one lets everybody of
+    /// the one before go, because [`Incoming::Ended`] can have been lost in a full queue.
+    ///
+    /// This may only happen once for each connection: the user can choose levels long before the first
+    /// packet comes, and everything that is let go forgets them.
+    fn is_present(&mut self, connection: u32) -> bool {
+        let newer = connection.wrapping_sub(self.connection).cast_signed();
+        if newer > 0 {
+            self.connection = connection;
+            self.playout.clear();
+        }
+        newer >= 0
+    }
+
     fn obey(&mut self, order: Order) {
         match order {
             Order::Deafen(deaf) => {
@@ -223,8 +238,15 @@ impl Playing {
             }
             Order::Volume(volume) => self.playout.set_volume(volume),
             // More than a thousand users with a level of their own: the rest keeps the usual one.
-            Order::Level(talker, level) => drop(self.playout.set_level(talker, level)),
-            Order::Stop => self.stopped = true,
+            Order::Level {
+                connection,
+                talker,
+                level,
+            } => {
+                if self.is_present(connection) {
+                    let _ = self.playout.set_level(talker, level);
+                }
+            }
         }
     }
 
@@ -412,6 +434,18 @@ mod tests {
         fn talking(&self) -> Vec<u32> {
             self.playing.board.talking().collect()
         }
+
+        /// The user mutes ben, or not.
+        fn mute(&self, connection: u32, muted: bool) {
+            self.orders.give(Order::Level {
+                connection,
+                talker: BEN,
+                level: Level {
+                    muted,
+                    ..Level::default()
+                },
+            });
+        }
     }
 
     #[test]
@@ -477,12 +511,8 @@ mod tests {
     /// before is still in the queue when the user chooses them.
     #[test]
     fn levels_are_those_of_the_present_connection() {
-        let muted = Level {
-            muted: true,
-            ..Level::default()
-        };
         let mut anna = ByHand::new();
-        anna.orders.give(Order::Level(BEN, muted));
+        anna.mute(1, true);
         anna.run(ms(300), true);
         assert_eq!(anna.heard(), 0);
         for (ended, is_muted) in [(true, false), (true, true), (false, false)] {
@@ -492,12 +522,66 @@ mod tests {
                 anna.network.push(Incoming::Ended).unwrap();
             }
             if is_muted {
-                anna.orders.give(Order::Level(BEN, muted));
+                anna.mute(anna.connection, true);
             }
             anna.run(ms(300), true);
             assert_eq!(anna.heard() == 0, is_muted);
             anna.run(ms(100), false);
             anna.heard();
+        }
+    }
+
+    /// Whoever was muted before saying anything is not heard, in every connection.
+    #[test]
+    fn a_level_counts_for_somebody_who_speaks_much_later() {
+        let mut anna = ByHand::new();
+        for (connection, ended) in [(1, true), (2, true), (3, false), (4, false)] {
+            anna.connection = connection;
+            anna.sequence = 0;
+            anna.mute(connection, true);
+            anna.run(ms(200), false);
+            anna.run(ms(300), true);
+            assert_eq!(anna.heard(), 0, "{connection}");
+            anna.mute(connection, false);
+            anna.run(ms(300), true);
+            assert!(anna.heard() > 48 * 200, "{connection}");
+            anna.run(ms(100), false);
+            anna.heard();
+            if ended {
+                anna.network.push(Incoming::Ended).unwrap();
+            }
+        }
+        // Somebody else had this id in the connection before.
+        anna.mute(3, true);
+        anna.run(ms(300), true);
+        assert!(anna.heard() > 48 * 200);
+    }
+
+    /// Both happened since the last round of this thread.
+    #[test]
+    fn a_level_is_for_the_new_user_and_not_for_the_one_who_left() {
+        let mut anna = ByHand::new();
+        anna.run(ms(300), true);
+        anna.network.push(Incoming::Ended).unwrap();
+        anna.connection = 2;
+        anna.mute(2, true);
+        anna.sequence = 0;
+        anna.run(ms(100), false);
+        anna.heard();
+        anna.run(ms(300), true);
+        assert_eq!(anna.heard(), 0);
+    }
+
+    #[test]
+    fn it_stops_although_the_queue_is_full() {
+        let anna = ByHand::new();
+        while anna.orders.give(Order::Volume(1.0)).is_some() {}
+        anna.orders.stop();
+        let thread = std::thread::spawn(move || anna.playing.run());
+        let start = std::time::Instant::now();
+        while !thread.is_finished() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(STEP);
         }
     }
 

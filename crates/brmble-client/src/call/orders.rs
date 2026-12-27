@@ -3,7 +3,7 @@
 //! A ring of fixed size. Callers take turns with a lock; the audio thread only takes from the ring,
 //! and says how far it is.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,6 +21,7 @@ pub(super) struct Orders<T> {
     /// With the number of orders so far.
     queue: Mutex<(Producer<T>, u64)>,
     done: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
     wake: Arc<Wake>,
 }
 
@@ -28,6 +29,7 @@ pub(super) struct Orders<T> {
 pub(super) struct Received<T> {
     queue: Consumer<T>,
     done: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
     /// The order that was taken last is not finished yet.
     busy: bool,
 }
@@ -36,14 +38,17 @@ pub(super) struct Received<T> {
 pub(super) fn orders<T>(wake: Arc<Wake>) -> (Orders<T>, Received<T>) {
     let (sender, queue) = RingBuffer::new(WAITING);
     let done = Arc::new(AtomicU64::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
     let orders = Orders {
         queue: Mutex::new((sender, 0)),
         done: done.clone(),
+        stop: stop.clone(),
         wake,
     };
     let received = Received {
         queue,
         done,
+        stop,
         busy: false,
     };
     (orders, received)
@@ -69,23 +74,39 @@ impl<T> Orders<T> {
         (!queue.is_abandoned()).then_some(*count)
     }
 
-    /// The same, and waits until it was obeyed. Usually that takes less than a millisecond.
-    pub fn give_and_wait(&self, order: T) -> bool {
-        let Some(number) = self.give(order) else {
-            return false;
-        };
-        let start = Instant::now();
-        while self.done.load(Ordering::Acquire) < number {
-            match start.elapsed() {
-                time if time > PATIENCE => return false,
-                time if time > Duration::from_micros(200) => {
-                    thread::sleep(Duration::from_micros(200));
-                }
-                _ => thread::yield_now(),
-            }
-        }
-        true
+    /// Waits until this order was obeyed. Usually that takes less than a millisecond.
+    pub fn wait(&self, number: u64) -> bool {
+        wait_until(|| self.done.load(Ordering::Acquire) >= number)
     }
+
+    /// Asks the audio thread to end. It does so before everything that still waits here, so a full
+    /// queue cannot be in the way.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+        self.wake.call();
+    }
+
+    /// The same, and waits until the thread is gone. `false` if it hangs.
+    pub fn stop_and_wait(&self) -> bool {
+        self.stop();
+        let queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        wait_until(|| queue.0.is_abandoned())
+    }
+}
+
+/// `false` if it does not come true while somebody has patience.
+fn wait_until(done: impl Fn() -> bool) -> bool {
+    let start = Instant::now();
+    while !done() {
+        match start.elapsed() {
+            time if time > PATIENCE => return false,
+            time if time > Duration::from_micros(200) => {
+                thread::sleep(Duration::from_micros(200));
+            }
+            _ => thread::yield_now(),
+        }
+    }
+    true
 }
 
 impl<T> Received<T> {
@@ -97,6 +118,11 @@ impl<T> Received<T> {
         let order = self.queue.pop().ok()?;
         self.busy = true;
         Some(order)
+    }
+
+    /// Whether the thread has to end now, see [`Orders::stop`].
+    pub fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
     }
 }
 
@@ -120,7 +146,7 @@ mod tests {
         });
         for number in 0..99 {
             // On a busy computer the thread can be late. The order still comes.
-            orders.give_and_wait(number);
+            orders.wait(orders.give(number).unwrap());
         }
         orders.give(99);
         assert_eq!(audio.join().unwrap(), (0..100).collect::<Vec<_>>());
@@ -139,14 +165,18 @@ mod tests {
     #[test]
     fn a_thread_that_hangs_or_is_gone_is_noticed() {
         let (orders, received) = orders(Arc::new(Wake::new()));
-        assert!(!orders.give_and_wait(0));
+        let number = orders.give(0).unwrap();
+        assert!(!orders.wait(number));
         for _ in 1..WAITING {
             assert!(orders.give(0).is_some());
         }
         assert_eq!(orders.give(0), None);
+        assert!(!received.stopped() && !orders.stop_and_wait());
+        assert!(received.stopped());
         drop(received);
         let start = Instant::now();
         assert_eq!(orders.give(0), None);
+        assert!(orders.stop_and_wait());
         assert!(start.elapsed() < PATIENCE);
     }
 }

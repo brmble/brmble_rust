@@ -34,8 +34,6 @@ pub(super) enum Order {
     Key(KeyConfig),
     /// The best that the encoder may make. The limit of the server can ask for less.
     Format(Format),
-    /// End the utterance and the thread.
-    Stop,
 }
 
 pub(super) struct Sending {
@@ -112,7 +110,7 @@ impl Sending {
         Self { reader, mouth }
     }
 
-    /// Runs until [`Order::Stop`].
+    /// Runs until [`Orders::stop`](super::orders::Orders::stop), and ends the utterance then.
     pub fn run(mut self) {
         let _priority = self.mouth.exit.backend.raise_priority();
         while !self.mouth.stopped {
@@ -147,6 +145,12 @@ impl Sending {
 impl Mouth {
     /// What changed since the last time.
     fn look(&mut self) {
+        if self.orders.stopped() {
+            self.stopped = true;
+            self.silent = true;
+            self.decide(Time::ZERO);
+            return;
+        }
         while let Some(order) = self.orders.next() {
             self.obey(order);
         }
@@ -173,8 +177,7 @@ impl Mouth {
         let exit = &mut self.exit;
         let send = &mut |packet: Outgoing<'_>| exit.hand_over(packet);
         match order {
-            Order::Silence | Order::Stop => {
-                self.stopped |= matches!(order, Order::Stop);
+            Order::Silence => {
                 self.silent = true;
                 self.decide(Time::ZERO);
             }
@@ -578,9 +581,27 @@ mod tests {
     fn the_end_of_the_call_ends_the_utterance() {
         let mut anna = ByHand::online(Transmit::Continuous);
         anna.take();
-        anna.give(Order::Stop);
+        anna.orders.stop();
         anna.round();
         anna.check_ends(1);
         assert!(anna.sending.mouth.stopped);
+    }
+
+    #[test]
+    fn it_stops_although_the_queue_is_full() {
+        let anna = ByHand::online(Transmit::Continuous);
+        while anna.orders.give(Order::Key(KeyConfig::default())).is_some() {}
+        assert!(!anna.orders.stop_and_wait());
+        let (sending, orders) = (anna.sending, anna.orders);
+        let thread = std::thread::spawn(move || sending.run());
+        let start = std::time::Instant::now();
+        while !orders.stop_and_wait() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+        }
+        thread.join().unwrap();
+        // The utterance was ended, although nobody read the packets before.
+        let mut network = anna.network;
+        let sent = std::iter::from_fn(|| network.pop().ok());
+        assert!(sent.last().unwrap().last);
     }
 }
