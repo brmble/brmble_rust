@@ -6,6 +6,13 @@
 //! brought to PEAK dB below full scale, 3 without it. OUT is a directory for the sound: the sum without a
 //! limit, with the limiter, and cut off, as three channels.
 //!
+//! The last 20 mixes are of two talkers who are always equally loud, as after a fast automatic gain: -12 dBFS RMS
+//! each, with their peaks rounded off. PEAK does not count for them.
+//!
+//! The gain is taken where the sum is above 0.01. The largest step of it is between two such samples in a row, so
+//! steps between quieter samples are not seen. The share is that of the samples with a gain below -1 dB; where
+//! the sum is not above 0.0001, the last gain counts.
+//!
 //! What the error is measured against is the sum of all talkers, each played alone. Making everything quieter
 //! is no error, so for each 20 ms the sum first gets the gain that fits best.
 
@@ -35,26 +42,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let network = Network::new(&trace, 0)?;
 
     println!(
-        "| Talkers | Mix | Loudest | Gain, median | Lowest | SNR | Cut off: SNR | Largest step, dB | Cut off: step | Limited | Clipped | Cut off |"
+        "| Talkers | Mix | Loudest | Gain, median | Lowest | Below -1 dB, % | SNR | Cut off: SNR | Largest step, dB | Cut off: step | Limited | Clipped | Cut off |"
     );
-    println!("|---|---|---|---|---|---|---|---|---|---|---|---|");
-    for count in [2, 4, MOST] {
+    println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    for (name, count) in [("2", 2), ("4", 4), ("8", MOST), ("2-even", 2)] {
         for mix in 0..MIXES {
+            let below = (name != "2-even").then_some(below);
             let talkers: Result<Vec<Talker>, _> = (0..count)
                 .map(|number| talker(&speech, mix * MOST + number, below))
                 .collect();
             let talkers = talkers?;
             let mut sum = Vec::new();
             for alone in &talkers {
-                let (sound, counters) = play(std::slice::from_ref(alone), &network, false)?;
+                // At half the volume, because the codec can bring a loud voice beyond full scale by itself.
+                let alone = std::slice::from_ref(alone);
+                let (sound, counters) = play(alone, &network, 0.5, false)?;
                 assert_eq!(counters.limited + counters.clipped, 0, "loud alone");
                 sum.resize(sound.len(), 0.0);
                 for (sum, sample) in sum.iter_mut().zip(sound) {
-                    *sum += sample;
+                    *sum += sample * 2.0;
                 }
             }
-            let (limited, counters) = play(&talkers, &network, false)?;
-            let (cut, cut_counters) = play(&talkers, &network, true)?;
+            let (limited, counters) = play(&talkers, &network, 1.0, false)?;
+            let (cut, cut_counters) = play(&talkers, &network, 1.0, true)?;
             // Proves that the sum is what the mix would be. The order of adding makes a small difference.
             for (cut, sum) in cut.iter().zip(&sum) {
                 assert!((cut - sum.clamp(-1.0, 1.0)).abs() < 1e-5, "another sum");
@@ -66,9 +76,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let steps = (step(&limited, &sum), step(&cut, &sum));
             gains.sort_by(f32::total_cmp);
             println!(
-                "| {count} | {mix} | {loudest:.2} | {:.1} | {:.1} | {:.1} | {:.1} | {:.2} | {:.2} | {} | {} | {} |",
+                "| {name} | {mix} | {loudest:.2} | {:.1} | {:.1} | {:.2} | {:.1} | {:.1} | {:.2} | {:.2} | {} | {} | {} |",
                 gains[gains.len() / 2],
                 gains[0],
+                share(&limited, &sum),
                 snr(&limited, &sum),
                 snr(&cut, &sum),
                 steps.0,
@@ -78,7 +89,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 cut_counters.clipped,
             );
             if let Some(out) = &out {
-                let file = out.join(format!("{count}-{mix}.wav"));
+                let file = out.join(format!("{name}-{mix}.wav"));
                 write_wav(&file, &[&sum, &limited, &cut])?;
             }
         }
@@ -86,30 +97,68 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Says one piece of the speech.
-fn talker(speech: &[f32], piece: usize, below: f32) -> Result<Talker, Box<dyn std::error::Error>> {
+/// Says one piece of the speech, with this peak below full scale or always equally loud.
+fn talker(
+    speech: &[f32],
+    piece: usize,
+    below: Option<f32>,
+) -> Result<Talker, Box<dyn std::error::Error>> {
     let start = piece * STEP;
     let audio = speech.get(start..start + LENGTH * 480);
     let audio = audio.ok_or("the speech is too short")?;
-    let peak = audio
-        .iter()
-        .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
-    let factor = 10f32.powf(-below / 20.0) / peak;
-    let audio = audio.iter().map(|sample| sample * factor).collect();
+    let audio = below.map_or_else(
+        || even(audio),
+        |below| {
+            let peak = audio
+                .iter()
+                .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+            let factor = 10f32.powf(-below / 20.0) / peak;
+            audio.iter().map(|sample| sample * factor).collect()
+        },
+    );
     let config = EncoderConfig::mumble(72_000);
     let whole = std::iter::once(0..LENGTH).collect::<Vec<_>>();
     Ok(Talker::new(audio, &whole, config, 1)?)
 }
 
+/// Speech without loud and quiet parts: divided by its level over 20 ms, and its peaks rounded off. Pauses stay
+/// quieter.
+fn even(audio: &[f32]) -> Vec<f32> {
+    let mut power = 0.0;
+    let levels: Vec<f32> = audio
+        .iter()
+        .map(|sample| {
+            power += (sample * sample - power) / 960.0;
+            power.sqrt()
+        })
+        .collect();
+    let floor = levels.iter().fold(0.0f32, |most, level| most.max(*level)) / 10.0;
+    let pairs = audio.iter().zip(&levels);
+    let flat: Vec<f32> = pairs
+        .map(|(sample, level)| 3.0 * (sample / level.max(floor) / 3.0).tanh())
+        .collect();
+    let speech = flat
+        .iter()
+        .zip(&levels)
+        .filter(|(_, level)| **level > floor);
+    let (sum, count) = speech.fold((0.0, 0), |(sum, count), (sample, _)| {
+        (sum + sample * sample, count + 1)
+    });
+    let factor = 10f32.powf(-12.0 / 20.0) / (sum / count as f32).sqrt();
+    flat.iter().map(|sample| sample * factor).collect()
+}
+
 fn play(
     talkers: &[Talker],
     network: &Network,
+    volume: f32,
     no_limiter: bool,
 ) -> Result<(Vec<f32>, Counters), Box<dyn std::error::Error>> {
     let mut config = PlayoutConfig::default();
     config.faults.no_limiter = no_limiter;
     let mut receiver = Brmble::new(config)?;
     receiver.lead = Duration::ZERO;
+    receiver.playout.set_volume(volume);
     let (sound, _) = Call::new(talkers, network).play(&mut receiver, &Device::default());
     Ok((sound, *receiver.playout.counters()))
 }
@@ -120,6 +169,18 @@ fn gains(sound: &[f32], sum: &[f32]) -> Vec<f32> {
     pairs
         .map(|(sound, sum)| 20.0 * (sound / sum).log10())
         .collect()
+}
+
+/// Of the samples with a gain below -1 dB, in percent.
+fn share(sound: &[f32], sum: &[f32]) -> f32 {
+    let (mut gain, mut low) = (1.0, 0);
+    for (sound, sum) in sound.iter().zip(sum) {
+        if sum.abs() > 1e-4 {
+            gain = sound / sum;
+        }
+        low += usize::from(20.0 * gain.log10() < -1.0);
+    }
+    100.0 * low as f32 / sum.len() as f32
 }
 
 /// The largest change of the gain from one sample to the next, in decibels.

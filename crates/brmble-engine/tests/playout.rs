@@ -1205,6 +1205,51 @@ fn volume_mute_and_deafen() {
     assert_eq!(other, normal);
 }
 
+/// Two people shout, nobody asks for sound for five seconds, and then somebody else speaks alone.
+#[test]
+fn the_limiter_forgets_loud_talkers_while_nobody_asks() {
+    let voice = speech(2.0);
+    let peak = voice.iter().fold(0.0f32, |peak, x| peak.max(x.abs()));
+    let as_loud_as = |level: f32, part: &[f32]| {
+        let part: Vec<f32> = part.iter().map(|x| x * level / peak).collect();
+        packets(&part, 1)
+    };
+    let loud = [
+        as_loud_as(0.9, &voice[..48_000]),
+        as_loud_as(0.9, &voice[48_000..]),
+    ];
+    let quiet = as_loud_as(0.3, &voice[..48_000]);
+    let sound = |muted: bool| {
+        let mut rig = Rig::small();
+        for (talker, packets) in (1..).zip(&loud) {
+            let level = Level { volume: 1.0, muted };
+            rig.playout.set_level(talker, level).unwrap();
+            assert_eq!(packets.len(), 100);
+        }
+        for n in 0..100 {
+            for (talker, packets) in (1..).zip(&loud) {
+                rig.insert(talker, packets[n].0, n == 99, &packets[n].1);
+            }
+            rig.round();
+        }
+        let limited = rig.counters().limited;
+        assert_eq!(limited == 0, muted);
+        let now = Duration::from_millis(rig.round * 10 + 5);
+        rig.playout.skip(now, 500 * FRAME, &mut |_| ());
+        rig.round += 500;
+        let start = rig.sound.len();
+        for (sequence, opus) in &quiet {
+            rig.insert(3, *sequence, false, opus);
+            rig.round();
+        }
+        assert_eq!(rig.counters().limited, limited);
+        rig.sound.split_off(start)
+    };
+    let alone = sound(true);
+    assert!(power(&alone) > 0.0);
+    assert_eq!(sound(false), alone);
+}
+
 /// Ten talkers all lose the same three packets.
 fn shared_loss(budget: Budget) -> Rig {
     let packets = packets(&speech(1.0), 1);

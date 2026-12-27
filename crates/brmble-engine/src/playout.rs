@@ -485,6 +485,10 @@ impl Playout {
         // As if there had been rounds all the time.
         self.start(now, FRAME_SAMPLES);
         self.clock += count as i64;
+        self.limiter.skip(count);
+        for peak in &mut self.peaks {
+            peak.skip(count);
+        }
         self.resume(events);
     }
 

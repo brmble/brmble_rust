@@ -380,7 +380,7 @@ The gate is a p99.9 below 5 ms, half of a period of 10 ms. Without a limit it fa
 
 The playout adds the talkers with their volume in `f32`, which has unlimited headroom. `limiter.rs` is the last step and the only place that limits the sum. Official Mumble cuts it off there.
 
-**The limiter adds no delay and leaves one talker alone.** A usual limiter looks ahead for the peak. This one knows how loud each talker was of late, and they cannot get louder together than the sum of their peaks. As long as that is within full scale, every sample stays the same to the bit. Otherwise it leaves room for the peaks that a mix with this power is likely to have, and presses the rare higher ones together. The gain comes back by at most 20 dB per second. The blocks in which the device asks for sound make no difference.
+**The limiter adds no delay and leaves one talker alone.** A usual limiter looks ahead for the peak. This one knows how loud each talker was of late, and they cannot get louder together than the sum of their peaks. As long as that is within full scale, every sample stays the same to the bit. Otherwise it leaves room for the peaks that a mix with this power is likely to have, and presses the rare higher ones together. The gain comes back by at most 20 dB per second, but for the last 0.009 dB, which it does at once. For the limiter the blocks in which the device asks for sound make no difference.
 
 [measured: `cargo run --release -p brmble-testkit --example limiter`, 20 mixes of 10 s for each number, calibration speakers, every talker at -3 dBFS peak, 72 kb/s, no loss]
 
@@ -390,12 +390,27 @@ The playout adds the talkers with their volume in `f32`, which has unlimited hea
 | 4 | 1.20 | 0, 3 | -2.3 dB, -1.6 dB | -39.5 dB, -45.6 dB |
 | 8 | 1.72 | 0, 18 (113 events) | -4.9 dB, -4.7 dB | -34.5 dB, -35.0 dB |
 
-- **By the size of the error it is not better than cutting off.** In none of these mixes the error is smaller, although each 20 ms first gets the gain that fits best. Voices have their peaks together so seldom that cutting off changes only 0 to 209 samples in 10 s, and a gain that moves changes thousands a little. What the limiter takes away is the flat tops, which is what the gate counts. Whether anybody hears either is not measured.
-- **The largest step of the gain** from one sample to the next is 1.2 dB, both here and when cutting off. In half of the mixes with four and eight talkers it is larger here.
+- **It does not hold a conversation down.** The gain is below -1 dB for at most 2.1% of the samples in a mix with four talkers. The limit for that was 5%, fixed beforehand. With eight talkers who all talk all the time it is at most 11.3%, and 3.9% on average. The table below has every mix.
+- **Two measures were fixed beforehand and are not met. They are proposed for withdrawal**, because they say little about what is heard:
+  - *A smaller error than cutting off, in every mix with four and eight talkers.* It is smaller in none of the 40, although each 20 ms first gets the gain that fits best. That error counts every changed sample. Voices have their peaks together so seldom that cutting off changes only 0 to 209 samples in 10 s, and a gain that moves changes thousands a little. What the limiter takes away is the flat tops, which is what the gate counts.
+  - *No larger step of the gain from one sample to the next.* The largest is 1.2 dB for both, but in 20 of the 40 mixes that of the limiter is larger. On a rising peak a step of the gain is no step in the sound. Steps next to a sample below 0.01 are not counted.
+- Whether anybody hears the limiter or the cutting off is not measured.
 - The settings were chosen in a model on this same speech and on eight held vowels, so other speech can come out a little worse. That nothing is cut off does not depend on them.
 - **With talkers at -12 dBFS peak it does nothing**, also with eight.
 - **A volume above 100% can make one talker louder than full scale.** There is nothing to know before the first such peak, so that one gets a flat top. The gain then stays down for the next ones.
 - An echo canceller needs the sound after this step as its reference.
+- **Open: talkers who are always equally loud**, as after an automatic gain that never rests. Two of them at -12 dBFS RMS each, with their peaks rounded off, are turned down by up to 4.8 dB, and by more than 1 dB for 17.7% of the samples on average and 34.2% at most. Nothing is cut off; without the limiter 19 of these 20 mixes have clipping. This was measured with speech that was levelled for it, not with the automatic gain of Mumble. It has to be looked at before the final comparison.
+
+Samples with a gain below -1 dB in each of the 20 mixes, in percent [measured, the same run]:
+
+| Talkers | Mix 1 to 20 |
+|---|---|
+| 2 | 0 in all |
+| 4 | 0, 0, 0.17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2.13, 0, 0.15, 0, 0, 0, 0, 0 |
+| 8 | 8.08, 4.89, 1.67, 5.13, 1.16, 4.23, 5.15, 0.26, 1.54, 5.10, 0, 6.26, 11.34, 0, 1.78, 2.43, 6.54, 5.17, 4.41, 2.15 |
+| 2, always equally loud | 19.22, 15.14, 23.85, 9.30, 4.57, 16.74, 22.35, 20.82, 9.01, 26.31, 8.17, 16.46, 29.19, 28.46, 27.64, 11.29, 0, 34.21, 10.79, 20.49 |
+
+The time of a round with ten talkers was not measured with the limiter yet.
 
 ## Cost
 
