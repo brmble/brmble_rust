@@ -449,6 +449,18 @@ mod tests {
             this
         }
 
+        /// With push-to-talk, and somebody who spoke for a moment already. The engine only knows a voice
+        /// by the silence before it, for two seconds.
+        fn speaking() -> Self {
+            let mut this = Self::online(Transmit::PushToTalk);
+            let room = |time| if time < 1.0 { 0.0 } else { voice(time) };
+            this.fake.set_room(&this.device, room);
+            this.run(ms(900));
+            assert_eq!(this.take(), []);
+            assert!(this.sending.mouth.capture.meter().speech);
+            this
+        }
+
         fn round(&mut self) {
             self.sending.round();
             while let Ok(packet) = self.network.pop() {
@@ -599,7 +611,7 @@ mod tests {
     /// The sound card hangs for this long, or the `whole` computer and with it the thread that sends. The
     /// key goes up this long after that began.
     fn release_during_a_hang(whole: bool, hang: u64, before: u64) -> Rest {
-        let mut anna = ByHand::online(Transmit::PushToTalk);
+        let mut anna = ByHand::speaking();
         anna.give(Order::Press(anna.fake.now()));
         anna.run(ms(200));
         // Its last sample was recorded a moment ago, and the numbers go on with the time.
@@ -672,7 +684,7 @@ mod tests {
     #[test]
     fn without_a_press_a_card_that_hangs_sends_nothing() {
         for hang in [0, 20, 40, 65, 100, 136, 200, 400, 1000] {
-            let mut anna = ByHand::online(Transmit::PushToTalk);
+            let mut anna = ByHand::speaking();
             let device = anna.device.clone();
             for _ in 0..3 {
                 anna.fake.delay(&device, ms(hang));
