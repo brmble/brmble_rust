@@ -206,7 +206,7 @@ pub(super) struct Board {
     /// From the end of a packet in the device until it is handed to the network thread.
     pub waited: Histogram,
 
-    played: Latest<16>,
+    played: Latest<19>,
     /// Session ids of who is talking, plus one. 0 is a free place.
     talking: Latest<TALKING>,
     /// From the arrival of a packet until its first sample goes to the device.
@@ -339,6 +339,10 @@ impl Board {
             deep,
             plain,
             stretched,
+            taken_back,
+            faster,
+            slower,
+            speed_changes,
             over_budget,
             clipped,
         } = *counters;
@@ -356,9 +360,12 @@ impl Board {
             deep,
             plain,
             stretched,
+            taken_back,
+            faster,
+            slower,
+            speed_changes,
             over_budget,
             clipped,
-            0,
         ]);
     }
 
@@ -377,9 +384,12 @@ impl Board {
             deep,
             plain,
             stretched,
+            taken_back,
+            faster,
+            slower,
+            speed_changes,
             over_budget,
             clipped,
-            _,
         ] = self.played.get();
         playout::Counters {
             packets,
@@ -395,6 +405,10 @@ impl Board {
             deep,
             plain,
             stretched,
+            taken_back,
+            faster,
+            slower,
+            speed_changes,
             over_budget,
             clipped,
         }
