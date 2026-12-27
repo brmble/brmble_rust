@@ -131,8 +131,9 @@ heard before it was made. Now an empty buffer gives no time below zero any more.
   fourth on all are right. If the audio thread itself was late, the first one can also be told too late, by almost a
   round. This is from the imagined computer, with a position as Windows gives it (*measured* there, with a change that was
   not kept). A run on a real device has to confirm it.
-- **What that does to an average:** 14 ms for each hole, spread over all deliveries. With rounds of 7 ms it takes about 61
-  holes in every minute to move the average by 0.1 ms (*computed*). In a short piece of sound with many holes it does count.
+- **What that does to an average:** at most 14 ms for each hole, spread over all deliveries. With rounds of 7 ms it takes at
+  least about 61 holes in every minute to move the average by 0.1 ms (*computed*). In a short piece of sound with many
+  holes it does count.
 - Without a position it is an estimate, see [PulseAudio](#pulseaudio-for-the-test-rig).
 
 **The state at the start would cost 8 ms.** When no program asks for less, the engine of Windows works with 480 frames,
