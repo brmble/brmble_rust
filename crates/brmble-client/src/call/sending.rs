@@ -29,8 +29,13 @@ pub(super) enum Order {
     Speak(Time),
     Press(Time),
     Release(Time),
-    /// The talk key went down. It counts as long as its [`Lease`](super::key::Lease) is renewed.
-    Hold(Time),
+    /// The talk key went down. It counts as long as its [`Lease`](super::key::Lease) is renewed, and only
+    /// if the [`Standing`](crate::voice::Standing) is still what it was then.
+    Hold {
+        at: Time,
+        turns: u32,
+        channel: u32,
+    },
     Transmit(Transmit, Time),
     Voice(VoiceConfig),
     Key(KeyConfig),
@@ -239,13 +244,15 @@ impl Mouth {
                 self.capture.press(at.min(latest));
             }
             Order::Release(at) => self.capture.release(at.min(latest), send),
-            Order::Hold(at) => {
+            Order::Hold { at, turns, channel } => {
                 // The server can have allowed it just now.
                 self.follow();
                 // What ends a hold can be faster than its order.
                 if self.capture.is_muted() {
                     board.lease.end();
-                } else if board.lease.is_ours() {
+                // It can also be over before this thread saw it. Then there was nothing to end, and
+                // the press and its last word would go to those who are here now.
+                } else if (turns, channel) == (self.turns, self.channel) && board.lease.is_ours() {
                     self.by_key = true;
                     self.capture.press(at.min(latest));
                 }

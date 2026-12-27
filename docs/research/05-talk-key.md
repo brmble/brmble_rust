@@ -190,6 +190,13 @@ The rule: **if Brmble is not certain that the key is down, the microphone is clo
 | The same, and the "up" is lost as well | Layer 5, and all events of layer 3 | 30 s without speech |
 | **A wireless keyboard dies or goes out of reach, the receiver stays** | Layer 5: Windows itself believes that the key is down [inferred] | 30 s without speech |
 | Something lies on the keyboard | The same. That key is really down | 30 s without speech |
+| The key goes down and up, and the user is in another channel, before the audio thread looks | The order says where and when it was given, and does not count anywhere else | It never opens |
+
+**Known, and left as it is:**
+
+- When the user gets into another channel, one last packet that fades out still leaves (10 ms by default), and so does what is between the audio thread and the network thread. The server puts everything that is still on its way into the new channel, and that is more.
+- If the key thread hangs *and* the server ends the hold within the 300 ms of the lease, there is no sound. Those are two faults at once, and the window shows the mute.
+- If the loudspeaker goes away in the middle of the sound and is back within a second, the rest is played.
 
 ### 5.3 After a hold that ended by itself
 

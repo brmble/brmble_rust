@@ -588,6 +588,40 @@ fn a_key_thread_that_comes_back_does_not_go_on() {
     }
 }
 
+/// The key went down and up, and then she is somewhere else, all while the thread of the microphone stands
+/// still. It never knew of that hold, so it had nothing to end.
+#[test]
+fn a_hold_that_is_over_already_does_not_open_later() {
+    let acts: [fn(&mut Anna); 4] = [NOTHING, Anna::blink, Anna::moved, Anna::shown_around];
+    for (number, act) in acts.into_iter().enumerate() {
+        for lets_go in [true, false] {
+            let mut anna = Anna::online();
+            // So long that the engine knows the noise of the room, and with that a word.
+            anna.run(500);
+            anna.sending_hangs = true;
+            anna.press();
+            anna.run(40);
+            if lets_go {
+                anna.let_go();
+                anna.run(10);
+            }
+            act(&mut anna);
+            anna.run(10);
+            anna.sending_hangs = false;
+            let sent = anna.run(300);
+            if number == 0 {
+                assert!(sent > 10, "{lets_go}: {sent}");
+                continue;
+            }
+            assert_eq!(sent, 0, "{number} {lets_go}");
+            anna.let_go();
+            anna.run(10);
+            anna.press();
+            assert!(anna.run(100) > 5, "{number} {lets_go}");
+        }
+    }
+}
+
 /// The user let go, and the thread of the microphone finds that out later. That is no reason for a sound.
 #[test]
 fn an_up_without_an_order_is_an_up() {

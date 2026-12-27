@@ -450,13 +450,20 @@ impl Watch {
         let until = now + LEASE;
         // Before the order, so that there never is a hold without a lease.
         self.ends.board.lease.start(until);
+        let turns = self.ends.standing.turns();
+        let channel = self.ends.standing.channel();
         self.hold = Some(Hold {
             until,
             changes: self.changes,
-            turns: self.ends.standing.turns(),
-            channel: self.ends.standing.channel(),
+            turns,
+            channel,
         });
-        if self.ends.sending.give(Order::Hold(now)).is_none() {
+        let order = Order::Hold {
+            at: now,
+            turns,
+            channel,
+        };
+        if self.ends.sending.give(order).is_none() {
             // The thread of the microphone hangs, so nothing leaves. It finds a lease that is over.
             self.end(now, Some(Why::Late));
         }

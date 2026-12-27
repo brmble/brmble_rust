@@ -418,7 +418,11 @@ fn a_hold_ends_when_the_key_thread_hangs() {
     path.fake.take_heard(&path.speaker);
     let down = path.fake.now();
     path.sent.lease.start(down + ms(300));
-    path.to_sending.give(sending::Order::Hold(down));
+    path.to_sending.give(sending::Order::Hold {
+        at: down,
+        turns: 1,
+        channel: 0,
+    });
     path.run(ms(1000), delay);
 
     let line = line_up(&path.fake.take_heard(&path.speaker), down, 48 * 1000);
