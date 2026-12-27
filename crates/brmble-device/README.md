@@ -312,7 +312,8 @@ Known limits:
   it: `DeviceInfo::connection` says how a device is connected, and **the app has to deal with it**. It can suggest
   another microphone, keep the microphone closed until it is needed, and say what will happen. "The default device"
   can be such a headset too. A `Call` of `brmble-client` does this for its caller: it never opens one before the user
-  agreed. A headset with its own USB receiver counts as USB, also if the receiver uses Bluetooth.
+  agreed, and none of which the system does not tell the connection at that moment (`Connection::Unread`). A headset
+  with its own USB receiver counts as USB, also if the receiver uses Bluetooth.
 - On many laptops headphones and speakers are **one** device for Windows. Pulling the plug changes nothing that a
   program sees here, so the sound goes to the speakers. Mumble has the same.
 - A USB headset in another port can get another id. To Windows it is a new device, so the stream waits for a choice.

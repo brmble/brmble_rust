@@ -220,6 +220,11 @@ fn a_bluetooth_headset_waits_for_a_yes() {
     anna.call.allow_bluetooth(asked.id);
     wait_until("anna is heard", || !ben.call.talking().is_empty());
     assert_eq!(anna.call.bluetooth_question(), None);
+    // The same choice once more is no reason for a gap.
+    let same = Selection::Fixed(anna.microphone.clone());
+    anna.call.set_microphone(same);
+    thread::sleep(ms(300));
+    assert_eq!(stage.fake.opened(&anna.microphone), 1);
     drop(anna);
 
     // The next call knows the answer.
@@ -244,7 +249,8 @@ fn volumes_are_told_as_the_engine_has_them() {
             volume,
             muted: true,
         };
-        assert!(anna.call.set_volume(wish) && anna.call.set_level(id, level(wish)));
+        assert!(anna.call.set_volume(wish));
+        anna.call.set_level(id, level(wish));
         wait_until("both are in force", || {
             anna.call.volume() == volume && anna.call.level(id) == level(volume)
         });
@@ -252,8 +258,9 @@ fn volumes_are_told_as_the_engine_has_them() {
     assert!(anna.call.set_transmit(Transmit::PushToTalk));
     wait_until("the key", || anna.call.transmit() == Transmit::PushToTalk);
 
-    // Nobody is there with this id, so nothing is promised.
-    assert!(!anna.call.set_level(id + 1, anna.call.level(id)));
+    // Nobody is there with this id, so nothing happens.
+    anna.call.set_level(id + 1, anna.call.level(id));
+    thread::sleep(ms(300));
     assert_eq!(anna.call.level(id + 1), Level::default());
     drop(ben);
     wait_until("ben left", || anna.call.level(id) == Level::default());
@@ -280,7 +287,7 @@ fn nobody_inherits_the_level_of_somebody_else() {
         ben.say(sound::speech(5.0), true);
         wait_until("ben is heard", || loud(&anna));
         if !late {
-            assert!(anna.call.set_level(id, muted));
+            anna.call.set_level(id, muted);
             thread::sleep(ms(300));
             assert_eq!(anna.call.level(id), muted);
             anna.heard();

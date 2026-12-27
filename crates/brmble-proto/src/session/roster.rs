@@ -43,8 +43,8 @@ impl TryFrom<&[u8]> for UserHash {
         if text.len() != 2 * hash.len() {
             return Err(NoUserHash);
         }
-        for (byte, digits) in hash.iter_mut().zip(text.chunks_exact(2)) {
-            *byte = (digit(digits[0])? << 4 | digit(digits[1])?) as u8;
+        for (byte, [high, low]) in hash.iter_mut().zip(text.as_chunks().0) {
+            *byte = (digit(*high)? << 4 | digit(*low)?) as u8;
         }
         Ok(Self(hash))
     }

@@ -460,8 +460,8 @@ impl Call {
     /// Changes when our voice is sent. Returns whether the thread of the microphone got it; if not, the
     /// user is muted. It counts a moment later, see [`Call::transmit`].
     pub fn set_transmit(&self, transmit: Transmit) -> bool {
-        let at = self.backend.now();
-        self.restrict(|owed| owed.transmit = Some((transmit, at)))
+        // The time of its turn: the engine leaves out what is older than what it has.
+        self.restrict(|owed| owed.transmit = Some((transmit, self.backend.now())))
     }
 
     /// When our voice is sent now. It is what the engine does and not what the user asked for.
@@ -516,12 +516,12 @@ impl Call {
     /// ends: the server gives the same id to somebody else later. To remember it for longer, see
     /// [`User::hash`](crate::User::hash).
     ///
-    /// Returns whether it is on its way to the thread of the loudspeaker. It is not if there is nobody
-    /// with this id, or if [`Level::MAX_CHOSEN`] others have a level of their own. It counts a moment
-    /// later, see [`Call::level`].
-    pub fn set_level(&self, session: u32, level: Level) -> bool {
+    /// This never waits, so it promises nothing: it counts a moment later, and [`Call::level`] says so.
+    /// Nothing happens if there is nobody with this id, if [`Level::MAX_CHOSEN`] others have a level of
+    /// their own, or if the thread of the loudspeaker is far behind.
+    pub fn set_level(&self, session: u32, level: Level) {
         let connection = self.standing.connection();
-        self.client().set_level(connection, session, level)
+        self.client().set_level(connection, session, level);
     }
 
     /// The level that the engine uses for one user now. The usual one if there is nobody with this id.
@@ -529,18 +529,26 @@ impl Call {
         self.client().level(session)
     }
 
-    /// Goes to another microphone. Nothing happens in a call that started without one.
+    /// Goes to another microphone. The one before stops at once, also if the other one does not work or
+    /// has to ask first. Nothing happens in a call that started without one, or if it is the same choice
+    /// and that microphone works.
     pub fn set_microphone(&self, device: Selection) {
         if let Some(microphone) = &self.microphone {
-            self.guard.choose(device.clone());
-            microphone.select(device);
+            let is_new = self.guard.choose(device.clone());
+            if is_new || !matches!(microphone.status(), Status::Running(_)) {
+                microphone.select(device);
+            }
         }
     }
 
     /// The Bluetooth headset whose microphone the call would use now, if the user agrees. Opening it
     /// puts all sound of the headset in the quality of a telephone, for every program, so **it never
-    /// opens without a yes**, whatever made it the device. Until then the microphone that was in use
-    /// goes on, or there is none and [`Report::microphone`] says [`Failure::Denied`].
+    /// opens without a yes**, whatever made it the device.
+    ///
+    /// Until then the microphone that was in use goes on, if the headset only became the default. If the
+    /// user chose the headset, or nothing was in use, there is no microphone and [`Report::microphone`]
+    /// says [`Failure::Denied`]. So whoever knows that a choice is a headset
+    /// ([`DeviceInfo::connection`]) can better ask before [`Call::set_microphone`].
     ///
     /// Look at it again and again: a headset can become the default at any moment. Answer with
     /// [`Call::allow_bluetooth`], or choose another one with [`Call::set_microphone`].
@@ -765,6 +773,26 @@ mod tests {
         anna.call.set_muted(false);
         anna.run(1);
         assert_eq!(anna.call.transmit(), Transmit::VoiceActivation);
+    }
+
+    /// Two callers at once: whoever comes last also has the later time. The engine goes by the time,
+    /// and [`Call::transmit`] by the order.
+    #[test]
+    fn a_change_has_the_time_of_its_turn() {
+        let anna = ByHand::online(Transmit::Continuous);
+        anna.fill();
+        let later = anna.fake.now() + Duration::from_secs(1);
+        let call = &anna.call;
+        let turn = call.wishes();
+        thread::scope(|scope| {
+            scope.spawn(|| call.set_transmit(Transmit::PushToTalk));
+            // Now it waits for its turn.
+            thread::sleep(Duration::from_millis(100));
+            anna.fake.advance(later);
+            drop(turn);
+        });
+        let change = Some((Transmit::PushToTalk, later));
+        assert_eq!(call.wishes().1.transmit, change);
     }
 
     #[test]

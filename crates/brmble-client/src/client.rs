@@ -24,10 +24,6 @@ use crate::voice::{
 };
 use crate::{Clock, ConnectionError, Identity};
 
-/// Who asks the network thread for something small does not wait longer than this. Usually it answers
-/// in less than a millisecond.
-const PATIENCE: Duration = Duration::from_millis(20);
-
 /// Where a server is. TCP and UDP use the same port.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ServerAddress {
@@ -278,10 +274,8 @@ impl Client {
     }
 
     /// How loud somebody is for us, for whoever takes [`Incoming::Level`](crate::Incoming::Level). It
-    /// goes through the network thread because that knows whether this user is still there. `false` if
-    /// not, if too many have a level of their own, or if that thread hangs.
-    pub(crate) fn set_level(&self, connection: u32, session: u32, level: Level) -> bool {
-        let (sender, answer) = sync_channel(1);
+    /// goes through the network thread because that knows whether this user is still there.
+    pub(crate) fn set_level(&self, connection: u32, session: u32, level: Level) {
         self.command(Command::SetLevel {
             connection,
             session,
@@ -290,9 +284,7 @@ impl Client {
                 volume: Level::limit(level.volume),
                 ..level
             },
-            answer: sender,
         });
-        answer.recv_timeout(PATIENCE).unwrap_or(false)
     }
 
     /// The level that whoever takes [`Incoming::Level`](crate::Incoming::Level) has for somebody.
