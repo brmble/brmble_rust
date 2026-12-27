@@ -97,6 +97,10 @@ impl Drop for App {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+        // The driver keeps a file for each program. If Windows gives the number of this one to the
+        // next one, `gpui-driver` finds the old file first and then deletes the new one.
+        let file = format!("gpui-driver/{}.json", self.0.id());
+        let _ = std::fs::remove_file(std::env::temp_dir().join(file));
     }
 }
 
