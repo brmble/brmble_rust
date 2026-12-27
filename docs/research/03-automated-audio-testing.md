@@ -102,7 +102,7 @@ Recommendation: A now, B before release, C only on demand.
 
 ### 3.2 How the container rig works [ran]
 
-**The reference clients are defined by files**, in `spikes/audio-research/rig/settings/`: `default`, `tuned` (output delay 1, 10 ms packets, noise suppression off, 40 kb/s), `tuned-ns-on` and `tuned-72k`. From 64 kb/s Mumble switches to Opus low-delay mode, which removes 4 ms of look-ahead, so the high-bitrate variant is an opponent too. After the baseline these files are frozen.
+**The reference clients are defined by files**, in `harness/rig/settings/`: `default`, `tuned` (output delay 1, 10 ms packets, noise suppression off, 40 kb/s), `tuned-ns-on` and `tuned-72k`. From 64 kb/s Mumble switches to Opus low-delay mode, which removes 4 ms of look-ahead, so the high-bitrate variant is an opponent too. After the baseline these files are frozen.
 
 **Version.** The rig installs from Debian unstable without a pin and gave 1.5.857. Milestone 0 pins it, preferably on 1.5.939, the version of the server image. The two versions have identical capture, output and WASAPI code, but conceal lost packets differently (02, section A.1), so loss results from 1.5.857 may not be used as the baseline.
 
@@ -308,7 +308,7 @@ Compared with **tuned** Mumble, unless stated. "Blocking" gates decide; the othe
 | Recovery after a 200 ms stall, and after the delay step of N9 (blocking) | Delay back within 10 ms of normal in 5 s | [proposal] |
 | Underruns on Windows, one hour, 80% CPU load (blocking) | 0 at normal, at most 1 with load | [proposal] |
 | Drift, N11 up to ±200 ppm, one hour (blocking) | Delay stays within ±10 ms, no dropouts | [proposal] |
-| Clipping (blocking) | 0 clipped samples added, for one talker at -3 dBFS peak and, once the limiter exists, for 8 such talkers at once | [proposal] |
+| Clipping (blocking) | 0 clipped samples added, for one talker at -3 dBFS peak and, once the limiter exists, for 8 such talkers at once. Only our own detector decides. ViSQOL and PLCMOS do not have to drop for clipping, and are reported as information (owner decision, 2026-12-26, confirmed after the injector was corrected: it had cut 0.1% of the samples, against 2.1% in the first trial, and at the right strength ViSQOL does drop, by at least 0.47 behind the codecs and 0.34 in recordings of Mumble) | [proposal] |
 | Gain, processing off, Brmble alone (blocking) | ±0.5 dB | [proposal] |
 | Response at 48 kHz, processing off, 64 kb/s, Brmble alone (blocking) | ±1 dB, 100 Hz to 12 kHz | [proposal] |
 | Allocations in audio threads (blocking) | 0 | [proposal] |
@@ -409,7 +409,7 @@ Items 1, 2, 4 and 5 run before every full session, as far as the parts exist (se
    - all faults in the table above;
    - swapped packets, one speaker missing, first 60 ms of speech lost;
    - from the defects in document 01: delay that stays high after a stall (D2), odd callback sizes that insert silence (D5), concealment that is not continuous (D6), speech lost when push-to-talk is pressed again (D7) or at its start (D13), a mix of 10, 20, 40 and 60 ms senders (D15), clock drift (D11).
-   D6 needs a discontinuity detector, and D7 and D13 need a rig that switches transmission on and off. Neither exists yet.
+   D7 and D13 need a rig that switches transmission on and off. That does not exist yet.
 2. **False alarms are known**, measured on audio that is good by construction (section 7.2). Counts on clean Mumble recordings are reported beside it, because those may contain real faults.
 3. **A against A**: two sets of identical Mumble runs must pass the *non-inferiority* gates in both directions. Do not test for "no difference": by design that fails one time in twenty per measure. With one client pair there are 18 gates (7 quality, 6 events, 5 delay). To let a sound harness pass all of them in both directions at least 95% of the time, the quality gates need **373 pairs at sd 0.39 and 854 at sd 0.59**, slightly more than a release run; same assumptions as in 7.1. This is done when the baseline is made and after every change to the harness, the reference or a metric, not before every session.
 4. **Known better and worse**: 64 kb/s must beat 24 kb/s on a clean link, and FEC must beat plain PLC under burst loss.
@@ -428,6 +428,113 @@ Milestone 0 builds only this:
 **Later:** the engine simulator (milestone 3), Windows devices (milestone 1 for Mumble, 4 for Brmble), N10 and N12 (blocking UDP and changing the port are added to the proxy in milestone 2), N7, 16 talkers, DNSMOS and AECMOS (milestone 6), Dutch, the hidden test set, and L4.
 
 ---
+
+### 8.4 Open questions before the proof
+
+Three decisions of the owner, prepared on 2026-12-27. **Until there is an answer nothing changes, no limit is frozen and the proof does not start.** Everything here is measured on calibration speech, unless it says "inferred" (worked out from measured numbers) or "judged" (an opinion). The advice is that of the agent that built the harness.
+
+#### A. ViSQOL for a bad resampler, with default Mumble
+
+The self-test demands that ViSQOL drops by 0.1 when a bad resampler is injected. In 30 recordings of default Mumble it drops by 0.075, with a standard error of 0.034 over ten speakers. PLCMOS drops by 0.35, where 0.05 is demanded. Our own detector finds the fault in 60 of 60 pieces, 28 dB or more past its limit. It only looks above 20.4 kHz, so a resampler that goes wrong only below that would escape it (inferred).
+
+| Choice | Effect |
+|---|---|
+| 1. Keep the demand | The proof probably fails here: the chance to pass is about 1 in 4 (inferred from the mean, its standard error and 64 new speakers) |
+| **2. Only report ViSQOL for this one case (advice)** | One of 171 gates less. Our detector and PLCMOS keep deciding |
+| 3. Only report it in all five profiles, as for clipping | Five gates less. Not needed: the other four drop by 0.19 to 0.38 |
+
+#### B. Wider ranges for healthy Mumble
+
+The old ranges came from 7 recordings with an older rig, the new ones from 60 with the present rig, with the same margins. The old ones call 1 of 60 good pieces of tuned Mumble bad, and 5 of 60 of default Mumble. The new ones call none bad.
+
+**The middle way** is the new ranges with less room where people would hear the difference most (judged: level and treble). The margin is 0.5 dB instead of 1 dB for "too quiet", and 0.5 dB instead of 2 dB for treble that is too weak.
+
+What is found of a fault, in 60 pieces (inferred: the known effect of the fault, added to the measured clean value). The strengths are a selection. For both variants there is a row for every kind of fault of which the new ranges find less:
+
+| Fault | Tuned: old, new, middle way | Default: old, new, middle way |
+|---|---|---|
+| 3 dB too quiet | 41, 16, 30 | 54, 16, 26 |
+| 4 dB too quiet | 57, 36, 48 | 59, 33, 42 |
+| 5 dB too quiet | 60, 57, 58 | 60, 52, 58 |
+| **6 dB too quiet, as in the self-test** | 60, 59, 60 | 60, 59, 59 |
+| 3 dB too loud | 27, 21, 21 | 27, 18, 18 |
+| 4 dB too loud | 47, 41, 41 | 44, 34, 34 |
+| 5 dB too loud | 57, 55, 55 | 57, 53, 53 |
+| 6 dB too loud | 60, 59, 59 | 60, 59, 59 |
+| Treble 4 dB weaker | 15, 11, 30 | 11, 14, 26 |
+| Treble 6 dB weaker | 43, 39, 47 | 30, 33, 46 |
+| Treble 8 dB weaker | 57, 52, 60 | 47, 47, 59 |
+| Noise in pauses at -72 dBFS | 0, 0, 0 | 60, 0, 0 |
+| Noise in pauses at -67 dBFS | 60, 0, 0 | 60, 60, 60 |
+| Clock drift of 24 ppm | 52, 0, 0 | 56, 40, 40 |
+| 3 clipped peaks per minute | 0, 60, 60 | 3, 1, 1 |
+| 7 clipped peaks per minute | 60, 60, 60 | 60, 4, 4 |
+| Energy above 20.4 kHz at -77 dB | 22, 3, 3 | 60, 0, 0 |
+
+With all three sets every piece is found from: 7 dB too quiet or too loud, treble 10 dB weaker, noise at -65 dBFS, drift of 35 ppm, 10 clipped peaks per minute, and energy at -73 dB. The bad resampler of the self-test is at -45 dB or higher.
+
+The limits themselves. "Smallest" widens only what a good piece breaks, and no further than needed for all 60:
+
+| Limit | Old | Smallest | Middle way | New |
+|---|---|---|---|---|
+| Tuned, lowest and highest gain (dB) | 2.5 and 8.0 | **2.3** and 8.0 | 1.8 and 8.4 | 1.3 and 8.4 |
+| Default, lowest and highest gain (dB) | 3.0 and 7.9 | **1.9** and 7.9 | 1.4 and 8.4 | 0.9 and 8.4 |
+| Weakest treble, tuned and default (dB) | -4.7 and -6.3 | -4.7 and -6.3 | -3.6 and -4.7 | -5.1 and -6.2 |
+| Default, noise in pauses (dBFS) | -75.5 | **-73.5** | -67.6 | -67.6 |
+| Default, clipped peaks per minute | 6.6 | **7.5** | 9.4 | 9.4 |
+| 4 dB too quiet still found, tuned and default | 57 and 59 | 57 and 52 | 48 and 42 | 36 and 33 |
+| Good pieces of an unknown speaker called bad, tuned and default | 1 and 5 | 1 and 3 | 0 and 1 | 0 and 1 |
+| Chance that healthy Mumble passes the proof, tuned and default (inferred) | 0.5 and 0.02 | 0.5 and 0.1 | 0.9 and 0.5 | 0.9 and 0.5 |
+
+An "unknown speaker" is one that was left out when the limits were made. For the chance: at most 2 of the 128 pieces of the proof may be called bad. It is rough. It treats pieces as independent, and it is on the low side for the last three columns, because there each limit came from nine speakers instead of ten. The one piece of default Mumble that remains is clipped by Mumble itself, at 7.4 peaks per minute.
+
+**The same margin of 0.5 dB for "too loud"** would find 4 dB too loud in 50 and 44 pieces. But one more good piece of an unknown speaker is then called bad in both variants (1 and 2), and the chances drop to about 0.5 and 0.3. So it is not in the middle way.
+
+| Choice | Effect |
+|---|---|
+| 1. The new ranges | One procedure for all limits, no exceptions |
+| 2. The old ranges | Default Mumble very probably fails the proof: the chance to pass is about 0.02 (inferred) |
+| 3. The smallest widening | Finds the most, except weak treble. The chance that default Mumble passes is about 0.1 (inferred) |
+| **4. The middle way (advice)** | Good recordings do as well as with the new ranges. At 4 dB too quiet it brings back about half (tuned) or a third (default) of what those lose, and it finds weak treble better than the old ranges did. "Too loud" stays as with the new ranges |
+
+#### C. False alarms of `mismatch` that our own chirp causes
+
+`mismatch` finds swapped and replaced audio. The self-test also has a gate on its false alarms. At 40 kb/s Opus takes our test chirp for music, and codes a stretch of the speech behind it in another mode. There `mismatch` raises false alarms. They come per piece, but the limit was counted per hour, on pieces of 62 s, and the proof uses pieces of 14 s.
+
+| 128 pieces as in the proof | 40 kb/s, 10 ms | 72 kb/s, 10 ms | 40 kb/s, 20 ms |
+|---|---|---|---|
+| Allowed now | 8 | 3 | 9 |
+| Expected, from 14, 0 and 14 alarms in 151 calibration pieces (inferred) | 11.9 | 0 | 11.9 |
+| Expected, from the count on 28 other speakers (inferred) | 8.7 | 0.3 | 10.5 |
+
+So the proof fails on each of the two settings at 40 kb/s with a chance of about one half or more (inferred). It can be done only once. More silence behind the chirp does not help: 1, 2 and 3 s were tried.
+
+**Trial: leave out exactly the disturbed stretch.** It follows from the input alone: the packets that get another mode with the chirps than without them, and 20 ms before and 40 ms after. This leaves 0 of 14, 0 of 0 and 0 of 14 false alarms, and 5.6%, 0% and 5.8% of the speech is no longer judged by `mismatch`. All other detectors keep judging it. The faults in the 60 pieces of the self-test, now > with the stretch left out:
+
+| Profile | Speech not judged by `mismatch` | Five swaps | One single swap (information) | Concealment that restarts | Swaps that fell in the stretch |
+|---|---|---|---|---|---|
+| 40 kb/s, 10 ms | 5.5% | 60/60 > 60/60 | 50/60 > 45/60 | 60/60 > 60/60 | 15/17 > 0/17 |
+| 72 kb/s, 10 ms | 0.0% | 60/60 > 60/60 | 55/60 > 55/60 | 60/60 > 60/60 | 0/0 > 0/0 |
+| 40 kb/s, 20 ms | 5.5% | 60/60 > 60/60 | 59/60 > 54/60 | 60/60 > 60/60 | 21/21 > 0/21 |
+| Mumble tuned | 5.9% | 60/60 > 60/60 | 59/60 > 59/60 | 60/60 > 60/60 | 30/30 > 30/30 |
+| Mumble default | 5.1% | 60/60 > 60/60 | 59/60 > 59/60 | 59/59 > 59/59 | 18/18 > 18/18 |
+
+So every fault that must be found is still found in every piece where it had a place. What it costs: behind the codecs a swap inside the stretch is no longer seen at all. In recordings of Mumble this choice changes almost nothing (18 mismatches become 17), and no gate depends on it there. The packets themselves are not known there, so the stretch was worked out with our own encoder.
+
+| Choice | Effect |
+|---|---|
+| 1. Keep it | The proof may fail through our own test signal |
+| 2. No gate on these false alarms | Three gates less, and nobody notices when `mismatch` gets noisier |
+| 3. Count per piece of 14 s | With the ten calibration speakers 40 alarms would be allowed instead of 8 or 9, about 20 with 28 speakers (inferred). The gate hardly protects then (judged) |
+| **4. Leave out the disturbed stretch (advice)** | The number allowed does not go up. `mismatch` misses what happens only in that stretch. To build: about 30 lines and tests, then count the false alarms again |
+
+#### Where else the proof can fail
+
+Two more gates missed one of 60 in the self-test: one word clipped by 2 dB at 72 kb/s, and 6 dB too quiet with default Mumble. With tuned Mumble the last one is also missed once under the new ranges, but not with the middle way. A gate may miss 2 of 128. If one in 60 is the true rate, each passes with a chance of about 0.6, and about 0.5 when that rate is as uncertain as it is (inferred). No limit was moved for this: a fault that is really missed more often than that should fail the proof.
+
+#### Known fault in the detector for lost starts
+
+It looks at the first 200 ms of an utterance, and that window can run into the next one. After a very short sound that arrived intact (less than 20 ms), a pause of about 160 ms and a hole at the start of the next word, it calls **both** starts lost. The hole is real and the first start is not. This came up in review. The counts of false alarms cannot show it, because it takes a real hole. The repair waits for the answers, because it changes the detector: the false alarms have to be counted again then anyway.
 
 ## 9. The loop for an AI coding agent
 
@@ -491,11 +598,10 @@ What a pass does allow us to say: *under these network conditions, with this mat
 
 ## 11. Reproducing the trials
 
-The scripts are throwaway code, kept in `spikes/audio-research/` as a starting point for milestone 0.
+The scripts are throwaway code, kept in `spikes/audio-research/`. The rig and the detectors have since moved to `harness/` and changed there; the numbers in this document come from the old scripts, which are in the git history.
 
 | File, under `spikes/audio-research/` | Purpose |
 |---|---|
-| `rig\` (`Dockerfile`, `run.sh`, `mkcfg.py`, `mkinput.py`, `analyse.py`, `run1.sh`) | Official Mumble in a container |
 | `plc\src\bin\plc.rs`, `plcbench.py`, `clean.py` | Loss strategies |
 | `faults.py` | Fault injection |
 | Not kept (`mob\`) | Android and iOS build check |
@@ -503,7 +609,7 @@ The scripts are throwaway code, kept in `spikes/audio-research/` as a starting p
 ## Not verified
 
 - Official Mumble on Windows with a virtual cable: quality, dropouts and level. Its delay was measured once by another route (02, section D.5), with a possible constant error of one packet.
-- Any test through the proposed UDP proxy, which does not exist yet.
+- The sound of official Mumble through the UDP proxy. The proxy exists (`crates/brmble-testkit`) and the rig has a hook for it (`harness/README.md`), but no recording has been made with both.
 - The cause of the 10 ms steps in tuned Mumble.
 - Loss results with client 1.5.939.
 - Word error rate and AECMOS in practice.
