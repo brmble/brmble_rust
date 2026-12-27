@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use brmble_device::{
     DeviceId, Direction, Event, Failure, Next, Selection, Status, StreamConfig, capture, playback,
-    raise_priority, system,
+    system,
 };
 
 #[test]
@@ -48,7 +48,7 @@ fn a_stream_waits_for_a_device_that_does_not_exist() {
 
 #[test]
 fn a_thread_gets_a_higher_priority_or_a_clear_answer() {
-    let priority = raise_priority();
+    let priority = system().raise_priority();
     println!("raised: {}", priority.is_some());
     assert!(cfg!(windows) || priority.is_none());
 }

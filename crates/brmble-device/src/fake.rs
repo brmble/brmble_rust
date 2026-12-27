@@ -145,6 +145,7 @@ struct Device {
     /// The next wake-up of the audio thread is late by this much more.
     late: Duration,
     timer_late: Duration,
+    filled_late: Duration,
     opened: u64,
     played: Vec<Played>,
     /// Samples of each that [`Fake::take_heard`] gave already.
@@ -299,6 +300,7 @@ impl Fake {
             room: Arc::new(|_| 0.0),
             late: Duration::ZERO,
             timer_late: Duration::ZERO,
+            filled_late: Duration::ZERO,
             opened: 0,
             played: Vec::new(),
             given: Vec::new(),
@@ -394,6 +396,14 @@ impl Fake {
         let mut inner = self.inner();
         let index = inner.index(device);
         inner.devices[index].timer_late = duration;
+    }
+
+    /// An audio thread of this device sees this much later that the playout thread has delivered,
+    /// once. If the device takes its next round before that, it sees both at the same time.
+    pub fn delay_filled(&self, device: &DeviceId, duration: Duration) {
+        let mut inner = self.inner();
+        let index = inner.index(device);
+        inner.devices[index].filled_late = duration;
     }
 
     /// The computer sleeps. The clock goes on, the devices do not. Afterwards streams end with
@@ -604,8 +614,11 @@ impl Inner {
         let now = self.now;
         let mut streams = self.streams.iter_mut();
         if let Some(stream) = streams.find(|stream| stream.number == number) {
-            let late = self.devices[stream.device].spec.jitter.mul_f64(random);
-            stream.filled = stream.filled.or(Some(now + late));
+            let device = &mut self.devices[stream.device];
+            let late = device.spec.jitter.mul_f64(random);
+            if stream.filled.is_none() {
+                stream.filled = Some(now + late + std::mem::take(&mut device.filled_late));
+            }
         }
         self.catch_up();
     }
