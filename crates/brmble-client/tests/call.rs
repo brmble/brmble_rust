@@ -201,6 +201,89 @@ fn a_microphone_that_disappears_ends_the_utterance() {
     say_and_compare(&anna, &ben);
 }
 
+/// The microphone of the headset is the only one, so there is no voice before the user agrees.
+#[test]
+fn a_bluetooth_headset_waits_for_a_yes() {
+    let (_fake, server) = start();
+    let stage = Stage::new().unwrap();
+    let ben = enter(&stage, &server, "ben", Transmit::Continuous);
+    let headset = Spec {
+        connection: Connection::Bluetooth,
+        ..Spec::default()
+    };
+    let wait = |allowed: Vec<DeviceId>, name: &str| {
+        let config = CallConfig {
+            bluetooth: allowed,
+            ..call_config(Transmit::Continuous)
+        };
+        let speaker = Spec::default();
+        let anna = stage.enter(
+            common::config(&server, name),
+            config,
+            headset.clone(),
+            speaker,
+        );
+        let anna = anna.unwrap();
+        anna.say(sound::speech(5.0), true);
+        anna
+    };
+    let anna = wait(vec![], "anna");
+    wait_until("the question", || anna.call.bluetooth_question().is_some());
+    let asked = anna.call.bluetooth_question().unwrap();
+    assert_eq!(asked.id, anna.microphone);
+    thread::sleep(ms(1000));
+    assert_eq!(stage.fake.opened(&anna.microphone), 0);
+    assert!(ben.call.talking().is_empty());
+
+    anna.call.allow_bluetooth(asked.id);
+    wait_until("anna is heard", || !ben.call.talking().is_empty());
+    assert_eq!(anna.call.bluetooth_question(), None);
+    // The same choice once more is no reason for a gap.
+    let same = Selection::Fixed(anna.microphone.clone());
+    anna.call.set_microphone(same);
+    thread::sleep(ms(300));
+    assert_eq!(stage.fake.opened(&anna.microphone), 1);
+    drop(anna);
+
+    // The next call knows the answer.
+    let again = wait(vec![DeviceId("fake:microphone of again".into())], "again");
+    wait_until("again is heard", || !ben.call.talking().is_empty());
+    assert_eq!(again.call.bluetooth_question(), None);
+}
+
+#[test]
+fn volumes_are_told_as_the_engine_has_them() {
+    let (fake, server) = start();
+    let stage = Stage::new().unwrap();
+    let anna = enter(&stage, &server, "anna", Transmit::Continuous);
+    let ben = enter(&stage, &server, "ben", Transmit::Continuous);
+    let id = fake.session_of("ben").unwrap();
+    assert_eq!(
+        (anna.call.volume(), anna.call.level(id)),
+        (1.0, Level::default())
+    );
+    for (wish, volume) in [(0.5, 0.5), (1e9, Level::MAX), (f32::NAN, 0.0), (-1.0, 0.0)] {
+        let level = |volume| Level {
+            volume,
+            muted: true,
+        };
+        assert!(anna.call.set_volume(wish));
+        anna.call.set_level(id, level(wish));
+        wait_until("both are in force", || {
+            anna.call.volume() == volume && anna.call.level(id) == level(volume)
+        });
+    }
+    assert!(anna.call.set_transmit(Transmit::PushToTalk));
+    wait_until("the key", || anna.call.transmit() == Transmit::PushToTalk);
+
+    // Nobody is there with this id, so nothing happens.
+    anna.call.set_level(id + 1, anna.call.level(id));
+    thread::sleep(ms(300));
+    assert_eq!(anna.call.level(id + 1), Level::default());
+    drop(ben);
+    wait_until("ben left", || anna.call.level(id) == Level::default());
+}
+
 /// The server gives an id again later. Whoever gets it was muted by nobody.
 #[test]
 fn nobody_inherits_the_level_of_somebody_else() {
@@ -224,6 +307,7 @@ fn nobody_inherits_the_level_of_somebody_else() {
         if !late {
             anna.call.set_level(id, muted);
             thread::sleep(ms(300));
+            assert_eq!(anna.call.level(id), muted);
             anna.heard();
             thread::sleep(ms(1000));
             assert!(!loud(&anna));
@@ -239,6 +323,7 @@ fn nobody_inherits_the_level_of_somebody_else() {
         fake.give_next(id);
         let carl = enter(&stage, &server, names[1], Transmit::Continuous);
         assert_eq!(fake.session_of(names[1]), Some(id));
+        assert_eq!(anna.call.level(id), Level::default());
         anna.heard();
         carl.say(sound::speech(5.0), true);
         wait_until("carl is heard", || loud(&anna));

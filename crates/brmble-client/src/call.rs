@@ -31,6 +31,7 @@
 //! **One clock.** Keys, changes and samples all have times of [`Backend::now`]. A time in the future
 //! counts as now where it comes in, so no mistake with a clock can keep the user silent.
 
+mod bluetooth;
 mod costs;
 mod orders;
 mod playing;
@@ -45,9 +46,14 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
-use brmble_device::{
-    Backend, Direction, Driver, Period, Selection, Stream, StreamConfig, capture, playback,
+/// What a caller needs of the devices, so that it does not have to know the crate behind it. `fake` is
+/// an imagined computer: with that the tests of a caller open no real device.
+pub use brmble_device::{
+    Backend, Connection, DeviceId, DeviceInfo, Direction, Event as DeviceEvent, Failure, Kind,
+    Next, Period, Processing, Role, Selection, Stats, Status, StreamConfig, StreamInfo, WhenLost,
+    fake, system,
 };
+use brmble_device::{Driver, Stream, capture, playback};
 use brmble_engine::capture::Capture;
 pub use brmble_engine::capture::{
     CaptureConfig, Format, KeyConfig, Meter, Microphone, Transmit, VoiceConfig,
@@ -57,7 +63,8 @@ pub use brmble_engine::playout::{Level, PlayoutConfig};
 
 use crate::voice::Standing;
 use crate::{Client, ClientConfig, Events, Started, Time, TransmitMode};
-use orders::{Orders, orders};
+use bluetooth::Guard;
+use orders::{InForce, Orders, orders};
 use playing::{Clocks, Playing};
 use report::Board;
 pub(crate) use report::Histogram;
@@ -75,6 +82,9 @@ pub struct CallConfig {
     pub playout: PlayoutConfig,
     /// Volume of everybody from the first sample on, see [`Call::set_volume`].
     pub volume: f32,
+    /// Microphones of Bluetooth headsets that the user agreed to before, see
+    /// [`Call::bluetooth_question`].
+    pub bluetooth: Vec<DeviceId>,
 }
 
 impl Default for CallConfig {
@@ -89,6 +99,7 @@ impl Default for CallConfig {
             capture: CaptureConfig::default(),
             playout: PlayoutConfig::default(),
             volume: 1.0,
+            bluetooth: Vec::new(),
         }
     }
 }
@@ -99,7 +110,7 @@ pub struct StartedCall {
     /// What happens on the server. Keep reading them, see [`Events`].
     pub events: Events,
     /// What happens with the devices.
-    pub devices: Receiver<(Direction, brmble_device::Event)>,
+    pub devices: Receiver<(Direction, DeviceEvent)>,
 }
 
 /// Restrictions that the thread of the microphone did not take, because its queue was full. Without
@@ -143,6 +154,10 @@ pub struct Call {
     wishes: Mutex<(Wishes, Owed)>,
     sending: Orders<sending::Order>,
     playing: Orders<playing::Order>,
+    /// Both change together with the queue of their order.
+    transmit: Mutex<InForce<Transmit>>,
+    volume: Mutex<InForce<f32>>,
+    guard: Arc<Guard>,
     microphone: Option<Stream>,
     loudspeaker: Option<Stream>,
     threads: Vec<JoinHandle<()>>,
@@ -200,6 +215,7 @@ impl Call {
             shut: false,
         };
         let engine = |error| io::Error::other(format!("audio engine: {error}"));
+        let transmit = config.capture.transmit;
         let encoder = Capture::new(config.capture).map_err(engine)?;
         let mut playout = Playout::new(config.playout).map_err(engine)?;
         playout.set_volume(config.volume);
@@ -221,11 +237,10 @@ impl Call {
         };
 
         // Without a device these two still wake their threads.
-        let (driver, reader) = capture(
-            backend.clone(),
-            config.microphone.clone().unwrap_or_default(),
-            on_event(Direction::Capture),
-        );
+        let microphone = config.microphone.clone().unwrap_or_default();
+        let selection = microphone.device.clone();
+        let guard = Arc::new(Guard::new(backend.clone(), selection, config.bluetooth));
+        let (driver, reader) = capture(guard.clone(), microphone, on_event(Direction::Capture));
         let microphone = config.microphone.map(|_| driver);
         let (driver, writer) = playback(
             backend.clone(),
@@ -260,8 +275,11 @@ impl Call {
             board,
             standing,
             wishes: Mutex::new((wishes, Owed::default())),
+            transmit: Mutex::new(to_sending.in_force(transmit)),
+            volume: Mutex::new(to_playing.in_force(Level::limit(config.volume))),
             sending: to_sending,
             playing: to_playing,
+            guard,
             microphone: None,
             loudspeaker: None,
             threads: Vec::new(),
@@ -328,13 +346,20 @@ impl Call {
         self.wishes().0.shut || !self.board.open.load(Relaxed)
     }
 
+    /// Whether the user has to unmute to be heard. That is so after [`Call::set_muted`], and also if the
+    /// audio thread did not take an order that could make the rules stricter. The next call needs this
+    /// for its `self_mute`.
+    pub fn is_self_muted(&self) -> bool {
+        self.wishes().0.muted
+    }
+
     /// Whether the engine plays nothing, because the user is deafened.
     pub fn is_deafened(&self) -> bool {
         self.board.deafened.load(Relaxed)
     }
 
     fn wishes(&self) -> MutexGuard<'_, (Wishes, Owed)> {
-        self.wishes.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.wishes)
     }
 
     fn wish(&self, change: impl FnOnce(&mut Wishes)) {
@@ -386,7 +411,8 @@ impl Call {
 
     /// Gives the thread of the microphone what it refused before. `false` if it still does.
     fn settle(&self, owed: &mut Owed) -> bool {
-        let give = |order| self.sending.give(order).is_some();
+        let number = |order| self.sending.give(order);
+        let give = |order| number(order).is_some();
         if owed.silence {
             owed.silence = !give(sending::Order::Silence);
         }
@@ -396,8 +422,9 @@ impl Call {
             owed.release = None;
         }
         if let Some((transmit, at)) = owed.transmit
-            && give(sending::Order::Transmit(transmit, at))
+            && let Some(number) = number(sending::Order::Transmit(transmit, at))
         {
+            lock(&self.transmit).give(number, transmit);
             owed.transmit = None;
         }
         !owed.silence && owed.release.is_none() && owed.transmit.is_none()
@@ -430,21 +457,29 @@ impl Call {
         self.restrict(|owed| owed.release = Some(at));
     }
 
-    /// Changes when our voice is sent.
-    pub fn set_transmit(&self, transmit: Transmit) {
-        let at = self.backend.now();
-        self.restrict(|owed| owed.transmit = Some((transmit, at)));
+    /// Changes when our voice is sent. Returns whether the thread of the microphone got it; if not, the
+    /// user is muted. It counts a moment later, see [`Call::transmit`].
+    pub fn set_transmit(&self, transmit: Transmit) -> bool {
+        // The time of its turn: the engine leaves out what is older than what it has.
+        self.restrict(|owed| owed.transmit = Some((transmit, self.backend.now())))
+    }
+
+    /// When our voice is sent now. It is what the engine does and not what the user asked for.
+    pub fn transmit(&self) -> Transmit {
+        lock(&self.transmit).read()
     }
 
     /// Something that can make the rules stricter. If the thread does not take it, the user is muted, and
     /// it goes first when the user speaks again.
-    fn restrict(&self, change: impl FnOnce(&mut Owed)) {
+    fn restrict(&self, change: impl FnOnce(&mut Owed)) -> bool {
         let mut guard = self.wishes();
         let (wishes, owed) = &mut *guard;
         change(owed);
-        if !self.settle(owed) {
+        let settled = self.settle(owed);
+        if !settled {
             self.shut(wishes);
         }
+        settled
     }
 
     pub fn set_voice(&self, voice: VoiceConfig) {
@@ -460,23 +495,75 @@ impl Call {
         self.sending.give(sending::Order::Format(format));
     }
 
-    /// Volume of everybody, 1 being unchanged.
-    pub fn set_volume(&self, volume: f32) {
-        self.playing.give(playing::Order::Volume(volume));
+    /// Volume of everybody, 1 being unchanged. Returns whether the thread of the loudspeaker got it. It
+    /// counts a moment later, see [`Call::volume`].
+    pub fn set_volume(&self, volume: f32) -> bool {
+        // Held until both know, so that two callers cannot change places in between.
+        let mut in_force = lock(&self.volume);
+        let number = self.playing.give(playing::Order::Volume(volume));
+        if let Some(number) = number {
+            in_force.give(number, Level::limit(volume));
+        }
+        number.is_some()
+    }
+
+    /// The volume of everybody that the engine uses now, between 0 and [`Level::MAX`].
+    pub fn volume(&self) -> f32 {
+        lock(&self.volume).read()
     }
 
     /// Volume and mute of one user, by session id. It lasts until that user leaves or the connection
-    /// ends: the server gives the same id to somebody else later. Nothing happens if there is nobody
-    /// with this id.
+    /// ends: the server gives the same id to somebody else later. To remember it for longer, see
+    /// [`User::hash`](crate::User::hash).
+    ///
+    /// This never waits, so it promises nothing: it counts a moment later, and [`Call::level`] says so.
+    /// Nothing happens if there is nobody with this id, if [`Level::MAX_CHOSEN`] others have a level of
+    /// their own, or if the thread of the loudspeaker is far behind.
     pub fn set_level(&self, session: u32, level: Level) {
         let connection = self.standing.connection();
         self.client().set_level(connection, session, level);
     }
 
-    /// Goes to another microphone. Nothing happens in a call that started without one.
+    /// The level that the engine uses for one user now. The usual one if there is nobody with this id.
+    pub fn level(&self, session: u32) -> Level {
+        self.client().level(session)
+    }
+
+    /// Goes to another microphone. The one before stops at once, also if the other one does not work or
+    /// has to ask first. Nothing happens in a call that started without one, or if it is the same choice
+    /// and that microphone works.
     pub fn set_microphone(&self, device: Selection) {
         if let Some(microphone) = &self.microphone {
-            microphone.select(device);
+            let is_new = self.guard.choose(device.clone());
+            if is_new || !matches!(microphone.status(), Status::Running(_)) {
+                microphone.select(device);
+            }
+        }
+    }
+
+    /// The Bluetooth headset whose microphone the call would use now, if the user agrees. Opening it
+    /// puts all sound of the headset in the quality of a telephone, for every program, so **it never
+    /// opens without a yes**, whatever made it the device.
+    ///
+    /// Until then the microphone that was in use goes on, if the headset only became the default. If the
+    /// user chose the headset, or nothing was in use, there is no microphone and [`Report::microphone`]
+    /// says [`Failure::Denied`]. So whoever knows that a choice is a headset
+    /// ([`DeviceInfo::connection`]) can better ask before [`Call::set_microphone`].
+    ///
+    /// Look at it again and again: a headset can become the default at any moment. Answer with
+    /// [`Call::allow_bluetooth`], or choose another one with [`Call::set_microphone`].
+    pub fn bluetooth_question(&self) -> Option<DeviceInfo> {
+        self.microphone.as_ref()?;
+        self.guard.question()
+    }
+
+    /// The user agrees to the microphone of this headset, until the call is dropped. If the call waits
+    /// for it, it opens now. For the next call see [`CallConfig::bluetooth`].
+    pub fn allow_bluetooth(&self, device: DeviceId) {
+        if let Some(selection) = self.guard.allow(device)
+            && let Some(microphone) = &self.microphone
+        {
+            microphone.select(selection);
         }
     }
 
@@ -522,6 +609,10 @@ impl Call {
             loudspeaker: self.loudspeaker.as_ref().map(state),
         }
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Drop for Call {
@@ -630,7 +721,7 @@ mod tests {
     fn a_restriction_that_was_refused_counts_when_the_user_speaks_again() {
         type Act = fn(&Call);
         let up: Act = Call::release;
-        let key: Act = |call| call.set_transmit(Transmit::PushToTalk);
+        let key: Act = |call| assert!(!call.set_transmit(Transmit::PushToTalk));
         for (transmit, restrict) in [(Transmit::PushToTalk, up), (Transmit::Continuous, key)] {
             let mut anna = ByHand::online(transmit);
             anna.call.press();
@@ -641,8 +732,10 @@ mod tests {
             }
 
             anna.fill();
+            assert!(!anna.call.is_self_muted());
             restrict(&anna.call);
-            assert!(anna.call.is_muted());
+            assert!(anna.call.is_muted() && anna.call.is_self_muted());
+            assert_eq!(anna.call.transmit(), transmit, "what the engine does");
             // It still stands still, so the user stays muted.
             anna.call.set_muted(false);
             assert!(anna.call.is_muted());
@@ -653,13 +746,53 @@ mod tests {
             // The end of the utterance before, and nothing new.
             assert!(anna.run(20) <= 1);
             assert_eq!(anna.run(300), 0);
-            assert!(!anna.call.is_muted());
+            assert!(!anna.call.is_muted() && !anna.call.is_self_muted());
             anna.call.press();
             assert!(anna.run(100) > 5);
             anna.call.release();
             anna.run(300);
             assert_eq!(anna.run(100), 0);
         }
+    }
+
+    #[test]
+    fn what_is_in_force_is_what_the_thread_obeyed() {
+        let mut anna = ByHand::online(Transmit::Continuous);
+        assert_eq!(anna.call.transmit(), Transmit::Continuous);
+        assert!(anna.call.set_transmit(Transmit::PushToTalk));
+        assert_eq!(anna.call.transmit(), Transmit::Continuous);
+        anna.run(1);
+        assert_eq!(anna.call.transmit(), Transmit::PushToTalk);
+
+        // Refused, so it says no. It comes when the user speaks again.
+        anna.fill();
+        assert!(!anna.call.set_transmit(Transmit::VoiceActivation));
+        assert!(anna.call.is_muted());
+        anna.run(100);
+        assert_eq!(anna.call.transmit(), Transmit::PushToTalk);
+        anna.call.set_muted(false);
+        anna.run(1);
+        assert_eq!(anna.call.transmit(), Transmit::VoiceActivation);
+    }
+
+    /// Two callers at once: whoever comes last also has the later time. The engine goes by the time,
+    /// and [`Call::transmit`] by the order.
+    #[test]
+    fn a_change_has_the_time_of_its_turn() {
+        let anna = ByHand::online(Transmit::Continuous);
+        anna.fill();
+        let later = anna.fake.now() + Duration::from_secs(1);
+        let call = &anna.call;
+        let turn = call.wishes();
+        thread::scope(|scope| {
+            scope.spawn(|| call.set_transmit(Transmit::PushToTalk));
+            // Now it waits for its turn.
+            thread::sleep(Duration::from_millis(100));
+            anna.fake.advance(later);
+            drop(turn);
+        });
+        let change = Some((Transmit::PushToTalk, later));
+        assert_eq!(call.wishes().1.transmit, change);
     }
 
     #[test]
