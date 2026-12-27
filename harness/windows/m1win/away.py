@@ -81,7 +81,7 @@ class AwayWatch:
 
     def __init__(self, release: Callable[[], None]) -> None:
         self.ours = {os.getpid()}
-        self._release = release
+        self.release = release
         self._defaults, self._input = ca.default_devices(), last_input_tick()
         self._devices, self._known = ca.active_ids(), active_sessions()
         self._sign = ""
@@ -110,7 +110,7 @@ class AwayWatch:
                 self._alarm.set()
                 if not self._closed.wait(PATIENCE_SECONDS):
                     print("not stopped in time: ending this process", flush=True)
-                    self._release()
+                    self.release()
                     os._exit(5)
                 return
 

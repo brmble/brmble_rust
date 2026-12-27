@@ -26,11 +26,25 @@ TARGET_PORT = 64738
 ADDRESS = "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}"
 
 
-def outside(client: Path, plugin: Path, output: Path) -> int:
+def container(name: str, script: str, client: Path, plugin: Path, output: Path) -> list[str]:
+    """The command that runs a script of this folder under Wine, with null devices only."""
     import comtypes
 
-    here = Path(__file__).resolve().parent
-    sys.path.insert(0, str(here.parent))
+    command = ["docker", "run", "--rm", "--name", name, "-e", f"SCRIPT={script}"]
+    for source, target in {
+        client.parent: "/client:ro",
+        sys.base_prefix: "/python:ro",
+        Path(comtypes.__file__).parents[1]: "/packages:ro",
+        Path(__file__).resolve().parents[3]: "/repo:ro",
+        plugin.parents[1]: "/plugin:ro",
+        output: "/work",
+    }.items():
+        command += ["-v", f"{source}:{target}"]
+    return [*command, "m1win-rehearsal", "inside"]
+
+
+def outside(client: Path, plugin: Path, output: Path) -> int:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from m1win.server import PREFIX, Server
 
     output.mkdir(parents=True)
@@ -55,18 +69,9 @@ def outside(client: Path, plugin: Path, output: Path) -> int:
         messenger = threading.Thread(target=pass_on, daemon=True)
         messenger.start()
         name = f"{PREFIX}privacy"
-        command = ["docker", "run", "--rm", "--name", name, "-e", "SCRIPT=privacy.py"]
-        for source, target in {
-            client.parent: "/client:ro",
-            sys.base_prefix: "/python:ro",
-            Path(comtypes.__file__).parents[1]: "/packages:ro",
-            here.parents[2]: "/repo:ro",
-            plugin.parents[1]: "/plugin:ro",
-            output: "/work",
-        }.items():
-            command += ["-v", f"{source}:{target}"]
         try:
-            return subprocess.run([*command, "m1win-rehearsal", "inside"], timeout=800).returncode
+            command = container(name, "privacy.py", client, plugin, output)
+            return subprocess.run(command, timeout=800).returncode
         finally:
             subprocess.run(["docker", "rm", "-f", name], capture_output=True)
             ended.set()

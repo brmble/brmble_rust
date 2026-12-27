@@ -32,8 +32,8 @@ import numpy as np
 import pywintypes
 import win32process
 
+from . import brmble, mumble, voicemeeter
 from . import coreaudio as ca
-from . import mumble, voicemeeter
 from .away import (
     AwayWatch,
     QuietSign,
@@ -88,6 +88,9 @@ class InjectedSetup:
     route: Route
     client: Path
     plugin: Path
+    brmble: Path | None = None  # the program in `brmble/`, for the variant of that name
+    volume: float = 1.0  # of the listener
+    imagined: bool = False  # Brmble gets devices that do not exist, for a dry run
 
 
 def aligned(left: list[Block], right: list[Block]) -> tuple[np.ndarray, np.ndarray, dict]:
@@ -101,9 +104,16 @@ def aligned(left: list[Block], right: list[Block]) -> tuple[np.ndarray, np.ndarr
 
 
 @contextmanager
-def plugin_environment(plugin: Path, shared: str) -> Iterator[None]:
-    """What the clients inherit. The first one lets Mumble find our plugin outside its own folder."""
-    values = {"MUMBLE_VERSION_ROOT": str(plugin.parents[1]), "M1WIN_SHARED": shared}
+def plugin_environment(plugin: Path, shared: str, password: str = "") -> Iterator[None]:
+    """What the clients inherit. The first one lets Mumble find our plugin outside its own folder.
+
+    The password is for Brmble. Mumble gets it on its command line.
+    """
+    values = {
+        "MUMBLE_VERSION_ROOT": str(plugin.parents[1]),
+        "M1WIN_SHARED": shared,
+        "BRMBLE_PASSWORD": password,
+    }
     os.environ.update(values)
     try:
         yield
@@ -155,30 +165,39 @@ def calibrate(route: Route, watch: AwayWatch, samples: np.ndarray) -> dict:
             "clock": quality,
         }
     }
+    report["loopback"] = loopback(route, watch, samples)
+    return report
+
+
+def loopback(route: Route, watch: AwayWatch, samples: np.ndarray, volume: float = 1.0) -> dict:
+    """How much later than the playback clock the loopback has the sound. Opens no microphone."""
     with Line(route.sink) as line, Recorder(route.sink, loopback=True) as out:
         watch.pause(0.5)
-        line.play(samples[: 10 * RATE].astype(np.float32) / 32768)
+        line.play(samples[: 10 * RATE].astype(np.float32) / 32768 * volume)
         watch.pause(11)
         blocks = line.blocks()
     source, result, quality = aligned(blocks, out.blocks)
-    report["loopback"] = describe(delays(source, result)) | {"clock": quality}
-    return report
+    return describe(delays(source, result)) | {"clock": quality}
+
+
+def loopback_problems(loopback: dict) -> list[str]:
+    if "delay_ms" not in loopback or loopback["max"] - loopback["min"] > TIMING_BUDGET_MS:
+        return ["the loopback has no steady delay"]
+    if abs(loopback["delay_ms"]) > LOOPBACK_LIMIT_MS:
+        return [f"the loopback is {loopback['delay_ms']} ms off, more than {LOOPBACK_LIMIT_MS} ms"]
+    return []
 
 
 def calibration_problems(report: dict) -> list[str]:
     """Limits fixed before the first measurement. Without this proof no number may be used."""
-    relay, loopback, problems = report["relay"], report["loopback"], []
+    relay, problems = report["relay"], []
     if "delay_ms" not in relay["before_step"]:
         problems.append("the relay has no clear delay")
     if relay["frames"] < 1000 or relay["frames_with_wrong_packet"]:
         problems.append(f"{relay['frames_with_wrong_packet']} of {relay['frames']} frames got a wrong packet")
     if relay["measured_step_ms"] is None or abs(relay["measured_step_ms"] - relay["expected_step_ms"]) > 0.5:
         problems.append(f"a known step of 37 ms was measured as {relay['measured_step_ms']}")
-    if "delay_ms" not in loopback or loopback["max"] - loopback["min"] > TIMING_BUDGET_MS:
-        problems.append("the loopback has no steady delay")
-    elif abs(loopback["delay_ms"]) > LOOPBACK_LIMIT_MS:
-        problems.append(f"the loopback is {loopback['delay_ms']} ms off, more than {LOOPBACK_LIMIT_MS} ms")
-    return problems
+    return problems + loopback_problems(report["loopback"])
 
 
 def cut_off(server: Server, talker: Child) -> None:
@@ -205,18 +224,34 @@ def sound_shift(
     return older
 
 
-def run_once(
+def client_facts(variant: str, role: str, profiles: Path) -> dict:
+    """What a client tells about its run, once it has ended."""
+    if variant == brmble.VARIANT:
+        return brmble.parse((profiles / f"{role}.out").read_text("utf-8", errors="replace"))
+    return mumble.parse_log((profiles / role / "Console.txt").read_text("utf-8", errors="replace"))
+
+
+@contextmanager
+def recorders(route: Route) -> Iterator[tuple[PacketClock, Recorder]]:
+    with PacketClock(route.mic) as clock, Recorder(route.sink, loopback=True) as out:
+        yield clock, out
+
+
+def converse(
     setup: InjectedSetup,
     server: Server,
     variant: str,
     samples: np.ndarray,
-    rng: np.random.Generator,
+    warm_up: float,
     watch: AwayWatch,
+    listen: Callable = recorders,
 ) -> dict:
-    """Fresh clients, random warm-up, 20 s of bursts in memory. Returns numbers only."""
+    """Fresh clients, a warm-up, and 20 s of bursts while `listen` records. With every rule that protects the
+    owner. Has `failed` if a client ended while we recorded, and else all that is known about the run.
+    """
     verify_server(server)
-    route, profiles, warm_up = setup.route, temporary_folder(), float(rng.uniform(*WARM_UP_SECONDS))
-    recording, guards = False, []
+    route, profiles = setup.route, temporary_folder()
+    recording, guards, ours = False, [], variant == brmble.VARIANT
 
     def admit(role: str, child: Child) -> None:
         """Give the talker a connection, but only once its microphone demonstrably stays inside."""
@@ -234,13 +269,14 @@ def run_once(
 
     with PluginMemory(samples) as memory:
         try:
-            with plugin_environment(setup.plugin, memory.name), Sandbox() as sandbox:
+            environment = plugin_environment(setup.plugin, memory.name, server.password)
+            with environment, Sandbox() as sandbox:
                 try:
                     children = start_clients(setup, server, variant, sandbox, profiles, watch, admit)
                     watch.pause(warm_up)
                     look()
                     voice, cpu = VoiceMeter(server, variant), CpuMeter(children)
-                    with PacketClock(route.mic) as clock, Recorder(route.sink, loopback=True) as out:
+                    with listen(route) as recorded:
                         recording = True
                         for second in range(1, RECORD_SECONDS + 1):
                             watch.pause(1.0)
@@ -255,26 +291,57 @@ def run_once(
                         for name, device in (("mic", route.mic), ("sink", route.sink))
                     }
                     handled, processed = memory.handled() / COUNTER_FREQUENCY, memory.levels()
+                    if ours:  # before it notices that the gate shuts
+                        logs = {role: client_facts(variant, role, profiles) for role in children}
                 finally:
                     server.gate.shut()  # before anything else ends
+                    if ours:
+                        sandbox.stop_children(patience=0)  # it has no window that can be closed
                     for guard in guards:
                         guard.close()
-            logs = {
-                role: mumble.parse_log((profiles / role / "Console.txt").read_text("utf-8", errors="replace"))
-                for role in children
-            }
+            if not ours:
+                logs = {role: client_facts(variant, role, profiles) for role in children}
         except ClientFailed as failure:
             if not recording:
                 raise
-            return {"variant": variant, "failed": str(failure), "own_server_verified": True}
+            return {"failed": str(failure)}
         finally:
             shutil.rmtree(profiles, ignore_errors=True)
     if any(log["fell_back_to_default_device"] for log in logs.values()):
         raise Refused("a client fell back to the default device; stopped")
-    if load["system_share"] > MAX_SYSTEM_LOAD:
-        raise Invalid(f"the PC was busy ({load['system_share']:.0%})")
-    frames, packets_used, lag = matched(handled, clock)
-    older = sound_shift(processed, clock, frames, packets_used, variant)
+    return {
+        "recorded": recorded,
+        "handled": handled,
+        "processed": processed,
+        "load": load,
+        "packets": packets,
+        "engine": engine,
+        "logs": logs,
+    }
+
+
+def run_once(
+    setup: InjectedSetup,
+    server: Server,
+    variant: str,
+    samples: np.ndarray,
+    rng: np.random.Generator,
+    watch: AwayWatch,
+) -> dict:
+    """One conversation and its delay. Returns numbers only."""
+    warm_up = float(rng.uniform(*WARM_UP_SECONDS))
+    run = converse(setup, server, variant, samples, warm_up, watch)
+    if "failed" in run:
+        return {"variant": variant, "failed": run["failed"], "own_server_verified": True}
+    if run["load"]["system_share"] > MAX_SYSTEM_LOAD:
+        raise Invalid(f"the PC was busy ({run['load']['system_share']:.0%})")
+    (clock, out), logs = run["recorded"], run["logs"]
+    frames, packets_used, lag = matched(run["handled"], clock)
+    # Our client gets the signal where the sound comes in, so nothing of it comes before that.
+    ours = variant == brmble.VARIANT
+    older = None if ours else sound_shift(run["processed"], clock, frames, packets_used, variant)
+    if ours:
+        logs["faults"] = brmble.faults(logs[mumble.TALKER], logs[mumble.LISTENER])
     source, result, quality = aligned(as_recorded(frames, packets_used, clock.packets, samples), out.blocks)
     return (
         {"variant": variant}
@@ -284,9 +351,9 @@ def run_once(
             "processing_in_place_packets": older,
             "clock": quality,
             "warm_up_s": round(warm_up, 3),
-            "cpu": load,
-            "udp_per_second": packets,
-            "engine_frames": engine,
+            "cpu": run["load"],
+            "udp_per_second": run["packets"],
+            "engine_frames": run["engine"],
             "clients": logs,
             "own_server_verified": True,
         }
@@ -334,7 +401,7 @@ def paired(results: list[dict], variants: list[str], rng: np.random.Generator) -
 
 def summary(results: list[dict]) -> str:
     lines = [f"{'variant':<12} runs  no delay   median    sd   min - max     p95   largest change in a run"]
-    for variant in mumble.VARIANTS:
+    for variant in (*mumble.VARIANTS, brmble.VARIANT):
         group = [result for result in results if result["variant"] == variant]
         heard = [result for result in group if "delay_ms" in result]
         line = f"{variant:<12} {len(group):>4} {len(group) - len(heard):>9}"
@@ -420,18 +487,26 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--owner-agreed", action="store_true", help="the owner agreed to this use")
     arguments = parser.parse_args(argv)
+    minutes = arguments.minutes if arguments.command == "run" else 3
+    return guarded(arguments, "injected", minutes, _measure)
+
+
+def guarded(arguments: argparse.Namespace, name: str, minutes: float, measure: Callable) -> int:
+    """Call `measure` if this PC may be used now, and leave the PC as it was. Returns the exit code."""
     sys.stdout.reconfigure(line_buffering=True)
     ca.initialise_com()
     accept_ctrl_c()
-    return reporting_failures(lambda: _guarded(arguments))
+    return reporting_failures(lambda: _guarded(arguments, name, minutes, measure))
 
 
-def _guarded(arguments: argparse.Namespace) -> int:
+def _guarded(arguments: argparse.Namespace, name: str, minutes: float, measure: Callable) -> int:
     refuse_store_python()
-    arguments.end = time.monotonic() + 60 * arguments.minutes
+    arguments.end = time.monotonic() + 60 * minutes
     mutex = only_one()  # noqa: F841 - held until the end
     values = tomllib.loads(CONFIG.read_text(encoding="utf-8"))
     route = Route("", values["injected_mic"], values["injected_sink"])
+    own = Path(values["brmble"]) if "brmble" in values else None
+    setup = InjectedSetup(route, Path(values["client"]), Path(values["plugin"]), own)
     using = sorted(program(pid) for pid in active_sessions())
     problems = owner_device_problems(route, {e.id: e for e in ca.inventory()}, using, idle_seconds())
     print(f"audio in use by: {using or 'nobody'}; last input {idle_seconds():.0f} s ago")
@@ -444,18 +519,15 @@ def _guarded(arguments: argparse.Namespace) -> int:
         return 0
     if not arguments.owner_agreed:
         raise Refused("this uses the owner's microphone; it needs their agreement, then add --owner-agreed")
-    folder = Path(values["results"]) / f"injected-{datetime.datetime.now():%Y%m%d-%H%M%S}"
+    folder = Path(values["results"]) / f"{name}-{datetime.datetime.now():%Y%m%d-%H%M%S}"
     folder.mkdir(parents=True)
     before, mixer, recent = OwnerState.read(), voicemeeter.routing(), RecentItems()
     sign = QuietSign(arguments.quiet_file)
-    minutes = arguments.minutes if arguments.command == "run" else 3
     with sign:
         watch, timer = AwayWatch(sign.release), TimeLimit(60 * minutes + 300, sign.release)
         try:
             print(f"load {wait_for_quiet(watch, 900, HIGHEST_START_LOAD):.0%}, seed {arguments.seed}")
-            return _measure(
-                arguments, InjectedSetup(route, Path(values["client"]), Path(values["plugin"])), folder, watch
-            )
+            return measure(arguments, setup, folder, watch)
         finally:
             sign.release()
             watch.close()

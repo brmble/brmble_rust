@@ -163,13 +163,19 @@ def write_profile(
     certificate_sha1: str,
     path_in_client=str,
     plugin: Path | None = None,
+    volume: float = 1.0,
 ) -> dict:
-    """Create a fresh profile folder: settings, certificate and database. Returns the settings."""
+    """Create a fresh profile folder: settings, certificate and database. Returns the settings.
+
+    Below a volume of 0.01 Mumble plays nothing at all (AudioOutput.cpp:432).
+    """
     folder.mkdir(parents=True)
     database = folder / "mumble.sqlite"
     settings = merge(
         base_settings(input_id, output_id, role, path_in_client(database)), variant_settings(variant)
     )
+    if volume != 1.0:
+        settings["audio"]["volume"] = volume
     if plugin and role == TALKER:
         # Mumble knows a plugin by the hash of its path (PluginManager.cpp:350).
         settings["plugins"] = {

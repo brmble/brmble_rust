@@ -17,7 +17,7 @@ import soundfile as sf
 import win32process
 from scipy.signal import chirp
 
-from . import analysis, mumble
+from . import analysis, brmble, mumble
 from . import coreaudio as ca
 from .away import system_times
 from .guard import Child, DefaultsWatch, Refused, Route, Sandbox, missing_endpoints
@@ -132,6 +132,30 @@ def verify_server(server: Server) -> None:
         raise Invalid(str(error)) from error
 
 
+def client_command(setup, server: Server, variant: str, role: str, folder: Path) -> tuple[list[str], Path]:
+    """The command line of a client, and the folder to start it in. Makes its profile, if it needs one."""
+    route, volume = setup.route, getattr(setup, "volume", 1.0)
+    if variant == brmble.VARIANT:
+        address, device = (HOST, server.port), route.mic if role == mumble.TALKER else route.sink
+        fingerprint, imagined = server.certificate_sha256, getattr(setup, "imagined", False)
+        command = brmble.arguments(setup.brmble, role, address, fingerprint, device, volume, imagined)
+        return command, setup.brmble.parent
+    mumble.write_profile(
+        folder,
+        role,
+        variant,
+        route.mic,
+        route.sink,
+        HOST,
+        server.port,
+        server.certificate_sha1,
+        plugin=getattr(setup, "plugin", None),
+        volume=volume if role == mumble.LISTENER else 1.0,
+    )
+    command = mumble.arguments(str(setup.client), str(folder), role, HOST, server.port, server.password)
+    return command, setup.client.parent
+
+
 def start_clients(
     setup: Setup,
     server: Server,
@@ -144,21 +168,9 @@ def start_clients(
     """Start both clients and wait until they are on the server. `started` runs right after each start."""
     route, before, children = setup.route, server.joined(), {}
     for role in (mumble.TALKER, mumble.LISTENER):
-        folder = profiles / role
-        mumble.write_profile(
-            folder,
-            role,
-            variant,
-            route.mic,
-            route.sink,
-            HOST,
-            server.port,
-            server.certificate_sha1,
-            plugin=getattr(setup, "plugin", None),
-        )
-        command = mumble.arguments(str(setup.client), str(folder), role, HOST, server.port, server.password)
+        command, place = client_command(setup, server, variant, role, profiles / role)
         watch_clients(sandbox, children, route, watch)  # right before and right after the start
-        children[role] = sandbox.start(command, setup.client.parent, profiles / f"{role}.out")
+        children[role] = sandbox.start(command, place, profiles / f"{role}.out")
         watch.ours.add(children[role].pid)
         watch_clients(sandbox, children, route, watch)
         started(role, children[role])
@@ -175,8 +187,11 @@ class VoiceMeter:
     """Voice packets at the server. Over TCP they would not count here, and the delay would mean nothing."""
 
     def __init__(self, server: Server, variant: str) -> None:
-        network = mumble.variant_settings(variant).get("network", {})
-        self.expected = 100 / network.get("frames_per_packet", mumble.DEFAULT_FRAMES_PER_PACKET)  # per second
+        if variant == brmble.VARIANT:
+            self.expected = float(brmble.PACKETS_PER_SECOND)
+        else:
+            network = mumble.variant_settings(variant).get("network", {})
+            self.expected = 100 / network.get("frames_per_packet", mumble.DEFAULT_FRAMES_PER_PACKET)
         self._server = server
         self._first = self._last = self._read()
 

@@ -1,12 +1,13 @@
 # Official Mumble on Windows, unattended
 
 Measures two official Mumble 1.5.939 clients on one Windows PC. Nobody has to speak or listen. Part of milestone 1
-in [docs/PLAN.md](../../docs/PLAN.md). There are two routes:
+in [docs/PLAN.md](../../docs/PLAN.md). There are three routes:
 
-| Route | Measures | Needs | Status, 2026-12-26 |
+| Route | Measures | Needs | Status, 2026-12-27 |
 |---|---|---|---|
 | `m1win.measure`, virtual cable | Delay, dropouts, level, quality | Two playback devices enabled by the owner | Prepared, not measured |
 | `m1win.injected`, plugin | **Delay only** | Any microphone and playback device, and our plugin | Measured, see below |
+| `m1win.side`, [Brmble next to Mumble](#brmble-next-to-mumble) | Which of the two is faster | The same, and our own client | Rehearsed without devices, not measured |
 
 ## Results of the plugin route, 2026-12-26
 
@@ -156,29 +157,8 @@ Result on 2026-12-26, as the highest correlation of what the listener played:
 | Plugin without its shared memory, gate opened by force | Digital silence | Digital silence |
 | No plugin, the harness decides | The talker never logged in | - |
 
-The packet check cannot be tested this way, because packet times under Wine are unusable. Its tests use synthetic
-microphone sound and the real `speexdsp.dll`.
-
-### Next session
-
-**The owner must agree first.** The agreement of 2026-12-26 was for that day only. Ask for: about 40 minutes away from
-the PC (the harness starts only after 10 untouched minutes), no other use of it, and a microphone that is **not muted** and hears something steady, such as a fan. The
-harness looks only at how loud each packet is.
-
-| Step | Command (each with `--owner-agreed`) | Time | Why |
-|---|---|---|---|
-| 1 | `check` (without the flag) | 5 s | Nothing is opened. Devices, other programs, client version |
-| 2 | `run --variants tuned tuned-72k --runs 10` | about 14 min | The packet check in every run, and the delay again in another session |
-| 3 | `run --variants tuned tuned --runs 10` | about 14 min | Mumble against itself: the spread of the method, needed for the number of pairs in the gate |
-
-The times are estimates from the first series: 35 s per run, and two calibrations of 1 minute per command.
-
-**Audible:** noise bursts of 0.4 s every 2 s at -70 dBFS on the playback device, about 24 minutes in total. Nobody was
-there to say if they can be heard. Nothing is played on other devices.
-
-Stop and do not use the numbers if the packet check gives another shift than 1. The later gate, Mumble against Brmble,
-uses the same `--variants` pairs once Brmble can play and record on Windows. Its rules are in
-[03, section 7.1](../../docs/research/03-automated-audio-testing.md).
+The first packet check, by loudness, cannot be tested this way, because packet times under Wine are unusable. The
+new one can, see [below](#the-packet-check-without-a-sound-in-the-room).
 
 ### Side effects of running Mumble
 
@@ -187,6 +167,88 @@ uses the same `--variants` pairs once Brmble can play and record on Windows. Its
 - On connecting, Mumble can add a shortcut to the recent items of Windows (`TaskList.cpp`), without the password.
   The harness removes only new shortcuts that name our own test users, and counts what else changed. A jump list
   entry can stay behind.
+
+## Brmble next to Mumble
+
+`python -m m1win.side` compares tuned Mumble with the voice path of Brmble. Both clients get the same signal, server,
+devices and recorder, so what they share cancels out. **Nothing here is measured yet.**
+
+`--against tuned-72k` takes the other tuned Mumble. It has the bitrate of Brmble, 72 kb/s, and was 4.0 ms faster than
+`tuned` (40 kb/s) in the first series, because its encoder looks less far ahead.
+
+`brmble/` holds our client of the harness. It is the released voice path (`Call` in `brmble-client`) with one part
+in front of the microphone: the real packets decide when, and the test signal is what. The sound of the microphone is
+thrown away before it can reach the client, with the code of the plugin itself. The same gate, proof and cut-off
+apply as for Mumble. This costs one more wake-up of a thread, so Brmble is measured a little too slow, not too fast.
+
+### The packet check without a sound in the room
+
+The harness knows by time which packet came in just before a frame. If Mumble always were one packet behind, every
+number would be 10 ms too low. The first check compared loudness, and so needed a sound in the room.
+
+The new check gives Mumble the sound itself. Inside our own Mumble process, the plugin puts a function in front of
+`IAudioCaptureClient::GetBuffer`. Mumble takes a packet at its usual moment, and gets a second of known noise instead of
+the microphone. Right before the encoder the plugin looks which packet is in the frame. `packetcheck.py` judges that:
+
+- The answer counts only if at least 98% of the frames are clear, and all of those agree. On the `speexdsp.dll` of the
+  client, with the settings of tuned Mumble, the right packet is 1.000 alike and any other at most 0.22 (*measured*,
+  without devices). The limits are 0.8 and a lead of 0.4, fixed before the first run with a real microphone.
+- One packet is expected, for Mumble's own processing. If it is two, all delays of Mumble so far are 10 ms too low.
+- It also checks whether the harness picks the same packet as Mumble really had, by the time stamps of Windows.
+- No server, no loudspeaker, no connection: the gate stays shut. The real sound does not even get into Mumble.
+- Without an answer the comparison still goes on. Its result is then on the safe side for the gate: Mumble may be
+  slower than it says, not faster.
+
+`rehearsal/packets.py` tries it on the real `mumble.exe` under Wine, with a null microphone that hears loud noise. Result
+on 2026-12-27, about 820 frames each (*measured*, but in Wine, so it does not replace the check on Windows):
+
+| Variant | Sound in a frame | Clear frames | Right packet | Next best |
+|---|---|---|---|---|
+| `tuned` | 1 packet old | 100% | 1.000 | 0.09 |
+| `tuned-ns-on` | 1 packet old | 98.1% | 0.95 | 0.10 |
+| `default` | 1 packet old | 100% | 0.95 | 0.10 |
+| `tuned`, with a microphone that does not exist | No answer, as it should be | - | - | - |
+
+So the harness counted from the right packet there, and Mumble holds the sound back by its own processing only.
+
+### One session
+
+`python -m m1win.side plan` prints it with the order of the runs.
+
+| Step | Microphone | Playback device | Why |
+|---|---|---|---|
+| 1. Loopback, at an engine period of 10 ms and at the shortest | 0 | 0.4 min | Brmble makes the period shorter, and each delay needs the correction of its own period |
+| 2. Packet check | 0.3 min | 0 | See above |
+| 3. 16 pairs of neighbouring runs, tuned Mumble and Brmble | about 18 min | about 17 min | The comparison |
+| 4. Loopback again | 0 | 0.4 min | The session is refused if it moved by more than 0.5 ms |
+
+About 25 minutes in total, plus the 10 untouched minutes before the start. The times are *inferred* from the first
+series.
+
+- **The microphone is never open for longer than 25 minutes.** A file counts it, and no run starts if it might not fit
+  (90 s). One that hangs is ended after that time, with everything else. At most 20 pairs fit.
+- **Nothing can be heard.** Both listeners play at 1% of their volume, so the signal is -110 dBFS. That is the lowest
+  setting at which Mumble plays at all. Step 1 shows whether the loopback still sees it. If not, the session ends:
+  it never plays louder.
+- **Nothing is changed**: no volume, format, default device or setting of Voicemeeter. All of them are compared before
+  and after. The shorter period ends by itself, about 10 s after the last stream that asked for it. A run of Mumble
+  waits for that, so it never gets a better engine than it has by itself.
+- **The order** is by chance, but both orders are in every two pairs. Only an invalid run is repeated.
+- **The result** is Mumble minus Brmble per pair, with a 95% interval. 10 ms of processing is added to Mumble, because
+  the plugin comes after that. Brmble gets the signal before everything it does, so nothing is added there.
+- Each run of Brmble also says what it lost, and whether its voice went over UDP. That is a result, not a reason to
+  repeat a run.
+- It says nothing about quality, and the numbers hold for one PC in one session.
+
+```bash
+cd plugin && cargo build --release && cd ../brmble && cargo build --release     # then fill in local.toml
+uv run python -m m1win.side plan
+uv run python -m m1win.side dry-run        # our own server and Brmble on imagined devices; opens no audio device
+uv run python -m m1win.side check          # silent, opens no audio device
+uv run python -m m1win.side run --owner-agreed --quiet-file FILE
+```
+
+**The owner must agree first**, for that day.
 
 ## The virtual cable route
 

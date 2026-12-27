@@ -64,7 +64,7 @@ def _docker(*arguments: str, timeout: float = 60) -> str:
     return result.stdout.strip()
 
 
-def _free_port() -> int:
+def free_port() -> int:
     """A port that is free for TCP and UDP. Mumble needs the same number for both.
 
     Not from the range that Windows hands out (49152 and up): other test programs on this PC ask for a port
@@ -109,12 +109,13 @@ class Server:
         self._certificate = certificate.public_bytes(Encoding.PEM).decode()
         self._key = key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()).decode()
         self.certificate_sha1 = certificate.fingerprint(hashes.SHA1()).hex()
+        self.certificate_sha256 = certificate.fingerprint(hashes.SHA256()).hex()
         self.password = secrets.token_urlsafe(16)  # so that no other test program can join by accident
 
     def __enter__(self) -> Server:
-        self.port = self.tcp_port = _free_port()
+        self.port = self.tcp_port = free_port()
         if self._gated:  # clients come to `port`, where a gate decides if TCP goes on to the server
-            self.tcp_port = _free_port()
+            self.tcp_port = free_port()
         self._process = subprocess.Popen(
             [
                 "docker",

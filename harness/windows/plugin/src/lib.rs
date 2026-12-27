@@ -10,14 +10,18 @@
 //! The harness creates a block of shared memory and passes its name in `M1WIN_SHARED`. Nothing is written to
 //! disk. Layout, little-endian: [`Header`], `capacity` times (i64, performance counter), `capacity` levels
 //! (f32, mean square of the frame before it was replaced), `signal_samples` samples (i16, mono, 48 kHz).
+//!
+//! With `M1WIN_CHECK` instead it does the packet check, see [`check`].
+
+mod check;
 
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
-const FRAME: usize = 480;
-const RATE: u32 = 48_000;
+pub const FRAME: usize = 480;
+pub const RATE: u32 = 48_000;
 const MAGIC: u64 = u64::from_le_bytes(*b"M1WIN-02");
 const MOST: u64 = 1 << 28; // of anything in the header; keeps the sizes below far from overflow
 
@@ -33,7 +37,7 @@ struct Header {
 }
 
 /// The shared memory of the harness. It stays mapped until the process ends.
-struct Link {
+pub struct Link {
     header: *const Header,
     times: *const AtomicI64,
     levels: *const AtomicU32,
@@ -49,9 +53,55 @@ unsafe impl Sync for Link {}
 
 static LINK: OnceLock<Link> = OnceLock::new();
 
+/// The link that the harness made for this process, or nothing. It says that we are ready.
+pub fn connect() -> Option<&'static Link> {
+    let start = shared("M1WIN_SHARED", Link::asks)?;
+    // SAFETY: `shared` mapped as much as its header asks for, until the process ends.
+    let link = unsafe { Link::at(start) }?;
+    let link = LINK.get_or_init(|| link);
+    link.header().ready.store(1, Ordering::Release);
+    Some(link)
+}
+
 impl Link {
+    /// A link without a harness, for a test. Its memory is never freed.
+    pub fn alone(signal: &[i16], capacity: u64) -> Option<&'static Self> {
+        let bytes = Self::bytes(capacity, signal.len() as u64);
+        let block = vec![0u64; bytes.div_ceil(8)].leak();
+        block[..3].copy_from_slice(&[MAGIC, capacity, signal.len() as u64]);
+        let start = block.as_mut_ptr().cast::<u8>();
+        // SAFETY: the block is as large as the layout asks for, and leaked.
+        unsafe {
+            let samples = start.add(size_of::<Header>() + 12 * capacity as usize);
+            samples
+                .cast::<i16>()
+                .copy_from_nonoverlapping(signal.as_ptr(), signal.len());
+            Self::at(start).map(|link| &*Box::leak(Box::new(link)))
+        }
+    }
+
+    /// Frames that became the signal, and frames that could only become silence.
+    pub fn counts(&self) -> (u64, u64) {
+        let header = self.header();
+        (
+            header.count.load(Ordering::Acquire),
+            header.refused.load(Ordering::Acquire),
+        )
+    }
+
     fn bytes(capacity: u64, signal_samples: u64) -> usize {
         size_of::<Header>() + 12 * capacity as usize + 2 * signal_samples as usize
+    }
+
+    /// The size that the header asks for, or nothing if that is absurd.
+    ///
+    /// # Safety
+    /// `start` must point to a header.
+    unsafe fn asks(start: *const u8) -> Option<usize> {
+        // SAFETY: the caller promises it.
+        let header = unsafe { &*start.cast::<Header>() };
+        let (capacity, samples) = (header.capacity, header.signal_samples);
+        (capacity <= MOST && samples <= MOST).then(|| Self::bytes(capacity, samples))
     }
 
     /// # Safety
@@ -93,7 +143,7 @@ impl Link {
 }
 
 /// Replace the whole frame, whatever happens. Only a complete success puts the test signal in it.
-fn replace(link: Option<&Link>, pcm: &mut [i16], channels: u16, rate: u32, now: i64) {
+pub fn replace(link: Option<&Link>, pcm: &mut [i16], channels: u16, rate: u32, now: i64) {
     let sum: i64 = pcm.iter().map(|&sample| i64::from(sample).pow(2)).sum();
     let level = sum as f32 / pcm.len().max(1) as f32;
     pcm.fill(0);
@@ -127,9 +177,19 @@ extern "system" {
     ) -> *mut c_void;
 }
 
-fn connect() -> Option<Link> {
+/// Now, on the performance counter.
+pub fn ticks() -> i64 {
+    let mut now = 0;
+    // SAFETY: `now` is a valid place for the result.
+    unsafe { QueryPerformanceCounter(&mut now) };
+    now
+}
+
+/// The shared memory whose name is in this variable, mapped for as long as the process runs. `asks` gets a
+/// pointer to its header, and says how large it has to be.
+fn shared(variable: &str, asks: unsafe fn(*const u8) -> Option<usize>) -> Option<*const u8> {
     const READ_AND_WRITE: u32 = 0x0002 | 0x0004;
-    let name = std::env::var("M1WIN_SHARED").ok()?;
+    let name = std::env::var(variable).ok()?;
     let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
     // SAFETY: the name ends with a zero. The header is read only after a mapping of its size succeeded, and
     // Windows refuses to map more than the block holds, so the sizes in the header cannot lead outside it.
@@ -142,22 +202,9 @@ fn connect() -> Option<Link> {
         if small.is_null() {
             return None;
         }
-        let header = small.cast::<Header>();
-        let (capacity, samples) = ((*header).capacity, (*header).signal_samples);
-        if capacity > MOST || samples > MOST {
-            return None;
-        }
-        let whole = MapViewOfFile(
-            mapping,
-            READ_AND_WRITE,
-            0,
-            0,
-            Link::bytes(capacity, samples),
-        );
-        if whole.is_null() {
-            return None;
-        }
-        Link::at(whole.cast_const().cast())
+        let bytes = asks(small.cast_const().cast())?;
+        let whole = MapViewOfFile(mapping, READ_AND_WRITE, 0, 0, bytes);
+        (!whole.is_null()).then(|| whole.cast_const().cast())
     }
 }
 
@@ -178,9 +225,13 @@ pub struct Version {
 /// Always succeeds. A plugin that fails here is not used, and then the real sound would go out.
 #[no_mangle]
 pub extern "C" fn mumble_init(_id: u32) -> i32 {
-    if let Some(link) = connect() {
-        let link = LINK.get_or_init(|| link);
-        link.header().ready.store(1, Ordering::Release);
+    if let Some(start) = shared("M1WIN_CHECK", check::Check::bytes) {
+        // SAFETY: `shared` mapped as much as its header asks for, until the process ends.
+        if let Some(check) = unsafe { check::Check::at(start) } {
+            check::start(check, std::env::var("M1WIN_DEVICE").ok());
+        }
+    } else {
+        connect();
     }
     0
 }
@@ -226,15 +277,17 @@ pub unsafe extern "C" fn mumble_onAudioInput(
     rate: u32,
     _speech: bool,
 ) -> bool {
-    let mut now = 0;
-    // SAFETY: `now` is a valid place for the result.
-    unsafe { QueryPerformanceCounter(&mut now) };
+    let now = ticks();
     if pcm.is_null() {
         return false;
     }
     let length = samples as usize * usize::from(channels);
     // SAFETY: Mumble owns this many samples and waits for us.
     let pcm = unsafe { std::slice::from_raw_parts_mut(pcm, length) };
+    if let Some(check) = check::active() {
+        check.frame(pcm, now);
+    }
+    // In a check there is no link, so this makes it silent.
     replace(LINK.get(), pcm, channels, rate, now);
     true
 }

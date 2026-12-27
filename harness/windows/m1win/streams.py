@@ -167,6 +167,7 @@ class PacketClock(_Worker):
         self.packets: list[Block] = []  # silent
         self.levels: list[float] = []
         self.arrived: list[float] = []
+        self.stamps: list[float] = []  # as Windows gave them, see `FirstSample`
 
     def _run(self) -> None:
         client, channels, _ = _open(self._device, ca.FLAG_EVENT, 0)  # as Mumble does (WASAPI.cpp:499)
@@ -196,9 +197,31 @@ class PacketClock(_Worker):
                     lost = bool(flags & ca.BUFFERFLAGS_DISCONTINUITY)
                     bad = bool(flags & ca.BUFFERFLAGS_TIMESTAMP_ERROR)
                     moment = clock / 1e7
+                    self.stamps.append(moment)
                     if not bad:
                         moment = first_sample(moment, self.arrived[-1], frames / RATE)
                     self.packets.append(Block(moment, silence, position, lost, bad))
+        finally:
+            client.Stop()
+
+
+class Period(_Worker):
+    """Keeps the engine of a playback device at a shorter period, as a client that asks for one does.
+
+    It writes no sound at all.
+    """
+
+    def __init__(self, device_id: str, frames: int) -> None:
+        super().__init__()
+        self._device, self._frames = device_id, frames
+
+    def _run(self) -> None:
+        client = ca.activate(ca.device(self._device), ca.IAudioClient3)
+        client.InitializeSharedAudioStream(0, self._frames, client.GetMixFormat(), None)
+        client.Start()
+        self.ready.set()
+        try:
+            self._stop.wait()
         finally:
             client.Stop()
 
