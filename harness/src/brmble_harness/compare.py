@@ -37,7 +37,7 @@ def plan(variants, split, texts, seed):
 
 
 def explained(mumble):
-    """Mumble without its volume control as the talker, beside Mumble as it is. Only to explain a difference."""
+    """Mumble that may not make speech louder as the talker, beside Mumble as it is. Only to explain a difference."""
     return [f"{mumble}+{mumble}", f"explain-no-agc-{mumble}+{mumble}"]
 
 

@@ -159,7 +159,8 @@ def clients(variant):
 # Mumble with one thing changed, to explain a difference. Never an opponent: these are not in settings/, where every
 # file defines a reference, and only the report of a comparison takes them.
 # Speex may make the voice louder by at most 30000 / loudness (AudioInput.cpp:760 of 1.5.939), so here by nothing. The
-# rest of its work stays. Noise suppression is off in the tuned settings already.
+# rest of its work stays: it still makes loud speech softer and comes back. Mumble has no setting to stop that. Noise
+# suppression is off in the tuned settings already.
 EXPLAIN = {"explain-no-agc": {"audio": {"loudness": 30000}}}
 
 

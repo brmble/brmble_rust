@@ -196,12 +196,13 @@ def _in_mind(r):
         if x := why["explained"]:
             before, after = x["gain_db"].values()
             parts.append(
-                f"Mumble without its volume control ({x['variant']}, {x['runs']} runs, only to explain and never an "
-                f"opponent), against Mumble as it is in the same session: ViSQOL "
+                f"Mumble that may not make speech louder ({x['variant']}, {x['runs']} runs, only to explain and never "
+                f"an opponent), against Mumble as it is in the same session: ViSQOL "
                 f"{_better(x['difference'].get('visqol'))}, PLCMOS {_better(x['difference'].get('plcmos'))}. "
                 f"Its gain is {after['mean']:.1f} dB instead of {before['mean']:.1f} dB. From there to Opus alone, on "
                 f"the same speech, is another {_better(x['left'].get('visqol'))} in ViSQOL and "
-                f"{_better(x['left'].get('plcmos'))} in PLCMOS. Where that is above 0, Mumble does something else too."
+                f"{_better(x['left'].get('plcmos'))} in PLCMOS. Its volume control still makes "
+                "speech softer and back, so a part of that can be left here."
             )
         else:
             parts.append(

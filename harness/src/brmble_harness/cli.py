@@ -285,7 +285,7 @@ def parser():
     s.add_argument("--brmble", default="brmble-40k-10ms", help="bit rate and packet length of Brmble")
     s.add_argument(
         "--explain", action="store_true",
-        help="record Mumble without its volume control beside Mumble as it is, instead of the four combinations",
+        help="record Mumble that may not make speech louder beside Mumble as it is, instead of the four combinations",
     )  # fmt: skip
     # The evaluation speakers stay unused until the owner decides about the rehearsal (document 03, section 8.4).
     s.add_argument("--split", choices=("calibration",), default="calibration")

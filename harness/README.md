@@ -222,6 +222,46 @@ uv run harness compare --recordings out/compare-40k
 - **The recordings hide a part of the delay, and not the same for every listener.** The virtual device makes a block of sound at once and gives it to the microphone before it sounds (`process_render` in `module-null-sink.c` of PulseAudio 17). Microphone and loudspeaker share one device, so the client that listens decides how long a block is: 0.5 ms with tuned Mumble, and 10 ms with Brmble and with default Mumble. That was measured: after each of 160 recordings the latency of the device was at most 0.48 and 9.98 ms. The report adds the block to every delay (*inferred*). One check fits: from Brmble to Brmble the recordings show 13.1 ms, so 23.1 ms with the block, and Brmble itself counts 23.1 ms. That is 10 ms for the packet, 2.5 ms look-ahead of Opus, 0.1 ms of work, 5.5 ms of waiting for the next round and 5.0 ms until it is heard (medians). Without the correction a Brmble that listens looks 9.5 ms faster than it is. The next rig gives every client the same block.
 - **`Devices of Brmble that reported a dropout`** counts what Brmble itself noticed at PulseAudio. Mumble has no such count.
 
+### First results, at 40 kb/s in a good network
+
+Measured on 2026-12-27 with commit `a9fce6138d19` of Brmble, on the ten calibration speakers: 30 texts for the scores and 10 for the delay, in each combination. None of the 160 recordings was refused and no client failed. **This is no verdict**, because the limits are not frozen. In brackets the 95% interval of the difference from Mumble to Mumble.
+
+| Talker to listener | ViSQOL | Difference | PLCMOS | Difference | Delay | In the recording | Speech gets louder by |
+|---|---|---|---|---|---|---|---|
+| Mumble to Mumble | 4.03 | - | 3.89 | - | 67.5 ms | 67.0 ms | +5.4 dB |
+| Mumble to Brmble | 4.03 | -0.00 (-0.01 to +0.01) | 3.91 | +0.02 (-0.01 to +0.06) | 37.1 ms | 27.1 ms | +5.4 dB |
+| Brmble to Mumble | 4.49 | +0.46 (+0.36 to +0.55) | 4.21 | +0.32 (+0.25 to +0.40) | 53.5 ms | 53.0 ms | +0.1 dB |
+| Brmble to Brmble | 4.49 | +0.46 (+0.37 to +0.55) | 4.17 | +0.28 (+0.22 to +0.35) | 23.1 ms | 13.1 ms | +0.1 dB |
+
+Whoever passes this table on, passes this on too:
+
+1. **The better scores are not all merit.** The same speech also went through Opus alone, without a client. That splits the difference between Brmble and Mumble as the talker into steps that add up:
+
+   | Step | ViSQOL | PLCMOS |
+   |---|---|---|
+   | What Mumble does to the voice, apart from Opus | +0.30 (+0.23 to +0.36) | +0.09 (+0.05 to +0.13) |
+   | The mode of Opus | +0.16 (+0.12 to +0.21) | +0.17 (+0.14 to +0.22) |
+   | What Brmble does, apart from Opus | -0.00 (-0.02 to +0.01) | +0.05 (+0.02 to +0.09) |
+   | Together | +0.46 (+0.36 to +0.55) | +0.32 (+0.25 to +0.40) |
+
+   At 40 kb/s Mumble uses another mode of Opus than Brmble, with as many bytes. The scores punish every change to the voice, also one that people like. Mumble always makes speech louder, and Brmble does nothing to the voice until milestone 6. So what comes from the first step may go away then.
+
+   **That first step is Mumble's volume control, all of it.** The part of Speex that does it was taken out of the source of Mumble 1.5.939 and put in front of Opus alone, without a client or a rig, on ten of the texts:
+
+   | In front of Opus, in Mumble's mode | ViSQOL | From Opus alone | The same in the rig |
+   |---|---|---|---|
+   | The volume control, as Mumble sets it | 4.04 | -0.28 | -0.29, official Mumble |
+   | The same, but it may not make speech louder | 4.19 | -0.13 | -0.12, Mumble with `--explain` |
+   | The same part of Speex with the volume control off | 4.33 | +0.01 | Mumble has no such setting |
+
+   About half comes from making speech louder. The other half comes from going up and down with it: also when it may not make speech louder, it makes loud speech up to 9 dB softer and comes back.
+2. **The delay is corrected for what the virtual device hides** (*inferred*, see above): 0.5 ms with Mumble as the listener and 10 ms with Brmble. Whoever takes the numbers from the recordings themselves makes a listening Brmble 9.5 ms too fast. Real sound devices add their own delay.
+3. **With Brmble as the talker, speech is 5.3 dB softer** than with Mumble. The scores do not show it.
+
+**Clicks.** The detector found 5 clicks from Mumble to Brmble, at 4 texts, and 1 from Mumble to Mumble. All 6 are at a place where the volume control of Mumble drove the voice to full scale and one or two samples were cut off. There were 8 such places with Brmble as the listener and 4 with Mumble, in 40 recordings each. The difference per recording is +0.1 (-0.2 to +0.4), so it is not shown that one of them has more. Speech from Brmble has none.
+
+**Mismatches.** Brmble to Brmble has 6, at 4 texts. At those moments the recording is the same as Opus alone, once the packets start at the same place in the text. So the detector reacts to Opus. See [document 03, section 8.4](../docs/research/03-automated-audio-testing.md), question D.
+
 ### What is expected of the next two series
 
 Written before they were recorded, so that they can prove the explanation wrong.
@@ -232,6 +272,12 @@ Written before they were recorded, so that they can prove the explanation wrong.
 | The same | No sample at full scale, not even in the test tones, where Mumble now has more than 100 places in every recording. Clicks prove nothing here: with 1 in 40 recordings, none in 10 is normal anyway | Full scale is still reached |
 | 72 kb/s, 30 texts, both in the same mode of Opus | A Brmble talker leads by about 0.30 in ViSQOL instead of 0.46 | The lead is above 0.40 or below 0.20 |
 | The same | Mumble has 4 ms less look-ahead. So its delay to itself falls from 67 to about 63 ms, and a Brmble talker wins about 10 ms instead of 14 | Mumble does not get about 4 ms faster |
+
+What the first series showed:
+
+- **As expected:** Mumble obeyed. Speech got -0.3 dB louder instead of +4.8.
+- **Less than expected:** ViSQOL rose by 0.16, not by 0.2 to 0.3. The setting only forbids making speech louder, and the volume control still makes it softer and back. With all of it off, on the computer alone, nothing of the difference is left (the table above).
+- **Not as expected:** the test tones still reach full scale. That was a bad test: Opus alone makes these tones about 5 dB louder, so they say nothing about the volume control.
 
 The step "The mode of Opus" is 0 at 72 kb/s by definition, because both get the same setting. That is no test.
 
