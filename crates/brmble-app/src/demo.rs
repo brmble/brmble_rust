@@ -1,16 +1,23 @@
-//! A made-up server and a worker that plays the engine, until there is a real one. Nothing here opens
-//! a device or a connection.
+//! A made-up server and a worker that plays the client and the engine, until there are real ones.
+//! Nothing here opens a device or a connection.
 
 use std::time::{Duration, Instant};
 
-use brmble_client::{Channel, ROOT_CHANNEL, User, VoiceBlocked};
+use brmble_client::{
+    Channel, ConnectionError, Fingerprint, OfflineReason, ROOT_CHANNEL, RejectType, ServerAddress,
+    User, VoiceBlocked,
+};
 use futures::channel::mpsc::Receiver;
 
 use crate::link::{Back, Closed, Front, Intent, link};
-use crate::model::{Model, Voice};
+use crate::model::{Device, Login, Model, Settings, Stage, Talk, Voice};
+use crate::notice::{Notice, Trouble};
+use crate::words::{Offline, PORT};
 
 /// How long a round of the worker waits for an intent.
 const ROUND: Duration = Duration::from_millis(20);
+/// How long an attempt to connect takes.
+const ATTEMPT: Duration = Duration::from_secs(1);
 const ROOK: u32 = 2;
 
 /// What the window can be asked to show.
@@ -28,10 +35,22 @@ pub enum Scene {
     NoMicrophone,
     /// The worker stops after the first round.
     Hang,
+    Connect,
+    /// The first attempt did not reach the server.
+    Failed,
+    Connecting,
+    Certificate,
+    /// The connection is gone, and the client tries again.
+    Reconnecting,
+    /// The server is full, and the client tries again.
+    Full,
+    Kicked,
+    /// Messages that can be there together.
+    Notices,
 }
 
 impl Scene {
-    pub const ALL: [(&str, Self); 8] = [
+    pub const ALL: [(&str, Self); 16] = [
         ("ready", Self::Ready),
         ("sending", Self::Sending),
         ("muted", Self::Muted),
@@ -40,28 +59,101 @@ impl Scene {
         ("kept", Self::Kept),
         ("no-microphone", Self::NoMicrophone),
         ("hang", Self::Hang),
+        ("connect", Self::Connect),
+        ("failed", Self::Failed),
+        ("connecting", Self::Connecting),
+        ("certificate", Self::Certificate),
+        ("reconnecting", Self::Reconnecting),
+        ("full", Self::Full),
+        ("kicked", Self::Kicked),
+        ("notices", Self::Notices),
     ];
 
     pub fn named(name: &str) -> Option<Self> {
-        Self::ALL
-            .iter()
-            .find(|(known, _)| *known == name)
+        let mut all = Self::ALL.iter();
+        all.find(|(known, _)| *known == name)
             .map(|(_, scene)| *scene)
     }
 
     pub fn model(self) -> Model {
-        let mut model = night_shift();
+        let lost = |error| Offline {
+            reason: OfflineReason::ConnectionLost,
+            error,
+        };
+        let server = night_shift().server;
+        let offline = |stage| Model {
+            stage,
+            ..disconnected()
+        };
+        match self {
+            Self::Connect => return offline(Stage::Connect),
+            Self::Failed => {
+                let error = ConnectionError::Unreachable(std::io::ErrorKind::TimedOut);
+                return offline(Stage::Failed(lost(Some(error))));
+            }
+            Self::Connecting => return offline(Stage::Connecting(server)),
+            Self::Certificate => {
+                let old = Fingerprint(std::array::from_fn(|index| index as u8 * 7));
+                let new = Fingerprint(std::array::from_fn(|index| 255 - index as u8 * 5));
+                return offline(Stage::Certificate { server, old, new });
+            }
+            Self::Kicked => {
+                let by = Some("Fennel".into());
+                let reason = "Your microphone is on in an empty room".into();
+                let reason = OfflineReason::Kicked {
+                    by,
+                    reason,
+                    banned: false,
+                };
+                return offline(Stage::Ended(Offline {
+                    reason,
+                    error: None,
+                }));
+            }
+            _ => {}
+        }
+
+        let mut model = connected("Rook");
         let mut voice = Voice::default();
         match self {
-            Self::Ready | Self::Hang => {}
             Self::Sending => voice.sending = true,
             Self::Muted => (voice.silent, voice.muted) = (true, true),
             Self::Deafened => (voice.silent, voice.deafened) = (true, true),
-            Self::Key => voice.key = Some("Mouse 4".into()),
+            Self::Key => model.settings.talk = Talk::Key(Some("Mouse 4".into())),
             Self::Kept => {
                 (voice.silent, voice.blocked) = (true, Some(VoiceBlocked::ServerMuted));
             }
-            Self::NoMicrophone => voice.no_microphone = true,
+            Self::NoMicrophone => {
+                voice.no_microphone = true;
+                model
+                    .other_notices
+                    .push(Notice::Microphone(Trouble::Missing));
+            }
+            Self::Reconnecting | Self::Full => {
+                (voice.silent, voice.blocked) = (true, Some(VoiceBlocked::Offline));
+                model.stage = Stage::Reconnecting(lost(None), 4);
+                if self == Self::Full {
+                    let (kind, reason) = (RejectType::ServerFull, String::new());
+                    let reason = OfflineReason::Rejected { kind, reason };
+                    model.stage = Stage::Reconnecting(
+                        Offline {
+                            reason,
+                            error: None,
+                        },
+                        30,
+                    );
+                }
+            }
+            Self::Notices => {
+                let text = "You may not enter Raid Planning";
+                model.other_notices = vec![
+                    Notice::SilentMicrophone,
+                    Notice::Bluetooth("Headset of Rook".into()),
+                    Notice::Tunnel,
+                    Notice::Channel(text.into()),
+                ];
+            }
+            _ => {}
         }
         if let Some(rook) = model.users.get_mut(&ROOK) {
             rook.self_mute = voice.muted || voice.deafened;
@@ -73,22 +165,69 @@ impl Scene {
     }
 }
 
+fn night_shift() -> Login {
+    let server = ServerAddress {
+        host: "voice.example.com".into(),
+        port: PORT,
+    };
+    Login {
+        server,
+        name: "Rook".into(),
+    }
+}
+
+fn disconnected() -> Model {
+    let device = |id: &str, name: &str, chosen| Device {
+        id: id.into(),
+        name: name.into(),
+        chosen,
+    };
+    let other = ServerAddress {
+        host: "127.0.0.1".into(),
+        port: 50000,
+    };
+    Model {
+        recent: vec![
+            night_shift(),
+            Login {
+                server: other,
+                name: "Rook the tester".into(),
+            },
+        ],
+        settings: Settings {
+            microphones: vec![
+                device("", "Default of Windows (Desk microphone)", true),
+                device("1", "Desk microphone", false),
+                device("2", "Headset of Rook", false),
+            ],
+            loudspeakers: vec![
+                device("", "Default of Windows (Speakers)", true),
+                device("3", "Speakers", false),
+                device("2", "Headset of Rook", false),
+            ],
+            level: None,
+            talk: Talk::Voice,
+        },
+        ..Model::default()
+    }
+}
+
 /// The server of the design mockups.
-fn night_shift() -> Model {
+fn connected(name: &str) -> Model {
     let mut model = Model {
+        stage: Stage::Online,
         server: "Night Shift".into(),
         me: ROOK,
-        ..Model::default()
+        voice: Some(Voice::default()),
+        ..disconnected()
     };
     let mut channel = |id, name: &str, parent, position| {
-        model.channels.insert(
-            id,
-            Channel {
-                name: name.into(),
-                parent,
-                position,
-            },
-        );
+        let channel = Channel {
+            name: name.into(),
+            parent,
+            position,
+        };
+        model.channels.insert(id, channel);
     };
     channel(ROOT_CHANNEL, "Night Shift", None, 0);
     channel(1, "Lobby", Some(ROOT_CHANNEL), 0);
@@ -113,7 +252,7 @@ fn night_shift() -> Model {
         model.users.insert(session, user);
     };
     user(1, "Fennel", 2, false, false);
-    user(ROOK, "Rook", 2, false, false);
+    user(ROOK, name, 2, false, false);
     user(3, "Tilde", 2, false, false);
     user(4, "Juno", 2, true, false);
     user(5, "Moss", 2, true, true);
@@ -140,10 +279,10 @@ pub fn start(scene: Scene) -> std::io::Result<(Front, Receiver<()>)> {
 
 /// Gives what is left when the window is gone.
 fn run(scene: Scene, mut back: Back) -> Model {
-    let mut model = scene.model();
+    let mut world = World::new(scene.model());
     let mut handled = 0;
     loop {
-        back.publish(&model, handled, Instant::now());
+        back.publish(&world.model, handled, Instant::now());
         if scene == Scene::Hang {
             // It keeps its side, so the window can only notice that the signs stop.
             loop {
@@ -153,52 +292,167 @@ fn run(scene: Scene, mut back: Back) -> Model {
         match back.wait(ROUND) {
             Ok(None) => {}
             Ok(Some((number, intent))) => {
-                handle(&mut model, intent);
+                world.handle(intent, Instant::now());
                 handled = number;
             }
             Err(Closed) => {
-                handle(&mut model, Intent::Mute(true));
-                return model;
+                world.handle(Intent::Mute(true), Instant::now());
+                return world.model;
             }
+        }
+        world.pass(Instant::now());
+    }
+}
+
+/// What the client, the engine and the server would do.
+struct World {
+    model: Model,
+    /// The attempt that goes on ends then, always well.
+    arrives: Option<(Login, Instant)>,
+    login: Login,
+    /// Kept while voice activation is on.
+    key: Option<String>,
+}
+
+impl World {
+    fn new(model: Model) -> Self {
+        let key = match &model.settings.talk {
+            Talk::Key(key) => key.clone(),
+            Talk::Voice => None,
+        };
+        Self {
+            model,
+            arrives: None,
+            login: night_shift(),
+            key,
+        }
+    }
+
+    fn pass(&mut self, now: Instant) {
+        if let Some((login, _)) = self.arrives.take_if(|(_, time)| *time <= now) {
+            let mut recent = std::mem::take(&mut self.model.recent);
+            recent.retain(|known| *known != login);
+            recent.insert(0, login.clone());
+            let settings = std::mem::take(&mut self.model.settings);
+            self.model = Model {
+                recent,
+                settings,
+                ..connected(&login.name)
+            };
+            self.login = login;
+        }
+    }
+
+    fn connect(&mut self, login: Login, now: Instant) {
+        // Somebody who waits for the way back keeps the page with the channels.
+        self.model.stage = match &self.model.stage {
+            Stage::Reconnecting(offline, _) => Stage::Reconnecting(offline.clone(), 0),
+            _ => Stage::Connecting(login.server.clone()),
+        };
+        self.arrives = Some((login, now + ATTEMPT));
+    }
+
+    fn disconnect(&mut self) {
+        self.arrives = None;
+        self.model = Model {
+            recent: std::mem::take(&mut self.model.recent),
+            settings: std::mem::take(&mut self.model.settings),
+            ..Model::default()
+        };
+    }
+
+    fn handle(&mut self, intent: Intent, now: Instant) {
+        let model = &mut self.model;
+        match intent {
+            Intent::Connect(login, _) | Intent::Again(login) => self.connect(login, now),
+            Intent::Retry => self.connect(self.login.clone(), now),
+            Intent::TrustCertificate(shown) => {
+                if matches!(&model.stage, Stage::Certificate { new, .. } if *new == shown) {
+                    self.connect(self.login.clone(), now);
+                }
+            }
+            Intent::Cancel | Intent::Change | Intent::RefuseCertificate | Intent::Leave => {
+                self.disconnect();
+            }
+            Intent::Join(channel) => {
+                if let Some(user) = model.users.get_mut(&model.me)
+                    && model.channels.contains_key(&channel)
+                {
+                    user.channel = channel;
+                }
+            }
+            Intent::Microphone(id) => {
+                choose(&mut model.settings.microphones, &id);
+                model.other_notices.retain(|notice| {
+                    !matches!(
+                        notice.kind(),
+                        "microphone" | "silent-microphone" | "bluetooth"
+                    )
+                });
+                if let Some(voice) = &mut model.voice {
+                    voice.no_microphone = false;
+                }
+            }
+            Intent::Loudspeaker(id) => {
+                choose(&mut model.settings.loudspeakers, &id);
+                model
+                    .other_notices
+                    .retain(|notice| notice.kind() != "loudspeaker");
+            }
+            Intent::UseHeadset(name) => {
+                let seen = Notice::Bluetooth(name);
+                model.other_notices.retain(|notice| *notice != seen);
+            }
+            Intent::Close(seen) => model.other_notices.retain(|notice| *notice != seen),
+            Intent::PushToTalk(on) => {
+                model.settings.talk = if on {
+                    Talk::Key(self.key.clone())
+                } else {
+                    Talk::Voice
+                };
+            }
+            Intent::Key(name) => {
+                self.key = Some(name);
+                model.settings.talk = Talk::Key(self.key.clone());
+            }
+            Intent::ShowLevel(on) => model.settings.level = on.then_some(0.4),
+            Intent::Mute(_) | Intent::Deafen(_) | Intent::Press | Intent::Release => {
+                self.speak(&intent);
+            }
+        }
+    }
+
+    fn speak(&mut self, intent: &Intent) {
+        let model = &mut self.model;
+        let Some(voice) = &mut model.voice else {
+            return;
+        };
+        match intent {
+            Intent::Mute(on) => voice.muted = *on,
+            Intent::Deafen(on) => voice.deafened = *on,
+            Intent::Press => voice.sending = model.settings.talk != Talk::Voice,
+            Intent::Release => voice.sending = false,
+            _ => {}
+        }
+        voice.silent = voice.blocked.is_some() || voice.muted || voice.deafened;
+        voice.sending &= !voice.silent && !voice.no_microphone;
+        if let Some(user) = model.users.get_mut(&model.me) {
+            user.self_mute = voice.muted || voice.deafened;
+            user.self_deaf = voice.deafened;
         }
     }
 }
 
-/// What the engine and the server would do.
-fn handle(model: &mut Model, intent: Intent) {
-    let Some(voice) = &mut model.voice else {
-        return;
-    };
-    let kept = voice.blocked.is_some();
-    match intent {
-        Intent::Mute(on) => voice.muted = on,
-        Intent::Deafen(on) => voice.deafened = on,
-        Intent::Press => voice.sending = voice.key.is_some() && !voice.silent,
-        Intent::Release => voice.sending = false,
-        Intent::Join(channel) => {
-            if let Some(user) = model.users.get_mut(&model.me)
-                && model.channels.contains_key(&channel)
-            {
-                user.channel = channel;
-            }
+fn choose(devices: &mut [Device], id: &str) {
+    if devices.iter().any(|device| device.id == id) {
+        for device in devices {
+            device.chosen = device.id == id;
         }
-        Intent::Leave => {
-            model.voice = None;
-            return;
-        }
-    }
-    voice.silent = kept || voice.muted || voice.deafened;
-    voice.sending &= !voice.silent;
-    if let Some(user) = model.users.get_mut(&model.me) {
-        user.self_mute = voice.muted || voice.deafened;
-        user.self_deaf = voice.deafened;
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use super::*;
     use crate::model::VoiceState;
 
@@ -215,9 +469,9 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
             front.is_known(Instant::now());
         }
-        let voice = front.model().voice.clone().unwrap();
-        assert_eq!(voice.state(true), VoiceState::Muted);
-        assert!(!voice.sending);
+        let model = front.model();
+        assert_eq!(model.voice_state(true), Some(VoiceState::Muted));
+        assert!(!model.voice.as_ref().unwrap().sending);
     }
 
     #[test]
@@ -238,12 +492,65 @@ mod tests {
 
     #[test]
     fn the_talk_button_does_not_open_a_mute() {
-        let mut model = Scene::Key.model();
-        handle(&mut model, Intent::Press);
-        assert!(model.voice.as_ref().unwrap().sending);
-        handle(&mut model, Intent::Mute(true));
-        assert!(!model.voice.as_ref().unwrap().sending);
-        handle(&mut model, Intent::Press);
-        assert!(!model.voice.as_ref().unwrap().sending);
+        let mut world = World::new(Scene::Key.model());
+        let now = Instant::now();
+        for (intent, sends) in [
+            (Intent::Press, true),
+            (Intent::Mute(true), false),
+            (Intent::Press, false),
+            (Intent::Mute(false), false),
+        ] {
+            world.handle(intent, now);
+            assert_eq!(world.model.voice.as_ref().unwrap().sending, sends);
+        }
+    }
+
+    #[test]
+    fn without_a_microphone_nothing_is_sent() {
+        let mut model = Scene::NoMicrophone.model();
+        model.settings.talk = Talk::Key(None);
+        let mut world = World::new(model);
+        world.handle(Intent::Press, Instant::now());
+        assert!(!world.model.voice.unwrap().sending);
+    }
+
+    #[test]
+    fn a_message_that_came_after_the_click_stays() {
+        let mut world = World::new(Scene::Notices.model());
+        let count = world.model.other_notices.len();
+        let now = Instant::now();
+        world.handle(Intent::Close(Notice::Channel("An older one".into())), now);
+        world.handle(Intent::UseHeadset("Another headset".into()), now);
+        assert_eq!(world.model.other_notices.len(), count);
+        let seen = world.model.other_notices[count - 1].clone();
+        world.handle(Intent::Close(seen), now);
+        assert_eq!(world.model.other_notices.len(), count - 1);
+    }
+
+    #[test]
+    fn a_login_goes_from_page_to_page() {
+        let mut world = World::new(Scene::Certificate.model());
+        let now = Instant::now();
+        world.handle(Intent::TrustCertificate(Fingerprint([0; 32])), now);
+        assert!(
+            matches!(world.model.stage, Stage::Certificate { .. }),
+            "not the one it shows"
+        );
+        let Stage::Certificate { new, .. } = world.model.stage else {
+            unreachable!()
+        };
+        world.handle(Intent::TrustCertificate(new), now);
+        assert!(matches!(world.model.stage, Stage::Connecting(_)));
+        world.pass(now + ATTEMPT / 2);
+        assert!(matches!(world.model.stage, Stage::Connecting(_)));
+        world.pass(now + ATTEMPT);
+        assert_eq!(world.model.stage, Stage::Online);
+        world.handle(Intent::Leave, now);
+        assert_eq!(world.model.stage, Stage::Connect);
+        assert_eq!(
+            (world.model.users.len(), world.model.voice.clone()),
+            (0, None)
+        );
+        assert_eq!(world.model.recent.len(), 2);
     }
 }

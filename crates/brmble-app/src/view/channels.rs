@@ -1,8 +1,8 @@
 //! The column on the right: the server and its channels, with the people in them.
 
 use gpui::{
-    Bounds, ClickEvent, Context, Div, FontWeight, KeyDownEvent, Pixels, Role, ScrollHandle, Window,
-    canvas, div, fill, point, prelude::*, px, rgb, size,
+    ClickEvent, Context, Div, FontWeight, KeyDownEvent, Pixels, Role, Window, div, prelude::*, px,
+    rgb,
 };
 
 use super::View;
@@ -11,6 +11,7 @@ use super::look::{
 };
 use super::part::{Part, part};
 use super::people::{count, sign};
+use super::scroll::scrolls;
 use crate::link::Intent;
 use crate::model::{Item, PersonState, Row};
 
@@ -23,7 +24,7 @@ impl View {
         let cursor = self.cursor_in(&rows);
         let focused = self.channels.is_focused(window);
         let by_keyboard = focused && window.last_input_was_keyboard();
-        let server = self.model.server.clone();
+        let server = self.model.server_name();
         div()
             .w(px(if narrow { 236. } else { 288. }))
             .flex_none()
@@ -50,29 +51,23 @@ impl View {
                     .child(picture("server", 16., INK))
                     .child(div().min_w_0().truncate().child(server)),
             )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        part("channels", Role::Tree, "Channels")
-                            .track_focus(&self.channels)
-                            .on_key_down(cx.listener(Self::channel_key))
-                            .track_scroll(&self.scroll)
-                            .size_full()
-                            .overflow_y_scroll()
-                            .px(px(12.))
-                            .pb(px(12.))
-                            .children(rows.iter().enumerate().map(|(index, row)| {
-                                let here = Some(index) == cursor;
-                                self.row(*row, here && focused, here && by_keyboard, cx)
-                                    .when(here, |row| row.aria_active_descendant())
-                                    .aria_selected(here)
-                            })),
-                    )
-                    .child(position(self.scroll.clone())),
-            )
+            .child(scrolls(
+                &self.scroll,
+                part("channels", Role::Tree, "Channels")
+                    .track_focus(&self.channels)
+                    .on_key_down(cx.listener(Self::channel_key))
+                    .track_scroll(&self.scroll)
+                    .size_full()
+                    .overflow_y_scroll()
+                    .px(px(12.))
+                    .pb(px(12.))
+                    .children(rows.iter().enumerate().map(|(index, row)| {
+                        let here = Some(index) == cursor;
+                        self.row(*row, here && focused, here && by_keyboard, cx)
+                            .when(here, |row| row.aria_active_descendant())
+                            .aria_selected(here)
+                    })),
+            ))
     }
 
     fn row(&self, row: Row, marked: bool, ring: bool, cx: &mut Context<Self>) -> Part {
@@ -103,7 +98,7 @@ impl View {
     }
 
     fn channel(&self, id: u32, open: Option<bool>, inset: Pixels, cx: &mut Context<Self>) -> Part {
-        let name = self.model.channel_name(id).to_owned();
+        let name = self.model.channel_name(id);
         let people = self
             .model
             .users
@@ -168,7 +163,7 @@ impl View {
     }
 
     fn user(&self, session: u32, inset: Pixels) -> Part {
-        let name = self.name(session);
+        let name = self.model.user_name(session);
         let state = self.model.person(session, self.known);
         let (sign, colour) = sign(state);
         let speaks = state == PersonState::Speaking;
@@ -260,22 +255,4 @@ impl View {
         cx.stop_propagation();
         cx.notify();
     }
-}
-
-/// A thin bar that shows which part of the list is visible. GPUI scrolls but draws nothing. It comes
-/// after the list, so it knows the sizes of the same frame.
-fn position(scroll: ScrollHandle) -> impl IntoElement {
-    let paint = move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut gpui::App| {
-        let hidden = scroll.max_offset().y;
-        if hidden < px(1.) {
-            return;
-        }
-        let all = bounds.size.height + hidden;
-        let length = (bounds.size.height * (bounds.size.height / all)).max(px(24.));
-        let top = (bounds.size.height - length) * (-scroll.offset().y / hidden).clamp(0., 1.);
-        let place = bounds.origin + point(bounds.size.width - px(6.), top);
-        let bar = Bounds::new(place, size(px(4.), length));
-        window.paint_quad(fill(bar, rgb(INK_SOFT)).corner_radii(px(2.)));
-    };
-    canvas(|_, _, _| (), paint).absolute().inset_0()
 }

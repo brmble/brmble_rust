@@ -55,7 +55,7 @@ impl App {
     }
 
     /// The name of a part, as screen readers get it.
-    fn says(&self, id: &str) -> String {
+    fn says(&self, id: &str) -> Option<String> {
         fn find(node: &Value, id: &str) -> Option<String> {
             if node["id"] == id {
                 return node["text"].as_str().map(str::to_owned);
@@ -67,12 +67,12 @@ impl App {
         }
         let answer = self.ask(&["tree"]);
         let tree = answer.get("tree").unwrap_or(&answer);
-        find(tree, id).unwrap_or_else(|| panic!("no part {id} in {answer:#}"))
+        find(tree, id)
     }
 
     fn wait_for(&self, id: &str, text: &str) {
         let start = Instant::now();
-        while self.says(id) != text {
+        while self.says(id).as_deref() != Some(text) {
             assert!(
                 start.elapsed() < PATIENCE,
                 "{id} says {:?} and not {text:?}",
@@ -108,27 +108,53 @@ impl Drop for App {
 fn the_window_shows_every_scene() {
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("window");
     std::fs::create_dir_all(&folder).unwrap();
+    let voice = "voice-state";
     let scenes = [
-        ("ready", "Speak to send"),
-        ("sending", "Sending"),
-        ("muted", "You are muted"),
-        ("deafened", "You are deafened"),
-        ("key", "Hold Mouse 4 to talk"),
-        ("kept", "Nobody hears you: muted by an administrator"),
-        ("no-microphone", "No microphone"),
-        ("hang", "State unknown. Others may hear you"),
+        ("ready", voice, "Speak to send"),
+        ("sending", voice, "Sending"),
+        ("muted", voice, "You are muted"),
+        ("deafened", voice, "You are deafened"),
+        ("key", voice, "Hold Mouse 4 to talk"),
+        ("kept", voice, "Nobody hears you: muted by an administrator"),
+        ("no-microphone", voice, "No microphone"),
+        ("hang", voice, "State unknown. Others may hear you"),
+        ("connect", "connect-title", "Connect to a server"),
+        ("failed", "connect-title", "Connect to a server"),
+        (
+            "connecting",
+            "connecting-state",
+            "Connecting to voice.example.com",
+        ),
+        (
+            "certificate",
+            "certificate-title",
+            "This may be another server",
+        ),
+        ("reconnecting", voice, "Nobody hears you: not connected"),
+        ("full", voice, "Nobody hears you: not connected"),
+        ("kicked", "ended-retry", "Connect again"),
+        (
+            "notices",
+            "notice-tunnel",
+            "Voice takes the slower way (TCP)",
+        ),
     ];
     assert_eq!(
-        scenes.map(|(name, _)| name),
+        scenes.map(|(name, ..)| name),
         brmble_app::demo::Scene::ALL.map(|(name, _)| name)
     );
-    for (scene, text) in scenes {
-        for size in ["1280x800", "960x600"] {
+    for size in ["1280x800", "960x600"] {
+        for (scene, id, text) in scenes {
             let app = App::open(scene, size);
-            app.wait_for("voice-state", text);
+            app.wait_for(id, text);
             app.ask(&["wait-idle"]);
             app.picture(&folder.join(format!("{scene}-{size}.png")));
         }
+        let app = App::open("key", size);
+        app.ask(&["click", "open-settings"]);
+        app.wait_for("settings-key", "Key: Mouse 4");
+        app.ask(&["wait-idle"]);
+        app.picture(&folder.join(format!("settings-{size}.png")));
     }
 }
 
@@ -143,5 +169,23 @@ fn a_click_reaches_the_worker_and_comes_back() {
     app.ask(&["click", "channel-1-fold"]);
     app.wait_for("channel-1-fold", "Unfold Lobby");
     app.ask(&["click", "voice-leave"]);
-    app.wait_for("not-connected", "Not connected");
+    app.wait_for("connect-title", "Connect to a server");
+}
+
+#[test]
+fn somebody_connects_leaves_and_comes_back() {
+    let app = App::open("connect", "1280x800");
+    app.ask(&["click", "connect-name"]);
+    app.ask(&["key", "ctrl-a"]);
+    app.ask(&["type", "Wren two"]);
+    app.ask(&["click", "connect-go"]);
+    app.wait_for("voice-state", "Speak to send");
+    app.wait_for("person-2", "Wren two (you), Not speaking");
+    app.ask(&["click", "voice-leave"]);
+    app.wait_for(
+        "connect-recent-Wren two@voice.example.com",
+        "Connect to voice.example.com as Wren two",
+    );
+    app.ask(&["click", "connect-recent-Rook@voice.example.com"]);
+    app.wait_for("voice-state", "Speak to send");
 }

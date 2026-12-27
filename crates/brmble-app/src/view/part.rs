@@ -1,16 +1,17 @@
 //! The only way to put something in the window that can be used or that has to be read.
 
+use std::hash::{DefaultHasher, Hash, Hasher as _};
+
 use gpui::{
-    AnyElement, BoxShadow, Div, FontWeight, InteractiveElement, Interactivity, IntoElement,
-    ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement,
-    Styled, div, px, rgb,
+    AnyElement, BoxShadow, Div, ElementId, FontWeight, InteractiveElement, Interactivity,
+    IntoElement, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement,
+    StyleRefinement, Styled, div, px, rgb,
 };
 
 /// An element with an id, a role and a name. The id is the same for GPUI, for the test driver and for
 /// Windows (`AutomationId`), and never changes. Screen readers say the role and the name; GPUI shows
 /// them no text that has neither.
 pub struct Part {
-    #[cfg(feature = "driver")]
     id: SharedString,
     #[cfg(feature = "driver")]
     name: SharedString,
@@ -26,11 +27,26 @@ pub fn part(id: impl Into<SharedString>, role: Role, name: impl Into<SharedStrin
         .aria_label(name.clone())
         .accessibility_id(id.clone());
     Part {
-        #[cfg(feature = "driver")]
         id,
         #[cfg(feature = "driver")]
         name,
         element,
+    }
+}
+
+impl Part {
+    pub fn own_id(&self) -> SharedString {
+        self.id.clone()
+    }
+
+    /// For a part that stays while what it is about can change. GPUI then takes it for another one, so
+    /// a click that started before the change does nothing. For tests and Windows it keeps its id.
+    pub fn about(mut self, what: impl Hash) -> Self {
+        let mut hasher = DefaultHasher::new();
+        what.hash(&mut hasher);
+        let id = ElementId::NamedInteger(self.id.clone(), hasher.finish());
+        self.element.interactivity().element_id = Some(id);
+        self
     }
 }
 
@@ -71,9 +87,9 @@ impl ParentElement for Part {
     }
 }
 
-/// A button of the voice bar. The ring for the keyboard is `front`, with a gap in `back` around it.
+/// A button. The ring for the keyboard is `front`, with a gap in `back` around it.
 pub fn button(
-    id: &'static str,
+    id: impl Into<SharedString>,
     name: impl Into<SharedString>,
     front: u32,
     back: u32,

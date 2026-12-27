@@ -46,6 +46,7 @@ pictures![
     "mic-off",
     "phone-off",
     "server",
+    "settings",
     "speak",
     "window-close",
     "window-maximize",

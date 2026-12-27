@@ -2,10 +2,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use brmble_client::{Channel, ROOT_CHANNEL, User, VoiceBlocked};
+use brmble_client::{Channel, Fingerprint, ROOT_CHANNEL, ServerAddress, User, VoiceBlocked};
+
+use crate::notice::Notice;
+use crate::words::{Offline, clean, shown};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Model {
+    pub stage: Stage,
+    /// Where and as whom we were connected before, the newest first.
+    pub recent: Vec<Login>,
+    pub settings: Settings,
+    /// At most one of each kind. The window adds the one that belongs to the stage.
+    pub other_notices: Vec<Notice>,
     /// Name of the server, for people.
     pub server: String,
     /// Our own session.
@@ -16,6 +25,82 @@ pub struct Model {
     pub talking: BTreeSet<u32>,
     /// `None` without a call.
     pub voice: Option<Voice>,
+}
+
+/// Which page the window shows.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum Stage {
+    /// Nobody wants a connection.
+    #[default]
+    Connect,
+    /// The first attempt failed, and the client does not try again by itself.
+    Failed(Offline),
+    /// The first attempt goes on.
+    Connecting(ServerAddress),
+    /// The server has another certificate than before. Nothing was sent to it.
+    Certificate {
+        server: ServerAddress,
+        old: Fingerprint,
+        new: Fingerprint,
+    },
+    Online,
+    /// We were online, and the client tries again by itself in this many seconds.
+    Reconnecting(Offline, u64),
+    /// We were online, and only the user can connect again.
+    Ended(Offline),
+}
+
+/// A server and who we are there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Login {
+    pub server: ServerAddress,
+    pub name: String,
+}
+
+impl Login {
+    /// Part of an id in the window, and different for every login.
+    pub fn key(&self) -> String {
+        format!("{}@{}", self.name, shown(&self.server))
+    }
+}
+
+/// When others hear us.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Talk {
+    /// While we speak.
+    #[default]
+    Voice,
+    /// While we hold a key, with its name. Without one there is only the button in the window.
+    Key(Option<String>),
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Settings {
+    pub microphones: Vec<Device>,
+    pub loudspeakers: Vec<Device>,
+    /// How loud the microphone is, from 0 to 1. Only while somebody looks at it.
+    pub level: Option<f32>,
+    pub talk: Talk,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Device {
+    /// Empty for the one that the system chooses.
+    pub id: String,
+    /// For people.
+    pub name: String,
+    pub chosen: bool,
+}
+
+impl Device {
+    /// Part of an id in the window, and different for every device.
+    pub fn key(&self) -> &str {
+        if self.id.is_empty() {
+            "default"
+        } else {
+            &self.id
+        }
+    }
 }
 
 /// Our own voice, as the engine says it is and never as somebody asked for it.
@@ -30,8 +115,6 @@ pub struct Voice {
     pub sending: bool,
     /// Why the server gets nothing from us.
     pub blocked: Option<VoiceBlocked>,
-    /// Name of the key to hold, or `None` with voice activation.
-    pub key: Option<String>,
     /// The microphone does not work.
     pub no_microphone: bool,
 }
@@ -47,26 +130,31 @@ pub enum VoiceState {
     Kept(Option<VoiceBlocked>),
     NoMicrophone,
     Sending,
-    HoldKey(String),
+    HoldKey(Option<String>),
     Ready,
 }
 
 impl Voice {
+    /// Nobody hears us. An engine that says two things at once is believed about the worst one.
+    pub fn is_silent(&self) -> bool {
+        self.silent && !self.sending
+    }
+
     /// `known` is whether the worker still gives signs of life. Without them all of this is old.
-    pub fn state(&self, known: bool) -> VoiceState {
+    pub fn state(&self, talk: &Talk, known: bool) -> VoiceState {
         if !known {
             VoiceState::Unknown
-        } else if self.deafened {
+        } else if self.sending {
+            VoiceState::Sending
+        } else if self.is_silent() && self.deafened {
             VoiceState::Deafened
-        } else if self.silent && self.muted {
+        } else if self.is_silent() && self.muted {
             VoiceState::Muted
-        } else if self.silent {
+        } else if self.is_silent() {
             VoiceState::Kept(self.blocked)
         } else if self.no_microphone {
             VoiceState::NoMicrophone
-        } else if self.sending {
-            VoiceState::Sending
-        } else if let Some(key) = &self.key {
+        } else if let Talk::Key(key) = talk {
             VoiceState::HoldKey(key.clone())
         } else {
             VoiceState::Ready
@@ -92,7 +180,8 @@ impl VoiceState {
             .into(),
             Self::NoMicrophone => "No microphone".into(),
             Self::Sending => "Sending".into(),
-            Self::HoldKey(key) => format!("Hold {key} to talk"),
+            Self::HoldKey(Some(key)) => format!("Hold {} to talk", clean(key)),
+            Self::HoldKey(None) => "Hold the button to talk".into(),
             Self::Ready => "Speak to send".into(),
         }
     }
@@ -147,8 +236,51 @@ impl Model {
         self.users.get(&self.me).map(|user| user.channel)
     }
 
-    pub fn channel_name(&self, id: u32) -> &str {
-        self.channels.get(&id).map_or("", |channel| &channel.name)
+    pub fn server_name(&self) -> String {
+        clean(&self.server)
+    }
+
+    /// All names go through here, because the server decides what is in them.
+    pub fn channel_name(&self, id: u32) -> String {
+        let name = self.channels.get(&id).map(|channel| clean(&channel.name));
+        name.filter(|name| !name.is_empty())
+            .unwrap_or_else(|| format!("Channel {id}"))
+    }
+
+    pub fn user_name(&self, session: u32) -> String {
+        let name = self.users.get(&session).map(|user| clean(&user.name));
+        let name = name
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| format!("User {session}"));
+        if session == self.me {
+            format!("{name} (you)")
+        } else {
+            name
+        }
+    }
+
+    /// What the voice bar says, or `None` without a call.
+    pub fn voice_state(&self, known: bool) -> Option<VoiceState> {
+        self.voice
+            .as_ref()
+            .map(|voice| voice.state(&self.settings.talk, known))
+    }
+
+    /// The messages above the page, the most urgent one first. Nothing may say that nobody hears us
+    /// while the voice bar does not say so. So the ones about this moment are gone if the model is too
+    /// old, for which see [`Voice::state`], and "nobody hears you" is gone while we send.
+    pub fn notices(&self, known: bool) -> Vec<Notice> {
+        let mut notices = Vec::new();
+        if let Stage::Reconnecting(offline, seconds) = &self.stage {
+            notices.push(Notice::Reconnecting(offline.clone(), *seconds));
+        }
+        notices.extend(self.other_notices.iter().cloned());
+        let sending = self.voice.as_ref().is_some_and(|voice| voice.sending);
+        notices.retain(|notice| match notice {
+            Notice::Microphone(_) => known && !sending,
+            _ => known || !notice.is_about_now(),
+        });
+        notices
     }
 
     /// The people in a channel, by name.
@@ -164,18 +296,19 @@ impl Model {
     }
 
     /// Mute and deafen are what the server says, also for ourselves, because others see that. Whether
-    /// we are sending comes from the engine. For `known` see [`Voice::state`].
+    /// we are sending comes from the engine, and then that is what counts for us. For `known` see
+    /// [`Voice::state`]. Without a connection nobody knows anything about the others.
     pub fn person(&self, session: u32, known: bool) -> PersonState {
+        let known = known && !matches!(self.stage, Stage::Reconnecting(..));
         let Some(user) = self.users.get(&session).filter(|_| known) else {
             return PersonState::Unknown;
         };
-        let speaks = if session == self.me {
-            let voice = self.voice.as_ref();
-            voice.is_some_and(|voice| voice.state(known) == VoiceState::Sending)
-        } else {
-            self.talking.contains(&session)
-        };
-        if user.deaf {
+        let own = session == self.me;
+        let sends = own && self.voice_state(known) == Some(VoiceState::Sending);
+        let speaks = sends || (!own && self.talking.contains(&session));
+        if sends {
+            PersonState::Speaking
+        } else if user.deaf {
             PersonState::DeafenedByAdministrator
         } else if user.self_deaf {
             PersonState::Deafened
@@ -250,6 +383,7 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::notice::Trouble;
 
     fn voice() -> Voice {
         Voice::default()
@@ -282,28 +416,26 @@ mod tests {
             silent: true,
             ..voice()
         };
+        let key = |name: Option<&str>| Talk::Key(name.map(str::to_owned));
+        let hold = |name: Option<&str>| VoiceState::HoldKey(name.map(str::to_owned));
         let cases = [
-            (voice(), VoiceState::Ready),
+            (voice(), Talk::Voice, VoiceState::Ready),
+            (voice(), key(Some("F13")), hold(Some("F13"))),
+            (voice(), key(None), hold(None)),
             (
                 Voice {
                     sending: true,
                     ..voice()
                 },
+                Talk::Voice,
                 VoiceState::Sending,
             ),
             (
                 Voice {
-                    key: Some("F13".into()),
-                    ..voice()
-                },
-                VoiceState::HoldKey("F13".into()),
-            ),
-            (
-                Voice {
-                    key: Some("F13".into()),
                     sending: true,
                     ..voice()
                 },
+                key(None),
                 VoiceState::Sending,
             ),
             (
@@ -311,6 +443,7 @@ mod tests {
                     muted: true,
                     ..silent.clone()
                 },
+                Talk::Voice,
                 VoiceState::Muted,
             ),
             // The engine is not silent, so whoever asked for the mute is still heard.
@@ -320,6 +453,7 @@ mod tests {
                     sending: true,
                     ..voice()
                 },
+                Talk::Voice,
                 VoiceState::Sending,
             ),
             (
@@ -327,6 +461,7 @@ mod tests {
                     deafened: true,
                     ..silent.clone()
                 },
+                Talk::Voice,
                 VoiceState::Deafened,
             ),
             (
@@ -334,6 +469,7 @@ mod tests {
                     blocked: Some(VoiceBlocked::ServerMuted),
                     ..silent.clone()
                 },
+                Talk::Voice,
                 VoiceState::Kept(Some(VoiceBlocked::ServerMuted)),
             ),
             (
@@ -341,12 +477,41 @@ mod tests {
                     no_microphone: true,
                     ..voice()
                 },
+                Talk::Voice,
                 VoiceState::NoMicrophone,
             ),
+            // These say two things at once, and then the worst one is the safe one to show.
+            (
+                Voice {
+                    no_microphone: true,
+                    sending: true,
+                    ..voice()
+                },
+                Talk::Voice,
+                VoiceState::Sending,
+            ),
+            (
+                Voice {
+                    muted: true,
+                    deafened: true,
+                    sending: true,
+                    ..silent.clone()
+                },
+                Talk::Voice,
+                VoiceState::Sending,
+            ),
+            (
+                Voice {
+                    deafened: true,
+                    ..voice()
+                },
+                Talk::Voice,
+                VoiceState::Ready,
+            ),
         ];
-        for (voice, state) in cases {
-            assert_eq!(voice.state(true), state, "{voice:?}");
-            assert_eq!(voice.state(false), VoiceState::Unknown, "{voice:?}");
+        for (voice, talk, state) in cases {
+            assert_eq!(voice.state(&talk, true), state, "{voice:?}");
+            assert_eq!(voice.state(&talk, false), VoiceState::Unknown, "{voice:?}");
         }
     }
 
@@ -355,22 +520,61 @@ mod tests {
         for bits in 0..64_u32 {
             let bit = |index: u32| bits & (1 << index) != 0;
             let voice = Voice {
-                silent: bit(0) || bit(2),
+                silent: bit(0),
                 muted: bit(1),
                 deafened: bit(2),
                 sending: bit(3),
                 blocked: bit(4).then_some(VoiceBlocked::Offline),
-                key: None,
                 no_microphone: bit(5),
             };
             for known in [true, false] {
-                let text = voice.state(known).text();
+                let text = voice.state(&Talk::Voice, known).text();
                 let claims = ["You are", "Nobody"]
                     .iter()
                     .any(|start| text.starts_with(start));
-                assert_eq!(claims, voice.silent && known, "{voice:?}, {known}: {text}");
+                assert_eq!(
+                    claims,
+                    voice.is_silent() && known,
+                    "{voice:?}, {known}: {text}"
+                );
+                assert_eq!(text == "Sending", voice.sending && known, "{voice:?}");
             }
         }
+    }
+
+    #[test]
+    fn no_message_promises_what_the_bar_does_not() {
+        let offline = Offline {
+            reason: brmble_client::OfflineReason::ConnectionLost,
+            error: None,
+        };
+        let mut model = Model {
+            stage: Stage::Reconnecting(offline, 4),
+            other_notices: vec![
+                Notice::Tunnel,
+                Notice::Microphone(Trouble::Missing),
+                Notice::SilentMicrophone,
+                Notice::Loudspeaker(Trouble::InUse),
+                Notice::Bluetooth("Headset".into()),
+                Notice::Channel("You may not enter".into()),
+                Notice::Storage("Nothing was saved".into()),
+            ],
+            voice: Some(voice()),
+            ..Model::default()
+        };
+        let kinds = |model: &Model, known| -> Vec<_> {
+            model.notices(known).iter().map(Notice::kind).collect()
+        };
+        assert_eq!(kinds(&model, true).len(), 8);
+        assert_eq!(kinds(&model, false), ["bluetooth", "channel", "storage"]);
+        for notice in model.notices(false) {
+            let text = notice.text();
+            assert!(!text.contains("obody"), "{text}");
+        }
+        model.voice.as_mut().unwrap().sending = true;
+        assert!(!kinds(&model, true).contains(&"microphone"));
+        // Who holds the key of a microphone that is switched off sends silence, and has to know that.
+        assert!(kinds(&model, true).contains(&"silent-microphone"));
     }
 
     #[test]
@@ -394,7 +598,39 @@ mod tests {
         model.voice.as_mut().unwrap().sending = true;
         assert_eq!(model.person(1, true), PersonState::Speaking);
         assert_eq!(model.person(1, false), PersonState::Unknown);
+        // The server heard that we are muted, but the engine still sends.
+        model.users.get_mut(&1).unwrap().self_mute = true;
+        assert_eq!(model.person(1, true), PersonState::Speaking);
+        model.voice.as_mut().unwrap().sending = false;
+        assert_eq!(model.person(1, true), PersonState::Muted);
         assert_eq!(model.person(9, true), PersonState::Unknown);
+
+        let reason = brmble_client::OfflineReason::ConnectionLost;
+        model.stage = Stage::Reconnecting(
+            Offline {
+                reason,
+                error: None,
+            },
+            4,
+        );
+        assert_eq!(model.person(1, true), PersonState::Unknown);
+        assert_eq!(model.person(2, true), PersonState::Unknown);
+        assert_eq!(model.notices(true).len(), 1);
+    }
+
+    #[test]
+    fn a_name_cannot_play_tricks() {
+        let mut model = Model {
+            me: 1,
+            ..Model::default()
+        };
+        model.users.insert(1, user("Ro\nok\u{202e}", 0));
+        model.users.insert(2, user("\u{202e}\t", 0));
+        model.channels.insert(5, channel("a\r\nb", Some(0), 0));
+        assert_eq!(model.user_name(1), "Ro ok (you)");
+        assert_eq!(model.user_name(2), "User 2");
+        assert_eq!(model.channel_name(5), "a  b");
+        assert_eq!(model.channel_name(6), "Channel 6");
     }
 
     #[test]

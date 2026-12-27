@@ -660,6 +660,7 @@ dependencies = [
  "gpui-driver",
  "gpui_platform",
  "serde_json",
+ "unicode-segmentation",
 ]
 
 [[package]]

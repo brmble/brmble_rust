@@ -2,10 +2,15 @@
 
 mod bar;
 mod channels;
+mod field;
 mod frame;
 mod look;
+mod notices;
+mod pages;
 mod part;
 mod people;
+mod scroll;
+mod settings;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -16,14 +21,18 @@ use brmble_client::input::{self, Input};
 use futures::StreamExt as _;
 use futures::channel::mpsc::Receiver;
 use gpui::{
-    App, Bounds, Context, FocusHandle, KeyBinding, Role, ScrollHandle, SharedString, Subscription,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, actions, prelude::*, px, rgb, size,
+    AnyElement, App, Bounds, Context, Entity, FocusHandle, KeyBinding, Role, ScrollHandle,
+    Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, prelude::*,
+    px, rgb, size,
 };
 
 use crate::link::{Front, Intent};
-use crate::model::{Item, Model};
+use crate::model::{Item, Model, Stage, Talk};
+use crate::words;
+use field::Field;
 use look::{BACKGROUND, FONT, INK};
 use part::part;
+use scroll::{PageScroll, Texts};
 
 actions!(brmble, [NextPart, PreviousPart]);
 
@@ -88,6 +97,35 @@ fn prepare(cx: &mut App) {
         KeyBinding::new("tab", NextPart, None),
         KeyBinding::new("shift-tab", PreviousPart, None),
     ]);
+    cx.bind_keys(field::keys());
+}
+
+/// What fills the window. Another page means that the keyboard starts again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Connect,
+    Connecting,
+    Certificate,
+    Main,
+    Ended,
+}
+
+impl From<&Stage> for Page {
+    fn from(stage: &Stage) -> Self {
+        match stage {
+            Stage::Connect | Stage::Failed(_) => Self::Connect,
+            Stage::Connecting(_) => Self::Connecting,
+            Stage::Certificate { .. } => Self::Certificate,
+            Stage::Online | Stage::Reconnecting(..) => Self::Main,
+            Stage::Ended(_) => Self::Ended,
+        }
+    }
+}
+
+/// For changes in a focus event. Those come while GPUI finishes a frame, and it then forgets that
+/// something changed.
+fn draw_again(window: &Window, cx: &mut Context<View>) {
+    cx.defer_in(window, |_, _, cx| cx.notify());
 }
 
 /// What holds the talk button down.
@@ -101,12 +139,6 @@ struct Hold {
     since: Instant,
 }
 
-/// For changes in a focus event. Those come while GPUI finishes a frame, and it then forgets that
-/// something changed.
-fn draw_again(window: &Window, cx: &mut Context<View>) {
-    cx.defer_in(window, |_, _, cx| cx.notify());
-}
-
 struct View {
     front: Front,
     /// The newest model of the worker.
@@ -114,18 +146,39 @@ struct View {
     /// Whether what the model says about our voice still holds.
     known: bool,
     root: FocusHandle,
+    /// The part of a page that gets the keyboard first.
+    first: FocusHandle,
+
+    address: Entity<Field>,
+    name: Entity<Field>,
+    password: Entity<Field>,
+    /// The address that was in its field when somebody typed the password.
+    password_for: String,
+    /// What is wrong with the fields.
+    problem: Option<&'static str>,
+
+    page_scroll: PageScroll,
+    texts: Texts,
+    people_scroll: ScrollHandle,
     channels: FocusHandle,
     scroll: ScrollHandle,
     /// Channels that hide their contents.
     folded: BTreeSet<u32>,
     /// The line of the channel list that the arrow keys are on.
     cursor: Item,
+
     talk: FocusHandle,
     /// The talk button is down.
     held: Option<Hold>,
     /// The real state of a key or button. Tests have their own.
     is_down: fn(Input) -> Option<bool>,
-    _subscriptions: [Subscription; 2],
+
+    open_settings: FocusHandle,
+    settings: bool,
+    key: FocusHandle,
+    /// The next key becomes the talk key.
+    listening: bool,
+    _subscriptions: [Subscription; 6],
 }
 
 impl View {
@@ -135,18 +188,28 @@ impl View {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // Without this, no key works before the first click.
-        let root = cx.focus_handle();
-        window.focus(&root, cx);
-
         // GPUI ignores the tab index of a part that gets its handle from outside.
         let stop = |cx: &mut Context<Self>| cx.focus_handle().tab_index(0).tab_stop(true);
-        let talk = stop(cx);
+        let (talk, key) = (stop(cx), stop(cx));
+        let field = |id, name, secret, cx: &mut Context<Self>| {
+            cx.new(|cx| Field::new(id, name, secret, cx))
+        };
+        let address = field("connect-address", "Address of the server", false, cx);
+        let password = field("connect-password", "Password of the server", true, cx);
         let subscriptions = [
+            cx.observe(&address, |this, _, cx| this.address_changed(cx)),
+            cx.observe(&password, |this, _, cx| this.password_changed(cx)),
             cx.on_blur(&talk, window, |this, window, cx| {
                 this.release(cx);
                 draw_again(window, cx);
             }),
+            cx.on_blur(&key, window, |this, window, cx| {
+                this.listening = false;
+                draw_again(window, cx);
+            }),
+            // The part with the keyboard is gone, for example the button of a message. Without this
+            // Tab would do nothing until somebody clicks.
+            cx.on_focus_lost(window, |this, window, cx| window.focus(&this.root, cx)),
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.release(cx);
@@ -154,20 +217,21 @@ impl View {
             }),
         ];
 
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             while changes.next().await.is_some() {
-                if this.update(cx, |this, cx| this.look(cx)).is_err() {
+                let looked = this.update_in(cx, |this, window, cx| this.look(window, cx));
+                if looked.is_err() {
                     return;
                 }
             }
         })
         .detach();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(LOOK).await;
-                let looked = this.update(cx, |this, cx| {
-                    if this.model.voice.is_some() || this.front.is_behind() {
-                        this.look(cx);
+                let looked = this.update_in(cx, |this, window, cx| {
+                    if this.shows_now() || this.front.is_behind() {
+                        this.look(window, cx);
                     }
                     this.check_hold(cx);
                 });
@@ -180,25 +244,54 @@ impl View {
 
         let known = front.is_known(cx.background_executor().now());
         let model = front.model();
-        let cursor = Item::Channel(model.own_channel().unwrap_or(ROOT_CHANNEL));
-        Self {
+        let view = Self {
             front,
-            model,
             known,
-            root,
+            root: cx.focus_handle(),
+            first: stop(cx),
+            address,
+            name: field("connect-name", "Your name", false, cx),
+            password,
+            password_for: String::new(),
+            problem: None,
+            page_scroll: PageScroll::default(),
+            texts: Texts::default(),
+            people_scroll: ScrollHandle::new(),
             channels: stop(cx),
             scroll: ScrollHandle::new(),
             folded: BTreeSet::new(),
-            cursor,
+            cursor: Item::Channel(model.own_channel().unwrap_or(ROOT_CHANNEL)),
             talk,
             held: None,
             is_down: input::is_down,
+            open_settings: stop(cx),
+            settings: false,
+            key,
+            listening: false,
+            model,
             _subscriptions: subscriptions,
+        };
+        if let Some(login) = view.model.recent.first() {
+            let address = words::shown(&login.server);
+            view.address.update(cx, |field, cx| field.set(&address, cx));
+            view.name.update(cx, |field, cx| field.set(&login.name, cx));
         }
+        view.start(window, cx);
+        view
+    }
+
+    /// Gives the keyboard to the page. Without this, no key works before the first click.
+    fn start(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let first = match Page::from(&self.model.stage) {
+            Page::Connect => self.address.read(cx).focus_handle().clone(),
+            Page::Connecting | Page::Certificate | Page::Ended => self.first.clone(),
+            Page::Main => self.root.clone(),
+        };
+        window.focus(&first, cx);
     }
 
     /// Takes the newest model, and draws only if something changed.
-    fn look(&mut self, cx: &mut Context<Self>) {
+    fn look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let asked = (self.front.asked_to_mute(), self.front.asked_to_deafen());
         let known = self.front.is_known(cx.background_executor().now());
         let model = self.front.model();
@@ -209,17 +302,33 @@ impl View {
             return;
         }
         self.known = known;
-        self.model = model;
-        if self
-            .model
-            .voice
-            .as_ref()
-            .is_none_or(|voice| voice.key.is_none())
-        {
-            // The button is gone, so nobody would hear that it goes up.
+        let before = std::mem::replace(&mut self.model, model);
+        if !self.has_talk_button() {
+            // Nobody would hear that it goes up.
             self.release(cx);
         }
+        if Page::from(&self.model.stage) != Page::from(&before.stage) {
+            self.show_settings(false, window, cx);
+            self.forget_password(cx);
+            self.page_scroll.reset();
+            self.start(window, cx);
+            if let Some(channel) = self.model.own_channel() {
+                self.cursor = Item::Channel(channel);
+            }
+        }
         cx.notify();
+    }
+
+    /// Something on the screen is about this very moment, so it has to go when it gets too old.
+    fn shows_now(&self) -> bool {
+        let online = Page::from(&self.model.stage) == Page::Main;
+        online || self.settings || self.model.voice.is_some()
+    }
+
+    fn has_talk_button(&self) -> bool {
+        self.model.voice.is_some()
+            && matches!(self.model.settings.talk, Talk::Key(_))
+            && Page::from(&self.model.stage) == Page::Main
     }
 
     fn send(&mut self, intent: Intent, cx: &mut Context<Self>) {
@@ -271,14 +380,19 @@ impl View {
         }
     }
 
-    /// The name of somebody, for people.
-    fn name(&self, session: u32) -> SharedString {
-        let name = self.model.users.get(&session).map_or("", |user| &user.name);
-        if session == self.model.me {
-            format!("{name} (you)").into()
-        } else {
-            name.to_owned().into()
-        }
+    fn page(&self, low: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let page = match &self.model.stage {
+            _ if self.settings => self.settings_page(low, cx),
+            Stage::Connect => self.connect_page(None, low, cx),
+            Stage::Failed(offline) => self.connect_page(Some(offline), low, cx),
+            Stage::Connecting(server) => self.connecting_page(server, low, cx),
+            Stage::Certificate { server, old, new } => {
+                self.certificate_page(server, old, new, low, cx)
+            }
+            Stage::Ended(offline) => self.ended_page(offline, low, cx),
+            Stage::Online | Stage::Reconnecting(..) => return None,
+        };
+        Some(self.page_scroll.around(page).into_any_element())
     }
 }
 
@@ -290,10 +404,29 @@ impl Render for View {
         // The two breakpoints of the mockup.
         let narrow = viewport.width <= px(1100.);
         let low = viewport.height <= px(700.);
-        let app = part("app", Role::Main, "Brmble")
+        let main = Page::from(&self.model.stage) == Page::Main;
+        let column = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(self.notices(narrow, cx))
+            .child(match self.page(low, cx) {
+                Some(page) => page,
+                None => self.people(narrow, low).into_any_element(),
+            });
+        let voice = self.model.voice.as_ref().filter(|_| main).cloned();
+        part("app", Role::Main, "Brmble")
             .track_focus(&self.root)
-            .on_action(cx.listener(|_, _: &NextPart, window, cx| window.focus_next(cx)))
-            .on_action(cx.listener(|_, _: &PreviousPart, window, cx| window.focus_prev(cx)))
+            .on_action(cx.listener(|this, _: &NextPart, window, cx| {
+                this.page_scroll.follow();
+                window.focus_next(cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousPart, window, cx| {
+                this.page_scroll.follow();
+                window.focus_prev(cx);
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -302,24 +435,16 @@ impl Render for View {
             .line_height(px(20.))
             .bg(rgb(BACKGROUND))
             .text_color(rgb(INK))
-            .child(frame::frame(low));
-        let Some(voice) = self.model.voice.clone() else {
-            let text = "Not connected";
-            return app.child(
-                part("not-connected", Role::Status, text)
-                    .p(px(32.))
-                    .child(text),
-            );
-        };
-        app.child(
-            gpui::div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .child(self.people(narrow, low))
-                .child(self.side(narrow, window, cx)),
-        )
-        .child(self.bar(&voice, narrow, low, cx))
+            .child(self.frame(low, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(column)
+                    .when(main, |row| row.child(self.side(narrow, window, cx))),
+            )
+            .children(voice.map(|voice| self.bar(&voice, narrow, low, cx)))
     }
 }
 
