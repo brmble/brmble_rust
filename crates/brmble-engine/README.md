@@ -286,6 +286,7 @@ Two scales of time meet in `playout/stream.rs`. The *position* of a sample comes
 - **A longer delay** is followed as soon as nothing came in time for 30 ms. Playback goes back to the late packets, over the concealment that took their place.
 - **A shorter delay** is followed when the old packets leave the window. Up to 15 ms goes by playing 0.4% faster, which also corrects clocks that drift. More than that goes by taking out whole pitch periods, in silence if possible.
 - **A stall** is not followed. Its packets come too late and are dropped, and playback goes on where it would have been.
+- **A hold-up of our own playback** of less than 100 ms leaves nothing out: everybody is heard later by that time, and then the delay goes back. The caller measures the hold-up, because its rounds come later than the sound that it took, and tells it with `Playout::shift_rounds`. The network has no part in that number. So the way back begins at once and not when the old packets leave the window. For the first 300 ms it takes out silence only, and one piece right after the other. After that it takes pitch periods from speech too, with the usual pause of 30 ms between them.
 - **The start of speech** is never cut off, however late it comes.
 - **Numbers from the network** can wrap, repeat, or start again. One that does not fit is ignored until a second one agrees with it. A number that was used before for other contents does not fit either: official Mumble counts from 0 again when its sound input restarts. A copy of a packet always has the same contents.
 - **Silence that took no numbers** is no lateness. Brmble before this one does not count the pauses of voice activation. If speech begins more than 20 ms later than its number says, the numbers start again there. For one case that is not enough, see [below](#known-limit-silence-without-numbers-in-a-hold-up).
@@ -296,6 +297,24 @@ Two scales of time meet in `playout/stream.rs`. The *position* of a sample comes
 | Playing | The packet that is marked as the last, 120 ms without any packet, a jump in the numbers, or `remove` |
 | Fading out, 5 ms | The end of the audio that is ready |
 
+#### After a short hold-up
+
+If the thread that plays is held up for less than 100 ms, no speech is left out, and the delay goes back afterwards. [measured, in the simulation of `brmble-client` with a virtual clock, 2026-12-27] The usual wait of a packet is 11 ms. The table shows the wait after the last hold-up, for each 250 ms, on average over 40 places in a minute of speech: clean sentences (VCTK), and speech with noise (PLC challenge).
+
+| Hold-ups | Before | Clean | Noisy | Out of silence, clean / noisy |
+|---|---|---|---|---|
+| 33 ms | 44, for more than 2 s | 28, 17, 11 | 35, 20, 11 | 68 / 54% |
+| 80 ms | 91, for more than 2 s | 62, 39, 18, 12, 11 | 76, 49, 21, 12, 11 | 65 / 52% |
+| 5 of 40 ms, 100 ms apart | 192, for more than 2 s | 78, 40, 15, 11 | 103, 59, 27, 14, 12, 11 | 72 / 49% |
+| 30, 60, 90, 45 and 75 ms, 100 ms apart | 284, for 1.75 s | 144, 86, 37, 18, 14, 12, 11 | 175, 125, 74, 39, 19, 13, 11 | 73 / 52% |
+| 5 of 60 ms, 20 ms apart | 305, for 1.75 s | 226, 163, 107, 54, 22, 16, 13, 11 | 258, 199, 156, 104, 63, 30, 18, 13 | 75 / 54% |
+| 5 of 90 ms, 100 ms apart | 433, for 1.5 s | 255, 181, 100, 46, 29, 20, 12, 11 | 297, 243, 182, 126, 77, 51, 31, 21 | 75 / 54% |
+
+- **Up to about 200 ms together** the wait is within 3 ms of the usual one in the fourth quarter of a second. 300 ms and more take up to 2 s, and 450 ms in noise a bit longer. To leave out speech would be faster, and worse.
+- **What goes as silence is silence.** The loudest millisecond of all that went was -48.6 dBFS in clean and -49.2 dBFS in noisy speech, in 7,100 cuts of 73 s together. At the same places in the recordings it was -41.5 and -38.8 dBFS above 80 Hz: there the codec had made it softer already.
+- **The rest is pitch periods** out of speech, joined where they look alike.
+- **The queue of the loudspeaker** is not in these numbers. `brmble-device` makes it longer when sound was missing, and shorter again one step a minute.
+
 #### Known limit: silence without numbers in a hold-up
 
 If nobody asked for sound for 100 ms or more, and in that time one piece of speech ended and the next one began, then the start of the next one is lost if its sender takes no numbers for silence. Its numbers say that it was due earlier, so it looks as if it was over.
@@ -303,12 +322,13 @@ If nobody asked for sound for 100 ms or more, and in that time one piece of spee
 | Pause between the two | Lost, at most | Guessed, at most |
 |---|---|---|
 | 30 to 200 ms (`DelayConfig::max`), hold-ups of 100 to 600 ms | 30 ms | 0 |
-| 400 ms, in a hold-up of 600 ms | 438 ms | 340 ms |
+| 400 ms, in a hold-up of 600 ms | 433 ms | 340 ms |
 
 Measured with packets of 10 ms on a steady network. Up to 200 ms the new distance is found from the first packets, in 30 ms. After a longer pause it lies beyond the longest delay, so about the whole pause is lost. `speech_that_begins_while_nobody_asks_goes_on_where_it_is_by_then` holds these numbers.
 
 - **Who:** Brmble before this one with voice activation. It counts what it encodes, and that is nothing in silence (`EncodePipeline.cs:202`, `AudioManager.cs:948-972`). Read in the source.
 - **Who not:** official Mumble 1.5.939 counts each frame before it asks whether there is speech (`AudioInput.cpp:864`), and `capture` counts in the same way. Both start again at 0 after 5 s of silence. Other clients were not looked at.
+- **Also with a copy of a packet:** if an old packet comes a second time just after such a speaker began again, it starts a new numbering. The new packet is taken away, and the old one is played twice. That needs a doubled packet and a client that does not number silence. Read in the source, not measured.
 - **Why it stays:** when packets came does not tell a silence from a network that was late. An attempt to use it moved the numbers of senders that do count, see `nothing_that_comes_while_nobody_asks_moves_the_numbers`.
 
 A talker keeps the place for 60 s of silence. If all places are taken, the one who has been silent longest makes room; if everybody is talking, the new packets are refused and counted.

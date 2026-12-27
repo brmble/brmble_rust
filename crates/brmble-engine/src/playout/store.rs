@@ -31,6 +31,8 @@ pub(super) struct Store {
     lengths: [u16; SLOTS],
     bytes: Box<[[u8; MAX_RECEIVED_BYTES]; SLOTS]>,
     seen: Box<[Seen; MEMORY]>,
+    /// Packets that nobody will hear, since the last [`unplayed`](Self::unplayed).
+    unplayed: u64,
 }
 
 /// What came for a unit of 10 ms.
@@ -73,11 +75,12 @@ impl Store {
             lengths: [0; SLOTS],
             bytes: bytes.try_into().unwrap_or_else(|_| unreachable!()),
             seen: Box::new([UNSEEN; MEMORY]),
+            unplayed: 0,
         }
     }
 
     pub fn clear(&mut self) {
-        self.spans = [FREE; SLOTS];
+        self.drop_before(i64::MAX);
         self.seen.fill(UNSEEN);
     }
 
@@ -114,6 +117,7 @@ impl Store {
                 let (oldest, start) = (0..SLOTS)
                     .map(|slot| (slot, self.spans[slot].start))
                     .fold((0, i64::MAX), |a, b| if b.1 < a.1 { b } else { a });
+                self.unplayed += 1;
                 if span.start <= start {
                     return false;
                 }
@@ -148,16 +152,31 @@ impl Store {
         })
     }
 
-    /// Drops every packet that ends at `position` or before. Returns how many.
-    pub fn drop_before(&mut self, position: i64) -> u64 {
-        let mut dropped = 0;
+    /// Drops every packet that ends at `position` or before.
+    pub fn drop_before(&mut self, position: i64) {
         for span in &mut self.spans {
             if span.length > 0 && span.end() <= position {
                 *span = FREE;
-                dropped += 1;
+                self.unplayed += 1;
             }
         }
-        dropped
+    }
+
+    /// Lets a packet go that was decoded.
+    pub fn remove(&mut self, played: Span) {
+        if let Some(slot) = self.spans.iter().position(|span| *span == played) {
+            self.spans[slot] = FREE;
+        }
+    }
+
+    /// Counts a packet that is too late to keep.
+    pub fn refuse(&mut self) {
+        self.unplayed += 1;
+    }
+
+    /// How many packets were dropped or refused since the last time.
+    pub fn unplayed(&mut self) -> u64 {
+        std::mem::take(&mut self.unplayed)
     }
 
     fn taken(&self) -> impl Iterator<Item = &Span> {
@@ -246,7 +265,8 @@ mod tests {
         assert_eq!(store.next(0), Some(span(3)));
         assert_eq!(store.data(span(9)), [9; 7]);
         assert_eq!(store.data(span(1)), []);
-        assert_eq!(store.drop_before(5 * 480), 2);
+        store.drop_before(5 * 480);
+        assert_eq!(store.unplayed(), 2);
         assert_eq!(store.next(0), Some(span(5)));
     }
 

@@ -8,7 +8,7 @@ use super::delay::Arrivals;
 use super::store::{Ends, Span, Store};
 use super::{Budget, Counters, Event, Playhead, PlayoutConfig, Received, Source, Stop};
 use crate::codec::{Concealment, Decoder, Error, FRAME_SAMPLES, MAX_PACKET_SAMPLES, Packet};
-use crate::dsp::{Fifo, HALF, Kernel, MAX_PERIOD, MIN_PERIOD, rise};
+use crate::dsp::{Cut, Fifo, HALF, Kernel, MAX_PERIOD, MIN_PERIOD, rise};
 use crate::{Time, samples};
 
 const FRAME: i64 = FRAME_SAMPLES as i64;
@@ -36,6 +36,11 @@ const NEAR: i64 = 240;
 /// Time between two of those corrections, and how long to look for a good place.
 const REST: i64 = 1440;
 const PATIENCE: i64 = 4800;
+/// After a hold-up only silence is taken out for this long, and only then also speech: 300 ms. With real speech
+/// 49 to 75% of it came out of silence. After hold-ups of up to 200 ms together the usual delay was back within
+/// a second, after 450 ms in about two (measured, see the README).
+/// A second hold-up before the first is made up for gets no new time: all of it has to go within about a second.
+const SILENCE_FIRST: i64 = 300 * 48;
 /// Packets that came too late in this time ask for a quick correction.
 const RECENT: i64 = SECOND / 2;
 
@@ -118,6 +123,8 @@ pub(super) struct Stream {
     rest: i64,
     wanting: i64,
     cutting: bool,
+    /// Since when it plays later because this side was held up, until that is made up for.
+    behind: Option<i64>,
     late_at: i64,
     /// Recent share of audio that did not arrive.
     loss: f32,
@@ -175,6 +182,7 @@ impl Stream {
             rest: 0,
             wanting: 0,
             cutting: false,
+            behind: None,
             late_at: -RECENT,
             loss: 0.0,
             fec: 0,
@@ -281,6 +289,9 @@ impl Stream {
         }
         // A late packet stays for now: if all are late, playback goes back to them.
         let useful = self.state != State::Idle || span.end() > settled;
+        if !useful {
+            self.store.refuse();
+        }
         if useful && self.store.insert(span, packet.opus) && !late {
             Arrived::Stored
         } else {
@@ -367,7 +378,7 @@ impl Stream {
             // drop what came before.
             let next = self.store.covering(due).or_else(|| self.store.next(due));
             let Some(next) = next else {
-                round.counters.discarded += self.store.drop_before(due);
+                self.store.drop_before(due);
                 return false;
             };
             (next.start.max(due), (next.start - due).max(0))
@@ -390,6 +401,7 @@ impl Stream {
         self.concealed = 0;
         self.deep_running = false;
         self.cutting = false;
+        self.behind = None;
         self.wanting = 0;
         self.state = State::Playing;
         round.counters.spurts += 1;
@@ -452,6 +464,9 @@ impl Stream {
         let mut error = self.needed() - round.clock - target;
         if self.rest <= 0 {
             error += self.stretch(error, round);
+        } else if self.behind.is_some() && error < -NEAR {
+            // Silence needs no pause between two cuts.
+            error += self.cut_silence(error, round);
         }
         let before = self.speed;
         self.speed = if error.abs() < CLOSE {
@@ -468,23 +483,52 @@ impl Stream {
     /// long. Returns by how much that changed the error.
     fn stretch(&mut self, error: i64, round: &mut Round) -> i64 {
         let force = self.wanting > PATIENCE;
+        let since = self.behind.map(|since| round.clock - since);
         let changed = if error > CLOSE && round.clock - self.late_at < RECENT {
             self.prefetch(Fifo::repeat_needs(), round);
             self.fifo.repeat(MAX_PERIOD, force) as i64
-        } else if error < -FAR || (error < -NEAR && (self.cutting || self.fifo.is_quiet())) {
-            let most = (-error) as usize;
+        } else if error < -NEAR && since.is_some_and(|since| since < SILENCE_FIRST) {
+            return self.cut_silence(error, round);
+        } else if error < -FAR || (error < -NEAR && (self.cutting || self.is_quiet(round))) {
             self.cutting = true;
-            self.prefetch(Fifo::cut_needs(most), round);
-            -(self.fifo.cut(most, force) as i64)
+            self.cut(error, if force { Cut::Any } else { Cut::Period }, round)
         } else {
             self.cutting = false;
             self.wanting = 0;
+            self.behind = self.behind.filter(|_| error < -NEAR);
             return 0;
         };
         if changed == 0 {
             self.wanting += FRAME;
             return 0;
         }
+        self.stretched(changed, round)
+    }
+
+    /// Takes out only silence, if that comes next. Returns by how much that changed the error.
+    fn cut_silence(&mut self, error: i64, round: &mut Round) -> i64 {
+        let changed = self.cut(error, Cut::Silence, round);
+        if changed == 0 {
+            return 0;
+        }
+        self.cutting = true;
+        self.stretched(changed, round)
+    }
+
+    /// Takes out what is too much, or a part of it. What may go is decided when enough is decoded to tell.
+    fn cut(&mut self, error: i64, what: Cut, round: &mut Round) -> i64 {
+        let most = (-error) as usize;
+        self.prefetch(Fifo::cut_needs(most), round);
+        -(self.fifo.cut(most, what) as i64)
+    }
+
+    fn is_quiet(&mut self, round: &mut Round) -> bool {
+        self.prefetch(Fifo::quiet_needs(), round);
+        self.fifo.is_quiet()
+    }
+
+    /// Counts and tells what was taken out or repeated. Returns by how much that changed the error.
+    fn stretched(&mut self, changed: i64, round: &mut Round) -> i64 {
         self.wanting = 0;
         self.rest = REST;
         round.counters.stretched += changed.unsigned_abs();
@@ -621,9 +665,8 @@ impl Stream {
             fade_out(self.fifo.tail(FADE.min(count)));
         }
         self.finish_gap(Source::Packet, span, skip, round);
-        // This packet was used; any other that goes now was not.
-        let passed = self.store.drop_before(self.decode_at);
-        round.counters.discarded += passed.saturating_sub(1);
+        self.store.remove(span);
+        self.store.drop_before(self.decode_at);
     }
 
     /// The packet that holds a copy of the audio at `at`, if there is one.
@@ -766,6 +809,11 @@ impl Stream {
         }
     }
 
+    /// Packets that came but will never be played, since the last time.
+    pub fn unplayed(&mut self) -> u64 {
+        self.store.unplayed()
+    }
+
     /// See [`Playout::resume`](super::Playout::resume). It is `clock` now, and what was needed before that is
     /// over, also the start of speech that came in meanwhile.
     pub fn resume(
@@ -800,7 +848,7 @@ impl Stream {
                 self.decode_at = from;
                 from
             };
-            counters.discarded += self.store.drop_before(missed);
+            self.store.drop_before(missed);
         }
         if self.state != State::Idle {
             let samples = std::mem::take(&mut self.taken_back) + self.fifo.ahead();
@@ -820,6 +868,14 @@ impl Stream {
     pub fn new_rounds(&mut self) {
         if self.state == State::Playing {
             self.arrivals.new_rounds();
+        }
+    }
+
+    /// See [`Playout::shift_rounds`](super::Playout::shift_rounds).
+    pub fn shift_rounds(&mut self, count: i64, clock: i64) {
+        self.arrivals.shift(count);
+        if count > 0 && self.state == State::Playing {
+            self.behind.get_or_insert(clock);
         }
     }
 
