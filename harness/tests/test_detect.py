@@ -196,6 +196,19 @@ def test_lost_start_of_speech(clean):
     assert found[0]["ms"] > 30
 
 
+@pytest.mark.parametrize(("left_ms", "lost"), [(8, True), (15, True), (40, False)])
+def test_start_that_is_lost_after_a_scrap_of_output(clean, left_ms, lost):
+    """Less than one packet of output is not yet speech. After 40 ms it is a gap, and no longer the start."""
+    x, y, clips = clean
+    s = clips[1][0] + 0.0065
+    level = db(frame_power(y[int(s * SR) :], 480, 48))
+    k = int(s * SR) + int(np.argmax(level > level.max() - 20)) * 48 + left_ms * 48
+    z = y.copy()
+    z[k : k + 60 * 48] = 0
+    assert bool(events(x, z, "onset_lost")) == lost
+    assert events(x, z, "gap")
+
+
 def test_delay_that_stays_high_and_delay_that_recovers():
     x, clips = recording(clips=2, clip_seconds=9, seed=5)
     y = opus.roundtrip(x)

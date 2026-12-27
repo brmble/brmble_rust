@@ -343,6 +343,10 @@ def clipping(a, min_run=3):
     return out
 
 
+# One packet of default Mumble. Output that is shorter is a scrap, not speech that has begun.
+BEGUN_MS = 20
+
+
 def onsets(a, active_db=25, quiet_ms=150, floor_db=20):
     """For every start of speech: how many ms of it are missing in the output."""
     size = 5 * MS
@@ -357,9 +361,9 @@ def onsets(a, active_db=25, quiet_ms=150, floor_db=20):
             continue
         w = slice(s, s + 200)
         missing = active[w] & (have[w] - want[w] - gain < -floor_db)
-        # Lost from the start: missing speech before the output is first present for 5 ms on end.
+        # Lost from the start: missing speech before the output is first present for a whole packet.
         present = runs(active[w] & ~missing)
-        first = next((p for p, q in present if q - p >= 5), len(missing))
+        first = next((p for p, q in present if q - p >= BEGUN_MS), len(missing))
         out.append({"at_s": float(s / 1000), "lost_ms": int(np.count_nonzero(missing[:first]))})
     return out
 
