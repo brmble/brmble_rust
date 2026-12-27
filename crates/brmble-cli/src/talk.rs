@@ -84,6 +84,10 @@ pub fn talk(options: Options, backend: Arc<dyn Backend>) -> Result<(), Error> {
     config.loudspeaker = choose(config.loudspeaker, loudspeaker);
     config.capture.transmit = options.transmit;
     config.capture.format = options.format;
+    if options.allows_bluetooth() {
+        let headsets = backend.devices(Direction::Capture)?;
+        config.bluetooth = headsets.into_iter().map(|device| device.id).collect();
+    }
     let listening = CallConfig {
         microphone: None,
         volume: if options.audible { 1.0 } else { 0.0 },
@@ -206,6 +210,12 @@ fn without_bluetooth(backend: &dyn Backend, wanted: &Selection) -> Result<Select
     }
 }
 
+fn arrived(arrived: bool) -> Result<(), Error> {
+    arrived
+        .then_some(())
+        .ok_or_else(|| "that did not arrive, try again".into())
+}
+
 /// One user with a call.
 struct Peer {
     name: String,
@@ -223,6 +233,7 @@ struct Peer {
     trusts_anybody: bool,
     /// What we want to send.
     format: Format,
+    allows_bluetooth: bool,
 }
 
 impl Peer {
@@ -273,6 +284,7 @@ impl Peer {
             channel: options.channel.clone(),
             trusts_anybody: options.certificate.is_none(),
             format: options.format,
+            allows_bluetooth: options.allows_bluetooth(),
         })
     }
 
@@ -326,6 +338,12 @@ impl Peer {
                     Device::Slower { stretch } => format!("{stretch} times longer periods"),
                 }
             );
+        }
+        // One that was switched on during the call. The answer was given at the start.
+        if self.allows_bluetooth
+            && let Some(headset) = self.call.bluetooth_question()
+        {
+            self.call.allow_bluetooth(headset.id);
         }
         Ok(())
     }
@@ -667,10 +685,10 @@ fn obey(line: &str, me: &Peer, keys: &mut Keys) -> Result<Then, Error> {
         "mode" => {
             let transmit = parse_mode(rest, keys.check)?;
             keys.transmit = transmit;
-            call.set_transmit(transmit);
+            arrived(call.set_transmit(transmit))?;
         }
         "join" => me.join(rest)?,
-        "volume" => call.set_volume(rest.parse()?),
+        "volume" => arrived(call.set_volume(rest.parse()?))?,
         "level" => {
             let (name, volume) = rest.rsplit_once(' ').ok_or("level NAME N")?;
             let mut users = me.users.iter();

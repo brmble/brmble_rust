@@ -335,6 +335,7 @@ impl State {
                     // For somebody who just left it would wait for the next one with the same id.
                     let here = self.session.users().contains_key(&session);
                     if here && connection == self.connection {
+                        // Without room it is lost, and the caller sees the old level.
                         self.network.incoming.give(Incoming::Level {
                             connection,
                             session,
