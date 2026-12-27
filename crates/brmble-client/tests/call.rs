@@ -175,15 +175,18 @@ fn a_microphone_that_disappears_ends_the_utterance() {
     let unplug = || {
         // A sound card that gets no processor for 60 ms ends the utterance too, and that is right. But
         // then it overslept, and without that nothing may end it before the plug is pulled.
-        let before = broken_off();
+        let begin = broken_off();
         until_both_are_heard(&anna, &ben);
+        let plugged_in = broken_off();
         stage.fake.unplug(&anna.microphone);
         stage.fake.unplug(&ben.speaker);
         // Shown although ben has no loudspeaker any more.
         wait_until("the end", || ben.call.talking().is_empty());
-        match broken_off() - before {
-            1 => Ok(()),
-            count => Err(format!("{count} utterances were broken off")),
+        match (plugged_in - begin, broken_off() - plugged_in) {
+            (0, 1) => Ok(()),
+            (before, after) => Err(format!(
+                "broken off: {before} before the end, {after} at the end"
+            )),
         }
     };
     let plug_in = || {
