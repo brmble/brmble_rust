@@ -72,7 +72,7 @@ jobs:
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\Hostx64\x64\dumpbin.exe' |
             Select-Object -Last 1
-          $files = & $dumpbin /nologo /dependents zip/Brmble.exe | Select-String '^\s+(\S+\.dll)\s*$' |
+          $files = & $dumpbin /nologo /dependents zip/Brmble.exe | Select-String '^\s+(.+\.dll)\s*$' |
             ForEach-Object { $_.Matches[0].Groups[1].Value }
           if (-not $files) { throw 'dumpbin names no file at all' }
           $files
@@ -100,6 +100,8 @@ jobs:
           $said = & "$about/cargo-about.exe" generate --locked --fail -c .github/release/about.toml `
             -m crates/brmble-app/Cargo.toml -o zip/licences/rust-crates.html .github/release/about.hbs 2>&1
           if ($said) { throw "cargo-about: $said" }
+          # The code in C that comes with some crates has more owners than cargo-about finds.
+          python .github/release/c_notices.py zip/licences/c-code.txt
           $sysroot = rustc --print sysroot
           Copy-Item "$sysroot/share/doc/rust/COPYRIGHT-library.html" zip/licences/rust-library.html
           # In the zip, all files that the notices link to are in one folder.
@@ -123,7 +125,8 @@ jobs:
           Set-Content -Path "out/$zip.sha256" -Value "$hash  $zip`n" -NoNewline
           Get-ChildItem -Recurse -File zip, out | Format-Table Length, FullName -AutoSize
 
-      # What a friend does first. Without a server to go to, it talks to nobody.
+      # What a friend does first. After ten seconds this looks once for a TCP connection, and for nothing else on the
+      # network.
       - name: Start it from the zip
         run: |
           $user = "$env:RUNNER_TEMP/user"
@@ -139,7 +142,9 @@ jobs:
           if ($app.MainWindowTitle -ne 'Brmble') { throw "Its window has the title '$($app.MainWindowTitle)'" }
           if (-not $app.Responding) { throw 'Its window does not answer' }
           if (-not (Test-Path "$user/Local/Brmble Voice/lock")) { throw 'It keeps its data somewhere else' }
-          if (Get-NetTCPConnection -OwningProcess $app.Id -ErrorAction SilentlyContinue) { throw 'It called somebody' }
+          if (Get-NetTCPConnection -OwningProcess $app.Id -ErrorAction SilentlyContinue) {
+            throw 'It has a TCP connection after ten seconds'
+          }
           $null = $app.CloseMainWindow()
           if (-not $app.WaitForExit(10000)) { throw 'It goes on without a window' }
           if ($app.ExitCode -ne 0) { throw "It ended with code $($app.ExitCode)" }
@@ -168,10 +173,14 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           sha256sum --check "Brmble-$NAME.zip.sha256"
-          # With a tag that exists already, the release would be of the commit of that tag.
-          if gh api "repos/$GH_REPO/git/ref/tags/$NAME" --silent; then
-            echo "::error::$NAME exists already. Start a new run, and not this one again"
+          # The tag comes first, on the commit that was built. GitHub refuses this if the tag exists already.
+          if ! gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$NAME" -f sha="$GITHUB_SHA" --silent; then
+            echo "::error::No release, see the line above. If the tag $NAME exists: start a new run, and not this one"
             exit 1
           fi
-          gh release create "$NAME" --target "$GITHUB_SHA" --prerelease --title "Brmble $NAME" \
-            --notes-file README.txt "Brmble-$NAME.zip" "Brmble-$NAME.zip.sha256"
+          if ! gh release create "$NAME" --verify-tag --prerelease --title "Brmble $NAME" \
+            --notes-file README.txt "Brmble-$NAME.zip" "Brmble-$NAME.zip.sha256"; then
+            echo "::error::The tag $NAME is there, but its release is not complete. Start a new run, which takes" \
+              "the next number. Then delete this tag, and its release if there is one"
+            exit 1
+          fi

@@ -10,22 +10,25 @@ Start
 1. Unzip everything into a new folder, and start Brmble.exe. There is no installer, and no automatic update.
 2. Windows can say "Windows protected your PC", because the program is not signed. Click "More info", then "Run anyway".
    Do that only if the file comes from https://github.com/brmble/brmble_rust/releases
-   If Windows blocks it and shows no such button, do not switch off your protection. Then this test is not for that PC.
+   If there is no such button, do not switch off your protection. Then this test is not for that PC.
 3. You need a Mumble server. Ask its owner for the address, the port, and the password if there is one.
    Fill in the address, your name and the password. A port other than 64738 goes behind the address:
    voice.example.com:1234
+   Check the address: the first time, Brmble trusts whatever server answers, and sends it the password.
+   If Brmble says later that the server shows another certificate, ask its owner before you accept that.
 
-Your microphone opens when you connect, and others hear you as soon as you speak. "Mute" stops that.
-In the settings you can choose to hold a key instead.
+Others hear you as soon as you are connected and speak. In the settings you can choose to hold a key instead.
+"Mute" stops the sending. The microphone stays in use until you leave, also while you are muted.
 
 If you already use the old Brmble or Mumble on that server
 ----------------------------------------------------------
 
-- Take a new name for this test, and not the account of the old program.
-- Does Brmble ask about your old account? Click "Start as somebody new".
-- The server sees you as somebody new, without the rights of your old account.
+- Take a new name for this test. If Brmble asks about your old account, click "Start as somebody new".
+- Did you take it along before? Then you are still that account, also under a new name. Close Brmble, delete the folder
+  %LocalAppData%\Brmble Voice, start Brmble again, and click "Start as somebody new".
+- As somebody new you do not have the rights of your old account.
 - Your old name can be registered there. The server then refuses it, and Brmble says that the password is wrong.
-- With the same account in both programs, the server throws out the one that was there first.
+- With one account in both programs, the server throws out the one that was there first.
 
 What works
 ----------
@@ -38,8 +41,8 @@ What works
 - Send while you speak, or while you hold a talk key or the button in the window. The settings have that choice.
 - The talk key also works while another program is in front. There is none at first: click "While you hold a key" in the
   settings, then "Choose a key", and press it. The program in front gets that key too, so a letter is also typed there.
-- If you hold the key and say nothing for 30 seconds, Brmble closes the microphone. You hear a short sound, others
-  do not. Let go and press again.
+- If you hold the key and say nothing for 30 seconds, Brmble stops sending. You hear a short sound, others do not.
+  Let go and press again.
 - Connect again by itself after the connection was lost.
 
 What does not work yet
@@ -64,7 +67,7 @@ whether it is your talk key. Other keys are never stored or sent. While you are 
 If you choose no talk key, this does not happen.
 
 To remove Brmble, close it, and delete that folder and the folder with Brmble.exe. The account in it is then gone, and
-servers do not know you any more.
+servers do not know you any more, but what a server keeps about you stays there.
 
 Report a problem
 ----------------
