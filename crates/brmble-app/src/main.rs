@@ -77,10 +77,9 @@ fn run() -> Result<(), String> {
         keyboard.clone().follow_input().map_err(failed)?;
         Some(Arc::new(keyboard) as _)
     };
-    // The real one comes when it has passed the test in section 8.3 of docs/research/05-talk-key.md.
-    // Until then nobody can choose a talk key, and the window does not speak of one.
+    // Nobody listens to it, and no thread for it exists, before the user has chosen a key.
     #[cfg(not(feature = "driver"))]
-    let keyboard = None;
+    let keyboard = brmble_client::talk_key::keyboard();
     let (front, changes, worker) = worker::start(worker::Options {
         place,
         protector: Arc::new(Dpapi),

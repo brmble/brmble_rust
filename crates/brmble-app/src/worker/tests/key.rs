@@ -93,6 +93,53 @@ fn closed(model: &Model) -> Option<Why> {
     model.voice.as_ref().and_then(|voice| voice.closed)
 }
 
+/// Only the program itself asks for the real keyboard, and not if it has the driver. The window test has
+/// the driver (`required-features` in `Cargo.toml`), and all other tests get [`Imagined`] from [`Desk`].
+#[test]
+fn no_test_can_get_the_real_keyboard() {
+    fn sources(folder: &Path, found: &mut Vec<(PathBuf, String)>) {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|kind| kind == "rs") {
+                let text = fs::read_to_string(&path).unwrap();
+                found.push((path, text));
+            }
+        }
+    }
+    let home = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut found = Vec::new();
+    for folder in ["src", "tests"] {
+        sources(&home.join(folder), &mut found);
+    }
+    // In two pieces, or this file has it too.
+    let real = ["talk_key::", "keyboard"].concat();
+    let has_it = |(_, text): &&(PathBuf, String)| text.contains(&real);
+    let users: Vec<_> = found.iter().filter(has_it).collect();
+    let [(path, text)] = users[..] else {
+        panic!(
+            "only the program itself: {:?}",
+            users.iter().map(|user| &user.0)
+        );
+    };
+    assert_eq!(path, &home.join("src").join("main.rs"));
+    let lines: Vec<_> = text.lines().map(str::trim).collect();
+    let at: Vec<_> = (0..lines.len())
+        .filter(|line| lines[*line].contains(&real))
+        .collect();
+    assert_eq!(at.len(), 1, "{at:?}");
+    assert_eq!(lines[at[0] - 1], r#"#[cfg(not(feature = "driver"))]"#);
+
+    let manifest = fs::read_to_string(home.join("Cargo.toml")).unwrap();
+    let manifest: String = manifest
+        .lines()
+        .map(|line| line.trim().to_owned() + "\n")
+        .collect();
+    let window = "[[test]]\nname = \"window\"\nrequired-features = [\"driver\"]\n";
+    assert!(manifest.contains(window), "the window test has the driver");
+}
+
 /// Not even a thread for it exists.
 #[test]
 fn nobody_listens_before_the_user_has_chosen_a_key() {
@@ -547,7 +594,7 @@ fn a_choice_that_broke_down_has_an_end() {
     state.files.finish();
 }
 
-/// The program that people get now has no keyboard. Then a key is nothing to speak of.
+/// Such as on a system without a way to hear a key in another program. Then a key is nothing to speak of.
 #[test]
 fn without_a_keyboard_there_is_no_talk_key() {
     for old in ["Mouse 4", "key:0042"] {
