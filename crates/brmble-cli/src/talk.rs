@@ -7,16 +7,19 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use brmble_client::call::{Call, CallConfig, Level, Microphone, StartedCall, Transmit};
+use brmble_client::call::{Call, CallConfig, Level, StartedCall, Transmit};
 use brmble_client::{
     ClientConfig, Credentials, Event, Events, Fingerprint, Identity, OfflineReason, TransmitMode,
     VoiceSettings,
 };
-use brmble_device::{Backend, Connection, DeviceId, Direction, Selection, Stats, StreamConfig};
+use brmble_device::{
+    Backend, Connection, DeviceId, Direction, Selection, Stats, Status, StreamConfig,
+};
 
 use crate::files::Files;
 use crate::options::{Error, Options, Sound, parse_mode};
 use crate::show::{self, clean, report};
+use crate::watch::Watch;
 
 /// Time between two looks at everything.
 const LOOK: Duration = Duration::from_millis(20);
@@ -371,6 +374,8 @@ struct Keys {
     transmit: Transmit,
     down: bool,
     muted: bool,
+    /// See [`Options::check`].
+    check: bool,
 }
 
 /// Runs until the user quits, the time is over, or the file is.
@@ -389,6 +394,7 @@ fn converse(
         transmit: options.transmit,
         down: false,
         muted: options.mute,
+        check: options.check,
     };
     if let Some(time) = options.time {
         println!("this ends by itself after {} s", time.as_secs_f64());
@@ -401,6 +407,10 @@ fn converse(
     };
     let mut heard_by_listener = false;
     let mut dropouts = [0, 0];
+    let mut watch = Watch::default();
+    // The only thing that a check tells about the sound in the room, and only at the end. When there
+    // was sound is nobody's business.
+    let mut sound = Sounded(options.check.then_some(false));
     let mut spoken = false;
     for round in 0u64.. {
         me.look(true)?;
@@ -422,6 +432,9 @@ fn converse(
             tell(me, &shown, &now);
             shown = now;
         }
+        if let Some(sound) = &mut sound.0 {
+            *sound |= meter.peak > 0.0;
+        }
         if options.check && round % 50 == 0 {
             let peers = [("ours", Some(&*me)), ("the other", listener.as_ref())];
             for (whose, peer) in peers {
@@ -435,22 +448,22 @@ fn converse(
                 }
             }
         }
-        // Every second, or every 10 in a long run.
-        let often = options
-            .time
-            .is_some_and(|time| time <= Duration::from_secs(300));
-        if options.check && round % if often { 50 } else { 500 } == 0 {
-            println!(
-                "    {} level {:4.0} dB, noise {:4.0} dB{}",
-                if meter.sending { "SENDING" } else { "silent " },
-                meter.level.max(-99.0),
-                meter.noise.max(-99.0),
-                match meter.microphone {
-                    Microphone::Unknown | Microphone::Good => "",
-                    Microphone::Weak => ", others will hardly hear this",
-                    Microphone::Dead => ", the microphone gives nothing",
-                }
-            );
+        if let Some(listener) = listener
+            && round % 50 == 0
+        {
+            let (from, to) = (me.call.report(), listener.call.report());
+            // Whoever asked for no device gets no sound.
+            let whole = from.microphone.is_some() && to.loudspeaker.is_some();
+            let runs =
+                |device: &Option<(Status, Stats)>| matches!(device, Some((Status::Running(_), _)));
+            let open = keys.transmit == Transmit::Continuous || keys.down;
+            watch.look(
+                start.elapsed(),
+                whole && open && !keys.muted,
+                runs(&from.microphone) && runs(&to.loudspeaker),
+                to.receiving.counters.from_packets,
+                dropouts.iter().sum(),
+            )?;
         }
 
         if let Some(files) = files {
@@ -484,6 +497,19 @@ fn converse(
         thread::sleep(LOOK);
     }
     Ok(())
+}
+
+/// Whether the microphone gave anything but zeros. Tells it at the end, however that comes.
+struct Sounded(Option<bool>);
+
+impl Drop for Sounded {
+    fn drop(&mut self) {
+        match self.0 {
+            Some(true) => println!("\nthe microphone gave sound"),
+            Some(false) => println!("\nthe microphone gave NO sound, only zeros or nothing"),
+            None => {}
+        }
+    }
 }
 
 fn tell(me: &Peer, before: &Shown, now: &Shown) {
@@ -558,7 +584,7 @@ fn obey(line: &str, me: &Peer, keys: &mut Keys) -> Result<Then, Error> {
         "deafen" => call.set_deafened(true),
         "hear" => call.set_deafened(false),
         "mode" => {
-            let transmit = parse_mode(rest)?;
+            let transmit = parse_mode(rest, keys.check)?;
             keys.transmit = transmit;
             call.set_transmit(transmit);
         }

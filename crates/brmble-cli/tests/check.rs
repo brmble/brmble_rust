@@ -1,6 +1,7 @@
 //! The program for the first test with a real microphone and loudspeaker, with imagined ones.
 
 use std::ffi::OsString;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use brmble_device::Direction;
@@ -68,6 +69,20 @@ fn a_check_ends_by_itself_and_closes_the_microphone() {
     assert!(ended);
     let (played, loud) = heard();
     assert!(loud > 24_000, "{loud} of {played}");
+
+    // It goes on as long as all is well, and stops early when nothing arrives any more.
+    let (ended, time) = thread::scope(|scope| {
+        scope.spawn(|| {
+            thread::sleep(Duration::from_secs(12));
+            fake.unplug(&speaker);
+        });
+        run(&format!(
+            "check --server SERVER {devices} --seconds 60 {mode}"
+        ))
+    });
+    let seconds = time.as_secs_f64();
+    assert!(!ended && (20.0..26.0).contains(&seconds), "{seconds}");
+    assert!(!fake.is_open(&microphone));
 
     // Another computer: refused before anything opens. Before that a busy computer can have opened
     // the loudspeaker again, with a longer period.

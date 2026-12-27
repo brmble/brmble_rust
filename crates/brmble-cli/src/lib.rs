@@ -7,6 +7,7 @@ mod files;
 mod options;
 mod show;
 mod talk;
+mod watch;
 
 use std::ffi::OsString;
 use std::process::ExitCode;

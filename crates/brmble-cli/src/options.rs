@@ -23,7 +23,9 @@ brmble check --name NAME DEVICES [OPTIONS]
     The whole way from a real microphone to a real loudspeaker, between two users who are both here.
     It only connects to a server on this computer (--server 127.0.0.1:64738), stops by itself after
     30 seconds (--seconds, at most 3600), starts with the key up, and writes no sound to disk. The
-    loudspeaker plays silence, unless you add --audible.
+    loudspeaker plays silence, unless you add --audible. The output does not tell when there was sound
+    in the room, so --mode voice is not possible. It stops early if nothing arrives for 10 seconds, or
+    after three minutes in a row with dropouts.
 
 DEVICES
   --microphone ID     from `brmble devices`, or `default`, or `none`
@@ -134,7 +136,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, E
             Long("allow-bluetooth") => allow_bluetooth = true,
             Long("from") if !check => from = Some(PathBuf::from(arguments.value()?)),
             Long("to") if !check => to = Some(PathBuf::from(arguments.value()?)),
-            Long("mode") => transmit = Some(parse_mode(&arguments.value()?.string()?)?),
+            Long("mode") => transmit = Some(parse_mode(&arguments.value()?.string()?, check)?),
             Long("mute") => mute = true,
             Long("audible") if check => audible = true,
             Long("seconds") => {
@@ -232,8 +234,11 @@ fn parse_device(text: String) -> Option<Selection> {
     }
 }
 
-pub fn parse_mode(text: &str) -> Result<Transmit, Error> {
+pub fn parse_mode(text: &str, check: bool) -> Result<Transmit, Error> {
     match text {
+        "voice" if check => {
+            Err("`check` would tell when there was sound in the room with `voice`".into())
+        }
         "voice" => Ok(Transmit::VoiceActivation),
         "key" => Ok(Transmit::PushToTalk),
         "continuous" => Ok(Transmit::Continuous),
@@ -317,6 +322,7 @@ mod tests {
             "--server [2001:db8::1]:64738",
             "--seconds 3601",
             "--seconds inf",
+            "--mode voice",
             "--from x.wav",
             "--to x.wav",
         ] {
