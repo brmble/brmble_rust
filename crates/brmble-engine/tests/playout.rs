@@ -1205,7 +1205,8 @@ fn volume_mute_and_deafen() {
     assert_eq!(other, normal);
 }
 
-/// Two people shout, nobody asks for sound for five seconds, and then somebody else speaks alone.
+/// Two people shout, nobody asks for sound for seven seconds, and then others speak: one who needs no limit, and
+/// two who do. After that time the old peaks are below -120 dB, which counts as over.
 #[test]
 fn the_limiter_forgets_loud_talkers_while_nobody_asks() {
     let voice = speech(2.0);
@@ -1218,8 +1219,8 @@ fn the_limiter_forgets_loud_talkers_while_nobody_asks() {
         as_loud_as(0.9, &voice[..48_000]),
         as_loud_as(0.9, &voice[48_000..]),
     ];
-    let quiet = as_loud_as(0.3, &voice[..48_000]);
-    let sound = |muted: bool| {
+    let quiet = [as_loud_as(0.3, &voice[..48_000])];
+    let sound = |muted: bool, after: &[Vec<(u64, Vec<u8>)>]| {
         let mut rig = Rig::small();
         for (talker, packets) in (1..).zip(&loud) {
             let level = Level { volume: 1.0, muted };
@@ -1235,19 +1236,26 @@ fn the_limiter_forgets_loud_talkers_while_nobody_asks() {
         let limited = rig.counters().limited;
         assert_eq!(limited == 0, muted);
         let now = Duration::from_millis(rig.round * 10 + 5);
-        rig.playout.skip(now, 500 * FRAME, &mut |_| ());
-        rig.round += 500;
+        rig.playout.skip(now, 700 * FRAME, &mut |_| ());
+        rig.round += 700;
         let start = rig.sound.len();
-        for (sequence, opus) in &quiet {
-            rig.insert(3, *sequence, false, opus);
+        for n in 0..100 {
+            for (talker, packets) in (3..).zip(after) {
+                rig.insert(talker, packets[n].0, false, &packets[n].1);
+            }
             rig.round();
         }
-        assert_eq!(rig.counters().limited, limited);
-        rig.sound.split_off(start)
+        let limited = rig.counters().limited - limited;
+        (rig.sound.split_off(start), limited)
     };
-    let alone = sound(true);
+    let (alone, limited) = sound(true, &quiet);
     assert!(power(&alone) > 0.0);
-    assert_eq!(sound(false), alone);
+    assert_eq!(limited, 0);
+    assert_eq!(sound(false, &quiet), (alone, 0));
+
+    let (fresh, limited) = sound(true, &loud);
+    assert!(limited > 0);
+    assert_eq!(sound(false, &loud).0, fresh);
 }
 
 /// Ten talkers all lose the same three packets.

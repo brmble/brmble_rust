@@ -24,9 +24,10 @@ const LIKELY: f32 = 4.5;
 const KNEE: f32 = 0.9;
 /// Where the loudest mix that is possible ends. Not at 1, so that rounding never cuts anything off.
 const TOP: f32 = 0.999;
-/// How fast a peak is forgotten: 20 dB per second. So the gain comes back no faster than that, but for the last
-/// 0.009 dB: when the reach gets within full scale, it goes from [`TOP`] to 1 at once. Between two periods of a
-/// low voice the gain rises by 0.25 dB.
+/// How fast a peak is forgotten: 20 dB per second. So at a fixed volume of everything the gain comes back no
+/// faster than that, but for the last 0.009 dB: when the reach gets within full scale, it goes from [`TOP`] to 1
+/// at once. Between two periods of a low voice the gain rises by 0.25 dB. When the volume of everything goes
+/// down, the gain can rise as fast as that falls, and the sound gets no louder by it.
 const FALL: f32 = 0.999_952;
 /// The power is a mean over about 250 ms. It falls by 17 dB per second, not faster than the peaks.
 const POWER_STEP: f32 = 1.0 / 12_000.0;
