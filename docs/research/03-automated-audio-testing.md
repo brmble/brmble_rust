@@ -494,7 +494,7 @@ An "unknown speaker" is one that was left out when the limits were made. For the
 |---|---|
 | 1. The new ranges | One procedure for all limits, no exceptions |
 | 2. The old ranges | Default Mumble very probably fails the proof: the chance to pass is about 0.02 (inferred) |
-| 3. The smallest widening | Finds the most. The chance that default Mumble passes is about 0.1 (inferred) |
+| 3. The smallest widening | Finds the most, except weak treble. The chance that default Mumble passes is about 0.1 (inferred) |
 | **4. The middle way (advice)** | Good recordings do as well as with the new ranges. At 4 dB too quiet it brings back about half (tuned) or a third (default) of what those lose, and it finds weak treble better than the old ranges did. "Too loud" stays as with the new ranges |
 
 #### C. False alarms of `mismatch` that our own chirp causes
