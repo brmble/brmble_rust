@@ -445,8 +445,9 @@ impl Call {
             owed.silence = !give(sending::Order::Silence);
         }
         if let Some(at) = owed.release
-            && give(sending::Order::Release(at))
+            && let Some(up) = number(sending::Order::Release(at))
         {
+            self.talk_key.button_up(up);
             owed.release = None;
         }
         if let Some((transmit, at)) = owed.transmit
@@ -487,7 +488,6 @@ impl Call {
         let (wishes, owed) = &mut *self.wishes();
         owed.release = Some(at);
         self.restrict(wishes, owed);
-        self.talk_key.end_hold();
     }
 
     /// Changes when our voice is sent. Returns whether the thread of the microphone got it; if not, the

@@ -692,6 +692,84 @@ fn a_press_that_does_not_count_is_no_hold() {
     assert_eq!(anna.state(), KeyState::Held);
 }
 
+/// The thread of the microphone only gets to a press that does not count when the user has let go and pressed
+/// again. That is another hold.
+#[test]
+fn a_press_that_does_not_count_leaves_the_next_one_alone() {
+    let mut anna = Anna::online();
+    anna.run(500);
+    anna.sending_hangs = true;
+    let later = anna.fake.now() + ms(20);
+    assert!(anna.call.sending.give(Order::Release(later)).is_some());
+    anna.press();
+    anna.run(5);
+    anna.let_go();
+    anna.run(25);
+    anna.press();
+    anna.run(10);
+    anna.sending_hangs = false;
+    assert!(anna.run(200) > 15);
+    assert_eq!(anna.state(), KeyState::Held);
+    assert_eq!(anna.call.talk_key().ended, 0);
+}
+
+/// The key goes down just after the button went up, and the key thread only hears about the button after
+/// that. The order in which the engine gets them decides.
+#[test]
+fn a_press_from_after_the_button_went_up_counts() {
+    for key_first in [false, true] {
+        let mut anna = Anna::online();
+        anna.run(500);
+        anna.call.press();
+        assert!(anna.run(100) > 5, "{key_first}");
+        if key_first {
+            anna.press();
+            anna.run(10);
+        }
+        let order = Order::Release(anna.fake.now());
+        let number = anna.call.sending.give(order).unwrap();
+        if !key_first {
+            anna.press();
+            anna.run(10);
+        }
+        anna.call.talk_key.button_up(number);
+        anna.run(TAIL + LAST);
+        let state = [KeyState::Held, KeyState::Blocked][usize::from(key_first)];
+        assert_eq!(anna.state(), state, "{key_first}");
+        assert_eq!(anna.run(200) > 15, !key_first, "{key_first}");
+    }
+}
+
+/// The button goes up and down again before the key thread hears about it. The end of its own hold is not the
+/// end of that.
+#[test]
+fn the_end_of_the_hold_does_not_end_the_next_press_of_the_button() {
+    for lets_go in [false, true] {
+        let mut anna = Anna::online();
+        anna.run(500);
+        anna.press();
+        assert!(anna.run(100) > 5, "{lets_go}");
+        anna.key_hangs = true;
+        anna.call.press();
+        anna.run(10);
+        anna.call.release();
+        anna.run(10);
+        anna.call.press();
+        if lets_go {
+            anna.let_go();
+        }
+        anna.run(10);
+        anna.key_hangs = false;
+        anna.run(TAIL + LAST);
+        assert!(anna.run(300) > 25, "{lets_go}");
+        let state = [KeyState::Blocked, KeyState::Up][usize::from(lets_go)];
+        assert_eq!(anna.state(), state, "{lets_go}");
+        anna.call.release();
+        anna.run(TAIL + LAST);
+        assert_eq!(anna.run(300), 0, "{lets_go}");
+    }
+}
+
 /// It cannot say anything any more, so its end does that.
 #[test]
 fn a_panic_of_the_key_thread_closes_the_microphone() {

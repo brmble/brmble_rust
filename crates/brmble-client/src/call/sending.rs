@@ -258,7 +258,7 @@ impl Mouth {
                     // What ended every press until then can be faster too. Without this the key would be
                     // down for nothing, and nobody would know.
                     if !self.capture.is_down() {
-                        board.lease.end();
+                        board.lease.refuse(at);
                     }
                 }
             }
