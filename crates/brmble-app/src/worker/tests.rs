@@ -37,13 +37,20 @@ const PASSWORD: &str = "swordfish";
 struct Folder(PathBuf);
 
 impl Folder {
+    /// A test program that was stopped leaves its folders behind, and the system gives its id to another
+    /// program later. So a name can be taken already.
     fn new() -> Self {
         static COUNT: AtomicU32 = AtomicU32::new(0);
-        let number = COUNT.fetch_add(1, Ordering::Relaxed);
-        let name = format!("brmble-app-test-{}-{number}", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        loop {
+            let number = COUNT.fetch_add(1, Ordering::Relaxed);
+            let name = format!("brmble-app-test-{}-{number}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(problem) if problem.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(problem) => panic!("{}: {problem}", path.display()),
+            }
+        }
     }
 
     /// Every file in it, with what is in there.
