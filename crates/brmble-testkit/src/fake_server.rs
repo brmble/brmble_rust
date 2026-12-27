@@ -325,16 +325,24 @@ impl Drop for FakeServer {
 /// program that holds hundreds of ports of the other kind would block every attempt. Windows itself also
 /// keeps rows of a hundred for only one of the two, and both sides can be in such a row at once.
 pub(crate) async fn bind_both() -> io::Result<(TcpListener, UdpSocket)> {
-    const ANY: (Ipv4Addr, u16) = (Ipv4Addr::LOCALHOST, 0);
+    bind_both_with(TcpListener::bind, UdpSocket::bind).await
+}
+
+/// As [`bind_both`], with these two ways to bind.
+async fn bind_both_with(
+    bind_tcp: impl AsyncFn(SocketAddr) -> io::Result<TcpListener>,
+    bind_udp: impl AsyncFn(SocketAddr) -> io::Result<UdpSocket>,
+) -> io::Result<(TcpListener, UdpSocket)> {
+    let any = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let mut result = Err(io::ErrorKind::AddrInUse.into());
     for attempt in 0..1000 {
         result = if attempt % 2 == 0 {
-            let tcp = TcpListener::bind(ANY).await?;
-            let udp = UdpSocket::bind(tcp.local_addr()?).await;
+            let tcp = bind_tcp(any).await?;
+            let udp = bind_udp(tcp.local_addr()?).await;
             udp.map(|udp| (tcp, udp))
         } else {
-            let udp = UdpSocket::bind(ANY).await?;
-            let tcp = TcpListener::bind(udp.local_addr()?).await;
+            let udp = bind_udp(any).await?;
+            let tcp = bind_tcp(udp.local_addr()?).await;
             tcp.map(|tcp| (tcp, udp))
         };
         if result.is_ok() {
@@ -852,23 +860,35 @@ impl ClientCertVerifier for AnyClient {
 
 #[cfg(test)]
 mod tests {
-    use std::net;
+    use std::cell::Cell;
 
     use super::*;
 
-    /// The next ports that the system gives to one protocol are all taken for the other.
+    /// The system gives out a port for one protocol, and refuses the same one for the other, 150 times.
     #[tokio::test]
     async fn a_row_of_refused_ports_is_not_the_end() {
-        let at = |port| (Ipv4Addr::LOCALHOST, port);
-        let row = |from: net::SocketAddr| (1..=120).filter_map(move |n| from.port().checked_add(n));
-        let tcp = net::TcpListener::bind(at(0)).unwrap();
-        let udp = net::UdpSocket::bind(at(0)).unwrap();
-        let no_udp = row(tcp.local_addr().unwrap()).map(|port| net::UdpSocket::bind(at(port)));
-        let no_udp: Vec<_> = no_udp.collect();
-        let no_tcp = row(udp.local_addr().unwrap()).map(|port| net::TcpListener::bind(at(port)));
-        let no_tcp: Vec<_> = no_tcp.collect();
-        let (tcp, udp) = bind_both().await.unwrap();
+        let attempts = Cell::new(0);
+        let check = |address: SocketAddr| {
+            if address.port() == 0 {
+                return Ok(());
+            }
+            attempts.set(attempts.get() + 1);
+            if attempts.get() > 150 {
+                Ok(())
+            } else {
+                Err(io::Error::from(io::ErrorKind::PermissionDenied))
+            }
+        };
+        let bind_tcp = async |address| {
+            check(address)?;
+            TcpListener::bind(address).await
+        };
+        let bind_udp = async |address| {
+            check(address)?;
+            UdpSocket::bind(address).await
+        };
+        let (tcp, udp) = bind_both_with(bind_tcp, bind_udp).await.unwrap();
         assert_eq!(tcp.local_addr().unwrap(), udp.local_addr().unwrap());
-        drop((no_udp, no_tcp));
+        assert!(attempts.get() > 150);
     }
 }
