@@ -178,6 +178,22 @@ impl Line {
         }
     }
 
+    /// What the engine has to be asked for now. `has` tells what it uses. An order can get lost, so
+    /// this goes on until it is the same.
+    fn due(&mut self, now: Instant, has: impl Fn(u32) -> Level) -> Vec<(u32, Level)> {
+        let levels = &self.levels;
+        let wanted = |session: u32| levels.get(&session).copied().unwrap_or_default();
+        self.untold
+            .retain(|session| has(*session) != wanted(*session));
+        let old = |since: Instant| now.saturating_duration_since(since) >= AGAIN;
+        if self.untold.is_empty() || !self.told.is_none_or(old) {
+            return vec![];
+        }
+        self.told = Some(now);
+        let untold = self.untold.iter();
+        untold.map(|session| (*session, wanted(*session))).collect()
+    }
+
     /// The server may give the sessions to others now.
     fn forget_levels(&mut self) {
         self.levels.clear();
@@ -246,10 +262,7 @@ impl State {
                 Err(Closed) => break,
             }
         }
-        // Nobody can mute any more, so this goes before everything else.
-        if let Some(call) = &self.call {
-            call.voice.set_muted(true);
-        }
+        // Nobody can mute any more, so this goes before everything else. It ends our voice first.
         self.hang_up();
         self.files.finish();
         for thread in self.leaving {
@@ -302,24 +315,16 @@ impl State {
         }
     }
 
-    /// Tells the engine how loud people have to be, until it says the same. An order can get lost.
+    /// Tells the engine how loud people have to be.
     fn tell_levels(&mut self, now: Instant) {
         let online = self.model.stage == Stage::Online;
         let Some(call) = self.call.as_mut().filter(|_| online) else {
             return;
         };
-        let line = &mut call.line;
-        let wanted = |session: &u32| line.levels.get(session).copied().unwrap_or_default();
-        line.untold
-            .retain(|session| call.voice.level(*session) != wanted(session));
-        let old = |since: Instant| now.saturating_duration_since(since) >= AGAIN;
-        if line.untold.is_empty() || !line.told.is_none_or(old) {
-            return;
+        let voice = &call.voice;
+        for (session, level) in call.line.due(now, |session| voice.level(session)) {
+            voice.set_level(session, level);
         }
-        for session in &line.untold {
-            call.voice.set_level(*session, wanted(session));
-        }
-        line.told = Some(now);
     }
 
     fn list_devices(&mut self, now: Instant) {

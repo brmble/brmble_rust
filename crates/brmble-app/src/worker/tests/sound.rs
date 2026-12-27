@@ -185,26 +185,48 @@ fn whoever_speaks_is_shown_and_heard() {
 /// The window is gone, and nobody can mute or let go of a button any more.
 #[test]
 fn nobody_is_heard_after_the_window_is_closed() {
-    let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
-    let _ben = Friend::enter(&server, "Ben", &Identity::create().unwrap());
+    /// A disk that hangs while it saves the password.
+    struct Hangs(Mutex<()>);
+    impl Protector for Hangs {
+        fn protect(&self, plain: &[u8], purpose: &[u8]) -> Result<Vec<u8>, String> {
+            let is_password = plain.ends_with(PASSWORD.as_bytes());
+            let _turn = is_password.then(|| self.0.lock().unwrap());
+            Hidden.protect(plain, purpose)
+        }
+
+        fn unprotect(&self, hidden: &[u8], purpose: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
+            Hidden.unprotect(hidden, purpose)
+        }
+    }
+
+    let (data, server) = (Folder::new(), FakeServer::start(PASSWORD).unwrap());
     let desk = Desk::new();
-    let mut program = Program::on(&desk, &data);
-    let me = program.enter(&server).me;
+    let disk = Arc::new(Hangs(Mutex::new(())));
+    let hanging = disk.0.lock().unwrap();
+    let mut program = Program::at(&desk, &data, None, false, disk.clone());
+    program.connect(&place(server.address()), PASSWORD);
+    let me = program.wait_for(Stage::Online).me;
     program.send(Intent::PushToTalk(true));
     program.wait_for_voice(VoiceState::HoldKey(None));
     desk.say(speech());
     program.send(Intent::Press);
     program.wait_for_voice(VoiceState::Sending);
     let before = voice(&server, me).len();
-    program.close();
-    assert!(!desk.fake.is_open(&desk.microphone));
-    assert!(!desk.fake.is_open(&desk.loudspeaker));
+    let Program { front, worker, .. } = program;
+    drop(front);
     wait_until("the end", || {
         server.count(|seen| *seen == Seen::Left(me)) == 1
     });
     let voice = voice(&server, me);
     assert!(voice.len() >= before);
     assert_eq!(voice.last(), Some(&true), "the others hear an end");
+
+    // All of that did not wait for the disk.
+    assert!(!worker.0.is_finished());
+    drop(hanging);
+    worker.finish();
+    assert!(!desk.fake.is_open(&desk.microphone));
+    assert!(!desk.fake.is_open(&desk.loudspeaker));
 }
 
 #[test]
@@ -445,15 +467,16 @@ fn a_volume_belongs_to_the_certificate_and_not_to_the_name() {
     let desk = Desk::new();
     let mut program = Program::on(&desk, &data);
     let me = program.enter(&server).me;
-    let set = |program: &mut Program, session, identity: &Identity| {
+    let set = |program: &mut Program, session, hash: Option<UserHash>| {
         program.send(Intent::Level {
             session,
-            hash: Some(UserHash(identity.hash())),
+            hash,
             level: quiet,
         });
         program.send(Intent::Mute(false));
         program.settle();
     };
+    let hash_of = |identity: &Identity| Some(UserHash(identity.hash()));
     let come = |program: &mut Program, name: &str, identity: &Identity| {
         let friend = Friend::enter(&server, name, identity);
         let known = |user: &User| user.name == name;
@@ -465,11 +488,14 @@ fn a_volume_belongs_to_the_certificate_and_not_to_the_name() {
     };
 
     let (friend, id) = come(&mut program, "Ben", &ben);
-    // The user looked at somebody else, or at the own name.
-    set(&mut program, id, &carl);
-    set(&mut program, me, &ben);
+    // The user looked at somebody else, or it is about the user.
+    set(&mut program, id, hash_of(&carl));
+    let own = program.model().users[&me].hash;
+    assert!(own.is_some());
+    set(&mut program, me, own);
+    thread::sleep(Duration::from_millis(300));
     assert_eq!(program.model().levels.len(), 0);
-    set(&mut program, id, &ben);
+    set(&mut program, id, hash_of(&ben));
     let model = program.wait("the level", |model| model.level(id) == quiet);
     assert_eq!(model.person(id, true).text(), "Muted by you");
     friend.person.say(speech(), true);
@@ -477,6 +503,14 @@ fn a_volume_belongs_to_the_certificate_and_not_to_the_name() {
     desk.hears();
     thread::sleep(Duration::from_millis(500));
     assert!(!desk.hears());
+    drop(friend);
+    gone(&mut program, id);
+
+    // The same one, and the server gives the same session again.
+    server.give_next(id);
+    let (friend, again) = come(&mut program, "Ben", &ben);
+    assert_eq!(again, id);
+    program.wait("the level", |model| model.level(id) == quiet);
     drop(friend);
     gone(&mut program, id);
 
@@ -510,6 +544,26 @@ fn a_volume_belongs_to_the_certificate_and_not_to_the_name() {
     drop(friend);
     let settings = fs::read_to_string(data.0.join("settings.json")).unwrap();
     assert!(!settings.contains(&UserHash(ben.hash()).to_string()));
+}
+
+#[test]
+fn a_volume_that_got_lost_is_asked_again() {
+    let mut line = Line::new();
+    let start = Instant::now();
+    let quiet = Level {
+        volume: 0.5,
+        muted: false,
+    };
+    let deaf = |_| Level::default();
+    line.want(1, quiet);
+    assert_eq!(line.due(start, deaf), [(1, quiet)]);
+    assert_eq!(line.due(start + AGAIN / 2, deaf), [], "it gets a moment");
+    assert_eq!(line.due(start + AGAIN, deaf), [(1, quiet)]);
+    // A new wish does not wait for that.
+    line.want(2, quiet);
+    assert_eq!(line.due(start + AGAIN, deaf), [(1, quiet), (2, quiet)]);
+    assert_eq!(line.due(start + 3 * AGAIN, |_| quiet), [], "it has them");
+    assert_eq!(line.due(start + 5 * AGAIN, deaf), []);
 }
 
 #[test]
