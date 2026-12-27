@@ -212,6 +212,10 @@ uv run harness compare --recordings out/compare-40k
 - **Which Brmble** follows from the commit, never from the files in the working folder. `brmble.Dockerfile` builds it once, and every recording keeps the commit and the hash of the program. One report is about one build. The program is not in the rig image, so a new Brmble does not change the rig.
 - **The settings follow from the name.** `brmble-40k-10ms` sends continuously at 40 kb/s in packets of 10 ms, like `tuned`. For 72 kb/s, use `--mumble tuned-72k --brmble brmble-72k-10ms`. There are no limits for that, so it is only reported. What Brmble says it sent is compared with its name.
 - **Brmble plays and records through PulseAudio** with 10 ms at a time, as Mumble does, with the backend of `brmble-device` that exists only for this.
+- **A client that fails is a result.** Its recording keeps its scores and events, and the report names it per combination and is no `pass`. Only trouble of the rig or the machine makes a recording invalid.
+- **All numbers of a table come from the same texts.** A text that misses one of the combinations is named and left out. The delay of recordings that were made alone has its own table.
+- **Only the calibration speakers.** The others stay unused until the owner decides about the rehearsal.
+- **`out/brmble/<commit>/build.json`** says which program that folder has. If the program or the commit is another one, nothing is recorded.
 - **The level is reported as it is.** Until milestone 6 Brmble leaves it alone, while Mumble always makes speech louder. So the level alarm is expected for a Brmble that talks, and the report says so. No limit was changed for it. The scores do not depend on it: every clip is brought to one level first.
 - **Next to the quality stands the delay**, because a longer buffer buys quality in a bad network.
 - **`Devices of Brmble that reported a dropout`** counts what Brmble itself noticed at PulseAudio. Mumble has no such count.

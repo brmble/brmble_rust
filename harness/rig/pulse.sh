@@ -45,7 +45,11 @@ play_and_record() {
   local stall=$!
   sleep 1
   # Hook: tells a proxy that the audio starts now, so its trace runs on audio time.
-  if [ -n "$AUDIO_START_CMD" ]; then bash -c "$AUDIO_START_CMD" >> /work/proxy.log 2>&1; fi
+  # Without its trace a bad network looks like a good one, so then there is no recording at all.
+  if [ -n "$AUDIO_START_CMD" ] && ! bash -c "$AUDIO_START_CMD" >> /work/proxy.log 2>&1; then
+    echo "rig: AUDIO_START_CMD failed, see proxy.log" >> /work/rig-error.txt
+    exit 3
+  fi
   paplay --device=playA --latency-msec=50 "$1" || echo "rig: playback failed" >> /work/rig-error.txt
   sleep 1.2
   kill -INT "$stall"

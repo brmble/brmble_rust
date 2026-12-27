@@ -278,7 +278,8 @@ def parser():
     s.add_argument("--commit", help="of Brmble. It is built once")
     s.add_argument("--mumble", default="tuned", help="settings of official Mumble, from rig/settings")
     s.add_argument("--brmble", default="brmble-40k-10ms", help="bit rate and packet length of Brmble")
-    s.add_argument("--split", choices=("calibration", "evaluation"), default="calibration")
+    # The evaluation speakers stay unused until the owner decides about the rehearsal (document 03, section 8.4).
+    s.add_argument("--split", choices=("calibration",), default="calibration")
     s.add_argument("--texts", type=int, default=1, help="recordings of every speaker, each in all combinations")
     s.add_argument("--parallel", type=int, default=1, help="recordings at the same time. Not for comparing delay")
     s.add_argument("--order", type=int, default=1, help="another number gives another random order")

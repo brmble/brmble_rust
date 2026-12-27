@@ -59,12 +59,21 @@ def analyse_run(folder, run, kind):
     row = baseline.analyse_run(folder, run, kind=kind)
     cpu, stall = run["host_cpu"], run["stall"]
     return row | {
+        "session": folder.parents[1].name,
+        "trace": network(run),
+        "client_error": run["client_error"],
         "parallel": run["parallel"],
         "brmble": run["brmble"],
         "own_words": own_words(folder),
         "load": {"cpu": cpu["mean"], "cpu_1s": cpu["max_1s"], "stall_ms": stall["late_ms_max"]},
         "refused": refused(folder),
     }
+
+
+def network(run):
+    """Everything that decides about the network: netem and the proxy. Empty for a good one."""
+    env = [f"{k}={v}" for k, v in sorted(run["env"].items())]
+    return "; ".join(([f"netem {run['netem']}"] if run["netem"] else []) + env)
 
 
 def refused(folder):
@@ -74,6 +83,7 @@ def refused(folder):
 
 def report(found, workers=None):
     variants = _variants([r for _, r in found])
+    _require_one_rig([r for _, r in found])
     kind = range_name(variants)
     rows = run_all(analyse_run, [(f, r, kind) for f, r in found], workers, "recordings")
     return summary(rows, variants, kind)
@@ -92,41 +102,77 @@ def _variants(runs):
     return combinations(mumble[0], own[0])
 
 
-def summary(rows, variants, kind):
-    """`rows` as analyse_run() makes them."""
+def _require_one_rig(runs):
+    for what in ("versions", "image_id"):
+        if len(kinds := {json.dumps(r.get(what), sort_keys=True) for r in runs}) != 1 or kinds == {"null"}:
+            raise rig.RigError(f"these recordings were made with {len(kinds)} different or unknown {what}")
+
+
+def _text(row):
+    """The same speech, over the same network, in the same session. Another session is another moment."""
+    return row["session"], row["seed"], row["repeat"], row["trace"]
+
+
+def complete(rows, variants):
+    """(the rows of every text that has all combinations, what the other texts miss).
+
+    Means and differences are about the same texts, or a combination could look good because its hard texts are
+    not there.
+    """
+    texts = {}
+    for r in rows:
+        texts.setdefault(_text(r), set()).add(r["variant"])
+    missing = {t: [v for v in variants if v not in have] for t, have in sorted(texts.items())}
+    told = [{"text": " ".join(filter(None, map(str, t))), "missing": m} for t, m in missing.items() if m]
+    return [r for r in rows if not missing[_text(r)]], told
+
+
+def summary(every, variants, kind):
+    """`every` row as analyse_run() makes them. Scores, events, level and delay come from the complete texts. What
+    went wrong, and how busy the computer was, comes from all."""
+    rows, missing = complete(every, variants)
+    if not rows:
+        raise rig.RigError("no text was recorded with all four combinations")
     first = variants[0]
     # A series with recordings beside each other says little about delay, and one without them is for that. The
     # series counts and not the moment: the last recording of the first kind has nothing beside it either.
     alone = [r for r in rows if r["parallel"] == 1]
     beside = [r for r in rows if r["parallel"] > 1]
-    whole = baseline.by_variant(rows)
+    judged = beside or alone
+    whole = baseline.by_variant(judged)
     out = {}
     for v in variants:
-        mine = [r for r in rows if r["variant"] == v]
+        mine = [r for r in judged if r["variant"] == v]
+        all_mine = [r for r in every if r["variant"] == v]
         out[v] = {
             **{k: x for k, x in whole[v].items() if k != "against_itself"},
+            "recorded": len(all_mine),
+            "without_output": [r["run"] for r in all_mine if not r["delay_ms"]["speech"]],
+            "client_failed": [{"run": r["run"], "why": r["client_error"]} for r in all_mine if r["client_error"]],
             "alarms": _alarms(mine, v) if kind else None,
-            "difference": _difference(beside or alone, first, v) if v != first else {},
+            "difference": _difference(judged, first, v) if v != first else {},
             "load": {
-                "refused": sum(r["refused"] for r in mine),
-                "cpu": baseline._summary([r["load"]["cpu"] for r in mine]),
-                "cpu_1s": max(r["load"]["cpu_1s"] for r in mine),
-                "stall_ms": baseline._summary([r["load"]["stall_ms"] for r in mine]),
+                "refused": sum(r["refused"] for r in all_mine),
+                "cpu": baseline._summary([r["load"]["cpu"] for r in all_mine]),
+                "cpu_1s": max(r["load"]["cpu_1s"] for r in all_mine),
+                "stall_ms": baseline._summary([r["load"]["stall_ms"] for r in all_mine]),
             },
             "delay_alone": _delay(alone, first, v),
             "delay_beside": _delay(beside, first, v),
             "level_change_db": baseline._summary([x for r in mine if (x := r["level_change_db"]) is not None]),
-            "own_dropouts": sum("DROPOUTS" in x for r in mine for w in r["own_words"].values() for x in w.values()),
+            "own_dropouts": sum("DROPOUTS" in x for r in all_mine for w in r["own_words"].values() for x in w.values()),
         }
-    failed = any(x["without_output"] for x in out.values())
+    failed = any(x["without_output"] or x["client_failed"] for x in out.values())
     return {
         "status": "fail" if failed else "pass",
         "limits": kind,
         "not_final": limits()["not_final"],
         "run_validity": limits()["run_validity"],
         "brmble": next(r["brmble"] for r in rows if r["brmble"]),
+        "networks": sorted({r["trace"] for r in rows}),
+        "incomplete": missing,
         "variants": out,
-        "runs": rows,
+        "runs": every,
     }
 
 
@@ -149,8 +195,10 @@ def _alarms(rows, variant):
 
 
 def _pairs(rows, first, variant):
-    """[(run of this combination, run of the first one)] with the same speech over the same network."""
-    by = {(r["variant"], r["seed"], r["trace"]): r for r in rows}
+    """[(run of this combination, run of the first one)] of every text."""
+    by = {(r["variant"], *_text(r)): r for r in rows}
+    if len(by) != len(rows):
+        raise rig.RigError("two recordings of one text and combination in one session")
     return [(r, by[first, *key]) for (v, *key), r in by.items() if v == variant and (first, *key) in by]
 
 

@@ -184,6 +184,11 @@ def compare_md(r):
             for name, s in r["sessions"].items()
         ),
     ]
+    if any(r["networks"]):
+        parts.append("Networks, together in every number below: " + "; ".join(n or "good" for n in r["networks"]) + ".")
+    if r["incomplete"]:
+        told = "\n".join(f"- {t['text']}: no {', '.join(t['missing'])}" for t in r["incomplete"])
+        parts.append(f"**Left out of all scores and delays, because a combination is missing:**\n\n{told}")
     rows = []
     for v, x in r["variants"].items():
         c, d = x["counts"], x["delay_beside"] or x["delay_alone"]
@@ -191,13 +196,16 @@ def compare_md(r):
             v, x["runs"], f"{x['visqol']['mean']:.2f}", _better(x["difference"].get("visqol")),
             f"{x['plcmos']['mean']:.2f}", _better(x["difference"].get("plcmos")),
             _from_to(d and d["medians"]), c["gap"], c["discontinuity"], c["delay_jump"], c["mismatch"],
-            c["onset_lost"], x["clip_runs"],
+            c["onset_lost"], x["clip_runs"], f"{len(x['client_failed'])} of {x['recorded']}",
         ))  # fmt: skip
-    head = "Combination|Runs|ViSQOL|Difference|PLCMOS|Difference|Delay ms|Gaps|Discont.|Jumps|Mismatch|Onsets|Clipped"
+    head = "Combination|Runs|ViSQOL|Difference|PLCMOS|Difference|Delay ms|Gaps|Discont.|Jumps|Mismatch"
+    head += "|Onsets|Clipped|Client failed"
     parts += ["## Quality, and the delay that it was bought with", _table(head.split("|"), rows)]
     for v, x in r["variants"].items():
         if silent := x["without_output"]:
-            parts.append(f"**{v}: no output at all in {len(silent)} of {x['runs']} runs**: {', '.join(silent)}.")
+            parts.append(f"**{v}: no output at all in {len(silent)} of {x['recorded']} runs**: {', '.join(silent)}.")
+        for f in x["client_failed"]:
+            parts.append(f"**{v}: a client failed** in {f['run']}: {'; '.join(f['why'])}. Its scores count.")
     rows = [
         (v, d["medians"]["n"], _from_to(d["medians"]), f"{d['p95_worst_run']:.1f}", _better(d["difference"], 1),
          ", ".join(f"{m:.1f}" for m in d["each"]))
@@ -223,7 +231,7 @@ def compare_md(r):
         head = ("Combination", "Measure", "Runs", "Limit", "Worst", "Expected")
         parts.append(_table(head, rows) if rows else "Nothing.")
     rows = [
-        (v, x["runs"], m["refused"], _from_to({k: 100 * m["cpu"][k] for k in ("mean", "min", "max")}, 0),
+        (v, x["recorded"], m["refused"], _from_to({k: 100 * m["cpu"][k] for k in ("mean", "min", "max")}, 0),
          f"{100 * m['cpu_1s']:.0f}", _from_to(m["stall_ms"]))
         for v, x in r["variants"].items() if (m := x["load"])
     ]  # fmt: skip

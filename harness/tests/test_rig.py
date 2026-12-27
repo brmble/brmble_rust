@@ -336,6 +336,17 @@ def test_client_that_dies_during_the_call_is_noted(tmp_path):
     assert "client A ended with code 3" in error and "client B" not in error
 
 
+@pytest.mark.parametrize("command, code", [("true", 0), ("exit 5", 3), ("no-such-program", 3), ("", 0)])
+def test_a_trace_that_does_not_start_is_a_failure_of_the_rig(tmp_path, command, code):
+    source = (rig.RIG / "pulse.sh").read_text()
+    body = source[source.index("play_and_record() {") :].replace("/work/", "./").replace("/rig/", "./")
+    stubs = "sleep() { :; }; parecord() { :; }; python3() { :; }; kill() { :; }; paplay() { echo played; }\n"
+    r, _ = shell(tmp_path, f"{stubs}{body}\nAUDIO_START_CMD='{command}'; play_and_record in out; echo recorded")
+    assert (r.returncode, "played" in r.stdout, "recorded" in r.stdout) == (code, not code, not code)
+    error = tmp_path / "rig-error.txt"
+    assert ("AUDIO_START_CMD failed" in error.read_text()) if code else not error.exists()
+
+
 def test_failed_client_on_a_choked_machine_is_not_a_result(tmp_path, monkeypatch, mat):
     """The start is judged on its own: a quiet recording afterwards would hide it in the mean."""
     fake_docker(monkeypatch, output=False)

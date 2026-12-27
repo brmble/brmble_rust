@@ -1,6 +1,7 @@
 """The four combinations of official Mumble and Brmble: what is recorded, what is refused, and what is reported."""
 
 import json
+import subprocess
 from collections import Counter
 
 import pytest
@@ -61,9 +62,9 @@ def test_each_side_gets_its_own_settings(tmp_path, monkeypatch, mat):  # noqa: F
     assert not any("/brmble" in str(a) for c in calls for a in c)
 
 
-def sent(folder, text):
+def sent(folder, text, **kw):
     (folder / "A.log").write_text(text)
-    rig._check_brmble(folder / "A.log", OURS)
+    rig._check_brmble(folder / "A.log", OURS, **kw)
 
 
 def test_brmble_that_sent_something_else_is_refused(tmp_path):
@@ -72,7 +73,44 @@ def test_brmble_that_sent_something_else_is_refused(tmp_path):
     for wrong in (line.format(20, 40), line.format(10, 35), line.format(10, 40.9)):
         with pytest.raises(rig.RigError, match="not as brmble-40k-10ms"):
             sent(tmp_path, wrong)
-    sent(tmp_path, "it crashed")  # that is a result: see client-error.txt
+    sent(tmp_path, "it crashed", failed=True)  # that is a result of the client
+    with pytest.raises(rig.RigError, match="does not say what it sent"):
+        sent(tmp_path, "all went well")
+
+
+def test_only_the_side_that_failed_may_be_silent_about_what_it_sent(tmp_path):
+    (tmp_path / "A.log").write_text("it crashed")
+    (tmp_path / "B.log").write_text("all went well")
+    (tmp_path / "client-error.txt").write_text("client A ended with code 101 during the call\n")
+    with pytest.raises(rig.RigError, match="B.log"):
+        rig._check_settings(tmp_path, FOUR[3])
+    (tmp_path / "rig-error.txt").write_text("rig: netem failed\n")  # invalid anyway
+    rig._check_settings(tmp_path, FOUR[3])
+
+
+# (2)
+def test_a_program_that_is_not_the_noted_one_is_refused(tmp_path, monkeypatch):
+    def git(*args):
+        who = ("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false")
+        r = subprocess.run(["git", "-C", tmp_path, *who, *args], capture_output=True, text=True, check=True)
+        return r.stdout.strip()
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "one")
+    commit = git("rev-parse", "HEAD")
+    monkeypatch.setattr(rig, "ROOT", tmp_path)
+    monkeypatch.setattr(rig, "docker", lambda *a, **k: pytest.fail("nothing may be built here"))
+    folder = tmp_path / "out" / "brmble" / commit[:12]
+    folder.mkdir(parents=True)
+    (folder / "brmble-pulse").write_bytes(b"program")
+    right = {"commit": commit, "sha256": rig._sha256(b"program")}
+    for wrong in (None, {}, right | {"commit": "e" * 40}, right | {"sha256": "e" * 64}):
+        if wrong is not None:
+            (folder / "build.json").write_text(json.dumps(wrong))
+        with pytest.raises(rig.RigError, match="not the program"):
+            rig.build_brmble("HEAD")
+    (folder / "build.json").write_text(json.dumps(right | {"how": "by hand"}))
+    assert rig.build_brmble("HEAD") == (right, folder)
 
 
 def test_a_client_that_takes_commands_is_asked_to_end(tmp_path):
@@ -102,6 +140,7 @@ def row(variant, seed, parallel=6, score=4.0, delay=60.0, gain=4.0, alarms=None)
     return {
         "run": f"{variant}_{seed}", "variant": variant, "seed": seed, "repeat": 1, "trace": "",
         "load": {"cpu": 0.2, "cpu_1s": 0.4, "stall_ms": 3.0}, "refused": 0,
+        "session": f"x{parallel}", "client_error": [],
         "parallel": parallel, "brmble": BUILD if OURS in variant else None, "own_words": {},
         "seconds_judged": 60.0, "buffers": [], "clips": clips, "events": [], "alarms": alarms or {},
         "delay_ms": {"speech": {"median": delay, "p5": delay, "p95": delay + 1, "max": delay}, "chirps": None,
@@ -127,6 +166,10 @@ def test_differences_are_from_mumble_with_the_same_speech():
         assert x["difference"]["visqol"]["n"] == 12 and x["difference"]["visqol"]["levels"]["speaker"] == 6
         assert x["delay_alone"]["difference"]["mean"] == pytest.approx(-7 * k)
         assert x["delay_beside"]["difference"]["mean"] == pytest.approx(-5 * k)
+        # The means are of the same recordings, so they differ by exactly that.
+        first = r["variants"][FOUR[0]]
+        assert x["visqol"]["mean"] - first["visqol"]["mean"] == pytest.approx(x["difference"]["visqol"]["mean"])
+        assert (x["runs"], x["recorded"]) == (6, 12)
     assert r["variants"][FOUR[0]]["difference"] == {}
     assert r["status"] == "pass"
 
@@ -147,6 +190,70 @@ def test_only_a_soft_brmble_is_expected():
     for x in compare.summary(rows, FOUR, "rig-tuned")["variants"].values():
         assert set(x["alarms"]) == {"gain_db high", "delay_ms high"}
         assert not any(a["expected"] for a in x["alarms"].values())
+
+
+# (8)
+def test_a_client_that_crashes_after_some_speech_counts_and_is_shown():
+    rows = [row(v, t) for v in FOUR for t in TEXTS]
+    assert compare.summary(rows, FOUR, "rig-tuned")["status"] == "pass"
+    rows[-1]["client_error"] = ["client B ended with code 101 during the call"]  # and there was output before
+    r = compare.summary(rows, FOUR, "rig-tuned")
+    assert r["status"] == "fail"
+    assert [len(x["client_failed"]) for x in r["variants"].values()] == [0, 0, 0, 1]
+    text = report.compare_md(r | {"sessions": {}})
+    assert "a client failed** in" in text and "ended with code 101" in text and "| 1 of 6 |" in text
+    # Also in a text that is left out of the means.
+    rows = [r for r in rows if (r["variant"], r["seed"]) != (FOUR[0], TEXTS[-1])]
+    assert len(compare.summary(rows, FOUR, None)["variants"][FOUR[3]]["client_failed"]) == 1
+
+
+# (5)
+def test_a_text_without_all_combinations_is_left_out_and_named():
+    rows = [row(v, t, score=1.0 if t == TEXTS[0] else 4.0) for v in FOUR for t in TEXTS]
+    rows = [r for r in rows if (r["variant"], r["seed"]) not in ((FOUR[1], TEXTS[0]), (FOUR[3], TEXTS[0]))]
+    r = compare.summary(rows, FOUR, "rig-tuned")
+    assert [x["visqol"]["mean"] for x in r["variants"].values()] == [4.0] * 4
+    assert [x["runs"] for x in r["variants"].values()] == [5] * 4
+    assert r["incomplete"] == [{"text": f"x6 {TEXTS[0]} 1", "missing": [FOUR[1], FOUR[3]]}]
+    assert f"x6 {TEXTS[0]} 1: no {FOUR[1]}, {FOUR[3]}" in report.compare_md(r | {"sessions": {}})
+    with pytest.raises(rig.RigError, match="all four"):
+        compare.summary([row(v, TEXTS[i]) for i, v in enumerate(FOUR)], FOUR, None)
+
+
+# (4)
+def test_the_same_text_in_two_sessions_is_two_comparisons():
+    rows = []
+    for session, more in (("one", 0.1), ("two", 0.3)):
+        for t in TEXTS:
+            rows += [row(v, t, score=3 + more * k) | {"session": session} for k, v in enumerate(FOUR)]
+    x = compare.summary(rows, FOUR, None)["variants"][FOUR[1]]["difference"]["visqol"]
+    assert x["n"] == 24 and x["mean"] == pytest.approx(0.2)
+    with pytest.raises(rig.RigError, match="two recordings of one text"):
+        compare.summary([*rows, rows[0]], FOUR, None)
+
+
+# (6)
+def test_the_proxy_is_a_part_of_the_network():
+    runs = [{"netem": n, "env": e} for n in (None, "delay 5ms") for e in ({}, {"PROXY_CMD": "N1"}, {"PROXY_CMD": "N2"})]
+    assert len({compare.network(r) for r in runs}) == 6 and compare.network(runs[0]) == ""
+    rows = []
+    for i, r in enumerate(runs[:3]):
+        rows += [row(v, t, score=3 + i * k) | {"trace": compare.network(r)} for k, v in enumerate(FOUR) for t in TEXTS]
+    r = compare.summary(rows, FOUR, None)
+    x = r["variants"][FOUR[1]]["difference"]["visqol"]
+    assert x["n"] == 36 and x["mean"] == pytest.approx(1) and x["levels"]["trace"] == 3
+    assert "good; PROXY_CMD=N1; PROXY_CMD=N2" in report.compare_md(r | {"sessions": {}})
+
+
+# (3)
+@pytest.mark.parametrize("what, other", [("versions", {"client": "2"}), ("image_id", "sha256:two"), ("image_id", None)])
+def test_a_report_is_about_one_rig(what, other):
+    runs = [{"versions": {"client": "1"}, "image_id": "sha256:one"} for _ in range(4)]
+    compare._require_one_rig(runs)
+    with pytest.raises(rig.RigError, match=what):
+        compare._require_one_rig([*runs, runs[0] | {what: other}])
+    with pytest.raises(rig.RigError, match="unknown"):
+        compare._require_one_rig([{"versions": {"client": "1"}}])
 
 
 def test_the_load_is_told_and_every_refused_recording_counts(tmp_path):
@@ -203,9 +310,11 @@ def test_the_whole_command(tmp_path, monkeypatch):
     assert cli.main(["compare", "--recordings", str(out), "--workers", "1"]) == cli.PASS
 
 
-def test_the_speakers_of_the_proof_stay_unused():
+@pytest.mark.parametrize("split", ["proof", "evaluation"])
+def test_other_speakers_than_those_of_the_calibration_stay_unused(split, capsys):
     with pytest.raises(SystemExit):
-        cli.main(["compare", "--split", "proof", "--commit", "a"])
+        cli.main(["compare", "--split", split, "--commit", "a"])
+    assert "invalid choice" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("dropouts", [0, 1])

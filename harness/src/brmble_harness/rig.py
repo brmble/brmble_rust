@@ -1,6 +1,7 @@
 """Run the container rig and keep everything needed to judge whether a recording is usable."""
 
 import ctypes
+import functools
 import hashlib
 import json
 import os
@@ -57,6 +58,13 @@ def docker(*args, **kw):
         )
     except FileNotFoundError as e:
         raise RigError("docker is not installed") from e
+
+
+@functools.cache
+def image_id(name):
+    """Of the image itself. Another one can get the same name, if it is built again."""
+    r = docker("image", "inspect", "--format", "{{.Id}}", name)
+    return r.stdout.strip() if r.returncode == 0 else None
 
 
 def ensure_image():
@@ -180,7 +188,7 @@ def build_brmble(commit):
 
     commit = git("rev-parse", "--verify", f"{commit}^{{commit}}")
     top, folder = git("rev-parse", "--show-toplevel"), ROOT / "out" / "brmble" / commit[:12]
-    program = folder / "brmble-pulse"
+    program, note = folder / "brmble-pulse", folder / "build.json"
     if not program.exists():
         print(f"building Brmble {commit[:12]}, some minutes", file=sys.stderr)
         with tempfile.TemporaryDirectory() as source:
@@ -195,7 +203,12 @@ def build_brmble(commit):
                        "--output", f"type=local,dest={folder}", str(Path(source) / "src"))  # fmt: skip
         if r.returncode or not program.exists():
             raise RigError("Brmble does not build:\n" + r.stderr[-3000:])
-    return {"commit": commit, "sha256": _sha256(program.read_bytes())}, folder
+        note.write_text(json.dumps({"commit": commit, "sha256": _sha256(program.read_bytes())}))
+    build = {"commit": commit, "sha256": _sha256(program.read_bytes())}
+    noted = json.loads(note.read_text()) if note.exists() else {}
+    if {k: noted.get(k) for k in build} != build:
+        raise RigError(f"{program} is not the program that {note} is about. Remove the folder to build it again")
+    return build, folder
 
 
 def client_settings(text, source, sink):
@@ -279,6 +292,7 @@ def record(
         "seed": seed,
         "warm": warm,
         "versions": _read_versions(out),
+        "image_id": image_id(what["image"]),
         "started": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(started)),
         "exit_code": r.returncode,
         "host_cpu": load.summary(),
@@ -303,9 +317,13 @@ def _read_versions(out):
 
 def _check_settings(out, variant):
     """The settings that each client really got must be those of the variant."""
+    if (out / "rig-error.txt").exists():
+        return  # the run is invalid, and maybe no client was even started
+    errors = out / "client-error.txt"
+    failed = errors.read_text() if errors.exists() else ""
     for (side, devices), name in zip(DEVICES.items(), clients(variant), strict=True):
         if is_brmble(name):
-            _check_brmble(out / f"{side}.log", name)
+            _check_brmble(out / f"{side}.log", name, failed=f"client {side} " in failed)
             continue
         used = out / f"settings-{side}.json"
         if used.exists() and json.loads(used.read_text()) != client_settings(settings(name), *devices):
@@ -315,9 +333,12 @@ def _check_settings(out, variant):
 SENT = re.compile(r"^Sending: (\d+) packets of (\d+) ms in \d+ utterances, ([\d.]+) kb/s$", re.M)
 
 
-def _check_brmble(log, name):
-    """What Brmble says at its end that it sent. One that failed before its end is a result of that client."""
+def _check_brmble(log, name, failed=False):
+    """What Brmble says at its end that it sent. One that `failed` before its end is a result of that client, and
+    nobody knows what it sent. Without that, a missing line means that this check does not work."""
     sent = SENT.search(log.read_text(encoding="utf-8", errors="replace")) if log.exists() else None
+    if not sent and not failed:
+        raise RigError(f"{name} ended well and does not say what it sent: see {log}")
     if sent and f"brmble-{sent[3]}k-{sent[2]}ms" != name:
         raise RigError(f"Brmble sent {sent[3]} kb/s in packets of {sent[2]} ms, and not as {name}: see {log}")
 
