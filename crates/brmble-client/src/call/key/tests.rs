@@ -78,8 +78,10 @@ impl Listener for Keyboard {
     fn next(&mut self, wait: Option<Duration>) -> KeyEvent {
         let mut desk = self.0.borrow_mut();
         desk.due = wait.map(|wait| desk.fake.now() + wait);
-        desk.rang.store(false, Ordering::SeqCst);
-        desk.events.pop_front().unwrap_or(KeyEvent::Nothing)
+        let event = desk.events.pop_front();
+        // After an event the thread comes back at once, and only then it says how long it waits.
+        desk.rang.store(event.is_some(), Ordering::SeqCst);
+        event.unwrap_or(KeyEvent::Nothing)
     }
 }
 
@@ -566,7 +568,8 @@ fn an_up_that_comes_a_moment_later_is_an_up() {
 fn nobody_sends_the_sound_that_says_that_it_is_closed() {
     let mut anna = Anna::online();
     anna.press();
-    anna.run(100);
+    // So long that the engine knows the noise of the room, and with that a word.
+    anna.run(500);
     anna.event(KeyEvent::End(Why::Session));
     // The last word leaves first.
     assert!(anna.run(100) > 5);
