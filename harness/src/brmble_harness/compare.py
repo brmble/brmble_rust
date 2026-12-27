@@ -71,7 +71,7 @@ def analyse_run(folder, run, kind):
         "parallel": run["parallel"],
         "brmble": run["brmble"],
         "own_words": own_words(folder),
-        "device_ms": baseline.device_latency(folder),
+        "device_ms": run["block_ms"]["bus"] if run.get("block_ms") else baseline.device_latency(folder),
         "load": {"cpu": cpu["mean"], "cpu_1s": cpu["max_1s"], "stall_ms": stall["late_ms_max"]},
         "refused": refused(folder),
     }

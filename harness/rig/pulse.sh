@@ -23,6 +23,22 @@ wait_for() { # seconds description command...
 
 # norewinds: when a stream has sound again after a silence, PulseAudio puts it in the place of silence that it made
 # already. A real device plays that, but whoever records this one got the silence before, and would miss up to 10 ms.
+# A virtual device makes a block of sound at once, and whoever records it gets that before it sounds. That time is
+# missing from every delay that we measure. The stream that asks for the shortest block decides for everybody: tuned
+# Mumble makes it 0.5 ms, Brmble and default Mumble 10 ms. So a stream that never gets any sound asks for the shortest
+# one there is. Then every client finds the same device, and rig.py refuses a recording with another one.
+keep_blocks_small() {
+  local device
+  for device in bus trash; do
+    sleep infinity | pacat --playback --device="$device" --rate=48000 --channels=1 --format=s16le \
+      --latency=96 --process-time=48 --client-name=small-blocks 2>> /work/pulse.log &
+  done
+  wait_for 10 "small blocks" blocks_are_small
+}
+blocks_are_small() {
+  [ "$(pactl list sinks | grep -c 'configured 500 usec')" = 2 ]
+}
+
 start_pulse() {
   mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
   pulseaudio -n --daemonize=no --exit-idle-time=-1 --log-level=warning --realtime=no \
@@ -34,6 +50,7 @@ start_pulse() {
     -L "module-remap-sink sink_name=spkB master=bus channels=1 channel_map=mono master_channel_map=front-right remix=no" \
     > /work/pulse.log 2>&1 &
   wait_for 10 pulseaudio pactl info
+  keep_blocks_small
 }
 
 # play_and_record INPUT OUTPUT
@@ -50,7 +67,9 @@ play_and_record() {
     echo "rig: AUDIO_START_CMD failed, see proxy.log" >> /work/rig-error.txt
     exit 3
   fi
+  pactl list sinks > /work/sinks-before.txt
   paplay --device=playA --latency-msec=50 "$1" || echo "rig: playback failed" >> /work/rig-error.txt
+  pactl list sinks > /work/sinks-after.txt
   sleep 1.2
   kill -INT "$stall"
   kill "$rec"

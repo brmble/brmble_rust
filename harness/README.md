@@ -281,6 +281,19 @@ What the first series showed:
 
 The step "The mode of Opus" is 0 at 72 kb/s by definition, because both get the same setting. That is no test.
 
+### What is expected of the series with small blocks
+
+Written before it was recorded. Every client now finds virtual devices with blocks of 0.5 ms (see "The rig"), and the same Brmble is recorded again, so that only the rig is another one.
+
+| Measure | Expected if the correction of the delay is right | It is wrong if |
+|---|---|---|
+| Delay in the recordings with Brmble as the listener | About 10 ms more than before: 37 ms from Mumble, and 23 ms from Brmble, which is what Brmble counts itself | It is more than 1 ms away from that |
+| Delay with Mumble as the listener | As before: 67 ms from Mumble, 53 ms from Brmble | It moves by more than 1 ms |
+| Scores | As before, within 0.03 in ViSQOL | They move more: then the blocks did something to the sound |
+| Dropouts that Brmble notices | None, also with four recordings side by side | There are any: then the small blocks are too much for this computer |
+
+**Five texts are enough for the delay, one of each of the first five speakers.** In the first series all ten texts of a combination were within 0.1 ms of each other. The only spread is that a listening Mumble sometimes settles 9.5 ms lower: in 4 of 60 recordings of the quality series. That is a standard deviation of 2.4 ms per recording, so with five texts the 95% interval is at most about 3 ms to each side. The differences are 14 to 44 ms. How often Mumble settles lower follows from the quality series.
+
 ## The rig
 
 One container with the Mumble server, two clients and PulseAudio with virtual devices. The clients are official Mumble, unless `compare` puts Brmble in the place of one or both. It uses no real sound device and has no network, only loopback: a client cannot contact anything outside and can reach no other server than its own. Containers are named `m0rig-*` and remove themselves.

@@ -31,6 +31,13 @@ def mat():
     return material.assemble(material.speaker_piece("calibration", "p240", 0))
 
 
+def sinks(bus, trash):
+    """What `pactl list sinks` says about the two virtual devices, as far as we read it."""
+    one = "Sink #{}\n\tState: RUNNING\n\tName: {}\n\tLatency: 123 usec, configured {} usec\n"
+    more = "Sink #2\n\tState: IDLE\n\tName: playA\n\tLatency: 5 usec, configured 9000 usec\n"
+    return one.format(0, "bus", bus) + one.format(1, "trash", trash) + more
+
+
 def fake_docker(monkeypatch, left=None, output=True, settings=None):
     """Stands in for the container: writes what run.sh would leave behind."""
     calls = []
@@ -52,6 +59,8 @@ def fake_docker(monkeypatch, left=None, output=True, settings=None):
                 (out / f"settings-{side}.json").write_text(json.dumps(rig.client_settings(own, source, sink)))
             (out / "versions.txt").write_text("client_reports=1.5.939\nserver_reports=1.5.939\n")
             (out / "stall.json").write_text('{"late_ms_max": 1.0}')
+            for when in ("before", "after"):
+                (out / f"sinks-{when}.txt").write_text(sinks(500, 500))
         return subprocess.CompletedProcess(args, 0, "", "")
 
     monkeypatch.setattr(rig, "docker", docker)
@@ -362,6 +371,25 @@ def test_load_at_the_start_is_kept_apart():
     load = rig.HostLoad()
     load.samples = [1.0] * rig.START_S + [0.0] * rig.START_S * 3
     assert load.summary() == {"mean": 0.25, "max_1s": 1.0, "start": 1.0}
+
+
+@pytest.mark.parametrize("before, after, told", [
+    ((500, 500), (500, 500), None),
+    ((10000, 500), (500, 500), "device bus made blocks of 10.0 ms"),  # it was longer for a part of the recording
+    ((500, 500), (500, 20000), "device trash made blocks of 20.0 ms"),
+    ((500, 500), None, "not known"),
+])  # fmt: skip
+def test_a_recording_with_another_block_is_invalid_for_every_client(tmp_path, before, after, told):
+    (tmp_path / "sinks-before.txt").write_text(sinks(*before))
+    if after:
+        (tmp_path / "sinks-after.txt").write_text(sinks(*after))
+    sf.write(tmp_path / "rec.wav", np.zeros((SR, 2)), SR)
+    for variant in ("tuned", "brmble-40k-10ms+tuned"):
+        run = {"exit_code": 0, "floor_ms": 9, "variant": variant, "material": {"seconds": 1, "clips": [], "chirps": []},
+               "host_cpu": {"mean": 0.1, "start": 0.1}, "client_error": [], "stall": {"late_ms_max": 1},
+               "block_ms": rig._read_blocks(tmp_path)}  # fmt: skip
+        why = rig.invalid_reasons(run, tmp_path)
+        assert why == [] if told is None else [w for w in why if told in w] == why and why
 
 
 def test_a_failed_client_does_not_make_the_run_invalid(tmp_path, monkeypatch, mat):

@@ -323,6 +323,7 @@ def record(
         "exit_code": r.returncode,
         "host_cpu": load.summary(),
         "stall": json.loads((out / "stall.json").read_text()) if (out / "stall.json").exists() else None,
+        "block_ms": _read_blocks(out),
         "client_error": error.read_text().splitlines() if error.exists() else [],
         "material": mat.meta(),
     }
@@ -334,6 +335,22 @@ def record(
     (out / "run.json").write_text(json.dumps(run, indent=1))
     (out / "in.wav").unlink()  # the left channel of the recording is the reference
     return run
+
+
+BLOCK_MS = 0.5  # the shortest that PulseAudio makes, and the one that pulse.sh keeps for every client
+
+
+def _read_blocks(out):
+    """{virtual device: the longest block that it made around the playback, in ms}."""
+    blocks = {}
+    for f in (out / "sinks-before.txt", out / "sinks-after.txt"):
+        if not f.exists():
+            return {}
+        found = re.findall(r"^\s+Name: (\S+)$.*?configured (\d+) usec", f.read_text(errors="replace"), re.M | re.S)
+        for name in ("bus", "trash"):
+            ms = int(dict(found).get(name, 0)) / 1000
+            blocks[name] = max(ms, blocks.get(name, 0))
+    return blocks
 
 
 def _read_versions(out):
@@ -382,6 +399,11 @@ def invalid_reasons(run, out):
         why.append("recording is shorter than its input")
     else:
         why += input_problems(sf.read(out / "rec.wav", always_2d=True)[0][:, 0], run["material"])
+    # A longer block hides more of the delay. That is the rig, whoever the client is.
+    if not run["block_ms"]:
+        why.append("the blocks of the virtual devices are not known")
+    why += [f"virtual device {name} made blocks of {ms} ms, not {BLOCK_MS}"
+            for name, ms in run["block_ms"].items() if ms != BLOCK_MS]  # fmt: skip
     if run["floor_ms"] is None:
         for side in ("client_reports", "server_reports"):
             if run["versions"].get(side) != VERSION:
