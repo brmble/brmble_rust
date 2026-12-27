@@ -16,7 +16,7 @@ use super::part::{Part, part, ring};
 /// being asked.
 pub const SHORT: usize = 160;
 
-/// The page and the parts of it that Tab reaches.
+/// A page or a list, and the parts of it that Tab reaches.
 #[derive(Default)]
 pub struct PageScroll {
     handle: ScrollHandle,
@@ -30,6 +30,10 @@ impl PageScroll {
     pub fn reset(&self) {
         self.handle.set_offset(point(px(0.), px(0.)));
         self.stops.borrow_mut().clear();
+    }
+
+    pub fn handle(&self) -> &ScrollHandle {
+        &self.handle
     }
 
     pub fn follow(&self) {

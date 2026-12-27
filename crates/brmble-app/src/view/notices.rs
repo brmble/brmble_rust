@@ -60,13 +60,13 @@ impl View {
                     .map(|(act, place)| {
                         let (act, seen) = (*act, notice.clone());
                         other_button(format!("{id}-{place}"), act.text())
-                            .about(&text)
+                            .about(notice.about())
                             .h(px(32.))
                             .on_click(cx.listener(move |this, _, window, cx| match act {
                                 Act::TryNow => this.send(Intent::Retry, cx),
                                 Act::UseHeadset => {
-                                    if let Notice::Bluetooth(name) = &seen {
-                                        this.send(Intent::UseHeadset(name.clone()), cx);
+                                    if let Notice::Bluetooth { id, .. } = &seen {
+                                        this.send(Intent::UseHeadset(id.clone()), cx);
                                     }
                                 }
                                 Act::ChooseDevice => this.show_settings(true, window, cx),

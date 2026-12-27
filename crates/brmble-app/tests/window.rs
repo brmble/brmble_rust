@@ -225,6 +225,12 @@ fn the_window_shows_every_scene() {
         app.wait_for("settings-key", "Key: Mouse 4");
         app.ask(&["wait-idle"]);
         app.picture(&folder.join(format!("settings-{size}.png")));
+        drop(app);
+        let app = App::open("ready", size);
+        app.ask(&["click", "person-3-sound"]);
+        app.wait_for("person-3-volume", "Volume: 50 %");
+        app.ask(&["wait-idle"]);
+        app.picture(&folder.join(format!("volume-{size}.png")));
     }
 }
 
@@ -238,6 +244,11 @@ fn a_click_reaches_the_worker_and_comes_back() {
     app.wait_for("voice-state", "Speak to send");
     app.ask(&["click", "channel-1-fold"]);
     app.wait_for("channel-1-fold", "Unfold Lobby");
+    app.ask(&["click", "person-3-sound"]);
+    app.ask(&["click", "person-3-louder"]);
+    app.wait_for("person-3-volume", "Volume: 60 %");
+    app.ask(&["click", "person-3-mute"]);
+    app.wait_for("person-3", "Tilde, Muted by you, 60 %");
     app.ask(&["click", "voice-leave"]);
     app.wait_for("connect-title", "Connect to a server");
 }
@@ -282,8 +293,21 @@ fn the_real_worker_connects_and_leaves_with_the_window() {
     app.fill("connect-password", "swordfish");
     app.ask(&["click", "connect-go"]);
     app.wait_for("server", &format!("Server {here}"));
-    app.wait_for("voice-state", "Nobody hears you");
-    app.ask(&["click", "notice-no-sound-act"]);
+    app.wait_for("voice-state", "Speak to send");
+    // The devices are imagined. That of the headset asks before it opens.
+    app.ask(&["click", "open-settings"]);
+    let desk = "settings-microphone-fake:Desk microphone";
+    let headset = "settings-microphone-fake:Headset of Rook";
+    app.wait_for(desk, "Desk microphone, in use");
+    app.ask(&["click", headset]);
+    app.wait_for("notice-bluetooth-act", "Use it");
+    app.wait_for(headset, "Headset of Rook");
+    app.wait_for(desk, "Desk microphone, in use");
+    app.wait_for("voice-state", "Speak to send");
+    app.ask(&["click", "notice-bluetooth-act"]);
+    app.wait_for(headset, "Headset of Rook, in use");
+    app.wait_for("voice-state", "Speak to send");
+    app.ask(&["click", "settings-close"]);
     app.ask(&["click", "voice-mute"]);
     app.wait_for("voice-state", "You are muted");
     app.ask(&["click", &format!("channel-{LOBBY}")]);
@@ -452,7 +476,7 @@ fn the_real_server_gets_another_certificate() {
     let first = Container::start();
     let app = App::with_data(&folder, "1280x800");
     app.connect(first.address, "Rook", &first.password);
-    app.wait_for("voice-state", "Nobody hears you");
+    app.wait_for("voice-state", "Speak to send");
     app.ask(&["wait-idle"]);
     app.picture(&pictures.join("real-online.png"));
     app.ask(&["click", "voice-leave"]);
@@ -469,7 +493,7 @@ fn the_real_server_gets_another_certificate() {
     app.connect(second.address, "Rook", &second.password);
     app.wait_for("certificate-title", "This may be another server");
     app.ask(&["click", "certificate-trust"]);
-    app.wait_for("voice-state", "Nobody hears you");
+    app.wait_for("voice-state", "Speak to send");
     assert!(second.log().contains("Rook"), "{}", second.log());
     app.close();
 }

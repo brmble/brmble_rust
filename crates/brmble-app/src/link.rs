@@ -5,12 +5,13 @@
 //! the window looks how old that is: see [`Front::is_known`].
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
-use brmble_client::Fingerprint;
+use brmble_client::call::Level;
+use brmble_client::{Fingerprint, UserHash};
 use futures::channel::mpsc as wake;
 
 use crate::model::{Login, Model};
@@ -18,6 +19,12 @@ use crate::notice::Notice;
 
 /// Without a sign of life for this long, nobody knows what our voice does.
 pub const PATIENCE: Duration = Duration::from_millis(500);
+
+/// The window says ten times a second that the talk button is still down. Without that for this long
+/// nobody holds it: a window that stands still does not hear that it goes up either. It is a bit more
+/// than half a second, because a press on the title bar can hold a window for about that long (from
+/// memory, not measured).
+pub const HOLD: Duration = Duration::from_millis(750);
 
 /// A password on its way to the worker. It does not show up in messages for developers.
 #[derive(Clone, PartialEq, Eq)]
@@ -58,12 +65,19 @@ pub enum Intent {
     /// Device by its id.
     Microphone(String),
     Loudspeaker(String),
-    /// Agrees to the microphone of the Bluetooth headset with this name.
+    /// Agrees to the microphone of the Bluetooth headset with this id.
     UseHeadset(String),
+    /// How loud somebody has to be for us. The server gives a session to somebody else later, so the
+    /// hash says who the user saw.
+    Level {
+        session: u32,
+        hash: Option<UserHash>,
+        level: Level,
+    },
     PushToTalk(bool),
     /// The talk key, by its name.
     Key(String),
-    /// Whether somebody looks at the level of the microphone.
+    /// Whether somebody looks at the level of the microphone and at the devices.
     ShowLevel(bool),
     /// Takes this message away, and not a newer one that the user did not see yet.
     Close(Notice),
@@ -83,7 +97,8 @@ enum Kind {
     Loudspeaker,
     Mode,
     Key,
-    Level,
+    Person(u32),
+    ShowLevel,
     Close(&'static str),
 }
 
@@ -108,7 +123,8 @@ impl Intent {
             Self::Loudspeaker(_) => Kind::Loudspeaker,
             Self::PushToTalk(_) => Kind::Mode,
             Self::Key(_) => Kind::Key,
-            Self::ShowLevel(_) => Kind::Level,
+            Self::Level { session, .. } => Kind::Person(*session),
+            Self::ShowLevel(_) => Kind::ShowLevel,
             Self::Close(notice) => Kind::Close(notice.kind()),
         }
     }
@@ -150,6 +166,9 @@ struct Shared {
     inbox: Mutex<Inbox>,
     /// The window is gone. This needs no lock, so it always gets through.
     closed: AtomicBool,
+    /// Goes up as long as somebody holds the talk button. 0 means that nobody does. It is a number and
+    /// not a time, so that both sides need only their own clock.
+    held: AtomicU64,
 }
 
 /// Does not wait, but gives the other side the time to finish its few instructions. `None` means that
@@ -177,6 +196,7 @@ pub fn link(model: Model, now: Instant) -> (Front, Back, wake::Receiver<()>) {
         round: Mutex::new(round.clone()),
         inbox: Mutex::new(Inbox::new()),
         closed: AtomicBool::new(false),
+        held: AtomicU64::new(0),
     });
     // Room for one in both: whoever is behind needs to wake up once.
     let (bell, rings) = mpsc::sync_channel(1);
@@ -189,6 +209,7 @@ pub fn link(model: Model, now: Instant) -> (Front, Back, wake::Receiver<()>) {
         unsent: Inbox::new(),
         seen: round,
         behind: false,
+        beat: 0,
     };
     let back = Back {
         shared,
@@ -197,6 +218,7 @@ pub fn link(model: Model, now: Instant) -> (Front, Back, wake::Receiver<()>) {
         model,
         handled: 0,
         news: false,
+        beat: (0, now),
     };
     (front, back, changes)
 }
@@ -209,6 +231,8 @@ struct Open {
     kind: Kind,
     /// Of a mute and a deafen.
     wish: Option<bool>,
+    /// Of a person.
+    level: Option<Level>,
     sent: Instant,
     /// The oldest one of this kind that still waits. Somebody who keeps clicking does not start the
     /// time again.
@@ -226,10 +250,20 @@ pub struct Front {
     unsent: Inbox,
     seen: Round,
     behind: bool,
+    /// What it said last in [`Shared::held`].
+    beat: u64,
 }
 
 impl Front {
     pub fn send(&mut self, intent: Intent, now: Instant) {
+        match intent {
+            Intent::Press => {
+                self.beat += 1;
+                self.shared.held.store(self.beat, Ordering::Release);
+            }
+            Intent::Release => self.shared.held.store(0, Ordering::Release),
+            _ => {}
+        }
         self.number += 1;
         let mut first = (self.number, now);
         let kind = intent.kind();
@@ -240,6 +274,10 @@ impl Front {
             number: self.number,
             kind,
             wish: intent.wish(),
+            level: match &intent {
+                Intent::Level { level, .. } => Some(*level),
+                _ => None,
+            },
             sent: now,
             first,
         });
@@ -258,6 +296,21 @@ impl Front {
         }
         // Full means that it will look anyway. Without a worker the intent stays open, and that shows.
         let _ = self.bell.try_send(());
+    }
+
+    /// The talk button is still down. `false` if it is not down for the worker any more, because it did
+    /// not hear this for [`HOLD`]. Then only the next press counts.
+    pub fn still_held(&mut self) -> bool {
+        let (last, next) = (self.beat, self.beat + 1);
+        let held = &self.shared.held;
+        let still = last != 0
+            && held
+                .compare_exchange(last, next, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok();
+        if still {
+            self.beat = next;
+        }
+        still
     }
 
     /// Takes the newest model, if there is one. During a call, `false` means that the model says
@@ -306,9 +359,17 @@ impl Front {
         self.wish(Kind::Deafen)
     }
 
+    /// The level that was asked for this person and not handled yet. The next click goes on from there.
+    pub fn asked_level(&self, session: u32) -> Option<Level> {
+        self.waiting(Kind::Person(session))?.level
+    }
+
     fn wish(&self, kind: Kind) -> Option<bool> {
-        let open = self.open.iter().find(|open| open.kind == kind);
-        open.and_then(|open| open.wish)
+        self.waiting(kind)?.wish
+    }
+
+    fn waiting(&self, kind: Kind) -> Option<&Open> {
+        self.open.iter().find(|open| open.kind == kind)
     }
 }
 
@@ -336,9 +397,31 @@ pub struct Back {
     handled: u64,
     /// The window was not woken for something new yet.
     news: bool,
+    /// What was in [`Shared::held`], and since when.
+    beat: (u64, Instant),
 }
 
 impl Back {
+    /// Whether somebody holds the talk button, as far as the window says. Ask this in every round.
+    pub fn is_held(&mut self, now: Instant) -> bool {
+        let held = &self.shared.held;
+        let beat = held.load(Ordering::Acquire);
+        if beat == 0 {
+            return false;
+        }
+        let (last, since) = self.beat;
+        if beat != last {
+            self.beat = (beat, now);
+            return true;
+        }
+        if now.saturating_duration_since(since) < HOLD {
+            return true;
+        }
+        // From here on the window cannot say it any more. If it said it just now, that was in time.
+        let over = held.compare_exchange(beat, 0, Ordering::AcqRel, Ordering::Acquire);
+        over.is_err_and(|newer| newer != 0)
+    }
+
     /// Waits for an intent, but not longer than `limit`. It comes with its number. Now and then there
     /// is none before that time. [`Closed`] goes before every intent.
     pub fn wait(&self, limit: Duration) -> Result<Option<(u64, Intent)>, Closed> {
@@ -603,6 +686,45 @@ mod tests {
             Intent::Cancel,
         ];
         assert_eq!(found, last);
+    }
+
+    #[test]
+    fn a_hold_needs_a_sign_of_life() {
+        let mut now = Instant::now();
+        let just = Duration::from_millis(1);
+        let (mut front, mut back, _changes) = link(call(), now);
+        assert!(!back.is_held(now));
+        assert!(!front.still_held(), "nobody pressed");
+        assert!(!back.is_held(now));
+
+        front.send(Intent::Press, now);
+        for _ in 0..20 {
+            assert!(back.is_held(now));
+            now += HOLD - just;
+            assert!(back.is_held(now));
+            assert!(front.still_held());
+        }
+        // A worker that stood still itself does not blame the window.
+        now += HOLD * 10;
+        assert!(back.is_held(now));
+        now += HOLD;
+        assert!(!back.is_held(now));
+        // Too late. Only the next press counts.
+        assert!(!front.still_held());
+        assert!(!back.is_held(now));
+        front.send(Intent::Release, now);
+        assert!(!back.is_held(now));
+        front.send(Intent::Press, now);
+        assert!(back.is_held(now));
+
+        // The button goes up. That counts also while the message itself has to wait.
+        let shared = front.shared.clone();
+        let inbox = shared.inbox.lock().unwrap();
+        front.send(Intent::Release, now);
+        assert!(front.is_behind());
+        assert!(!back.is_held(now));
+        assert!(!front.still_held());
+        drop(inbox);
     }
 
     #[test]
