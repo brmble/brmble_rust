@@ -1,0 +1,396 @@
+"""Statistics, frozen files, run validity and exit codes: the rules around the measurements."""
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+from brmble_harness import (
+    baseline,
+    calibrate,
+    cli,
+    corpus,
+    material,
+    metrics,
+    pool,
+    proof,
+    report,
+    rig,
+    selftest,
+    stats,
+    trials,
+)
+from brmble_harness.config import limits
+
+
+def test_allowance_matches_the_example_in_the_specification():
+    """docs/research/03, 7.2: no false alarm in 10 hours gives at most 0.30 per hour and an allowance of 2."""
+    assert stats.rate_upper(0, 10) == pytest.approx(0.30, abs=0.005)
+    assert stats.allowance(0, 10) == 2
+
+
+@pytest.mark.parametrize(("sd", "pairs"), [(0.39, 373), (0.59, 854)])
+def test_sample_size_matches_the_specification(sd, pairs):
+    """docs/research/03, 8.2, item 3."""
+    assert stats.pairs_needed(sd) == pairs
+
+
+def width(r):
+    return r["high"] - r["low"]
+
+
+def test_interval_draws_whole_groups():
+    rng = np.random.default_rng(0)
+    offsets = np.repeat(rng.normal(0, 1, 8), 50)
+    by_group = stats.paired_interval(offsets, {"run": np.repeat(np.arange(8), 50)})
+    by_clip = stats.paired_interval(offsets, {"run": np.arange(400)})
+    assert width(by_group) > 3 * width(by_clip)
+    with pytest.raises(ValueError):
+        stats.paired_interval([1, 2], {"run": [0, 0]})
+
+
+def test_interval_counts_speakers_that_come_back_in_every_run():
+    """docs/research/03, 7.1: resample by speaker, trace and run together. Here only the speaker matters."""
+    rng = np.random.default_rng(1)
+    effect = rng.normal(0, 1, 6)
+    speaker, run = np.tile(np.arange(6), 40), np.repeat(np.arange(40), 6)
+    noise = rng.normal(0, 0.05, 240)
+    both = stats.paired_interval(effect[speaker] + noise, {"speaker": speaker, "run": run})
+    # With 6 speakers the mean is known to about sd / sqrt(6) on both sides, however many runs there are.
+    assert width(both) > 2 * effect.std() / 6**0.5
+    assert width(both) > 5 * width(stats.paired_interval(effect[speaker] + noise, {"run": run}))
+    # In the other direction too: many speakers do not hide that there were few runs.
+    few = stats.paired_interval(effect[run % 6] + noise, {"speaker": np.arange(240), "run": run % 6})
+    assert width(few) > 2 * effect.std() / 6**0.5
+
+
+def test_reference_settings_are_frozen():
+    """These files define the opponent. Changing one is an owner decision (docs/PLAN.md)."""
+    want = limits()["reference_settings_sha256"]
+    got = {p.stem: hashlib.sha256(p.read_bytes()).hexdigest() for p in (rig.RIG / "settings").glob("*.json")}
+    assert got == want
+
+
+# From src/mumble/SettingsMacros.h and SettingsKeys.h of Mumble 1.5.939, as far as the rig uses them.
+MUMBLE_READS = {
+    "misc": {"audio_wizard_has_been_shown", "viewed_server_ping_consent_message"},
+    "audio": {
+        "transmit_mode", "input_system", "output_system", "transmit_cue_when_ptt", "play_mute_cue",
+        "notification_volume", "cue_volume", "echo_cancel_mode", "noise_cancel_mode", "output_delay", "audio_quality",
+    },
+    "audio_backend": {"pulseaudio_input", "pulseaudio_output"},
+    "network": {"frames_per_packet"},
+    "update": {"check_for_updates", "check_for_plugin_updates", "auto_update_plugins"},
+    "ui": {"send_usage_statistics"},
+    "tts": {"enable_tts"},
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("variant", ["default", "tuned", "tuned-72k", "tuned-ns-on"])
+def test_settings_have_names_that_mumble_reads(tmp_path, variant):
+    """Mumble silently ignores names that it does not know, and then runs with other settings than we think."""
+    out, over = tmp_path / "cfg.json", (rig.RIG / "settings" / f"{variant}.json").read_text()
+    subprocess.run([sys.executable, rig.RIG / "mkcfg.py", out, "mic", "speaker", over], check=True)
+    written = {k: v for k, v in json.loads(out.read_text()).items() if isinstance(v, dict)}
+    assert [(g, k) for g, v in written.items() for k in v if k not in MUMBLE_READS.get(g, ())] == []
+    outside = {"check_for_updates", "check_for_plugin_updates", "auto_update_plugins", "send_usage_statistics"}
+    assert {k: v for g in ("update", "ui") for k, v in written[g].items()} == dict.fromkeys(outside, False)
+
+
+def test_limits_keep_the_fixed_values():
+    lim = limits()["detectors"]
+    assert {k: lim[k] for k in calibrate.FIXED} == calibrate.FIXED
+
+
+def test_splits_share_no_speaker():
+    cal, ev, proof = (set(corpus.speakers(s)) for s in ("calibration", "evaluation", "proof"))
+    assert cal and ev and proof and not (cal & ev or cal & proof or ev & proof)
+    assert not set(corpus.speakers("false_alarms")) & (cal | proof)
+    a, b = ({e["name"] for e in corpus.plc_challenge()["splits"][s]} for s in ("calibration", "evaluation"))
+    assert a and b and not a & b
+
+
+def test_the_proof_has_enough_speakers_with_separate_speech():
+    """59 independent trials without a miss are needed to prove 95%."""
+    who = corpus.speakers("proof")
+    assert len(who) >= 59
+    for s in who:
+        names = [e["name"] for k in (0, 1) for g in material.speaker_piece("proof", s, k) for e in g]
+        assert len(set(names)) == len(names) and {n.split("_")[0] for n in names} == {s}
+
+
+def test_false_alarm_speech_is_ten_hours_without_repetition():
+    """docs/research/03, 7.2."""
+    used = [[e for g in groups for e in g] for groups in material.pieces("false_alarms")]
+    names = [e["name"] for piece in used for e in piece]
+    assert len(set(names)) == len(names)
+    judged = sum(
+        sum(e["samples"] / 48000 + 0.3 for e in g) - 0.3 + 0.36 for p in material.pieces("false_alarms") for g in p
+    )
+    assert judged / 3600 >= 10
+
+
+def test_material_can_be_built_again_from_its_description(monkeypatch):
+    rng = np.random.default_rng(0)
+    speech = {e["name"]: rng.normal(0, 0.01, e["samples"]) for e in corpus.utterances("calibration", "p240")}
+    monkeypatch.setattr(corpus, "load_vctk", lambda e: speech[e["name"]])
+    m = material.assemble(material.speaker_piece("calibration", "p240", 0))
+    assert np.array_equal(material.rebuild(json.loads(json.dumps(m.meta()))).audio, m.audio)
+
+
+def good_run(tmp_path, **change):
+    import soundfile as sf
+
+    sf.write(tmp_path / "rec.wav", np.zeros((48000, 2)), 48000)
+    run = {
+        "exit_code": 0,
+        "floor_ms": None,
+        "material": {"seconds": 0.9},
+        "versions": {"client_reports": "1.5.939", "server_reports": "1.5.939"},
+        "host_cpu": {"mean": 0.1, "max_1s": 0.9, "start": 0.1},
+        "client_error": [],
+        "stall": {"late_ms_max": 1.0},
+    }
+    return run | change
+
+
+def test_run_validity(tmp_path, monkeypatch):
+    monkeypatch.setattr(rig, "input_problems", lambda *a: [])  # test_rig.py covers the input channel
+    assert rig.invalid_reasons(good_run(tmp_path), tmp_path) == []
+    bad = [
+        {"exit_code": 3},
+        {"host_cpu": {"mean": 0.9, "max_1s": 1}},
+        {"stall": {"late_ms_max": 50}},
+        {"stall": None},
+        {"material": {"seconds": 5}},
+        {"versions": {"client_reports": "1.5.857", "server_reports": "1.5.939"}},
+    ]
+    for change in bad:
+        assert len(rig.invalid_reasons(good_run(tmp_path, **change), tmp_path)) == 1, change
+
+
+def test_work_holds_while_somebody_else_measures(tmp_path, monkeypatch):
+    flag, naps = tmp_path / "QUIET", []
+
+    def nap(seconds):
+        naps.append(seconds)
+        if len(naps) == 2:
+            flag.unlink()
+
+    monkeypatch.setattr(pool, "GONE_FOR", 0)
+    monkeypatch.setattr(pool.time, "sleep", nap)
+    monkeypatch.setenv("HARNESS_PAUSE_FILE", str(flag))
+    assert pool.run_all(abs, [(-1,)], workers=1) == [1] and not naps
+    flag.touch()
+    assert pool.run_all(abs, [(-1,)], workers=1) == [1] and len(naps) == 2
+    flag.touch()
+    os.utime(flag, (0, 0))  # forgotten long ago
+    assert not pool.paused()
+
+
+def test_variants_take_turns():
+    order = rig.interleave(rig.plan("a", "evaluation", 2, 2), rig.plan("b", "evaluation", 2))
+    assert [v for v, *_ in order] == ["a", "b", "a", "a", "b", "a"]
+    assert len(set(order)) == 6
+
+
+def analysed(name, seed, repeat, delay):
+    speech = delay and {"median": delay, "p95": delay}
+    zero = dict.fromkeys(("gain_db", "clip_runs", "gap_ms", "events_per_minute"), 0)
+    return zero | {
+        "run": name,
+        "variant": "tuned",
+        "seed": seed,
+        "repeat": repeat,
+        "seconds_judged": 60,
+        "delay_ms": {"speech": speech, "chirps": None, "chirps_unclear": 0, "chirps_sent": 0},
+        "counts": {"gap": 0 if delay else 1, "discontinuity": 0, "delay_jump": 0},
+        "clips": [
+            {
+                "clip": 0,
+                "speaker": f"p{seed}",
+                "found": bool(delay),
+                **dict.fromkeys(("visqol", "plcmos"), 4.0 if delay else 1.0),
+            }
+        ],
+        "events": [],
+        "buffers": [],
+    }
+
+
+def test_a_run_without_output_stays_visible():
+    good = [analysed("a", 0, 1, 60.0), analysed("b", 1, 1, 70.0)]
+    v = baseline.by_variant([*good, analysed("silent", 1, 2, None)])["tuned"]
+    assert (v["runs"], v["without_output"]) == (3, ["silent"])
+    assert v["delay_median_per_run"] == [60.0, 70.0]
+    assert v["visqol"]["mean"] == pytest.approx(3.0)
+    assert v["counts"]["gap"] == 1
+    v = baseline.by_variant([analysed("silent", 1, 2, None)])["tuned"]
+    assert v["delay_of_run_medians"] is None and v["visqol"]["mean"] == 1.0
+
+
+def test_pairs_with_a_silent_run_stay_in_the_event_comparison():
+    """Silence has no delay to compare, but its missing speech is exactly what must be compared."""
+    runs = [analysed(f"{s}{r}", s, r, 60.0 + s) for s in range(3) for r in (1, 2)]
+    runs[1] = analysed("silent", 0, 2, None) | {"events_per_minute": 12.0}
+    pairs = baseline.against_itself(runs)
+    assert pairs["delay_ms"]["n"] == 2
+    assert pairs["events_per_minute"]["n"] == 3
+    assert pairs["events_per_minute"]["mean"] == pytest.approx(-4.0)
+    assert pairs["visqol"]["n"] == 3 and pairs["visqol"]["mean"] == pytest.approx(1.0)
+
+
+def test_scores_of_repeated_runs_are_drawn_by_speaker_and_run():
+    """Two speakers in every one of ten inputs: that is two speakers, not twenty independent clips."""
+    runs = [analysed(f"{s}{r}", s, r, 60.0) for s in range(10) for r in (1, 2)]
+    for r in runs:
+        r["clips"] = [
+            {
+                "clip": i,
+                "speaker": f"p{i}",
+                "found": True,
+                "visqol": 4 + (0.3 - 0.6 * i) * (r["repeat"] == 1),
+                "plcmos": 4,
+            }
+            for i in (0, 1)
+        ]
+    v = baseline.against_itself(runs)["visqol"]
+    assert (v["mean"], v["low"], v["high"]) == pytest.approx((0.0, -0.3, 0.3), abs=0.01)
+    assert not v["not_worse"]
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_clip_without_recognisable_speech_gets_the_lowest_score(found):
+    """PLCMOS hears clean speech when it is the wrong speech."""
+    row = baseline.clip_row(3, {"speaker": "p1"}, found, {"visqol": 3.1, "plcmos": 4.4})
+    assert (row["visqol"], row["plcmos"]) == ((3.1, 4.4) if found else (1.0, 1.0))
+    assert row["raw"] == {"visqol": 3.1, "plcmos": 4.4}
+
+
+def test_mixed_recordings_have_different_speakers():
+    """Several recordings of one speaker lie next to each other on disk, and must not end up in one mix."""
+    plan = [(f"{v}_{s}", {"variant": v, "seed": s}) for v in ("default", "tuned") for s in
+            sorted(source for _, _, source, _ in rig.speaker_plan("x", "calibration", 3))]  # fmt: skip
+    groups = calibrate.talker_groups(plan)
+    assert len(groups) == 60
+    for group, (variant, _) in groups:
+        assert {r["variant"] for _, r in group} == {variant}
+        assert len({r["seed"].split(".")[0] for _, r in group}) == 4
+
+
+@pytest.mark.parametrize("without", ["tuned", "default", "both"])
+def test_calibration_without_recorded_mixes_fails(monkeypatch, without):
+    """The talker limits would then come from offline speech alone, and nothing would say so."""
+
+    def started(*a, **k):
+        raise AssertionError("the work was started")
+
+    monkeypatch.setattr(calibrate, "run_all", started)
+    found = [
+        ("f", {"variant": v, "seed": s}) for v in trials.VARIANTS for s in range(2 if without in (v, "both") else 5)
+    ]
+    with pytest.raises(rig.RigError, match="talkers"):
+        calibrate.calibrate(found)
+
+
+@pytest.fixture
+def no_corpus(tmp_path, monkeypatch):
+    monkeypatch.setenv("BRMBLE_HARNESS_DATA", str(tmp_path))
+    corpus.verify.cache_clear()
+    yield
+    corpus.verify.cache_clear()
+
+
+def test_missing_speech_is_a_broken_harness(no_corpus, capsys):
+    assert cli.main(["selftest", "--offline", "--split", "calibration"]) == cli.BROKEN
+    assert "no verdict" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("status", "code"), [("pass", 0), ("fail", 1), (selftest.FEW, 2)])
+def test_exit_code_follows_the_gates(monkeypatch, tmp_path, status, code):
+    result = {"status": status, "gates": [{"id": "x", "pass": status == "pass", "value": 0, "limit": 1, "repro": [],
+                                           "state": {"pass": "passed", "fail": "failed"}.get(status, "unproven")}],
+              "seconds": 1, "recordings": [], "faults": [], "not_covered": {}, "perceptual": {}, "clean": {},
+              "mode": "offline only", "split": "proof", "speakers": 64,
+              "clipping_ladder": {"samples": [], "found_of": {}}}  # fmt: skip
+    monkeypatch.setattr(corpus, "verify", lambda: 0)
+    monkeypatch.setattr(selftest, "run", lambda *a: result)
+    monkeypatch.setattr(proof, "allow", lambda *a: None)
+    assert cli.main(["selftest", "--offline", "--out", str(tmp_path)]) == code
+    assert json.loads((tmp_path / "report.json").read_text())["status"] == status
+    assert f"Self-test: {status}" in (tmp_path / "report.md").read_text()
+
+
+def test_nothing_is_rounded_before_it_is_compared(monkeypatch):
+    """A value just past its limit is past its limit."""
+    m = {"seconds_judged": 60.0, "delay_ms": {"speech": {"median": 60.0}}, "drift_ppm": 20.0004, "gain_db": 0.0,
+         "bands": {"20400-24000": {"output_db": -99.0}, "9000-12000": {"change_db": 0.0}}, "clip_runs": 0,
+         "noise_floor_dbfs": None}  # fmt: skip
+    kind = {"delay_max_ms": 80, "drift_ppm": 20.0, "stopband_max_db": -60, "treble_min_db": -3, "clips_per_minute": 2,
+            "gain_min_db": -1, "gain_max_db": 1, "noise_max_dbfs": -80, "events_may_be_real": False}  # fmt: skip
+    assert trials.judge("drift_plus_200ppm", [], m, kind)[0]
+
+    load = rig.HostLoad()
+    load.samples = [0.50004, 0.50004]
+    assert load.summary()["mean"] > 0.5 and load.summary()["start"] > 0.5
+
+    monkeypatch.setattr(metrics, "visqol", lambda *a: 4.00049)
+    monkeypatch.setattr(metrics, "plcmos", lambda *a: 3.00049)
+    x = np.sin(np.arange(48000 * 5) / 20)
+    assert metrics.score_clip(x, x) == {"visqol": 4.00049, "plcmos": 3.00049}
+
+
+def test_reports_are_rounded_where_people_read_them():
+    assert report.rounded({"a": [1.23456789, (np.float64(2.00001), 3)], "b": "x", "c": None, "d": True}) == {
+        "a": [1.2346, [2.0, 3]], "b": "x", "c": None, "d": True}  # fmt: skip
+
+
+class TestMetrics:
+    @pytest.fixture(autouse=True)
+    def installed(self):
+        pytest.importorskip("visqol")
+        pytest.importorskip("speechmos")
+
+    def test_models_are_the_pinned_ones(self):
+        assert len(metrics.check_models()) == 2
+
+    def test_other_model_is_refused(self, monkeypatch):
+        file, _ = metrics.MODELS["visqol"]
+        monkeypatch.setitem(metrics.MODELS, "visqol", (file, "0" * 64))
+        with pytest.raises(metrics.MetricError):
+            metrics.check_models()
+
+    def test_visqol_without_its_lattice_runtime_is_refused(self, monkeypatch):
+        import sys
+
+        metrics._visqol.cache_clear()
+        for name in [m for m in sys.modules if m.startswith(("ai_edge_litert", "visqol"))]:
+            monkeypatch.delitem(sys.modules, name)
+        monkeypatch.setitem(sys.modules, "ai_edge_litert", None)
+        with pytest.raises((metrics.MetricError, ImportError)):
+            metrics.visqol(np.zeros(32000), np.zeros(32000))
+        metrics._visqol.cache_clear()
+
+    def test_silent_output_gets_the_lowest_score(self):
+        from synth import speech
+
+        x = speech(5, seed=1)
+        assert metrics.score_clip(x, 0 * x) == {"visqol": 1.0, "plcmos": 1.0}
+
+    def test_scores_ignore_level_and_repeat_exactly(self):
+        from synth import speech
+
+        from brmble_harness import opus
+
+        # Codec output, because ViSQOL is erratic for two identical artificial signals (3.9 to 4.4).
+        x = speech(5, seed=1)
+        y = opus.roundtrip(x)
+        a, b = metrics.score_clip(x, y), metrics.score_clip(x, y * 10 ** (-12 / 20))
+        assert a == metrics.score_clip(x, y)
+        # Uncorrected, 12 dB costs 0.15 PLCMOS (docs/research/03, section 2).
+        assert a["plcmos"] == pytest.approx(b["plcmos"], abs=0.05)
+        assert a["visqol"] == pytest.approx(b["visqol"], abs=0.02)
