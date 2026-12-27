@@ -1189,9 +1189,9 @@ mod tests {
         assert_eq!(frames(1), 48);
     }
 
-    /// Rounds as an imagined server sees them: `rounds` says how long each is, in frames, and an answer
-    /// comes `delay` after the question. Returns for each round what was told when it began, and how often
-    /// the server was asked.
+    /// A device takes `rounds`, each of this many frames, and is away for that long. The server answers
+    /// `delay` after the question. Returns for each round what was told when the device took it, and how
+    /// often the server was asked.
     fn ask_about(rounds: &[usize], delay: Duration) -> (Vec<usize>, u32) {
         let mut asking = Asking {
             since: Time::ZERO,
@@ -1206,15 +1206,12 @@ mod tests {
                 told = length;
             }
             seen.push(told);
-            now += Duration::from_micros(*took as u64 * 1_000_000 / 48_000);
-            if let Some((_, length)) = answer.take_if(|(time, _)| *time <= now) {
-                told = length;
-            }
             if asking.wants(*took, told, answer.is_some(), now) {
                 questions += 1;
                 // A new question ends the one before.
                 answer = Some((now + delay, *took));
             }
+            now += Duration::from_micros(*took as u64 * 1_000_000 / 48_000);
         }
         (seen, questions)
     }
@@ -1227,15 +1224,10 @@ mod tests {
             let rounds = [&vec![48; short][..], &[480; 20]].concat();
             for delay in [300, 1_000, 4_000, 9_000].map(Duration::from_micros) {
                 let (told, questions) = ask_about(&rounds, delay);
-                let late = told[short..].iter().take_while(|told| **told != 480);
-                // The first long round, and one more if the answer about the short ones came during it.
-                let most = if delay > Duration::from_millis(1) {
-                    2
-                } else {
-                    1
-                };
+                // Only the first one, or the next if the answer about the short ones was still under way.
+                let late = told[short..].iter().filter(|told| **told != 480);
                 let late = late.count();
-                assert!(late <= most, "{short}, {delay:?}: {late} rounds");
+                assert!(late <= 1, "{short}, {delay:?}: {late} rounds");
                 assert!(questions <= 3, "{short}, {delay:?}: {questions}");
                 assert_eq!(told.last(), Some(&480), "{short}, {delay:?}");
             }

@@ -250,7 +250,8 @@ for a device that has only 10 ms it is a choice that nobody has made yet.
 
 With PulseAudio 16.1, no sound card and another program that asks for 1 ms (*measured*, the test
 `how_much_the_device_takes_is_told_and_followed`): 5 ms ready instead of 10, and `heard_at` 4.5 ms later than the call,
-against 4.8 ms with rounds of 10 ms. Each time that the other program ended there was one hole of 5 ms.
+against 4.8 ms with rounds of 10 ms. Each time that the other program ended there was one hole of 5 ms. If it ended
+within 60 ms after the server had told the short rounds, that was one hole of 5 to 6 ms (*measured*, 4 changes).
 
 **What it does to a call**, from a simulation with the engine (`crates/brmble-client/tests/rounds.rs`): a minute of
 speech, packets up to 2 ms late, a loudspeaker with a latency of 1 ms and a clock that is 60 ppm slow. *Measured* there,
