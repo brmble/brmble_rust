@@ -219,7 +219,21 @@ uv run harness compare --recordings out/compare-40k
 - **`out/brmble/<commit>/build.json`** says which program that folder has. If the program or the commit is another one, nothing is recorded.
 - **The level is reported as it is.** Until milestone 6 Brmble leaves it alone, while Mumble always makes speech louder. So the level alarm is expected for a Brmble that talks, and the report says so. No limit was changed for it. The scores do not depend on it: every clip is brought to one level first.
 - **Next to the quality stands the delay**, because a longer buffer buys quality in a bad network.
+- **The delay is about 10 ms lower than a person would hear**, for all four (*inferred*). From Brmble to Brmble the recording shows 13.1 ms. Brmble itself counts 23.1 ms: 10 ms for the packet, 2.5 ms look-ahead of Opus, 0.1 ms of work, 5.5 ms of waiting for the next round and 5.0 ms until it is heard (medians). A virtual device makes a block of 10 ms at once and gives it away before it sounds, so the microphone gets it one block early. Both clients take 10 ms at a time, so the differences between the combinations are right.
 - **`Devices of Brmble that reported a dropout`** counts what Brmble itself noticed at PulseAudio. Mumble has no such count.
+
+### What is expected of the next two series
+
+Written before they were recorded, so that they can prove the explanation wrong.
+
+| Series | Expected if the explanation is right | The explanation is wrong or not complete if |
+|---|---|---|
+| Mumble without its volume control as the talker, 10 texts at 40 kb/s | Its gain is about 0 dB instead of about 5. ViSQOL rises by 0.2 to 0.3 | ViSQOL rises by less than 0.15: then something else in Mumble does it. If the gain is not about 0 dB, Mumble does not obey and the series says nothing |
+| The same | No sample at full scale, not even in the test tones, where Mumble now has more than 100 places in every recording. Clicks prove nothing here: with 1 in 40 recordings, none in 10 is normal anyway | Full scale is still reached |
+| 72 kb/s, 30 texts, both in the same mode of Opus | A Brmble talker leads by about 0.30 in ViSQOL instead of 0.46 | The lead is above 0.40 or below 0.20 |
+| The same | Mumble has 4 ms less look-ahead. So its delay to itself falls from 67 to about 63 ms, and a Brmble talker wins about 10 ms instead of 14 | Mumble does not get about 4 ms faster |
+
+The step "The mode of Opus" is 0 at 72 kb/s by definition, because both get the same setting. That is no test.
 
 ## The rig
 
