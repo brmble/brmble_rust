@@ -3,16 +3,15 @@
 Microphone and loudspeaker for the engine: one interface, a backend for each platform, and an imagined computer for
 tests. Part of milestone 4 in [docs/PLAN.md](../../docs/PLAN.md).
 
-**Status: the Windows backend has run on one PC, with one USB playback device and one USB microphone.** One small
-change came after the last run, see [below](#where-the-delay-is). Everything above the backend is tested on the
-imagined computer. Numbers below are marked *read* (documentation or source), *inferred* (follows from the design) or
+**Status: the Windows backend has run on one PC, with one USB playback device and one USB microphone.** Everything above
+the backend is tested on the imagined computer. Numbers below are marked *read* (documentation or source), *inferred* (follows from the design) or
 *measured*.
 
 | Platform | Backend |
 |---|---|
 | Windows 10 and later | `Wasapi`: shared mode, driven by events, shortest period |
 | Android, iOS, Linux, macOS | Not yet. There `system()` has no devices, which is a normal state |
-| Tests and CI | `fake::Fake`: virtual clock |
+| Tests, CI and sound from files | `fake::Fake`: a virtual clock, or the real one for programs with threads of their own (`follow_real_time`) |
 
 ## The interface
 
@@ -31,12 +30,15 @@ imagined computer. Numbers below are marked *read* (documentation or source), *i
 - `wait()` sleeps until the audio thread has passed something on. A thread that also waits for the network can poll
   `is_awake()` instead.
 
-With the engine of milestone 3 that is as follows. The first line is the plan, because the capture side of the engine
-is not there yet:
+With the engine that is as follows. `brmble_client::call` is the complete version, with orders of the user, mute and
+the clocks:
 
 ```rust
-reader.read(|piece| capture.push(piece.samples, piece.time, |packet| send(packet)));
-writer.fill(|out| playout.render(out, backend.now(), budget));
+reader.read(|block| {
+    let input = Input { samples: block.samples, time: block.time, lost: block.lost, first: block.first };
+    capture.push(&input, &mut |packet| send(packet));
+});
+writer.fill(|out| playout.render(out, now, budget));
 ```
 
 `fill` calls the closure once per round with everything that is missing, because `Playout` has a time budget per round.
@@ -146,6 +148,36 @@ average, by other programs. The version was the one before [the way back](#when-
   likely* a test program that ran many threads with the priority of an audio thread at that moment. The test below shows
   that they can do this, not that they did.
 - That version took two steps for it, and the delay was 20.86 ms for the rest of the run.
+
+#### An hour with the whole program
+
+`brmble check` with one user who has the microphone and another who has the loudspeaker (*measured*, 2026-12-27, 02:53
+to 03:53, commit d5ad3ea, Shure MV6 with 10 ms and a D10 with 7 ms at a time, the processors busy for 20 to 33%).
+
+- All 359,995 packets were heard in time. No dropout on either device, nothing concealed, no late packet, no UDP packet
+  lost. The slowest round of the loudspeaker took 0.5 ms of its 7.
+- The parts that the program can time add up to 34.7 ms on average:
+
+| Part | Mean | p99 | Most |
+|---|---|---|---|
+| A packet has to be complete | 10 ms | | |
+| Until it is encoded. Of that, 0.17 ms from the stamp until we have the block | 0.21 ms | 0.36 ms | 1.05 ms |
+| To the network | 0.03 ms | 0.07 ms | 0.87 ms |
+| Waiting for the others, in the playout | 9.89 ms | 11.25 ms | 24.03 ms |
+| Until it is heard, as Windows tells it | 12.10 ms | 12.50 ms | 13.93 ms |
+| Look-ahead of the codec | 2.5 ms | | |
+
+*The sum was a little too low.* "Until it is encoded" was below zero for 2,271 packets, by 0.80 ms at most, because
+one late stamp moved all later sound until the clocks had made up for it. The time of a packet is that of its own block
+now. To encode one took 0.04 ms (median, *measured* in a loop) to 0.14 ms (mean, *measured* in the program on a busy
+computer), so the average was too low by 0.1 ms at most (*inferred*). One packet could be off by about 0.9 ms.
+
+*What it is not*: the loudspeaker played silence, so nobody listened and nothing was recorded from it. The server was on
+the same computer, and the way through it (0.3 to 0.8 ms there and back) is not in the sum. Neither is what the
+microphone, the loudspeaker and the USB bus need themselves: the loudspeaker says 0.0 ms for that, and nothing here can
+check it. It was one computer and one pair of devices, and official Mumble did not run next to it.
+
+#### Threads of other programs
 
 **Threads with the priority of an audio thread hold up each other, busy normal ones do not.** *Measured* without a
 device: a timer of 7 ms in place of the round, 1,000 rounds each, on a PC with 16 processors:

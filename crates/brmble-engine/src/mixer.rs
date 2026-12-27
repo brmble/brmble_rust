@@ -106,6 +106,8 @@ impl Levels {
 pub(crate) struct Smooth {
     now: f32,
     goal: f32,
+    /// Something was heard with it just now. Without that a change makes no click, so it counts at once.
+    heard: bool,
 }
 
 impl Smooth {
@@ -113,6 +115,7 @@ impl Smooth {
         Self {
             now: value,
             goal: value,
+            heard: false,
         }
     }
 
@@ -122,11 +125,14 @@ impl Smooth {
 
     pub(crate) fn aim(&mut self, goal: f32) {
         self.goal = goal;
+        if !self.heard {
+            self.now = goal;
+        }
     }
 
-    /// Is there at once, because nobody hears it.
-    pub(crate) fn arrive(&mut self) {
-        self.now = self.goal;
+    /// Whether anything was heard in the part that was just made.
+    pub(crate) fn hear(&mut self, heard: bool) {
+        self.heard = heard;
     }
 
     fn next(&mut self) -> f32 {
@@ -212,6 +218,7 @@ mod tests {
     #[test]
     fn a_change_of_volume_is_smooth_and_complete() {
         let mut factor = Smooth::new(1.0);
+        factor.hear(true);
         factor.aim(0.0);
         let mut sum = [0.0; 4800];
         factor.add(&[1.0; 4800], &mut sum);

@@ -37,6 +37,7 @@ fn main() {
                 let input = Input {
                     samples,
                     time: Duration::from_millis(n as u64 * 10),
+                    arrived: Duration::from_millis(n as u64 * 10 + 10),
                     lost: 0,
                     first: n == 0,
                 };

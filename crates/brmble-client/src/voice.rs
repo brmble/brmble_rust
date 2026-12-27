@@ -5,12 +5,15 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::Thread;
+use std::time::Instant;
 
 use brmble_proto::{MAX_UDP_PACKET, ReceivedVoice, Route, Time};
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::gate::Gate;
+use crate::call::Histogram;
+use crate::gate::{Gate, Ticket};
 
 /// Packets from the encoder that may wait for the network thread: 320 ms with packets of 10 ms.
 const OUTGOING: usize = 32;
@@ -39,11 +42,55 @@ impl Opus {
     }
 }
 
+/// What the network thread tells the encoder thread, without a queue: only the present counts.
+#[derive(Default)]
+pub(crate) struct Standing {
+    /// Goes up whenever voice becomes possible or impossible. Odd while it is possible, so somebody
+    /// who looks now and then also notices a short interruption.
+    turns: AtomicU32,
+    /// What the server allows in bits per second. 0 before it said so.
+    limit: AtomicU32,
+    /// Number of the present connection, or of the last one, see [`VoicePacket::connection`].
+    connection: AtomicU32,
+    /// From the encoder until the packet left.
+    pub queued: Histogram,
+}
+
+impl Standing {
+    pub fn set_open(&self, open: bool) {
+        if self.turns.load(Ordering::Relaxed) % 2 != u32::from(open) {
+            self.turns.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    pub fn turns(&self) -> u32 {
+        self.turns.load(Ordering::Acquire)
+    }
+
+    pub fn set_limit(&self, limit: u32) {
+        self.limit.store(limit, Ordering::Relaxed);
+    }
+
+    pub fn limit(&self) -> Option<u32> {
+        Some(self.limit.load(Ordering::Relaxed)).filter(|limit| *limit > 0)
+    }
+
+    pub fn set_connection(&self, connection: u32) {
+        self.connection.store(connection, Ordering::Release);
+    }
+
+    pub fn connection(&self) -> u32 {
+        self.connection.load(Ordering::Acquire)
+    }
+}
+
 pub(crate) struct OutgoingPacket {
     pub sequence: u64,
     pub last: bool,
-    /// The only period in which it may leave, see [`Gate`].
-    pub period: u64,
+    /// Whether it may still leave, see [`Gate`].
+    pub ticket: Ticket,
+    /// When the encoder handed it over.
+    pub handed: Instant,
     opus: Opus,
 }
 
@@ -58,6 +105,7 @@ pub struct VoiceSender {
     queue: Producer<OutgoingPacket>,
     network: Thread,
     gate: Arc<Gate>,
+    standing: Arc<Standing>,
 }
 
 /// Why a packet did not get to the network thread.
@@ -98,7 +146,8 @@ impl VoiceSender {
         let packet = OutgoingPacket {
             sequence,
             last,
-            period: self.gate.period(),
+            ticket: self.gate.ticket(),
+            handed: Instant::now(),
             opus: Opus::new(opus).ok_or(SendError::TooLong)?,
         };
         if self.queue.is_abandoned() {
@@ -107,6 +156,10 @@ impl VoiceSender {
         let result = self.queue.push(packet);
         self.network.unpark();
         result.map_err(|_| SendError::QueueFull)
+    }
+
+    pub(crate) fn standing(&self) -> &Arc<Standing> {
+        &self.standing
     }
 }
 
@@ -170,18 +223,44 @@ impl fmt::Debug for VoicePacket {
     }
 }
 
+/// Something that came for the playout thread, in the order in which it happened.
+#[derive(Debug, Clone, Copy)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a box would be freed on an audio thread"
+)]
+pub enum Incoming {
+    Voice(VoicePacket),
+    /// This user is gone, and somebody else can get the same id later.
+    Left(u32),
+    /// The connection is gone, and with it everybody who was there.
+    Ended,
+}
+
 /// Gives received voice to the playout thread.
 ///
 /// If that thread is over half a second behind, new packets are dropped and counted in
 /// [`Snapshot::voice_overflow`](crate::Snapshot::voice_overflow).
 pub struct VoiceReceiver {
-    queue: Consumer<VoicePacket>,
+    queue: Consumer<Incoming>,
 }
 
 impl VoiceReceiver {
     /// The next packet, in the order of arrival. For audio threads: no lock, no allocation, no
     /// waiting.
     pub fn recv(&mut self) -> Option<VoicePacket> {
+        loop {
+            if let Incoming::Voice(packet) = self.recv_all()? {
+                return Some(packet);
+            }
+        }
+    }
+
+    /// The same, and also who left.
+    ///
+    /// When the queue is full, that can be missing. So a new [`VoicePacket::connection`] counts as
+    /// [`Incoming::Ended`] too.
+    pub fn recv_all(&mut self) -> Option<Incoming> {
         self.queue.pop().ok()
     }
 }
@@ -190,17 +269,23 @@ pub(crate) fn outgoing_queue() -> (Producer<OutgoingPacket>, Consumer<OutgoingPa
     RingBuffer::new(OUTGOING)
 }
 
-pub(crate) fn incoming_queue() -> (Producer<VoicePacket>, VoiceReceiver) {
+pub(crate) fn incoming_queue() -> (Producer<Incoming>, VoiceReceiver) {
     let (producer, queue) = RingBuffer::new(INCOMING);
     (producer, VoiceReceiver { queue })
 }
 
 impl VoiceSender {
-    pub(crate) fn new(queue: Producer<OutgoingPacket>, network: Thread, gate: Arc<Gate>) -> Self {
+    pub(crate) fn new(
+        queue: Producer<OutgoingPacket>,
+        network: Thread,
+        gate: Arc<Gate>,
+        standing: Arc<Standing>,
+    ) -> Self {
         Self {
             queue,
             network,
             gate,
+            standing,
         }
     }
 }
@@ -210,7 +295,22 @@ mod tests {
     use super::*;
 
     fn sender(queue: Producer<OutgoingPacket>) -> VoiceSender {
-        VoiceSender::new(queue, std::thread::current(), Arc::default())
+        let network = std::thread::current();
+        VoiceSender::new(queue, network, Arc::default(), Arc::default())
+    }
+
+    #[test]
+    fn a_short_interruption_is_seen_later() {
+        let standing = Standing::default();
+        assert_eq!((standing.turns(), standing.limit()), (0, None));
+        standing.set_open(false);
+        assert_eq!(standing.turns(), 0);
+        standing.set_open(true);
+        standing.set_open(true);
+        assert_eq!(standing.turns(), 1);
+        standing.set_open(false);
+        standing.set_open(true);
+        assert_eq!(standing.turns(), 3);
     }
 
     #[test]

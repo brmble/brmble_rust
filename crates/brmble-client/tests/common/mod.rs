@@ -4,6 +4,8 @@
 #![allow(dead_code)]
 
 pub mod call;
+#[path = "../../../brmble-engine/tests/common/mod.rs"]
+pub mod sound;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -13,8 +15,11 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use brmble_client::call::{CallConfig, Transmit};
 use brmble_client::storage::{Protector, Zeroizing};
 use brmble_client::*;
+use brmble_device::fake::Spec;
+use brmble_testkit::path::{Person, Stage, compare, line_up};
 use brmble_testkit::relay::{Passed, Relay};
 use ring::digest;
 
@@ -569,5 +574,91 @@ impl TemporaryFolder {
 impl Drop for TemporaryFolder {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn ms(count: u64) -> Duration {
+    Duration::from_millis(count)
+}
+
+pub fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + SOON;
+    while !ready() {
+        assert!(Instant::now() < deadline, "{what}");
+        thread::sleep(ms(2));
+    }
+}
+
+pub fn call_config(transmit: Transmit) -> CallConfig {
+    let mut config = CallConfig::default();
+    config.capture.transmit = transmit;
+    config.playout.talkers = 8;
+    config
+}
+
+pub fn enter(stage: &Stage, server: &Server, name: &str, transmit: Transmit) -> Person {
+    let (microphone, speaker) = (Spec::default(), Spec::default());
+    let person = stage.enter(
+        config(server, name),
+        call_config(transmit),
+        microphone,
+        speaker,
+    );
+    let person = person.unwrap();
+    wait_until("voice over UDP", || {
+        let now = person.call.client().snapshot();
+        now.voice_blocked.is_none() && now.statistics.route == Route::Udp
+    });
+    person
+}
+
+/// Both speak. The first packets after a login can get lost in the server.
+pub fn until_both_are_heard(a: &Person, b: &Person) {
+    for person in [a, b] {
+        person.say(sound::speech(5.0), true);
+    }
+    wait_until("both are heard", || {
+        !a.call.talking().is_empty() && !b.call.talking().is_empty()
+    });
+}
+
+/// Two people talk at the same time, and all of it arrives. Returns the bit rate that they used.
+pub fn hear_each_other(server: &Server) -> u32 {
+    let stage = Stage::new().unwrap();
+    let anna = enter(&stage, server, "anna", Transmit::Continuous);
+    let ben = enter(&stage, server, "ben", Transmit::Continuous);
+    until_both_are_heard(&anna, &ben);
+    assert!(!anna.call.is_muted() && anna.call.meter().sending);
+    say_and_compare(&anna, &ben);
+
+    let report = anna.call.report();
+    assert!(report.sending.counters.packets > 400, "{report:?}");
+    assert!(report.receiving.buffered.count > 100, "{report:?}");
+    assert!(report.sending.queued.p50 < 5.0, "{report:?}");
+    report.sending.format.bitrate
+}
+
+/// Both say something else, and each hears what the other said. Any other sound, or none, is not
+/// enough.
+pub fn say_and_compare(anna: &Person, ben: &Person) {
+    let said = sound::speech(4.0);
+    let other: Vec<f32> = said.iter().rev().copied().collect();
+    let starts = [anna.say(said.clone(), false), ben.say(other.clone(), false)];
+    thread::sleep(ms(4300));
+    for (sound, start, listener) in [(said, starts[0], ben), (other, starts[1], anna)] {
+        let heard = line_up(&listener.heard(), start, sound.len() + 9600);
+        let found = compare(&sound, &heard, 9600, 9600);
+        let alike: Vec<_> = found.iter().filter(|piece| piece.likeness > 0.7).collect();
+        // The counters of the devices tell whether this computer was too busy to follow the clock.
+        let reports = || [anna, ben].map(|person| person.call.report());
+        assert!(
+            alike.len() * 10 >= found.len() * 8,
+            "{found:?}, {:#?}",
+            reports()
+        );
+        let mut delays: Vec<usize> = alike.iter().map(|piece| piece.delay / 48).collect();
+        delays.sort();
+        let usual = delays[delays.len() / 2];
+        assert!((15..120).contains(&usual), "{delays:?}, {:#?}", reports());
     }
 }

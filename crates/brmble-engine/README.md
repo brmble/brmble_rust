@@ -83,12 +83,12 @@ use brmble_engine::capture::*;
 let mut capture = Capture::new(CaptureConfig::default())?; // all memory
 
 // Thread of the microphone, after every wake-up, for every block:
-capture.push(&Input { samples, time, lost, first }, &mut |packet| {
+capture.push(&Input { samples, time, arrived: now, lost, first }, &mut |packet| {
     session.send_voice(now, packet.sequence, packet.opus, packet.last);
 });
 ```
 
-The fields of `Input` are those that `CaptureReader` of `brmble-device` gives. Numbers in this section come from recorded speech, see [how they were measured](#how-this-was-measured).
+`arrived` is the moment that the block was read, on the clock of `time`. The other fields of `Input` are those that `CaptureReader` of `brmble-device` gives. Numbers in this section come from recorded speech, see [how they were measured](#how-this-was-measured).
 
 ### Delay
 
@@ -133,11 +133,13 @@ What the user did can reach `Capture` late or in the wrong order, and a clock ca
 
 - **A restriction counts at once for everything that has not left.** `mute` takes no time at all. `release` and a stricter `set_transmit` hold from their time on, and for all sound that comes in after the call, whatever their time says. If sound of after that time waits already, also in a packet that is half full, it is taken back and the packet fades out.
 - **A permission counts for sound that comes in after it.** `unmute`, `press` and a looser `set_transmit` never open sound that came in before the call, except the 20 ms that belong to a key press, and those end at the last restriction. A press from before the last release came too late and changes nothing. If two changes of the rule come in the wrong order, the stricter one stays.
+- **A block cannot be from after it came.** Some devices say so: a Shure MV6 gives the moment at which a block of 10 ms ended for the moment at which it began. Then up to 10 ms from before `unmute` or a key would count as sound from after it. So `stamps.rs` takes the time back until the last sample is not from after `arrived`, and does the same with the blocks after it. What is left is how long the fastest of the last 100 to 200 blocks was on its way, because nothing shows that: with a time that is 0 to 10 ms too late, nothing from before leaves if that is 0 ms, at most 1 ms if it is 1, and at most 3 if it is 3 [measured, `tests/permission.rs`].
+- **Sound does not get younger because it comes late.** A block follows on the one before it, so it ends at most its own length later, and a thousandth more because a clock can be slow. If blocks come late and all at once from a device that has no time for them, that is all that is certain. So every sample has two times: the latest at which it can have been recorded, and what the device says, in the order of arrival. What opens has to agree with the first, and what closes with the second. After one to nine blocks at once, at most 0.06 ms from before `unmute` or a key leaves. When each block simply followed on the end of the one before, that was 20 ms after three and 80 ms after nine [measured, `tests/permission.rs`].
 - **Sound that comes in while muted is not kept.** The detector hears it, for the meter and the level of the noise. After that only silence is left of it.
 
 The price is small: a release is known up to one block before the sound of that moment is there. That sound only leaves if somebody was speaking, as part of the 200 ms that the end of a word gets.
 
-`tests/permission.rs` has a model of these rules that knows in which order things came in. It checks random series of blocks, gaps, keys, mutes, rules and formats, with late events and wrong clocks, in two ways. A tone of 15 kHz marks everything that is forbidden, and may not be found in windows of 1 ms before the encoder or in the decoded packets. And the same series runs twice, with the opposite sign in the forbidden sound only: what the encoder gets has to be equal to the last bit. That finds a single sample. Where the detector has a say (voice activation, catching up, the end of a word after the key) the other sign can move a decision by a frame, because its filters remember a bit of what they heard before; those runs are left out. In 400 random series that was 17 of 1,216 comparisons, and none of 1,231 without the detector.
+`tests/permission.rs` has a model of these rules that knows in which order things came in. It checks random series of blocks, gaps, keys, mutes, rules and formats, with late events and wrong clocks, in two ways. A tone of 15 kHz marks everything that is forbidden, and may not be found in windows of 1 ms before the encoder or in the decoded packets. And the same series runs twice, with the opposite sign in the forbidden sound only: what the encoder gets has to be equal to the last bit. That finds a single sample. Where the detector has a say (voice activation, catching up, the end of a word after the key) the other sign can move a decision by a frame, because its filters remember a bit of what they heard before; those runs are left out. In 400 random series that was 18 of 1,194 comparisons, and none of 1,203 without the detector.
 
 Every utterance ends with a packet that is marked as the last, has real sound in it and fades out. The encoder starts fresh with the next one. Numbers count frames of 10 ms, on through silence, and start again after 5 s of it, as in Mumble.
 
@@ -243,6 +245,7 @@ Two scales of time meet in `playout/stream.rs`. The *position* of a sample comes
 - **A stall** is not followed. Its packets come too late and are dropped, and playback goes on where it would have been.
 - **The start of speech** is never cut off, however late it comes.
 - **Numbers from the network** can wrap, repeat, or start again. One that does not fit is ignored until a second one agrees with it. A number that was used before for other contents does not fit either: official Mumble counts from 0 again when its sound input restarts. A copy of a packet always has the same contents.
+- **Silence that took no numbers** is no lateness. Brmble before this one does not count the pauses of voice activation. If speech begins more than 20 ms later than its number says, the numbers start again there.
 
 | State | Until |
 |---|---|
