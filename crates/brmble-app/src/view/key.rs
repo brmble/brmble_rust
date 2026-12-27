@@ -180,18 +180,18 @@ impl View {
         is_held: Option<bool>,
         cx: &mut Context<Self>,
     ) -> bool {
+        let now = cx.background_executor().now();
+        let mut chooses = self.is_choosing();
         if !self.known {
             // The worker stands still, so the page has to work. But somebody else reads the key for it, and
-            // when it goes on it would take what the user typed here.
-            self.swallowed = Swallowed::default();
-            let is_ours = !self.is_choosing() || self.front.withdraw_choice();
-            if self.is_choosing() {
+            // when it goes on it would take what the user typed here. Only a key that went to the choice
+            // stays away from the page, until it goes up.
+            self.swallowed.begin();
+            if chooses {
+                chooses = !self.front.withdraw_choice();
                 self.send(Intent::ChooseKey(false), cx);
             }
-            return !is_ours;
         }
-        let now = cx.background_executor().now();
-        let chooses = self.is_choosing();
         self.swallowed.takes(key, is_held, chooses, now)
     }
 

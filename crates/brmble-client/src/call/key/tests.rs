@@ -787,6 +787,43 @@ fn nobody_speaks_for_half_a_minute() {
     assert!(anna.run(100) > 5);
 }
 
+/// To let go does not help then, so the user has to hear something else.
+#[test]
+fn a_keyboard_that_cannot_be_read_says_so_until_the_key_is_free() {
+    let is_unreadable = |anna: &Anna| anna.call.talk_key().is_unreadable;
+    for is_held in [true, false] {
+        let mut anna = Anna::online();
+        if is_held {
+            anna.press();
+            anna.run(100);
+        }
+        assert!(!is_unreadable(&anna));
+        anna.system(true);
+        anna.event(KeyEvent::End(Why::Unreadable));
+        anna.run(300);
+        assert_eq!(anna.state(), KeyState::Blocked);
+        assert!(is_unreadable(&anna), "held: {is_held}");
+
+        // Another reason after it, also with no moment in between.
+        anna.event(KeyEvent::End(Why::Session));
+        anna.run(10);
+        assert_eq!(anna.state(), KeyState::Blocked);
+        assert!(!is_unreadable(&anna));
+        anna.event(KeyEvent::End(Why::Unreadable));
+        anna.run(10);
+        assert!(is_unreadable(&anna));
+        anna.let_go();
+        anna.run(10);
+        assert_eq!(anna.state(), KeyState::Up);
+        assert!(!is_unreadable(&anna));
+        anna.system(true);
+        anna.event(KeyEvent::End(Why::Session));
+        anna.run(10);
+        assert_eq!(anna.state(), KeyState::Blocked);
+        assert!(!is_unreadable(&anna));
+    }
+}
+
 /// On the lock screen the system says "up" for a key that is still held. After unlocking it may say that
 /// a moment longer, and the key repeats itself.
 #[test]

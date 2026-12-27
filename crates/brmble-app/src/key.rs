@@ -167,7 +167,7 @@ pub struct KeyWatch {
     /// How many holds had ended when this looked last.
     ended: u64,
     closed: Option<(Why, Instant)>,
-    /// The keyboard could not be read, and since then the key is blocked without a break.
+    /// The key is blocked since then, because the keyboard cannot be read.
     unreadable: Option<Instant>,
     /// The call did not even take the key.
     refused: Option<String>,
@@ -198,16 +198,14 @@ impl KeyWatch {
         if status.ended != self.ended {
             self.ended = status.ended;
             self.closed = status.why.map(|why| (why, now));
-            let is_unreadable = status.why == Some(Why::Unreadable);
-            self.unreadable = is_unreadable.then_some(now);
-        } else if state != KeyState::Blocked {
-            // It can be read again. If it is blocked later, that has another reason.
+            // Another hold, so it could be read in between.
             self.unreadable = None;
         }
-        let is_unreadable = state == KeyState::Blocked
-            && self
-                .unreadable
-                .is_some_and(|since| passed(since) >= UNREADABLE);
+        let since = self.unreadable.unwrap_or(now);
+        self.unreadable = status.is_unreadable.then_some(since);
+        let is_unreadable = self
+            .unreadable
+            .is_some_and(|since| passed(since) >= UNREADABLE);
         let trouble = if state == KeyState::Stuck {
             Some(KeyTrouble::Stuck)
         } else if is_unreadable && wanted {
