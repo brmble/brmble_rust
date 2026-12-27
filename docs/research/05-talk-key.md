@@ -290,7 +290,7 @@ They use an imagined keyboard and an imagined clock. **No test and no CI job reg
 
 ### 8.3 The one real test
 
-**Not to be run without the agreement of the owner, who presses the keys. No program sends any.** It is a program in a console window, about 10 minutes. It uses imagined devices, so no microphone opens, nothing can be heard and no server is needed. It changes no settings. It prints one line for each hold of the **chosen** key: number, length, why it ended, and whether Windows confirmed it. It also asks every 5 ms what `GetAsyncKeyState` says about that key, and prints when the answer changes and where it differs from the events. That shows whether polling would be good enough (section 1). It prints and stores nothing about other keys, and it stops after 15 minutes by itself.
+**Not to be run without the agreement of the owner, who presses the keys. No program sends any.** It is a program in a console window (`examples/talk_key_check.rs`), about 10 minutes. It uses no audio device and no server, so no microphone opens and nothing can be heard. It changes no settings. It prints one line for each hold of the **chosen** key: number, length, why it ended, and whether Windows confirmed it, at once or some milliseconds later. The last one shows whether the question right after the press comes too early (section 5.1). Enter in its window begins the next part and prints a summary of the one before, so that part 4 is step 4. It also asks every 5 ms what `GetAsyncKeyState` says about that key, and prints when the answer changes and where it differs from the events. That shows whether polling would be good enough (section 1). It prints and stores nothing about other keys, and it stops after 15 minutes by itself or with `q`. At the end it prints whether Windows agreed to give no keys any more.
 
 The key is F8, or another one that does nothing in the game, except in step 8. Not Ctrl, Alt or Shift: these would turn the letters of step 2 into commands, and could keep step 4 from locking.
 
@@ -300,10 +300,10 @@ The key is F8, or another one that does nothing in the game, except in step 8. N
 | 2 | Hold for 10 s and type some letters in Notepad meanwhile | 1 hold, about 10 s, confirmed |
 | 3 | Hold with a game in front, 20 presses | 20 holds. Note if they were not confirmed |
 | 4 | Hold, and lock with Windows+L. Let go on the lock screen, and unlock | Ended by the lock. Nothing opens after unlocking |
-| 5 | The same, but keep holding until after unlocking | Ended by the lock. It stays closed until the key goes up |
+| 5 | The same, but keep holding until after unlocking. Then let go, and press once | Ended by the lock. It stays closed until the key goes up, and the last press works |
 | 6 | Hold, and start Notepad with "Run as administrator" (the question appears) | Ended within 50 ms of the question |
 | 7 | Notepad as administrator in front: 5 presses. Then hold in a normal window and click on that Notepad | **Not known:** 0 or 5 holds. The last hold ends at the click |
-| 8 | Choose the left Ctrl. Press AltGr 5 times | **Not known:** 0 is good, 5 means the repair from section 6 |
+| 8 | Choose the left Ctrl (`ctrl`). Press AltGr 5 times. Then F8 again (`f8`) | **Not known:** 0 is good, 5 means the repair from section 6 |
 | 9 | Hold, and pull out the keyboard or its receiver. Put it back | Ended by the removal. The key works again |
 | 10 | *To find out, nothing to pass.* Only with a wireless keyboard: hold, and switch the keyboard off | Closed after 30 s, or earlier. Shows what Windows does |
 
