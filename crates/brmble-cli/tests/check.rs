@@ -33,9 +33,8 @@ fn a_check_ends_by_itself_and_closes_the_microphone() {
     };
     let microphone = fake.add(Direction::Capture, "microphone", calm());
     fake.set_default(Direction::Capture, Some(&microphone));
-    fake.set_room(&microphone, |time| {
-        0.3 * (time * 440.0 * std::f64::consts::TAU).sin() as f32
-    });
+    let voice_of_somebody = |time: f64| 0.3 * (time * 440.0 * std::f64::consts::TAU).sin() as f32;
+    fake.set_room(&microphone, voice_of_somebody);
     let speaker = fake.add(Direction::Playback, "speaker", calm());
     fake.set_default(Direction::Playback, Some(&speaker));
     // How much was played, and how much of that was not silent.
@@ -78,6 +77,12 @@ fn a_check_ends_by_itself_and_closes_the_microphone() {
     run(&format!("{line} --audible"));
     let (played, loud) = heard();
     assert!(loud > 24_000, "{loud} of {played}");
+
+    // Zeros arrive as well as a voice does, and prove nothing about the microphone.
+    fake.set_room(&microphone, |_| 0.0);
+    let line = format!("check --server SERVER {devices} --seconds 1 {mode}");
+    assert!(!(0..4).any(|_| run(&line).0));
+    fake.set_room(&microphone, voice_of_somebody);
 
     // It goes on as long as all is well, and stops early when nothing arrives any more.
     let (ended, time) = thread::scope(|scope| {

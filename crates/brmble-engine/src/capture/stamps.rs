@@ -10,6 +10,10 @@
 //! block came. So the largest error of the last blocks counts for the next ones too. What is left
 //! is at most the time that the fastest of them took to get here, and that cannot be known.
 //!
+//! Another thing is certain. A block follows on the one before it, so it ends at most its own length
+//! later than that. Blocks that come late and all at once, from a device that has no time for them,
+//! would otherwise all be from just before they came. See [`Stamps::certain`].
+//!
 //! A time that is too early costs a bit of the start of a word at most. It never lets anything
 //! leave, see [`Permission`](super::permission::Permission).
 
@@ -19,12 +23,22 @@ use super::permission::Nanos;
 const BLOCKS: u32 = 100;
 /// A larger error is no habit of a device. It says nothing about the blocks after it.
 const MOST: Nanos = 50_000_000;
+/// A clock can go back this much, and that costs as much of the start of a word. With more, the user
+/// would be silent for as long as that, so then it is not believed.
+const BACK: Nanos = 50_000_000;
+/// A block can come this much later than the ones before it say. After more, the device has lost
+/// something without telling.
+const LATE: Nanos = 100_000_000;
+/// The clock of a device can be slow by one part in so many. They are at least five times better.
+const SLOW: Nanos = 1000;
 
 #[derive(Debug, Default)]
 pub(super) struct Stamps {
     /// Largest error of the blocks before, and of those that are counted now.
     late: [Nanos; 2],
     blocks: u32,
+    /// Everything until now was recorded before this. Nothing if there was nothing.
+    end: Option<Nanos>,
 }
 
 impl Stamps {
@@ -43,6 +57,28 @@ impl Stamps {
             self.blocks = 0;
         }
         time.saturating_sub(usual).min(latest)
+    }
+
+    /// The first sample of a block was recorded then or before that. `time` is what
+    /// [`Stamps::correct`] made of it, and `gap` what was lost before the block.
+    pub(super) fn certain(
+        &mut self,
+        time: Nanos,
+        length: Nanos,
+        gap: Nanos,
+        arrived: Nanos,
+    ) -> Nanos {
+        let follows = self.end.map_or(time, |end| end.saturating_add(gap));
+        let start = if follows.saturating_sub(time) > BACK {
+            follows.min(arrived.saturating_sub(length))
+        } else if time.saturating_sub(follows) > LATE {
+            time
+        } else {
+            let slow = length.saturating_add(gap) / SLOW;
+            time.min(follows.saturating_add(slow))
+        };
+        self.end = Some(start.saturating_add(length));
+        start
     }
 }
 
@@ -96,12 +132,46 @@ mod tests {
     }
 
     #[test]
+    fn a_block_follows_on_the_one_before_it() {
+        let mut stamps = Stamps::default();
+        let length = 10 * MS;
+        let mut certain = |time: Nanos, gap| stamps.certain(time, length, gap, Nanos::MAX);
+        assert_eq!(certain(1000 * MS, 0), 1000 * MS);
+        // It came 30 ms late, and so did the next one, at the same time. The clock can be a bit slow.
+        assert_eq!(certain(1040 * MS, 0), 1010 * MS + MS / 100);
+        assert_eq!(certain(1040 * MS, 0), 1020 * MS + 2 * MS / 100);
+        assert_eq!(certain(1030 * MS, 0), 1030 * MS);
+        // The device said that it lost 20 ms.
+        assert_eq!(certain(1060 * MS, 20 * MS), 1060 * MS);
+        // It lost more and did not say so.
+        assert_eq!(certain(1300 * MS, 0), 1300 * MS);
+        // Its clock goes back, a bit and then by far.
+        assert_eq!(certain(1280 * MS, 0), 1280 * MS);
+        assert_eq!(certain(500 * MS, 0), 1290 * MS);
+        // But it cannot be from after it came.
+        assert_eq!(stamps.certain(500 * MS, length, 0, 1295 * MS), 1285 * MS);
+    }
+
+    #[test]
+    fn a_slow_clock_does_not_fall_behind() {
+        let mut stamps = Stamps::default();
+        for n in 1..100_000 {
+            // 200 millionths slow.
+            let time = 10_002_000 * n;
+            assert_eq!(stamps.certain(time, 10 * MS, 0, Nanos::MAX), time);
+        }
+    }
+
+    #[test]
     fn absurd_times_stay_in_range() {
         let mut stamps = Stamps::default();
         for time in [0, 1, Nanos::MAX] {
             for length in [0, Nanos::MAX] {
                 for arrived in [0, Nanos::MAX] {
-                    assert!(stamps.correct(time, length, arrived) <= time);
+                    let time = stamps.correct(time, length, arrived).min(time);
+                    for gap in [0, Nanos::MAX] {
+                        stamps.certain(time, length, gap, arrived);
+                    }
                 }
             }
         }

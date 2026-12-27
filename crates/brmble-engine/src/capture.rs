@@ -39,7 +39,7 @@ use std::time::Duration;
 use crate::codec::{Application, Encoder, EncoderConfig, Error, FRAME_SAMPLES, MAX_PACKET_BYTES};
 use crate::{Time, samples};
 use detector::{BACK, Detector};
-use line::{Kind, Line, nanos};
+use line::{Kind, Line, Moment, nanos};
 use permission::{Nanos, Permission};
 use processing::Processing;
 use seam::{SEAM, Seam, fade_out};
@@ -380,8 +380,13 @@ impl Capture {
         let time = self
             .stamps
             .correct(in_nanos(input.time), length, in_nanos(input.arrived));
-        // Sound follows on what came before, also if the clock went back.
-        let start = time.max(self.line.ends().saturating_add(gap));
+        let certain = self
+            .stamps
+            .certain(time, length, gap, in_nanos(input.arrived));
+        let start = Moment {
+            at: certain,
+            place: time.max(certain),
+        };
         if input.first {
             let away = samples(Time::from_nanos(time).saturating_sub(self.recorded));
             self.interrupt(away.unsigned_abs(), send);
@@ -395,9 +400,8 @@ impl Capture {
 
         let mut done = 0;
         while done < input.samples.len() {
-            let at = start.saturating_add(nanos(done));
-            let muted = self.permission.is_muted();
-            let (count, whole) = self.line.take(&input.samples[done..], at, muted);
+            let (rest, muted) = (&input.samples[done..], self.permission.is_muted());
+            let (count, whole) = self.line.take(rest, start.after(done), muted);
             done += count;
             if whole {
                 self.frame(true, send);
@@ -527,11 +531,11 @@ impl Capture {
     /// may leave**, for each sample by itself.
     fn pass(&mut self) {
         let mut sound = [0.0; FRAME_SAMPLES];
-        let mut answer = self.permission.ask(0);
+        let mut answer = self.permission.start();
         for part in self.line.passing().chunks(FRAME_SAMPLES) {
             for (sound, recorded) in sound.iter_mut().zip(part) {
-                if !answer.covers(recorded.at) {
-                    answer = self.permission.ask(recorded.at);
+                if !answer.covers(recorded) {
+                    answer = self.permission.ask(recorded);
                 }
                 let there = answer.allowed && recorded.kind != Kind::Lost;
                 let sample = there.then_some(recorded.sample);
@@ -552,12 +556,12 @@ impl Capture {
         }
         let passed = self.line.passed();
         let ours = usize::try_from(self.passed).map_or(0, |ours| passed.len().saturating_sub(ours));
-        let mut answer = self.permission.ask(0);
+        let mut answer = self.permission.start();
         let first = passed[ours..].iter().position(|recorded| {
-            if !answer.covers(recorded.at) {
-                answer = self.permission.ask(recorded.at);
+            if !answer.covers(recorded) {
+                answer = self.permission.ask(recorded);
             }
-            recorded.at >= from && !answer.allowed
+            recorded.place >= from && !answer.allowed
         });
         let closed = first.map_or(0, |first| passed.len() - ours - first);
         // The utterance ends by itself where nothing was allowed to begin with.
@@ -627,14 +631,14 @@ impl Capture {
             }
         };
         let passing = self.line.passing();
-        let mut answer = self.permission.ask(0);
+        let mut answer = self.permission.start();
         let first = passing[passing.len().saturating_sub(back)..]
             .iter()
             .rev()
             .enumerate()
             .filter(|(_, recorded)| {
-                if !answer.covers(recorded.at) {
-                    answer = self.permission.ask(recorded.at);
+                if !answer.covers(recorded) {
+                    answer = self.permission.ask(recorded);
                 }
                 // With the key, only what belongs to it. What was allowed before that by another
                 // rule was not worth sending then.
@@ -855,7 +859,7 @@ impl Capture {
     }
 
     /// Puts a short gap on the line, before a block that was recorded at `until`.
-    fn bridge(&mut self, missing: usize, until: Nanos, send: &mut dyn FnMut(Outgoing<'_>)) {
+    fn bridge(&mut self, missing: usize, until: Moment, send: &mut dyn FnMut(Outgoing<'_>)) {
         let mut done = 0;
         while done < missing {
             let left = missing - done;
@@ -863,8 +867,11 @@ impl Capture {
                 done += frames * FRAME_SAMPLES;
                 continue;
             }
-            let at = until.saturating_sub(nanos(left));
-            let (count, whole) = self.line.lose(left, at);
+            let start = Moment {
+                at: until.at.saturating_sub(nanos(left)),
+                place: until.place.saturating_sub(nanos(left)),
+            };
+            let (count, whole) = self.line.lose(left, start);
             done += count;
             if whole {
                 self.frame(false, send);

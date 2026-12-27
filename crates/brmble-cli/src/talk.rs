@@ -116,7 +116,12 @@ pub fn talk(options: Options, backend: Arc<dyn Backend>) -> Result<(), Error> {
         None => me.call.connect(),
     }
 
-    let mut ended = converse(&options, &mut me, &mut listener, &mut files);
+    // The only thing that a check tells about the sound in the room, and only at the end. When there
+    // was sound is nobody's business.
+    let mut sound = Sounded(options.check.then_some(false));
+    let mut ended = converse(&options, &mut me, &mut listener, &mut files, &mut sound);
+    let sounded = sound.0 == Some(true);
+    drop(sound);
     // Before the counters, so that nothing is said while they are read.
     me.call.set_muted(true);
     if listener.is_some() {
@@ -126,7 +131,7 @@ pub fn talk(options: Options, backend: Arc<dyn Backend>) -> Result<(), Error> {
     if let Some(listener) = &listener {
         println!("What arrived at the other user\n{}", listener.report());
         println!("{}", show::way(&me.call.report(), &listener.call.report()));
-        let verdict = verdict(&options, &me, listener);
+        let verdict = verdict(&options, &me, listener, sounded);
         let (Ok(text) | Err(text)) = &verdict;
         println!("\nRESULT: {text}");
         if ended.is_ok() && verdict.is_err() {
@@ -141,7 +146,7 @@ pub fn talk(options: Options, backend: Arc<dyn Backend>) -> Result<(), Error> {
 }
 
 /// Whether a check proves something, or what went wrong.
-fn verdict(options: &Options, me: &Peer, listener: &Peer) -> Result<String, String> {
+fn verdict(options: &Options, me: &Peer, listener: &Peer, sounded: bool) -> Result<String, String> {
     let (from, to) = (me.call.report(), listener.call.report());
     let snapshots = (
         me.call.client().snapshot(),
@@ -159,7 +164,7 @@ fn verdict(options: &Options, me: &Peer, listener: &Peer) -> Result<String, Stri
         interrupted,
         lost,
     );
-    show::verdict(&faults, &from, &to)
+    show::verdict(&faults, &from, &to, sounded)
 }
 
 /// Whatever hangs, the microphone does not stay open: the process ends if this is not dropped soon
@@ -433,6 +438,7 @@ fn converse(
     me: &mut Peer,
     listener: &mut Option<Peer>,
     files: &mut Option<Files>,
+    sound: &mut Sounded,
 ) -> Result<(), Error> {
     let start = Instant::now();
     let mut end = options.time.map(|time| start + time);
@@ -457,9 +463,6 @@ fn converse(
     let mut heard_by_listener = false;
     let mut dropouts = [0, 0];
     let mut watch = Watch::default();
-    // The only thing that a check tells about the sound in the room, and only at the end. When there
-    // was sound is nobody's business.
-    let mut sound = Sounded(options.check.then_some(false));
     let mut spoken = false;
     let mut follows = false;
     for round in 0u64.. {

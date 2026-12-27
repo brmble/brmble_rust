@@ -208,22 +208,35 @@ impl Series {
     /// from its time on, for what comes in after it, or `lead` before that for the key.
     fn closed(&self, steps: &[Step]) -> (Closed, Vec<usize>) {
         let count = self.length();
-        // When each sample was recorded. They stay in order, also if the clock goes back.
+        // When each sample was recorded at the latest, and when the device says that it was, in the order
+        // in which they came. What opens has to agree with the first and what closes with the second.
+        let mut recorded = vec![0; count];
         let mut times = vec![0; count];
-        let mut end = 0;
+        let (mut end, mut certain) = (0, 0);
         for step in steps {
             if let Step::Block {
                 from,
                 to,
                 time,
                 lost,
-                ..
+                first,
             } = *step
             {
-                let start = (time.as_nanos() as u64).max(end + nanos(lost));
-                for (n, time) in times[from..to].iter_mut().enumerate() {
-                    *time = start + nanos(n);
-                    end = *time + 1;
+                // A block follows on the one before it, and a clock can be a bit slow. If that says
+                // something else by far, a clock that went back is wrong and one that went on is right.
+                let (time, length) = (time.as_nanos() as u64, nanos(to - from));
+                let follows = certain + nanos(lost);
+                let start = match time {
+                    _ if first => time,
+                    _ if follows > time + 50_000_000 => follows,
+                    _ if time > follows + 100_000_000 => time,
+                    _ => time.min(follows + (length + nanos(lost)) / 1000),
+                };
+                certain = start + length;
+                for n in from..to {
+                    times[n] = end.max(time.max(start) + nanos(n - from));
+                    recorded[n] = start + nanos(n - from);
+                    end = times[n] + 1;
                 }
             }
         }
@@ -267,8 +280,8 @@ impl Series {
                 }
                 Act::Unmute if muted => {
                     muted = false;
-                    for (gone, at) in gone[here..].iter_mut().zip(&times[here..]) {
-                        *gone = *at < time;
+                    for (gone, at) in gone[here..].iter_mut().zip(&recorded[here..]) {
+                        *gone = *at < later;
                     }
                 }
                 Act::Transmit(new) => {
@@ -279,10 +292,10 @@ impl Series {
                     };
                     changed = changed.max(time);
                     restricted = restricted.max(soon);
-                    for (rule, at) in rules.iter_mut().zip(&times) {
-                        if *at >= later {
+                    for (n, rule) in rules.iter_mut().enumerate() {
+                        if recorded[n] >= later {
                             *rule = newest;
-                        } else if *at >= soon {
+                        } else if times[n] >= soon {
                             *rule = strictest(new, *rule);
                         }
                     }
@@ -290,7 +303,7 @@ impl Series {
                 Act::Press if !down && time >= released => {
                     down = true;
                     let from = later.saturating_sub(lead).max(restricted);
-                    for (held, at) in held.iter_mut().zip(&times) {
+                    for (held, at) in held.iter_mut().zip(&recorded) {
                         *held |= *at >= from;
                     }
                 }
@@ -1005,10 +1018,9 @@ fn unmute_opens_nothing_from_before_it() {
     }
 }
 
-/// The device says that each block was recorded `stamped` later than it was. The blocks take at least
-/// `took` to get here, and sometimes 6 ms more. Returns how much sound from before the user opened
-/// the microphone leaves, at the worst moment for that.
-fn leaves_from_before(stamped: Duration, took: Duration, opening: Act) -> Duration {
+/// Returns how much sound from before the user opened the microphone leaves, at the worst moment for
+/// that. `when` has for each block of 10 ms the time of the device, and when it gets here.
+fn leaves_from_before(opening: Act, when: impl Fn(usize) -> (Duration, Duration)) -> Duration {
     let mut most = 0;
     for opened in (48_000..48_960).step_by(60) {
         let transmit = match opening {
@@ -1029,7 +1041,7 @@ fn leaves_from_before(stamped: Duration, took: Duration, opening: Act) -> Durati
         let mut closed = true;
         let mut count = 0;
         for (n, samples) in sound.chunks(480).enumerate() {
-            let arrived = at(480 * (n + 1)) + took + ms(if n % 5 == 0 { 0 } else { 6 });
+            let (time, arrived) = when(n);
             if closed && at(opened) < arrived {
                 closed = false;
                 match opening {
@@ -1040,7 +1052,7 @@ fn leaves_from_before(stamped: Duration, took: Duration, opening: Act) -> Durati
             }
             let input = Input {
                 samples,
-                time: at(480 * n) + stamped,
+                time,
                 arrived,
                 lost: 0,
                 first: n == 0,
@@ -1063,13 +1075,105 @@ fn a_device_whose_clock_is_late_lets_nothing_out_that_it_can_be_caught_on() {
     for opening in [Act::Unmute, Act::Press, Act::Transmit(Transmit::Continuous)] {
         for took in [0, 1, 3] {
             for stamped in 0..=10 {
-                let leaves = leaves_from_before(ms(stamped), ms(took), opening);
+                let leaves = leaves_from_before(opening, |n| {
+                    let more = ms(if n % 5 == 0 { 0 } else { 6 });
+                    (
+                        at(480 * n) + ms(stamped),
+                        at(480 * (n + 1)) + ms(took) + more,
+                    )
+                });
                 println!("{opening:?}: {stamped} ms late, here after {took} ms: {leaves:?}");
                 // What cannot be known is how long the fastest block took.
                 let unknown = ms(stamped.min(took));
                 assert!(leaves <= unknown + sample, "{leaves:?}");
             }
         }
+    }
+}
+
+/// The device has no time of its own, so the arrival is all that it has. Then a few blocks come late,
+/// at once. The user opens the microphone after that, or while they are on their way.
+#[test]
+fn blocks_that_come_at_once_do_not_make_the_sound_younger() {
+    for opening in [Act::Unmute, Act::Press, Act::Transmit(Transmit::Continuous)] {
+        for together in 1..=9 {
+            for last in [60, 99, 100, 101, 105] {
+                let leaves = leaves_from_before(opening, |n| {
+                    let late = (last + 1 - together..=last).contains(&n);
+                    let arrived = at(480 * (if late { last } else { n } + 1));
+                    (arrived, arrived)
+                });
+                println!("{opening:?}: {together} at once until {last}: {leaves:?}");
+                // The clock of the device could be slow by a thousandth of what was on its way.
+                assert!(leaves <= at(6), "{leaves:?}");
+            }
+        }
+    }
+}
+
+/// Stamps are never exact, and a thread wakes up late now and then. A stamp that is late, but not later
+/// than its block, moves everything after it for as long as the line only follows on what came before.
+/// Then packets seem to leave before they were recorded, as in an hour with a real microphone.
+#[test]
+fn the_time_of_a_packet_is_that_of_its_block() {
+    let sound = marked(&vec![true; 480 * 120]);
+    for ppm in [-2000.0, -30.0, 0.0, 30.0, 2000.0] {
+        let mut capture = Capture::new(config(Transmit::Continuous, 1)).unwrap();
+        let mut noise = Noise::new(9);
+        let true_time = |n: usize| 1.0 + n as f64 * 0.01 / (1.0 + ppm / 1e6);
+        let (mut packets, mut early, mut late) = (0, 0.0f64, 0.0f64);
+        for n in 0..3000 {
+            let (start, end) = (true_time(n), true_time(n + 1));
+            let off = 0.0007 * f64::from(noise.next());
+            let slow = if n % 47 == 46 { 0.0009 } else { 0.0 };
+            let took = 0.00017 + 0.0001 * f64::from(noise.next().abs()) + slow;
+            let input = Input {
+                samples: &sound[480 * (n % 120)..][..480],
+                time: Duration::from_secs_f64(start + off),
+                arrived: Duration::from_secs_f64(end + took),
+                lost: 0,
+                first: n == 0,
+            };
+            capture.push(&input, &mut |packet| {
+                packets += 1;
+                let recorded = (packet.recorded + ms(10)).as_secs_f64();
+                let (off, waited) = (recorded - end, input.arrived.as_secs_f64() - recorded);
+                assert!(waited > -1e-7, "{ppm} ppm, block {n}: {waited}");
+                (early, late) = (early.min(off * 1000.0), late.max(off * 1000.0));
+            });
+        }
+        println!("{ppm} ppm: {packets} packets, from {early:.2} to {late:.2} ms off");
+        assert_eq!(packets, 3000);
+        // The jitter, and what is taken off all stamps because some of them cannot be true.
+        assert!(early > -1.4 && late <= 0.7, "{ppm}: {early} {late}");
+    }
+}
+
+/// The clock of the device goes back for good. That may cost the start of a word, but not more.
+#[test]
+fn a_clock_that_goes_back_does_not_silence_the_user() {
+    for back in [10, 40, 60, 700, 3_600_000] {
+        let mut capture = Capture::new(config(Transmit::Continuous, 1)).unwrap();
+        let sound = marked(&[true; 480]);
+        let start = Duration::from_secs(4000);
+        let mut packets = 0;
+        for n in 0..200 {
+            let time = start + at(480 * n);
+            if n == 100 {
+                capture.mute(&mut |_| ());
+                capture.unmute(time);
+                packets = 0;
+            }
+            let input = Input {
+                samples: &sound,
+                time: time - if n < 50 { ms(0) } else { ms(back) },
+                arrived: time + ms(11),
+                lost: 0,
+                first: n == 0,
+            };
+            capture.push(&input, &mut |_| packets += 1);
+        }
+        assert!(packets >= 94, "{back} ms: {packets}");
     }
 }
 

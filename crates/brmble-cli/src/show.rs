@@ -209,8 +209,18 @@ pub fn faults(
 }
 
 /// What a check proves. Everything but a call that was heard without any fault is an error, also a
-/// call in which nothing was said.
-pub fn verdict(faults: &[String], from: &Report, to: &Report) -> Result<String, String> {
+/// call in which nothing was said. `sound` is whether the microphone ever gave anything but zeros.
+/// They arrive as well as a voice does, and prove nothing about the microphone.
+pub fn verdict(
+    faults: &[String],
+    from: &Report,
+    to: &Report,
+    sound: bool,
+) -> Result<String, String> {
+    let mut faults = faults.to_vec();
+    if from.microphone.is_some() && !sound {
+        faults.push("the microphone gave no sound, only zeros or nothing".into());
+    }
     if !faults.is_empty() {
         return Err(format!("FAILED\n  {}", faults.join("\n  ")));
     }
@@ -444,12 +454,14 @@ mod tests {
     #[test]
     fn only_a_call_that_was_heard_is_good() {
         let (mut report, _) = unused();
-        let look = |report: &Report| verdict(&[], report, report);
+        let look = |report: &Report| verdict(&[], report, report, true);
         assert!(look(&report).unwrap_err().contains("nothing was sent"));
         report.sending.counters.packets = 7;
         assert!(look(&report).unwrap().contains("All 7 packets"));
         let faults = ["1 fault".to_owned()];
-        assert!(verdict(&faults, &report, &report).is_err());
+        assert!(verdict(&faults, &report, &report, true).is_err());
+        let zeros = verdict(&[], &report, &report, false).unwrap_err();
+        assert!(zeros.contains("FAILED") && zeros.contains("only zeros"));
         let mut without = report.clone();
         without.loudspeaker = None;
         assert!(look(&without).unwrap_err().contains("NOTHING WAS TESTED"));

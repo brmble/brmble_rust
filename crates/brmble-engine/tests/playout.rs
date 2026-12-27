@@ -318,6 +318,43 @@ fn a_volume_that_was_chosen_in_silence_counts_from_the_first_sample() {
     }
 }
 
+/// The first packet of somebody and the choice to mute them can come in the same round, in that order.
+/// Also with a later word, after they were heard.
+#[test]
+fn a_level_counts_for_all_that_was_not_heard_yet() {
+    let packets = packets(&speech(1.0), 1);
+    let mute = Level {
+        muted: true,
+        ..Level::default()
+    };
+    // Two words with a pause. Returns the rounds with sound.
+    let play = |muted_in: Option<usize>| {
+        let mut rig = Rig::small();
+        for round in 0..160 {
+            let packet = match round {
+                10..40 => Some((round, round == 39)),
+                90..120 => Some((round, round == 119)),
+                _ => None,
+            };
+            if let Some((sequence, last)) = packet {
+                rig.insert(1, sequence as u64, last, &packets[sequence % 50 + 10].1);
+            }
+            if muted_in == Some(round) {
+                rig.playout.set_level(1, mute).unwrap();
+            }
+            rig.round();
+        }
+        let rounds = rig.sound.chunks(FRAME).enumerate();
+        let loud = rounds.filter(|(_, sound)| sound.iter().any(|sample| *sample != 0.0));
+        loud.map(|(round, _)| round).collect::<Vec<_>>()
+    };
+    let heard = play(None);
+    let second = *heard.iter().find(|round| **round >= 90).unwrap();
+    assert!(heard[0] < 20 && second < 100, "{heard:?}");
+    assert_eq!(play(Some(heard[0])), [0; 0]);
+    assert!(play(Some(second)).iter().all(|round| *round < 90));
+}
+
 /// Brmble before this one counts what it sends, so after silence its numbers go on where they were.
 #[test]
 fn speech_after_silence_without_numbers_is_complete() {
