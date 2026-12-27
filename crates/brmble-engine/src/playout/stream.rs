@@ -36,8 +36,9 @@ const NEAR: i64 = 240;
 /// Time between two of those corrections, and how long to look for a good place.
 const REST: i64 = 1440;
 const PATIENCE: i64 = 4800;
-/// After a hold-up only silence is taken out for this long, and only then also speech: 300 ms. So with real
-/// speech 55 to 75% of it comes out of silence, and the usual delay is back within a second (measured).
+/// After a hold-up only silence is taken out for this long, and only then also speech: 300 ms. With real speech
+/// 54 to 80% of it came out of silence. After hold-ups of up to 200 ms together the usual delay was back within
+/// a second, after 450 ms within two (measured).
 const SILENCE_FIRST: i64 = 300 * 48;
 /// Packets that came too late in this time ask for a quick correction.
 const RECENT: i64 = SECOND / 2;
