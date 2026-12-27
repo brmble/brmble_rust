@@ -118,6 +118,8 @@ struct Client {
     /// `None` until the first datagram. Never changes after that.
     udp: Option<SocketAddr>,
     use_udp: bool,
+    /// Whether a message through the tunnel undid what a datagram asked for. `None` before such a datagram.
+    undone: Option<bool>,
     channel: u32,
     self_mute: bool,
     self_deaf: bool,
@@ -242,6 +244,13 @@ impl FakeServer {
     /// The address of the client that the server linked.
     pub fn udp_address_of(&self, session: u32) -> Option<SocketAddr> {
         self.shared.lock().clients.get(&session)?.udp
+    }
+
+    /// Whether this user asked for UDP, and a message through the tunnel that was handled later undid that.
+    pub fn undid_udp(&self, session: u32) -> bool {
+        let state = self.shared.lock();
+        let client = state.clients.get(&session);
+        client.is_some_and(|client| client.undone == Some(true))
     }
 
     /// Kicks a user and closes the connection right after the message.
@@ -478,6 +487,7 @@ fn on_frame(
                 return;
             };
             client.use_udp = false;
+            client.undone = client.undone.map(|_| true);
             on_packet(shared, &mut state, session, content, Route::Tunnel);
         }
         (_, Some(session)) => {
@@ -534,6 +544,7 @@ fn log_in(
             last_request: Instant::now(),
             udp: None,
             use_udp: true,
+            undone: None,
             channel: 0,
             self_mute: false,
             self_deaf: false,
@@ -704,6 +715,9 @@ fn on_packet(shared: &Shared, state: &mut State, session: u32, packet: &[u8], ro
         return;
     };
     client.use_udp = route == Route::Udp;
+    if client.use_udp {
+        client.undone = Some(false);
+    }
     let channel = client.channel;
     if voice.target != 0 {
         return;
