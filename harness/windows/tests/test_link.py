@@ -78,6 +78,32 @@ def test_the_built_plugin_silences_what_it_cannot_replace():
         assert "cannot replace" in link.wait_for_proof(memory, time.sleep)
 
 
+PLAYER = """
+import ctypes, sys
+plugin = ctypes.CDLL(sys.argv[1])
+plugin.mumble_onAudioOutputAboutToPlay.restype = ctypes.c_bool
+plugin.mumble_init(1)
+sound = (ctypes.c_float * 8)(0.5, -2, float("nan"), 0.00001, 0, 1e30, -0.00002, 1)
+changed = plugin.mumble_onAudioOutputAboutToPlay(sound, 4, ctypes.c_uint16(2), 48000)
+print(changed, max(map(abs, sound)), sound[3])
+"""
+
+
+def test_the_built_plugin_limits_what_mumble_plays():
+    def play(loudest: str) -> list[str]:
+        command = [sys.executable, "-c", PLAYER, str(local("plugin"))]
+        environment = {name: value for name, value in os.environ.items() if name != "M1WIN_LOUDEST"}
+        environment |= {"M1WIN_LOUDEST": loudest} if loudest else {}
+        ended = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=30)
+        assert ended.returncode == 0, ended.stderr
+        return ended.stdout.split()
+
+    changed, peak, quiet = play("0.00003")
+    assert changed == "True" and float(peak) == pytest.approx(3e-5) and float(quiet) == pytest.approx(1e-5)
+    for nothing in ("", "loud", "2", "-1", "nan"):
+        assert play(nothing) == ["True", "0.0", "0.0"], nothing
+
+
 class Plugin:
     """Numbers as the plugin would show them."""
 

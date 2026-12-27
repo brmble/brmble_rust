@@ -1,5 +1,6 @@
 """Nothing may stay behind, however the harness ends. Uses docker and a harmless child process, no audio."""
 
+import os
 import subprocess
 import sys
 import threading
@@ -13,7 +14,7 @@ import win32gui
 import win32process
 
 from m1win import server
-from m1win.guard import Sandbox, process_alive
+from m1win.guard import Refused, Sandbox, process_alive
 
 ROOT = Path(__file__).parents[1]
 LIMIT_CODE, CTRL_C_CODE, KILL_CODE = 4, 130, 9
@@ -32,7 +33,7 @@ try:
         child = sandbox.start(sleeper, folder, Path(sys.argv[2]))
         print(server.name, child.pid, flush=True)
         if sys.argv[1] == "limit":
-            TimeLimit(1, lambda: None)
+            TimeLimit(1)
         if sys.argv[1] == "ctrl-c":
             threading.Timer(1, lambda: ctypes.windll.kernel32.GenerateConsoleCtrlEvent(0, 0)).start()
         while True:
@@ -44,7 +45,7 @@ except KeyboardInterrupt:
 
 def containers() -> list[str]:
     listing = subprocess.run(
-        ["docker", "ps", "-a", "--filter", f"label={server.LABEL}", "--format", "{{.Names}}"],
+        [*server.docker_command(), "ps", "-a", "--filter", f"label={server.LABEL}", "--format", "{{.Names}}"],
         capture_output=True, text=True, check=True, timeout=60,
     )  # fmt: skip
     return listing.stdout.split()
@@ -71,7 +72,7 @@ def test_nothing_is_left_after(ending, code, tmp_path):
     )  # fmt: skip
     line = ""
     try:
-        while len(line.split()) != 2:  # a time limit message may come later on the same pipe
+        while len(line.split()) != 2:
             line = harness.stdout.readline()
             assert line, "the harness did not start"
         name, child = line.split()[0], int(line.split()[1])
@@ -122,6 +123,57 @@ def test_containers_of_a_dead_harness_are_removed():
         assert running.name in containers()
         assert running.name in server.remove_leftovers(lambda _: False)
         assert running.name not in containers()
+
+
+def test_a_server_that_does_not_listen_still_ends():
+    stubborn = "sh -c 'trap \"\" TERM; while :; do sleep 1; done'"
+    name = f"{server.PREFIX}stubborn-{os.getpid()}"
+    command = [*server.docker_command(), "run", "-i", "--rm", "--pull", "never", "--name", name]
+    command += ["--label", f"{server.LABEL}={os.getpid()}", "-e", "LIMIT=60", "--entrypoint", "sh"]
+    script = server.RUN.replace(server.OFFICIAL, stubborn)
+    assert stubborn in script
+    running = subprocess.Popen([*command, server.IMAGE, "-c", script], stdin=subprocess.PIPE)
+    try:
+        assert wait_until(lambda: name in containers())
+        begin = time.monotonic()
+        running.stdin.close()
+        running.wait(40)
+        assert 4 < time.monotonic() - begin < 20
+        assert wait_until(lambda: name not in containers())
+    finally:
+        running.kill()
+
+
+@pytest.mark.parametrize(
+    "address", ["tcp://10.0.0.9:2376", "ssh://somebody@else", "npipe:////office/pipe/docker_engine", ""]
+)
+def test_docker_must_be_on_this_pc(monkeypatch, address):
+    def answer(command, _):
+        return subprocess.CompletedProcess(command, 0, address + "\n", "")
+
+    server.docker_command.cache_clear()
+    monkeypatch.setattr(server, "_run", answer)
+    try:
+        with pytest.raises(Refused, match="another computer"):
+            server.docker_command()
+        address = "npipe:////./pipe/docker_engine"
+        monkeypatch.setenv("DOCKER_HOST", address)
+        with pytest.raises(Refused, match="DOCKER_HOST"):
+            server.docker_command()
+        monkeypatch.delenv("DOCKER_HOST")
+        assert server.docker_command() == ("docker", "--host", address)
+    finally:
+        server.docker_command.cache_clear()
+
+
+def test_docker_that_does_not_answer_is_the_fault_of_the_server(monkeypatch):
+    def hang(command, **_):
+        raise subprocess.TimeoutExpired(command, 1)
+
+    server.docker_command()
+    monkeypatch.setattr(server.subprocess, "run", hang)
+    with pytest.raises(server.ServerError, match="did not answer"):
+        server.Server().log()
 
 
 def test_a_client_is_ended_when_it_cannot_be_asked(tmp_path, monkeypatch):
