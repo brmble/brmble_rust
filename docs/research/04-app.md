@@ -38,12 +38,12 @@ screen ◄── view ◄── newest Model ◄──┴── Events, device e
 ```
 
 - **The UI thread never calls the client.** `Call::set_muted` can wait 20 ms for the audio thread, `is_muted` waits for the same lock, dropping a `Call` joins threads, and `Backend::devices` can take seconds. [read] The view only has a sender of intents and a receiver of models.
-- **The worker waits for an intent for at most 20 ms**, then reads all events and the four values. A click therefore reaches the engine at once. Without a call it sleeps. Listing devices and dropping an old call happen on short-lived threads, so they never delay a mute.
+- **The worker waits for an intent for at most 20 ms**, then reads all events and the four values. A click therefore reaches the engine at once. Of each kind only the last intent waits, so a worker that comes back finds "muted" and not the clicks before it. Without a call it sleeps. Listing devices and dropping an old call happen on short-lived threads, so they never delay a mute.
 - **The worker never touches a file.** `storage` tries for 5 s if another program holds a file [read], and a mute or a released key would wait behind that.
-- **The view keeps the time.** A worker that hangs cannot say so. It leaves a sign of life in every round, with the number of the last intent that it handled. The view looks at both ten times a second during a call.
-- **Only the newest model counts.** The worker puts an `Arc<Model>` in one place and wakes one GPUI task. A login with thousands of events gives a few redraws. The client stops reading from the server after 12,000 unread events [read]; a slow window cannot cause that, because the worker reads them.
+- **The view keeps the time.** A worker that hangs cannot say so. In every round it leaves the model together with the time at which it asked the engine, and the number of the last intent that it handled. The view looks ten times a second during a call, and in every frame, and judges the age of the model that it shows.
+- **Only the newest model counts.** The worker compares and copies first, then swaps one pointer and wakes one GPUI task. Neither side waits for the other: what does not get through now comes 100 ms later. A login with thousands of events gives a few redraws. The client stops reading from the server after 12,000 unread events [read]; a slow window cannot cause that, because the worker reads them.
 - **The mode of the talk key belongs to the engine.** `Call` sets the session to voice activity and decides per sample. [read] The window uses `Call::set_transmit`, never `Client::set_transmit_mode`.
-- **`driver` feature:** off by default. With `driver` and without debug assertions the crate does not compile, so no release build has it. A driver build needs `--data DIR`, uses the imagined computer of `brmble-device` and refuses any server that is not on this PC.
+- **`driver` feature:** off by default. With `driver` the crate does not compile as a release, nor without debug assertions. A driver build needs `--data DIR`, uses the imagined computer of `brmble-device` and refuses any server that is not on this PC.
 
 ### Muted and sending
 
@@ -90,7 +90,7 @@ Our own row in the channel list shows what the **server** says, because that is 
 
 ## 3. Screens, states and ids
 
-One helper sets the id for GPUI, the driver and Windows together with role and name, so none can be forgotten. A test walks through every page and fails on a control without a name. Tab moves between controls; the channel list is one stop with arrow keys, Enter joins and Left and Right fold. A double click joins, as in the old client. [read]
+One helper sets the id for GPUI, the driver and Windows together with role and name, so none can be forgotten. A test takes from the example what has to be there, and fails on anything that is missing, unexpected or without a name. Tab moves between controls; the channel list is one stop with arrow keys, Enter joins and Left and Right fold. A double click joins, as in the old client. [read]
 
 | Screen | Shown when | Ids |
 |---|---|---|
@@ -129,7 +129,7 @@ Names and reasons come from the network. The model removes control characters an
 | 4 | **Talk key everywhere.** Part of `brmble-client` with Raw Input, a stub for other systems, choosing the key in the settings. See "A key that hangs" | Imagined keyboard: every row of that list, and change of key while held. By hand once: a game in front |
 | 5 | **First real use.** One running copy, program icon, notices of all licences, instructions for the team | Before a release also muting with the audio harness, as milestone 8 says |
 
-**A key that hangs.** There is no longest hold, so a "key up" that never arrives would leave the microphone open. Step 4 lets go when the session locks, a window with higher rights gets the focus, the keyboard goes away or the call is replaced, and it asks Windows for the real state of the key while it is held. It listens only with push-to-talk on and a key set, to the mouse only if a mouse button was chosen, and it keeps nothing of other keys.
+**A key that hangs.** There is no longest hold, so a "key up" that never arrives would leave the microphone open. The talk button already asks Windows ten times a second for the real state (`brmble_client::input`), because any mouse button that goes up can take the message about the main one away. [read] Step 4 lets go when the session locks, a window with higher rights gets the focus, the keyboard goes away or the call is replaced, and it asks Windows for the real state of the key while it is held. It listens only with push-to-talk on and a key set, to the mouse only if a mouse button was chosen, and it keeps nothing of other keys.
 
 ## 5. Risks and questions
 

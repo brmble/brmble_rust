@@ -1,8 +1,10 @@
 //! These open no window: GPUI draws for its test platform. The test itself plays the worker.
 
+use std::collections::BTreeMap;
+
 use gpui::{
-    KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext,
-    VisualTestContext, point,
+    Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseUpEvent, TestAppContext, VisualTestContext, point,
 };
 use serde_json::Value;
 
@@ -12,6 +14,7 @@ use crate::link::{Back, PATIENCE, link};
 use crate::model::Voice;
 
 struct Bench<'a> {
+    view: Entity<View>,
     worker: Back,
     model: Model,
     handled: u64,
@@ -25,11 +28,18 @@ impl<'a> Bench<'a> {
 
     fn with(model: Model, cx: &'a mut TestAppContext) -> Self {
         cx.update(prepare);
-        let (front, worker, changes) = link(model.clone());
-        let (_, cx) = cx.add_window_view(|window, cx| View::new(front, changes, window, cx));
+        let now = cx.executor().now();
+        let (front, worker, changes) = link(model.clone(), now);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = View::new(front, changes, window, cx);
+            // Nobody knows what is down on the computer that runs this.
+            view.is_down = |_| None;
+            view
+        });
         cx.update(|window, _| window.activate_window());
         cx.simulate_accessibility_activation();
         let mut bench = Self {
+            view,
             worker,
             model,
             handled: 0,
@@ -80,6 +90,17 @@ impl<'a> Bench<'a> {
         plain(&tree["nodes"][node]["element_id"])
     }
 
+    /// Tab until a part has the keyboard.
+    fn go_to(&mut self, id: &str) {
+        for _ in 0..50 {
+            self.cx.simulate_keystrokes("tab");
+            if self.focus() == id {
+                return;
+            }
+        }
+        panic!("Tab does not get to {id}");
+    }
+
     fn middle(&mut self, id: &'static str) -> gpui::Point<gpui::Pixels> {
         self.cx
             .debug_bounds(id)
@@ -103,7 +124,8 @@ impl<'a> Bench<'a> {
 
     /// The worker made a round and handled everything it was asked for.
     fn publish(&mut self) {
-        self.worker.publish(&self.model, self.handled);
+        let now = self.cx.executor().now();
+        self.worker.publish(&self.model, self.handled, now);
         self.cx.run_until_parked();
     }
 
@@ -125,40 +147,80 @@ fn plain(id: &Value) -> String {
         .to_owned()
 }
 
+/// Everything that has to be there, with its role and a text that has to be in its name. This comes
+/// from the scene and not from the window, so that a part without a role is missed: GPUI shows it to
+/// nobody.
+fn expected(model: &Model) -> BTreeMap<String, (Role, String)> {
+    let mut parts = BTreeMap::new();
+    let mut add = |id: String, role, name: &str| {
+        assert_eq!(parts.insert(id, (role, name.to_owned())), None);
+    };
+    add("app".into(), Role::Main, "Brmble");
+    add("window-title".into(), Role::Label, "Brmble");
+    add("window-minimize".into(), Role::Button, "Minimize");
+    add("window-maximize".into(), Role::Button, "Maximize");
+    add("window-close".into(), Role::Button, "Close");
+
+    add("server".into(), Role::Label, &model.server);
+    add("channels".into(), Role::Tree, "Channels");
+    let own = model.users[&model.me].channel;
+    let inside = |id| model.users.values().filter(move |user| user.channel == id);
+    for (id, channel) in &model.channels {
+        add(format!("channel-{id}"), Role::TreeItem, &channel.name);
+        let below = model
+            .channels
+            .values()
+            .any(|other| other.parent == Some(*id));
+        // The root channel hides only people: its channels are always there.
+        if inside(*id).next().is_some() || (below && *id != ROOT_CHANNEL) {
+            add(format!("channel-{id}-fold"), Role::Button, &channel.name);
+        }
+    }
+    for (session, user) in &model.users {
+        add(format!("user-{session}"), Role::TreeItem, &user.name);
+        if user.channel == own {
+            add(format!("person-{session}"), Role::ListItem, &user.name);
+        }
+    }
+    add(
+        "people-title".into(),
+        Role::Heading,
+        &model.channels[&own].name,
+    );
+    add("people".into(), Role::List, &model.channels[&own].name);
+
+    let voice = model.voice.as_ref().unwrap();
+    add("voice-state".into(), Role::Status, "");
+    add("voice-mute".into(), Role::Button, "Mute");
+    add("voice-deafen".into(), Role::Button, "Deafen");
+    add("voice-leave".into(), Role::Button, "Leave");
+    if voice.key.is_some() {
+        add("voice-talk".into(), Role::Button, "Hold to talk");
+    }
+    parts
+}
+
 #[gpui::test]
-fn everything_has_an_id_and_a_name(cx: &mut TestAppContext) {
+fn everything_has_an_id_a_role_and_a_name(cx: &mut TestAppContext) {
     for (scene, model) in Scene::ALL.map(|(name, scene)| (name, scene.model())) {
+        let mut expected = expected(&model);
         let mut bench = Bench::with(model, cx);
-        let nodes = bench.nodes();
-        assert!(nodes.len() > 30, "{scene}: {}", nodes.len());
-        let mut ids = BTreeSet::new();
-        for (id, node) in &nodes {
-            assert!(!id.is_empty(), "{scene}: no id: {node}");
-            assert!(ids.insert(id.clone()), "{scene}: {id} is there twice");
+        for (id, node) in bench.nodes() {
+            let Some((role, name)) = expected.remove(&id) else {
+                panic!("{scene}: nobody expects {id:?}, or it is there twice: {node}");
+            };
+            assert_eq!(node["role"], format!("{role:?}"), "{scene}: {id}");
+            let label = node["label"].as_str().unwrap_or_default();
             assert!(
-                node["label"].as_str().is_some_and(|name| !name.is_empty()),
-                "{scene}: {id}"
+                !label.is_empty() && label.contains(&name),
+                "{scene}: {id} says {label:?}"
             );
         }
-        for id in [
-            "window-minimize",
-            "window-maximize",
-            "window-close",
-            "server",
-            "channels",
-        ] {
-            assert!(ids.contains(id), "{scene}: {id}");
-        }
-        for id in [
-            "voice-state",
-            "voice-mute",
-            "voice-deafen",
-            "voice-leave",
-            "people",
-        ] {
-            assert!(ids.contains(id), "{scene}: {id}");
-        }
-        assert_eq!(ids.contains("voice-talk"), scene == "key", "{scene}");
+        assert!(
+            expected.is_empty(),
+            "{scene}: not there: {:?}",
+            expected.keys()
+        );
     }
 }
 
@@ -276,7 +338,6 @@ fn the_talk_button_always_goes_up(cx: &mut TestAppContext) {
         click_count: 1,
         ..MouseUpEvent::default()
     };
-    let held = [Intent::Press, Intent::Release];
 
     bench.cx.simulate_event(down.clone());
     assert_eq!(bench.intents(), [Intent::Press]);
@@ -284,24 +345,40 @@ fn the_talk_button_always_goes_up(cx: &mut TestAppContext) {
     assert_eq!(bench.intents(), [Intent::Release]);
 
     bench.cx.simulate_event(down.clone());
+    assert_eq!(bench.intents(), [Intent::Press]);
     bench.cx.simulate_event(up(point(px(-50.), px(9000.))));
-    assert_eq!(bench.intents(), held, "let go outside of the window");
+    assert_eq!(
+        bench.intents(),
+        [Intent::Release],
+        "let go outside of the window"
+    );
 
     bench.cx.simulate_event(down.clone());
+    assert_eq!(bench.intents(), [Intent::Press]);
     bench.cx.simulate_keystrokes("tab");
-    assert_eq!(bench.intents(), held, "another part has the keyboard");
+    assert_eq!(
+        bench.intents(),
+        [Intent::Release],
+        "another part has the keyboard"
+    );
 
     bench.cx.simulate_event(up(place));
     bench.cx.simulate_event(down.clone());
+    assert_eq!(bench.intents(), [Intent::Press]);
     bench.cx.deactivate_window();
-    assert_eq!(bench.intents(), held, "another window has the keyboard");
+    assert_eq!(
+        bench.intents(),
+        [Intent::Release],
+        "another window has the keyboard"
+    );
     bench.cx.update(|window, _| window.activate_window());
 
     bench.cx.simulate_event(up(place));
     bench.cx.simulate_event(down.clone());
+    assert_eq!(bench.intents(), [Intent::Press]);
     bench.voice().key = None;
     bench.publish();
-    assert_eq!(bench.intents(), held, "the button is gone");
+    assert_eq!(bench.intents(), [Intent::Release], "the button is gone");
 }
 
 #[gpui::test]
@@ -447,4 +524,141 @@ fn leaving_shows_that_we_left(cx: &mut TestAppContext) {
     // Without a call there is nothing to hear, so nobody has to answer.
     bench.wait(PATIENCE * 4);
     assert_eq!(bench.says("not-connected"), "Not connected");
+}
+
+fn key_down(key: &'static str, is_held: bool) -> KeyDownEvent {
+    KeyDownEvent {
+        keystroke: Keystroke::parse(key).unwrap(),
+        is_held,
+        prefer_character_input: false,
+    }
+}
+
+fn key_up(key: &'static str) -> KeyUpEvent {
+    KeyUpEvent {
+        keystroke: Keystroke::parse(key).unwrap(),
+    }
+}
+
+fn mouse_down(position: gpui::Point<gpui::Pixels>) -> MouseDownEvent {
+    MouseDownEvent {
+        button: MouseButton::Left,
+        position,
+        click_count: 1,
+        ..MouseDownEvent::default()
+    }
+}
+
+#[gpui::test]
+fn every_mouse_button_that_goes_up_ends_the_hold(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    let place = bench.middle("voice-talk");
+    // Windows gives the mouse back to everybody when any button goes up. From then on nobody tells
+    // us about the left one outside of the window.
+    for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
+        for position in [place, point(px(-50.), px(9000.))] {
+            bench.cx.simulate_event(mouse_down(place));
+            assert_eq!(bench.intents(), [Intent::Press]);
+            let up = MouseUpEvent {
+                button,
+                position,
+                click_count: 1,
+                ..MouseUpEvent::default()
+            };
+            bench.cx.simulate_event(up);
+            assert_eq!(
+                bench.intents(),
+                [Intent::Release],
+                "{button:?} {position:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn a_key_that_repeats_does_not_start_again(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    bench.go_to("voice-talk");
+    bench.cx.simulate_event(key_down("space", false));
+    bench.cx.simulate_event(key_down("space", true));
+    assert_eq!(bench.intents(), [Intent::Press]);
+    bench.cx.simulate_keystrokes("tab shift-tab");
+    assert_eq!(bench.focus(), "voice-talk");
+    assert_eq!(bench.intents(), [Intent::Release]);
+    // The user never let go, and Windows goes on repeating.
+    bench.cx.simulate_event(key_down("space", true));
+    assert_eq!(bench.intents(), []);
+    bench.cx.simulate_event(key_up("space"));
+    bench.cx.simulate_event(key_down("space", false));
+    assert_eq!(bench.intents(), [Intent::Press]);
+}
+
+#[gpui::test]
+fn only_what_started_the_hold_ends_it(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    bench.go_to("voice-talk");
+    let place = bench.middle("voice-talk");
+    let up = MouseUpEvent {
+        button: MouseButton::Left,
+        position: place,
+        click_count: 1,
+        ..MouseUpEvent::default()
+    };
+    bench.cx.simulate_event(mouse_down(place));
+    bench.cx.simulate_event(key_down("space", false));
+    bench.cx.simulate_event(key_up("space"));
+    assert_eq!(bench.intents(), [Intent::Press]);
+    bench.cx.simulate_event(up.clone());
+    assert_eq!(bench.intents(), [Intent::Release]);
+
+    bench.cx.simulate_event(key_down("space", false));
+    bench.cx.simulate_event(key_up("enter"));
+    bench.cx.simulate_event(mouse_down(place));
+    bench.cx.simulate_event(up);
+    assert_eq!(bench.intents(), [Intent::Press]);
+    bench.cx.simulate_event(key_up("space"));
+    assert_eq!(bench.intents(), [Intent::Release]);
+}
+
+#[gpui::test]
+fn a_button_that_goes_up_unseen_ends_the_hold(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    let place = bench.middle("voice-talk");
+    let states: [fn(Input) -> Option<bool>; 3] = [|_| None, |_| Some(false), |_| Some(true)];
+    for (index, state) in states.into_iter().enumerate() {
+        bench.view.update(bench.cx, |view, _| view.is_down = state);
+        bench.cx.simulate_event(mouse_down(place));
+        for _ in 0..10 {
+            bench.publish();
+            bench.wait(LOOK);
+        }
+        // Someone who presses with a finger is up all the time, as far as the system knows.
+        assert_eq!(bench.intents(), [Intent::Press], "{index}");
+        bench
+            .view
+            .update(bench.cx, |view, _| view.is_down = |_| Some(false));
+        bench.wait(LOOK);
+        let seen = index == 2;
+        assert_eq!(bench.intents().len(), usize::from(seen), "{index}");
+        bench.cx.update(|window, cx| window.focus_next(cx));
+        bench.cx.run_until_parked();
+        assert_eq!(bench.intents().len(), usize::from(!seen), "{index}");
+    }
+}
+
+#[gpui::test]
+fn a_window_that_stood_still_does_not_show_an_old_state(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Muted, cx);
+    bench.publish();
+    assert_eq!(bench.says("voice-state"), "You are muted");
+    bench.cx.executor().advance_clock(PATIENCE * 10);
+    // Windows can ask for a picture before the window had its turn to look.
+    let known = bench.cx.update(|window, cx| {
+        let view = bench.view.clone();
+        view.update(cx, |view, _| view.known = true);
+        window.refresh();
+        let _ = window.draw(cx);
+        view.read(cx).known
+    });
+    assert!(!known);
 }

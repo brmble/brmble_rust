@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use brmble_client::ROOT_CHANNEL;
+use brmble_client::input::{self, Input};
 use futures::StreamExt as _;
 use futures::channel::mpsc::Receiver;
 use gpui::{
@@ -86,6 +87,20 @@ fn prepare(cx: &mut App) {
     ]);
 }
 
+/// What holds the talk button down. Only the same thing lets it go.
+#[derive(Debug, Clone, Copy)]
+struct Hold {
+    input: Input,
+    /// The system said that it is down, so we can believe it when it says that it is up.
+    seen: bool,
+}
+
+/// For changes in a focus event. Those come while GPUI finishes a frame, and it then forgets that
+/// something changed.
+fn draw_again(window: &Window, cx: &mut Context<View>) {
+    cx.defer_in(window, |_, _, cx| cx.notify());
+}
+
 struct View {
     front: Front,
     /// The newest model of the worker.
@@ -101,7 +116,9 @@ struct View {
     cursor: Item,
     talk: FocusHandle,
     /// The talk button is down.
-    held: bool,
+    held: Option<Hold>,
+    /// The real state of a key or button. Tests have their own.
+    is_down: fn(Input) -> Option<bool>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -120,7 +137,10 @@ impl View {
         let stop = |cx: &mut Context<Self>| cx.focus_handle().tab_index(0).tab_stop(true);
         let talk = stop(cx);
         let subscriptions = [
-            cx.on_blur(&talk, window, |this, _, cx| this.release(cx)),
+            cx.on_blur(&talk, window, |this, window, cx| {
+                this.release(cx);
+                draw_again(window, cx);
+            }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.release(cx);
@@ -140,9 +160,10 @@ impl View {
             loop {
                 cx.background_executor().timer(LOOK).await;
                 let looked = this.update(cx, |this, cx| {
-                    if this.model.voice.is_some() {
+                    if this.model.voice.is_some() || this.front.is_behind() {
                         this.look(cx);
                     }
+                    this.check_hold(cx);
                 });
                 if looked.is_err() {
                     return;
@@ -164,7 +185,8 @@ impl View {
             folded: BTreeSet::new(),
             cursor,
             talk,
-            held: false,
+            held: None,
+            is_down: input::is_down,
             _subscriptions: subscriptions,
         }
     }
@@ -199,17 +221,33 @@ impl View {
         cx.notify();
     }
 
-    fn press(&mut self, cx: &mut Context<Self>) {
-        if !self.held {
-            self.held = true;
+    fn press(&mut self, input: Input, cx: &mut Context<Self>) {
+        if self.held.is_none() {
+            let seen = (self.is_down)(input) == Some(true);
+            self.held = Some(Hold { input, seen });
             self.send(Intent::Press, cx);
         }
     }
 
+    /// This went up. It counts if it is what holds the button.
+    fn let_go(&mut self, input: Input, cx: &mut Context<Self>) {
+        if self.held.is_some_and(|hold| hold.input == input) {
+            self.release(cx);
+        }
+    }
+
+    /// Ends the hold, whatever started it.
     fn release(&mut self, cx: &mut Context<Self>) {
-        if self.held {
-            self.held = false;
+        if self.held.take().is_some() {
             self.send(Intent::Release, cx);
+        }
+    }
+
+    /// Something can take the message away that a button went up, so this looks for itself.
+    fn check_hold(&mut self, cx: &mut Context<Self>) {
+        let up = |hold: Hold| hold.seen && (self.is_down)(hold.input) == Some(false);
+        if self.held.is_some_and(up) {
+            self.release(cx);
         }
     }
 
@@ -226,6 +264,8 @@ impl View {
 
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // After a time without drawing the last answer can be too old.
+        self.known &= self.front.is_fresh(cx.background_executor().now());
         let viewport = window.viewport_size();
         // The two breakpoints of the mockup.
         let narrow = viewport.width <= px(1100.);

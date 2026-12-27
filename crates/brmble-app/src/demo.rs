@@ -1,7 +1,7 @@
 //! A made-up server and a worker that plays the engine, until there is a real one. Nothing here opens
 //! a device or a connection.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use brmble_client::{Channel, ROOT_CHANNEL, User, VoiceBlocked};
 use futures::channel::mpsc::Receiver;
@@ -129,7 +129,7 @@ fn night_shift() -> Model {
 
 /// Starts the worker.
 pub fn start(scene: Scene) -> std::io::Result<(Front, Receiver<()>)> {
-    let (front, back, changes) = link(scene.model());
+    let (front, back, changes) = link(scene.model(), Instant::now());
     let thread = std::thread::Builder::new().name("brmble-app".into());
     thread.spawn(move || run(scene, back))?;
     Ok((front, changes))
@@ -139,7 +139,7 @@ fn run(scene: Scene, mut back: Back) {
     let mut model = scene.model();
     let mut handled = 0;
     loop {
-        back.publish(&model, handled);
+        back.publish(&model, handled, Instant::now());
         if scene == Scene::Hang {
             // It keeps its side, so the window can only notice that the signs stop.
             loop {

@@ -1,9 +1,10 @@
 //! The voice bar: what happens to our voice, and the buttons for it.
 
 use accesskit::Live;
+use brmble_client::input::Input;
 use gpui::{
-    Context, Div, FontWeight, KeyDownEvent, KeyUpEvent, MouseButton, Role, Toggled, div,
-    prelude::*, px, rgb,
+    Context, DispatchPhase, Div, FontWeight, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton,
+    MouseUpEvent, Role, Toggled, canvas, div, prelude::*, px, rgb,
 };
 
 use super::View;
@@ -173,37 +174,49 @@ impl View {
     /// Speaks while it is held, with the mouse or with Space or Enter. It also goes up when the button
     /// or the window loses the keyboard, because then nobody tells us that the user let go.
     fn talk_button(&self, ground: Ground, cx: &mut Context<Self>) -> Part {
-        fn talks(key: &str) -> bool {
-            matches!(key, "space" | "enter")
+        fn talks(keystroke: &Keystroke) -> Option<Input> {
+            match keystroke.key.as_str() {
+                "space" => Some(Input::Space),
+                "enter" => Some(Input::Enter),
+                _ => None,
+            }
         }
         let name = "Hold to talk";
+        let view = cx.weak_entity();
+        // Every button that goes up, wherever the mouse is. Windows gives the mouse back to the other
+        // programs as soon as any button goes up, and then we do not hear about the main one.
+        let ends = canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        // Without the view there is no hold either.
+                        let _ = view.update(cx, |this, cx| this.let_go(Input::MouseButton, cx));
+                    }
+                });
+            },
+        );
         button("voice-talk", name, PALE, ground.back, ground.hover)
             .track_focus(&self.talk)
-            .when(self.held, |button| {
+            .when(self.held.is_some(), |button| {
                 button.bg(rgb(PALE)).text_color(rgb(INK))
             })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.press(cx)),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.release(cx)),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.release(cx)),
+                cx.listener(|this, _, _, cx| this.press(Input::MouseButton, cx)),
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if talks(&event.keystroke.key) {
-                    this.press(cx);
+                // Windows repeats a key that is down. The hold that it belonged to can be over.
+                if let (Some(input), false) = (talks(&event.keystroke), event.is_held) {
+                    this.press(input, cx);
                 }
             }))
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
-                if talks(&event.keystroke.key) {
-                    this.release(cx);
+                if let Some(input) = talks(&event.keystroke) {
+                    this.let_go(input, cx);
                 }
             }))
             .child(name)
+            .child(ends.absolute())
     }
 }

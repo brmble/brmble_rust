@@ -11,8 +11,8 @@ publish.workspace = true
 workspace = true
 
 [features]
-# A server on this PC that lets a test look at the window and click in it. src/lib.rs refuses it in a
-# release build.
+# A server on this PC that lets a test look at the window and click in it. build.rs and src/lib.rs
+# refuse it in a release build.
 driver = ["dep:gpui-driver", "gpui_platform/test-support"]
 
 [dependencies]
