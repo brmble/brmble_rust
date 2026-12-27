@@ -51,7 +51,7 @@ The left channel of a recording is what went into the talker's microphone, the r
 | Delay | A 2 s sliding correlation over speech, a path through 10 ms steps that finds the time and size of each jump, and chirps between the clips as a check. Opus at 40 kb/s bends chirps, so only clear ones count |
 | Gap | The output is 30 dB below what the input predicts. Finds 6 ms or more, where the input is within 30 dB of the speech level |
 | Discontinuity | An energy step that speech cannot make: in the prediction error, or above 20.4 kHz |
-| Mismatch | The waveform itself differs from the input for 20 ms: swapped, concealed or replaced audio |
+| Mismatch | The waveform itself differs from the input for 20 ms: swapped, concealed or replaced audio. Also a few samples that were cut out or repeated |
 | Clipping | Three or more equal samples at a peak that was cut off, at full scale, 5 samples long, or with a twin of the same height within a second. Only what the input does not have counts |
 | Other | Drift, gain, noise floor, energy per band, lost speech onsets, delay that stays high after a stall, missing talkers |
 | ViSQOL, PLCMOS | Per clip, after both sides are brought to the same active speech level. ViSQOL runs with the lattice model and fails if that is missing. The model files are checked by SHA-256 |
@@ -68,7 +68,47 @@ Repeated runs are compared in pairs. The intervals draw speakers, traces and run
 
 `mismatch` is reported but does not count in `events_per_minute`: it also reacts to correct loss concealment.
 
-A lost start is speech that is missing before the output has been present for 20 ms, one packet of default Mumble. A shorter scrap of output is not a start. **Known fault:** after a very short intact sound and a pause of about 160 ms, a hole in the next word is counted for both starts (document 03, section 8.4).
+### Mismatches are counted in two ways
+
+A client that plays 0.4% faster or slower moves its delay by less than 1 ms. Nobody hears that, but compared with speech that lies 30 samples beside it, the same sound is another waveform. So the report shows two numbers. An independent review of the first way is still to come. In this version the gates of the self-test and the count of false alarms use the first number. Neither decides anything about a client.
+
+- **Small changes followed** (`counts.mismatch`). `delay.small_changes` looks for the likeliest path of the delay. A slide of up to 0.5% is followed. A step is a cut or a repeat, and that is one event at its own moment.
+- **Not followed** (`mismatch_not_followed`). All speech behind a small change is compared with speech beside it. One cut gives about 12 to 24 events, and so does a slide.
+
+One change was planted in each of 96 calibration pieces that played no part in building the first way (*measured*, 40 and 72 kb/s, packets of 10 ms). A piece counts if it has an alarm that the untouched piece does not have:
+
+| Planted | Pieces | Not followed | Followed |
+|---|---|---|---|
+| 11, 20 or 36 samples cut out or repeated in speech | 576 | 576 | 575 |
+| 120 samples, 2.5 ms, in speech | 192 | 116 | 116 |
+| 480 samples, 10 ms, in speech | 192 | 192, by the detector for jumps | the same |
+| 8 samples in speech | 192 | 191 | 167 |
+| 6 samples in speech | 192 | 173 | 116 |
+| 4 samples in speech | 192 | 74 | 2 |
+| **0.4% faster or slower, until the delay moved by 20 or 36 samples. This must stay quiet** | 384 | 384 | 0 |
+| 11, 20 or 36 samples in the middle of a pause | 576 | 570 | **350** |
+
+**What the first way cannot see: a cut in a pause.** Without sound, a client that lost 20 samples and one that played 0.4% faster for a tenth of a second give the same recording. Nobody hears the difference there, but it can be a fault. Such moves are counted on their own as **moved in a pause** (`moved_unseen`), and they are no events. In the trial this number holds the cuts that the first way did not see: together they have 569 of the 576. A healthy client that changes its speed in a pause is in that number too.
+
+It also finds fewer cuts of 8 samples or less, which is 0.17 ms. A short slide explains those almost as well.
+
+In the recordings that exist (*measured*, before the next series):
+
+| Recordings | Number | Not followed | Followed | Moved in a pause |
+|---|---|---|---|---|
+| Brmble to Brmble, old rig | 40 | 6 | 5 | 0 |
+| Brmble to Mumble, old rig | 40 | 0 | 0 | 0 |
+| Mumble to Brmble, old rig | 40 | 1 | 1 | 0 |
+| Mumble to Mumble, old rig | 50 | 1 | 0 | 0 |
+| Default Mumble, this rig | 30 | 25 | 8 | 0 |
+| Tuned Mumble, this rig | 30 | 0 | 0 | 0 |
+| Brmble to Brmble, this rig | 1 | 24 | 0 | 2 |
+
+Three of the 14 that are left are seen only when small changes are followed. All three are close to the limit in both ways, so they are no new find: Brmble p240.0 at 21.0 s and p240.2 at 26.0 s, where Opus alone makes the same, and default Mumble p247.2 at 3.0 s. The numbers in the first way were chosen on calibration speech and on about 100 of these recordings, so they do not prove it.
+
+### Other notes about the detectors
+
+A lost start is speech that is missing before the output has been present for 20 ms, one packet of default Mumble. A shorter scrap of output is not a start. What is missing after the next pause belongs to the next start.
 
 ### Limits
 
@@ -305,7 +345,7 @@ Written before it was recorded. Every client now finds virtual devices with bloc
 **What came of it so far** (*measured* with commit `a9fce6138d19` of Brmble, before the series was recorded):
 
 - **Wrong for Mumble as the listener.** In 30 new recordings tuned Mumble to itself has any delay from 57.5 to 67.0 ms, with a median of 63.5, and not 67. The default settings give 97.0 to 106.0 ms, median 101.0, where the old rig always gave 106.5. Within a recording the delay stays the same, except in 3 of the 30 with the default settings. So the old rig nearly always showed one case out of many.
-- **Brmble to Brmble** had 24.2 ms in the one recording that there is. That is 1.2 ms more than expected, and one recording decides nothing. It also had 24 mismatches, in the seconds in which its delay moved by less than 1 ms. The detector does not follow such a small change, so it compares the sound with speech that lies beside it. In a trial outside this code that does follow it, all 24 are gone (*measured*).
+- **Brmble to Brmble** had 24.2 ms in the one recording that there is. That is 1.2 ms more than expected, and one recording decides nothing. It also had 24 mismatches, in the seconds in which its delay moved by less than 1 ms. The detector does not follow such a small change, so it compares the sound with speech that lies beside it. If it follows them, all 24 are gone (*measured*, see "Mismatches are counted in two ways").
 - **The small blocks are kept:** 0.5 ms on both devices, before and after each of 60 valid recordings with three side by side. The processor load was 35 to 50%, and 2 of 62 attempts were refused.
 
 **So the delay needs many starts, and not a few texts.** How the steps of 10 ms of the two clients lie is decided when they start. The second client connects 17 to 155 ms after the first with the tuned settings, and -658 to +128 ms with the default ones (*measured*). That is much more than one step, so the starts are random enough by themselves. The median delays of the 30 recordings agree: an even spread over 10 ms cannot be ruled out (Kuiper's test, 0.35 for the tuned settings and 0.77 for the default ones). The report tests that every time. The delays come from the 30 recordings per combination of the quality series, if a check shows that recordings side by side are not slower. With 30 the mean is known to about 1 ms and a difference to about 1.5 ms (*computed*, 95%).
@@ -325,6 +365,73 @@ Starting the clients on an even grid was tried and dropped. PulseAudio started b
 | Dropouts that Brmble reports | None. In four short starts without a recording there were none at 48% processor load, some at 71 and 75%, and 41 in the first one, of which the load was not noted (*measured*) | A recording above 50% is invalid anyway |
 
 The order: five times the same text from Brmble to Brmble, alone. If a delay or a dropout is not as expected, it stops there. Mismatches are counted in two ways, as the detector does it now and with small changes of the delay followed. It also stops if those that are left in the second way fall together with the changes of speed, or are more than 12 per recording. Then six times the same text with three side by side, which may move the median by at most 1 ms. Then five texts in every combination alone, and then the 30 texts with three side by side.
+
+**The first five, and side by side** (*measured* with commit `9336e64d9ca7` of Brmble):
+
+| Brmble to Brmble, the same text, alone | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|
+| Median delay in the recording | 19.56 ms | 20.06 ms | 20.06 ms | 19.56 ms | 19.66 ms |
+| Mismatches, small changes not followed | 0 | 0 | 0 | 1 | 32 |
+| Mismatches, small changes followed | 0 | 0 | 0 | 0 | 0 |
+| "Until it is heard", mean | 4.47 ms | 4.47 ms | 4.47 ms | 4.47 ms | 4.47 ms |
+
+- **As expected:** the delay, "until it is heard", and no dropouts. Not one of the 33 mismatches is left when small changes are followed.
+- **Not as expected:** without following them, one recording has more mismatches than the 24 of before, and not at most half as many. So the shorter rounds did not take them away. None is left when small changes are followed, so they come from small moves of the delay.
+- **Three side by side did not work on this computer.** All nine attempts were refused, with a processor load of 54 to 60% where 50% is the limit. One recording alone has 26 to 34%. In five of the nine, Brmble also reported one or two dropouts. That is the rig at 54 to 60% load with rounds of 1 ms. It says nothing about Mumble, and nothing about Brmble on a real sound device.
+- **So the plan changed before the other recordings were made:** all of them were made one at a time, text by text, and the series ended at a time that was chosen beforehand.
+
+**The four combinations.** What these numbers are about: 26 recordings of each combination, with 24 different texts of 10 speakers, on one PC, at 40 kb/s, against Mumble tuned for low latency, without any loss in the network, with commit `9336e64d9ca7` of Brmble (*measured*). They are 5 texts and 21 of the 30 of the quality series, all made one at a time. **This is no verdict**, because the limits are not frozen. In brackets the lowest and the highest recording, and for a difference its 95% interval.
+
+| Talker to listener | Delay in the recording | Difference from Mumble to Mumble |
+|---|---|---|
+| Mumble to Mumble | 63.4 ms (57.5 to 67.0) | - |
+| Mumble to Brmble | 33.8 ms (33.6 to 34.1) | -29.5 (-30.3 to -28.7) |
+| Brmble to Mumble | 47.8 ms (43.5 to 53.0) | -15.6 (-16.6 to -14.5) |
+| Brmble to Brmble | 19.9 ms (19.6 to 20.2) | -43.5 (-44.2 to -42.6) |
+
+The device adds 0.5 ms to every delay.
+
+| Talker to listener | ViSQOL | Difference | PLCMOS | Difference | Speech gets louder by |
+|---|---|---|---|---|---|
+| Mumble to Mumble | 4.05 | - | 3.89 | - | +5.4 dB |
+| Mumble to Brmble | 4.04 | -0.01 (-0.02 to +0.01) | 3.91 | +0.02 (-0.01 to +0.04) | +5.3 dB |
+| Brmble to Mumble | 4.49 | +0.45 (+0.36 to +0.52) | 4.19 | +0.30 (+0.24 to +0.36) | +0.1 dB |
+| Brmble to Brmble | 4.49 | +0.44 (+0.35 to +0.52) | 4.14 | +0.25 (+0.21 to +0.30) | +0.1 dB |
+
+**The better scores are hardly merit of Brmble.** Where the difference of Brmble to Mumble comes from:
+
+| Part of the difference | ViSQOL | PLCMOS |
+|---|---|---|
+| What Mumble does to the voice itself, such as making it louder | +0.30 (+0.22 to +0.36) | +0.09 (+0.05 to +0.13) |
+| The mode of Opus | +0.15 (+0.11 to +0.20) | +0.17 (+0.14 to +0.21) |
+| What Brmble does, apart from Opus | 0.00 (-0.01 to +0.01) | +0.04 (+0.01 to +0.08) |
+
+**A Brmble talker is 5.3 dB softer, and that did not change these scores.** The harness brings every clip to one level before it is scored. As a check, Brmble was made 5.3 dB louder and Mumble 5.3 dB softer, in the same recordings with Mumble as the listener (*measured*, 104 clips each):
+
+| Lead of Brmble as the talker | As recorded | Brmble 5.3 dB louder | Mumble 5.3 dB softer |
+|---|---|---|---|
+| ViSQOL, as the harness scores | +0.45 | +0.45 | +0.45 |
+| PLCMOS, as the harness scores | +0.30 | +0.30 | +0.30 |
+| ViSQOL, without one level first | +0.45 | +0.45 | +0.45 |
+| PLCMOS, without one level first | **+0.25** | +0.29 | +0.30 |
+
+So ViSQOL does not see the level at all. PLCMOS does: at the loudness that people really get, the lead of Brmble is 0.05 smaller. People hear the difference too, and no score says how much that matters to them.
+
+- **As expected:** the delays of three combinations, and the scores, which are those of the first series.
+- **Not as expected:** Mumble to Brmble has 1.8 ms more than the 32 ms. The expectation was probably too low: a Mumble talker takes 13.9 ms more than a Brmble talker here, and 14.0 ms in the first series (*inferred*).
+- **It is not certain that every start of Mumble is equally likely.** An even spread over 10 ms would give a series like these 26 in 2.2% of the cases. In the 30 calibration recordings it could not be ruled out. If all of the 10 ms were against Brmble, 19.5 ms would be left of the difference from Mumble to Brmble, 33.5 ms from Brmble to Brmble, and 5.6 ms from Brmble to Mumble (*computed* from the means).
+- **One fault of Brmble**, in Brmble to Brmble: one packet came too late, Brmble filled in 10 ms, and the delay was 2.25 ms higher for about 4 s. That is 1 late packet of 183,000 in the 52 recordings in which Brmble listens. By its own count the talker sent every packet within 1 ms. Whether the server or the listener held it up is not known, because nothing recorded the packets themselves.
+- **Two clicks,** at the same place in one text, with Mumble as the talker and each of the two as the listener.
+
+| Mismatches | Mumble to Mumble | Mumble to Brmble | Brmble to Mumble | Brmble to Brmble |
+|---|---|---|---|---|
+| Small changes not followed | 0 | 165 | 2 | 108 |
+| Small changes followed | 1 | 0 | 1 | 1 |
+| Moved in a pause | 0 | 4 | 0 | 3 |
+
+The three that are left when small changes are followed: the late packet, one that Opus alone makes as well, and one from Mumble to Mumble that the other way does not have. There the path of the delay wobbled by 2 samples. That one counts as a false alarm of this way of counting until the opposite is shown.
+
+One of 105 recordings was refused, from Mumble to Brmble: the sound server stood still for 33 ms, and the speech that was played had 3.5 ms too much in it. Two valid recordings have one dropout each, at the loudspeaker of the talker, which is not recorded.
 
 A Brmble as the listener on a sound device that works in steps of 10 ms, such as many real ones, is **not measured** here. Then it may have such cases as well.
 

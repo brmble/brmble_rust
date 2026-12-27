@@ -565,6 +565,10 @@ The limit was meant to give about 1 false alarm per hour.
 | 2. Set the limit with the setting of Brmble too | Fewer false alarms perhaps, but the limit can only become looser, for Mumble as well. Then it finds fewer real swaps |
 | **3. Freeze it as it is, and compare Brmble with Opus alone (advice)** | We know exactly how Brmble sets Opus, so in a good network a recording must be the same as Opus alone. If it is, the mismatch is marked as one of Opus. If it is not, something is wrong in Brmble, however small. This is much sharper than any limit, and it changes no limit. It does not work with lost packets, nor when Brmble works on the voice from milestone 6 on. To build: about 60 lines and tests (estimate) |
 
+#### Small changes of the delay
+
+Added on 2026-12-27. A Brmble that changes its speed by 0.4% moves its delay by less than 1 ms, and `mismatch` called the speech behind that another waveform: 24 times in one recording. That is a false alarm of the detector and not a fault that anybody hears. The harness now counts in two ways, with and without following such changes, and counts apart what moved in a pause. No limit moved. The [README of the harness](../../harness/README.md) has what each way finds and misses.
+
 #### The ranges after the new calibration
 
 The rig keeps the blocks of the virtual devices at 0.5 ms now, so Mumble was recorded again: 30 recordings of each variant, 60 pieces. The ranges of recordings come from those, with the middle way of question B (*measured*, 2026-12-27).
@@ -634,9 +638,9 @@ It also shows for the first time whether the misses come from a few speakers.
 
 Two more gates missed one of 60 in the self-test: one word clipped by 2 dB at 72 kb/s, and 6 dB too quiet with default Mumble. With tuned Mumble the last one is also missed once under the new ranges, but not with the middle way. A gate may miss 2 of 128. If one in 60 is the true rate, each passes with a chance of about 0.6, and about 0.5 when that rate is as uncertain as it is (inferred). No limit was moved for this: a fault that is really missed more often than that should fail the proof.
 
-#### Known fault in the detector for lost starts
+#### A fault in the detector for lost starts, repaired
 
-It looks at the first 200 ms of an utterance, and that window can run into the next one. After a very short sound that arrived intact (less than 20 ms), a pause of about 160 ms and a hole at the start of the next word, it calls **both** starts lost. The hole is real and the first start is not. This came up in review. The counts of false alarms cannot show it, because it takes a real hole. The repair waits for the answers, because it changes the detector: the false alarms have to be counted again then anyway.
+It looked at the first 200 ms of an utterance, and that window could run into the next one. After a very short sound that arrived intact (less than 20 ms), a pause of about 160 ms and a hole at the start of the next word, it called **both** starts lost. The hole was real and the first start was not. This came up in review. Now the window ends with its own utterance, and the false alarms were counted again.
 
 ## 9. The loop for an AI coding agent
 
