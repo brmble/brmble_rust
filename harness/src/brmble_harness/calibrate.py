@@ -254,7 +254,7 @@ def good_audio(number, codec, lim):
     """Every event found here is false. Counted per speaker."""
     rate, frame = trials.OFFLINE[codec]
     m = material.assemble(material.pieces("false_alarms")[number])
-    _, got = analysis.analyse(m.audio, opus.roundtrip(m.audio, rate, frame), lim)
+    _, got = analysis.analyse(m.audio, opus.roundtrip(m.audio, rate, frame), lim, (rate, frame))
     events = [e | {"piece": number} for e in got["events"]] + got["clip_all"]
     share = got["seconds_judged"] / sum(c.end - c.start for c in m.clips)
     speakers = {}
@@ -273,7 +273,7 @@ def detectors_sha256(detectors):
     The settings about several talkers are not used in that count.
     """
     used = {k: v for k, v in detectors.items() if not k.startswith("talker_")}
-    code = [Path(m.__file__).read_text(encoding="utf-8") for m in (analysis, delay, detect, signals)]
+    code = [Path(m.__file__).read_text(encoding="utf-8") for m in (analysis, delay, detect, opus, signals)]
     what = [json.dumps(used, sort_keys=True), *(ast.dump(ast.parse(c)) for c in code)]
     return hashlib.sha256("\n".join(what).encode()).hexdigest()
 

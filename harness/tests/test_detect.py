@@ -96,17 +96,56 @@ def test_click_in_the_input_is_not_a_fault_of_the_output(clean):
     assert events(both_in, both_out, "discontinuity") == []
 
 
+def test_mismatch_leaves_out_only_what_a_chirp_changed_in_the_codec(clean, monkeypatch):
+    x, (z, at) = clean[0], replaced(clean)
+
+    def stretch(start, end):
+        """Opus with another mode from start to end, for the input that still has its chirps."""
+
+        def modes(audio, bitrate, frame_ms):
+            out = np.full(len(audio) * 1000 // SR // frame_ms, "H")
+            if np.array_equal(audio, x):
+                out[int(start * 1000) // frame_ms : int(end * 1000) // frame_ms] = "C"
+            return out
+
+        monkeypatch.setattr(opus, "modes", modes)
+        return analysis.analyse(x, z, LIM, (40000, 10))[1]
+
+    def found(m):
+        return any(e["kind"] == "mismatch" and abs(e["at_s"] - at) < 0.05 for e in m["events"])
+
+    inside, elsewhere = stretch(at - 0.3, at + 0.3), stretch(at + 0.5, at + 0.8)
+    assert not found(inside) and found(elsewhere)
+    assert inside["speech_without_mismatch_ms"] > 300
+    # Every other detector keeps judging that stretch.
+    assert [e for e in inside["events"] if e["kind"] != "mismatch"] == [
+        e for e in elsewhere["events"] if e["kind"] != "mismatch"
+    ]
+    assert found(analysis.analyse(x, z, LIM)[1]), "without a codec nothing is left out"
+
+
+def test_without_chirps_nothing_is_left_out(clean):
+    a = detect.Aligned(clean[0], clean[1], [], [], [], [])
+    assert detect.other_mode(a, 40000, 10) == []
+
+
 def test_replaced_waveform_is_a_mismatch(clean):
     """Other speech at the same level: no gap and no click, only the wrong sound."""
-    x, y, clips = clean
+    x, y, _ = clean
+    z, at = replaced(clean)
+    assert events(x, y, "mismatch") == []
+    assert any(abs(e["at_s"] - at) < 0.05 for e in events(x, z, "mismatch"))
+
+
+def replaced(clean):
+    _, y, clips = clean
     k, n = loud_place(y, clips), 40 * 48
     other = speech(2, seed=77)
     i = int(np.argmax(frame_power(other, n, 48))) * 48
     w = np.minimum(1, np.minimum(np.arange(n), np.arange(n)[::-1]) / 480)
     z = y.copy()
     z[k : k + n] = (1 - w) * y[k : k + n] + w * other[i : i + n]
-    assert events(x, y, "mismatch") == []
-    assert any(abs(e["at_s"] - k / SR) < 0.05 for e in events(x, z, "mismatch"))
+    return z, k / SR
 
 
 @pytest.mark.parametrize("scale", [1.0, 0.25])

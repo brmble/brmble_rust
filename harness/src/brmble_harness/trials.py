@@ -72,7 +72,8 @@ def rig_case(folder, run, part=None):
         cut = slice(int(first * SR), int(last * SR))
         ref, deg = ref[cut], deg[cut]
         clips = [(s - first, e - first) for s, e in clips[i : i + n]]
-    return faults.Case(ref, deg, clips, None, frame_ms=frame, live=True)
+    rate = 72000 if run["variant"].endswith("72k") else 40000
+    return faults.Case(ref, deg, clips, None, rate, frame, live=True)
 
 
 # --- verdicts ------------------------------------------------------------------------------------------
@@ -194,7 +195,7 @@ def fault_trial(case, name, key, lim, ranges, base_events, heard=True):
     except ValueError as e:
         return {"fault": name, "key": key, "skipped": str(e)}
     y = opus.to_float(opus.to_int16(y))  # recordings hold 16 bits
-    _, m = analysis.analyse(case.ref, y, lim)
+    _, m = analysis.analyse(case.ref, y, lim, case.codec)
     found, evidence = judge(name, marks, m, ranges)
     return {"fault": name, "key": key, "found": bool(found), "marks": marks[:5], "evidence": evidence}
 

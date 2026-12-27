@@ -24,7 +24,7 @@ def clip_row(number, clip, found, score):
 def analyse_run(folder, run, scored=True):
     lim = limits()
     case = trials.rig_case(folder, run)
-    a, m = analysis.analyse(case.ref, case.deg, lim["detectors"])
+    a, m = analysis.analyse(case.ref, case.deg, lim["detectors"], case.codec)
     offset = analysis.input_offset(case.ref, run["material"])
     clips = []
     for i, c in enumerate(run["material"]["clips"]):

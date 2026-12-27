@@ -14,7 +14,7 @@ from scipy.fft import irfft, next_fast_len, rfft
 from scipy.ndimage import maximum_filter1d, median_filter, minimum_filter1d
 from scipy.signal import butter, firwin, oaconvolve, sosfiltfilt
 
-from . import delay
+from . import delay, opus
 from .signals import CHIRP_SECONDS, SR, active_level, db, frame_power, no_rumble, runs
 
 MS = SR // 1000
@@ -38,6 +38,7 @@ class Aligned:
     far: np.ndarray = None  # the same with the other delay candidate near a jump
     level: float = -np.inf  # active speech level of the input
     ignore: list = field(default_factory=list)  # output intervals (s) taken by chirps
+    other_mode: list = field(default_factory=list)  # output intervals (s) that a chirp makes Opus code otherwise
     ref16: np.ndarray = None
     deg16: np.ndarray = None
 
@@ -266,6 +267,24 @@ def _looks_swapped(a, at_ms, block_ms):
     return best
 
 
+def other_mode(a, bitrate, frame_ms):
+    """Output intervals (s) that Opus codes in another mode only because of a chirp, which it takes for music.
+
+    They follow from the input alone, and never from a score: the packets whose mode differs from that of the same
+    input without chirps. Document 03, section 8.4, question C.
+    """
+    if not a.chirps:
+        return []
+    quiet = a.ref.copy()
+    for t, _ in a.chirps:
+        quiet[max(0, int((t - 0.01) * SR)) : int((t + CHIRP_SECONDS + 0.02) * SR)] = 0
+    differs = opus.modes(a.ref, bitrate, frame_ms) != opus.modes(quiet, bitrate, frame_ms)
+    known = [d for _, d in a.chirps if d is not None]
+    lag = (float(np.median(known)) if known else 0.0) / 1000
+    # The window of the detector lies before the stretch, and behind it the decoder blends two modes.
+    return [(s * frame_ms / 1000 + lag - 0.02, e * frame_ms / 1000 + lag + 0.04) for s, e in runs(differs)]
+
+
 def mismatches(a, limits):
     """Stretches where the output holds a different waveform: swapped, concealed, spliced or replaced."""
     scores = match_scores(a)
@@ -273,7 +292,7 @@ def mismatches(a, limits):
     out = []
     for s, e in _merge(runs(hit), MATCH_MS):
         t = float(s + MATCH_MS / 2) / 1000  # about half of the first window is damaged
-        if _ignored(a, t):
+        if _ignored(a, t) or any(s <= t <= e for s, e in a.other_mode):
             continue
         event = {
             "kind": "mismatch",

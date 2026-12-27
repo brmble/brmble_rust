@@ -62,7 +62,7 @@ def cases(split, speakers=None):
 def _offline_trials(split, codec, speaker, piece, names):
     lim = limits()
     case = trials.offline_case(split, speaker, piece, codec)
-    m = analysis.analyse(case.ref, case.deg, lim["detectors"])[1]
+    m = analysis.analyse(case.ref, case.deg, lim["detectors"], case.codec)[1]
     who, key = {"profile": codec, "unit": speaker}, (codec, speaker, piece)
     context = lim["detectors"], lim["ranges"][codec], m["events"], trials.has_output(m)
     rows = [who | trials.fault_trial(case, n, key, *context) for n in names]
@@ -87,7 +87,7 @@ def recorded_parts(recordings):
 def _rig_trials(folder, run, part, names):
     lim, profile = limits(), f"rig-{run['variant']}"
     case = trials.rig_case(folder, run, part)
-    m = analysis.analyse(case.ref, case.deg, lim["detectors"])[1]
+    m = analysis.analyse(case.ref, case.deg, lim["detectors"], case.codec)[1]
     speakers = {c["speaker"] for c in trials.part_clips(run, part)}
     if len(speakers) != 1:
         raise RigError(f"{folder}, part {part}: a trial counts for one speaker, but this part has {sorted(speakers)}")

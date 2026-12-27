@@ -36,6 +36,10 @@ class Case:
     frame_ms: int = 10
     live: bool = False  # a rig recording: no packets, so codec faults are spliced in
 
+    @property
+    def codec(self):
+        return self.bitrate, self.frame_ms
+
     @cached_property
     def voice(self):
         """The undamaged output without microphone rumble: faults belong in speech."""
