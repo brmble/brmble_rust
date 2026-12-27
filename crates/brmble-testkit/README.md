@@ -210,6 +210,7 @@ The image holds one static binary and `/traces`. A rig that runs everything in o
 ### Not there yet
 
 - N5, N6 and N7 need a converter for the original files.
+- **The files of N7 are not in this repository:** `dly_error_profile_1.dat` to `dly_error_profile_6.dat` of 3GPP TS 26.114, table 8.1. They are in `delay_and_error_profiles.zip`, which is inside [`ts_126114v160700p0.zip`](https://www.etsi.org/deliver/etsi_ts/126100_126199/126114/16.07.00_60/ts_126114v160700p0.zip) at ETSI, next to the PDF of the standard. ETSI does not allow copies without its permission, so everybody has to get them there. A line is the delay of one packet in ms, or -1 for a lost one. A packet is 20 ms, and 40 ms in profile 5. A test has to start at a random line (8.2.3.3).
 
 ## brmble-peer: a user without a screen
 
@@ -293,7 +294,34 @@ It makes no difference whether one direction fails or both. If UDP fails in a si
 | N5, real loss, short bursts | 40 | 1.7 | |
 | N6, real loss, long bursts | 201 | 31 | |
 
-N5 and N6 are the Teams traces of document 03, put behind each other in a random order, with other ones for each direction. They are not in this repository. So there voice does still leave UDP, but not without a reason: in the second before, half of the times less than 38% (N5) and 24% (N6) of the packets came through in the worse direction. There are no numbers for N7, because its files are not here.
+N5 and N6 are the Teams traces of document 03, put behind each other in a random order, with other ones for each direction. They are not in this repository. There voice does still leave UDP. In the second before, half of the times less than 38% (N5) and 24% (N6) of the packets came through in the worse direction.
+
+The six profiles of N7 never make voice leave UDP, in 20 hours each. UDP seemed dead for at most 0.65 s. [simulated] Their files are not here either, see [where to get them](#not-there-yet).
+
+**On N5 and N6 it is worse to leave UDP than to stay.** TCP crosses the same network. It sends everything again that got lost, and holds back what comes after it until then.
+
+| Network | Speech | Switches: lost, late, together | Stays on UDP: lost, late, together | In the tunnel, together |
+|---|---|---|---|---|
+| N6, 10 times 20 minutes | Ours | 28.3%, 8.9%, **37.2%** | 27.2%, 0.1%, **27.3%** | 84% |
+| | Of the other | 27.1%, 7.7%, **34.8%** | 27.4%, 0.1%, **27.5%** | 73% |
+| N5, 25 pieces of 2 minutes | Ours | 12.2%, 2.0%, **14.3%** | 13.1%, 0.0%, **13.1%** | 83% |
+| | Of the other | 11.7%, 1.7%, **13.5%** | 12.8%, 0.0%, **12.8%** | 76% |
+
+- Measured 2026-12-27 with two `brmble-peer`, Mumble 1.5.939 and the TCP of Linux in one container. `tc netem` lost what the trace says, for UDP and TCP alike, with 20 ms each way. Both talked all the time. The client that stays is the same one with a limit that it never reaches.
+- **Late** is more than 0.2 s later than the network needs. That is the longest wait of our receiver.
+- On N6 the client left UDP 161 times in 3.3 hours and was in the tunnel for 18% of the time. There the median delay was 2.6 s for our voice and 0.9 s for that of the other, and at most 34 s. The connection itself broke 48 times, and 19 times when staying, because four pings over TCP had no answer.
+- The pieces of N5 are the moments at which voice left UDP in the simulation. Over whole hours of N5 the difference is far smaller, because that happens 1.7 times per hour.
+- Other programs kept the PC busy during this. That does not explain the difference: no packet left more than 0.11 s late, and none of the 1.1 million voice packets of the other that came over UDP was late.
+
+**Proposal, not in the client yet: ask the tunnel first.** In doubt, also send a ping over TCP, and leave UDP only if that one is answered within 0.8 s. If only UDP is blocked, TCP answers at once. If the network loses everything, both are silent. A trial on the same traces:
+
+| Lost or late, ours and of the other [measured] | Switches | Asks first | Stays on UDP |
+|---|---|---|---|
+| N6, 5 times 20 minutes | 37.3%, 35.0% | 27.2%, 27.5% | 26.7%, 26.9% |
+| N5, 15 pieces | 14.7%, 12.7% | 14.3%, 12.2% | 13.8%, 12.2% |
+| Times that voice left UDP on N6, N5 | 80, 6 | 4, 1 | 0, 0 |
+
+A real failure cost the same in the trial as now, 0.94 to 0.98 s (median) [simulated]. One thing is open: on N6 the TCP connection broke 16 times with the trial, 6 times when staying and 23 times when switching. We do not know whether the extra pings do that.
 
 **Shorter is possible, but not without leaving UDP for nothing.** With a limit of 0.6 s a failure costs 0.73 s (median) and N4 leaves UDP 0.3 times per hour; with 0.4 s that is 0.53 s and 5 times. [simulated, 3000 hours]
 
