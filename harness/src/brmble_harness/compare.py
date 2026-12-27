@@ -69,6 +69,7 @@ def analyse_run(folder, run, kind):
         "trace": network(run),
         "client_error": run["client_error"],
         "parallel": run["parallel"],
+        "together": run.get("together"),  # older recordings do not say it
         "brmble": run["brmble"],
         "own_words": own_words(folder),
         "device_ms": run["block_ms"]["bus"] if run.get("block_ms") else baseline.device_latency(folder),
@@ -90,7 +91,7 @@ def _load(rows):
         return None
     return {
         "recorded": len(rows),
-        "at_once": sorted({r["parallel"] for r in rows}),
+        "at_once": sorted({str(r["together"] or f"at most {r['parallel']}") for r in rows}),
         "refused": sum(r["refused"] for r in rows),
         "cpu": baseline._summary([r["load"]["cpu"] for r in rows]),
         "cpu_1s": max(r["load"]["cpu_1s"] for r in rows),
@@ -98,17 +99,23 @@ def _load(rows):
     }
 
 
+# With fewer recordings the largest latency says too little about the block. Drawn from the 80 recordings with a block
+# of 10 ms, 10 were 1 ms or more off in 38% of the draws, 20 in 12% and 40 in 1%.
+ENOUGH_FOR_A_BLOCK = 40
+
+
 def blocks(rows):
     """{listener: how long the blocks of the virtual device are with it, in ms}, inferred from the snapshots.
 
     The device makes a block at once and gives it to the microphone before it sounds, so a delay in a recording is one
     block too short. The listener decides how long a block is, because microphone and loudspeaker share the device.
+    If it is unknown for one listener, it is for all: with half a correction they cannot be compared.
     """
     seen = {}
     for r in rows:
         listener = rig.clients(r["variant"])[1]
         seen.setdefault(listener, []).append(r["device_ms"])
-    if any(None in x for x in seen.values()):
+    if any(None in x or len(x) < ENOUGH_FOR_A_BLOCK for x in seen.values()):
         return dict.fromkeys(seen)
     return {name: math.ceil(max(x) * 2) / 2 for name, x in seen.items()}  # PulseAudio makes them of 0.5 ms or more
 
@@ -141,6 +148,8 @@ def report(found, workers=None):
     found = [(f, r) for f, r in found if f.parents[1] not in aside]
     variants = _variants([r for _, r in found])
     _require_one_rig([r for _, r in found + extra])
+    if extra:
+        _require_same_conditions([r for _, r in extra], [r for _, r in found], variants)
     kind = range_name(variants)
     rows = run_all(analyse_run, [(f, r, kind) for f, r in found], workers, "recordings")
     r = summary(rows, variants, kind)
@@ -155,7 +164,24 @@ def report(found, workers=None):
     jobs += [(f, x, CODEC["mumble"], mumble, own) for f, x in changed]
     codec = run_all(codec_alone, jobs, workers, "Opus alone")
     other = run_all(analyse_run, [(f, x, None) for f, x in extra], workers, "explanations")
-    return r | {"why": why(rows, codec, other, variants)}
+    r["why"] = why(rows, codec, other, variants)
+    if (x := r["why"]["explained"]) and (x["client_failed"] or x["without_output"]):
+        r["status"] = "fail"
+    return r
+
+
+def _require_same_conditions(extra, found, variants):
+    """The session that explains is about the Mumble and the network of the comparison, or it explains nothing."""
+    want, got = set(explained(rig.clients(variants[0])[0])), {r["variant"] for r in extra}
+    if got != want:
+        raise rig.RigError(f"the session that explains needs {sorted(want)}, not {sorted(got)}")
+    want, got = ({network(r) or "good" for r in runs} for runs in (found, extra))
+    if got != want:
+        raise rig.RigError(
+            f"the session that explains has another network ({sorted(got)}) than the comparison ({sorted(want)})"
+        )
+    if got != {"good"}:
+        raise rig.RigError("Opus alone says nothing about lost packets, so with this network nothing can be explained")
 
 
 def _judged(rows):
@@ -176,9 +202,10 @@ def why(rows, codec, other, variants):
     beside = [r for r in codec if r["session"] in sessions]  # Opus alone with the speech of the session that explains
     codec = [r for r in codec if _text(r) in texts]
     everything = judged + codec
+    same = len({(rig.bitrate(c), rig.frame_ms(c)) for c in rig.clients(variants[1])}) == 1
     steps = [
         ("What Mumble does to the voice, apart from Opus", variants[0], CODEC["mumble"]),
-        ("The mode of Opus", CODEC["mumble"], CODEC["brmble"]),
+        ("The mode of Opus" if same else "The settings of Opus", CODEC["mumble"], CODEC["brmble"]),
         ("What Brmble does, apart from Opus", CODEC["brmble"], variants[2]),
         ("Together", variants[0], variants[2]),
     ]
@@ -187,13 +214,21 @@ def why(rows, codec, other, variants):
         clips = [c for r in codec if r["variant"] == name for c in r["clips"]]
         out["scores"][name] = {m: baseline._summary([c[m] for c in clips]) for m in ("visqol", "plcmos")}
     if other:
-        first, changed = sorted({r["variant"] for r in other}, key=lambda v: bool(rig.explanation(rig.clients(v)[0])))
+        first, changed = explained(rig.clients(variants[0])[0])
+        pair, missing = complete(other, (first, changed))
+        if not pair:
+            raise rig.RigError("the session that explains has no text with both kinds of Mumble")
         out["explained"] = {
             "variant": changed,
-            "runs": sum(r["variant"] == changed for r in other),
-            "difference": _difference(other, first, changed),
-            "left": _difference(other + beside, changed, CODEC["mumble"]),
-            "gain_db": {v: baseline._summary([r["gain_db"] for r in other if r["variant"] == v])
+            "runs": sum(r["variant"] == changed for r in pair),
+            "incomplete": missing,
+            # As in the comparison: a recording that went wrong counts, also if its text is left out.
+            "client_failed": [{"run": r["run"], "why": r["client_error"]} for r in other if r["client_error"]],
+            "without_output": [r["run"] for r in other if not r["delay_ms"]["speech"]],
+            "difference": _difference(pair, first, changed),
+            "left": _difference(pair + beside, changed, CODEC["mumble"]),
+            # Silence has no gain. `n` says how many were heard.
+            "gain_db": {v: baseline._summary([g for r in pair if r["variant"] == v and (g := r["gain_db"]) is not None])
                         for v in (first, changed)},
         }  # fmt: skip
     return out

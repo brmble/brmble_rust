@@ -142,7 +142,7 @@ def row(variant, seed, parallel=6, score=4.0, delay=60.0, gain=4.0, alarms=None)
         "run": f"{variant}_{seed}", "variant": variant, "seed": seed, "repeat": 1, "trace": "",
         "load": {"cpu": 0.2, "cpu_1s": 0.4, "stall_ms": 3.0}, "refused": 0,
         "session": f"x{parallel}", "client_error": [],
-        "parallel": parallel, "brmble": BUILD if OURS in variant else None, "own_words": {},
+        "parallel": parallel, "together": parallel, "brmble": BUILD if OURS in variant else None, "own_words": {},
         "device_ms": 9.7 if variant.endswith(OURS) else 0.4,
         "seconds_judged": 60.0, "buffers": [], "clips": clips, "events": [], "alarms": alarms or {},
         "delay_ms": {"speech": {"median": delay, "p5": delay, "p95": delay + 1, "max": delay}, "chirps": None,
@@ -273,6 +273,11 @@ def test_the_load_is_told_and_every_refused_recording_counts(tmp_path):
     assert "| 6 | 6 | 2 | 24 (20 to 45) | 90 | 4.5 (3.0 to 12.0) |" in text and "50% CPU" in text
 
 
+def test_the_number_at_once_is_the_real_one_if_it_is_known():
+    rows = [row(v, t) | {"together": n} for v in FOUR for t, n in zip(TEXTS, (6, 6, 6, 4, 4, None), strict=True)]
+    assert compare.summary(rows, FOUR, None)["variants"][FOUR[0]]["load_beside"]["at_once"] == ["4", "6", "at most 6"]
+
+
 def test_the_load_of_one_at_a_time_is_told_apart():
     calm = {"cpu": 0.1, "cpu_1s": 0.15, "stall_ms": 1.0}
     rows = [row(v, t) for v in FOUR for t in TEXTS]
@@ -340,8 +345,22 @@ def test_the_block_of_the_device_comes_from_the_right_device(tmp_path):
     assert compare.baseline.device_latency(tmp_path) == 7.25  # not the 9.999 of the one that nobody listens to
 
 
-def test_the_hidden_part_of_a_delay_is_added_for_each_listener():
+def test_a_block_is_unknown_with_few_recordings():
+    """The largest of a few latencies is often much smaller than the block."""
+    rows = [row(v, f"p{n}.0") for v in (FOUR[0], FOUR[1]) for n in range(compare.ENOUGH_FOR_A_BLOCK)]
+    assert compare.blocks(rows) == {"tuned": 0.5, OURS: 10.0}
+    assert compare.blocks(rows[1:]) == compare.blocks(rows[:-1]) == {"tuned": None, OURS: None}
+    few = report.compare_md(
+        compare.summary([row(v, t, parallel=1) for v in FOUR for t in TEXTS], FOUR, None) | {"sessions": {}}
+    )
+    assert (
+        "unknown part" in few and "| - | 60.0 (60.0 to 60.0) |" in few and "| - | - | ? | 60.0 (60.0 to 60.0) |" in few
+    )
+
+
+def test_the_hidden_part_of_a_delay_is_added_for_each_listener(monkeypatch):
     """The rig hid 10 ms with Brmble as the listener and 0.5 ms with tuned Mumble, and so it flattered Brmble."""
+    monkeypatch.setattr(compare, "ENOUGH_FOR_A_BLOCK", 24)
     ms = dict(zip(FOUR, (67.0, 27.1, 53.0, 13.1), strict=True))
     rows = [row(v, t, parallel=p, delay=ms[v]) for v in FOUR for t in TEXTS for p in (1, 4)]
     assert compare.blocks(rows) == {"tuned": 0.5, OURS: 10.0}
@@ -360,7 +379,8 @@ def test_the_hidden_part_of_a_delay_is_added_for_each_listener():
     assert "unknown part" in report.compare_md(lost | {"sessions": {}})
 
 
-def test_equal_blocks_give_no_warning():
+def test_equal_blocks_give_no_warning(monkeypatch):
+    monkeypatch.setattr(compare, "ENOUGH_FOR_A_BLOCK", 12)
     rows = [row(v, t) | {"device_ms": 0.45} for v in FOUR for t in TEXTS]
     text = report.compare_md(compare.summary(rows, FOUR, None) | {"sessions": {}})
     assert "it was added here" in text and "faster than it is" not in text
@@ -382,7 +402,63 @@ def test_an_explanation_is_compared_with_mumble_of_its_own_session():
     before = compare.why(rows, codec, [], FOUR)
     assert (why["steps"], why["scores"]) == (before["steps"], before["scores"])  # it changes nothing else
     text = report.compare_md(compare.summary(rows, FOUR, None) | {"sessions": {}, "why": why})
-    assert "never an opponent" in text and "0.0 dB instead of 5.0 dB" in text
+    assert "never an opponent" in text and "0.0 dB (n 6) instead of 5.0 dB (n 6)" in text
+    assert "Left out of that" not in text and "There a client failed" not in text
+
+
+def test_what_goes_wrong_in_an_explanation_is_counted_and_named():
+    rows, codec = step_rows()
+    first, changed = compare.explained("tuned")
+    other = [row(v, t, score=s) | {"session": "explain"} for v, s in ((first, 2.0), (changed, 2.25)) for t in TEXTS]
+    alone = [row(compare.CODEC["mumble"], t, score=2.35) | {"session": "explain"} for t in TEXTS]
+    # Nothing was heard of one, one crashed later, and one text has only one of the two.
+    other[0] |= {"gain_db": None, "delay_ms": {"speech": None}}
+    other[7]["client_error"] = ["client A ended with code 101"]
+    other[5] |= {"clips": row(first, TEXTS[5], score=1.0)["clips"], "gain_db": 40.0}
+    del other[11]
+    why = compare.why(rows, codec + alone, other, FOUR)
+    x = why["explained"]
+    assert x["runs"] == 5 and x["difference"]["visqol"]["n"] == x["left"]["visqol"]["n"] == 10
+    assert x["difference"]["visqol"]["mean"] == pytest.approx(0.25)
+    assert [(g["mean"], g["n"]) for g in x["gain_db"].values()] == [(4.0, 4), (4.0, 5)]
+    text = report.compare_md(compare.summary(rows, FOUR, None) | {"sessions": {}, "why": why})
+    assert f"explain {TEXTS[5]} 1: no {changed}" in text and "ended with code 101" in text
+    assert f"no output at all** in {first}_{TEXTS[0]}" in text and "instead of 4.0 dB (n 4)" in text
+    with pytest.raises(rig.RigError, match="no text with both"):
+        compare.why(rows, codec + alone, other[:5], FOUR)
+
+
+def as_run(variant, **kw):
+    return {"variant": variant, "netem": None, "env": {}} | kw
+
+
+def test_an_explanation_has_the_mumble_and_the_network_of_the_comparison():
+    runs, bad = [as_run(v) for v in FOUR], {"netem": "delay 20ms"}
+    right = [as_run(v) for v in compare.explained("tuned")]
+    compare._require_same_conditions(right, runs, FOUR)
+    for wrong in ([as_run(v) for v in compare.explained("tuned-72k")], right[1:], [*right, as_run("default")]):
+        with pytest.raises(rig.RigError, match="explains needs"):
+            compare._require_same_conditions(wrong, runs, FOUR)
+    for extra, found in (
+        ([r | bad for r in right], runs),
+        (right, [r | bad for r in runs]),
+        ([right[0], right[1] | bad], runs),
+    ):
+        with pytest.raises(rig.RigError, match="another network"):
+            compare._require_same_conditions(extra, found, FOUR)
+    with pytest.raises(rig.RigError, match="nothing can be explained"):
+        compare._require_same_conditions([r | bad for r in right], [r | bad for r in runs], FOUR)
+
+
+@pytest.mark.parametrize(("mumble", "own", "name"), [
+    ("tuned", OURS, "mode"), ("tuned-72k", "brmble-72k-10ms", "mode"),
+    ("tuned", "brmble-72k-10ms", "settings"), ("default", OURS, "settings"),
+])  # fmt: skip
+def test_the_step_of_opus_is_only_its_mode_if_nothing_else_differs(mumble, own, name):
+    four = compare.combinations(mumble, own)
+    rows = [row(v, t) for v in four for t in TEXTS]
+    codec = [row(n, t) for n in compare.CODEC.values() for t in TEXTS]
+    assert list(compare.why(rows, codec, [], four)["steps"])[1] == f"The {name} of Opus"
 
 
 @pytest.mark.parametrize(

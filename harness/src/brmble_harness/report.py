@@ -174,6 +174,11 @@ def _better(x, digits=2):
     return "-" if not x else f"{x['mean']:+.{digits}f} ({x['low']:+.{digits}f} to {x['high']:+.{digits}f}, n {x['n']})"
 
 
+def _louder(x):
+    """The gain over the recordings in which something was heard."""
+    return f"{x['mean']:.1f} dB (n {x['n']})" if x else "unknown (n 0)"
+
+
 def _in_mind(r):
     """What nobody may leave out who passes the first table on. So it stands right below it."""
     first, _, talks, _ = r["variants"].values()
@@ -199,11 +204,18 @@ def _in_mind(r):
                 f"Mumble that may not make speech louder ({x['variant']}, {x['runs']} runs, only to explain and never "
                 f"an opponent), against Mumble as it is in the same session: ViSQOL "
                 f"{_better(x['difference'].get('visqol'))}, PLCMOS {_better(x['difference'].get('plcmos'))}. "
-                f"Its gain is {after['mean']:.1f} dB instead of {before['mean']:.1f} dB. From there to Opus alone, on "
+                f"Its gain is {_louder(after)} instead of {_louder(before)}. From there to Opus alone, on "
                 f"the same speech, is another {_better(x['left'].get('visqol'))} in ViSQOL and "
                 f"{_better(x['left'].get('plcmos'))} in PLCMOS. Its volume control still makes "
                 "speech softer and back, so a part of that can be left here."
             )
+            parts += [
+                f"**Left out of that, because one of the two is missing:** {t['text']}: no {', '.join(t['missing'])}."
+                for t in x["incomplete"]
+            ]
+            parts += [f"**There a client failed** in {f['run']}: {'; '.join(f['why'])}." for f in x["client_failed"]]
+            if silent := x["without_output"]:
+                parts.append(f"**There was no output at all** in {', '.join(silent)}.")
         else:
             parts.append(
                 "How much of the first step is its volume control was not measured (`harness compare --explain`)."
@@ -213,7 +225,9 @@ def _in_mind(r):
     hidden = {v.partition("+")[2]: x["hidden_ms"] for v, x in r["variants"].items()}
     if None in hidden.values():
         parts.append(
-            "2. **The delays are too short by an unknown part**: how long the blocks of the device were is lost."
+            "2. **The delays are too short by an unknown part, and that part can differ per listener.** How long the "
+            "blocks of the device were is not known, because there are too few recordings or their snapshots are lost. "
+            "So only the delay in the recording is shown."
         )
     else:
         told = " and ".join(f"{ms:.1f} ms with {name} as the listener" for name, ms in hidden.items())
@@ -307,7 +321,7 @@ def compare_md(r):
         head = ("Combination", "Measure", "Runs", "Limit", "Worst", "Expected")
         parts.append(_table(head, rows) if rows else "Nothing.")
     rows = [
-        (v, " or ".join(map(str, m["at_once"])), m["recorded"], m["refused"],
+        (v, " or ".join(m["at_once"]), m["recorded"], m["refused"],
          _from_to({k: 100 * m["cpu"][k] for k in ("mean", "min", "max")}, 0),
          f"{100 * m['cpu_1s']:.0f}", _from_to(m["stall_ms"]))
         for series in ("load_beside", "load_alone") for v, x in r["variants"].items() if (m := x[series])
