@@ -6,36 +6,67 @@ use std::thread;
 /// Every call that mutes or unmutes starts a new period. Voice may only leave in the period in which
 /// the encoder handed it over, and only after the network thread obeyed the call that started that
 /// period. What waits in a queue when the user mutes therefore never leaves, also not after unmuting.
+///
+/// Who mutes with a clean end does not start a new period, but calls [`Gate::keep_last`]. Then only the
+/// last packet that the encoder made can still leave, however many are waiting.
 #[derive(Default)]
 pub(crate) struct Gate {
     period: AtomicU64,
+    /// Packets that the encoder has made so far.
+    made: AtomicU64,
+    /// Number of the first packet that may still leave. It only goes up.
+    first: AtomicU64,
     /// Threads that are handing a packet to the system right now.
     sending: AtomicU32,
+}
+
+/// What a packet needs to leave. The encoder takes one for each packet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Ticket {
+    pub period: u64,
+    /// Counts from 1.
+    number: u64,
 }
 
 /// Permission to send one packet, for as long as it is kept.
 pub(crate) struct Pass<'a>(&'a Gate);
 
 impl Gate {
-    pub fn period(&self) -> u64 {
-        self.period.load(SeqCst)
+    /// For the next packet of the encoder, also if it gets lost on the way to the network thread.
+    pub fn ticket(&self) -> Ticket {
+        Ticket {
+            period: self.period.load(SeqCst),
+            number: self.made.fetch_add(1, SeqCst) + 1,
+        }
     }
 
     /// After this returns, nothing from an earlier period leaves any more.
     pub fn start_period(&self) {
         self.period.fetch_add(1, SeqCst);
-        // Somebody may have looked at the period just before. That packet is gone in microseconds.
+        self.wait();
+    }
+
+    /// After this returns, only the last packet of the encoder leaves, if it did not yet. The encoder
+    /// must have ended its utterance.
+    pub fn keep_last(&self) {
+        self.first.fetch_max(self.made.load(SeqCst), SeqCst);
+        self.wait();
+    }
+
+    /// Somebody may have got a pass just before. That packet is gone in microseconds.
+    fn wait(&self) {
         while self.sending.load(SeqCst) > 0 {
             thread::yield_now();
         }
     }
 
-    /// `None` if this period is over.
-    pub fn pass(&self, period: u64) -> Option<Pass<'_>> {
-        // In this order, so that either `start_period` waits for us or we see the new period.
+    /// `None` if this packet may not leave any more.
+    pub fn pass(&self, ticket: Ticket) -> Option<Pass<'_>> {
+        // In this order, so that either `wait` waits for us or we see what changed.
         self.sending.fetch_add(1, SeqCst);
         let pass = Pass(self);
-        (self.period() == period).then_some(pass)
+        let open = self.period.load(SeqCst) == ticket.period;
+        (open && ticket.number >= self.first.load(SeqCst)).then_some(pass)
     }
 }
 
@@ -60,9 +91,9 @@ mod tests {
         thread::scope(|scope| {
             scope.spawn(|| {
                 while !stop.load(SeqCst) {
-                    let period = gate.period();
-                    if let Some(_pass) = gate.pass(period) {
-                        sending_in.store(period, SeqCst);
+                    let ticket = gate.ticket();
+                    if let Some(_pass) = gate.pass(ticket) {
+                        sending_in.store(ticket.period, SeqCst);
                         std::hint::spin_loop();
                         sending_in.store(u64::MAX, SeqCst);
                     }
@@ -76,5 +107,22 @@ mod tests {
             stop.store(true, SeqCst);
             assert_eq!(late, 0);
         });
+    }
+
+    #[test]
+    fn only_the_last_packet_leaves_after_a_clean_end() {
+        let gate = Gate::default();
+        gate.keep_last();
+        let [first, second, last] = [(); 3].map(|()| gate.ticket());
+        let passes = |ticket| gate.pass(ticket).is_some();
+        assert!(passes(first));
+        gate.keep_last();
+        assert_eq!([first, second, last].map(passes), [false, false, true]);
+        gate.keep_last();
+        assert!(passes(last));
+        assert!(passes(gate.ticket()));
+        gate.start_period();
+        assert!(!passes(last));
+        assert!(passes(gate.ticket()));
     }
 }

@@ -1,4 +1,5 @@
-# The network impairment proxy with its trace files, and the headless peer, as static Linux binaries.
+# The network impairment proxy with its trace files, the headless peer and the program for the command
+# line, as static Linux binaries.
 #
 #   docker build -f crates/brmble-testkit/Dockerfile -t brmble-netproxy .
 #
@@ -13,10 +14,12 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 # For libopus, which is C and built with CMake.
 RUN apk add --no-cache cmake g++ make
-RUN cargo build --release --locked -p brmble-testkit --bins
+# For example 8, to leave something for other work.
+ARG CARGO_BUILD_JOBS
+RUN cargo build --release --locked -p brmble-testkit -p brmble-cli --bins
 
 FROM scratch
 COPY --from=build /src/target/release/brmble-netproxy /src/target/release/brmble-peer \
-    /src/target/release/brmble-relay /
+    /src/target/release/brmble-relay /src/target/release/brmble-compare /src/target/release/brmble /
 COPY traces /traces
 ENTRYPOINT ["/brmble-netproxy"]

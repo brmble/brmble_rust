@@ -21,7 +21,7 @@ from cryptography.x509.oid import NameOID
 
 # The frozen reference settings. They hold only the differences from Mumble's defaults and are shared with
 # the Linux rig. Never edit them here: they are the owner's reference.
-REFERENCE_SETTINGS = Path(__file__).parents[3] / "spikes" / "audio-research" / "rig" / "settings"
+REFERENCE_SETTINGS = Path(__file__).parents[2] / "rig" / "settings"
 VARIANTS = ("default", "tuned", "tuned-72k", "tuned-ns-on")
 
 TALKER, LISTENER = "m1win-talker", "m1win-listener"

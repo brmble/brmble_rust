@@ -19,10 +19,11 @@ A Windows client that connects to the existing Mumble server and sends and recei
 | Design | Letterbox (mockup 3) is the base for the first version. Console (mockup 4) stays open |
 | Logo | The existing Brmble logo, unchanged |
 | Latency tolerance | On Windows, at most 5 ms slower than tuned Mumble, with 95% confidence, on a good network and with Wi-Fi jitter. Under burst loss at most 15 ms, and only if speech is then clearly better, because recovering a lost packet means waiting for the next one. Faster stays the target (2026-12-26) |
+| Clipping | Only our own detector decides. ViSQOL and PLCMOS do not have to drop for clipping and are reported as information. The pass criterion stays: 0 clipped samples added (2026-12-26, confirmed after the injector was corrected: it had cut 0.1% of the samples, against 2.1% in the first trial, and at the right strength ViSQOL does drop, by at least 0.47 behind the codecs and 0.34 in recordings of Mumble) |
 | Licence | Apache-2.0 for this repository (2026-12-26) |
 | Windows test PC | The owner's Windows PC may be used for testing, including the official Mumble client and the virtual audio devices already on it (2026-12-26) |
 
-Everything below is a proposal, including the choice of crates and the exact settings of tuned Mumble. Those are the files in `spikes/audio-research/rig/settings/`, and they are frozen in milestone 1.
+Everything below is a proposal, including the choice of crates and the exact settings of tuned Mumble. Those are the files in `harness/rig/settings/`, and they are frozen in milestone 1.
 
 ## Open questions for the owner
 
@@ -40,9 +41,12 @@ Everything below is a proposal, including the choice of crates and the exact set
 ## What we know
 
 - Default Mumble measured 116.5-116.7 ms. Tuned Mumble measured 52-67 ms and moves in 10 ms steps between runs, for a reason we do not know yet. The fastest variant is the one at 72 kb/s. All of this was on Linux with one speaker.
-- **On Windows, tuned Mumble measured 74.9 ms, and 70.6 ms at 72 kb/s. Default Mumble measured 134.7 ms** (measured on one PC in one session, 2026-12-26, delay only). All three may still be wrong by the same packet of 10 ms, up or down, until the check described in [`harness/windows`](../harness/windows/README.md) has run. The measuring points differ from those on Linux, so the two sets do not compare directly.
+- **On Windows, tuned Mumble measured 84.9 ms, and 80.6 ms at 72 kb/s. Default Mumble measured 144.7 ms** (measured on one PC in one session, 2026-12-26, delay only). These are 10.0 ms more than first reported, because the time stamp of the microphone belongs to the end of a packet. All three may still be one packet of 10 ms too low, until the check described in [`harness/windows`](../harness/windows/README.md) has run. The measuring points differ from those on Linux, so the two sets do not compare directly.
 - The delay on Windows also depends on the phase between the clocks of the microphone and the playback device. It moved by about 6 ms in one series. Numbers from different sessions therefore cannot decide about 5 ms; only neighbouring runs can ([03, section 7.1](research/03-automated-audio-testing.md)).
 - Our own budget, an estimate for Windows, is about 45-60 ms in low-latency mode. Matching tuned Mumble is possible, but the margin is small.
+- The whole path took 46.1 ms from microphone to loudspeaker in the simulation, median of one hour: a microphone with 10 ms and a loudspeaker with 7 ms at a time, and a network of 11 ms. No sound was missing (measured in PR #19, with imagined devices).
+- With one real microphone and one real loudspeaker, an hour of the whole program had no dropout, and what the program can time added up to 34.7 ms (measured, 2026-12-27). That is not the delay from mouth to ear, and no comparison with Mumble: see [what it is and is not](../crates/brmble-device/README.md#an-hour-with-the-whole-program).
+- With ten talkers who lose the same packets, the playout thread took at most 1.7 ms for one period, deep PLC included (measured in PR #19 on a busy PC). It has 5 ms.
 - Hiding lost packets with deep PLC takes about 0.6 ms per talker at the start of a burst, and took up to 2.1 ms on a fast PC under full load (measured in PR #7). Several talkers can lose packets at the same moment, so the times add up. It cannot run unguarded in the device callback.
 - A session can be linked to a UDP address only once. After a new port or IP address voice must go through TCP until the client reconnects.
 - The server silently drops voice above its bandwidth limit, and small packets count heavily towards it.
@@ -63,7 +67,7 @@ Everything below is a proposal, including the choice of crates and the exact set
 
 ## Structure
 
-Five crates to start: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-client`, `brmble-testkit`. Contents are in [02, section D.2](research/02-audio-stack.md). The UI becomes a separate crate later.
+Six crates: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-client`, `brmble-testkit`, and `brmble-cli`, a program without UI for tests. Contents are in [02, section D.2](research/02-audio-stack.md). `brmble_client::call` joins the network, the engine and the devices, so a UI needs only that crate. The UI becomes a separate crate later.
 
 ## Milestones
 
@@ -71,7 +75,7 @@ Five crates to start: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-
 |---|---|---|---|
 | 0 | **First test harness**: analysis, fault injection, pinned Mumble rig, UDP proxy with time-based traces, repeated-run report ([03, section 8.3](research/03-automated-audio-testing.md)) | Every applicable fault is detected offline and in rig recordings; false alarms are counted | Nothing |
 | 2 | **Protocol**: TLS, legacy UDP announced as 1.4.x, encryption, Opus, bandwidth limit; headless client | Mumble's crypto vectors pass; every item of the connection checklist ([01, section 3.4](research/01-existing-brmble.md)) has a test, including the refusals: other certificate, `Reject`, oversized and broken packets, mute kept after a reconnect, a changed UDP port; voice works both ways with the official client; a PFX and passwords from the old client are read without changing them; a scheduled compatibility check runs against `mumblevoip/mumble-server:latest` (below) | Nothing |
-| 1 | **Mumble baseline**: all frozen variants in the rig, at least 20 runs each with random start; **tuned Mumble on Windows** | Spread and sample size known per profile; thresholds frozen by the owner | 0 |
+| 1 | **Mumble baseline**: all frozen variants in the rig, at least 20 runs each with random start. That includes `tuned-72k`, the fastest so far, and `tuned-ns-on`: milestone 0 records only `tuned` and `default`; **tuned Mumble on Windows** | Spread and sample size known per profile; thresholds frozen by the owner | 0 |
 | 3 | **Engine on a virtual clock**: own jitter buffer with drift correction, stream states and limits, concealment, simulator | The gates for milestone 3 pass ([03, section 7.4](research/03-automated-audio-testing.md)); own buffer and `neteq` compared on the same traces; 10 talkers losing the same packet stay within the time budget | 0, 2 (codec part) |
 | 4 | **Windows audio devices**, including device changes | One hour without dropouts on the real device path; latency gates pass on a good network and with Wi-Fi jitter | 1 for the comparison, 3 to pass |
 | 4b | *Proposal:* **thin test app**: connect, channel list, mute, device picker | Usable by the team; opt-in technical statistics, no audio | 3, 4 |
@@ -81,6 +85,8 @@ Five crates to start: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-
 | 8 | **First app**: Letterbox UI with connect, channels and voice controls | UI flows pass with `gpui-driver`; muting is confirmed by the audio harness | 7 to release |
 | 9 | Chat, direct messages, screen share and the other existing features | Planned separately | 8 |
 | 10 | Android and iPhone | Planned separately. Build libopus for ARM without its runtime CPU detection first: that reads a file on the audio thread (see `crates/brmble-engine/README.md`) | 7 |
+
+**State of milestone 0** (2026-12-27): the harness is built, and tested on calibration speech and 60 recordings of Mumble. It is **not proven yet**: the limits are a proposal, and the proof on 64 unused speakers has not been run. Both wait for three decisions of the owner ([03, section 8.4](research/03-automated-audio-testing.md)).
 
 **In parallel:** 0 with 2, and 3 with 4. UI work can start after milestone 2, because the UI only uses the public API of `brmble-client`.
 
@@ -133,7 +139,7 @@ The rules and their negative tests are in [01, sections 3.4 and 3.5](research/01
 
 | Risk | Response |
 |---|---|
-| Tuned Mumble on Windows is faster than our budget allows | Measured once at 70.6-74.9 ms, which is slower than our low-latency budget of 45-60 ms. Confirm it in the next session |
+| Tuned Mumble on Windows is faster than our budget allows | Measured once at 80.6-84.9 ms (corrected), which is slower than our low-latency budget of 45-60 ms. Confirm it in the next session |
 | Low latency needs small Windows buffers, which can cause dropouts on weak drivers | Start small and grow the buffer after an underrun |
 | The production server updates itself, so it can change without a release from us | The scheduled compatibility check; the client ignores unknown messages and fields |
 | Concealment is too slow on older PCs | Time budget with plain PLC as fallback; test with limited CPU |

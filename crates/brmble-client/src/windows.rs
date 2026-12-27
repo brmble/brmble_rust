@@ -17,11 +17,16 @@ use windows_sys::Win32::Networking::WinSock::{SOCKADDR, SOCKET};
 use windows_sys::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
 };
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    GetErrorMode, SEM_NOGPFAULTERRORBOX, SetErrorMode,
+};
+use windows_sys::Win32::System::ErrorReporting::{WER_FAULT_REPORTING_FLAG_NOHEAP, WerSetFlags};
 use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+    GetCurrentProcess, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+    TerminateProcess,
 };
 use windows_sys::core::{BOOL, s, w};
 use zeroize::{Zeroize, Zeroizing};
@@ -34,6 +39,25 @@ pub mod input;
 pub fn raise_thread_priority() {
     // SAFETY: both calls take no memory, and the pseudo handle is always valid.
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+}
+
+/// See [`crate::process::end_now`]. `ExitProcess` would run the code of every library first, which can
+/// wait for a thread that is gone.
+pub fn end_process(code: u32) {
+    // SAFETY: the pseudo handle is always valid.
+    unsafe { TerminateProcess(GetCurrentProcess(), code) };
+}
+
+/// See [`crate::process::avoid_crash_reports`].
+pub fn avoid_crash_reports() {
+    // SAFETY: these take no memory.
+    unsafe {
+        // "The system does not invoke Windows Error Reporting." That also counts for `__fastfail`,
+        // which is how Rust aborts (tried on Windows 11, 26300).
+        SetErrorMode(GetErrorMode() | SEM_NOGPFAULTERRORBOX);
+        // If a report is made all the same, then without the heap.
+        WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP);
+    }
 }
 
 type CreateHandle = unsafe extern "system" fn(*const QOS_VERSION, *mut HANDLE) -> BOOL;
@@ -227,7 +251,20 @@ fn dpapi(
 
 #[cfg(test)]
 mod tests {
+    use windows_sys::Win32::System::ErrorReporting::WerGetFlags;
+
     use super::*;
+
+    #[test]
+    fn a_crash_makes_no_report() {
+        avoid_crash_reports();
+        // SAFETY: takes no memory.
+        assert_ne!(unsafe { GetErrorMode() } & SEM_NOGPFAULTERRORBOX, 0);
+        let mut flags = 0;
+        // SAFETY: the pseudo handle is always valid, and the pointer is during the call.
+        let result = unsafe { WerGetFlags(GetCurrentProcess(), &mut flags) };
+        assert_eq!((result, flags), (0, WER_FAULT_REPORTING_FLAG_NOHEAP));
+    }
 
     /// Says what this machine does. Windows Server may refuse, so there is nothing to require.
     #[test]

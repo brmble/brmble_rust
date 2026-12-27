@@ -1,0 +1,25 @@
+[package]
+name = "brmble-cli"
+description = "Voice client for the command line, without a user interface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "brmble"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+brmble-client.workspace = true
+brmble-device.workspace = true
+hound = "3.5"
+lexopt = "0.3"
+
+[dev-dependencies]
+brmble-engine.workspace = true
+brmble-testkit.workspace = true

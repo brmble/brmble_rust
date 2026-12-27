@@ -20,6 +20,9 @@ const FADE: usize = 240;
 /// A packet further ahead of playback than this, or further behind, starts a new numbering.
 const AHEAD: i64 = 650 * 48;
 const BEHIND: i64 = SECOND;
+/// Speech that begins this much later than its number says starts a new numbering as well: 20 ms.
+/// Some clients take no numbers for silence, such as Brmble before this one with voice activation.
+const UNCOUNTED: i64 = 960;
 
 /// The fastest and slowest playback: 0.4%, or 7 cents of pitch.
 const SPEED: f64 = 0.004;
@@ -233,7 +236,12 @@ impl Stream {
             };
             !self.store.is_reused(span, packet.opus)
         };
-        let start = match place.filter(fits) {
+        // If only the network was slow, this loses nothing: speech always plays from its start.
+        let counts = |start: &i64| {
+            let begins = self.state == State::Idle && self.fresh && *start >= self.decode_at;
+            !begins || clock + self.offset - start <= UNCOUNTED
+        };
+        let start = match place.filter(fits).filter(counts) {
             Some(start) => start,
             None => {
                 let busy = self.state != State::Idle && clock - self.heard < SECOND / 10;
