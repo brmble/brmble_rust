@@ -321,15 +321,16 @@ The six profiles of N7 never make voice leave UDP, in 20 hours each. UDP seemed 
 - **Late** is more than 0.2 s later than the network needs. That is the longest wait of our receiver.
 - Up to 26 calls ran at the same time, and other programs kept the PC busy. No packet of the other that came over UDP took more than 0.2 s too long, of 6.2 million.
 - The clock that played the traces ran 2% slow, so the last 2% of each piece is missing, for every client alike.
+- This was measured before one repair. The client did not count the answer to a ping over TCP that left together with the first lost ping over UDP, and then stayed on UDP for up to 5 s more. While both talk, one of 20 pings over UDP leaves with one over TCP, so that touches at most about 1 of 20 silences here. [computed]
 
 **When TCP is silent too,** voice stays on UDP, and a ping follows every 50 ms. The ping over TCP is stuck by then. Nobody waits for it: the first way that answers gets the voice.
 
 - *UDP answers first:* voice stays there. The late answer over TCP changes nothing.
-- *TCP answers first:* that took more than 0.2 s longer than a round trip, so it may only say that something got through at last. The client asks once more, and then any answer counts.
+- *TCP answers first:* that took more than 0.2 s longer than a round trip, so it may only say that something got through at last. The client asks once more, and then any answer counts. Only an answer to its latest ping does, so a TCP that is always more than 5 s behind never gets the voice.
 
 | Outage of the whole network [simulated] | 0.9 s | 1.5 s | 2.5 s | 4 s |
 |---|---|---|---|---|
-| Lost or late, now | 0.9 s | 1.5 s | 3.8 s | 6.7 s |
+| Lost or late, now | 0.9 s | 1.5 s | 3.8 s | 6.6 s |
 | Before | 1.5 s | 2.1 s | 4.0 s | 7.3 s |
 
 After 128 lost datagrams neither side can read UDP until TCP brings the nonce. So after 2.5 and 4 s everything waits for the next try of TCP, and TCP waits twice as long every time.

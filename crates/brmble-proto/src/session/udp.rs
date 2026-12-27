@@ -106,7 +106,7 @@ pub(super) struct UdpLink {
     hold: Duration,
     /// Last answer, and since when they come without a long break.
     last_answer: Option<Time>,
-    /// When the latest ping over TCP left.
+    /// When the latest ping over TCP left, until it is answered.
     tunnel_asked: Option<Time>,
     /// When the latest one left with an answer that took long, and the latest one that shows that the
     /// tunnel works.
@@ -226,7 +226,7 @@ impl UdpLink {
             // The answer comes a round trip later. That is just before UDP counts as dead.
             let first = self.unanswered.front().copied();
             let soon = first.is_some_and(|first| now + PROBE >= first + DEAD_AFTER);
-            return if soon && self.tunnel_asked < first {
+            return if soon && self.tunnel_asked.max(self.tunnel_worked) < first {
                 Fallback::AskTunnel
             } else {
                 Fallback::None
@@ -266,17 +266,26 @@ impl UdpLink {
         self.tunnel_asked = Some(now);
     }
 
-    /// The server sent a ping back over TCP that left at `sent`.
-    pub fn tunnel_answered(&mut self, now: Time, sent: Time) {
-        let prompt = now <= sent + self.round_trip.unwrap_or_default() + PROMPT;
+    /// The server sent a ping back over TCP. Only the first answer to the latest one counts. TCP
+    /// keeps the order, so an older one says less, and the latest is still on its way.
+    ///
+    /// So a tunnel that needs longer than [`PING_INTERVAL`] never gets the voice. That is too late
+    /// for a conversation anyway.
+    pub fn tunnel_answered(&mut self, now: Time, timestamp: u64) {
+        // The timestamp is rounded. From here on the exact time counts: the first ping over UDP that
+        // got lost may have left at the same moment.
+        let latest = |asked: &mut Time| super::timestamp(*asked) == timestamp;
+        let Some(asked) = self.tunnel_asked.take_if(latest) else {
+            return;
+        };
+        let prompt = now <= asked + self.round_trip.unwrap_or_default() + PROMPT;
         let first = self.unanswered.front().copied();
         if prompt || first.is_some() && self.tunnel_slow >= first {
-            self.tunnel_worked = self.tunnel_worked.max(Some(sent));
+            self.tunnel_worked = Some(asked);
         } else {
             // It may have been stuck, and then it does not say how the tunnel is now. Ask again if
             // UDP stays silent. If that one takes long too, the tunnel is just slow.
-            self.tunnel_slow = Some(sent);
-            self.tunnel_asked = None;
+            self.tunnel_slow = Some(asked);
         }
     }
 

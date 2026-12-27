@@ -1144,10 +1144,8 @@ impl Session {
             lost: ping.lost(),
             resync: ping.resync(),
         };
-        if let Some(udp) = &mut connection.udp
-            && sent <= now
-        {
-            udp.tunnel_answered(now, sent);
+        if let Some(udp) = &mut connection.udp {
+            udp.tunnel_answered(now, ping.timestamp());
         }
     }
 

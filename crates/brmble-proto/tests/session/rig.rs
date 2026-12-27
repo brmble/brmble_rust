@@ -288,7 +288,8 @@ pub fn config() -> Config {
 impl Rig {
     pub fn new(config: Config) -> Self {
         Self {
-            now: secs(100),
+            // Not a whole microsecond, like every real clock. Our timestamps are rounded to that.
+            now: secs(100) + Duration::from_nanos(700),
             session: Session::new(config),
             server: Server::new(),
             sent: vec![],

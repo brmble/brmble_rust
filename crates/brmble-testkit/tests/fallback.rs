@@ -23,8 +23,9 @@ const BOB: u32 = 9;
 const PACKET: Duration = Duration::from_millis(20);
 const HOUR: Duration = Duration::from_secs(3600);
 const OPUS: &[u8] = &[7; 60];
-/// The trace starts at this time.
-const START: Time = Duration::from_secs(100);
+/// The trace starts at this time. Not a whole microsecond, like every real clock: our timestamps are
+/// rounded to that.
+const START: Time = Duration::from_nanos(100_000_000_700);
 
 fn ms(milliseconds: u64) -> Duration {
     Duration::from_millis(milliseconds)
@@ -33,8 +34,8 @@ fn ms(milliseconds: u64) -> Duration {
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Item {
     UdpToServer(Vec<u8>),
-    /// With the time of our ping, if it is the answer to one.
-    UdpToUs(Vec<u8>, Option<Time>),
+    /// With the time of our ping in microseconds, if it is the answer to one.
+    UdpToUs(Vec<u8>, Option<u128>),
     TcpToServer(Vec<u8>),
     TcpToUs(Vec<u8>),
     WeSpeak,
@@ -176,7 +177,7 @@ impl Call {
         self.push(at, Item::TcpToUs(frame));
     }
 
-    fn udp_to_us(&mut self, packet: &[u8], ping: Option<Time>) {
+    fn udp_to_us(&mut self, packet: &[u8], ping: Option<u128>) {
         let datagram = self.crypt.encrypt(packet);
         self.send_datagram(false, &|| Item::UdpToUs(datagram.clone(), ping));
     }
@@ -235,7 +236,7 @@ impl Call {
                     && self
                         .unanswered
                         .front()
-                        .is_some_and(|sent| Some(*sent) <= ping)
+                        .is_some_and(|sent| Some(sent.as_micros()) <= ping)
                 {
                     self.unanswered.pop_front();
                 }
@@ -315,7 +316,7 @@ impl Call {
         self.last_good = self.now;
         match Legacy::Server.decode(&packet).unwrap() {
             Packet::Ping { timestamp } => {
-                self.udp_to_us(&packet, Some(Duration::from_micros(timestamp)));
+                self.udp_to_us(&packet, Some(timestamp.into()));
             }
             Packet::Voice(voice) => {
                 self.use_udp = true;
