@@ -50,3 +50,12 @@ windows-sys = { version = "0.61.2", features = [
 
 [dev-dependencies]
 brmble-testkit.workspace = true
+
+# Only for the program below: what kind of window is in front.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }
+
+# Its loop is tested with an imagined keyboard.
+[[example]]
+name = "talk_key_check"
+test = true
