@@ -104,6 +104,14 @@ impl Permission {
     /// Nothing leaves that has not left yet.
     pub(super) fn mute(&mut self) {
         self.muted = true;
+        self.end_last_word();
+    }
+
+    /// Whoever still spoke after the key went up is not heard any more. A key that is down stays as it is.
+    pub(super) fn end_last_word(&mut self) {
+        for press in self.presses.iter_mut().flatten() {
+            press.latest = None;
+        }
     }
 
     /// Sound that is recorded from `at` on may leave again, but none that an earlier one kept closed.
@@ -138,7 +146,8 @@ impl Permission {
         for rule in before.chain(both).chain(new) {
             self.add_rule(rule);
         }
-        self.closed = self.closed.max(from);
+        // Also what was recorded before the change and has not come in yet, see `cut`.
+        self.closed = self.closed.max(at);
         from
     }
 
@@ -154,10 +163,14 @@ impl Permission {
         self.rules[RULES - 1].map_or(Transmit::PushToTalk, |(_, rule)| rule)
     }
 
+    /// The key went down, and nothing ended that.
+    pub(super) fn is_down(&self) -> bool {
+        self.presses[PRESSES - 1].is_some_and(|press| !press.released)
+    }
+
     /// The key went down, and sound from `lead` before that belongs to it.
     pub(super) fn press(&mut self, at: Nanos, lead: Nanos) {
-        let held = self.presses[PRESSES - 1].is_some_and(|press| !press.released);
-        if held || at < self.released {
+        if self.is_down() || at < self.released {
             return;
         }
         let from = at.max(self.received).saturating_sub(lead);
@@ -184,6 +197,7 @@ impl Permission {
                 press.released = true;
                 press.until = from;
                 press.latest = speaks.then_some(latest);
+                // Not until `at`: the user held the key himself until then.
                 self.closed = self.closed.max(from);
             }
         }
@@ -194,12 +208,13 @@ impl Permission {
     }
 
     /// As [`Permission::release`], but nobody is heard to the end, also not who still was after an
-    /// earlier release.
+    /// earlier release. And no later press reaches back past this, whether the key was down or not.
     pub(super) fn cut(&mut self, at: Nanos) -> Nanos {
         let from = self.release(at, 0, false);
-        for press in self.presses.iter_mut().flatten() {
-            press.latest = None;
-        }
+        self.end_last_word();
+        // Until `at` and not only until what came in: the block that is being recorded comes later. No
+        // press from before `at` counts after a release, so a time that lies ahead closes no more than that.
+        self.closed = self.closed.max(at);
         from
     }
 
@@ -449,10 +464,12 @@ mod tests {
         permission.release(200, 50, true);
         permission.press(100, 20);
         permission.press(199, 20);
+        assert!(!permission.is_down());
         permission.receive(300);
         permission.hear(300, true);
         assert_eq!(allowed(&permission, &[90, 100, 199, 200, 5000]), [false; 5]);
         permission.press(200, 0);
+        assert!(permission.is_down());
         assert_eq!(allowed(&permission, &[300]), [true]);
     }
 
@@ -524,6 +541,30 @@ mod tests {
     }
 
     #[test]
+    fn a_last_word_that_was_broken_off_does_not_go_on() {
+        let mute = |permission: &mut Permission| {
+            permission.mute();
+            permission.unmute(120);
+        };
+        let ends: [fn(&mut Permission); 3] = [|_| {}, Permission::end_last_word, mute];
+        for (end, goes_on) in ends.into_iter().zip([true, false, false]) {
+            let mut permission = Permission::new(PushToTalk);
+            permission.press(0, 0);
+            permission.receive(100);
+            end(&mut permission);
+            assert_eq!(allowed(&permission, &[130]), [true], "the key is down");
+            permission.receive(130);
+            permission.release(130, 50, true);
+            end(&mut permission);
+            permission.hear(150, true);
+            assert_eq!(allowed(&permission, &[140]), [goes_on]);
+            // The next press counts.
+            permission.press(160, 0);
+            assert_eq!(allowed(&permission, &[140, 160]), [goes_on, true]);
+        }
+    }
+
+    #[test]
     fn a_cut_leaves_no_last_word() {
         // The key is down, went up a moment ago, or does so later.
         for (before, after) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -550,6 +591,56 @@ mod tests {
             permission.press(140, 20);
             assert_eq!(allowed(&permission, &[119, 120, 140]), [true, true, true]);
             assert_eq!(permission.presses[PRESSES - 1].unwrap().from, 120);
+        }
+    }
+
+    #[test]
+    fn a_press_does_not_reach_back_past_a_cut() {
+        // The key was never down, still is, or went up a moment ago and the last word ended at 110.
+        let cases = [
+            (false, false, [false, false, false]),
+            (true, false, [true, true, true]),
+            (true, true, [true, false, false]),
+        ];
+        // All until the cut came in, or a part of it is still being recorded.
+        for (received, (pressed, released, before)) in [120, 100]
+            .into_iter()
+            .flat_map(|r| cases.map(|case| (r, case)))
+        {
+            let mut permission = Permission::new(PushToTalk);
+            if pressed {
+                permission.press(0, 0);
+            }
+            permission.receive(100);
+            if released {
+                permission.release(100, 50, true);
+            }
+            permission.receive(received);
+            permission.hear(received.min(110), true);
+            permission.hear(received, false);
+            assert_eq!(permission.cut(120), received);
+            let before = if received == 120 { before } else { [false; 3] };
+            assert_eq!(allowed(&permission, &[109, 110, 119]), before);
+            // Its lead begins at 100.
+            permission.press(130, 30);
+            permission.receive(140);
+            assert_eq!(allowed(&permission, &[109, 110, 119]), before);
+            assert_eq!(allowed(&permission, &[120, 130]), [true, true]);
+        }
+    }
+
+    #[test]
+    fn a_press_does_not_reach_back_past_a_change_of_the_rule() {
+        for old in [VoiceActivation, Continuous] {
+            for received in [120, 100] {
+                let mut permission = Permission::new(old);
+                permission.receive(received);
+                permission.set_transmit(PushToTalk, 120);
+                permission.press(130, 30);
+                permission.receive(140);
+                let by_key = |at| permission.between(at, at).by_key;
+                assert_eq!([105, 119, 120, 130].map(by_key), [false, false, true, true]);
+            }
         }
     }
 

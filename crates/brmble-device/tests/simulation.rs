@@ -1,5 +1,6 @@
 //! Whole streams on an imagined computer: sound, delay, faults and recovery.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -528,6 +529,121 @@ fn slow_to_change(changes: Duration) -> Spec {
     spec
 }
 
+/// How much later than told each delivery was heard, in ms, with the number of its first sample. And the number
+/// of each sample that was heard right after silence.
+fn told_too_early(mut rig: Rig, device: &DeviceId) -> (Vec<(u64, f64)>, Vec<u64>) {
+    let Engine::Writer { promises, .. } = &rig.engine else {
+        unreachable!()
+    };
+    let promises = promises.clone();
+    let played = rig.finish(device).pop().unwrap();
+    let mut numbers = HashMap::new();
+    for (at, sample) in played.samples.iter().enumerate() {
+        numbers.extend(number(*sample).map(|number| (number, at)));
+    }
+    let heard = |(first, told): &(u64, Time)| {
+        let at = numbers.get(first)?;
+        let off = played.time(*at).as_secs_f64() - told.as_secs_f64();
+        Some((*first, off * 1e3))
+    };
+    let mut after_silence = Vec::new();
+    let mut silent = true;
+    for sample in &played.samples {
+        let number = number(*sample);
+        after_silence.extend(number.filter(|_| silent));
+        silent = number.is_none();
+    }
+    // The last ones were still waiting at the end.
+    (promises.iter().filter_map(heard).collect(), after_silence)
+}
+
+/// PulseAudio gives no position. Then the time comes from what waits, and the latency that it tells.
+#[test]
+fn heard_at_is_right_without_a_position() {
+    for shortest in [48, 144, 336, 480] {
+        for blind in [false, true] {
+            let fake = Fake::new(6);
+            let mut spec = Spec {
+                blind,
+                ..seven_ms()
+            };
+            spec.periods.shortest = shortest;
+            let device = speaker(&fake, spec);
+            let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+            rig.run_for(ms(300));
+            let (wrong, _) = told_too_early(rig, &device);
+            assert!(wrong.len() > 20, "{shortest}, {blind}: {}", wrong.len());
+            let found = wrong.iter().find(|(_, off)| off.abs() > 0.01);
+            assert_eq!(found, None, "{shortest}, {blind}");
+        }
+    }
+}
+
+/// The device plays a silent round while its buffer is empty, and sound that comes then is heard after it. At
+/// the start, and after a hole by either thread, at each moment within a round.
+#[test]
+fn heard_at_is_right_after_an_empty_buffer() {
+    for (shortest, blind) in [48, 144, 336, 480]
+        .map(|p| [(p, false), (p, true)])
+        .concat()
+    {
+        for (at, what) in ["start", "playout thread", "audio thread"]
+            .iter()
+            .enumerate()
+        {
+            for moment in 0..20 {
+                let fake = Fake::new(moment);
+                let mut spec = Spec {
+                    blind,
+                    ..seven_ms()
+                };
+                spec.periods.shortest = shortest;
+                let device = speaker(&fake, spec);
+                let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+                let round = Duration::from_secs_f64(f64::from(shortest) / 48e3);
+                let late = ms(30) + round.mul_f64(moment as f64 / 20.0);
+                if at == 0 {
+                    rig.engine_late = late;
+                    while fills(&rig) == 0 {
+                        rig.run_for(Duration::from_micros(50));
+                    }
+                    rig.engine_late = Duration::ZERO;
+                }
+                rig.run_for(ms(200));
+                match at {
+                    0 => {}
+                    1 => next_call_is_late(&mut rig, late),
+                    _ => fake.delay(&device, late),
+                }
+                rig.run_for(ms(200));
+                let stats = rig.stream.stats();
+                let holes = stats.underruns + stats.late;
+                assert_eq!(holes > 0, at > 0, "{shortest}, {blind}, {what}, {moment}");
+                let (wrong, after_silence) = told_too_early(rig, &device);
+                // Without a position the time counts from when the audio thread ran, and that was late.
+                let early = if blind && at == 2 {
+                    round
+                } else {
+                    Duration::ZERO
+                };
+                let allowed = -early.as_secs_f64() * 1e3 - 0.01..0.01;
+                // Only the first delivery of a normal start has no time, because nobody asked for it.
+                let after_silence = &after_silence[usize::from(at > 0)..];
+                assert!(
+                    !after_silence.is_empty(),
+                    "{shortest}, {blind}, {what}, {moment}"
+                );
+                for next in after_silence {
+                    let is_there = wrong.iter().any(|(first, _)| first == next);
+                    assert!(is_there, "{shortest}, {blind}, {what}, {moment}: {next}");
+                }
+                let found = wrong.iter().find(|(_, off)| !allowed.contains(off));
+                assert_eq!(found, None, "{shortest}, {blind}, {what}, {moment}");
+            }
+        }
+    }
+}
+
 /// Opens the loudspeaker and lets it play. Returns how long it took to start and the delay from
 /// written until heard, after a check that `heard_at` was right about it.
 fn delay_of_a_start(fake: &Arc<Fake>, device: &DeviceId) -> (Duration, Duration) {
@@ -589,12 +705,16 @@ fn a_device_that_changes_back_at_once_has_no_time_to() {
     assert_eq!(found[0], found[1]);
 }
 
-/// Runs until the playout thread has delivered once more, and then makes its next call this late.
-fn next_call_is_late(rig: &mut Rig, late: Duration) {
-    let fills = |rig: &Rig| match &rig.engine {
+/// How often the engine has delivered.
+fn fills(rig: &Rig) -> usize {
+    match &rig.engine {
         Engine::Writer { fills, .. } => fills.len(),
         Engine::Reader(..) => unreachable!(),
-    };
+    }
+}
+
+/// Runs until the playout thread has delivered once more, and then makes its next call this late.
+fn next_call_is_late(rig: &mut Rig, late: Duration) {
     for late in [Duration::ZERO, late] {
         let before = fills(rig);
         rig.engine_late = late;
@@ -898,6 +1018,39 @@ fn trouble_every_few_minutes_makes_no_swing() {
     }
 }
 
+/// One step does not prevent these, but several do. If a step only came when the next one is within a
+/// minute, each of these would be heard, for hours. See "Tried and not taken" in the README.
+#[test]
+fn a_long_hold_up_that_comes_back_is_heard_less_in_the_end() {
+    let fake = Fake::new(5);
+    let device = speaker(&fake, seven_ms());
+    let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+    rig.run_for(secs(2));
+    // What the loudspeaker itself had nothing to play for, since the last time.
+    let starved = || -> u64 {
+        fake.take_heard(&device)
+            .iter()
+            .map(|part| part.starved)
+            .sum()
+    };
+    starved();
+    let mut heard = Vec::new();
+    for count in 0..12 {
+        let before = rig.stream.stats();
+        next_call_is_late(&mut rig, ms(25));
+        rig.run_for(secs(120));
+        let after = rig.stream.stats();
+        let missing = starved();
+        assert_eq!(after.missed - before.missed, missing, "{count}");
+        assert_eq!(after.underruns > before.underruns, missing > 0, "{count}");
+        if missing > 0 {
+            heard.push(count);
+        }
+    }
+    assert_eq!(heard.first(), Some(&0), "{heard:?}");
+    assert!(heard.iter().all(|count| *count < 8), "{heard:?}");
+}
+
 /// The same for a device that wants its sound at once, as on phones.
 #[test]
 fn the_ring_of_a_phone_gets_shorter_again() {
@@ -1159,28 +1312,36 @@ fn an_audio_thread_that_is_late_is_counted_and_gets_more_time() {
 /// So compare with what the loudspeaker really played.
 #[test]
 fn silence_of_the_device_is_counted_to_the_frame() {
-    let (mut wrong, mut dry) = (Vec::new(), 0);
-    for seed in 0..500u64 {
+    // The numbers of the stream before the hold-up and at the end, and what was missing.
+    let play = |seed: u64, delay: Duration| {
         let fake = Fake::new(seed);
         let mut spec = Spec {
-            rate: if seed % 4 == 0 { 44_100 } else { 48_000 },
+            rate: if seed.is_multiple_of(4) {
+                44_100
+            } else {
+                48_000
+            },
             ppm: [-200.0, 0.0, 200.0][seed as usize / 4 % 3],
             jitter: Duration::from_micros(seed % 5 * 700),
             wobble: Duration::from_micros(seed % 7 * 50),
             ..Spec::default()
         };
-        if seed % 3 == 0 {
+        if seed.is_multiple_of(3) {
             spec.periods.shortest = 480;
         }
         let device = speaker(&fake, spec);
         let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
         rig.run_for(ms(1_500 + seed * 31 % 97));
         let before = rig.stream.stats();
-        let delay = Duration::from_micros(seed * 7_919 % 28_000);
         fake.delay(&device, delay);
         rig.run_for(ms(1_500));
         let stats = rig.stream.stats();
-        let starved = rig.finish(&device).remove(0).starved;
+        (before, stats, rig.finish(&device).remove(0).starved)
+    };
+    let (mut wrong, mut dry, mut own) = (Vec::new(), 0, Vec::new());
+    for seed in 0..500u64 {
+        let delay = Duration::from_micros(seed * 7_919 % 28_000);
+        let (before, stats, starved) = play(seed, delay);
         dry += u32::from(starved > 0);
         let times = stats.late + stats.underruns;
         let counted = stats.starved + stats.missed;
@@ -1190,7 +1351,15 @@ fn silence_of_the_device_is_counted_to_the_frame() {
         }
         // Less than this can also be the sum of small delays of both threads.
         if before.is_clean() && starved > 0 && delay > ms(16) {
-            assert_eq!((stats.late, stats.missed), (1, 0), "{seed}: {stats:?}");
+            // With much jitter a case can have a hole of its own. The hold-up moves the rounds after
+            // it, so such a hole can be at another place. That is why this counts per case.
+            let (_, calm, _) = play(seed, Duration::ZERO);
+            if !calm.is_clean() {
+                own.push(seed);
+            }
+            let name = format!("{seed}: {stats:?}, without the hold-up {calm:?}");
+            assert_eq!(stats.late, calm.late + 1, "{name}");
+            assert!(stats.missed <= calm.missed, "{name}");
         }
     }
     let few = &wrong[..wrong.len().min(5)];
@@ -1201,6 +1370,8 @@ fn silence_of_the_device_is_counted_to_the_frame() {
     );
     // Enough cases of both kinds.
     assert!(dry > 50 && 500 - dry > 50, "{dry}");
+    // More would say that the queue got worse without any hold-up.
+    assert!(own.len() <= 2, "{own:?}");
 }
 
 fn running(status: Status) -> (u32, u32) {

@@ -79,7 +79,7 @@ It is not in `brmble-device`: that crate is about sound, and the key belongs to 
 
 **The moment of the key.** The thread itself calls `Call::press` and `release`, not the worker of the app, and these read the clock of the call as their first step [read]. So the moment is that of the arrival of the message. Windows also puts a time in the message, but that one moves in steps of 10-16 ms [memory], which is worse than the wait it would repair.
 
-**Talk button and key at the same time.** The engine knows one key. Letting go of either one ends the hold. That can cut somebody off who does both, and never leaves a microphone open. Only the key has a lease (section 5); the talk button keeps the rules of its window.
+**Talk button and key at the same time.** The engine knows one key. Letting go of either one ends the hold. That can cut somebody off who does both, and never leaves a microphone open. If the button goes up while the key is down, the key has to go up before it counts again, and the bar says so. Only the key has a lease (section 5); the talk button keeps the rules of its window.
 
 ## 3. Privacy
 
@@ -271,7 +271,7 @@ The sound from 20 ms before the press also leaves (`KeyConfig::lead`) [read]. So
 | 3 | Window: choose a key, show it, say why a hold ended, call `avoid_crash_reports` | Step 2 and the app on `main` |
 | 4 | Mouse buttons 3, 4 and 5, only for who chooses one, with a measurement of the cost at 1,000 to 8,000 movements per second. The kind of a key has room for them; nothing of it is built before | After the first version |
 
-The real test is after step 2, before anybody uses it.
+The real test came after step 2, before anybody used the key. After its second run the owner agreed that the program listens to the keyboard (2026-12-27), and one PR of its own switched it on.
 
 ### 8.2 Automatic tests
 

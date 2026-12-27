@@ -7,8 +7,9 @@
 //! `--data` is the folder for settings and secrets, `--old-data` that of the old client. Only one copy
 //! of the program can use a folder: the next one says so and does nothing else. A build for
 //! development needs `--data`, so that it never touches the data of somebody who uses the program. With
-//! the feature `driver` it also has an imagined computer, and opens no microphone or loudspeaker.
-//! `--demo` shows a made-up scene, and then nothing is read, written or connected.
+//! the feature `driver` it also has an imagined computer: it opens no microphone or loudspeaker, and
+//! listens to no keyboard. Its keys come from the standard input, see `keyboard::Imagined`. `--demo`
+//! shows a made-up scene, and then nothing is read, written or connected.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::process::ExitCode;
@@ -21,6 +22,8 @@ fn main() -> ExitCode {
 
 #[cfg(windows)]
 fn main() -> ExitCode {
+    // Before a microphone or a keyboard is open.
+    brmble_client::process::avoid_crash_reports();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -68,10 +71,21 @@ fn run() -> Result<(), String> {
     let (backend, _clock) = demo::computer().map_err(failed)?;
     #[cfg(not(feature = "driver"))]
     let backend = brmble_client::call::system();
+    #[cfg(feature = "driver")]
+    let keyboard = {
+        let keyboard = brmble_app::keyboard::Imagined::default();
+        keyboard.clone().follow_input().map_err(failed)?;
+        Some(Arc::new(keyboard) as _)
+    };
+    // Nobody listens to it, and no thread for it exists, before the user has chosen a key.
+    #[cfg(not(feature = "driver"))]
+    #[expect(clippy::disallowed_methods, reason = "see clippy.toml")]
+    let keyboard = brmble_client::talk_key::keyboard();
     let (front, changes, worker) = worker::start(worker::Options {
         place,
         protector: Arc::new(Dpapi),
         backend,
+        keyboard,
         only_here: cfg!(feature = "driver"),
     })
     .map_err(failed)?;

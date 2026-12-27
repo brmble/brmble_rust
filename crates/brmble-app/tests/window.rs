@@ -10,12 +10,14 @@
 //! Settings and secrets go to a folder under `target`, never to that of a user.
 //!
 //! The windows do not take the keyboard, and each one closes before the next one opens. The pictures
-//! are in `target/tmp/window`.
+//! are in `target/tmp/window`. The talk key comes from the standard input of the program: no build with
+//! the driver listens to the real keyboard.
 #![cfg(windows)]
 
+use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use brmble_testkit::fake_server::{FakeServer, LOBBY, Seen};
@@ -37,7 +39,9 @@ impl App {
 
     fn start(arguments: &[&str]) -> Self {
         let program = env!("CARGO_BIN_EXE_brmble-app");
-        let app = Self(Command::new(program).args(arguments).spawn().unwrap());
+        let mut program = Command::new(program);
+        let program = program.args(arguments).stdin(Stdio::piped());
+        let app = Self(program.spawn().unwrap());
         let start = Instant::now();
         while let Err(error) = app.try_ask(&["wait-idle"]) {
             assert!(
@@ -112,6 +116,12 @@ impl App {
         texts
     }
 
+    /// Does something with the imagined keyboard, for example `down 42`. See `keyboard::Imagined`.
+    fn keyboard(&self, line: &str) {
+        let mut input = self.0.stdin.as_ref().unwrap();
+        writeln!(input, "{line}").unwrap();
+    }
+
     /// Puts a text into a field, in place of what is there.
     fn fill(&self, id: &str, text: &str) {
         self.ask(&["click", id]);
@@ -180,7 +190,8 @@ fn the_window_shows_every_scene() {
         ("sending", voice, "Sending"),
         ("muted", voice, "You are muted"),
         ("deafened", voice, "You are deafened"),
-        ("key", voice, "Hold Mouse 4 to talk"),
+        ("key", voice, "Hold Caps Lock to talk"),
+        ("key-closed", voice, "Let go of Caps Lock first"),
         ("kept", voice, "Nobody hears you: muted by an administrator"),
         ("no-microphone", voice, "No microphone"),
         ("hang", voice, "State unknown. Others may hear you"),
@@ -222,9 +233,12 @@ fn the_window_shows_every_scene() {
         }
         let app = App::open("key", size);
         app.ask(&["click", "open-settings"]);
-        app.wait_for("settings-key", "Key: Mouse 4");
+        app.wait_for("settings-key", "Talk key: Caps Lock");
         app.ask(&["wait-idle"]);
         app.picture(&folder.join(format!("settings-{size}.png")));
+        app.ask(&["scroll", "settings", "--delta-y", "-2000"]);
+        app.ask(&["wait-idle"]);
+        app.picture(&folder.join(format!("settings-key-{size}.png")));
         drop(app);
         let app = App::open("ready", size);
         app.ask(&["click", "person-3-sound"]);
@@ -392,6 +406,68 @@ fn the_talk_button_sends_while_somebody_holds_it() {
         assert!(sent.last().unwrap().1, "{hold:?}: no end");
     }
     app.close();
+}
+
+#[test]
+fn a_key_is_chosen_and_opens_the_microphone() {
+    let folder = data("key");
+    let server = FakeServer::start("").unwrap();
+    let app = App::with_data(&folder, "960x600");
+    app.connect(server.address(), "Rook", "");
+    app.wait_for("voice-state", "Speak to send");
+    app.ask(&["click", "open-settings"]);
+    for id in ["settings-mode-key", "settings-key"] {
+        // It is below the edge of a window of this size.
+        app.ask(&["scroll", "settings", "--delta-y", "-2000"]);
+        app.ask(&["wait-idle"]);
+        app.ask(&["click", id]);
+        app.wait_for("voice-state", "Hold the button to talk");
+    }
+    app.wait_for("settings-key", "Press the key that you want. Esc ends this");
+    // 42 is the scan code of F8. The key that was chosen has to go up before it counts.
+    app.keyboard("down 42");
+    app.wait_for("settings-key", "Talk key: F8");
+    app.wait_for("voice-state", "Let go of F8 first");
+    app.keyboard("up 42");
+    app.wait_for("voice-state", "Hold F8 to talk");
+    let voice = || {
+        let seen = server.seen().into_iter();
+        let voice = seen.filter_map(|(_, seen)| match seen {
+            Seen::Voice { last, .. } => Some(last),
+            _ => None,
+        });
+        voice.collect::<Vec<_>>()
+    };
+    let is_silent = || {
+        std::thread::sleep(Duration::from_millis(500));
+        let sent = voice();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(voice().len(), sent.len(), "still on the air");
+        assert!(sent.last().is_none_or(|last| *last), "no end");
+        sent.len()
+    };
+    assert_eq!(is_silent(), 0, "nobody held it yet");
+
+    app.keyboard("down 42");
+    app.wait_for("voice-state", "Sending");
+    app.keyboard("up 42");
+    app.wait_for("voice-state", "Hold F8 to talk");
+    let first = is_silent();
+    assert!(first > 0);
+
+    // The key stays down, and Brmble closes the microphone by itself.
+    app.keyboard("down 42");
+    app.wait_for("voice-state", "Sending");
+    app.keyboard("lock");
+    app.wait_for("voice-state", "Let go of F8 first");
+    let reason = "Microphone closed: Windows was locked, or asked for permission";
+    app.wait_for("voice-closed", reason);
+    assert!(is_silent() > first);
+    app.keyboard("up 42");
+    app.wait_for("voice-state", "Hold F8 to talk");
+    app.close();
+    let settings = std::fs::read_to_string(folder.join("settings.json")).unwrap();
+    assert!(settings.contains("\"key:0042\""), "{settings}");
 }
 
 #[test]

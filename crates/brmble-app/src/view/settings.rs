@@ -1,17 +1,15 @@
 //! Microphone, loudspeaker, and when we send. It takes the place of the page, not of the voice bar.
 
-use gpui::{
-    Context, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, NavigationDirection, Role,
-    Toggled, Window, div, prelude::*, px, relative, rgb,
-};
+use gpui::{Context, FontWeight, Role, Toggled, Window, div, prelude::*, px, relative, rgb};
 
 use super::View;
 use super::look::{COBALT, COBALT_SOFT, INK_SOFT, LINE, PALE};
 use super::pages::{choice, heading, other_button, page};
 use super::part::{Part, part};
+use crate::key::Choice;
 use crate::link::Intent;
 use crate::model::{Device, Talk};
-use crate::words::{capital, clean};
+use crate::words::clean;
 
 impl View {
     pub(super) fn settings_page(&self, low: bool, cx: &mut Context<Self>) -> Part {
@@ -67,8 +65,9 @@ impl View {
                     )),
             )
             .when(by_key && settings.hears_keys, |page| {
-                page.child(self.key(cx))
+                page.child(self.talk_key(cx))
             })
+            .child(build())
     }
 
     /// `None` without a list to choose from.
@@ -101,48 +100,6 @@ impl View {
         (!devices.is_empty()).then(|| group(id, name).children(lines))
     }
 
-    /// Shows the talk key. After a click it takes the next key, or the next extra mouse button.
-    fn key(&self, cx: &mut Context<Self>) -> Part {
-        let key = match &self.model.settings.talk {
-            Talk::Key(Some(key)) => clean(key),
-            Talk::Key(None) | Talk::Voice => "none".into(),
-        };
-        let text = if self.listening {
-            "Press a key, or Esc to keep the old one".to_owned()
-        } else {
-            format!("Key: {key}")
-        };
-        let line = choice("settings-key", Role::Button, text.clone());
-        self.page_scroll
-            .stop_with(line, &self.key)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.listening = true;
-                cx.notify();
-            }))
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                // Before GPUI sees it, because Enter and Space would also be a click on this button.
-                if this.listening {
-                    cx.stop_propagation();
-                    this.listening = false;
-                    if event.keystroke.key != "escape" {
-                        this.send(Intent::Key(capital(&event.keystroke.key)), cx);
-                    }
-                    cx.notify();
-                }
-            }))
-            .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                if let (true, Some(name)) = (this.listening, button_name(event.button)) {
-                    this.listening = false;
-                    this.send(Intent::Key(name.into()), cx);
-                    cx.notify();
-                }
-            }))
-            .child(text)
-            .when(!self.listening, |line| {
-                line.child(div().text_color(rgb(COBALT)).child("Change"))
-            })
-    }
-
     pub(super) fn show_settings(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings == on {
             return;
@@ -151,7 +108,10 @@ impl View {
         // The page with the password is not visible now.
         self.forget_password(cx);
         self.page_scroll.reset();
-        self.listening = false;
+        if self.is_choosing() || self.model.settings.choice != Choice::None {
+            // It also takes the text away that says how the last choice ended.
+            self.send(Intent::ChooseKey(false), cx);
+        }
         // The level costs a new picture ten times a second, so it comes only while it is visible.
         self.send(Intent::ShowLevel(on), cx);
         window.focus(if on { &self.first } else { &self.open_settings }, cx);
@@ -206,6 +166,20 @@ impl View {
     }
 }
 
+/// For somebody who reports a problem. Only the workflow for releases gives a name.
+const BUILD: &str = match option_env!("BRMBLE_BUILD") {
+    Some(name) => name,
+    None => concat!(env!("CARGO_PKG_VERSION"), ", not a release"),
+};
+
+fn build() -> Part {
+    let text = format!("Brmble {BUILD}");
+    part("settings-build", Role::Label, text.clone())
+        .flex_none()
+        .text_color(rgb(INK_SOFT))
+        .child(text)
+}
+
 /// How loud the microphone is, from 0 to 1.
 fn level(level: f32) -> Part {
     let level = level.clamp(0., 1.);
@@ -224,14 +198,4 @@ fn level(level: f32) -> Part {
                 .rounded(px(4.))
                 .bg(rgb(COBALT)),
         )
-}
-
-/// The left and the right button stay for the window itself.
-fn button_name(button: MouseButton) -> Option<&'static str> {
-    match button {
-        MouseButton::Middle => Some("Mouse 3"),
-        MouseButton::Navigate(NavigationDirection::Back) => Some("Mouse 4"),
-        MouseButton::Navigate(NavigationDirection::Forward) => Some("Mouse 5"),
-        MouseButton::Left | MouseButton::Right => None,
-    }
 }

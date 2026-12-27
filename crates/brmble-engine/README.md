@@ -112,7 +112,7 @@ A packet is made in the call that brings its last sample. Nothing waits for a cl
 | | Starts | Ends |
 |---|---|---|
 | `Continuous` | At once | Only by `mute` |
-| `PushToTalk` | 20 ms before the key was pressed [proposal] | At the release. Who still speaks then has until the end of the word, at most 200 ms [proposal] |
+| `PushToTalk` | 20 ms before the key was pressed [proposal] | At the release. Who still speaks then has until the end of the word, at most 200 ms [proposal]. More than 100 ms of lost sound end that too, and so does the caller when it shows the user as silent |
 | `VoiceActivation` | At the first sound of the word, up to 100 ms before it was recognised | 300 ms after the last speech [proposal] |
 
 The values marked as a proposal are for the owner to decide, see questions 7 and 8 in [PLAN.md](../../docs/PLAN.md#open-questions-for-the-owner).
@@ -166,6 +166,7 @@ Share of the words that lost more than 20 ms at their start, and noise that was 
 - **A microphone that is 30 dB quieter** changed our numbers little: 4.3% in the quiet room, 13.5% over all noises instead of 12.4%. A fixed threshold has to be set again.
 - **Ends** were cut in 0.9% of the cases. The hold time of 300 ms comes from the calibration speakers: a prototype cut 0.5% of the ends with it, and 3.0% with the 200 ms of Mumble.
 - **Changing noise** is still sent: 45% of it in an office, 33% in a living room and 40% of a keyboard. [Below](#noise-against-cut-starts) is what a stricter setting costs, and why Mumble's 3% is no better choice.
+- **Known limit: a microphone that loses much of its sound can open late or never**, if somebody speaks from the first moment. With 10 to 79% lost in a regular rhythm, and 2 to 20 ms of sound between the gaps, it took more than 1 s in 57 of 456 patterns. In 9 of those it did not open at all in 12 s. After 2 s of quiet these were 2 patterns, both never (measured, one synthetic voice). A frame with a hole seems quieter than it is, so four clear ones in a row become rare (inferred). Keeping frames that are more than half empty out of the level of the noise is no remedy: then 36 patterns never opened. **Such a microphone can also open by itself:** steady white noise of -66 dBFS (RMS), without a voice, opened it in 5 of these patterns, all with 64% lost or more, and in 24 of 456 with gaps of random length, from an average loss of 37% up (measured).
 - **What catching up costs** is a lower ViSQOL and nothing that PLCMOS can find. [Below](#what-catching-up-costs) is why it stays.
 
 #### Noise against cut starts
@@ -208,6 +209,16 @@ Taking the noise out of the sound is another matter, and comes with noise suppre
 - **ViSQOL dislikes the changed timing, not the sound.** It compares moment by moment. Against an original whose timing was changed in the same way, all three of catching up, never catching up and no look back get 4.58 to 4.60. The same change of tempo by Rubber Band, a tool for exactly that, gives 3.83 instead of 3.81, so better cuts would hardly help.
 - **It does not notice a missing start** (4.55), so it cannot be what decides here.
 - **PLCMOS**, which judges how natural speech sounds, finds no difference in any row.
+
+**Only what is quiet everywhere goes as noise.** Catching up takes out any length where there is only noise: less than six times its power in the quietest moments, or 24 dB below the voice. Each millisecond of the piece has to be below that limit. If a sound begins in it, only what comes before goes. [measured, 2026-12-27, ten minutes of clean sentences (VCTK) and 7 minutes with noise (PLC challenge), voice activation]
+
+| | Only the first and last 5 ms looked at | Each millisecond |
+|---|---|---|
+| The loudest 1 ms that went as noise, above the limit, clean / noisy | 19.2 / 7.4 dB | 1.9 / 2.1 dB |
+| Cuts that took more than 3 dB above it | 36 of 345 / 14 of 194 | 0 of 424 / 0 of 211 |
+| Mean delay | 1.82 / 0.64 ms | 1.94 / 0.73 ms |
+
+The table with the scores above is from before that.
 
 So catching up stays as it is. The other ways cost delay or the start of the word, and what they win is mostly that ViSQOL sees the same timing. Both scores are predictions by a computer; nobody has listened.
 

@@ -8,6 +8,8 @@
 //! | [`worker`], [`files`] | The real client, and everything on the disk |
 //! | [`accounts`] | Who we are on a server |
 //! | [`sound`] | Devices to choose from, why one does not work, how loud somebody is |
+//! | [`key`] | What the talk key does, why the microphone closed, how a choice ended |
+//! | `keyboard` | An imagined keyboard, for tests and the feature `driver` only |
 //! | [`demo`] | A made-up server, to look at every state |
 //! | `view` | The window itself, on Windows only |
 //!
@@ -22,6 +24,9 @@ compile_error!(
 pub mod accounts;
 pub mod demo;
 pub mod files;
+pub mod key;
+#[cfg(any(test, feature = "driver"))]
+pub mod keyboard;
 pub mod link;
 pub mod model;
 pub mod notice;

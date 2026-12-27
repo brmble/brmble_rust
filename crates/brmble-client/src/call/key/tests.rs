@@ -640,6 +640,136 @@ fn an_up_without_an_order_is_an_up() {
     assert_eq!(anna.heard(), 0);
 }
 
+/// The engine knows one key. The talk button goes up while the key is still down, so the hold of that key is
+/// over too. The user let go himself, but he has to see that the key does nothing until he presses it again.
+#[test]
+fn a_talk_button_that_goes_up_ends_the_hold_of_the_key() {
+    let presses: [fn(&mut Anna); 2] = [|anna| anna.press(), |anna| anna.call.press()];
+    for key_first in [true, false] {
+        let mut anna = Anna::online();
+        anna.run(500);
+        for press in [usize::from(!key_first), usize::from(key_first)] {
+            presses[press](&mut anna);
+            assert!(anna.run(100) > 5, "{key_first}");
+        }
+        assert_eq!(anna.state(), KeyState::Held, "{key_first}");
+        anna.call.release();
+        assert!(anna.run(TAIL + LAST) <= (TAIL + LAST) / 10, "{key_first}");
+        assert_eq!(anna.repeat(900), 0, "{key_first}");
+        assert_eq!(anna.state(), KeyState::Blocked, "{key_first}");
+        assert_eq!(anna.call.talk_key().ended, 0, "{key_first}");
+        assert_eq!(anna.heard(), 0, "{key_first}");
+        anna.let_go();
+        assert_eq!(anna.run(100), 0, "{key_first}");
+        anna.press();
+        assert!(anna.run(100) > 5, "{key_first}: it does not open again");
+        assert_eq!(anna.state(), KeyState::Held, "{key_first}");
+    }
+}
+
+/// Something ended every press until a moment after the key went down, and its order comes first. So the
+/// engine throws the press away. Nobody may go on believing in it.
+#[test]
+fn a_press_that_does_not_count_is_no_hold() {
+    let mut anna = Anna::online();
+    anna.run(500);
+    anna.sending_hangs = true;
+    let later = anna.fake.now() + ms(20);
+    assert!(anna.call.sending.give(Order::Release(later)).is_some());
+    anna.press();
+    anna.run(40);
+    assert_eq!(anna.state(), KeyState::Held);
+    anna.sending_hangs = false;
+    assert_eq!(anna.repeat(900), 0);
+    assert_eq!(anna.state(), KeyState::Blocked);
+    let status = anna.call.talk_key();
+    assert_eq!((status.ended, status.why), (1, Some(Why::Late)));
+    assert!((190..=200).contains(&anna.heard().div_ceil(48)));
+    anna.let_go();
+    assert_eq!(anna.run(100), 0);
+    anna.press();
+    assert!(anna.run(100) > 5);
+    assert_eq!(anna.state(), KeyState::Held);
+}
+
+/// The thread of the microphone only gets to a press that does not count when the user has let go and pressed
+/// again. That is another hold.
+#[test]
+fn a_press_that_does_not_count_leaves_the_next_one_alone() {
+    let mut anna = Anna::online();
+    anna.run(500);
+    anna.sending_hangs = true;
+    let later = anna.fake.now() + ms(20);
+    assert!(anna.call.sending.give(Order::Release(later)).is_some());
+    anna.press();
+    anna.run(5);
+    anna.let_go();
+    anna.run(25);
+    anna.press();
+    anna.run(10);
+    anna.sending_hangs = false;
+    assert!(anna.run(200) > 15);
+    assert_eq!(anna.state(), KeyState::Held);
+    assert_eq!(anna.call.talk_key().ended, 0);
+}
+
+/// The key goes down just after the button went up, and the key thread only hears about the button after
+/// that. The order in which the engine gets them decides.
+#[test]
+fn a_press_from_after_the_button_went_up_counts() {
+    for key_first in [false, true] {
+        let mut anna = Anna::online();
+        anna.run(500);
+        anna.call.press();
+        assert!(anna.run(100) > 5, "{key_first}");
+        if key_first {
+            anna.press();
+            anna.run(10);
+        }
+        let order = Order::Release(anna.fake.now());
+        let number = anna.call.sending.give(order).unwrap();
+        if !key_first {
+            anna.press();
+            anna.run(10);
+        }
+        anna.call.talk_key.button_up(number);
+        anna.run(TAIL + LAST);
+        let state = [KeyState::Held, KeyState::Blocked][usize::from(key_first)];
+        assert_eq!(anna.state(), state, "{key_first}");
+        assert_eq!(anna.run(200) > 15, !key_first, "{key_first}");
+    }
+}
+
+/// The button goes up and down again before the key thread hears about it. The end of its own hold is not the
+/// end of that.
+#[test]
+fn the_end_of_the_hold_does_not_end_the_next_press_of_the_button() {
+    for lets_go in [false, true] {
+        let mut anna = Anna::online();
+        anna.run(500);
+        anna.press();
+        assert!(anna.run(100) > 5, "{lets_go}");
+        anna.key_hangs = true;
+        anna.call.press();
+        anna.run(10);
+        anna.call.release();
+        anna.run(10);
+        anna.call.press();
+        if lets_go {
+            anna.let_go();
+        }
+        anna.run(10);
+        anna.key_hangs = false;
+        anna.run(TAIL + LAST);
+        assert!(anna.run(300) > 25, "{lets_go}");
+        let state = [KeyState::Blocked, KeyState::Up][usize::from(lets_go)];
+        assert_eq!(anna.state(), state, "{lets_go}");
+        anna.call.release();
+        anna.run(TAIL + LAST);
+        assert_eq!(anna.run(300), 0, "{lets_go}");
+    }
+}
+
 /// It cannot say anything any more, so its end does that.
 #[test]
 fn a_panic_of_the_key_thread_closes_the_microphone() {
@@ -785,6 +915,43 @@ fn nobody_speaks_for_half_a_minute() {
     anna.run(10);
     anna.press();
     assert!(anna.run(100) > 5);
+}
+
+/// To let go does not help then, so the user has to hear something else.
+#[test]
+fn a_keyboard_that_cannot_be_read_says_so_until_the_key_is_free() {
+    let is_unreadable = |anna: &Anna| anna.call.talk_key().is_unreadable;
+    for is_held in [true, false] {
+        let mut anna = Anna::online();
+        if is_held {
+            anna.press();
+            anna.run(100);
+        }
+        assert!(!is_unreadable(&anna));
+        anna.system(true);
+        anna.event(KeyEvent::End(Why::Unreadable));
+        anna.run(300);
+        assert_eq!(anna.state(), KeyState::Blocked);
+        assert!(is_unreadable(&anna), "held: {is_held}");
+
+        // Another reason after it, also with no moment in between.
+        anna.event(KeyEvent::End(Why::Session));
+        anna.run(10);
+        assert_eq!(anna.state(), KeyState::Blocked);
+        assert!(!is_unreadable(&anna));
+        anna.event(KeyEvent::End(Why::Unreadable));
+        anna.run(10);
+        assert!(is_unreadable(&anna));
+        anna.let_go();
+        anna.run(10);
+        assert_eq!(anna.state(), KeyState::Up);
+        assert!(!is_unreadable(&anna));
+        anna.system(true);
+        anna.event(KeyEvent::End(Why::Session));
+        anna.run(10);
+        assert_eq!(anna.state(), KeyState::Blocked);
+        assert!(!is_unreadable(&anna));
+    }
 }
 
 /// On the lock screen the system says "up" for a key that is still held. After unlocking it may say that

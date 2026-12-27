@@ -4,6 +4,7 @@ mod bar;
 mod channels;
 mod field;
 mod frame;
+mod key;
 mod look;
 mod notices;
 mod pages;
@@ -21,15 +22,16 @@ use brmble_client::input::{self, Input};
 use futures::StreamExt as _;
 use futures::channel::mpsc::Receiver;
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, FocusHandle, KeyBinding, Role, ScrollHandle,
-    Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, prelude::*,
-    px, rgb, size,
+    AnyElement, App, Bounds, Context, Entity, FocusHandle, KeyBinding, KeyUpEvent,
+    ModifiersChangedEvent, Role, ScrollHandle, Subscription, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
 
 use crate::link::{Front, Intent};
 use crate::model::{Item, Model, Stage, Talk};
 use crate::words;
 use field::Field;
+use key::Swallowed;
 use look::{BACKGROUND, FONT, INK};
 use part::part;
 use scroll::{PageScroll, Texts};
@@ -186,9 +188,9 @@ struct View {
 
     open_settings: FocusHandle,
     settings: bool,
+    /// The button that chooses the talk key.
     key: FocusHandle,
-    /// The next key becomes the talk key.
-    listening: bool,
+    swallowed: Swallowed,
     _subscriptions: [Subscription; 7],
 }
 
@@ -215,21 +217,25 @@ impl View {
                 draw_again(window, cx);
             }),
             cx.on_blur(&key, window, |this, window, cx| {
-                this.listening = false;
+                this.stop_choosing(window, cx);
                 draw_again(window, cx);
             }),
             // The part with the keyboard is gone, for example the button of a message. Without this
             // Tab would do nothing until somebody clicks.
             cx.on_focus_lost(window, |this, window, cx| window.focus(&this.root, cx)),
+            // For the choice of a key this is a second safeguard: its button loses the keyboard at the same
+            // moment, and that ends the choice too. So no test notices if `leave_choice` is missing here.
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.release(cx);
+                    this.leave_choice(cx);
                 }
             }),
             // A window can be minimized or hidden that did not have the keyboard.
             cx.observe_window_visibility(window, |this, visibility, _, cx| {
                 if !visibility.is_visible() {
                     this.release(cx);
+                    this.leave_choice(cx);
                 }
             }),
         ];
@@ -285,7 +291,7 @@ impl View {
             open_settings: stop(cx),
             settings: false,
             key,
-            listening: false,
+            swallowed: Swallowed::default(),
             model,
             _subscriptions: subscriptions,
         };
@@ -339,6 +345,7 @@ impl View {
             // Nobody would hear that it goes up.
             self.release(cx);
         }
+        self.follow_choice(&before.settings.choice, cx);
         if Page::from(&self.model.stage) != Page::from(&before.stage) {
             self.show_settings(false, window, cx);
             self.forget_password(cx);
@@ -463,12 +470,27 @@ impl Render for View {
         let voice = self.model.voice.as_ref().filter(|_| main).cloned();
         part("app", Role::Main, "Brmble")
             .track_focus(&self.root)
+            .capture_key_down(cx.listener(|this, event, _, cx| this.key_down(event, cx)))
+            .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
+                this.swallowed.up(&event.keystroke.key);
+            }))
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                let now = cx.background_executor().now();
+                this.swallowed.modifiers(event, now);
+            }))
+            // GPUI looks for these two before it gives the key to anybody else.
             .on_action(cx.listener(|this, _: &NextPart, window, cx| {
+                if this.swallows("tab", None, cx) {
+                    return;
+                }
                 this.page_scroll.follow();
                 this.people_scroll.follow();
                 window.focus_next(cx);
             }))
             .on_action(cx.listener(|this, _: &PreviousPart, window, cx| {
+                if this.swallows("tab", None, cx) {
+                    return;
+                }
                 this.page_scroll.follow();
                 this.people_scroll.follow();
                 window.focus_prev(cx);

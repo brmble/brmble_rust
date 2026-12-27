@@ -34,7 +34,11 @@ const DOUBT: Duration = Duration::from_millis(100);
 /// Until when a hold is valid, in nanoseconds on the clock of the call. The key thread and the thread of
 /// the microphone share it, and neither waits for the other.
 #[derive(Default)]
-pub(super) struct Lease(AtomicU64);
+pub(super) struct Lease {
+    until: AtomicU64,
+    /// When the key went down. It says which hold this is, because `until` changes all the time.
+    began: AtomicU64,
+}
 
 /// There is no hold with a lease.
 const NONE: u64 = 0;
@@ -59,16 +63,29 @@ pub(super) struct Expired {
 
 impl Lease {
     /// A new hold.
-    pub fn start(&self, until: Time) {
-        self.0.store(number(until), Ordering::Release);
+    pub fn start(&self, began: Time, until: Time) {
+        self.began.store(number(began), Ordering::Release);
+        self.until.store(number(until), Ordering::Release);
+    }
+
+    /// For the thread of the microphone: ends the hold that began then, and no later one.
+    pub fn refuse(&self, began: Time) {
+        // First the time, as a later hold changes that last.
+        let end = |until| {
+            let is_this = self.began.load(Ordering::Acquire) == number(began);
+            (!Self::is_over(until) && is_this).then_some(ENDED)
+        };
+        let _ = self
+            .until
+            .try_update(Ordering::AcqRel, Ordering::Acquire, end);
     }
 
     /// The key is still down. `false` if the hold is not ours any more.
     fn renew(&self, before: Time, until: Time) -> bool {
         let (before, until) = (number(before), number(until));
-        let change = self
-            .0
-            .compare_exchange(before, until, Ordering::AcqRel, Ordering::Acquire);
+        let change =
+            self.until
+                .compare_exchange(before, until, Ordering::AcqRel, Ordering::Acquire);
         change.is_ok()
     }
 
@@ -76,7 +93,7 @@ impl Lease {
     /// the user knows that it is over.
     fn stop(&self, ordered: bool, now: Time) -> bool {
         let next = if ordered { NONE } else { number(now) | KNOWN };
-        self.0.swap(next, Ordering::AcqRel) == EXPIRED
+        self.until.swap(next, Ordering::AcqRel) == EXPIRED
     }
 
     fn is_over(until: u64) -> bool {
@@ -86,19 +103,19 @@ impl Lease {
     /// Whether the thread of the microphone may still open for a hold. One that is over already counts
     /// too: its end is the next order.
     pub fn is_ours(&self) -> bool {
-        !matches!(self.0.load(Ordering::Acquire), ENDED | EXPIRED)
+        !matches!(self.until.load(Ordering::Acquire), ENDED | EXPIRED)
     }
 
     /// For the thread of the microphone: ends a hold that nobody confirmed.
     pub fn expire(&self, now: Time) -> Option<Expired> {
-        let until = self.0.load(Ordering::Acquire);
+        let until = self.until.load(Ordering::Acquire);
         if Self::is_over(until) || until >= number(now) {
             return None;
         }
         // If it was renewed just now, it is valid.
-        let change = self
-            .0
-            .compare_exchange(until, EXPIRED, Ordering::AcqRel, Ordering::Acquire);
+        let change =
+            self.until
+                .compare_exchange(until, EXPIRED, Ordering::AcqRel, Ordering::Acquire);
         change.is_ok().then(|| Expired {
             since: Duration::from_nanos(until),
             is_known: until & KNOWN != 0,
@@ -108,7 +125,7 @@ impl Lease {
     /// For the thread of the microphone: ends the hold whatever the key does. `false` if there is none.
     pub fn end(&self) -> bool {
         let end = |until| (!Self::is_over(until)).then_some(ENDED);
-        self.0
+        self.until
             .try_update(Ordering::AcqRel, Ordering::Acquire, end)
             .is_ok()
     }
@@ -122,6 +139,9 @@ pub struct TalkKeyStatus {
     /// goes up, tell the user that nobody hears him.
     pub ended: u64,
     pub why: Option<Why>,
+    /// The key is blocked because the keyboard could not be read, whether somebody held it or not. If this
+    /// stays, to let go does not help.
+    pub is_unreadable: bool,
     /// Why the key does not work, if it should. Or why somebody still listens, if nobody should. If this
     /// stays, set the key again.
     pub problem: Option<String>,
@@ -153,6 +173,15 @@ struct Wish {
     /// Goes up when the key that the user can talk with is another one, or none. So the key thread also
     /// sees what was taken back before it looked.
     changes: u32,
+    /// The number of the last order that said that the talk button went up.
+    button_up: u64,
+}
+
+impl Hold {
+    /// The talk button went up after it began, so the engine has ended it.
+    fn is_over(&self, wish: &Wish) -> bool {
+        wish.button_up > self.number
+    }
 }
 
 impl Wish {
@@ -200,6 +229,7 @@ impl TalkKey {
             silent,
             stop: false,
             changes: 0,
+            button_up: 0,
         };
         Self {
             keyboard,
@@ -249,6 +279,13 @@ impl TalkKey {
         self.wish(|wish| wish.silent = silent);
     }
 
+    /// The talk button went up, and the order with this number says so. The engine knows one key, so a hold
+    /// from before that order is over too, but none from after it.
+    pub fn button_up(&self, number: u64) {
+        lock(&self.shared.wish).button_up = number;
+        self.ends.standing.bell.ring();
+    }
+
     /// Ends a hold and the thread, and waits for that.
     pub fn stop(&self) {
         self.wish(|wish| wish.stop = true);
@@ -281,6 +318,8 @@ impl TalkKey {
 #[derive(Clone, Copy)]
 struct Hold {
     until: Time,
+    /// Of the order that began it.
+    number: u64,
     changes: u32,
     turns: u32,
     channel: u32,
@@ -304,6 +343,8 @@ pub(super) struct Watch {
     is_told: bool,
     /// The system said that the key is up, and the event is not here yet. Until when that is normal.
     doubt: Option<Time>,
+    /// See [`TalkKeyStatus::is_unreadable`].
+    is_unreadable: bool,
     /// The keyboard refused, and is asked again then.
     again: Option<Time>,
     /// How often the system did not stop giving keys, one after the other.
@@ -317,6 +358,7 @@ impl Drop for Off {
     fn drop(&mut self) {
         let mut status = lock(&self.0.status);
         status.state = KeyState::Off;
+        status.is_unreadable = false;
         if thread::panicking() {
             status.problem = Some("the thread that hears the talk key broke down".into());
         }
@@ -341,6 +383,7 @@ impl Watch {
             hold: None,
             is_told: false,
             doubt: None,
+            is_unreadable: false,
             again: None,
             stuck: 0,
         }
@@ -367,6 +410,9 @@ impl Watch {
         }
         if event == KeyEvent::Up {
             self.doubt = None;
+        }
+        if matches!(event, KeyEvent::End(_)) {
+            self.is_unreadable = event == KeyEvent::End(Why::Unreadable);
         }
         if self.doubt.take_if(|until| *until <= now).is_some() {
             self.tell(now, Why::NotDown);
@@ -419,7 +465,7 @@ impl Watch {
     /// why.
     fn check(&self, hold: Hold, wish: Wish) -> Result<(), Option<Why>> {
         let standing = &self.ends.standing;
-        if hold.changes != wish.changes {
+        if hold.changes != wish.changes || hold.is_over(&wish) {
             Err(None)
         } else if (hold.turns, hold.channel) != (standing.turns(), standing.channel()) {
             Err(Some(Why::Interrupted))
@@ -432,6 +478,7 @@ impl Watch {
         let listens = self.listener.listen(key.map(Listen::To));
         self.listening = key.filter(|_| listens.is_ok());
         self.doubt = None;
+        self.is_unreadable = false;
         self.again = listens.is_err().then(|| now + AGAIN);
         let is_stuck = self.listening.is_none() && self.listener.is_open();
         self.stuck = if is_stuck { self.stuck + 1 } else { 0 };
@@ -450,21 +497,22 @@ impl Watch {
     fn open(&mut self, now: Time) {
         let until = now + LEASE;
         // Before the order, so that there never is a hold without a lease.
-        self.ends.board.lease.start(until);
+        self.ends.board.lease.start(now, until);
         let turns = self.ends.standing.turns();
         let channel = self.ends.standing.channel();
+        let number = self.ends.sending.give(Order::Hold {
+            at: now,
+            turns,
+            channel,
+        });
         self.hold = Some(Hold {
             until,
+            number: number.unwrap_or(u64::MAX),
             changes: self.changes,
             turns,
             channel,
         });
-        let order = Order::Hold {
-            at: now,
-            turns,
-            channel,
-        };
-        if self.ends.sending.give(order).is_none() {
+        if number.is_none() {
             // The thread of the microphone hangs, so nothing leaves. It finds a lease that is over.
             self.end(now, Some(Why::Late));
         }
@@ -473,8 +521,10 @@ impl Watch {
     /// The key is up as of now.
     fn close(&mut self, now: Time) {
         self.is_told = false;
-        if self.hold.take().is_some() {
-            let ordered = self.ends.sending.give(Order::Release(now)).is_some();
+        if let Some(hold) = self.hold.take() {
+            // Somebody can have pressed the button again since then, and that is not for the key to end.
+            let is_over = hold.is_over(&lock(&self.shared.wish));
+            let ordered = is_over || self.ends.sending.give(Order::Release(now)).is_some();
             self.is_told = self.ends.board.lease.stop(ordered, now);
         }
     }
@@ -524,7 +574,7 @@ impl Watch {
         }
     }
 
-    fn show(&self) {
+    fn show(&mut self) {
         let state = match () {
             _ if self.listening.is_none() && self.listener.is_open() => KeyState::Stuck,
             _ if self.listening.is_none() => KeyState::Off,
@@ -532,7 +582,11 @@ impl Watch {
             _ if self.rules.is_blocked() => KeyState::Blocked,
             _ => KeyState::Up,
         };
-        lock(&self.shared.status).state = state;
+        // Whatever blocks it after this has another reason.
+        self.is_unreadable &= state == KeyState::Blocked;
+        let mut status = lock(&self.shared.status);
+        status.state = state;
+        status.is_unreadable = self.is_unreadable;
     }
 }
 

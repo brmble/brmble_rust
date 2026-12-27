@@ -1,5 +1,6 @@
 //! Messages above the page: something is wrong or different, and the program goes on.
 
+use crate::key::KeyTrouble;
 use crate::words::Offline;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -16,6 +17,10 @@ pub enum Notice {
     Bluetooth { id: String, name: String },
     /// The loudspeaker stopped.
     Loudspeaker(Trouble),
+    /// The talk key does not work, or it is still read although nobody wants that.
+    TalkKey(KeyTrouble),
+    /// The settings had a talk key that this version cannot hear, so there is none now.
+    KeyForgotten,
     /// We did not get into a channel, or the server refused something else. With the reason.
     Channel(String),
     /// Something was not saved or not read. With what that was.
@@ -42,6 +47,8 @@ pub enum Act {
     TryNow,
     UseHeadset,
     ChooseDevice,
+    TryKey,
+    ChooseKey,
     Close,
 }
 
@@ -51,6 +58,8 @@ impl Act {
             Self::TryNow => "Try now",
             Self::UseHeadset => "Use it",
             Self::ChooseDevice => "Choose another",
+            Self::TryKey => "Try again",
+            Self::ChooseKey => "Choose a key",
             Self::Close => "OK",
         }
     }
@@ -66,6 +75,8 @@ impl Notice {
             Self::SilentMicrophone => "silent-microphone",
             Self::Bluetooth { .. } => "bluetooth",
             Self::Loudspeaker(_) => "loudspeaker",
+            Self::TalkKey(_) => "talk-key",
+            Self::KeyForgotten => "key-forgotten",
             Self::Channel(_) => "channel",
             Self::Storage(_) => "storage",
             Self::FirstVisit => "first-visit",
@@ -99,6 +110,10 @@ impl Notice {
             Self::Loudspeaker(trouble) => {
                 format!("You hear nobody: {}", trouble.text("loudspeaker"))
             }
+            Self::TalkKey(trouble) => trouble.text(),
+            Self::KeyForgotten => {
+                "You have no talk key any more: Brmble cannot hear the one from before".into()
+            }
             Self::Channel(reason) | Self::Storage(reason) => reason.clone(),
             Self::FirstVisit => {
                 "This is the first time on this server. If its certificate changes \
@@ -117,6 +132,8 @@ impl Notice {
                 &[Act::ChooseDevice]
             }
             Self::Bluetooth { .. } => &[Act::UseHeadset, Act::ChooseDevice],
+            Self::TalkKey(_) => &[Act::TryKey],
+            Self::KeyForgotten => &[Act::ChooseKey, Act::Close],
             Self::Channel(_) | Self::Storage(_) | Self::FirstVisit => &[Act::Close],
         }
     }
@@ -129,10 +146,13 @@ impl Notice {
             | Self::Tunnel
             | Self::Microphone(_)
             | Self::SilentMicrophone
-            | Self::Loudspeaker(_) => true,
-            Self::Bluetooth { .. } | Self::Channel(_) | Self::Storage(_) | Self::FirstVisit => {
-                false
-            }
+            | Self::Loudspeaker(_)
+            | Self::TalkKey(_) => true,
+            Self::Bluetooth { .. }
+            | Self::KeyForgotten
+            | Self::Channel(_)
+            | Self::Storage(_)
+            | Self::FirstVisit => false,
         }
     }
 

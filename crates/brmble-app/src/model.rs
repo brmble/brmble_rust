@@ -3,8 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use brmble_client::call::Level;
+use brmble_client::talk_key::{KeyKind, Why};
 use brmble_client::{Channel, Fingerprint, ROOT_CHANNEL, ServerAddress, User, VoiceBlocked};
 
+use crate::key::{self, Choice, KeyNow};
 use crate::notice::Notice;
 use crate::words::{Offline, clean, shown};
 
@@ -148,9 +150,12 @@ pub struct Settings {
     /// How loud the microphone is, from 0 to 1. Only while somebody looks at it.
     pub level: Option<f32>,
     pub talk: Talk,
-    /// The program hears a talk key, also while another window has the keyboard. Without that the page
-    /// offers only the button.
+    /// The program can hear a talk key, also while another window has the keyboard. Without that the
+    /// page offers only the button.
     pub hears_keys: bool,
+    pub choice: Choice,
+    /// What the talk key does besides opening the microphone.
+    pub kind: Option<KeyKind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,17 +183,23 @@ impl Device {
 /// Our own voice, as the engine says it is and never as somebody asked for it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Voice {
-    /// The engine keeps back all that we say now, whatever the reason.
+    /// The engine keeps back all that we say now, whatever the reason. **This goes before
+    /// [`Voice::sending`]**: a mute is complete before the thread that sends knows of it.
     pub silent: bool,
     /// It does so because we muted ourselves.
     pub muted: bool,
     /// The engine plays nothing.
     pub deafened: bool,
+    /// What the thread that sends said last. If it hangs, this is old.
     pub sending: bool,
     /// Why the server gets nothing from us.
     pub blocked: Option<VoiceBlocked>,
     /// The microphone does not work.
     pub no_microphone: bool,
+    /// What the talk key does. Only important if there is one.
+    pub key: KeyNow,
+    /// Why the microphone was closed although the user held the key. He may not know that yet.
+    pub closed: Option<Why>,
 }
 
 /// What the voice bar says.
@@ -202,32 +213,45 @@ pub enum VoiceState {
     Kept(Option<VoiceBlocked>),
     NoMicrophone,
     Sending,
+    /// A press opens the microphone: of this key, or only of the button in the window.
     HoldKey(Option<String>),
+    /// Nobody listens to this key yet.
+    Starts(String),
+    /// This key is down, and nothing is sent.
+    InVain(String),
+    /// This key is down, and counts again when it was up.
+    LetGo(String),
     Ready,
 }
 
 impl Voice {
-    /// Nobody hears us. An engine that says two things at once is believed about the worst one.
-    pub fn is_silent(&self) -> bool {
-        self.silent && !self.sending
+    /// Others hear us.
+    pub fn is_sending(&self) -> bool {
+        self.sending && !self.silent
     }
 
     /// `known` is whether the worker still gives signs of life. Without them all of this is old.
     pub fn state(&self, talk: &Talk, known: bool) -> VoiceState {
         if !known {
             VoiceState::Unknown
+        } else if self.silent && self.deafened {
+            VoiceState::Deafened
+        } else if self.silent && self.muted {
+            VoiceState::Muted
+        } else if self.silent {
+            VoiceState::Kept(self.blocked)
         } else if self.sending {
             VoiceState::Sending
-        } else if self.is_silent() && self.deafened {
-            VoiceState::Deafened
-        } else if self.is_silent() && self.muted {
-            VoiceState::Muted
-        } else if self.is_silent() {
-            VoiceState::Kept(self.blocked)
         } else if self.no_microphone {
             VoiceState::NoMicrophone
         } else if let Talk::Key(key) = talk {
-            VoiceState::HoldKey(key.clone())
+            match (key.clone(), self.key) {
+                (Some(key), KeyNow::Works) => VoiceState::HoldKey(Some(key)),
+                (Some(key), KeyNow::Starts) => VoiceState::Starts(key),
+                (Some(key), KeyNow::InVain) => VoiceState::InVain(key),
+                (Some(key), KeyNow::LetGo) => VoiceState::LetGo(key),
+                (Some(_), KeyNow::Off) | (None, _) => VoiceState::HoldKey(None),
+            }
         } else {
             VoiceState::Ready
         }
@@ -254,6 +278,9 @@ impl VoiceState {
             Self::Sending => "Sending".into(),
             Self::HoldKey(Some(key)) => format!("Hold {} to talk", clean(key)),
             Self::HoldKey(None) => "Hold the button to talk".into(),
+            Self::Starts(key) => format!("{} is not ready yet", clean(key)),
+            Self::InVain(key) => format!("{} is down, but nothing is sent", clean(key)),
+            Self::LetGo(key) => format!("Let go of {} first", clean(key)),
             Self::Ready => "Speak to send".into(),
         }
     }
@@ -341,6 +368,23 @@ impl Model {
             .map(|voice| voice.state(&self.settings.talk, known))
     }
 
+    /// Why Brmble closed the microphone while the user held the key, as long as he may not know it. It
+    /// stands next to the state, so it is gone while that says something that he did himself.
+    pub fn closed(&self, known: bool) -> Option<String> {
+        let (Talk::Key(Some(_)), Some(voice)) = (&self.settings.talk, &self.voice) else {
+            return None;
+        };
+        let is_news = matches!(
+            voice.state(&self.settings.talk, known),
+            VoiceState::HoldKey(_)
+                | VoiceState::Starts(_)
+                | VoiceState::InVain(_)
+                | VoiceState::LetGo(_)
+                | VoiceState::Kept(_)
+        );
+        voice.closed.filter(|_| is_news).map(key::reason)
+    }
+
     /// The messages above the page, the most urgent one first. Nothing may say that nobody hears us
     /// while the voice bar does not say so. So the ones about this moment are gone if the model is too
     /// old, for which see [`Voice::state`], and "nobody hears you" is gone while we send.
@@ -350,7 +394,7 @@ impl Model {
             notices.push(Notice::Reconnecting(offline.clone(), *seconds));
         }
         notices.extend(self.other_notices.iter().cloned());
-        let sending = self.voice.as_ref().is_some_and(|voice| voice.sending);
+        let sending = self.voice.as_ref().is_some_and(Voice::is_sending);
         notices.retain(|notice| match notice {
             Notice::Microphone(_) => known && !sending,
             _ => known || !notice.is_about_now(),
@@ -502,8 +546,60 @@ mod tests {
         let hold = |name: Option<&str>| VoiceState::HoldKey(name.map(str::to_owned));
         let cases = [
             (voice(), Talk::Voice, VoiceState::Ready),
-            (voice(), key(Some("F13")), hold(Some("F13"))),
+            // Nobody listens to the key.
+            (voice(), key(Some("F13")), hold(None)),
             (voice(), key(None), hold(None)),
+            (
+                Voice {
+                    key: KeyNow::Works,
+                    ..voice()
+                },
+                key(Some("F13")),
+                hold(Some("F13")),
+            ),
+            (
+                Voice {
+                    key: KeyNow::Starts,
+                    ..voice()
+                },
+                key(Some("F13")),
+                VoiceState::Starts("F13".into()),
+            ),
+            (
+                Voice {
+                    key: KeyNow::InVain,
+                    ..voice()
+                },
+                key(Some("F13")),
+                VoiceState::InVain("F13".into()),
+            ),
+            (
+                Voice {
+                    key: KeyNow::LetGo,
+                    ..voice()
+                },
+                key(Some("F13")),
+                VoiceState::LetGo("F13".into()),
+            ),
+            // The button in the window works next to the key.
+            (
+                Voice {
+                    key: KeyNow::LetGo,
+                    sending: true,
+                    ..voice()
+                },
+                key(Some("F13")),
+                VoiceState::Sending,
+            ),
+            (
+                Voice {
+                    key: KeyNow::LetGo,
+                    muted: true,
+                    ..silent.clone()
+                },
+                key(Some("F13")),
+                VoiceState::Muted,
+            ),
             (
                 Voice {
                     sending: true,
@@ -572,15 +668,33 @@ mod tests {
                 Talk::Voice,
                 VoiceState::Sending,
             ),
+            // The thread that sends hangs. What it said last is not true any more.
             (
                 Voice {
                     muted: true,
-                    deafened: true,
                     sending: true,
                     ..silent.clone()
                 },
                 Talk::Voice,
-                VoiceState::Sending,
+                VoiceState::Muted,
+            ),
+            (
+                Voice {
+                    deafened: true,
+                    sending: true,
+                    ..silent.clone()
+                },
+                key(Some("F13")),
+                VoiceState::Deafened,
+            ),
+            (
+                Voice {
+                    blocked: Some(VoiceBlocked::ServerMuted),
+                    sending: true,
+                    ..silent.clone()
+                },
+                Talk::Voice,
+                VoiceState::Kept(Some(VoiceBlocked::ServerMuted)),
             ),
             (
                 Voice {
@@ -608,20 +722,51 @@ mod tests {
                 sending: bit(3),
                 blocked: bit(4).then_some(VoiceBlocked::Offline),
                 no_microphone: bit(5),
+                ..Voice::default()
             };
             for known in [true, false] {
                 let text = voice.state(&Talk::Voice, known).text();
                 let claims = ["You are", "Nobody"]
                     .iter()
                     .any(|start| text.starts_with(start));
-                assert_eq!(
-                    claims,
-                    voice.is_silent() && known,
-                    "{voice:?}, {known}: {text}"
-                );
-                assert_eq!(text == "Sending", voice.sending && known, "{voice:?}");
+                assert_eq!(claims, voice.silent && known, "{voice:?}, {known}: {text}");
+                assert_eq!(text == "Sending", voice.is_sending() && known, "{voice:?}");
+                assert!(!(voice.is_sending() && voice.silent), "{voice:?}");
             }
         }
+    }
+
+    /// It says that the microphone is closed, so it may never stand next to "Sending".
+    #[test]
+    fn the_reason_goes_with_what_the_bar_says() {
+        let mut model = Model {
+            voice: Some(Voice {
+                key: KeyNow::LetGo,
+                closed: Some(Why::Silence),
+                ..voice()
+            }),
+            ..Model::default()
+        };
+        model.settings.talk = Talk::Key(Some("F8".into()));
+        let text = Some("Microphone closed: nobody spoke for 30 seconds".to_owned());
+        assert_eq!(model.closed(true), text);
+        assert_eq!(model.closed(false), None, "nobody knows");
+        let with = |change: fn(&mut Voice)| {
+            let mut model = model.clone();
+            change(model.voice.as_mut().unwrap());
+            model.closed(true)
+        };
+        assert_eq!(with(|voice| voice.key = KeyNow::Works), text);
+        assert_eq!(with(|voice| voice.sending = true), None);
+        assert_eq!(with(|voice| voice.closed = None), None);
+        let muted = with(|voice| (voice.silent, voice.muted) = (true, true));
+        assert_eq!(muted, None, "he did that himself");
+        // The server did this one, and "why" helps.
+        assert_eq!(with(|voice| voice.silent = true), text);
+        model.settings.talk = Talk::Voice;
+        assert_eq!(model.closed(true), None);
+        model.voice = None;
+        assert_eq!(model.closed(true), None);
     }
 
     #[test]
@@ -658,6 +803,10 @@ mod tests {
         }
         model.voice.as_mut().unwrap().sending = true;
         assert!(!kinds(&model, true).contains(&"microphone"));
+        // The thread that sends hangs, and this is what it said before the mute.
+        model.voice.as_mut().unwrap().silent = true;
+        assert!(kinds(&model, true).contains(&"microphone"));
+        model.voice.as_mut().unwrap().silent = false;
         // Who holds the key of a microphone that is switched off sends silence, and has to know that.
         assert!(kinds(&model, true).contains(&"silent-microphone"));
     }

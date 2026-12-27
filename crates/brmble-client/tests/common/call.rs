@@ -213,7 +213,18 @@ impl Case {
 struct Speaker {
     talking: Arc<AtomicBool>,
     stopped: Arc<AtomicBool>,
-    thread: JoinHandle<Vec<Sent>>,
+    thread: JoinHandle<Spoken>,
+}
+
+/// What a speaker did, and whether this computer let him.
+#[derive(Default)]
+struct Spoken {
+    sent: Vec<Sent>,
+    /// The longest that his thread was behind.
+    behind: Duration,
+    /// He said nothing more after this. A full queue means that the network thread of the client was over
+    /// 300 ms behind.
+    refused: Option<(Instant, SendError)>,
 }
 
 #[derive(Clone, Copy)]
@@ -229,25 +240,28 @@ impl Speaker {
         let (name, mut sender) = (user.name.clone(), user.take_sender());
         let (on, stop) = (talking.clone(), stopped.clone());
         let thread = thread::spawn(move || {
-            let (mut sent, mut next, mut speaks) = (vec![], Instant::now(), false);
+            let (mut spoken, mut next, mut speaks) = (Spoken::default(), Instant::now(), false);
             for packet in 0.. {
                 if stop.load(Ordering::Relaxed) {
                     break;
                 }
+                spoken.behind = spoken.behind.max(next.elapsed());
                 let spoke = speaks;
                 speaks = on.load(Ordering::Relaxed);
                 if speaks || spoke {
                     let (at, sequence) = (Instant::now(), 2 * packet);
                     let opus = speech(&name, sequence);
-                    if sender.send(sequence, &opus, !speaks).is_err() {
-                        break; // The test failed and took the client with it.
+                    if let Err(error) = sender.send(sequence, &opus, !speaks) {
+                        // Or the test failed and took the client with it.
+                        spoken.refused = Some((at, error));
+                        break;
                     }
-                    sent.push(Sent { at, sequence });
+                    spoken.sent.push(Sent { at, sequence });
                 }
                 next += PACKET;
                 thread::sleep(next.saturating_duration_since(Instant::now()));
             }
-            sent
+            spoken
         });
         Self {
             talking,
@@ -256,7 +270,7 @@ impl Speaker {
         }
     }
 
-    fn stop(self) -> Vec<Sent> {
+    fn stop(self) -> Spoken {
         self.stopped.store(true, Ordering::Relaxed);
         self.thread.join().unwrap()
     }
@@ -527,8 +541,14 @@ pub fn hold(server: &Server, case: &Case) -> usize {
     ];
     let mut damaged = 0;
     let names = ["talker to others", "others to talker", "others to listener"];
-    for ((speaker, sent, heard, told, tunnel, undecryptable), name) in ways.into_iter().zip(names) {
-        let mut sent = during(sent, &(start..end));
+    for ((speaker, spoken, heard, told, tunnel, undecryptable), name) in ways.into_iter().zip(names)
+    {
+        let mut sent = during(&spoken.sent, &(start..end));
+        let mut busy = format!("the speaker was {:.0?} behind", spoken.behind);
+        if let Some((at, error)) = spoken.refused {
+            let before = end.saturating_duration_since(at);
+            busy += &format!(" and stopped {before:.1?} before the end, because {error}");
+        }
         let heard: Vec<&Heard> = heard.iter().filter(|h| h.speaker == speaker).collect();
         let waits = waits(&sent, &heard);
         let (ruined, gaps): (Vec<Gap>, Vec<Gap>) = gaps(&sent, &heard)
@@ -542,10 +562,13 @@ pub fn hold(server: &Server, case: &Case) -> usize {
         damaged += ruined as usize;
         let lengths: Vec<_> = gaps.iter().map(|gap| gap.length().as_secs_f64()).collect();
         println!(
-            "{} | {name} | lost {lengths:?} s, silence {:.2?}, latest {:.2?}, {ruined} damaged",
+            "{} | {name} | lost {lengths:?} s, silence {:.2?}, latest {:.2?}, {ruined} damaged, {busy}",
             case.name, waits.silence, waits.latest
         );
-        let what = format!("{}, {name}: {gaps:?} {waits:?}, told {told:?}", case.name);
+        let what = format!(
+            "{}, {name}: {busy}: {gaps:?} {waits:?}, told {told:?}",
+            case.name
+        );
         assert!(case.gaps.contains(&gaps.len()), "{what}");
         let limits = std::iter::once(case.longest).chain(std::iter::repeat(FOR_RECONNECT));
         for (gap, limit) in gaps.iter().zip(limits) {

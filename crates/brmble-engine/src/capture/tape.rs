@@ -4,7 +4,7 @@
 //! much behind, and [`Tape::cut`] takes the delay out again: pitch periods in a voice, any length
 //! where there is only noise.
 
-use crate::dsp::{FADE, MAX_PERIOD, best_period, power, rise};
+use crate::dsp::{FADE, MAX_PERIOD, best_period, quiet_start, rise};
 
 pub(super) struct Tape {
     samples: Box<[f32]>,
@@ -60,16 +60,16 @@ impl Tape {
     }
 
     /// Takes out up to `most` samples at the front and joins what is left without a click. Returns
-    /// how many went: all of them from sound with a power below `noise` per sample, otherwise a
-    /// whole number of pitch periods. With `force` also one that does not fit well.
+    /// how many went: all of them from sound with a power below `noise` per sample, or what comes before
+    /// a sound in it. Otherwise a whole number of pitch periods. With `force` also one that does not fit well.
     pub(super) fn cut(&mut self, most: usize, noise: f32, force: bool) -> usize {
         let most = most.min(MAX_PERIOD).min(self.len().saturating_sub(FADE));
         if most == 0 {
             return 0;
         }
-        let quiet = |from: usize| power(&self.samples[from..from + FADE]) < noise * FADE as f32;
-        let period = if quiet(self.start) && quiet(self.start + most) {
-            Some(most)
+        let quiet = quiet_start(&self.samples[self.start..self.start + most + FADE], noise);
+        let period = if quiet >= FADE {
+            Some((quiet - FADE).min(most))
         } else {
             let after = |from: usize, period: usize| from + period;
             best_period(&self.samples, self.start, most, force, after)
@@ -143,6 +143,50 @@ mod tests {
         let left = tape.take(&mut out[480..]);
         assert_eq!(left, 2000 - 480 - gone);
         assert!(corner(&out[..480 + left]) < 1.2 * corner(&whole));
+    }
+
+    /// A "t" or a click of the tongue does not go with the silence around it.
+    #[test]
+    fn a_short_sound_in_a_silence_is_sent() {
+        let mut seed = 1_u32;
+        let mut noise = |level: f32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            level * ((seed >> 8) as f32 / 8_388_608.0 - 1.0)
+        };
+        // Without the noise of the room.
+        let loud = |sound: &[f32]| -> f32 {
+            let loud = sound.iter().filter(|s| s.abs() > 0.004);
+            loud.map(|s| s * s).sum()
+        };
+        for length in [96, 192, 384] {
+            for room in [0.0, 0.002] {
+                let mut gone = 0;
+                for place in (0..MAX_PERIOD + FADE + 50).step_by(12) {
+                    let sound: Vec<f32> = (0..2000)
+                        .map(|n| {
+                            noise(if (place..place + length).contains(&n) {
+                                0.05
+                            } else {
+                                room
+                            })
+                        })
+                        .collect();
+                    let mut tape = Tape::new(2000);
+                    tape.push(&sound);
+                    let count = tape.cut(MAX_PERIOD, 1e-5, false);
+                    let mut out = [0.0; 2000];
+                    tape.take(&mut out);
+                    let sent = loud(&out) / loud(&sound);
+                    assert!(
+                        (0.98..1.02).contains(&sent),
+                        "{length} at {place}, room {room}: {count}, {sent}"
+                    );
+                    gone += count;
+                }
+                // What is quiet before it can still go.
+                assert!(gone > 10 * MAX_PERIOD, "{length}, {room}: {gone}");
+            }
+        }
     }
 
     #[test]

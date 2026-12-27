@@ -428,7 +428,8 @@ impl Capture {
     }
 
     /// Stops sending at once. What was recorded but not sent is thrown away, up to one packet that
-    /// fades out. Nothing that is recorded later leaves until [`Capture::unmute`].
+    /// fades out. Nothing that is recorded later leaves until [`Capture::unmute`], and a last word after
+    /// [`Capture::release`] does not go on then.
     ///
     /// For everything that keeps the user from being heard: mute, deafen, both by the server too,
     /// suppression, and no connection. Call it before the session refuses packets, or the last one
@@ -455,6 +456,11 @@ impl Capture {
         self.permission.press(in_nanos(at), lead);
     }
 
+    /// Whether the push-to-talk key counts as down: it was pressed, and nothing ended that.
+    pub fn is_down(&self) -> bool {
+        self.permission.is_down()
+    }
+
     /// The push-to-talk key went up. This counts at once: sound of after `at` that did not leave yet
     /// is taken back, and what comes in later stays here, whatever `at` is. Only who speaks now is
     /// heard to the end, see [`KeyConfig::tail`].
@@ -471,6 +477,12 @@ impl Capture {
     pub fn cut(&mut self, at: Time, send: &mut dyn FnMut(Outgoing<'_>)) {
         let from = self.permission.cut(in_nanos(at));
         self.take_back(from, send);
+    }
+
+    /// Who is heard to the end after a [`Capture::release`] is not heard any more. A key that is down stays as
+    /// it is. For a user who was shown as silent, because the microphone gives nothing.
+    pub fn end_last_word(&mut self) {
+        self.permission.end_last_word();
     }
 
     /// Changes when to send, for sound recorded from `at` on. An utterance that is going on
@@ -883,6 +895,8 @@ impl Capture {
     fn interrupt(&mut self, away: u64, send: &mut dyn FnMut(Outgoing<'_>)) {
         let frames = (away / 48).saturating_add(5) / 10;
         self.stop(0, send);
+        // Nobody knows whether it is still the same word.
+        self.permission.end_last_word();
         self.counter = self.counter.saturating_add(frames);
         self.line.restart();
         self.quiet = LONG;

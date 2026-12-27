@@ -1,6 +1,12 @@
 //! With the real client and a server in this process. All folders are made up and disappear again, and
 //! all devices are imagined.
 
+#[path = "tests/hang.rs"]
+mod hang;
+#[path = "tests/key.rs"]
+mod key;
+#[path = "tests/pace.rs"]
+mod pace;
 #[path = "tests/sound.rs"]
 pub(crate) mod sound;
 
@@ -20,7 +26,9 @@ use serde_json::json;
 
 use super::*;
 use crate::files::Folders;
+use crate::keyboard::Imagined;
 use crate::model::{Refusal, VoiceState};
+use hang::Computer;
 
 const SOON: Duration = Duration::from_secs(20);
 const PASSWORD: &str = "swordfish";
@@ -29,13 +37,20 @@ const PASSWORD: &str = "swordfish";
 struct Folder(PathBuf);
 
 impl Folder {
+    /// A test program that was stopped leaves its folders behind, and the system gives its id to another
+    /// program later. So a name can be taken already.
     fn new() -> Self {
         static COUNT: AtomicU32 = AtomicU32::new(0);
-        let number = COUNT.fetch_add(1, Ordering::Relaxed);
-        let name = format!("brmble-app-test-{}-{number}", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        loop {
+            let number = COUNT.fetch_add(1, Ordering::Relaxed);
+            let name = format!("brmble-app-test-{}-{number}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(problem) if problem.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(problem) => panic!("{}: {problem}", path.display()),
+            }
+        }
     }
 
     /// Every file in it, with what is in there.
@@ -97,13 +112,21 @@ impl Protector for Hidden {
 /// An imagined computer with a microphone and a loudspeaker. No test opens a real one.
 struct Desk {
     fake: Arc<Fake>,
+    /// The same one, for the program.
+    computer: Arc<Computer>,
     _clock: RealTime,
     microphone: DeviceId,
     loudspeaker: DeviceId,
+    keyboard: Imagined,
+    /// The loudest sample that the microphone heard since somebody asked, how many samples, and the
+    /// last moment of it in seconds.
+    heard: Arc<Mutex<(f32, u64, f64)>>,
+    start: Instant,
 }
 
 impl Desk {
     fn new() -> Arc<Self> {
+        pace::watch();
         let fake = Fake::new(1);
         let microphone = fake.add(Direction::Capture, "Desk microphone", Spec::default());
         let loudspeaker = fake.add(Direction::Playback, "Speakers", Spec::default());
@@ -112,10 +135,38 @@ impl Desk {
         fake.set_default(Direction::Playback, Some(&loudspeaker));
         Arc::new(Self {
             _clock: fake.follow_real_time().unwrap(),
+            computer: Arc::new(Computer::new(fake.clone())),
             fake,
             microphone,
             loudspeaker,
+            keyboard: Imagined::default(),
+            heard: Arc::default(),
+            start: Instant::now(),
         })
+    }
+
+    /// Everything that can be the reason of a failure. The first number is about this computer: if it is
+    /// large, a time on the clock proves nothing.
+    fn explain(&self) -> String {
+        format!(
+            "6 ms of work took up to {:?} since this test began; {}; imagined sound \
+             card: overslept {:?}, open {}, opened {}, now {:?}; the microphone heard (loudest, samples, last) {:?}",
+            pace::longest_since(self.start),
+            self.computer.take_rounds(),
+            self.fake.take_overslept(),
+            self.fake.is_open(&self.microphone),
+            self.fake.opened(&self.microphone),
+            self.fake.now(),
+            std::mem::take(&mut *self.heard.lock().unwrap()),
+        )
+    }
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            eprintln!("while this failed: {}", self.explain());
+        }
     }
 }
 
@@ -130,6 +181,8 @@ struct Program {
     _changes: Receiver<()>,
     worker: Worker,
     desk: Arc<Desk>,
+    /// When it was seen first in a call with the server.
+    online: Option<Instant>,
 }
 
 impl Program {
@@ -165,7 +218,8 @@ impl Program {
             // The one before has to be done with it.
             place: folders.claim(Duration::ZERO).unwrap(),
             protector,
-            backend: desk.fake.clone(),
+            backend: desk.computer.clone(),
+            keyboard: Some(Arc::new(desk.keyboard.clone())),
             only_here,
         };
         let (front, changes, worker) = start(options).unwrap();
@@ -174,6 +228,7 @@ impl Program {
             _changes: changes,
             worker,
             desk: desk.clone(),
+            online: None,
         };
         program.wait("settings", |model| model.stage != Stage::Starting);
         program
@@ -187,17 +242,32 @@ impl Program {
     fn model(&mut self) -> Arc<Model> {
         self.front.still_held();
         self.front.is_known(Instant::now());
-        self.front.model()
+        let model = self.front.model();
+        if model.stage != Stage::Online {
+            self.online = None;
+        } else if self.online.is_none() {
+            self.online = Some(Instant::now());
+        }
+        model
     }
 
     fn wait(&mut self, what: &str, wanted: impl Fn(&Model) -> bool) -> Arc<Model> {
         let start = Instant::now();
+        self.desk.explain();
         loop {
             let model = self.model();
             if wanted(&model) {
                 return model;
             }
-            assert!(start.elapsed() < SOON, "no {what}: {model:?}");
+            if start.elapsed() >= SOON {
+                let known = self.front.is_known(Instant::now());
+                let online = self.online.map(|online| online.elapsed());
+                panic!(
+                    "no {what}: {model:?}\nknown {known}, online for {online:?}; {}\n{}",
+                    self.desk.explain(),
+                    self.front.report()
+                );
+            }
             thread::sleep(Duration::from_millis(1));
         }
     }
@@ -560,7 +630,7 @@ fn damaged_settings_are_put_aside() {
     assert!(text.contains("damaged"), "{text}");
     program.send(Intent::Close(Notice::Storage(text)));
     program.wait("end of the message", |model| storage(model).is_none());
-    program.send(Intent::Key("F13".into()));
+    program.send(Intent::RemoveKey);
     program.send(Intent::Mute(true));
     program.settle();
     program.close();
@@ -604,7 +674,7 @@ fn settings_that_cannot_be_read_are_never_replaced() {
     let problem = storage(&model).unwrap();
     assert!(problem.contains("changes are not saved"), "{problem}");
     drop(held);
-    program.send(Intent::Key("F13".into()));
+    program.send(Intent::RemoveKey);
     program.wait("another message", |model| {
         storage(model).is_some_and(|text| text != problem)
     });
@@ -627,7 +697,7 @@ fn a_change_before_the_settings_are_read_does_not_erase_them() {
     let files = Files::start(place, Arc::new(Hidden));
     let lister = Lister::start(Devices::default).unwrap();
     let mut state = State::new(files.unwrap(), Fake::new(1), lister, false);
-    state.handle(Intent::Key("F13".into()));
+    state.handle(Intent::RemoveKey);
     state.handle(Intent::PushToTalk(true));
     let login = login(&words::address("localhost").unwrap(), "Rook");
     state.handle(Intent::Again(login));

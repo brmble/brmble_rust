@@ -28,6 +28,7 @@ New crate `crates/brmble-app`, with exactly GPUI 0.3.0: it changes often before 
 | `model` | All that the window shows. No clock, no threads, no I/O | No |
 | `worker` | Thread `brmble-app`. Owns the `Call`, puts its events into the model, and makes only calls with a fixed limit | No |
 | `sound` | The devices to choose from (read on a thread of its own), why one does not work, how loud somebody is | No |
+| `key` | What the talk key does, why the microphone closed, how a choice ended, and the words for all of that | No |
 | `files` | A thread of its own for the secrets (`brmble_client::storage`), the old account and the settings: a JSON file with servers, name, devices, mode, key and the volume of others, without secrets. One running copy per folder, with a lock that Windows ends with the program. **Who we are on a server is only with the secrets.** The old account is one entry there, so it comes along as a whole or not at all | No |
 | `view`, `main` | Pages and controls: reads the model, sends intents. Options and start | Yes |
 
@@ -44,7 +45,7 @@ screen ◄── view ◄── newest Model ◄──┴── Events, device e
 - **The view keeps the time.** A worker that hangs cannot say so. In every round it leaves the model together with the time at which it asked the engine, and the number of the last intent that it handled. The view looks ten times a second during a call, and in every frame, and judges the age of the model that it shows.
 - **Only the newest model counts.** The worker compares and copies first, then swaps one pointer and wakes one GPUI task. Neither side waits for the other: what does not get through now comes 100 ms later. A login with thousands of events gives a few redraws. The client stops reading from the server after 12,000 unread events [read]; a slow window cannot cause that, because the worker reads them.
 - **The mode of the talk key belongs to the engine.** `Call` sets the session to voice activity and decides per sample. [read] The window uses `Call::set_transmit`, never `Client::set_transmit_mode`.
-- **`driver` feature:** off by default. With `driver` the crate does not compile as a release, nor without debug assertions. A driver build uses the imagined computer of `brmble-device` and refuses any server that is not on this PC. Every build for development needs `--data DIR`, so no test ever touches the data of a user.
+- **`driver` feature:** off by default. With `driver` the crate does not compile as a release, nor without debug assertions. A driver build uses the imagined computer of `brmble-device` and refuses any server that is not on this PC. It also has an imagined keyboard (`keyboard`), which takes its keys from the standard input, and never opens the real one. Every build for development needs `--data DIR`, so no test ever touches the data of a user.
 
 ### Muted and sending
 
@@ -52,12 +53,17 @@ The voice bar says what the engine says. A click only sends an intent; the butto
 
 | Bar | Shown when | Colour |
 |---|---|---|
-| Sending | `meter().sending`, whatever else the engine says: if two answers contradict each other, the worst one counts | Cobalt |
-| Ready: speak to send / Hold KEY to talk | Not muted, not sending | Dark |
+| Sending | `meter().sending`, and `is_muted()` is false. The meter is what the thread that sends said last. If that hangs it is old, while a mute is already complete: the client closes the gate in front of the sockets itself. So the mute goes first | Cobalt |
+| Ready: speak to send / Hold KEY to talk / Hold the button to talk | Not muted, not sending. The key only if somebody really listens to it | Dark |
+| KEY is not ready yet | Nobody listens to the key yet, such as just after an unmute. A press in that time does not count, so the bar may not promise it. After 300 ms it says "Hold the button to talk" | Dark |
+| KEY is down, but nothing is sent | The key is held for 300 ms already. Shorter is normal while the microphone opens | Dark |
+| Let go of KEY first | The key was down from the start, or Brmble ended the hold | Dark |
 | You are muted / You are deafened | `is_muted()` / `is_deafened()`, after our call returned | Dark, button light red |
 | Nobody hears you, with the reason: muted by an administrator, not allowed here, not connected, not back in the channel | `is_muted()` and the last `VoiceBlocked` | Dark |
 | No microphone | Capture stopped and nothing is sent, see the notices | Dark |
 | **State unknown. Others may hear you** | During a call: no sign of life for 500 ms, or an intent that was not handled for 500 ms. Goes before every other row | Red |
+
+**When Brmble closes the microphone while the key is held**, the reason gets a line of its own under the state, and the channel is not shown: for 10 s, and as long as the key is still down. It is gone when the user speaks again, mutes, or when the state is unknown.
 
 Our own row in the channel list shows what the **server** says, because that is what others see. The two can differ for a moment. While the state is unknown, all people get "State unknown".
 
@@ -68,6 +74,20 @@ Our own row in the channel list shows what the **server** says, because that is 
 - The list is read again every 2 s while somebody looks at it, and when a device of the call changes.
 - A gap of less than 0.5 s gives no message, only the state in the voice bar.
 
+### Choosing the talk key
+
+- **The worker chooses, with `talk_key::Choosing`**, and not the window with its key events. So the key that is chosen and the key that is heard later have the same scan code. The call has no key meanwhile.
+- **The window swallows its own keys meanwhile**, or Space would press a button and Tab would go on. A key that went to the choice does nothing in the window until it goes up, also after the choice. Only its own "up" and its own repeats count for that. If the "up" is lost, the key works again after 2 s. If the worker stands still, only a key that went to the choice stays away from the page. An "up" is never swallowed, and Alt+F4 always closes the window. The worker can be faster than the message with the key. So if the window saw no press in the last 500 ms, the next new key is that one and does nothing either.
+- **Known, and left as it is:** if somebody presses two keys within 500 ms and the first came before the reader was ready, the second is the talk key and can also do its normal work on the page, for example move the focus. The same if the worker tells the page about the chosen key before the page saw that key, and then stands still for more than 500 ms.
+- Esc, 10 s, another program and a keyboard that does not work end it, each with its own text. A second click, another part of the page, "Remove" and "Done" end it without one.
+- **The end counts at once**, as it does for the talk button: the window says it in a number that the worker reads after it has the key. So a key that is pressed after "Done" is no talk key, also if the worker stood still and the message about "Done" still waits. Each choice has its own number, so an old end does not stop a new choice. Going to another program counts at once in the same way, also if the user is back before the worker saw it. The thread that listens looks at that number too, every 50 ms and with each key, so nobody listens any more after that, whatever the worker does.
+- **A key goes to the choice or to the page, never to both.** If the worker stands still, the page gets the keys again, but the thread that listens for the choice has them too. So the window ends the choice before it lets a key through. Both sides do that in one atomic step, and whoever is first has the key.
+- **There is no default key.** Nobody listens, and no thread for it exists, before the user has chosen one. "Remove" takes it away again.
+- The settings keep the scan code, as `key:0042`. A stored key that is none, such as "Mouse 4", becomes no key, with one message.
+- The page says what happens with the keys of the user (`05-talk-key.md`, section 3.1, word for word), what else the chosen key does, and that it does not work while a program with administrator rights is in front.
+- A key that does not work for 1.5 s, or a keyboard that goes on although nobody listens, is a message with "Try again". So is a key that stays blocked for some 6 s because the keyboard cannot be read, whether somebody held it or not (`TalkKeyStatus::is_unreadable`): to let go does not help then. **Known, and left as it is:** if the key goes up for so short a time that the worker does not see it, the 6 s go on from before, so the message can come too early.
+- **The program listens to the real keyboard** since the reader passed the real test (`05-talk-key.md`, section 8.3), and only after the user chose a key. `main.rs` is the only place that asks for it, and not in a build with `driver`. `clippy.toml` of the crate forbids it everywhere else, and a test looks after the exception. Without a keyboard the page does not speak of a key, and a stored one stays as it is.
+
 ### How loud somebody is
 
 Volume (0 to 200 %) and mute per person are only for us. They are remembered **by the hash of the certificate** that the server tells, never by name: somebody else can have that name tomorrow. Without a hash they last until the connection ends. The window shows what the engine uses, not what was asked.
@@ -75,7 +95,7 @@ Volume (0 to 200 %) and mute per person are only for us. They are remembered **b
 ### Needed from the client
 
 1. A store for secrets without `cfg(windows)` in the caller, for example `storage::open(folder)`.
-2. **A talk key that works while a game has the focus.** Until then the window offers only the talk button. GPUI only sees keys and Mouse 4 in its own window and has no global keys on Windows. [read] The repository rules allow such code only in a marked part of `brmble-client`. Step 4 adds it there, after the voice branch is merged.
+2. **A talk key that works while a game has the focus.** It is there now: `brmble_client::talk_key`. GPUI only sees keys in its own window and has no global keys on Windows. [read] The repository rules allow such code only in a marked part of `brmble-client`.
 
 ## 2. Mockup against GPUI
 
@@ -108,10 +128,10 @@ One helper sets the id for GPUI, the driver and Windows together with role and n
 | Connect | No connection wanted, or the first attempt failed: then with the reason above the fields, which stay filled in, and the client does not go on unseen | `connect-problem`, `connect-address`, `connect-name`, `connect-password`, `connect-go`, `connect-recent-NAME@SERVER` |
 | Start, Connecting | Another copy uses the folder, or it cannot be used. Until the settings are read: a change would erase them. `Event::Connecting` | `refused-reason`, `refused-close`; `starting-state`; `connecting-state`, `connecting-microphone`, `connecting-cancel` |
 | Main | Online | `server`, `channels`, `channel-ID`, `channel-ID-fold`, `user-SESSION`, `people`, `person-SESSION`, `person-SESSION-sound`; for one person at a time `person-SESSION-level` with `-mute`, `-quieter`, `-volume` and `-louder` |
-| Voice bar | A call exists | `voice-state`, `voice-talk`, `voice-mute`, `voice-deafen`, `voice-leave` |
+| Voice bar | A call exists | `voice-state`, `voice-closed`, `voice-talk`, `voice-mute`, `voice-deafen`, `voice-leave` |
 | Certificate changed | `CertificateChanged`. Full page, old and new fingerprint, focus on refuse | `certificate-old`, `certificate-new`, `certificate-refuse`, `certificate-trust` |
 | Refused or removed | `Rejected`, `Kicked`, `LoggedInElsewhere` or another end without `retry_at`, after we were online | `ended-reason`, `ended-retry`, `ended-change` |
-| Settings | Opened. Replaces the reading column; the voice bar stays | `settings-close`, `settings-microphone-ID`, `settings-loudspeaker-ID` with the id of the device, `settings-level`, `settings-mode-voice`, `settings-mode-key`, `settings-key` |
+| Settings | Opened. Replaces the reading column; the voice bar stays | `settings-close`, `settings-microphone-ID`, `settings-loudspeaker-ID` with the id of the device, `settings-level`, `settings-mode-voice`, `settings-mode-key`; `settings-talk-key` with `settings-key`, `settings-key-remove`, `-result`, `-remark`, `-limit` and `-privacy` |
 
 Notices are a row above the people. Each has the id `notice-KIND`. Its buttons are `notice-KIND-act` and, if there is a second one, `notice-KIND-other`. A long one takes four lines and scrolls: `notice-KIND-text`. Without a sign of life the ones about this moment are gone, because "nobody hears you" may be wrong then. `first-visit` says that there is no earlier certificate of this server to compare with; we do not stop for that (`PLAN.md`).
 
@@ -123,6 +143,8 @@ Notices are a row above the people. Each has the id `notice-KIND`. Its buttons a
 | `silent-microphone` | `Microphone::Dead` | "Your microphone gives only silence. Is it switched off?" |
 | `bluetooth` | The microphone would be a Bluetooth headset | "This makes all sound of the headset worse" - Use it, Choose another |
 | `loudspeaker` | Playback stopped | "You hear nothing: ..." - Choose another |
+| `talk-key` | The key does not work for 1.5 s, or the keyboard goes on although nobody listens | "Your talk key does not work: ..." or what to do if it goes on - Try again |
+| `key-forgotten` | The settings had a key that is none, once | "You have no talk key any more" - Choose a key |
 | `channel` | `JoinFailed`, `PermissionDenied` | The reason. Nothing moved |
 | `storage` | Saving or reading secrets failed | What was not saved. Never a new identity without asking. If older settings are lost, the way to talk is lost with them, so every start is muted until the user unmutes once |
 
@@ -148,6 +170,8 @@ Names and reasons come from the network. The model removes control characters an
 | The voice branch changes | Steps 1 and 2 do not need it. Only the worker touches `Call` |
 | `gpui-driver` holds a key or a button in the program and not in Windows, so Windows never confirms such a hold [read] | The window test holds the talk button both ways. The unusual ways in which a hold ends are for GPUI's own tests |
 | Raw Input may not see keys while a program with administrator rights is in front [inferred] | Test it in step 4 and say it in the settings. Voice activation always works |
+| **Open, not explained:** once, in a run of all app tests on a PC at 100 %, a program with voice activation sent nothing for 20 s while an imagined voice spoke [measured]. The microphone was open, and the user was not muted | It did not come back: 64 runs of that test alone or under load, and 12 runs of all tests. How much sound was lost in that run is not known. A test that fails this way now writes down the sound, the losses, the level and how late the PC was |
+| A microphone that loses more than half of its sound can stop voice activation, because the level of the noise does not come down between two words [measured in the engine, **synthetic voice**, regular losses] | Up to 50 % lost it sends after 0.55 s at most, with 60 to 68 % after 2 to 7 s, and with 75 % never in 20 s if the voice does not rest for longer than 200 ms. Not repaired, not urgent |
 | The default microphone becomes a Bluetooth headset during a call and opens without a question | `Call` stops it, see "The devices" |
 
 Decisions. The owner agreed to 1, 3, 4 and 5 on 27 December 2026.
@@ -158,3 +182,12 @@ Decisions. The owner agreed to 1, 3, 4 and 5 on 27 December 2026.
 4. **System-wide talk key:** the program then sees every key, compares it with the chosen one and keeps nothing. With Raw Input, and with no key set by default. The old client uses a mouse hook [read], which can slow down the mouse for all programs [inferred].
 5. **`gpui-driver`** has "key up" and "hold" on the branch `gpui-0.3`. The installed program stays as it is.
 6. **Data folder:** *Decided for now, can be changed: `%LocalAppData%\Brmble Voice`.* `%AppData%\Brmble` holds the data of the old client, and `%LocalAppData%\Brmble` is where its installer puts the program [inferred from its package name].
+
+## 6. Test releases
+
+`.github/workflows/release.yml` builds a zip for Windows and makes a pre-release of it. Somebody starts it by hand on `main`, and only a commit with a green CI gets one.
+
+- **One file, without an installer.** The C runtime of Visual Studio is in the program, also for Opus and `ring`, and the workflow fails if the program needs a file that is not part of Windows. The program is not signed, so SmartScreen warns.
+- **The last line of the settings (`settings-build`) says which build it is:** the version and the commit, from `BRMBLE_BUILD` at build time. Every other build says that it is not a release.
+- **Licences:** `cargo-about` collects the texts of all crates in the program, with the list of `deny.toml`. It leaves out most owners of the code in C, assembly and shaders, so `c_notices.py` takes those notices from the source files. The texts of `THIRD-PARTY-NOTICES.md` and of the standard library of Rust are next to it.
+- **`.github/release/README.txt` is for the user**, in the zip and as the text of the release. It says what works and what does not, so it changes together with the program.

@@ -3,8 +3,8 @@
 use std::fmt::Write;
 use std::time::Duration;
 
-use brmble_client::Snapshot;
-use brmble_client::call::{ReceivingReport, Report, Times};
+use brmble_client::call::{LatePacket, ReceivingReport, Report, Times};
+use brmble_client::{Snapshot, Time};
 use brmble_device::{Stats, Status};
 
 /// Text from the network or a device, without anything that could steer the terminal.
@@ -37,6 +37,35 @@ pub fn corrected(receiving: &ReceivingReport) -> String {
          out or repeated, {} taken back before they were played",
         heard.speed_changes, heard.faster, heard.slower, heard.stretched, heard.taken_back
     )
+}
+
+/// Where a packet that came too late lost its time. `handed` is when the network thread of the sender
+/// got it, if he is here as well. The rhythm is the 10 ms for each number, so a sender who is uneven counts
+/// in it as well.
+pub fn late(packet: &LatePacket, who: &str, handed: Option<Time>) -> String {
+    let ms = |from: Time, to: Time| {
+        let ms = (to.as_secs_f64() - from.as_secs_f64()) * 1e3;
+        // Not "-0.0".
+        if ms.abs() < 0.05 { 0.0 } else { ms }
+    };
+    let mut text = format!("packet {} of {who} came too late:", packet.sequence);
+    if let Some(handed) = handed {
+        let _ = write!(text, " {:.1} ms on its way,", ms(handed, packet.arrival));
+    }
+    let _ = match packet.due.map(|due| ms(due, packet.arrival)) {
+        Some(behind) => {
+            let side = if behind < 0.0 { "ahead of" } else { "behind" };
+            let behind = behind.abs();
+            write!(
+                text,
+                " {behind:.1} ms {side} the rhythm of the second before it,"
+            )
+        }
+        None => write!(text, " none in the second before it to compare with,"),
+    };
+    let waited = ms(packet.arrival, packet.taken);
+    let _ = write!(text, " then {waited:.1} ms here until it was taken");
+    text
 }
 
 /// All delays and counters.
@@ -260,7 +289,8 @@ pub fn verdict(
 /// The delay from the microphone of one user to the loudspeaker of the other, without the network.
 pub fn way(from: &Report, to: &Report) -> String {
     let (sending, receiving) = (&from.sending, &to.receiving);
-    if receiving.loudspeaker.count == 0 {
+    // Rounds of silence are in the time of the loudspeaker too, but `buffered` needs a packet.
+    if receiving.buffered.count == 0 || receiving.loudspeaker.count == 0 {
         return "No delay to tell, because nothing was played".into();
     }
     // What the encoder looks ahead, at every bit rate.
@@ -488,12 +518,14 @@ mod tests {
     #[test]
     fn the_delay_is_only_shown_when_it_was_measured() {
         let (mut report, snapshot) = unused();
-        assert!(way(&report, &report).contains("nothing was played"));
         let times = |mean| Times {
             count: 9,
             mean,
             ..Times::default()
         };
+        // The loudspeaker only had rounds of silence.
+        report.receiving.loudspeaker = times(8.0);
+        assert!(way(&report, &report).contains("nothing was played"));
         report.sending.microphone = times(3.0);
         report.sending.waited = times(4.0);
         report.sending.queued = times(0.5);
@@ -514,6 +546,37 @@ mod tests {
         assert!(
             shown.contains("NOT MEASURED. It would be 35.0 ms"),
             "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_late_packet_says_where_it_lost_its_time() {
+        let at = Duration::from_micros;
+        let mut packet = LatePacket {
+            speaker: 7,
+            sequence: 4711,
+            due: Some(at(1_000_000)),
+            arrival: at(1_023_140),
+            taken: at(1_023_400),
+        };
+        assert_eq!(
+            late(&packet, "anna", Some(at(999_500))),
+            "packet 4711 of anna came too late: 23.6 ms on its way, 23.1 ms behind the rhythm of the second \
+             before it, then 0.3 ms here until it was taken"
+        );
+        // It followed too soon on those before it. The two clocks can differ by a few microseconds.
+        (packet.due, packet.taken) = (Some(at(1_024_640)), at(1_023_130));
+        assert_eq!(
+            late(&packet, "anna", None),
+            "packet 4711 of anna came too late: 1.5 ms ahead of the rhythm of the second before it, then \
+             0.0 ms here until it was taken"
+        );
+        packet.taken = at(1_023_400);
+        packet.due = None;
+        assert_eq!(
+            late(&packet, "anna", None),
+            "packet 4711 of anna came too late: none in the second before it to compare with, then 0.3 ms \
+             here until it was taken"
         );
     }
 
