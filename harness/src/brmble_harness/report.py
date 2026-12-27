@@ -243,28 +243,30 @@ def _beside_opus(runs):
     if not mine:
         return []
     packets, other = sum(r["bare"]["packets"] for r in mine), sum(len(r["bare"]["other"]) for r in mine)
+    clear = {r["run"]: [s for s, db in r["bare"]["other"] if db > bare.CLEARLY_DB] for r in mine}
     worst = max(r["bare"]["worst_db"] for r in mine)
     found = [(r, e) for r in mine for e in r["events"] if e["kind"] == "mismatch"]
     of_opus = sum(bare.from_opus(e["at_s"], r["bare"]["other"]) for r, e in found)
     parts = [
         "## Brmble beside Opus alone",
-        "In a good network Brmble to Brmble has to give exactly what Opus alone makes of the same speech, because "
-        f"Brmble leaves the voice alone. Of {packets} packets with sound in {len(mine)} recordings, {other} differ. "
-        f"The worst differs {worst:.0f} dB against its own sound. It counts above {bare.SAME_DB:.0f} dB. "
+        "In a good network Brmble to Brmble has to give what Opus alone makes of the same speech, because Brmble "
+        f"leaves the voice alone. Of {packets} packets with sound in {len(mine)} recordings, {other} "
+        f"({other / max(1, packets):.1%}) differ by more than {bare.SAME_DB:.0f} dB against their own sound. In the "
+        "first 40 recordings it was 0.9%, mostly at the same places when a text was recorded again. "
+        f"{sum(map(len, clear.values()))} differ by more than {bare.CLEARLY_DB:.0f} dB, as a lost or changed packet "
+        f"does. The worst has {worst:.0f} dB. "
         f"Of {len(found)} mismatches, {of_opus} are at a place where nothing differs, so they come from Opus. This "
         "decides nothing and changes no limit.",
     ]
     for r in mine:
-        if not (at := r["bare"]["other"]):
-            continue
-        if len(at) > bare.TOO_MANY * r["bare"]["packets"]:
+        if len(r["bare"]["other"]) > bare.TOO_MANY * r["bare"]["packets"]:
             parts.append(
                 f"**{r['run']}: most packets differ.** Either Brmble works on the voice now (from milestone 6), and "
                 "then this comparison no longer holds, or its delay changed during the call."
             )
-        else:
+        elif at := clear[r["run"]]:
             what = "packets differ" if at[1:] else "packet differs"
-            parts.append(f"**{r['run']}: {len(at)} {what}**, the first at {at[0][0]:.2f} s.")
+            parts.append(f"**{r['run']}: {len(at)} {what} clearly**, at {', '.join(f'{s:.2f}' for s in at[:9])} s.")
     return parts
 
 

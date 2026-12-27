@@ -29,9 +29,12 @@ def number(call, second):
     return int((second * SR - CUT) // (SR // 100))
 
 
-def test_a_recording_that_nothing_happened_to_is_the_same(call):
-    x, packets, _ = call
-    got = bare.compare(x, heard(packets, len(x)), BOTH)
+@pytest.mark.parametrize("more", [0, 480])
+def test_a_recording_that_nothing_happened_to_is_the_same(call, more):
+    """Also if the call began one packet later: Opus gives something else for a sound in an even or an odd packet."""
+    x = call[0]
+    packets = opus.encode(np.pad(x[CUT:], (more, 0)), 40000, 10, opus.RESTRICTED_LOWDELAY)
+    got = bare.compare(x, heard(packets, len(x) + more)[more:], BOTH)
     assert got["other"] == [] and got["packets"] > 300 and got["worst_db"] < bare.SAME_DB - 20
 
 
@@ -45,7 +48,7 @@ def test_one_packet_that_is_not_as_sent_is_found_with_its_time(call, damage):
     bad[i] = packets[i - 40] if damage == "changed" else None
     got = bare.compare(x, heard(bad, len(x)), BOTH)
     at = (CUT + LATE + i * 480) / SR
-    assert got["other"] and got["worst_db"] > -10
+    assert got["other"] and got["worst_db"] > bare.CLEARLY_DB
     assert abs(got["other"][0][0] - at) <= 0.011
     # Opus remembers a little, so some packets behind it differ too, and nothing in front of it or long after it.
     assert got["other"][-1][0] - at < 0.5

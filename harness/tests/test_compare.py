@@ -436,12 +436,15 @@ def test_what_opus_alone_would_not_give_is_told_and_decides_nothing():
         r["events"] = [{"kind": "mismatch", "at_s": 3.0}]
     mine[0]["bare"] = {"packets": 100, "other": [(3.01, -5.0)], "worst_db": -5.0}
     mine[1]["bare"] = {"packets": 100, "other": [(i / 10, -9.0) for i in range(60)], "worst_db": -9.0}
+    mine[2]["bare"] = {"packets": 100, "other": [(5.0, -20.0)], "worst_db": -20.0}
     r = compare.summary(rows, FOUR, None)
     text = report.compare_md(r | {"sessions": {}})
     assert r["status"] == "pass"
-    assert "Of 600 packets with sound in 6 recordings, 61 differ" in text and "differs -5 dB" in text
+    assert "Of 600 packets with sound in 6 recordings, 62 (10.3%) differ by more than -30 dB" in text
+    assert "61 differ by more than -10 dB" in text and "The worst has -5 dB" in text
+    assert mine[2]["run"] not in text.split("## Brmble beside Opus alone")[1].split("## ")[0]
     assert "Of 6 mismatches, 4 are at a place where nothing differs" in text
-    assert f"{mine[0]['run']}: 1 packet differs**, the first at 3.01 s" in text
+    assert f"{mine[0]['run']}: 1 packet differs clearly**, at 3.01 s" in text
     assert text.count("no longer holds") == 1 and f"{mine[1]['run']}: most packets differ" in text
 
 

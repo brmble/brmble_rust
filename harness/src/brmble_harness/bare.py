@@ -15,9 +15,16 @@ from . import opus, rig
 
 SR = 48000
 STEP = SR // 100  # one packet of 10 ms
-# A packet of the recording is the same if what differs is this far below it. DB_SEEN. One changed packet gives more
-# than -10 dB (tests/test_bare.py).
+# Opus looks at the kind of sound in steps of 20 ms (inferred). So with packets of 10 ms it also matters whether a sound
+# starts in an even or an odd packet: with the wrong one, half of all packets are different.
+PERIOD = SR // 50
+# A packet of the recording is the same if what differs is this far below it. In the first 40 recordings (calibration
+# speech, 82,464 packets with sound) 99.1% were, and most of them to the last bit or two. Of ten texts
+# that were recorded twice, 145 of the 190 others are at the same place both times. So most do not come from the call.
+# Another build of the same Opus may do it (inferred).
 SAME_DB = -30.0
+# One changed or lost packet differs more than this (tests/test_bare.py). In those recordings 3 packets did.
+CLEARLY_DB = -10.0
 # Below this nothing is compared: the rounding to 16 bits is as loud there.
 FLOOR = 10 ** (-60 / 20)
 TOO_MANY = 0.5  # with a larger share of other packets than this, Brmble changes the voice, and the comparison is over
@@ -50,14 +57,13 @@ def compare(ref, deg, variant):
     most that a packet differs}
 
     The microphone cuts the speech into packets at a place that differs per call, and Opus gives something else for
-    another place. So first all 480 places are tried on a short piece of loud speech.
+    another place. So first all places within one PERIOD are tried on a short piece of loud speech.
     """
     codec = rig.codec(rig.clients(variant)[0])
 
     def alone(x):
         return opus.roundtrip(x, *codec)
 
-    size = SR * codec[1] // 1000
     at = _loudest(ref, SEARCH_S)
     before, want = int(BEFORE_S * SR), int(SEARCH_S * SR)
     # How much later the recording is than Opus alone. That is the same wherever the packets begin.
@@ -69,15 +75,16 @@ def compare(ref, deg, variant):
     lag = int(np.argmax(match))
 
     best = (np.inf, 0, 0)
-    for place in range(size):
+    for place in range(PERIOD):
         y = alone(ref[at - before - place : at + want])[before + place :]
         for shift in (lag - 1, lag, lag + 1):
             x = deg[at + shift : at + shift + want]
             best = min(best, (float(np.sum((x - y[: len(x)]) ** 2)), place, shift))
     _, place, shift = best
-    first = (at - before - place) % size
-    y = alone(ref[first:])
-    far = _far(deg[first + shift :], y)
+    # On a short piece the wrong kind of packet, even or odd, can win by chance. Over the whole recording it cannot.
+    starts = [(at - before - place + half) % PERIOD for half in (0, STEP)]
+    whole = [_far(deg[first + shift :], alone(ref[first:])) for first in starts]
+    first, far = min(zip(starts, whole, strict=True), key=lambda x: np.sum(x[1] > SAME_DB))
     other = np.flatnonzero(far > SAME_DB)
     return {
         "packets": int(np.isfinite(far).sum()),

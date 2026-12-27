@@ -545,6 +545,8 @@ Added on 2026-12-27, after the first recordings of Brmble in the place of Mumble
 
 **What happens.** In 40 recordings of Brmble to Brmble at 40 kb/s `mismatch` went off 6 times, at 4 texts. Nothing was wrong with the sound: at all six moments the recording is the same as Opus alone, with a difference of 46 to 134 dB below the sound, once the packets start at the same place in the text. Opus rounds differently when they start elsewhere: at another place that was tried, no alarm was left. In the same 30 texts Opus alone also raised 3 alarms in the mode of Mumble, and 1 in that of Brmble.
 
+**The comparison is built now, and it confirms this** (*measured* on the same 40 recordings, 82,464 packets with sound). All 6 mismatches are at places where the recording is what Opus alone gives. Of all packets 99.1% are, most of them to the last bit or two. The other 0.9% differ by up to -7 dB against their own sound. Ten texts were recorded twice, and 145 of the 190 differences in the second recording are at the same place in the first. So most of them do not come from the call; another build of the same Opus may do it (*inferred*). A lost or changed packet differs by more than -10 dB, and only 3 packets did. One thing had to be found first: with packets of 10 ms it matters for Opus whether a sound begins in an even or an odd packet.
+
 **Why.** The limits come from three settings of Opus, each as Mumble makes them. At 40 kb/s Mumble uses the mode `AUDIO`, and Brmble always uses `LOWDELAY`. That combination was never among them. The cause of question C cannot play a part here: this mode has no other one to switch to.
 
 The limit was meant to give about 1 false alarm per hour.
