@@ -137,7 +137,9 @@ def wait_for_quiet(patience_s=1800):
             raise RigError(f"host CPU stayed above {limit:.0%} for {patience_s / 60:.0f} minutes")
 
 
-LOAD_PER_RUN = 0.04  # of a PC with 16 threads: one recording gave 35%, six gave 54%, beside the same other work
+# Of a PC with 16 threads: one recording gave 28%, three gave 41% and four 47%. It was 0.04 before the blocks of the
+# virtual devices were kept small.
+LOAD_PER_RUN = 0.07
 
 
 def batch_size(most, load):
@@ -323,6 +325,7 @@ def record(
         "exit_code": r.returncode,
         "host_cpu": load.summary(),
         "stall": json.loads((out / "stall.json").read_text()) if (out / "stall.json").exists() else None,
+        "block_ms": _read_blocks(out),
         "client_error": error.read_text().splitlines() if error.exists() else [],
         "material": mat.meta(),
     }
@@ -334,6 +337,25 @@ def record(
     (out / "run.json").write_text(json.dumps(run, indent=1))
     (out / "in.wav").unlink()  # the left channel of the recording is the reference
     return run
+
+
+BLOCK_MS = 0.5  # the shortest that PulseAudio makes, and the one that pulse.sh keeps for every client
+
+
+def _read_blocks(out):
+    """{virtual device: how long its blocks were, in ms}. Of before and after the playback, the one that is further
+    from BLOCK_MS. Empty if one of the two snapshots does not tell it for both devices."""
+    seen = {name: [] for name in ("bus", "trash")}
+    for f in (out / "sinks-before.txt", out / "sinks-after.txt"):
+        text = f.read_text(errors="replace") if f.exists() else ""
+        for sink in re.split(r"^Sink #\d+$", text, flags=re.M)[1:]:
+            name = re.search(r"^\s+Name: (\S+)$", sink, re.M)
+            block = re.search(r"^\s+Latency: \d+ usec, configured (\d+) usec$", sink, re.M)
+            if name and block and name[1] in seen:
+                seen[name[1]].append(int(block[1]) / 1000)
+    if any(len(x) != 2 for x in seen.values()):
+        return {}
+    return {name: max(x, key=lambda ms: abs(ms - BLOCK_MS)) for name, x in seen.items()}
 
 
 def _read_versions(out):
@@ -382,6 +404,11 @@ def invalid_reasons(run, out):
         why.append("recording is shorter than its input")
     else:
         why += input_problems(sf.read(out / "rec.wav", always_2d=True)[0][:, 0], run["material"])
+    # A longer block hides more of the delay. That is the rig, whoever the client is.
+    if not run["block_ms"]:
+        why.append("the blocks of the virtual devices are not known")
+    why += [f"virtual device {name} made blocks of {ms} ms, not {BLOCK_MS}"
+            for name, ms in run["block_ms"].items() if ms != BLOCK_MS]  # fmt: skip
     if run["floor_ms"] is None:
         for side in ("client_reports", "server_reports"):
             if run["versions"].get(side) != VERSION:

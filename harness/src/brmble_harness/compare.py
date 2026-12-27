@@ -4,10 +4,14 @@ The rules are those of docs/research/03, section 3.4. Every combination uses the
 limits. The limits are not frozen, so this gives no verdict, only numbers and what they would mean.
 """
 
+import functools
 import json
 import math
 import random
 import re
+import statistics
+
+import numpy as np
 
 from . import baseline, opus, rig
 from .config import limits
@@ -73,6 +77,7 @@ def analyse_run(folder, run, kind):
         "brmble": run["brmble"],
         "own_words": own_words(folder),
         "device_ms": baseline.device_latency(folder),
+        "block_ms": (run.get("block_ms") or {}).get("bus"),  # older recordings did not measure it
         "load": {"cpu": cpu["mean"], "cpu_1s": cpu["max_1s"], "stall_ms": stall["late_ms_max"]},
         "refused": refused(folder),
     }
@@ -105,12 +110,18 @@ ENOUGH_FOR_A_BLOCK = 40
 
 
 def blocks(rows):
-    """{listener: how long the blocks of the virtual device are with it, in ms}, inferred from the snapshots.
+    """{listener: how long the blocks of the virtual device are with it, in ms}.
+
+    New recordings measure it, and are refused unless it is rig.BLOCK_MS for everybody. For older ones it is inferred
+    from the latency of the device after each recording.
 
     The device makes a block at once and gives it to the microphone before it sounds, so a delay in a recording is one
     block too short. The listener decides how long a block is, because microphone and loudspeaker share the device.
     If it is unknown for one listener, it is for all: with half a correction they cannot be compared.
     """
+    if all(r.get("block_ms") for r in rows):
+        return {name: max(r["block_ms"] for r in rows if rig.clients(r["variant"])[1] == name)
+                for name in {rig.clients(r["variant"])[1] for r in rows}}  # fmt: skip
     seen = {}
     for r in rows:
         listener = rig.clients(r["variant"])[1]
@@ -308,6 +319,7 @@ def summary(every, variants, kind):
     return {
         "status": "fail" if failed else "pass",
         "limits": kind,
+        "block_measured": all(r.get("block_ms") for r in every),
         "not_final": limits()["not_final"],
         "run_validity": limits()["run_validity"],
         "brmble": next(r["brmble"] for r in rows if r["brmble"]),
@@ -353,6 +365,37 @@ def _difference(rows, first, variant):
     return out
 
 
+STEP_MS = 10  # both clients of official Mumble work in steps of this length
+ENOUGH_STARTS = 10  # with fewer, even delays that are all the same can look spread
+
+
+def _uneven(phases):
+    """Kuiper's statistic, for each row of phases from 0 to 1. On a circle it does not matter where 0 is."""
+    x, n = np.sort(np.atleast_2d(phases), axis=1), np.shape(phases)[-1]
+    return np.max(np.arange(1, n + 1) / n - x, axis=1) + np.max(x - np.arange(n) / n, axis=1)
+
+
+@functools.cache
+def _by_chance(n, draws=20000):
+    """The same for `n` phases that are spread evenly, many times. The seed is fixed, so a report can be repeated."""
+    return _uneven(np.random.default_rng(1).random((draws, n)))
+
+
+def starts(delays):
+    """Are the median delays of these recordings spread evenly over one step? {"sd", "chance"}, or None with too few.
+
+    The delay of a call depends on how the steps of the two clients happen to lie. If that is by chance, the delays
+    are spread evenly over one step, and `chance` is how often such delays look at least as uneven as these. A low one
+    means that they lie together: the rig may start everybody in step, and then a median is one phase out of many. Or
+    the program has no phases, and then it is a result. A delay that changes during a recording is not looked at here.
+    """
+    if len(delays) < ENOUGH_STARTS:
+        return None
+    seen = _uneven(np.mod(delays, STEP_MS) / STEP_MS)[0]
+    more = int(np.sum(_by_chance(len(delays)) >= seen - 1e-9))
+    return {"sd": statistics.stdev(delays), "chance": (more + 1) / (len(_by_chance(len(delays))) + 1)}
+
+
 def _delay(rows, first, variant):
     mine = [r for r in rows if r["variant"] == variant and r["delay_ms"]["speech"]]
     if not mine:
@@ -364,8 +407,12 @@ def _delay(rows, first, variant):
         "trace": [a["trace"] for a, _ in both],
     }
     return {
-        "medians": baseline._summary([r["delay_ms"]["speech"]["median"] for r in mine]),
-        "each": sorted(r["delay_ms"]["speech"]["median"] for r in mine),
+        "medians": baseline._summary([r["delay_ms"]["speech"]["median"] for r in mine])
+        | {"median": statistics.median(r["delay_ms"]["speech"]["median"] for r in mine)},
+        "each": (each := sorted(r["delay_ms"]["speech"]["median"] for r in mine)),
+        "starts": starts(each),
+        # None for older recordings, which only know how many were asked for.
+        "beside_another": None if any(r["together"] is None for r in mine) else sum(r["together"] > 1 for r in mine),
         "p95_worst_run": max(r["delay_ms"]["speech"]["p95"] for r in mine),
         "difference": baseline._interval(d, factors) if variant != first else None,
     }
