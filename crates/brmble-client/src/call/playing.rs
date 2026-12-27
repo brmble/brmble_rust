@@ -20,10 +20,12 @@ use crate::{Clock, Time};
 /// Time that the device leaves to both threads together, see the README of `brmble-device`.
 const DEADLINE: Duration = Duration::from_millis(5);
 /// Longest wait for the device, so that sound goes on without one.
-const WAIT: Duration = Duration::from_millis(20);
+pub(super) const WAIT: Duration = Duration::from_millis(20);
 /// A device that takes nothing for this long is no better than none. Without one, sound is rendered and
 /// thrown away. Otherwise everything that was said meanwhile would be heard afterwards.
 const AWAY: Duration = Duration::from_millis(100);
+/// The first rounds of a device come at other moments than all later ones. After this time that is over.
+const STARTING: Duration = Duration::from_millis(100);
 const FRAME: Duration = Duration::from_millis(10);
 /// Packets whose arrival is remembered, for the statistics.
 const REMEMBERED: usize = 512;
@@ -85,6 +87,8 @@ pub(super) struct Playing {
     rendered: Time,
     /// Nobody takes the sound at the moment, and time passes for the talkers without that.
     away: bool,
+    /// The device is still starting, and has rounds as usual from this moment on.
+    regular: Option<Time>,
 }
 
 /// When packets came in. Old ones make place for new ones.
@@ -132,6 +136,7 @@ impl Playing {
             orders,
             board,
             away: false,
+            regular: Some(rendered + STARTING),
             connection: 0,
             arrivals: Arrivals(Box::new([None; REMEMBERED])),
             rendered,
@@ -163,29 +168,36 @@ impl Playing {
         }
         self.receive();
 
-        if self.away || !self.writer.is_open() {
-            // It can be back at any moment, and has to go on from there.
-            self.away = true;
-            self.go_on(start);
-        }
+        // Before the device gets anything: it can be back at any moment, and this thread can have been held
+        // up. Then sound has to go on from where it is by now.
+        self.away |= !self.writer.is_open();
+        self.go_on(start);
         let heard_at = self.writer.heard_at();
         let budget = self.budget();
         let now = self.clocks.client(start);
-        let (playout, board) = (&mut self.playout, &self.board);
+        let (playout, board, away) = (&mut self.playout, &self.board, self.away);
+        let other_rounds = self.away || self.regular.is_some_and(|regular| start >= regular);
         let count = self.writer.fill(|out| {
+            if away {
+                playout.resume(&mut |event| note(board, event));
+            }
+            if other_rounds {
+                playout.new_rounds();
+            }
             let budget = budget(out.len());
             playout.render_with(out, now, budget, &mut |event| note(board, event));
         });
         if count > 0 {
-            self.rendered = start;
+            self.rendered = start + samples(count);
+            if other_rounds {
+                self.regular = self.away.then(|| start + STARTING);
+            }
             self.away = false;
             self.note_delay(now + samples(count));
             self.board.round.note(start, self.backend.now());
             if let Some(heard_at) = heard_at {
                 self.board.loudspeaker.note(start, heard_at);
             }
-        } else if !self.away {
-            self.go_on(start);
         }
         self.board.put_played(self.playout.counters());
     }
@@ -284,13 +296,19 @@ impl Playing {
             if count == 0 {
                 break;
             }
+            // As a device would have asked for it. With the present time for all of it, sound would be
+            // needed before it can be there, and would be guessed.
+            let (time, board) = (self.clocks.client(self.rendered), &self.board);
             self.rendered += samples(count);
-            let (time, board) = (self.clocks.client(now), &self.board);
             let nobody = &mut nobody[..count];
             self.playout
                 .render_with(nobody, time, Budget::NONE, &mut |event| note(board, event));
         }
         if self.rendered + FRAME <= now {
+            let left = now.saturating_sub(self.rendered).as_nanos() * 48 / 1_000_000;
+            let (time, board) = (self.clocks.client(self.rendered), &self.board);
+            self.playout
+                .skip(time, left as usize, &mut |event| note(board, event));
             self.rendered = now;
         }
         let unheard = voiced(self.playout.counters()) - before;

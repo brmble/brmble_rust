@@ -140,6 +140,59 @@ fn on_a_steady_network_the_sound_is_exactly_what_the_decoder_makes() {
     }
 }
 
+/// Nobody asks for sound for a while, and what is said meanwhile comes in or never does. Then speech goes on
+/// where it is by then, and nothing of that time is delay.
+#[test]
+fn time_that_was_skipped_is_no_delay_afterwards() {
+    let all = packets(&speech(4.0), 1);
+    let waits = |rig: &Rig, newest: u64| {
+        let head = rig.playout.playhead(1).unwrap();
+        (newest - head.sequence) as i64 * FRAME as i64 - head.samples as i64
+    };
+    for (skipped, comes) in [
+        (3, true),
+        (13, true),
+        (30, true),
+        (3, false),
+        (30, false),
+        (200, false),
+    ] {
+        let mut rig = Rig::small();
+        for (sequence, opus) in &all[..150] {
+            rig.insert(1, *sequence, false, opus);
+            rig.round();
+        }
+        let before = waits(&rig, 149);
+        let begin = Duration::from_millis(rig.round * 10 + 5);
+        for (sequence, opus) in &all[150..150 + skipped] {
+            if comes {
+                rig.insert(1, *sequence, false, opus);
+            }
+            rig.round += 1;
+        }
+        rig.playout.skip(begin, skipped * FRAME, &mut |_| ());
+        let next = 150 + skipped;
+        for (n, (sequence, opus)) in all[next..next + 30].iter().enumerate() {
+            rig.insert(1, *sequence, false, opus);
+            rig.round();
+            if n >= 2 {
+                let after = waits(&rig, *sequence);
+                assert!(
+                    (after - before).abs() <= 48,
+                    "{skipped}, {comes}: {before}, {after}"
+                );
+            }
+        }
+        let counters = rig.counters();
+        assert_eq!(
+            (counters.late, concealed(&counters)),
+            (0, 0),
+            "{skipped}, {comes}"
+        );
+        assert_eq!(counters.spurts, 2);
+    }
+}
+
 /// `brmble-device` lowers the delay of the loudspeaker by asking for nothing in one round. It throws
 /// nothing away, so the packets wait longer here instead. That may not be heard, and it has to go
 /// away, or nothing was won.
@@ -945,6 +998,10 @@ enum Step {
     Clear,
     Volume(u32, f32, bool),
     Deafen(bool),
+    NewRounds,
+    Resume,
+    /// Time passes without a round.
+    Skip(usize),
     /// The network delivers nothing for a while.
     Wait(usize),
 }
@@ -975,6 +1032,9 @@ fn step() -> impl Strategy<Value = Step> {
         1 => Just(Step::Clear),
         1 => (talker, any::<f32>(), any::<bool>()).prop_map(|(t, v, m)| Step::Volume(t, v, m)),
         1 => any::<bool>().prop_map(Step::Deafen),
+        1 => Just(Step::NewRounds),
+        1 => Just(Step::Resume),
+        1 => prop_oneof![0..20_000usize, any::<u32>().prop_map(|n| n as usize)].prop_map(Step::Skip),
         1 => (0..100usize).prop_map(Step::Wait),
     ]
 }
@@ -1051,6 +1111,12 @@ fn run(steps: &[Step], real: &[Vec<u8>]) -> (Vec<f32>, Counters) {
                 playout.set_level(*talker, level).unwrap();
             }
             Step::Deafen(deafened) => playout.set_deafened(*deafened),
+            Step::NewRounds => playout.new_rounds(),
+            Step::Resume => playout.resume(&mut |_| ()),
+            Step::Skip(count) => {
+                playout.skip(now, *count, &mut |_| ());
+                now += Duration::from_micros(*count as u64 * 125 / 6);
+            }
         }
         for talker in 0..5 {
             playout.playhead(talker);

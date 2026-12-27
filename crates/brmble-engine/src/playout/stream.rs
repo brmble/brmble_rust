@@ -755,6 +755,39 @@ impl Stream {
         }
     }
 
+    /// See [`Playout::resume`](super::Playout::resume). It is `clock` now, and what was needed before that is
+    /// over, also the start of speech that came in meanwhile.
+    pub fn resume(&mut self, clock: i64, events: &mut dyn FnMut(Event)) {
+        let speaks = self.state == State::Playing || self.store.next(i64::MIN).is_some();
+        if self.state != State::Idle {
+            let why = match self.state {
+                State::Ending(why) => why,
+                _ => Stop::Lost,
+            };
+            let samples = std::mem::take(&mut self.taken_back) + self.fifo.ahead();
+            self.fifo.restart();
+            self.state = State::Idle;
+            self.speed = 1.0;
+            if let Some(talker) = self.talker {
+                events(Event::TakenBack { talker, samples });
+                events(Event::Stopped { talker, why });
+            }
+        }
+        if speaks {
+            self.fresh = false;
+            self.decode_at = self.decode_at.max(clock + self.offset);
+            self.pass(self.decode_at);
+        }
+    }
+
+    /// See [`Playout::new_rounds`](super::Playout::new_rounds). Who does not play needs the old times to
+    /// begin with.
+    pub fn new_rounds(&mut self) {
+        if self.state == State::Playing {
+            self.arrivals.new_rounds();
+        }
+    }
+
     /// Places the packets of the last round in time, before a new round of `length` samples.
     pub fn settle(&mut self, now: Time, clock: i64, length: i64, config: &PlayoutConfig) {
         self.arrivals.settle(now, clock, length, &config.delay);
