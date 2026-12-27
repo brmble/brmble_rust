@@ -69,10 +69,14 @@ fn us(count: u64) -> Duration {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ben {
     Hears,
-    /// It is not open yet, or not any more.
+    /// It is not open yet.
     HasNoLoudspeaker,
+    /// The loudspeaker, in the middle of the call.
+    HasUnpluggedIt,
     /// His whole computer does. What anna says meanwhile never comes.
     Sleeps,
+    /// Only the thread that plays gets no processor. Packets come in, and the loudspeaker goes on.
+    IsHeldUp,
 }
 
 /// Anna speaks and ben listens.
@@ -186,7 +190,10 @@ impl Path {
         let end = self.fake.now() + time;
         while self.fake.now() < end {
             let now = self.fake.now();
-            let there = if self.ben == Ben::Hears { 2 } else { 1 };
+            let there = match self.ben {
+                Ben::Hears | Ben::HasUnpluggedIt | Ben::IsHeldUp => 2,
+                Ben::HasNoLoudspeaker | Ben::Sleeps => 1,
+            };
             for driver in &mut self.drivers[..there] {
                 driver.step(now);
             }
@@ -209,7 +216,7 @@ impl Path {
             let now = self.fake.now();
             if self.playing.is_awake() || now >= self.round + WAIT {
                 self.round = now;
-                if self.ben != Ben::Sleeps {
+                if !matches!(self.ben, Ben::Sleeps | Ben::IsHeldUp) {
                     self.playing.round();
                 }
             }
@@ -457,17 +464,22 @@ fn a_loudspeaker_that_takes_time_to_open_costs_nothing() {
     }
 }
 
-/// In the middle of what anna says, ben's loudspeaker is gone for a while, or his computer sleeps. A
-/// second later everything is as before.
+/// In the middle of what anna says, ben's loudspeaker is gone for a while, his computer sleeps, or the
+/// thread that plays is held up. A second later everything is as before.
+///
+/// Being held up for less than 100 ms is not here: nothing is left out then, and that time stays as delay
+/// for about 3 s.
 #[test]
 fn a_loudspeaker_that_was_away_costs_nothing_afterwards() {
     for (ben, away) in [
-        (Ben::HasNoLoudspeaker, 50),
-        (Ben::HasNoLoudspeaker, 300),
-        (Ben::HasNoLoudspeaker, 5000),
+        (Ben::HasUnpluggedIt, 50),
+        (Ben::HasUnpluggedIt, 300),
+        (Ben::HasUnpluggedIt, 5000),
         (Ben::Sleeps, 300),
         (Ben::Sleeps, 5000),
         (Ben::Sleeps, 60_000),
+        (Ben::IsHeldUp, 120),
+        (Ben::IsHeldUp, 600),
     ] {
         let mut waits = [0.0; 3];
         const TIMES: u64 = 12;
@@ -481,15 +493,25 @@ fn a_loudspeaker_that_was_away_costs_nothing_afterwards() {
             let before = flaws(&path);
             assert_eq!(before, (0, 0));
             path.ben = ben;
+            if ben == Ben::HasUnpluggedIt {
+                path.fake.unplug(&path.speaker);
+            }
             path.run(ms(away) + us(n * 730 % 10_000), delay);
+            path.fake.plug_in(&path.speaker);
             path.ben = Ben::Hears;
             path.run(ms(1000), delay);
+            if ben != Ben::Sleeps {
+                // What he missed is counted, as sound or as packets.
+                let packets = path.played.played().discarded;
+                let missed = path.played.unheard.load(Relaxed) / 48 + packets * 10;
+                assert!(missed + 50 > away, "{missed} of {away} ms");
+            }
             let after = flaws(&path);
             for wait in &mut waits[1..] {
                 *wait += waited(&mut path, |path| path.run(ms(1000), delay)) / TIMES as f64;
             }
             assert_eq!(flaws(&path), after, "{ben:?}, {away} ms, {n}");
-            if ben == Ben::HasNoLoudspeaker {
+            if ben != Ben::Sleeps {
                 assert_eq!(after, before, "{away} ms, {n}");
             }
             assert_eq!(path.allocated, 0);
