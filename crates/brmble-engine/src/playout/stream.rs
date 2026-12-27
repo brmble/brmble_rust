@@ -281,6 +281,9 @@ impl Stream {
         }
         // A late packet stays for now: if all are late, playback goes back to them.
         let useful = self.state != State::Idle || span.end() > settled;
+        if !useful {
+            self.store.refuse();
+        }
         if useful && self.store.insert(span, packet.opus) && !late {
             Arrived::Stored
         } else {
@@ -367,7 +370,7 @@ impl Stream {
             // drop what came before.
             let next = self.store.covering(due).or_else(|| self.store.next(due));
             let Some(next) = next else {
-                round.counters.discarded += self.store.drop_before(due);
+                self.store.drop_before(due);
                 return false;
             };
             (next.start.max(due), (next.start - due).max(0))
@@ -621,9 +624,8 @@ impl Stream {
             fade_out(self.fifo.tail(FADE.min(count)));
         }
         self.finish_gap(Source::Packet, span, skip, round);
-        // This packet was used; any other that goes now was not.
-        let passed = self.store.drop_before(self.decode_at);
-        round.counters.discarded += passed.saturating_sub(1);
+        self.store.remove(span);
+        self.store.drop_before(self.decode_at);
     }
 
     /// The packet that holds a copy of the audio at `at`, if there is one.
@@ -766,6 +768,11 @@ impl Stream {
         }
     }
 
+    /// Packets that came but will never be played, since the last time.
+    pub fn unplayed(&mut self) -> u64 {
+        self.store.unplayed()
+    }
+
     /// See [`Playout::resume`](super::Playout::resume). It is `clock` now, and what was needed before that is
     /// over, also the start of speech that came in meanwhile.
     pub fn resume(
@@ -800,7 +807,7 @@ impl Stream {
                 self.decode_at = from;
                 from
             };
-            counters.discarded += self.store.drop_before(missed);
+            self.store.drop_before(missed);
         }
         if self.state != State::Idle {
             let samples = std::mem::take(&mut self.taken_back) + self.fifo.ahead();

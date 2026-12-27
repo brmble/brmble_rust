@@ -276,7 +276,8 @@ pub struct Counters {
     pub invalid: u64,
     /// Packets of talkers for whom there was no place.
     pub no_room: u64,
-    /// Packets that came but were never played.
+    /// Packets that came but were never played. All others of `packets` and `late` with sound were played, or
+    /// still wait.
     pub discarded: u64,
     pub spurts: u64,
     /// Samples by origin.
@@ -395,7 +396,10 @@ impl Playout {
                 None => return Arrived::NoRoom,
             },
         };
-        self.streams[place].insert(packet, length, self.clock)
+        let stream = &mut self.streams[place];
+        let arrived = stream.insert(packet, length, self.clock);
+        self.counters.discarded += stream.unplayed();
+        arrived
     }
 
     fn place_of(&self, talker: u32) -> Option<usize> {
@@ -460,6 +464,7 @@ impl Playout {
     pub fn resume(&mut self, events: &mut dyn FnMut(Event)) {
         for stream in self.streams.iter_mut().filter(|s| s.talker.is_some()) {
             stream.resume(self.clock, &self.config, &mut self.counters, events);
+            self.counters.discarded += stream.unplayed();
         }
     }
 
@@ -475,6 +480,7 @@ impl Playout {
             if stream.is_idle() && (stream.leaving || self.clock - stream.heard > FORGET) {
                 stream.assign(None, 0, self.clock);
             }
+            self.counters.discarded += stream.unplayed();
         }
     }
 
