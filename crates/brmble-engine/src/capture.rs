@@ -465,6 +465,14 @@ impl Capture {
         self.take_back(from, send);
     }
 
+    /// The push-to-talk key does not count any more, because something else ended that. As
+    /// [`Capture::release`], but without the last word, also if the key went up a moment ago and somebody
+    /// still speaks. For example when those who hear the user are not the same as before.
+    pub fn cut(&mut self, at: Time, send: &mut dyn FnMut(Outgoing<'_>)) {
+        let from = self.permission.cut(in_nanos(at));
+        self.take_back(from, send);
+    }
+
     /// Changes when to send, for sound recorded from `at` on. An utterance that is going on
     /// continues if the new rule agrees.
     ///

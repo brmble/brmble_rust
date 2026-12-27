@@ -23,6 +23,9 @@
 //! | `brmble-net` to `brmble-play` | 512 packets | [`Snapshot::voice_overflow`](crate::Snapshot::voice_overflow). Who left and how loud somebody has to be wait beside it, and go before new voice |
 //! | Orders of the user | 256 | The user is muted. What was refused goes first when the user speaks again |
 //!
+//! With a talk key there is one more thread, `brmble-key`, see [`crate::talk_key`]. If it hangs while the
+//! key is down, `brmble-send` closes the microphone by itself.
+//!
 //! **Muting does not depend on any of these threads.** [`Call::set_muted`] first asks for a clean end,
 //! which usually takes less than a millisecond. If there is no answer within 20 ms, it closes the gate
 //! in front of the sockets. Of what waits in a queue at that moment only the end of the utterance still
@@ -33,12 +36,13 @@
 
 mod bluetooth;
 mod costs;
+mod key;
 mod orders;
 mod playing;
 mod report;
 mod sending;
 #[cfg(test)]
-mod whole;
+pub(crate) mod whole;
 
 use std::io;
 use std::sync::atomic::Ordering::Relaxed;
@@ -61,9 +65,12 @@ pub use brmble_engine::capture::{
 use brmble_engine::playout::Playout;
 pub use brmble_engine::playout::{Level, PlayoutConfig};
 
+use crate::talk_key::{Key, Keyboard};
 use crate::voice::Standing;
 use crate::{Client, ClientConfig, Events, Started, Time, TransmitMode};
 use bluetooth::Guard;
+use key::{Ends, TalkKey};
+pub use key::{KeyState, TalkKeyStatus};
 use orders::{InForce, Orders, orders};
 use playing::{Clocks, Playing};
 use report::Board;
@@ -85,6 +92,9 @@ pub struct CallConfig {
     /// Microphones of Bluetooth headsets that the user agreed to before, see
     /// [`Call::bluetooth_question`].
     pub bluetooth: Vec<DeviceId>,
+    /// Where the talk key comes from: [`talk_key::keyboard`](crate::talk_key::keyboard). `None` if this
+    /// program does not need one. No key is read before [`Call::set_talk_key`].
+    pub keyboard: Option<Arc<dyn Keyboard>>,
 }
 
 impl Default for CallConfig {
@@ -100,6 +110,7 @@ impl Default for CallConfig {
             playout: PlayoutConfig::default(),
             volume: 1.0,
             bluetooth: Vec::new(),
+            keyboard: None,
         }
     }
 }
@@ -152,8 +163,9 @@ pub struct Call {
     standing: Arc<Standing>,
     /// Whoever changes something holds this until the threads know.
     wishes: Mutex<(Wishes, Owed)>,
-    sending: Orders<sending::Order>,
-    playing: Orders<playing::Order>,
+    sending: Arc<Orders<sending::Order>>,
+    playing: Arc<Orders<playing::Order>>,
+    talk_key: TalkKey,
     /// Both change together with the queue of their order.
     transmit: Mutex<InForce<Transmit>>,
     volume: Mutex<InForce<f32>>,
@@ -215,7 +227,7 @@ impl Call {
             shut: false,
         };
         let engine = |error| io::Error::other(format!("audio engine: {error}"));
-        let transmit = config.capture.transmit;
+        let mode = config.capture.transmit;
         let encoder = Capture::new(config.capture).map_err(engine)?;
         let mut playout = Playout::new(config.playout).map_err(engine)?;
         playout.set_volume(config.volume);
@@ -269,14 +281,25 @@ impl Call {
             received,
             board.clone(),
         );
+        let transmit = to_sending.in_force(mode);
+        let volume = to_playing.in_force(Level::limit(config.volume));
+        let (to_sending, to_playing) = (Arc::new(to_sending), Arc::new(to_playing));
+        let ends = Ends {
+            backend: backend.clone(),
+            board: board.clone(),
+            standing: standing.clone(),
+            sending: to_sending.clone(),
+            playing: to_playing.clone(),
+        };
         let call = Self {
+            talk_key: TalkKey::new(config.keyboard, ends, mode, wishes.silent()),
             client: Some(client),
             backend,
             board,
             standing,
             wishes: Mutex::new((wishes, Owed::default())),
-            transmit: Mutex::new(to_sending.in_force(transmit)),
-            volume: Mutex::new(to_playing.in_force(Level::limit(config.volume))),
+            transmit: Mutex::new(transmit),
+            volume: Mutex::new(volume),
             sending: to_sending,
             playing: to_playing,
             guard,
@@ -367,6 +390,9 @@ impl Call {
         let (wishes, owed) = &mut *guard;
         let before = *wishes;
         change(wishes);
+        if wishes.silent() {
+            self.talk_key.set_silent(true);
+        }
         let speaks = before.silent() && !wishes.silent();
         if speaks && !self.settle(owed) {
             // The thread would speak under a rule that the user already changed.
@@ -397,6 +423,8 @@ impl Call {
                 self.shut(wishes);
             }
         }
+        // After the order to speak, so that a key cannot be faster.
+        self.talk_key.set_silent(wishes.silent());
     }
 
     /// Ends the utterance. `false` if the thread of the microphone does not answer.
@@ -441,6 +469,7 @@ impl Call {
         if wishes.muted {
             self.client().set_self_mute(true);
         }
+        self.talk_key.set_silent(true);
     }
 
     /// The push-to-talk key goes down now. Call it at the moment that the key moves.
@@ -454,14 +483,44 @@ impl Call {
     /// The key goes up now. Who still speaks is heard for a moment longer, see [`KeyConfig::tail`].
     pub fn release(&self) {
         let at = self.backend.now();
-        self.restrict(|owed| owed.release = Some(at));
+        let (wishes, owed) = &mut *self.wishes();
+        owed.release = Some(at);
+        self.restrict(wishes, owed);
     }
 
     /// Changes when our voice is sent. Returns whether the thread of the microphone got it; if not, the
     /// user is muted. It counts a moment later, see [`Call::transmit`].
     pub fn set_transmit(&self, transmit: Transmit) -> bool {
+        let (wishes, owed) = &mut *self.wishes();
+        // A talk key stops before the order, and starts after it.
+        let talks = transmit == Transmit::PushToTalk;
+        if !talks {
+            self.talk_key.set_push_to_talk(false);
+        }
         // The time of its turn: the engine leaves out what is older than what it has.
-        self.restrict(|owed| owed.transmit = Some((transmit, self.backend.now())))
+        owed.transmit = Some((transmit, self.backend.now()));
+        let settled = self.restrict(wishes, owed);
+        self.talk_key.set_push_to_talk(talks);
+        settled
+    }
+
+    /// The key that opens the microphone with [`Transmit::PushToTalk`], also while another program is in
+    /// front. `None` for no key, which is how every call starts.
+    ///
+    /// The keyboard is only read while the key can do something: with push-to-talk, a connection that lets
+    /// the user speak, and not muted or deafened. The key has to go up once before it counts. It works
+    /// next to [`Call::press`], and whichever of the two is let go first ends both.
+    ///
+    /// An error means that there is no [`CallConfig::keyboard`], or that its thread could not start. What
+    /// goes wrong later is in [`Call::talk_key`].
+    pub fn set_talk_key(&self, key: Option<Key>) -> io::Result<()> {
+        self.talk_key.set_key(key)
+    }
+
+    /// What happens with the talk key now, and how often it had to be let go for the user. Look at it
+    /// again and again.
+    pub fn talk_key(&self) -> TalkKeyStatus {
+        self.talk_key.status()
     }
 
     /// When our voice is sent now. It is what the engine does and not what the user asked for.
@@ -469,12 +528,9 @@ impl Call {
         lock(&self.transmit).read()
     }
 
-    /// Something that can make the rules stricter. If the thread does not take it, the user is muted, and
-    /// it goes first when the user speaks again.
-    fn restrict(&self, change: impl FnOnce(&mut Owed)) -> bool {
-        let mut guard = self.wishes();
-        let (wishes, owed) = &mut *guard;
-        change(owed);
+    /// Gives something that can make the rules stricter. If the thread does not take it, the user is
+    /// muted, and it goes first when the user speaks again.
+    fn restrict(&self, wishes: &mut Wishes, owed: &mut Owed) -> bool {
         let settled = self.settle(owed);
         if !settled {
             self.shut(wishes);
@@ -617,6 +673,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Drop for Call {
     fn drop(&mut self) {
+        self.talk_key.stop();
         // The utterance ends first, then the connection, which sends what still waits.
         self.sending.stop_and_wait();
         self.client = None;

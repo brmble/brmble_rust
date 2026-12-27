@@ -277,6 +277,14 @@ impl FakeServer {
         }
     }
 
+    /// Tells a user this. Nobody else hears of it, and this server does not go by it.
+    pub fn tell(&self, session: u32, messages: Vec<ControlMessage>) {
+        let state = self.shared.lock();
+        for message in messages {
+            state.send_to(session, message);
+        }
+    }
+
     /// The next user gets this id. The real server gives an id again as well, after it gave all others.
     pub fn give_next(&self, session: u32) {
         self.shared.lock().next_session = session;

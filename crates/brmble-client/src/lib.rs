@@ -27,6 +27,7 @@ mod network;
 pub mod old_client;
 pub mod process;
 pub mod storage;
+pub mod talk_key;
 mod tls;
 mod udp;
 mod voice;

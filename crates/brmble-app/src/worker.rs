@@ -268,7 +268,7 @@ impl State {
             match back.wait(limit) {
                 Ok(None) => {}
                 Ok(Some((number, intent))) => {
-                    // Somebody can have let go already, or the window stands still since then.
+                    // Somebody can have let go already, while the message about that still waits.
                     let void = matches!(intent, Intent::Press) && !back.is_held(Instant::now());
                     if !void {
                         self.handle(intent);

@@ -28,7 +28,8 @@ const IMAGE: &str = "mumblevoip/mumble-server:v1.5.939";
 const BANDWIDTH: u32 = 96_000;
 /// For a login while somebody talks. The server refuses a packet that comes too soon after the
 /// connection was made, and tells nobody: within 9.3 ms for our speech with the limit above, and
-/// within 0.9 ms with this one. No login is that quick, so whatever is lost here is a fault.
+/// within 0.9 ms with this one. No login is that quick, so a refused packet is no excuse here for one
+/// that is lost. Only what the server damages is still counted apart, see [`call::hold`].
 const HIGH_BANDWIDTH: u32 = 1_000_000;
 
 /// A container that is removed again.
