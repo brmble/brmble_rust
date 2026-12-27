@@ -6,7 +6,7 @@ sending=crates/brmble-client/src/call/sending.rs
 gap='/^        self.permission.end_last_word();$/d'
 mute='/^        self.muted = true;$/{n;d}'
 gone='s/if self.is_gone {/if false \&\& self.is_gone {/'
-back='/^        self.is_gone = false;$/d'
+back='/^        self.is_gone &= /d'
 bad=0
 
 try() {

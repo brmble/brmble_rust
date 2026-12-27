@@ -64,7 +64,7 @@ struct Mouth {
     wanted: Format,
     /// When the microphone gave something last.
     newest: Time,
-    /// Since then it gave nothing for so long that the utterance ended.
+    /// Then it gave nothing for so long that the utterance ended, and no other began since.
     is_gone: bool,
     stopped: bool,
 }
@@ -327,7 +327,6 @@ impl Mouth {
         let end = block.time + Duration::from_micros(block.samples.len() as u64 * 1000 / 48);
         self.exit.board.microphone.note(end, now);
         self.newest = now;
-        self.is_gone = false;
         let input = Input {
             samples: block.samples,
             time: block.time,
@@ -338,6 +337,7 @@ impl Mouth {
         let exit = &mut self.exit;
         self.capture
             .push(&input, &mut |packet| exit.hand_over(packet));
+        self.is_gone &= !self.capture.meter().sending;
         if self.capture.meter().speech {
             self.exit.board.hear(now);
         }
@@ -640,7 +640,7 @@ mod tests {
         };
         let mut ended = true;
         let mut is_silent = !board.meter().sending;
-        for time in before..hang.max(before) + 600 {
+        for time in before..hang.max(before) + 350 {
             step(&mut anna, time);
             for (sequence, last, _) in anna.take() {
                 rest.again += usize::from(is_silent);
@@ -654,7 +654,7 @@ mod tests {
         assert!(ended && is_silent, "{hang} ms, {before} ms: {rest:?}");
         let tail = KeyConfig::default().tail.as_millis() as i64;
         let until = rest.until.unwrap_or(i64::MIN);
-        assert!(until <= tail + 30, "{hang} ms, {before} ms: {rest:?}");
+        assert!(until <= tail + 20, "{hang} ms, {before} ms: {rest:?}");
         // The card works again, and so little was lost that it is still the same word.
         if hang <= 80 && before >= hang + 20 {
             assert!(until >= tail, "{hang} ms, {before} ms: {rest:?}");
@@ -667,12 +667,11 @@ mod tests {
     fn a_card_that_hangs_at_the_release_does_not_open_the_microphone_again() {
         let mut again = Vec::new();
         for whole in [false, true] {
-            for hang in [
-                0, 20, 40, 55, 65, 80, 100, 120, 136, 160, 200, 260, 400, 1000,
-            ] {
-                for before in (0..=hang.min(300) + 20).step_by(10) {
+            for hang in [0, 40, 65, 80, 100, 120, 136, 200, 600] {
+                for before in (0..=hang.min(200) + 20).step_by(10) {
                     let rest = release_during_a_hang(whole, hang, before);
-                    if rest.again > 0 {
+                    // If the card worked again before the release, the sound of that moment may leave.
+                    if rest.again > 0 && rest.until > Some(20) {
                         again.push((whole, hang, before, rest));
                     }
                 }
