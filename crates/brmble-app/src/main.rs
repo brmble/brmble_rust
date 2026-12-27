@@ -6,7 +6,8 @@
 //!
 //! `--data` is the folder for settings and secrets, `--old-data` that of the old client. Only one copy
 //! of the program can use a folder: the next one says so and does nothing else. A build for
-//! development needs `--data`, so that it never touches the data of somebody who uses the program.
+//! development needs `--data`, so that it never touches the data of somebody who uses the program. With
+//! the feature `driver` it also has an imagined computer, and opens no microphone or loudspeaker.
 //! `--demo` shows a made-up scene, and then nothing is read, written or connected.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -63,9 +64,14 @@ fn run() -> Result<(), String> {
             return Ok(());
         }
     };
+    #[cfg(feature = "driver")]
+    let (backend, _clock) = demo::computer().map_err(failed)?;
+    #[cfg(not(feature = "driver"))]
+    let backend = brmble_client::call::system();
     let (front, changes, worker) = worker::start(worker::Options {
         place,
         protector: Arc::new(Dpapi),
+        backend,
         only_here: cfg!(feature = "driver"),
     })
     .map_err(failed)?;

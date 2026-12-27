@@ -167,7 +167,7 @@ struct View {
 
     page_scroll: PageScroll,
     texts: Texts,
-    people_scroll: ScrollHandle,
+    people_scroll: PageScroll,
     channels: FocusHandle,
     scroll: ScrollHandle,
     /// Channels that hide their contents.
@@ -180,6 +180,9 @@ struct View {
     held: Option<Hold>,
     /// The real state of a key or button. Tests have their own.
     is_down: fn(Input) -> Option<bool>,
+
+    /// The person whose volume is open.
+    adjusted: Option<u32>,
 
     open_settings: FocusHandle,
     settings: bool,
@@ -264,7 +267,7 @@ impl View {
             problem: None,
             page_scroll: PageScroll::default(),
             texts: Texts::default(),
-            people_scroll: ScrollHandle::new(),
+            people_scroll: PageScroll::default(),
             channels: stop(cx),
             scroll: ScrollHandle::new(),
             folded: BTreeSet::new(),
@@ -272,6 +275,7 @@ impl View {
             talk,
             held: None,
             is_down: input::is_down,
+            adjusted: None,
             open_settings: stop(cx),
             settings: false,
             key,
@@ -333,6 +337,8 @@ impl View {
             self.show_settings(false, window, cx);
             self.forget_password(cx);
             self.page_scroll.reset();
+            self.adjusted = None;
+            self.people_scroll.reset();
             self.fill_in(cx);
             self.start(window, cx);
             if let Some(channel) = self.model.own_channel() {
@@ -441,17 +447,19 @@ impl Render for View {
             .child(self.notices(narrow, cx))
             .child(match self.page(low, cx) {
                 Some(page) => page,
-                None => self.people(narrow, low).into_any_element(),
+                None => self.people(narrow, low, cx).into_any_element(),
             });
         let voice = self.model.voice.as_ref().filter(|_| main).cloned();
         part("app", Role::Main, "Brmble")
             .track_focus(&self.root)
             .on_action(cx.listener(|this, _: &NextPart, window, cx| {
                 this.page_scroll.follow();
+                this.people_scroll.follow();
                 window.focus_next(cx);
             }))
             .on_action(cx.listener(|this, _: &PreviousPart, window, cx| {
                 this.page_scroll.follow();
+                this.people_scroll.follow();
                 window.focus_prev(cx);
             }))
             .size_full()

@@ -282,8 +282,20 @@ fn the_real_worker_connects_and_leaves_with_the_window() {
     app.fill("connect-password", "swordfish");
     app.ask(&["click", "connect-go"]);
     app.wait_for("server", &format!("Server {here}"));
-    app.wait_for("voice-state", "Nobody hears you");
-    app.ask(&["click", "notice-no-sound-act"]);
+    app.wait_for("voice-state", "Speak to send");
+    // The devices are imagined. That of the headset asks before it opens.
+    app.ask(&["click", "open-settings"]);
+    let desk = "settings-microphone-fake:Desk microphone";
+    let headset = "settings-microphone-fake:Headset of Rook";
+    app.wait_for(desk, "Desk microphone, in use");
+    app.ask(&["click", headset]);
+    app.wait_for("voice-state", "No microphone");
+    app.wait_for("notice-bluetooth-act", "Use it");
+    app.wait_for(headset, "Headset of Rook");
+    app.ask(&["click", "notice-bluetooth-act"]);
+    app.wait_for(headset, "Headset of Rook, in use");
+    app.wait_for("voice-state", "Speak to send");
+    app.ask(&["click", "settings-close"]);
     app.ask(&["click", "voice-mute"]);
     app.wait_for("voice-state", "You are muted");
     app.ask(&["click", &format!("channel-{LOBBY}")]);

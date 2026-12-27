@@ -10,7 +10,8 @@ use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
-use brmble_client::Fingerprint;
+use brmble_client::call::Level;
+use brmble_client::{Fingerprint, UserHash};
 use futures::channel::mpsc as wake;
 
 use crate::model::{Login, Model};
@@ -58,12 +59,19 @@ pub enum Intent {
     /// Device by its id.
     Microphone(String),
     Loudspeaker(String),
-    /// Agrees to the microphone of the Bluetooth headset with this name.
+    /// Agrees to the microphone of the Bluetooth headset with this id.
     UseHeadset(String),
+    /// How loud somebody has to be for us. The server gives a session to somebody else later, so the
+    /// hash says who the user saw.
+    Level {
+        session: u32,
+        hash: Option<UserHash>,
+        level: Level,
+    },
     PushToTalk(bool),
     /// The talk key, by its name.
     Key(String),
-    /// Whether somebody looks at the level of the microphone.
+    /// Whether somebody looks at the level of the microphone and at the devices.
     ShowLevel(bool),
     /// Takes this message away, and not a newer one that the user did not see yet.
     Close(Notice),
@@ -83,7 +91,8 @@ enum Kind {
     Loudspeaker,
     Mode,
     Key,
-    Level,
+    Person(u32),
+    ShowLevel,
     Close(&'static str),
 }
 
@@ -108,7 +117,8 @@ impl Intent {
             Self::Loudspeaker(_) => Kind::Loudspeaker,
             Self::PushToTalk(_) => Kind::Mode,
             Self::Key(_) => Kind::Key,
-            Self::ShowLevel(_) => Kind::Level,
+            Self::Level { session, .. } => Kind::Person(*session),
+            Self::ShowLevel(_) => Kind::ShowLevel,
             Self::Close(notice) => Kind::Close(notice.kind()),
         }
     }
@@ -209,6 +219,8 @@ struct Open {
     kind: Kind,
     /// Of a mute and a deafen.
     wish: Option<bool>,
+    /// Of a person.
+    level: Option<Level>,
     sent: Instant,
     /// The oldest one of this kind that still waits. Somebody who keeps clicking does not start the
     /// time again.
@@ -240,6 +252,10 @@ impl Front {
             number: self.number,
             kind,
             wish: intent.wish(),
+            level: match &intent {
+                Intent::Level { level, .. } => Some(*level),
+                _ => None,
+            },
             sent: now,
             first,
         });
@@ -306,9 +322,17 @@ impl Front {
         self.wish(Kind::Deafen)
     }
 
+    /// The level that was asked for this person and not handled yet. The next click goes on from there.
+    pub fn asked_level(&self, session: u32) -> Option<Level> {
+        self.waiting(Kind::Person(session))?.level
+    }
+
     fn wish(&self, kind: Kind) -> Option<bool> {
-        let open = self.open.iter().find(|open| open.kind == kind);
-        open.and_then(|open| open.wish)
+        self.waiting(kind)?.wish
+    }
+
+    fn waiting(&self, kind: Kind) -> Option<&Open> {
+        self.open.iter().find(|open| open.kind == kind)
     }
 }
 

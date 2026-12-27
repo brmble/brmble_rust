@@ -15,6 +15,7 @@ use crate::demo::Scene;
 use crate::link::{Back, PATIENCE, Password, link};
 use crate::model::{Login, Refusal, Voice};
 use crate::notice::{Notice, Trouble};
+use crate::sound::{MOST, from_percent};
 use crate::words::Offline;
 
 struct Bench<'a> {
@@ -252,6 +253,9 @@ fn expected(model: &Model, settings: bool) -> BTreeMap<String, (Role, String)> {
         Stage::Connecting(server) => {
             add("connecting", Role::Group, "Connecting");
             add("connecting-state", Role::Status, &words::shown(server));
+            if let Some(name) = &model.microphone {
+                add("connecting-microphone", Role::Label, name);
+            }
             add("connecting-cancel", Role::Button, "Cancel");
         }
         Stage::Certificate { server, old, new } => {
@@ -278,7 +282,11 @@ fn expected(model: &Model, settings: bool) -> BTreeMap<String, (Role, String)> {
             add("people", Role::List, &model.channels[&own].name);
             for (session, user) in &model.users {
                 if user.channel == own {
-                    add(&format!("person-{session}"), Role::ListItem, &user.name);
+                    let id = format!("person-{session}");
+                    add(&id, Role::ListItem, &user.name);
+                    if *session != model.me && model.stage == Stage::Online {
+                        add(&format!("{id}-sound"), Role::Button, "Volume of");
+                    }
                 }
             }
         }
@@ -342,8 +350,13 @@ fn expect_settings(model: &Model, add: &mut impl FnMut(&str, Role, &str)) {
     }
     add("settings-mode", Role::RadioGroup, "hear you");
     add("settings-mode-voice", Role::RadioButton, "speak");
-    add("settings-mode-key", Role::RadioButton, "key");
-    if let Talk::Key(key) = &settings.talk {
+    let hold = if settings.hears_keys {
+        "hold a key"
+    } else {
+        "hold the talk button"
+    };
+    add("settings-mode-key", Role::RadioButton, hold);
+    if let (Talk::Key(key), true) = (&settings.talk, settings.hears_keys) {
         add(
             "settings-key",
             Role::Button,
@@ -390,6 +403,10 @@ fn tab_goes_to_every_control_and_around(cx: &mut TestAppContext) {
     let mut bench = Bench::new(Scene::Key, cx);
     let order = [
         "open-settings",
+        "person-1-sound",
+        "person-4-sound",
+        "person-5-sound",
+        "person-3-sound",
         "channels",
         "voice-talk",
         "voice-mute",
@@ -403,6 +420,124 @@ fn tab_goes_to_every_control_and_around(cx: &mut TestAppContext) {
     }
     bench.cx.simulate_keystrokes("shift-tab");
     assert_eq!(bench.focus(), "voice-leave");
+}
+
+#[gpui::test]
+fn a_volume_goes_step_by_step(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Ready, cx);
+    let hash = bench.model.users[&1].hash;
+    let ask = |volume, muted| {
+        [Intent::Level {
+            session: 1,
+            hash,
+            level: from_percent(volume, muted),
+        }]
+    };
+    assert_eq!(bench.node("person-1-sound")["expanded"], false);
+    bench.click("person-1-sound");
+    assert_eq!(bench.intents(), []);
+    assert_eq!(bench.node("person-1-sound")["expanded"], true);
+    assert_eq!(bench.says("person-1-volume"), "Volume: 100 %");
+
+    // Two clicks before the worker looks. What is on the screen comes from the engine.
+    bench.click("person-1-louder");
+    bench.click("person-1-louder");
+    assert_eq!(bench.intents(), ask(120, false));
+    assert_eq!(bench.says("person-1-volume"), "Volume: 100 %");
+    for (volume, click, asked) in [
+        (120, "person-1-quieter", 110),
+        (MOST - 5, "person-1-louder", MOST),
+        (MOST, "person-1-louder", MOST),
+        (5, "person-1-quieter", 0),
+        (0, "person-1-quieter", 0),
+    ] {
+        bench.model.levels.insert(1, from_percent(volume, false));
+        bench.publish();
+        let shown = format!("Volume: {volume} %");
+        assert_eq!(bench.says("person-1-volume"), shown);
+        bench.click(click);
+        assert_eq!(bench.intents(), ask(asked, false));
+    }
+
+    bench.model.levels.insert(1, from_percent(120, false));
+    bench.publish();
+    assert_eq!(bench.says("person-1"), "Fennel, Speaking, 120 %");
+    bench.click("person-1-mute");
+    assert_eq!(bench.intents(), ask(120, true));
+    assert_eq!(bench.node("person-1-mute")["toggled"], "False");
+    bench.model.levels.insert(1, from_percent(120, true));
+    bench.publish();
+    assert_eq!(bench.says("person-1"), "Fennel, Muted by you, 120 %");
+    assert_eq!(bench.node("person-1-mute")["toggled"], "True");
+    bench.click("person-1-mute");
+    assert_eq!(bench.intents(), ask(120, false));
+
+    // Each part says who it is about, and only one person is open.
+    for what in ["mute", "quieter", "louder", "level"] {
+        let name = bench.says(&format!("person-1-{what}"));
+        assert!(name.contains("Fennel"), "{what}: {name}");
+    }
+    bench.click("person-3-sound");
+    assert_eq!(bench.says("person-3-volume"), "Volume: 50 %");
+    assert!(bench.cx.debug_bounds("person-1-level").is_none());
+    bench.publish();
+    bench.wait(PATIENCE + LOOK);
+    assert_eq!(bench.says("person-3-volume"), "Volume: unknown");
+    assert_eq!(bench.node("person-3-mute")["toggled"], "Mixed");
+}
+
+#[gpui::test]
+fn tab_brings_people_into_view(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Ready, cx);
+    let example = bench.model.users[&1].clone();
+    for session in 100..140 {
+        let user = brmble_client::User {
+            name: format!("Zed {session}"),
+            ..example.clone()
+        };
+        bench.model.users.insert(session, user);
+    }
+    bench.publish();
+    let bar = bench.bounds("voice-state".into()).top();
+    assert!(bench.bounds("person-139-sound".into()).top() > bar);
+    bench.go_to("person-139-sound");
+    bench.cx.run_until_parked();
+    assert!(bench.bounds("person-139-sound".into()).bottom() < bar);
+}
+
+#[gpui::test]
+fn the_window_names_the_microphone_that_is_open(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Connecting, cx);
+    let text = bench.says("connecting-microphone");
+    assert!(text.contains("open already (Desk microphone)"), "{text}");
+    bench.model.microphone = None;
+    bench.publish();
+    assert!(bench.cx.debug_bounds("connecting-microphone").is_none());
+
+    let mut bench = Bench::new(Scene::Ready, cx);
+    bench.click("open-settings");
+    let desk = "settings-microphone-1";
+    assert_eq!(bench.says(desk), "Desk microphone, in use");
+    assert_eq!(bench.says("settings-microphone-2"), "Headset of Rook");
+    bench.publish();
+    bench.wait(PATIENCE + LOOK);
+    assert_eq!(bench.says(desk), "Desk microphone", "nobody knows that now");
+}
+
+#[gpui::test]
+fn a_yes_is_for_the_headset_that_was_visible(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Notices, cx);
+    bench.click("notice-bluetooth-act");
+    assert_eq!(bench.intents(), [Intent::UseHeadset("2".into())]);
+    // Another one with the same name.
+    let other = click_around(&mut bench, "notice-bluetooth-act", |model| {
+        for notice in &mut model.other_notices {
+            if let Notice::Bluetooth { id, .. } = notice {
+                *id = "5".into();
+            }
+        }
+    });
+    assert_eq!(other, []);
 }
 
 #[gpui::test]
@@ -934,6 +1069,18 @@ fn the_settings_say_what_the_worker_says(cx: &mut TestAppContext) {
     assert_eq!(bench.focus(), "open-settings");
 }
 
+/// A key that nobody listens to must not look like one that works.
+#[gpui::test]
+fn without_ears_for_keys_there_is_only_the_button(cx: &mut TestAppContext) {
+    let mut model = Scene::Key.model();
+    model.settings.talk = Talk::Key(None);
+    model.settings.hears_keys = false;
+    let mut bench = Bench::with(model, cx);
+    assert_eq!(bench.says("voice-state"), "Hold the button to talk");
+    bench.click("open-settings");
+    check_parts(&mut bench, "without keys", true);
+}
+
 #[gpui::test]
 fn the_next_key_becomes_the_talk_key(cx: &mut TestAppContext) {
     let mut bench = Bench::new(Scene::Key, cx);
@@ -1254,6 +1401,16 @@ fn a_click_counts_only_for_what_it_started_on(cx: &mut TestAppContext) {
     let desk = "settings-microphone-1";
     let same = click_around(&mut bench, desk, |_| {});
     assert_eq!(same, [Intent::Microphone("1".into())]);
+    // The server gave the session to somebody else.
+    bench.click("settings-close");
+    bench.click("person-1-sound");
+    bench.intents();
+    let other = click_around(&mut bench, "person-1-mute", |model| {
+        model.users.get_mut(&1).unwrap().hash = None;
+    });
+    assert_eq!(other, []);
+    bench.click("open-settings");
+    bench.intents();
     // The desk microphone is unplugged, and the headset takes its place.
     let gone = click_around(&mut bench, desk, |model| {
         model.settings.microphones.remove(1);

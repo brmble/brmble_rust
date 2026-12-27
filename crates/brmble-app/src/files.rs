@@ -4,7 +4,7 @@
 //!
 //! | In the folder | Contents |
 //! |---|---|
-//! | `settings.json` | [`Kept`]: servers, names and devices. Nothing secret |
+//! | `settings.json` | [`Kept`]: servers, names, devices and how loud others are. Nothing secret |
 //! | `secrets` | Our certificate, the old account, passwords and the certificates of servers, encrypted by the system |
 //! | `lock` | Nothing. The copy of the program that uses the folder holds it |
 //!
@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::accounts::{self, Accounts, Who};
 use crate::model::{Account, Login, Refusal};
+use crate::sound::{Headsets, KeptDevice, People};
 
 const SETTINGS: &str = "settings.json";
 /// Larger than any list of servers. A larger file is not ours.
@@ -120,10 +121,13 @@ pub struct Kept {
     pub servers: Vec<KeptServer>,
     /// The answer to the question about the old account.
     pub old_account: Option<bool>,
-    pub microphone: Option<String>,
-    pub loudspeaker: Option<String>,
+    /// Without one it is the default of the system.
+    pub microphone: Option<KeptDevice>,
+    pub loudspeaker: Option<KeptDevice>,
+    pub headsets: Headsets,
     pub push_to_talk: bool,
     pub key: Option<String>,
+    pub people: People,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

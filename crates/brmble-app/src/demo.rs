@@ -1,11 +1,14 @@
-//! A made-up server and a worker that plays the client and the engine, until there are real ones.
-//! Nothing here opens a device or a connection.
+//! A made-up server and a worker that plays the client and the engine, to look at every state. Nothing
+//! here opens a real device or a connection.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use brmble_client::call::fake::{Fake, RealTime, Spec};
+use brmble_client::call::{Backend, Connection, Direction, Level};
 use brmble_client::{
     Channel, ConnectionError, Fingerprint, OfflineReason, ROOT_CHANNEL, RejectType, ServerAddress,
-    User, VoiceBlocked,
+    User, UserHash, VoiceBlocked,
 };
 use futures::channel::mpsc::Receiver;
 
@@ -118,7 +121,11 @@ impl Scene {
                 let error = ConnectionError::Unreachable(std::io::ErrorKind::TimedOut);
                 return offline(Stage::Failed(lost(Some(error))));
             }
-            Self::Connecting => return offline(Stage::Connecting(server)),
+            Self::Connecting => {
+                let mut model = offline(Stage::Connecting(server));
+                open_microphone(&mut model);
+                return model;
+            }
             Self::Certificate => {
                 let old = Fingerprint(std::array::from_fn(|index| index as u8 * 7));
                 let new = Fingerprint(std::array::from_fn(|index| 255 - index as u8 * 5));
@@ -152,6 +159,7 @@ impl Scene {
             }
             Self::NoMicrophone => {
                 voice.no_microphone = true;
+                close_microphone(&mut model);
                 model
                     .other_notices
                     .push(Notice::Microphone(Trouble::Missing));
@@ -175,7 +183,10 @@ impl Scene {
                 let text = "You may not enter Raid Planning";
                 model.other_notices = vec![
                     Notice::SilentMicrophone,
-                    Notice::Bluetooth("Headset of Rook".into()),
+                    Notice::Bluetooth {
+                        id: "2".into(),
+                        name: "Headset of Rook".into(),
+                    },
                     Notice::Tunnel,
                     Notice::FirstVisit,
                     Notice::Channel(text.into()),
@@ -190,6 +201,59 @@ impl Scene {
         }
         model.voice = Some(voice);
         model
+    }
+}
+
+/// An imagined computer with devices, for a test that has the whole program. The room is quiet, and not
+/// silent like a microphone that is switched off. Its clock runs until the second result is dropped.
+pub fn computer() -> std::io::Result<(Arc<dyn Backend>, RealTime)> {
+    let fake = Fake::new(1);
+    let add = |direction, name, connection| {
+        let spec = Spec {
+            connection,
+            ..Spec::default()
+        };
+        let device = fake.add(direction, name, spec);
+        if direction == Direction::Capture {
+            fake.set_room(&device, |time| (time * 7919.0).sin() as f32 * 0.001);
+        }
+        device
+    };
+    for (direction, name) in [
+        (Direction::Capture, "Desk microphone"),
+        (Direction::Playback, "Speakers"),
+    ] {
+        let device = add(direction, name, Connection::Usb);
+        fake.set_default(direction, Some(&device));
+    }
+    add(Direction::Capture, "Headset of Rook", Connection::Bluetooth);
+    add(
+        Direction::Playback,
+        "Headphones of Rook",
+        Connection::Bluetooth,
+    );
+    let clock = fake.follow_real_time()?;
+    Ok((fake, clock))
+}
+
+/// The one that the settings of the example have.
+fn open_microphone(model: &mut Model) {
+    let microphones = &mut model.settings.microphones;
+    // The default is another name for the first one.
+    let chosen = microphones.iter().position(|device| device.chosen);
+    let used = chosen.unwrap_or(0).max(1);
+    for (index, device) in microphones.iter_mut().enumerate() {
+        device.used = index == used;
+        if device.used {
+            model.microphone = Some(device.name.clone());
+        }
+    }
+}
+
+fn close_microphone(model: &mut Model) {
+    model.microphone = None;
+    for device in &mut model.settings.microphones {
+        device.used = false;
     }
 }
 
@@ -209,6 +273,7 @@ fn disconnected() -> Model {
         id: id.into(),
         name: name.into(),
         chosen,
+        used: false,
     };
     let other = ServerAddress {
         host: "127.0.0.1".into(),
@@ -235,6 +300,8 @@ fn disconnected() -> Model {
             ],
             level: None,
             talk: Talk::Voice,
+            // The real worker cannot do it yet.
+            hears_keys: true,
         },
         ..Model::default()
     }
@@ -249,6 +316,7 @@ fn connected(name: &str) -> Model {
         voice: Some(Voice::default()),
         ..disconnected()
     };
+    open_microphone(&mut model);
     let mut channel = |id, name: &str, parent, position| {
         let channel = Channel {
             name: name.into(),
@@ -269,6 +337,7 @@ fn connected(name: &str) -> Model {
     let mut user = |session, name: &str, channel, self_mute, self_deaf| {
         let user = User {
             name: name.into(),
+            hash: Some(UserHash([session as u8; 20])),
             channel,
             self_mute,
             self_deaf,
@@ -291,6 +360,11 @@ fn connected(name: &str) -> Model {
     user(11, "Hazel", 5, false, false);
     user(12, "Ash", 6, true, true);
     model.talking.insert(1);
+    let quiet = Level {
+        volume: 0.5,
+        muted: false,
+    };
+    model.levels.insert(3, quiet);
     model
 }
 
@@ -419,6 +493,7 @@ impl World {
                 });
                 if let Some(voice) = &mut model.voice {
                     voice.no_microphone = false;
+                    open_microphone(model);
                 }
             }
             Intent::Loudspeaker(id) => {
@@ -427,9 +502,18 @@ impl World {
                     .other_notices
                     .retain(|notice| notice.kind() != "loudspeaker");
             }
-            Intent::UseHeadset(name) => {
-                let seen = Notice::Bluetooth(name);
-                model.other_notices.retain(|notice| *notice != seen);
+            Intent::UseHeadset(headset) => model
+                .other_notices
+                .retain(|notice| !matches!(notice, Notice::Bluetooth { id, .. } if *id == headset)),
+            Intent::Level {
+                session,
+                hash,
+                level,
+            } => {
+                let user = model.users.get(&session);
+                if user.is_some_and(|user| user.hash == hash) {
+                    model.levels.insert(session, level);
+                }
             }
             Intent::Close(seen) => model.other_notices.retain(|notice| *notice != seen),
             Intent::PushToTalk(on) => {
@@ -481,6 +565,8 @@ fn choose(devices: &mut [Device], id: &str) {
 
 #[cfg(test)]
 mod tests {
+    use brmble_client::call::Role;
+
     use super::*;
     use crate::model::VoiceState;
 
@@ -553,6 +639,38 @@ mod tests {
         let seen = world.model.other_notices[count - 1].clone();
         world.handle(Intent::Close(seen), now);
         assert_eq!(world.model.other_notices.len(), count - 1);
+    }
+
+    #[test]
+    fn the_imagined_computer_has_a_headset_that_is_not_the_default() {
+        let (backend, _clock) = computer().unwrap();
+        for direction in [Direction::Capture, Direction::Playback] {
+            let default = backend.default_device(direction, Role::Voice).unwrap();
+            let devices = backend.devices(direction).unwrap();
+            assert_eq!(devices.len(), 2);
+            for device in devices {
+                let bluetooth = device.connection == Connection::Bluetooth;
+                assert_eq!(bluetooth, Some(device.id) != default);
+            }
+        }
+    }
+
+    #[test]
+    fn a_volume_is_for_the_person_that_was_visible() {
+        let mut world = World::new(Scene::Ready.model());
+        let level = Level {
+            volume: 0.1,
+            muted: true,
+        };
+        for (hash, counts) in [(None, false), (Some(UserHash([1; 20])), true)] {
+            let intent = Intent::Level {
+                session: 1,
+                hash,
+                level,
+            };
+            world.handle(intent, Instant::now());
+            assert_eq!(world.model.level(1) == level, counts);
+        }
     }
 
     #[test]
