@@ -49,6 +49,8 @@ fn play_what_is_heard() -> (Result<(), String>, Duration) {
     let recording = driver.spawn().unwrap();
     let (driver, mut writer) = playback(fake.clone(), config(&speaker), |_| {});
     let playing = driver.spawn().unwrap();
+    // A slow start is no excuse for what comes later.
+    fake.take_overslept();
 
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
