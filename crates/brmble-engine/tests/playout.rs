@@ -13,7 +13,7 @@ use proptest::prelude::*;
 
 mod common;
 
-use common::{DURATIONS, Noise, encode, speech};
+use common::{DURATIONS, Noise, encode, speech, vowel};
 
 const FRAME: usize = FRAME_SAMPLES;
 
@@ -137,6 +137,79 @@ fn on_a_steady_network_the_sound_is_exactly_what_the_decoder_makes() {
         let start = (0..rig.sound.len() - expected.len() + 1)
             .find(|start| rig.sound[start + FRAME..][..middle.len()] == *middle);
         assert!(start.is_some_and(|start| start <= 48), "{units}: {start:?}");
+    }
+}
+
+/// `brmble-device` lowers the delay of the loudspeaker by asking for nothing in one round. It throws
+/// nothing away, so the packets wait longer here instead. That may not be heard, and it has to go
+/// away, or nothing was won.
+#[test]
+fn a_round_without_a_question_makes_the_delay_shorter_and_is_not_heard() {
+    // Samples in a round of a device with 7 ms, and in one of 10 ms.
+    for (period, sound, most) in [
+        (336, speech(20.0), 336),
+        (480, speech(20.0), 480),
+        (336, vowel(20.0), 0),
+        (480, vowel(20.0), 0),
+    ] {
+        let packets = packets(&sound, 1);
+        let mut rig = Rig::small();
+        let mut buffer = vec![0.0; period];
+        // Everything in samples: when the next packet comes, and from when the device plays what it
+        // asks for now.
+        let (mut sent, mut now, mut ready) = (0, 0, 2 * period);
+        // From the microphone to the ear.
+        let mut delays = Vec::new();
+        while sent < packets.len() {
+            now += period;
+            while sent < packets.len() && sent * FRAME <= now {
+                let (sequence, opus) = &packets[sent];
+                rig.playout.insert(&Received {
+                    talker: 1,
+                    sequence: *sequence,
+                    last: false,
+                    opus,
+                    arrival: Duration::from_micros((sent * FRAME) as u64 * 1_000 / 48),
+                });
+                sent += 1;
+            }
+            if now / period == 8 * 48_000 / period {
+                ready -= period;
+                continue;
+            }
+            if let Some(head) = rig.playout.playhead(1).filter(|_| now > 48_000) {
+                let position = head.sequence as usize * FRAME + head.samples;
+                delays.push((now, now + ready - position));
+            }
+            let time = Duration::from_micros(now as u64 * 1_000 / 48);
+            let events = &mut rig.events;
+            rig.playout
+                .render_with(&mut buffer, time, rig.budget, &mut |event| {
+                    events.push(((now / 48) as u64, event))
+                });
+        }
+        let at = |second: usize| {
+            let part = delays.iter().filter(|(now, _)| now / 48_000 == second);
+            let (count, sum) = part.fold((0, 0), |(n, sum), (_, delay)| (n + 1, sum + delay));
+            sum as f64 / count as f64 / 48.0
+        };
+        let step = period as f64 / 48.0;
+        // Not at the moment itself.
+        assert!((at(9) - at(7)).abs() < 0.5, "{} {}", at(7), at(9));
+        assert!((at(7) - at(18) - step).abs() < 0.5, "{} {}", at(7), at(18));
+        // No sample is missing. In speech the rest goes at once where it is quiet, and never more than
+        // that. Who does not pause for breath is only played a little faster.
+        let counters = rig.counters();
+        assert_eq!((concealed(&counters), counters.late), (0, 0));
+        let taken: i32 = rig
+            .events
+            .iter()
+            .map(|(ms, event)| match event {
+                Event::Stretched { samples, .. } if *ms >= 8_000 => -samples,
+                _ => 0,
+            })
+            .sum();
+        assert!((0..=most).contains(&taken), "{taken}");
     }
 }
 

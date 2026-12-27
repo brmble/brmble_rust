@@ -8,15 +8,15 @@
 //! - [`Stream`], with which the rest of the program chooses a device and reads the state.
 //!
 //! ```no_run
-//! use brmble_device::{StreamConfig, playback, raise_priority, system};
+//! use brmble_device::{StreamConfig, playback, system};
 //! use std::time::Duration;
 //!
 //! let backend = system();
 //! let config = StreamConfig::default();
-//! let (driver, mut writer) = playback(backend, config, |event| println!("{event:?}"));
+//! let (driver, mut writer) = playback(backend.clone(), config, |event| println!("{event:?}"));
 //! let stream = driver.spawn()?;
 //! std::thread::spawn(move || {
-//!     let _priority = raise_priority();
+//!     let _priority = backend.raise_priority();
 //!     loop {
 //!         writer.wait(Duration::from_millis(100));
 //!         writer.fill(|samples| samples.fill(0.0));
@@ -32,6 +32,7 @@ use std::sync::Arc;
 mod audio_thread;
 mod backend;
 mod capture;
+mod caution;
 mod clock;
 mod convert;
 pub mod fake;
@@ -79,6 +80,8 @@ pub fn system() -> Arc<dyn Backend> {
 
 /// Gives the current thread the priority of an audio thread, until the result is dropped. For the
 /// threads that encode and decode. Nothing if the system refuses or has no such thing.
+///
+/// Use [`Backend::raise_priority`] instead: with an imagined computer that does nothing.
 pub fn raise_priority() -> Option<Priority> {
     #[cfg(windows)]
     let boost = wasapi::Boost::new()?;

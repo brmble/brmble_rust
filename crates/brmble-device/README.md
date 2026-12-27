@@ -91,12 +91,35 @@ So [a stream that plays nothing goes first](#choices-for-windows), and the real 
 A normal start then has the delay of a second one: 12.1 ms instead of 20.2 (*measured*, 4 of 4 starts, with a game and
 a voice client running). From the moment that the caller asks until the stream runs takes 81 to 92 ms instead of 59 to
 67, and 21 to 26 ms at 336. In those runs the silent stream was on the audio thread. It has a thread of its own since
-then, and that is *not measured* yet.
+then: 12.0 to 12.2 ms from a normal start, and no missing frames (*measured* with b8b4c3e, runs of 6 s).
 
 - *Inferred*: in the runs with 35.9 ms Windows took one round more during the change. The ring had only one, so 7 ms of
   silence came in between, and both stayed as delay: 20.9 + 8 + 7 = 35.9. Without the ring there was no shortage.
 - *Not explained*: four earlier starts from 480 did not have the extra round: two of the version with the ring and two
   recordings (the state of one follows from the order). During the later runs a game and a voice client were running.
+
+**Twenty minutes on a computer that was busy all the time** (*measured*, 2026-12-27, USB device, silence, 171,413 rounds
+of 7 ms, an engine that works 1 ms per round and 2.1 ms in one of twenty). The processors were busy for 99.0% on
+average, by other programs. The version was the one before [the way back](#when-a-computer-is-too-slow).
+
+- The delay was 12.10 ms for the first ten minutes (median).
+- Then there was **one incident**: 3 holes of one round each within 40 ms, 21 ms of silence in all. The cause was *very
+  likely* a test program that ran many threads with the priority of an audio thread at that moment. The test below shows
+  that they can do this, not that they did.
+- That version took two steps for it, and the delay was 20.86 ms for the rest of the run.
+
+**Threads with the priority of an audio thread hold up each other, busy normal ones do not.** *Measured* without a
+device: a timer of 7 ms in place of the round, 1,000 rounds each, on a PC with 16 processors:
+
+| Busy threads next to it | Sound ready at the latest after | Rounds that took more than 7 ms |
+|---|---|---|
+| 24 with normal priority | 1.6 ms | 0 |
+| 8 with the priority of an audio thread | 3.5 ms | 0 |
+| 14 | 189 ms | 220 |
+| 24 | 201 ms | 255 |
+
+So only the few threads that need it may have that priority, and no test. That is why the backend gives it, with
+`Backend::raise_priority`: the imagined computer never does.
 
 **Both threads share one deadline.** The device takes a round, the audio thread calls the playout thread, that one
 renders, and the audio thread puts the sound in the buffer of the device. In runs of 60 s it took 1.3 ms at most on the
@@ -115,13 +138,38 @@ between the clocks of the two devices (*measured* in PR #6). A packet waits for 
 here that is at most one period plus one of the microphone. The test
 `the_phase_between_two_devices_matters_little` checks it on the imagined computer.
 
-**When a computer is too slow for this**, the delay grows step by step, and only there:
+### When a computer is too slow
 
-1. The first time that the device runs out of sound, the playout thread is called at once again, if it was called later.
-2. Each time after that, one period more is kept ready. A long silence is one time. What does not fit in the buffer of
-   the device waits in the ring, up to 20 ms.
-3. If the audio thread itself was too late three times within 10 s, the driver opens the device with twice the period,
-   up to the default.
+The delay grows by one step for each incident, and only there. Everything within 250 ms is one incident, and a longer
+silence too: a computer that stops for a moment often leaves two or three holes.
+
+1. The first step is that the playout thread is called at once again, if it was called later. That costs 2 ms.
+2. Every other step is one period more. What does not fit in the buffer of the device waits in the ring, up to 20 ms.
+3. If the audio thread itself was too late in three incidents within 10 s, the driver opens the device with twice the
+   period, up to the default.
+
+**Then it goes back**, one step at a time (`src/caution.rs`):
+
+- **After a quiet minute.** Quiet means that no round would have gone wrong with that step less. The buffer tells that:
+  if there was always a period left, a period less would have been enough. What lies in the ring only counts if it was
+  there because the buffer was full. If it came later, the device could not have it for its round. For the first step it
+  is the time: both threads were done within 5 ms. So a computer that stays too busy keeps what it needs, and no hole is
+  made to find out.
+- **Later each time.** If the shortage comes back after a step down, the next wait is twice as long: 1, 2, 4, ... up to
+  32 minutes. After 32 minutes at the lowest delay without any trouble it starts at 1 again. So at worst, with an
+  incident right after every step down, there are 6 in the first hour and then 2 per hour. In four simulated hours with
+  an incident at any fixed distance there were never more than 9.
+- **Nothing is left out here, and it does not wait for silence.** The device plays all that is ready, and the engine is
+  asked for one period less, once. So at that moment nothing changes for the ear, whatever is playing. What comes in
+  waits one period longer in the engine, and that brings its delay down as it always does: at once where the speech is
+  quiet, or else 0.4% faster. In a simulation the delay from the microphone to the ear went from 22.6 to 15.6 ms within
+  4 s that way, and from 30.6 to 20.6 ms with a period of 10 ms. Nothing was concealed. The device layer could only cut
+  or wait for silence itself, without knowing what is speech.
+
+Step 3 stays until the device is opened again. Going back would mean to open it anew, and that is heard.
+
+After the incident of the long run above this would be one step, 2 ms, for one minute (*inferred*). It has only run on
+the imagined computer: *not measured* on a real device.
 
 Each fault is counted in `Stats`: `underruns` if the playout thread was too late, `late` if it was the audio thread,
 also when that was because its timer ended late. `Stats::missed` and `Stats::starved` are the frames of silence that go
@@ -140,8 +188,8 @@ position do not matter for that. The position is needed for the rest:
 What remains: in the last row less than 0.35 ms is not seen, and a step of the USB driver within 3 rounds of it can
 count as 1 ms of silence. If the rounds get shorter at the very moment that sound is missing, too much is counted, but
 never nothing. On the imagined computer the count was right to within the error of the time stamps in 9,000 cases. That
-Windows takes a whole round or what is there is *inferred*. It fits all rounds that were recorded, but none of those had
-a shortage.
+Windows takes a whole round or what is there is *inferred*. It fits all rounds that were recorded, also the 3 holes of
+the long run: each was exactly one round.
 
 **What the lower delay costs.** Less sound waits, so a stall of the audio thread is noticed a little earlier. On the
 imagined computer, with wake-ups that are normally up to 0.4 ms late, these parts of the stalls caused silence, with a
@@ -156,8 +204,8 @@ round in the ring and without:
 | 12-28 ms | 100%, 100% | 100%, 100% | 100%, 100% |
 
 The timer has a price on a computer that wakes every thread late. If each wake-up is up to 2 ms late or more, three of
-them can use the 5 ms that were left on a device with 10 ms. Then one round is missing, once for each stream, because
-the timer is not used after that.
+them can use the 5 ms that were left on a device with 10 ms. Then one round is missing, and the timer is not used until
+the way back. A late timer cannot be seen while it is not used, so there only the longer wait helps.
 
 A new stream or another device starts at the lowest delay again.
 

@@ -4,11 +4,11 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::Time;
 use crate::capture::CaptureIn;
 use crate::playback::PlaybackOut;
 use crate::sample::Layout;
 use crate::wake::Wake;
+use crate::{Priority, Time};
 
 /// Names a device on this computer. It stays the same after a restart, so it can be stored. The
 /// text means something to the backend only.
@@ -251,6 +251,13 @@ pub trait Backend: Send + Sync {
         connect: Connect<PlaybackOut>,
         wake: Arc<Wake>,
     ) -> Result<Box<dyn Running>, Failure>;
+
+    /// Gives the current thread the priority of an audio thread, see [`crate::raise_priority`]. Only
+    /// a backend with real devices does. Too many of those threads hold up each other, and with them
+    /// the sound of every other program.
+    fn raise_priority(&self) -> Option<Priority> {
+        None
+    }
 }
 
 /// The periods that a device offers, in frames.
