@@ -143,6 +143,7 @@ impl Format {
 pub struct VoiceConfig {
     /// How far a voice must stand out in each frequency band to open the microphone, in dB on top
     /// of what noise does by itself. Less finds a soft voice in noise, more ignores more sounds.
+    /// Useful from 0 to about 9: with 12 many words lose their start, and with 16 nothing opens.
     pub above_noise: f32,
     /// Sending goes on for this long after the last speech.
     pub hold: Duration,

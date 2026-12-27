@@ -19,10 +19,11 @@ A Windows client that connects to the existing Mumble server and sends and recei
 | Design | Letterbox (mockup 3) is the base for the first version. Console (mockup 4) stays open |
 | Logo | The existing Brmble logo, unchanged |
 | Latency tolerance | On Windows, at most 5 ms slower than tuned Mumble, with 95% confidence, on a good network and with Wi-Fi jitter. Under burst loss at most 15 ms, and only if speech is then clearly better, because recovering a lost packet means waiting for the next one. Faster stays the target (2026-12-26) |
+| Clipping | Only our own detector decides. ViSQOL and PLCMOS do not have to drop for clipping and are reported as information. The pass criterion stays: 0 clipped samples added (2026-12-26, confirmed after the injector was corrected: it had cut 0.1% of the samples, against 2.1% in the first trial, and at the right strength ViSQOL does drop, by at least 0.47 behind the codecs and 0.34 in recordings of Mumble) |
 | Licence | Apache-2.0 for this repository (2026-12-26) |
 | Windows test PC | The owner's Windows PC may be used for testing, including the official Mumble client and the virtual audio devices already on it (2026-12-26) |
 
-Everything below is a proposal, including the choice of crates and the exact settings of tuned Mumble. Those are the files in `spikes/audio-research/rig/settings/`, and they are frozen in milestone 1.
+Everything below is a proposal, including the choice of crates and the exact settings of tuned Mumble. Those are the files in `harness/rig/settings/`, and they are frozen in milestone 1.
 
 ## Open questions for the owner
 
@@ -74,7 +75,7 @@ Six crates: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-client`, `
 |---|---|---|---|
 | 0 | **First test harness**: analysis, fault injection, pinned Mumble rig, UDP proxy with time-based traces, repeated-run report ([03, section 8.3](research/03-automated-audio-testing.md)) | Every applicable fault is detected offline and in rig recordings; false alarms are counted | Nothing |
 | 2 | **Protocol**: TLS, legacy UDP announced as 1.4.x, encryption, Opus, bandwidth limit; headless client | Mumble's crypto vectors pass; every item of the connection checklist ([01, section 3.4](research/01-existing-brmble.md)) has a test, including the refusals: other certificate, `Reject`, oversized and broken packets, mute kept after a reconnect, a changed UDP port; voice works both ways with the official client; a PFX and passwords from the old client are read without changing them; a scheduled compatibility check runs against `mumblevoip/mumble-server:latest` (below) | Nothing |
-| 1 | **Mumble baseline**: all frozen variants in the rig, at least 20 runs each with random start; **tuned Mumble on Windows** | Spread and sample size known per profile; thresholds frozen by the owner | 0 |
+| 1 | **Mumble baseline**: all frozen variants in the rig, at least 20 runs each with random start. That includes `tuned-72k`, the fastest so far, and `tuned-ns-on`: milestone 0 records only `tuned` and `default`; **tuned Mumble on Windows** | Spread and sample size known per profile; thresholds frozen by the owner | 0 |
 | 3 | **Engine on a virtual clock**: own jitter buffer with drift correction, stream states and limits, concealment, simulator | The gates for milestone 3 pass ([03, section 7.4](research/03-automated-audio-testing.md)); own buffer and `neteq` compared on the same traces; 10 talkers losing the same packet stay within the time budget | 0, 2 (codec part) |
 | 4 | **Windows audio devices**, including device changes | One hour without dropouts on the real device path; latency gates pass on a good network and with Wi-Fi jitter | 1 for the comparison, 3 to pass |
 | 4b | *Proposal:* **thin test app**: connect, channel list, mute, device picker | Usable by the team; opt-in technical statistics, no audio | 3, 4 |
@@ -84,6 +85,8 @@ Six crates: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-client`, `
 | 8 | **First app**: Letterbox UI with connect, channels and voice controls | UI flows pass with `gpui-driver`; muting is confirmed by the audio harness | 7 to release |
 | 9 | Chat, direct messages, screen share and the other existing features | Planned separately | 8 |
 | 10 | Android and iPhone | Planned separately. Build libopus for ARM without its runtime CPU detection first: that reads a file on the audio thread (see `crates/brmble-engine/README.md`) | 7 |
+
+**State of milestone 0** (2026-12-27): the harness is built, and tested on calibration speech and 60 recordings of Mumble. It is **not proven yet**: the limits are a proposal, and the proof on 64 unused speakers has not been run. Both wait for three decisions of the owner ([03, section 8.4](research/03-automated-audio-testing.md)).
 
 **In parallel:** 0 with 2, and 3 with 4. UI work can start after milestone 2, because the UI only uses the public API of `brmble-client`.
 

@@ -1,0 +1,45 @@
+[project]
+name = "brmble-harness"
+version = "0.1.0"
+description = "Measures voice quality and latency of Mumble-compatible clients without human listeners"
+requires-python = "==3.13.*"
+license = "Apache-2.0"
+dependencies = [
+    "numpy",
+    "scipy",
+    "soundfile",
+    # Carries a libopus shared library for Windows and Linux; we load it with ctypes (harness/opus.py).
+    "av",
+]
+
+[project.optional-dependencies]
+# Perceptual metrics. Large, and not needed for the fast tests.
+metrics = [
+    "visqol-python[lattice]==3.8.0",
+    "speechmos==0.0.1.1",
+    "onnxruntime",
+]
+
+[project.scripts]
+harness = "brmble_harness.cli:main"
+
+[dependency-groups]
+dev = ["pytest", "pytest-xdist", "ruff"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/brmble_harness"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

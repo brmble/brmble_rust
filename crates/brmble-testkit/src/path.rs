@@ -79,7 +79,7 @@ pub struct Person {
     pub devices: Receiver<(Direction, brmble_device::Event)>,
     pub microphone: DeviceId,
     pub speaker: DeviceId,
-    fake: Arc<Fake>,
+    pub fake: Arc<Fake>,
 }
 
 impl Person {
