@@ -496,13 +496,14 @@ def record_plan(root, runs, seconds=60, parallel=1, brmble=None, **kw):
         if not tries or tries[-1]["invalid"]:
             todo.append((folder, variant, split, source, repeat, len(tries)))
 
-    def one(job, wait_s):
+    def one(job, wait_s, together):
         folder, variant, split, source, repeat, tried = job
         time.sleep(wait_s)  # not everything starts in the same second
         mat = make_material(split, source, seconds)
         out = folder / f"try{tried + 1}"
         run = record(out, mat, variant, source, **of(variant), **programs(variant))
-        run |= {"split": split, "repeat": repeat, "parallel": parallel}
+        # `parallel` is what was asked for, and `together` how many really started together.
+        run |= {"split": split, "repeat": repeat, "parallel": parallel, "together": together}
         (out / "run.json").write_text(json.dumps(run, indent=1))
         return run
 
@@ -514,7 +515,7 @@ def record_plan(root, runs, seconds=60, parallel=1, brmble=None, **kw):
             if tried >= MAX_TRIES:
                 raise SpoiltSession(f"{folder.name} was invalid {tried} times: the machine is too busy")
         with ThreadPoolExecutor(size) as pool:
-            done = list(pool.map(one, batch, [0.7 * i for i in range(len(batch))]))
+            done = list(pool.map(one, batch, [0.7 * i for i in range(len(batch))], [len(batch)] * len(batch)))
         again = []
         for job, run in zip(batch, done, strict=True):
             left -= not run["invalid"]
