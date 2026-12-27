@@ -417,13 +417,11 @@ mod windows {
                 }
                 KeyEvent::Up => self.up(now),
                 KeyEvent::End(why) => {
-                    if self.rules.end(now) {
-                        self.end_hold(now, Some(&format!("{why:?}")));
-                    }
+                    self.rules.block(now);
+                    self.end_hold(now, Some(&format!("{why:?}")));
                     if why == Why::Unreadable {
                         return Err(io::Error::other("an event could not be read"));
                     }
-                    look = true;
                 }
                 KeyEvent::Look => {
                     let state = if self.listener.is_down() {

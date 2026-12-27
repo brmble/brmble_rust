@@ -210,6 +210,7 @@ The second one is needed because the "up" can happen on the lock screen, where w
 
 - *Why not just take the next "down":* a held key repeats its "down", and Raw Input does not mark those as repeats [read].
 - *Windows also says "up" when it cannot look*, for example on the lock screen. So when another desktop or another window comes in front, an "up" from before no longer counts, and Brmble asks again, at once. The first version asked too late, see section 8.3.
+- **After unlocking, that is not enough.** Nobody knows whether Windows already says "down" at that moment for a key that is still held, and its next repeat would open the microphone. So after everything that ends a hold, also when there was none, the key stays closed until the regular question 50 ms later. A key that repeats itself at the usual speed did that by then, and Windows knows it. A real press in those 50 ms is lost. Another window alone does not do this, or the first press after it would be lost.
 - *A lease that ran out is no exception.* If the PC was too busy for 300 ms, the rest of the sentence is lost, and the user presses again. Pressing it again by ourselves would open the microphone on the word of `GetAsyncKeyState` alone.
 - The same rule holds when Brmble starts to listen: a key that is down at that moment does not count.
 

@@ -189,7 +189,8 @@ enum State {
         /// When this was looked at last. Until [`LEASE`] after it the hold is valid.
         looked: Time,
     },
-    /// Brmble ended a hold, or the key was down from the start. It has to go up first.
+    /// Brmble ended a hold, or the key was down from the start, or something happened to the computer.
+    /// It has to go up first.
     Blocked { looked: Time },
 }
 
@@ -265,6 +266,15 @@ impl Rules {
         ends
     }
 
+    /// Something happened that ends every hold: the session was unlocked, for example. Also without a hold
+    /// the key has to go up first now, and the system is only believed about that after [`LOOK`].
+    ///
+    /// On the lock screen it says "up" for a key that is held. It is not known whether it says "down" at
+    /// once after that. A key that is held repeats itself by then, at the usual speed.
+    pub fn block(&mut self, now: Time) {
+        self.state = State::Blocked { looked: now };
+    }
+
     /// Goes by what the system says about the key. `heard` is when somebody spoke last. Returns why the
     /// microphone closes, if it does.
     pub fn look(&mut self, now: Time, down: bool, heard: Time) -> Option<Why> {
@@ -277,8 +287,9 @@ impl Rules {
                 None
             }
             State::Blocked { looked } => {
-                *looked = now;
-                if !down {
+                if down {
+                    *looked = now;
+                } else if now >= *looked + LOOK {
                     self.state = State::Up;
                 }
                 None

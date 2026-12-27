@@ -776,6 +776,59 @@ fn nobody_speaks_for_half_a_minute() {
     anna.run(2000);
     assert_eq!(anna.run(200), 0);
     assert_eq!(anna.call.talk_key().why, Some(Why::Silence));
+
+    // Something lies on the key, and then somebody speaks again.
+    anna.fake.set_room(&anna.devices[0], talking);
+    assert_eq!(anna.repeat(600), 0);
+    assert_eq!(anna.state(), KeyState::Blocked);
+    anna.let_go();
+    anna.run(10);
+    anna.press();
+    assert!(anna.run(100) > 5);
+}
+
+/// On the lock screen the system says "up" for a key that is still held. After unlocking it may say that
+/// a moment longer, and the key repeats itself.
+#[test]
+fn a_key_that_is_held_through_the_lock_screen_does_not_open() {
+    for held_before in [true, false] {
+        for other_window in [false, true] {
+            let name = format!("held before {held_before}, other window {other_window}");
+            let mut anna = Anna::online();
+            if held_before {
+                anna.press();
+                assert!(anna.run(100) > 5, "{name}");
+            }
+            anna.event(KeyEvent::End(Why::Session));
+            anna.system(false);
+            anna.run(TAIL + LAST);
+            assert_eq!(anna.run(1000), 0, "{name}");
+            assert_eq!(anna.state(), KeyState::Up, "{name}");
+
+            anna.event(KeyEvent::End(Why::Session));
+            if other_window {
+                anna.event(KeyEvent::Look);
+            }
+            assert_eq!(anna.run(20), 0, "{name}");
+            anna.system(true);
+            assert_eq!(anna.repeat(600), 0, "{name}");
+            assert_eq!(anna.state(), KeyState::Blocked, "{name}");
+            anna.let_go();
+            anna.run(10);
+            anna.press();
+            assert!(anna.run(100) > 5, "{name}");
+        }
+    }
+}
+
+/// Another window came in front, and the user presses the key at once.
+#[test]
+fn the_first_press_after_another_window_opens() {
+    let mut anna = Anna::online();
+    anna.event(KeyEvent::Look);
+    anna.run(10);
+    anna.press();
+    assert!(anna.run(100) > 5);
 }
 
 /// The list in section 3.3 of the plan.

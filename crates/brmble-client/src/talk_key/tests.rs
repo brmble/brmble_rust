@@ -397,6 +397,40 @@ fn an_up_that_was_a_mistake_is_taken_back() {
     assert!(!rules.down(ms(110)));
 }
 
+/// After unlocking nobody knows whether the system already says "down" for a key that is held.
+#[test]
+fn an_end_blocks_the_key_until_the_first_regular_look() {
+    for other_window in [false, true] {
+        let mut rules = Rules::new(ms(0), false);
+        rules.block(ms(1000));
+        if other_window {
+            // That makes it no shorter.
+            rules.look(ms(1010), false, ms(0));
+        }
+        assert!(!rules.down(ms(1049)), "a repeat of a key that is held");
+        assert_eq!(rules.next_look(), Some(ms(1050)));
+        // By now the system knows it.
+        rules.look(ms(1050), true, ms(0));
+        assert!(!rules.down(ms(1082)));
+        rules.up();
+        assert!(rules.down(ms(1100)));
+
+        // Nobody held it.
+        rules.block(ms(2000));
+        assert_eq!(go_on(&mut rules, ms(2050), false, ms(0)), None);
+        assert!(rules.down(ms(2051)));
+    }
+}
+
+/// Or the first press after each change of window would be lost.
+#[test]
+fn another_window_does_not_block_a_key_that_is_up() {
+    let mut rules = Rules::new(ms(0), false);
+    rules.look(ms(1000), false, ms(0));
+    assert_eq!(rules.next_look(), None);
+    assert!(rules.down(ms(1000)));
+}
+
 /// Always the same "random" numbers.
 pub(crate) struct Dice(pub u64);
 
@@ -462,8 +496,7 @@ fn a_million_random_steps_never_leave_the_microphone_open() {
             5 if dice.roll(20) == 0 => {
                 blind = !blind;
                 if !blind {
-                    // Another window comes in front, so we ask again.
-                    rules.look(now, down, spoke);
+                    rules.block(now);
                 }
             }
             _ => {}
