@@ -480,12 +480,14 @@ impl Call {
         }
     }
 
-    /// The key goes up now. Who still speaks is heard for a moment longer, see [`KeyConfig::tail`].
+    /// The key goes up now. Who still speaks is heard for a moment longer, see [`KeyConfig::tail`]. This also
+    /// ends a hold of [`Call::set_talk_key`]: that key has to go up before it counts again.
     pub fn release(&self) {
         let at = self.backend.now();
         let (wishes, owed) = &mut *self.wishes();
         owed.release = Some(at);
         self.restrict(wishes, owed);
+        self.talk_key.end_hold();
     }
 
     /// Changes when our voice is sent. Returns whether the thread of the microphone got it; if not, the

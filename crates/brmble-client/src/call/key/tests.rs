@@ -640,6 +640,58 @@ fn an_up_without_an_order_is_an_up() {
     assert_eq!(anna.heard(), 0);
 }
 
+/// The engine knows one key. The talk button goes up while the key is still down, so the hold of that key is
+/// over too. The user let go himself, but he has to see that the key does nothing until he presses it again.
+#[test]
+fn a_talk_button_that_goes_up_ends_the_hold_of_the_key() {
+    let presses: [fn(&mut Anna); 2] = [|anna| anna.press(), |anna| anna.call.press()];
+    for key_first in [true, false] {
+        let mut anna = Anna::online();
+        anna.run(500);
+        for press in [usize::from(!key_first), usize::from(key_first)] {
+            presses[press](&mut anna);
+            assert!(anna.run(100) > 5, "{key_first}");
+        }
+        assert_eq!(anna.state(), KeyState::Held, "{key_first}");
+        anna.call.release();
+        assert!(anna.run(TAIL + LAST) <= (TAIL + LAST) / 10, "{key_first}");
+        assert_eq!(anna.repeat(900), 0, "{key_first}");
+        assert_eq!(anna.state(), KeyState::Blocked, "{key_first}");
+        assert_eq!(anna.call.talk_key().ended, 0, "{key_first}");
+        assert_eq!(anna.heard(), 0, "{key_first}");
+        anna.let_go();
+        assert_eq!(anna.run(100), 0, "{key_first}");
+        anna.press();
+        assert!(anna.run(100) > 5, "{key_first}: it does not open again");
+        assert_eq!(anna.state(), KeyState::Held, "{key_first}");
+    }
+}
+
+/// Something ended every press until a moment after the key went down, and its order comes first. So the
+/// engine throws the press away. Nobody may go on believing in it.
+#[test]
+fn a_press_that_does_not_count_is_no_hold() {
+    let mut anna = Anna::online();
+    anna.run(500);
+    anna.sending_hangs = true;
+    let later = anna.fake.now() + ms(20);
+    assert!(anna.call.sending.give(Order::Release(later)).is_some());
+    anna.press();
+    anna.run(40);
+    assert_eq!(anna.state(), KeyState::Held);
+    anna.sending_hangs = false;
+    assert_eq!(anna.repeat(900), 0);
+    assert_eq!(anna.state(), KeyState::Blocked);
+    let status = anna.call.talk_key();
+    assert_eq!((status.ended, status.why), (1, Some(Why::Late)));
+    assert!((190..=200).contains(&anna.heard().div_ceil(48)));
+    anna.let_go();
+    assert_eq!(anna.run(100), 0);
+    anna.press();
+    assert!(anna.run(100) > 5);
+    assert_eq!(anna.state(), KeyState::Held);
+}
+
 /// It cannot say anything any more, so its end does that.
 #[test]
 fn a_panic_of_the_key_thread_closes_the_microphone() {

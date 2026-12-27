@@ -153,8 +153,8 @@ struct Wish {
     /// The user does not want to be heard.
     silent: bool,
     stop: bool,
-    /// Goes up when the key that the user can talk with is another one, or none. So the key thread also
-    /// sees what was taken back before it looked.
+    /// Goes up when the key that the user can talk with is another one, or none, and when the talk button
+    /// goes up. So the key thread also sees what was taken back before it looked.
     changes: u32,
 }
 
@@ -250,6 +250,15 @@ impl TalkKey {
 
     pub fn set_silent(&self, silent: bool) {
         self.wish(|wish| wish.silent = silent);
+    }
+
+    /// The talk button went up. The engine knows one key, so a hold of the talk key is over too.
+    pub fn end_hold(&self) {
+        {
+            let mut wish = lock(&self.shared.wish);
+            wish.changes = wish.changes.wrapping_add(1);
+        }
+        self.ends.standing.bell.ring();
     }
 
     /// Ends a hold and the thread, and waits for that.
