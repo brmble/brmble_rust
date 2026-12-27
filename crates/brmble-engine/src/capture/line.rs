@@ -31,12 +31,33 @@ pub(super) enum Kind {
     Lost,
 }
 
+/// When something was recorded: at the latest, and as the device has it. See [`Recorded`].
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Moment {
+    pub at: Nanos,
+    pub place: Nanos,
+}
+
+impl Moment {
+    /// So many samples later.
+    pub(super) fn after(self, count: usize) -> Self {
+        Self {
+            at: self.at.saturating_add(nanos(count)),
+            place: self.place.saturating_add(nanos(count)),
+        }
+    }
+}
+
 /// One sample.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Recorded {
     pub sample: f32,
     pub kind: Kind,
+    /// It was recorded then or before that. This is certain, whatever the device says.
     pub at: Nanos,
+    /// When the device says that it was, but later than everything that came in before it. Never
+    /// before `at`.
+    pub place: Nanos,
 }
 
 pub(super) struct Line {
@@ -49,8 +70,8 @@ pub(super) struct Line {
     next: usize,
     framed: usize,
     end: usize,
-    /// No sample from now on is from before this. So everything stays in the order in which it came,
-    /// whatever the clock does.
+    /// No sample from now on has a place before this. So everything stays in the order in which it
+    /// came, whatever the clock does.
     ends: Nanos,
     /// The next sample does not follow on the last one.
     broken: bool,
@@ -69,6 +90,7 @@ impl Line {
             sample: 0.0,
             kind: Kind::Lost,
             at: 0,
+            place: 0,
         };
         Self {
             // Twice as much, so that the sound rarely has to move to the front.
@@ -95,7 +117,7 @@ impl Line {
         self.watch();
     }
 
-    /// Everything here was recorded before this moment, and what comes in later was not.
+    /// Everything here has its place before this moment, and what comes in later has not.
     pub(super) fn ends(&self) -> Nanos {
         self.ends
     }
@@ -105,45 +127,47 @@ impl Line {
         self.end - self.framed
     }
 
-    /// Takes the start of `block`, up to the end of a frame. The first sample was recorded at `at`.
+    /// Takes the start of `block`, up to the end of a frame. The first sample was recorded at `start`.
     /// Returns how many that were, and whether a frame is complete now. Call it until nothing is
     /// left, and then [`Line::block_ends`]. If `muted`, only [`Line::frame`] has the sound.
-    pub(super) fn take(&mut self, block: &[f32], at: Nanos, muted: bool) -> (usize, bool) {
+    pub(super) fn take(&mut self, block: &[f32], start: Moment, muted: bool) -> (usize, bool) {
         let waiting = self.waiting();
         for (heard, sample) in self.heard[waiting..].iter_mut().zip(block) {
             *heard = checked(*sample);
         }
         if muted {
-            return self.leave_open(block.len(), at);
+            return self.leave_open(block.len(), start);
         }
         let broken = std::mem::take(&mut self.broken);
-        self.add(block.len(), |n| Recorded {
+        self.add(block.len(), start, |n| Recorded {
             sample: checked(block[n]),
             kind: if n == 0 && broken {
                 Kind::Break
             } else {
                 Kind::Sound
             },
-            at: at.saturating_add(nanos(n)),
+            at: 0,
+            place: 0,
         })
     }
 
     /// Notes at most `count` samples that were lost, up to the end of the frame. What comes after
     /// them starts anew. Returns the same as [`Line::take`].
-    pub(super) fn lose(&mut self, count: usize, at: Nanos) -> (usize, bool) {
+    pub(super) fn lose(&mut self, count: usize, start: Moment) -> (usize, bool) {
         let waiting = self.waiting();
         for heard in self.heard[waiting..].iter_mut().take(count) {
             *heard = 0.0;
         }
-        self.leave_open(count, at)
+        self.leave_open(count, start)
     }
 
-    fn leave_open(&mut self, count: usize, at: Nanos) -> (usize, bool) {
+    fn leave_open(&mut self, count: usize, start: Moment) -> (usize, bool) {
         self.broken = true;
-        self.add(count, |n| Recorded {
+        self.add(count, start, |_| Recorded {
             sample: 0.0,
             kind: Kind::Lost,
-            at: at.saturating_add(nanos(n)),
+            at: 0,
+            place: 0,
         })
     }
 
@@ -152,7 +176,12 @@ impl Line {
         self.broken = true;
     }
 
-    fn add(&mut self, count: usize, new: impl Fn(usize) -> Recorded) -> (usize, bool) {
+    fn add(
+        &mut self,
+        count: usize,
+        start: Moment,
+        new: impl Fn(usize) -> Recorded,
+    ) -> (usize, bool) {
         let count = count.min(FRAME_SAMPLES - self.waiting());
         if self.end + count > self.samples.len() {
             let gone = self.framed.saturating_sub(self.history);
@@ -164,8 +193,10 @@ impl Line {
         let free = &mut self.samples[self.end..self.end + count];
         for (n, sample) in free.iter_mut().enumerate() {
             *sample = new(n);
-            sample.at = sample.at.max(self.ends);
-            self.ends = sample.at.saturating_add(1);
+            let when = start.after(n);
+            sample.place = when.place.max(self.ends);
+            sample.at = when.at.min(sample.place);
+            self.ends = sample.place.saturating_add(1);
         }
         self.end += count;
         let whole = self.waiting() == FRAME_SAMPLES;
@@ -196,9 +227,11 @@ impl Line {
         &self.samples[self.framed.saturating_sub(FRAME_SAMPLES)..self.framed]
     }
 
-    /// When the last sample of the last frame was recorded.
+    /// The place of the last sample of the last frame.
     pub(super) fn newest(&self) -> Nanos {
-        self.last_frame().last().map_or(0, |recorded| recorded.at)
+        self.last_frame()
+            .last()
+            .map_or(0, |recorded| recorded.place)
     }
 
     /// What was not passed on, up to the end of the last frame.
@@ -284,6 +317,11 @@ fn checked(sample: f32) -> f32 {
 mod tests {
     use super::*;
 
+    /// A clock that is right.
+    fn right(at: Nanos) -> Moment {
+        Moment { at, place: at }
+    }
+
     /// Puts blocks through and returns everything, with the number of samples that waited after
     /// each block.
     fn feed(line: &mut Line, blocks: &[&[f32]]) -> (Vec<Recorded>, Vec<usize>) {
@@ -291,7 +329,7 @@ mod tests {
         for block in blocks {
             let mut rest = *block;
             while !rest.is_empty() {
-                let (count, whole) = line.take(rest, 0, false);
+                let (count, whole) = line.take(rest, right(0), false);
                 if whole {
                     out.extend_from_slice(line.passing());
                     line.all_passed();
@@ -327,9 +365,12 @@ mod tests {
     #[test]
     fn every_sample_keeps_its_time() {
         let mut line = Line::new(1000);
-        assert_eq!(line.take(&[0.1; 300], 5_000_000, false), (300, false));
-        assert_eq!(line.lose(100, 20_000_000), (100, false));
-        assert_eq!(line.take(&[0.2; 300], 30_000_000, false), (80, true));
+        assert_eq!(
+            line.take(&[0.1; 300], right(5_000_000), false),
+            (300, false)
+        );
+        assert_eq!(line.lose(100, right(20_000_000)), (100, false));
+        assert_eq!(line.take(&[0.2; 300], right(30_000_000), false), (80, true));
         let passing = line.passing();
         assert_eq!(passing[48].at, 6_000_000);
         assert_eq!(
@@ -342,26 +383,31 @@ mod tests {
         );
         assert_eq!(line.newest(), 30_000_000 + nanos(79));
         // A clock that goes back does not change the order.
-        line.take(&[0.2; 2], 1_000_000, false);
-        line.take(&[0.2; 478], 40_000_000, false);
+        line.take(&[0.2; 2], right(1_000_000), false);
+        line.take(&[0.2; 478], right(40_000_000), false);
         let passing = line.passing();
         let before = 30_000_000 + nanos(79);
         assert_eq!(
-            [480, 481, 482].map(|n| passing[n].at),
+            [480, 481, 482].map(|n| passing[n].place),
             [before + 1, before + 2, 40_000_000]
+        );
+        // But it still says when that was.
+        assert_eq!(
+            [480, 481, 482].map(|n| passing[n].at),
+            [1_000_000, 1_000_000 + nanos(1), 40_000_000]
         );
         assert_eq!(line.ends(), 40_000_000 + nanos(477) + 1);
         line.restart();
         assert_eq!(line.ends(), 40_000_000 + nanos(477) + 1);
         // The end of time is no reason to panic.
-        line.take(&[0.2; 300], u64::MAX - 5, false);
+        line.take(&[0.2; 300], right(u64::MAX - 5), false);
     }
 
     #[test]
     fn what_was_passed_on_can_come_back() {
         let mut line = Line::new(960);
         for n in 0..100 {
-            line.take(&[n as f32 / 100.0; 480], 0, false);
+            line.take(&[n as f32 / 100.0; 480], right(0), false);
             line.keep(960);
             assert_eq!(line.passing().len(), 480 * (n + 1).min(2));
         }
@@ -379,10 +425,10 @@ mod tests {
     #[test]
     fn what_comes_in_while_muted_is_only_heard() {
         let mut line = Line::new(960);
-        line.take(&[0.1; 100], 0, false);
-        assert_eq!(line.take(&[0.2; 200], 0, true), (200, false));
-        line.lose(50, 0);
-        line.take(&[0.3; 200], 0, false);
+        line.take(&[0.1; 100], right(0), false);
+        assert_eq!(line.take(&[0.2; 200], right(0), true), (200, false));
+        line.lose(50, right(0));
+        line.take(&[0.3; 200], right(0), false);
         let heard = line.frame();
         assert_eq!(
             [99, 100, 299, 300, 349, 350].map(|n| heard[n]),
@@ -403,9 +449,9 @@ mod tests {
         let mut line = Line::new(1000);
         feed(&mut line, &[&[0.25; 144]]);
         feed(&mut line, &[&[0.25; 480][..]; 40]);
-        line.take(&[0.5; 100], 0, false);
+        line.take(&[0.5; 100], right(0), false);
         assert_eq!((line.align(), line.waiting()), (144, 100));
-        line.take(&[0.75; 380], 0, false);
+        line.take(&[0.75; 380], right(0), false);
         assert_eq!(
             [0, 99, 100, 479].map(|n| line.frame()[n]),
             [0.5, 0.5, 0.75, 0.75]
@@ -462,8 +508,8 @@ mod tests {
     #[test]
     fn samples_that_are_no_numbers_become_silence() {
         let mut line = Line::new(1000);
-        line.take(&[f32::NAN, f32::INFINITY, f32::MIN, 0.5], 0, false);
-        line.take(&[0.0; 476], 0, false);
+        line.take(&[f32::NAN, f32::INFINITY, f32::MIN, 0.5], right(0), false);
+        line.take(&[0.0; 476], right(0), false);
         assert_eq!(line.frame()[..4], [0.0, 0.0, -2.0, 0.5]);
     }
 }
