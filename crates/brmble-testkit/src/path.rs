@@ -163,7 +163,7 @@ pub fn compare(said: &[f32], heard: &[f32], length: usize, most: usize) -> Vec<F
     };
     let (rough_said, rough_heard) = (rough(said), rough(heard));
     let mut found = Vec::new();
-    for at in (0..said.len().saturating_sub(length)).step_by(length) {
+    for at in (0..(said.len() + 1).saturating_sub(length)).step_by(length) {
         let piece = &said[at..at + length];
         let power = piece.iter().map(|sample| sample * sample).sum::<f32>() / length as f32;
         if power < 1e-5 {
@@ -190,6 +190,70 @@ pub fn compare(said: &[f32], heard: &[f32], length: usize, most: usize) -> Vec<F
         });
     }
     found
+}
+
+/// Length of a piece in a [`LongCheck`], and how much later it may be heard.
+const PIECE: usize = 9600;
+const MOST_DELAY: usize = 9600;
+
+/// Compares all that somebody says with all that is heard, for as long as it takes. No sample is
+/// left out: what cannot be compared yet waits for the next time.
+pub struct LongCheck {
+    voice: Arc<[f32]>,
+    /// When the voice began, and the first sample since then that was not compared.
+    begin: Duration,
+    next: usize,
+    /// What was heard from there on. Silent where nothing came.
+    line: Vec<f32>,
+}
+
+impl LongCheck {
+    /// Somebody says `voice` from `begin` on, over and over again. What was said before `from` does not
+    /// count.
+    pub fn new(voice: impl Into<Arc<[f32]>>, begin: Duration, from: Duration) -> Self {
+        let next = from.saturating_sub(begin).as_secs_f64() * RATE;
+        Self {
+            voice: voice.into(),
+            begin,
+            next: next.ceil() as usize,
+            line: Vec::new(),
+        }
+    }
+
+    /// Takes what was heard since the last time. Returns every piece of 200 ms that is complete now
+    /// and was not returned before, except where the voice itself is silent.
+    pub fn hear(&mut self, heard: &[Played]) -> Vec<Found> {
+        for played in heard {
+            for (index, sample) in played.samples.iter().enumerate() {
+                let time = played.time(index).as_secs_f64() - self.begin.as_secs_f64();
+                let place = (time * RATE).round() - self.next as f64;
+                if place >= 0.0 {
+                    let place = place as usize;
+                    if self.line.len() <= place {
+                        self.line.resize(place + 1, 0.0);
+                    }
+                    self.line[place] = *sample;
+                }
+            }
+        }
+        let pieces = self.line.len().saturating_sub(MOST_DELAY) / PIECE;
+        let length = pieces * PIECE;
+        let said: Vec<f32> = (self.next..self.next + length)
+            .map(|n| self.voice[n % self.voice.len()])
+            .collect();
+        let mut found = compare(&said, &self.line, PIECE, MOST_DELAY);
+        for piece in &mut found {
+            piece.at += self.next;
+        }
+        self.line.drain(..length);
+        self.next += length;
+        found
+    }
+
+    /// Until when everything was compared, since the voice began.
+    pub fn checked(&self) -> Duration {
+        Duration::from_secs_f64(self.next as f64 / RATE)
+    }
 }
 
 /// The correlation of two pieces of the same length. Nothing if one is silent.
@@ -229,7 +293,7 @@ mod tests {
         heard.splice(24_000..24_000, [0.0; 100]);
         heard[40_000..45_000].fill(0.0);
         let found = compare(&said, &heard, 2400, 4800);
-        assert_eq!(found.len(), 19);
+        assert_eq!(found.len(), 20);
         for piece in &found {
             let (at, right) = (piece.at, piece.likeness > 0.95);
             match at {
@@ -238,6 +302,45 @@ mod tests {
                 38_400..=43_000 => assert!(!right, "{piece:?}"),
                 _ => {}
             }
+        }
+    }
+
+    /// Whatever the parts are in which it comes, every piece is looked at once.
+    #[test]
+    fn nothing_that_is_missing_escapes_a_long_comparison() {
+        let voice = noise(48_000);
+        let begin = Duration::from_millis(500);
+        let length = 480_000;
+        for missing in (0..length - 9600).step_by(33_333) {
+            let mut line: Vec<f32> = (0..length).map(|n| voice[n % 48_000]).collect();
+            line[missing..missing + 9600].fill(0.0);
+            let mut check = LongCheck::new(voice.clone(), begin, begin);
+            let (mut found, mut at) = (Vec::new(), 0);
+            for size in [1, 700, 30_000, 5, 100_000, 48_000].into_iter().cycle() {
+                let end = (at + size).min(length);
+                // 10 ms later than it was said.
+                let start = begin + Duration::from_secs_f64((at + 480) as f64 / RATE);
+                found.extend(check.hear(&[Played {
+                    start,
+                    rate: RATE,
+                    samples: line[at..end].to_vec(),
+                    starved: 0,
+                }]));
+                at = end;
+                if at == length {
+                    break;
+                }
+            }
+            let places: Vec<usize> = found.iter().map(|piece| piece.at).collect();
+            let all: Vec<usize> = (0..places.len()).map(|n| n * PIECE).collect();
+            assert_eq!(places, all);
+            assert_eq!(
+                check.checked(),
+                Duration::from_millis(200) * all.len() as u32
+            );
+            assert!(length - all.len() * PIECE < 2 * PIECE + MOST_DELAY);
+            let wrong = found.iter().filter(|piece| piece.likeness < 0.9).count();
+            assert!((1..=2).contains(&wrong), "{missing}: {wrong}");
         }
     }
 
