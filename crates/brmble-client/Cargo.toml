@@ -34,6 +34,8 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_NetworkManagement_QoS",
     "Win32_Networking_WinSock",
     "Win32_Security_Cryptography",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_ErrorReporting",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
 ] }

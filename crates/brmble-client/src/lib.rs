@@ -24,6 +24,7 @@ mod gate;
 mod identity;
 mod network;
 pub mod old_client;
+pub mod process;
 pub mod storage;
 mod tls;
 mod udp;

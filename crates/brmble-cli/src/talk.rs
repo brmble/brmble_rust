@@ -8,6 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use brmble_client::call::{Call, CallConfig, Level, StartedCall, Transmit};
+use brmble_client::process::{avoid_crash_reports, end_now};
 use brmble_client::{
     ClientConfig, Credentials, Event, Events, Fingerprint, Identity, OfflineReason, TransmitMode,
     VoiceSettings,
@@ -43,6 +44,7 @@ const COMMANDS: &str = "\
   quit";
 
 pub fn talk(options: Options, backend: Arc<dyn Backend>) -> Result<(), Error> {
+    avoid_crash_reports();
     let _limit = options.time.map(stop_after);
     let mut files = None;
     let (backend, microphone, loudspeaker) = match &options.sound {
@@ -123,13 +125,12 @@ pub fn talk(options: Options, backend: Arc<dyn Backend>) -> Result<(), Error> {
 }
 
 /// Whatever hangs, the microphone does not stay open: the process ends if this is not dropped soon
-/// after `time`.
+/// after `time`. It says so only with its code, 2. Whoever should read our output can be what hangs.
 fn stop_after(time: Duration) -> Sender<()> {
     let (done, wait) = channel();
     thread::spawn(move || {
         if wait.recv_timeout(time + GRACE) == Err(RecvTimeoutError::Timeout) {
-            eprintln!("brmble: did not end in time, stopped");
-            std::process::exit(2);
+            end_now(2);
         }
     });
     done
@@ -625,10 +626,50 @@ fn obey(line: &str, me: &Peer, keys: &mut Keys) -> Result<Then, Error> {
 
 #[cfg(test)]
 mod tests {
+    use std::process::{Command, Stdio};
+
     use brmble_device::Role;
     use brmble_device::fake::{Fake, Spec};
 
     use super::*;
+
+    /// For the test below, in a process of its own.
+    #[test]
+    #[ignore = "hangs on purpose"]
+    fn hangs() {
+        let _limit = stop_after(Duration::ZERO);
+        thread::spawn(|| {
+            loop {
+                eprintln!("nobody reads this");
+            }
+        });
+        loop {
+            println!("nor this");
+        }
+    }
+
+    #[test]
+    fn a_program_that_hangs_ends_although_nobody_reads_its_output() {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["talk::tests::hangs", "--exact", "--ignored", "--nocapture"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + 3 * GRACE;
+        let ended = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break Some(status);
+            }
+            if Instant::now() >= deadline {
+                break None;
+            }
+            thread::sleep(LOOK);
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(ended.and_then(|status| status.code()), Some(2));
+    }
 
     #[test]
     fn a_bluetooth_microphone_is_only_opened_on_request() {
