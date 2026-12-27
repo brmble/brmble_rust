@@ -6,7 +6,7 @@ use brmble_client::call::{Call, Connection, Failure};
 use brmble_client::{Credentials, Identity};
 use brmble_testkit::path::{Person, Stage as Room};
 
-use super::hang::{Computer, SENDS};
+use super::hang::SENDS;
 use super::*;
 use crate::notice::Trouble;
 
@@ -156,7 +156,7 @@ impl Speaker {
         voice(&self.server, self.session())
     }
 
-    pub(crate) fn computer(&self) -> Arc<Computer> {
+    pub(crate) fn computer(&self) -> Arc<hang::Computer> {
         self.desk.computer.clone()
     }
 
