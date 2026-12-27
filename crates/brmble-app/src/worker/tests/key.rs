@@ -598,7 +598,7 @@ impl Keyboard for Falls {
 }
 
 /// A worker without a thread of its own, just after the user began to choose a key.
-fn choosing(data: &Folder, keyboard: Arc<dyn Keyboard>) -> (State, Front) {
+fn choosing(data: &Folder, keyboard: Arc<dyn Keyboard>, push_to_talk: bool) -> (State, Front) {
     let folders = Folders {
         data: data.0.clone(),
         old: None,
@@ -613,6 +613,7 @@ fn choosing(data: &Folder, keyboard: Arc<dyn Keyboard>) -> (State, Front) {
         assert!(start.elapsed() < SOON);
         state.pass(Instant::now());
     }
+    state.handle(Intent::PushToTalk(push_to_talk));
     let (mut front, back, _changes) = link(Model::default(), start);
     front.send(Intent::ChooseKey(true), start);
     state.keys.asked = Some(back.asked(1));
@@ -623,16 +624,19 @@ fn choosing(data: &Folder, keyboard: Arc<dyn Keyboard>) -> (State, Front) {
 /// The window ends it too, and faster. Here it has not said so, and the worker does not rely on that.
 #[test]
 fn the_worker_ends_the_choice_by_itself() {
-    for end in [
-        Intent::ChooseKey(false),
-        Intent::LeaveChoice,
-        Intent::RemoveKey,
-        Intent::PushToTalk(false),
+    for (push_to_talk, end) in [
+        (true, Intent::ChooseKey(false)),
+        (true, Intent::LeaveChoice),
+        (true, Intent::RemoveKey),
+        (true, Intent::PushToTalk(false)),
+        // Also if that changes nothing.
+        (false, Intent::PushToTalk(false)),
     ] {
         let (data, keyboard) = (Folder::new(), Imagined::default());
-        let (mut state, _front) = choosing(&data, Arc::new(keyboard.clone()));
+        let (mut state, _front) = choosing(&data, Arc::new(keyboard.clone()), push_to_talk);
+        assert_eq!(state.kept.push_to_talk, push_to_talk);
         wait_until("a reader", || keyboard.listens_to() == Some(Listen::Any));
-        let name = format!("{end:?}");
+        let name = format!("{end:?} after {push_to_talk}");
         state.handle(end);
         assert_ne!(state.keys.choice, Choice::Waiting, "{name}");
         assert!(state.keys.choosing.is_none(), "{name}");
@@ -645,7 +649,7 @@ fn the_worker_ends_the_choice_by_itself() {
 #[test]
 fn a_choice_that_broke_down_has_an_end() {
     let data = Folder::new();
-    let (mut state, _front) = choosing(&data, Arc::new(Falls));
+    let (mut state, _front) = choosing(&data, Arc::new(Falls), false);
     // The client has 10 seconds for it.
     state.pass(Instant::now() + Duration::from_secs(11));
     assert_eq!(state.model.settings.choice, Choice::Waiting);
