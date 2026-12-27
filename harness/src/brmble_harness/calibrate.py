@@ -53,8 +53,11 @@ MARGIN = {
     "noise_db": 6.0,
     "talker_spread_ms": 10.0,
 }
-# The waveform match has rare low outliers on good audio, so it gets a budget instead of a margin.
+# The waveform match has rare low outliers on good audio, so it gets a budget instead of a margin: this many mismatches
+# per hour, both bands together, in the setting of Opus that has the most.
 MISMATCH_PER_HOUR = 1.0
+MATCH_PIECES = 150  # per setting, of 60 s. They repeat the calibration sentences, each time between other ones
+MATCH_LIMITS = np.arange(96) / 100
 NOISE_IRRELEVANT_DBFS = -80.0  # a floor below this is never an alarm
 
 
@@ -163,10 +166,44 @@ def talker_groups(recordings):
     return out
 
 
-def _budget(lowest, hours):
-    """The limit below which good audio fell in no more pieces than the budget allows."""
-    v = sorted(lowest)
-    return math.floor(v[min(len(v) - 1, int(MISMATCH_PER_HOUR * hours))] * 100) / 100
+def _stretches(a, score, limit):
+    """How many mismatches detect.mismatches() finds in one band with this limit."""
+    starts = [(s + detect.MATCH_MS / 2) / 1000 for s, _ in detect._merge(detect.runs(score < limit), detect.MATCH_MS)]
+    return sum(not detect._ignored(a, t) and not any(s <= t <= e for s, e in a.other_mode) for t in starts)
+
+
+def _mismatches(seed, codec, seconds):
+    """How many mismatches good audio has at each of MATCH_LIMITS, for each band apart.
+
+    As when judging: small changes of the delay are followed, and what our chirp disturbs is left out. The steps that
+    the detector finds as well do not depend on these limits, so they are not in the budget.
+    """
+    rate, frame = trials.OFFLINE[codec]
+    m = material.build("calibration", seconds, seed)
+    a = detect.prepare(m.audio, opus.roundtrip(m.audio, rate, frame), FIXED["jump_cost"])
+    a.other_mode = detect.other_mode(a, rate, frame)
+    bands = {k: [_stretches(a, v, x) for x in MATCH_LIMITS] for k, v in detect.match_scores(a).items()}
+    return {"codec": codec, "hours": a.seconds / 3600, "bands": bands}
+
+
+def match_limits(rows):
+    """{"match_<band>": the highest limit that keeps good audio within the budget in every setting}.
+
+    Every band gets the same share of the budget, so together they stay within it.
+    """
+    out = {}
+    for band in rows[0]["bands"]:
+        too_many = np.zeros(len(MATCH_LIMITS), bool)
+        for codec in {r["codec"] for r in rows}:
+            mine = [r for r in rows if r["codec"] == codec]
+            per_hour = np.sum([r["bands"][band] for r in mine], axis=0) / sum(r["hours"] for r in mine)
+            too_many |= per_hour > MISMATCH_PER_HOUR / len(rows[0]["bands"])
+        # The first limit with too many ends it: above that, stretches grow together and are fewer again.
+        within = int(np.argmax(too_many)) if too_many.any() else len(MATCH_LIMITS)
+        if within == 0:
+            raise RigError(f"no limit for the {band} band keeps good audio within the budget")
+        out[f"match_{band}"] = float(MATCH_LIMITS[within - 1])
+    return out
 
 
 def ranges(rows, delay_margin, events_may_be_real, click_db=math.inf):
@@ -204,6 +241,8 @@ def calibrate(found, workers=None, hours=3.0):
     count = math.ceil(hours * 3600 / per / len(trials.OFFLINE))
     keys = [(seed, codec, per) for codec in trials.OFFLINE for seed in range(count)]
     rows = run_all(_offline, keys, workers, "offline calibration")
+    keys = [(seed, codec, per) for codec in trials.OFFLINE for seed in range(MATCH_PIECES)]
+    good = run_all(_mismatches, keys, workers, "limits for mismatches")
     # Ranges come from pieces like those of the self-test: a short piece of one voice varies more.
     keys = [(s, n, codec) for codec in trials.OFFLINE for s, n in speaker_pieces("calibration")]
     short = run_all(_piece, keys, workers, "pieces of one speaker")
@@ -227,8 +266,7 @@ def calibrate(found, workers=None, hours=3.0):
     detectors = FIXED | {
         "residual_db": math.ceil(worst["residual_db"] + MARGIN["residual_db"]),
         "stopband_db": math.ceil(worst["stopband_db"] + MARGIN["stopband_db"]),
-        "match_low": _budget([r["match_low"] for r in rows], heard),
-        "match_mid": _budget([r["match_mid"] for r in rows], heard),
+        **match_limits(good),
         "onset_lost_ms": worst["onset_lost_ms"] + MARGIN["onset_lost_ms"],
         "talker_peak_db": round((min(present) + max(absent)) / 2, 1),
         "talker_spread_ms": round(max(spread) + MARGIN["talker_spread_ms"], 1),
@@ -245,6 +283,7 @@ def calibrate(found, workers=None, hours=3.0):
             "date": time.strftime("%Y-%m-%d"),
             "speakers": "calibration split of corpus/vctk-subset.json",
             "offline_hours": round(heard, 2),
+            "mismatch_hours": {c: round(sum(r["hours"] for r in good if r["codec"] == c), 2) for c in trials.OFFLINE},
             "worst_scores": {k: round(float(v), 2) for k, v in worst.items()},
             "talker_peak_db": {"lowest_present": min(present), "highest_absent": max(absent)},
             "talker_spread_ms_max": max(spread),

@@ -1,21 +1,26 @@
 """Statistics, frozen files, run validity and exit codes: the rules around the measurements."""
 
 import hashlib
+import itertools
 import json
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from synth import recording
 
 from brmble_harness import (
     baseline,
     calibrate,
     cli,
     corpus,
+    detect,
     material,
     metrics,
+    opus,
     pool,
     proof,
     report,
@@ -298,6 +303,55 @@ def test_mixed_recordings_have_different_speakers():
     for group, (variant, _) in groups:
         assert {r["variant"] for _, r in group} == {variant}
         assert len({r["seed"].split(".")[0] for _, r in group}) == 4
+
+
+def _good(codec, low, mid, hours=2.0):
+    """A row of calibrate._mismatches(): mismatches begin at these limits."""
+    bands = {"low": low, "mid": mid}
+    return {
+        "codec": codec,
+        "hours": hours,
+        "bands": {k: [sum(x > v for v in b) for x in calibrate.MATCH_LIMITS] for k, b in bands.items()},
+    }
+
+
+def test_the_budget_for_mismatches_holds_for_both_bands_together_and_in_the_worst_setting():
+    # In 2 hours each band may have one mismatch, so the second lowest score sets the limit.
+    noisy = _good("a", low=[0.5, 0.9, 0.91], mid=[0.2, 0.4, 0.5])
+    quiet = _good("b", low=[0.8, 0.85], mid=[])
+    assert calibrate.match_limits([noisy]) == {"match_low": 0.9, "match_mid": 0.4}
+    # A quiet setting leaves nothing over for a noisy one.
+    assert calibrate.match_limits([noisy, quiet]) == {"match_low": 0.85, "match_mid": 0.4}
+    for r in (noisy, quiet):
+        assert (r["bands"]["low"][85] + r["bands"]["mid"][40]) / r["hours"] <= calibrate.MISMATCH_PER_HOUR
+
+
+def test_more_mismatches_that_grow_together_do_not_raise_the_limit():
+    row = _good("a", low=[], mid=[])
+    row["bands"]["low"] = [0 if x < 0.5 else 3 if x < 0.7 else 1 for x in calibrate.MATCH_LIMITS]
+    assert calibrate.match_limits([row])["match_low"] == 0.49
+
+
+def test_no_limit_within_the_budget_is_an_error():
+    row = _good("a", low=[-1, -1], mid=[])
+    with pytest.raises(calibrate.RigError, match="low band"):
+        calibrate.match_limits([row])
+
+
+def test_the_budget_counts_what_the_detector_counts(monkeypatch):
+    rate, frame = trials.OFFLINE["codec-40k-20ms"]
+    x = recording()[0]
+    monkeypatch.setattr(material, "build", lambda *_: SimpleNamespace(audio=x))
+    bands = calibrate._mismatches(0, "codec-40k-20ms", 20)["bands"]
+    a = detect.prepare(x, opus.roundtrip(x, rate, frame), calibrate.FIXED["jump_cost"])
+    a.other_mode = detect.other_mode(a, rate, frame)
+    seen = 0
+    for band, limit in itertools.product(("low", "mid"), (30, 60, 80, 90, 95)):
+        only = calibrate.FIXED | {"match_low": -9.0, "match_mid": -9.0, f"match_{band}": limit / 100}
+        found = sum(bool(e["match"]) for e in detect.mismatches(a, only))
+        assert bands[band][limit] == found
+        seen += found
+    assert seen > 5
 
 
 @pytest.mark.parametrize("without", ["tuned", "default", "both"])
