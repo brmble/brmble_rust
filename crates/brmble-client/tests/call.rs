@@ -334,27 +334,10 @@ fn an_hour_in_real_time() {
     thread::sleep(ms(5000));
     let before = faults(&anna, &ben);
     ben.heard();
-    let begin = stage.fake.now();
-    let mut check = LongCheck::new(voice, start, begin);
-    let (mut pieces, mut delays) = (0, Vec::new());
-    let mut seen = before;
-    while start + check.checked() < begin + Duration::from_secs(60 * minutes) {
-        // One thread looks while the others work, so this does not hold them up.
-        thread::sleep(Duration::from_secs(20));
-        let at = (stage.fake.now() - begin).as_secs();
-        for piece in check.hear(&ben.heard()) {
-            pieces += 1;
-            match piece.likeness > 0.8 {
-                true => delays.push(piece.delay as f64 / 48.0),
-                false => println!("{at} s: {piece:?}"),
-            }
-        }
-        let now = faults(&anna, &ben);
-        if now != seen {
-            println!("{at} s: {now:?}");
-            seen = now;
-        }
-    }
+    let mut check = LongCheck::new(voice, start, stage.fake.now());
+    // One thread looks while the others work, so this does not hold them up.
+    let (time, look) = (Duration::from_secs(60 * minutes), Duration::from_secs(20));
+    let (pieces, mut delays) = compare_for(time, look, &stage, (&anna, &ben), &mut check).unwrap();
     delays.sort_by(f64::total_cmp);
     let at = |share: f64| delays[((delays.len() - 1) as f64 * share) as usize];
     println!(
@@ -382,7 +365,65 @@ fn an_hour_in_real_time() {
     // A third of the speech is pauses.
     assert!(pieces > minutes as usize * 180, "{pieces}");
     assert_eq!(delays.len(), pieces);
-    assert_eq!(seen, before);
+    assert_eq!(faults(&anna, &ben), before);
+}
+
+/// Compares what is said and heard in the next `time`, every `look`. Returns the number of pieces, and
+/// the delay in ms of each that is there. An error as soon as nothing more is heard to compare.
+fn compare_for(
+    time: Duration,
+    look: Duration,
+    stage: &Stage,
+    (anna, ben): (&Person, &Person),
+    check: &mut LongCheck,
+) -> Result<(usize, Vec<f64>), String> {
+    let begin = stage.fake.now();
+    let (mut pieces, mut delays) = (0, Vec::new());
+    let mut seen = faults(anna, ben);
+    let (mut checked, mut since) = (check.checked(), Instant::now());
+    let end = checked + time;
+    while check.checked() < end {
+        thread::sleep(look);
+        let at = (stage.fake.now() - begin).as_secs();
+        for piece in check.hear(&ben.heard()) {
+            pieces += 1;
+            match piece.likeness > 0.8 {
+                true => delays.push(piece.delay as f64 / 48.0),
+                false => println!("{at} s: {piece:?}"),
+            }
+        }
+        let now = faults(anna, ben);
+        if now != seen {
+            println!("{at} s: {now:?}");
+            seen = now;
+        }
+        if check.checked() > checked {
+            (checked, since) = (check.checked(), Instant::now());
+        } else if since.elapsed() > 2 * look + ms(1000) {
+            return Err(format!("nothing was heard any more at {at} s: {now:?}"));
+        }
+    }
+    Ok((pieces, delays))
+}
+
+#[test]
+fn a_long_test_ends_when_nothing_is_heard_any_more() {
+    let (_fake, server) = start();
+    let stage = Stage::new().unwrap();
+    let anna = enter(&stage, &server, "anna", Transmit::Continuous);
+    let ben = enter(&stage, &server, "ben", Transmit::Continuous);
+    let voice = sound::speech(5.0);
+    let start = anna.say(voice.clone(), true);
+    wait_until("anna is heard", || !ben.call.talking().is_empty());
+    ben.heard();
+    let mut check = LongCheck::new(voice, start, stage.fake.now());
+    let begin = Instant::now();
+    let mut compare = |time| compare_for(time, ms(200), &stage, (&anna, &ben), &mut check);
+    assert!(compare(ms(1000)).unwrap().0 > 2);
+    stage.fake.unplug(&ben.speaker);
+    let error = compare(ms(60_000)).unwrap_err();
+    assert!(error.contains("nothing was heard"), "{error}");
+    assert!(begin.elapsed() < Duration::from_secs(20));
 }
 
 /// Everything that can go wrong between anna's microphone and ben's loudspeaker.
