@@ -176,16 +176,19 @@ fn kind(device: &IMMDevice) -> Kind {
     found.map_or(Kind::Unknown, |(_, kind)| *kind)
 }
 
+/// Empty if the device has no such text, and `None` if Windows did not answer.
 fn text(device: &IMMDevice, key: &PROPERTYKEY) -> Option<String> {
-    property(device, key)
-        .and_then(|value| BSTR::try_from(&value).ok())
-        .map(|text| String::from_utf16_lossy(&text))
-        .filter(|text| !text.is_empty())
+    let text = BSTR::try_from(&property(device, key)?).ok()?;
+    Some(String::from_utf16_lossy(&text))
 }
 
 /// Tells the connection from the name of the part of Windows that found the device.
-fn connection(enumerator: &str) -> Connection {
-    let name = enumerator.to_ascii_uppercase();
+fn connection(enumerator: Option<&str>) -> Connection {
+    let Some(name) = enumerator else {
+        // A headset that is unknown for a moment would open without a question.
+        return Connection::Unread;
+    };
+    let name = name.to_ascii_uppercase();
     match name.as_str() {
         "HDAUDIO" => Connection::BuiltIn,
         "USB" => Connection::Usb,
@@ -200,12 +203,12 @@ fn connection(enumerator: &str) -> Connection {
 
 fn describe(device: &IMMDevice, direction: Direction) -> Result<DeviceInfo, Failure> {
     let id = id(device)?;
-    let name = text(device, &PKEY_Device_FriendlyName);
+    let name = text(device, &PKEY_Device_FriendlyName).filter(|name| !name.is_empty());
     let enumerator = text(device, &PKEY_Device_EnumeratorName);
     Ok(DeviceInfo {
         name: name.unwrap_or_else(|| id.0.clone()),
         kind: kind(device),
-        connection: connection(&enumerator.unwrap_or_default()),
+        connection: connection(enumerator.as_deref()),
         id,
         direction,
     })
@@ -427,14 +430,15 @@ mod tests {
     #[test]
     fn every_kind_of_bluetooth_is_recognised_and_nothing_is_guessed() {
         for name in ["BTHENUM", "BTHHFENUM", "BTHLEDevice", "bthenum"] {
-            assert_eq!(connection(name), Connection::Bluetooth);
+            assert_eq!(connection(Some(name)), Connection::Bluetooth);
         }
-        assert_eq!(connection("HDAUDIO"), Connection::BuiltIn);
-        assert_eq!(connection("USB"), Connection::Usb);
-        assert_eq!(connection("ROOT"), Connection::Virtual);
+        assert_eq!(connection(Some("HDAUDIO")), Connection::BuiltIn);
+        assert_eq!(connection(Some("USB")), Connection::Usb);
+        assert_eq!(connection(Some("ROOT")), Connection::Virtual);
         for name in ["", "INTELAUDIO", "SWD"] {
-            assert_eq!(connection(name), Connection::Unknown);
+            assert_eq!(connection(Some(name)), Connection::Unknown);
         }
+        assert_eq!(connection(None), Connection::Unread, "no answer");
     }
 
     #[test]

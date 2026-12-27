@@ -102,7 +102,7 @@ def test_mismatch_leaves_out_only_what_a_chirp_changed_in_the_codec(clean, monke
     def stretch(start, end):
         """Opus with another mode from start to end, for the input that still has its chirps."""
 
-        def modes(audio, bitrate, frame_ms):
+        def modes(audio, bitrate, frame_ms, mode):
             out = np.full(len(audio) * 1000 // SR // frame_ms, "H")
             if np.array_equal(audio, x):
                 out[int(start * 1000) // frame_ms : int(end * 1000) // frame_ms] = "C"
@@ -122,6 +122,13 @@ def test_mismatch_leaves_out_only_what_a_chirp_changed_in_the_codec(clean, monke
         e for e in elsewhere["events"] if e["kind"] != "mismatch"
     ]
     assert found(analysis.analyse(x, z, LIM)[1]), "without a codec nothing is left out"
+
+
+def test_a_chirp_changes_nothing_in_the_mode_of_brmble(clean):
+    """It has one way to code only. What is left out for Mumble may not be left out for Brmble."""
+    assert set(opus.modes(clean[0], 40000, 10, opus.RESTRICTED_LOWDELAY)) == {"C"}
+    a = detect.prepare(clean[0], clean[1])
+    assert a.chirps and detect.other_mode(a, 40000, 10, opus.RESTRICTED_LOWDELAY) == []
 
 
 def test_without_chirps_nothing_is_left_out(clean):

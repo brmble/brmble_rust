@@ -205,6 +205,7 @@ fn capture_does_not_allocate() {
                 let input = Input {
                     samples: block,
                     time: now,
+                    arrived: now + Duration::from_millis(12),
                     lost: [0, 0, 100, 0, 2000, 0, 9000][n % 77 % 7] * u64::from(n % 77 < 7),
                     first: n == 0,
                 };

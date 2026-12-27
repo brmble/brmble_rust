@@ -10,7 +10,8 @@ from .signals import SR
 def analyse(ref, deg, lim=None, codec=None):
     """All signal measures of one output against its input, both 48 kHz and on one clock.
 
-    With `codec`, (bitrate, frame_ms), `mismatch` leaves out what Opus codes otherwise because of our chirps.
+    With `codec`, (bitrate, frame_ms) and maybe the mode of Opus, `mismatch` leaves out what Opus codes otherwise
+    because of our chirps.
     """
     lim = lim or limits()["detectors"]
     a = detect.prepare(ref, deg, lim["jump_cost"])

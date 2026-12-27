@@ -267,7 +267,7 @@ def _looks_swapped(a, at_ms, block_ms):
     return best
 
 
-def other_mode(a, bitrate, frame_ms):
+def other_mode(a, bitrate, frame_ms, mode=None):
     """Output intervals (s) that Opus codes in another mode only because of a chirp, which it takes for music.
 
     They follow from the input alone, and never from a score: the packets whose mode differs from that of the same
@@ -278,7 +278,8 @@ def other_mode(a, bitrate, frame_ms):
     quiet = a.ref.copy()
     for t, _ in a.chirps:
         quiet[max(0, int((t - 0.01) * SR)) : int((t + CHIRP_SECONDS + 0.02) * SR)] = 0
-    differs = opus.modes(a.ref, bitrate, frame_ms) != opus.modes(quiet, bitrate, frame_ms)
+    with_chirps, without = (opus.modes(x, bitrate, frame_ms, mode) for x in (a.ref, quiet))
+    differs = with_chirps != without
     known = [d for _, d in a.chirps if d is not None]
     lag = (float(np.median(known)) if known else 0.0) / 1000
     # The window of the detector lies before the stretch, and behind it the decoder blends two modes.

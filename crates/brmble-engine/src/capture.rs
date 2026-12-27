@@ -31,6 +31,7 @@ mod line;
 mod permission;
 mod processing;
 mod seam;
+mod stamps;
 mod tape;
 
 use std::time::Duration;
@@ -38,10 +39,11 @@ use std::time::Duration;
 use crate::codec::{Application, Encoder, EncoderConfig, Error, FRAME_SAMPLES, MAX_PACKET_BYTES};
 use crate::{Time, samples};
 use detector::{BACK, Detector};
-use line::{Kind, Line, nanos};
+use line::{Kind, Line, Moment, nanos};
 use permission::{Nanos, Permission};
 use processing::Processing;
 use seam::{SEAM, Seam, fade_out};
+use stamps::Stamps;
 use tape::Tape;
 
 /// Lengths of a packet that Opus and we can make, in frames.
@@ -104,6 +106,12 @@ impl Default for Format {
     }
 }
 
+/// As far as Opus and the longest packet allow.
+fn possible_bitrate(wanted: u32, frames: usize) -> u32 {
+    let most = (MAX_PACKET_BYTES * 8 * 100 / frames) as u32;
+    wanted.clamp(8_000, most.min(510_000))
+}
+
 impl Format {
     fn frames(self) -> usize {
         let wanted = self.frames_per_packet as usize;
@@ -111,14 +119,21 @@ impl Format {
         fitting.unwrap_or(LENGTHS[0])
     }
 
+    /// What the encoder makes of it. Opus has its limits, and a packet has a largest size.
+    pub fn possible(self) -> Self {
+        let frames = self.frames();
+        Self {
+            bitrate: possible_bitrate(self.bitrate, frames),
+            frames_per_packet: frames as u32,
+        }
+    }
+
     /// Always with the least look-ahead. Mumble uses the speech coder below 64 kb/s, which takes 4 ms
     /// more and never scored measurably better without loss, see the README.
     fn coding(self, frames: usize) -> EncoderConfig {
-        // As far as Opus and the longest packet allow.
-        let most = (MAX_PACKET_BYTES * 8 * 100 / frames) as u32;
         EncoderConfig {
             application: Application::LowDelay,
-            ..EncoderConfig::new(self.bitrate.clamp(8_000, most.min(510_000)))
+            ..EncoderConfig::new(possible_bitrate(self.bitrate, frames))
         }
     }
 }
@@ -128,6 +143,7 @@ impl Format {
 pub struct VoiceConfig {
     /// How far a voice must stand out in each frequency band to open the microphone, in dB on top
     /// of what noise does by itself. Less finds a soft voice in noise, more ignores more sounds.
+    /// Useful from 0 to about 9: with 12 many words lose their start, and with 16 nothing opens.
     pub above_noise: f32,
     /// Sending goes on for this long after the last speech.
     pub hold: Duration,
@@ -190,8 +206,11 @@ pub struct Faults {
 #[derive(Debug, Clone, Copy)]
 pub struct Input<'a> {
     pub samples: &'a [f32],
-    /// When the first sample was recorded.
+    /// When the first sample was recorded, as the device has it.
     pub time: Time,
+    /// When the block was here, on the same clock. The last sample cannot be from after this, so a
+    /// `time` that says it is gets corrected.
+    pub arrived: Time,
     /// Samples that were lost just before this block.
     pub lost: u64,
     /// The first block of a device. It has nothing to do with what came before.
@@ -264,6 +283,7 @@ pub struct Counters {
 /// The sending side: see the [module](self).
 pub struct Capture {
     config: CaptureConfig,
+    stamps: Stamps,
     line: Line,
     processing: Processing,
     detector: Detector,
@@ -302,6 +322,8 @@ pub struct Capture {
 struct Utterance {
     /// Number of the packet that is being filled.
     sequence: u64,
+    /// The key began it, and no other rule came since then. It has only sound from under the key.
+    by_key: bool,
     /// Its length in frames, how much of it is there, and when that began.
     frames: usize,
     filled: usize,
@@ -330,6 +352,7 @@ impl Capture {
     pub fn new(config: CaptureConfig) -> Result<Self, Error> {
         Ok(Self {
             config,
+            stamps: Stamps::default(),
             line: Line::new(HISTORY),
             processing: Processing::new(),
             detector: Detector::new(config.voice.above_noise),
@@ -366,10 +389,19 @@ impl Capture {
         self.counters.lost = self.counters.lost.saturating_add(input.lost);
         let gap = if input.first { 0 } else { input.lost };
         let gap = nanos(usize::try_from(gap).unwrap_or(usize::MAX));
-        // Sound follows on what came before, also if the clock went back.
-        let start = in_nanos(input.time).max(self.line.ends().saturating_add(gap));
         if input.first {
-            let away = samples(input.time.saturating_sub(self.recorded));
+            self.stamps = Stamps::default();
+        }
+        let length = nanos(input.samples.len());
+        let time = self
+            .stamps
+            .correct(in_nanos(input.time), length, in_nanos(input.arrived));
+        let certain = self
+            .stamps
+            .certain(time, length, gap, in_nanos(input.arrived));
+        let start = Moment::new(certain, time.max(certain));
+        if input.first {
+            let away = samples(Time::from_nanos(time).saturating_sub(self.recorded));
             self.interrupt(away.unsigned_abs(), send);
             self.detector.restart();
         } else if input.lost > LONGEST_GAP {
@@ -381,9 +413,8 @@ impl Capture {
 
         let mut done = 0;
         while done < input.samples.len() {
-            let at = start.saturating_add(nanos(done));
-            let muted = self.permission.is_muted();
-            let (count, whole) = self.line.take(&input.samples[done..], at, muted);
+            let (rest, muted) = (&input.samples[done..], self.permission.is_muted());
+            let (count, whole) = self.line.take(rest, start.after(done), muted);
             done += count;
             if whole {
                 self.frame(true, send);
@@ -497,13 +528,16 @@ impl Capture {
         self.recorded = Time::from_nanos(end);
         self.permission.hear(end, self.quiet < ENDED);
 
-        if self.utterance.is_none() {
+        let by_key = self.permission.rule(self.line.newest()) == Some(Transmit::PushToTalk);
+        if let Some(now) = &mut self.utterance {
+            now.by_key &= by_key;
+        } else {
             let Some(count) = self.begins(began) else {
                 self.line.keep(HISTORY);
                 self.silence();
                 return;
             };
-            self.begin(number, count);
+            self.begin(number, count, by_key);
         }
         self.pass();
         self.go_on(send);
@@ -513,16 +547,18 @@ impl Capture {
     /// may leave**, for each sample by itself.
     fn pass(&mut self) {
         let mut sound = [0.0; FRAME_SAMPLES];
-        let mut answer = self.permission.ask(0);
+        let mut answer = self.permission.start();
+        let by_key = self.utterance.as_ref().is_some_and(|now| now.by_key);
         for part in self.line.passing().chunks(FRAME_SAMPLES) {
             for (sound, recorded) in sound.iter_mut().zip(part) {
-                if !answer.covers(recorded.at) {
-                    answer = self.permission.ask(recorded.at);
+                if !answer.covers(recorded) {
+                    answer = self.permission.ask(recorded);
                 }
-                let there = answer.allowed && recorded.kind != Kind::Lost;
+                let allowed = answer.allowed && (answer.by_key || !by_key);
+                let there = allowed && recorded.kind != Kind::Lost;
                 let sample = there.then_some(recorded.sample);
                 *sound = self.seam.next(sample, recorded.kind == Kind::Sound);
-                self.outside = if answer.allowed { 0 } else { self.outside + 1 };
+                self.outside = if allowed { 0 } else { self.outside + 1 };
             }
             self.tape.push(&sound[..part.len()]);
             self.passed += part.len() as u64;
@@ -538,12 +574,12 @@ impl Capture {
         }
         let passed = self.line.passed();
         let ours = usize::try_from(self.passed).map_or(0, |ours| passed.len().saturating_sub(ours));
-        let mut answer = self.permission.ask(0);
+        let mut answer = self.permission.start();
         let first = passed[ours..].iter().position(|recorded| {
-            if !answer.covers(recorded.at) {
-                answer = self.permission.ask(recorded.at);
+            if !answer.covers(recorded) {
+                answer = self.permission.ask(recorded);
             }
-            recorded.at >= from && !answer.allowed
+            recorded.place >= from && !answer.allowed
         });
         let closed = first.map_or(0, |first| passed.len() - ours - first);
         // The utterance ends by itself where nothing was allowed to begin with.
@@ -613,25 +649,30 @@ impl Capture {
             }
         };
         let passing = self.line.passing();
-        let mut answer = self.permission.ask(0);
-        let first = passing[passing.len().saturating_sub(back)..]
+        let mut answer = self.permission.start();
+        let mut first = None;
+        for (n, recorded) in passing[passing.len().saturating_sub(back)..]
             .iter()
             .rev()
             .enumerate()
-            .filter(|(_, recorded)| {
-                if !answer.covers(recorded.at) {
-                    answer = self.permission.ask(recorded.at);
-                }
-                // With the key, only what belongs to it. What was allowed before that by another
-                // rule was not worth sending then.
-                answer.allowed && (rule != Transmit::PushToTalk || answer.held)
-            })
-            .last();
-        first.map(|(n, _)| n + 1)
+        {
+            if !answer.covers(recorded) {
+                answer = self.permission.ask(recorded);
+            }
+            // What was allowed by another rule was not worth sending then, whether the key was down or
+            // not. The key brings nothing of that, and nothing from before it.
+            if rule == Transmit::PushToTalk && answer.allowed && !answer.by_key {
+                break;
+            }
+            if answer.allowed {
+                first = Some(n + 1);
+            }
+        }
+        first
     }
 
     /// An utterance begins, `count` samples back. The frame that came last has this `number`.
-    fn begin(&mut self, number: u64, count: usize) {
+    fn begin(&mut self, number: u64, count: usize, by_key: bool) {
         self.counters.utterances += 1;
         let frames = self.config.format.frames();
         // Mumble resets here too. The settings are always valid, see `Format`.
@@ -653,6 +694,7 @@ impl Capture {
         let sequence = number.saturating_add(1).saturating_sub(there);
         self.utterance = Some(Utterance {
             sequence: sequence.max(self.unused),
+            by_key,
             frames,
             filled: 0,
             recorded: Time::ZERO,
@@ -841,7 +883,7 @@ impl Capture {
     }
 
     /// Puts a short gap on the line, before a block that was recorded at `until`.
-    fn bridge(&mut self, missing: usize, until: Nanos, send: &mut dyn FnMut(Outgoing<'_>)) {
+    fn bridge(&mut self, missing: usize, until: Moment, send: &mut dyn FnMut(Outgoing<'_>)) {
         let mut done = 0;
         while done < missing {
             let left = missing - done;
@@ -849,8 +891,7 @@ impl Capture {
                 done += frames * FRAME_SAMPLES;
                 continue;
             }
-            let at = until.saturating_sub(nanos(left));
-            let (count, whole) = self.line.lose(left, at);
+            let (count, whole) = self.line.lose(left, until.before(left));
             done += count;
             if whole {
                 self.frame(false, send);
@@ -927,6 +968,7 @@ mod tests {
             let input = Input {
                 samples: &[level; 700],
                 time: Time::from_millis(10) * n,
+                arrived: Time::from_millis(10) * (n + 2),
                 lost: 0,
                 first: n == 0,
             };

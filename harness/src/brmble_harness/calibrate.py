@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import analysis, corpus, delay, detect, material, opus, signals, stats, trials
+from . import analysis, corpus, delay, detect, material, opus, rig, signals, stats, trials
 from .pool import run_all
 from .rig import RigError
 
@@ -190,6 +190,8 @@ def ranges(rows, delay_margin, events_may_be_real):
 
 def calibrate(found, workers=None, hours=3.0):
     """Everything config/limits.json holds about detectors. `found` are calibration recordings."""
+    if strange := sorted({r["variant"] for _, r in found} - set(rig.variants())):
+        raise RigError(f"{', '.join(strange)} is no reference, so it sets no limit")
     mixes = talker_groups(found)
     if lacking := [v for v in trials.VARIANTS if not any(key[0] == v for _, key in mixes)]:
         raise RigError(f"no mix of talkers can be made from the recordings of {', '.join(lacking)}")

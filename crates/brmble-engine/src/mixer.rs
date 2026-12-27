@@ -26,6 +26,8 @@ impl Default for Level {
 impl Level {
     /// 30 dB, the most that official Mumble can add to one user.
     pub const MAX: f32 = 31.7;
+    /// So many talkers can have another level than the usual one.
+    pub const MAX_CHOSEN: usize = PLACES;
 
     pub(crate) fn factor(self) -> f32 {
         if self.muted {
@@ -35,7 +37,8 @@ impl Level {
         }
     }
 
-    pub(crate) fn limit(volume: f32) -> f32 {
+    /// The volume that is used for this number.
+    pub fn limit(volume: f32) -> f32 {
         if volume.is_nan() {
             0.0
         } else {
@@ -106,6 +109,8 @@ impl Levels {
 pub(crate) struct Smooth {
     now: f32,
     goal: f32,
+    /// Something was heard with it just now. Without that a change makes no click, so it counts at once.
+    heard: bool,
 }
 
 impl Smooth {
@@ -113,6 +118,7 @@ impl Smooth {
         Self {
             now: value,
             goal: value,
+            heard: false,
         }
     }
 
@@ -122,11 +128,14 @@ impl Smooth {
 
     pub(crate) fn aim(&mut self, goal: f32) {
         self.goal = goal;
+        if !self.heard {
+            self.now = goal;
+        }
     }
 
-    /// Is there at once, because nobody hears it.
-    pub(crate) fn arrive(&mut self) {
-        self.now = self.goal;
+    /// Whether anything was heard in the part that was just made.
+    pub(crate) fn hear(&mut self, heard: bool) {
+        self.heard = heard;
     }
 
     fn next(&mut self) -> f32 {
@@ -212,6 +221,7 @@ mod tests {
     #[test]
     fn a_change_of_volume_is_smooth_and_complete() {
         let mut factor = Smooth::new(1.0);
+        factor.hear(true);
         factor.aim(0.0);
         let mut sum = [0.0; 4800];
         factor.add(&[1.0; 4800], &mut sum);

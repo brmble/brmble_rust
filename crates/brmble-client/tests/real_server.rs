@@ -14,7 +14,7 @@
 
 mod common;
 
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -39,14 +39,17 @@ impl Container {
             match Self::start_on(free_port()) {
                 Ok(container) => {
                     container.wait_until_ready();
-                    return container;
+                    if container.is_reached() {
+                        return container;
+                    }
+                    println!("nothing is passed on to {}", container.server.address);
                 }
                 // Somebody else took it in the meantime, such as the test next to this one.
                 Err(error) if is_port_conflict(&error) => println!("trying another port: {error}"),
                 Err(error) => panic!("{error}"),
             }
         }
-        panic!("no free port");
+        panic!("no port that works");
     }
 
     /// The error is what Docker says.
@@ -96,6 +99,21 @@ impl Container {
             assert!(Instant::now() < deadline, "{}", self.log());
             thread::sleep(Duration::from_millis(200));
         }
+    }
+
+    /// Docker Desktop takes connections on some ports and never passes them on, also not to the next
+    /// container on that port. That says nothing about our client.
+    fn is_reached(&self) -> bool {
+        let line = TcpStream::connect_timeout(&self.server.address, secs(5));
+        let deadline = Instant::now() + secs(5);
+        while line.is_ok() && Instant::now() < deadline {
+            // The server writes this before anything is sent.
+            if self.log().contains("New connection: ") {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        false
     }
 
     /// Without the password that the server makes for its administrator.
@@ -163,6 +181,15 @@ fn voice_goes_both_ways_without_udp() {
         ..container.server.clone()
     };
     voice_both_ways(&server, Route::Tunnel, ["anna", "ben"]);
+}
+
+/// Whole calls, with the engine and imagined devices. The limit of the server includes what goes
+/// around the sound: 28.8 kb/s with packets of 10 ms.
+#[test]
+#[ignore = "needs Docker"]
+fn two_people_hear_each_other() {
+    let bitrate = hear_each_other(&Container::start().server);
+    assert_eq!(bitrate, BANDWIDTH - 28_800);
 }
 
 #[test]

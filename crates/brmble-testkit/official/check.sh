@@ -2,11 +2,15 @@
 # Voice in both directions between our client and the official one, and how the official client shows
 # a muted user of ours after a reconnect.
 #
-# usage: check.sh FOLDER    an empty folder for the recordings and screenshots
+# usage: check.sh FOLDER [SPEECH.wav]    an empty folder for the recordings and screenshots
+#
+# With SPEECH.wav, one channel at 48 kHz, it is another test: a call with that speech there and back,
+# with our program for the command line and between two official clients. See result.txt.
 #
 #   RIG      image with the official client, mumble-rig by default (spikes/audio-research/rig)
 #   SERVER   server image, 1.5.939 by default
 #   PREFIX   start of the names of everything in Docker
+#   JOBS     processors for the build, all by default
 #
 # Everything talks inside a Docker network of its own; no port is opened on this computer. Only the
 # last part needs eyes: after.png must show the user "muted" with a crossed-out microphone.
@@ -17,9 +21,10 @@ SERVER=${SERVER:-mumblevoip/mumble-server:v1.5.939}
 NAME=${PREFIX:-brmble-test}-official-$RANDOM$RANDOM
 mkdir -p "$1"
 WORK=$(cd "$1" && (pwd -W 2> /dev/null || pwd))
+[ -z "${2:-}" ] || cp "$2" "$WORK/speech.wav"
 cd "$(dirname "$0")/../../.."
 
-docker build --quiet --tag "$NAME-tools" --file crates/brmble-testkit/Dockerfile .
+docker build --quiet ${JOBS:+--build-arg CARGO_BUILD_JOBS="$JOBS"} --tag "$NAME-tools" --file crates/brmble-testkit/Dockerfile .
 docker build --quiet --build-arg RIG="$RIG" --build-arg TOOLS="$NAME-tools" --tag "$NAME" \
   crates/brmble-testkit/official
 cleanup() {

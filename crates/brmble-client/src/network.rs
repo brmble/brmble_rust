@@ -8,19 +8,20 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
 use std::thread::{self, Thread};
 use std::time::Duration;
 
+use brmble_engine::playout::Level;
 use brmble_proto::{
     Config, Credentials, Event as SessionEvent, Fingerprint, OfflineReason, Output, Route, Session,
     Time, TransmitMode, VoiceBlocked,
 };
-use rtrb::{Consumer, Producer};
+use rtrb::Consumer;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::gate::Gate;
+use crate::gate::{Gate, Ticket};
 use crate::tls::{Target, TcpEvent, TcpLink};
 use crate::udp::UdpLink;
-use crate::voice::{OutgoingPacket, VoicePacket};
+use crate::voice::{Incoming, IncomingSender, OutgoingPacket, Standing, VoicePacket};
 use crate::{Clock, ConnectionError, Event, Identity, ServerAddress, Snapshot};
 
 /// Events that may wait for the application.
@@ -48,9 +49,21 @@ pub(crate) enum Command {
     TrustCertificate(Fingerprint),
     SetSelfMute(bool),
     SetSelfDeaf(bool),
+    /// Mutes or deafens after the end of an utterance. That did not start a new period, but of all that
+    /// waits only the last packet can still leave.
+    EndVoice {
+        mute: bool,
+        deaf: bool,
+    },
     SetTransmitMode(TransmitMode),
     SetPushToTalk(bool),
     JoinChannel(u32),
+    /// See [`Incoming::Level`].
+    SetLevel {
+        connection: u32,
+        session: u32,
+        level: Level,
+    },
     Snapshot(SyncSender<Snapshot>),
 }
 
@@ -67,9 +80,10 @@ pub(crate) struct Network {
     pub identity: Identity,
     pub clock: Clock,
     pub gate: Arc<Gate>,
+    pub standing: Arc<Standing>,
     pub commands: Receiver<Command>,
     pub outgoing: Consumer<OutgoingPacket>,
-    pub incoming: Producer<VoicePacket>,
+    pub incoming: IncomingSender,
     pub events: mpsc::Sender<Event>,
     pub runtime: Runtime,
 }
@@ -88,9 +102,12 @@ struct State {
     /// Commands about muting that the session knows of. While this is behind the period of the gate,
     /// one is still waiting and no voice may leave.
     period: u64,
+    /// Of the packet that the session sends now.
+    ticket: Ticket,
     voice_blocked: Option<VoiceBlocked>,
     voice_overflow: u64,
     voice_late: u64,
+    voice_rejected: u64,
 }
 
 enum Round {
@@ -132,9 +149,11 @@ impl State {
             connection: 0,
             error: None,
             period: 0,
+            ticket: Ticket::default(),
             voice_blocked: Some(VoiceBlocked::Offline),
             voice_overflow: 0,
             voice_late: 0,
+            voice_rejected: 0,
         }
     }
 
@@ -144,6 +163,7 @@ impl State {
 
     fn round(&mut self) -> Round {
         self.send_voice();
+        self.network.incoming.settle();
         let mut busy = self.receive_datagrams();
         if self.obey_commands().is_err() {
             return Round::Stop;
@@ -168,23 +188,32 @@ impl State {
     fn send_voice(&mut self) {
         let gate = self.network.gate.clone();
         while let Ok(packet) = self.network.outgoing.pop() {
-            let pass = gate.pass(packet.period);
-            if pass.is_none() || packet.period != self.period {
+            let pass = gate.pass(packet.ticket);
+            if pass.is_none() || packet.ticket.period != self.period {
                 continue;
             }
+            self.ticket = packet.ticket;
             let backlog = self.link.as_ref().map_or(0, |link| link.tcp.backlog());
             if backlog > MAX_BACKLOG {
                 self.voice_late += 1;
                 continue;
             }
             // Why voice is blocked goes to the application as `Event::VoiceBlocked`.
-            let _ = self.session.send_voice(
+            let result = self.session.send_voice(
                 self.network.clock.now(),
                 packet.sequence,
                 packet.opus(),
                 packet.last,
             );
             self.handle_outputs(None);
+            match result {
+                Ok(()) => self
+                    .network
+                    .standing
+                    .queued
+                    .note(Time::ZERO, packet.handed.elapsed()),
+                Err(_) => self.voice_rejected += 1,
+            }
         }
     }
 
@@ -267,7 +296,7 @@ impl State {
                     return Err(ClientGone);
                 }
             };
-            if matches!(command, Command::Disconnect) {
+            if matches!(command, Command::Disconnect | Command::EndVoice { .. }) {
                 // The encoder can have sent the end of an utterance since this round began.
                 self.send_voice();
             }
@@ -287,9 +316,33 @@ impl State {
                     self.session.set_self_deaf(now, deaf);
                     self.period += 1;
                 }
+                Command::EndVoice { mute, deaf } => {
+                    if mute {
+                        self.session.set_self_mute(now, true);
+                    }
+                    if deaf {
+                        self.session.set_self_deaf(now, true);
+                    }
+                }
                 Command::SetTransmitMode(mode) => self.session.set_transmit_mode(mode),
                 Command::SetPushToTalk(down) => self.session.set_push_to_talk(down),
                 Command::JoinChannel(channel) => self.session.join_channel(now, channel),
+                Command::SetLevel {
+                    connection,
+                    session,
+                    level,
+                } => {
+                    // For somebody who just left it would wait for the next one with the same id.
+                    let here = self.session.users().contains_key(&session);
+                    if here && connection == self.connection {
+                        // Without room it is lost, and the caller sees the old level.
+                        self.network.incoming.give(Incoming::Level {
+                            connection,
+                            session,
+                            level,
+                        });
+                    }
+                }
                 Command::Snapshot(answer) => {
                     let _ = answer.try_send(self.snapshot());
                 }
@@ -309,6 +362,7 @@ impl State {
             statistics: self.session.statistics(),
             voice_overflow: self.voice_overflow,
             voice_late: self.voice_late,
+            voice_rejected: self.voice_rejected,
         }
     }
 
@@ -329,7 +383,7 @@ impl State {
                 }
                 Output::TunnelVoice(bytes) => {
                     if let Some(link) = &self.link {
-                        link.tcp.send_voice(bytes, self.period);
+                        link.tcp.send_voice(bytes, self.ticket);
                     }
                 }
                 Output::Udp(datagram) => {
@@ -349,6 +403,7 @@ impl State {
 
     fn connect(&mut self) {
         self.connection = self.connection.wrapping_add(1);
+        self.network.standing.set_connection(self.connection);
         let target = Target {
             server: self.network.server.clone(),
             identity: self.network.identity.clone(),
@@ -373,7 +428,8 @@ impl State {
                     return;
                 };
                 let packet = VoicePacket::new(&voice, self.connection, route, arrival);
-                if packet.is_some_and(|packet| self.network.incoming.push(packet).is_err()) {
+                let packet = packet.map(Incoming::Voice);
+                if packet.is_some_and(|packet| !self.network.incoming.give(packet)) {
                     self.voice_overflow += 1;
                 }
                 return;
@@ -393,19 +449,28 @@ impl State {
                 },
                 None => return,
             },
-            SessionEvent::Offline { reason, retry_at } => Event::Offline {
-                error: match reason {
-                    OfflineReason::ConnectionLost => self.error.take(),
-                    _ => None,
-                },
-                reason,
-                retry_at,
-            },
+            SessionEvent::Offline { reason, retry_at } => {
+                self.network.incoming.give(Incoming::Ended);
+                Event::Offline {
+                    error: match reason {
+                        OfflineReason::ConnectionLost => self.error.take(),
+                        _ => None,
+                    },
+                    reason,
+                    retry_at,
+                }
+            }
             SessionEvent::CertificatePinned(certificate) => Event::CertificatePinned(certificate),
             SessionEvent::Online { session } => Event::Online { session },
             SessionEvent::Route(route) => Event::Route(route),
-            SessionEvent::BandwidthLimit(limit) => Event::BandwidthLimit(limit),
-            SessionEvent::UserLeft(session) => Event::UserLeft(session),
+            SessionEvent::BandwidthLimit(limit) => {
+                self.network.standing.set_limit(limit);
+                Event::BandwidthLimit(limit)
+            }
+            SessionEvent::UserLeft(session) => {
+                self.network.incoming.give(Incoming::Left(session));
+                Event::UserLeft(session)
+            }
             SessionEvent::ChannelRemoved(channel) => Event::ChannelRemoved(channel),
             SessionEvent::JoinFailed { channel, error } => Event::JoinFailed { channel, error },
             SessionEvent::PermissionDenied {
@@ -427,6 +492,7 @@ impl State {
         let blocked = self.session.voice_blocked();
         if blocked != self.voice_blocked {
             self.voice_blocked = blocked;
+            self.network.standing.set_open(blocked.is_none());
             self.event(Event::VoiceBlocked(blocked));
         }
     }
@@ -472,6 +538,7 @@ mod tests {
         /// Logged in, with voice over UDP.
         fn online(fake: &FakeServer) -> Self {
             let gate = Arc::new(Gate::default());
+            let standing = Arc::new(Standing::default());
             let (commands, received_commands) = channel();
             let (outgoing, to_network) = outgoing_queue();
             let (incoming, receiver) = incoming_queue();
@@ -484,6 +551,7 @@ mod tests {
                 identity: Identity::create().unwrap(),
                 clock: Clock::start(),
                 gate: gate.clone(),
+                standing: standing.clone(),
                 commands: received_commands,
                 outgoing: to_network,
                 incoming,
@@ -519,7 +587,7 @@ mod tests {
             Self {
                 state,
                 commands,
-                voice: VoiceSender::new(outgoing, thread::current(), gate),
+                voice: VoiceSender::new(outgoing, thread::current(), gate, standing),
                 _events: events,
                 _receiver: receiver,
             }
@@ -599,5 +667,57 @@ mod tests {
 
         wait_until(|| heard(&fake).last() == Some(&6));
         assert_eq!(heard(&fake), [1, 6]);
+    }
+
+    /// A packet that did not leave has no time until it left.
+    #[test]
+    fn what_the_session_rejects_is_counted_apart() {
+        let fake = FakeServer::start("").unwrap();
+        let mut anna = ByHand::online(&fake);
+        let counts = |state: &State| {
+            let left = state.network.standing.queued.read().count;
+            (left, state.voice_rejected)
+        };
+        anna.say(1);
+        anna.state.send_voice();
+        assert_eq!(counts(&anna.state), (1, 0));
+        // As if the server muted: only the session knows.
+        let now = anna.state.now();
+        anna.state.session.set_self_mute(now, true);
+        anna.say(2);
+        anna.say(3);
+        anna.state.send_voice();
+        assert_eq!(counts(&anna.state), (1, 2));
+    }
+
+    /// This thread stood still while the user spoke, muted and spoke again.
+    #[test]
+    fn only_the_last_packet_leaves_after_a_clean_end() {
+        for deaf in [false, true] {
+            let fake = FakeServer::start("").unwrap();
+            let mut anna = ByHand::online(&fake);
+            for sequence in 1..=9 {
+                anna.say(sequence);
+            }
+            anna.voice.send(10, b"opus", true).unwrap();
+            anna.state.network.gate.keep_last();
+            let mute = !deaf;
+            anna.commands
+                .send(Command::EndVoice { mute, deaf })
+                .unwrap();
+            // The voice goes first in every round, before anybody reads the command.
+            anna.state.round();
+            anna.state.network.gate.start_period();
+            let on = match deaf {
+                false => Command::SetSelfMute(false),
+                true => Command::SetSelfDeaf(false),
+            };
+            anna.commands.send(on).unwrap();
+            anna.state.round();
+            anna.say(20);
+            anna.state.round();
+            wait_until(|| heard(&fake).last() == Some(&20));
+            assert_eq!(heard(&fake), [10, 20]);
+        }
     }
 }

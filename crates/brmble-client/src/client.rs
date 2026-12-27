@@ -9,6 +9,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
+use brmble_engine::playout::Level;
 use brmble_proto::control::messages::permission_denied::DenyType;
 use brmble_proto::{
     Channel, Config, Credentials, Fingerprint, JoinError, OfflineReason, Route, Statistics, Time,
@@ -18,7 +19,9 @@ use tokio::sync::mpsc;
 
 use crate::gate::Gate;
 use crate::network::{Command, EVENTS, Network};
-use crate::voice::{VoiceReceiver, VoiceSender, incoming_queue, outgoing_queue};
+use crate::voice::{
+    LevelsInForce, Standing, VoiceReceiver, VoiceSender, incoming_queue, outgoing_queue,
+};
 use crate::{Clock, ConnectionError, Identity};
 
 /// Where a server is. TCP and UDP use the same port.
@@ -126,6 +129,8 @@ pub struct Snapshot {
     pub voice_overflow: u64,
     /// Packets of ours that were dropped because the tunnel was over a second behind.
     pub voice_late: u64,
+    /// Packets of ours that the session did not send, because voice was not possible at that moment.
+    pub voice_rejected: u64,
 }
 
 /// A client of one server for one user.
@@ -138,6 +143,7 @@ pub struct Client {
     thread: Thread,
     clock: Clock,
     gate: Arc<Gate>,
+    levels: Arc<LevelsInForce>,
 }
 
 /// A started client and its queues, each for one thread.
@@ -155,15 +161,18 @@ impl Client {
     pub fn start(config: ClientConfig) -> io::Result<Started> {
         let clock = Clock::start();
         let gate = Arc::new(Gate::default());
+        let standing = Arc::new(Standing::default());
         let (commands, received_commands) = channel();
         let (outgoing, to_network) = outgoing_queue();
         let (from_network, voice_receiver) = incoming_queue();
+        let levels = voice_receiver.levels().clone();
         let (event_sender, events) = mpsc::channel(EVENTS);
         let network = Network {
             server: config.server,
             identity: config.identity,
             clock,
             gate: gate.clone(),
+            standing: standing.clone(),
             commands: received_commands,
             outgoing: to_network,
             incoming: from_network,
@@ -191,9 +200,10 @@ impl Client {
                 thread: thread.clone(),
                 clock,
                 gate: gate.clone(),
+                levels,
             },
             events: Events(events),
-            voice_sender: VoiceSender::new(outgoing, thread, gate),
+            voice_sender: VoiceSender::new(outgoing, thread, gate, standing),
             voice_receiver,
         })
     }
@@ -239,6 +249,14 @@ impl Client {
         self.command(Command::SetSelfDeaf(deaf));
     }
 
+    /// Mutes, deafens, both or none of them, after the end of an utterance. Once this returns, only the
+    /// last packet that the encoder sent leaves, if it did not yet. For a caller that has made sure
+    /// that the encoder sends nothing more.
+    pub(crate) fn end_voice(&self, mute: bool, deaf: bool) {
+        self.gate.keep_last();
+        self.command(Command::EndVoice { mute, deaf });
+    }
+
     pub fn set_transmit_mode(&self, mode: TransmitMode) {
         self.command(Command::SetTransmitMode(mode));
     }
@@ -253,6 +271,25 @@ impl Client {
     /// Goes to a channel, now or after the next connection.
     pub fn join_channel(&self, channel: u32) {
         self.command(Command::JoinChannel(channel));
+    }
+
+    /// How loud somebody is for us, for whoever takes [`Incoming::Level`](crate::Incoming::Level). It
+    /// goes through the network thread because that knows whether this user is still there.
+    pub(crate) fn set_level(&self, connection: u32, session: u32, level: Level) {
+        self.command(Command::SetLevel {
+            connection,
+            session,
+            // What is shown later is what counts.
+            level: Level {
+                volume: Level::limit(level.volume),
+                ..level
+            },
+        });
+    }
+
+    /// The level that whoever takes [`Incoming::Level`](crate::Incoming::Level) has for somebody.
+    pub(crate) fn level(&self, session: u32) -> Level {
+        self.levels.get(session)
     }
 
     /// Asks the network thread for the current state. It answers in between two packets.

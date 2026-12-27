@@ -59,8 +59,10 @@ pub enum Connection {
     Bluetooth,
     /// Made by a program.
     Virtual,
-    /// Can be anything, Bluetooth too.
+    /// The system told something that we do not know. Can be anything, Bluetooth too.
     Unknown,
+    /// The system did not answer this time. Can be Bluetooth, so ask again before opening it.
+    Unread,
 }
 
 /// A device that is there now.

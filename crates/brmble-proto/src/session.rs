@@ -21,7 +21,7 @@ use crate::packet::{Legacy, Packet, PacketError, PacketFormat, TARGET_NORMAL, Vo
 use crate::{MAX_UDP_PACKET, Time};
 
 use limiter::RateLimiter;
-pub use roster::{Channel, ROOT_CHANNEL, User};
+pub use roster::{Channel, NoUserHash, ROOT_CHANNEL, User, UserHash};
 use roster::{Roster, text};
 pub use udp::Route;
 use udp::{Fallback, PING_INTERVAL, UdpLink};
@@ -785,9 +785,13 @@ impl Session {
         // A 1.5 server takes an encrypted datagram that starts with 1 for a ping in its new format,
         // and then no longer reads the old format inside (`UDPDecoder::decode`). The first byte is
         // the nonce, so that costs one of 256 packets. A ping without meaning takes that place.
-        // If its noise happens to be a valid ping, the server stops there and counts it as lost.
+        // If its noise happens to be a valid ping, the server stops there and counts it as lost, so
+        // this looks for one that is not. That happens to 1 of 13.
         if udp.crypt.encrypt_nonce()[0] == 0 {
-            let filler = udp.crypt.encrypt(&ping_packet(u64::MAX));
+            let pings = (0..16).map(|n| ping_packet(u64::MAX - n));
+            let is_noise =
+                |datagram: &[u8]| <() as prost::Message>::decode(&datagram[1..]).is_err();
+            let filler = udp.crypt.encrypt_one_of(pings, is_noise);
             self.outputs.push_back(Output::Udp(filler));
         }
         let datagram = udp.crypt.encrypt(packet);

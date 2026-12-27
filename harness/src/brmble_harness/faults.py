@@ -35,10 +35,11 @@ class Case:
     bitrate: int = 40000
     frame_ms: int = 10
     live: bool = False  # a rig recording: no packets, so codec faults are spliced in
+    mode: int | None = None  # of Opus, if it is not the one that Mumble picks
 
     @property
     def codec(self):
-        return self.bitrate, self.frame_ms
+        return self.bitrate, self.frame_ms, self.mode
 
     @cached_property
     def voice(self):

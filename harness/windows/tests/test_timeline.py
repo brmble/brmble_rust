@@ -109,7 +109,7 @@ def test_a_played_sample_gets_the_time_at_which_the_device_played_it():
 
 
 def run(**changes):
-    windows = {"feed_starved": 0, "cpu": {"system_share": 0.1}}
+    windows = {"feed_starved": 0, "cpu": {"others_share": 0.1}}
     result = {"clock": {"gaps": [0, 0]}, "chirps_sent": 9, "chirps_found": 9, "delay_ms_median": 60.0}
     return result | changes | {"windows": windows | changes.get("windows", {})}
 
@@ -119,7 +119,7 @@ def test_only_causes_outside_the_client_make_a_run_invalid():
     assert invalid_reasons(run(delay_ms_median=900.0, dropout_frames=500, chirps_found=2), 9) == []
     assert invalid_reasons(run(clock={"gaps": [0, 1]}), 9)
     assert invalid_reasons(run(chirps_sent=8), 9)
-    assert invalid_reasons(run(windows={"cpu": {"system_share": 0.8}}), 9)
+    assert invalid_reasons(run(windows={"cpu": {"others_share": 0.8}}), 9)
     assert invalid_reasons(run(windows={"feed_starved": 1}), 9)
 
 

@@ -16,8 +16,13 @@
 //!
 //! So a wrong time can only make less leave. If there is more to remember than fits, the oldest
 //! goes, and then the sound of that time stays here.
+//!
+//! The times in here are places on the line, because only those are certain to be later for what came
+//! in later. A place can be later than the moment of the recording, so what counts for a sample is
+//! all that holds from [`Recorded::at`] to [`Recorded::place`].
 
 use super::Transmit;
+use super::line::Recorded;
 
 /// Changes that are remembered. The sound of a tenth of a second waits here at most, and nobody
 /// presses a key this often in that time.
@@ -38,23 +43,27 @@ struct Press {
     released: bool,
 }
 
-/// What holds at one moment, and from when to when it stays the same.
+/// What holds for one sample, and for which others it is the same.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Answer {
     /// The sound may leave.
     pub allowed: bool,
-    /// The key was held then, or this belongs to it.
-    pub held: bool,
-    from: Nanos,
-    until: Nanos,
+    /// It may because of the key: that was the rule when it was recorded, and the key was down or this
+    /// belongs to it.
+    pub by_key: bool,
+    /// From when to when [`Recorded::at`] can be, and [`Recorded::place`].
+    at: (Nanos, Nanos),
+    place: (Nanos, Nanos),
 }
 
 impl Answer {
-    pub(super) fn covers(&self, at: Nanos) -> bool {
-        (self.from..self.until).contains(&at)
+    pub(super) fn covers(&self, recorded: &Recorded) -> bool {
+        let within = |time: Nanos, (from, until): (Nanos, Nanos)| time >= from && time < until;
+        within(recorded.at, self.at) && within(recorded.place, self.place)
     }
 }
 
+#[cfg_attr(test, derive(Clone))]
 pub(super) struct Permission {
     muted: bool,
     /// Sound from before this moment stays here.
@@ -97,11 +106,11 @@ impl Permission {
         self.muted = true;
     }
 
-    /// Sound that is recorded from `at` on may leave again.
+    /// Sound that is recorded from `at` on may leave again, but none that an earlier one kept closed.
     pub(super) fn unmute(&mut self, at: Nanos) {
         if self.muted {
             self.muted = false;
-            self.open_from = at.max(self.received);
+            self.open_from = self.open_from.max(at).max(self.received);
         }
     }
 
@@ -111,25 +120,22 @@ impl Permission {
 
     /// Changes the rule. Returns from when on what came in has to be asked about again.
     pub(super) fn set_transmit(&mut self, transmit: Transmit, at: Nanos) -> Nanos {
-        // A change from before the last one can only make it stricter.
-        let last = if at < self.changed {
-            stricter(transmit, self.newest_rule())
-        } else {
-            transmit
-        };
-        self.changed = self.changed.max(at);
-
-        // Until both the user and the sound are at the new rule, the stricter one holds.
-        let (from, until) = (at.min(self.received), at.max(self.received));
+        // Until both the user and the sound are at the new rule, the stricter one holds. No rule from then
+        // on may go, also not one that held for no time at all: sound that was recorded before it can
+        // have its place after it, see `strictest`.
+        let from = at.min(self.received);
         let old = self.rules;
         let old = old.iter().flatten().copied();
         let before = old.clone().filter(|(since, _)| *since < from);
-        let start = self.rule(from).map(|rule| (from, rule));
-        let between = old.filter(|(since, _)| *since > from && *since < until);
-        let between = start.into_iter().chain(between);
-        let between = between.map(|(since, rule)| (since, stricter(transmit, rule)));
+        let start = before.clone().next_back().map(|(_, rule)| (from, rule));
+        let both = old.filter(|(since, _)| *since >= from);
+        let both = start.into_iter().chain(both);
+        let both = both.map(|(since, rule)| (since, stricter(transmit, rule)));
+        // A change from before the last one can only make it stricter.
+        let new = (at >= self.changed).then_some((at.max(self.received), transmit));
+        self.changed = self.changed.max(at);
         self.rules = [None; RULES];
-        for rule in before.chain(between).chain([(until, last)]) {
+        for rule in before.chain(both).chain(new) {
             self.add_rule(rule);
         }
         self.closed = self.closed.max(from);
@@ -210,30 +216,48 @@ impl Permission {
         rules.find(|(from, _)| *from <= at).map(|(_, rule)| *rule)
     }
 
-    /// Whether sound that was recorded at this moment may leave, as far as is known now.
-    pub(super) fn ask(&self, at: Nanos) -> Answer {
+    /// The strictest rule for sound that was recorded at one of these moments or between them.
+    fn strictest(&self, from: Nanos, to: Nanos) -> Option<Transmit> {
+        let rules = self.rules.iter().flatten();
+        let later = rules.filter(|(since, _)| *since > from && *since <= to);
+        Some(later.fold(self.rule(from)?, |rule, (_, other)| stricter(rule, *other)))
+    }
+
+    /// An answer to begin with, for the start of time.
+    pub(super) fn start(&self) -> Answer {
+        self.between(0, 0)
+    }
+
+    /// Whether this sample may leave, as far as is known now.
+    pub(super) fn ask(&self, recorded: &Recorded) -> Answer {
+        self.between(recorded.at, recorded.place)
+    }
+
+    fn between(&self, at: Nanos, place: Nanos) -> Answer {
         let presses = self.presses.iter().flatten();
-        let held = presses.clone().any(|p| (p.from..p.until).contains(&at));
-        let by_rule = match self.rule(at) {
+        let held = presses.clone().any(|p| p.from <= at && place < p.until);
+        let by_rule = match self.strictest(at, place) {
             Some(Transmit::Continuous | Transmit::VoiceActivation) => true,
             Some(Transmit::PushToTalk) => held,
             None => false,
         };
         let edges = self.rules.iter().flatten().map(|(from, _)| *from);
         let edges = edges.chain(presses.flat_map(|press| [press.from, press.until]));
-        let (mut from, mut until) = (0, Nanos::MAX);
-        for edge in edges.chain([self.open_from]) {
-            if edge <= at {
-                from = from.max(edge);
-            } else {
-                until = until.min(edge);
-            }
-        }
+        let edges = edges.chain([self.open_from]);
+        let around = |time: Nanos| {
+            edges.clone().fold((0, Nanos::MAX), |(from, until), edge| {
+                if edge <= time {
+                    (edge.max(from), until)
+                } else {
+                    (from, edge.min(until))
+                }
+            })
+        };
         Answer {
             allowed: !self.muted && at >= self.open_from && by_rule,
-            held,
-            from,
-            until,
+            by_key: held && self.rule(at) == Some(Transmit::PushToTalk),
+            at: around(at),
+            place: around(place),
         }
     }
 }
@@ -259,12 +283,24 @@ fn push<T: Copy>(list: &mut [Option<T>], new: T) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
+    use super::super::line::Kind;
     use super::Transmit::*;
     use super::*;
 
     fn allowed(permission: &Permission, times: &[Nanos]) -> Vec<bool> {
-        let one = |at: &Nanos| permission.ask(*at).allowed;
+        let one = |at: &Nanos| permission.between(*at, *at).allowed;
         times.iter().map(one).collect()
+    }
+
+    fn recorded(at: Nanos, place: Nanos) -> Recorded {
+        Recorded {
+            sample: 0.0,
+            kind: Kind::Sound,
+            at,
+            place,
+        }
     }
 
     fn rules(permission: &Permission, times: &[Nanos]) -> Vec<Transmit> {
@@ -347,7 +383,7 @@ mod tests {
         permission.set_transmit(PushToTalk, 500);
         permission.set_transmit(Continuous, 499);
         assert_eq!(permission.newest_rule(), PushToTalk);
-        assert!(!permission.ask(9999).allowed);
+        assert_eq!(allowed(&permission, &[9999]), [false]);
         permission.set_transmit(Continuous, 500);
         assert_eq!(rules(&permission, &[509, 510]), [PushToTalk, Continuous]);
         // The same rule once more, from earlier on.
@@ -407,7 +443,7 @@ mod tests {
         permission.hear(300, true);
         assert_eq!(allowed(&permission, &[90, 100, 199, 200, 5000]), [false; 5]);
         permission.press(200, 0);
-        assert!(permission.ask(300).allowed);
+        assert_eq!(allowed(&permission, &[300]), [true]);
     }
 
     #[test]
@@ -458,7 +494,7 @@ mod tests {
         permission.receive(105);
         permission.release(105, 50, true);
         permission.hear(100, true);
-        assert!(!permission.ask(105).allowed);
+        assert_eq!(allowed(&permission, &[105]), [false]);
         permission.hear(110, true);
         assert_eq!(allowed(&permission, &[109, 110]), [true, false]);
         permission.hear(120, false);
@@ -485,13 +521,190 @@ mod tests {
         permission.press(200, 0);
         permission.receive(300);
         permission.release(300, 0, false);
-        for at in 0..400 {
-            let answer = permission.ask(at);
-            assert!(answer.covers(at));
-            for other in (0..400).filter(|other| answer.covers(*other)) {
+        let samples: Vec<Recorded> = (0..400)
+            .step_by(10)
+            .flat_map(|at| (at..400).step_by(10).map(move |place| recorded(at, place)))
+            .collect();
+        for sample in &samples {
+            let answer = permission.ask(sample);
+            assert!(answer.covers(sample));
+            for other in samples.iter().filter(|other| answer.covers(other)) {
                 assert_eq!(permission.ask(other), answer);
             }
         }
+    }
+
+    #[test]
+    fn a_place_after_the_recording_opens_nothing() {
+        let allows =
+            |permission: &Permission, at, place| permission.ask(&recorded(at, place)).allowed;
+        // It is on the line after unmute, but it was recorded before that.
+        let mut permission = Permission::new(Continuous);
+        permission.mute();
+        permission.receive(100);
+        permission.unmute(100);
+        assert!(!allows(&permission, 90, 110));
+        assert!(allows(&permission, 100, 110));
+
+        // It was recorded while the key was down and came in after that. The next press changes nothing.
+        let mut permission = Permission::new(PushToTalk);
+        permission.press(100, 0);
+        permission.receive(200);
+        assert!(allows(&permission, 190, 210));
+        permission.release(200, 0, false);
+        assert!(allows(&permission, 190, 199));
+        assert!(!allows(&permission, 190, 210));
+        permission.receive(300);
+        permission.press(300, 0);
+        assert!(!allows(&permission, 190, 310));
+        assert!(!allows(&permission, 299, 310));
+        assert!(allows(&permission, 300, 310));
+
+        // The key was needed for a while in between.
+        let mut permission = Permission::new(Continuous);
+        permission.receive(100);
+        permission.set_transmit(PushToTalk, 100);
+        permission.receive(200);
+        permission.set_transmit(Continuous, 200);
+        assert!(!allows(&permission, 99, 210));
+        assert!(!allows(&permission, 199, 210));
+        assert!(allows(&permission, 200, 210));
+    }
+
+    /// The key was needed at one moment, so what was recorded before that and has its place after it stays
+    /// here, whatever comes after that and in whatever order.
+    #[test]
+    fn a_rule_that_held_for_no_time_still_counts() {
+        for later in [
+            &[(Continuous, 300)][..],
+            &[(Continuous, 400)],
+            &[(VoiceActivation, 300); 3],
+        ] {
+            let mut permission = Permission::new(Continuous);
+            permission.receive(300);
+            permission.set_transmit(PushToTalk, 300);
+            for (transmit, at) in later {
+                permission.set_transmit(Continuous, 300);
+                permission.set_transmit(*transmit, *at);
+            }
+            let allows = |at, place| permission.ask(&recorded(at, place)).allowed;
+            assert!(allows(290, 299), "{later:?}");
+            assert!(!allows(290, 300), "{later:?}");
+            assert!(!allows(299, 500), "{later:?}");
+            assert!(allows(300, 500), "{later:?}");
+        }
+    }
+
+    /// The changes come in the wrong order. The last one opens nothing.
+    #[test]
+    fn a_change_from_before_the_last_one_opens_nothing_older() {
+        let mut permission = Permission::new(Continuous);
+        permission.receive(200);
+        permission.set_transmit(PushToTalk, 300);
+        permission.set_transmit(Continuous, 300);
+        permission.set_transmit(Continuous, 100);
+        let allows = |at, place| permission.ask(&recorded(at, place)).allowed;
+        assert!(allows(190, 199));
+        assert!(!allows(190, 200));
+        assert!(!allows(199, 250));
+        assert!(!allows(200, 250));
+        assert!(!allows(299, 300));
+        assert!(allows(300, 300));
+        assert_eq!(permission.newest_rule(), Continuous);
+    }
+
+    /// All series of up to four changes at seven moments, with and without sound that comes in between, in
+    /// order or not. For each pair of times the rule afterwards is exactly what these words say, and so no
+    /// change can let out what had to stay here before.
+    #[test]
+    fn no_change_loosens_the_rule_for_what_was_recorded_before_it() {
+        const LAST: Nanos = 6;
+        let all = [PushToTalk, VoiceActivation, Continuous];
+        let pairs = || (0..=LAST).flat_map(|at| (at..=LAST).map(move |place| (at, place)));
+        let known = |permission: &Permission| {
+            let rules = permission.rules.iter().flatten().copied();
+            let rules: Vec<_> = rules.map(|(since, rule)| (since, rule as u8)).collect();
+            (rules, permission.received, permission.changed)
+        };
+        let mut states: Vec<_> = all.map(Permission::new).into();
+        let mut seen: HashSet<_> = states.iter().map(known).collect();
+        let mut tried = 0;
+        for _ in 0..4 {
+            let mut next = Vec::new();
+            for old in &states {
+                let times =
+                    || (old.received..=LAST).flat_map(|r| (0..=LAST).map(move |at| (r, at)));
+                for ((received, at), transmit) in times().flat_map(|t| all.map(|rule| (t, rule))) {
+                    let mut new = old.clone();
+                    new.receive(received);
+                    new.set_transmit(transmit, at);
+                    // What comes in after a change that is the newest one, and is recorded after it, is under
+                    // the new rule. All that can have its place after it is under the stricter one of both.
+                    let (from, until) = (at.min(received), at.max(received));
+                    let newest = at >= old.changed;
+                    for (recorded, place) in pairs() {
+                        let before = old.strictest(recorded, place).unwrap();
+                        let expected = if newest && recorded >= until {
+                            transmit
+                        } else if place >= from {
+                            stricter(transmit, before)
+                        } else {
+                            before
+                        };
+                        let after = new.strictest(recorded, place).unwrap();
+                        assert_eq!(
+                            after,
+                            expected,
+                            "{:?}, received {received}, {transmit:?} at {at}: ({recorded}, {place})",
+                            old.rules.iter().flatten().collect::<Vec<_>>()
+                        );
+                        let opened = new.between(recorded, place).allowed
+                            && !old.between(recorded, place).allowed;
+                        assert!(!opened || newest && recorded >= until);
+                    }
+                    tried += 1;
+                    if seen.insert(known(&new)) {
+                        next.push(new);
+                    }
+                }
+            }
+            states = next;
+        }
+        println!("{tried} changes, {} states", seen.len());
+        assert!(tried > 10_000, "{tried}");
+    }
+
+    /// The user unmutes twice, and the second time is from before the first one.
+    #[test]
+    fn an_unmute_opens_nothing_that_the_one_before_kept_closed() {
+        let mut permission = Permission::new(Continuous);
+        for (at, received) in [(500, 100), (150, 200)] {
+            permission.mute();
+            permission.receive(received);
+            permission.unmute(at);
+            assert_eq!(allowed(&permission, &[499, 500]), [false, true]);
+        }
+    }
+
+    /// The key was down all the time, and it was the rule only from 100 on and until 200.
+    #[test]
+    fn the_key_lets_out_only_what_it_was_the_rule_for() {
+        let mut permission = Permission::new(VoiceActivation);
+        permission.press(0, 0);
+        permission.receive(100);
+        permission.set_transmit(PushToTalk, 100);
+        permission.receive(200);
+        permission.set_transmit(VoiceActivation, 200);
+        let ask = |at, place| {
+            let answer = permission.ask(&recorded(at, place));
+            (answer.allowed, answer.by_key)
+        };
+        assert_eq!(ask(99, 99), (true, false));
+        // Its place is after the change, but it was recorded before that.
+        assert_eq!(ask(99, 100), (true, false));
+        assert_eq!(ask(100, 100), (true, true));
+        assert_eq!(ask(199, 200), (true, true));
+        assert_eq!(ask(200, 200), (true, false));
     }
 
     #[test]

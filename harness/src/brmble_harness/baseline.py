@@ -8,7 +8,7 @@ import re
 
 import numpy as np
 
-from . import analysis, delay, metrics, stats, trials
+from . import analysis, delay, metrics, opus, stats, trials
 from .config import limits
 from .pool import run_all
 
@@ -21,10 +21,16 @@ def clip_row(number, clip, found, score):
     return {"clip": number, "speaker": clip["speaker"], "found": found, **judged, "raw": score}
 
 
-def analyse_run(folder, run, scored=True):
+def analyse_run(folder, run, scored=True, kind=None, instead=None):
+    """`kind` names the range of limits.json that the measures of a whole run are compared with.
+
+    `instead` is a codec, as `rig.codec` gives it. Its output takes the place of what was recorded.
+    """
     lim = limits()
     case = trials.rig_case(folder, run)
-    a, m = analysis.analyse(case.ref, case.deg, lim["detectors"], case.codec)
+    if instead:
+        case.deg = opus.roundtrip(case.ref, *instead)
+    a, m = analysis.analyse(case.ref, case.deg, lim["detectors"], instead or case.codec)
     offset = analysis.input_offset(case.ref, run["material"])
     clips = []
     for i, c in enumerate(run["material"]["clips"]):
@@ -48,6 +54,7 @@ def analyse_run(folder, run, scored=True):
         "host_cpu": run["host_cpu"]["mean"],
         "stall_ms_max": run["stall"]["late_ms_max"],
         "buffers": pulse_buffers(folder),
+        "alarms": trials.run_alarms(m, lim["ranges"][kind]) if kind else None,
         "clips": clips,
         **{k: v for k, v in m.items() if k not in ("bands",)},
     }
@@ -60,10 +67,22 @@ def pulse_buffers(folder):
         return []
     found = []
     for block in f.read_text(errors="replace").split("Sink Input #")[1:]:
-        if "Mumble" in block:
+        if 'application.name = "Mumble"' in block or 'application.name = "Brmble"' in block:
             m = re.search(r"Buffer Latency: (\d+) usec", block)
             found.append(int(m[1]) if m else None)
     return found
+
+
+def device_latency(folder):
+    """The largest latency, in ms, that the device of microphone and loudspeaker had in the snapshot after the run.
+
+    It lies somewhere between 0 and one block, so many runs together show how long the block is.
+    """
+    f = folder / "sink-inputs.txt"
+    text = f.read_text(errors="replace") if f.exists() else ""
+    # Number 1 is the other device, for what nobody listens to: the second one that pulse.sh loads.
+    found = re.findall(r"^\s+Sink: (\d+)$.*?Sink Latency: (\d+) usec", text, re.M | re.S)
+    return max((int(late) / 1000 for sink, late in found if sink != "1"), default=None)
 
 
 def _summary(values):

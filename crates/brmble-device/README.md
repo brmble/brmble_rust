@@ -3,16 +3,16 @@
 Microphone and loudspeaker for the engine: one interface, a backend for each platform, and an imagined computer for
 tests. Part of milestone 4 in [docs/PLAN.md](../../docs/PLAN.md).
 
-**Status: the Windows backend has run on one PC, with one USB playback device and one USB microphone.** One small
-change came after the last run, see [below](#where-the-delay-is). Everything above the backend is tested on the
-imagined computer. Numbers below are marked *read* (documentation or source), *inferred* (follows from the design) or
+**Status: the Windows backend has run on one PC, with one USB playback device and one USB microphone.** Everything above
+the backend is tested on the imagined computer. Numbers below are marked *read* (documentation or source), *inferred* (follows from the design) or
 *measured*.
 
 | Platform | Backend |
 |---|---|
 | Windows 10 and later | `Wasapi`: shared mode, driven by events, shortest period |
+| Linux, only for the test rig | `Pulse`: PulseAudio, behind the feature `pulse`, which is off. See [below](#pulseaudio-for-the-test-rig) |
 | Android, iOS, Linux, macOS | Not yet. There `system()` has no devices, which is a normal state |
-| Tests and CI | `fake::Fake`: virtual clock |
+| Tests, CI and sound from files | `fake::Fake`: a virtual clock, or the real one for programs with threads of their own (`follow_real_time`) |
 
 ## The interface
 
@@ -31,12 +31,15 @@ imagined computer. Numbers below are marked *read* (documentation or source), *i
 - `wait()` sleeps until the audio thread has passed something on. A thread that also waits for the network can poll
   `is_awake()` instead.
 
-With the engine of milestone 3 that is as follows. The first line is the plan, because the capture side of the engine
-is not there yet:
+With the engine that is as follows. `brmble_client::call` is the complete version, with orders of the user, mute and
+the clocks:
 
 ```rust
-reader.read(|piece| capture.push(piece.samples, piece.time, |packet| send(packet)));
-writer.fill(|out| playout.render(out, backend.now(), budget));
+reader.read(|block| {
+    let input = Input { samples: block.samples, time: block.time, lost: block.lost, first: block.first };
+    capture.push(&input, &mut |packet| send(packet));
+});
+writer.fill(|out| playout.render(out, now, budget));
 ```
 
 `fill` calls the closure once per round with everything that is missing, because `Playout` has a time budget per round.
@@ -146,6 +149,36 @@ average, by other programs. The version was the one before [the way back](#when-
   likely* a test program that ran many threads with the priority of an audio thread at that moment. The test below shows
   that they can do this, not that they did.
 - That version took two steps for it, and the delay was 20.86 ms for the rest of the run.
+
+#### An hour with the whole program
+
+`brmble check` with one user who has the microphone and another who has the loudspeaker (*measured*, 2026-12-27, 02:53
+to 03:53, commit d5ad3ea, Shure MV6 with 10 ms and a D10 with 7 ms at a time, the processors busy for 20 to 33%).
+
+- All 359,995 packets were heard in time. No dropout on either device, nothing concealed, no late packet, no UDP packet
+  lost. The slowest round of the loudspeaker took 0.5 ms of its 7.
+- The parts that the program can time add up to 34.7 ms on average:
+
+| Part | Mean | p99 | Most |
+|---|---|---|---|
+| A packet has to be complete | 10 ms | | |
+| Until it is encoded. Of that, 0.17 ms from the stamp until we have the block | 0.21 ms | 0.36 ms | 1.05 ms |
+| To the network | 0.03 ms | 0.07 ms | 0.87 ms |
+| Waiting for the others, in the playout | 9.89 ms | 11.25 ms | 24.03 ms |
+| Until it is heard, as Windows tells it | 12.10 ms | 12.50 ms | 13.93 ms |
+| Look-ahead of the codec | 2.5 ms | | |
+
+*The sum was a little too low.* "Until it is encoded" was below zero for 2,271 packets, by 0.80 ms at most, because
+one late stamp moved all later sound until the clocks had made up for it. The time of a packet is that of its own block
+now. To encode one took 0.04 ms (median, *measured* in a loop) to 0.14 ms (mean, *measured* in the program on a busy
+computer), so the average was too low by 0.1 ms at most (*inferred*). One packet could be off by about 0.9 ms.
+
+*What it is not*: the loudspeaker played silence, so nobody listened and nothing was recorded from it. The server was on
+the same computer, and the way through it (0.3 to 0.8 ms there and back) is not in the sum. Neither is what the
+microphone, the loudspeaker and the USB bus need themselves: the loudspeaker says 0.0 ms for that, and nothing here can
+check it. It was one computer and one pair of devices, and official Mumble did not run next to it.
+
+#### Threads of other programs
 
 **Threads with the priority of an audio thread hold up each other, busy normal ones do not.** *Measured* without a
 device: a timer of 7 ms in place of the round, 1,000 rounds each, on a PC with 16 processors:
@@ -279,7 +312,9 @@ Known limits:
   every program, until it is closed (*read*). Music and games sound bad during that time. This crate does not prevent
   it: `DeviceInfo::connection` says how a device is connected, and **the app has to deal with it**. It can suggest
   another microphone, keep the microphone closed until it is needed, and say what will happen. "The default device"
-  can be such a headset too. A headset with its own USB receiver counts as USB, also if the receiver uses Bluetooth.
+  can be such a headset too. A `Call` of `brmble-client` does this for its caller: it never opens one before the user
+  agreed, and none of which the system does not tell the connection at that moment (`Connection::Unread`). A headset
+  with its own USB receiver counts as USB, also if the receiver uses Bluetooth.
 - On many laptops headphones and speakers are **one** device for Windows. Pulling the plug changes nothing that a
   program sees here, so the sound goes to the speakers. Mumble has the same.
 - A USB headset in another port can get another id. To Windows it is a new device, so the stream waits for a choice.
@@ -371,6 +406,39 @@ The interface leaves room for what phones need (*read*, not built):
 - iOS and Android can interrupt for a phone call: `Failure::Interrupted`.
 - The rate can change with a Bluetooth headset. Each `Event::Started` has a new `StreamInfo`.
 - On phones `Processing::Voice` selects the echo cancellation of the system.
+
+## PulseAudio for the test rig
+
+The rig compares Brmble with official Mumble in a container. For the delay both have to go through the same PulseAudio
+there (rule 5 in [document 03](../../docs/research/03-automated-audio-testing.md)), because an imagined device is faster
+than a real one. `Pulse` is for that and nothing else. It is no Linux support: `system()` does not know it, `brmble` does
+not contain it, and only the example `brmble-pulse` of `brmble-cli` uses it.
+
+- **The period is always 10 ms**, which is what official Mumble takes from its microphone (*measured* in the rig: a buffer
+  of 10000 µs). All devices of the rig end in one, and PulseAudio runs that at the shortest period that anybody wants. With
+  less, Brmble would change the timing of Mumble in a call between the two.
+- **The buffer** holds 12 ms and the device has another 10 (*measured* in the tests: what PulseAudio 16.1 answers). As with
+  every backend, only one period of it is used at first.
+- **No position and no time stamps.** PulseAudio only estimates them. So a hole is found by what the device took and by the
+  clock, and an audio thread that is late by more than 5 ms can count as silence that was not there. That can only make
+  Brmble slower, for a while.
+- **Load a virtual device with `norewinds=1`.** Otherwise two things happen (*measured*). When sound starts after a
+  silence, a recording of the device misses up to 10 ms of it. PulseAudio puts the sound in the place of silence that it
+  made already, and the recorder has had that silence (*inferred*). And a device that was not in use does nothing for up to
+  2 s, so the backend opens it once more.
+- **New devices are not noticed at once**, only when the driver looks, every few seconds.
+- **libpulse allocates** on the audio thread. It does that for Mumble too.
+
+It needs `libpulse-dev` to build. The tests start a server of their own:
+
+```
+docker build -f crates/brmble-device/tests/pulse.Dockerfile -t brmble-pulse-test .
+docker run --rm brmble-pulse-test
+```
+
+They need a computer with time to spare. When it is three quarters busy, a thread is late every few seconds (*measured*),
+and then they try again. In the rig Brmble probably suffers from that before Mumble does, because it keeps less sound in
+store (*inferred*). So record there on a quiet computer.
 
 ## Checking a real device
 

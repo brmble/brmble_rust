@@ -81,6 +81,7 @@ MUMBLE_READS = {
     "audio": {
         "transmit_mode", "input_system", "output_system", "transmit_cue_when_ptt", "play_mute_cue",
         "notification_volume", "cue_volume", "echo_cancel_mode", "noise_cancel_mode", "output_delay", "audio_quality",
+        "loudness",
     },
     "audio_backend": {"pulseaudio_input", "pulseaudio_output"},
     "network": {"frames_per_packet"},
@@ -90,15 +91,27 @@ MUMBLE_READS = {
 }  # fmt: skip
 
 
-@pytest.mark.parametrize("variant", ["default", "tuned", "tuned-72k", "tuned-ns-on"])
+@pytest.mark.parametrize("variant", ["default", "tuned", "tuned-72k", "tuned-ns-on", "explain-no-agc-tuned"])
 def test_settings_have_names_that_mumble_reads(tmp_path, variant):
     """Mumble silently ignores names that it does not know, and then runs with other settings than we think."""
-    out, over = tmp_path / "cfg.json", (rig.RIG / "settings" / f"{variant}.json").read_text()
+    out, over = tmp_path / "cfg.json", rig.settings(variant)
     subprocess.run([sys.executable, rig.RIG / "mkcfg.py", out, "mic", "speaker", over], check=True)
     written = {k: v for k, v in json.loads(out.read_text()).items() if isinstance(v, dict)}
     assert [(g, k) for g, v in written.items() for k in v if k not in MUMBLE_READS.get(g, ())] == []
     outside = {"check_for_updates", "check_for_plugin_updates", "auto_update_plugins", "send_usage_statistics"}
     assert {k: v for g in ("update", "ui") for k, v in written[g].items()} == dict.fromkeys(outside, False)
+
+
+def test_a_variant_that_explains_is_no_reference():
+    """It is the reference with one thing changed. Nothing that sets a limit may ever take it."""
+    own, tuned = json.loads(rig.settings("explain-no-agc-tuned")), json.loads(rig.settings("tuned"))
+    assert own["audio"].pop("loudness") == 30000 and own == tuned
+    assert not any(map(rig.explanation, rig.variants()))
+    assert rig.explanation("explain-no-agc-tuned-72k") == ("explain-no-agc", "tuned-72k")
+    assert (rig.bitrate("tuned"), rig.bitrate("tuned-72k")) == (40000, 72000)
+    for strange in ("explain-no-agc-tuned+tuned", "tuned+brmble-40k-10ms"):
+        with pytest.raises(rig.RigError, match="no reference"):
+            calibrate.calibrate([(None, {"variant": "tuned"}), (None, {"variant": strange})])
 
 
 def test_limits_keep_the_fixed_values():
