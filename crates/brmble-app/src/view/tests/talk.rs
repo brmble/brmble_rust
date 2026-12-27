@@ -48,7 +48,7 @@ impl<'a> Program<'a> {
             _bell: bell,
             cx,
         };
-        program.wait_for(VoiceState::HoldKey(None));
+        program.wait_for_silence("the call");
         program
     }
 
@@ -70,14 +70,18 @@ impl<'a> Program<'a> {
             if done(&model, &self.speaker) {
                 return;
             }
-            assert!(start.elapsed() < SOON, "no {what}: {model:?}");
+            let held = self.is_held();
+            assert!(
+                start.elapsed() < SOON,
+                "{what}: not in time, held {held}: {model:?}"
+            );
         }
     }
 
-    fn wait_for(&mut self, state: VoiceState) {
-        let what = format!("{state:?}");
-        self.wait(&what, |model, _| {
-            model.voice_state(true) == Some(state.clone())
+    /// Nobody holds the button, and the engine sends nothing.
+    fn wait_for_silence(&mut self, case: &str) {
+        self.wait(case, |model, _| {
+            model.voice_state(true) == Some(VoiceState::HoldKey(None))
         });
     }
 
@@ -114,9 +118,10 @@ impl<'a> Program<'a> {
         self.cx.run_until_parked();
     }
 
-    /// Holds the button until the others hear it. From then on the system says that it is down.
+    /// Holds the button until the others hear it. The system says that it is down from the start.
     fn hold(&mut self, input: Input) {
         let before = self.speaker.sent().len();
+        DOWN.set(Some(true));
         if input == Input::MouseButton {
             let place = self.middle("voice-talk");
             self.cx.simulate_event(mouse_down(place));
@@ -124,7 +129,6 @@ impl<'a> Program<'a> {
             self.go_to_the_button();
             self.cx.simulate_event(key_down("space", false));
         }
-        DOWN.set(Some(true));
         self.wait("voice", |model, speaker| {
             model.voice_state(true) == Some(VoiceState::Sending) && speaker.sent().len() > before
         });
@@ -132,7 +136,7 @@ impl<'a> Program<'a> {
 
     /// The others heard an end, and nothing after it.
     fn assert_over(&mut self, case: &str) {
-        self.wait_for(VoiceState::HoldKey(None));
+        self.wait_for_silence(case);
         self.wait(case, |_, speaker| speaker.sent().last() == Some(&true));
         let before = self.speaker.sent().len();
         for _ in 0..30 {
@@ -300,7 +304,7 @@ fn a_hold_does_not_survive_the_question_about_a_certificate(cx: &mut TestAppCont
     // The key is still down when the user is back in the call.
     let new = program.speaker.certificate();
     program.send(Intent::TrustCertificate(new));
-    program.wait_for(VoiceState::HoldKey(None));
+    program.wait_for_silence("the call after the question");
     program.go_to_the_button();
     for _ in 0..30 {
         program.cx.simulate_event(key_down("space", true));
