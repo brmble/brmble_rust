@@ -399,8 +399,10 @@ impl<W: Windows> Listener for Ear<W> {
     fn next(&mut self, wait: Option<Duration>) -> KeyEvent {
         let start = Instant::now();
         loop {
-            if let Some(event) = SEEN.take() {
-                return event;
+            // The end of a hold does not wait for keys.
+            if let Some(end @ KeyEvent::End(_)) = SEEN.get() {
+                SEEN.set(None);
+                return end;
             }
             // Before every message, so that nobody waits until there are no more keys.
             if self.signal.rang() {
@@ -423,6 +425,12 @@ impl<W: Windows> Listener for Ear<W> {
                 }
                 continue;
             }
+            // Windows also calls `on_event` in there when it has no message, so without this it would wait
+            // for the next key. That key is down by then, and it would seem to be an old one. For the same
+            // reason this comes after the keys that wait.
+            if let Some(event) = SEEN.take() {
+                return event;
+            }
             let left = wait.map_or(INFINITE, |wait| {
                 let left = wait.saturating_sub(start.elapsed());
                 // Rounded up, or the last millisecond would be spent running around.
@@ -439,7 +447,7 @@ impl<W: Windows> Listener for Ear<W> {
                 )
             };
             match result {
-                WAIT_OBJECT_0 | WAIT_TIMEOUT => return SEEN.take().unwrap_or(KeyEvent::Nothing),
+                WAIT_OBJECT_0 | WAIT_TIMEOUT => return KeyEvent::Nothing,
                 WAIT_FAILED => {
                     // It should not happen. Without this it would never sleep again.
                     std::thread::sleep(Duration::from_millis(10));

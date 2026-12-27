@@ -383,7 +383,8 @@ impl Watch {
                 }
             }
             KeyEvent::End(why) if self.rules.is_held() => self.end(now, Some(why)),
-            KeyEvent::End(_) | KeyEvent::Look => self.look(now),
+            KeyEvent::End(_) => self.rules.block(now),
+            KeyEvent::Look => self.look(now),
             _ => {
                 if self.rules.next_look().is_some_and(|next| next <= now) {
                     self.look(now);
