@@ -7,18 +7,22 @@ Only `Relay` has to be fast, because it stands in for a client.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import dataclasses
 import threading
 import time
+import traceback
 from ctypes import HRESULT, POINTER, byref, c_uint64
 from ctypes import wintypes as w
+from typing import ClassVar
 
 import numpy as np
 import win32event
 from comtypes import COMMETHOD, GUID, IUnknown
 
 from . import coreaudio as ca
+from .ending import STUCK_CODE, end_now
 from .timeline import RATE, Block, FirstSample
 
 BUFFER_SECONDS = 1.0
@@ -70,6 +74,11 @@ def _read_blocks(capture, channels: int) -> list[Block]:
     return blocks
 
 
+def limited(sound: np.ndarray, loudest: float) -> np.ndarray:
+    """The last step before a playback device: no sample goes beyond `loudest`, and there is no nonsense."""
+    return np.clip(np.nan_to_num(sound, nan=0.0), -loudest, loudest).astype(np.float32)
+
+
 def performance_counter() -> float:
     """The clock of all WASAPI time stamps, in seconds."""
     count = ctypes.c_int64()
@@ -86,8 +95,16 @@ def _counter_frequency() -> int:
 COUNTER_FREQUENCY = _counter_frequency()
 
 
+STOP_SECONDS = 5.0
+
+
 class _Worker:
-    """A thread with its own COM apartment that reports its failure to whoever stops it."""
+    """A thread with its own COM apartment that reports its failure to whoever stops it.
+
+    One that does not stop ends the whole process, whatever else went wrong: its stream may still be open.
+    """
+
+    running: ClassVar[set[_Worker]] = set()
 
     def __init__(self) -> None:
         self._stop, self.ready = threading.Event(), threading.Event()
@@ -95,8 +112,11 @@ class _Worker:
         self._thread = threading.Thread(target=self._guarded, name=type(self).__name__, daemon=True)
 
     def start(self):
+        self.running.add(self)
         self._thread.start()
-        self.ready.wait(5)
+        if not self.ready.wait(STOP_SECONDS):
+            self.stop()
+            raise RuntimeError(f"{type(self).__name__} did not start in time")
         if self.failure is not None:
             raise self.failure
         return self
@@ -113,9 +133,10 @@ class _Worker:
 
     def stop(self) -> None:
         self._stop.set()
-        self._thread.join(5)
+        self._thread.join(STOP_SECONDS)
         if self._thread.is_alive():
-            raise RuntimeError(f"{type(self).__name__} did not stop")
+            end_now(STUCK_CODE)
+        self.running.discard(self)
         if self.failure is not None:
             raise self.failure
 
@@ -124,12 +145,20 @@ class _Worker:
             ca.initialise_com()
             self._run()
         except BaseException as error:  # noqa: BLE001 - handed to the caller
+            traceback.clear_frames(error.__traceback__)  # they hold the stream, so it would not close
             self.failure = error
         finally:
             self.ready.set()
 
     def _run(self) -> None:
         raise NotImplementedError
+
+
+def require_all_closed() -> None:
+    """Afterwards none of our streams is open. If that is not certain, this process ends here."""
+    for worker in list(_Worker.running):
+        with contextlib.suppress(Exception):  # it was told before, or something else went wrong first
+            worker.stop()
 
 
 class Recorder(_Worker):
@@ -167,6 +196,7 @@ class PacketClock(_Worker):
         self.packets: list[Block] = []  # silent
         self.levels: list[float] = []
         self.arrived: list[float] = []
+        self.stamps: list[float] = []  # as Windows gave them, see `FirstSample`
 
     def _run(self) -> None:
         client, channels, _ = _open(self._device, ca.FLAG_EVENT, 0)  # as Mumble does (WASAPI.cpp:499)
@@ -196,9 +226,31 @@ class PacketClock(_Worker):
                     lost = bool(flags & ca.BUFFERFLAGS_DISCONTINUITY)
                     bad = bool(flags & ca.BUFFERFLAGS_TIMESTAMP_ERROR)
                     moment = clock / 1e7
+                    self.stamps.append(moment)
                     if not bad:
                         moment = first_sample(moment, self.arrived[-1], frames / RATE)
                     self.packets.append(Block(moment, silence, position, lost, bad))
+        finally:
+            client.Stop()
+
+
+class Period(_Worker):
+    """Keeps the engine of a playback device at a shorter period, as a client that asks for one does.
+
+    It writes no sound at all.
+    """
+
+    def __init__(self, device_id: str, frames: int) -> None:
+        super().__init__()
+        self._device, self._frames = device_id, frames
+
+    def _run(self) -> None:
+        client = ca.activate(ca.device(self._device), ca.IAudioClient3)
+        client.InitializeSharedAudioStream(0, self._frames, client.GetMixFormat(), None)
+        client.Start()
+        self.ready.set()
+        try:
+            self._stop.wait()
         finally:
             client.Stop()
 
@@ -207,12 +259,12 @@ class Line(_Worker):
     """Keeps a playback device running: silence, or the mono samples given to `play`, on every channel.
 
     The silence matters: without it a virtual cable may stop delivering, and the talker would warm up on
-    nothing.
+    nothing. No sample goes beyond `loudest`, whatever it is given.
     """
 
-    def __init__(self, device_id: str) -> None:
+    def __init__(self, device_id: str, loudest: float = 1.0) -> None:
         super().__init__()
-        self._device, self._lock = device_id, threading.Lock()
+        self._device, self._lock, self._loudest = device_id, threading.Lock(), loudest
         self._pending = np.zeros(0, np.float32)
         self._last = -1  # position just after the last queued sample, once it is written
         self._written: list[np.ndarray] = []
@@ -265,7 +317,7 @@ class Line(_Worker):
             part, self._pending = self._pending[:room], self._pending[room:]
             if len(part) and not len(self._pending):
                 self._last = total + len(part)
-        part = np.concatenate([part, np.zeros(room - len(part), np.float32)])
+        part = limited(np.concatenate([part, np.zeros(room - len(part), np.float32)]), self._loudest)
         target = render.GetBuffer(room)
         block = np.repeat(part, channels)
         ctypes.memmove(target, block.ctypes.data, block.nbytes)
@@ -282,12 +334,14 @@ class Relay(_Worker):
     and the cable in the delay.
 
     With `signal` it replaces the sound of the microphone, exactly as the plugin does in Mumble, and keeps
-    for each packet when it was handled and which one it really was.
+    for each packet when it was handled and which one it really was. No sample goes beyond `loudest`.
     """
 
-    def __init__(self, mic_id: str, sink_id: str, signal: np.ndarray | None = None) -> None:
+    def __init__(
+        self, mic_id: str, sink_id: str, signal: np.ndarray | None = None, loudest: float = 1.0
+    ) -> None:
         super().__init__()
-        self._signal = signal
+        self._signal, self._loudest = signal, loudest
         self.handled: list[float] = []
         self.recorded: list[float] = []
         self._mic, self._sink = mic_id, sink_id
@@ -314,10 +368,10 @@ class Relay(_Worker):
         output.SetEventHandle(int(events[1]))
         waiting, first_sample = np.zeros(0, np.float32), FirstSample()
         playing = False
-        source.Start()
-        output.Start()
-        self.ready.set()
         try:
+            source.Start()
+            output.Start()
+            self.ready.set()
             while not self._stop.is_set():
                 win32event.WaitForMultipleObjects(events, False, 100)
                 for block in _read_blocks(capture, source_channels):
@@ -342,7 +396,7 @@ class Relay(_Worker):
                     continue
                 playing = True
                 target = render.GetBuffer(count)
-                block = np.repeat(waiting[:count], output_channels)
+                block = np.repeat(limited(waiting[:count], self._loudest), output_channels)
                 ctypes.memmove(target, block.ctypes.data, block.nbytes)
                 render.ReleaseBuffer(count, 0)
                 waiting = waiting[count:]

@@ -25,7 +25,7 @@ from .bursts import FRAME
 
 MAGIC = struct.unpack("<Q", b"M1WIN-02")[0]
 HEADER_BYTES, CAPACITY = 64, 100 * 60 * 5  # frames: five minutes, far more than one run
-READY, COUNT, REFUSED = 24, 32, 40  # offsets in the header, see plugin/src/lib.rs
+READY, COUNT, REFUSED, LOST = 24, 32, 40, 48  # offsets in the header, see plugin/src/lib.rs
 PROOF_FRAMES = 50  # this many frames in a row must be replaced before the talker may connect
 PROOF_LIMIT_SECONDS = 10.0
 STALL_SECONDS = 0.1  # without a new frame for this long, the talker is cut off
@@ -59,6 +59,11 @@ class PluginMemory:
     def refused(self) -> int:
         """Frames that the plugin could only silence."""
         return self._number(REFUSED)
+
+    @property
+    def broken(self) -> bool:
+        """The plugin itself does not work here. Otherwise a frame that is missing was lost by the client."""
+        return not self.ready or self.refused > self._number(LOST)
 
     def handled(self) -> np.ndarray:
         """When each frame was replaced, in ticks of the performance counter."""
