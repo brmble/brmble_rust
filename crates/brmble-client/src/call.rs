@@ -445,8 +445,9 @@ impl Call {
             owed.silence = !give(sending::Order::Silence);
         }
         if let Some(at) = owed.release
-            && give(sending::Order::Release(at))
+            && let Some(up) = number(sending::Order::Release(at))
         {
+            self.talk_key.button_up(up);
             owed.release = None;
         }
         if let Some((transmit, at)) = owed.transmit
@@ -480,7 +481,8 @@ impl Call {
         }
     }
 
-    /// The key goes up now. Who still speaks is heard for a moment longer, see [`KeyConfig::tail`].
+    /// The key goes up now. Who still speaks is heard for a moment longer, see [`KeyConfig::tail`]. This also
+    /// ends a hold of [`Call::set_talk_key`]: that key has to go up before it counts again.
     pub fn release(&self) {
         let at = self.backend.now();
         let (wishes, owed) = &mut *self.wishes();

@@ -329,6 +329,12 @@ impl Front {
         self.shared.round.lock().unwrap().handled
     }
 
+    /// The worker did all that it was asked.
+    #[cfg(test)]
+    pub fn is_handled(&self) -> bool {
+        self.handled() == self.number
+    }
+
     #[cfg(test)]
     pub fn report(&self) -> String {
         self.shared.report.lock().unwrap().clone()

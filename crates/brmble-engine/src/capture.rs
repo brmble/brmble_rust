@@ -455,6 +455,11 @@ impl Capture {
         self.permission.press(in_nanos(at), lead);
     }
 
+    /// Whether the push-to-talk key counts as down: it was pressed, and nothing ended that.
+    pub fn is_down(&self) -> bool {
+        self.permission.is_down()
+    }
+
     /// The push-to-talk key went up. This counts at once: sound of after `at` that did not leave yet
     /// is taken back, and what comes in later stays here, whatever `at` is. Only who speaks now is
     /// heard to the end, see [`KeyConfig::tail`].

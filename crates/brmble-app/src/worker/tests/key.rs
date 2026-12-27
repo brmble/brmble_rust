@@ -361,6 +361,11 @@ fn while_the_worker_stands_still(
     meanwhile(&mut program);
     program.send(Intent::Release);
     drop(hang);
+    // Until the button is up for the call too, or that would end the next hold of the key.
+    sound::wait_until("an answer to everything", || {
+        program.model();
+        program.front.is_handled()
+    });
     after(&mut program);
     program.close();
     kept_key(&data)
@@ -488,7 +493,8 @@ fn a_hold_that_ends_by_itself_says_why() {
     program.close();
 }
 
-/// Whichever is let go first ends both. The other one is then down for nothing, and the window says so.
+/// Whichever is let go first ends both. If that is the button, the key has to go up before it counts again,
+/// and the window says so.
 #[test]
 fn the_button_in_the_window_works_next_to_the_key() {
     let (data, (server, _ben)) = (Folder::new(), room());
@@ -503,7 +509,7 @@ fn the_button_in_the_window_works_next_to_the_key() {
     program.talk(F8);
     program.send(Intent::Press);
     program.send(Intent::Release);
-    let model = program.wait_for_voice(VoiceState::InVain(name(F8)));
+    let model = program.wait_for_voice(VoiceState::LetGo(name(F8)));
     assert_eq!(closed(&model), None, "the user let go");
     sound::assert_silent(&server, me);
     desk.keyboard.up(F8);
