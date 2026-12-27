@@ -273,14 +273,17 @@ Measured 2026-12-26 on Windows 11, on localhost. Each range is over the three wa
 | N12, outage of 2 s, then a new address | 4.02-5.92 s | 4.02-4.06 s | 4.00-5.94 s | 4.00-4.06 s | 4.03-4.08 s | 15 ms | At once after the reconnect | 1 |
 
 - The gap is the time in which no ping is answered, see [below](#how-soon-a-call-leaves-a-dead-udp). Until then nobody can know that UDP is dead.
-- **Mumble 1.5.939 sometimes damages a packet.** It sends UDP from two threads that encrypt into one static buffer without a lock (`Server::sendMessage`) [read]. So voice that came through the tunnel can get mixed up with the answer to a ping. The listener gets the packet and cannot decrypt it. With 50 pings a second, sent together with the voice, this hit 15, 15, 29 and at least 60 of about 1800 voice packets in four calls; without those pings 0 to 3 in four other calls. In the first 24 calls with Mumble one packet was missing at such a moment, probably for this reason [inferred]. The calls now count such a packet apart, and only if the listener really got one that did not decrypt. With `FakeServer` there may be none.
+- **Mumble 1.5.939 sometimes damages a packet.** It sends UDP from two threads that encrypt into one static buffer without a lock (`Server::sendMessage`) [read]. So voice that came through the tunnel can get mixed up with the answer to a ping. The listener gets the packet and cannot decrypt it. With 50 pings a second, sent together with the voice, this hit 15, 15, 29 and at least 60 of about 1800 voice packets in four calls; without those pings 0 to 3 in four other calls. In the first 24 calls with Mumble one packet was missing at such a moment, probably for this reason [inferred]. The calls now count such a packet apart, and only if the listener really got one that did not decrypt. With `FakeServer` there may be none. On 2026-12-27 one call on Windows failed because a packet was missing in the tunnel without such a datagram within 0.1 s; one packet in that call came 0.28 s late. The cause is unknown: 16 more calls there and 192 on Linux did not show it.
+- **Mumble can refuse the first packet after a login, and tells nobody.** It divides the size of a packet by the time since the connection was made, and drops the packet if that is above its bandwidth limit (`BandwidthRecord::addFrame`) [read]. A packet of 80 bytes comes too soon for 9.3 ms with a limit of 96 kb/s, for 1.6 ms with the default of 558 kb/s and for 0.9 ms with 1 Mb/s [computed]. A login on the same machine took about 10 ms. Measured 2026-12-27 on Linux, with somebody who talks all the time and logs in again and again: with 96 kb/s a packet was lost this way after 884 of 14,313 logins (6%), with 1 Mb/s after none of 7,111. It is always one packet of 20 ms. We leave it: the client would have to hold back speech, and with a round trip of more than about 5 ms the login already takes longer than those 9.3 ms [computed]. So it happens on the same machine or a LAN. The two calls that log in while somebody talks use a server with 1 Mb/s. So this is no new excuse for a lost packet: as before, only one that Mumble damaged is counted apart.
 - Others now see Carl muted at once after a reconnect, in one session of all after 6 ms. Before the mute went along with the login, it took up to 31 ms here, and one round trip on a real network [inferred].
-- With a new address TCP is dead as well. The client notices that when it sends voice there, after UDP counts as dead. Then it waits 2 s, as after every lost connection. So 4 s is the outage of 2 s and that pause.
+- With a new address TCP is dead as well. The client notices that by the ping that it sends there before voice may leave UDP: once the network is back, a reset comes instead of an answer. Voice stays on UDP until then. After that the client waits 2 s, as after every lost connection. So 4 s is the outage of 2 s and that pause.
+- **That call can fail on a slow machine.** The new connection has 1 s before the gap is over the 5 s that the test allows. On GitHub 2 of 128 calls failed with 5.08 and 5.24 s: all four calls that ran at that moment were about 1 s late, and the cause was not recorded. It did not happen again in 960 calls with the steps recorded, half of them with the client before the change of 2026-12-27. The longest gap there was 4.48 s, and all 17 calls above 4.2 s ran on one of the eight machines. In the calls whose steps were printed the client noticed the break and connected again within 6 ms of the expected moments. The rest passed before the server saw the connection, or during the login. No request for a connection was sent twice there. [measured]
+- **An idea that is not built: a second attempt to connect** after about 300 ms, next to the first. Linux repeats a lost request for a connection only after 1 s. That may have been the second above, which is not proven, and a user on a bad network can lose one too. The price is that the server counts every connection for its automatic ban, by default more than 10 in 120 s (`Meta::banCheck` in `murmur/Meta.cpp`) [read]. Two for each login would use that up twice as fast.
 - The real server runs in Docker, which hides the address of the clients behind its own. A new address is therefore only a new port and a new TCP connection for it. Only `FakeServer` sees `127.0.0.2`.
 
 ### How soon a call leaves a dead UDP
 
-`tests/fallback.rs` answers two questions with a real `Session`, a model of the server and the traces, on a virtual clock: what a failure costs, and whether a network that only loses packets makes voice leave UDP. The rules are items 5 and 6 of [document 01](../../docs/research/01-existing-brmble.md).
+`tests/fallback.rs` answers three questions with a real `Session`, a model of the server and the traces, on a virtual clock: what a failure of UDP costs, what an outage of the whole network costs, and whether a network that only loses packets makes voice leave UDP. TCP crosses the same network there, and sends again what got lost. The rules are items 5 and 6 of [document 01](../../docs/research/01-existing-brmble.md).
 
 **Where the time goes.** Before, pings went every second and three had to go unanswered: 3 to 4 s, all of it waiting. The change itself takes no time in our direction: the next packet of voice goes through TCP. The server decides about the other direction, and keeps using UDP until something comes through the tunnel (`Server.cpp:1748`) [read]. So the client sends a ping through it at once, and that direction loses one trip to the server more.
 
@@ -292,7 +295,7 @@ Measured 2026-12-26 on Windows 11, on localhost. Each range is over the three wa
 
 It makes no difference whether one direction fails or both. If UDP fails in a silence and the other starts to talk after that, nothing tells us that voice should come: up to 1.8 s, and 5.8 s after a silence of more than 10 s. Before, that was 4 and 8 s.
 
-**How often a working UDP is left for no reason.** Losses that differ per direction, both talk [simulated, 200 hours; N5 and N6 20 hours]:
+**How often a working UDP is left for no reason.** Losses that differ per direction, both talk [simulated, 200 hours, before the client asked TCP first, which can only make it rarer; "Now" for N5 and N6 is measured, see below]:
 
 | Network | Before, per hour | Now, per hour | Seemed dead for at most, in the hour of the test (limit 0.80 s) |
 |---|---|---|---|
@@ -300,41 +303,57 @@ It makes no difference whether one direction fails or both. If UDP fails in a si
 | N2 | 0 | 0 | 0.20 s |
 | N3-2, N3-5, N3-10 | 0.2, 2.9, 20 | 0 | 0.20, 0.25, 0.30 s |
 | N4 | 5.5 | 0.01 (3000 hours) | 0.50 s |
-| N5, real loss, short bursts | 40 | 1.7 | |
-| N6, real loss, long bursts | 201 | 31 | |
+| N5, real loss, short bursts | 40 | 0 (2.7 hours) | |
+| N6, real loss, long bursts | 201 | 1.3 (12.7 hours) | |
 
-N5 and N6 are the Teams traces of document 03, put behind each other in a random order, with other ones for each direction. They are not in this repository. There voice does still leave UDP. In the second before, half of the times less than 38% (N5) and 24% (N6) of the packets came through in the worse direction.
+N5 and N6 are the Teams traces of document 03, put behind each other in a random order, with other ones for each direction. They are not in this repository. When voice left UDP there, half of the times less than 38% (N5) and 24% (N6) of the packets had come through in the worse direction in the second before.
 
 The six profiles of N7 never make voice leave UDP, in 20 hours each. UDP seemed dead for at most 0.65 s. [simulated] Their files are not here either, see [where to get them](#not-there-yet).
 
-**On N5 and N6 it is worse to leave UDP than to stay.** TCP crosses the same network. It sends everything again that got lost, and holds back what comes after it until then.
+**On N5 and N6 it is worse to leave UDP than to stay, so voice goes only when TCP has just shown that it works.** TCP crosses the same network. It sends everything again that got lost, and holds back what comes after it until then. So just before UDP counts as dead, the client sends its next ping over TCP early. Voice leaves UDP when that is answered. Whole N5 and N6, every trace once per direction and round:
 
-| Network | Speech | Switches: lost, late, together | Stays on UDP: lost, late, together | In the tunnel, together |
-|---|---|---|---|---|
-| N6, 10 times 20 minutes | Ours | 28.3%, 8.9%, **37.2%** | 27.2%, 0.1%, **27.3%** | 84% |
-| | Of the other | 27.1%, 7.7%, **34.8%** | 27.4%, 0.1%, **27.5%** | 73% |
-| N5, 25 pieces of 2 minutes | Ours | 12.2%, 2.0%, **14.3%** | 13.1%, 0.0%, **13.1%** | 83% |
-| | Of the other | 11.7%, 1.7%, **13.5%** | 12.8%, 0.0%, **12.8%** | 76% |
-
-- Measured 2026-12-27 with two `brmble-peer`, Mumble 1.5.939 and the TCP of Linux in one container. `tc netem` lost what the trace says, for UDP and TCP alike, with 20 ms each way. Both talked all the time. The client that stays is the same one with a limit that it never reaches.
-- **Late** is more than 0.2 s later than the network needs. That is the longest wait of our receiver.
-- On N6 the client left UDP 161 times in 3.3 hours and was in the tunnel for 18% of the time. There the median delay was 2.6 s for our voice and 0.9 s for that of the other, and at most 34 s. The connection itself broke 48 times, and 19 times when staying, because four pings over TCP had no answer.
-- The pieces of N5 are the moments at which voice left UDP in the simulation. Over whole hours of N5 the difference is far smaller, because that happens 1.7 times per hour.
-- Other programs kept the PC busy during this. That does not explain the difference: no packet left more than 0.11 s late, and none of the 1.1 million voice packets of the other that came over UDP was late.
-
-**Proposal, not in the client yet: ask the tunnel first.** In doubt, also send a ping over TCP, and leave UDP only if that one is answered within 0.8 s. If only UDP is blocked, TCP answers at once. If the network loses everything, both are silent. A trial on the same traces:
-
-| Lost or late, ours and of the other [measured] | Switches | Asks first | Stays on UDP |
+| Lost or late: our voice, voice of the other [measured] | Stays on UDP | Asks first (now) | Did not ask (before) |
 |---|---|---|---|
-| N6, 5 times 20 minutes | 37.3%, 35.0% | 27.2%, 27.5% | 26.7%, 26.9% |
-| N5, 15 pieces | 14.7%, 12.7% | 14.3%, 12.2% | 13.8%, 12.2% |
-| Times that voice left UDP on N6, N5 | 80, 6 | 4, 1 | 0, 0 |
+| N6, rounds 1-8, 6.3 hours each | 27.7%, 27.7% | 27.9%, 28.0% | 39.6%, 36.8% |
+| N6, rounds 9-16, 6.3 hours each | 28.0%, 28.2% | 27.9%, 28.0% | |
+| N5, 2 rounds, 2.7 hours each | 10.0%, 9.8% | 10.2%, 9.8% | 10.3%, 10.1% |
+| **Times that voice left UDP, per hour:** N6, N5 | 0, 0 | 1.3, 0 | 56, 7.4 |
 
-A real failure cost the same in the trial as now, 0.94 to 0.98 s (median) [simulated]. One thing is open: on N6 the TCP connection broke 16 times with the trial, 6 times when staying and 23 times when switching. We do not know whether the extra pings do that.
+- Between asking first and staying there is no difference on N6: less than 0.1 percentage points, with 95% intervals of about 0.5 either way (16 rounds).
+- Measured 2026-12-27 with two `brmble-peer`, Mumble 1.5.939 and the TCP of Linux in one container per call. `tc netem` lost what the trace says, for UDP and TCP alike, with 20 ms each way. Both talked all the time. The order within a round was random. The client that stays is the one of before with a limit that it never reaches.
+- **Late** is more than 0.2 s later than the network needs. That is the longest wait of our receiver.
+- Up to 26 calls ran at the same time, and other programs kept the PC busy. No packet of the other that came over UDP took more than 0.2 s too long, of 6.2 million.
+- The clock that played the traces ran 2% slow, so the last 2% of each piece is missing, for every client alike.
+- This was measured before one repair. The client did not count the answer to a ping over TCP that left together with the first lost ping over UDP, and then stayed on UDP for up to 5 s more. While both talk, one of 20 pings over UDP leaves with one over TCP, so that touches at most about 1 of 20 silences here. [computed]
 
-**Shorter is possible, but not without leaving UDP for nothing.** With a limit of 0.6 s a failure costs 0.73 s (median) and N4 leaves UDP 0.3 times per hour; with 0.4 s that is 0.53 s and 5 times. [simulated, 3000 hours]
+**When TCP is silent too,** voice stays on UDP, and a ping follows every 50 ms. The ping over TCP is stuck by then. Nobody waits for it: the first way that answers gets the voice.
 
-**What it costs.** While we talk 4 pings per second go out, 4.5 on N4, instead of 1. While only others talk it is 1, and in silence 0.2, as before. In doubt it is 20 per second, for at most a second. [simulated] A ping is about 42 bytes with all headers. The server has no limit for them [read].
+- *UDP answers first:* voice stays there. The late answer over TCP changes nothing.
+- *TCP answers first:* that took more than 0.2 s longer than a round trip, so it may only say that something got through at last. The client asks once more, and then any answer counts. Only an answer to its latest ping does, so a TCP that is always more than 5 s behind never gets the voice.
+
+| Outage of the whole network [simulated] | 0.9 s | 1.5 s | 2.5 s | 4 s |
+|---|---|---|---|---|
+| Lost or late, now | 0.9 s | 1.5 s | 3.8 s | 6.6 s |
+| Before | 1.5 s | 2.1 s | 4.0 s | 7.3 s |
+
+After 128 lost datagrams neither side can read UDP until TCP brings the nonce. So after 2.5 and 4 s everything waits for the next try of TCP, and TCP waits twice as long every time.
+
+**Does asking break the TCP connection?** It counts as dead when a ping over TCP has no answer for 20 s, and on N6 that happens. Every packet that leaves in a burst of losses is one more chance that TCP starts to wait. So the question takes the place of the next regular ping.
+
+| N6, calls that broke [measured] | Hours each | Stays on UDP | Asks first (now) | First trial | Did not ask (before) |
+|---|---|---|---|---|---|
+| Rounds 1-8 | 6.3 | 27 | 38 | 48 | 96 |
+| Rounds 9-16 | 6.3 | 34 | 16 | | |
+| Together | 12.7 | 61 | 54 | | |
+
+- **No difference found between asking first and staying:** 39% fewer to 28% more (95%). A small one is likely: a model of TCP gives 14% more, 14.5 against 12.7 per hour [simulated, 400 hours]. Rounds 9-16 were added after 3 rounds, when the count was 20 against 9 with failed logins, to find out whether that was chance.
+- The first trial broke more often than staying: 48 against 27, and the chance of that between equals is 2%. The order was random and the network and the PC were the same, so it was the trial. It sent about 4400 extra pings per hour. The client now asks 108 times per hour.
+- What counts is how many pings leave. A single early ping in a burst of losses started a break as often as a regular one: 9 of 664 and 17 of 1377, with the rule of now.
+- After a break, a login can fail as well on this network: 46 times when staying, 44 times when asking first. Those are not in the table.
+
+**Shorter is possible, but not without leaving UDP for nothing.** With a limit of 0.6 s a failure costs 0.73 s (median) and N4 leaves UDP 0.3 times per hour; with 0.4 s that is 0.53 s and 5 times. [simulated, 3000 hours, without asking TCP first] A shorter limit also means more questions over TCP.
+
+**What it costs.** While we talk 4 pings per second go out, 4.5 on N4, instead of 1. While only others talk it is 1, and in silence 0.2, as before. In doubt it is 20 per second, for at most a second, or for as long as UDP and TCP are both silent. [simulated] A ping is about 42 bytes with all headers. The server has no limit for them [read].
 
 **What does not work.**
 

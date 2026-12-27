@@ -32,8 +32,9 @@ const FORMAT: &dyn PacketFormat = &Legacy::Client;
 
 /// Time for TCP and TLS, and again for the login. Mumble uses the same for connecting.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-/// Pings over TCP that may be unanswered when the next one is due (`iMaxInFlightTCPPings`).
-const MAX_UNANSWERED_PINGS: u32 = 4;
+/// TCP counts as dead when a ping is due and one from this long ago has no answer. That is four of
+/// them, as in Mumble (`iMaxInFlightTCPPings`), unless some left early.
+const TCP_DEAD_AFTER: Duration = Duration::from_secs(4 * PING_INTERVAL.as_secs());
 /// Time for the server to confirm a mute or a change of channel.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 /// Pauses before reconnecting. The last one repeats.
@@ -333,7 +334,8 @@ struct Connection {
     bandwidth_limit: Option<u32>,
 
     next_ping: Time,
-    unanswered_pings: u32,
+    /// When the first ping over TCP left that has no answer.
+    unanswered_since: Option<Time>,
     round_trip: Option<Duration>,
     received_by_server: CryptStats,
 
@@ -359,7 +361,7 @@ impl Connection {
             udp: None,
             bandwidth_limit: None,
             next_ping: now,
-            unanswered_pings: 0,
+            unanswered_since: None,
             round_trip: None,
             received_by_server: CryptStats::default(),
             silence_sent: None,
@@ -410,6 +412,20 @@ pub struct Session {
     refusals: u32,
     /// The one reconnect to get UDP back was used (item 7).
     udp_restore_used: bool,
+
+    changes: Changes,
+    /// Whether voice was possible at the last count, and in which channel.
+    counted: (bool, Option<u32>),
+}
+
+/// How often something changed so far. The server can mute a user and take that back in one breath. Who
+/// only looks at the end of that sees nothing, but these numbers went up. They wrap around.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// Voice became possible or impossible, see [`Session::voice_blocked`].
+    pub voice: u32,
+    /// The user got into another channel, or has none any more.
+    pub channel: u32,
 }
 
 /// Calls of the user.
@@ -430,6 +446,8 @@ impl Session {
             retries: 0,
             refusals: 0,
             udp_restore_used: false,
+            changes: Changes::default(),
+            counted: (false, None),
         }
     }
 
@@ -576,6 +594,21 @@ impl Session {
         }
     }
 
+    /// Everything until now is counted, and after each message of the server too.
+    pub fn changes(&mut self) -> Changes {
+        self.count_changes();
+        self.changes
+    }
+
+    fn count_changes(&mut self) {
+        let voice = self.voice_blocked().is_none();
+        let channel = self.own_session().and(self.connection.own_channel());
+        let (before, place) = std::mem::replace(&mut self.counted, (voice, channel));
+        let changes = &mut self.changes;
+        changes.voice = changes.voice.wrapping_add(u32::from(voice != before));
+        changes.channel = changes.channel.wrapping_add(u32::from(channel != place));
+    }
+
     pub fn voice_settings(&self) -> VoiceSettings {
         self.voice
     }
@@ -715,7 +748,10 @@ impl Session {
             match self.connection.decoder.next(&mut input) {
                 Ok(Some(Frame::Tunnel(packet))) => self.on_packet(now, &packet, Route::Tunnel),
                 Ok(Some(Frame::OversizedTunnel)) => self.dropped.oversized += 1,
-                Ok(Some(Frame::Control(message))) => self.on_message(now, message),
+                Ok(Some(Frame::Control(message))) => {
+                    self.on_message(now, message);
+                    self.count_changes();
+                }
                 Ok(None) => break,
                 Err(error) => self.close(now, OfflineReason::Protocol(error)),
             }
@@ -871,7 +907,8 @@ impl Session {
 
     fn on_timeout_online(&mut self, now: Time) {
         if self.connection.next_ping <= now {
-            if self.connection.unanswered_pings >= MAX_UNANSWERED_PINGS {
+            let since = self.connection.unanswered_since;
+            if since.is_some_and(|since| now >= since + TCP_DEAD_AFTER) {
                 return self.close(now, OfflineReason::TimedOut);
             }
             self.send_ping(now);
@@ -881,10 +918,17 @@ impl Session {
         {
             let fallback = udp.ping_sent(now);
             self.send_packet(&ping_packet(timestamp(now)), Route::Udp);
-            if let Fallback::ToTunnel { was_stable } = fallback {
-                self.udp_restore_used &= !was_stable;
-                self.send_packet(&ping_packet(timestamp(now)), Route::Tunnel);
-                self.event(Event::Route(Route::Tunnel));
+            match fallback {
+                Fallback::None => {}
+                // Takes the place of the next one. TCP sends a lost packet again after a time that
+                // doubles, so every ping more in a network that loses packets is one more chance
+                // that it stands still for so long that the connection counts as dead.
+                Fallback::AskTunnel => self.send_ping(now),
+                Fallback::ToTunnel { was_stable } => {
+                    self.udp_restore_used &= !was_stable;
+                    self.send_packet(&ping_packet(timestamp(now)), Route::Tunnel);
+                    self.event(Event::Route(Route::Tunnel));
+                }
             }
         }
         if self.udp_restore_at().is_some_and(|time| time <= now) {
@@ -912,12 +956,12 @@ impl Session {
     fn send_ping(&mut self, now: Time) {
         let connection = &mut self.connection;
         connection.next_ping = now + PING_INTERVAL;
-        connection.unanswered_pings += 1;
-        let received = connection
-            .udp
-            .as_ref()
-            .map(|udp| udp.crypt.stats())
-            .unwrap_or_default();
+        connection.unanswered_since.get_or_insert(now);
+        let mut received = CryptStats::default();
+        if let Some(udp) = &mut connection.udp {
+            udp.tunnel_asked(now);
+            received = udp.crypt.stats();
+        }
         self.send(Ping {
             timestamp: Some(timestamp(now)),
             good: Some(received.good),
@@ -1125,14 +1169,18 @@ impl Session {
 
     fn on_pong(&mut self, now: Time, ping: &Ping) {
         let connection = &mut self.connection;
-        connection.unanswered_pings = 0;
-        connection.round_trip = now.checked_sub(Duration::from_micros(ping.timestamp()));
+        connection.unanswered_since = None;
+        let sent = Duration::from_micros(ping.timestamp());
+        connection.round_trip = now.checked_sub(sent);
         connection.received_by_server = CryptStats {
             good: ping.good(),
             late: ping.late(),
             lost: ping.lost(),
             resync: ping.resync(),
         };
+        if let Some(udp) = &mut connection.udp {
+            udp.tunnel_answered(now, ping.timestamp());
+        }
     }
 
     fn on_user_state(&mut self, state: &UserState) {

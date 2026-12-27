@@ -29,6 +29,13 @@ pub(super) enum Order {
     Speak(Time),
     Press(Time),
     Release(Time),
+    /// The talk key went down. It counts as long as its [`Lease`](super::key::Lease) is renewed, and only
+    /// if the [`Standing`](crate::voice::Standing) is still what it was then.
+    Hold {
+        at: Time,
+        turns: u32,
+        channel: u32,
+    },
     Transmit(Transmit, Time),
     Voice(VoiceConfig),
     Key(KeyConfig),
@@ -50,6 +57,9 @@ struct Mouth {
     silent: bool,
     /// As far as the session is known here, see [`Standing::turns`](crate::voice::Standing::turns).
     turns: u32,
+    channel: u32,
+    /// The talk key opened the microphone last.
+    by_key: bool,
     limit: Option<u32>,
     wanted: Format,
     /// When the microphone gave something last.
@@ -102,6 +112,8 @@ impl Sending {
             orders,
             silent,
             turns: 0,
+            channel: 0,
+            by_key: false,
             limit: None,
             wanted,
             newest: Time::ZERO,
@@ -157,6 +169,26 @@ impl Mouth {
         while let Some(order) = self.orders.next() {
             self.obey(order);
         }
+        self.follow();
+        let limit = self.exit.voice.standing().limit();
+        if limit != self.limit {
+            self.limit = limit;
+            self.choose_format();
+        }
+        // The key thread hangs, or the computer was asleep.
+        let now = self.exit.backend.now();
+        if let Some(end) = self.exit.board.lease.expire(now) {
+            let exit = &mut self.exit;
+            self.capture
+                .release(end.since, &mut |packet| exit.hand_over(packet));
+            if !end.is_known {
+                self.exit.board.ask_for_notice(now);
+            }
+        }
+    }
+
+    /// Whether the server lets us speak, and where.
+    fn follow(&mut self) {
         let turns = self.exit.voice.standing().turns();
         if turns != self.turns {
             let now = self.exit.backend.now();
@@ -167,16 +199,35 @@ impl Mouth {
             self.turns = turns;
             self.decide(now);
         }
-        let limit = self.exit.voice.standing().limit();
-        if limit != self.limit {
-            self.limit = limit;
-            self.choose_format();
+        let channel = self.exit.voice.standing().channel();
+        if channel != self.channel {
+            self.channel = channel;
+            self.exit.board.lease.end();
+            // Those in the other channel do not hear the rest of a sentence, not even its last word.
+            if self.by_key {
+                let now = self.exit.backend.now();
+                let exit = &mut self.exit;
+                self.capture.mute(&mut |packet| exit.hand_over(packet));
+                self.cut(now);
+                self.decide(now);
+            }
+        }
+    }
+
+    /// Ends what the talk key opened, whatever it does. That also counts for the last word after a key
+    /// that went up already. A key that is still down does not open the microphone again.
+    fn cut(&mut self, now: Time) {
+        self.exit.board.lease.end();
+        if self.by_key {
+            let exit = &mut self.exit;
+            self.capture.cut(now, &mut |packet| exit.hand_over(packet));
         }
     }
 
     fn obey(&mut self, order: Order) {
         // A release of the future would make every press before it too late.
         let latest = self.exit.backend.now();
+        let board = self.exit.board.clone();
         let exit = &mut self.exit;
         let send = &mut |packet: Outgoing<'_>| exit.hand_over(packet);
         match order {
@@ -188,9 +239,29 @@ impl Mouth {
                 self.silent = false;
                 self.decide(at.min(latest));
             }
-            Order::Press(at) => self.capture.press(at.min(latest)),
+            Order::Press(at) => {
+                self.by_key = false;
+                self.capture.press(at.min(latest));
+            }
             Order::Release(at) => self.capture.release(at.min(latest), send),
+            Order::Hold { at, turns, channel } => {
+                // The server can have allowed it just now.
+                self.follow();
+                // What ends a hold can be faster than its order.
+                if self.capture.is_muted() {
+                    board.lease.end();
+                // It can also be over before this thread saw it. Then there was nothing to end, and
+                // the press and its last word would go to those who are here now.
+                } else if (turns, channel) == (self.turns, self.channel) && board.lease.is_ours() {
+                    self.by_key = true;
+                    self.capture.press(at.min(latest));
+                }
+            }
             Order::Transmit(transmit, at) => {
+                self.by_key = false;
+                if board.lease.end() {
+                    self.capture.release(latest, send);
+                }
                 self.capture.set_transmit(transmit, at.min(latest), send);
             }
             Order::Voice(voice) => self.capture.set_voice(voice),
@@ -205,11 +276,14 @@ impl Mouth {
     /// Opens or closes the capture. `at` only counts for opening.
     fn decide(&mut self, at: Time) {
         let possible = self.turns % 2 == 1;
+        let now = self.exit.backend.now();
         match (possible && !self.silent, self.capture.is_muted()) {
             (true, true) => self.capture.unmute(at),
             (false, false) => {
                 let exit = &mut self.exit;
-                self.capture.mute(&mut |packet| exit.hand_over(packet));
+                let send = &mut |packet: Outgoing<'_>| exit.hand_over(packet);
+                self.capture.mute(send);
+                self.cut(now);
             }
             _ => {}
         }
@@ -250,6 +324,9 @@ impl Mouth {
         let exit = &mut self.exit;
         self.capture
             .push(&input, &mut |packet| exit.hand_over(packet));
+        if self.capture.meter().speech {
+            self.exit.board.hear(now);
+        }
     }
 
     /// `period` is how often the microphone gives sound.

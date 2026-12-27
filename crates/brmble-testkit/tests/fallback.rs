@@ -1,11 +1,11 @@
 //! How soon a call leaves a dead UDP, and whether it stays on one that only loses packets.
 //!
 //! A real [`Session`] talks to a model of the Mumble server through the networks of `traces/`, on a
-//! virtual clock. Voice through TCP arrives after the delay of the moment and never gets lost. What a
-//! lossy network does to TCP is not part of this.
+//! virtual clock. TCP crosses the same networks: what gets lost there is sent again, after a time that
+//! doubles, and holds back what comes after it.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, BinaryHeap, VecDeque};
+use std::collections::{BTreeMap, BinaryHeap, VecDeque};
 use std::path::Path;
 use std::time::Duration;
 
@@ -23,8 +23,9 @@ const BOB: u32 = 9;
 const PACKET: Duration = Duration::from_millis(20);
 const HOUR: Duration = Duration::from_secs(3600);
 const OPUS: &[u8] = &[7; 60];
-/// The trace starts at this time.
-const START: Time = Duration::from_secs(100);
+/// The trace starts at this time. Not a whole microsecond, like every real clock: our timestamps are
+/// rounded to that.
+const START: Time = Duration::from_nanos(100_000_000_700);
 
 fn ms(milliseconds: u64) -> Duration {
     Duration::from_millis(milliseconds)
@@ -33,8 +34,8 @@ fn ms(milliseconds: u64) -> Duration {
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Item {
     UdpToServer(Vec<u8>),
-    /// With the time of our ping, if it is the answer to one.
-    UdpToUs(Vec<u8>, Option<Time>),
+    /// With the time of our ping in microseconds, if it is the answer to one.
+    UdpToUs(Vec<u8>, Option<u128>),
     TcpToServer(Vec<u8>),
     TcpToUs(Vec<u8>),
     WeSpeak,
@@ -67,9 +68,10 @@ struct Call {
     last_good: Time,
     last_request: Time,
 
-    // What happened. Voice is known by its number, which says when it was sent.
-    ours: BTreeSet<u64>,
-    bobs: BTreeSet<u64>,
+    // What happened. Voice is known by its number, which says when it was sent. With the time of
+    // arrival.
+    ours: BTreeMap<u64, Time>,
+    bobs: BTreeMap<u64, Time>,
     twice: usize,
     routes: Vec<(Time, Route)>,
     /// Reads our pings, also those that get lost.
@@ -115,8 +117,8 @@ impl Call {
             use_udp: true,
             last_good: Time::ZERO,
             last_request: Time::ZERO,
-            ours: BTreeSet::new(),
-            bobs: BTreeSet::new(),
+            ours: BTreeMap::new(),
+            bobs: BTreeMap::new(),
             twice: 0,
             routes: vec![],
             wiretap: CryptState::new(&[1; 16], [3; 16], [2; 16]),
@@ -151,12 +153,22 @@ impl Call {
         }
     }
 
-    /// When something arrives over TCP that leaves now. Nothing gets lost there.
+    /// When something arrives over TCP that leaves now. Linux sends a lost packet again after 0.2 s
+    /// and a round trip, and then twice as late every time.
     fn tcp_arrival(&mut self, upward: bool) -> Time {
         let network = if upward { &self.up } else { &self.down };
-        let decision = network.decide(self.now.as_micros() as i64 - START.as_micros() as i64);
+        let mut leaves = self.now;
+        let mut again = ms(240);
+        let decision = loop {
+            let decision = network.decide(leaves.as_micros() as i64 - START.as_micros() as i64);
+            if !decision.lost {
+                break decision;
+            }
+            leaves += again;
+            again *= 2;
+        };
         let last = &mut self.last_tcp[usize::from(upward)];
-        *last = (*last).max(self.now + Duration::from_micros(decision.delay_us as u64));
+        *last = (*last).max(leaves + Duration::from_micros(decision.delay_us as u64));
         *last
     }
 
@@ -165,7 +177,7 @@ impl Call {
         self.push(at, Item::TcpToUs(frame));
     }
 
-    fn udp_to_us(&mut self, packet: &[u8], ping: Option<Time>) {
+    fn udp_to_us(&mut self, packet: &[u8], ping: Option<u128>) {
         let datagram = self.crypt.encrypt(packet);
         self.send_datagram(false, &|| Item::UdpToUs(datagram.clone(), ping));
     }
@@ -224,7 +236,7 @@ impl Call {
                     && self
                         .unanswered
                         .front()
-                        .is_some_and(|sent| Some(*sent) <= ping)
+                        .is_some_and(|sent| Some(sent.as_micros()) <= ping)
                 {
                     self.unanswered.pop_front();
                 }
@@ -264,7 +276,8 @@ impl Call {
                 Output::Connect => self.session.on_connected(self.now, Fingerprint([1; 32])),
                 Output::Close => panic!("the connection stays"),
                 Output::Event(Event::Voice(voice)) => {
-                    self.twice += usize::from(!self.bobs.insert(voice.sequence / 2));
+                    let before = self.bobs.insert(voice.sequence / 2, self.now);
+                    self.twice += usize::from(before.is_some());
                 }
                 Output::Event(Event::Route(route)) => {
                     self.routes.push((self.now, route));
@@ -286,7 +299,8 @@ impl Call {
     fn server_gets_voice(&mut self, voice: &Voice<'_>) {
         // What tells the server to use UDP carries no sound.
         if !voice.opus.is_empty() {
-            self.twice += usize::from(!self.ours.insert(voice.sequence / 2));
+            let before = self.ours.insert(voice.sequence / 2, self.now);
+            self.twice += usize::from(before.is_some());
         }
     }
 
@@ -302,7 +316,7 @@ impl Call {
         self.last_good = self.now;
         match Legacy::Server.decode(&packet).unwrap() {
             Packet::Ping { timestamp } => {
-                self.udp_to_us(&packet, Some(Duration::from_micros(timestamp)));
+                self.udp_to_us(&packet, Some(timestamp.into()));
             }
             Packet::Voice(voice) => {
                 self.use_udp = true;
@@ -419,6 +433,63 @@ fn no_network_that_only_loses_packets_makes_voice_leave_udp() {
     });
 }
 
+/// The whole network is gone for a while, again and again. TCP is gone with it, so voice stays where
+/// it is, and that costs the outage and nothing more.
+///
+/// After 128 datagrams that got lost neither side can read UDP, until it hears the nonce of the other
+/// over TCP. So after a long outage nothing works before TCP tries again, and then the tunnel is the
+/// first. TCP waits twice as long every time, so that takes at most as long as the outage did.
+#[test]
+fn an_outage_of_the_whole_network_leaves_voice_on_the_first_way_that_works() {
+    let outages = [(900, true), (1500, true), (2500, false), (4000, false)];
+    for (outage, stays, delay) in [0, 75]
+        .into_iter()
+        .flat_map(|delay| outages.map(|(outage, stays)| (outage, stays, delay)))
+    {
+        let network = || {
+            // The delay of the network, except during an outage.
+            let outages = (0..=30).flat_map(|n| {
+                let calm = Period {
+                    start_ms: n * 10_000 + outage,
+                    duration_ms: 10_000 - outage,
+                    delay_ms: delay as f64,
+                    ..Period::default()
+                };
+                let outage = Period {
+                    start_ms: n * 10_000,
+                    duration_ms: outage,
+                    loss: f64::from(u8::from(n > 0)),
+                    delay_ms: delay as f64,
+                    ..Period::default()
+                };
+                [outage, calm]
+            });
+            let trace = Trace {
+                name: "outages".into(),
+                periods: outages.collect(),
+                ..committed("N0")
+            };
+            Network::new(&trace, 0).unwrap()
+        };
+        let mut call = Call::new(network(), network(), None);
+        let end = START + Duration::from_secs(310);
+        call.run(end, true, true);
+        let changes = call.routes.len() - 1;
+        // Our receiver waits 0.2 s at most.
+        let gone = [&call.ours, &call.bobs]
+            .map(|there| lost(there, START, end - ms(1000), ms(200)).as_millis() as u64 / 30);
+        println!(
+            "outages of {outage} ms, {delay} ms each way: {changes} changes, {gone:?} ms lost or late in each"
+        );
+        assert_eq!(changes == 0, stays, "{outage} ms: {:?}", call.routes);
+        let most = outage * if stays { 1 } else { 2 } + 40 + 2 * delay;
+        assert!(
+            gone.iter().all(|gone| *gone <= most),
+            "{outage} ms: {gone:?}"
+        );
+    }
+}
+
 /// A way that is slow and loses nothing. Voice may take either route, but it has to stay there.
 #[test]
 fn a_steady_slow_network_does_not_make_voice_swing() {
@@ -451,10 +522,14 @@ fn a_steady_slow_network_does_not_make_voice_swing() {
     }
 }
 
-/// How much of the speech after a failure never arrived.
-fn lost(there: &BTreeSet<u64>, failure: Time, until: Time) -> Duration {
+/// How much of the speech after a failure never arrived, or took longer than `late`.
+fn lost(there: &BTreeMap<u64, Time>, failure: Time, until: Time, late: Duration) -> Duration {
     let numbers = (0..).take_while(|number| said(*number) < until);
-    let lost = numbers.filter(|number| said(*number) + PACKET > failure && !there.contains(number));
+    let in_time = |number: &u64| {
+        let arrival = there.get(number);
+        arrival.is_some_and(|arrival| *arrival - said(*number) <= late)
+    };
+    let lost = numbers.filter(|number| said(*number) + PACKET > failure && !in_time(number));
     PACKET * lost.count() as u32
 }
 
@@ -482,12 +557,12 @@ fn a_dead_udp_costs_a_second_of_speech() {
                 // What is under way at the end does not count.
                 let end = until - ms(100);
                 ours.push(if we {
-                    lost(&call.ours, at, end)
+                    lost(&call.ours, at, end, Duration::MAX)
                 } else {
                     Duration::ZERO
                 });
                 bobs.push(if bob {
-                    lost(&call.bobs, at, end)
+                    lost(&call.bobs, at, end, Duration::MAX)
                 } else {
                     Duration::ZERO
                 });

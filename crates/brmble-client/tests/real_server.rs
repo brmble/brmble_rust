@@ -26,6 +26,11 @@ use common::*;
 
 const IMAGE: &str = "mumblevoip/mumble-server:v1.5.939";
 const BANDWIDTH: u32 = 96_000;
+/// For a login while somebody talks. The server refuses a packet that comes too soon after the
+/// connection was made, and tells nobody: within 9.3 ms for our speech with the limit above, and
+/// within 0.9 ms with this one. No login is that quick, so a refused packet is no excuse here for one
+/// that is lost. Only what the server damages is still counted apart, see [`call::hold`].
+const HIGH_BANDWIDTH: u32 = 1_000_000;
 
 /// A container that is removed again.
 struct Container {
@@ -35,8 +40,12 @@ struct Container {
 
 impl Container {
     fn start() -> Self {
+        Self::start_with(BANDWIDTH)
+    }
+
+    fn start_with(bandwidth: u32) -> Self {
         for _ in 0..5 {
-            match Self::start_on(free_port()) {
+            match Self::start_on(free_port(), bandwidth) {
                 Ok(container) => {
                     container.wait_until_ready();
                     if container.is_reached() {
@@ -53,7 +62,7 @@ impl Container {
     }
 
     /// The error is what Docker says.
-    fn start_on(port: u16) -> Result<Self, String> {
+    fn start_on(port: u16, bandwidth: u32) -> Result<Self, String> {
         let variable = |name: &str, default: &str| std::env::var(name).unwrap_or(default.into());
         // Nobody else knows this password. Getting in with it therefore also proves that the port
         // leads to this container; Docker Desktop has mixed them up before.
@@ -77,7 +86,7 @@ impl Container {
         docker
             .env("MUMBLE_CONFIG_SERVERPASSWORD", password)
             .args(["--env", "MUMBLE_CONFIG_SERVERPASSWORD"])
-            .args(["--env", &format!("MUMBLE_CONFIG_BANDWIDTH={BANDWIDTH}")])
+            .args(["--env", &format!("MUMBLE_CONFIG_BANDWIDTH={bandwidth}")])
             .arg(variable("BRMBLE_TEST_IMAGE", IMAGE));
         let output = docker.output().expect("these tests need Docker");
         let container = Self {
@@ -192,6 +201,36 @@ fn two_people_hear_each_other() {
     assert_eq!(bitrate, BANDWIDTH - 28_800);
 }
 
+/// Only voice through the tunnel makes the server use it, not a ping that asks whether it works.
+#[test]
+#[ignore = "needs Docker"]
+fn a_ping_over_tcp_leaves_the_voice_of_the_server_on_udp() {
+    let container = Container::start();
+    let mut users = ["anna", "ben"].map(|name| {
+        let mut user = TestUser::start(config(&container.server, name));
+        user.wait_for_voice(Route::Udp);
+        user
+    });
+    warm_up(&mut users, Route::Udp);
+    let [anna, ben] = &mut users;
+
+    // Anna is silent, so nothing of hers brings the server back to UDP. Every answer over TCP says
+    // how many of her datagrams the server got.
+    let got = |anna: &TestUser| anna.client.snapshot().statistics.received_by_server.good;
+    let talker = ben.talk();
+    let deadline = Instant::now() + secs(30);
+    let mut pings = 0;
+    let mut before = got(anna);
+    while pings < 4 {
+        assert!(Instant::now() < deadline, "{pings} pings answered");
+        assert_eq!(anna.hears("ben").route, Route::Udp, "after {pings} pings");
+        let now = got(anna);
+        pings += u32::from(now != before);
+        before = now;
+    }
+    ben.stop(talker);
+}
+
 #[test]
 #[ignore = "needs Docker"]
 fn reconnects_after_the_network_was_gone() {
@@ -238,7 +277,7 @@ fn n12_new_port() {
 #[ignore = "needs Docker"]
 fn n12_new_port_without_a_pause() {
     call::hold(
-        &Container::start().server,
+        &Container::start_with(HIGH_BANDWIDTH).server,
         &Case::new_port_without_a_pause(),
     );
 }
@@ -247,7 +286,7 @@ fn n12_new_port_without_a_pause() {
 #[ignore = "needs Docker"]
 fn n12_new_address_after_an_outage() {
     call::hold(
-        &Container::start().server,
+        &Container::start_with(HIGH_BANDWIDTH).server,
         &Case::new_address_after_an_outage(),
     );
 }
