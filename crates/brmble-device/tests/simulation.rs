@@ -345,12 +345,13 @@ fn the_phase_between_two_devices_matters_little() {
 
 #[test]
 fn a_microphone_gives_the_sound_with_the_right_time() {
-    for (rate, format, channels) in [
-        (48_000, SampleFormat::F32, 2),
-        (48_000, SampleFormat::I16, 1),
-        (44_100, SampleFormat::I24, 2),
-        (96_000, SampleFormat::I32, 4),
-        (16_000, SampleFormat::I16, 1),
+    for (rate, format, channels, stamps_end) in [
+        (48_000, SampleFormat::F32, 2, false),
+        (48_000, SampleFormat::F32, 2, true),
+        (48_000, SampleFormat::I16, 1, false),
+        (44_100, SampleFormat::I24, 2, true),
+        (96_000, SampleFormat::I32, 4, false),
+        (16_000, SampleFormat::I16, 1, true),
     ] {
         let fake = Fake::new(1);
         let mut spec = Spec {
@@ -358,6 +359,7 @@ fn a_microphone_gives_the_sound_with_the_right_time() {
             layout: Layout { format, channels },
             jitter: Duration::from_micros(500),
             ppm: -80.0,
+            stamps_end,
             ..Spec::default()
         };
         spec.periods.default = rate / 100;
@@ -381,8 +383,8 @@ fn a_microphone_gives_the_sound_with_the_right_time() {
             }
         }
         // A time that is off by one sample would give 0.029 here.
-        println!("{rate}: {worst}");
-        assert!(worst < 0.002, "{rate}: {worst}");
+        println!("{rate} {stamps_end}: {worst}");
+        assert!(worst < 0.002, "{rate} {stamps_end}: {worst}");
     }
 }
 

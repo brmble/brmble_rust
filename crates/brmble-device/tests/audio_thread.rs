@@ -159,7 +159,7 @@ fn capture_uses_no_memory() {
                 let frames = [1, 48, 480, 1024, 1025, 5000][round % 6];
                 let time = Time::from_millis(round as u64 * 5);
                 let sound = (round % 5 != 0).then_some(&bytes[..frames * 4]);
-                half.push(sound, frames, time, u64::from(round == 100));
+                half.push(sound, frames, Some(time), time, u64::from(round == 100));
                 assert!(reader.is_awake());
                 reader.read(|piece| samples += piece.samples.len());
                 let _ = (reader.clock(), reader.info(), reader.converter_delay());
@@ -169,7 +169,7 @@ fn capture_uses_no_memory() {
         // More than fits, so that sound is lost.
         without_memory(|| {
             for _ in 0..100 {
-                half.push(Some(&bytes), 5000, Time::from_secs(5), 0);
+                half.push(Some(&bytes), 5000, None, Time::from_secs(5), 0);
             }
         });
     }
@@ -261,7 +261,7 @@ fn the_start_uses_no_memory() {
             let before = USES.get();
             life.has_started();
             while !life.must_stop() {
-                half.push(Some(&bytes), 480, Time::ZERO, 0);
+                half.push(Some(&bytes), 480, None, Time::ZERO, 0);
             }
             theirs.store(USES.get() - before, Ordering::Relaxed);
             Ok(())

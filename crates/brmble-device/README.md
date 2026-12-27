@@ -46,11 +46,43 @@ The ring is part of `PlaybackWriter`, so `output_queue` and `Playout::fill` of t
 
 The interface can be measured at the same points as official Mumble in `harness/windows`:
 
-- `Captured::time` is the time stamp of the device for the first sample of a packet. It does not depend on when a
-  thread woke up. `Backend::stamp()` makes it comparable with a loopback recording by another program.
+- `Captured::time` is when the first sample was recorded, [from the time stamp of the device](#the-time-stamp-of-a-microphone).
+  It does not depend on when a thread woke up. `Backend::stamp()` makes it comparable with a loopback recording by
+  another program.
 - `Captured::samples` can be written. A test puts its signal there, right before the encoder, so no sound in the room
   is needed.
 - `PlaybackWriter::heard_at()` says when the next written sample will be heard.
+
+### The time stamp of a microphone
+
+**On the one microphone that we measured, the stamp of a packet belongs to its end, not to its first sample.** Microsoft
+documents the other: [`IAudioCaptureClient::GetBuffer`](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudiocaptureclient-getbuffer)
+gives "a time stamp for the first audio frame in the data packet" (*read*). Whoever believes that is one packet wrong.
+
+*Measured* on 2026-12-26 and 27, one USB microphone, shared mode, only numbers and no sound:
+
+| Period | Packets | From the stamp until the packet arrived: least | Median | Most |
+|---|---|---|---|---|
+| 10 ms | 1,805, in 5 streams | 0.15 ms | 0.34 ms | 0.70 ms |
+| 7 ms | 5,715, in 1 stream | 0.04 ms | 0.26 ms | 0.74 ms |
+
+If the stamp was that of the first sample, all 7,520 packets would hold sound from after their arrival. The distance is
+about the same for both periods, so the stamp moves with the end of a packet (*inferred*). It is regular: 98% of the
+steps between two stamps of 10 ms were within 0.05 ms of that.
+
+Another driver may do what is documented. So `CaptureIn::push` takes no fixed packet off, but uses what is certain: no
+sample was recorded after its packet arrived.
+
+- A stamp that is less than half a packet old cannot be that of the first sample. From then on, for as long as the
+  device is open, one packet is taken off every stamp.
+- A device that follows the documentation never gives such a stamp, and keeps its own.
+- No time is ever so late that the last sample would come from after the arrival. A device without stamps gets that
+  latest possible time.
+- *What is left*: if the audio thread is more than half a packet late from the start, the first times are too late by at
+  most one packet, until it was in time once. A broken stamp from the future makes all later times one packet too
+  early. That is the safe side: less sound leaves after a key press.
+
+*Unknown* is how long the sound was in the microphone and on the USB bus before Windows had it. That comes on top.
 
 ## Where the delay is
 

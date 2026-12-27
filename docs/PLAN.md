@@ -40,7 +40,7 @@ Everything below is a proposal, including the choice of crates and the exact set
 ## What we know
 
 - Default Mumble measured 116.5-116.7 ms. Tuned Mumble measured 52-67 ms and moves in 10 ms steps between runs, for a reason we do not know yet. The fastest variant is the one at 72 kb/s. All of this was on Linux with one speaker.
-- **On Windows, tuned Mumble measured 74.9 ms, and 70.6 ms at 72 kb/s. Default Mumble measured 134.7 ms** (measured on one PC in one session, 2026-12-26, delay only). All three may still be wrong by the same packet of 10 ms, up or down, until the check described in [`harness/windows`](../harness/windows/README.md) has run. The measuring points differ from those on Linux, so the two sets do not compare directly.
+- **On Windows, tuned Mumble measured 84.9 ms, and 80.6 ms at 72 kb/s. Default Mumble measured 144.7 ms** (measured on one PC in one session, 2026-12-26, delay only). These are 10.0 ms more than first reported, because the time stamp of the microphone belongs to the end of a packet. All three may still be one packet of 10 ms too low, until the check described in [`harness/windows`](../harness/windows/README.md) has run. The measuring points differ from those on Linux, so the two sets do not compare directly.
 - The delay on Windows also depends on the phase between the clocks of the microphone and the playback device. It moved by about 6 ms in one series. Numbers from different sessions therefore cannot decide about 5 ms; only neighbouring runs can ([03, section 7.1](research/03-automated-audio-testing.md)).
 - Our own budget, an estimate for Windows, is about 45-60 ms in low-latency mode. Matching tuned Mumble is possible, but the margin is small.
 - Hiding lost packets with deep PLC takes about 0.6 ms per talker at the start of a burst, and took up to 2.1 ms on a fast PC under full load (measured in PR #7). Several talkers can lose packets at the same moment, so the times add up. It cannot run unguarded in the device callback.
@@ -133,7 +133,7 @@ The rules and their negative tests are in [01, sections 3.4 and 3.5](research/01
 
 | Risk | Response |
 |---|---|
-| Tuned Mumble on Windows is faster than our budget allows | Measured once at 70.6-74.9 ms, which is slower than our low-latency budget of 45-60 ms. Confirm it in the next session |
+| Tuned Mumble on Windows is faster than our budget allows | Measured once at 80.6-84.9 ms (corrected), which is slower than our low-latency budget of 45-60 ms. Confirm it in the next session |
 | Low latency needs small Windows buffers, which can cause dropouts on weak drivers | Start small and grow the buffer after an underrun |
 | The production server updates itself, so it can change without a release from us | The scheduled compatibility check; the client ignores unknown messages and fields |
 | Concealment is too slow on older PCs | Time budget with plain PLC as fallback; test with limited CPU |

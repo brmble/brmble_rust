@@ -327,15 +327,16 @@ Targets, unless a line says that it was measured.
 - **The gain over tuned Mumble comes from the render buffer.** Mumble keeps it full, 22 ms on the playback device of the Windows baseline [ran, PR #6], where we keep 7 ms or less. Whether the whole chain is faster has to be measured from end to end. Tuned Mumble measured 52-67 ms on Linux.
 - **Official Mumble 1.5.939 on Windows** [ran, `harness/windows`, 2026-12-26]. One PC, one session, USB microphone and USB playback device, shared mode, 10 ms engine period, server on the same PC. **Delay only.** Medians over runs:
 
-  | Settings | Runs | Median | Range |
-  |---|---|---|---|
-  | Tuned, 40 kb/s | 20 | 74.9 ms | 71.7-81.2 |
-  | Tuned, 72 kb/s | 20 | 70.6 ms | 67.7-77.1 |
-  | Tuned with noise suppression | 14 | 76.9 ms | 72.7-80.9 |
-  | Default, echo cancellation off | 15 | 134.7 ms | 130.6-139.7 |
+  | Settings | Runs | Median | Range | Median as first reported |
+  |---|---|---|---|---|
+  | Tuned, 40 kb/s | 20 | 84.9 ms | 81.7-91.2 | 74.9 ms |
+  | Tuned, 72 kb/s | 20 | 80.6 ms | 77.7-87.1 | 70.6 ms |
+  | Tuned with noise suppression | 14 | 86.9 ms | 82.7-90.9 | 76.9 ms |
+  | Default, echo cancellation off | 15 | 144.7 ms | 140.6-149.7 | 134.7 ms |
 
-  - From the time stamp of the microphone packet to that of the loopback recording, plus 10.0 ms for Mumble's own processing, measured apart on its library. The delay inside the devices is not in it.
-  - **A constant error of one packet, 10 ms up or down, is possible** until the check with the sound itself has run. The data make it unlikely.
+  - From the first sample of the microphone packet to the time stamp of the loopback recording, plus 10.0 ms for Mumble's own processing, measured apart on its library. The delay inside the devices is not in it.
+  - **Corrected by 10.0 ms on 2026-12-27.** The stamp of a microphone packet belongs to its end on this microphone, and not to its first sample as Microsoft documents. [ran, see the README of `crates/brmble-device`; that it was so during this series is inferred]
+  - **A constant error of one packet more, 10 ms slower, is possible** until the check with the sound itself has run. The data make it unlikely. Faster is not possible: the next packet did not exist yet.
   - The ranges come mostly from the phase between the clocks of the two devices, which moves slowly. In neighbouring runs 72 kb/s was 4.0 ms faster (24 pairs, 3.0-5.0), which is what Opus' low-delay mode saves.
 - Safe mode may match tuned Mumble now that the ring adds nothing. [inferred] An adaptive render buffer starts small and grows after underruns.
 - 10 ms packets cost more header bandwidth and switch off LACE and NoLACE. Use 20 ms when loss or the server limit calls for it.

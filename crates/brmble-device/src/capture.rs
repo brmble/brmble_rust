@@ -35,12 +35,45 @@ struct Block {
     lost: u64,
 }
 
+/// Finds out when the first sample of a packet was recorded.
+///
+/// A system gives one time stamp with each packet. Windows documents it as the time of the first
+/// sample, but with a USB microphone it was that of the end (measured, see the README). Another
+/// driver can do what is documented. So the stamps themselves have to show it, with the one thing
+/// that is certain: no sample was recorded after its packet arrived. A stamp of the first sample is
+/// therefore at least one packet old, and one of the end can be new. Half a packet is the border, so
+/// that a stamp that is a little off changes nothing.
+#[derive(Default)]
+struct Stamps {
+    /// One of them was too new for a first sample. That holds for as long as the device is open,
+    /// because a thread that is late sees only old ones.
+    of_end: bool,
+}
+
+impl Stamps {
+    /// `now` is when the packet was taken from the device, and `packet` how long it is.
+    fn first_sample(&mut self, stamp: Option<Time>, now: Time, packet: Duration) -> Time {
+        let latest = now.saturating_sub(packet);
+        let Some(stamp) = stamp else {
+            return latest;
+        };
+        self.of_end |= stamp.saturating_add(packet / 2) > now;
+        let time = if self.of_end {
+            stamp.saturating_sub(packet)
+        } else {
+            stamp
+        };
+        time.min(latest)
+    }
+}
+
 /// The half of the audio thread. A backend gets it from [`Connect`](crate::Connect).
 pub struct CaptureIn {
     samples: Producer<f32>,
     blocks: Producer<Block>,
     layout: Layout,
     rate: u32,
+    stamps: Stamps,
     /// Frames that were lost and that no block has mentioned yet.
     lost: u64,
     counters: Arc<Counters>,
@@ -50,10 +83,22 @@ pub struct CaptureIn {
 }
 
 impl CaptureIn {
-    /// Passes on `frames` frames that the device gives, the first of them recorded at `time`.
-    /// `bytes` is nothing if the device says that they are silent. `lost` is the number of frames
-    /// that the device lost just before them.
-    pub fn push(&mut self, bytes: Option<&[u8]>, frames: usize, time: Time, lost: u64) {
+    /// Passes on a packet of `frames` frames that the device gives. `bytes` is nothing if the device
+    /// says that they are silent. `lost` is the number of frames that it lost just before them.
+    ///
+    /// `stamp` is what the system says about when they were recorded, if it knows. It may be the time
+    /// of the first frame or that of the end, as long as it is the same for every packet. `now` is
+    /// when this thread took the packet from the device.
+    pub fn push(
+        &mut self,
+        bytes: Option<&[u8]>,
+        frames: usize,
+        stamp: Option<Time>,
+        now: Time,
+        lost: u64,
+    ) {
+        let packet = frames_to_time(frames as u64, self.rate);
+        let time = self.stamps.first_sample(stamp, now, packet);
         add(&self.counters.rounds, 1);
         add(&self.counters.frames, frames as u64);
         if lost > 0 {
@@ -147,6 +192,7 @@ pub(crate) fn connect(
         blocks: blocks_in,
         layout: info.layout,
         rate: info.rate,
+        stamps: Stamps::default(),
         lost: 0,
         counters,
         wake,
@@ -163,6 +209,10 @@ pub struct Captured<'a> {
     pub samples: &'a mut [f32],
     /// When the first of them was recorded, on the clock of the backend. It comes from the time
     /// stamp of the device, not from the moment that a thread woke up.
+    ///
+    /// The last of them was never recorded after the audio thread had them. If the stamps belong to
+    /// the end of a packet, the first times after opening can be too late by at most one packet,
+    /// until the audio thread was in time once.
     pub time: Time,
     /// Samples that are missing just before these, because the device or the ring lost them.
     pub lost: u64,
@@ -264,5 +314,81 @@ impl CaptureLink {
                 first,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PACKET: Duration = Duration::from_millis(10);
+
+    fn us(us: u64) -> Duration {
+        Duration::from_micros(us)
+    }
+
+    /// Gives the packets of a device, each taken this much after it was complete, with stamps of its
+    /// first sample or of its end. Returns how much later than the truth each time is.
+    fn run(of_end: bool, late: &[Duration]) -> Vec<Duration> {
+        let mut stamps = Stamps::default();
+        let packets = late.iter().zip(1u32..).map(|(late, number)| {
+            let first = PACKET * number;
+            let now = first + PACKET + *late;
+            let stamp = if of_end { first + PACKET } else { first };
+            let time = stamps.first_sample(Some(stamp), now, PACKET);
+            assert!(time + PACKET <= now, "recorded after it arrived");
+            time.checked_sub(first).expect("never before the truth")
+        });
+        packets.collect()
+    }
+
+    #[test]
+    fn a_stamp_of_the_end_is_seen_and_corrected() {
+        // The least and the most that was measured, and a thread that is late now and then.
+        let late = [us(36), us(742), us(9_000), us(25_000), us(300)];
+        assert_eq!(run(true, &late), [Duration::ZERO; 5]);
+    }
+
+    #[test]
+    fn a_stamp_of_the_first_sample_stays() {
+        let late = [us(0), us(742), us(9_000), us(25_000), us(300)];
+        assert_eq!(run(false, &late), [Duration::ZERO; 5]);
+    }
+
+    #[test]
+    fn a_late_start_hides_it_for_at_most_a_packet() {
+        let late = [us(5_100), us(9_999), us(30_000), us(400), us(8_000)];
+        let error = run(true, &late);
+        assert_eq!(error[..3], [us(5_100), us(9_999), PACKET]);
+        assert_eq!(error[3..], [Duration::ZERO; 2]);
+    }
+
+    /// A packet of a good device can seem to end just after it arrived, because no stamp is exact.
+    #[test]
+    fn a_stamp_that_is_a_little_off_changes_nothing() {
+        let mut stamps = Stamps::default();
+        let now = Time::from_secs(5);
+        let stamp = now - PACKET;
+        let off = stamps.first_sample(Some(stamp + us(600)), now, PACKET);
+        assert_eq!(off, stamp);
+        assert_eq!(stamps.first_sample(Some(stamp), now, PACKET), stamp);
+        assert!(!stamps.of_end);
+    }
+
+    #[test]
+    fn no_stamp_or_nonsense_is_no_problem() {
+        let mut stamps = Stamps::default();
+        let now = Time::from_secs(5);
+        assert_eq!(stamps.first_sample(None, now, PACKET), now - PACKET);
+        assert_eq!(stamps.first_sample(None, us(1), PACKET), Time::ZERO);
+        assert_eq!(
+            stamps.first_sample(Some(Time::MAX), now, PACKET),
+            now - PACKET
+        );
+        assert_eq!(
+            stamps.first_sample(Some(Time::ZERO), now, PACKET),
+            Time::ZERO
+        );
+        assert_eq!(stamps.first_sample(Some(now), now, Duration::ZERO), now);
     }
 }
