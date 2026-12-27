@@ -6,6 +6,7 @@
 
 mod common;
 
+use std::cell::Cell;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -180,6 +181,82 @@ fn a_microphone_that_disappears_ends_the_utterance() {
     ben.heard();
     wait_until("the loudspeaker is back", || !ben.heard().is_empty());
     say_and_compare(&anna, &ben);
+}
+
+/// The server gives an id again later. Whoever gets it was muted by nobody.
+#[test]
+fn nobody_inherits_the_level_of_somebody_else() {
+    let (fake, server) = start();
+    let stage = Stage::new().unwrap();
+    let anna = enter(&stage, &server, "anna", Transmit::Continuous);
+    let muted = Level {
+        muted: true,
+        ..Level::default()
+    };
+    let loud = |listener: &Person| {
+        let heard = listener.heard();
+        let mut samples = heard.iter().flat_map(|played| &played.samples);
+        samples.any(|sample| sample.abs() > 0.05)
+    };
+    for (late, names) in [(false, ["ben", "carl"]), (true, ["dora", "emma"])] {
+        let ben = enter(&stage, &server, names[0], Transmit::Continuous);
+        let id = fake.session_of(names[0]).unwrap();
+        ben.say(sound::speech(5.0), true);
+        wait_until("ben is heard", || loud(&anna));
+        if !late {
+            anna.call.set_level(id, muted);
+            thread::sleep(ms(300));
+            anna.heard();
+            thread::sleep(ms(1000));
+            assert!(!loud(&anna));
+        }
+        drop(ben);
+        wait_until("ben left", || {
+            !anna.call.client().snapshot().users.contains_key(&id)
+        });
+        if late {
+            // The user still sees ben for a moment.
+            anna.call.set_level(id, muted);
+        }
+        fake.give_next(id);
+        let carl = enter(&stage, &server, names[1], Transmit::Continuous);
+        assert_eq!(fake.session_of(names[1]), Some(id));
+        anna.heard();
+        carl.say(sound::speech(5.0), true);
+        wait_until("carl is heard", || loud(&anna));
+        drop(carl);
+        wait_until("carl left", || {
+            !anna.call.client().snapshot().users.contains_key(&id)
+        });
+        fake.give_next(id + 10);
+    }
+}
+
+/// A busy computer proves nothing. A failure without that does, at the first try.
+#[test]
+fn only_a_busy_computer_gets_another_try() {
+    // How late the sound card is in each try, and how many of them fail. Returns the number of tries.
+    let run = |late: [u64; 3], failures: usize| {
+        let (tries, asked) = (Cell::new(0), Cell::new(0));
+        let test = || {
+            tries.set(tries.get() + 1);
+            if tries.get() > failures {
+                return Ok(());
+            }
+            Err("wrong".to_owned())
+        };
+        let overslept = || {
+            asked.set(asked.get() + 1);
+            ms(late[asked.get() - 1])
+        };
+        let result = unless_too_busy(test, overslept, || ());
+        (tries.get(), result.is_ok())
+    };
+    assert_eq!(run([500, 0, 0], 0), (1, true));
+    assert_eq!(run([9, 500, 500], 1), (1, false));
+    assert_eq!(run([10, 0, 0], 1), (2, true));
+    assert_eq!(run([10, 9, 500], 2), (2, false));
+    assert_eq!(run([500, 500, 500], 3), (3, false));
 }
 
 /// Dropping a call in the middle of a word: a clean end, and it does not take long.

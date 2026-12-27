@@ -3,12 +3,14 @@
 //! Both directions are a ring of fixed size with one writer and one reader. The audio side copies a
 //! packet and moves an index. It never waits, locks or allocates.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::Thread;
 use std::time::Instant;
 
+use brmble_engine::playout::Level;
 use brmble_proto::{MAX_UDP_PACKET, ReceivedVoice, Route, Time};
 use rtrb::{Consumer, Producer, RingBuffer};
 
@@ -19,6 +21,8 @@ use crate::gate::{Gate, Ticket};
 const OUTGOING: usize = 32;
 /// Packets that may wait for the playout thread: half a second of 10 talkers at 10 ms.
 const INCOMING: usize = 512;
+/// What may wait beside that queue. So much only if nobody has looked at it for a long time.
+const OWED: usize = 256;
 
 /// Opus data in a fixed place, so that it can go through a ring.
 #[derive(Clone, Copy)]
@@ -233,6 +237,13 @@ pub enum Incoming {
     Voice(VoicePacket),
     /// This user is gone, and somebody else can get the same id later.
     Left(u32),
+    /// What the user chose for somebody who was there at this moment.
+    Level {
+        /// See [`VoicePacket::connection`].
+        connection: u32,
+        session: u32,
+        level: Level,
+    },
     /// The connection is gone, and with it everybody who was there.
     Ended,
 }
@@ -256,10 +267,8 @@ impl VoiceReceiver {
         }
     }
 
-    /// The same, and also who left.
-    ///
-    /// When the queue is full, that can be missing. So a new [`VoicePacket::connection`] counts as
-    /// [`Incoming::Ended`] too.
+    /// The same, and also who left and how loud somebody has to be. When the queue is full these come
+    /// later, before any new voice, but they are never missing.
     pub fn recv_all(&mut self) -> Option<Incoming> {
         self.queue.pop().ok()
     }
@@ -269,9 +278,52 @@ pub(crate) fn outgoing_queue() -> (Producer<OutgoingPacket>, Consumer<OutgoingPa
     RingBuffer::new(OUTGOING)
 }
 
-pub(crate) fn incoming_queue() -> (Producer<Incoming>, VoiceReceiver) {
+pub(crate) fn incoming_queue() -> (IncomingSender, VoiceReceiver) {
     let (producer, queue) = RingBuffer::new(INCOMING);
-    (producer, VoiceReceiver { queue })
+    let sender = IncomingSender {
+        queue: producer,
+        owed: VecDeque::new(),
+    };
+    (sender, VoiceReceiver { queue })
+}
+
+/// The side of the network thread.
+pub(crate) struct IncomingSender {
+    queue: Producer<Incoming>,
+    /// Everything but voice, if there was no room for it. Voice would only be late.
+    owed: VecDeque<Incoming>,
+}
+
+impl IncomingSender {
+    /// Hands over what happened. Only voice is refused, if the queue is full.
+    pub fn give(&mut self, incoming: Incoming) -> bool {
+        if let Incoming::Voice(_) = incoming {
+            return self.settle() && self.queue.push(incoming).is_ok();
+        }
+        if matches!(incoming, Incoming::Ended) {
+            // With that, everything before it is over.
+            self.owed.clear();
+        }
+        if self.owed.len() == OWED {
+            // Too much to know who is who. Nobody may inherit anything.
+            self.owed.clear();
+            self.owed.push_back(Incoming::Ended);
+        }
+        self.owed.push_back(incoming);
+        self.settle();
+        true
+    }
+
+    /// Hands over what is owed, and returns whether that is all of it.
+    pub fn settle(&mut self) -> bool {
+        while let Some(first) = self.owed.front() {
+            if self.queue.push(*first).is_err() {
+                return false;
+            }
+            self.owed.pop_front();
+        }
+        true
+    }
 }
 
 impl VoiceSender {
@@ -324,6 +376,59 @@ mod tests {
         let first = consumer.pop().unwrap();
         assert_eq!((first.sequence, first.opus()), (0, &b"opus"[..]));
         assert_eq!(sender.send(100, b"opus", true), Ok(()));
+    }
+
+    /// The session ids of who left, with 0 for the end of a connection. Voice is left out.
+    fn left(receiver: &mut VoiceReceiver) -> Vec<u32> {
+        let all = std::iter::from_fn(|| receiver.recv_all());
+        all.filter_map(|incoming| match incoming {
+            Incoming::Left(session) => Some(session),
+            Incoming::Ended => Some(0),
+            _ => None,
+        })
+        .collect()
+    }
+
+    #[test]
+    fn who_left_is_told_although_the_queue_is_full() {
+        let voice = ReceivedVoice {
+            speaker: 1,
+            target: 0,
+            sequence: 0,
+            last: false,
+            opus: b"opus".to_vec(),
+        };
+        let voice = VoicePacket::new(&voice, 1, Route::Udp, Time::ZERO).unwrap();
+        let (mut sender, mut receiver) = incoming_queue();
+        while sender.give(Incoming::Voice(voice)) {}
+        assert!(sender.give(Incoming::Left(1)) && sender.give(Incoming::Left(2)));
+        for _ in 0..2 {
+            // Voice of the next one with this id may not come before that.
+            assert!(receiver.recv().is_some());
+            assert!(!sender.give(Incoming::Voice(voice)) || sender.owed.is_empty());
+        }
+        assert!(sender.settle());
+        assert_eq!(left(&mut receiver), [1, 2]);
+
+        // Everything before the end of a connection is over with it.
+        while sender.give(Incoming::Voice(voice)) {}
+        sender.give(Incoming::Left(3));
+        sender.give(Incoming::Ended);
+        sender.give(Incoming::Left(4));
+        assert!(left(&mut receiver).is_empty());
+        sender.settle();
+        assert_eq!(left(&mut receiver), [0, 4]);
+
+        // Nobody looks any more.
+        while sender.give(Incoming::Voice(voice)) {}
+        for session in 1..100_000 {
+            sender.give(Incoming::Left(session));
+        }
+        assert!(sender.owed.len() <= OWED);
+        assert!(left(&mut receiver).is_empty());
+        sender.settle();
+        let rest = left(&mut receiver);
+        assert_eq!((rest[0], rest[rest.len() - 1]), (0, 99_999));
     }
 
     #[test]

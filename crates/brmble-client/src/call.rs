@@ -20,7 +20,7 @@
 //! | Microphone to `brmble-send` | 250 ms | `Stats::dropped`, and the engine knows that sound is missing |
 //! | `brmble-send` to `brmble-net` | 32 packets | [`SendingReport::refused`] |
 //! | Into the tunnel, over TCP | 16 kB | [`Snapshot::voice_late`](crate::Snapshot::voice_late) |
-//! | `brmble-net` to `brmble-play` | 512 packets | [`Snapshot::voice_overflow`](crate::Snapshot::voice_overflow) |
+//! | `brmble-net` to `brmble-play` | 512 packets | [`Snapshot::voice_overflow`](crate::Snapshot::voice_overflow). Who left and how loud somebody has to be wait beside it, and go before new voice |
 //! | Orders of the user | 256 | The user is muted. What was refused goes first when the user speaks again |
 //!
 //! **Muting does not depend on any of these threads.** [`Call::set_muted`] first asks for a clean end,
@@ -465,13 +465,12 @@ impl Call {
         self.playing.give(playing::Order::Volume(volume));
     }
 
-    /// Volume and mute of one user, by session id. It lasts until the connection ends.
+    /// Volume and mute of one user, by session id. It lasts until that user leaves or the connection
+    /// ends: the server gives the same id to somebody else later. Nothing happens if there is nobody
+    /// with this id.
     pub fn set_level(&self, session: u32, level: Level) {
-        self.playing.give(playing::Order::Level {
-            connection: self.standing.connection(),
-            talker: session,
-            level,
-        });
+        let connection = self.standing.connection();
+        self.client().set_level(connection, session, level);
     }
 
     /// Goes to another microphone. Nothing happens in a call that started without one.

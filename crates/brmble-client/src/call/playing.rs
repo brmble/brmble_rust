@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use brmble_device::{Backend, PlaybackWriter};
 use brmble_engine::codec::FRAME_SAMPLES;
-use brmble_engine::playout::{Arrived, Budget, Costs, Counters, Event, Level, Playout, Received};
+use brmble_engine::playout::{Arrived, Budget, Costs, Counters, Event, Playout, Received};
 
 use super::costs::measure;
 use super::orders;
@@ -31,12 +31,6 @@ const REMEMBERED: usize = 512;
 pub(super) enum Order {
     Deafen(bool),
     Volume(f32),
-    /// Of a user of this connection, see [`VoicePacket::connection`](crate::VoicePacket::connection).
-    Level {
-        connection: u32,
-        talker: u32,
-        level: Level,
-    },
 }
 
 /// Turns the clock of the audio devices into the one of the client.
@@ -84,7 +78,7 @@ pub(super) struct Playing {
     voice: VoiceReceiver,
     orders: orders::Received<Order>,
     board: Arc<Board>,
-    /// The newest connection that a packet or an order belonged to.
+    /// The newest connection that a packet or a level belonged to.
     connection: u32,
     arrivals: Arrivals,
     /// Everything up to this moment was rendered.
@@ -165,8 +159,6 @@ impl Playing {
     pub fn round(&mut self) {
         let start = self.backend.now();
         while let Some(order) = self.orders.next() {
-            // What the user knew goes first. The level can be for somebody with the id of one who left.
-            self.receive();
             self.obey(order);
         }
         self.receive();
@@ -217,6 +209,16 @@ impl Playing {
                             .put(packet.speaker, packet.sequence, packet.arrival);
                     }
                 }
+                // More than a thousand users with a level of their own: the rest keeps the usual one.
+                Incoming::Level {
+                    connection,
+                    session,
+                    level,
+                } => {
+                    if self.is_present(connection) {
+                        let _ = self.playout.set_level(session, level);
+                    }
+                }
                 Incoming::Left(speaker) => self.playout.remove(speaker),
                 Incoming::Ended => self.playout.clear(),
             }
@@ -224,7 +226,7 @@ impl Playing {
     }
 
     /// Whether something belongs to the present connection. The first of a new one lets everybody of
-    /// the one before go, because [`Incoming::Ended`] can have been lost in a full queue.
+    /// the one before go, whether [`Incoming::Ended`] came or not.
     ///
     /// This may only happen once for each connection: the user can choose levels long before the first
     /// packet comes, and everything that is let go forgets them.
@@ -244,16 +246,6 @@ impl Playing {
                 self.board.deafened.store(deaf, Relaxed);
             }
             Order::Volume(volume) => self.playout.set_volume(volume),
-            // More than a thousand users with a level of their own: the rest keeps the usual one.
-            Order::Level {
-                connection,
-                talker,
-                level,
-            } => {
-                if self.is_present(connection) {
-                    let _ = self.playout.set_level(talker, level);
-                }
-            }
         }
     }
 
@@ -343,14 +335,13 @@ mod tests {
     use brmble_device::fake::{Fake, Spec};
     use brmble_device::{DeviceId, Direction, Driver, Selection, StreamConfig, playback};
     use brmble_engine::codec::{Encoder, EncoderConfig, MAX_PACKET_BYTES};
-    use brmble_engine::playout::PlayoutConfig;
+    use brmble_engine::playout::{Level, PlayoutConfig};
     use brmble_proto::ReceivedVoice;
-    use rtrb::Producer;
 
     use super::*;
     use crate::Route;
     use crate::call::orders::{Orders, orders};
-    use crate::voice::{VoicePacket, incoming_queue};
+    use crate::voice::{IncomingSender, VoicePacket, incoming_queue};
 
     const STEP: Duration = Duration::from_millis(1);
 
@@ -360,7 +351,7 @@ mod tests {
         driver: Driver,
         playing: Playing,
         orders: Orders<Order>,
-        network: Producer<Incoming>,
+        network: IncomingSender,
         encoder: Encoder,
         /// Packets that ben has sent.
         sequence: u64,
@@ -428,7 +419,7 @@ mod tests {
             self.sequence += 1;
             let now = self.fake.now();
             let packet = VoicePacket::new(&voice, self.connection, Route::Udp, now).unwrap();
-            self.network.push(Incoming::Voice(packet)).unwrap();
+            assert!(self.network.give(Incoming::Voice(packet)));
         }
 
         /// Ben speaks, or not.
@@ -464,10 +455,10 @@ mod tests {
         }
 
         /// The user mutes ben, or not.
-        fn mute(&self, connection: u32, muted: bool) {
-            self.orders.give(Order::Level {
+        fn mute(&mut self, connection: u32, muted: bool) {
+            self.network.give(Incoming::Level {
                 connection,
-                talker: BEN,
+                session: BEN,
                 level: Level {
                     muted,
                     ..Level::default()
@@ -550,7 +541,7 @@ mod tests {
     fn who_left_is_silent_and_the_next_one_with_the_same_id_is_new() {
         let mut anna = ByHand::new();
         anna.run(ms(300), true);
-        anna.network.push(Incoming::Left(BEN)).unwrap();
+        anna.network.give(Incoming::Left(BEN));
         anna.run(ms(60), false);
         assert!(anna.talking().is_empty());
         anna.heard();
@@ -559,6 +550,45 @@ mod tests {
         anna.sequence = 5;
         anna.run(ms(300), true);
         assert!(anna.heard() > 48 * 200);
+    }
+
+    /// Whatever happened to a level, it goes with the user that it was for.
+    #[test]
+    fn nobody_inherits_the_level_of_somebody_else() {
+        for waits in 0..30 {
+            let mut anna = ByHand::new();
+            anna.run(ms(300), true);
+            assert!(anna.heard() > 48 * 200);
+            // The level can be obeyed before that user leaves, or wait together with it.
+            anna.mute(1, true);
+            anna.run(ms(waits), true);
+            anna.network.give(Incoming::Left(BEN));
+            anna.run(ms(100), false);
+            anna.heard();
+            anna.sequence = 0;
+            anna.run(ms(300), true);
+            assert!(anna.heard() > 48 * 200, "{waits}");
+        }
+    }
+
+    /// Who was muted says something and leaves, and nothing of that was played yet.
+    #[test]
+    fn somebody_muted_is_not_heard_while_leaving() {
+        for (spoken, before) in (0..40).flat_map(|spoken| [(spoken, true), (spoken, false)]) {
+            let mut anna = ByHand::new();
+            if before {
+                anna.mute(1, true);
+            }
+            anna.run(ms(105), false);
+            anna.say(false);
+            anna.run(ms(spoken), true);
+            if before || anna.talking().is_empty() {
+                anna.mute(1, true);
+                anna.network.give(Incoming::Left(BEN));
+                anna.run(ms(200), false);
+                assert_eq!(anna.heard(), 0, "{spoken} {before}");
+            }
+        }
     }
 
     /// The levels belong to a connection. Those of the next one count, although the end of the one
@@ -573,7 +603,7 @@ mod tests {
             anna.connection += 1;
             anna.sequence = 0;
             if ended {
-                anna.network.push(Incoming::Ended).unwrap();
+                anna.network.give(Incoming::Ended);
             }
             if is_muted {
                 anna.mute(anna.connection, true);
@@ -602,7 +632,7 @@ mod tests {
             anna.run(ms(100), false);
             anna.heard();
             if ended {
-                anna.network.push(Incoming::Ended).unwrap();
+                anna.network.give(Incoming::Ended);
             }
         }
         // Somebody else had this id in the connection before.
@@ -632,7 +662,7 @@ mod tests {
     fn a_level_is_for_the_new_user_and_not_for_the_one_who_left() {
         let mut anna = ByHand::new();
         anna.run(ms(300), true);
-        anna.network.push(Incoming::Ended).unwrap();
+        anna.network.give(Incoming::Ended);
         anna.connection = 2;
         anna.mute(2, true);
         anna.sequence = 0;
