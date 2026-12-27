@@ -76,7 +76,7 @@ struct Path {
     to_sending: Orders<sending::Order>,
     sent: Arc<Board>,
     playing: Playing,
-    _to_playing: Orders<playing::Order>,
+    to_playing: Orders<playing::Order>,
     played: Arc<Board>,
     outgoing: Consumer<OutgoingPacket>,
     /// Packets on their way, and when they arrive.
@@ -157,7 +157,7 @@ impl Path {
             to_sending,
             sent,
             playing,
-            _to_playing: to_playing,
+            to_playing,
             played,
             outgoing,
             line: VecDeque::new(),
@@ -368,5 +368,33 @@ fn the_key_lets_through_what_was_said_while_it_was_down() {
     let quiet = line[first..48 * 700].chunks(480);
     let quiet = quiet.filter(|part| part.iter().all(|sample| *sample == 0.0));
     assert_eq!(quiet.count(), 0);
+    assert_eq!(path.allocated, 0);
+}
+
+/// A hold that nobody confirms ends by itself, and tells the user. That does not cost memory either.
+#[test]
+fn a_hold_ends_when_the_key_thread_hangs() {
+    let voice = sound::speech(20.0);
+    let (microphone, speaker) = devices();
+    let mut path = Path::new(Transmit::PushToTalk, microphone, speaker, repeated(voice));
+    let delay = |_| Some(ms(5));
+    path.run(ms(1000), delay);
+    path.fake.take_heard(&path.speaker);
+    let down = path.fake.now();
+    path.sent.lease.start(down + ms(300));
+    path.to_sending.give(sending::Order::Hold(down));
+    path.run(ms(1000), delay);
+
+    let line = line_up(&path.fake.take_heard(&path.speaker), down, 48 * 1000);
+    let last = line.iter().rposition(|sample| sample.abs() > 1e-3).unwrap();
+    assert!((300..300 + 200 + 60).contains(&(last / 48)), "{last}");
+
+    path.to_playing
+        .give(playing::Order::Closed(path.fake.now()));
+    path.run(ms(500), delay);
+    let played = path.fake.take_heard(&path.speaker);
+    let samples = played.iter().flat_map(|played| &played.samples);
+    let loudest = samples.fold(0.0, |most: f32, sample| most.max(sample.abs()));
+    assert!((0.05..0.07).contains(&loudest), "{loudest}");
     assert_eq!(path.allocated, 0);
 }

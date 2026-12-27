@@ -31,6 +31,51 @@ const REMEMBERED: usize = 512;
 pub(super) enum Order {
     Deafen(bool),
     Volume(f32),
+    /// The microphone was closed at this moment, and the user did not do that. He hears a short sound.
+    Closed(Time),
+}
+
+/// A short, soft sound that tells the user that nobody hears him any more: two notes, the second one
+/// lower. It never leaves: it waits until nothing is sent, and stops when something is.
+struct Notice {
+    asked: Time,
+    /// Samples that were heard.
+    place: usize,
+}
+
+impl Notice {
+    /// Pitch, and number of samples.
+    const NOTES: [(f32, usize); 2] = [(784.0, 80 * 48), (523.25, 120 * 48)];
+    /// About 24 dB below full scale.
+    const LOUDNESS: f32 = 0.06;
+    /// So that the notes begin and end without a click.
+    const EDGE: usize = 10 * 48;
+    /// After this long the user knows, or it says nothing any more.
+    const LATEST: Duration = Duration::from_secs(1);
+
+    fn mix(&mut self, out: &mut [f32]) {
+        for sample in out {
+            *sample = (*sample + Self::at(self.place)).clamp(-1.0, 1.0);
+            self.place += 1;
+        }
+    }
+
+    fn at(mut place: usize) -> f32 {
+        for (pitch, length) in Self::NOTES {
+            if place < length {
+                let edge = place.min(length - 1 - place).min(Self::EDGE);
+                let edge = edge as f32 / Self::EDGE as f32;
+                let wave = (std::f32::consts::TAU * pitch * place as f32 / 48_000.0).sin();
+                return Self::LOUDNESS * edge * wave;
+            }
+            place -= length;
+        }
+        0.0
+    }
+
+    fn is_over(&self) -> bool {
+        self.place >= Self::NOTES.iter().map(|(_, length)| length).sum()
+    }
 }
 
 /// Turns the clock of the audio devices into the one of the client.
@@ -85,6 +130,7 @@ pub(super) struct Playing {
     rendered: Time,
     /// Nobody takes the sound at the moment, and time passes for the talkers without that.
     away: bool,
+    notice: Option<Notice>,
 }
 
 /// When packets came in. Old ones make place for new ones.
@@ -132,6 +178,7 @@ impl Playing {
             orders,
             board,
             away: false,
+            notice: None,
             connection: 0,
             arrivals: Arrivals(Box::new([None; REMEMBERED])),
             rendered,
@@ -171,10 +218,20 @@ impl Playing {
         let heard_at = self.writer.heard_at();
         let budget = self.budget();
         let now = self.clocks.client(start);
+        let sending = self.board.is_sending();
+        self.notice.take_if(|notice| {
+            let late = start.saturating_sub(notice.asked) > Notice::LATEST;
+            let begun = notice.place > 0;
+            notice.is_over() || if begun { sending } else { late }
+        });
         let (playout, board) = (&mut self.playout, &self.board);
+        let mut notice = self.notice.as_mut().filter(|_| !sending);
         let count = self.writer.fill(|out| {
             let budget = budget(out.len());
             playout.render_with(out, now, budget, &mut |event| note(board, event));
+            if let Some(notice) = &mut notice {
+                notice.mix(out);
+            }
         });
         if count > 0 {
             self.rendered = start;
@@ -244,8 +301,10 @@ impl Playing {
             Order::Deafen(deaf) => {
                 self.playout.set_deafened(deaf);
                 self.board.deafened.store(deaf, Relaxed);
+                self.notice = None;
             }
             Order::Volume(volume) => self.playout.set_volume(volume),
+            Order::Closed(asked) => self.notice = Some(Notice { asked, place: 0 }),
         }
     }
 

@@ -1,4 +1,6 @@
-//! What only Windows has. This is the only file of the crate with platform code.
+//! What only Windows has. Only this file and its folder have platform code.
+
+pub mod keys;
 
 use std::ffi::c_void;
 use std::io;

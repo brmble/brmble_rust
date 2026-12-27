@@ -489,6 +489,11 @@ impl State {
     }
 
     fn report_voice_blocked(&mut self) {
+        // First, so that nobody can speak in a channel that the audio side does not know.
+        let own = self.session.own_session();
+        if let Some(user) = own.and_then(|own| self.session.users().get(&own)) {
+            self.network.standing.set_channel(user.channel);
+        }
         let blocked = self.session.voice_blocked();
         if blocked != self.voice_blocked {
             self.voice_blocked = blocked;

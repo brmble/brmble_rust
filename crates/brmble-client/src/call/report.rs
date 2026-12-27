@@ -5,10 +5,13 @@
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::time::Duration;
 
 use brmble_device::{Stats, Status, Time};
 use brmble_engine::capture::{self, Format, Meter, Microphone};
 use brmble_engine::playout;
+
+use super::key::Lease;
 
 /// Talkers that can be shown at the same time.
 const TALKING: usize = 64;
@@ -188,6 +191,10 @@ pub(super) struct Board {
     meter: Latest<7>,
     /// Highest sample since somebody looked.
     peak: AtomicU32,
+    /// When somebody spoke last, in nanoseconds.
+    heard: AtomicU64,
+    /// Of the talk key.
+    pub lease: Lease,
     sent: Latest<7>,
     format: Latest<2>,
     /// Packets that the network thread had no room for.
@@ -250,6 +257,21 @@ impl Board {
                 _ => Microphone::Unknown,
             },
         }
+    }
+
+    /// Whether sound of ours leaves at this moment. Unlike [`Board::meter`] it leaves the peak alone.
+    pub fn is_sending(&self) -> bool {
+        self.meter.0[4].load(Relaxed) != 0
+    }
+
+    /// Somebody speaks now, whether it is sent or not.
+    pub fn hear(&self, now: Time) {
+        self.heard.store(now.as_nanos() as u64, Relaxed);
+    }
+
+    /// When somebody spoke last.
+    pub fn heard(&self) -> Time {
+        Duration::from_nanos(self.heard.load(Relaxed))
     }
 
     pub fn put_sent(&self, counters: capture::Counters) {
@@ -458,6 +480,7 @@ pub struct ReceivingReport {
 
 #[cfg(test)]
 mod tests {
+    use super::key::Lease;
     use super::*;
 
     /// Notes a time of so many microseconds.
