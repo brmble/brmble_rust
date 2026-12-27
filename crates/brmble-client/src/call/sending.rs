@@ -66,7 +66,8 @@ struct Mouth {
     newest: Time,
     /// It can give nothing for this long.
     longest: Duration,
-    /// Once it gave nothing for longer, and nobody was heard since.
+    /// Once it gave nothing for longer. Since then nobody was heard, and nobody pressed the key while there
+    /// was sound.
     is_gone: bool,
     stopped: bool,
 }
@@ -92,11 +93,6 @@ impl Exit {
             self.board.waited.note(recorded, self.backend.now());
         }
     }
-}
-
-/// How long the thread sleeps if nothing wakes it.
-fn pause(sending: bool) -> Duration {
-    if sending { GONE / 2 } else { REST }
 }
 
 impl Sending {
@@ -140,8 +136,7 @@ impl Sending {
     pub fn run(mut self) {
         let _priority = self.mouth.exit.backend.raise_priority();
         while !self.mouth.stopped {
-            let sending = self.mouth.capture.meter().sending;
-            self.reader.wait(pause(sending));
+            self.reader.wait(self.mouth.pause());
             self.round();
         }
     }
@@ -260,6 +255,7 @@ impl Mouth {
             }
             Order::Press(at) => {
                 self.by_key = false;
+                self.forget_a_break(at.min(latest));
                 self.capture.press(at.min(latest));
             }
             Order::Release(at) => self.release(at.min(latest)),
@@ -273,6 +269,7 @@ impl Mouth {
                 // the press and its last word would go to those who are here now.
                 } else if (turns, channel) == (self.turns, self.channel) && board.lease.is_ours() {
                     self.by_key = true;
+                    self.forget_a_break(at.min(latest));
                     self.capture.press(at.min(latest));
                 }
             }
@@ -334,11 +331,6 @@ impl Mouth {
         let now = self.exit.backend.now();
         let end = block.time + Duration::from_micros(block.samples.len() as u64 * 1000 / 48);
         self.exit.board.microphone.note(end, now);
-        // While nothing is sent this thread sleeps until there is sound, so nobody looked before. And who is
-        // shown as sending all the time goes on, as far as the engine can bridge what is missing.
-        if !self.capture.meter().sending {
-            self.look_for_a_break(now);
-        }
         self.newest = now;
         let input = Input {
             samples: block.samples,
@@ -354,6 +346,25 @@ impl Mouth {
         if self.capture.meter().speech {
             self.exit.board.hear(now);
         }
+    }
+
+    /// How long the thread sleeps if nothing wakes it.
+    fn pause(&self) -> Duration {
+        if self.capture.meter().sending {
+            GONE / 2
+        } else if self.is_gone {
+            REST
+        } else {
+            // Until the microphone gave nothing for too long. Somebody can press the key and let go meanwhile.
+            let over = self.newest + self.longest + Duration::from_millis(1);
+            let left = over.saturating_sub(self.exit.backend.now());
+            left.max(Duration::from_millis(1))
+        }
+    }
+
+    /// The key or the button goes down. If there is sound at that moment, an old break is over.
+    fn forget_a_break(&mut self, at: Time) {
+        self.is_gone &= at.saturating_sub(self.newest) > self.longest;
     }
 
     /// If the microphone gave nothing for too long, the user is silent, and stays that if his key is up.
@@ -519,7 +530,7 @@ mod tests {
             self.fake.advance(self.fake.now() + STEP);
             if runs && (self.sending.is_awake() || self.fake.now() >= self.due) {
                 self.round();
-                self.due = self.fake.now() + pause(self.is_sending());
+                self.due = self.fake.now() + self.sending.mouth.pause();
             }
         }
 
@@ -725,15 +736,12 @@ mod tests {
     }
 
     /// Somebody speaks with the key up, and presses it for a moment while the card hangs. He is shown as
-    /// silent all the time.
+    /// silent all the time. If the thread stands still too, it is only late, and that is no break.
     #[test]
     fn a_short_press_while_the_card_hangs_has_no_last_word() {
-        for whole in [false, true] {
-            for (hang, press) in [65, 80, 100, 136]
-                .into_iter()
-                .flat_map(|hang| (0..hang - 10).step_by(20).map(move |press| (hang, press)))
-            {
-                for release in [press + 10, press + 40] {
+        for hang in [65, 80, 100, 136] {
+            for press in (0..hang - 10).step_by(10) {
+                for release in [press + 1, press + 10, press + 40] {
                     let (mut anna, recorded) = ByHand::holding();
                     anna.give(Order::Release(anna.fake.now()));
                     anna.run(ms(400));
@@ -750,13 +758,13 @@ mod tests {
                             anna.give(Order::Release(now));
                             released = now;
                         }
-                        anna.step(!whole || time > hang);
+                        anna.step(true);
                         for (number, ..) in anna.take() {
                             // If the card worked again before that, it is a press as any other.
                             let is_late = recorded(number) > released.saturating_add(ms(20));
                             assert!(
                                 !is_late || release > hang,
-                                "whole {whole}, {hang} ms, from {press} to {release}"
+                                "{hang} ms, from {press} to {release}"
                             );
                         }
                     }
