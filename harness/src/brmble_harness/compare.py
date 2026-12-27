@@ -4,13 +4,14 @@ The rules are those of docs/research/03, section 3.4. Every combination uses the
 limits. The limits are not frozen, so this gives no verdict, only numbers and what they would mean.
 """
 
+import functools
 import json
 import math
 import random
 import re
 import statistics
 
-from scipy.stats import kstest
+import numpy as np
 
 from . import baseline, opus, rig
 from .config import limits
@@ -318,6 +319,7 @@ def summary(every, variants, kind):
     return {
         "status": "fail" if failed else "pass",
         "limits": kind,
+        "block_measured": all(r.get("block_ms") for r in every),
         "not_final": limits()["not_final"],
         "run_validity": limits()["run_validity"],
         "brmble": next(r["brmble"] for r in rows if r["brmble"]),
@@ -367,20 +369,31 @@ STEP_MS = 10  # both clients of official Mumble work in steps of this length
 ENOUGH_STARTS = 10  # with fewer, even delays that are all the same can look spread
 
 
-def starts(delays):
-    """Do these delays look like starts at any moment? {"sd", "chance"}, or None with too few.
+def _uneven(phases):
+    """Kuiper's statistic, for each row of phases from 0 to 1. On a circle it does not matter where 0 is."""
+    x, n = np.sort(np.atleast_2d(phases), axis=1), np.shape(phases)[-1]
+    return np.max(np.arange(1, n + 1) / n - x, axis=1) + np.max(x - np.arange(n) / n, axis=1)
 
-    The delay of a call depends on how the steps of the two clients happen to lie. Then it is spread evenly over one
-    step, and `chance` is how often such starts look at least as uneven as these. A low one means that the starts lie
-    together: the rig may start everybody in step, and then a median is one phase out of many. Or the program has no
-    phases, and then it is a result.
+
+@functools.cache
+def _by_chance(n, draws=20000):
+    """The same for `n` phases that are spread evenly, many times. The seed is fixed, so a report can be repeated."""
+    return _uneven(np.random.default_rng(1).random((draws, n)))
+
+
+def starts(delays):
+    """Are the median delays of these recordings spread evenly over one step? {"sd", "chance"}, or None with too few.
+
+    The delay of a call depends on how the steps of the two clients happen to lie. If that is by chance, the delays
+    are spread evenly over one step, and `chance` is how often such delays look at least as uneven as these. A low one
+    means that they lie together: the rig may start everybody in step, and then a median is one phase out of many. Or
+    the program has no phases, and then it is a result. A delay that changes during a recording is not looked at here.
     """
     if len(delays) < ENOUGH_STARTS:
         return None
-    return {
-        "sd": statistics.stdev(delays),
-        "chance": float(kstest([d % STEP_MS for d in delays], "uniform", args=(0, STEP_MS)).pvalue),
-    }
+    seen = _uneven(np.mod(delays, STEP_MS) / STEP_MS)[0]
+    more = int(np.sum(_by_chance(len(delays)) >= seen - 1e-9))
+    return {"sd": statistics.stdev(delays), "chance": (more + 1) / (len(_by_chance(len(delays))) + 1)}
 
 
 def _delay(rows, first, variant):
@@ -398,6 +411,8 @@ def _delay(rows, first, variant):
         | {"median": statistics.median(r["delay_ms"]["speech"]["median"] for r in mine)},
         "each": (each := sorted(r["delay_ms"]["speech"]["median"] for r in mine)),
         "starts": starts(each),
+        # None for older recordings, which only know how many were asked for.
+        "beside_another": None if any(r["together"] is None for r in mine) else sum(r["together"] > 1 for r in mine),
         "p95_worst_run": max(r["delay_ms"]["speech"]["p95"] for r in mine),
         "difference": baseline._interval(d, factors) if variant != first else None,
     }

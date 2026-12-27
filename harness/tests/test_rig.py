@@ -350,6 +350,7 @@ def test_a_trace_that_does_not_start_is_a_failure_of_the_rig(tmp_path, command, 
     source = (rig.RIG / "pulse.sh").read_text()
     body = source[source.index("play_and_record() {") :].replace("/work/", "./").replace("/rig/", "./")
     stubs = "sleep() { :; }; parecord() { :; }; python3() { :; }; kill() { :; }; paplay() { echo played; }\n"
+    stubs += "pactl() { :; }; blocks_were_kept() { :; }\n"
     r, _ = shell(tmp_path, f"{stubs}{body}\nAUDIO_START_CMD='{command}'; play_and_record in out; echo recorded")
     assert (r.returncode, "played" in r.stdout, "recorded" in r.stdout) == (code, not code, not code)
     error = tmp_path / "rig-error.txt"
@@ -373,10 +374,55 @@ def test_load_at_the_start_is_kept_apart():
     assert load.summary() == {"mean": 0.25, "max_1s": 1.0, "start": 1.0}
 
 
+def pulse_part(first, last):
+    source = (rig.RIG / "pulse.sh").read_text()
+    return source[source.index(first) : source.index(last)]
+
+
+@pytest.mark.parametrize(
+    "stopped, kept", [("", "yes"), ("kill $!; wait $! 2>/dev/null", "no"), ("small_blocks=()", "no")]
+)
+def test_a_stream_that_keeps_the_blocks_small_and_stops_is_seen(tmp_path, stopped, kept):
+    body = pulse_part("blocks_were_kept() {", "start_pulse() {")
+    script = f"{body}\nfor i in 1 2; do sleep 20 & small_blocks+=($!); done; all=(${{small_blocks[@]}}); {stopped}\n"
+    r, _ = shell(tmp_path, script + "blocks_were_kept && echo yes || echo no; kill ${all[@]} 2>/dev/null")
+    assert r.stdout.split() == [kept]
+
+
+@pytest.mark.parametrize("bus, trash, name, small", [
+    (500, 500, "trash", "yes"), (500, 9000, "trash", "no"), (500, 500, "other", "no"),
+])  # fmt: skip
+def test_only_the_two_devices_of_the_rig_count_at_the_start(tmp_path, bus, trash, name, small):
+    (tmp_path / "sinks.txt").write_text(sinks(bus, trash).replace("Name: trash", f"Name: {name}"), newline="\n")
+    body = pulse_part("blocks_are_small() {", "# With tuned Mumble as the listener")
+    r, _ = shell(tmp_path, f"pactl() {{ cat sinks.txt; }}\n{body}\nblocks_are_small && echo yes || echo no")
+    assert r.stdout.split() == [small]
+
+
+BOTH = sinks(500, 500)
+
+
+@pytest.mark.parametrize("which", ["before", "after"])
+@pytest.mark.parametrize("text", [
+    "",
+    BOTH[: BOTH.index("Sink #1")],  # one device
+    BOTH[: BOTH.index("trash") + 5],  # it ends halfway: the name is there and the block is not
+    BOTH.replace("Name: trash", "Name: other"),
+    BOTH.replace("Latency: 123 usec, configured 500 usec\nSink #1", "Sink #1"),  # the block of the next one is not ours
+])  # fmt: skip
+def test_a_snapshot_that_is_not_complete_tells_no_block(tmp_path, which, text):
+    for name in ("before", "after"):
+        (tmp_path / f"sinks-{name}.txt").write_text(text if name == which else BOTH)
+    assert rig._read_blocks(tmp_path) == {}
+    (tmp_path / f"sinks-{which}.txt").write_text(BOTH)
+    assert rig._read_blocks(tmp_path) == {"bus": 0.5, "trash": 0.5}
+
+
 @pytest.mark.parametrize("before, after, told", [
     ((500, 500), (500, 500), None),
     ((10000, 500), (500, 500), "device bus made blocks of 10.0 ms"),  # it was longer for a part of the recording
     ((500, 500), (500, 20000), "device trash made blocks of 20.0 ms"),
+    ((250, 500), (500, 500), "device bus made blocks of 0.25 ms"),
     ((500, 500), None, "not known"),
 ])  # fmt: skip
 def test_a_recording_with_another_block_is_invalid_for_every_client(tmp_path, monkeypatch, before, after, told):
