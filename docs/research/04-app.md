@@ -182,3 +182,12 @@ Decisions. The owner agreed to 1, 3, 4 and 5 on 27 December 2026.
 4. **System-wide talk key:** the program then sees every key, compares it with the chosen one and keeps nothing. With Raw Input, and with no key set by default. The old client uses a mouse hook [read], which can slow down the mouse for all programs [inferred].
 5. **`gpui-driver`** has "key up" and "hold" on the branch `gpui-0.3`. The installed program stays as it is.
 6. **Data folder:** *Decided for now, can be changed: `%LocalAppData%\Brmble Voice`.* `%AppData%\Brmble` holds the data of the old client, and `%LocalAppData%\Brmble` is where its installer puts the program [inferred from its package name].
+
+## 6. Test releases
+
+`.github/workflows/release.yml` builds a zip for Windows and makes a pre-release of it. Somebody starts it by hand on `main`, and only a commit with a green CI gets one.
+
+- **One file, without an installer.** The C runtime of Visual Studio is in the program, also for Opus and `ring`, and the workflow fails if the program needs a file that is not part of Windows. The program is not signed, so SmartScreen warns.
+- **The last line of the settings (`settings-build`) says which build it is:** the version and the commit, from `BRMBLE_BUILD` at build time. Every other build says that it is not a release.
+- **Licences:** `cargo-about` collects the texts of all crates in the program, with the list of `deny.toml`. The texts of `THIRD-PARTY-NOTICES.md` and of the standard library of Rust are next to it.
+- **`.github/release/README.txt` is for the user**, in the zip and as the text of the release. It says what works and what does not, so it changes together with the program.
