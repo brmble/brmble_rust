@@ -345,11 +345,21 @@ def test_exit_code_follows_the_gates(monkeypatch, tmp_path, status, code):
 
 def test_recordings_get_less_room_to_be_quiet_or_dull():
     row = {"delay_ms": 60.0, "drift_ppm": 1.0, "stopband_level_db": -90.0, "treble_db": -1.0, "clips_per_minute": 0.0,
-           "gain_db": 3.0, "noise_dbfs": -80.0}  # fmt: skip
+           "stopband_db": 10.0, "gain_db": 3.0, "noise_dbfs": -80.0}  # fmt: skip
     codec, recording = (calibrate.ranges([row], 15.0, live) for live in (False, True))
     assert (codec["gain_min_db"], recording["gain_min_db"]) == (2.0, 2.5)
     assert (codec["treble_min_db"], recording["treble_min_db"]) == (-3.0, -1.5)
     assert codec["gain_max_db"] == recording["gain_max_db"] == 4.0
+
+
+def test_one_click_does_not_widen_the_range_of_the_highest_band():
+    row = {"delay_ms": 60.0, "drift_ppm": 1.0, "stopband_level_db": -83.0, "treble_db": -1.0, "clips_per_minute": 0.0,
+           "stopband_db": 10.0, "gain_db": 3.0, "noise_dbfs": -80.0}  # fmt: skip
+    click = row | {"stopband_level_db": -70.0, "stopband_db": 43.0, "gain_db": 2.0}
+    kind = calibrate.ranges([row, row, click], 15.0, True, 25)
+    assert kind["stopband_max_db"] == -77.0
+    assert kind["gain_min_db"] == 1.5 and kind["runs"] == 3  # for everything else the piece counts
+    assert calibrate.ranges([click], 15.0, True, 25)["stopband_max_db"] == -64.0
 
 
 def test_nothing_is_rounded_before_it_is_compared(monkeypatch):

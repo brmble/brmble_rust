@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy.fft import irfft, next_fast_len, rfft
+from scipy.ndimage import uniform_filter1d
 from scipy.signal import butter, correlate, hilbert, sosfiltfilt
 
 from .signals import CHIRP_SECONDS, SR, active_level, chirp_template, frame_power, runs, to_16k, undb
@@ -260,6 +261,69 @@ def align(ref, segs, length):
         _copy(ref, second, a, min(cuts[i], b), lags[i], 0.0, 0.0)
         _copy(ref, second, max(a, cuts[i]), b, lags[i - 1], 0.0, 0.0)
     return first, second
+
+
+# Changes of the delay that segments() takes for one delay. Found in blocks, as the likeliest path.
+SMALL = 64  # samples to each side
+SLOWLY = 200  # samples. One sample per block is 0.5%: a client that plays 0.4% faster or slower slides, a cut does not
+# What a step, and one sample of sliding, has to explain. Set on 40 calibration pieces and 103 recordings: with 30
+# clean speech had two false steps. With 40 it had none, and every cut of 11 samples or more was still found.
+STEP, SLIDE = 40.0, 0.3
+SMALL_BAND = (300, 5000)  # Hz, where Opus keeps the waveform and a few samples make a difference
+AT_BEST = 0.01  # noise of the codec against the speech, at least
+FITS = 0.5  # and at most. A stretch that fits worse is another waveform, and says nothing about the delay
+
+
+def small_changes(expected, deg):
+    """How the delay moves within its segments: (samples per block, [(block, samples)] of the steps).
+
+    A client that plays a bit faster or slower moves its delay by a few tenths of a millisecond, and nobody hears it.
+    A cut or a repeat of as many samples is a fault. So every block may slide by one sample, and a step has a price.
+    Where nothing is said, the two cannot be told apart, and a slide is the cheaper one if there is time for it.
+    A step of 8 samples or fewer is often taken for a slide.
+    """
+    count = len(deg) // SLOWLY
+    if count < 10:
+        return np.zeros(max(count, 1), int), []
+    sos = butter(4, SMALL_BAND, "bandpass", fs=SR, output="sos")
+    x, y = (sosfiltfilt(sos, v) for v in (expected, deg))
+    power_x, power_y = (uniform_filter1d(v * v, SR // 10) for v in (x, y))
+    x = x * np.sqrt(np.clip(power_y / (power_x + 1e-12), 1e-3, 1e3))  # a client may change the level
+    y = y[: count * SLOWLY]
+
+    def per_block(v):
+        return (v * v).reshape(count, SLOWLY).sum(1)
+
+    wide = np.pad(x, SMALL)
+    err = np.array([per_block(y - wide[k : k + len(y)]) for k in range(2 * SMALL + 1)]).T
+    left, power = uniform_filter1d(err, 9, axis=0).min(1), uniform_filter1d(per_block(y), 9)
+    noise = np.maximum(left, power * AT_BEST)
+    independent = 2 * (SMALL_BAND[1] - SMALL_BAND[0]) / SR  # samples of a band say less than samples of everything
+    cost = err / (noise / SLOWLY + 1e-8)[:, None] * independent / 2
+    cost[left > power * FITS] = 0
+    way, here = np.zeros(cost.shape, np.int16), np.arange(cost.shape[1])
+    total = cost[0] + SLIDE * abs(here - SMALL)  # where nothing is said at all, the delay is the known one
+    for t in range(1, count):
+        later, sooner = np.append(np.inf, total[:-1]) + SLIDE, np.append(total[1:], np.inf) + SLIDE
+        best = np.minimum(np.minimum(total, later), sooner)
+        come = np.where(best == total, here, np.where(best == later, here - 1, here + 1))
+        k = int(np.argmin(total))
+        step = total[k] + STEP < best
+        way[t] = np.where(step, k, come)
+        total = np.where(step, total[k] + STEP, best) - total[k] + cost[t]
+    at = np.empty(count, int)
+    at[-1] = np.argmin(total)
+    for t in range(count - 1, 0, -1):
+        at[t - 1] = way[t, at[t]]
+    moved = np.diff(at)
+    return at - SMALL, [(int(t) + 1, int(moved[t])) for t in np.flatnonzero(np.abs(moved) > 1)]
+
+
+def moved(expected, lag):
+    """`expected`, moved by the samples per block of small_changes()."""
+    n = np.arange(len(expected))
+    lag = np.round(np.interp(n, (np.arange(len(lag)) + 0.5) * SLOWLY, lag)).astype(int)
+    return expected[np.clip(n + lag, 0, len(expected) - 1)]
 
 
 def _copy(ref, out, a, b, lag, creep, centre):

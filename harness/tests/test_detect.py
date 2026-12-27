@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from synth import recording, speech
 
-from brmble_harness import analysis, detect, opus
+from brmble_harness import analysis, delay, detect, opus
 from brmble_harness.config import limits
 from brmble_harness.signals import SR, db, frame_power
 
@@ -153,6 +153,57 @@ def replaced(clean):
     z = y.copy()
     z[k : k + n] = (1 - w) * y[k : k + n] + w * other[i : i + n]
     return z, k / SR
+
+
+def slid(y, k, samples, rate=0.004):
+    """`samples` later from k on, or earlier if below 0, because the client plays a bit slower or faster for a while."""
+    n = int(abs(samples) / rate)
+    at = np.r_[np.arange(k), k + np.arange(n + samples) * (n / (n + samples))]
+    return np.r_[np.interp(at, np.arange(len(y)), y), y[k + n :], np.zeros(max(0, -samples))][: len(y)]
+
+
+@pytest.mark.parametrize("samples", [11, 20, 36, -11, -20, -36])
+def test_a_few_samples_cut_out_or_repeated_are_a_fault(clean, samples):
+    x, y, clips = clean
+    k = loud_place(y, clips)
+    found = events(x, np.r_[y[:k], y[k + samples :], np.zeros(max(0, samples))][: len(y)], "mismatch")
+    assert len(found) == 1  # and not one for all speech behind it
+    assert found[0]["at_s"] == pytest.approx(k / SR, abs=0.03)
+    size, _, how = found[0]["looks_like"].partition(" samples ")
+    assert abs(int(size) - abs(samples)) <= 2 and how == ("cut out" if samples > 0 else "repeated")
+
+
+@pytest.mark.parametrize("samples", [11, 20, 36, -11, -20, -36])
+def test_playing_a_bit_faster_or_slower_is_no_fault(clean, samples):
+    x, y, clips = clean
+    z = slid(y, loud_place(y, clips), samples)
+    assert events(x, z, "mismatch") == []
+    lag, steps = delay.small_changes(y, z)
+    assert steps == [] and np.median(lag[:240]) - np.median(lag[-1000:]) == pytest.approx(samples, abs=1)
+    a = detect.prepare(x, z, LIM["jump_cost"])
+    a.__dict__["followed"] = a.inputs  # as it was before: then the same speech is another waveform
+    assert detect.mismatches(a, LIM)
+
+
+def test_a_cut_while_the_client_slides_and_changes_the_level_is_found(clean):
+    x, y, clips = clean
+    k = loud_place(y, clips)
+    z = slid(y, k - 9600, 30) * np.linspace(0.3, 1.0, len(y))
+    found = events(x, np.r_[z[:k], z[k + 20 :], np.zeros(20)], "mismatch")
+    assert [e["at_s"] for e in found] == [pytest.approx(k / SR, abs=0.03)]
+
+
+def test_a_new_segment_is_not_also_a_small_cut(clean):
+    x, y, clips = clean
+    k = loud_place(y, clips)
+    a = detect.prepare(x, np.r_[y[:k], np.zeros(20 * 48 + 17), y[k:]][: len(y)], LIM["jump_cost"])
+    assert len(a.jumps) == 1 and detect.small_cuts(a) == []
+
+
+@pytest.mark.parametrize("n", [0, 1, 199, 200, 5000])
+def test_short_or_silent_output_has_no_small_changes(n):
+    lag, steps = delay.small_changes(np.zeros(n), np.zeros(n))
+    assert steps == [] and not lag.any() and len(delay.moved(np.zeros(n), lag)) == n
 
 
 @pytest.mark.parametrize("scale", [1.0, 0.25])

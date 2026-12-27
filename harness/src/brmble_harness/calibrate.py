@@ -169,8 +169,13 @@ def _budget(lowest, hours):
     return math.floor(v[min(len(v) - 1, int(MISMATCH_PER_HOUR * hours))] * 100) / 100
 
 
-def ranges(rows, delay_margin, events_may_be_real):
-    """What runs of one sort may look like: the range calibration showed, widened by the fixed margins."""
+def ranges(rows, delay_margin, events_may_be_real, click_db=math.inf):
+    """What runs of one sort may look like: the range calibration showed, widened by the fixed margins.
+
+    A click is loud in the band above 20.4 kHz too, and the detector for clicks finds it. So a piece with one, above
+    `click_db`, does not say what that band looks like. Otherwise one click would hide a bad resampler everywhere.
+    """
+    without_a_click = [r for r in rows if r["stopband_db"] <= click_db] or rows
     v = {k: [r[k] for r in rows if r[k] is not None] for k in rows[0]}
     quieter = MARGIN["gain_low_rig_db" if events_may_be_real else "gain_db"]
     duller = MARGIN["treble_rig_db" if events_may_be_real else "treble_db"]
@@ -179,7 +184,7 @@ def ranges(rows, delay_margin, events_may_be_real):
         "events_may_be_real": events_may_be_real,
         "delay_max_ms": round((min if events_may_be_real else max)(v["delay_ms"]) + delay_margin, 1),
         "drift_ppm": round(max(map(abs, v["drift_ppm"])) + MARGIN["drift_ppm"], 1),
-        "stopband_max_db": round(max(v["stopband_level_db"]) + MARGIN["stopband_level_db"], 1),
+        "stopband_max_db": round(max(r["stopband_level_db"] for r in without_a_click) + MARGIN["stopband_level_db"], 1),
         "treble_min_db": round(min(v["treble_db"]) - duller, 1),
         "clips_per_minute": round(max(v["clips_per_minute"]) + MARGIN["clips_per_minute"], 1),
         "gain_min_db": round(min(v["gain_db"]) - quieter, 1),
@@ -231,7 +236,8 @@ def calibrate(found, workers=None, hours=3.0):
     kinds = {c: ranges([r for r, k in zip(short, keys, strict=True) if k[2] == c], MARGIN["delay_offline_ms"], False)
              for c in trials.OFFLINE}  # fmt: skip
     for v in variants:
-        kinds[f"rig-{v}"] = ranges([x for (_, r, _), x in recorded if r["variant"] == v], MARGIN["delay_rig_ms"], True)
+        mine = [x for (_, r, _), x in recorded if r["variant"] == v]
+        kinds[f"rig-{v}"] = ranges(mine, MARGIN["delay_rig_ms"], True, detectors["stopband_db"])
     return {
         "detectors": detectors,
         "ranges": kinds,

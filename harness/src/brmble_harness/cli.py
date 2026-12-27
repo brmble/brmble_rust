@@ -244,7 +244,7 @@ def parser():
         s.add_argument("--workers", type=int, help="parallel processes; default all but two")
         return s
 
-    s = add("fetch", fetch, "download the speech material, 800 MB once")
+    s = add("fetch", fetch, "download the speech material, 950 MB once")
     s.add_argument("--false-alarms", action="store_true", help="900 MB more, only needed for `false-alarms`")
     s.add_argument("--plc-archive", help="use a downloaded blind_set_reference.tar.gz")
 

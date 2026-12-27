@@ -7,6 +7,7 @@ config/limits.json, which is made from calibration material only (calibrate.py).
 Event times are seconds in the output.
 """
 
+import functools
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -46,6 +47,16 @@ class Aligned:
     def inputs(self):
         """The candidates for the expected input. There is only one when the delay never jumped."""
         return (self.near,) if len(self.segs) < 2 else (self.near, self.far)
+
+    @functools.cached_property
+    def small(self):
+        """How the delay moves by less than what makes a new segment, and the steps in it."""
+        return delay.small_changes(self.near, self.deg)
+
+    @functools.cached_property
+    def followed(self):
+        """The candidates again, but they also follow those small changes. For comparing the waveform itself."""
+        return tuple(delay.moved(x, self.small[0]) for x in self.inputs)
 
     @property
     def seconds(self):
@@ -248,7 +259,7 @@ def match_scores(a):
     size, out = MATCH_MS * MS, {}
     for name, (lo, hi, down) in MATCH_BANDS.items():
         sos = butter(4, [lo, hi], "bandpass", fs=SR, output="sos")
-        d, *inputs = (sosfiltfilt(sos, x) for x in (a.deg, *a.inputs))
+        d, *inputs = (sosfiltfilt(sos, x) for x in (a.deg, *a.followed))
         match = np.max([_correlation(d, r, size) for r in inputs], axis=0)
         level = db(np.min([_frame_sum(r * r, size) for r in inputs], axis=0) / size)
         out[name] = np.where(level > a.level - down, match, 1.0)
@@ -260,7 +271,7 @@ def _looks_swapped(a, at_ms, block_ms):
     b, best = block_ms * MS, -1.0
     for t in range(max(0, at_ms - 5), at_ms + MATCH_MS + 5, 2):
         i = t * MS
-        d, r = a.deg[i : i + 2 * b], a.near[i : i + 2 * b]
+        d, r = a.deg[i : i + 2 * b], a.followed[0][i : i + 2 * b]
         if len(d) == 2 * b:
             s = np.concatenate([r[b:], r[:b]])
             best = max(best, float(d @ s / np.sqrt((d @ d) * (s @ s) + 1e-9)))
@@ -286,8 +297,23 @@ def other_mode(a, bitrate, frame_ms, mode=None):
     return [(s * frame_ms / 1000 + lag - 0.02, e * frame_ms / 1000 + lag + 0.04) for s, e in runs(differs)]
 
 
+def small_cuts(a):
+    """[(second, samples)] where the output misses or repeats a few samples: the delay steps, and does not slide.
+
+    Around a new segment the step is one of many ms, which has its own event, and its moment is known to 20 ms.
+    """
+    steps = [(k * delay.SLOWLY / SR, samples) for k, samples in a.small[1]]
+    return [(t, n) for t, n in steps if all(abs(t - at) > NEAR_JUMP for at, _ in a.jumps)]
+
+
+NEAR_JUMP = 0.06  # s, as far as delay.align() has two candidates
+
+
 def mismatches(a, limits):
-    """Stretches where the output holds a different waveform: swapped, concealed, spliced or replaced."""
+    """Stretches where the output holds a different waveform: swapped, concealed, spliced or replaced.
+
+    A small change of the delay is no other waveform, if the client slid there. A step is a fault, and an event.
+    """
     scores = match_scores(a)
     hit = np.any([scores[k] < limits[f"match_{k}"] for k in scores], axis=0)
     out = []
@@ -305,7 +331,15 @@ def mismatches(a, limits):
         if swapped > max(0.6, min(event["match"].values()) + 0.3):
             event["looks_like"] = "swapped packets"
         out.append(event)
-    return out
+    for t, samples in small_cuts(a):
+        if _ignored(a, t) or any(s <= t <= e for s, e in a.other_mode):
+            continue
+        what = f"{abs(samples)} samples {'repeated' if samples < 0 else 'cut out'}"
+        if beside := [e for e in out if e["at_s"] - 0.05 <= t <= e["at_s"] + e["ms"] / 1000 + 0.05]:
+            beside[0].setdefault("looks_like", what)
+        else:
+            out.append({"kind": "mismatch", "at_s": t, "ms": 0, "match": {}, "looks_like": what})
+    return sorted(out, key=lambda e: e["at_s"])
 
 
 # --- clipping, start of speech --------------------------------------------------------------------------
