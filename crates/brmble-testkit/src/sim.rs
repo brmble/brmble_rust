@@ -30,7 +30,7 @@ use brmble_engine::codec::SAMPLE_RATE;
 
 use crate::network::Network;
 
-pub use brmble::Brmble;
+pub use brmble::{Brmble, CopyWait};
 pub use device::{Blocks, Device};
 pub use log::{Kind, Log, Percentiles, Report};
 pub use microphone::{Act, Microphone, Recording, Sent, record};
@@ -50,6 +50,10 @@ pub trait Receiver {
     /// A packet comes in.
     fn insert(&mut self, talker: usize, packet: &Packet, arrival: Duration);
 
+    /// A lost packet comes in after all, as a copy inside another packet. Whoever does not know about copies
+    /// does not notice it.
+    fn insert_copy(&mut self, _talker: usize, _packet: &Packet) {}
+
     /// Makes the next `out.len()` samples at `now`, and tells the log what they are.
     fn render(&mut self, out: &mut [f32], now: Duration, log: &mut Log);
 }
@@ -60,6 +64,53 @@ struct Delivery {
     arrival: Duration,
     talker: usize,
     packet: usize,
+    /// It is a copy in a later packet.
+    copy: bool,
+}
+
+/// What the sender adds to its packets, and the line that they all share.
+#[derive(Debug, Clone, Default)]
+pub struct Sending {
+    /// Every packet also carries the packets that are so many before it. There is no such format yet: a lost
+    /// packet just comes in together with the first packet that carries it.
+    pub copies: Vec<usize>,
+    pub line: Option<Line>,
+}
+
+/// A narrow part of the way, where packets wait for each other. The loss of a trace does not depend on what is
+/// sent. This does.
+#[derive(Debug, Clone, Copy)]
+pub struct Line {
+    /// Bits per second.
+    pub rate: f64,
+    /// A packet that would have to wait longer than this is lost.
+    pub queue: Duration,
+}
+
+/// Bytes around the Opus data, as the server counts them: IP, UDP and the encryption.
+const HEADERS: usize = 32;
+/// Bytes around a copy: what kind it is, its length, and the length of the padding.
+const COPY_HEADERS: usize = 4;
+
+impl Sending {
+    /// Bits on the line for this packet.
+    fn bits(&self, sender: &Talker, packet: usize) -> f64 {
+        let copies = self.copied(sender, packet);
+        let copies: usize = copies
+            .map(|n| COPY_HEADERS + sender.packets[n].opus.len())
+            .sum();
+        (8 * (HEADERS + sender.packets[packet].opus.len() + copies)) as f64
+    }
+
+    /// The packets that are in this one too. Not those of an earlier piece of speech.
+    fn copied(&self, sender: &Talker, packet: usize) -> impl Iterator<Item = usize> {
+        let packets = &sender.packets;
+        self.copies.iter().filter_map(move |back| {
+            let n = packet.checked_sub(*back)?;
+            let units = packets[packet].sequence - packets[n].sequence;
+            (units == (back * packets[n].units) as u64).then_some(n)
+        })
+    }
 }
 
 /// Everything that reaches the listener.
@@ -72,25 +123,58 @@ pub struct Call<'a> {
 impl<'a> Call<'a> {
     /// Sends everything the talkers say through the network.
     pub fn new(talkers: &'a [Talker], network: &Network) -> Call<'a> {
-        let mut deliveries = Vec::new();
-        let mut length = Duration::ZERO;
+        Self::sent_as(talkers, network, &Sending::default())
+    }
+
+    pub fn sent_as(talkers: &'a [Talker], network: &Network, sending: &Sending) -> Call<'a> {
+        let mut all: Vec<(Duration, usize, usize)> = Vec::new();
         for (talker, sender) in talkers.iter().enumerate() {
-            for (packet, sent) in sender.packets.iter().enumerate() {
-                let at = sent.sent;
-                length = length.max(at);
-                let decision = network.decide(at.as_micros() as i64);
-                if decision.lost {
+            let packets = sender.packets.iter().enumerate();
+            all.extend(packets.map(|(packet, sent)| (sent.sent, talker, packet)));
+        }
+        all.sort();
+        let length = all.last().map_or(Duration::ZERO, |(at, ..)| *at);
+        let mut came: Vec<Vec<bool>> = talkers
+            .iter()
+            .map(|sender| vec![false; sender.packets.len()])
+            .collect();
+        let mut deliveries = Vec::new();
+        let mut free = 0.0;
+        for (at, talker, packet) in all {
+            let decision = network.decide(at.as_micros() as i64);
+            let mut waited = 0.0;
+            if let Some(line) = sending.line {
+                let now = at.as_secs_f64();
+                waited = f64::max(free - now, 0.0);
+                if waited > line.queue.as_secs_f64() {
                     continue;
                 }
-                let delay = Duration::from_micros(decision.delay_us.max(0) as u64);
-                let delivery = Delivery {
-                    arrival: at + delay,
-                    talker,
-                    packet,
-                };
+                waited += sending.bits(&talkers[talker], packet) / line.rate;
+                free = now + waited;
+            }
+            if decision.lost {
+                continue;
+            }
+            let delay = Duration::from_micros(decision.delay_us.max(0) as u64);
+            let arrival = at + Duration::from_secs_f64(waited) + delay;
+            let delivery = Delivery {
+                arrival,
+                talker,
+                packet,
+                copy: false,
+            };
+            came[talker][packet] = true;
+            deliveries.push(delivery);
+            if decision.duplicated {
                 deliveries.push(delivery);
-                if decision.duplicated {
-                    deliveries.push(delivery);
+            }
+            for copied in sending.copied(&talkers[talker], packet) {
+                if !std::mem::replace(&mut came[talker][copied], true) {
+                    deliveries.push(Delivery {
+                        packet: copied,
+                        copy: true,
+                        ..delivery
+                    });
                 }
             }
         }
@@ -118,7 +202,11 @@ impl<'a> Call<'a> {
             let now = now.saturating_sub(receiver.lead());
             while let Some(delivery) = waiting.next_if(|delivery| delivery.arrival <= now) {
                 let packet = &self.talkers[delivery.talker].packets[delivery.packet];
-                receiver.insert(delivery.talker, packet, delivery.arrival);
+                if delivery.copy {
+                    receiver.insert_copy(delivery.talker, packet);
+                } else {
+                    receiver.insert(delivery.talker, packet, delivery.arrival);
+                }
             }
             let start = sound.len();
             sound.resize(start + count, 0.0);
@@ -130,11 +218,8 @@ impl<'a> Call<'a> {
     /// Packets that the network lost, as a share of what was sent.
     pub fn loss(&self) -> f64 {
         let sent: usize = self.talkers.iter().map(|t| t.packets.len()).sum();
-        let mut came: Vec<_> = self
-            .deliveries
-            .iter()
-            .map(|d| (d.talker, d.packet))
-            .collect();
+        let own = self.deliveries.iter().filter(|d| !d.copy);
+        let mut came: Vec<_> = own.map(|d| (d.talker, d.packet)).collect();
         came.sort_unstable();
         came.dedup();
         1.0 - came.len() as f64 / sent.max(1) as f64

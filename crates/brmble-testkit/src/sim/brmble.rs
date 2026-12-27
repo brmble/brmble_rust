@@ -3,9 +3,47 @@
 use std::time::Duration;
 
 use brmble_engine::codec::{Error, FRAME_SAMPLES};
-use brmble_engine::playout::{Budget, Event, Playout, PlayoutConfig, Received, Source};
+use brmble_engine::playout::{
+    Budget, COPY, Event, Faults, Playout, PlayoutConfig, Received, Source,
+};
 
 use super::{Kind, Log, Packet, Receiver};
+
+/// While more than this share of the last seconds got lost, it is worth it to wait for copies, until less than
+/// the other is.
+const MUCH_LOSS: f32 = 0.03;
+const LITTLE_LOSS: f32 = 0.01;
+/// Units of 10 ms over which the loss is a mean: 2 s.
+const LOSS_UNITS: f32 = 200.0;
+
+/// How long to wait for copies of lost packets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyWait {
+    Never,
+    /// While packets are being lost.
+    WithLoss(Duration),
+    Always(Duration),
+}
+
+/// What one talker lost of late, as their packets tell it. A copy does not make up for it.
+#[derive(Debug, Clone, Copy, Default)]
+struct Loss {
+    next: u64,
+    share: f32,
+}
+
+impl Loss {
+    fn came(&mut self, packet: &Packet) {
+        let units = packet.units as f32 / LOSS_UNITS;
+        for _ in self.next..packet.number {
+            self.share += (1.0 - self.share) * units;
+        }
+        if packet.number >= self.next {
+            self.share -= self.share * units;
+            self.next = packet.number + 1;
+        }
+    }
+}
 
 pub struct Brmble {
     pub playout: Playout,
@@ -17,6 +55,10 @@ pub struct Brmble {
     /// Deep concealment never begins with the first frame of a gap, as if the budget was always used
     /// up by others.
     pub start_late: bool,
+    pub copy_wait: CopyWait,
+    waits: bool,
+    loss: Vec<Loss>,
+    faults: Faults,
     over_budget: u64,
     /// Where the speech ends that was made so far, for each talker.
     made_to: Vec<i64>,
@@ -29,9 +71,25 @@ impl Brmble {
             budget: Budget::UNLIMITED,
             lead: Duration::ZERO,
             start_late: false,
+            copy_wait: CopyWait::Never,
+            waits: false,
+            loss: Vec::new(),
+            faults: config.faults,
             over_budget: 0,
             made_to: Vec::new(),
         })
+    }
+
+    fn wait(&mut self) {
+        let shares = self.loss.iter().map(|loss| loss.share);
+        let most = shares.fold(0.0, f32::max);
+        self.waits = most > if self.waits { LITTLE_LOSS } else { MUCH_LOSS };
+        self.faults.wait = match self.copy_wait {
+            CopyWait::Always(wait) => wait,
+            CopyWait::WithLoss(wait) if self.waits => wait,
+            _ => Duration::ZERO,
+        };
+        self.playout.set_faults(self.faults);
     }
 }
 
@@ -41,13 +99,15 @@ impl Receiver for Brmble {
     }
 
     fn insert(&mut self, talker: usize, packet: &Packet, arrival: Duration) {
-        self.playout.insert(&Received {
-            talker: talker as u32,
-            sequence: packet.sequence,
-            last: packet.last,
-            opus: &packet.opus,
-            arrival,
-        });
+        if self.loss.len() <= talker {
+            self.loss.resize(talker + 1, Loss::default());
+        }
+        self.loss[talker].came(packet);
+        self.playout.insert(&received(talker, packet, arrival));
+    }
+
+    fn insert_copy(&mut self, talker: usize, packet: &Packet) {
+        self.playout.insert(&received(talker, packet, COPY));
     }
 
     fn render(&mut self, out: &mut [f32], now: Duration, log: &mut Log) {
@@ -56,6 +116,9 @@ impl Receiver for Brmble {
         let mut budget = self.budget;
         if self.start_late && !waited {
             budget.starts = 0;
+        }
+        if self.copy_wait != CopyWait::Never {
+            self.wait();
         }
         self.made_to.resize(log.talkers(), 0);
         let made_to = &mut self.made_to;
@@ -68,6 +131,16 @@ impl Receiver for Brmble {
                 log.mixed_all_but(talker, (made_to - position).max(0) as usize);
             }
         }
+    }
+}
+
+fn received(talker: usize, packet: &Packet, arrival: Duration) -> Received<'_> {
+    Received {
+        talker: talker as u32,
+        sequence: packet.sequence,
+        last: packet.last,
+        opus: &packet.opus,
+        arrival,
     }
 }
 

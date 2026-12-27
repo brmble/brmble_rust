@@ -8,12 +8,12 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use brmble_engine::codec::EncoderConfig;
+use brmble_engine::codec::{Application, EncoderConfig};
 use brmble_engine::playout::PlayoutConfig;
 use brmble_testkit::network::Network;
 use brmble_testkit::sim::{
-    Blocks, Brmble, Call, Device, Log, Mumble, NetEq, Percentiles, Receiver, Report, Speech,
-    Talker, read_wav, write_wav,
+    Blocks, Brmble, Call, CopyWait, Device, Line, Log, Mumble, NetEq, Percentiles, Receiver,
+    Report, Sending, Speech, Talker, read_wav, write_wav,
 };
 use brmble_testkit::trace::Trace;
 use lexopt::prelude::*;
@@ -39,6 +39,15 @@ brmble-sim --speech FILE [options] TRACE...
     --talkers N         1 by default
     --voice-activity    Send only during speech
     --bitrate N         40000 by default
+    --coder NAME        low-delay or speech. By default what Mumble uses at this bitrate
+    --fec PERCENT       The speech coder adds its own coarse copy of the packet before, for this much expected
+                        loss
+    --copies LIST       Every packet also carries the packets that are so many before it, as 1,2. This only
+                        imitates it, there is no such format. Only our engine makes use of it
+    --copy-wait-ms N    How long our engine waits for them, or for those of --fec, while packets are lost.
+                        0 by default
+    --copy-wait-always  It always waits so long
+    --line-kbps N       All packets share a line this fast. A packet that would wait longer than 100 ms is lost
     --lead-ms N         Time that our playout thread gets for its work, 0 by default
     --set NAME=MS       Change a setting of our jitter buffer: margin, start, loss-cost, reorder-cost,
                         window, max, fade-from or fade-to
@@ -58,7 +67,10 @@ struct Options {
     runs: usize,
     talkers: usize,
     voice_activity: bool,
-    bitrate: u32,
+    encoder: EncoderConfig,
+    sending: Sending,
+    copy_wait: Duration,
+    copy_wait_always: bool,
     lead: Duration,
     config: PlayoutConfig,
     drift_ppm: f64,
@@ -87,7 +99,10 @@ fn options() -> Result<Option<Options>> {
         runs: 5,
         talkers: 1,
         voice_activity: false,
-        bitrate: 40_000,
+        encoder: EncoderConfig::mumble(40_000),
+        sending: Sending::default(),
+        copy_wait: Duration::ZERO,
+        copy_wait_always: false,
         lead: Duration::ZERO,
         config: PlayoutConfig::default(),
         drift_ppm: 0.0,
@@ -96,6 +111,8 @@ fn options() -> Result<Option<Options>> {
         out: None,
         json: false,
     };
+    let mut coder = None;
+    let mut fec = 0;
     let mut parser = lexopt::Parser::from_env();
     while let Some(argument) = parser.next()? {
         match argument {
@@ -109,7 +126,28 @@ fn options() -> Result<Option<Options>> {
             Long("runs") => o.runs = parser.value()?.parse::<NonZero<usize>>()?.get(),
             Long("talkers") => o.talkers = parser.value()?.parse()?,
             Long("voice-activity") => o.voice_activity = true,
-            Long("bitrate") => o.bitrate = parser.value()?.parse()?,
+            Long("bitrate") => o.encoder = EncoderConfig::mumble(parser.value()?.parse()?),
+            Long("coder") => {
+                coder = Some(match parser.value()?.string()?.as_str() {
+                    "low-delay" => Application::LowDelay,
+                    "speech" => Application::Voip,
+                    name => return Err(format!("no coder is called {name}").into()),
+                });
+            }
+            Long("fec") => fec = parser.value()?.parse()?,
+            Long("copies") => {
+                let list = parser.value()?.string()?;
+                let copies: std::result::Result<_, _> = list.split(',').map(str::parse).collect();
+                o.sending.copies = copies?;
+            }
+            Long("copy-wait-ms") => o.copy_wait = milliseconds(parser.value()?.parse()?)?,
+            Long("copy-wait-always") => o.copy_wait_always = true,
+            Long("line-kbps") => {
+                o.sending.line = Some(Line {
+                    rate: parser.value()?.parse::<f64>()? * 1000.0,
+                    queue: Duration::from_millis(100),
+                });
+            }
             Long("lead-ms") => o.lead = milliseconds(parser.value()?.parse()?)?,
             Long("set") => {
                 let setting = parser.value()?.string()?;
@@ -142,6 +180,13 @@ fn options() -> Result<Option<Options>> {
     }
     if o.receivers.is_empty() {
         o.receivers = NAMES.map(str::to_owned).into();
+    }
+    if let Some(coder) = coder {
+        o.encoder.application = coder;
+    }
+    if fec > 0 {
+        o.encoder.fec = true;
+        o.encoder.expected_loss = fec;
     }
     if let Some(name) = o
         .receivers
@@ -180,6 +225,11 @@ fn receiver(name: &str, options: &Options) -> Result<Box<dyn Receiver>> {
         let mut brmble = Brmble::new(config)?;
         brmble.lead = options.lead;
         brmble.start_late = name == "brmble-late";
+        brmble.copy_wait = match options.copy_wait {
+            Duration::ZERO => CopyWait::Never,
+            wait if options.copy_wait_always => CopyWait::Always(wait),
+            wait => CopyWait::WithLoss(wait),
+        };
         Ok(Box::new(brmble))
     };
     let mut config = PlayoutConfig {
@@ -263,7 +313,7 @@ fn play(options: &Options, audio: &[f32], traces: &[Trace], run: usize) -> Resul
     let length = length(options);
     let talkers = |units: usize| -> Result<Vec<Talker>> {
         let mut speech = Speech::new(audio.to_vec(), length);
-        speech.config = EncoderConfig::mumble(options.bitrate);
+        speech.config = options.encoder;
         speech.units = units;
         speech.voice_activity = options.voice_activity;
         Ok(speech.talkers(options.talkers)?)
@@ -285,7 +335,7 @@ fn play(options: &Options, audio: &[f32], traces: &[Trace], run: usize) -> Resul
                 *said = Some(talkers(units)?);
             }
             let talkers = said.as_ref().ok_or("no speech")?;
-            let call = Call::new(talkers, &network);
+            let call = Call::sent_as(talkers, &network, &options.sending);
             let (sound, log) = call.play(receiver(name, options)?.as_mut(), &device);
             if let Some(out) = &options.out {
                 let file = format!("{}.{name}.{run}", file.name);
