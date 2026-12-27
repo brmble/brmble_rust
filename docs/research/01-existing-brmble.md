@@ -289,7 +289,7 @@ Derived from bridge message names, component folders and server endpoints; not r
 - **Channels:** tree, join, move, leave and rejoin; add, edit, remove, reorder; passwords; channel requests with admin approval.
 - **Users:** kick, ban and unban, mute, priority speaker, comments, local mute, per-user volume, registered users.
 - **Permissions:** ACL and group editor.
-- **Input:** global PTT and shortcut keys through raw input and a mouse hook, suspended while capturing keys.
+- **Input:** global PTT and shortcut keys, suspended while capturing keys. The keyboard is asked every 50 ms (`GetAsyncKeyState`), the mouse goes through a hook ([05](05-talk-key.md)).
 - **Chat:** persistent channel chat over Matrix, bridged with Mumble text messages; message deletion.
 - **Direct messages:** Matrix rooms, or Mumble private messages for standard clients.
 - **Media in chat:** images, link previews.

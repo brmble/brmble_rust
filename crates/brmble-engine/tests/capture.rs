@@ -746,64 +746,116 @@ fn step() -> impl Strategy<Value = Step> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(200))]
 
-    /// Whatever happens in whatever order: numbers only go up, every utterance ends once, nothing
-    /// leaves that was recorded while muted, and the delay stays within its bounds. What is in
-    /// the packets is checked in `permission.rs`.
+    /// See [`keep_the_rules`].
     #[test]
     fn any_order_of_events_keeps_the_rules(steps in prop::collection::vec(step(), 1..300)) {
-        let sound = room(3000, &[(300, 900), (1200, 1300), (1700, 2800)]);
+        keep_the_rules(steps)?;
+    }
+}
+
+/// Whatever happens in whatever order: numbers only go up, every utterance ends once, nothing leaves
+/// that was recorded while muted, and the delay stays within its bounds. What is in the packets is
+/// checked in `permission.rs`.
+fn keep_the_rules(steps: Vec<Step>) -> Result<(), TestCaseError> {
+    let sound = room(3000, &[(300, 900), (1200, 1300), (1700, 2800)]);
+    let mut rig = Rig::new(CaptureConfig::default());
+    let mut muted: Option<Duration> = None;
+    let mut closed: Vec<Range<Duration>> = Vec::new();
+    for step in steps {
+        match step {
+            Step::Block(count) => {
+                let start = rig.position % (sound.len() - 1500);
+                rig.push(&sound[start..start + count]);
+            }
+            Step::Lose(count) => rig.lose(count),
+            Step::Restart => rig.first = true,
+            Step::Mute => {
+                rig.mute();
+                muted.get_or_insert(rig.now());
+                prop_assert!(rig.sent.last().is_none_or(|packet| packet.last));
+            }
+            Step::Unmute => {
+                let now = rig.now();
+                rig.capture.unmute(now);
+                closed.extend(muted.take().map(|from| from..now));
+            }
+            Step::Press => rig.capture.press(rig.now()),
+            Step::Release => rig.release(rig.now()),
+            Step::Transmit(transmit) => rig.set_transmit(transmit, rig.now()),
+            Step::Format(bitrate, frames_per_packet) => {
+                rig.capture.set_format(Format {
+                    bitrate,
+                    frames_per_packet,
+                });
+            }
+        }
+    }
+    rig.mute();
+    closed.extend(muted.map(|from| from..rig.now()));
+    prop_assert!(rig.sent.last().is_none_or(|packet| packet.last));
+    prop_assert_eq!(rig.capture.counters().failed, 0);
+    prop_assert_eq!(rig.capture.counters().packets, rig.sent.len() as u64);
+    prop_assert_eq!(
+        rig.capture.counters().utterances,
+        rig.utterances().len() as u64
+    );
+    let ends = rig.sent.windows(2).map(|pair| (&pair[0], &pair[1]));
+    for (one, next) in ends {
+        let follows = next.sequence >= one.sequence + one.frames as u64;
+        let again = one.last && next.recorded > one.recorded + ms(4900);
+        prop_assert!(follows || again, "{one:?} {next:?}");
+    }
+    for packet in &rig.sent {
+        // Look back and block. The last packet before a gap can only leave after it.
+        prop_assert!(packet.last || packet.behind() < ms(200), "{packet:?}");
+        prop_assert!(Packet::parse(&packet.opus).is_ok());
+        for range in &closed {
+            // What left before the mute cannot hold anything that came after it. The first
+            // packet after it may start with silence, for less than a frame.
+            let before = packet.at <= range.start;
+            let after = packet.recorded + ms(10) > range.end;
+            prop_assert!(before || after, "{packet:?} {range:?}");
+        }
+    }
+    Ok(())
+}
+
+/// Found by random input: a packet of 210 ms old left.
+#[test]
+fn a_change_to_the_key_after_a_gap_sends_nothing_old() {
+    let before = [193, 753, 200].map(Step::Block);
+    let held = [333, 981, 115, 1397, 307].map(Step::Block);
+    let after = [
+        Step::Release,
+        Step::Block(1284),
+        Step::Transmit(Transmit::PushToTalk),
+        Step::Lose(3661),
+        Step::Block(1336),
+    ];
+    let steps = before.into_iter().chain([Step::Press]).chain(held);
+    keep_the_rules(steps.chain(after).collect()).unwrap();
+}
+
+/// With voice activation the key does nothing. What was not worth sending then does not leave when the
+/// key becomes the rule, whether it was down or still is.
+#[test]
+fn the_key_brings_back_nothing_from_before_it_was_the_rule() {
+    let sound = room(1000, &[]);
+    for is_held in [false, true] {
         let mut rig = Rig::new(CaptureConfig::default());
-        let mut muted: Option<Duration> = None;
-        let mut closed: Vec<Range<Duration>> = Vec::new();
-        for step in steps {
-            match step {
-                Step::Block(count) => {
-                    let start = rig.position % (sound.len() - 1500);
-                    rig.push(&sound[start..start + count]);
-                }
-                Step::Lose(count) => rig.lose(count),
-                Step::Restart => rig.first = true,
-                Step::Mute => {
-                    rig.mute();
-                    muted.get_or_insert(rig.now());
-                    prop_assert!(rig.sent.last().is_none_or(|packet| packet.last));
-                }
-                Step::Unmute => {
-                    let now = rig.now();
-                    rig.capture.unmute(now);
-                    closed.extend(muted.take().map(|from| from..now));
-                }
-                Step::Press => rig.capture.press(rig.now()),
-                Step::Release => rig.release(rig.now()),
-                Step::Transmit(transmit) => rig.set_transmit(transmit, rig.now()),
-                Step::Format(bitrate, frames_per_packet) => {
-                    rig.capture.set_format(Format { bitrate, frames_per_packet });
-                }
-            }
+        rig.play(&sound[..9600]);
+        rig.capture.press(rig.now());
+        rig.play(&sound[..4800]);
+        if !is_held {
+            rig.release(rig.now());
         }
-        rig.mute();
-        closed.extend(muted.map(|from| from..rig.now()));
-        prop_assert!(rig.sent.last().is_none_or(|packet| packet.last));
-        prop_assert_eq!(rig.capture.counters().failed, 0);
-        prop_assert_eq!(rig.capture.counters().packets, rig.sent.len() as u64);
-        prop_assert_eq!(rig.capture.counters().utterances, rig.utterances().len() as u64);
-        let ends = rig.sent.windows(2).map(|pair| (&pair[0], &pair[1]));
-        for (one, next) in ends {
-            let follows = next.sequence >= one.sequence + one.frames as u64;
-            let again = one.last && next.recorded > one.recorded + ms(4900);
-            prop_assert!(follows || again, "{one:?} {next:?}");
-        }
+        let change = rig.now();
+        rig.set_transmit(Transmit::PushToTalk, change);
+        rig.play(&sound[..9600]);
+        assert_eq!(rig.sent.is_empty(), !is_held);
         for packet in &rig.sent {
-            // Look back and block. The last packet before a gap can only leave after it.
-            prop_assert!(packet.last || packet.behind() < ms(200), "{packet:?}");
-            prop_assert!(Packet::parse(&packet.opus).is_ok());
-            for range in &closed {
-                // What left before the mute cannot hold anything that came after it. The first
-                // packet after it may start with silence, for less than a frame.
-                let before = packet.at <= range.start;
-                let after = packet.recorded + ms(10) > range.end;
-                prop_assert!(before || after, "{packet:?} {range:?}");
-            }
+            assert!(packet.recorded + ms(10) > change, "{packet:?} {change:?}");
+            assert!(packet.behind() < ms(30), "{packet:?}");
         }
     }
 }

@@ -1,10 +1,12 @@
 #!/bin/bash
-# One call: official client A talks to official client B through the official server.
+# One call: client A talks to client B through the official server. Each is official Mumble or Brmble.
 #
 # usage: run.sh INPUT.wav   (writes rec.wav and the logs to /out)
 # Exit code 3: the rig failed (rig-error.txt). A client that fails gives code 0 and client-error.txt.
 #
-#   SETTINGS         JSON with the differences from the unattended base (a file from settings/)
+#   SETTINGS_A, SETTINGS_B
+#                    for Mumble: JSON with the differences from the unattended base (a file from settings/)
+#                    for Brmble: {"brmble": [the options of `brmble talk`]}. The program is /brmble/brmble-pulse
 #   WARM             seconds between "both clients connected" and the recording
 #   NETEM            tc netem arguments; loopback traffic passes it twice
 #   CLIENT_A_PORT, CLIENT_B_PORT
@@ -47,16 +49,36 @@ if [ -n "$PROXY_CMD" ]; then
   fi
 fi
 
-start_client() { # name source sink port
-  local d=/client/$1
+start_client() { # name source sink port settings
+  local d=/client/$1 brmble
   mkdir -p "$d"
-  python3 /rig/mkcfg.py "$d/cfg.json" "$2" "$3" "${SETTINGS:-{\}}" || exit 3
+  if brmble=$(python3 -c 'import json, sys; print(*json.loads(sys.argv[1])["brmble"], sep="\n")' "$5" 2>/dev/null); then
+    start_brmble "$1" "$2" "$3" "$4" "$brmble"
+    return
+  fi
+  python3 /rig/mkcfg.py "$d/cfg.json" "$2" "$3" "$5" || exit 3
   cp "$d/cfg.json" "/work/settings-$1.json"
   openssl req -x509 -newkey rsa:2048 -nodes -keyout "$d/k.pem" -out "$d/c.pem" -days 30 -subj "/CN=$1" 2>/dev/null
   openssl pkcs12 -export -inkey "$d/k.pem" -in "$d/c.pem" -passout pass: \
     -out "$d/MumbleAutomaticCertificateBackup.p12"
   dbus-run-session -- env XDG_CONFIG_HOME="$d/conf" mumble -m --default-certificate-dir "$d" -c "$d/cfg.json" \
     "mumble://$1@localhost:$4/?version=1.2.0" > "/work/$1.log" 2>&1 &
+  client[$1]=$!
+}
+start_brmble() { # name source sink port options
+  local options fd
+  mapfile -t options <<< "$5"
+  # A file on a mount may not be executable. A program that does not even start is the fault of the rig.
+  if ! { install -m 755 /brmble/brmble-pulse /usr/local/bin/ && brmble-pulse help >/dev/null; }; then
+    echo "rig: Brmble does not run" >> /work/rig-error.txt
+    exit 3
+  fi
+  # It reads commands from this pipe, and tells what it did when it gets the last one.
+  mkfifo "/client/$1/commands"
+  exec {fd}<>"/client/$1/commands"
+  commands[$1]=$fd
+  brmble-pulse talk --server "127.0.0.1:$4" --name "$1" --microphone "$2" --loudspeaker "$3" "${options[@]}" \
+    <&"$fd" > "/work/$1.log" 2>&1 &
   client[$1]=$!
 }
 authenticated() {
@@ -72,8 +94,8 @@ rig_alive() {
     exit 3
   fi
 }
-start_client A micA trash "${CLIENT_A_PORT:-64738}"
-start_client B trash.monitor spkB "${CLIENT_B_PORT:-64738}"
+start_client A micA trash "${CLIENT_A_PORT:-64738}" "${SETTINGS_A:-{\}}"
+start_client B trash.monitor spkB "${CLIENT_B_PORT:-64738}" "${SETTINGS_B:-{\}}"
 await_client A 30
 await_client B 30
 rig_alive # or the clients are not to blame
@@ -85,6 +107,7 @@ still_running A B
 # Evidence: what each client asked PulseAudio for, and the versions.
 pactl list sink-inputs > /work/sink-inputs.txt
 pactl list source-outputs > /work/source-outputs.txt
+quit_clients
 cat /rig/versions.txt > /work/versions.txt
 echo "client_reports=$(mumble --version 2>/dev/null | grep -o 'version [0-9.]*' | tail -1 | cut -d' ' -f2)" >> /work/versions.txt
 echo "server_reports=$(mumble-server --version 2>&1 | grep -o 'version [0-9.]*' | tail -1 | cut -d' ' -f2)" >> /work/versions.txt

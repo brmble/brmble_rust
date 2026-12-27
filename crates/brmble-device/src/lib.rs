@@ -39,6 +39,8 @@ pub mod fake;
 mod link;
 mod playback;
 mod prepare;
+#[cfg(all(target_os = "linux", feature = "pulse"))]
+mod pulse;
 mod sample;
 mod stats;
 mod stream;
@@ -54,6 +56,8 @@ pub use backend::{
 pub use capture::{CaptureIn, CaptureReader, Captured};
 pub use clock::ClockRate;
 pub use playback::{Call, PlaybackOut, PlaybackWriter, Playing};
+#[cfg(all(target_os = "linux", feature = "pulse"))]
+pub use pulse::Pulse;
 pub use sample::{Layout, SampleFormat};
 pub use stats::Stats;
 pub use stream::{

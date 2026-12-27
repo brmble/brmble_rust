@@ -4,7 +4,7 @@ use std::fmt::Write;
 use std::time::Duration;
 
 use brmble_client::Snapshot;
-use brmble_client::call::{Report, Times};
+use brmble_client::call::{ReceivingReport, Report, Times};
 use brmble_device::{Stats, Status};
 
 /// Text from the network or a device, without anything that could steer the terminal.
@@ -21,6 +21,24 @@ pub fn clean(text: &str) -> String {
 const ROUNDING: &str =
     "  (p50, p95 and p99 are rounded up: to 0.01 ms, and to 0.25 ms from 2 ms on)";
 
+/// A bit rate for people: "72 kb/s" or "35.2 kb/s".
+pub fn kbps(bitrate: u32) -> String {
+    match bitrate % 1000 {
+        0 => format!("{} kb/s", bitrate / 1000),
+        _ => format!("{:.1} kb/s", f64::from(bitrate) / 1000.0),
+    }
+}
+
+/// What the playout did to have the right delay. None of this is a dropout, and little of it is heard.
+pub fn corrected(receiving: &ReceivingReport) -> String {
+    let heard = &receiving.counters;
+    format!(
+        "{} changes of speed, {} samples shorter by playing faster, {} longer by playing slower, {} cut \
+         out or repeated, {} taken back before they were played",
+        heard.speed_changes, heard.faster, heard.slower, heard.stretched, heard.taken_back
+    )
+}
+
 /// All delays and counters.
 pub fn report(report: &Report, snapshot: &Snapshot) -> String {
     let mut text = String::new();
@@ -31,11 +49,11 @@ pub fn report(report: &Report, snapshot: &Snapshot) -> String {
         text.push('\n');
     };
     line(format!(
-        "Sending: {} packets of {} ms in {} utterances, {} kb/s",
+        "Sending: {} packets of {} ms in {} utterances, {}",
         counters.packets,
         sending.format.frames_per_packet * 10,
         counters.utterances,
-        sending.format.bitrate / 1000
+        kbps(sending.format.bitrate)
     ));
     line(format!("  from the microphone  {}", sending.microphone));
     line(format!("  until it is encoded  {}", sending.waited));
@@ -77,6 +95,7 @@ pub fn report(report: &Report, snapshot: &Snapshot) -> String {
         heard.discarded + snapshot.voice_overflow,
         heard.no_room
     ));
+    line(format!("  changes of the delay: {}", corrected(receiving)));
     if receiving.unheard > 0 {
         line(format!(
             "  {:.0} of these frames came while there was no loudspeaker, and nobody heard them",
@@ -244,12 +263,8 @@ pub fn way(from: &Report, to: &Report) -> String {
     if receiving.loudspeaker.count == 0 {
         return "No delay to tell, because nothing was played".into();
     }
-    // What the encoder looks ahead: less for a high bit rate, because then it only has one mode.
-    let ahead = if sending.format.bitrate >= 64_000 {
-        2.5
-    } else {
-        6.5
-    };
+    // What the encoder looks ahead, at every bit rate.
+    let ahead = 2.5;
     let packet = f64::from(sending.format.frames_per_packet) * 10.0;
     // `microphone` is a part of `waited`.
     let parts = [

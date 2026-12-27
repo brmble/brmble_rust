@@ -2,7 +2,7 @@
 
 Rebuild of the [Brmble](https://github.com/brmble/brmble) desktop client in Rust. Phase 1 is about one thing: voice that is measurably at least as good as the official Mumble client.
 
-The code is at an early stage: there is no user interface yet, but `cargo run --release -p brmble-cli -- --help` can talk on a Mumble server. The repository also holds the research and the design mockups.
+The code is at an early stage. There is a first window for Windows, to talk on a Mumble server: `cargo run --release -p brmble-app`. It has no chat yet. Without a window, `cargo run --release -p brmble-cli -- --help` does the same. The repository also holds the research and the design mockups.
 
 | Start here | Content |
 |---|---|
@@ -11,6 +11,7 @@ The code is at an early stage: there is no user interface yet, but `cargo run --
 | [docs/research/01-existing-brmble.md](docs/research/01-existing-brmble.md) | How the current client and server work, and known audio defects |
 | [docs/research/02-audio-stack.md](docs/research/02-audio-stack.md) | How Mumble does audio, chosen crates, architecture |
 | [docs/research/03-automated-audio-testing.md](docs/research/03-automated-audio-testing.md) | How audio quality is measured without human listeners |
+| [docs/research/04-app.md](docs/research/04-app.md) | The first window: structure, screens, states and steps |
 | [harness/README.md](harness/README.md) | The test harness that measures audio quality |
 | [spikes/audio-research](spikes/audio-research/README.md) | Throwaway scripts behind the research numbers |
 

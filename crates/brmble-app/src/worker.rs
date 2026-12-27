@@ -1,0 +1,1224 @@
+//! The worker: it turns intents into orders for the call, and what the call says into a model.
+//!
+//! It never waits for a file, a name lookup, a list of devices or a thread that ends. All of that
+//! happens elsewhere, so a mute is never behind it.
+//!
+//! **What the window says about sound comes from the engine**, asked again in every round. An intent
+//! changes only what we want, and never the model.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::mem;
+use std::net::IpAddr;
+use std::sync::{Arc, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use brmble_client::call::{
+    Backend, CallConfig, CaptureConfig, DeviceEvent, DeviceId, Direction, Level, Microphone,
+    StartedCall, StreamConfig, Transmit,
+};
+use brmble_client::storage::{Protector, Secret};
+use brmble_client::{
+    Channel, ClientConfig, Clock, DenyType, Event, Events, Fingerprint, JoinError, OfflineReason,
+    ROOT_CHANNEL, Route, ServerAddress, Time, TransmitMode, User, UserHash, VoiceBlocked,
+    VoiceSettings,
+};
+use futures::channel::mpsc::Receiver;
+
+use crate::files::{Access, Done, Files, Job, Kept, Opened, Place};
+use crate::link::{Back, Closed, Front, Intent, Password, link};
+use crate::model::{Login, Model, Stage, Talk, Voice};
+use crate::notice::Notice;
+use crate::sound::{self, Devices, KeptDevice, Lister, Side, Watch};
+use crate::words::{self, Offline};
+
+/// How long a round waits for an intent while something goes on.
+const BUSY: Duration = Duration::from_millis(20);
+/// And otherwise. It is still a sign of life in time.
+const IDLE: Duration = Duration::from_millis(250);
+/// Reading events ends after this, so that a login with thousands of people delays no intent.
+const READING: Duration = Duration::from_millis(5);
+/// Nothing listens to the keyboard for us yet, so the window may not promise it.
+const HEARS_KEYS: bool = false;
+/// How often the level of the microphone changes on the screen.
+const LEVEL: Duration = Duration::from_millis(100);
+/// How long the engine gets for a volume before it is asked again.
+const AGAIN: Duration = Duration::from_millis(100);
+/// How often the list of devices is read while somebody looks at it.
+const LIST: Duration = Duration::from_secs(2);
+/// Every connection starts in the tunnel, so only a longer time is worth a message.
+const TUNNEL: Duration = Duration::from_secs(10);
+/// A server can send names of megabytes. Nobody can read more than this.
+const LONGEST_NAME: usize = 1000;
+/// `ChanACL::Enter` of Mumble.
+const ENTER: u32 = 4;
+/// How long the program waits at its end for the connection and the files.
+const FAREWELL: Duration = Duration::from_secs(10);
+
+pub struct Options {
+    pub place: Place,
+    pub protector: Arc<dyn Protector>,
+    /// The devices. A test has imagined ones.
+    pub backend: Arc<dyn Backend>,
+    /// Refuses every server that is not on this computer.
+    pub only_here: bool,
+}
+
+/// The thread of the worker. Its side of the window has to be gone before [`finish`](Self::finish).
+pub struct Worker(JoinHandle<()>);
+
+impl Worker {
+    /// Waits until the connection is closed and everything is saved, but not without end.
+    pub fn finish(self) {
+        let end = Instant::now() + FAREWELL;
+        while !self.0.is_finished() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+pub fn start(options: Options) -> io::Result<(Front, Receiver<()>, Worker)> {
+    let files = Files::start(options.place, options.protector)?;
+    let backend = options.backend.clone();
+    let lister = Lister::start(move || Devices::list(&*backend))?;
+    let state = State::new(files, options.backend, lister, options.only_here);
+    let (front, back, changes) = link(state.model.clone(), Instant::now());
+    let thread = thread::Builder::new().name("brmble-app".into());
+    let thread = thread.spawn(move || state.run(back))?;
+    Ok((front, changes, Worker(thread)))
+}
+
+struct State {
+    model: Model,
+    kept: Kept,
+    files: Files,
+    only_here: bool,
+    /// Goes up with every wish about the connection. An answer to an older one is void.
+    attempt: u64,
+    /// Where we want to be connected, or were.
+    login: Option<Login>,
+    /// Saved once the server accepted it.
+    typed: Option<Secret>,
+    /// The user trusts this certificate, also if that was not saved.
+    trusted: Option<Fingerprint>,
+    call: Option<Call>,
+    /// What the user wants. The next call starts with it.
+    muted: bool,
+    deafened: bool,
+    /// The talk button is down, as far as the call knows.
+    pressed: bool,
+    /// Calls that end. That waits for their threads.
+    leaving: Vec<JoinHandle<()>>,
+    sound: Sound,
+}
+
+/// The devices, with or without a call.
+struct Sound {
+    backend: Arc<dyn Backend>,
+    lister: Lister,
+    listed: Option<Instant>,
+    devices: Devices,
+    /// Somebody looks at the settings.
+    watched: bool,
+    /// When the level on the screen changed last.
+    level: Option<Instant>,
+    /// A headset that the user chose during a call. The microphone in use goes on until the answer.
+    asked: Option<KeptDevice>,
+}
+
+/// A call and what we know about its connection.
+struct Call {
+    voice: brmble_client::call::Call,
+    events: Events,
+    devices: mpsc::Receiver<(Direction, DeviceEvent)>,
+    line: Line,
+    microphone: Watch,
+    loudspeaker: Watch,
+}
+
+/// The connection as the events tell it.
+struct Line {
+    was_online: bool,
+    retry_at: Option<Time>,
+    blocked: Option<VoiceBlocked>,
+    /// Since when voice goes through the tunnel.
+    tunnel: Option<Instant>,
+    /// The last event was a refusal that is on the screen already.
+    refused: bool,
+    /// People and channels of a login that goes on. Until it is done the window keeps the old ones.
+    users: BTreeMap<u32, User>,
+    channels: BTreeMap<u32, Channel>,
+    /// How loud we want somebody, by session. Only for this connection and until that person leaves.
+    levels: BTreeMap<u32, Level>,
+    /// Who had another level in the engine at the last comparison, with the one that we want.
+    different: Vec<(u32, Level)>,
+    compared: Option<Instant>,
+}
+
+impl Line {
+    fn new() -> Self {
+        Self {
+            was_online: false,
+            retry_at: None,
+            // No event says so before the first connection.
+            blocked: Some(VoiceBlocked::Offline),
+            tunnel: None,
+            refused: false,
+            users: BTreeMap::new(),
+            channels: BTreeMap::new(),
+            levels: BTreeMap::new(),
+            different: Vec::new(),
+            compared: None,
+        }
+    }
+
+    fn want(&mut self, session: u32, level: Level) {
+        if self.levels.insert(session, level) != Some(level) {
+            self.compared = None;
+        }
+    }
+
+    /// What the engine has to be asked for now. `has` tells what it uses. This compares everybody who is
+    /// there again and again, and remembers nothing about orders: one can get lost, and one can still be
+    /// on its way when the user wants something else.
+    fn due(
+        &mut self,
+        now: Instant,
+        people: impl Iterator<Item = u32>,
+        has: impl Fn(u32) -> Level,
+    ) -> &[(u32, Level)] {
+        let old = |since: Instant| now.saturating_duration_since(since) >= AGAIN;
+        if !self.compared.is_none_or(old) {
+            return &[];
+        }
+        self.compared = Some(now);
+        let wanted = |session| self.levels.get(&session).copied().unwrap_or_default();
+        let people = people.map(|session| (session, wanted(session)));
+        self.different = people
+            .filter(|(session, level)| has(*session) != *level)
+            .collect();
+        &self.different
+    }
+
+    /// The server may give the sessions to others now.
+    fn forget_levels(&mut self) {
+        self.levels.clear();
+        self.different.clear();
+        self.compared = None;
+    }
+}
+
+/// What an event asks for besides a change of the model.
+#[derive(Debug, PartialEq)]
+enum Follow {
+    Pin(Fingerprint),
+    Arrived,
+    /// The server said something about this user.
+    Person(u32),
+    /// The call is of no use any more.
+    Drop,
+}
+
+impl State {
+    fn new(files: Files, backend: Arc<dyn Backend>, lister: Lister, only_here: bool) -> Self {
+        Self {
+            model: Model {
+                stage: Stage::Starting,
+                ..Model::default()
+            },
+            kept: Kept::default(),
+            files,
+            only_here,
+            attempt: 0,
+            login: None,
+            typed: None,
+            trusted: None,
+            call: None,
+            muted: false,
+            deafened: false,
+            pressed: false,
+            leaving: Vec::new(),
+            sound: Sound {
+                backend,
+                lister,
+                listed: None,
+                devices: Devices::default(),
+                watched: false,
+                level: None,
+                asked: None,
+            },
+        }
+    }
+
+    fn run(mut self, mut back: Back) {
+        let mut handled = 0;
+        loop {
+            let at = Instant::now();
+            if self.pressed && !back.is_held(at) {
+                self.release();
+            }
+            let more = self.pass(at);
+            back.publish(&self.model, handled, at);
+            let limit = match (more, self.call.is_some() || self.files.is_busy()) {
+                (true, _) => Duration::ZERO,
+                (false, true) => BUSY,
+                (false, false) => IDLE,
+            };
+            match back.wait(limit) {
+                Ok(None) => {}
+                Ok(Some((number, intent))) => {
+                    // Somebody can have let go already, or the window stands still since then.
+                    let void = matches!(intent, Intent::Press) && !back.is_held(Instant::now());
+                    if !void {
+                        self.handle(intent);
+                    }
+                    handled = number;
+                }
+                Err(Closed) => break,
+            }
+        }
+        // Nobody can mute any more, so this goes before everything else. It ends our voice first.
+        self.hang_up();
+        self.files.finish();
+        for thread in self.leaving {
+            let _ = thread.join();
+        }
+    }
+
+    /// Takes what came in. `true` means that there is more.
+    fn pass(&mut self, now: Instant) -> bool {
+        self.leaving.retain(|thread| !thread.is_finished());
+        while let Some(done) = self.files.answer() {
+            self.on_done(done);
+        }
+        let more = self.read_events(now);
+        self.tell_levels(now);
+        self.list_devices(now);
+        self.show(now);
+        more
+    }
+
+    fn read_events(&mut self, now: Instant) -> bool {
+        while let Some(call) = &mut self.call {
+            let Some(event) = call.events.try_recv() else {
+                return false;
+            };
+            let place = self.login.as_ref().map(|login| &login.server);
+            match apply(&mut self.model, &mut call.line, place, event, now) {
+                Some(Follow::Pin(certificate)) => self.pin(certificate),
+                Some(Follow::Arrived) => self.arrived(),
+                Some(Follow::Person(session)) => self.greet(session),
+                Some(Follow::Drop) => self.hang_up(),
+                None => {}
+            }
+            if now.elapsed() > READING {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Somebody is there. Whoever we know has the volume of the last time.
+    fn greet(&mut self, session: u32) {
+        let user = self.model.users.get(&session);
+        let hash = user.and_then(|user| user.hash);
+        if let Some(level) = hash.and_then(|hash| self.kept.people.level(hash))
+            && let Some(call) = &mut self.call
+            && session != self.model.me
+        {
+            call.line.want(session, level);
+        }
+    }
+
+    /// Tells the engine how loud people have to be.
+    fn tell_levels(&mut self, now: Instant) {
+        let online = self.model.stage == Stage::Online;
+        let Some(call) = self.call.as_mut().filter(|_| online) else {
+            return;
+        };
+        let (voice, people) = (&call.voice, self.model.users.keys().copied());
+        for &(session, level) in call.line.due(now, people, |session| voice.level(session)) {
+            voice.set_level(session, level);
+        }
+    }
+
+    fn list_devices(&mut self, now: Instant) {
+        let sound = &mut self.sound;
+        let mut changed = sound.listed.is_none();
+        if let Some(call) = &mut self.call {
+            while call.devices.try_recv().is_ok() {
+                changed = true;
+            }
+        }
+        let old = |since: Instant| now.saturating_duration_since(since) >= LIST;
+        if changed || (sound.watched && sound.listed.is_some_and(old)) {
+            sound.listed = Some(now);
+            sound.lister.ask();
+        }
+        if let Some(devices) = sound.lister.answer() {
+            sound.devices = devices;
+        }
+    }
+
+    /// The things that change without an event.
+    fn show(&mut self, now: Instant) {
+        self.show_sound(now);
+        self.show_talk();
+        let Some(call) = &self.call else {
+            return;
+        };
+        let line = &call.line;
+        if let Stage::Reconnecting(_, seconds) = &mut self.model.stage {
+            *seconds = line
+                .retry_at
+                .map_or(0, |time| seconds_until(time, &call.voice.client().clock()));
+        }
+        let online = self.model.stage == Stage::Online;
+        let tunnel = online
+            && line
+                .tunnel
+                .is_some_and(|since| now.saturating_duration_since(since) >= TUNNEL);
+        set(&mut self.model, "tunnel", tunnel.then_some(Notice::Tunnel));
+    }
+
+    /// What the engine and the devices do now.
+    fn show_sound(&mut self, now: Instant) {
+        let sound = &mut self.sound;
+        let model = &mut self.model;
+        let mut notices = [
+            ("microphone", None),
+            ("silent-microphone", None),
+            ("bluetooth", None),
+            ("loudspeaker", None),
+        ];
+        let (mut microphone, mut loudspeaker) = (None, None);
+        let mut level = None;
+        model.voice = None;
+        model.talking.clear();
+        model.levels.clear();
+        if let Some(call) = &mut self.call {
+            let report = call.voice.report();
+            let state = |device: Option<_>| device.map(|(status, _)| status);
+            let (input, output) = (state(report.microphone), state(report.loudspeaker));
+            microphone = sound::used(input.as_ref()).cloned();
+            loudspeaker = sound::used(output.as_ref()).cloned();
+            // Muted first: whoever speaks after that counts as sending, and not the other way around.
+            let silent = call.voice.is_muted();
+            let meter = call.voice.meter();
+            // The engine mutes us by itself if it could not obey, and then a click has to undo that.
+            self.muted = call.voice.is_self_muted();
+
+            let question = call.voice.bluetooth_question();
+            let stopped = call.microphone.look(input.as_ref(), now);
+            // The question says why, and it has the answer next to it.
+            let stopped = stopped.filter(|_| question.is_none());
+            let question = question.map(|device| KeptDevice {
+                id: device.id.0,
+                name: device.name,
+            });
+            // Nobody has to answer about a headset that was switched off.
+            let here = |id: &str| sound.devices.microphones.name(&DeviceId(id.into()));
+            sound.asked = sound.asked.take().filter(|asked| here(&asked.id).is_some());
+            // What the user chose just now goes first.
+            let question = sound.asked.clone().or(question);
+            let trouble = |why, chosen: &Option<KeptDevice>| sound::trouble(why, chosen.as_ref());
+            let dead = microphone.is_some() && meter.microphone == Microphone::Dead;
+            let unheard = call.loudspeaker.look(output.as_ref(), now);
+            notices = [
+                (
+                    "microphone",
+                    stopped.map(|why| Notice::Microphone(trouble(why, &self.kept.microphone))),
+                ),
+                (
+                    "silent-microphone",
+                    dead.then_some(Notice::SilentMicrophone),
+                ),
+                (
+                    "bluetooth",
+                    question.map(|KeptDevice { id, name }| Notice::Bluetooth { id, name }),
+                ),
+                (
+                    "loudspeaker",
+                    unheard.map(|why| Notice::Loudspeaker(trouble(why, &self.kept.loudspeaker))),
+                ),
+            ];
+
+            let line = &call.line;
+            if matches!(model.stage, Stage::Online | Stage::Reconnecting(..)) {
+                model.voice = Some(Voice {
+                    silent,
+                    muted: self.muted,
+                    deafened: call.voice.is_deafened(),
+                    sending: meter.sending,
+                    blocked: line.blocked,
+                    no_microphone: microphone.is_none(),
+                });
+            }
+            if model.stage == Stage::Online {
+                let talking = call.voice.talking().into_iter();
+                model.talking = talking.filter(|id| model.users.contains_key(id)).collect();
+                let different = line.different.iter().map(|(id, _)| id);
+                let known = line.levels.keys().chain(different);
+                let here = known.filter(|id| model.users.contains_key(id));
+                model.levels = here
+                    .map(|id| (*id, call.voice.level(*id)))
+                    .filter(|(_, level)| *level != Level::default())
+                    .collect();
+            }
+            if sound.watched && microphone.is_some() {
+                level = model.settings.level;
+                let old = |since: Instant| now.saturating_duration_since(since) >= LEVEL;
+                if level.is_none() || sound.level.is_none_or(old) {
+                    level = Some(sound::loudness(meter.level));
+                    sound.level = Some(now);
+                }
+            }
+        }
+        for (kind, notice) in notices {
+            set(model, kind, notice);
+        }
+        model.settings.level = level;
+        model.settings.hears_keys = HEARS_KEYS;
+        let choices = |side: &Side, chosen: &Option<KeptDevice>, used: &Option<DeviceId>| {
+            side.choices(chosen.as_ref(), used.as_ref())
+        };
+        let (kept, devices) = (&self.kept, &sound.devices);
+        model.settings.microphones = choices(&devices.microphones, &kept.microphone, &microphone);
+        model.settings.loudspeakers =
+            choices(&devices.loudspeakers, &kept.loudspeaker, &loudspeaker);
+        model.microphone = microphone.map(|device| {
+            let name = devices.microphones.name(&device);
+            name.unwrap_or("Microphone").to_owned()
+        });
+    }
+
+    fn on_done(&mut self, done: Done) {
+        match done {
+            Done::Started {
+                kept,
+                question,
+                problem,
+            } => {
+                self.take(kept);
+                if self.model.stage == Stage::Starting {
+                    self.model.stage = if question {
+                        Stage::OldAccount(None)
+                    } else {
+                        Stage::Connect
+                    };
+                }
+                self.complain(problem);
+            }
+            Done::Opened { attempt, access } if attempt == self.attempt => match access {
+                Ok(Opened::Ready(access)) => self.dial(*access),
+                Ok(Opened::Which(accounts)) => {
+                    if let Some(login) = &self.login {
+                        let server = login.server.clone();
+                        self.model.stage = Stage::Account { server, accounts };
+                    }
+                }
+                Err(problem) => self.give_up(problem),
+            },
+            Done::Pinned {
+                attempt,
+                presented,
+                trusted,
+            } if attempt == self.attempt => match trusted {
+                Ok(trusted) if trusted == presented => {}
+                // This server is not the one that somebody trusted a moment ago.
+                Ok(_) => self.give_up(
+                    "Another window of Brmble knows this server with another certificate, so the \
+                     connection was closed"
+                        .into(),
+                ),
+                Err(problem) => self.complain(Some(problem)),
+            },
+            Done::Trusted {
+                attempt,
+                certificate,
+                saved,
+            } if attempt == self.attempt => {
+                if let Some(login) = self.login.clone() {
+                    let typed = self.typed.take();
+                    self.open(login, typed, None);
+                    self.trusted = Some(certificate);
+                }
+                self.complain(saved.err());
+            }
+            Done::Opened { .. } | Done::Pinned { .. } | Done::Trusted { .. } => {}
+            Done::Saved(saved) => self.complain(saved.err()),
+            Done::TakenOver(Ok((kept, missing))) => {
+                self.take(kept);
+                self.model.stage = Stage::Connect;
+                self.complain(missing);
+            }
+            Done::TakenOver(Err(problem)) => {
+                self.model.stage = Stage::OldAccount(Some(problem));
+            }
+            Done::Stopped => {
+                let problem = "Nothing can be saved or read any more. Start the program again";
+                if self.call.is_none() {
+                    self.give_up(problem.into());
+                } else {
+                    self.complain(Some(problem.into()));
+                }
+            }
+        }
+    }
+
+    fn take(&mut self, kept: Kept) {
+        self.kept = kept;
+        self.muted |= self.kept.lost;
+        self.model.recent = self.kept.logins();
+        self.show_talk();
+    }
+
+    /// During a call it is what the engine does.
+    fn show_talk(&mut self) {
+        let call = self.call.as_ref();
+        let transmit = call.map_or(self.transmit(), |call| call.voice.transmit());
+        self.model.settings.talk = if transmit == Transmit::PushToTalk {
+            // The chosen key stays in the settings for a version that can hear it.
+            Talk::Key(self.kept.key.clone().filter(|_| HEARS_KEYS))
+        } else {
+            Talk::Voice
+        };
+    }
+
+    /// What the user chose.
+    fn transmit(&self) -> Transmit {
+        if self.kept.push_to_talk {
+            Transmit::PushToTalk
+        } else {
+            Transmit::VoiceActivation
+        }
+    }
+
+    fn complain(&mut self, problem: Option<String>) {
+        if let Some(problem) = problem {
+            tell(&mut self.model, Notice::Storage(problem));
+        }
+    }
+
+    /// Back to the first page because of something on this side.
+    fn give_up(&mut self, problem: String) {
+        self.leave(Stage::Connect);
+        self.complain(Some(problem));
+    }
+
+    /// Ends the connection and everything that is still on its way.
+    fn leave(&mut self, stage: Stage) {
+        self.attempt += 1;
+        self.typed = None;
+        self.trusted = None;
+        self.hang_up();
+        clear(&mut self.model, stage);
+    }
+
+    /// Nothing leaves after this. The rest happens on another thread, because it waits for the threads
+    /// of the call.
+    fn hang_up(&mut self) {
+        self.sound.asked = None;
+        self.pressed = false;
+        let Some(call) = self.call.take() else {
+            return;
+        };
+        call.voice.disconnect();
+        let thread = thread::Builder::new().name("brmble-leave".into());
+        // Without a thread the call ends right here, and that takes a moment.
+        self.leaving.extend(thread.spawn(move || drop(call)));
+    }
+
+    /// `account` is what the user answered about this server.
+    fn open(&mut self, login: Login, typed: Option<Secret>, account: Option<String>) {
+        self.leave(Stage::Connecting(login.server.clone()));
+        if self.only_here && !is_here(&login.server) {
+            return self.give_up("This version connects to this computer only".into());
+        }
+        self.files.send(Job::Open {
+            attempt: self.attempt,
+            login: login.clone(),
+            account,
+            typed: typed.clone(),
+        });
+        self.login = Some(login);
+        self.typed = typed;
+    }
+
+    /// Everything that a connection needs is there.
+    fn dial(&mut self, access: Access) {
+        let Some(login) = &self.login else {
+            return;
+        };
+        let config = ClientConfig {
+            server: login.server.clone(),
+            identity: access.identity,
+            credentials: access.credentials,
+            certificate: self.trusted.or(access.certificate),
+            release: concat!("Brmble ", env!("CARGO_PKG_VERSION")).into(),
+            voice: VoiceSettings {
+                self_mute: self.muted,
+                self_deaf: self.deafened,
+                transmit_mode: TransmitMode::VoiceActivity,
+                channel: None,
+            },
+        };
+        let started =
+            brmble_client::call::Call::start(self.sound.backend.clone(), config, self.ways());
+        match started {
+            Ok(started) => {
+                let StartedCall {
+                    call: voice,
+                    events,
+                    devices,
+                } = started;
+                voice.connect();
+                self.call = Some(Call {
+                    voice,
+                    events,
+                    devices,
+                    line: Line::new(),
+                    microphone: Watch::default(),
+                    loudspeaker: Watch::default(),
+                });
+                self.complain(access.problem);
+            }
+            Err(error) => self.give_up(format!("The connection does not start: {error}")),
+        }
+    }
+
+    /// The devices and the way to talk that the user chose. A microphone that is not allowed to open
+    /// yet is here too: the call asks.
+    fn ways(&self) -> CallConfig {
+        let usual = CallConfig::default();
+        let on = |usual: Option<StreamConfig>, chosen: &Option<KeptDevice>| {
+            Some(StreamConfig {
+                device: sound::selection(chosen.as_ref()),
+                ..usual.unwrap_or_default()
+            })
+        };
+        CallConfig {
+            microphone: on(usual.microphone, &self.kept.microphone),
+            loudspeaker: on(usual.loudspeaker, &self.kept.loudspeaker),
+            capture: CaptureConfig {
+                transmit: self.transmit(),
+                ..usual.capture
+            },
+            bluetooth: self.kept.headsets.ids(),
+            ..usual
+        }
+    }
+
+    fn pin(&mut self, certificate: Fingerprint) {
+        if let Some(login) = &self.login {
+            self.files.send(Job::Pin {
+                attempt: self.attempt,
+                server: login.server.clone(),
+                certificate,
+            });
+        }
+    }
+
+    /// The server accepted us, so now it is worth to remember how.
+    fn arrived(&mut self) {
+        let people: Vec<u32> = self.model.users.keys().copied().collect();
+        for session in people {
+            self.greet(session);
+        }
+        let Some(login) = &self.login else {
+            return;
+        };
+        if let Some(typed) = self.typed.take() {
+            let job = Job::KeepPassword(login.server.clone(), typed);
+            self.files.send(job);
+        }
+        if self
+            .kept
+            .servers
+            .first()
+            .is_none_or(|first| !first.is(login))
+        {
+            self.kept.remember(login);
+            self.keep();
+        }
+    }
+
+    fn keep(&mut self) {
+        self.model.recent = self.kept.logins();
+        self.files.send(Job::Keep(self.kept.clone()));
+    }
+
+    /// Whether this has to wait for the settings, or for the answer about the old account. Without
+    /// them it would save empty settings, or connect as somebody else.
+    fn is_too_early(&self, intent: &Intent) -> bool {
+        let answer = matches!(intent, Intent::OldAccount(_));
+        match self.model.stage {
+            Stage::Starting => !matches!(
+                intent,
+                Intent::Mute(_) | Intent::Deafen(_) | Intent::Close(_) | Intent::ShowLevel(_)
+            ),
+            Stage::OldAccount(_) => !answer && intent.is_about_connection(),
+            _ => answer,
+        }
+    }
+
+    fn handle(&mut self, intent: Intent) {
+        if self.is_too_early(&intent) {
+            return;
+        }
+        match intent {
+            Intent::OldAccount(true) => {
+                self.model.stage = Stage::Starting;
+                self.files.send(Job::TakeOver(self.kept.clone()));
+            }
+            Intent::OldAccount(false) => {
+                self.model.stage = Stage::Connect;
+                self.kept.old_account = Some(false);
+                self.keep();
+            }
+            Intent::Connect(login, Password(typed)) => {
+                let typed = (!typed.is_empty()).then(|| Secret::new(typed));
+                self.open(login, typed, None);
+            }
+            Intent::Again(login) => self.open(login, None, None),
+            Intent::UseAccount(id) => self.use_account(id),
+            Intent::Retry => self.retry(),
+            Intent::Cancel | Intent::Change | Intent::RefuseCertificate | Intent::Leave => {
+                self.leave(Stage::Connect);
+            }
+            Intent::TrustCertificate(shown) => self.trust(shown),
+            Intent::Mute(on) => {
+                self.muted = on;
+                if let Some(call) = &self.call {
+                    call.voice.set_muted(on);
+                }
+                if !on && mem::take(&mut self.kept.lost) {
+                    self.keep();
+                }
+            }
+            Intent::Deafen(on) => {
+                self.deafened = on;
+                if let Some(call) = &self.call {
+                    call.voice.set_deafened(on);
+                }
+            }
+            Intent::Press => {
+                if let Some(call) = &self.call {
+                    call.voice.press();
+                    self.pressed = true;
+                }
+            }
+            Intent::Release => self.release(),
+            Intent::Join(channel) => {
+                if let Some(call) = &self.call {
+                    forget(&mut self.model, "channel");
+                    call.voice.client().join_channel(channel);
+                }
+            }
+            Intent::PushToTalk(on) => {
+                self.kept.push_to_talk = on;
+                if let Some(call) = &self.call {
+                    // If it does not arrive we are muted, and it counts from the unmute on.
+                    call.voice.set_transmit(self.transmit());
+                }
+                self.keep();
+            }
+            Intent::Key(name) => {
+                self.kept.key = Some(name);
+                self.keep();
+            }
+            Intent::Microphone(id) => {
+                let side = &self.sound.devices.microphones;
+                let chosen = chosen(id, side, self.kept.microphone.clone());
+                let is_headset = |device: &KeptDevice| {
+                    side.is_bluetooth(&device.id) && !self.kept.headsets.contains(&device.id)
+                };
+                // The other microphone would stop at once, so nobody would hear the user until the
+                // answer. The call asks too, for whatever this does not know.
+                if self.call.is_some() && chosen.as_ref().is_some_and(is_headset) {
+                    self.sound.asked = chosen;
+                } else {
+                    self.use_microphone(chosen);
+                }
+            }
+            Intent::Loudspeaker(id) => {
+                let side = &self.sound.devices.loudspeakers;
+                let chosen = chosen(id, side, self.kept.loudspeaker.take());
+                if let Some(call) = &self.call {
+                    call.voice
+                        .set_loudspeaker(sound::selection(chosen.as_ref()));
+                }
+                self.kept.loudspeaker = chosen;
+                self.keep();
+            }
+            Intent::UseHeadset(id) => {
+                if let Some(call) = &self.call {
+                    call.voice.allow_bluetooth(DeviceId(id.clone()));
+                }
+                self.kept.headsets.agree(id.clone());
+                match self.sound.asked.take() {
+                    Some(asked) if asked.id == id => self.use_microphone(Some(asked)),
+                    asked => {
+                        self.sound.asked = asked;
+                        self.keep();
+                    }
+                }
+            }
+            Intent::Level {
+                session,
+                hash,
+                level,
+            } => self.set_level(session, hash, level),
+            Intent::ShowLevel(on) => {
+                self.sound.watched = on;
+                // The list on the screen can be old.
+                self.sound.listed = self.sound.listed.filter(|_| !on);
+            }
+            Intent::Close(seen) => self.model.other_notices.retain(|notice| *notice != seen),
+        }
+    }
+
+    fn release(&mut self) {
+        self.pressed = false;
+        if let Some(call) = &self.call {
+            call.voice.release();
+        }
+    }
+
+    fn use_microphone(&mut self, chosen: Option<KeptDevice>) {
+        self.sound.asked = None;
+        if let Some(call) = &self.call {
+            call.voice.set_microphone(sound::selection(chosen.as_ref()));
+        }
+        self.kept.microphone = chosen;
+        self.keep();
+    }
+
+    /// Only for the person that the user saw: the server can have given the session to somebody else.
+    fn set_level(&mut self, session: u32, hash: Option<UserHash>, level: Level) {
+        // Who is there now, and not in the round before.
+        let more = self.read_events(Instant::now());
+        let known = |user: &User| user.hash == hash;
+        if more
+            || self.model.stage != Stage::Online
+            || session == self.model.me
+            || !self.model.users.get(&session).is_some_and(known)
+        {
+            return;
+        }
+        let level = sound::from_percent(sound::percent(level), level.muted);
+        if let Some(call) = &mut self.call {
+            call.line.want(session, level);
+        }
+        if let Some(hash) = hash {
+            self.kept.people.remember(hash, level);
+            self.keep();
+        }
+    }
+
+    fn retry(&mut self) {
+        match (&mut self.model.stage, &mut self.call) {
+            (Stage::Reconnecting(..), Some(call)) => {
+                call.line.retry_at = None;
+                call.voice.connect();
+            }
+            _ => {
+                if let Some(login) = self.login.clone() {
+                    self.open(login, None, None);
+                }
+            }
+        }
+    }
+
+    /// Only for an account that the page shows.
+    fn use_account(&mut self, id: String) {
+        let Stage::Account { accounts, .. } = &self.model.stage else {
+            return;
+        };
+        if accounts.iter().any(|account| account.id == id)
+            && let Some(login) = self.login.clone()
+        {
+            let typed = self.typed.take();
+            self.open(login, typed, Some(id));
+        }
+    }
+
+    /// Only for the certificate that the user looked at.
+    fn trust(&mut self, shown: Fingerprint) {
+        let Stage::Certificate { server, new, .. } = &self.model.stage else {
+            return;
+        };
+        if *new == shown {
+            let server = server.clone();
+            self.attempt += 1;
+            self.files.send(Job::Trust {
+                attempt: self.attempt,
+                server: server.clone(),
+                certificate: shown,
+            });
+            self.model.stage = Stage::Connecting(server);
+        }
+    }
+}
+
+/// The device with this id, or none for the default. One that is not connected keeps its name.
+fn chosen(id: String, side: &Side, before: Option<KeptDevice>) -> Option<KeptDevice> {
+    if id.is_empty() {
+        return None;
+    }
+    let before = before.filter(|device| device.id == id);
+    let name = side.name(&DeviceId(id.clone())).map(str::to_owned);
+    let name = name.or(before.map(|device| device.name));
+    Some(KeptDevice {
+        name: name.unwrap_or_else(|| id.clone()),
+        id,
+    })
+}
+
+/// Puts an event of the client into the model.
+fn apply(
+    model: &mut Model,
+    line: &mut Line,
+    server: Option<&ServerAddress>,
+    event: Event,
+    now: Instant,
+) -> Option<Follow> {
+    let online = model.stage == Stage::Online;
+    let refused = mem::take(&mut line.refused);
+    match event {
+        Event::Connecting => line.retry_at = None,
+        Event::CertificatePinned(certificate) => {
+            tell(model, Notice::FirstVisit);
+            return Some(Follow::Pin(certificate));
+        }
+        Event::User { session, mut user } => {
+            cut(&mut user.name);
+            if !online {
+                line.users.insert(session, user);
+                return None;
+            }
+            model.users.insert(session, user);
+            return Some(Follow::Person(session));
+        }
+        Event::UserLeft(session) => {
+            let users = if online {
+                &mut model.users
+            } else {
+                &mut line.users
+            };
+            users.remove(&session);
+            line.levels.remove(&session);
+        }
+        Event::Channel { id, mut channel } => {
+            cut(&mut channel.name);
+            let channels = if online {
+                &mut model.channels
+            } else {
+                &mut line.channels
+            };
+            channels.insert(id, channel);
+        }
+        Event::ChannelRemoved(id) => {
+            let channels = if online {
+                &mut model.channels
+            } else {
+                &mut line.channels
+            };
+            channels.remove(&id);
+        }
+        Event::Online { session } => {
+            model.users = mem::take(&mut line.users);
+            model.channels = mem::take(&mut line.channels);
+            line.forget_levels();
+            model.me = session;
+            model.server = server_name(model, server);
+            model.stage = Stage::Online;
+            // It starts there, and the client only tells when that changes.
+            line.tunnel = Some(now);
+            line.was_online = true;
+            return Some(Follow::Arrived);
+        }
+        Event::Offline {
+            reason,
+            error,
+            retry_at,
+        } => {
+            line.users.clear();
+            line.channels.clear();
+            line.forget_levels();
+            line.tunnel = None;
+            return offline(model, line, server, Offline { reason, error }, retry_at);
+        }
+        Event::VoiceBlocked(blocked) => line.blocked = blocked,
+        Event::Route(Route::Tunnel) => {
+            line.tunnel.get_or_insert(now);
+        }
+        Event::Route(Route::Udp) => line.tunnel = None,
+        Event::BandwidthLimit(_) => {}
+        Event::PermissionDenied {
+            kind,
+            permission,
+            channel,
+            reason,
+        } => {
+            line.refused = true;
+            let enter = permission == Some(ENTER);
+            let text = refusal(model, kind, enter, channel, reason.as_deref());
+            tell(model, Notice::Channel(text));
+        }
+        // The refusal just before this one says why.
+        Event::JoinFailed {
+            error: JoinError::Denied,
+            ..
+        } if refused => {}
+        Event::JoinFailed { channel, error } => {
+            let name = words::start(&model.channel_name(channel), 100);
+            let text = match error {
+                JoinError::UnknownChannel => "This channel is gone".into(),
+                JoinError::Denied => format!("You may not enter {name}"),
+                JoinError::NoAnswer => {
+                    format!("The server did not answer when you wanted to enter {name}")
+                }
+            };
+            tell(model, Notice::Channel(text));
+        }
+    }
+    None
+}
+
+fn offline(
+    model: &mut Model,
+    line: &mut Line,
+    server: Option<&ServerAddress>,
+    offline: Offline,
+    retry_at: Option<Time>,
+) -> Option<Follow> {
+    line.retry_at = retry_at;
+    match (&offline.reason, server) {
+        // Whoever asked for it changed the page already.
+        (OfflineReason::Requested, _) => None,
+        (
+            OfflineReason::CertificateChanged {
+                expected,
+                presented,
+            },
+            Some(server),
+        ) => {
+            let stage = Stage::Certificate {
+                server: server.clone(),
+                old: *expected,
+                new: *presented,
+            };
+            clear(model, stage);
+            // The answer can take long, and nobody has to have an open microphone meanwhile.
+            Some(Follow::Drop)
+        }
+        _ if line.was_online && retry_at.is_some() => {
+            model.stage = Stage::Reconnecting(offline, 0);
+            None
+        }
+        _ if line.was_online => {
+            clear(model, Stage::Ended(offline));
+            Some(Follow::Drop)
+        }
+        // The client may try again, for example with a full server. Nobody waits for that on this
+        // page, and a connection out of nothing would be a surprise.
+        _ => {
+            clear(model, Stage::Failed(offline));
+            Some(Follow::Drop)
+        }
+    }
+}
+
+/// Nothing stays of a connection that is gone, except what is about this computer.
+fn clear(model: &mut Model, stage: Stage) {
+    let mut old = mem::take(model);
+    old.other_notices
+        .retain(|notice| matches!(notice, Notice::Storage(_)));
+    *model = Model {
+        stage,
+        recent: old.recent,
+        settings: old.settings,
+        other_notices: old.other_notices,
+        ..Model::default()
+    };
+}
+
+/// There is one message of each kind.
+fn tell(model: &mut Model, notice: Notice) {
+    if !model.other_notices.contains(&notice) {
+        forget(model, notice.kind());
+        model.other_notices.push(notice);
+    }
+}
+
+/// Tells it as long as it is so.
+fn set(model: &mut Model, kind: &str, notice: Option<Notice>) {
+    match notice {
+        Some(notice) => tell(model, notice),
+        None => forget(model, kind),
+    }
+}
+
+fn forget(model: &mut Model, kind: &str) {
+    model.other_notices.retain(|notice| notice.kind() != kind);
+}
+
+fn cut(name: &mut String) {
+    if let Some((end, _)) = name.char_indices().nth(LONGEST_NAME) {
+        name.truncate(end);
+        name.shrink_to_fit();
+    }
+}
+
+/// Most servers call their root channel after themselves.
+fn server_name(model: &Model, server: Option<&ServerAddress>) -> String {
+    let root = model.channels.get(&ROOT_CHANNEL);
+    let name = root.map(|root| words::clean(&root.name));
+    name.filter(|name| !name.is_empty() && name != "Root")
+        .or_else(|| server.map(words::shown))
+        .unwrap_or_default()
+}
+
+fn refusal(
+    model: &Model,
+    kind: DenyType,
+    enter: bool,
+    channel: Option<u32>,
+    reason: Option<&str>,
+) -> String {
+    let name = channel.map(|id| words::start(&model.channel_name(id), 100));
+    let text = match (kind, name) {
+        (DenyType::ChannelFull, Some(name)) => format!("{name} is full"),
+        (DenyType::ChannelFull, None) => "This channel is full".into(),
+        (DenyType::Permission, Some(name)) if enter => format!("You may not enter {name}"),
+        (DenyType::Permission, Some(name)) => format!("You are not allowed to do that in {name}"),
+        (DenyType::MissingCertificate, _) => "The server asks for a certificate for that".into(),
+        _ => "The server does not allow that".into(),
+    };
+    let reason = reason.map(words::clean).filter(|text| !text.is_empty());
+    match reason {
+        Some(reason) => format!("{text}. The server says: \"{reason}\""),
+        None => text,
+    }
+}
+
+/// Rounded up, so that 0 means now.
+fn seconds_until(time: Time, clock: &Clock) -> u64 {
+    let left = time.saturating_sub(clock.now());
+    left.as_millis().div_ceil(1000).try_into().unwrap_or(0)
+}
+
+/// Whether this address can only be this computer.
+fn is_here(server: &ServerAddress) -> bool {
+    server.host == "localhost"
+        || server
+            .host
+            .parse()
+            .is_ok_and(|address: IpAddr| address.is_loopback())
+}
+
+#[cfg(test)]
+#[path = "worker/tests.rs"]
+pub(crate) mod tests;

@@ -286,6 +286,14 @@ pub struct Counters {
     pub plain: u64,
     /// Samples taken out or repeated.
     pub stretched: u64,
+    /// Samples that were ready to play and were thrown away, for something better or for nothing.
+    pub taken_back: u64,
+    /// Samples by which the delay got shorter because speech was played faster, and longer because it
+    /// was played slower.
+    pub faster: u64,
+    pub slower: u64,
+    /// Times that it began to play faster or slower, also when it turned around.
+    pub speed_changes: u64,
     /// Rounds in which a talker wanted deep concealment and the budget had none left.
     pub over_budget: u64,
     /// Samples beyond full scale that had to be cut off.
@@ -428,6 +436,31 @@ impl Playout {
             self.part(part, &mut budget, events);
         }
         self.end();
+    }
+
+    /// Says that the calls of [`render`](Self::render) come from another device from now on, or from
+    /// none. How long packets have to wait depends on when those calls are, so that is learned again.
+    pub fn new_rounds(&mut self) {
+        for stream in self.streams.iter_mut().filter(|s| s.talker.is_some()) {
+            stream.new_rounds();
+        }
+    }
+
+    /// Lets `count` samples pass from `now` on that nobody hears, because the computer slept or this thread
+    /// was held up for long. Whoever is talking goes on where he is by then, with the same delay as before.
+    pub fn skip(&mut self, now: Time, count: usize, events: &mut dyn FnMut(Event)) {
+        // As if there had been rounds all the time.
+        self.start(now, FRAME_SAMPLES);
+        self.clock += count as i64;
+        self.resume(events);
+    }
+
+    /// Somebody listens again, and heard nothing of what was rendered of late. So whoever is talking goes
+    /// on with the best delay at once. Otherwise that takes time, to be inaudible.
+    pub fn resume(&mut self, events: &mut dyn FnMut(Event)) {
+        for stream in self.streams.iter_mut().filter(|s| s.talker.is_some()) {
+            stream.resume(self.clock, &self.config, &mut self.counters, events);
+        }
     }
 
     /// Starts a round of `length` samples.

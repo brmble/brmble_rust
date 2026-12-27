@@ -1,5 +1,6 @@
 //! Playout of whole talkers, from packets to samples.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use brmble_engine::codec::{
@@ -82,6 +83,48 @@ impl Rig {
         }
     }
 
+    /// Nobody asks for sound for `count` rounds, and talker 1 says something meanwhile: when it comes in ms
+    /// from now, its number, whether it is the last one, and the sound. Then the time passes as in the
+    /// client: ten rounds for nobody, and the rest at once.
+    fn held_up(&mut self, count: u64, packets: &[(u64, u64, bool, &[u8])]) {
+        let begin = self.round * 10;
+        for (after, sequence, last, opus) in packets {
+            let arrived = self.playout.insert(&Received {
+                talker: 1,
+                sequence: *sequence,
+                last: *last,
+                opus,
+                arrival: Duration::from_millis(begin + after),
+            });
+            assert!(
+                matches!(arrived, Arrived::Stored | Arrived::Duplicate),
+                "{arrived:?}"
+            );
+        }
+        let made = count.min(10);
+        self.rounds(made as usize);
+        let now = Duration::from_millis(self.round * 10 + 5);
+        let (round, events) = (self.round, &mut self.events);
+        let mut note = |event| events.push((round, event));
+        let left = (count - made) as usize * FRAME;
+        self.playout.skip(now, left, &mut note);
+        self.playout.resume(&mut note);
+        self.round += count - made;
+    }
+
+    /// The packets that were played, whole or in part, and also if that was for nobody.
+    fn played(&self) -> BTreeSet<u64> {
+        let from_packet = |(_, event): &(u64, Event)| match event {
+            Event::Frame {
+                source: Source::Packet,
+                sequence,
+                ..
+            } => Some(*sequence),
+            _ => None,
+        };
+        self.events.iter().filter_map(from_packet).collect()
+    }
+
     fn counters(&self) -> Counters {
         *self.playout.counters()
     }
@@ -130,7 +173,10 @@ fn on_a_steady_network_the_sound_is_exactly_what_the_decoder_makes() {
         }
         rig.rounds(5);
         assert_eq!(concealed(&rig.counters()), 0, "{units}");
-        assert_eq!(rig.counters().stretched, 0, "{units}");
+        let counters = rig.counters();
+        let speed = (counters.faster, counters.slower + counters.speed_changes);
+        assert_eq!((counters.stretched, counters.taken_back), (0, 0), "{units}");
+        assert_eq!(speed, (0, 0), "{units}");
         assert_eq!(rig.stops(), [Stop::Terminator]);
         // Only the fades at both ends differ.
         let middle = &expected[FRAME..expected.len() - FRAME];
@@ -138,6 +184,366 @@ fn on_a_steady_network_the_sound_is_exactly_what_the_decoder_makes() {
             .find(|start| rig.sound[start + FRAME..][..middle.len()] == *middle);
         assert!(start.is_some_and(|start| start <= 48), "{units}: {start:?}");
     }
+}
+
+/// Nobody asks for sound for a while, and what is said meanwhile comes in or never does. Then speech goes on
+/// where it is by then, and nothing of that time is delay.
+#[test]
+fn time_that_was_skipped_is_no_delay_afterwards() {
+    let all = packets(&speech(4.0), 1);
+    let waits = |rig: &Rig, newest: u64| {
+        let head = rig.playout.playhead(1).unwrap();
+        (newest - head.sequence) as i64 * FRAME as i64 - head.samples as i64
+    };
+    for (skipped, comes) in [
+        (3, true),
+        (13, true),
+        (30, true),
+        (3, false),
+        (30, false),
+        (200, false),
+    ] {
+        let mut rig = Rig::small();
+        for (sequence, opus) in &all[..150] {
+            rig.insert(1, *sequence, false, opus);
+            rig.round();
+        }
+        let before = waits(&rig, 149);
+        let begin = Duration::from_millis(rig.round * 10 + 5);
+        for (sequence, opus) in &all[150..150 + skipped] {
+            if comes {
+                rig.insert(1, *sequence, false, opus);
+            }
+            rig.round += 1;
+        }
+        rig.playout.skip(begin, skipped * FRAME, &mut |_| ());
+        let next = 150 + skipped;
+        for (n, (sequence, opus)) in all[next..next + 30].iter().enumerate() {
+            rig.insert(1, *sequence, false, opus);
+            rig.round();
+            if n >= 2 {
+                let after = waits(&rig, *sequence);
+                assert!(
+                    (after - before).abs() <= 48,
+                    "{skipped}, {comes}: {before}, {after}"
+                );
+            }
+        }
+        let counters = rig.counters();
+        assert_eq!(
+            (counters.late, concealed(&counters)),
+            (0, 0),
+            "{skipped}, {comes}"
+        );
+        assert_eq!(counters.spurts, 2);
+    }
+}
+
+/// Somebody says something short while nobody asks for sound for 300 ms, and is silent after that. Each packet
+/// is played or counted, and nothing is guessed. He was speaking already, or he begins then.
+#[test]
+fn what_was_said_while_nobody_asked_is_played_or_counted() {
+    let all = packets(&speech(1.0), 1);
+    for before in [0, 50] {
+        for spoken in [1, 5, 10, 15, 20, 25, 29] {
+            let mut rig = Rig::small();
+            for (sequence, opus) in &all[..before] {
+                rig.insert(1, *sequence, false, opus);
+                rig.round();
+            }
+            let said: Vec<_> = all[before..before + spoken]
+                .iter()
+                .enumerate()
+                .map(|(n, (sequence, opus))| {
+                    (n as u64 * 10, *sequence, n + 1 == spoken, opus.as_slice())
+                })
+                .collect();
+            rig.held_up(30, &said);
+            rig.rounds(100);
+            let counters = rig.counters();
+            let came = (before + spoken) as u64;
+            assert_eq!(counters.packets, came);
+            assert_eq!(
+                rig.played().len() as u64 + counters.discarded,
+                came,
+                "{spoken} after {before}: {counters:?}"
+            );
+            assert_eq!(concealed(&counters), 0, "{spoken} after {before}");
+            assert_eq!(rig.stops().last(), Some(&Stop::Terminator));
+            let taken_back = rig.events.iter().map(|(_, event)| match event {
+                Event::TakenBack { samples, .. } => *samples as u64,
+                _ => 0,
+            });
+            assert_eq!(counters.taken_back, taken_back.sum::<u64>());
+        }
+    }
+}
+
+/// Somebody who was not heard before says something of only 10 ms, at the end of 300 ms in which nobody asks
+/// for sound. That it ends there is still known when it plays, so nothing is guessed after it.
+#[test]
+fn the_end_of_speech_is_known_after_nobody_asked() {
+    let opus = &packets(&speech(0.5), 1)[20].1;
+    for after in (200..300).step_by(5) {
+        let mut rig = Rig::small();
+        rig.rounds(20);
+        rig.held_up(30, &[(after, 7, true, opus)]);
+        rig.rounds(100);
+        let counters = rig.counters();
+        assert_eq!(concealed(&counters), 0, "{after} ms: {counters:?}");
+        assert_eq!(
+            rig.played().len() as u64 + counters.discarded,
+            1,
+            "{after} ms"
+        );
+        assert_eq!(rig.stops().last(), Some(&Stop::Terminator), "{after} ms");
+    }
+}
+
+/// Some clients take no numbers for silence. If nobody asked for sound when their speech ended, the next piece
+/// is still complete.
+#[test]
+fn speech_after_an_end_that_was_skipped_is_complete() {
+    let all = packets(&speech(2.0), 1);
+    for pause in [5, 20, 60, 90] {
+        let mut rig = Rig::small();
+        for (sequence, opus) in &all[..50] {
+            rig.insert(1, *sequence, false, opus);
+            rig.round();
+        }
+        let said: Vec<_> = (0..20)
+            .map(|n| {
+                (
+                    n as u64 * 10,
+                    all[50 + n].0,
+                    n == 19,
+                    all[50 + n].1.as_slice(),
+                )
+            })
+            .collect();
+        rig.held_up(30, &said);
+        rig.rounds(pause);
+        let before = rig.counters();
+        for (n, (sequence, opus)) in all[70..130].iter().enumerate() {
+            rig.insert(1, *sequence, n == 59, opus);
+            rig.round();
+        }
+        rig.rounds(10);
+        let counters = rig.counters();
+        let played = counters.from_packets - before.from_packets;
+        assert_eq!(played, 60 * FRAME as u64, "{pause}: {counters:?}");
+        assert_eq!(concealed(&counters), 0, "{pause}");
+    }
+}
+
+/// Speech ends while nobody asks for sound, and begins again after a pause. Only what was over by then is
+/// left out.
+///
+/// A client that takes no numbers for silence loses more. That is known and not repaired, see the README.
+/// This says how much it is today: what is lost, and what is guessed, in ms.
+#[test]
+fn speech_that_begins_while_nobody_asks_goes_on_where_it_is_by_then() {
+    let all = packets(&speech(6.0), 1);
+    for (held, pause, known) in [
+        (300, 30, (20, 0)),
+        (300, 90, (20, 0)),
+        (300, 200, (20, 0)),
+        (600, 400, (438, 340)),
+    ] {
+        for numbered in [true, false] {
+            let mut worst = (0, 0);
+            for begins in (pause + 10..held).step_by(20).chain([held - 20, held - 10]) {
+                let mut rig = Rig::small();
+                for (sequence, opus) in &all[..400] {
+                    rig.insert(1, *sequence, false, opus);
+                    rig.round();
+                }
+                // When each packet comes, its number, whether it is a last one, and the sound.
+                let first = (begins - pause) / 10;
+                let silence = if numbered { pause / 10 } else { 0 };
+                let ends = (0..first).map(|n| (n * 10, 400 + n, n + 1 == first));
+                let begins_again =
+                    (0..60).map(|n| (begins + n * 10, 400 + first + silence + n, n == 59));
+                let said: Vec<_> = ends
+                    .chain(begins_again)
+                    .zip(&all[400..])
+                    .map(|((after, sequence, last), (_, opus))| {
+                        (after, sequence, last, opus.as_slice())
+                    })
+                    .collect();
+                let (meanwhile, later) = said.split_at((first + (held - begins) / 10) as usize);
+                rig.held_up(held / 10, meanwhile);
+                let before = rig.counters();
+                for (_, sequence, last, opus) in later {
+                    rig.insert(1, *sequence, *last, opus);
+                    rig.round();
+                }
+                rig.rounds(50);
+                let counters = rig.counters();
+                let case = format!("{held} ms, {pause} ms before {begins}, numbered: {numbered}");
+                let heard = counters.from_packets - before.from_packets;
+                let due = (later.len() * FRAME) as u64;
+                assert!(heard <= due + 48, "{case}: {heard} of {due}");
+                if numbered {
+                    assert!(heard + 48 >= due, "{case}: {heard} of {due}");
+                    assert_eq!(concealed(&counters), concealed(&before), "{case}");
+                }
+                worst.0 = worst.0.max(due.saturating_sub(heard) / 48);
+                worst.1 = worst
+                    .1
+                    .max((concealed(&counters) - concealed(&before)) / 48);
+                assert_eq!(
+                    rig.played().len() + counters.discarded as usize,
+                    400 + said.len(),
+                    "{case}: {counters:?}"
+                );
+            }
+            if !numbered {
+                assert_eq!(worst, known, "{held} ms, pause {pause} ms");
+            }
+        }
+    }
+}
+
+/// What the network does with packets while nobody asks for sound does not move the numbers. An attempt to
+/// find silence without numbers by when packets came failed in each of these.
+#[test]
+fn nothing_that_comes_while_nobody_asks_moves_the_numbers() {
+    let all = packets(&speech(6.0), 1);
+    /// When a packet comes, its number, and whether it is a last one. Number 400 is due at 0 ms.
+    type Comes = (u64, u64, bool);
+    let cases: [(&str, u64, &[Comes]); 6] = [
+        (
+            "a copy of the end after the next piece began",
+            200,
+            &[(0, 400, true), (100, 401, false), (110, 400, true)],
+        ),
+        (
+            "a long pause",
+            2020,
+            &[(0, 400, true), (2000, 401, false), (2010, 402, false)],
+        ),
+        (
+            "a copy of the end, and then a gap of the network",
+            200,
+            &[
+                (0, 400, true),
+                (10, 401, false),
+                (20, 402, false),
+                (25, 400, true),
+                (90, 403, false),
+                (91, 404, false),
+            ],
+        ),
+        (
+            "the second packet first",
+            100,
+            &[(0, 400, true), (95, 402, false), (96, 401, false)],
+        ),
+        (
+            "two short pieces",
+            200,
+            &[(0, 400, true), (60, 401, true), (120, 402, false)],
+        ),
+        (
+            "silence with numbers, and a network that is late",
+            200,
+            &[
+                (0, 400, true),
+                (100, 405, false),
+                (101, 406, false),
+                (102, 407, false),
+            ],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, held, said) in cases {
+        let mut rig = Rig::small();
+        for (sequence, opus) in &all[..400] {
+            rig.insert(1, *sequence, false, opus);
+            rig.round();
+        }
+        let usual = rig.playout.playhead(1).unwrap();
+        let usual = (399 - usual.sequence) as i64 * FRAME as i64 - usual.samples as i64;
+        let opus = |sequence: u64| all[sequence as usize].1.as_slice();
+        let mut meanwhile: Vec<_> = said
+            .iter()
+            .map(|(after, n, last)| (*after, *n, *last, opus(*n)))
+            .collect();
+        // Then he goes on without a pause, and the network is as fast as usual.
+        let (after, newest, _) = *said
+            .iter()
+            .max_by_key(|(_, sequence, _)| *sequence)
+            .unwrap();
+        let numbered = name.contains("network");
+        let mut sequence = newest + 1;
+        let mut comes = if numbered {
+            (sequence - 400) * 10
+        } else {
+            after + 10
+        };
+        let latest = said.iter().map(|(after, ..)| *after).max().unwrap();
+        while comes < held {
+            meanwhile.push((comes.max(latest), sequence, false, opus(sequence)));
+            (comes, sequence) = (comes + 10, sequence + 1);
+        }
+        let mut sent: BTreeSet<_> = (0..400).collect();
+        sent.extend(meanwhile.iter().map(|(_, sequence, ..)| *sequence));
+        rig.held_up(held / 10, &meanwhile);
+        for _ in 0..60 {
+            rig.insert(1, sequence, false, opus(sequence));
+            rig.round();
+            sent.insert(sequence);
+            sequence += 1;
+        }
+        let counters = rig.counters();
+        let head = rig.playout.playhead(1).unwrap();
+        let wait = (sequence - 1 - head.sequence) as i64 * FRAME as i64 - head.samples as i64;
+        let copies = said.len()
+            - said
+                .iter()
+                .map(|(_, sequence, _)| *sequence)
+                .collect::<BTreeSet<_>>()
+                .len();
+        let fine = [
+            ("a wrong number", rig.played().is_subset(&sent)),
+            (
+                "not counted",
+                rig.played().len() + counters.discarded as usize == sent.len(),
+            ),
+            ("copies", counters.duplicates == copies as u64),
+            ("strays", counters.strays == 0),
+            ("the wait", (wait - usual).abs() <= 48),
+        ];
+        wrong.extend(
+            fine.iter()
+                .filter(|(_, fine)| !fine)
+                .map(|(what, _)| format!("{name}: {what}")),
+        );
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The network held up speech that was given up, and all of it is over when it comes. It is counted.
+#[test]
+fn speech_that_comes_after_it_was_over_is_counted() {
+    let all = packets(&speech(1.0), 1);
+    let mut rig = Rig::small();
+    for (sequence, opus) in &all[..50] {
+        rig.insert(1, *sequence, false, opus);
+        rig.round();
+    }
+    rig.rounds(40);
+    assert_eq!(rig.stops(), [Stop::Lost]);
+    let before = rig.counters();
+    for (sequence, opus) in &all[50..60] {
+        rig.insert(1, *sequence, false, opus);
+    }
+    rig.rounds(10);
+    let counters = rig.counters();
+    assert_eq!(counters.discarded - before.discarded, 10, "{counters:?}");
+    assert_eq!(counters.from_packets, before.from_packets);
+    assert_eq!(counters.spurts, 1);
 }
 
 /// `brmble-device` lowers the delay of the loudspeaker by asking for nothing in one round. It throws
@@ -160,6 +566,7 @@ fn a_round_without_a_question_makes_the_delay_shorter_and_is_not_heard() {
         let (mut sent, mut now, mut ready) = (0, 0, 2 * period);
         // From the microphone to the ear.
         let mut delays = Vec::new();
+        let mut before = rig.counters();
         while sent < packets.len() {
             now += period;
             while sent < packets.len() && sent * FRAME <= now {
@@ -175,6 +582,7 @@ fn a_round_without_a_question_makes_the_delay_shorter_and_is_not_heard() {
             }
             if now / period == 8 * 48_000 / period {
                 ready -= period;
+                before = rig.counters();
                 continue;
             }
             if let Some(head) = rig.playout.playhead(1).filter(|_| now > 48_000) {
@@ -210,6 +618,13 @@ fn a_round_without_a_question_makes_the_delay_shorter_and_is_not_heard() {
             })
             .sum();
         assert!((0..=most).contains(&taken), "{taken}");
+        // The counters tell where the rest went, to within 1 ms.
+        let faster = (counters.faster - before.faster) as i32;
+        let slower = (counters.slower - before.slower) as i32;
+        let left = period as i32 - taken - (faster - slower);
+        assert!(left.abs() < 48, "{taken} {faster} {slower}");
+        let changes = counters.speed_changes - before.speed_changes;
+        assert!(most > 0 || changes > 0, "{changes}");
     }
 }
 
@@ -584,6 +999,7 @@ fn a_packet_in_between_makes_it_a_new_gap() {
     let [replaced] = taken_back[..] else {
         panic!("{taken_back:?}");
     };
+    assert_eq!(rig.counters().taken_back, replaced as u64);
     assert!((FRAME / 4..FRAME).contains(&replaced), "{replaced}");
     let expected = [
         (Source::Deep, FRAME),
@@ -619,6 +1035,40 @@ fn a_removed_talker_fades_out_and_can_come_back() {
     rig.rounds(3);
     assert_eq!(rig.playout.talkers(), 0);
     assert_eq!(rig.playout.playhead(1), None);
+}
+
+#[test]
+fn sound_that_was_ready_when_somebody_leaves_counts_once() {
+    let packets = packets(&speech(1.0), 1);
+    let mut rig = Rig::small();
+    for (sequence, opus) in &packets {
+        rig.insert(1, *sequence, false, opus);
+        rig.round();
+    }
+    // A short round, so the rest of a frame is ready. Of that only a fade of 5 ms is played.
+    let (mut taken_back, mut head) = (Vec::new(), None);
+    let mut now = Duration::from_millis(rig.round * 10 + 5);
+    for count in [FRAME / 4, FRAME, FRAME, FRAME] {
+        if count == FRAME {
+            head = head.or(rig.playout.playhead(1));
+            rig.playout.remove(1);
+        }
+        let mut note = |event| {
+            if let Event::TakenBack { samples, .. } = event {
+                taken_back.push(samples);
+            }
+        };
+        let mut out = [0.0; FRAME];
+        rig.playout
+            .render_with(&mut out[..count], now, rig.budget, &mut note);
+        now += Duration::from_micros(count as u64 * 1_000 / 48);
+    }
+    // All that was decoded, without what was heard, the 16 samples around that and the fade.
+    let head = head.unwrap();
+    let heard = head.sequence as usize * FRAME + head.samples;
+    let ready = rig.counters().from_packets as usize - heard;
+    assert_eq!(taken_back, [ready - 16 - 240]);
+    assert_eq!(rig.counters().taken_back, taken_back[0] as u64);
 }
 
 /// The next one with this id is somebody else, whom nobody muted.
@@ -945,6 +1395,10 @@ enum Step {
     Clear,
     Volume(u32, f32, bool),
     Deafen(bool),
+    NewRounds,
+    Resume,
+    /// Time passes without a round.
+    Skip(usize),
     /// The network delivers nothing for a while.
     Wait(usize),
 }
@@ -975,6 +1429,9 @@ fn step() -> impl Strategy<Value = Step> {
         1 => Just(Step::Clear),
         1 => (talker, any::<f32>(), any::<bool>()).prop_map(|(t, v, m)| Step::Volume(t, v, m)),
         1 => any::<bool>().prop_map(Step::Deafen),
+        1 => Just(Step::NewRounds),
+        1 => Just(Step::Resume),
+        1 => prop_oneof![0..20_000usize, any::<u32>().prop_map(|n| n as usize)].prop_map(Step::Skip),
         1 => (0..100usize).prop_map(Step::Wait),
     ]
 }
@@ -1051,6 +1508,12 @@ fn run(steps: &[Step], real: &[Vec<u8>]) -> (Vec<f32>, Counters) {
                 playout.set_level(*talker, level).unwrap();
             }
             Step::Deafen(deafened) => playout.set_deafened(*deafened),
+            Step::NewRounds => playout.new_rounds(),
+            Step::Resume => playout.resume(&mut |_| ()),
+            Step::Skip(count) => {
+                playout.skip(now, *count, &mut |_| ());
+                now += Duration::from_micros(*count as u64 * 125 / 6);
+            }
         }
         for talker in 0..5 {
             playout.playhead(talker);

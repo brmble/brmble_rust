@@ -120,21 +120,27 @@ fn only_what_was_said_with_the_key_down_is_heard() {
     wait_until("the end", || ben.call.talking().is_empty());
     is_silent(&fake);
 
-    ben.heard();
-    let down = stage.fake.now();
-    anna.call.press();
-    thread::sleep(ms(600));
-    anna.call.release();
-    let up = stage.fake.now();
-    thread::sleep(ms(600));
-    is_silent(&fake);
-    let line = line_up(&ben.heard(), down, 48 * 1300);
-    let loud = |sample: &f32| sample.abs() > 1e-3;
-    let first = line.iter().position(loud).unwrap() / 48;
-    let last = line.iter().rposition(loud).unwrap() / 48;
-    let held = (up - down).as_millis() as usize;
-    assert!(first < 150, "{first}");
-    assert!((held..held + 200 + 150).contains(&last), "{last} of {held}");
+    let one_word = || {
+        ben.heard();
+        let down = stage.fake.now();
+        anna.call.press();
+        thread::sleep(ms(600));
+        anna.call.release();
+        let up = stage.fake.now();
+        thread::sleep(ms(600));
+        is_silent(&fake);
+        let line = line_up(&ben.heard(), down, 48 * 1300);
+        let loud = |sample: &f32| sample.abs() > 1e-3;
+        let first = line.iter().position(loud).ok_or("nothing was heard")? / 48;
+        let last = line.iter().rposition(loud).unwrap_or(0) / 48;
+        let held = (up - down).as_millis() as usize;
+        if first < 150 && (held..held + 200 + 150).contains(&last) {
+            Ok(())
+        } else {
+            Err(format!("heard from {first} to {last} ms of {held}"))
+        }
+    };
+    unless_too_busy(one_word, || stage.fake.take_overslept(), || ()).unwrap();
 }
 
 #[test]
@@ -165,22 +171,125 @@ fn a_microphone_that_disappears_ends_the_utterance() {
     let stage = Stage::new().unwrap();
     let anna = enter(&stage, &server, "anna", Transmit::Continuous);
     let ben = enter(&stage, &server, "ben", Transmit::Continuous);
-    until_both_are_heard(&anna, &ben);
-    stage.fake.unplug(&anna.microphone);
-    stage.fake.unplug(&ben.speaker);
-    // Shown although ben has no loudspeaker any more.
-    wait_until("the end", || ben.call.talking().is_empty());
-    assert_eq!(anna.call.report().sending.broken_off, 1);
+    let broken_off = || anna.call.report().sending.broken_off;
+    let unplug = || {
+        // A sound card that gets no processor for 60 ms ends the utterance too, and that is right. But
+        // then it overslept, and without that nothing may end it before the plug is pulled.
+        let begin = broken_off();
+        until_both_are_heard(&anna, &ben);
+        let plugged_in = broken_off();
+        stage.fake.unplug(&anna.microphone);
+        stage.fake.unplug(&ben.speaker);
+        // Shown although ben has no loudspeaker any more.
+        wait_until("the end", || ben.call.talking().is_empty());
+        match (plugged_in - begin, broken_off() - plugged_in) {
+            (0, 1) => Ok(()),
+            (before, after) => Err(format!(
+                "broken off: {before} before the end, {after} at the end"
+            )),
+        }
+    };
+    let plug_in = || {
+        stage.fake.plug_in(&anna.microphone);
+        stage.fake.plug_in(&ben.speaker);
+    };
+    unless_too_busy(unplug, || stage.fake.take_overslept(), plug_in).unwrap();
     let is_lost = |(_, event): (_, brmble_device::Event)| {
         matches!(event, brmble_device::Event::Stopped { .. })
     };
     assert!(anna.devices.try_iter().any(is_lost));
-    stage.fake.plug_in(&anna.microphone);
-    stage.fake.plug_in(&ben.speaker);
+    plug_in();
     wait_until("anna is back", || !ben.call.talking().is_empty());
     ben.heard();
     wait_until("the loudspeaker is back", || !ben.heard().is_empty());
     say_and_compare(&anna, &ben);
+}
+
+/// The microphone of the headset is the only one, so there is no voice before the user agrees.
+#[test]
+fn a_bluetooth_headset_waits_for_a_yes() {
+    let (_fake, server) = start();
+    let stage = Stage::new().unwrap();
+    let ben = enter(&stage, &server, "ben", Transmit::Continuous);
+    let headset = Spec {
+        connection: Connection::Bluetooth,
+        ..Spec::default()
+    };
+    let wait = |allowed: Vec<DeviceId>, name: &str| {
+        let config = CallConfig {
+            bluetooth: allowed,
+            ..call_config(Transmit::Continuous)
+        };
+        let speaker = Spec::default();
+        let anna = stage.enter(
+            common::config(&server, name),
+            config,
+            headset.clone(),
+            speaker,
+        );
+        let anna = anna.unwrap();
+        anna.say(sound::speech(5.0), true);
+        anna
+    };
+    let anna = wait(vec![], "anna");
+    wait_until("the question", || anna.call.bluetooth_question().is_some());
+    let asked = anna.call.bluetooth_question().unwrap();
+    assert_eq!(asked.id, anna.microphone);
+    thread::sleep(ms(1000));
+    assert_eq!(stage.fake.opened(&anna.microphone), 0);
+    assert!(ben.call.talking().is_empty());
+
+    anna.call.allow_bluetooth(asked.id);
+    wait_until("anna is heard", || !ben.call.talking().is_empty());
+    assert_eq!(anna.call.bluetooth_question(), None);
+    // The same choice once more is no reason for a gap.
+    let same = Selection::Fixed(anna.microphone.clone());
+    anna.call.set_microphone(same);
+    thread::sleep(ms(300));
+    assert_eq!(stage.fake.opened(&anna.microphone), 1);
+    drop(anna);
+
+    // The next call knows the answer.
+    let again = wait(vec![DeviceId("fake:microphone of again".into())], "again");
+    wait_until("again is heard", || !ben.call.talking().is_empty());
+    assert_eq!(again.call.bluetooth_question(), None);
+}
+
+#[test]
+fn volumes_are_told_as_the_engine_has_them() {
+    let (fake, server) = start();
+    let stage = Stage::new().unwrap();
+    let anna = enter(&stage, &server, "anna", Transmit::Continuous);
+    let ben = enter(&stage, &server, "ben", Transmit::Continuous);
+    let id = fake.session_of("ben").unwrap();
+    // The server knows ben a moment before anna does, and a level for somebody unknown is lost.
+    wait_until("anna knows ben", || {
+        anna.call.client().snapshot().users.contains_key(&id)
+    });
+    assert_eq!(
+        (anna.call.volume(), anna.call.level(id)),
+        (1.0, Level::default())
+    );
+    for (wish, volume) in [(0.5, 0.5), (1e9, Level::MAX), (f32::NAN, 0.0), (-1.0, 0.0)] {
+        let level = |volume| Level {
+            volume,
+            muted: true,
+        };
+        assert!(anna.call.set_volume(wish));
+        anna.call.set_level(id, level(wish));
+        wait_until("both are in force", || {
+            anna.call.volume() == volume && anna.call.level(id) == level(volume)
+        });
+    }
+    assert!(anna.call.set_transmit(Transmit::PushToTalk));
+    wait_until("the key", || anna.call.transmit() == Transmit::PushToTalk);
+
+    // Nobody is there with this id, so nothing happens.
+    anna.call.set_level(id + 1, anna.call.level(id));
+    thread::sleep(ms(300));
+    assert_eq!(anna.call.level(id + 1), Level::default());
+    drop(ben);
+    wait_until("ben left", || anna.call.level(id) == Level::default());
 }
 
 /// The server gives an id again later. Whoever gets it was muted by nobody.
@@ -206,6 +315,7 @@ fn nobody_inherits_the_level_of_somebody_else() {
         if !late {
             anna.call.set_level(id, muted);
             thread::sleep(ms(300));
+            assert_eq!(anna.call.level(id), muted);
             anna.heard();
             thread::sleep(ms(1000));
             assert!(!loud(&anna));
@@ -221,6 +331,7 @@ fn nobody_inherits_the_level_of_somebody_else() {
         fake.give_next(id);
         let carl = enter(&stage, &server, names[1], Transmit::Continuous);
         assert_eq!(fake.session_of(names[1]), Some(id));
+        assert_eq!(anna.call.level(id), Level::default());
         anna.heard();
         carl.say(sound::speech(5.0), true);
         wait_until("carl is heard", || loud(&anna));

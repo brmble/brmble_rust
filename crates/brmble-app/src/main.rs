@@ -1,0 +1,125 @@
+//! Opens the window:
+//!
+//! ```text
+//! brmble-app [--data DIR [--old-data DIR]] [--demo SCENE] [--size 1280x800]
+//! ```
+//!
+//! `--data` is the folder for settings and secrets, `--old-data` that of the old client. Only one copy
+//! of the program can use a folder: the next one says so and does nothing else. A build for
+//! development needs `--data`, so that it never touches the data of somebody who uses the program. With
+//! the feature `driver` it also has an imagined computer, and opens no microphone or loudspeaker.
+//! `--demo` shows a made-up scene, and then nothing is read, written or connected.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::process::ExitCode;
+
+#[cfg(not(windows))]
+fn main() -> ExitCode {
+    eprintln!("the window of Brmble exists on Windows only");
+    ExitCode::FAILURE
+}
+
+#[cfg(windows)]
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(windows)]
+fn run() -> Result<(), String> {
+    use std::sync::Arc;
+
+    use brmble_app::files::{Folders, HANDOVER};
+    use brmble_app::model::{Model, Stage};
+    use brmble_app::{demo, link, view, worker};
+    use brmble_client::storage::Dpapi;
+
+    let options = options(std::env::args().skip(1))?;
+    let failed = |error| format!("the worker does not start: {error}");
+    if let Some(scene) = options.demo {
+        let (front, changes) = demo::start(scene).map_err(failed)?;
+        view::run(front, changes, options.size);
+        return Ok(());
+    }
+    let folders = Folders::choose(
+        options.data,
+        options.old_data,
+        cfg!(debug_assertions),
+        |name| std::env::var_os(name).map(Into::into),
+    )?;
+    let place = match folders.claim(HANDOVER) {
+        Ok(place) => place,
+        Err(refusal) => {
+            let model = Model {
+                stage: Stage::Refused(refusal),
+                ..Model::default()
+            };
+            let (front, _, changes) = link::link(model, std::time::Instant::now());
+            view::run(front, changes, options.size);
+            return Ok(());
+        }
+    };
+    #[cfg(feature = "driver")]
+    let (backend, _clock) = demo::computer().map_err(failed)?;
+    #[cfg(not(feature = "driver"))]
+    let backend = brmble_client::call::system();
+    let (front, changes, worker) = worker::start(worker::Options {
+        place,
+        protector: Arc::new(Dpapi),
+        backend,
+        only_here: cfg!(feature = "driver"),
+    })
+    .map_err(failed)?;
+    view::run(front, changes, options.size);
+    worker.finish();
+    Ok(())
+}
+
+#[cfg(windows)]
+struct Options {
+    data: Option<std::path::PathBuf>,
+    old_data: Option<std::path::PathBuf>,
+    demo: Option<brmble_app::demo::Scene>,
+    size: (f32, f32),
+}
+
+#[cfg(windows)]
+fn options(mut arguments: impl Iterator<Item = String>) -> Result<Options, String> {
+    use brmble_app::demo::Scene;
+
+    let mut options = Options {
+        data: None,
+        old_data: None,
+        demo: None,
+        size: (1280., 800.),
+    };
+    while let Some(argument) = arguments.next() {
+        let value = arguments
+            .next()
+            .ok_or_else(|| format!("{argument} needs a value"))?;
+        match argument.as_str() {
+            "--data" => options.data = Some(value.into()),
+            "--old-data" => options.old_data = Some(value.into()),
+            "--demo" => {
+                let scene = Scene::named(&value).ok_or_else(|| {
+                    let names = Scene::ALL.map(|(name, _)| name).join(", ");
+                    format!("no scene {value}, only {names}")
+                })?;
+                options.demo = Some(scene);
+            }
+            "--size" => {
+                let sides = value.split_once('x');
+                let sides = sides.and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+                options.size =
+                    sides.ok_or_else(|| format!("{value} is not a size such as 1280x800"))?;
+            }
+            _ => return Err(format!("unknown option {argument}")),
+        }
+    }
+    Ok(options)
+}

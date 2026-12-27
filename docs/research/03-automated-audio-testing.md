@@ -431,7 +431,7 @@ Milestone 0 builds only this:
 
 ### 8.4 Open questions before the proof
 
-Three decisions of the owner, prepared on 2026-12-27. **Until there is an answer nothing changes, no limit is frozen and the proof does not start.** Everything here is measured on calibration speech, unless it says "inferred" (worked out from measured numbers) or "judged" (an opinion). The advice is that of the agent that built the harness.
+Four decisions of the owner, prepared on 2026-12-27. **Until there is an answer nothing changes, no limit is frozen and the proof does not start.** Everything here is measured on calibration speech, unless it says "inferred" (worked out from measured numbers) or "judged" (an opinion). The advice is that of the agent that built the harness.
 
 #### A. ViSQOL for a bad resampler, with default Mumble
 
@@ -527,6 +527,30 @@ So every fault that must be found is still found in every piece where it had a p
 | 2. No gate on these false alarms | Three gates less, and nobody notices when `mismatch` gets noisier |
 | 3. Count per piece of 14 s | With the ten calibration speakers 40 alarms would be allowed instead of 8 or 9, about 20 with 28 speakers (inferred). The gate hardly protects then (judged) |
 | **4. Leave out the disturbed stretch (advice)** | The number allowed does not go up. `mismatch` misses what happens only in that stretch. To build: about 30 lines and tests, then count the false alarms again |
+
+#### D. `mismatch` was never set for the way Brmble sends
+
+Added on 2026-12-27, after the first recordings of Brmble in the place of Mumble. Nothing was changed for it.
+
+**What happens.** In 40 recordings of Brmble to Brmble at 40 kb/s `mismatch` went off 6 times, at 4 texts. Nothing was wrong with the sound: at all six moments the recording is the same as Opus alone, with a difference of 46 to 134 dB below the sound, once the packets start at the same place in the text. Opus rounds differently when they start elsewhere: at another place that was tried, no alarm was left. In the same 30 texts Opus alone also raised 3 alarms in the mode of Mumble, and 1 in that of Brmble.
+
+**Why.** The limits come from three settings of Opus, each as Mumble makes them. At 40 kb/s Mumble uses the mode `AUDIO`, and Brmble always uses `LOWDELAY`. That combination was never among them. The cause of question C cannot play a part here: this mode has no other one to switch to.
+
+The limit was meant to give about 1 false alarm per hour.
+
+| Opus alone, 151 calibration pieces, packets of 10 ms | Alarms | Per hour of speech |
+|---|---|---|
+| 40 kb/s, as tuned Mumble (the control: the 14 of question C) | 14 | 23.2 |
+| **40 kb/s, as Brmble** | 3 | 5.0 |
+| 72 kb/s, as both | 0 | 0.0 |
+
+**What it means for a frozen limit.** Today `mismatch` decides nothing about a client: it is counted apart, and not among the events per minute. So freezing it as it is lets nobody pass or fail. But its number stands in the report, and is easily read as damage. A gate on it later would blame Brmble for what Opus does.
+
+| Choice | Effect |
+|---|---|
+| 1. Freeze it as it is | Every mismatch of Brmble has to be looked into by hand, as was done here |
+| 2. Set the limit with the setting of Brmble too | Fewer false alarms perhaps, but the limit can only become looser, for Mumble as well. Then it finds fewer real swaps |
+| **3. Freeze it as it is, and compare Brmble with Opus alone (advice)** | We know exactly how Brmble sets Opus, so in a good network a recording must be the same as Opus alone. If it is, the mismatch is marked as one of Opus. If it is not, something is wrong in Brmble, however small. This is much sharper than any limit, and it changes no limit. It does not work with lost packets, nor when Brmble works on the voice from milestone 6 on. To build: about 60 lines and tests (estimate) |
 
 #### Where else the proof can fail
 

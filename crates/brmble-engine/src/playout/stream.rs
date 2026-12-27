@@ -114,6 +114,7 @@ pub(super) struct Stream {
     old_count: Option<usize>,
 
     speed: f64,
+    gained: Gained,
     rest: i64,
     wanting: i64,
     cutting: bool,
@@ -170,6 +171,7 @@ impl Stream {
             old: [0.0; FADE],
             old_count: None,
             speed: 1.0,
+            gained: Gained::default(),
             rest: 0,
             wanting: 0,
             cutting: false,
@@ -335,6 +337,7 @@ impl Stream {
     pub fn prepare(&mut self, round: &mut Round) {
         let samples = std::mem::take(&mut self.taken_back);
         if samples > 0 {
+            round.counters.taken_back += samples as u64;
             self.tell(round, |talker| Event::TakenBack { talker, samples });
         }
         if self.state == State::Idle && !self.begin(round) {
@@ -357,14 +360,14 @@ impl Stream {
         let Some(first) = self.store.next(i64::MIN) else {
             return false;
         };
-        let target = self.wanted(round);
+        let target = self.wanted(round.config);
         let due = target.map_or(first.start, |target| round.clock + target);
         let (start, wait) = if !self.fresh && first.start < self.decode_at {
             // The network held up speech that was given up. Go on where it should be by now, and
             // drop what came before.
             let next = self.store.covering(due).or_else(|| self.store.next(due));
             let Some(next) = next else {
-                self.store.drop_before(due);
+                round.counters.discarded += self.store.drop_before(due);
                 return false;
             };
             (next.start.max(due), (next.start - due).max(0))
@@ -429,6 +432,7 @@ impl Stream {
         self.old_count = Some(count);
         self.fifo.unpush(unplayed as usize);
         self.decode_at = from;
+        round.counters.taken_back += unplayed as u64;
         self.tell(round, |talker| Event::TakenBack {
             talker,
             samples: unplayed as usize,
@@ -441,7 +445,7 @@ impl Stream {
         if round.config.faults.fixed_speed {
             return;
         }
-        let Some(target) = self.wanted(round) else {
+        let Some(target) = self.wanted(round.config) else {
             return;
         };
         // Above 0 there is too little delay.
@@ -449,11 +453,15 @@ impl Stream {
         if self.rest <= 0 {
             error += self.stretch(error, round);
         }
+        let before = self.speed;
         self.speed = if error.abs() < CLOSE {
             1.0
         } else {
             1.0 - (error as f64 / SECOND as f64).clamp(-SPEED, SPEED)
         };
+        if self.speed != 1.0 && (self.speed - 1.0) * (before - 1.0) <= 0.0 {
+            round.counters.speed_changes += 1;
+        }
     }
 
     /// Takes out or repeats a pitch period if the delay is so wrong that the speed would take too
@@ -488,8 +496,8 @@ impl Stream {
     }
 
     /// The offset that playback should have.
-    fn wanted(&mut self, round: &Round) -> Option<i64> {
-        let config = &round.config.delay;
+    fn wanted(&mut self, config: &PlayoutConfig) -> Option<i64> {
+        let config = &config.delay;
         let target = self.arrivals.target(config)?;
         // The copy of a lost packet is in the next one, so that has to be there as well.
         let wait = config.wait_for_fec && self.loss > 0.01;
@@ -565,6 +573,9 @@ impl Stream {
             }
         }
         self.fifo.read(out, self.speed, round.kernel);
+        let (faster, slower) = self.gained.add((self.speed - 1.0) * out.len() as f64);
+        round.counters.faster += faster;
+        round.counters.slower += slower;
         self.rest -= out.len() as i64;
         if self.state == State::Playing {
             self.offset = self.needed() - (round.clock + out.len() as i64);
@@ -662,7 +673,7 @@ impl Stream {
             self.state = State::Ending(Stop::Lost);
             return;
         }
-        let wanted = self.wanted(round);
+        let wanted = self.wanted(round.config);
         let short = wanted.map_or(0, |target| self.needed() - round.clock - target);
         if short >= NEAR && self.go_back(short, round) {
             return;
@@ -755,9 +766,86 @@ impl Stream {
         }
     }
 
+    /// See [`Playout::resume`](super::Playout::resume). It is `clock` now, and what was needed before that is
+    /// over, also the start of speech that came in meanwhile.
+    pub fn resume(
+        &mut self,
+        clock: i64,
+        config: &PlayoutConfig,
+        counters: &mut Counters,
+        events: &mut dyn FnMut(Event),
+    ) {
+        let mut why = match self.state {
+            State::Ending(why) => why,
+            _ => Stop::Lost,
+        };
+        let first = self.store.next(i64::MIN);
+        if self.state == State::Playing || first.is_some() {
+            let wanted = self.wanted(config).unwrap_or(self.offset);
+            // Not further than the best delay says. The present one never waits longer than
+            // `DelayConfig::max`, so it can be past speech that is only due now.
+            let from = self.decode_at.max(clock + wanted.min(self.offset));
+            let end = self.ends.last_until(self.decode_at.max(clock + wanted));
+            let over = end.filter(|end| self.store.next(*end).is_none());
+            let missed = if let Some(end) = over {
+                // As if all of it had been played.
+                why = Stop::Terminator;
+                self.fresh = true;
+                self.decode_at = end;
+                self.pass(end);
+                i64::MAX
+            } else {
+                // Speech that is not due yet still begins as usual.
+                self.fresh &= first.is_some_and(|first| first.start >= from);
+                self.decode_at = from;
+                from
+            };
+            counters.discarded += self.store.drop_before(missed);
+        }
+        if self.state != State::Idle {
+            let samples = std::mem::take(&mut self.taken_back) + self.fifo.ahead();
+            counters.taken_back += samples as u64;
+            self.fifo.restart();
+            self.state = State::Idle;
+            self.speed = 1.0;
+            if let Some(talker) = self.talker {
+                events(Event::TakenBack { talker, samples });
+                events(Event::Stopped { talker, why });
+            }
+        }
+    }
+
+    /// See [`Playout::new_rounds`](super::Playout::new_rounds). Who does not play needs the old times to
+    /// begin with.
+    pub fn new_rounds(&mut self) {
+        if self.state == State::Playing {
+            self.arrivals.new_rounds();
+        }
+    }
+
     /// Places the packets of the last round in time, before a new round of `length` samples.
     pub fn settle(&mut self, now: Time, clock: i64, length: i64, config: &PlayoutConfig) {
         self.arrivals.settle(now, clock, length, &config.delay);
+    }
+}
+
+/// Parts of samples that the speed won and cost, until they are whole. Apart, or small changes up and
+/// down would cancel each other out and nobody would see them.
+#[derive(Default)]
+struct Gained {
+    faster: f64,
+    slower: f64,
+}
+
+impl Gained {
+    /// `samples` is above 0 for faster. Returns the whole samples: (faster, slower).
+    fn add(&mut self, samples: f64) -> (u64, u64) {
+        self.faster += samples.max(0.0);
+        self.slower += (-samples).max(0.0);
+        let whole = (self.faster.trunc(), self.slower.trunc());
+        self.faster -= whole.0;
+        self.slower -= whole.1;
+        (whole.0 as u64, whole.1 as u64)
     }
 }
 
@@ -765,5 +853,25 @@ fn fade_out(tail: &mut [f32]) {
     let count = tail.len();
     for (n, sample) in tail.iter_mut().enumerate() {
         *sample *= rise(count - 1 - n, count);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_speed_that_turns_around_counts_in_both_directions() {
+        let (mut gained, mut faster, mut slower) = (Gained::default(), 0, 0);
+        for _ in 0..100 {
+            for speed in [1.0 + SPEED, 1.0, 1.0 - SPEED] {
+                let new = gained.add((speed - 1.0) * 240.0);
+                faster += new.0;
+                slower += new.1;
+            }
+        }
+        // 96 each, and what is not whole yet.
+        assert!((95..=96).contains(&faster), "{faster}");
+        assert!((95..=96).contains(&slower), "{slower}");
     }
 }

@@ -1276,6 +1276,128 @@ fn a_change_of_the_period_at_any_moment_does_no_harm() {
     assert!(wrong.is_empty(), "{} wrong: {few:?}", wrong.len());
 }
 
+/// PulseAudio says how much the device takes, a moment after that changed. Then no more is ready than those
+/// rounds need, and the way back to long ones costs one hole at most.
+#[test]
+fn a_device_that_tells_its_rounds_gets_what_they_need() {
+    let mut holes = 0;
+    for quarter in 0..160 {
+        let fake = Fake::new(quarter);
+        let mut spec = Spec {
+            jitter: Duration::from_micros(300),
+            tells: Some(ms(1)),
+            blind: quarter >= 80,
+            ..Spec::default()
+        };
+        spec.periods.shortest = 480;
+        let device = speaker(&fake, spec);
+        let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+        rig.engine_late = ms(1);
+        rig.run_for(ms(500) + Duration::from_micros(quarter * 250));
+        assert_eq!(rig.writer().level(), 480);
+        for _ in 0..3 {
+            let before = rig.stream.stats();
+            fake.vary_period(&device, Some((24, 48)));
+            rig.run_for(ms(100));
+            assert_eq!(rig.writer().level(), 240);
+            // What is ready, one round, and the latency of the device.
+            assert!(last_delay(&rig) <= ms(7), "{:?}", last_delay(&rig));
+            let short = rig.stream.stats();
+            assert_eq!(
+                (short.late, short.underruns),
+                (before.late, before.underruns)
+            );
+
+            fake.vary_period(&device, None);
+            rig.run_for(ms(200));
+            assert_eq!(rig.writer().level(), 480);
+            let after = rig.stream.stats();
+            // 240 were ready, without the two short rounds that the engine is behind.
+            let new = after.late + after.underruns - short.late - short.underruns;
+            let silent = after.starved + after.missed - short.starved - short.missed;
+            assert!(
+                new <= 1 && silent <= 336,
+                "{quarter}: {new} holes, {silent} frames"
+            );
+            holes += new;
+        }
+        let stats = rig.stream.stats();
+        let played = rig.finish(&device).remove(0);
+        assert_eq!(
+            check(&played),
+            (stats.starved + stats.missed, 0),
+            "{quarter}"
+        );
+    }
+    assert!(holes > 0, "a hole that never comes needs no answer");
+}
+
+/// The engine is late just when the rounds get long again, so the first long one finds less than a short
+/// one. That part of the hole is known before the device says how long the round was.
+#[test]
+fn a_hole_that_was_known_in_part_is_counted_once() {
+    let mut holes = 0;
+    for step in 0..400 {
+        let fake = Fake::new(step);
+        let mut spec = Spec {
+            jitter: Duration::from_micros(100),
+            tells: Some(ms(1)),
+            blind: true,
+            ..Spec::default()
+        };
+        spec.periods.shortest = 480;
+        let device = speaker(&fake, spec);
+        let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+        rig.run_for(ms(500));
+        fake.vary_period(&device, Some((24, 48)));
+        rig.run_for(ms(200));
+        let before = rig.stream.stats();
+        rig.engine_late = ms(8);
+        rig.run_for(Duration::from_micros(4_000 + step * 5));
+        fake.vary_period(&device, None);
+        rig.run_for(ms(30));
+        rig.engine_late = Duration::ZERO;
+        rig.run_for(ms(300));
+        let stats = rig.stream.stats();
+        let counted = stats.starved + stats.missed;
+        holes += u32::from(counted > before.starved + before.missed);
+        let played = rig.finish(&device).remove(0);
+        let (silent, lost) = check(&played);
+        // Without a position nobody sees half of a short round.
+        assert!(
+            counted.abs_diff(silent) <= 24,
+            "{step}: {silent}, {stats:?}"
+        );
+        assert_eq!(lost, 0, "{step}");
+    }
+    assert!(holes > 300, "{holes}");
+}
+
+/// What the device took from its buffer has to do then.
+#[test]
+fn a_hole_is_counted_right_without_a_position_too() {
+    for late in [12, 20, 190, 1_190].map(ms) {
+        for quarter in 0..40 {
+            let fake = Fake::new(quarter);
+            let mut spec = Spec {
+                jitter: Duration::from_micros(300),
+                blind: true,
+                ..Spec::default()
+            };
+            spec.periods.shortest = 480;
+            let device = speaker(&fake, spec);
+            let mut rig = Rig::new(&fake, PLAYBACK, StreamConfig::default());
+            rig.run_for(ms(500) + Duration::from_micros(quarter * 250));
+            next_call_is_late(&mut rig, late);
+            rig.run_for(secs(1));
+            let stats = rig.stream.stats();
+            assert_eq!((stats.underruns, stats.late), (1, 0), "{late:?}: {stats:?}");
+            let played = rig.finish(&device).remove(0);
+            assert_eq!(check(&played), (stats.missed, 0), "{late:?}");
+        }
+    }
+}
+
 /// If the engine is late while the period gets longer again, a part of a round can be missing.
 #[test]
 fn small_pieces_of_silence_are_counted_too() {

@@ -19,7 +19,9 @@ use tokio::sync::mpsc;
 
 use crate::gate::Gate;
 use crate::network::{Command, EVENTS, Network};
-use crate::voice::{Standing, VoiceReceiver, VoiceSender, incoming_queue, outgoing_queue};
+use crate::voice::{
+    LevelsInForce, Standing, VoiceReceiver, VoiceSender, incoming_queue, outgoing_queue,
+};
 use crate::{Clock, ConnectionError, Identity};
 
 /// Where a server is. TCP and UDP use the same port.
@@ -141,6 +143,7 @@ pub struct Client {
     thread: Thread,
     clock: Clock,
     gate: Arc<Gate>,
+    levels: Arc<LevelsInForce>,
 }
 
 /// A started client and its queues, each for one thread.
@@ -162,6 +165,7 @@ impl Client {
         let (commands, received_commands) = channel();
         let (outgoing, to_network) = outgoing_queue();
         let (from_network, voice_receiver) = incoming_queue();
+        let levels = voice_receiver.levels().clone();
         let (event_sender, events) = mpsc::channel(EVENTS);
         let network = Network {
             server: config.server,
@@ -196,6 +200,7 @@ impl Client {
                 thread: thread.clone(),
                 clock,
                 gate: gate.clone(),
+                levels,
             },
             events: Events(events),
             voice_sender: VoiceSender::new(outgoing, thread, gate, standing),
@@ -274,8 +279,17 @@ impl Client {
         self.command(Command::SetLevel {
             connection,
             session,
-            level,
+            // What is shown later is what counts.
+            level: Level {
+                volume: Level::limit(level.volume),
+                ..level
+            },
         });
+    }
+
+    /// The level that whoever takes [`Incoming::Level`](crate::Incoming::Level) has for somebody.
+    pub(crate) fn level(&self, session: u32) -> Level {
+        self.levels.get(session)
     }
 
     /// Asks the network thread for the current state. It answers in between two packets.

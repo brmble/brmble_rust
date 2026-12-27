@@ -22,6 +22,7 @@ mod client;
 mod clock;
 mod gate;
 mod identity;
+pub mod input;
 mod network;
 pub mod old_client;
 pub mod process;
@@ -35,8 +36,8 @@ mod windows;
 pub use brmble_proto::bandwidth::AudioFormat;
 pub use brmble_proto::control::messages::{permission_denied::DenyType, reject::RejectType};
 pub use brmble_proto::{
-    Channel, Credentials, Fingerprint, JoinError, OfflineReason, ROOT_CHANNEL, Route, Statistics,
-    Time, TransmitMode, User, VoiceBlocked, VoiceSettings,
+    Channel, Credentials, Fingerprint, JoinError, NoUserHash, OfflineReason, ROOT_CHANNEL, Route,
+    Statistics, Time, TransmitMode, User, UserHash, VoiceBlocked, VoiceSettings,
 };
 pub use client::{Client, ClientConfig, Event, Events, ServerAddress, Snapshot, Started};
 pub use clock::Clock;
