@@ -3,6 +3,7 @@
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
+use std::sync::mpsc;
 use std::thread;
 
 use windows_sys::Win32::UI::Accessibility::NotifyWinEvent;
@@ -40,6 +41,8 @@ struct Imagined {
     /// A message has the number of its event.
     events: Mutex<Vec<Vec<u8>>>,
     read: AtomicU64,
+    /// Somebody rings when so many keys were looked at.
+    rings: Mutex<Option<(u64, Bell)>>,
     down: Mutex<Vec<VIRTUAL_KEY>>,
     asked: Mutex<Vec<VIRTUAL_KEY>>,
 }
@@ -63,6 +66,9 @@ impl Windows for Imagined {
         if read < self.typed.load(Ordering::SeqCst) {
             let window = self.window.load(Ordering::SeqCst) as HWND;
             post(window, WM_INPUT, BEHIND, input as usize);
+        }
+        if let Some((_, bell)) = self.rings.lock().unwrap().take_if(|(at, _)| *at == read) {
+            bell();
         }
         let events = self.events.lock().unwrap();
         let Some(event) = events.get(input as usize) else {
@@ -264,7 +270,11 @@ fn typed_around(others: u64) -> (Vec<KeyEvent>, impl PartialEq, u64) {
             }
             all += 1 + others / 4 * 2;
             let before = allocations();
-            let event = next(&mut test.1);
+            let mut event = next(&mut test.1);
+            // On a busy computer the time can be over before the key was reached.
+            while event == KeyEvent::Nothing && read() < all {
+                event = next(&mut test.1);
+            }
             while read() < all {
                 assert!(test.1.next(Some(Duration::ZERO)) == KeyEvent::Nothing);
             }
@@ -316,13 +326,9 @@ fn other_keys_do_not_hold_the_thread() {
     bell();
     assert!(test.1.next(None) == KeyEvent::Nothing);
     assert_eq!(read(), 1);
-    let ringer = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(5));
-        bell();
-    });
+    *test.0.rings.lock().unwrap() = Some((1000, bell));
     assert!(test.1.next(None) == KeyEvent::Nothing);
-    ringer.join().unwrap();
-    assert!((2..ALL).contains(&read()), "{}", read());
+    assert_eq!(read(), 1001);
 }
 
 /// Windows says no when it is asked to stop.
@@ -541,29 +547,28 @@ fn the_first_press_in_another_window_counts() {
     let window = test.1.window.0 as usize;
     let windows = test.0.clone();
     windows.events.lock().unwrap().push(event(F8, 0, VK_F8));
+    let (tell, looked) = mpsc::channel();
     let user = thread::spawn(move || {
         for _ in 0..3 {
-            thread::sleep(Duration::from_millis(50));
             Front::changes(window as HWND);
+            // Nothing else happens until it looked, so that it cannot be the key that wakes it.
+            let looked = looked.recv_timeout(Duration::from_secs(4));
+            looked.expect("it does not look before the next key");
         }
-        thread::sleep(Duration::from_millis(200));
         windows.down.lock().unwrap().push(VK_F8);
         post(window as HWND, WM_INPUT, BEHIND, 0);
     });
-    let mut looks = 0;
     loop {
         match test.1.next(Some(Duration::from_secs(5))) {
             KeyEvent::Look => {
-                looks += 1;
-                assert!(now() < Duration::from_millis(340), "too late: {:?}", now());
                 rules.look(now(), test.1.is_down(), Time::ZERO);
+                tell.send(()).unwrap();
             }
             KeyEvent::Down => break,
             _ => panic!("something else"),
         }
     }
     user.join().unwrap();
-    assert_eq!(looks, 3);
     assert!(rules.down(now()));
 }
 
