@@ -501,6 +501,8 @@ E34 failed on rule 11, and that stays a no. The concealment is [repaired](#conce
     | What the program plays | 8.8 | 10.2 | 11.0 | 11.4 | 20.5 |
 
     All cells are counted with the same measure, so the rules compare like with like. But **the numbers per minute are not what a listener hears.** For M72 this was not compared, because its delay moves within a clip.
+
+    One more difference is known and was left as it is. After a pause of 1 s `loud.rs` starts with a fresh decoder, counted from the last packet. The program counts from where the concealment ended, which is at most 0.12 s later. That is the same for A72 and X34, and plays a part only in pauses of 1.00 to 1.12 s after a last packet that got lost.
 12. **M72 now gives up after 11 lost frames** and is silent then, as Mumble does (`iMissCount > 10`, src/mumble/AudioOutputSpeech.cpp:333 of version 1.5.939), and the next packet gets a new decoder. Before, `loud.rs` concealed for as long as the gap was. Only N4, N5 and N6 have gaps that long. Most numbers of M72 went down by it, which is harder for X34 [measured, old speech, per minute]:
 
     | M72: a, b, d, e, f | N4 | N5 | N6 |

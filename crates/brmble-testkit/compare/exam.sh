@@ -67,12 +67,19 @@ sim() {
     "$BIN/brmble-sim" --speech "$SPEECH.wav" --lead-ms 5 --coder low-delay --bitrate 72000 --json "$@"
 }
 
-# X34 never sends a larger packet than A72, by a test of this crate.
+# X34 never sends a larger packet than A72, by a test of this crate. A test that did not run says nothing about that.
 rule_15() {
-    local name=the_switch_never_sends_more_than_without_copies passed=false said
+    local name=the_switch_never_sends_more_than_without_copies passed said
     said=$(cd "$HERE" && cargo test --locked -p brmble-testkit --test live -- --exact "$name" 2>&1) || true
-    [[ $said != *"test $name ... ok"*"1 passed; 0 failed"* ]] || passed=true
     echo "$said" | tail -5
+    case $said in
+    *"test $name ... ok"*) passed=true ;;
+    *"test $name ... FAILED"*) passed=false ;;
+    *)
+        echo "the test of rule 15 did not run" >&2
+        exit 1
+        ;;
+    esac
     printf '{"code":"%s","passed":%s}\n' "$CODE" "$passed" >"$OUT/test.made.json"
 }
 

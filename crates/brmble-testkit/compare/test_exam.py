@@ -28,11 +28,16 @@ def made(work, name, trace):
     (work / "results" / f"{name}.made.json").write_text(json.dumps(about), encoding="utf-8")
 
 
-def reports(cell, name, runs, better):
+def sent(clips):
+    """The frames that are sent: a clip and 200 ms more."""
+    return [range(int(clip["start_s"] * 100), int(clip["end_s"] * 100) + 21) for clip in clips]
+
+
+def reports(cell, name, runs, better, speech_ms):
     for run in [*range(runs), None]:
         missing = 2000 if cell == "E72w" else 3000
-        report = {"codec_ms": 2.5, "speech_ms": 60000, "gaps": 3, "jumps": 1, "silent_ms": missing, "plain_ms": missing,
-                  "deep_ms": 0, "delay_without_codec": {"p50": 25.6 + better, "p95": 26.1}}
+        report = {"codec_ms": 2.5, "speech_ms": speech_ms, "gaps": 3, "jumps": 1, "silent_ms": missing,
+                  "plain_ms": missing, "deep_ms": 0, "delay_without_codec": {"p50": 25.6 + better, "p95": 26.1}}
         line = {"trace": name, "run": run, "report": report}
         if run is not None and cell != "E72w":
             line |= {"copies": [[[2.0, 900.0]] if better else []], "while_on": [98.0 if better else 0.0]}
@@ -40,12 +45,11 @@ def reports(cell, name, runs, better):
 
 
 def frames(cell, clips, better, chance):
-    for clip in clips:
-        end = int(clip["end_s"] * 100)
-        for number in range(int(clip["start_s"] * 100), end + 40):
+    for piece in sent(clips):
+        for number in range(piece.start, piece.stop + 20):
             kind = chance.choice([0, 1, *([2] if cell == "X34" else []), *[3] * 8])
             over = chance.gauss(-4 if better else -2, 2 if better else 4)
-            yield number, kind, 0, [over, 0, 0, 0, -20, -20, -50, -49, -20], number <= end + 20, bool(better)
+            yield number, kind, 0, [over, 0, 0, 0, -20, -20, -50, -49, -20], number in piece, bool(better)
 
 
 def make(work):
@@ -62,7 +66,7 @@ def make(work):
         for name in exam.names_of(trace):
             runs = exam.DRAWS[trace] // len(exam.names_of(trace))
             made(work, f"{cell}.{name}", name)
-            text = "".join(reports(cell, name, runs, better))
+            text = "".join(reports(cell, name, runs, better, 10 * sum(map(len, sent(clips)))))
             (results / f"{cell}.{name}.jsonl").write_text(text, encoding="utf-8")
             if cell == "E72w":
                 (results / f"{cell}.{name}.losses.json").write_text("[3000, 1000]", encoding="utf-8")
@@ -102,6 +106,27 @@ def changed(path, old, new):
     return {path: text}
 
 
+def less(paths, keep):
+    """Files with loud frames that have only some of their rows."""
+    assert paths
+    texts = {path: path.read_text(encoding="utf-8") for path in paths}
+    for path, text in texts.items():
+        rows = json.loads(text)
+        kept = keep(rows)
+        assert 0 < len(kept) < len(rows)
+        path.write_text(json.dumps(kept), encoding="utf-8")
+    return texts
+
+
+def half(rows):
+    return rows[: len(rows) // 2]
+
+
+def without_a_clip(rows):
+    """Clip 3 is there from 22 s on."""
+    return [row for row in rows if not 2200 <= row[0] < 2900]
+
+
 def removed(*paths):
     assert paths
     texts = {path: path.read_text(encoding="utf-8") for path in paths}
@@ -113,7 +138,17 @@ def removed(*paths):
 def faults(work):
     """What is wrong each time. Each gives the files as they were."""
     results, x34 = work / "results", work / "frames" / "X34.N4-101.0.json"
+    draw = [work / "frames" / f"{cell}.N4-101.0.json" for cell in ("A72", "X34", "M72")]
+    everywhere = list((work / "frames").glob("*.json"))
     return {
+        "loud frames stop halfway": lambda: less([x34], half),
+        "loud frames stop halfway in all cells of a draw": lambda: less(draw, half),
+        "a clip has no loud frames": lambda: less([x34], without_a_clip),
+        "a clip has no loud frames anywhere": lambda: less(everywhere, without_a_clip),
+        "a loud frame is there twice": lambda: less([x34], lambda rows: [rows[0], *rows[:-2]]),
+        "a file with loud frames is torn off": lambda: changed(x34, r"(?s).{1000}$", ""),
+        "a file with scores is no text": lambda: changed(results / "X34.N6.csv", r"plcmos", "x"),
+        "the full line is torn off": lambda: changed(results / "line.jsonl", r"(?s).{20}$", ""),
         "the scores of one draw are missing": lambda: removed(results / "X34.N4-103.csv"),
         "one draw is missing everywhere": lambda: removed(*work.glob("*/*.N4-105.*")),
         "loud frames are missing": lambda: removed(work / "frames" / "A72.N5.3.json"),
@@ -183,7 +218,7 @@ def main():
         tell(f"nothing is wrong: {outcome}", outcome == "PASSED")
         if outcome != "PASSED":
             print(said)
-        tell("a try is never a verdict", verdict(packed, is_try=True)[0].startswith("TRY"))
+        tell("a try is never a verdict", verdict(packed, is_try=True)[0] == "TRY. That is no verdict")
         for what, ok in ceiling(packed, other):
             tell(what, ok)
         for what, spoil in faults(work).items():
@@ -191,7 +226,9 @@ def main():
             exam.pack([work], other)
             outcome, said = verdict(other)
             tell(f"{what}: {outcome}. {said.splitlines()[0][:90]}", outcome.startswith("UNDECIDED. A check"))
-            tell(f"{what}, as a try", verdict(other, is_try=True)[0].startswith("TRY"))
+            # Only a try leaves out the check of the simulator.
+            wrong = "TRY. That is no verdict" + ", and something is wrong" * (what != "the simulator is wrong")
+            tell(f"{what}, as a try", verdict(other, is_try=True)[0] == wrong)
             for path, text in before.items():
                 path.write_text(text, encoding="utf-8")
         exam.pack([work, work], other)
@@ -201,6 +238,15 @@ def main():
         tell("rule 15 failed", verdict(other)[0] == "NOT PASSED")
         for path, text in before.items():
             path.write_text(text, encoding="utf-8")
+        before = changed(work / "exam-speech.json", r"\{", "")
+        try:
+            exam.pack([work], other)
+            tell("the speech cannot be read", False)
+        except ValueError:
+            tell("the speech cannot be read, and no older numbers are left", not list(other.glob("*")))
+        for path, text in before.items():
+            path.write_text(text, encoding="utf-8")
+        exam.pack([work], other)
         (other / "exam.json").write_text("{}", encoding="utf-8")
         tell("a file that says nothing", verdict(other)[0].startswith("UNDECIDED. The verdict"))
         assert math.isclose(exam.most("a", 8), 2) and exam.most("a", 40) == 5

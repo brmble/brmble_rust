@@ -2,13 +2,15 @@
 
     python exam.py pack WORK... results  # writes exam.csv and exam.json from what exam.sh made, on one computer or more
     python exam.py results
-    python exam.py try results           # without the check of the simulator, and never a verdict
+    python exam.py try results [SHA256 CLIPS SPEAKERS]
+                                         # never a verdict: without the check of the simulator, and with other speech
 
 Written before any score of this exam. The intervals draw whole speakers, as in trial.py. There are three outcomes:
 passed, not passed and undecided. If anything is missing, is there twice, is no number, or was made with something else,
 nothing is judged and the outcome is undecided. Nothing is rounded before it is compared."""
 
 import csv
+import hashlib
 import json
 import math
 import sys
@@ -82,6 +84,15 @@ def counted(rows, clips):
     return found
 
 
+def frames_of(rows, clips):
+    """Which frames a file has: whether each is there once and in order, how many are sent, in how many of the clips
+    they are, and a hash of all."""
+    numbers, sent = [row[0] for row in rows], np.array([row[0] for row in rows if row[4]])
+    clips = sum(bool(((sent >= clip["start_s"] * 100) & (sent <= clip["end_s"] * 100)).any()) for clip in clips)
+    which = hashlib.sha256(json.dumps([[row[0], row[4]] for row in rows]).encode()).hexdigest()
+    return {"in order": numbers == sorted(set(numbers)), "sent": len(sent), "clips": clips, "which": which}
+
+
 def behind(rows, clips):
     """How many frames behind the clips are more than 6, 12 and 18 dB too loud."""
     number, over = np.array([row[0] for row in rows]), np.array([row[3][0] for row in rows])
@@ -111,6 +122,9 @@ def losses(path, minutes):
 
 
 def pack(works, out):
+    # A verdict on older numbers would be worse than none.
+    for name in ("exam.json", "exam.csv"):
+        (out / name).unlink(missing_ok=True)
     files, faults = {}, []
     for work in works:
         for path in sorted([*(work / "results").glob("*"), *(work / "frames").glob("*.json")]):
@@ -119,8 +133,9 @@ def pack(works, out):
             files[path.name] = path
     speech = json.loads((works[0] / "exam-speech.json").read_text(encoding="utf-8"))
     clips = [{name: clip[name] for name in ("start_s", "end_s", "speaker")} for clip in speech["clips"]]
-    scores, reports, loud, made, computed, aside = {}, [], [], {}, [], []
-    for name, path in sorted(files.items()):
+    scores, reports, loud, made, computed, aside, full = {}, [], [], {}, [], [], []
+
+    def take(name, path):
         cell, *middle = name.split(".")[:-1]
         if name.endswith(".made.json"):
             made[name.removesuffix(".made.json")] = json.loads(path.read_text(encoding="utf-8"))
@@ -138,6 +153,9 @@ def pack(works, out):
                 if "copies" in line:
                     kept |= {"switch": switched(line["copies"][0], clips), "while_on": line["while_on"][0]}
                 reports.append({"cell": cell, "trace": trace, "draw": draw, **kept})
+        elif name == "line.jsonl":
+            names = "line", "cell", "talkers", "share", "voice_activity", "run", "packets", "missing"
+            full.extend({name: line[name] for name in names} for line in lines(path))
         elif name.endswith(".csv"):
             with open(path, encoding="utf-8") as file:
                 for row in csv.DictReader(file):
@@ -151,6 +169,7 @@ def pack(works, out):
             trace, draw = place(*middle)
             rows = json.loads(path.read_text(encoding="utf-8"))
             loud.append({"cell": cell, "trace": trace, "draw": draw, "speakers": counted(rows, clips),
+                         "frames": frames_of(rows, clips),
                          "finite": all(math.isfinite(level) for row in rows for level in row[3])})
             about = {"cell": cell, "trace": trace, "draw": draw, "behind": behind(rows, clips)}
             with_copies = files.get(name.replace(f"{cell}.", "X34.", 1))
@@ -158,9 +177,12 @@ def pack(works, out):
                 on = {row[0] for row in json.loads(with_copies.read_text(encoding="utf-8")) if row[5]}
                 about["above 8 kHz"] = above_8_khz(rows, on, clips)
             aside.append(about)
-    names = "line", "cell", "talkers", "share", "voice_activity", "run", "packets", "missing"
-    full = lines(files["line.jsonl"]) if "line.jsonl" in files else []
-    full = [{name: line[name] for name in names} for line in full]
+
+    for name, path in sorted(files.items()):
+        try:
+            take(name, path)
+        except Exception as error:
+            faults.append(f"{name} cannot be read: {type(error).__name__}")
     out.mkdir(parents=True, exist_ok=True)
     found = {"speech": speech["sha256"], "clips": clips, "faults": faults, "made": made, "computed": computed,
              "reports": reports, "loud": loud, "aside": aside, "line": full}
@@ -225,6 +247,15 @@ class Exam:
         same("loud frames", keys(found["loud"]), cells(["A72", "X34", "M72"], LOUD))
         same("speakers of loud frames", [len(one["speakers"]) for one in found["loud"]],
              [SPEAKERS] * len(found["loud"]))
+        # Every call has the same speech, so it has the same frames. The simulator says how long that speech is.
+        length = {key: report["speech_ms"] for key, report in zip(keys(self.reports), self.reports, strict=True)}
+        for key, one in zip(keys(found["loud"]), found["loud"], strict=True):
+            frames = one["frames"]
+            whole = frames["in order"] and frames["clips"] == len(clips) and 10 * frames["sent"] == length.get(key)
+            if not whole:
+                faults.append(f"not all frames are there once: {key}")
+        if len({one["frames"]["which"] for one in found["loud"]}) > 1:
+            faults.append("not the same frames everywhere")
         wanted = [(cell, "plcmos", *rest) for cell, *rest in cells(CELLS, DRAWS)]
         wanted += [(cell, "visqol", *rest) for cell, *rest in cells(CELLS, DRAWS) if (cell, rest[0]) in VISQOL]
         there = [(*key, draw, clip, speaker) for key, scores in self.scores.items() for speaker, clip, draw in scores]
@@ -451,7 +482,9 @@ def verdict(directory, is_try=False):
     except Exception:
         traceback.print_exc()
         outcome = "UNDECIDED. The verdict itself broke down"
-    return "TRY. That is no verdict" if is_try else outcome
+    if is_try:
+        return "TRY. That is no verdict" + ", and something is wrong" * outcome.startswith("UNDECIDED. ")
+    return outcome
 
 
 def names_of(trace):
@@ -460,14 +493,24 @@ def names_of(trace):
 
 
 def main():
+    global SPEECH, CLIPS, SPEAKERS
     if sys.argv[1] == "pack":
         *works, out = map(Path, sys.argv[2:])
-        pack(works, out)
+        try:
+            pack(works, out)
+        except Exception:
+            traceback.print_exc()
+            sys.exit("\nX34: UNDECIDED. The numbers cannot be read.")
     elif sys.argv[1] == "losses":
         losses(Path(sys.argv[2]), int(sys.argv[3]))
+    elif sys.argv[1] == "try":
+        directory, *speech = sys.argv[2:]
+        if speech:
+            SPEECH, CLIPS, SPEAKERS = speech[0], int(speech[1]), int(speech[2])
+        print(f"\nX34: {verdict(Path(directory), is_try=True)}.")
     else:
-        outcome = verdict(Path(sys.argv[-1]), is_try=sys.argv[1] == "try")
-        print(f"\nX34: {outcome}.")
+        directory, = sys.argv[1:]
+        print(f"\nX34: {verdict(Path(directory))}.")
 
 
 if __name__ == "__main__":
