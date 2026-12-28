@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -121,7 +122,8 @@ def test_a_variant_that_explains_is_no_reference():
 
 def test_limits_keep_the_fixed_values():
     lim = limits()["detectors"]
-    assert {k: lim[k] for k in calibrate.FIXED} == calibrate.FIXED
+    fixed = calibrate.FIXED | calibrate.KEPT
+    assert {k: lim[k] for k in fixed} == fixed
 
 
 def test_splits_share_no_speaker():
@@ -141,6 +143,46 @@ def test_the_proof_has_enough_speakers_with_separate_speech():
             e["name"] for k in range(selftest.PIECES["proof"]) for g in material.speaker_piece("proof", s, k) for e in g
         ]
         assert len(set(names)) == len(names) and {n.split("_")[0] for n in names} == {s}
+
+
+def test_only_totals_come_out_of_the_false_alarm_count():
+    """Four of these speakers are kept for a rehearsal, so nothing may show which of them had what, or where."""
+    kinds = dict.fromkeys(calibrate.KINDS, 0)
+    rows = [
+        {"codec": "x", "speakers": {who: {"hours": 1.0, "counts": kinds | {"gap": n}}}, "mismatch_not_followed": 1,
+         "cut_or_slide": 0}
+        for who, n in (("p1", 0), ("p2", 3))
+    ]  # fmt: skip
+    got = calibrate.rates(rows)
+    assert set(got) == {"hours", "speakers", "kinds", "mismatch_not_followed", "cut_or_slide"}
+    assert got["speakers"] == 2 and got["kinds"]["gap"]["count"] == 3 and got["kinds"]["gap"]["speakers_with_one"] == 1
+    assert "p1" not in json.dumps(got) and "p2" not in json.dumps(got)
+
+
+def test_whole_pieces_get_their_limits_from_the_used_speakers_and_moments_do_not(monkeypatch):
+    """The false alarms are counted on the "evaluation" speakers too, so no limit for a moment may come from them."""
+    assert calibrate.WHOLE_PIECES == ("calibration", "evaluation")
+    asked = {split for split, *_ in calibrate._whole_pieces()}
+    assert asked == set(calibrate.WHOLE_PIECES)
+    assert not {s for split in calibrate.WHOLE_PIECES for s in corpus.speakers(split)} & set(corpus.speakers("proof"))
+    seen = set()
+    monkeypatch.setattr(material, "build", lambda split, *_: seen.add(split) or (_ for _ in ()).throw(KeyError))
+    for f in (calibrate._offline, calibrate._mismatches):
+        with pytest.raises(KeyError):
+            f(0, "codec-40k-10ms", 60)
+    assert seen == {"calibration"}
+
+
+@pytest.mark.parametrize("splits", [["calibration"], ["evaluation"], ["calibration", "evaluation", "other"]])
+def test_a_calibration_needs_the_recordings_of_both_groups_and_of_nobody_else(tmp_path, monkeypatch, splits, capsys):
+    folders = [tmp_path / s for s in splits]
+    runs = {f: [(f, {"split": f.name, "variant": v}) for v in trials.VARIANTS] for f in folders}
+    monkeypatch.setattr(corpus, "verify", lambda *a: 0)
+    monkeypatch.setattr(rig, "find_runs", lambda folder: [])
+    monkeypatch.setattr(rig, "session", lambda folder, *a, **k: (runs[Path(folder)], {}))
+    monkeypatch.setattr(calibrate, "calibrate", lambda *a: pytest.fail("the work was started"))
+    assert cli.main(["calibrate", *map(str, folders)]) == cli.BROKEN
+    assert "calibration needs recordings" in (e := capsys.readouterr().err) or "no limit may come from that" in e
 
 
 def test_false_alarm_speech_is_ten_hours_without_repetition():
@@ -410,7 +452,7 @@ def test_the_level_beside_the_same_speech_gets_a_limit_from_the_largest_differen
     found = [("a", run("tuned", "x")), ("b", run("tuned", "x")), ("c", run("default", "x")), ("d", run("default", "y"))]
     behind = {"codec-40k-10ms": -0.2, "codec-72k-10ms": 0.04, "codec-40k-20ms": 0.1}
     monkeypatch.setattr(calibrate, "speaker_pieces", lambda split: [("p1", 0)])
-    monkeypatch.setattr(calibrate, "_once_more", lambda speaker, piece, codec: behind[codec])
+    monkeypatch.setattr(calibrate, "_once_more", lambda split, speaker, piece, codec: behind[codec])
     monkeypatch.setattr(calibrate.trials, "recorded_level", lambda folder, run, part: levels[folder][part])
     monkeypatch.setattr(calibrate, "run_all", lambda f, jobs, *_: [f(*j) for j in jobs])
     # 5.4 - 4.6 is the largest. The other text of "d" is far from all of them, and is beside nothing.

@@ -6,6 +6,7 @@ After a 2 there is no verdict about the audio at all.
 """
 
 import argparse
+import itertools
 import json
 import sys
 import time
@@ -210,9 +211,14 @@ def calibrate(args):
     from . import config, corpus, rig, trials
 
     corpus.verify()
-    found, _ = _recordings(args, "calibration")
-    if {r["variant"] for _, r in found} != set(trials.VARIANTS):
-        raise rig.RigError(f"calibration needs recordings of {trials.VARIANTS}")
+    found = []
+    for folder in args.recordings:
+        for _, r in (more := _recordings(argparse.Namespace(recordings=folder, workers=args.workers), None)[0]):
+            if r["split"] not in cal.WHOLE_PIECES:
+                raise rig.RigError(f"{folder} has speech of {r['split']}, and no limit may come from that")
+        found += more
+    if {(r["split"], r["variant"]) for _, r in found} != set(itertools.product(cal.WHOLE_PIECES, trials.VARIANTS)):
+        raise rig.RigError(f"calibration needs recordings of {trials.VARIANTS} with the speech of {cal.WHOLE_PIECES}")
     new = json.loads(config.PATH.read_text()) | cal.calibrate(found, args.workers)
     print(json.dumps({k: new[k] for k in ("detectors", "calibration")}, indent=1))
     return _write_limits(args, new)
@@ -319,7 +325,7 @@ def parser():
     s.add_argument("--out")
 
     s = add("calibrate", calibrate, "make new detector limits from calibration speakers")
-    s.add_argument("recordings", help="folder with calibration recordings")
+    s.add_argument("recordings", nargs="+", help="folders with recordings of the calibration and evaluation speakers")
     s.add_argument("--write", action="store_true")
 
     s = add("false-alarms", false_alarms, "count false alarms of the present limits in ten hours of unused speech")
