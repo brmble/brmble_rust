@@ -263,7 +263,7 @@ fn what_fills_a_gap_is_no_louder_than_with_the_concealment_of_mumble() {
     }
 }
 
-/// The network of libopus 1.6.1 starts a gap with what is left of an earlier one: 190 to 226 loud frames in each of
+/// The network of libopus 1.6.1 starts a gap with what is left of an earlier one: 191 to 228 loud frames in each of
 /// these cases, and 48 to 78 with plain concealment. If this fails after an update of libopus, that is probably
 /// repaired. Then deep concealment deserves a new trial, see "Lost packets" in the README.
 #[test]
@@ -1537,8 +1537,8 @@ fn a_gap_is_filled_with_something_like_the_speech_around_it() {
     assert!(power(&error) < 0.01 * power(&whole.sound[after]));
 }
 
-/// Plain concealment can be 13 dB softer than what was said, as in the place of the test above, and that of Mumble is
-/// the same. So this does not compare with the speech but with a decoder beside it that loses the same packets.
+/// Plain concealment can be 13 dB softer than what was said, as in the place of the test above, and Mumble has the same.
+/// So this does not compare with the speech, but bit for bit with a decoder beside it that loses the same packets.
 #[test]
 fn a_gap_is_filled_with_all_that_plain_concealment_gives() {
     let packets = packets(&speech(3.0), 1);
@@ -1565,25 +1565,16 @@ fn a_gap_is_filled_with_all_that_plain_concealment_gives() {
             rig.round();
         }
         assert_eq!(rig.counters().plain, 3 * FRAME as u64);
-        let Some((round, Event::Started { wait, .. })) = rig.events.first() else {
-            panic!("{:?}", rig.events.first());
-        };
-        let start = *round as usize * FRAME + wait;
-        let heard = &rig.sound[start..];
+        let heard = &rig.sound;
         let from = first as usize * FRAME;
-        for frame in (from..from + 10 * FRAME).step_by(FRAME) {
-            let [heard, expected] = [heard, &expected].map(|sound| &sound[frame..][..FRAME]);
-            let most = heard
-                .iter()
-                .zip(expected)
-                .map(|(a, b)| (a - b).abs())
-                .fold(0.0, f32::max);
-            println!(
-                "{first}, {}: {most} of {}",
-                frame / FRAME,
-                power(expected).sqrt()
-            );
-        }
+        // Where the sound before the gap is, without the fade at its start.
+        let before = &expected[FRAME..from];
+        let start = (0..10 * FRAME)
+            .find(|start| heard[start + FRAME..][..before.len()] == *before)
+            .expect("the sound before the gap");
+        // The gap, and 170 ms after it.
+        let part = from..from + 20 * FRAME;
+        assert!(heard[start..][part.clone()] == expected[part], "{first}");
     }
 }
 

@@ -415,13 +415,14 @@ With `wait_for_fec`, playback waits one packet longer while packets are being lo
 
 | | N3-5 | N3-10 | N4 | N5 | N6 |
 |---|---|---|---|---|---|
-| Deep, the default before | 14.8 | 25.6 | 25.9 | 23.5 | 65.7 |
-| Plain, the default now | 10.4 | 15.3 | 11.4 | 14.2 | 17.0 |
-| Mumble's way: plain, and no fade | 10.4 | 15.3 | 14.3 | 14.2 | 25.2 |
+| Deep, the default before | 15.0 | 25.8 | 26.3 | 23.7 | 66.5 |
+| Plain, the default now | 10.6 | 15.7 | 11.4 | 14.3 | 17.3 |
+| Mumble's way: plain, and no fade | 10.6 | 15.7 | 14.3 | 14.3 | 25.5 |
 
 [measured with `brmble-testkit/examples/loud.rs`, ten calibration speakers, 72 kb/s]
 
 - **The price:** PLCMOS is up to 0.07 lower than with the network, on N6, and ViSQOL up to 0.12. Both stay above tuned Mumble on every trace. The rules were fixed before, and they are with the [outcome](../brmble-testkit/compare/README.md#outcome-of-the-repair).
+- **It can also be too soft.** In one of ten places of our test speech, a gap of 30 ms came out 13 dB below what was said, where the network had it right. In two others both kinds were 10 to 29 dB too soft. [measured] Mumble has the same, because its concealment is the same call to libopus. The playout adds or loses nothing: `a_gap_is_filled_with_all_that_plain_concealment_gives` compares bit for bit with a decoder beside it.
 - **A round is cheaper:** 0.2 ms at the median for ten talkers who lose the same packets, and it was 1.3 ms.
 - **Two tests guard it,** through the whole playout and with the talker going quiet in a gap. `what_fills_a_gap_is_no_louder_than_with_the_concealment_of_mumble` counts for whatever is the default. `deep_concealment_is_still_too_loud` fails when a repaired libopus comes, and then the network deserves a new trial: [issue 84](https://github.com/brmble/brmble_rust/issues/84).
 - **Count again before every update of libopus,** also with the network off. In a version after 1.6.1 the way of Mumble had 1.6 to 2.2 times as many loud frames [measured, commit 02ba31e].

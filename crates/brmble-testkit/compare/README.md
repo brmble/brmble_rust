@@ -307,21 +307,33 @@ cargo test -p brmble-engine --test loss concealment_has_no_edges       # rule 6
 | 2. PLCMOS and ViSQOL against M72 | The lowest end of an interval is -0.02. On average it is above M72 on every trace |
 | 3. Without loss | Equal bit for bit |
 | 4. Missing speech, delay, gaps and jumps | Missing speech and the delay are equal, gaps and jumps differ by at most 0.07 per minute |
-| 5. Ten talkers who lose the same packets | A round in the gap takes 194 to 195 µs at the median and 256 to 263 µs at p99.9. With deep concealment that was 1317 to 1321 and 1748 to 1766 µs |
+| 5. Ten talkers who lose the same packets | A round in the gap takes 194 to 195 µs at the median and 256 to 263 µs at p99.9. With deep concealment that was 1317 to 1321 and 1748 to 1766 µs. Measured at c2dd7c4 |
 | 6. No new edges | The test passes |
 
-| Above 6 dB; above 12 dB | N3-5 | N3-10 | N4 | N5 | N6 |
+| Above 6 dB, per minute (first count) | N3-5 | N3-10 | N4 | N5 | N6 |
 |---|---|---|---|---|---|
-| A72-deep | 14.8; 2.3 | 25.6; 5.2 | 25.9; 7.2 | 23.5; 5.3 | 65.7; 20.3 |
-| **A72, plain** | **10.4; 0.8** | **15.3; 1.8** | **11.4; 1.5** | **14.2; 1.7** | **17.0; 2.7** |
-| M72 | 10.4; 0.8 | 15.3; 1.8 | 14.3; 2.4 | 14.2; 1.8 | 25.2; 6.4 |
-| E34-deep | 5.9; 0.3 | 7.7; 1.1 | 18.9; 5.2 | 11.9; 1.9 | 55.6; 18.9 |
-| E34, plain | 5.7; 0.2 | 7.2; 0.4 | 8.6; 1.1 | 8.0; 0.8 | 13.8; 2.3 |
-| E43-deep | 6.3; 0.2 | 8.1; 1.0 | 18.6; 4.7 | 12.7; 2.0 | 55.2; 17.6 |
-| E43, plain | 5.8; 0.2 | 7.2; 0.4 | 8.8; 1.2 | 8.5; 0.9 | 15.3; 2.3 |
+| A72-deep | 15.0 (14.8) | 25.8 (25.6) | 26.3 (25.9) | 23.7 (23.5) | 66.5 (65.7) |
+| **A72, plain** | **10.6** (10.4) | **15.7** (15.3) | **11.4** (11.4) | **14.3** (14.2) | **17.3** (17.0) |
+| M72 | 10.6 (10.4) | 15.7 (15.3) | 14.3 (14.3) | 14.3 (14.2) | 25.5 (25.2) |
+| E34-deep | 6.1 (5.9) | 7.8 (7.7) | 19.0 (18.9) | 12.1 (11.9) | 56.1 (55.6) |
+| E34, plain | 5.8 (5.7) | 7.3 (7.2) | 8.6 (8.6) | 8.2 (8.0) | 14.1 (13.8) |
+| E43-deep | 6.5 (6.3) | 8.3 (8.1) | 18.8 (18.6) | 12.9 (12.7) | 55.7 (55.2) |
+| E43, plain | 6.1 (5.8) | 7.5 (7.2) | 8.9 (8.8) | 8.6 (8.5) | 15.6 (15.3) |
 
-[all measured on GitHub's machines with Linux, commit 459f0c6. The first count above was on Windows, where the same libopus gives other last digits, so it differs a little]
+| Above 12 dB, per minute (first count) | N3-5 | N3-10 | N4 | N5 | N6 |
+|---|---|---|---|---|---|
+| A72-deep | 2.3 (2.3) | 5.2 (5.2) | 7.2 (7.2) | 5.3 (5.3) | 20.5 (20.3) |
+| **A72, plain** | **0.8** (0.8) | **1.8** (1.8) | **1.5** (1.5) | **1.7** (1.7) | **2.8** (2.7) |
+| M72 | 0.8 (0.8) | 1.8 (1.8) | 2.4 (2.4) | 1.8 (1.8) | 6.5 (6.4) |
+| E34-deep | 0.3 (0.3) | 1.1 (1.1) | 5.2 (5.2) | 2.0 (1.9) | 19.0 (18.9) |
+| E34, plain | 0.2 (0.2) | 0.5 (0.4) | 1.1 (1.1) | 0.8 (0.8) | 2.3 (2.3) |
+| E43-deep | 0.2 (0.2) | 1.0 (1.0) | 4.8 (4.7) | 2.0 (2.0) | 17.8 (17.6) |
+| E43, plain | 0.2 (0.2) | 0.4 (0.4) | 1.2 (1.2) | 0.9 (0.9) | 2.4 (2.3) |
 
+[measured on GitHub's machines with Linux, the loud frames at 6836f60, the first count and the scores at 459f0c6]
+
+- **The first count rounded to 0.1 dB,** so a frame of 6.04 dB did not count. A review found it. Rule 1 passes with both counts, and the test in `brmble-engine` and the file `loud.json` have the right one.
+- The table at the top of this section is older. It was rounded as well, and made on Windows, where the same libopus gives other last digits.
 - A72 and M72 have the same loud frames where no gap reaches the fade at 60 ms. In longer gaps the fade takes some away.
 - E34 is the way with copies at 33.6 kb/s, twice in each packet. It has no scores here.
 
