@@ -19,6 +19,8 @@ pub(crate) fn key(code: u16) -> Key {
 pub(crate) struct Script {
     /// Keys that are pressed one after the other, for who listens to all.
     presses: Mutex<VecDeque<u16>>,
+    /// This one goes down after them.
+    click: Mutex<Option<Button>>,
     pub broken: AtomicBool,
     /// Refuses to listen this often.
     pub busy: AtomicU32,
@@ -112,6 +114,9 @@ impl Listener for Reading {
             }
             return KeyEvent::Pressed(code);
         }
+        if let Some(button) = self.0.click.lock().unwrap().take_if(|_| any) {
+            return KeyEvent::Clicked(button);
+        }
         match wait {
             Some(wait) => thread::park_timeout(wait),
             None => thread::park(),
@@ -134,13 +139,21 @@ fn a_key_survives_the_settings() {
         assert!(!key.name().is_empty());
     }
     assert_eq!(key(0xE01D).to_setting(), "key:e01d");
+    let settings = ["mouse:3", "mouse:4", "mouse:5"];
+    for (button, setting) in Button::ALL.into_iter().zip(settings) {
+        assert_eq!(Key::from(button).to_setting(), setting);
+        assert!(Key::parse(setting) == Some(button.into()), "{setting}");
+        assert!(Key::from(button).name().starts_with("Mouse: "), "{setting}");
+    }
+    // Left, right, and buttons that there are not. Also not in another way of writing.
+    let no_button = ["mouse:1", "mouse:2", "mouse:6", "mouse:04", "mouse:"];
     let no_setting = ["", "key:", "key:1d", "key:+01d", "key:001dd", "key:00zz"];
     let other_kinds = ["e01d", "mouse:0004"];
     // Escape, the Windows keys, Pause, no key, an "up", and other prefixes.
     let refused = ["key:0001", "key:e05b", "key:e05c", "key:e11d", "key:e02a"];
     let no_key = ["key:0000", "key:009d", "key:f01d"];
     let all = no_setting.iter().chain(&other_kinds);
-    for setting in all.chain(&refused).chain(&no_key) {
+    for setting in all.chain(&refused).chain(&no_key).chain(&no_button) {
         assert!(Key::parse(setting).is_none(), "{setting}");
     }
 }
@@ -167,6 +180,9 @@ fn a_key_says_what_else_it_does() {
             assert_eq!(key(code).kind(), kind, "{code:x}");
         }
     }
+    for button in Button::ALL {
+        assert_eq!(Key::from(button).kind(), KeyKind::Button);
+    }
 }
 
 /// It would be in a log or an error text one day.
@@ -174,6 +190,10 @@ fn a_key_says_what_else_it_does() {
 fn a_key_does_not_show_itself() {
     let text = format!("{:?} {:?}", key(0x42), Listen::To(key(0xE01D)));
     assert!(!text.contains(char::is_numeric), "{text}");
+    // Not even that it is one of the mouse.
+    let texts = Button::ALL.map(|button| format!("{:?}", Listen::To(button.into())));
+    assert_eq!(texts, ["To(Key(..))"; 3]);
+    assert_eq!(format!("{:?}", Button::Back), "Button(..)");
 }
 
 #[test]
@@ -184,6 +204,17 @@ fn choosing_leaves_out_keys_that_cannot_be_one() {
     // Nobody read what came after it.
     assert_eq!(keyboard.0.presses.lock().unwrap().len(), 1);
     assert_eq!(keyboard.listening(), None);
+}
+
+#[test]
+fn a_button_of_the_mouse_can_be_chosen() {
+    for button in Button::ALL {
+        // This key cannot be one.
+        let desk = Imagined::presses(&[0xE05B]);
+        *desk.0.click.lock().unwrap() = Some(button);
+        assert!(desk.choose(CHOICE).unwrap().unwrap() == button.into());
+        assert_eq!(desk.listening(), None);
+    }
 }
 
 #[test]
@@ -383,6 +414,47 @@ fn a_key_that_the_system_does_not_know_works() {
     assert_eq!(end, Some((ms(50_000), Why::Silence)));
 }
 
+/// A button of the mouse it has to know, also at the first press. Otherwise nobody would find a lost "up".
+#[test]
+fn a_button_that_the_system_does_not_confirm_ends() {
+    for button in Button::ALL {
+        let mut rules = Rules::of(button.into(), ms(0), false);
+        for start in [ms(0), ms(10_000)] {
+            assert!(rules.down(start));
+            // Just after the press the system may not know it yet.
+            assert_eq!(rules.look(start, false, start), None);
+            let end = go_on(&mut rules, ms(60_000), false, ms(60_000));
+            assert_eq!(end, Some((start + LOOK, Why::NotDown)));
+            // The user was muted for a moment.
+            rules.restart(start + ms(500), false);
+        }
+        // One that is confirmed goes on, until the system says "up".
+        assert!(rules.down(ms(20_000)));
+        assert_eq!(go_on(&mut rules, ms(25_000), true, ms(25_000)), None);
+        assert!(rules.is_held());
+        let end = go_on(&mut rules, ms(60_000), false, ms(60_000));
+        assert_eq!(end.map(|end| end.1), Some(Why::NotDown));
+    }
+    // For keys this stays as it was.
+    let mut rules = Rules::of(key(0x42), ms(0), false);
+    assert!(rules.down(ms(0)));
+    assert_eq!(go_on(&mut rules, ms(5000), false, ms(5000)), None);
+}
+
+/// Windows can say "down" for a button that is up. That never opens the microphone, and the button works
+/// again after it went up once.
+#[test]
+fn a_system_that_wrongly_says_down_never_opens() {
+    let mut rules = Rules::of(Button::Back.into(), ms(0), true);
+    for now in (0..10_000).step_by(50) {
+        rules.look(ms(now), true, ms(now));
+        assert!(!rules.is_held());
+    }
+    assert!(!rules.down(ms(10_000)), "it could be an old one");
+    rules.up();
+    assert!(rules.down(ms(10_100)));
+}
+
 #[test]
 fn silence_ends_a_hold_after_thirty_seconds() {
     let mut rules = Rules::new(ms(0), false);
@@ -529,16 +601,26 @@ impl Dice {
 /// thread that sometimes comes late.
 #[test]
 fn a_million_random_steps_never_leave_the_microphone_open() {
+    random_steps(key(0x42));
+    random_steps(Button::Back.into());
+}
+
+/// A button of the mouse does not repeat itself. And while it is up, the system sometimes says that it is
+/// down.
+fn random_steps(talk: Key) {
     const STEP: u64 = 20;
+    let is_button = talk.button().is_some();
     let mut dice = Dice(0x2545_F491_4F6C_DD1D);
     let mut now = ms(1000);
-    let mut rules = Rules::new(now, false);
+    let mut rules = Rules::of(talk, now, false);
     // What the finger does, and since when.
     let (mut down, mut since) = (false, now);
     // The number of the press, and of the one that opened the microphone last.
     let (mut press, mut used) = (0_u64, 0);
     // On the lock screen: no events, and every key is "up".
     let mut blind = false;
+    // The system says "down" for a button that is up, and how often that blocked it.
+    let (mut lies, mut lied) = (false, 0_u32);
     let mut spoke = now;
     let (mut opened, mut not_down, mut late) = (0_u32, 0_u32, 0_u32);
     // When a repeat comes that waited somewhere, and how often one opened the microphone.
@@ -550,8 +632,9 @@ fn a_million_random_steps_never_leave_the_microphone_open() {
         if dice.roll(3) == 0 {
             spoke = now;
         }
+        let says = (down || lies && !rules.is_held()) && !blind;
         if rules.next_look().is_some_and(|next| next <= now) {
-            match rules.look(now, down && !blind, spoke) {
+            match rules.look(now, says, spoke) {
                 Some(Why::NotDown) => not_down += 1,
                 Some(Why::Late) => late += 1,
                 _ => {}
@@ -572,7 +655,13 @@ fn a_million_random_steps_never_leave_the_microphone_open() {
                 }
             }
             // It repeats itself.
-            1..=4 if down => events[0] = Some(true),
+            1..=4 if down && !is_button => events[0] = Some(true),
+            6 if is_button && dice.roll(20) == 0 => lies = !lies,
+            // Another window comes in front.
+            7 if is_button && dice.roll(20) == 0 && !rules.is_held() => {
+                rules.look(now, says, spoke);
+                lied += u32::from(says && !down && rules.is_blocked());
+            }
             5 if dice.roll(20) == 0 => {
                 blind = !blind;
                 if !blind {
@@ -603,6 +692,7 @@ fn a_million_random_steps_never_leave_the_microphone_open() {
         }
     }
     println!("{opened} holds, and {mistakes} by mistake");
-    println!("Ended by looking: {not_down}, too late: {late}");
+    println!("Ended by looking: {not_down}, too late: {late}, blocked by a wrong \"down\": {lied}");
     assert!(opened > 5000 && mistakes > 500 && not_down > 500 && late > 10);
+    assert_eq!(lied > 100, is_button);
 }

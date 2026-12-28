@@ -48,7 +48,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use windows_sys::core::w;
 use zeroize::Zeroize;
 
-use crate::talk_key::{Bell, Key, KeyEvent, Keyboard, Listen, Listener, Why};
+use crate::talk_key::{Bell, KeyEvent, Keyboard, Listen, Listener, Why};
 
 /// `KEYBOARD_OVERRUN_MAKE_CODE`: more keys at once than the keyboard can tell.
 const OVERRUN: u16 = 0xFF;
@@ -66,9 +66,8 @@ pub fn keyboard() -> Arc<dyn Keyboard> {
         .clone()
 }
 
-/// What the present layout calls a key.
-pub fn name(key: Key) -> Option<String> {
-    let code = key.code();
+/// What the present layout calls the key with this scan code.
+pub fn name(code: u16) -> Option<String> {
     // Num Lock has no prefix, but its name is in the table of those that do.
     let extended = code >> 8 == 0xE0 || code == 0x45;
     let place = i32::from(code & 0xFF) << 16 | i32::from(extended) << 24;
@@ -194,7 +193,7 @@ fn compare(buffer: &Buffer, size: u32, to: Listen) -> Heard {
     };
     let down = flags & RI_KEY_BREAK == 0;
     match to {
-        Listen::To(key) if key.code() != code => Heard::Other,
+        Listen::To(key) if key.code() != Some(code) => Heard::Other,
         Listen::To(_) if down => Heard::Down(virtual_key),
         Listen::To(_) => Heard::Up(virtual_key),
         Listen::Any if down => Heard::Pressed(code),
@@ -324,8 +323,10 @@ impl<W: Windows> Ear<W> {
         let mut buffer = Buffer::new();
         let size = self.windows.read(input, &mut buffer);
         let mut ours = |virtual_key| {
-            if let Listen::To(key) = to {
-                self.meanings = [left_or_right(virtual_key, key.code()); 2];
+            if let Listen::To(key) = to
+                && let Some(code) = key.code()
+            {
+                self.meanings = [left_or_right(virtual_key, code); 2];
             }
         };
         match decode(&mut buffer, size, to) {
@@ -376,7 +377,7 @@ impl<W: Windows> Listener for Ear<W> {
         self.is_open = true;
         self.to = Some(to);
         if let Listen::To(key) = to {
-            self.meanings = meanings(key.code());
+            self.meanings = key.code().map_or([0; 2], meanings);
             self.alarms = self.windows.watch(&self.window);
         }
         SEEN.set(None);

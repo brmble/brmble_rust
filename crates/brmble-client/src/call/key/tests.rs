@@ -16,7 +16,7 @@ use super::super::sending::Sending;
 use super::super::{Call, CallConfig};
 use super::*;
 use crate::network::tests::{self as network, MUTE, TO_LOBBY, TO_TEAM, UNMUTE};
-use crate::talk_key::Bell;
+use crate::talk_key::{Bell, Button};
 use crate::talk_key::tests::{Imagined, key};
 use crate::{ClientConfig, Credentials, Identity, ServerAddress, TransmitMode, VoiceSettings};
 
@@ -113,6 +113,8 @@ struct Anna {
     /// The key thread, until it ends.
     watch: Option<Watch>,
     keyboard: Keyboard,
+    /// What she talks with.
+    talk: Key,
     server: FakeServer,
     /// The network thread that is connected to it.
     network: Option<network::ByHand>,
@@ -180,6 +182,7 @@ fn assemble(keyboard: Option<Arc<dyn crate::talk_key::Keyboard>>) -> Anna {
         watch: Some(call.talk_key.watch(Box::new(keyboard.clone()))),
         call,
         keyboard,
+        talk: key(F8),
         server: FakeServer::start("").unwrap(),
         network: None,
         sending: assembled.sending,
@@ -203,17 +206,22 @@ impl Anna {
 
     /// With a server and a key.
     fn online() -> Self {
+        Self::online_with(key(F8))
+    }
+
+    fn online_with(talk: Key) -> Self {
         let mut this = assemble(None);
+        this.talk = talk;
         this.connect();
-        this.choose(Some(F8));
+        this.choose(Some(talk));
         assert_eq!(this.run(200), 0);
         assert_eq!(this.state(), KeyState::Up);
         this
     }
 
     /// As `Call::set_talk_key`, without a thread.
-    fn choose(&self, code: Option<u16>) {
-        self.call.talk_key.wish(|wish| wish.key = code.map(key));
+    fn choose(&self, talk: Option<Key>) {
+        self.call.talk_key.wish(|wish| wish.key = talk);
     }
 
     fn event(&self, event: KeyEvent) {
@@ -275,11 +283,13 @@ impl Anna {
         is_due || !desk.events.is_empty() || desk.rang.load(Ordering::SeqCst)
     }
 
-    /// The key is still down, and repeats itself as every key does.
+    /// The key is still down, and repeats itself as every key does. A button of the mouse says nothing.
     fn repeat(&mut self, time: u64) -> u64 {
         (0..time / 30)
             .map(|_| {
-                self.event(KeyEvent::Down);
+                if self.talk.button().is_none() {
+                    self.event(KeyEvent::Down);
+                }
                 self.run(30)
             })
             .sum()
@@ -317,13 +327,14 @@ struct Row {
 
 const NOTHING: fn(&mut Anna) = |_| {};
 
-const ROWS: [Row; 20] = [
+const ROWS: [Row; 21] = [
     row("up", Anna::up, NOTHING, 1, None).without_key(),
     row("up is lost", |anna| anna.system(false), NOTHING, 50, LOST).without_key(),
     row("rights", Anna::rights, NOTHING, 1, LOST).without_key(),
     row("lock", end::<0>, NOTHING, 1, Some(Why::Session)),
     row("sleep", end::<1>, NOTHING, 1, Some(Why::Sleep)),
     row("unplugged", end::<2>, NOTHING, 1, Some(Why::KeyboardGone)),
+    row("no mouse", end::<4>, NOTHING, 1, Some(Why::MouseGone)),
     row("unreadable", end::<3>, NOTHING, 1, Some(Why::Unreadable)),
     row(
         "mute",
@@ -362,7 +373,7 @@ const ROWS: [Row; 20] = [
     ),
     row(
         "another key",
-        |anna| anna.choose(Some(0x43)),
+        |anna| anna.choose(Some(key(0x43))),
         Anna::choose_again,
         1,
         None,
@@ -436,7 +447,13 @@ impl Row {
 }
 
 fn end<const WHY: usize>(anna: &mut Anna) {
-    let all = [Why::Session, Why::Sleep, Why::KeyboardGone, Why::Unreadable];
+    let all = [
+        Why::Session,
+        Why::Sleep,
+        Why::KeyboardGone,
+        Why::Unreadable,
+        Why::MouseGone,
+    ];
     anna.event(KeyEvent::End(all[WHY]));
 }
 
@@ -478,7 +495,7 @@ impl Anna {
     }
 
     fn choose_again(&mut self) {
-        self.choose(Some(F8));
+        self.choose(Some(self.talk));
     }
 
     fn change_mind(&mut self) {
@@ -519,9 +536,19 @@ impl Anna {
 
 #[test]
 fn everything_that_ends_a_hold_closes_the_microphone() {
+    everything_ends_a_hold(key(F8));
+}
+
+/// It says nothing while it is held.
+#[test]
+fn everything_that_ends_a_hold_also_ends_one_of_the_mouse() {
+    everything_ends_a_hold(Button::Back.into());
+}
+
+fn everything_ends_a_hold(talk: Key) {
     for row in ROWS {
         let name = row.name;
-        let mut anna = Anna::online();
+        let mut anna = Anna::online_with(talk);
         anna.press();
         // So long that the engine knows the noise of the room, or nobody would have a last word. She is in
         // the middle of one now.
@@ -559,6 +586,32 @@ fn everything_that_ends_a_hold_closes_the_microphone() {
         assert!(anna.run(100) > 5, "{name}: it does not open again");
         assert_eq!(anna.state(), KeyState::Held, "{name}");
         assert_eq!(anna.heard(), 0, "{name}: it sounds again");
+    }
+}
+
+/// Windows does not say that the button is down, for example because a game hides it. Then nobody could find
+/// an "up" that gets lost, so the microphone closes. The user hears that, and the window says it.
+#[test]
+fn a_button_that_windows_hides_closes_the_microphone() {
+    for button in Button::ALL {
+        let mut anna = Anna::online_with(button.into());
+        anna.run(500);
+        for press in 1..=2 {
+            anna.event(KeyEvent::Down);
+            let most = (50 + TAIL + LAST) / 10;
+            let sent = anna.run(50 + TAIL + LAST);
+            assert!(sent <= most, "{press}: {sent} packets");
+            assert_eq!(anna.run(900), 0, "{press}");
+            let status = anna.call.talk_key();
+            assert_eq!((status.ended, status.why), (press, LOST));
+            assert!((190..=200).contains(&anna.heard().div_ceil(48)), "{press}");
+            anna.event(KeyEvent::Up);
+            assert_eq!(anna.run(100), 0, "{press}");
+        }
+        // There it is not hidden.
+        anna.press();
+        anna.run(500);
+        assert_eq!(anna.state(), KeyState::Held);
     }
 }
 
@@ -1009,7 +1062,7 @@ fn the_keyboard_is_only_read_while_the_key_can_do_something() {
     anna.connect();
     anna.run(100);
     assert!(!anna.listening(), "no key");
-    anna.choose(Some(F8));
+    anna.choose(Some(key(F8)));
     anna.run(2);
     assert!(anna.listening());
     type Act = fn(&mut Anna);

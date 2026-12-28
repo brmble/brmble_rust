@@ -484,11 +484,12 @@ impl Watch {
         self.stuck = if is_stuck { self.stuck + 1 } else { 0 };
         // A key that is down by now belongs to something else.
         let down = self.listening.is_some() && self.listener.is_down();
-        if key.is_none() || key == self.key {
-            self.rules.restart(now, down);
-        } else {
-            self.key = key;
-            self.rules = Rules::new(now, down);
+        match key {
+            Some(new) if key != self.key => {
+                self.key = key;
+                self.rules = Rules::of(new, now, down);
+            }
+            _ => self.rules.restart(now, down),
         }
         lock(&self.shared.status).problem = listens.err().map(|error| error.to_string());
         self.show();

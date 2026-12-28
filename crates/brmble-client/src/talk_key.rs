@@ -1,7 +1,7 @@
 //! A talk key that also works while another program is in front. The plan is in
 //! `docs/research/05-talk-key.md`, with an explanation for users of what happens with their keys.
 //!
-//! - [`Key`] is what somebody chose, and [`Choosing`] is how.
+//! - [`Key`] is what somebody chose, and [`Choosing`] is how. It can also be a [`Button`] of the mouse.
 //! - [`Keyboard`] is where keys come from. [`keyboard`] gives the one of this system. A program gives it
 //!   to its call in [`CallConfig::keyboard`](crate::call::CallConfig::keyboard), and then
 //!   [`Call::set_talk_key`](crate::call::Call::set_talk_key) does the rest.
@@ -32,11 +32,43 @@ const BUSY: Duration = Duration::from_millis(20);
 const ESCAPE: u16 = 0x01;
 
 /// One key: its place on the keyboard, whatever the layout prints there. Left and right are different.
+/// Or one [`Button`] of the mouse.
 ///
 /// It is private what somebody chose, so `Debug` does not show it.
-// Later a button of the mouse can be one too, so nobody outside sees that this is a number.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Key(u16);
+pub struct Key(Place);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// The scan code, with its prefix in the high byte.
+    Keyboard(u16),
+    Mouse(Button),
+}
+
+/// A button of the mouse that can be the talk key. The left and the right one cannot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    Wheel,
+    /// The side button that goes back in a browser.
+    Back,
+    Forward,
+}
+
+impl Button {
+    pub const ALL: [Self; 3] = [Self::Wheel, Self::Back, Self::Forward];
+}
+
+impl fmt::Debug for Button {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Button(..)")
+    }
+}
+
+impl From<Button> for Key {
+    fn from(button: Button) -> Self {
+        Self(Place::Mouse(button))
+    }
+}
 
 impl fmt::Debug for Key {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -54,38 +86,68 @@ impl Key {
         // Pause has another prefix: it says "down" and "up" at once. The last two are no keys: some
         // keyboards send them around the arrow keys.
         let is_refused = matches!(code, ESCAPE | 0xE05B | 0xE05C | 0xE02A | 0xE036);
-        (is_key && !is_refused).then_some(Self(code))
+        (is_key && !is_refused).then_some(Self(Place::Keyboard(code)))
     }
 
-    pub(crate) fn code(self) -> u16 {
-        self.0
+    /// `None` if it is a button of the mouse.
+    pub(crate) fn code(self) -> Option<u16> {
+        match self.0 {
+            Place::Keyboard(code) => Some(code),
+            Place::Mouse(_) => None,
+        }
+    }
+
+    /// `None` if it is a key.
+    pub fn button(self) -> Option<Button> {
+        match self.0 {
+            Place::Keyboard(_) => None,
+            Place::Mouse(button) => Some(button),
+        }
     }
 
     /// For the settings. [`Key::parse`] reads it.
     pub fn to_setting(self) -> String {
-        format!("key:{:04x}", self.code())
+        match self.0 {
+            Place::Keyboard(code) => format!("key:{code:04x}"),
+            Place::Mouse(Button::Wheel) => "mouse:3".into(),
+            Place::Mouse(Button::Back) => "mouse:4".into(),
+            Place::Mouse(Button::Forward) => "mouse:5".into(),
+        }
     }
 
     /// `None` if this is not a key, or one that cannot be a talk key.
     pub fn parse(setting: &str) -> Option<Self> {
+        if setting.starts_with("mouse:") {
+            let mut buttons = Button::ALL.map(Self::from).into_iter();
+            return buttons.find(|button| button.to_setting() == setting);
+        }
         let code = setting.strip_prefix("key:")?;
         // `from_str_radix` also takes a sign.
         let is_hex = code.len() == 4 && code.bytes().all(|byte| byte.is_ascii_hexdigit());
         Self::from_code(is_hex.then(|| u16::from_str_radix(code, 16).ok())??)
     }
 
-    /// What the present keyboard layout calls this key.
+    /// What the present keyboard layout calls this key, or which button of the mouse it is.
     pub fn name(self) -> String {
+        let code = match self.0 {
+            Place::Keyboard(code) => code,
+            Place::Mouse(Button::Wheel) => return "Mouse: wheel button".into(),
+            Place::Mouse(Button::Back) => return "Mouse: back button".into(),
+            Place::Mouse(Button::Forward) => return "Mouse: forward button".into(),
+        };
         #[cfg(windows)]
-        if let Some(name) = crate::windows::keys::name(self) {
+        if let Some(name) = crate::windows::keys::name(code) {
             return name;
         }
-        format!("Key {:X}", self.code())
+        format!("Key {code:X}")
     }
 
     /// What the key does in the program in front while somebody talks with it.
     pub fn kind(self) -> KeyKind {
-        match self.code() {
+        let Some(code) = self.code() else {
+            return KeyKind::Button;
+        };
+        match code {
             0x3A | 0x45 | 0xE045 | 0x46 => KeyKind::Lock,
             0x2A | 0x36 => KeyKind::Shift,
             0x1D | 0xE01D | 0x38 | 0xE038 => KeyKind::Modifier,
@@ -124,6 +186,8 @@ pub enum KeyKind {
     Shift,
     /// Ctrl or Alt. They change what other keys do.
     Modifier,
+    /// A button of the mouse. It still does what it did before, such as "back" in a browser.
+    Button,
     /// Whatever the program in front does with it.
     Other,
 }
@@ -151,18 +215,21 @@ pub type Bell = Arc<dyn Fn() + Send + Sync>;
 pub enum Listen {
     /// This key, also while another program is in front.
     To(Key),
-    /// Every key, to choose one. The system only gives those that are pressed in our own window.
+    /// Every key and every button of the mouse, to choose one. The system only gives those that are pressed
+    /// in our own window.
     Any,
 }
 
-/// Something that happened. Another key is nothing that happens.
+/// Something that happened. Another key is nothing that happens, and neither is a mouse that moves.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum KeyEvent {
-    /// The key went down. A key that is held says this again and again.
+    /// The key went down. A key that is held says this again and again, but a button of the mouse does not.
     Down,
     Up,
     /// A key with this scan code went down. Only with [`Listen::Any`].
     Pressed(u16),
+    /// This button of the mouse went down. Only with [`Listen::Any`].
+    Clicked(Button),
     /// Another window came in front, so what [`Listener::is_down`] said before may not count any more.
     Look,
     /// A hold cannot go on.
@@ -204,6 +271,8 @@ pub enum Why {
     Sleep,
     /// A keyboard was taken away.
     KeyboardGone,
+    /// A mouse was taken away, and the talk key is a button of the mouse.
+    MouseGone,
     /// The system says that the key is not down any more. It also says so while a program with
     /// administrator rights is in front.
     NotDown,
@@ -213,7 +282,7 @@ pub enum Why {
     Late,
     /// The server or the connection did not let the user speak, or the user is in another channel.
     Interrupted,
-    /// The system could not tell what happened with the keyboard.
+    /// The system could not tell what happened with the keyboard or the mouse.
     Unreadable,
     /// The part of Brmble that hears the key broke down.
     Failed,
@@ -249,6 +318,8 @@ pub struct Rules {
     ///
     /// That is about the key and not about one hold: after a lost "up" a "down" can still come that waited
     /// somewhere. The system never confirms that hold, and no "up" ends it.
+    ///
+    /// Of a button of the mouse it is always believed, see [`Rules::of`].
     known: bool,
 }
 
@@ -261,6 +332,16 @@ impl Rules {
             State::Up
         };
         Self { state, known: down }
+    }
+
+    /// The same for this key. There are keys that the system does not know, and their users have to be able
+    /// to talk. A button of the mouse it has to know: a hold that it does not confirm ends, also the first
+    /// one. Nobody could find the lost "up" of such a hold.
+    pub fn of(key: Key, now: Time, down: bool) -> Self {
+        Self {
+            known: down || key.button().is_some(),
+            ..Self::new(now, down)
+        }
     }
 
     /// Starts to listen again to the same key.
@@ -506,6 +587,7 @@ impl Choice {
                         return Some(Ok(key));
                     }
                 }
+                KeyEvent::Clicked(button) => return Some(Ok(button.into())),
                 _ => {}
             }
             if !listens {
