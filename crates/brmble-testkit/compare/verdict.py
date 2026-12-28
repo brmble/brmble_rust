@@ -1,4 +1,4 @@
-"""The verdict of the trial with lost packets, by the rules that were fixed before any score was seen.
+"""The verdict of the trial with lost packets, by its rules. All but one were fixed before any score was seen.
 
     python verdict.py results [t]
 

@@ -144,8 +144,12 @@ fn options() -> Result<Option<Options>> {
             Long("copy-wait-ms") => o.copy_wait = milliseconds(parser.value()?.parse()?)?,
             Long("copy-wait-always") => o.copy_wait_always = true,
             Long("line-kbps") => {
+                let kbps: f64 = parser.value()?.parse()?;
+                if !(kbps.is_finite() && kbps > 0.0) {
+                    return Err("the line needs a rate above 0".into());
+                }
                 o.sending.line = Some(Line {
-                    rate: parser.value()?.parse::<f64>()? * 1000.0,
+                    rate: kbps * 1000.0,
                     queue: Duration::from_millis(100),
                 });
             }

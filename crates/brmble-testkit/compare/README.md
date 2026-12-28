@@ -82,7 +82,9 @@ A cell takes 10 to 20 minutes with 4 threads and has 9 GB of sound, which is rem
 | M72, M43 | As A |
 | MB72, MB43 | As B |
 
-### Rules, fixed before any score was seen
+### Rules
+
+These were fixed before any score was seen. One more came later, see below them.
 
 1. A candidate wins with a PLCMOS at least 0.15 above M72 on N4, N5 and N6, each with the 95% interval above zero, and above A72 with the interval above zero.
 2. Delay with the codec on N4: median and p95 at most 15 ms above M72.
@@ -106,11 +108,11 @@ If E72w does not bring back the computed part of the missing speech within 5 poi
 
 **Rule 3 was not fair to B**: its coder needs 4 ms more by itself. B does not win without that rule either, because of rule 6.
 
-`verdict.py` was committed before any score was seen, and the scores in a later commit.
+`verdict.py` was committed with the eight rules before any score was seen, and the scores in a later commit.
 
 ### Repaired after a review
 
-The first runs had faults, so all cells ran again with the same seeds. The rules did not change, and the outcome did not either.
+The first runs had faults, so all cells ran again with the same seeds. The eight rules did not change, and the outcome did not either. The one that came later, for E43, was added in this repair.
 
 | PLCMOS against M72 | N4 | N5 | N6 |
 |---|---|---|---|
@@ -127,5 +129,15 @@ The first runs had faults, so all cells ran again with the same seeds. The rules
 - **The narrow line** left out what Mumble itself puts around the sound, 4 to 7 bytes for each packet, and 2 bytes of the copy. The largest change is 0.9 points of missing speech, for E72.
 - **A copy that came before its late packet** was thrown away.
 - **`verdict.py`** did not judge E43 by all rules, and did not stop when the check of the simulator failed. **`trial.sh`** took any speech that was there. Neither did harm: the check had passed, and the hash was that of the right speech.
+
+### Small faults that are still there
+
+They stay, because the scores could not be made again exactly without them.
+
+- **The listener waits for copies with all talkers at once**, as long as the one that lost most needs it, and somebody who fell silent keeps their loss. That makes the delay with copies longer, so it is against them. Every call of the trial has one talker, so this only counts for the narrow line with four.
+- **A copy can cross the end of an utterance** if the next one begins exactly 200 ms after the last loud sound, because their numbers then follow each other. That is for copies, but all it can bring back is the quiet end of the first one.
+- **The last packet of an utterance** is one byte short on the narrow line if its sound is less than 128 bytes, because its length also says that it is the last. That is for A72 and E43 alike, and not for E72.
+
+### The narrow line
 
 The narrow line is a fixed rate with a queue of 100 ms; what would wait longer is lost. Each packet takes 32 bytes for IP, UDP and the encryption, and what Mumble puts around the sound. "Worse" means more missing speech than without copies, or a median delay more than 20 ms above that.

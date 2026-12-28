@@ -589,7 +589,7 @@ The other traces do not change at all, because nothing is overtaken there. That 
 
 ### Sending more when packets are lost
 
-Which way to send helps most when packets are lost, tried before anything of it was built. **A copy of the packet from two places back wins.** The speech coder with FEC does not. The rules were fixed before any score was seen, and are with everything else in [`compare/`](compare/README.md#the-trial-with-lost-packets).
+Which way to send helps most when packets are lost, tried before anything of it was built. **A copy of the packet from two places back wins.** The speech coder with FEC does not. The rules were fixed before any score was seen, except for one that came later and holds 43 kb/s to more. They are with everything else in [`compare/`](compare/README.md#the-trial-with-lost-packets).
 
 | PLCMOS, mean difference [95% interval] | N1 | N4 | N5 | N6 |
 |---|---|---|---|---|
