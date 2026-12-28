@@ -469,10 +469,13 @@ def compare_md(r):
         "cannot tell which. A delay that changes during a run is not looked at in this test.",
         "In a container, through PulseAudio. Windows decides about delay.",
     ]
-    rows = [(v, _from_to(x["gain_db"]), _from_to(x["level_change_db"])) for v, x in r["variants"].items()]
+    rows = [
+        (v, _from_to(x["gain_db"]), _from_to(x["level_change_db"]), x["level_unknown"] or "-")
+        for v, x in r["variants"].items()
+    ]
     parts += [
         "## Level, as people would hear it",
-        _table(("Combination", "Gain dB", "Change of the speech level dB"), rows),
+        _table(("Combination", "Gain dB", "Change of the speech level dB", "Left out: speech not recognised"), rows),
         "The scores do not show this: every clip is brought to one level first.",
         *_against_what_should_come_out(r),
     ]

@@ -340,7 +340,8 @@ def summary(every, variants, kind):
             "load_beside": _load([r for r in all_mine if r["parallel"] > 1]),
             "delay_alone": _delay(alone, first, v),
             "delay_beside": _delay(beside, first, v),
-            "level_change_db": baseline._summary([x for r in mine if (x := r["level_change_db"]) is not None]),
+            "level_change_db": baseline._summary(known := _levels(mine)),
+            "level_unknown": len(mine) - len(known),
             "own_dropouts": sum("DROPOUTS" in x for r in all_mine for w in r["own_words"].values() for x in w.values()),
         }
     failed = any(
@@ -419,6 +420,11 @@ def _cut_off(rows, first, variant):
         "texts_fewer": fewer,
         "too_many": bool(too_many),
     }
+
+
+def _levels(rows):
+    """The level of every recording in which the speech was recognised. Another voice has a level too."""
+    return [x for r in rows if r["delay_ms"]["speech"] and (x := r["level_change_db"]) is not None]
 
 
 def _level(rows, first, variant, kind):

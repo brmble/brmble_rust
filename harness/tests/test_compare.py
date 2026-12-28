@@ -183,6 +183,21 @@ def test_differences_are_from_mumble_with_the_same_speech():
     assert r["status"] == "pass"
 
 
+def test_speech_that_was_not_recognised_has_no_level_in_the_table():
+    rows = [row(v, t, gain=4.0) for v in FOUR for t in TEXTS]
+    other_voice = next(r for r in rows if r["variant"] == FOUR[1])
+    other_voice["level_change_db"] = 30.0
+    other_voice["delay_ms"]["speech"] = None
+    r = compare.summary(rows, FOUR, None)
+    x = r["variants"][FOUR[1]]
+    assert (x["level_change_db"]["max"], x["level_change_db"]["n"], x["level_unknown"]) == (4.0, 5, 1)
+    assert [r["variants"][v]["level_unknown"] for v in FOUR] == [0, 1, 0, 0]
+    text = report.compare_md(r | {"sessions": {}})
+    table = text[text.index("Change of the speech level dB") :].split("\n\n")[0]
+    assert "Left out: speech not recognised" in table and "30" not in table
+    assert [line.split("|")[-2].strip() for line in table.splitlines()[2:]] == ["-", "1", "-", "-"]
+
+
 def test_the_range_of_mumble_says_nothing_about_the_level_of_a_talking_brmble():
     ranges = limits()["ranges"]["rig-tuned"]
     low = {"level_change_db": {"value": 0.0, "low": ranges["level_min_db"], "high": ranges["level_max_db"]}}
