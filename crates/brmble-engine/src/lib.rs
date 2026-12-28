@@ -3,6 +3,7 @@
 pub mod capture;
 pub mod codec;
 mod dsp;
+mod limiter;
 mod mixer;
 pub mod output;
 pub mod playout;

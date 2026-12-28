@@ -444,6 +444,34 @@ fn one_loud_talker_is_not_clipped() {
     assert_eq!(receiver.playout.counters().clipped, 0);
 }
 
+/// Everybody says something else, as loud as speech at -3 dBFS peak gets. How many samples were made
+/// quieter, and how many cut off.
+fn eight_loud_talkers(config: PlayoutConfig) -> (u64, u64) {
+    let peak = SPEECH.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
+    let loud = SPEECH.iter().map(|s| s * 0.708 / peak).collect();
+    let talkers = Speech::new(loud, Duration::from_secs(20))
+        .talkers(8)
+        .unwrap();
+    let mut receiver = Brmble::new(config).unwrap();
+    Call::new(&talkers, &network(Vec::new())).play(&mut receiver, &Device::default());
+    let counters = receiver.playout.counters();
+    (counters.limited, counters.clipped)
+}
+
+#[test]
+fn eight_loud_talkers_are_limited_and_not_clipped() {
+    let (limited, clipped) = eight_loud_talkers(PlayoutConfig::default());
+    assert_eq!(clipped, 0);
+    assert!(limited > 48_000, "{limited}");
+}
+
+#[test]
+fn a_missing_limiter_is_noticed() {
+    let (limited, clipped) = eight_loud_talkers(faulty(|config| config.faults.no_limiter = true));
+    assert_eq!(limited, 0);
+    assert!(clipped > 100, "{clipped}");
+}
+
 // The simulator itself.
 
 /// The delay in the report and the look-ahead of the encoder are together how late the sound is.
