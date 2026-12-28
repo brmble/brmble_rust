@@ -352,7 +352,25 @@ If that comparison is not equal, it is done again with only the sound that had n
 - With the noise suppression on, two of the ten voices had one more short jump of more than 3 dB, 7 and 14 s after they became 12 dB louder.
 - If a cough or a chair is the very first sound, that sets the level. The first 3 s of the voice were then up to 10 dB too loud, as in Mumble. After a loud cough and with a soft voice (-40 dBFS) they were 8 dB too soft, against 2 dB in Mumble. In the middle of a conversation it hardly matters: only a loud cough with a soft voice made the next sentence softer, by 5 dB, against 11 dB in Mumble. [measured, with made coughs and a made chair]
 
-**Not measured yet:** real shouts, laughter, coughs and whispering, and the time that it takes on a calm PC. On one in use that was lost in the spread: -2 to 13 µs more per frame in three runs.
+**Real shouts, laughter, coughs and whispering.** How far the voice after it is from where it is without it: the middle, and the worst in brackets.
+
+| | Ours | Mumble |
+|---|---|---|
+| Shout of 1.3 s, the next sentence | -4.4 dB (-15) | -7.1 to -7.5 dB (-21) |
+| Shout of 6 s, the next sentence | -8.4 dB (-20) | -7.6 to -9.1 dB |
+| Laughter, the first 2 s after it | -1.3 dB (-6) | -2.0 to -2.7 dB (-9) |
+| Loud cough between sentences, soft voice, the first 2 s after it | -3.4 dB (-14) | -13.8 dB (-22) |
+| **Loud cough as the very first sound, soft voice, the first 3 s** | -11.6 dB (-20) | -5.4 dB (-13) |
+| **Very loud, then normal: the first 2 s** | -9.6 dB | -4.4 dB |
+| **Normal, then soft: the first 2 s** | -6.6 dB | -2.0 dB |
+| **Whispering 3 to 6 s after a normal voice** (level) | -37 and -45 dBFS | -23 and -29 dBFS |
+| Samples at full scale that it adds | 0 | up to 46 |
+
+In the bold rows it is worse than Mumble. The whispering is as loud as in Mumble after about 10 s. And there is a weakness: **after more than 5 s of very loud speech a normal voice can stay about 20 dB too soft for more than 12 s,** because the level from before is forgotten by then. That was one of ten talkers; Mumble had it back after 5 s.
+
+[measured on 2026-12-28 by a program outside this repository, with the source of Mumble's filter and its defaults, noise 30 dB below the voice, and ours without noise suppression. It was a version from before the last repairs of the guard and of the way back after a mute, so these rows have to run again. Sounds: AVID version 4 (Zenodo 10524873, CC BY 4.0), ten talkers; VocalSound (Zenodo 14722710, CC BY-SA 4.0), 25 times laughter and 29 coughs, 16 kHz; Thorsten-Voice emotional version 02 (OpenSLR 110, CC0), one talker who whispers.]
+
+**Not measured yet:** the time that it takes on a calm PC. On one in use that was lost in the spread: -2 to 13 µs more per frame in three runs.
 
 **The first Brmble had this wrong** (brmble/brmble#457, "choppy"). It gave each 10 ms its own gain, without looking at the one before. With the same voices that gain jumped by up to 12 dB from one block to the next, and the pauses came 12 dB closer to the voice [measured]. `tests/volume.rs` has that rule as a deliberate fault (`Faults::gain_per_frame`), and it has to be found.
 
