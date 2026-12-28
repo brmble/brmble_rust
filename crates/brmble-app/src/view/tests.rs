@@ -358,6 +358,14 @@ fn expect_settings(model: &Model, add: &mut impl FnMut(&str, Role, &str)) {
     if settings.level.is_some() {
         add("settings-level", Role::Meter, "Level");
     }
+    add("settings-steady", Role::RadioGroup, "Steady noise");
+    add("settings-steady-keep", Role::RadioButton, "as it is");
+    add("settings-steady-soften", Role::RadioButton, "softer");
+    add(
+        "settings-steady-note",
+        Role::Label,
+        "Clicks of keys and buttons stay",
+    );
     add("settings-mode", Role::RadioGroup, "hear you");
     add("settings-mode-voice", Role::RadioButton, "speak");
     let hold = if settings.hears_keys {
@@ -367,7 +375,7 @@ fn expect_settings(model: &Model, add: &mut impl FnMut(&str, Role, &str)) {
     };
     add("settings-mode-key", Role::RadioButton, hold);
     if settings.talk == Talk::Voice {
-        add("settings-noise", Role::RadioGroup, "noise");
+        add("settings-noise", Role::RadioGroup, "opens the microphone");
         for strictness in Strictness::ALL {
             let id = format!("settings-noise-{}", strictness.key());
             add(&id, Role::RadioButton, strictness.name());
@@ -1074,6 +1082,8 @@ fn text_of_the_server_stays_harmless(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_settings_say_what_the_worker_says(cx: &mut TestAppContext) {
     let mut bench = Bench::new(Scene::Ready, cx);
+    // The whole page is visible.
+    bench.resize(1280., 1400.);
     bench.click("open-settings");
     assert_eq!(bench.focus(), "settings-close");
     bench.click("settings-microphone-1");
@@ -1108,7 +1118,7 @@ fn the_settings_say_what_the_worker_says(cx: &mut TestAppContext) {
 fn the_settings_say_how_the_sound_of_now_counts(cx: &mut TestAppContext) {
     let mut bench = Bench::new(Scene::Ready, cx);
     // The whole page is visible.
-    bench.resize(1280., 1200.);
+    bench.resize(1280., 1400.);
     bench.click("open-settings");
     bench.click("settings-noise-high");
     let expected = [
@@ -1169,6 +1179,45 @@ fn the_settings_say_how_the_sound_of_now_counts(cx: &mut TestAppContext) {
     }
 }
 
+/// People turn this on for what it can do, so the page may not promise more.
+#[gpui::test]
+fn the_choice_for_steady_noise_says_what_it_does_not_do(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Ready, cx);
+    bench.resize(1280., 1400.);
+    bench.click("open-settings");
+    bench.intents();
+    let on = |bench: &mut Bench| {
+        let ids = ["settings-steady-keep", "settings-steady-soften"];
+        ids.map(|id| bench.node(id)["toggled"] == "True")
+    };
+    assert_eq!(on(&mut bench), [true, false], "off at first");
+    bench.click("settings-steady-soften");
+    assert_eq!(bench.intents(), [Intent::SuppressNoise(true)]);
+    assert_eq!(on(&mut bench), [true, false], "the worker decides");
+    bench.model.settings.suppresses_noise = true;
+    bench.publish();
+    assert_eq!(on(&mut bench), [false, true]);
+    // With the keyboard alone.
+    bench.go_to("settings-steady-keep");
+    bench.cx.simulate_keystrokes("enter");
+    assert_eq!(bench.intents(), [Intent::SuppressNoise(false)]);
+
+    let text = bench.says("settings-steady-note");
+    for part in [
+        "such as a fan",
+        "Clicks of keys and buttons stay",
+        "0.01 seconds later",
+        "or after 2 seconds",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+    // With a key nothing is broken off, so it says nothing about that.
+    bench.model.settings.talk = Talk::Key(None);
+    bench.publish();
+    let text = bench.says("settings-steady-note");
+    assert!(text.ends_with("the next time you speak."), "{text}");
+}
+
 /// A key that nobody listens to must not look like one that works.
 #[gpui::test]
 fn without_ears_for_keys_there_is_only_the_button(cx: &mut TestAppContext) {
@@ -1208,7 +1257,7 @@ fn a_page_follows_the_keyboard(cx: &mut TestAppContext) {
         stops += 1;
         assert!(stops < 40, "Tab does not get to the talk key");
     }
-    assert_eq!(stops, 12 + 3 + 2 + 1);
+    assert_eq!(stops, 12 + 2 + 3 + 2 + 1);
     assert!(seen(&mut bench, "settings-key"));
     assert!(!seen(&mut bench, "settings-microphone-0"));
     for _ in 0..stops {

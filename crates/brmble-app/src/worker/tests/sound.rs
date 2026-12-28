@@ -610,6 +610,19 @@ fn the_talk_button_sends_only_while_it_is_down() {
     program.close();
 }
 
+/// The worker without its thread.
+fn by_hand(desk: &Desk, data: &Folder) -> State {
+    let folders = Folders {
+        data: data.0.clone(),
+        old: None,
+    };
+    let place_of_files = folders.claim(Duration::ZERO).unwrap();
+    let files = Files::start(place_of_files, Arc::new(Hidden)).unwrap();
+    let backend = desk.fake.clone();
+    let lister = Lister::start(move || Devices::list(&*backend)).unwrap();
+    State::new(files, desk.computer.clone(), lister, false)
+}
+
 /// The user let go before the worker got to the press, and the message about that is still on its way.
 /// A message that arrived would have taken the place of the press. This makes the worker by hand, so
 /// that all of that is so before it looks.
@@ -619,15 +632,7 @@ fn a_press_that_is_over_sends_nothing() {
     let _ben = Friend::enter(&server, "Ben", &Identity::create().unwrap());
     let desk = Desk::new();
     desk.say(speech());
-    let folders = Folders {
-        data: data.0.clone(),
-        old: None,
-    };
-    let place_of_files = folders.claim(Duration::ZERO).unwrap();
-    let files = Files::start(place_of_files, Arc::new(Hidden)).unwrap();
-    let backend = desk.fake.clone();
-    let lister = Lister::start(move || Devices::list(&*backend)).unwrap();
-    let mut state = State::new(files, desk.fake.clone(), lister, false);
+    let mut state = by_hand(&desk, &data);
     let pass_until = |state: &mut State, what: &str, done: fn(&Model) -> bool| {
         wait_until(what, || {
             state.pass(Instant::now());
@@ -1177,6 +1182,99 @@ fn how_strictly_noise_is_kept_out_reaches_the_engine() {
         (&kept["strictness"], &kept["old_account"]),
         (&json!("low"), &json!(false))
     );
+}
+
+/// The user holds the talk button and says nothing, so that others hear the noise of the room.
+#[test]
+fn a_choice_for_steady_noise_reaches_what_others_hear() {
+    let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+    let ben = Friend::enter(&server, "Ben", &Identity::create().unwrap());
+    let desk = Desk::new();
+    let mut random = 1_u32;
+    let noise = |_| {
+        random ^= random << 13;
+        random ^= random >> 17;
+        random ^= random << 5;
+        0.04 * (f64::from(random) / f64::from(u32::MAX) - 0.5) as f32
+    };
+    desk.say((0..5 * 48_000).map(noise).collect());
+    // How loud it is for Ben, once the suppression knows the room.
+    let level = |program: &mut Program| {
+        program.send(Intent::Press);
+        program.wait_for_voice(VoiceState::Sending);
+        thread::sleep(Duration::from_secs(2));
+        ben.person.heard();
+        thread::sleep(Duration::from_millis(500));
+        assert!(!ben.call().talking().is_empty(), "nothing arrives");
+        let heard = ben.person.heard();
+        let samples: Vec<f32> = heard.into_iter().flat_map(|part| part.samples).collect();
+        program.send(Intent::Release);
+        program.wait_for_voice(VoiceState::HoldKey(None));
+        let power = samples.iter().map(|sample| sample * sample).sum::<f32>();
+        10.0 * (power / samples.len() as f32).log10()
+    };
+
+    let mut program = Program::on(&desk, &data);
+    let model = program.enter(&server);
+    assert!(!model.settings.suppresses_noise, "off at first");
+    program.send(Intent::PushToTalk(true));
+    program.wait_for_voice(VoiceState::HoldKey(None));
+    let usual = level(&mut program);
+    assert!((-45.0..-35.0).contains(&usual), "{usual} dBFS");
+    let choose = |program: &mut Program, on| {
+        program.send(Intent::SuppressNoise(on));
+        program.wait("the choice", |model| model.settings.suppresses_noise == on);
+        level(program)
+    };
+    let softer = choose(&mut program, true);
+    assert!(softer < usual - 15.0, "{softer} dBFS, and {usual} before");
+    let again = choose(&mut program, false);
+    assert!(
+        (again - usual).abs() < 2.0,
+        "{again} dBFS, and {usual} before"
+    );
+    choose(&mut program, true);
+    program.close();
+
+    // The next call begins with it.
+    let mut program = Program::on(&desk, &data);
+    program.connect(&place(server.address()), "");
+    let model = program.wait_for_voice(VoiceState::HoldKey(None));
+    assert!(model.settings.suppresses_noise);
+    let softer = level(&mut program);
+    assert!(softer < usual - 15.0, "{softer} dBFS, and {usual} before");
+    program.close();
+}
+
+/// The thread of the microphone hangs, and so much waits for it already that the next order is refused.
+#[test]
+fn a_choice_for_steady_noise_that_does_not_arrive_is_not_shown() {
+    let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+    let desk = Desk::new();
+    let mut state = by_hand(&desk, &data);
+    let pass_until = |state: &mut State, stage: Stage| {
+        wait_until("the call", || {
+            state.pass(Instant::now());
+            state.model.stage == stage
+        });
+    };
+    pass_until(&mut state, Stage::Connect);
+    let login = login(&place(server.address()), "Rook");
+    state.handle(Intent::Connect(login, Password(String::new())));
+    pass_until(&mut state, Stage::Online);
+
+    let hang = desk.computer.hang(SENDS);
+    hang.wait();
+    let refused = (0..2000).any(|_| {
+        let wanted = !state.kept.suppress_noise;
+        state.handle(Intent::SuppressNoise(wanted));
+        state.kept.suppress_noise != wanted
+    });
+    assert!(refused, "every order was taken");
+    state.pass(Instant::now());
+    let shown = state.model.settings.suppresses_noise;
+    assert_eq!(shown, state.kept.suppress_noise);
+    drop(hang);
 }
 
 /// It opens before the server answers, so that the first word is not lost.

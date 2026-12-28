@@ -326,6 +326,7 @@ fn disconnected() -> Model {
             speech: None,
             talk: Talk::Voice,
             strictness: Strictness::Normal,
+            suppresses_noise: false,
             hears_keys: true,
             choice: Choice::None,
             kind: None,
@@ -574,6 +575,7 @@ impl World {
                 model.other_notices.retain(|notice| !is_key(notice));
             }
             Intent::Strictness(strictness) => model.settings.strictness = strictness,
+            Intent::SuppressNoise(on) => model.settings.suppresses_noise = on,
             Intent::ShowLevel(on) => {
                 model.settings.level = on.then_some(0.4);
                 model.settings.speech = on.then_some(true);

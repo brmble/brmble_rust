@@ -41,6 +41,8 @@ pub(super) enum Order {
     /// Always with what opens the microphone by voice, so that both change at the same moment.
     Transmit(Transmit, VoiceConfig, Time),
     Voice(VoiceConfig),
+    /// Noise suppression, on or off.
+    Suppress(bool),
     Key(KeyConfig),
     /// The best that the encoder may make. The limit of the server can ask for less.
     Format(Format),
@@ -299,6 +301,7 @@ impl Mouth {
                 self.capture.set_transmit(transmit, at.min(latest), send);
             }
             Order::Voice(voice) => self.capture.set_voice(voice),
+            Order::Suppress(on) => self.capture.set_noise_suppression(on),
             Order::Key(key) => self.capture.set_key(key),
             Order::Format(format) => {
                 self.wanted = format;
@@ -678,6 +681,34 @@ mod tests {
             voice,
             anna.fake.now(),
         ));
+        anna.run(ms(100));
+        assert!(!anna.take().is_empty());
+    }
+
+    /// It waits for 2 s and then breaks off what is sent. While she is muted there is nothing to break off, and
+    /// nothing to begin.
+    #[test]
+    fn noise_suppression_opens_nothing_while_she_is_muted() {
+        let mut anna = ByHand::online(Transmit::Continuous);
+        anna.run(ms(100));
+        anna.take();
+        anna.give(Order::Suppress(true));
+        anna.run(ms(1900));
+        let ends = |anna: &mut ByHand| anna.take().iter().filter(|(_, last, _)| *last).count();
+        assert_eq!(ends(&mut anna), 0);
+        anna.run(ms(300));
+        assert_eq!(ends(&mut anna), 1);
+
+        anna.give(Order::Suppress(false));
+        anna.run(ms(1000));
+        anna.take();
+        anna.give(Order::Silence);
+        anna.run(ms(100));
+        anna.take();
+        anna.give(Order::Suppress(true));
+        anna.run(ms(2500));
+        assert_eq!(anna.take(), []);
+        anna.give(Order::Speak(anna.fake.now()));
         anna.run(ms(100));
         assert!(!anna.take().is_empty());
     }
