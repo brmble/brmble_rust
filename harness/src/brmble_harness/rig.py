@@ -548,6 +548,8 @@ def record_plan(root, runs, seconds=60, parallel=1, brmble=None, **kw):
     for variant, split, source, repeat in runs:
         name = f"{source:03d}" if isinstance(source, int) else source
         folder = root / f"{variant}_{split}_{name}_r{repeat}"
+        if folder in folders:  # the second would empty what the first has just made
+            raise RigError(f"{folder.name} is planned twice")
         folders.append(folder)
         tries = _tries(folder)
         if tries:

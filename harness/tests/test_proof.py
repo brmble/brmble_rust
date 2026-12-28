@@ -112,13 +112,15 @@ def ready(tmp_path, monkeypatch):
         monkeypatch.setattr(selftest, "run", step("test", test or result()))
 
     use()
+    config.limits.cache_clear()  # what a test reads here is not for the tests after it
     for module, name in ((corpus, "verify"), (selftest, "versions"), (rig, "ensure_image")):
         monkeypatch.setattr(module, name, lambda *a: None)
     monkeypatch.setattr(rig, "make_material", lambda split, source, seconds: f"{split}/{source}")
     monkeypatch.setattr(rig, "recipe", recipe)
     monkeypatch.setattr(proof, "_changes", list)
     monkeypatch.setattr(report, "selftest_md", lambda r: "text")
-    return steps, use
+    yield steps, use
+    config.limits.cache_clear()
 
 
 def change(file, **values):
@@ -409,7 +411,7 @@ def test_no_verdict_from_an_incomplete_result(ready, what):
 
 
 @pytest.mark.parametrize("what", ["whole", "one missing", "one speaker missing", "one variant missing",
-                                  "the proof speakers' number", "fewer speakers"])  # fmt: skip
+                                  "the proof speakers' number", "fewer speakers", "no speakers"])  # fmt: skip
 def test_only_a_whole_rehearsal_is_judged(ready, tmp_path, monkeypatch, capsys, what):
     found = recorded("evaluation")
     assert len(found) == 24 * 3 * 2
@@ -426,7 +428,7 @@ def test_only_a_whole_rehearsal_is_judged(ready, tmp_path, monkeypatch, capsys, 
     monkeypatch.setattr(rig, "session", lambda *a, **k: (found, {}))
     monkeypatch.setattr(selftest, "run", lambda *a: judged.append(a) or result() | {"seconds": 1})
     monkeypatch.setattr(report, "write", lambda *a: None)
-    more = ["--speakers", "3"] if what == "fewer speakers" else []
+    more = {"fewer speakers": ["--speakers", "3"], "no speakers": ["--speakers", "0"]}.get(what, [])
     code = cli.main(["selftest", "--split", "evaluation", "--recordings", str(tmp_path / "none"), *more])
     assert (code, len(judged)) == ((cli.PASS, 1) if what == "whole" else (cli.BROKEN, 0))
 

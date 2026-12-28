@@ -47,7 +47,7 @@ def selftest(args):
     corpus.verify()
     out = Path(args.out) if args.out else _stamp("selftest")
     found, rehearsal = [], args.split == "evaluation" and not args.offline
-    if rehearsal and args.speakers:
+    if rehearsal and args.speakers is not None:
         raise proof.ProofError("the rehearsal is judged as a whole, so without --speakers")
     if args.recordings:
         found, _ = _recordings(args, args.split)

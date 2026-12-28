@@ -155,7 +155,7 @@ ViSQOL and PLCMOS must drop for a bad resampler and for noise. For clipping they
 
 ## Results
 
-**The limits are frozen, and nothing is proven yet.** The owner froze all of `limits.json` on 2026-12-27 ([what he agreed to](../docs/research/03-automated-audio-testing.md), section 8.4). The rehearsal has not been measured, and the proof on unused speakers has not been run.
+**The limits are frozen, and nothing is proven yet.** The owner froze all of `limits.json` on 2026-12-27 ([what he agreed to](../docs/research/03-automated-audio-testing.md), section 8.4). **The rehearsal on 2026-12-28 was not good enough** ([see below](#rehearsal-on-evaluation-speech)), so the proof on unused speakers has not been run.
 
 The limits in [config/limits.json](config/limits.json) come from the ten calibration speakers:
 
@@ -277,6 +277,63 @@ What the choice costs, in faults that are found (*measured* on calibration speec
 | One cut of 8 / 20 / 120 samples in speech, of 192 | 166 / 192 / 192 | 166 / 192 / 192 | 166 / 192 / 192 |
 | A cut undone after 10 ms: 11 / 20 / 36 samples, of 192 | 124 / 133 / 174 | 128 / 143 / 177 | 115 / 141 / 177 |
 | A cut undone after 20 ms: 11 / 20 / 36 samples, of 192 | 148 / 172 / 182 | 148 / 176 / 182 | 147 / 173 / 181 |
+
+### Rehearsal on evaluation speech
+
+Judged once, on 2026-12-28, with the frozen limits (*measured*): 144 recordings of 24 speakers that no limit comes from. **Not good enough by the rule that was fixed before** ([document 03](../docs/research/03-automated-audio-testing.md), section 8.4). Of 170 gates 46 passed and 2 failed, and for 122 there were too few speakers to prove what was found. These are all misses of the gates for faults and controls:
+
+| Gate | Self-test, 10 speakers | Rehearsal, 24 speakers | Together | |
+|---|---|---|---|---|
+| Five swapped packets are found, 40 kb/s with 10 ms | 1 of 60 | **8 of 144** | **9** | **Failed** |
+| Untouched speech stays quiet, tuned Mumble | 0 of 60 | **8 of 144** | **8** | **Failed** |
+| Untouched speech stays quiet, default Mumble | 0 of 60 | 6 of 144 | **6** | More than 3 |
+| A skip of 10 ms is found, default Mumble | 0 of 60 | 3 of 144 | 3 | |
+| A mix of talkers stays quiet, default Mumble | 0 of 30 | 3 of 72 | 3 | |
+| A lost start is found, tuned Mumble | 0 of 58 | 2 of 139 | 2 | |
+| A missing talker is found, default Mumble | 0 of 30 | 2 of 72 | 2 | |
+| A clipped word (2 dB) is found, 72 kb/s | 1 of 60 | 1 of 144 | 2 | |
+| A clipped word (2 dB) is found, default Mumble | 1 of 60 | 1 of 144 | 2 | |
+| A clipped word (2 dB) is found, 40 kb/s with 10 ms | 0 of 60 | 1 of 144 | 1 | |
+| A clipped word (2 dB) is found, tuned Mumble | 0 of 60 | 1 of 144 | 1 | |
+| Speech that is 6 dB too quiet is found, default Mumble | 0 of 60 | 1 of 144 | 1 | |
+| A lost start is found, default Mumble | 0 of 58 | 1 of 141 | 1 | |
+| A delay that stays after a stall is found, tuned Mumble | 0 of 58 | 1 of 143 | 1 | |
+| The same, 40 kb/s with 20 ms | 0 of 58 | 1 of 143 | 1 | |
+| A stall that recovers stays quiet, default Mumble | 0 of 59 | 1 of 143 | 1 | |
+
+The other 114 gates of this kind have none.
+
+What the misses are, as far as the report shows them. It keeps the first five of each gate:
+
+- **Untouched speech:** the piece as a whole lies outside a range. The table below has the ten that were kept, of 14.
+- **Five swapped packets:** in all five cases one of the five swaps was found, and that is too few to count.
+- **A mix of talkers:** a talker who was there gave a peak of 5.0 to 5.4 dB, where the limit is 8.1. The weakest of the calibration speakers gave 11.0. So this limit is too tight as well.
+
+**The ten pieces of untouched speech, looked at afterwards** (*measured* on the same recordings, and nothing was changed because of it). Was it in the speech that went in, or was it added on the way?
+
+| Piece | Outside | Value | Limit | Where it comes from |
+|---|---|---|---|---|
+| Tuned, p236.0, first half | Too soft | 1.6 dB | 1.9 | Added: the gain goes from -1.4 dB in the first quarter to 2.9 in the last |
+| Tuned, p264.0, first half | Too soft | 1.5 dB | 1.9 | Added: from -1.5 to 6.4 dB |
+| Default, p264.0, first half | Too soft | 0.9 dB | 1.6 | Added: from -2.0 to 6.2 dB |
+| Default, p234.1, first half | Too soft | 1.5 dB | 1.6 | Added: from -0.9 to 4.9 dB |
+| Tuned, p270.2, first half | Too dull | -4.3 dB | -3.7 | Added, but no treble is lost: 0.1 dB when the changes of the volume are taken out |
+| Tuned, p282.1, second half | Too dull | -4.4 dB | -3.7 | The same: 0.3 dB |
+| Default, p282.1, second half | Too dull | -5.4 dB | -4.9 | The same: -0.1 dB |
+| Default, p276.2, first half | Above 20.4 kHz | **-65.6 dB** | -77.6 | **Added: a voice peak cut off at full scale**, one sample at 11.67 s. The detector reports a click there. Without the windows that touch it: -85.0 dB |
+| Default, p234.1, second half | Above 20.4 kHz | -75.1 dB | -77.6 | **Added: the same**, one sample at 4.25 s, also reported. Without it: -83.5 dB |
+| Tuned, p285.0, second half | Clipped peaks | **4.1 per minute** | 2.0 | **Added: a voice peak cut off at full scale**, 3 samples. A piece is 12 to 20 s long, so a single one is always above this limit |
+
+- **None of the ten is in the source.** All speech goes in at the same level, -26 dBFS. Through Opus alone the same speech has no lost treble, no clipped peak, and about -80 dB above 20.4 kHz.
+- **The volume control of Mumble is behind all ten** (inferred from the gain over time and from the samples). It starts low and rises during the speech: in calibration speech by 5.6 dB from the first quarter of a piece to the last (median of 120).
+- **Cut-off peaks: four pieces have one, and three fell outside because of it.** The fourth is default p264.0, 5 samples at 4.10 s, which is in the table as too soft. The harness was right about the three: the voice was made so loud that it hit full scale. The control counts it as a false alarm, because it expects an untouched recording to be clean. Whether it can be heard was not measured.
+- **Too soft, four pieces: three really are softer.** Their level rises by 2.9 to 3.2 dB, and by at least 3.7 dB in every calibration piece. Only p234.1 has a normal level (5.1 dB).
+- **Too dull, three pieces: the measure is wrong.** It takes one number over the whole piece, so it mistakes a moving volume for lost treble.
+- The spread of the treble in calibration speech gets three times smaller for tuned Mumble when the volume is taken out (standard deviation 0.5 instead of 1.7 dB), and two times smaller for default Mumble (1.1 instead of 2.1 dB).
+
+**What it means for the proof** (computed; pieces count as independent): 17 misses in 512 are allowed. At the rate of the rehearsal each of the two failed gates would pass with a chance of about 1%, and at the rate of both series together with 13% and 29%.
+
+No limit was changed because of this. The 64 proof speakers are still unused. The 24 evaluation speakers have now shown their outcome: a limit that is changed because of it is not independent of them any more.
 
 ### Clipping
 
