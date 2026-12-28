@@ -143,6 +143,7 @@ pub fn record(
     }
     Ok(Recording {
         talker: Talker {
+            clock: super::Clock::default(),
             packets,
             speech,
             codec_delay: time(capture.look_ahead()),

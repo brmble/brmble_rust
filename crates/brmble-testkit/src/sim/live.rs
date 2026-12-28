@@ -10,8 +10,9 @@
 //! for it. The way back has the delay and the loss that the trace has at that moment. The ping over TCP never gets
 //! lost. TCP would send it again, so in reality some reports come later still.
 //!
-//! All talkers send at the same moments, and always in the same order. So when they share a line that is full, the last
-//! one loses nearly everything. Real people are not that much in step.
+//! [`Live::talk`] lets all talkers send at the same moments, and always in the same order. So when they share a line
+//! that is full, the last one loses nearly everything. Real people are not that much in step: with
+//! [`Scene::own_clocks`] everybody has a begin and a clock of their own. Then they change places, but only over minutes.
 //!
 //! [`guard`]: super::guard
 
@@ -25,7 +26,7 @@ use brmble_engine::codec::{Encoder, EncoderConfig, Error, FRAME_SAMPLES, MAX_PAC
 use brmble_proto::crypt::CryptStats;
 
 use super::guard::Copies;
-use super::{Call, Delivery, Line, Packet, Queue, Speech, Talker, bits};
+use super::{Call, Clock, Delivery, Line, Packet, Queue, Speech, Talker, bits};
 use crate::network::Network;
 
 /// The bitrate of a packet and of its copy while copies are on.
@@ -34,6 +35,8 @@ const COPIES_BITRATE: u32 = 43_000;
 const TALK_PING: Duration = Duration::from_millis(250);
 const QUIET_PING: Duration = Duration::from_secs(1);
 const TCP_PING: Duration = Duration::from_secs(5);
+/// Instead of the number of a packet: it is time for a ping.
+const PING: usize = usize::MAX;
 /// Bits of a ping over UDP: the headers, its type and the time.
 const PING_BITS: f64 = 8.0 * 42.0;
 /// Between two people who all begin to ping at another moment.
@@ -59,6 +62,31 @@ pub enum Narrow {
     ToListener(Line),
 }
 
+/// Who talks, and over what.
+pub struct Scene<'a> {
+    /// For each talker their own.
+    pub networks: Vec<&'a Network>,
+    pub narrow: Option<Narrow>,
+    pub when: When,
+    /// Everybody began at another moment, and has a clock that runs a bit faster or slower.
+    pub own_clocks: bool,
+    /// A large file goes over the narrow line as well.
+    pub upload: bool,
+}
+
+/// What a talker heard from the server once.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct News {
+    pub at: Duration,
+    /// Share of the packets that the server missed.
+    pub lost: f64,
+    /// Packets that it got and missed.
+    pub counted: (u32, u32),
+    /// Median and shortest round trip since the last time.
+    pub trips: Option<(Duration, Duration)>,
+    pub on: bool,
+}
+
 /// A call that was talked.
 pub struct Live {
     pub talkers: Vec<Talker>,
@@ -66,8 +94,8 @@ pub struct Live {
     length: Duration,
     /// For each talker when copies were on.
     pub copies: Vec<Vec<Range<Duration>>>,
-    /// For each talker the share of their packets that the server missed, in the last report and before that.
-    pub reports: Vec<Vec<(Duration, f64)>>,
+    /// What the server told each talker.
+    pub reports: Vec<Vec<News>>,
 }
 
 impl Live {
@@ -79,45 +107,103 @@ impl Live {
         narrow: Option<Narrow>,
         when: When,
     ) -> Result<Live, Error> {
+        Self::play_scene(
+            speech,
+            &Scene {
+                networks: vec![network; count],
+                narrow,
+                when,
+                own_clocks: false,
+                upload: false,
+            },
+        )
+    }
+
+    pub fn play_scene(speech: &Speech, scene: &Scene) -> Result<Live, Error> {
         assert_eq!(speech.units, 1, "only packets of 10 ms can carry a copy");
+        let count = scene.networks.len();
         let people: Result<Vec<Person>, Error> = (0..count)
-            .map(|number| Person::new(speech, number, when))
+            .map(|number| {
+                let mut person = Person::new(speech, number, scene.when)?;
+                if scene.own_clocks {
+                    person.clock = Clock::of_somebody(number);
+                }
+                Ok(person)
+            })
             .collect();
         let mut people = people?;
-        let mut way = Way {
-            line: match narrow {
-                Some(Narrow::ToServer(line)) => Some(Queue::new(line)),
-                _ => None,
-            },
-            network,
+        let mut line = match scene.narrow {
+            Some(Narrow::ToServer(line)) => Some(Queue::new(line)),
+            _ => None,
         };
+        let mut upload = scene.upload.then(Upload::new);
         let units = speech.length.as_millis() as usize / 10;
         let mut deliveries = Vec::new();
-        for unit in 0..units {
-            // A packet leaves when its last sample was recorded.
-            let now = Duration::from_millis(10 * (unit as u64 + 1));
+        // A packet leaves when its last sample was recorded.
+        let mut next: BinaryHeap<_> = people
+            .iter()
+            .enumerate()
+            .map(|(talker, person)| Reverse((person.clock.moment(1), talker, 0)))
+            .collect();
+        if scene.own_clocks {
+            // The timer of the pings has nothing to do with the sound card.
             for (talker, person) in people.iter_mut().enumerate() {
-                person.hear_from_server(now, network);
-                if let Some(packet) = person.speak(unit, now)? {
-                    let sent = &person.packets[packet];
-                    let bits = bits(sent.sequence, sent.opus.len(), false);
-                    let arrivals = way.send(now, bits);
-                    person.server.expect(arrivals);
-                    deliveries.extend(arrivals.into_iter().flatten().map(|arrival| Delivery {
-                        arrival,
-                        talker,
-                        packet,
-                        copy: false,
-                    }));
+                person.next_ping += Clock::of_somebody(talker + 5).begin;
+                next.push(Reverse((person.next_ping, talker, PING)));
+            }
+        }
+        let mut length = Duration::ZERO;
+        while let Some(Reverse((now, talker, unit))) = next.pop() {
+            let person = &mut people[talker];
+            if unit == PING {
+                if let (Some(upload), Some(line)) = (&mut upload, &mut line) {
+                    upload.go_on(line, now);
                 }
+                let mut way = Way {
+                    line: line.as_mut(),
+                    network: scene.networks[talker],
+                };
+                person.ping(now, &mut way);
+                if person.next_ping < speech.length {
+                    next.push(Reverse((person.next_ping, talker, PING)));
+                }
+                continue;
+            }
+            length = now;
+            if unit + 1 < units {
+                next.push(Reverse((person.clock.moment(unit + 2), talker, unit + 1)));
+            }
+            if let (Some(upload), Some(line)) = (&mut upload, &mut line) {
+                upload.go_on(line, now);
+            }
+            let mut way = Way {
+                line: line.as_mut(),
+                network: scene.networks[talker],
+            };
+            person.hear_from_server(now, way.network);
+            if let Some(packet) = person.speak(unit, now)? {
+                let sent = &person.packets[packet];
+                let bits = bits(sent.sequence, sent.opus.len(), false);
+                let arrivals = way.send(now, bits);
+                person.server.expect(arrivals);
+                deliveries.extend(arrivals.into_iter().flatten().map(|arrival| Delivery {
+                    arrival,
+                    talker,
+                    packet,
+                    copy: false,
+                }));
+            }
+            if !scene.own_clocks {
                 person.ping(now, &mut way);
             }
         }
-        let length = Duration::from_millis(10 * units as u64);
-        if let Some(Narrow::ToListener(line)) = narrow {
+        if let Some(Narrow::ToListener(line)) = scene.narrow {
             deliveries.sort_by_key(|delivery| delivery.arrival);
             let mut queue = Queue::new(line);
             deliveries.retain_mut(|delivery| {
+                if let Some(upload) = &mut upload {
+                    upload.go_on(&mut queue, delivery.arrival);
+                }
                 let packet = &people[delivery.talker].packets[delivery.packet];
                 let bits = bits(packet.sequence, packet.opus.len(), true);
                 let waited = queue.pass(delivery.arrival, bits);
@@ -138,6 +224,7 @@ impl Live {
             live.copies.push(person.on);
             live.reports.push(person.reports);
             live.talkers.push(Talker {
+                clock: person.clock,
                 packets: person.packets,
                 speech: person.audio,
                 codec_delay: Talker::codec_delay(&person.encoder),
@@ -156,9 +243,69 @@ impl Live {
     }
 }
 
+/// One connection of TCP that always has more to send, by the rules of Reno. It fills the queue until something is
+/// lost, then halves its window.
+struct Upload {
+    window: f64,
+    threshold: f64,
+    /// When the sender hears of a packet, and whether it was lost.
+    flying: BinaryHeap<Reverse<(Duration, bool)>>,
+    started: bool,
+    /// Losses until then belong to one event.
+    forgiven: Duration,
+}
+
+impl Upload {
+    const PACKET: f64 = 8.0 * 1500.0;
+    /// To a server further away and back, without the queue.
+    const WAY: Duration = Duration::from_millis(30);
+
+    fn new() -> Upload {
+        Upload {
+            window: 10.0,
+            threshold: f64::MAX,
+            flying: BinaryHeap::new(),
+            started: false,
+            forgiven: Duration::ZERO,
+        }
+    }
+
+    fn fill(&mut self, line: &mut Queue, now: Duration) {
+        while (self.flying.len() as f64) < self.window.floor().max(1.0) {
+            let waits = line.wait(now);
+            let sent = line.pass(now, Self::PACKET);
+            let heard = now + sent.unwrap_or(waits) + Self::WAY;
+            self.flying.push(Reverse((heard, sent.is_none())));
+        }
+    }
+
+    fn go_on(&mut self, line: &mut Queue, until: Duration) {
+        if !self.started {
+            self.started = true;
+            self.fill(line, Duration::ZERO);
+        }
+        while let Some(Reverse((at, lost))) = self.flying.peek().copied().filter(|n| n.0.0 <= until)
+        {
+            self.flying.pop();
+            if !lost {
+                self.window += if self.window < self.threshold {
+                    1.0
+                } else {
+                    1.0 / self.window
+                };
+            } else if at > self.forgiven {
+                self.window = (self.window / 2.0).max(1.0);
+                self.threshold = self.window;
+                self.forgiven = at + line.wait(at) + Self::WAY;
+            }
+            self.fill(line, at);
+        }
+    }
+}
+
 /// From a talker to the server.
 struct Way<'a> {
-    line: Option<Queue>,
+    line: Option<&'a mut Queue>,
     network: &'a Network,
 }
 
@@ -220,6 +367,9 @@ impl Server {
 }
 
 struct Person {
+    clock: Clock,
+    /// Round trips since the last report.
+    fresh_trips: Vec<Duration>,
     audio: Vec<f32>,
     spurts: Vec<Range<usize>>,
     /// The first piece of speech that is not over.
@@ -241,7 +391,7 @@ struct Person {
     last_report: CryptStats,
     on: Vec<Range<Duration>>,
     on_since: Option<Duration>,
-    reports: Vec<(Duration, f64)>,
+    reports: Vec<News>,
 }
 
 impl Person {
@@ -249,6 +399,8 @@ impl Person {
         let (audio, spurts) = speech.said_by(number);
         let start = APART * number as u32;
         Ok(Person {
+            clock: Clock::default(),
+            fresh_trips: Vec::new(),
             audio,
             spurts,
             spurt: 0,
@@ -282,6 +434,7 @@ impl Person {
         self.trips.retain(|(arrival, trip)| {
             if *arrival <= now {
                 self.copies.round_trip(*trip);
+                self.fresh_trips.push(*trip);
             }
             *arrival > now
         });
@@ -290,7 +443,16 @@ impl Person {
             let last = std::mem::replace(&mut self.last_report, counted);
             let good = f64::from(counted.good - last.good);
             let lost = f64::from(counted.lost.saturating_sub(last.lost));
-            self.reports.push((now, lost / (good + lost).max(1.0)));
+            let mut trips = std::mem::take(&mut self.fresh_trips);
+            trips.sort_unstable();
+            let middle = trips.get(trips.len() / 2);
+            self.reports.push(News {
+                at: now,
+                lost: lost / (good + lost).max(1.0),
+                counted: (good as u32, lost as u32),
+                trips: middle.map(|middle| (*middle, trips[0])),
+                on: self.sends_copies(),
+            });
         }
         let on = self.sends_copies();
         self.note(now, on);
@@ -360,7 +522,11 @@ impl Person {
 
     fn ping(&mut self, now: Duration, way: &mut Way<'_>) {
         if self.next_ping <= now {
-            let speaks = self.packets.last().is_some_and(|last| last.sent == now);
+            let lately = Duration::from_millis(10);
+            let speaks = self
+                .packets
+                .last()
+                .is_some_and(|last| last.sent + lately > now);
             self.next_ping = now + if speaks { TALK_PING } else { QUIET_PING };
             let arrivals = way.send(now, PING_BITS);
             self.server.expect(arrivals);

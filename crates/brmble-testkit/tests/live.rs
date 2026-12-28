@@ -7,7 +7,7 @@ use brmble_engine::codec::copies::Opened;
 use brmble_engine::playout::PlayoutConfig;
 use brmble_testkit::network::Network;
 use brmble_testkit::sim::{
-    Brmble, Call, CopyWait, Device, Line, Live, Log, Narrow, Sending, Speech, Talker, When,
+    Brmble, Call, CopyWait, Device, Line, Live, Log, Narrow, Scene, Sending, Speech, Talker, When,
 };
 use brmble_testkit::trace::{FORMAT, Period, Trace, VERSION};
 
@@ -159,6 +159,126 @@ fn nobody_sees_the_narrow_line_of_a_listener() {
     assert_eq!(narrow.reports, wide.reports);
     let missing = |live: &Live| play(&live.call()).1.report().missing();
     assert!(missing(&narrow) > missing(&wide) + 2.0);
+}
+
+/// Of each talker the mean share of their packets that the server missed.
+fn lost(live: &Live) -> Vec<f64> {
+    let mean = |reports: &Vec<brmble_testkit::sim::News>| {
+        let sum: f64 = reports.iter().map(|news| news.lost).sum();
+        sum / reports.len() as f64
+    };
+    live.reports.iter().map(mean).collect()
+}
+
+/// In step the same talkers always find the queue full. With clocks of their own everybody gets a share of the loss,
+/// though it takes minutes until they have changed places.
+#[test]
+fn with_clocks_of_their_own_all_lose_on_a_full_line() {
+    let network = network(&[(400, 0.0)]);
+    let talk = |seconds, own_clocks| {
+        let mut speech = speech(seconds);
+        speech.voice_activity = false;
+        let scene = Scene {
+            networks: vec![&network; 4],
+            narrow: Some(Narrow::ToServer(line(0.8 * 4.0 * 102.0))),
+            when: When::Never,
+            own_clocks,
+            upload: false,
+        };
+        Live::play_scene(&speech, &scene).unwrap()
+    };
+    let (in_step, own) = (lost(&talk(60, false)), lost(&talk(400, true)));
+    assert!(in_step[0] < 0.01 && in_step[3] > 0.6, "{in_step:?}");
+    assert!(own.iter().all(|lost| (0.08..0.4).contains(lost)), "{own:?}");
+    // It is the same line, so together they lose as much.
+    let (in_step, own): (f64, f64) = (in_step.iter().sum(), own.iter().sum());
+    assert!((in_step - own).abs() < 0.12, "{in_step} {own}");
+}
+
+/// When a talker began and how fast their clock runs is not a delay.
+#[test]
+fn the_delay_does_not_count_the_clock_of_the_talker() {
+    let mut speech = speech(120);
+    speech.voice_activity = false;
+    let network = network(&[(120, 0.0)]);
+    let talk = |own_clocks| {
+        let scene = Scene {
+            networks: vec![&network],
+            narrow: None,
+            when: When::Never,
+            own_clocks,
+            upload: false,
+        };
+        Live::play_scene(&speech, &scene).unwrap()
+    };
+    let median = |live: &Live| {
+        let report = play(&live.call()).1.report();
+        assert!(report.missing() < 0.1, "{}", report.missing());
+        report.delay_without_codec.p50
+    };
+    let (in_step, mut own) = (talk(false), talk(true));
+    // At another moment in the callback, so at most one of 10 ms.
+    let (before, now) = (median(&in_step), median(&own));
+    assert!((before - now).abs() <= 10.0, "{before} {now}");
+    // The same packets from somebody who began 100 ms later had 100 ms less delay.
+    own.talkers[0].clock.begin += Duration::from_millis(100);
+    let later = median(&own);
+    assert!((now - later - 100.0).abs() < 0.1, "{now} {later}");
+    // And from a clock that is 1 ms per second slower 60 ms less, halfway the two minutes.
+    own.talkers[0].clock.ppm -= 1000.0;
+    let slower = median(&own);
+    assert!((later - slower - 60.0).abs() < 2.0, "{later} {slower}");
+}
+
+/// A file fills the queue whatever the rate is: the pings take longer, and some packets are lost.
+#[test]
+fn a_file_on_the_same_line_makes_the_pings_longer() {
+    let speech = speech(60);
+    let network = network(&[(60, 0.0)]);
+    let talk = |upload| {
+        let scene = Scene {
+            networks: vec![&network],
+            narrow: Some(Narrow::ToServer(line(2000.0))),
+            when: When::Never,
+            own_clocks: true,
+            upload,
+        };
+        Live::play_scene(&speech, &scene).unwrap()
+    };
+    let (alone, file) = (talk(false), talk(true));
+    let ping = |live: &Live| {
+        let mut all: Vec<_> = live.reports[0]
+            .iter()
+            .filter_map(|news| news.trips)
+            .collect();
+        all.sort_unstable();
+        all[all.len() / 2].0.as_secs_f64() * 1e3
+    };
+    assert!(lost(&alone)[0] == 0.0 && ping(&alone) < 45.0);
+    let (lost, ping) = (lost(&file)[0], ping(&file));
+    assert!((0.01..0.15).contains(&lost), "{lost}");
+    assert!((80.0..145.0).contains(&ping), "{ping}");
+}
+
+/// One with a bad network of their own, and nobody else hears of it.
+#[test]
+fn everybody_has_their_own_network() {
+    let speech = speech(40);
+    let (bad, good) = (network(&[(40, 0.1)]), network(&[(40, 0.0)]));
+    let scene = Scene {
+        networks: vec![&bad, &good, &good],
+        narrow: None,
+        when: When::News,
+        own_clocks: true,
+        upload: false,
+    };
+    let live = Live::play_scene(&speech, &scene).unwrap();
+    let lost = lost(&live);
+    assert!(
+        lost[0] > 0.05 && lost[1] == 0.0 && lost[2] == 0.0,
+        "{lost:?}"
+    );
+    assert!(live.copies[1].is_empty() && live.copies[2].is_empty());
 }
 
 /// The trial let copies come in by themselves. With real packets it has to be the same.

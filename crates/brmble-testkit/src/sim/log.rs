@@ -10,7 +10,7 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::time::Duration;
 
-use super::Talker;
+use super::{Clock, Talker};
 
 /// Where a piece of audio came from. Later ones are better.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -29,7 +29,7 @@ pub enum Kind {
 
 impl Kind {
     /// The speech was not heard, or not as it was said.
-    fn is_missing(self) -> bool {
+    pub fn is_missing(self) -> bool {
         matches!(self, Kind::Nothing | Kind::Plain | Kind::Deep)
     }
 }
@@ -91,6 +91,7 @@ struct Track {
     delays: Vec<(f64, f32)>,
     /// Delay of the codec, which comes on top.
     codec: Duration,
+    clock: Clock,
 }
 
 struct Entry {
@@ -182,6 +183,7 @@ impl Log {
                 repeated: 0,
                 delays: Vec::new(),
                 codec: talker.codec_delay,
+                clock: talker.clock,
             }
         };
         Log {
@@ -275,7 +277,7 @@ impl Log {
         let track = &mut self.tracks[talker];
         if let Some(position) = track.advance(count, false) {
             let time = self.now.as_secs_f64() + self.block as f64 / 48e3;
-            let delay = (time - position as f64 / 48e3) as f32;
+            let delay = (time - track.clock.at(position as f64 / 48e3)) as f32;
             track.delays.push((time, delay));
         }
     }
