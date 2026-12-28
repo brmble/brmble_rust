@@ -526,7 +526,8 @@ impl Person {
                 counted,
             });
             let last = std::mem::replace(&mut self.last_report, counted);
-            let good = f64::from(counted.good - last.good);
+            // A real server can begin to count again.
+            let good = f64::from(counted.good.saturating_sub(last.good));
             let lost = f64::from(counted.lost.saturating_sub(last.lost));
             let mut trips = std::mem::take(&mut self.fresh_trips);
             trips.sort_unstable();

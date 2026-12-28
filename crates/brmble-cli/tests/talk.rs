@@ -85,6 +85,9 @@ fn a_file_goes_to_the_file_of_somebody_else() {
     }
 }
 
+/// She would like her name to be read as news about copies.
+const ANNA: &str = "copies: on 1.000000000";
+
 /// Returns how much of the speech in one file is in the other.
 fn from_file_to_file() -> f64 {
     let folder = Folder::new("files");
@@ -99,7 +102,7 @@ fn from_file_to_file() -> f64 {
     let echo = folder.file("nothing.wav");
     let mut anna = brmble(
         &fake,
-        "anna",
+        ANNA,
         &["--from", text(&file), "--to", text(&echo), "--mode", "key"],
     )
     .spawn()
@@ -111,20 +114,21 @@ fn from_file_to_file() -> f64 {
     let ben = finish(ben);
 
     for expected in [
-        "connected as anna",
+        &format!("connected as {ANNA}"),
         ">>> SENDING",
         "nobody with that name",
         "Sending: ",
     ] {
         assert!(anna.contains(expected), "{expected}: {anna}");
     }
-    assert!(ben.contains("anna speaks"), "{ben}");
+    assert!(ben.contains(&format!("{ANNA} speaks")), "{ben}");
+    assert!(ben.contains(&format!("\non the server: {ANNA}")), "{ben}");
     // Only who asked for them gets the lines about copies, and nobody can be found by them.
-    assert!(!anna.contains("copies: "), "{anna}");
+    let is_ours = |line: &&str| line.starts_with("copies:");
+    assert_eq!(anna.lines().filter(is_ours).count(), 0, "{anna}");
     assert!(Replay::of_log(&ben).unwrap().answers > 0, "{ben}");
-    for line in ben.lines().filter(|line| line.contains("copies: ")) {
-        assert!(line.starts_with("copies: "), "{line}");
-        for other in ["anna", "ben", "127.0.0.1"] {
+    for line in ben.lines().filter(is_ours) {
+        for other in [ANNA, "ben", "127.0.0.1"] {
             assert!(!line.contains(other), "{line}");
         }
     }

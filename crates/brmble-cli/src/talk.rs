@@ -357,6 +357,8 @@ impl Peer {
         Ok(())
     }
 
+    /// Every line begins with our own words and never with a name. So nobody can choose a name that makes a line look
+    /// like one of [`CopyNews`](brmble_client::CopyNews).
     fn follow(&mut self, event: Event) -> Result<Option<String>, Error> {
         Ok(Some(match event {
             Event::Connecting => "connecting".into(),
@@ -404,10 +406,10 @@ impl Peer {
                 if !new {
                     return Ok(None);
                 }
-                format!("{} is on the server", self.who(session))
+                format!("on the server: {}", self.who(session))
             }
             Event::UserLeft(session) => {
-                let text = format!("{} left", self.who(session));
+                let text = format!("left the server: {}", self.who(session));
                 self.users.remove(&session);
                 text
             }

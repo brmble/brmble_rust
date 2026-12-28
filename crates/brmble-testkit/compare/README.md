@@ -687,7 +687,7 @@ copies: on 10.040300000
 copies: anew 61.200000000
 ```
 
-The times count from the start of the program. `anew` says that the count began again without an answer: voice over TCP, new keys, or the end of the connection. **There is no name and no address in these lines,** so they can be kept when the rest of the log cannot.
+The times count from the start of the program. `anew` says that the count began again without an answer: voice over TCP, new keys, or the end of the connection. **There is no name and no address in these lines,** so they can be kept when the rest of the log cannot. No other line begins with `copies:`, whatever name somebody has.
 
 ```console
 $ cargo run --release -p brmble-testkit --example replay -- LOG.txt

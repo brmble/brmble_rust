@@ -86,7 +86,7 @@ fn switched(list: &[(usize, bool)]) -> Vec<Switched> {
 #[test]
 fn a_call_is_the_same_again() {
     let log = format!(
-        "connecting\nanna is on the server\n{}\nthe end copies: on",
+        "connecting\non the server: copies: Alice\n  copies: Alice in Root\n{}\nthe end\n",
         call().log()
     );
     let replay = Replay::of_log(&log).unwrap();
@@ -103,7 +103,12 @@ fn a_client_that_switches_at_another_moment_is_found() {
     let first = good.iter().position(is_switch).unwrap();
     // One answer later, never, and an answer that the client did not give to the rule.
     let mut later = good.clone();
-    later.swap(first, first + 1);
+    later.remove(first);
+    let CopyNews::Reported(next) = later[first] else {
+        panic!("{:?}", later[first]);
+    };
+    let at = next.answered;
+    later.insert(first + 1, CopyNews::Switched { at, on: true });
     let mut never = good.clone();
     never.retain(|news| !is_switch(news));
     let mut missed = good.clone();
@@ -136,18 +141,82 @@ fn an_end_without_an_answer_is_the_same_again() {
 
 #[test]
 fn only_whole_lines_about_copies_count() {
-    let nothing = Replay::of_log("connecting\nyou hear copies: on 1.000000000\n").unwrap();
-    assert_eq!(nothing, Replay::default());
     let log = call().log();
-    let cut = &log[..log.len() - 8];
-    let error = Replay::of_log(cut).unwrap_err();
-    assert!(error.starts_with("line "), "{error}");
+    // Also in the middle of its last number, and just before the end of the line.
+    for cut in 1..=12 {
+        let error = Replay::of_log(&log[..log.len() - cut]).unwrap_err();
+        assert!(error.contains("cut off"), "{error}");
+    }
+    let half = log.replacen("answered", "answ\n", 1);
+    let error = Replay::of_log(&half).unwrap_err();
+    assert!(error.starts_with("line 1: "), "{error}");
+}
+
+#[test]
+fn a_log_without_answers_proves_nothing() {
+    for log in ["", "connecting\nyou hear copies: on 1.000000000\n"] {
+        let nothing = Replay::of_log(log).unwrap();
+        assert_eq!(nothing, Replay::default());
+        assert!(!nothing.agrees());
+        assert!(nothing.to_string().ends_with("nothing to compare"));
+    }
+}
+
+/// With a new connection, and also if the server does it without telling us.
+#[test]
+fn a_server_can_begin_to_count_again() {
+    for says_so in [true, false] {
+        let mut call = call();
+        if says_so {
+            call.begin_again();
+        }
+        call.counted = CryptStats::default();
+        for lost in [20, 50, 0] {
+            call.answer(lost);
+        }
+        let replay = Replay::new(&call.news).unwrap();
+        assert!(replay.agrees(), "{replay}");
+        let on: Vec<usize> = replay.call.iter().map(|switched| switched.after).collect();
+        assert_eq!(on, [3, 6, 7, 7, 10, if says_so { 10 } else { 11 }, 12]);
+    }
 }
 
 #[test]
 fn no_time_in_a_log_takes_for_ever() {
     let at = |at| CopyNews::Switched { at, on: false };
     let mut news = call().news;
-    news.extend([at(Time::ZERO), at(seconds(1e12)), at(Time::MAX)]);
+    news.extend([at(seconds(1e12)), at(Time::MAX)]);
     assert!(Replay::new(&news).is_ok());
+}
+
+/// Copies are still on when there is no later time any more.
+#[test]
+fn the_last_moment_of_all_is_no_trouble() {
+    let begin = Time::MAX - seconds(12.0);
+    let mut call = Call {
+        asked: begin,
+        ..Call::default()
+    };
+    call.answer(0);
+    call.answer(50);
+    assert!(call.was_on());
+    let at = Time::MAX;
+    call.news.push(CopyNews::Anew { at });
+    call.news.push(CopyNews::Switched { at, on: false });
+    let replay = Replay::new(&call.news).unwrap();
+    assert!(replay.agrees(), "{replay}");
+}
+
+#[test]
+fn time_never_goes_back() {
+    let good = call().news;
+    let mut twice = good.clone();
+    twice.insert(1, good[0]);
+    assert!(Replay::new(&twice).is_ok());
+    for place in 1..good.len() - 1 {
+        let mut news = good.clone();
+        news.insert(place + 1, CopyNews::Anew { at: seconds(5.0) });
+        let error = Replay::new(&news).unwrap_err();
+        assert!(error.contains("before the line above"), "{error}");
+    }
 }

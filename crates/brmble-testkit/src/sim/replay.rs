@@ -9,7 +9,6 @@
 use std::fmt;
 use std::time::Duration;
 
-use brmble_engine::codec::Error;
 use brmble_proto::copies::{CopyNews, CopySwitch};
 
 use super::live::Listener;
@@ -55,20 +54,25 @@ fn note(list: &mut Vec<Switched>, after: usize, on: bool) {
 }
 
 impl Replay {
-    pub fn new(news: &[CopyNews]) -> Result<Self, Error> {
+    /// The news of one call, in the order in which it came.
+    pub fn new(news: &[CopyNews]) -> Result<Self, String> {
         let mut replay = Self::default();
         let mut rule = CopySwitch::default();
-        let mut listener = Listener::new()?;
-        let mut now = Duration::ZERO;
+        let mut listener = Listener::new().map_err(|error| error.to_string())?;
+        let (mut now, mut before) = (Duration::ZERO, Duration::ZERO);
         for news in news {
             let at = match news {
                 CopyNews::Reported(reported) => reported.answered,
                 CopyNews::Anew { at } | CopyNews::Switched { at, .. } => *at,
             };
+            if at < before {
+                return Err(format!("`{news}` is from before the line above it"));
+            }
+            before = at;
             // Copies also end when there was no news for too long. They never begin by that.
             while now < at {
                 now = match rule.is_on(now) || listener.sends_copies(now) {
-                    true => now + STEP,
+                    true => now.saturating_add(STEP),
                     false => look_after(at),
                 };
                 note(&mut replay.rule, replay.answers, rule.is_on(now.min(at)));
@@ -104,20 +108,26 @@ impl Replay {
         Ok(replay)
     }
 
-    /// Reads all lines about copies of what `brmble talk --show-copies` wrote. A line that was cut off is an error.
+    /// Reads all lines about copies of what `brmble talk --show-copies` wrote. A log that was cut off in the middle of a
+    /// line is an error, because half a number is a number too.
     pub fn of_log(log: &str) -> Result<Self, String> {
+        if !log.is_empty() && !log.ends_with('\n') {
+            return Err("the last line has no end, so the log was cut off".into());
+        }
+        // Nothing else that the program writes begins with this. After a space it can be somebody's name.
         let lines = log.lines().enumerate();
-        let ours = lines.filter(|(_, line)| line.trim_start().starts_with("copies:"));
+        let ours = lines.filter(|(_, line)| line.starts_with("copies:"));
         let news = ours.map(|(n, line)| {
             line.parse()
                 .map_err(|error| format!("line {}: {error}", n + 1))
         });
         let news: Vec<CopyNews> = news.collect::<Result<_, _>>()?;
-        Self::new(&news).map_err(|error| error.to_string())
+        Self::new(&news)
     }
 
+    /// Without any answer there is nothing that could agree.
     pub fn agrees(&self) -> bool {
-        self.call == self.rule && self.rule == self.simulator
+        self.answers > 0 && self.call == self.rule && self.rule == self.simulator
     }
 }
 
@@ -137,10 +147,10 @@ impl fmt::Display for Replay {
             };
             writeln!(f, "{name}: {list}")?;
         }
-        f.write_str(if self.agrees() {
-            "all the same"
-        } else {
-            "NOT THE SAME"
+        f.write_str(match self.answers {
+            0 => "nothing to compare",
+            _ if self.agrees() => "all the same",
+            _ => "NOT THE SAME",
         })
     }
 }
