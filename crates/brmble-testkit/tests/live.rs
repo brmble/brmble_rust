@@ -289,6 +289,25 @@ fn the_server_is_asked_every_five_seconds_also_in_a_pause() {
 }
 
 /// One with a bad network of their own, and nobody else hears of it.
+/// The first ping of each talker comes 1.25 s after that of the one before.
+#[test]
+fn nobody_pings_after_the_end_of_the_call() {
+    let speech = speech(2);
+    let network = network(&[(10, 0.0)]);
+    let scene = Scene {
+        networks: vec![&network; 4],
+        narrow: None,
+        when: When::Never,
+        own_clocks: true,
+        upload: false,
+    };
+    let live = Live::play_scene(&speech, &scene).unwrap();
+    for (n, (talker, (good, lost))) in live.talkers.iter().zip(&live.counted).enumerate() {
+        let pings = (good + lost) as usize - talker.packets.len();
+        assert_eq!(pings > 0, n < 2, "{pings} pings of talker {n}");
+    }
+}
+
 #[test]
 fn everybody_has_their_own_network() {
     let speech = speech(40);
@@ -341,7 +360,7 @@ fn the_switch_never_sends_more_than_without_copies() {
         .into();
     let network = network(&parts);
     let never = Live::talk(&speech, 1, &network, None, When::Never).unwrap();
-    let live = Live::talk(&speech, 1, &network, None, When::SWITCH).unwrap();
+    let live = Live::talk(&speech, 1, &network, None, When::Switch).unwrap();
     let on = &seconds(&live)[0];
     assert!(!on.is_empty(), "{on:?}");
     let (now, before) = (&live.talkers[0].packets, &never.talkers[0].packets);

@@ -125,6 +125,23 @@ fn possible_bitrate(wanted: u32, frames: usize) -> u32 {
 }
 
 impl Format {
+    /// Packets with copies that are as large as those of [`Format::default`], so that more loss never means that more is
+    /// sent. This is what passed the second exam in the README of `brmble-testkit`.
+    pub const WITH_COPIES: Self = Self {
+        bitrate: 33_600,
+        frames_per_packet: 1,
+        copies: true,
+    };
+
+    /// What to send while much gets lost. Nobody measured copies against another format than the usual one, so any other
+    /// stays as it is.
+    pub fn against_loss(self) -> Self {
+        match self == Self::default() {
+            true => Self::WITH_COPIES,
+            false => self,
+        }
+    }
+
     fn frames(self) -> usize {
         let wanted = self.frames_per_packet as usize;
         let fitting = LENGTHS.into_iter().rev().find(|frames| *frames <= wanted);

@@ -22,8 +22,10 @@ use std::collections::BinaryHeap;
 use std::ops::Range;
 use std::time::Duration;
 
+use brmble_engine::capture::Format;
 use brmble_engine::codec::copies::Copier;
 use brmble_engine::codec::{Encoder, EncoderConfig, Error, FRAME_SAMPLES, MAX_PACKET_BYTES};
+use brmble_proto::copies::{CopySwitch, Reported};
 use brmble_proto::crypt::CryptStats;
 
 use super::guard::Copies;
@@ -53,21 +55,9 @@ pub enum When {
     News,
     /// The same without the guard, to see what that is for.
     NewsWithoutGuard,
-    /// Without the guard, with this bitrate for a packet and for its copy, and until this many reports in a row have
-    /// little loss.
-    Switch {
-        bitrate: u32,
-        patience: u32,
-    },
-}
-
-impl When {
-    /// The way that goes to the second exam of `compare/README.md`. With 33.6 kb/s a packet with a copy is as large as
-    /// one of 72 kb/s without.
-    pub const SWITCH: When = When::Switch {
-        bitrate: 33_600,
-        patience: 3,
-    };
+    /// As the client does it: with [`CopySwitch`] and [`Format::WITH_COPIES`]. This passed the second exam of
+    /// `compare/README.md`.
+    Switch,
 }
 
 /// Where the packets of all talkers share a narrow line.
@@ -173,8 +163,14 @@ impl Live {
                 let begin = Clock::of_somebody(talker + 5).begin;
                 person.next_ping += begin;
                 person.next_tcp_ping += begin;
-                next.push(Reverse((person.next_ping, talker, UDP_IS_DUE)));
-                next.push(Reverse((person.next_tcp_ping, talker, TCP_IS_DUE)));
+                for (first, kind) in [
+                    (person.next_ping, UDP_IS_DUE),
+                    (person.next_tcp_ping, TCP_IS_DUE),
+                ] {
+                    if first < speech.length {
+                        next.push(Reverse((first, talker, kind)));
+                    }
+                }
             }
         }
         let mut length = Duration::ZERO;
@@ -421,11 +417,13 @@ struct Person {
     packets: Vec<Packet>,
     when: When,
     copies: Copies,
+    switch: CopySwitch,
     server: Server,
     next_ping: Duration,
     next_tcp_ping: Duration,
-    /// When a ping over TCP is at the server.
-    asked: Option<Duration>,
+    /// When the last ping over TCP left, and when it is at the server.
+    asked: Duration,
+    asks: Option<Duration>,
     /// What is on its way back: when it comes, and how long the ping took.
     trips: Vec<(Duration, Duration)>,
     report: Option<(Duration, CryptStats)>,
@@ -453,13 +451,14 @@ impl Person {
             when,
             copies: match when {
                 When::NewsWithoutGuard => Copies::without_guard(),
-                When::Switch { patience, .. } => Copies::patient(patience),
                 _ => Copies::default(),
             },
+            switch: CopySwitch::default(),
             server: Server::default(),
             next_ping: start,
             next_tcp_ping: start,
-            asked: None,
+            asked: Duration::ZERO,
+            asks: None,
             trips: Vec::new(),
             report: None,
             last_report: CryptStats::default(),
@@ -471,7 +470,7 @@ impl Person {
     }
 
     fn hear_from_server(&mut self, now: Duration, network: &Network) {
-        if let Some(at) = self.asked.take_if(|at| *at <= now) {
+        if let Some(at) = self.asks.take_if(|at| *at <= now) {
             let counted = self.server.count(at);
             self.report = Some((at + delay(network, at), counted));
         }
@@ -484,6 +483,11 @@ impl Person {
         });
         if let Some((_, counted)) = self.report.take_if(|(at, _)| *at <= now) {
             self.copies.reported(now, counted);
+            self.switch.reported(Reported {
+                asked: self.asked,
+                answered: now,
+                counted,
+            });
             let last = std::mem::replace(&mut self.last_report, counted);
             let good = f64::from(counted.good - last.good);
             let lost = f64::from(counted.lost.saturating_sub(last.lost));
@@ -495,18 +499,19 @@ impl Person {
                 lost: lost / (good + lost).max(1.0),
                 counted: (good as u32, lost as u32),
                 trips: middle.map(|middle| (*middle, trips[0])),
-                on: self.sends_copies(),
+                on: self.sends_copies(now),
             });
         }
-        let on = self.sends_copies();
+        let on = self.sends_copies(now);
         self.note(now, on);
     }
 
-    fn sends_copies(&self) -> bool {
+    fn sends_copies(&self, now: Duration) -> bool {
         match self.when {
             When::Never => false,
             When::Always => true,
-            When::News | When::NewsWithoutGuard | When::Switch { .. } => self.copies.are_on(),
+            When::News | When::NewsWithoutGuard => self.copies.are_on(),
+            When::Switch => self.switch.is_on(now),
         }
     }
 
@@ -530,20 +535,20 @@ impl Person {
         let Some(spurt) = self.spurts.get(self.spurt).filter(|s| s.contains(&unit)) else {
             return Ok(None);
         };
-        let with_copies = self.sends_copies();
+        let with_copies = self.sends_copies(now);
         self.made_while_on += usize::from(with_copies);
         let bitrate = self.config.bitrate;
         let config = EncoderConfig {
             bitrate: match self.when {
                 _ if !with_copies => bitrate,
-                When::Switch { bitrate: less, .. } => bitrate.min(less),
+                When::Switch => bitrate.min(Format::WITH_COPIES.bitrate),
                 _ => bitrate.min(COPIES_BITRATE),
             },
             ..self.config
         };
         if config != *self.encoder.config() {
             self.encoder.configure(config)?;
-            if let When::Switch { .. } = self.when {
+            if self.when == When::Switch {
                 // The packets of before are twice as large, so their copies would make these too large.
                 self.copier.forget();
             }
@@ -593,6 +598,7 @@ impl Person {
             .line
             .as_ref()
             .map_or(Duration::ZERO, |line| line.wait(now));
-        self.asked = Some(now + waits + delay(way.network, now));
+        self.asked = now;
+        self.asks = Some(now + waits + delay(way.network, now));
     }
 }
