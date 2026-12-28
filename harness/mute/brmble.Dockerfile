@@ -14,9 +14,10 @@ RUN --mount=type=cache,target=/src/target --mount=type=cache,target=/usr/local/c
     find crates -type f -exec touch {} + \
     && cargo build --release --locked -p brmble-app -p brmble-device -p brmble-testkit \
          --features brmble-app/pulse,brmble-device/pulse \
-         --example mute-talker --example pulse-clicks --bin brmble-netproxy \
+         --example mute-talker --example pulse-clicks --bin brmble-netproxy --bin brmble-peer \
     && mkdir /programs \
-    && cp target/release/examples/mute-talker target/release/examples/pulse-clicks target/release/brmble-netproxy /programs/
+    && cd target/release \
+    && cp examples/mute-talker examples/pulse-clicks brmble-netproxy brmble-peer /programs/
 
 FROM scratch
 COPY --from=build /programs/ /

@@ -21,6 +21,7 @@ from . import corpus, rig
 from .config import limits
 from .material import SPEECH_DBFS
 from .mute import LOUD, Click, R, Recording, _likeness, find_clicks
+from .packets import utterances
 from .signals import SR, active_level, db, fade, frame_power, runs, to_16k, undb
 
 FOLDER = rig.ROOT / "mute"
@@ -35,9 +36,9 @@ SPLIT = "calibration"
 LEAD = 1.0  # seconds before the speech. The first sample is a sound, so that the talker knows when it begins
 SPOT = 0.6  # somebody speaks without a pause for this long around a command: 0.1 s before it and 0.4 s after it
 BEFORE, AFTER = 0.13, 0.45
-# In the first moments of an utterance the buffer of the listener often moves by whole frames of 10 ms.
+# In the first moments of an utterance the buffer of official Mumble often moves by whole frames of 10 ms.
 SETTLED = 0.5  # seconds before a mute, in which somebody speaks for at least half of the time
-DISTINCT = 0.8  # an unmute comes where the voice is less like itself than this, so that such a step can be seen
+DISTINCT = 0.8  # an unmute comes where the voice is less like itself than this, so that it has one place only
 APART = 2.0  # seconds between two commands
 LONG = 24.0  # seconds of a mute in which everything else changes
 FORGOTTEN = 3.0  # seconds at the end, in which what was said before can still come
@@ -180,7 +181,10 @@ def trace(route, plan):
 def tool():
     """A hash of all that chooses the moments and judges them. Every recording of a verdict has to have the same."""
     package = rig.ROOT / "src" / "brmble_harness"
-    files = [package / f"{name}.py" for name in ("mute", "mute_rig", "delay", "signals", "opus", "corpus", "material")]
+    files = [
+        package / f"{name}.py"
+        for name in ("mute", "mute_rig", "packets", "delay", "signals", "opus", "corpus", "material")
+    ]
     # The same on every system, whatever git does with line ends there.
     parts = [path.read_text(encoding="utf-8").encode() for path in (*files, FOLDER / "limits.json")]
     return hashlib.sha256(b"\0".join(parts)).hexdigest()
@@ -221,6 +225,7 @@ def record(out, kind, route, number, built, trial):
     build_, programs = built
     cmd = ["run", "--rm", "--name", name, "--network", "none", "-v", f"{out}:/out", "-v", f"{programs}:/brmble:ro"]
     values = {"TALK": "key" if kind == "key" else "voice", "LISTENER": rig.settings(LISTENER), "WARM": warm}
+    values["LENGTH"] = round(len(audio) / SR, 3)
     for k, v in values.items():
         cmd += ["-e", f"{k}={v}"]
     started = time.strftime("%Y-%m-%dT%H:%M:%S")
@@ -251,6 +256,15 @@ def record(out, kind, route, number, built, trial):
     return run
 
 
+def packets(out):
+    """What the second listener wrote down, by the kind of record."""
+    path, found = out / "packets.jsonl", {}
+    for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
+        record = json.loads(line)
+        found.setdefault(record["type"], []).append(record)
+    return found
+
+
 CLICK = re.compile(r"^click (.+) ([\d.]+) ([\d.]+)$", re.M)
 
 
@@ -267,7 +281,7 @@ def read(out):
         if not -1 <= 1000 * (at - begin - told) <= late + 10:
             raise rig.RigError(f"{out.name}: the click for {name} is at {at - begin:.4f} s, and not at {told:.4f} s")
     clicks = [Click(name, at, late) for at, (name, _, late) in zip(found, said, strict=True)]
-    return Recording(x[:, 0], x[:, 1], clicks)
+    return Recording(x[:, 0], x[:, 1], clicks, utterances(packets(out).get("received", [])))
 
 
 VOICE_BYTES = 60  # a ping is shorter, and a packet of speech at the lowest bit rate that we use is longer
@@ -305,6 +319,9 @@ def invalid_reasons(run, out):
         # The talker leaves there and comes back.
         problems = [problem for problem in problems if problem != "a client was gone for a while"]
     why += [f"proxy: {problem}" for problem in problems]
+    end = packets(out).get("end")
+    if end is None or end[0]["lost"] or end[0]["dropped"] or end[0]["udp"]:
+        why.append(f"the second listener missed packets: {end}")
     return why + wrong_route(run, out)
 
 

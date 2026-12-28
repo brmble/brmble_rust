@@ -4,6 +4,10 @@ A recording has three channels on one clock: the microphone of the talker, the l
 and a click for every command and for every state that the program showed. Everything here is measured in
 speech at the microphone: "10 ms after" means that a sound was heard that was made 10 ms after the click.
 
+How the microphone closes is judged by what official Mumble plays. How it opens is not: right then Mumble plays the
+first packet at once, makes up some frames and drops packets, until its buffer has settled. So that is judged by a
+second listener, which has no buffer and writes down every packet as it comes.
+
 A click is late and never early, so it can hide a leak. Every click comes with the most that it can be late,
 and that is added to each value.
 """
@@ -13,11 +17,11 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.signal import correlate
 
 from . import opus
 from .corpus import ROOT
 from .delay import MAX_DELAY, R, _emphasis, _vertex
+from .packets import CHECKED, FRAME, _likeness, explain, place
 from .signals import SR, active_level, db, frame_power, runs, to_16k
 
 LIMITS = json.loads((ROOT / "mute" / "limits.json").read_text(encoding="utf-8"))
@@ -27,7 +31,7 @@ GUARD = LIMITS["guard_ms"]
 BITRATE = 72000  # of the program with this server
 # Opus holds back the last 2.5 ms of a packet. That was sent, but nobody hears it. It counts as heard.
 HELD_BACK = opus.lookahead(BITRATE) / SR
-FRAME = SR // 100  # of Mumble. It fades the first one in
+
 FOUND = 0.6  # correlation from which a piece of the microphone is in the loudspeaker
 # The same for a piece that is searched in the whole recording, where chance has many tries. Measured on the ten
 # calibration speakers, 400 pieces of 200 ms: chance gave at most 0.89, and 99% of the real ones had 0.98 or more.
@@ -39,6 +43,7 @@ PIECE = 0.2  # seconds: the pieces that are searched there. Shorter ones are fou
 UNCLEAR = 0.09  # seconds
 LOUD = 20  # an event can be judged if the microphone is at most this many dB below its speech level around it
 STEPS = 0.025  # seconds: the buffer of Mumble moves in steps of 10 ms, also in the middle of an utterance
+APART = 0.05  # seconds: the first sound of Mumble can be so far from the first packet, because its buffer moves
 
 OPENS = {"unmute": "unmute", "key down": "key_down"}
 CLOSES = {"mute": "mute", "key up": "key_up"}
@@ -70,16 +75,8 @@ def find_clicks(marks):
     return [s / SR for s, _ in runs(np.abs(marks) > 0.1)]
 
 
-def _likeness(piece, sound):
-    """Normalised correlation of a piece with every place of a sound."""
-    if len(sound) < len(piece):
-        return np.zeros(1)
-    energy = frame_power(sound, len(piece), 1) * len(piece)
-    return correlate(sound, piece, "valid", method="fft") / np.sqrt(np.sum(piece**2) * energy + 1e-7)
-
-
 class Recording:
-    def __init__(self, mic, ear, clicks):
+    def __init__(self, mic, ear, clicks, utterances=()):
         self.mic, self.ear, self.clicks = np.asarray(mic), np.asarray(ear), clicks
         self.seconds = len(self.mic) / SR
         self.mic16, self.ear16 = _emphasis(to_16k(self.mic)), _emphasis(to_16k(self.ear))
@@ -87,6 +84,13 @@ class Recording:
         self.loud = db(frame_power(self.mic, SR // 50, SR // 100)) > level - LOUD
         # Exact zeros: a client that plays nothing gives nothing at all.
         self.sound = self.ear != 0
+        self.utterances = list(utterances)
+        for utterance in self.utterances:
+            utterance.begin = place(utterance.sound, self.mic, self.mic16)
+        placed = [u.came - u.begin / SR for u in self.utterances if u.begin is not None]
+        # From the clock of the second listener to the time in the microphone. To about a packet, so only to choose.
+        self.way = float(np.median(placed)) if placed else None
+        self.sent16 = _emphasis(to_16k(np.concatenate([np.zeros(SR), *(u.sound for u in self.utterances)])))
 
     def __repr__(self):
         return f"Recording({self.seconds:.1f} s, {len(self.clicks)} clicks)"
@@ -103,43 +107,26 @@ class Recording:
         i = int(np.argmax(like))
         return (first + i + _vertex(like, i) - a) / R, float(like[i])
 
-    def origin(self, start, end):
-        """Where in the microphone this piece of the loudspeaker comes from, as a delay."""
-        a, b = int(start * R), int(end * R)
-        first = max(0, a - int(MAX_DELAY * R))
-        like = _likeness(self.ear16[a:b], self.mic16[first:b])
-        i = int(np.argmax(like))
-        return (a - first - i - _vertex(like, i)) / R, float(like[i])
+    def sent_after(self, at, until):
+        """The first utterance with packets between these times, or None. By the clock, and not by what is in it: old
+        sound has an old place."""
+        if self.way is None:
+            return None
+        found = (u for u in self.utterances if at < u.came - self.way + len(u.sound) / SR)
+        return next((u for u in found if u.came - self.way < until), None)
 
-    def _fits(self, first, delay, size):
-        """How well the first sound of an utterance fits the microphone with about this delay: (likeness, delay)."""
-        n = int(size * SR)
-        sound = self.ear[first : first + n]
-        fade = np.minimum(np.arange(n) / FRAME, 1)
-        best = (-1.0, delay)
-        for fine in range(-24, 25, 2):
-            p = first - round(delay * SR) + fine
-            if 0 <= p <= len(self.mic) - n and len(sound) == n:
-                spoken = self.mic[p : p + n] * fade
-                like = sound @ spoken / np.sqrt((sound @ sound) * (spoken @ spoken) + 1e-12)
-                best = max(best, (float(like), delay - fine / SR))
-        return best
-
-    def first_delays(self, first, usual):
-        """The delays that the first sound of an utterance can have, the most likely one first. `usual` is that of
-        the sound after it.
-
-        The buffer of Mumble can move by whole frames just then. If the first 40 ms fit the usual delay, it did not.
-        If they do not, it is one of a few steps, and a voice is too much like itself to always say which. So all steps
-        that fit about as well count. Measured with moves that were made up, at 80 moments of the plan: without a move
-        every unmute is judged rightly. With one frame of made-up sound right after the first packet, the worst case,
-        21 good ones were not judged and 4 were called too early. Of 80 leaks of 20 ms 75 were found and 1 was missed.
-        """
-        like, delay = self._fits(first, usual, 0.04)
-        if like > 0.95:
-            return [delay]
-        steps = sorted((self._fits(first, usual + 0.01 * k, 0.0125) for k in range(-3, 4)), reverse=True)
-        return [delay for like, delay in steps if like >= steps[0][0] - 0.1]
+    def is_played(self, utterance, start, until):
+        """Does official Mumble play this utterance, from about its first packet on?"""
+        first = self.first_sound(utterance.came - self.way, until)
+        if first is None:
+            return False
+        # What the program left out makes the way of the first packets longer.
+        apart = APART + max(0, utterance.begin - start.sample) / SR
+        for later in (0.1, 0.2, 0.3):
+            delay, like = self.origin(first + later, min(first + later + 0.3, self.seconds))
+            if like > FOUND and abs(first - delay - utterance.begin / SR) < apart:
+                return True
+        return False
 
     def last_sound(self, start, end):
         """The end of the last sound in this time, in seconds."""
@@ -149,6 +136,14 @@ class Recording:
     def first_sound(self, start, end):
         found = np.flatnonzero(self.sound[int(start * SR) : int(end * SR)])
         return start + found[0] / SR if len(found) else None
+
+    def origin(self, start, end):
+        """Where in the microphone this piece of the loudspeaker comes from, as a delay."""
+        a, b = int(start * R), int(end * R)
+        first = max(0, a - int(MAX_DELAY * R))
+        like = _likeness(self.ear16[a:b], self.mic16[first:b])
+        i = int(np.argmax(like))
+        return (a - first - i - _vertex(like, i)) / R, float(like[i])
 
     def heard_until(self, start, end, delay):
         """Up to where the microphone is really in the loudspeaker. What a client makes up is not.
@@ -170,7 +165,8 @@ class Recording:
         return start + int(np.argmin(cost)) * step / R
 
     def heard_later(self, start, end):
-        """The pieces of the microphone between start and end that are in the loudspeaker, whenever that is."""
+        """The pieces of the microphone between start and end that are in the loudspeaker, whenever that is, or in a
+        packet that the second listener got. As text."""
         found = []
         for a in np.arange(start, end - PIECE, PIECE / 4):
             if not self.is_loud(a, a + PIECE):
@@ -179,7 +175,9 @@ class Recording:
             like = _likeness(self.mic16[i:j], self.ear16[i:])
             k = int(np.argmax(like))
             if like[k] > LATER:
-                found.append((float(a), k / R, float(like[k])))
+                found.append(f"from {a:.2f} s, heard {k / R:.2f} s later ({like[k]:.2f})")
+            elif (sent := _likeness(self.mic16[i:j], self.sent16).max()) > LATER:
+                found.append(f"from {a:.2f} s, in a packet ({sent:.2f})")
         return found
 
 
@@ -189,6 +187,7 @@ def judge(recording):
     events = []
     for i, click in enumerate(clicks):
         later = clicks[i + 1 :]
+        closed = next((c.at for c in reversed(clicks[:i]) if c.name in CLOSES), 0.0)
         if click.name in CLOSES:
             opens = next((c for c in later if c.name in OPENS), None)
             # After the click of the command that opens again, a sound can be allowed.
@@ -196,7 +195,7 @@ def judge(recording):
             events.append(_closing(recording, click, later, until))
         elif click.name in OPENS:
             closes = next((c for c in later if c.name in CLOSES), None)
-            events.append(_opening(recording, click, closes.at if closes else recording.seconds))
+            events.append(_opening(recording, click, closed, closes.at if closes else recording.seconds))
     return events
 
 
@@ -248,44 +247,40 @@ def _closing(recording, click, later, until):
     event.values["sound_after_guard"] = int(np.count_nonzero(quiet))
     pieces = recording.heard_later(end, until)
     event.values["heard_later"] = len(pieces)
-    event.notes += [f"from {a:.2f} s, heard {lag:.2f} s later ({like:.2f})" for a, lag, like in pieces[:3]]
+    event.notes += pieces[:3]
     if unclear and not event.over:
         event.not_judged = "the listener made up sound, and nobody can say where the real sound ended"
     return event
 
 
-def _opening(recording, click, until):
+def _opening(recording, click, closed, until):
     event = Event(click.name, click.at)
     kind = OPENS[click.name]
     if not recording.is_loud(click.at - 0.1, click.at + 0.4):
         event.not_judged = "nobody speaks around it"
         return event
-    first = recording.first_sound(click.at, until)
-    if first is None:
-        event.not_judged = "nothing is heard after it"
+    utterance = recording.sent_after(click.at, until)
+    if utterance is None:
+        event.not_judged = "no packet comes after it"
         return event
-    usual, like = recording.origin(first + 0.1, min(first + 0.4, recording.seconds))
-    if like < FOUND:
-        event.not_judged = "what is heard after it is not the microphone"
-        event.notes.append(f"likeness {like:.2f}")
+    start = utterance.begin is not None and explain(utterance, recording.mic, int(closed * SR))
+    if not start:
+        event.not_judged = "the first packets cannot be made again from the microphone"
         return event
-
-    def values(delay):
-        found = {f"{kind}_before": 1000 * (click.at - first + delay) + click.late_ms}
-        if kind == "unmute":
-            found["unmute_lost"] = 1000 * (first - delay - click.at) + click.late_ms
-        return found
-
-    delays = recording.first_delays(round(first * SR), usual)
-    if abs(delays[0] - usual) > 0.005:
-        event.notes.append("the buffer of the listener moved right after it")
-    possible = [values(delay) for delay in delays]
-    event.values = possible[0]
-    if len({tuple(value > ROWS[row]["limit"] for row, value in found.items()) for found in possible}) > 1:
-        event.not_judged = "the buffer of the listener moved, and nobody can say which sound was the first"
-        event.notes.append(
-            f"it can be {', '.join(f'{found[kind + "_before"]:.0f}' for found in possible)} ms before it"
-        )
+    before = 1000 * (click.at - start.sample / SR)
+    event.values[f"{kind}_before"] = before + click.late_ms
+    if kind == "unmute":
+        event.values["unmute_lost"] = click.late_ms - before
+    if event.over:
+        # The first packet is enough for that, whatever is in the others.
+        return event
+    if start.same < min(CHECKED, len(utterance.sound) // FRAME):
+        event.not_judged = "a later packet cannot be made again from the microphone"
+        event.notes.append(f"it is packet {start.same + 1}")
+    # Official Mumble has to play the same. It shares nothing with the program, and the second listener does.
+    elif not recording.is_played(utterance, start, until):
+        event.not_judged = "official Mumble does not play the same"
+    if event.not_judged:
         event.values = {}
     return event
 

@@ -9,7 +9,7 @@ import functools
 import glob
 import os
 import sys
-from ctypes import POINTER, byref, c_char_p, c_int, c_int16, c_int32, c_ubyte, c_void_p
+from ctypes import POINTER, byref, c_char_p, c_float, c_int, c_int16, c_int32, c_ubyte, c_void_p
 
 import numpy as np
 
@@ -35,6 +35,7 @@ def lib():
     o.opus_encoder_create.argtypes = [c_int32, c_int, c_int, POINTER(c_int)]
     o.opus_encoder_destroy.argtypes = [c_void_p]
     o.opus_encode.argtypes = [c_void_p, POINTER(c_int16), c_int, POINTER(c_ubyte), c_int32]
+    o.opus_encode_float.argtypes = [c_void_p, POINTER(c_float), c_int, POINTER(c_ubyte), c_int32]
     o.opus_decoder_create.restype = c_void_p
     o.opus_decoder_create.argtypes = [c_int32, c_int, POINTER(c_int)]
     o.opus_decoder_destroy.argtypes = [c_void_p]
@@ -63,13 +64,14 @@ def modes(x, bitrate, frame_ms, mode=None):
     return np.array(["S" if c < 12 else "H" if c < 16 else "C" for c in config])
 
 
-def encode(x, bitrate=40000, frame_ms=10, mode=None):
+def encode(x, bitrate=40000, frame_ms=10, mode=None, as_float=False):
     """Encode mono float audio to a list of packets, configured like Mumble: CBR, no FEC, no DTX.
 
-    `mode` is for another one than Mumble picks for this bitrate.
+    `mode` is for another one than Mumble picks for this bitrate. Mumble gives whole numbers to Opus, and our program
+    gives what `as_float` does.
     """
     n = SR * frame_ms // 1000
-    pcm = to_int16(x)
+    pcm = np.asarray(x, np.float32) if as_float else to_int16(x)
     pcm = np.pad(pcm, (0, -len(pcm) % n))
     err = c_int()
     enc = lib().opus_encoder_create(SR, 1, mode or application(bitrate), byref(err))
@@ -81,8 +83,8 @@ def encode(x, bitrate=40000, frame_ms=10, mode=None):
         buf = (c_ubyte * 1500)()
         packets = []
         for i in range(0, len(pcm), n):
-            frame = pcm[i : i + n].ctypes.data_as(POINTER(c_int16))
-            size = _check(lib().opus_encode(enc, frame, n, buf, 1500))
+            frame = pcm[i : i + n].ctypes.data_as(POINTER(c_float if as_float else c_int16))
+            size = _check((lib().opus_encode_float if as_float else lib().opus_encode)(enc, frame, n, buf, 1500))
             packets.append(bytes(buf[:size]))
         return packets
     finally:

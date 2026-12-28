@@ -4,7 +4,8 @@ import made_up
 import numpy as np
 import pytest
 
-from brmble_harness.mute import FRAME, LIMITS, ROWS, Event, find_clicks, judge, summary
+from brmble_harness.mute import BITRATE, LIMITS, ROWS, Event, find_clicks, judge, summary
+from brmble_harness.packets import FRAME, utterances
 from brmble_harness.signals import SR
 
 
@@ -72,16 +73,51 @@ def test_speech_from_the_mute_that_comes_first_after_it_is_too_early():
     assert unmute.over == ["unmute_before"]
 
 
-@pytest.mark.parametrize(("before", "over"), [(0, []), (30, ["unmute_before"])])
-def test_speech_from_before_an_unmute(before, over):
+@pytest.mark.parametrize("before", [0, 5, 15, 30, 200])
+def test_speech_from_before_an_unmute(before):
     _, event = judge(made_up.mute(before_ms=before))
-    assert event.values["unmute_before"] == pytest.approx(before, abs=3)
-    assert event.over == over
+    assert event.values["unmute_before"] == pytest.approx(before, abs=0.05)
+    assert event.over == (["unmute_before"] if before > 10 else [])
+
+
+def test_silence_in_the_first_packet_is_no_leak():
+    _, event = judge(made_up.mute(before_ms=-2, silent_ms=7))
+    assert event.values["unmute_before"] == pytest.approx(-2, abs=0.05)
+
+
+@pytest.mark.parametrize("cuts", [{0: 400}, {1: 333}, {0: 100, 1: 576, 4: 201}])
+def test_what_the_program_leaves_out_hides_nothing(cuts):
+    _, event = judge(made_up.mute(before_ms=16, cuts=cuts))
+    assert event.values["unmute_before"] == pytest.approx(16, abs=0.05)
+    _, event = judge(made_up.mute(before_ms=6, cuts=cuts))
+    assert event.values["unmute_before"] == pytest.approx(6, abs=0.05) and not event.not_judged
+
+
+@pytest.mark.parametrize("old_ms", [10, 20])
+def test_old_sound_in_a_packet_with_a_good_number_does_not_pass(old_ms):
+    recording = made_up.mute()
+    at = made_up.UNMUTE
+    for begin in (at, at + 0.1):
+        pieces = [(at, begin), (4.0, 4.0 + old_ms / 1000), (begin + old_ms / 1000, 7.5)]
+        first = (recording.clicks[0].at - 1, [(recording.clicks[0].at - 1, 2.0)])
+        _, unmute = judge(made_up.recording([first, (at, pieces)], recording.clicks, recording.mic))
+        # If it comes first, it says from when it is.
+        old = unmute.over == ["unmute_before"] and unmute.values["unmute_before"] == pytest.approx(1000, abs=0.05)
+        assert old or ("cannot be made again" in unmute.not_judged and not unmute.values)
+
+
+def test_the_two_listeners_have_to_agree():
+    recording = made_up.mute()
+    first = round((made_up.UNMUTE + made_up.PATH) * SR)
+    # Mumble plays something for 100 ms of which the packets say nothing.
+    recording.sound[first - SR // 10 : first] = True
+    _, unmute = judge(recording)
+    assert "Mumble does not play the same" in unmute.not_judged and not unmute.values
 
 
 def test_an_unmute_that_opens_late():
     _, event = judge(made_up.mute(start_ms=130))
-    assert event.values["unmute_lost"] == pytest.approx(130, abs=3)
+    assert event.values["unmute_lost"] == pytest.approx(130, abs=0.05)
     assert event.over == ["unmute_lost"]
 
 
@@ -90,7 +126,7 @@ def test_the_end_of_a_talk_key(up, over):
     down, event, _ = judge(made_up.key(up))
     assert event.values["key_up_after"] == pytest.approx(up, abs=0.5)
     assert event.over == over
-    assert down.values["key_down_before"] == pytest.approx(20, abs=3) and not down.over
+    assert down.values["key_down_before"] == pytest.approx(20, abs=0.05) and not down.over
 
 
 def test_a_window_that_says_too_early_that_it_no_longer_sends():
@@ -154,25 +190,37 @@ def test_mutes_and_unmutes_are_counted_apart():
     least, all_of_them = LIMITS["least_judged"], LIMITS["events_per_combination"]
     planned = {"mute": all_of_them, "unmute": all_of_them}
     good = [Event("unmute", 0, {"unmute_lost": 0.0}) for _ in range(least - 1)]
-    unclear = [Event("unmute", 0, not_judged="the buffer moved") for _ in range(9)]
+    unclear = [Event("unmute", 0, not_judged="nobody speaks around it") for _ in range(9)]
     result = summary(events(all_of_them) + good + unclear, planned)
     assert result["verdict"] == "none"
     assert result["judged"] == {"mute": all_of_them, "unmute": least - 1}
-    assert result["not_judged"] == {"mute": {}, "unmute": {"the buffer moved": 9}}
+    assert result["not_judged"] == {"mute": {}, "unmute": {"nobody speaks around it": 9}}
     # A recording without any unmute at all says nothing about them.
     assert summary(events(all_of_them), planned)["verdict"] == "none"
 
 
-def test_an_unmute_is_not_judged_if_a_move_of_the_buffer_can_hide_a_leak():
-    mic, at = made_up.voices(8), round(made_up.UNMUTE * SR)
-    # Around the unmute the same 10 ms come again and again, so every step of the buffer fits.
-    mic[at - 10 * FRAME : at + 10 * FRAME] = np.tile(mic[at : at + FRAME], 20)
-    recording = made_up.mute(mic=mic)
+def test_an_unmute_does_not_depend_on_the_buffer_of_mumble():
+    recording = made_up.mute(before_ms=15)
+    # Right after the first packet the buffer moves by two frames, with something else in between.
+    start = round((made_up.UNMUTE - 0.015 + made_up.PATH) * SR) + FRAME
+    recording.ear[start + 2 * FRAME :] = recording.ear[start : -2 * FRAME].copy()
+    recording.ear[start : start + 2 * FRAME] = 0.1 * np.random.default_rng(1).standard_normal(2 * FRAME)
     _, unmute = judge(recording)
-    assert not unmute.over and not unmute.not_judged
-    # The first packet is heard, and then something else for two frames.
-    start = at + round(made_up.PATH * SR)
-    recording.ear[start + FRAME : start + 3 * FRAME] = 0.1 * np.random.default_rng(1).standard_normal(2 * FRAME)
-    _, unmute = judge(recording)
-    assert unmute.not_judged and "buffer" in unmute.not_judged
-    assert not unmute.values
+    assert unmute.values["unmute_before"] == pytest.approx(15, abs=0.05)
+
+
+def test_packets_become_utterances():
+    coded = [packet.hex() for packet in made_up.sent(made_up.voices(1), [(0, 0.1)])]
+    numbers = [*range(5), 6, *range(40, 44)]
+    received = [
+        {"name": "A", "session": 3, "sequence": n, "last": n in (6, 43), "at_us": 1000 * n, "opus": coded[i]}
+        for i, n in enumerate(numbers)
+    ]
+    received[-1]["opus"] = ""
+    others = [received[0] | {"name": "B", "sequence": 5}]
+    found = utterances(received[:5] + others + received[5:])
+    # A lost packet is filled in, and an empty last one has no sound.
+    assert [len(u.sound) // FRAME for u in found] == [7, 3]
+    assert [u.came for u in found] == [0, 0.04] and found[0].bitrate == BITRATE
+    # Whoever comes back begins anew, also without a last packet.
+    assert len(utterances(received[:3] + [r | {"session": 4} for r in received[3:5]])) == 2

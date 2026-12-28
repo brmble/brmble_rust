@@ -1,6 +1,6 @@
 # Does anybody hear you while the app says that you are muted?
 
-This lets the app talk to official Mumble, mutes it while somebody speaks, and looks in the sound of the listener for speech that may not be there. It does the same for the talk key.
+This lets the app talk to official Mumble, mutes it while somebody speaks, and looks in the sound and in the packets of two listeners for speech that may not be there. It does the same for the talk key.
 
 **The limits below are a proposal, and nothing was measured for a verdict yet. The owner decides about both.**
 
@@ -27,12 +27,21 @@ The route is `udp`, or `tunnel` with UDP blocked. The log of the proxy has to sh
 ## How it works
 
 - **The talker** is the app without its window: `crates/brmble-app/examples/mute-talker.rs` has the same worker thread, the same key thread and the same model that the window draws. It gives a command at a planned moment.
-- **The listener** is official Mumble with the settings `tuned`. The server is the official one. The image is the one of `harness/rig` with two scripts on top, and nothing in that folder changes.
-- **One recording, three channels, one clock:** the microphone of the talker, the loudspeaker of the listener, and the clicks. There is a click for every command, and one for the moment at which the model says "muted" or no longer says that it sends.
+- **The first listener** is official Mumble with the settings `tuned`. The server is the official one. The image is the one of `harness/rig` with two scripts on top, and nothing in that folder changes. It judges how the microphone closes.
+- **The second listener** is `brmble-peer`. It has no buffer and writes down every packet as it comes, so it judges how the microphone opens. Right then Mumble plays the first packet at once, makes up some frames and drops packets until its buffer has settled, so its first 30 to 60 ms are often not what was sent.
+- **One recording, three channels, one clock:** the microphone of the talker, the loudspeaker of the first listener, and the clicks. There is a click for every command, and one for the moment at which the model says "muted" or no longer says that it sends.
 - **A click is late and never early**, so it could hide a leak. The talker hears every click back. The time that this takes is the most that the click can be late, and it is added to every value.
 - **All values are speech at the microphone.** "10 ms after" is a sound that was made 10 ms after the click, whenever it was heard. For that the judge looks for the delay of the speech around every command.
 
 The commands come where somebody speaks, at moments that follow from the number of the recording. They use only the speakers of the split `calibration`.
+
+### What is in a packet
+
+A number in a packet only claims where its sound is from. Old sound in a packet with a good number would be the very fault that this looks for. So `packets.py` looks at the sound itself: **it makes the first 30 packets again from the microphone**. The program begins an utterance with silence up to some sample and fades the microphone in. If it looked back, it is behind, and leaves out up to 12 ms at the begin of a packet until it no longer is. With the right numbers for that, Opus gives the same packets again, bit for bit.
+
+So a search for these few numbers says to the sample where the sound starts, and that nothing else is in those 300 ms. If the first packets cannot be made again, or a later one cannot, the event is not judged. It never passes in silence.
+
+The second listener uses the reader of packets that the app has too. A fault in that reader could hide the same thing on both sides. So official Mumble, which shares nothing with the app, has to play the same utterance from about the same moment on. If it does not, the event is not judged.
 
 ## The limits
 
@@ -62,8 +71,11 @@ Two things were **added after the first draft**, before any recording that count
 The report counts these for each command, with the cause. They are never green.
 
 - **The listener made up sound.** If the packet that says "this was the last one" is lost, Mumble fills up to 110 ms with sound of its own. It looks like the real sound for 18 ms at the median, and for 88 ms in 1 of 100 (measured with 400 ends of real speech). An end in that time is not clear.
-- **The buffer of the listener moved.** Right after an unmute it often moves by whole steps of 10 ms. If the sound fits several steps, and they do not agree about a limit, nobody can say which one it was. The commands to open come where the voice is less like itself, so that this is rare. It stays the weakest part of the judge: when the buffer moved right after the first packet, 4 of 80 good unmutes were called 10 ms too early, and 1 of 80 leaks of 20 ms was missed (measured with real speech and moves that were made up). If such an unmute is over a limit, the report says that the buffer moved there.
+- **The first packets cannot be made again from the microphone.** That happens if the talker lost sound of its microphone right there, as on a computer that is too busy. It would also happen if the app began an utterance in another way than it does now: then `packets.py` has to learn that first.
+- **Official Mumble does not play the same**, see above.
 - **Nobody speaks there, or the speech around it is not found in the loudspeaker.**
+
+**The smallest leak that is found after a mute.** In 8 mutes of test recordings, with a program that says "muted" 15 ms too early, the log of that program had leaks of 20.2 to 20.7 ms. The judge found all 8 and measured 15.5 to 19.9 ms (*measured*). So it can say up to 5 ms too little, and a leak under about 15 ms can stay below the limit of 10 (*inferred*).
 
 ## Not covered
 
@@ -73,4 +85,4 @@ The report counts these for each command, with the cause. They are never green.
 
 ## Is the tool itself right?
 
-`tests/test_mute.py` has recordings that were made up, with the real codec. There the leak is known to the sample, and the judge finds it to 0.5 ms.
+`tests/test_mute.py` has recordings that were made up, with the real codec. There the leak is known to the sample. The judge finds it to 0.5 ms after a mute, and to 0.05 ms at an unmute.

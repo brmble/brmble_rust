@@ -7,6 +7,7 @@
 #   TALK      "voice" or "key": when the app sends
 #   LISTENER  JSON with the settings of Mumble, a file of rig/settings
 #   WARM      seconds between "everybody is connected" and the recording
+#   LENGTH    seconds of /out/in.wav
 # The programs of Brmble are in /brmble. Only the talker goes through the proxy.
 . /rig/pulse.sh
 . /rig/clients.sh
@@ -51,6 +52,14 @@ client[B]=$!
 await_client A 30
 await_client B 30
 wait_for 40 "a talker that is ready" grep -qx ready /work/talker.log
+# The second listener has no buffer: it writes down every packet as it comes. Nothing passes on its UDP, so it gets all
+# of them, and in order.
+socat TCP-LISTEN:64739,fork,reuseaddr,nodelay TCP:127.0.0.1:64738,nodelay &
+wait_for 15 "the port of the second listener" bash -c 'ss -ltn | grep -q ":64739 "'
+brmble-peer --server 127.0.0.1:64739 --name C --mute --wait-for A --wait-for B --record /work/packets.jsonl \
+  --duration "$(python3 -c "print($LENGTH + ${WARM:-3} + 6)")" > /work/peer.log 2>&1 &
+peer=$!
+wait_for 20 "a second listener that is ready" grep -q '"type":"start"' /work/peer.log
 sleep "${WARM:-3}"
 brmble-netproxy start --control $control > /work/proxy-start.json || echo "rig: the proxy does not start" >> /work/rig-error.txt
 play_and_record_three /out/in.wav /work/rec.wav
@@ -60,6 +69,7 @@ brmble-netproxy packets --control $control > /work/proxy-packets.csv
 for one in $server $proxy; do
   kill -0 "$one" 2>/dev/null || echo "rig: the server or the proxy stopped" >> /work/rig-error.txt
 done
+wait "$peer" || echo "rig: the second listener ended with code $?" >> /work/rig-error.txt
 # The plan is over long before the sound is.
 wait "${client[A]}" || client_error "client A ended with code $?"
 cat /rig/versions.txt > /work/versions.txt

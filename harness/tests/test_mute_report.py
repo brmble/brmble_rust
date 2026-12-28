@@ -65,13 +65,13 @@ def test_one_event_over_a_limit_is_red_and_the_report_says_where(report):
 def test_the_report_counts_what_was_not_judged_with_its_cause(report):
     def unclear(folder, events):
         if folder.startswith("changes-udp") and folder[-1] in "01":
-            events[1] = Event("unmute", 1.0, not_judged="the buffer moved")
+            events[1] = Event("unmute", 1.0, not_judged="nobody speaks around it")
         return events
 
     r = report(unclear)
     # 8 of 10, and all ten mutes do not help.
     assert r["status"] == "no verdict"
-    assert "| unmute | 8 | 10 | the buffer moved | 2 |" in mute_report.markdown(r)
+    assert "| unmute | 8 | 10 | nobody speaks around it | 2 |" in mute_report.markdown(r)
 
 
 @pytest.mark.parametrize(

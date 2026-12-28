@@ -4,7 +4,8 @@ import numpy as np
 from synth import syllable
 
 from brmble_harness import opus
-from brmble_harness.mute import BITRATE, FRAME, Click, Recording
+from brmble_harness.mute import BITRATE, Click, Recording
+from brmble_harness.packets import FRAME, Start, Utterance
 from brmble_harness.signals import SR
 
 PATH = 0.05  # seconds from the microphone to the loudspeaker, without the 2.5 ms of Opus
@@ -25,32 +26,42 @@ def voices(seconds, seed=0):
     return x[: int(seconds * SR)]
 
 
-def heard(mic, pieces, made_up=0):
-    """What the listener gets of one utterance: these pieces (start, end) of the microphone after each other.
+def sent(mic, pieces, silent_ms=0, cuts=None):
+    """The packets of one utterance: silence, and these pieces (start, end) of the microphone after each other."""
+    spoken = np.concatenate([mic[round(a * SR) : round(b * SR)] for a, b in pieces])
+    silent, cuts = round(silent_ms * SR / 1000), cuts or {}
+    count = (silent + len(spoken) - sum(cuts.values())) // FRAME
+    return opus.encode(Start(0, silent, cuts).samples(spoken, count), BITRATE, as_float=True)
+
+
+def heard(packets, made_up=0):
+    """What Mumble plays of one utterance.
 
     `made_up` frames are filled in at the end, as Mumble does if the last packet does not say that it is the last.
     """
-    sent = np.concatenate([mic[round(a * SR) : round(b * SR)] for a, b in pieces])
-    sent = sent[: len(sent) // FRAME * FRAME]
-    sound = opus.decode(opus.encode(sent, BITRATE) + [None] * made_up)
+    sound = opus.decode(packets + [None] * made_up)
     fade = np.linspace(0, 1, FRAME, endpoint=False)
     sound[:FRAME] *= fade
     sound[-FRAME:] *= fade[::-1]
     return np.round(sound * 32768) / 32768
 
 
-def recording(utterances, clicks, mic=None, seconds=8, made_up=()):
-    """`utterances`: (when it is heard, [pieces]), the first number in seconds at the microphone."""
+def recording(utterances, clicks, mic=None, seconds=8, made_up=(), **last):
+    """`utterances`: (when it is heard, [pieces]), the first number in seconds at the microphone. `last` is how the last
+    one begins, see `sent`."""
     mic = voices(seconds) if mic is None else mic
-    ear = np.zeros(len(mic))
+    ear, found = np.zeros(len(mic)), []
     for i, (start, pieces) in enumerate(utterances):
-        sound = heard(mic, pieces, dict(made_up).get(i, 0))
+        packets = sent(mic, pieces, **(last if i == len(utterances) - 1 else {}))
+        sound = heard(packets, dict(made_up).get(i, 0))
         at = round((start + PATH) * SR)
         ear[at : at + len(sound)] = sound[: max(0, len(ear) - at)]
-    return Recording(mic, ear, clicks)
+        # The clock of the second listener began at another moment.
+        found.append(Utterance(opus.decode(packets), BITRATE, start + 3.21))
+    return Recording(mic, ear, clicks, found)
 
 
-def mute(leak_ms=-8.0, before_ms=0.0, late=None, made_up=0, late_ms=0.0, mic=None, start_ms=0.0):
+def mute(leak_ms=-8.0, before_ms=0.0, late=None, made_up=0, late_ms=0.0, mic=None, start_ms=0.0, **last):
     """Speech, a mute of three seconds, and speech. The last sound that leaves is from `leak_ms` after "muted"."""
     end = MUTED + leak_ms / 1000
     begin = UNMUTE + (start_ms - before_ms) / 1000
@@ -58,7 +69,8 @@ def mute(leak_ms=-8.0, before_ms=0.0, late=None, made_up=0, late_ms=0.0, mic=Non
     clicks = [Click("mute", MUTE, late_ms), Click("muted", MUTED, late_ms), Click("unmute", UNMUTE, late_ms)]
     # The first packet begins so that the last one ends exactly there.
     start = end - int((end - 0.1) * 100) / 100
-    return recording([(start, [(start, end)]), (begin, pieces)], clicks, mic, made_up=[(0, made_up)])
+    utterances = [(start, [(start, end)]), (begin, pieces)]
+    return recording(utterances, clicks, mic, made_up=[(0, made_up)], **last)
 
 
 def key(up_ms=150.0, before_ms=20.0, says_ms=None):
