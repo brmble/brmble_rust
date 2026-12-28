@@ -31,8 +31,8 @@ For a lost packet the caller chooses per frame, in the order of the audio:
 | Call | When |
 |---|---|
 | `decode_fec(&next, out)` | The next packet is there and `fec_samples(&next)` is not 0. Then `decode(&next, ..)` as usual. |
-| `conceal(Concealment::Plain, out)` | Cheap. What Mumble does. |
-| `conceal(Concealment::Deep, out)` | Better in short gaps, but the first frame is expensive, see [below](#the-first-deep-frame). |
+| `conceal(Concealment::Plain, out)` | Cheap. What Mumble does, and `playout` by default. |
+| `conceal(Concealment::Deep, out)` | A neural network. With libopus 1.6.1 it is [often far too loud](#lost-packets), and the first frame is expensive, see [below](#the-first-deep-frame). |
 
 - **Threads:** `new` allocates. After that no call allocates, locks or logs, so audio threads may make them. ARM with Linux or Android is an exception for now, see [below](#required-before-android). Encoder and decoder can move between threads.
 - **Talk spurts:** Mumble resets its encoder at the start of each one. Call `Encoder::reset` there.
@@ -388,7 +388,7 @@ If nobody asked for sound for 100 ms or more, and in that time one piece of spee
 | Pause between the two | Lost, at most | Guessed, at most |
 |---|---|---|
 | 30 to 200 ms (`DelayConfig::max`), hold-ups of 100 to 600 ms | 30 ms | 0 |
-| 400 ms, in a hold-up of 600 ms | 433 ms | 340 ms |
+| 400 ms, in a hold-up of 600 ms | 435 ms | 340 ms |
 
 Measured with packets of 10 ms on a steady network. Up to 200 ms the new distance is found from the first packets, in 30 ms. After a longer pause it lies beyond the longest delay, so about the whole pause is lost. `speech_that_begins_while_nobody_asks_goes_on_where_it_is_by_then` holds these numbers.
 
@@ -403,7 +403,7 @@ All delays are in one type, `DelayConfig`.
 
 ### Lost packets
 
-In this order: the copy in the next packet, if that packet is there and has one; deep concealment, if the budget allows; plain concealment. Between 60 and 120 ms the concealment fades out. A packet that comes while its concealment still plays takes over from there.
+In this order: the copy in the next packet, if that packet is there and has one; deep concealment, if `ConcealConfig::deep` is on and the budget allows; plain concealment. Between 60 and 120 ms the concealment fades out. A packet that comes while its concealment still plays takes over from there.
 
 A copy of a packet that came in a [later one](#a-copy-of-an-older-packet) takes the place of that packet if it did not come. It counts in `packets` and in `copies`, or in `late`. It has no say in anything else: a copy never replaces what came by itself, only gets a free place, and says nothing about how long the network takes, also not if it comes too late itself. If the packet itself comes later, it counts as any other for the delay and the loss, what it carries is used, and it takes the place of its copy if that was not played yet. If it was, and the packet is not the same, the talker started to count again, as always. It never crosses the end of an utterance that playback knows of.
 
@@ -411,7 +411,24 @@ A copy of a packet that came in a [later one](#a-copy-of-an-older-packet) takes 
 
 With `wait_for_fec`, playback waits one packet longer while packets are being lost, so that the copy is there in time. It is off until milestone 5 turns on FEC in our encoder. Mumble never sends copies.
 
+**Plain concealment is the default since 2026-12-28, because the network of libopus 1.6.1 is too loud.** It starts a gap with leftovers of the gap before. If somebody goes quiet in a gap, it often talks on loudly. Frames of 10 ms that are more than 6 dB above what was said, per minute of speech:
+
+| | N3-5 | N3-10 | N4 | N5 | N6 |
+|---|---|---|---|---|---|
+| Deep, the default before | 14.8 | 25.6 | 25.9 | 23.5 | 65.7 |
+| Plain, the default now | 10.4 | 15.3 | 11.4 | 14.2 | 17.0 |
+| Mumble's way: plain, and no fade | 10.4 | 15.3 | 14.3 | 14.2 | 25.2 |
+
+[measured with `brmble-testkit/examples/loud.rs`, ten calibration speakers, 72 kb/s]
+
+- **The price:** PLCMOS is up to 0.07 lower than with the network, on N6, and ViSQOL up to 0.12. Both stay above tuned Mumble on every trace. The rules were fixed before, and they are with the [outcome](../brmble-testkit/compare/README.md#outcome-of-the-repair).
+- **A round is cheaper:** 0.2 ms at the median for ten talkers who lose the same packets, and it was 1.3 ms.
+- **Two tests guard it,** through the whole playout and with the talker going quiet in a gap. `what_fills_a_gap_is_no_louder_than_with_the_concealment_of_mumble` counts for whatever is the default. `deep_concealment_is_still_too_loud` fails when a repaired libopus comes, and then the network deserves a new trial: [issue 84](https://github.com/brmble/brmble_rust/issues/84).
+- **Count again before every update of libopus,** also with the network off. In a version after 1.6.1 the way of Mumble had 1.6 to 2.2 times as many loud frames [measured, commit 02ba31e].
+
 ### The budget for deep concealment
+
+Only for `ConcealConfig::deep`, which is off. The client then gives no budget, and does not measure the costs at the start.
 
 The first deep frame of a gap is expensive, and one lost packet can hit everybody at once. `render` and `fill` therefore take a `Budget`: how many talkers may begin, and how many deep frames there may be in total. The others get plain concealment for that round and begin in the next one, the loudest first. Whoever already uses it goes on, which is cheap. Every deep frame is paid for, also a second one of the same talker in one round, and a new gap after a packet that came just in time counts as a start.
 
@@ -433,7 +450,7 @@ The gate is a p99.9 below 5 ms, half of a period of 10 ms. Without a limit it fa
 
 - **Waiting a round costs nearly nothing.** If deep concealment always began one frame late, PLCMOS changed by -0.01 [-0.03, 0.00] on N3-5 and +0.01 [0.00, 0.03] on N4. [measured, 196 clips each]
 - **So concealing ahead on a copy of the decoder is not built.** It would cost a first deep frame for every packet of every talker, about 5% of a core each [inferred], to save at most that 0.01. With 10 talkers in the same gap the last ones wait 4 rounds, so a short gap is over by then; they lose at most the gain in the next point.
-- **Deep concealment itself gains little:** +0.08 [0.06, 0.12] PLCMOS over plain on N3-10, +0.03 [0.02, 0.05] on N3-5, and -0.03 [-0.05, -0.01] on N4, where gaps last up to half a second. [measured] It is on, because short gaps are the common case. Switching it off, with `ConcealConfig::deep` or `Budget::NONE`, is a real option for slow machines and phones.
+- **Deep concealment itself gains little:** +0.08 [0.06, 0.12] PLCMOS over plain on N3-10, +0.03 [0.02, 0.05] on N3-5, and -0.03 [-0.05, -0.01] on N4, where gaps last up to half a second. [measured] It is off since 2026-12-28, see [above](#lost-packets).
 
 ### Output
 

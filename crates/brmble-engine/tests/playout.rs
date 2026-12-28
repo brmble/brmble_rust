@@ -262,8 +262,9 @@ fn what_fills_a_gap_is_no_louder_than_with_the_concealment_of_mumble() {
     }
 }
 
-/// The network of libopus 1.6.1 starts a gap with what is left of an earlier one. If this fails after an update of
-/// libopus, that is probably repaired. Then deep concealment deserves a new trial, see "Lost packets" in the README.
+/// The network of libopus 1.6.1 starts a gap with what is left of an earlier one: 190 to 226 loud frames in each of
+/// these cases, and 48 to 78 with plain concealment. If this fails after an update of libopus, that is probably
+/// repaired. Then deep concealment deserves a new trial, see "Lost packets" in the README.
 #[test]
 fn deep_concealment_is_still_too_loud() {
     let counts = WORDS.each_ref().map(|words| {
