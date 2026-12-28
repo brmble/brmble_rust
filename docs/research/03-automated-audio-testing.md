@@ -941,6 +941,16 @@ That is 26 for each profile. With them come 8 gates for ViSQOL and PLCMOS and 7 
 - **"Too soft" for one piece by itself** then gets a wider limit, 2.4 dB with tuned and 2.5 with default Mumble instead of 3.2 (inferred from the measured levels). That would lose half of the losses of 3 dB. The next part takes that away.
 - These 24 can never be evidence again. The rehearsal then has the last ten speakers.
 
+**How the speech of the second rehearsal is drawn.** Written before one sentence was drawn, and before anybody heard or measured one. `corpus/make_manifest.py --rehearsal` does it:
+
+1. **The speakers are all that are left:** everybody with recordings of microphone 2 in VCTK 0.92 who is not in `calibration`, `evaluation` or `proof`. That is ten, so there is nothing to choose. Six of them are in no list. Four are also in `false_alarms`, and there they only count.
+2. **Two of the six were left out of the earlier draws, and not because of their sound:** p362 has 112 usable sentences where the draws asked for 200, and s5 has a name with another letter. Two speakers of VCTK, p280 and p315, have no recordings of microphone 2. They stay out, because another microphone is another sound.
+3. **Sentences 1 to 24 are skipped,** as always: every speaker reads the same text there.
+4. The other sentences of a speaker are sorted by name and shuffled with `random.Random(20261229)`, the speakers in the order of their names. The first 40 are taken, and then one at a time until there are 12 pieces.
+5. The length of a sentence is read from the first bytes of its file. Nothing else about the sound takes part. The four have all their usable sentences in `false_alarms`, so theirs are the same sentences as there.
+6. Only the chosen files are fetched, from the same archive as the rest, with their SHA-256 in the list. With more than 80 MB nothing is fetched.
+7. The list, its hash and the number of pieces are committed before the rehearsal starts. **No result of the rehearsal changes the sentences, the speakers or the number.**
+
 **Too soft: beside Mumble, with the same speech.** A listener notices a loss of 3 dB, and it is a likely fault. With a limit for one piece by itself it is found in 9 of 10 pieces, and with the wider limit that the 24 speakers bring in half of them. The softness of a good piece comes from the speech: the text with 2.9 dB is the softest with both variants of Mumble (2.9 and 3.0). It is not the start of a call: the first clip of a recording is only 0.1 to 0.2 dB softer than the second. How loud the voice is at its loudest does not explain it either (correlation -0.1 to -0.3), so what does is not known.
 
 But Mumble does nearly the same with the same speech every time. Between two recordings of one text the level differs by at most 0.62 dB (480 pairs, SD 0.17), while the texts run from 3.7 to 7.0 dB. So a piece is held against another recording of Mumble with the same speech. The limit follows from calibration speech with the same margin of 0.5 dB: 1.1 dB. (With the 24 speakers it became 1.4 dB, see above. The table here is from before that.)
