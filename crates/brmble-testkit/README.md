@@ -575,13 +575,14 @@ The place follows from the rig: the recorder and Mumble both begin with a block 
 
 ## Echo cancellation: is it as good as Mumble's
 
-Nothing of this is in the engine yet. **What is compared, on which rooms and by which rule is in [`echo/rule.md`](echo/rule.md).** It was written before there was any script for it or any number:
+Nothing of this is in the engine yet. **What is compared, on which rooms and by which rule is in [`echo/rule.md`](echo/rule.md).** It was written before there was any script for it or any number, and changed once, on 2026-12-29: after the first numbers of Mumble, and before any of ours. It says what changed and why.
 
-```text
-SHA-256 2f481603f5ec3b87f76a32f058a4864b1f6f0052fd648b8c50bac26a8bf3996a
-```
+| SHA-256 | |
+|---|---|
+| `2f481603f5ec3b87f76a32f058a4864b1f6f0052fd648b8c50bac26a8bf3996a` | until 2026-12-29 |
+| `089c79cf70a5d4329f787a6113a4c8f4f9f31ed85600ec7724253c9122bc46a9` | now |
 
-That is of the file with line ends of one character, as in the repository. If it is another one now, the rule was changed afterwards.
+That is of the file with line ends of one character, as in the repository. If it is another one now, the rule was changed again.
 
 ### What Mumble does, on the rooms for choosing
 

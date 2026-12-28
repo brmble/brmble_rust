@@ -1,8 +1,17 @@
 # Echo cancellation: the rule that decides whether we go on
 
-**Written before the first number.** No script for this exists yet and nothing was computed. The README of this crate has the hash of this file, so a later change shows.
+**Written before the first number.** The first version was there before any script. The README of this crate has the hash of this file, so a later change shows.
 
 **Made more precise twice, also before the first number:** how exact the check of the parts can be with 16-bit samples, the seeds of the noise, where the loudspeaker stands, the level of the game sound, the last tenth of a second, and windows in which nobody talks. No row, no margin and no room seed changed.
+
+**Changed once after the first numbers of Mumble, and before any number of ours.** The owner agreed on 2026-12-29 to two changes. All margins stayed.
+
+| | Until then | Now | Why |
+|---|---|---|---|
+| Rows 3, 4 and 5 | over all frequencies | above 150 Hz | Mumble's filter has a high-pass. The filter alone made a voice 2.4 dB weaker, but 0.15 dB above 150 Hz. A canceller without a high-pass would get that for nothing |
+| ViSQOL in row 8 | with the noise of the microphone | without it | Held against a clean voice, that noise alone costs more than a point. A canceller that takes noise away scored higher than none, and the speakers were 0.3 apart for a margin of 0.10 |
+
+By then rows 1 to 9 of all three versions of Mumble had been measured on the rooms for choosing, with every planted fault. Nothing of a canceller of ours had been measured or built, and nobody had opened the rooms for the verdict.
 
 The owner agreed to the table on 2026-12-28. **A number in it changes only by the owner.** The rest of this file says how each number is made.
 
@@ -18,12 +27,12 @@ This is a stop rule and no pass for milestone 6. For that the rows of section 7.
 |---|---|---|---|---|
 | 1 | Echo left in the first 2 s, only the far end talks | more than 3 dB louder than with Mumble | Mumble; 3 dB is **our judgement** of an audible step | learns four times slower |
 | 2 | Echo left after 5 s | more than 1 dB louder than with Mumble | Mumble; 1 dB as "noise in pauses" in section 7.5 | the filter is fixed, and then the reference comes 10 ms late |
-| 3 | Both talk, near voice 10 dB louder than the echo: how much weaker the near voice gets | more than 1 dB worse than with Mumble, or more than 3 dB | Mumble; 3 dB is **our judgement** | suppressor twice as strong, in dB |
+| 3 | Both talk, near voice 10 dB louder than the echo: how much weaker the near voice gets above 150 Hz | more than 1 dB worse than with Mumble, or more than 3 dB | Mumble; 3 dB is **our judgement** | suppressor twice as strong, in dB |
 | 4 | The same, equally loud | more than 1 dB worse than with Mumble | Mumble | the same |
 | 5 | The same, near voice 10 dB softer | more than 1 dB worse than with Mumble | Mumble | the same |
 | 6 | Echo left while both talk, the worst of the three | more than 3 dB louder than with Mumble | Mumble; 3 dB is **our judgement**, as in 1 | goes on learning at full speed from the near voice |
 | 7 | The delay jumps by 60 ms, both ways: time until the echo is within 3 dB of before | more than 0.5 s longer than with Mumble | Mumble; half a second, about a word, is **our judgement** | does not find the new delay |
-| 8 | Headset without echo, loud game sound in the reference: what happens to the near voice | ViSQOL more than 0.10 lower than without a canceller, level off by more than 0.5 dB, or 8-16 or 16-20 kHz off by more than 1 dB | 0.10 from section 7.5, 0.5 dB from the limits in `docs/research/03`; 1 dB for treble is **our judgement** | some of the reference gets into the voice; and another: nothing above 16 kHz is left |
+| 8 | Headset without echo, loud game sound in the reference: what happens to the near voice | ViSQOL, with a microphone without noise, more than 0.10 lower than without a canceller; level off by more than 0.5 dB, or 8-16 or 16-20 kHz off by more than 1 dB | 0.10 from section 7.5, 0.5 dB from the limits in `docs/research/03`; 1 dB for treble is **our judgement** | some of the reference gets into the voice; and another: nothing above 16 kHz is left |
 | 9 | Headset, nobody talks, the same game sound: what of it leaves | louder than 10 dB below the noise of the microphone | hearing: it adds at most 0.4 dB to that noise [computed] | a wrong filter that stays |
 | 10 | A soft near voice behind the canceller, with automatic volume | echo against voice more than 1 dB worse than with volume off, or gain more than 1 dB up after 30 s of echo alone | 1 dB as in 2 | the volume takes the echo for a voice |
 
@@ -107,7 +116,7 @@ Then for each of the six walls a factor from 0.8 to 1.2 on what it absorbs, whic
 
 **With a jump** (row 7), 21 s: far voice only, echo at -30 dBFS, first sound after 20 ms and from 11 s on after 80 ms, or the other way around. 10 × 6 × 2 = 120.
 
-**With a headset** (rows 8 and 9), 21 s: no room and no echo. Row 8 with the near voice from 1 s on, row 9 with the noise of the microphone alone.
+**With a headset** (rows 8 and 9), 21 s: no room and no echo. Row 8 with the near voice from 1 s on, row 9 with the noise of the microphone alone. For ViSQOL row 8 is run once more, with the same near voice and the same game sound at the same levels, but without the noise that is added for the microphone. What the recordings have of their own stays. Level and treble come from the run with noise.
 
 ## How the parts are told apart
 
@@ -125,9 +134,10 @@ For Speex a file of ours includes the unchanged source and adds this. For AEC3 o
 The last 0.1 s of a piece counts nowhere, because the delay of a canceller eats some of it.
 
 - **Echo left:** the mean power of the echo part in that time, against the mean power of the echo at the microphone, in dB. Only frames in which the echo at the microphone is active.
-- **How much weaker the near voice gets:** for each active frame of the near voice the level at the microphone less that of the near part, in dB, held between -10 and 20; and then the mean. The delay of the canceller is taken out.
+- **How much weaker the near voice gets:** for each active frame of the near voice the level at the microphone less that of the near part, in dB, held between -10 and 20; and then the mean. The delay of the canceller is taken out. Both sounds are first cut off below 150 Hz, in the same way: the whole piece goes through one Fourier transform, everything below 150 Hz becomes zero, and it is transformed back. So the cut has no delay and takes nothing above 150 Hz. It is the same for Mumble and for ours, and for the difference and the 3 dB of row 3 alike.
+- **Which frames of the near voice are active** is decided before that cut, on the near voice alone, without noise and without a canceller. So they are the same frames for everybody, and the same as before the change of 2026-12-29.
 - **Time after a jump:** the echo taken away is looked at in windows of 0.5 s that begin every 0.1 s. *Before* is the median of the windows between 6 and 11 s. The time runs from the jump to the end of the first window from which on ten windows in a row are within 3 dB of before. If that never comes, it is 10 s. A window without an active frame says nothing and is left out. Whether Mumble is a bar follows from its row 2 at 20 and 80 ms.
-- **Row 8, ViSQOL** of the voice from 1 to 21 s behind Opus at 72 kb/s, against the clean voice; once with and once without the canceller. *Level* is that of the active frames. *Treble* is the same for 8-16 and 16-20 kHz.
+- **Row 8, ViSQOL** of the voice from 1 to 21 s behind Opus at 72 kb/s, against the clean voice; once with and once without the canceller, both from the run without noise. *Level* is that of the active frames. *Treble* is the same for 8-16 and 16-20 kHz.
 - **Row 9:** the mean power of the echo part from 1 to 21 s, which here is all sound of the game that leaves, against the mean power of the noise at the microphone.
 
 **Compared with Mumble** is always the difference on the same piece. It is averaged for each far speaker, for row 8 and 9 for each near speaker, and the ten speakers are drawn again 10,000 times (seed 1). **The bad end of the 95% interval has to be within the margin.**
@@ -136,8 +146,11 @@ The last 0.1 s of a piece counts nowhere, because the delay of a canceller eats 
 
 **A row has to be able to fail.** If Mumble takes less than 6 dB of the echo away at one of the delays, in the mean, it is no bar for the echo there. In rows 1, 2 and 6 ours may then be at most 3 dB worse than ours at 20 ms. If that is so at 20 ms itself, ours has to take away at least 6 dB there. In row 7 it leaves the row open. The 6 dB are our judgement too.
 
+**This already counts for row 1.** On the rooms for choosing Mumble takes 5.8 dB away in the first 2 s at 20 ms, 3.3 dB at 80 ms and 0.8 dB at 200 ms. So it is just no bar at 20 ms, and none at the others. If that is so on the rooms for the verdict too, row 1 asks of ours at least 6 dB at 20 ms, and at 80 and 200 ms at most 3 dB less than that same number of ours. If Mumble gets to 6 dB there, the 3 dB of the table count. For the same reason the fault of row 1 proves nothing when it is planted in Mumble. It has to be planted in our own canceller, which has to pass without it.
+
 ## Shown, and not deciding
 
+- rows 3, 4 and 5 over all frequencies;
 - the two other versions of Mumble's chain;
 - two clocks that differ by 20, 100 and 300 ppm;
 - a reference with sound on one of eight channels only;
