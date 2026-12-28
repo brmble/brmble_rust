@@ -1,16 +1,9 @@
-"""How far the sound above 8 kHz is from the original, by the page above-8-khz.md. That page has the rule and the reasons.
+"""How far the sound above 8 kHz is from the original, and how two of those are compared, by the page above-8-khz.md.
+That page has the rule and the reasons. above_checks.py has its checks and above_run.py runs all of it.
 
-    python above.py SPEECH.wav FRAMES.json SOUND.wav OUT.json
-
-SPEECH.wav has SPEECH.json next to it, see speech.py. FRAMES.json and SOUND.wav are what the example `loud` wrote. OUT.json
-gets for each band and speaker the sums of L, S, T and of S in pieces of 500 Hz, and how many frames that are."""
-
-import json
-import sys
-from pathlib import Path
+Needs only numpy. Nothing here prints."""
 
 import numpy as np
-import soundfile as sf
 
 SR, FRAME, WINDOW = 48000, 480, 960
 STEP = SR / WINDOW
@@ -27,30 +20,45 @@ ENOUGH_NOISE = 100
 # So many exact zeros in a row were added by us, and have no noise. It is 1 ms.
 ZEROS = 48
 FAR_OFF = 6
+# What is added up for each band, kind of frame and speaker.
 MEASURES = ["L", "S", "T", "fine", "frames"]
+KINDS = ["72", "33.6", "restored", "concealed", "first after a gap"]
+# In dB, and T in percentage points.
+MARGINS = {"L": 0.5, "S": 0.5, "T": 1.0}
+# A band is judged if so many speakers have so many frames in it that count.
+SPEAKERS, ENOUGH = 8, 1000
 
 
-def powers(sound, edges):
-    """For each frame of 10 ms the power between each two of the edges, which are in Hz."""
-    steps = [round(edge / STEP) for edge in edges]
-    window = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(WINDOW) / WINDOW)
-    padded = np.pad(np.asarray(sound, float), ((WINDOW - FRAME) // 2, WINDOW))
-    found = np.empty((len(sound) // FRAME, len(steps) - 1))
-    for numbers in np.array_split(np.arange(len(found)), len(found) // 4096 + 1):
-        pieces = padded[numbers[:, None] * FRAME + np.arange(WINDOW)] * window
-        spectrum = np.abs(np.fft.rfft(pieces)) ** 2
-        found[numbers] = np.add.reduceat(spectrum[:, : steps[-1]], steps[:-1], axis=1)
+def window():
+    """Two of these that are half a window apart add up to 1."""
+    return 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(WINDOW) / WINDOW)
+
+
+def powers(sound, borders, starts=None):
+    """For each list of borders in Hz the power between each two of them, for each frame of 10 ms. `starts` are the
+    first samples of the windows, for others than those with the middle of a frame in their middle."""
+    if starts is None:
+        starts = np.arange(len(sound) // FRAME) * FRAME - (WINDOW - FRAME) // 2
+    steps = [[round(border / STEP) for border in each] for each in borders]
+    padded = np.pad(np.asarray(sound, float), WINDOW)
+    starts = np.clip(starts, -WINDOW, len(sound)) + WINDOW
+    found = [np.empty((len(starts), len(each) - 1)) for each in steps]
+    for numbers in np.array_split(np.arange(len(starts)), len(starts) // 4096 + 1):
+        spectrum = np.abs(np.fft.rfft(padded[starts[numbers, None] + np.arange(WINDOW)] * window())) ** 2
+        for out, each in zip(found, steps, strict=True):
+            out[numbers] = np.add.reduceat(spectrum[:, : each[-1]], each[:-1], axis=1)
     return found
 
 
-def fine(edges):
-    return list(range(edges[0], edges[-1] + 1, FINE))
+def all_borders():
+    """The pieces of S of each band, and then those of 500 Hz."""
+    return [*BANDS.values(), *(list(range(edges[0], edges[-1] + 1, FINE)) for edges in BANDS.values())]
 
 
 def near_zeros(sound):
     """Which frames have a row of ZEROS in their window, or within 10 ms of it."""
     edges = np.flatnonzero(np.diff(np.concatenate([[False], np.asarray(sound) == 0, [False]])))
-    inside = np.zeros(len(sound) + 1, int)
+    inside = np.zeros(len(sound), int)
     for start, end in edges.reshape(-1, 2):
         if end - start >= ZEROS:
             inside[start:end] = 1
@@ -60,89 +68,137 @@ def near_zeros(sound):
     return before[to] > before[from_]
 
 
-class Original:
-    """What was said: which frames count, and how loud the noise of each speaker is."""
+class Speech:
+    """What was said, with the power of each frame. `clips` are those of speech.json."""
 
-    def __init__(self, sound, clips, sent):
-        """`sent` are the numbers of the frames that were sent."""
-        count = len(sound) // FRAME
+    def __init__(self, sound, clips):
+        self.sound, self.clips = np.asarray(sound, float), clips
         self.speakers = sorted({clip["speaker"] for clip in clips})
+        numbers = np.arange(len(sound) // FRAME)
         # For each frame whose clip it is in, or -1.
-        self.who = np.full(count, -1)
-        numbers = np.arange(count)
+        self.who = np.full(len(numbers), -1)
         for clip in clips:
             inside = (numbers >= clip["start_s"] * 100) & (numbers <= clip["end_s"] * 100)
             self.who[inside] = self.speakers.index(clip["speaker"])
-        self.sent = np.isin(numbers, sent)
-        self.quiet = (self.who >= 0) & ~self.sent & ~near_zeros(sound)
+        self.near_zeros = near_zeros(sound)
+        self.powers = powers(sound, all_borders())
+
+
+class Original:
+    """Which frames of the speech count, and how loud the noise of each speaker is."""
+
+    def __init__(self, speech, sent):
+        """`sent` are the numbers of the frames that were sent."""
+        self.speech = speech
+        sent = np.isin(np.arange(len(speech.who)), sent) & (speech.who >= 0)
+        self.quiet = (speech.who >= 0) & ~sent & ~speech.near_zeros
         # How many frames of noise each speaker has, and who has enough of his own.
-        self.noises = np.bincount(self.who[self.quiet], minlength=len(self.speakers))
+        self.noises = np.bincount(speech.who[self.quiet], minlength=len(speech.speakers))
         self.has_noise = self.noises >= ENOUGH_NOISE
-        if not self.has_noise.any():
-            raise ValueError("nobody has enough frames without speech")
-        self.bands = {name: self.band(sound, edges) for name, edges in BANDS.items()}
+        self.noise = [self.mean_noise(found) for found in speech.powers]
+        self.counting = [
+            sent & (wide.sum(axis=1) >= STANDS_OUT * noise[speech.who].sum(axis=1))
+            for wide, noise in zip(speech.powers[: len(BANDS)], self.noise, strict=False)
+        ]
 
-    def band(self, sound, edges):
-        wide, narrow = powers(sound, edges), powers(sound, fine(edges))
-        noises = [self.noise(found) for found in (wide, narrow)]
-        # Each frame gets the noise of its speaker. Those outside the clips never count.
-        noises = [noise[self.who] for noise in noises]
-        stands_out = wide.sum(axis=1) >= STANDS_OUT * noises[0].sum(axis=1)
-        return (wide, noises[0]), (narrow, noises[1]), self.sent & (self.who >= 0) & stands_out
-
-    def noise(self, found):
-        """The mean power for each speaker and piece. Who has too little gets the median of the others."""
-        means = np.array([
-            found[self.quiet & (self.who == speaker)].mean(axis=0) if enough else np.full(found.shape[1], np.nan)
-            for speaker, enough in enumerate(self.has_noise)
-        ])
-        means[~self.has_noise] = np.nanmedian(means, axis=0)
+    def mean_noise(self, found):
+        """For each speaker and piece. Who has too few frames gets the median of the others. If all have too few,
+        nothing stands out."""
+        means = np.full((len(self.has_noise), found.shape[1]), np.inf)
+        for speaker in np.flatnonzero(self.has_noise):
+            means[speaker] = found[self.quiet & (self.speech.who == speaker)].mean(axis=0)
+        if self.has_noise.any():
+            means[~self.has_noise] = np.median(means[self.has_noise], axis=0)
         return means
 
-    def compare(self, heard):
-        """For each band and speaker the sums of MEASURES."""
-        result = {}
-        for name, (wide, narrow, counts) in self.bands.items():
-            (level, shape), (_, detail) = (
-                off(powers(heard, edges), *original)
-                for edges, original in ((BANDS[name], wide), (fine(BANDS[name]), narrow))
-            )
+    def frames(self):
+        """How many frames count, for each band and speaker."""
+        who = self.speech.who
+        return np.array([np.bincount(who[counts], minlength=len(self.has_noise)) for counts in self.counting])
+
+    def compare(self, heard, kinds=None, starts=None):
+        """The sums of MEASURES for each band, kind of frame and speaker. `kinds` has the place in KINDS of each frame,
+        and `starts` is for sound that is not in its place, see `powers`."""
+        who = self.speech.who
+        heard = np.pad(heard, (0, max(0, len(self.speech.sound) - len(heard))))
+        if starts is None:
+            heard = heard[: len(self.speech.sound)]
+        kinds = np.zeros(len(who), int) if kinds is None else np.asarray(kinds)
+        both = [off(new, old, noise[who]) for new, old, noise in
+                zip(powers(heard, all_borders(), starts), self.speech.powers, self.noise, strict=True)]
+        sums = np.zeros((len(BANDS), len(KINDS), len(self.has_noise), len(MEASURES)))
+        for band, counts in enumerate(self.counting):
+            level, shape = both[band]
+            detail = both[band + len(BANDS)][1]
             each = np.stack([level, shape, level > FAR_OFF, detail, np.ones(len(level))], axis=1)
-            result[name] = {
-                speaker: each[counts & (self.who == number)].sum(axis=0).tolist()
-                for number, speaker in enumerate(self.speakers)
-            }
-        return result
+            np.add.at(sums[band], (kinds[counts], who[counts]), each[counts])
+        return sums
 
 
 def off(heard, original, noise):
     """In dB for each frame: how far the level is off, and the root of the mean square over the pieces."""
-    level = 10 * np.log10((heard + noise).sum(axis=1) / (original + noise).sum(axis=1))
-    pieces = 10 * np.log10((heard + noise) / (original + noise))
+    with np.errstate(invalid="ignore"):
+        level = 10 * np.log10((heard + noise).sum(axis=1) / (original + noise).sum(axis=1))
+        pieces = 10 * np.log10((heard + noise) / (original + noise))
     return np.abs(level), np.sqrt((pieces**2).mean(axis=1))
 
 
-def read(speech, frames):
-    """The original of a file of `loud`."""
-    sound, rate = sf.read(speech)
-    if rate != SR:
-        sys.exit(f"{speech} is not 48 kHz")
-    clips = json.loads(Path(speech).with_suffix(".json").read_text(encoding="utf-8"))["clips"]
-    rows = json.loads(Path(frames).read_text(encoding="utf-8"))
-    return Original(sound, clips, [row[0] for row in rows if row[4]])
+def average(sums):
+    """The mean over all frames, for each band and all of MEASURES but the last. T is in percent."""
+    sums = sums.sum(axis=(1, 2))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return sums[:, :-1] / sums[:, -1:] * [1, 1, 100, 1]
 
 
-def main():
-    if len(sys.argv) != 5:
-        sys.exit(__doc__)
-    speech, frames, sound, out = sys.argv[1:]
-    original = read(speech, frames)
-    heard = sf.read(sound, always_2d=True)[0][:, 0]
-    # The end was moved to the front by the delay of the coder.
-    heard = np.pad(heard, (0, WINDOW))[: len(original.who) * FRAME]
-    found = {"measures": MEASURES, "bands": original.compare(heard)}
-    Path(out).write_text(json.dumps(found, indent=1) + "\n", encoding="utf-8", newline="\n")
+def difference(a, b):
+    """A minus B for each band and measure as in `average`: the mean, and the two ends of the interval of 95% over 4,000
+    draws of whole speakers. Every frame counts the same."""
+    a, b = a.sum(axis=1), b.sum(axis=1)
+    if not np.array_equal(a[..., -1], b[..., -1]):
+        raise ValueError("not the same frames")
+    more = np.concatenate([(a - b)[..., :-1] * [1, 1, 100, 1], a[..., -1:]], axis=-1)
+    count = more.shape[1]
+    drawn = more[:, np.random.default_rng(1).integers(0, count, (4000, count))].sum(axis=2)
+    whole = more.sum(axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        ends = np.percentile(drawn[..., :-1] / drawn[..., -1:], [2.5, 97.5], axis=1)
+        return np.concatenate([[whole[:, :-1] / whole[:, -1:]], ends])
 
 
-if __name__ == "__main__":
-    main()
+def judged(frames):
+    """The names of the bands that enough speakers fill, from `Original.frames`."""
+    return [name for name, counts in zip(BANDS, frames, strict=True) if (counts >= ENOUGH).sum() >= SPEAKERS]
+
+
+def decide(sides, mumble, bands, not_good, worse):
+    """The outcome, why, and every comparison as (listener, loss, band, measure, mean, low, high).
+
+    `sides` has the sums of each listener for each loss, and `mumble` those of M72. `bands` are those that are judged,
+    `not_good` the checks that were not, and `worse` where the second witness was against it."""
+    measures = [name for name in MARGINS if name != "S" or not {"4", "8 S"} & set(not_good)]
+    rows = []
+    for listener, losses in sides.items():
+        if list(losses) != list(mumble):
+            raise ValueError("not the same losses")
+        for loss, sums in losses.items():
+            found = difference(sums, mumble[loss])
+            for band in bands:
+                for measure in measures:
+                    of = found[:, list(BANDS).index(band), MEASURES.index(measure)]
+                    if not np.isfinite(of).all():
+                        raise ValueError("a comparison is no number")
+                    rows.append((listener, loss, band, measure, *of.tolist()))
+    broken = [name for name in not_good if name not in ("4", "8 S")]
+    if broken:
+        return "undecided", f"not good: {', '.join(broken)}", rows
+    if not bands:
+        return "undecided", "the original fills none of the bands", rows
+    above = [row for row in rows if row[4] > MARGINS[row[3]]]
+    if above:
+        return "not passed", f"{len(above)} of {len(rows)} averages are above their margin", rows
+    above = [row for row in rows if row[6] > MARGINS[row[3]]]
+    if above:
+        return "undecided", f"{len(above)} of {len(rows)} intervals end above their margin", rows
+    if worse:
+        return "undecided", f"ViSQOL is against it: {', '.join(worse)}", rows
+    return "passed", f"all {len(rows)} comparisons hold", rows

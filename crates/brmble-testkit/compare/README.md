@@ -659,6 +659,18 @@ SHA-256 24a577fe1dacb5562a4ada8029ca868390e0ca4380139aa6a782dad336c819ed
 
 That is of the file with line ends of one character, as in the repository. If it is another one now, the rule was changed afterwards.
 
+**The scripts came after the rule, and nothing of the exam's speech was measured with them yet.** `above.py` measures and decides, `above_checks.py` has the checks, `above_visqol.py` the second witness, and `above_run.py` runs all of it in two steps:
+
+```sh
+python above_run.py HARNESS WORK checks
+python above_run.py HARNESS WORK verdict   # and the names of checks that were not good
+```
+
+- **HARNESS and WORK** are as for `exam.sh`, and the traces are those of `exam_traces.py`. N3-3 is made from N3-5 here.
+- **The first step cannot give a number of X34 or MX34.** It asks for their sound on one trace only and looks at its place in time. The function that measures refuses both until the second step, and that one refuses without the first.
+- **The second step prints nothing before it has all numbers,** so a run that breaks down has shown none.
+- **`test_above.py`** tries this on sound that `made_up.py` makes. However X34 sounds there, the first step prints and writes the same.
+
 ## The switch in the client
 
 The client can now do what X34 did: `brmble talk --copies loss`. **It is off without that option,** and the app has no way to turn it on. The rule is in [`copies.rs`](../../brmble-proto/src/copies.rs) of `brmble-proto`, and the simulator uses the same code.
