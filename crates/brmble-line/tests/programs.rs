@@ -270,7 +270,7 @@ fn the_file_names_every_packet_that_the_line_lost() {
     let end = record.end.clone().unwrap();
     let left_out = lines(&record).filter(|line| !line.why.losses_count());
     let left_out = left_out.count();
-    let wanted = format!("left out: {left_out} seconds");
+    let wanted = format!("left out: {left_out} seconds that do not count");
     assert!(end.contains(&wanted) && screen.contains(&wanted), "{end}");
     if left_out == 0 {
         let wanted = format!(

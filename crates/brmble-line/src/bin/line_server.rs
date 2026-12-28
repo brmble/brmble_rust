@@ -124,7 +124,9 @@ fn serve(options: &Options) -> Result<(), Box<dyn Error>> {
     let mut server = Server::new(&codes, &random()?, clock, options.lasts);
     let start = Instant::now();
     let mut counted = start;
-    let counts = match dropped(options.port) {
+    let count = dropped(options.port);
+    server.set_dropped(count);
+    let counts = match count {
         Some(_) => "it counts what it does not read in time",
         None => "it cannot count what it does not read in time",
     };
@@ -140,7 +142,7 @@ fn serve(options: &Options) -> Result<(), Box<dyn Error>> {
         // Before the answer, so that no answer has a count of more than a second ago, also if this stood still.
         if counted.elapsed() >= SECOND || server.is_over(now) {
             counted = Instant::now();
-            server.set_dropped(dropped(options.port).unwrap_or_default());
+            server.set_dropped(dropped(options.port));
             for line in server.news(now) {
                 println!("{} {line}", time_of_day(clock + now.as_secs()));
             }

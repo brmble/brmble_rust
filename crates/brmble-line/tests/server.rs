@@ -398,6 +398,33 @@ fn copies_take_nothing_from_what_is_measured() {
     assert!((120..=124).contains(&answers[2]), "{answers:?}");
 }
 
+/// It is only missed by the one that should have got it, and a proof by nobody.
+#[test]
+fn an_answer_that_did_not_leave_is_no_matter_of_others() {
+    let mut rig = Rig::new();
+    let (anna, ben) = (user(1), user(2));
+    rig.begin(&anna, 0);
+    rig.begin(&ben, 0);
+    let dropped = |rig: &mut Rig, user: &User, number| {
+        let answer = rig.ask(user, Question::Probe(number));
+        let Some(Answer::Arrived(arrived)) = answer else {
+            panic!("{answer:?}");
+        };
+        arrived.trouble.dropped
+    };
+    rig.proof(&ben);
+    rig.server.not_sent();
+    assert_eq!(
+        [dropped(&mut rig, &anna, 0), dropped(&mut rig, &ben, 0)],
+        [0, 0]
+    );
+    rig.server.not_sent();
+    assert_eq!(
+        [dropped(&mut rig, &anna, 1), dropped(&mut rig, &ben, 1)],
+        [0, 1]
+    );
+}
+
 /// The moments that it writes down are only right if it reads what comes in at once.
 #[test]
 fn it_says_when_it_stood_still() {

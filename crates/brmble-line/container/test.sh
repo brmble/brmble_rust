@@ -140,7 +140,7 @@ begun a; begun b; begun c
 client 3 5 d
 grep -q "no room" "$work/d/screen.txt" || fail "the fourth client: $(tail -3 "$work/d/screen.txt")"
 wait
-check a b c
+check --calm a b c
 [ "$(counter refused)" = 0 ] || fail "the filter took something away"
 echo "The filter let $(counter taken) packets in and took none away"
 

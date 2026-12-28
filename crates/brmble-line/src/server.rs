@@ -128,6 +128,8 @@ struct Place {
     hellos: Speed,
     /// Probes for which the limits had no room.
     limited: u32,
+    /// Answers that did not leave.
+    not_sent: u32,
     /// Over all runs.
     count: u32,
     told: Told,
@@ -159,6 +161,7 @@ impl Place {
             packets: Speed::new(SPEED, AT_ONCE),
             hellos: Speed::new(HELLOS, 4),
             limited: 0,
+            not_sent: 0,
             count: 0,
             told: Told::Nothing,
         }
@@ -221,10 +224,12 @@ pub struct Server {
     /// The time of the day at the start, in seconds since 1970.
     clock: u64,
     all: Speed,
-    /// Not read in time.
-    dropped: u32,
-    /// Answers that did not leave.
-    not_sent: u32,
+    /// Not read in time, if there is a count of that.
+    dropped: Option<u32>,
+    /// How often there was none, after there had been one.
+    not_counted: u32,
+    /// Who got the last answer, if it was more than a proof.
+    answered: Option<usize>,
     looked: Option<Duration>,
     /// Before this, the moments can be too late.
     trusted: Duration,
@@ -243,8 +248,9 @@ impl Server {
             ends: lasts,
             clock,
             all: Speed::new(SPEED_OF_ALL, AT_ONCE * PLACES as u32),
-            dropped: 0,
-            not_sent: 0,
+            dropped: None,
+            not_counted: 0,
+            answered: None,
             looked: None,
             trusted: Duration::ZERO,
             refused: [0; REFUSED.len()],
@@ -252,14 +258,21 @@ impl Server {
         }
     }
 
-    /// How many packets arrived here that nobody read in time, since the start.
-    pub fn set_dropped(&mut self, count: u64) {
-        self.dropped = count as u32;
+    /// How many packets arrived here that nobody read in time, since the start. `None` if there is no count. A system can
+    /// have none at all, but one that is gone can hide that packets got lost, so then it is as if they did.
+    pub fn set_dropped(&mut self, count: Option<u64>) {
+        match count {
+            Some(count) => self.dropped = Some(count as u32),
+            None if self.dropped.is_some() => self.not_counted = self.not_counted.wrapping_add(1),
+            None => {}
+        }
     }
 
-    /// The last answer could not be sent.
+    /// The last answer could not be sent. A proof is not missed by anybody who measures.
     pub fn not_sent(&mut self) {
-        self.not_sent = self.not_sent.wrapping_add(1);
+        if let Some(n) = self.answered {
+            self.places[n].not_sent = self.places[n].not_sent.wrapping_add(1);
+        }
     }
 
     /// The loop that reads what comes in is here. Say so each time before [`receive`](Self::receive), and every few
@@ -272,9 +285,13 @@ impl Server {
     }
 
     fn trouble(&self, n: usize) -> Trouble {
+        let place = &self.places[n];
+        let dropped = self.dropped.unwrap_or_default();
         Trouble {
-            dropped: self.dropped.wrapping_add(self.not_sent),
-            limited: self.places[n].limited,
+            dropped: dropped
+                .wrapping_add(self.not_counted)
+                .wrapping_add(place.not_sent),
+            limited: place.limited,
         }
     }
 
@@ -358,6 +375,7 @@ impl Server {
                 return Ok(None);
             }
         };
+        self.answered = (!matches!(answer, Answer::Proof(_))).then_some(n);
         let place = &mut self.places[n];
         place.answers += 1;
         Ok(Some(seal(&place.key, place.number, run, &answer)))
@@ -491,6 +509,7 @@ impl Server {
             news.push(format!(
                 "not answered since the start: {refused}; not read in time: {}",
                 self.dropped
+                    .map_or("not known".into(), |count| count.to_string())
             ));
         }
         news
