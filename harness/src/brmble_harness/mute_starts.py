@@ -139,16 +139,20 @@ def sent(base):
 
 
 def elsewhere(piece, place, mic):
-    """Has a packet other sound than the program says? `place` is that of the packet after its cut.
+    """Is a packet from another place than the program says? None, "wrong", or why nobody can tell the two apart: every
+    byte is the same at both. `place` is that of the packet after its cut.
 
-    There are two cases in which nobody can tell two places apart, because every byte is the same. The microphone gives
-    nothing but zeros between them: then only the zeros that were left out are more or fewer. Or the sound is the very
-    same, because a hum without noise is that one period later. Only the sound that is in the packet counts."""
+    "zeros": the microphone gives nothing else between them, so only the zeros that were left out are more or fewer.
+    "repeats": the sound is the very same, because a hum without noise is that one period later. Only the sound that is
+    in the packet counts. What the account does with such a packet is in mute_account.py."""
     off = piece.until - place - FRAME
+    if not off:
+        return None
     low, high = sorted((piece.until, place + FRAME))
     first = max(piece.first, piece.until - FRAME)
-    same = np.array_equal(mic[first : piece.until], mic[first - off : place + FRAME])
-    return bool(np.any(mic[low:high])) and not same
+    if not np.any(mic[low:high]):
+        return "zeros"
+    return "repeats" if np.array_equal(mic[first : piece.until], mic[first - off : place + FRAME]) else "wrong"
 
 
 def search(base):
@@ -161,11 +165,11 @@ def search(base):
         took = time.perf_counter() - began
         missed = [n for n, piece in enumerate(pieces) if piece.how != "same"]
         # The last packet has an end somewhere in it, and nobody else knows where.
-        wrong = [
-            n
-            for n, (piece, place) in enumerate(zip(pieces[:-1], places, strict=False))
-            if piece.how == "same" and piece.sounds and elsewhere(piece, place, mic)
-        ]
+        other = Counter(
+            elsewhere(piece, place, mic)
+            for piece, place in zip(pieces[:-1], places, strict=False)
+            if piece.how == "same" and piece.sounds
+        )
         cuts = [b - a - FRAME for a, b in zip(places, places[1:], strict=False)]
         start = trace.start
         rows.append(
@@ -174,7 +178,9 @@ def search(base):
                 "number": number,
                 "packets": len(pieces),
                 "missed": len(missed),
-                "wrong": len(wrong),
+                "wrong": other["wrong"],
+                "zeros": other["zeros"],
+                "repeats": other["repeats"],
                 "level_db": round(float(db(np.mean(utterance.sound[:FRAME] ** 2) + 1e-12))),
                 "cuts_in_a_row": next((n for n, cut in enumerate(cuts) if not cut), len(cuts)),
                 "tried": start.tried if start else 0,
@@ -205,6 +211,8 @@ def summary(scenes, rows):
             "packets": sum(r["packets"] for r in rows),
             "missed": sum(r["missed"] > 0 for r in rows),
             "wrong": sum(r["wrong"] > 0 for r in rows),
+            "zeros": sum(r["zeros"] > 0 for r in rows),
+            "repeats": sum(r["repeats"] > 0 for r in rows),
             "tried": max((r["tried"] for r in rows), default=0),
             "followed": max((r["followed"] for r in rows), default=0),
             "seconds": max((r["seconds"] for r in rows), default=0),
@@ -229,6 +237,7 @@ def summary(scenes, rows):
         "all": counts(rows),
         "groups": {name: counts(group) for name, group in groups.items()},
         "bad": [r | about[r["scene"]] for r in rows if r["missed"] or r["wrong"]],
+        "alike": [r | about[r["scene"]] for r in rows if r["zeros"] or r["repeats"]],
         "rows": rows,
     }
 
@@ -242,13 +251,16 @@ def merged(results):
 
 
 def markdown(r):
-    names = ("utterances", "packets", "missed", "wrong", "tried", "followed", "seconds")
+    names = ("utterances", "packets", "missed", "wrong", "zeros", "repeats", "tried", "followed", "seconds")
     rows = [(name, *(part[k] for k in names)) for name, part in [("**all**", r["all"]), *r["groups"].items()]]
-    head = ("What", "Utterances", "Packets", "Not found", "Wrong place", "Deepest in the list", "Followed", "Seconds")
+    head = ("What", "Utterances", "Packets", "Not found", "Wrong place", "Another place, only zeros between")
+    head += ("Another place, the very same sound", "Deepest in the list", "Followed", "Seconds")
     parts = [
         f"# The search for the start: {r['status']}",
         f"{sum(r['scenes'].values())} scenes. Tool: {r['tool'][:12]}. Encoder: {r['encoder'][:12]}.",
         _table(head, rows),
         "\n".join(f"- {json.dumps(row)}" for row in r["bad"][:50]),
+        r["alike"] and "Another place with the very same packets, which counts as found:",
+        "\n".join(f"- {json.dumps(row)}" for row in r["alike"][:50]),
     ]
     return "\n\n".join(filter(None, parts)) + "\n"

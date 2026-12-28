@@ -8,7 +8,7 @@ from made_up import PATH, UNMUTE, heard, key, mute, recording, sent, voices
 
 from brmble_harness import mute_account, mute_rig, opus
 from brmble_harness.mute import BITRATE, Click, judge
-from brmble_harness.packets import FRAME, Utterance, _likeness
+from brmble_harness.packets import FRAME, Utterance, _likeness, earliest, explain
 from brmble_harness.signals import SR, db
 
 NOTHING = {"mute_after_the_command": [], "from_key_up_to_silent": []}
@@ -196,6 +196,80 @@ def test_an_utterance_without_its_last_packet_is_unknown_unless_the_talker_left(
     for packet in packets[1]:
         packet["session"] = 2
     assert len(mute_account.look(r, packets, False)["left"]) == 2
+
+
+def ends_in_nothing(gap):
+    """The microphone gives only zeros from sample 51,880 on, for `gap` samples. The utterance is behind there: 300
+    samples are left out in packet 8, but every cut from 240 to 576 gives the same packets. One packet of zeros and the
+    end come after it. So nobody can tell whether the program had the sound up to 52,620 or up to 52,896."""
+    mic = voices(8)
+    mic[51_880 : 51_880 + gap] = 0
+    packets = sent(mic, [(1.0, (SR + 10 * FRAME + 300) / SR)], cuts={8: 300})
+    utterance = Utterance(packets, 1.0, sent=SR + FRAME)
+    trace = mute_account.Trace(utterance, mic)
+    assert {piece.how for piece in trace.run()} == {"same"}
+    return mic, trace.widen()
+
+
+def test_zeros_say_nothing_and_do_no_harm():
+    """The search takes one of the cuts, and another one reaches into the closed time. There are only zeros in there."""
+    mic, pieces = ends_in_nothing(10_000)
+    piece = pieces[8]
+    assert piece.until < 52_896 <= piece.or_until
+    inside = [(piece.until, 60_000)]
+    assert mute_account.also_closed(piece, mic, inside, mute_account.Repeats(mic, inside)) is None
+
+
+def test_a_packet_that_can_be_from_a_closed_time_as_well_is_unknown():
+    """The same, but with sound where the closed time is. Whoever takes the earliest place would call this good."""
+    mic, pieces = ends_in_nothing(10_000)
+    piece = pieces[8]
+    mic[52_890] = 0.1
+    inside = [(piece.until, 60_000)]
+    assert "another place" in mute_account.also_closed(piece, mic, inside, mute_account.Repeats(mic, inside))
+    first = mute_account.Piece("same", 48_100, 48_480, or_first=48_000)
+    assert "another place" in mute_account.also_closed(first, mic, [(0, 48_050)], mute_account.Repeats(mic, []))
+    assert mute_account.also_closed(first, mic, [(0, 48_000)], mute_account.Repeats(mic, [])) is None
+
+
+def test_the_account_asks_how_far_every_piece_can_reach(monkeypatch):
+    def widen(trace):
+        trace.pieces[-1].or_until = trace.pieces[-1].until + 4800
+        return trace.pieces
+
+    assert account(mute())[0]["status"] == "good"
+    monkeypatch.setattr(mute_account.Trace, "widen", widen)
+    whole, found = account(mute())
+    assert whole["status"] == "unknown" and "another place" in found["near"][0]["why"]
+
+
+def test_sound_that_repeats_in_a_closed_time_is_unknown():
+    """What was said right before the mute is said once more in it, sample for sample."""
+    mic = voices(8)
+    a, size = round(1.6 * SR), round(0.2 * SR)
+    b = round(2.1 * SR)
+    mic[b : b + size] = mic[a : a + size]
+    whole, found = account(mute(mic=mic))
+    assert whole["status"] == "unknown" and not found["from_closed"]
+    assert {one["why"] for one in found["near"]} == {"the very same sound was there while it was closed"}
+    assert len(found["near"]) >= 18
+    # One sample that is different, in every half of a packet, and it is another sound.
+    mic[b : b + size : 200] += 1 / 32768
+    assert account(mute(mic=mic))[0]["status"] == "good"
+
+
+def test_the_earliest_start_that_gives_the_same_packets():
+    """Everything before the sound is zeros, so the utterance can begin anywhere in there. The sound cannot."""
+    mic = voices(3)
+    mic[SR - 2000 : SR + 200] = 0
+    utterance = Utterance(sent(mic, [(1.0, 1.5)]), 1.0, sent=SR + FRAME)
+    start = explain(utterance, mic, 0)
+    first = earliest(utterance, mic, start)
+    assert first <= start.sample and not np.any(mic[first : start.sample])
+    loud = voices(3)
+    utterance = Utterance(sent(loud, [(1.0, 1.5)]), 1.0, sent=SR + FRAME)
+    # The first samples of a fade are so soft that one more or less can give the same packet.
+    assert SR - 5 <= earliest(utterance, loud, explain(utterance, loud, 0)) <= SR
 
 
 @pytest.mark.parametrize(

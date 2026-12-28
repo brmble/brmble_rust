@@ -56,15 +56,25 @@ def test_only_places_that_the_bytes_tell_apart_can_be_wrong():
     def elsewhere(until, place, samples=FRAME):
         return mute_starts.elsewhere(Piece("same", until - samples, until), place, mic)
 
-    # More or fewer zeros were left out. One sample of sound between the two is another place.
-    assert not elsewhere(60_300, 60_000) and not elsewhere(60_900, 60_000)
-    assert elsewhere(59_999, 60_000) and elsewhere(70_001, 60_000)
-    # The same hum one period later, and half a period later.
-    assert not elsewhere(82_000, 82_480) and not elsewhere(82_960, 81_520)
-    assert elsewhere(82_000, 82_000)
+    # More or fewer zeros were left out. One sample of sound between the two is another place, however many zeros
+    # there are next to it.
+    assert elsewhere(60_300, 60_000) == elsewhere(60_900, 60_000) == "zeros"
+    assert elsewhere(59_999, 60_000) == elsewhere(70_001, 60_000) == "wrong"
+    assert elsewhere(59_900, 60_000) == elsewhere(70_200, 60_000) == "wrong"
+    # The same hum one period later, and half a period later. Other sound one period later is wrong.
+    assert elsewhere(82_000, 82_480) == elsewhere(82_960, 81_520) == "repeats"
+    assert elsewhere(82_000, 82_000) == elsewhere(40_000, 40_480) == elsewhere(40_960, 39_520) == "wrong"
     # What is before the sound in the packet does not count, and what is in it does.
-    assert not elsewhere(80_200, 80_680, samples=200) and elsewhere(80_200, 80_680, samples=201)
-    assert elsewhere(30_000, 29_519) and not elsewhere(30_000, 29_520)
+    assert elsewhere(80_200, 80_680, samples=200) == "repeats"
+    assert elsewhere(80_200, 80_680, samples=201) == "wrong"
+    assert elsewhere(30_000, 29_519) == "wrong" and elsewhere(30_000, 29_520) is None
+
+
+def test_places_that_are_alike_are_counted_and_named(scene, monkeypatch):
+    monkeypatch.setattr(mute_starts, "elsewhere", lambda piece, place, mic: "zeros" if place == SR + FRAME else None)
+    r = scene()
+    assert r["status"] == "all found" and r["all"]["zeros"] == 1 and r["all"]["repeats"] == r["all"]["wrong"] == 0
+    assert "Another place with the very same packets" in mute_starts.markdown(r) and r["alike"][0]["zeros"] == 1
 
 
 def test_a_packet_that_is_not_explained_is_missed(scene):

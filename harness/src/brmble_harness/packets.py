@@ -40,6 +40,7 @@ HEADERS = range(3, 7)
 LOUDER = 100  # times the power, which is 20 dB: such a sound is no candidate for a packet
 A_CUT = 10  # so much better a start with one more cut has to fit. One packet of speech is worth hundreds
 PATIENCE = 300_000  # packets that it makes then for each of three kinds of cuts, which takes some seconds
+SURE = 8  # packets with sound: so many have to be the same before a place counts as the only one
 SOFTEST = 2.0**-24  # Opus takes a packet for digital silence if no sample is over this
 TRIED_ALONE = 200  # starts for an utterance of which only the last packet has sound: three numbers have to be found
 ELSEWHERE = 500  # places anywhere in the microphone that are tried in each of six ways, for sound that is old
@@ -504,14 +505,37 @@ class Maker:
 
     def _last(self, way):
         """The same for the last packet: nothing is left out before it, and it ends somewhere."""
-        n, spread = len(self.packets) - 1, way.high - way.low
-        tape = self.tape(way.low, spread + FRAME)
-        loud = np.flatnonzero(tape)
-        first = min(spread, max(0, (int(loud[0]) if len(loud) else len(tape)) - FRAME))
-        for old in range(first, spread + 1):
-            if _counts(self.packets[n], way.coder, way.before, tape[old : old + FRAME]):
-                return Way(n + 1, way.coder, way.before, 0, 0, way, way.low + old)
+        n = len(self.packets) - 1
+        for place in self._last_places(way):
+            if _counts(self.packets[n], way.coder, way.before, self.tape(place, FRAME)):
+                return Way(n + 1, way.coder, way.before, 0, 0, way, place)
         return None
+
+    def latest(self):
+        """How far each of the last packets can reach: {packet: sample}, over all ways that give the very same packets.
+        For after the last packet, if that one is the same. Another way can only be here if nothing after it tells."""
+        last, found = len(self.packets) - 1, {}
+        ways = [self.past[-min(SURE, len(self.past))]] if self.past else []
+        while ways and ways[0].n < last:
+            ways = _different(self._on(ways, ways[0].n), self.mic)
+        for way in ways:
+            for place in reversed(self._last_places(way)):
+                if counts := _counts(self.packets[last], way.coder, way.before, self.tape(place, FRAME)):
+                    break
+            else:
+                continue
+            found[last] = max(found.get(last, 0), place + counts[-1])
+            while step := way.back(place):
+                found[way.n - 1] = max(found.get(way.n - 1, 0), place)
+                way, place, _ = step
+        return found
+
+    def _last_places(self, way):
+        """Where the last packet can begin on this way. Nothing but zeros is one place, whatever is left out of it."""
+        spread = way.high - way.low
+        loud = np.flatnonzero(self.tape(way.low, spread + FRAME))
+        first = min(spread, max(0, (int(loud[0]) if len(loud) else spread + FRAME) - FRAME))
+        return range(way.low + first, way.high + 1)
 
     def _take(self, way):
         """Goes to right before the last packet of this way, and gives the path to it."""
@@ -778,6 +802,22 @@ def explain(utterance, mic, earliest):
         if start.end is not None:
             break
     return best
+
+
+def earliest(utterance, mic, start):
+    """The first sample that can be in the packets, if another start gives the very same ones. The packets after the
+    first one say where that one ends, so only what is before that can differ: silence, or more that was left out."""
+    count, new = min(len(utterance.packets) - 1, start.same, SURE), opus.Coder(utterance.bitrate)
+    if count < 1 or is_from(utterance.packets[0], new.would(np.zeros(FRAME, np.float32))):
+        return start.sample  # before such a packet there is nothing but zeros
+    on, cuts = start.sample - start.silent + start.cuts.get(0, 0), {n: cut for n, cut in start.cuts.items() if n}
+    for sample in range(max(0, on - LONGEST), start.sample):
+        first = {0: on - sample} if sample < on else {}
+        frames = Start(sample, max(0, sample - on), first | cuts, start.fade_in).samples(mic, count)
+        coder = new.copy()
+        if all(is_from(utterance.packets[n], coder.step(frames[n * FRAME :][:FRAME])) for n in range(count)):
+            return sample
+    return start.sample
 
 
 def _change(found, path, silent):

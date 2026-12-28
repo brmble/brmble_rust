@@ -193,7 +193,21 @@ It was frozen (`84f539f3`) before it ran over the 52 recordings of the first ses
 
 One start that it misses makes the account say "unknown", and in a recording nobody can see where the start really was. So this was tried without recordings, **before the second session: not one may be missed.** `harness mute-starts` lets the sending side of the program run over made-up scenes of real speech on a virtual clock (`crates/brmble-testkit/examples/sent.rs`). That knows where every packet is from. The hard starts are made on purpose: very soft first packets, cuts in a row, a few milliseconds of sound, and speech that begins right after an unmute. Half of the scenes have only sentences that were in no recording of the first session, and half go through the encryption of UDP.
 
-**The first time it failed.** Of 16,138 utterances, 75 were not explained to the last packet, and 2 more were explained with a wrong place. In 53 of the 75 there are only two packets, and the first one is so soft that it decodes to nothing but zeros. The search took such a packet for silence, and now it looks at the bytes. The other 22 are longer, and had two causes. The right start was not among the 100,000 most likely ones, after which the search stopped. Or the sound was cut right where it changed into nothing at all: hundreds of cuts give the same packet there, the search took the first of them, and lost everything after it. The search is repaired with these starts, so they prove nothing any more. What counts is a second time, with other scenes:
+**The first time it failed.** Of 16,138 utterances, 75 were not explained to the last packet, and 2 more were explained with a wrong place. In 53 of the 75 there are only two packets, and the first one is so soft that it decodes to nothing but zeros. The search took such a packet for silence, and now it looks at the bytes. The other 22 are longer, and had two causes. The right start was not among the 100,000 most likely ones, after which the search stopped. Or the sound was cut right where it changed into nothing at all: hundreds of cuts give the same packet there, the search took the first of them, and lost everything after it. The search is repaired with these starts, so they prove nothing any more.
+
+**The same scenes once more** only said whether the repair works. One utterance was still missed: two cuts in its second packet give the same bytes, but the encoder remembers something else after each, and that only showed 34 packets later. The search went back 16 packets at most then, and now it goes back as far as the start.
+
+**What counts as a wrong place was changed after that, with the outcome known.** Four utterances were explained to the last packet, but one packet of each was not from where the program says: `key-201-045:19`, `tiny-201-028:32`, `key-204-045:3` and `tiny-205-052:5`. In all four every byte is the same at both places. In the two of `key` there are only digital zeros between them, so only the number of zeros that were left out differs. In the two of `tiny` there is a hum without noise, which is the very same one or more periods later, and the comparison had taken samples along that are not in the packet. The packets cannot tell such places apart. So they are not wrong any more, but they do not disappear: the report counts each of the two kinds next to the missed and the wrong ones, and names every one. Any other place is still wrong. The two of the first time are a hum as well (*read* from what the scenes are; one of them is among these four). That none may be missed did not change.
+
+**In a recording such a packet may not be taken for the better of the two.** The account does this:
+
+- Only zeros are between the places: it does not matter, because nothing was said there.
+- Other cuts, or another start or end, give the same packets, because the sound there is too soft to be sent: if one of those has sound from a time that was closed, the packet is unknown.
+- The very same sound is in a time that was closed as well: the packet is unknown. The account looks for this in every recording. No microphone gives the same samples twice, so in the recordings of the plan it should never happen.
+
+One such unknown packet is enough for "unknown" as the outcome.
+
+What counts is another time, with other scenes:
 
 *Not done yet.*
 
