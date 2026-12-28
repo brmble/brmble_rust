@@ -51,19 +51,13 @@ Which way to send helps most when packets are lost. The result is in the [README
 
 ```bash
 python teams.py LOSSY_SIGNALS WORK/traces even   # N5 and N6
-bash trial.sh HARNESS WORK                       # every cell but the next two, or those named after WORK
-bash trial.sh HARNESS WORK G43 U43               # the sender that decides itself, for its part of the verdict
+bash trial.sh HARNESS WORK {A72,E72,B72,S72,E72w,L72,A43,E43,B43,S43}-deep M72 M43 MB72 MB43
+bash trial.sh HARNESS WORK {G43,U43}-deep        # the sender that decides itself, for its part of the verdict
 bash line.sh WORK                                # the narrow line
 python pack.py WORK results                      # three small files of it
 python verdict.py results                        # the rules
 python trial.py results                          # all tables
 python line.py results/line.jsonl
-                                                 # concealment, see the last section
-VISQOL=N1,N2,N3-2,N3-5,N3-10,N4,N5,N6 bash trial.sh HARNESS WORK A72 A72-deep M72
-cargo run --release -p brmble-testkit --example loud -- A72 WORK/trial-speech.wav WORK/traces/N4.json FRAMES/A72.N4.json
-python loud.py WORK/trial-speech.json FRAMES results/loud.json
-python conceal.py pack WORK/trial-speech.json WORK results/conceal.csv
-python conceal.py results/conceal.csv results/loud.json
 bash guard.sh WORK                               # the guard that failed, into WORK/results
 python guard.py results                          # its rules
 python cases.py make WORK                        # who shares which line, into WORK/results
@@ -80,7 +74,7 @@ A cell takes 10 to 20 minutes with 4 threads and has 9 GB of sound, which is rem
 
 ### Cells
 
-72 and 43 are kb/s. The listener is our engine, and for M and MB the model of tuned Mumble. Our engine had deep concealment then, so to repeat this trial put `-deep` behind every cell but those of M and MB.
+72 and 43 are kb/s. The listener is our engine, and for M and MB the model of tuned Mumble. Our engine had deep concealment then. That is what `-deep` behind a cell means in the commands above; without it a cell has plain concealment, as the program now.
 
 | Cell | What is sent |
 |---|---|
@@ -281,6 +275,27 @@ For information only: E34 and E43 with plain concealment. The numbers of the tri
 If a rule fails, the repair is not merged and the owner decides. The four commits on top of 1.6.1 are no way out: with them N6 still has 40.0 frames above 6 dB per minute, against 25.5 for M72.
 
 **Expected:** all rules pass. PLCMOS comes out about 0.08 lower than A72-deep on N3-10 and 0.03 lower on N3-5, and a little higher on N4, as measured before.
+
+### How to repeat it
+
+After `teams.py`, as above:
+
+```bash
+VISQOL=N1,N2,N3-2,N3-5,N3-10,N4,N5,N6 bash trial.sh HARNESS WORK A72 A72-deep M72
+mkdir -p WORK/frames
+for trace in N3-5 N3-10 N4 N5 N6; do
+    for cell in A72 A72-deep M72 E34 E34-deep E43 E43-deep; do
+        cargo run --release -p brmble-testkit --example loud -- \
+            $cell WORK/trial-speech.wav WORK/traces/$trace.json WORK/frames/$cell.$trace.json
+    done
+done
+python loud.py WORK/trial-speech.json WORK/frames results/loud.json
+python loud.py results/loud.json                 # the table of loud frames
+python conceal.py pack WORK/trial-speech.json WORK results/conceal.csv
+python conceal.py results/conceal.csv results/loud.json                # rules 1 to 4
+cargo bench -p brmble-engine --bench playout                           # rule 5: 0 starts against 2
+cargo test -p brmble-engine --test loss concealment_has_no_edges       # rule 6
+```
 
 ### Outcome of the repair
 

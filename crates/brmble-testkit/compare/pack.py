@@ -3,7 +3,8 @@
     python pack.py WORK results
 
 trial.csv has one line for each clip, call and metric, with its speaker and a column for each cell. trial.jsonl has the
-report of all calls together for each cell and trace. reach.json says for each trace which part of the lost speech a
+report of all calls together for each cell and trace. Our side had deep concealment in this trial, so those cells are
+read from the files with `-deep` in their name. reach.json says for each trace which part of the lost speech a
 copy from two places back can bring back, computed from the losses alone."""
 
 import csv
@@ -33,6 +34,11 @@ def reach(trace):
     return 100 * saved / sum(lost)
 
 
+def written(cell):
+    """How the files of a cell begin. The model of Mumble never had deep concealment."""
+    return cell if cell.startswith("M") else f"{cell}-deep"
+
+
 def main():
     work, out = Path(sys.argv[1]), Path(sys.argv[2])
     source = work / "results"
@@ -46,16 +52,16 @@ def main():
     with open(out / "trial.jsonl", "w", encoding="utf-8", newline="\n") as file:
         for cell in CELLS:
             # These came later.
-            if cell in ("G43", "U43") and not (source / f"{cell}.jsonl").exists():
+            if cell in ("G43", "U43") and not (source / f"{written(cell)}.jsonl").exists():
                 continue
-            for line in lines(source / f"{cell}.jsonl"):
+            for line in lines(source / f"{written(cell)}.jsonl"):
                 if line["run"] is None:
                     about = {"cell": cell, "trace": line["trace"], "report": line["report"]}
                     file.write(json.dumps(about, separators=(",", ":")) + "\n")
-            if not (source / f"{cell}.csv").exists():
+            if not (source / f"{written(cell)}.csv").exists():
                 continue
             columns.append(cell)
-            with open(source / f"{cell}.csv", encoding="utf-8") as table:
+            with open(source / f"{written(cell)}.csv", encoding="utf-8") as table:
                 for row in csv.DictReader(table):
                     for metric in ("plcmos", "visqol"):
                         if row[metric]:

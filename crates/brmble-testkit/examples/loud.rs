@@ -63,7 +63,7 @@ fn power(samples: &[f32]) -> f64 {
 }
 
 fn decibels(ratio: f64) -> f64 {
-    (10.0 * 10.0 * ratio.max(1e-12).log10()).round() / 10.0
+    10.0 * ratio.max(1e-12).log10()
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
