@@ -112,6 +112,8 @@ Six crates: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-client`, `
 - Sound that is lost during a call, for all three clients: none was found in one run of each on a calm PC. That looked at 20% of the time only, so it does not replace the gate for dropouts.
 - A busy PC, and another microphone and loudspeaker.
 
+**DRED in milestone 5 is decided:** tried on 2026-12-28 with libopus 02ba31e, no. It was no better than what we send now. Look again only if there is a reason ([numbers](../crates/brmble-testkit/compare/README.md#copies-inside-the-present-rate-and-dred)).
+
 **Every session on the Windows PC needs the owner's agreement first**; an earlier one never counts for the next. The steps are in [`harness/windows/README.md`](../harness/windows/README.md#one-session).
 
 ## Pass criteria

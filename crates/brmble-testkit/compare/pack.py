@@ -16,7 +16,7 @@ from tables import lines
 
 LOSSY = ["N4", "N5", "N6"]
 CELLS = ["A72", "E72", "B72", "S72", "L72", "E72w", "M72", "MB72", "A43", "E43", "B43", "S43", "M43", "MB43", "G43",
-         "U43"]
+         "U43", "E34", "M34"]
 
 
 def reach(trace):
@@ -52,7 +52,7 @@ def main():
     with open(out / "trial.jsonl", "w", encoding="utf-8", newline="\n") as file:
         for cell in CELLS:
             # These came later.
-            if cell in ("G43", "U43") and not (source / f"{written(cell)}.jsonl").exists():
+            if cell in ("G43", "U43", "E34", "M34") and not (source / f"{written(cell)}.jsonl").exists():
                 continue
             for line in lines(source / f"{written(cell)}.jsonl"):
                 if line["run"] is None:

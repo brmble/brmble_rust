@@ -48,6 +48,9 @@ cell() {
     S43) echo brmble --bitrate 43000 $speech ;;
     E72) echo brmble --bitrate 72000 $low --copies 2 --copy-wait-ms 20 ;;
     E43) echo brmble --bitrate 43000 $low --copies 2 --copy-wait-ms 20 ;;
+    # Copies inside the 72 kb/s of now, and that voice for who has official Mumble.
+    E34) echo brmble --bitrate 33600 $low --copies 2 --copy-wait-ms 20 ;;
+    M34) echo mumble-tuned --bitrate 33600 $low ;;
     G43) echo brmble --bitrate 72000 $low --sender news ;;
     U43) echo brmble --bitrate 72000 $low --sender no-guard ;;
     E72w) echo brmble --bitrate 72000 $low --copies 2 --copy-wait-ms 20 --copy-wait-always ;;
