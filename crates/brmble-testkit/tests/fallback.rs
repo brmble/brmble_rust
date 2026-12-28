@@ -12,7 +12,7 @@ use std::time::Duration;
 use brmble_proto::control::messages::{self, CryptSetup};
 use brmble_proto::control::{ControlMessage, tunnel_frame};
 use brmble_proto::crypt::CryptState;
-use brmble_proto::packet::{Legacy, Packet, PacketFormat, Voice};
+use brmble_proto::packet::{Packet, PacketFormat, Protobuf, Voice};
 use brmble_proto::*;
 use brmble_testkit::network::Network;
 use brmble_testkit::profiles::{self, NAMES};
@@ -188,7 +188,7 @@ impl Call {
             return;
         }
         let packet = self.wiretap.decrypt(datagram).unwrap();
-        let Ok(Packet::Ping { timestamp }) = Legacy::Server.decode(&packet) else {
+        let Ok(Packet::Ping { timestamp }) = Protobuf::Server.decode(&packet) else {
             return;
         };
         self.pings += 1;
@@ -259,7 +259,7 @@ impl Call {
                     last: false,
                     opus: OPUS,
                 });
-                let packet = Legacy::Server.encode(&voice).unwrap();
+                let packet = Protobuf::Server.encode(&voice).unwrap();
                 if self.use_udp {
                     self.udp_to_us(&packet, None);
                 } else {
@@ -297,8 +297,8 @@ impl Call {
     }
 
     fn server_gets_voice(&mut self, voice: &Voice<'_>) {
-        // What tells the server to use UDP carries no sound.
-        if !voice.opus.is_empty() {
+        // What tells the server to use UDP is for nobody.
+        if voice.target == 0 {
             let before = self.ours.insert(voice.sequence / 2, self.now);
             self.twice += usize::from(before.is_some());
         }
@@ -314,7 +314,7 @@ impl Call {
             return;
         };
         self.last_good = self.now;
-        match Legacy::Server.decode(&packet).unwrap() {
+        match Protobuf::Server.decode(&packet).unwrap() {
             Packet::Ping { timestamp } => {
                 self.udp_to_us(&packet, Some(timestamp.into()));
             }
@@ -329,7 +329,7 @@ impl Call {
         let (kind, content) = (u16::from_be_bytes([frame[0], frame[1]]), &frame[6..]);
         if kind == 1 {
             self.use_udp = false;
-            if let Packet::Voice(voice) = Legacy::Server.decode(content).unwrap() {
+            if let Packet::Voice(voice) = Protobuf::Server.decode(content).unwrap() {
                 self.server_gets_voice(&voice);
             }
             return;
@@ -366,7 +366,11 @@ fn login() -> Vec<ControlMessage> {
         ..Default::default()
     };
     vec![
-        messages::Version::default().into(),
+        messages::Version {
+            version_v2: Some(1 << 48 | 5 << 32),
+            ..Default::default()
+        }
+        .into(),
         CryptSetup {
             key: Some(vec![1; 16]),
             client_nonce: Some(vec![2; 16]),

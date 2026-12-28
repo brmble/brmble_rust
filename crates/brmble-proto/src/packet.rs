@@ -1,12 +1,15 @@
 //! Voice and ping packets, as they are inside an encrypted datagram or a `UDPTunnel` message.
 //!
-//! [`PacketFormat`] hides how they look on the wire. [`Legacy`] is the format of Mumble before 1.5.
+//! [`PacketFormat`] hides how they look on the wire. [`Protobuf`] is the format of Mumble since 1.5 and [`Legacy`] the
+//! one before that.
 
 mod legacy;
+mod protobuf;
 
 use std::fmt;
 
 pub use legacy::Legacy;
+pub use protobuf::Protobuf;
 
 /// Target for everyone in the channel.
 pub const TARGET_NORMAL: u8 = 0;
@@ -35,7 +38,8 @@ pub enum Packet<'a> {
     },
 }
 
-/// One way to write [`Packet`]s, seen from one side of the connection.
+/// One way to write [`Packet`]s, seen from one side of the connection. Voice without Opus data does not fit in every
+/// format.
 pub trait PacketFormat: Send + Sync {
     fn encode(&self, packet: &Packet<'_>) -> Result<Vec<u8>, PacketError>;
     fn decode<'a>(&self, bytes: &'a [u8]) -> Result<Packet<'a>, PacketError>;
