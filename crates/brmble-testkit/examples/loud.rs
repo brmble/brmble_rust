@@ -11,10 +11,10 @@
 //!
 //! A frame has 10 ms. FRAMES.json gets one row for each frame that is sent and for the 200 ms after each piece of
 //! speech: its number, its kind (0 concealed or silent, 1 the first that came after a gap, 2 restored from a copy, 3
-//! the rest), its place in the gap, eight levels in dB, whether it was sent at all, and whether that was with copies on.
+//! the rest), its place in the gap, nine levels in dB, whether it was sent at all, and whether that was with copies on.
 //! The levels are how far it is above the loudest and above the softest place of the original within 5 ms, the same two
-//! without any loss, its own level, that of the last frame before the gap, and what is above 8 kHz without any loss and
-//! in the original. The original counts as at least -50 dBFS.
+//! without any loss, its own level, that of the last frame before the gap, what is above 8 kHz without any loss and in
+//! the original, and that loudest place of the original. The original counts as at least -50 dBFS.
 
 use std::error::Error;
 use std::ops::Range;
@@ -35,7 +35,8 @@ const FLOOR: f64 = 1e-5;
 /// 5 ms.
 const AROUND: isize = 240;
 
-/// After so many lost frames Mumble gives up, and the next packet gets a new decoder.
+/// After so many lost frames Mumble gives up, and the next packet gets a new decoder: `iMissCount > 10` in
+/// `AudioOutputSpeech::prepareSampleBuffer`, src/mumble/AudioOutputSpeech.cpp:333 of Mumble 1.5.939.
 const MUMBLE_GIVES_UP: usize = 11;
 /// So many frames are looked at after each piece of speech.
 const AFTER: usize = 20;
@@ -280,6 +281,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             last,
             frame(&above[0], n),
             above_in_original,
+            loudest,
         ];
         let on = sent[n].as_ref().map(|frame| frame.copies_on);
         rows.push((

@@ -2,6 +2,7 @@
 
     python exam.py pack WORK... results  # writes exam.csv and exam.json from what exam.sh made, on one computer or more
     python exam.py results
+    python exam.py try results           # without the check of the simulator, and never a verdict
 
 Written before any score of this exam. The intervals draw whole speakers, as in trial.py. There are three outcomes:
 passed, not passed and undecided. If anything is missing, is there twice, is no number, or was made with something else,
@@ -11,6 +12,7 @@ import csv
 import json
 import math
 import sys
+import traceback
 from collections import Counter
 from itertools import product
 from pathlib import Path
@@ -32,19 +34,26 @@ TRACES = {"A72": list(DRAWS), "X34": list(DRAWS), "M72": list(DRAWS), "MX34": ["
 VISQOL = {(cell, "N1") for cell in CELLS} | {(cell, "N3-5") for cell in ("M72", "MX34")}
 
 # What is counted for rule 11, in the order of `counted`.
-COLUMNS = ["a", "b", "d", "e", "f", "frames", "restored loud", "restored", "first loud", "first"]
+COLUMNS = ["a", "b", "d", "e", "f", "frames", "restored loud", "restored", "first loud", "first", "silent"]
 # Frames behind a clip that are counted apart: voice activation holds 200 ms, and then a gap can go on.
 BEHIND = 40
 
 
 def most(part, now):
     """Rule 11: how much above A72 the end of the interval may be, per minute of speech. `now` is what A72 has."""
-    return {"a": 0.25 * now, "b": 1.0, "d": 0.5}[part]
+    return {"a": min(0.25 * now, 5.0), "b": 1.0, "d": 0.5}[part]
 
 
 def with_allowance(now):
     """As much as rule 4 allows."""
     return now + max(0.5, 0.1 * now)
+
+
+def interval(more, frames):
+    """95%, per minute of speech, of how many more loud frames each speaker has in so many frames."""
+    sums = np.stack([more, frames], axis=1)
+    drawn = sums[np.random.default_rng(1).integers(0, len(sums), (4000, len(sums)))].sum(axis=1)
+    return np.percentile(drawn[:, 0] / drawn[:, 1] * MINUTE, [2.5, 97.5])
 
 
 def place(name, call):
@@ -56,7 +65,7 @@ def place(name, call):
 def counted(rows, clips):
     """For each speaker the numbers of COLUMNS. The frames are those of loud.py."""
     number, kind = (np.array([row[column] for row in rows]) for column in (0, 1))
-    over, level = (np.array([row[3][column] for row in rows]) for column in (0, 4))
+    over, level, original = (np.array([row[3][column] for row in rows]) for column in (0, 4, 8))
     said = np.array([row[4] for row in rows])
     loud, first, restored = over > 6, kind == 1, kind == 2
     found = {}
@@ -66,7 +75,7 @@ def counted(rows, clips):
         where = number[loud & inside]
         moments = np.split(where, np.flatnonzero(np.diff(where) != 1) + 1)
         sums = [loud, loud & (level > -30), over > 12, None, over > 18, said,
-                loud & restored, restored, loud & first, first]
+                loud & restored, restored, loud & first, first, (level < -60) & (original > -45)]
         sums = [sum(len(row) >= 3 for row in moments) if frames is None else int(frames[inside].sum())
                 for frames in sums]
         found[clip["speaker"]] = [a + b for a, b in zip(found.get(clip["speaker"], [0] * len(sums)), sums, strict=True)]
@@ -350,9 +359,7 @@ class Exam:
             for part in "abd":
                 own, column = rates["X34"][part], COLUMNS.index(part)
                 for other in ("M72", "A72"):
-                    sums = np.stack([found["X34"][:, column] - found[other][:, column], frames], axis=1)
-                    drawn = sums[np.random.default_rng(1).integers(0, len(sums), (4000, len(sums)))].sum(axis=1)
-                    low, high = np.percentile(drawn[:, 0] / drawn[:, 1] * MINUTE, [2.5, 97.5])
+                    low, high = interval(found["X34"][:, column] - found[other][:, column], frames)
                     more = own - rates[other][part]
                     text = f"{part}, {trace}: {own:.1f} per minute"
                     text += f", {more:+.1f} [{low:+.1f}, {high:+.1f}] against {other}"
@@ -419,21 +426,32 @@ class Exam:
                 sums = np.sum([one["behind"] for one in found[cell]], axis=0)
                 text = f"{sums[0]}, {sums[1]} and {sums[2]} frames more than 6, 12 and 18 dB too loud"
                 print(f"     {trace}, {cell}: {text} in the {10 * BEHIND} ms behind the clips")
+                sums = sum(self.loud[trace][cell].values())
+                silent = sums[COLUMNS.index("silent")] / sums[COLUMNS.index("frames")] * MINUTE
+                print(f"     {trace}, {cell}: {silent:.1f} frames per minute of silence where the original has speech")
 
-    def judge(self):
+    def judge(self, is_try=False):
         faults = self.faults()
         if faults:
             print("\n".join(faults))
-        if faults or not self.simulator():
-            print("\nX34: UNDECIDED. A check failed, so nothing is judged.")
-            return
+        # A try has too little speech for the check of the simulator.
+        if faults or (not self.simulator() and not is_try):
+            return "UNDECIDED. A check failed, so nothing is judged"
         self.helps()
         self.full_line()
         self.too_loud()
         self.switch()
         self.aside()
-        outcome = "NOT PASSED" if "NO" in self.outcomes else "UNDECIDED" if "?" in self.outcomes else "PASSED"
-        print(f"\nX34: {outcome}.")
+        return "NOT PASSED" if "NO" in self.outcomes else "UNDECIDED" if "?" in self.outcomes else "PASSED"
+
+
+def verdict(directory, is_try=False):
+    try:
+        outcome = Exam(directory).judge(is_try)
+    except Exception:
+        traceback.print_exc()
+        outcome = "UNDECIDED. The verdict itself broke down"
+    return "TRY. That is no verdict" if is_try else outcome
 
 
 def names_of(trace):
@@ -448,11 +466,8 @@ def main():
     elif sys.argv[1] == "losses":
         losses(Path(sys.argv[2]), int(sys.argv[3]))
     else:
-        try:
-            Exam(Path(sys.argv[1])).judge()
-        except Exception:
-            print("\nX34: UNDECIDED. The verdict itself broke down.")
-            raise
+        outcome = verdict(Path(sys.argv[-1]), is_try=sys.argv[1] == "try")
+        print(f"\nX34: {outcome}.")
 
 
 if __name__ == "__main__":
