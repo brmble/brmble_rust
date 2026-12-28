@@ -686,6 +686,34 @@ fn copies_come_and_go_without_a_click_or_a_jump_in_level() {
     }
 }
 
+/// The packets of before are twice as large as a copy may be. More loss is no moment for larger packets.
+#[test]
+fn no_packet_is_larger_when_copies_begin_in_the_middle_of_a_word() {
+    let usual = Format::default();
+    let mut rig = Rig::new(config(Transmit::Continuous));
+    let sound = speech(3.0);
+    for (n, part) in sound.chunks(25 * FRAME_SAMPLES).enumerate() {
+        rig.capture.set_format(match n % 2 {
+            0 => usual,
+            _ => Format {
+                bitrate: 33_600,
+                copies: true,
+                ..usual
+            },
+        });
+        rig.play(part);
+    }
+    let sizes: Vec<usize> = rig.sent.iter().map(|sent| sent.opus.len()).collect();
+    let most = usual.bitrate as usize / 8 / 100;
+    assert!(sizes.iter().all(|size| *size <= most), "{most}: {sizes:?}");
+    for part in rig.sent.chunks(25).skip(1).step_by(2) {
+        let has_copy = |sent: &Sent| Opened::of(&sent.opus).is_some();
+        // The first two have nothing to carry, as at the start of a word.
+        assert!(!part[..2].iter().any(has_copy));
+        assert!(part[2..].iter().all(has_copy));
+    }
+}
+
 /// A server that lowers its limit throws away what is too much from then on.
 #[test]
 fn a_smaller_format_counts_for_the_packet_that_is_being_filled() {

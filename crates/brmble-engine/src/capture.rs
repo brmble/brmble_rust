@@ -961,7 +961,12 @@ impl Capture {
     /// Uses the newest settings, for a packet of this length.
     fn configure(&mut self, frames: usize) {
         let config = self.config.format.coding(frames);
-        if config != *self.encoder.config() && self.encoder.configure(config).is_err() {
+        if config == *self.encoder.config() {
+            return;
+        }
+        // The size of a packet with a copy is right for two that were made with the same settings.
+        self.copier.forget();
+        if self.encoder.configure(config).is_err() {
             self.counters.failed += 1;
         }
     }
