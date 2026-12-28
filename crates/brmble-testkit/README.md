@@ -427,7 +427,7 @@ The other tests are about the key, mute, a new limit of the server and sound tha
 P="uv run --project harness --extra metrics python crates/brmble-testkit/suppression/score.py"
 $P prepare SPEECH      # the calibration sentences: 10 speakers, 60 each
 cargo run --release -p brmble-testkit --example suppression -- SPEECH OUT
-$P score OUT           # ViSQOL, behind Opus at 72 kb/s
+$P score OUT/clean     # ViSQOL, behind Opus at 72 kb/s
 ```
 
 ### What is judged
@@ -440,7 +440,7 @@ $P score OUT           # ViSQOL, behind Opus at 72 kb/s
 | `webrtc-veryhigh`, `webrtc-moderate` | [`sonora`](https://crates.io/crates/sonora) 0.3.0, the suppressor of WebRTC, at most 21 and 12 dB. For steady noise only: it learns too slowly for a click | 6.8 ms |
 | `…-key800`, `…-key20` | It hears only what may leave: from 800 or 20 ms before a sentence until 200 ms after it, with 4 empty frames around that | The same |
 
-The last ones matter for privacy. A suppressor keeps some sound in its memory. If it also hears what the gate keeps back, up to 36 ms of that can still leave when the gate opens.
+The last ones matter for privacy. A suppressor keeps some sound in its memory. If it also hears what the gate keeps back, some of that can still leave in the first 36 ms after the gate opens, and a little of it later.
 
 ### The limits
 
@@ -451,10 +451,11 @@ They were fixed before the first result, and only the owner changes them.
 | Starts, and ends: the first and the last 100 ms of a sentence, in pieces of 5 ms. A piece is lost if it gets more than 10 dB weaker. More than 20 ms lost is a cut | At most 1% of the starts and 1% of the ends, in a quiet room (noise 40 dB below the voice) and with noise 15 dB below it. At 5 dB it is only reported |
 | A click in a word: speech that is lost around it, and is not lost without the click | More than 20 ms at no more than 1% of the clicks |
 | A click far from speech, in the quiet room | At least 95% gone: 20 dB weaker, or not above the noise that is left |
-| ViSQOL in the quiet room, with minus without the suppressor | The lower end of the 95% interval is above -0.10 |
+| ViSQOL of clean speech, with minus without the suppressor | The lower end of the 95% interval is above -0.10 |
 
 - Only pieces above the noise count, by 6 dB, and at most 30 dB below the voice. Taking out what is below the noise is no fault.
 - Levels are measured from 100 Hz on, because a suppressor may take out rumble. For clicks from 1 kHz on.
+- ViSQOL gets the sentences without the noise. In the quiet room a suppressor also earns points for the noise that it takes out (0.12 in a first try with 12 sentences), and that would hide damage to the speech. This is the only change after a first number, and it makes the limit stricter.
 - What is left of a click is the sound with the click minus the same sound without it, both behind the suppressor. For a click in a word there is a third run with the click upside down: half the sum of both is the speech.
 - **What this cannot show:** 1% of 600 starts is 6, and 10 speakers only show gross faults. 20 dB weaker is much quieter, not inaudible, so the level above the noise that is left is reported too. ViSQOL hears nothing above 8 kHz, and both sounds get the same level first; so the change of level, and that of 8 to 16 kHz, are reported.
 - **The clicks are made, not recorded**, and so is the noise. How loud a real click is, and how long before the event of the button it sounds, is not known. So this says nothing about the click of the talk button itself.
@@ -462,6 +463,43 @@ They were fixed before the first result, and only the owner changes them.
 **The choice:** of those that pass everything, the one that leaves the least noise; within 1 dB the one with less delay. The way behind the gate is good enough if it passes every limit that the same suppressor passes when it hears everything, and leaves at most 1 dB more noise at 40 and at 15 dB, before and just after a sentence.
 
 `tests/suppression.rs` proves on synthetic speech that both fakes fail, that smaller faults are found, and that a perfect suppressor passes.
+
+### Results
+
+10 speakers with 600 sentences and 200 clicks, and 20 sentences of each speaker for ViSQOL [measured]. At most 6 starts and 6 ends of the 600 may be cut, and at least 190 clicks have to be gone. "Noise" is how much weaker it is before a sentence.
+
+| | Cut at -40 dB, starts / ends | At -15 dB | Clicks gone, of 200 | A click gets weaker by, median | Noise at -40 / -15 dB gets weaker by | 8 to 16 kHz, all / worst speaker | ViSQOL, difference |
+|---|---|---|---|---|---|---|---|
+| `nothing` | 0 / 0 | 0 / 0 | 0 | 0.0 dB | 0.0 / 0.0 dB | 0.0 / 0.0 dB | - |
+| `mute` | 600 / 600 | 533 / 162 | 200 | 99.2 dB | 77.0 / 99.0 dB | -85.9 / -97.1 dB | -3.635 (-3.668 to -3.604) |
+| `rnnoise` | 2 / 1 | 1 / 0 | 34 | 10.2 dB | 6.9 / 37.6 dB | -0.2 / -0.6 dB | -0.010 (-0.042 to +0.024) |
+| `rnnoise-24` | 2 / 1 | 1 / 0 | 6 | 9.4 dB | 6.6 / 22.9 dB | -0.1 / -0.5 dB | -0.008 (-0.039 to +0.026) |
+| `rnnoise-12` | 0 / 0 | 0 / 0 | 0 | 6.6 dB | 5.2 / 11.8 dB | -0.1 / -0.5 dB | -0.003 (-0.031 to +0.027) |
+| `webrtc-veryhigh` | 2 / 1 | 2 / 1 | 0 | 4.5 dB | 11.5 / 21.1 dB | -0.8 / -1.7 dB | +0.029 (-0.015 to +0.071) |
+| `webrtc-moderate` | 0 / 1 | 0 / 0 | 0 | 3.3 dB | 8.4 / 12.3 dB | -0.8 / -1.5 dB | +0.049 (+0.012 to +0.085) |
+| `nothing-key800` | 0 / 0 | 0 / 0 | 0 | 0.0 dB | 0.0 / 0.0 dB | 0.0 / 0.0 dB | - |
+| `rnnoise-key800` | 19 / 0 | 5 / 0 | 148 | 24.2 dB | 10.2 / 29.5 dB | -0.2 / -0.6 dB | -0.005 (-0.035 to +0.025) |
+| `rnnoise-24-key800` | 18 / 0 | 5 / 0 | 69 | 18.9 dB | 9.5 / 21.4 dB | -0.2 / -0.6 dB | -0.004 (-0.033 to +0.026) |
+| `nothing-key20` | 0 / 0 | 0 / 0 | - | - | - | 0.0 / 0.0 dB | - |
+| `rnnoise-key20` | 101 / 1 | 98 / 0 | - | - | - | -0.2 / -0.7 dB | -0.043 (-0.077 to -0.013) |
+| `rnnoise-24-key20` | 89 / 0 | 93 / 0 | - | - | - | -0.2 / -0.6 dB | -0.041 (-0.074 to -0.011) |
+
+**What this says:**
+
+- **Noise suppression is for steady noise. It does not take out clicks.** The best that keeps the speech takes out 34 of 200, and half of the clicks get less than about 10 dB weaker. The suppressor of WebRTC takes out none: a click 35 to 45 dB above the room gets 2 dB weaker, one of 15 to 25 dB 7 dB. So no setting for noise suppression may promise anything about a mouse or keys. By the rule above nothing is chosen.
+- **Against steady noise both keep the speech**, as long as they hear everything. RNNoise takes out the most of a loud noise, WebRTC of a soft one.
+- **A suppressor that only hears what may leave is out.** It cuts 101 of 600 starts if the key goes down 20 ms before the sentence, and 19 if it goes down 800 ms before. More clicks are gone there (148), but only because it takes everything away for about a second after the opening, starts of words too. That is no way to remove clicks.
+- **ViSQOL does not notice cut starts.** With 101 of 600 cut it still passes. That is why they are counted.
+
+**Trials outside this repository**, with a changed copy of `nnnoiseless` and the same measure [measured]:
+
+| Trial | Result |
+|---|---|
+| Split: the network hears everything, and its gains work on a second copy of the filter that only gets what may leave | Cuts 2 starts and 1 end, with the key 800 and 20 ms before. Clicks and noise as `rnnoise` |
+| The network hears everything, and empty frames push the sound out of its memory when the gate opens | Cuts 89 starts with the key 20 ms before. So it is not only that it does not know the room: the sudden sound out of silence closes it |
+| It hears everything, and the first 36 ms after the opening are the sound itself | Cuts 1 start. But after those 36 ms the sound still depends on speech from before the opening: by up to -63 dBFS above 100 Hz, with speech at -26 dBFS, and the limit was -90. The filter against rumble in the crate keeps something of it. Without that filter the bits are equal after 34 ms |
+| Gains that may fall at once, and not by 4.4 dB per 10 ms | 41 clicks gone instead of 34 |
+| 5 s more silence before each sentence | 15 clicks gone |
 
 ## brmble-sim: compare jitter buffers on the same packets
 

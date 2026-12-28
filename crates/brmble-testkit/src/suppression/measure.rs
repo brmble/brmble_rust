@@ -218,8 +218,11 @@ pub struct Found {
     /// Change of the speech in the quiet room, from 100 Hz on and from 8 to 16 kHz, in dB.
     pub voice: f32,
     pub treble: f32,
-    /// The speech in the quiet room, for ViSQOL.
-    pub sound: Vec<f32>,
+    /// The speech in the quiet room.
+    pub room: Vec<f32>,
+    /// The speech without any noise added, for ViSQOL. In noise, what a suppressor takes out of that would
+    /// make up for speech that it damages.
+    pub clean: Vec<f32>,
 }
 
 impl Trial {
@@ -355,7 +358,8 @@ impl Trial {
             quieter_after,
             voice: change(&before, &after),
             treble: change(&treble(&given), &treble(&got)),
-            sound: got,
+            room: got,
+            clean: pass(&self.speech),
         }
     }
 

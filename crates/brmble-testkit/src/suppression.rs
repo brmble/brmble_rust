@@ -14,8 +14,8 @@ use nnnoiseless::DenoiseState;
 use sonora::config::{NoiseSuppression, NoiseSuppressionLevel};
 use sonora::{AudioProcessing, Config, StreamConfig};
 
-/// Empty frames before and after everything that a suppressor behind the gate gets. What is in its
-/// memory reaches back 36 ms: a window of 20 ms and a pitch period of at most 16 ms.
+/// Empty frames before and after everything that a suppressor behind the gate gets. Its memory of the
+/// sound reaches back 36 ms: a window of 20 ms and a pitch period of at most 16 ms.
 pub const EMPTY_FRAMES: usize = 4;
 
 /// `nnnoiseless` counts in the steps of 16-bit samples.

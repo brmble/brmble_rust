@@ -83,7 +83,7 @@ fn smaller_faults_are_found_as_well() {
     let ducks = trial.judge_with(Hears::Everything, |sound| {
         // It hears a click by comparing with the sound without one.
         let mut out = sound.to_vec();
-        let differs = |n: usize| (sound[n] - plain.sound[n]).abs() > 1e-4;
+        let differs = |n: usize| (sound[n] - plain.room[n]).abs() > 1e-4;
         let mut quiet = 0;
         for (n, sample) in out.iter_mut().enumerate() {
             quiet = if differs(n) {
@@ -113,9 +113,9 @@ fn a_perfect_suppressor_passes() {
     let perfect = trial.judge_with(Hears::Everything, |sound| {
         // It knows the sound without clicks, and that is the quiet room.
         let close = |(now, plain): (&f32, &f32)| (now - plain).abs() < 0.2;
-        let same = sound.iter().zip(&plain.sound).all(close);
+        let same = sound.iter().zip(&plain.room).all(close);
         if same {
-            plain.sound.clone()
+            plain.room.clone()
         } else {
             sound.to_vec()
         }

@@ -4,7 +4,10 @@ In the root of the repository:
 
     uv run --project harness --extra metrics python crates/brmble-testkit/suppression/score.py prepare SPEECH
     cargo run --release -p brmble-testkit --example suppression -- SPEECH OUT
-    uv run --project harness --extra metrics python crates/brmble-testkit/suppression/score.py score OUT
+    uv run --project harness --extra metrics python crates/brmble-testkit/suppression/score.py score OUT/clean [COUNT]
+
+The last step also takes `OUT/room`, the speech in a quiet room, for information: there a suppressor gets points
+for the noise that it takes out. `COUNT` is how many of each speaker are used, or all. A score takes about a second.
 
 It only ever uses the calibration speakers. The others stay unused until the owner decides.
 """
@@ -42,16 +45,20 @@ def without(name):
     return "nothing" + key + lead
 
 
-def compare(out):
-    ways = sorted(p.name for p in out.iterdir() if p.is_dir() and p.name != "speech")
-    clips = sorted(p.name for p in (out / "speech").iterdir())
-    jobs = [(out / "speech" / clip, out / way / clip) for way in ways for clip in clips]
+def compare(out, sentences=1000):
+    speech = out.parent / "speech"
+    ways = sorted(p.name for p in out.iterdir() if p.is_dir())
+    clips = sorted(p.name for p in speech.iterdir() if int(p.stem.split("_")[1]) < sentences)
+    jobs = [(speech / clip, out / way / clip) for way in ways for clip in clips]
     with Pool(int(os.environ.get("HARNESS_WORKERS", 4))) as pool:
         scores = pool.map(score, jobs, chunksize=4)
     scores = {way: scores[n * len(clips) : (n + 1) * len(clips)] for n, way in enumerate(ways)}
     speakers = [clip.split("_")[0] for clip in clips]
-    lines = [f"{len(clips)} sentences. The limit is a lower end above -{MARGIN:.2f} for ViSQOL.", ""]
-    lines += ["| | ViSQOL | Difference | Worst speaker | Passes | PLCMOS | Difference |", "|---|---|---|---|---|---|---|"]
+    lines = [f"{len(clips)} sentences, {out.name}. The limit is a lower end above -{MARGIN:.2f} for ViSQOL.", ""]
+    lines += [
+        "| | ViSQOL | Difference | Worst speaker | Passes | PLCMOS | Difference |",
+        "|---|---|---|---|---|---|---|",
+    ]
     for way in ways:
         row = [way]
         for metric in ("visqol", "plcmos"):
@@ -72,6 +79,10 @@ def compare(out):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] not in ("prepare", "score"):
-        sys.exit(__doc__)
-    {"prepare": prepare, "score": compare}[sys.argv[1]](Path(sys.argv[2]))
+    match sys.argv[1:]:
+        case ["prepare", folder]:
+            prepare(Path(folder))
+        case ["score", folder, *sentences] if len(sentences) < 2:
+            compare(Path(folder), *map(int, sentences))
+        case _:
+            sys.exit(__doc__)

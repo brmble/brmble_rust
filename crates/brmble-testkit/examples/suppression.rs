@@ -4,7 +4,8 @@
 //!
 //! `SPEECH` has a folder per speaker with a sentence per file, 48 kHz mono as little-endian `f32`.
 //! `suppression/score.py prepare` makes it. The results go to `OUT`, with each sentence as others hear
-//! it, for ViSQOL. The README of this crate has the measures and the limits.
+//! it, for ViSQOL: the clean speech, and the same in a quiet room. The README of this crate has the
+//! measures and the limits.
 
 use std::error::Error;
 use std::fs;
@@ -179,8 +180,18 @@ fn main() -> Result<()> {
             {
                 let (name, trial) = &speakers[speaker];
                 let mut found = trial.judge(ways[way]);
-                let sound = std::mem::take(&mut found.sound);
-                write_sentences(&out.join(ways[way].name()), name, trial, &heard(&sound)?)?;
+                let sounds = [
+                    ("clean", std::mem::take(&mut found.clean)),
+                    ("room", std::mem::take(&mut found.room)),
+                ];
+                for (folder, sound) in sounds {
+                    write_sentences(
+                        &out.join(folder).join(ways[way].name()),
+                        name,
+                        trial,
+                        &heard(&sound)?,
+                    )?;
+                }
                 results
                     .lock()
                     .expect("no thread stops halfway")
