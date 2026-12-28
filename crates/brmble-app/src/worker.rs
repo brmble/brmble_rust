@@ -654,6 +654,7 @@ impl State {
             Talk::Voice
         };
         settings.strictness = strictness;
+        settings.suppresses_noise = self.kept.suppress_noise;
         settings.hears_keys = self.keys.keyboard.is_some();
         settings.kind = self.keys.key.map(Key::kind);
         settings.choice.clone_from(&self.keys.choice);
@@ -854,6 +855,7 @@ impl State {
             capture: CaptureConfig {
                 transmit: self.transmit(),
                 voice: self.voice_config(),
+                noise_suppression: self.kept.suppress_noise,
                 ..usual.capture
             },
             bluetooth: self.kept.headsets.ids(),
@@ -989,6 +991,14 @@ impl State {
                 } else {
                     // The page says what the engine has.
                     self.kept.strictness = before;
+                }
+            }
+            Intent::SuppressNoise(on) => {
+                let arrives = |call: &Call| call.voice.set_noise_suppression(on);
+                // If it does not arrive, the page goes on saying what the engine has.
+                if self.call.as_ref().is_none_or(arrives) {
+                    self.kept.suppress_noise = on;
+                    self.keep();
                 }
             }
             Intent::ChooseKey(on) => {

@@ -388,6 +388,12 @@ fn the_end_of_a_call_is_clean_and_quick() {
 
 /// A call without devices still connects, and the loudspeaker of somebody else works.
 #[test]
+fn copies_go_along_while_the_server_misses_much() {
+    let (_fake, server) = start();
+    copies_go_along(&server);
+}
+
+#[test]
 fn a_call_can_be_without_devices() {
     let (_fake, server) = start();
     let stage = Stage::new().unwrap();

@@ -50,6 +50,10 @@ const TRIPS: usize = 32;
 #[derive(Debug, Clone)]
 pub struct Copies {
     guarded: bool,
+    /// Copies end after this many reports in a row with little loss.
+    patience: u32,
+    /// How many there were now.
+    quiet: u32,
     on: bool,
     /// The last report that counted.
     since: Option<(Time, CryptStats)>,
@@ -86,6 +90,8 @@ impl Default for Copies {
     fn default() -> Self {
         Self {
             guarded: true,
+            patience: 1,
+            quiet: 0,
             on: false,
             since: None,
             trips: Trips::default(),
@@ -103,6 +109,17 @@ impl Copies {
         Self {
             guarded: false,
             ..Self::default()
+        }
+    }
+
+    /// As [`Self::without_guard`], and copies end only after so many reports in a row with little loss. With three this
+    /// is the rule of the second exam. The client has [`CopySwitch`](brmble_proto::copies::CopySwitch), and a test holds
+    /// the two against each other.
+    #[cfg(test)]
+    fn patient(patience: u32) -> Self {
+        Self {
+            patience,
+            ..Self::without_guard()
         }
     }
 
@@ -143,6 +160,7 @@ impl Copies {
     fn decide(&mut self, now: Time, time: Duration, report: Report) {
         if !self.on {
             self.on = report.loss >= BEGIN && now >= self.rests_until;
+            self.quiet = 0;
             self.before = report;
             return;
         }
@@ -157,7 +175,8 @@ impl Copies {
         if self.calm >= TRUSTED {
             self.rest = FIRST_REST;
         }
-        self.on = report.loss > END;
+        self.quiet = if report.loss > END { 0 } else { self.quiet + 1 };
+        self.on = self.quiet < self.patience;
     }
 
     fn count_from(&mut self, now: Time, counted: CryptStats) {
@@ -188,6 +207,8 @@ impl Trips {
 
 #[cfg(test)]
 mod tests {
+    use brmble_proto::copies::{CopySwitch, Reported};
+
     use super::*;
 
     /// A sender of 500 packets in every 5 s.
@@ -243,7 +264,64 @@ mod tests {
         assert!(rig.report_lost(1000, 50, 40));
         assert!(rig.report_lost(1000, 26, 40));
         assert!(!rig.report_lost(1000, 25, 40));
+    }
+
+    #[test]
+    fn who_is_patient_ends_after_some_quiet_reports_in_a_row() {
+        let mut rig = Rig::new();
+        rig.copies = Copies::patient(3);
+        rig.copies.reported(rig.now, rig.counted);
+        assert!(!rig.report(4, 40));
+        assert!(rig.report(5, 40));
+        assert!(rig.report(0, 40) && rig.report(2, 40) && rig.report(3, 40));
+        assert!(rig.report(2, 40) && rig.report(2, 40) && !rig.report(2, 40));
+        // As much later as the first time.
+        assert!(!rig.report(4, 40));
+        assert!(rig.report(50, 40) && rig.report(0, 400) && rig.report(0, 400));
+        assert!(!rig.report(0, 400));
         assert!(!rig.report_lost(1000, 49, 40));
+    }
+
+    /// While the answers come every 5 s, each within a second and about enough packets. That is what the exam had.
+    #[test]
+    fn the_client_switches_when_the_exam_did() {
+        let mut random = 1_u64;
+        let mut below = |end: u32| {
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            ((random >> 33) % u64::from(end)) as u32
+        };
+        let mut switched = 0;
+        for call in 0..200 {
+            let (mut exam, mut client) = (Copies::patient(3), CopySwitch::default());
+            let mut counted = CryptStats::default();
+            let mut before = false;
+            for number in 0..200 {
+                let asked = Duration::from_secs(5 * number);
+                let answered = asked + Duration::from_millis(below(1000).into());
+                let packets = 100 + below(450);
+                // Often around the limits, and often none.
+                let lost = match below(3) {
+                    0 => 0,
+                    1 => packets * below(80) / 1000,
+                    _ => packets * below(400) / 1000,
+                };
+                counted.good = counted.good.wrapping_add(packets - lost);
+                counted.lost = counted.lost.wrapping_add(lost);
+                exam.reported(answered, counted);
+                client.reported(Reported {
+                    asked,
+                    answered,
+                    counted,
+                });
+                let on = client.is_on(answered);
+                assert_eq!(on, exam.are_on(), "call {call}, answer {number}");
+                switched += u32::from(on != before);
+                before = on;
+            }
+        }
+        assert!(switched > 1000, "{switched}");
     }
 
     #[test]

@@ -91,6 +91,7 @@ pub struct CallConfig {
     /// `None` to only speak.
     pub loudspeaker: Option<StreamConfig>,
     pub capture: CaptureConfig,
+    pub copies: SendCopies,
     pub playout: PlayoutConfig,
     /// Volume of everybody from the first sample on, see [`Call::set_volume`].
     pub volume: f32,
@@ -112,12 +113,26 @@ impl Default for CallConfig {
             }),
             loudspeaker: Some(StreamConfig::default()),
             capture: CaptureConfig::default(),
+            copies: SendCopies::default(),
             playout: PlayoutConfig::default(),
             volume: 1.0,
             bluetooth: Vec::new(),
             keyboard: None,
         }
     }
+}
+
+/// When every packet also has a [copy](brmble_engine::codec::copies) of an older one, which brings back speech that got
+/// lost. Only packets of the [usual format](Format::default) have them, so not if the user or the server wants less.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SendCopies {
+    /// Until it is known what the clients of others and real networks make of them.
+    #[default]
+    Never,
+    /// While the server misses much of what we send, see [`brmble_proto::copies`].
+    AgainstLoss,
+    /// Only for tests. Not while voice goes over TCP, where nothing gets lost.
+    Always,
 }
 
 /// A started call and what it tells.
@@ -303,7 +318,8 @@ impl Call {
             received,
             board.clone(),
             wishes.silent(),
-        );
+        )
+        .with_copies(config.copies);
         let (to_playing, received) = orders(writer.waker());
         let playing = Playing::new(
             backend.clone(),
@@ -609,6 +625,13 @@ impl Call {
             *now = voice;
         }
         arrived
+    }
+
+    /// Makes steady noise softer in what we send, see
+    /// [`Capture::set_noise_suppression`](brmble_engine::capture::Capture::set_noise_suppression) for what it
+    /// costs and when it counts. Returns whether the thread of the microphone got it; if not, nothing changes.
+    pub fn set_noise_suppression(&self, on: bool) -> bool {
+        self.sending.give(sending::Order::Suppress(on)).is_some()
     }
 
     pub fn set_key(&self, key: KeyConfig) {
@@ -1035,6 +1058,23 @@ mod tests {
         assert_eq!(both(&mut anna), (VoiceActivation, 7.0));
         anna.call.set_muted(false);
         assert_eq!(both(&mut anna), (PushToTalk, 5.0));
+    }
+
+    #[test]
+    fn noise_suppression_changes_or_the_answer_is_no() {
+        let mut anna = ByHand::online(Transmit::VoiceActivation);
+        let is_on = |anna: &mut ByHand| {
+            anna.run(1);
+            anna.sending.config().noise_suppression
+        };
+        assert!(!is_on(&mut anna), "off unless somebody asks for it");
+        assert!(anna.call.set_noise_suppression(true));
+        assert!(is_on(&mut anna));
+        anna.fill();
+        assert!(!anna.call.set_noise_suppression(false));
+        assert!(!anna.call.is_self_muted());
+        anna.run(100);
+        assert!(is_on(&mut anna), "not later either");
     }
 
     /// Two callers at once: whoever comes last also has the later time. The engine goes by the time,

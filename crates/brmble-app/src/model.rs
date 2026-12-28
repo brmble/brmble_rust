@@ -192,6 +192,8 @@ pub struct Settings {
     pub talk: Talk,
     /// Only counts for [`Talk::Voice`].
     pub strictness: Strictness,
+    /// Steady noise gets softer in what others hear. It also counts for [`Talk::Key`].
+    pub suppresses_noise: bool,
     /// The program can hear a talk key, also while another window has the keyboard. Without that the
     /// page offers only the button.
     pub hears_keys: bool,

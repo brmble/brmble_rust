@@ -3,12 +3,15 @@
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 use std::thread;
 
+use brmble_engine::codec::copies::DISTANCE;
+
 /// Every call that mutes or unmutes starts a new period. Voice may only leave in the period in which
 /// the encoder handed it over, and only after the network thread obeyed the call that started that
 /// period. What waits in a queue when the user mutes therefore never leaves, also not after unmuting.
 ///
 /// Who mutes with a clean end does not start a new period, but calls [`Gate::keep_last`]. Then only the
-/// last packet that the encoder made can still leave, however many are waiting.
+/// last packet that the encoder made can still leave, however many are waiting. A copy of one of the others in that
+/// packet stays here too, see [`Pass::allows_copy`].
 #[derive(Default)]
 pub(crate) struct Gate {
     period: AtomicU64,
@@ -29,7 +32,18 @@ pub(crate) struct Ticket {
 }
 
 /// Permission to send one packet, for as long as it is kept.
-pub(crate) struct Pass<'a>(&'a Gate);
+pub(crate) struct Pass<'a> {
+    gate: &'a Gate,
+    allows_copy: bool,
+}
+
+impl Pass<'_> {
+    /// Whether a [copy](brmble_engine::codec::copies) in it may leave too: only if the packet that it was made from
+    /// still could.
+    pub fn allows_copy(&self) -> bool {
+        self.allows_copy
+    }
+}
 
 impl Gate {
     /// For the next packet of the encoder, also if it gets lost on the way to the network thread.
@@ -64,15 +78,20 @@ impl Gate {
     pub fn pass(&self, ticket: Ticket) -> Option<Pass<'_>> {
         // In this order, so that either `wait` waits for us or we see what changed.
         self.sending.fetch_add(1, SeqCst);
-        let pass = Pass(self);
+        let mut pass = Pass {
+            gate: self,
+            allows_copy: false,
+        };
         let open = self.period.load(SeqCst) == ticket.period;
-        (open && ticket.number >= self.first.load(SeqCst)).then_some(pass)
+        let first = self.first.load(SeqCst);
+        pass.allows_copy = ticket.number.saturating_sub(DISTANCE) >= first;
+        (open && ticket.number >= first).then_some(pass)
     }
 }
 
 impl Drop for Pass<'_> {
     fn drop(&mut self) {
-        self.0.sending.fetch_sub(1, SeqCst);
+        self.gate.sending.fetch_sub(1, SeqCst);
     }
 }
 

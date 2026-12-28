@@ -71,6 +71,13 @@ impl App {
             .unwrap_or_else(|error| panic!("{question:?}: {error}"))
     }
 
+    /// Turns the wheel over a part that is visible. The driver does it in the middle of the part, and that of the
+    /// whole page can be behind the voice bar.
+    fn scroll(&self, id: &str, by: &str) {
+        self.ask(&["scroll", id, "--delta-y", by]);
+        self.ask(&["wait-idle"]);
+    }
+
     /// The name of a part, as screen readers get it.
     fn says(&self, id: &str) -> Option<String> {
         fn find(node: &Value, id: &str) -> Option<String> {
@@ -241,8 +248,7 @@ fn the_window_shows_every_scene() {
             if scene == "key" {
                 app.picture(&folder.join(format!("settings-{size}.png")));
             }
-            app.ask(&["scroll", "settings", "--delta-y", "-2000"]);
-            app.ask(&["wait-idle"]);
+            app.scroll("settings-microphone", "-2000");
             app.picture(&folder.join(format!("settings-{scene}-{size}.png")));
             app.ask(&["click", "settings-key"]);
             app.wait_for("settings-key", waits);
@@ -364,11 +370,9 @@ fn the_talk_button_sends_while_somebody_holds_it() {
     app.wait_for("voice-state", "Speak to send");
     app.ask(&["click", "open-settings"]);
     // There is no room for it in a window of this size, so this has to scroll first.
-    app.ask(&["scroll", "settings", "--delta-y", "-1000"]);
-    app.ask(&["wait-idle"]);
+    app.scroll("settings-microphone", "-2000");
     app.ask(&["click", "settings-mode-key"]);
-    app.ask(&["scroll", "settings", "--delta-y", "1000"]);
-    app.ask(&["wait-idle"]);
+    app.scroll("settings-mode-key", "2000");
     app.ask(&["click", "settings-close"]);
     let silence = "Hold the button to talk";
     app.wait_for("voice-state", silence);
@@ -425,10 +429,12 @@ fn a_key_is_chosen_and_opens_the_microphone() {
     app.connect(server.address(), "Rook", "");
     app.wait_for("voice-state", "Speak to send");
     app.ask(&["click", "open-settings"]);
-    for id in ["settings-mode-key", "settings-key"] {
+    for (seen, id) in [
+        ("settings-microphone", "settings-mode-key"),
+        ("settings-mode-key", "settings-key"),
+    ] {
         // It is below the edge of a window of this size.
-        app.ask(&["scroll", "settings", "--delta-y", "-2000"]);
-        app.ask(&["wait-idle"]);
+        app.scroll(seen, "-2000");
         app.ask(&["click", id]);
         app.wait_for("voice-state", "Hold the button to talk");
     }

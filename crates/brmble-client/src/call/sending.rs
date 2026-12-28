@@ -13,6 +13,7 @@ use brmble_device::{Backend, CaptureReader, Captured};
 use brmble_engine::capture::CaptureConfig;
 use brmble_engine::capture::{Capture, Format, Input, KeyConfig, Outgoing, Transmit, VoiceConfig};
 
+use super::SendCopies;
 use super::orders::Received;
 use super::report::Board;
 use crate::voice::{SendError, VoiceSender};
@@ -41,6 +42,8 @@ pub(super) enum Order {
     /// Always with what opens the microphone by voice, so that both change at the same moment.
     Transmit(Transmit, VoiceConfig, Time),
     Voice(VoiceConfig),
+    /// Noise suppression, on or off.
+    Suppress(bool),
     Key(KeyConfig),
     /// The best that the encoder may make. The limit of the server can ask for less.
     Format(Format),
@@ -65,6 +68,10 @@ struct Mouth {
     by_key: bool,
     limit: Option<u32>,
     wanted: Format,
+    copies: SendCopies,
+    /// The server misses much.
+    much_is_lost: bool,
+    over_udp: bool,
     /// When the microphone gave something last.
     newest: Time,
     /// It can give nothing for this long.
@@ -131,6 +138,9 @@ impl Sending {
             by_key: false,
             limit: None,
             wanted,
+            copies: SendCopies::Never,
+            much_is_lost: false,
+            over_udp: false,
             newest: Time::ZERO,
             longest: GONE,
             is_gone: false,
@@ -140,6 +150,12 @@ impl Sending {
         mouth.decide(Time::ZERO);
         mouth.exit.board.put_format(wanted);
         Self { reader, mouth }
+    }
+
+    pub fn with_copies(mut self, copies: SendCopies) -> Self {
+        self.mouth.copies = copies;
+        self.mouth.choose_format();
+        self
     }
 
     /// Runs until [`Orders::stop`](super::orders::Orders::stop), and ends the utterance then.
@@ -186,9 +202,10 @@ impl Mouth {
             self.obey(order);
         }
         self.follow();
-        let limit = self.exit.voice.standing().limit();
-        if limit != self.limit {
-            self.limit = limit;
+        let standing = self.exit.voice.standing();
+        let news = (standing.limit(), standing.copies(), standing.is_over_udp());
+        if news != (self.limit, self.much_is_lost, self.over_udp) {
+            (self.limit, self.much_is_lost, self.over_udp) = news;
             self.choose_format();
         }
         // The key thread hangs, or the computer was asleep.
@@ -299,6 +316,7 @@ impl Mouth {
                 self.capture.set_transmit(transmit, at.min(latest), send);
             }
             Order::Voice(voice) => self.capture.set_voice(voice),
+            Order::Suppress(on) => self.capture.set_noise_suppression(on),
             Order::Key(key) => self.capture.set_key(key),
             Order::Format(format) => {
                 self.wanted = format;
@@ -339,6 +357,11 @@ impl Mouth {
             bitrate: fitting.bitrate,
             frames_per_packet: fitting.frames_per_packet,
             copies: false,
+        };
+        let format = match self.copies {
+            SendCopies::Always if self.over_udp => format.against_loss(),
+            SendCopies::AgainstLoss if self.much_is_lost => format.against_loss(),
+            _ => format,
         };
         self.capture.set_format(format);
         self.exit.board.put_format(format);
@@ -682,6 +705,34 @@ mod tests {
         assert!(!anna.take().is_empty());
     }
 
+    /// It waits for 2 s and then breaks off what is sent. While she is muted there is nothing to break off, and
+    /// nothing to begin.
+    #[test]
+    fn noise_suppression_opens_nothing_while_she_is_muted() {
+        let mut anna = ByHand::online(Transmit::Continuous);
+        anna.run(ms(100));
+        anna.take();
+        anna.give(Order::Suppress(true));
+        anna.run(ms(1900));
+        let ends = |anna: &mut ByHand| anna.take().iter().filter(|(_, last, _)| *last).count();
+        assert_eq!(ends(&mut anna), 0);
+        anna.run(ms(300));
+        assert_eq!(ends(&mut anna), 1);
+
+        anna.give(Order::Suppress(false));
+        anna.run(ms(1000));
+        anna.take();
+        anna.give(Order::Silence);
+        anna.run(ms(100));
+        anna.take();
+        anna.give(Order::Suppress(true));
+        anna.run(ms(2500));
+        assert_eq!(anna.take(), []);
+        anna.give(Order::Speak(anna.fake.now()));
+        anna.run(ms(100));
+        assert!(!anna.take().is_empty());
+    }
+
     /// She speaks with the key up or muted, and from the middle of a word on her voice may open the
     /// microphone. That brings nothing from before along, also if less is enough from that moment on.
     #[test]
@@ -911,6 +962,75 @@ mod tests {
         anna.give(Order::Silence);
         anna.sending.mouth.look();
         assert!(!board.meter().sending);
+    }
+
+    /// Copies that were sent, and whether every packet was as small as without.
+    fn copies_of(anna: &mut ByHand) -> u64 {
+        let copies = |anna: &ByHand| anna.sending.mouth.capture.counters().copies;
+        let before = copies(anna);
+        anna.take();
+        anna.run(ms(200));
+        let sent = anna.take();
+        assert!(sent.len() > 5 && sent.iter().all(|(_, _, size)| *size <= 90));
+        copies(anna) - before
+    }
+
+    #[test]
+    fn copies_are_only_sent_if_the_user_and_the_server_want_them() {
+        for (choice, usual, with_loss) in [
+            (SendCopies::Never, false, false),
+            (SendCopies::AgainstLoss, false, true),
+            (SendCopies::Always, true, true),
+        ] {
+            let mut anna = ByHand::new(Transmit::Continuous, false);
+            anna.sending = anna.sending.with_copies(choice);
+            anna.standing.set_open(true);
+            anna.standing.set_over_udp(true);
+            anna.run(ms(200));
+            for (much_is_lost, wanted) in [(false, usual), (true, with_loss), (false, usual)] {
+                anna.standing.set_copies(much_is_lost);
+                let case = format!("{choice:?}, {much_is_lost}");
+                assert_eq!(copies_of(&mut anna) > 5, wanted, "{case}");
+                let format = anna.sending.mouth.exit.board.format();
+                assert_eq!(format.copies, wanted, "{case}");
+                assert_eq!(copies_of(&mut anna) > 0, wanted, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_copies_with_a_format_that_was_not_measured() {
+        let mut anna = ByHand::new(Transmit::Continuous, false);
+        anna.sending = anna.sending.with_copies(SendCopies::Always);
+        anna.standing.set_open(true);
+        anna.standing.set_over_udp(true);
+        anna.run(ms(200));
+        let usual = Format::default();
+        let other = |bitrate, frames_per_packet| Format {
+            bitrate,
+            frames_per_packet,
+            ..usual
+        };
+        for format in [other(40_000, 1), other(71_000, 1), other(36_000, 2)] {
+            anna.give(Order::Format(format));
+            copies_of(&mut anna);
+            assert_eq!(copies_of(&mut anna), 0, "{format:?}");
+            anna.give(Order::Format(usual));
+            assert!(copies_of(&mut anna) > 5);
+        }
+        // The server lowers its limit in the middle of the call.
+        anna.standing.set_limit(64_000);
+        copies_of(&mut anna);
+        assert_eq!(copies_of(&mut anna), 0);
+        anna.standing.set_limit(558_000);
+        assert!(copies_of(&mut anna) > 5);
+        // UDP does not work for a while, so voice goes over TCP.
+        anna.standing.set_over_udp(false);
+        copies_of(&mut anna);
+        assert_eq!(anna.sending.mouth.exit.board.format(), usual);
+        assert_eq!(copies_of(&mut anna), 0);
+        anna.standing.set_over_udp(true);
+        assert!(copies_of(&mut anna) > 5);
     }
 
     #[test]
