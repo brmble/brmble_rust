@@ -31,6 +31,7 @@ A Windows client that connects to the existing Mumble server and sends and recei
 | The level of Brmble | Over all texts together at most 1 dB softer or louder than it should be. That it has no volume control yet is no fault, and is reported. Agreed on 2026-12-28. The 1 dB was set when it was known that Brmble passes it, so it guards against a loss that comes later ([03, section 8.4, G](research/03-automated-audio-testing.md)) |
 | Installing packages | `apt-get` inside Docker for test images, and `sudo apt-get install libpulse-dev` in the job on GitHub. Nothing else with `sudo` or `apt` (2026-12-27) |
 | Windows test PC | The owner's Windows PC may be used for testing, including the official Mumble client and the virtual audio devices already on it (2026-12-26) |
+| Platform code outside its crates | One exception: the client of the line test, `crates/brmble-line`, may keep Windows awake while it measures. That is one marked file with one call, and it is off again as soon as the measurement ends, stops or fails. The rest of that crate stays free of platform code (2026-12-28) |
 | Talk key | It works while another program is in front, through Raw Input: Brmble sees every key press and keeps nothing. No default key. A hold ends after 30 seconds of continuous silence, without a limit on the total time. A short local sound tells the user that Brmble closed the microphone by itself. The wheel button and the side buttons of a mouse can be the talk key too, only for who chooses one: Brmble then gets every movement and click of the mouse instead of the keys. **The buttons are built and reviewed, but not tried with a real mouse yet.** Whether a game hides the button is not known, and a moving mouse costs more work than our own proposed limits ([05](research/05-talk-key.md), 2026-12-27 and 2026-12-28) |
 
 Everything below is a proposal, including the choice of crates and the exact settings of tuned Mumble. Those are the files in `harness/rig/settings/`, and they are frozen in milestone 1.
@@ -75,12 +76,14 @@ Everything below is a proposal, including the choice of crates and the exact set
 3. **The test system must prove itself.** It has to detect every injected fault, and its false alarms are known, before its results count.
 4. **Thresholds are frozen after the baseline.** Changing one is a decision for the owner, never for the person or agent whose change fails. A bad result is never a reason to repeat a run, and repeats after a harness failure are limited.
 5. **Copied code keeps its own licence notice**, such as BSD-3 for Mumble and MIT for MumbleSharp. The first code commit adds a file with third-party notices and a licence check in CI (`cargo-deny`).
-6. **Only the device layer knows the platform.** CI checks that the portable crates compile for Android.
+6. **Only the device layer knows the platform.** CI checks that the portable crates compile for Android. The one exception is under "Decided by the owner".
 7. **The UI is testable from the start.** See "UI testing".
 
 ## Structure
 
 Six crates: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-client`, `brmble-testkit`, and `brmble-cli`, a program without UI for tests. Contents are in [02, section D.2](research/02-audio-stack.md). `brmble_client::call` joins the network, the engine and the devices, so a UI needs only that crate. The UI becomes a separate crate later.
+
+`brmble-line` stands apart: a client and a small server that measure which packets a real line loses. Nothing depends on it ([README](../crates/brmble-line/README.md)).
 
 ## Milestones
 

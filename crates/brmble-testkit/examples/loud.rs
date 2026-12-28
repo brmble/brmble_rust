@@ -1,9 +1,10 @@
 //! How loud every frame of speech comes out when packets are lost, next to what was said. `compare/loud.py` reads it.
 //!
-//! `cargo run --release -p brmble-testkit --example loud -- CELL SPEECH.wav TRACE.json FRAMES.json [CALL]`
+//! `cargo run --release -p brmble-testkit --example loud -- CELL SPEECH.wav TRACE.json FRAMES.json [CALL [SOUND.wav]]`
 //!
 //! The cells are those of `compare/README.md`: A72, M72, E43, E34 with copies at 33.6 kb/s, and X34 with those only
-//! while the server says that much gets lost. `-deep` behind it is with deep concealment. CALL is 0 or how many times
+//! while the server says that much gets lost. MX34 is somebody with Mumble who gets the packets of X34 and does not use
+//! the copies. A48 and A24 are A72 with less. `-deep` behind it is with deep concealment. CALL is 0 or how many times
 //! the length of the speech to begin later in the trace. The packets are those of a call of the simulator, see [`Live`]:
 //! when they leave, where speech begins and ends, and the copies that are in them. There is no playout here, so M72 is
 //! the coder and the concealment of Mumble, not the way it plays. Ours fades out as the program does, see
@@ -15,6 +16,9 @@
 //! The levels are how far it is above the loudest and above the softest place of the original within 5 ms, the same two
 //! without any loss, its own level, that of the last frame before the gap, what is above 8 kHz without any loss and in
 //! the original, and that loudest place of the original. The original counts as at least -50 dBFS.
+//!
+//! SOUND.wav gets what was heard and what comes out without any loss, as two channels. Both are moved to where they were
+//! in SPEECH.wav, because a coder delays the sound. `compare/above-8-khz.md` says what that is for.
 
 use std::error::Error;
 use std::ops::Range;
@@ -27,7 +31,7 @@ use brmble_engine::codec::{
 };
 use brmble_engine::playout::ConcealConfig;
 use brmble_testkit::network::Network;
-use brmble_testkit::sim::{Live, Speech, When, read_wav, spurts};
+use brmble_testkit::sim::{Live, Speech, When, read_wav, spurts, write_wav};
 use brmble_testkit::trace::Trace;
 
 /// -50 dBFS.
@@ -55,10 +59,13 @@ fn way(cell: &str) -> Result<Way, Box<dyn Error>> {
     };
     let (bitrate, copies, ours) = match name {
         "A72" => (72_000, When::Never, true),
+        "A48" => (48_000, When::Never, true),
+        "A24" => (24_000, When::Never, true),
         "M72" => (72_000, When::Never, false),
         "E43" => (43_000, When::Always, true),
         "E34" => (33_600, When::Always, true),
         "X34" => (72_000, When::Switch, true),
+        "MX34" => (72_000, When::Switch, false),
         _ => return Err(format!("no cell is called {cell}").into()),
     };
     Ok(Way {
@@ -132,12 +139,16 @@ fn decibels(ratio: f64) -> f64 {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let (arguments, call) = match arguments.as_slice() {
+    let (arguments, sound) = match arguments.as_slice() {
+        [arguments @ .., sound] if arguments.len() == 5 => (arguments, Some(sound)),
+        arguments => (arguments, None),
+    };
+    let (arguments, call) = match arguments {
         [arguments @ .., call] if arguments.len() == 4 => (arguments, call.parse()?),
         arguments => (arguments, 0),
     };
     let [cell, speech, trace, frames] = arguments else {
-        return Err("CELL SPEECH.wav TRACE.json FRAMES.json [CALL]".into());
+        return Err("CELL SPEECH.wav TRACE.json FRAMES.json [CALL [SOUND.wav]]".into());
     };
     let way = way(cell)?;
     let speech = read_wav(Path::new(speech))?;
@@ -204,7 +215,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             let out = &mut heard[place];
             let came = frame.filter(|frame| frame.came).map(|frame| frame.opus);
-            if let Some(opus) = came.or(frame.and_then(|frame| frame.copy)) {
+            // Mumble does not know that there are copies.
+            let copy = frame.and_then(|frame| frame.copy).filter(|_| way.ours);
+            if let Some(opus) = came.or(copy) {
                 if !way.ours && gap >= MUMBLE_GIVES_UP {
                     torn.reset()?;
                 }
@@ -294,5 +307,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         ));
     }
     std::fs::write(frames, serde_json::to_string(&rows)?)?;
+    if let Some(sound) = sound {
+        let [heard, without_loss] =
+            [&heard, &without_loss].map(|sound| &sound[(look_ahead as usize).min(sound.len())..]);
+        write_wav(Path::new(sound), &[heard, without_loss])?;
+    }
     Ok(())
 }

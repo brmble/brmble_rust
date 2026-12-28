@@ -1,0 +1,60 @@
+name: Line test
+
+# The two programs of crates/brmble-line: the server in its container, and the client for Windows. Nothing here talks to
+# a server outside this machine, and nothing here is secret. The tests of the crate itself are in the workflow CI.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/line.yml
+      - crates/brmble-line/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: line-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - run: crates/brmble-line/container/test.sh
+      # The image that was tested, for whoever runs the server. It has no codes, no port and no address in it.
+      - run: |
+          docker tag brmble-line:test "brmble-line:$GITHUB_SHA"
+          docker save "brmble-line:$GITHUB_SHA" | gzip > line-server-image.tar.gz
+          sha256sum line-server-image.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: line-server-image
+          path: line-server-image.tar.gz
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      # So that it starts on a computer without the libraries of Visual C++.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked -p brmble-line --bin line-test --target x86_64-pc-windows-msvc
+      # With the same program, the real sockets of Windows, and how many packets its queue holds.
+      - run: cargo test --release --locked -p brmble-line --target x86_64-pc-windows-msvc -- --nocapture
+      - name: Say what it needs and what it is
+        shell: pwsh
+        run: |
+          $exe = 'target/x86_64-pc-windows-msvc/release/line-test.exe'
+          & $exe --help
+          if ($LASTEXITCODE) { throw 'It does not start' }
+          $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
+          if ($text -match 'vcruntime|msvcp') { throw 'It needs the libraries of Visual C++' }
+          (Get-FileHash $exe).Hash.ToLower() + '  line-test.exe'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: line-test
+          path: target/x86_64-pc-windows-msvc/release/line-test.exe
