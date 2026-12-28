@@ -1184,7 +1184,8 @@ fn how_strictly_noise_is_kept_out_reaches_the_engine() {
     );
 }
 
-/// The user holds the talk button and says nothing, so that others hear the noise of the room.
+/// The user holds the talk button, says something, and goes on holding it, so that others hear the noise of the
+/// room. Without a word before it the network takes many seconds to see that white noise is noise.
 #[test]
 fn a_choice_for_steady_noise_reaches_what_others_hear() {
     let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
@@ -1197,7 +1198,7 @@ fn a_choice_for_steady_noise_reaches_what_others_hear() {
         random ^= random << 5;
         0.04 * (f64::from(random) / f64::from(u32::MAX) - 0.5) as f32
     };
-    desk.say((0..5 * 48_000).map(noise).collect());
+    let noise: Vec<f32> = (0..5 * 48_000).map(noise).collect();
     // The window says again and again that the button is still down.
     let hold = |program: &mut Program, time| {
         let end = Instant::now() + time;
@@ -1206,10 +1207,13 @@ fn a_choice_for_steady_noise_reaches_what_others_hear() {
             thread::sleep(Duration::from_millis(20));
         }
     };
-    // How loud it is for Ben, once the suppression knows the room.
+    // How loud the room is for Ben, after a second of speech.
     let level = |program: &mut Program| {
+        desk.speak();
         program.send(Intent::Press);
         program.wait_for_voice(VoiceState::Sending);
+        hold(program, Duration::from_secs(1));
+        desk.say(noise.clone());
         hold(program, Duration::from_secs(2));
         ben.person.heard();
         hold(program, Duration::from_millis(500));
