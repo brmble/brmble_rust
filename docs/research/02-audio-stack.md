@@ -97,7 +97,7 @@ With echo cancellation on, the resynchroniser can add up to about 20 ms more. [i
 | Weakness | Improvement | Evidence |
 |---|---|---|
 | 60 ms render buffer | One engine period of 7 or 10 ms, or two of 3 ms | [ran] 60 ms gap between default and tuned |
-| Plain PLC only | Deep PLC within a time budget, also for speech from Mumble senders | [ran] PLCMOS +0.13 [0.08, 0.19] at bursts up to 120 ms; not shown for longer bursts |
+| Plain PLC only | Not with libopus 1.6.1: its deep PLC scores a little higher, but is far too loud much more often. Brmble has plain PLC too since 2026-12-28 | [ran] PLCMOS +0.13 [0.08, 0.19] at bursts up to 120 ms; not shown for longer bursts. Loud frames: [engine README](../../crates/brmble-engine/README.md#lost-packets) |
 | No FEC | In-band FEC between Brmble clients | [ran] PLCMOS +0.27 at bursts up to 120 ms, +0.29 at 120-320 ms, with plain PLC |
 | Jitter steps of 10 ms by insertion or skipping | Time stretching | [inferred] |
 | Default noise suppression | Less destructive, or off | [ran] ViSQOL 3.89 to 4.19 with it off. One clean speaker only, so an indication |
@@ -130,7 +130,7 @@ libopus 1.6.1 from Rust, 40 clips per group, packet loss traces from Teams calls
 
 What this suggests:
 
-1. Deep PLC alone gives a small gain at short bursts, costs no bits and works with every sender, but its time cost comes in peaks (see below). On top of FEC it added nothing measurable here. Use it when there is no FEC data, with plain PLC as fallback, and let milestone 3 decide whether it is worth its cost.
+1. Deep PLC alone gives a small gain at short bursts, costs no bits and works with every sender, but its time cost comes in peaks (see below). On top of FEC it added nothing measurable here. Use it when there is no FEC data, with plain PLC as fallback, and let milestone 3 decide whether it is worth its cost. **Decided on 2026-12-28: no, not with libopus 1.6.1.** After somebody goes quiet it often talks on loudly, which these scores hardly hear. See the [engine README](../../crates/brmble-engine/README.md#lost-packets).
 2. FEC gives most of the gain at normal buffer depth. DRED only pays off when the buffer is already deep.
 3. On a clean link, spend bits on quality, not on protection. At 64 kb/s long bursts sound worse, in Mumble's low-delay mode and in AUDIO mode alike, so "more bitrate" is not a fix for loss.
 4. ViSQOL can score deep PLC and speech enhancement lower because the waveform changes. Do not judge those by ViSQOL alone.

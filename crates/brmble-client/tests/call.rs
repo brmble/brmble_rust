@@ -482,7 +482,8 @@ fn ten_people_who_lose_the_same_packets() {
         println!("round {}", report.receiving.round);
         println!("{:?}", report.receiving.counters);
         assert_eq!((stats.underruns, stats.late), (0, 0));
-        assert!(report.receiving.counters.deep > 100 * 480);
+        let counters = report.receiving.counters;
+        assert!(counters.deep + counters.plain > 100 * 480);
         assert!(report.receiving.round.most < 5.0);
     }
 }

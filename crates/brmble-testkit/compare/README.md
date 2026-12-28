@@ -51,8 +51,8 @@ Which way to send helps most when packets are lost. The result is in the [README
 
 ```bash
 python teams.py LOSSY_SIGNALS WORK/traces even   # N5 and N6
-bash trial.sh HARNESS WORK                       # every cell but the next two, or those named after WORK
-bash trial.sh HARNESS WORK G43 U43               # the sender that decides itself, for its part of the verdict
+bash trial.sh HARNESS WORK {A72,E72,B72,S72,E72w,L72,A43,E43,B43,S43}-deep M72 M43 MB72 MB43
+bash trial.sh HARNESS WORK {G43,U43}-deep        # the sender that decides itself, for its part of the verdict
 bash line.sh WORK                                # the narrow line
 python pack.py WORK results                      # three small files of it
 python verdict.py results                        # the rules
@@ -74,7 +74,7 @@ A cell takes 10 to 20 minutes with 4 threads and has 9 GB of sound, which is rem
 
 ### Cells
 
-72 and 43 are kb/s. The listener is our engine, and for M and MB the model of tuned Mumble.
+72 and 43 are kb/s. The listener is our engine, and for M and MB the model of tuned Mumble. Our engine had deep concealment then. That is what `-deep` behind a cell means in the commands above; without it a cell has plain concealment, as the program now.
 
 | Cell | What is sent |
 |---|---|
@@ -240,3 +240,119 @@ What to keep in mind:
 ### The narrow line
 
 The narrow line is a fixed rate with a queue of 100 ms; what would wait longer is lost. Each packet takes 32 bytes for IP, UDP and the encryption, and what Mumble puts around the sound. "Worse" means more missing speech than without copies, or a median delay more than 20 ms above that.
+
+## Concealment that is too loud
+
+Counted on 2026-12-28: how many frames of 10 ms are far louder than what was said, per minute of speech. A frame counts when it is more than 6 or 12 dB above the loudest place of the original within 5 ms.
+
+| Above 6 dB, libopus 1.6.1 | N3-5 | N3-10 | N4 | N5 | N6 | Above 12 dB on N6 |
+|---|---|---|---|---|---|---|
+| M72 | 10.7 | 15.5 | 14.5 | 14.5 | 25.5 | 6.4 |
+| A72 with deep concealment, as the program had it | 14.8 | 25.1 | 29.0 | 24.2 | 66.3 | 19.5 |
+
+[measured with `examples/loud.rs`, the speech and the traces of the trial above]
+
+**The cause:** the neural network of libopus 1.6.1 keeps leftovers of the gap before and starts the next one with them. With the low-delay coder it gets only the last 40 ms of sound, too little to replace them. The maintainer repaired this on 2026-12-07 in 85f943d, 7c734c1, f5247d6 and a8e93f5, which are in no release yet. [read in the source of libopus]
+
+**The repair to judge:** plain concealment by default, which is what Mumble does. The fade between 60 and 120 ms stays.
+
+### Rules for the repair
+
+These were fixed before A72 with plain concealment got any score or count. A72 is now the program with plain concealment, and `A72-deep` is what it was. All of it with libopus 1.6.1, on known traces and the calibration speakers: this is a repair and no exam.
+
+1. **Loud frames**, above 6 dB and above 12 dB, on N3-5, N3-10, N4, N5 and N6:
+   - fewer than A72-deep, with the whole interval below zero;
+   - the average at most 10% above M72;
+   - the upper end of the interval at most 10% of the rate of M72 above it, or 0.5 per minute if that is more. That is what document 03 allows for events.
+2. **PLCMOS and ViSQOL** on every trace: the low end of the interval at most 0.10 below M72, as in document 03, section 7.2. The difference with A72-deep is only reported, because these scores reward sound that was made up.
+3. **Without loss (N1)** the sound is equal bit for bit.
+4. **Missing speech, gaps, jumps and delay** are equal to those of A72-deep. Where the playout takes out a pitch period depends on the sound, so "equal" means: missing speech within 0.1 percentage point, p50 and p95 of the delay within 1 ms, and gaps and jumps together within 0.5 per minute.
+5. **Ten talkers who lose the same packet:** the median and the p99.9 of a round in a gap are not longer than with deep concealment.
+6. **No new edges:** `concealment_has_no_edges` passes.
+
+For information only: E34 and E43 with plain concealment. The numbers of the trial above are with deep concealment and stay as they are.
+
+If a rule fails, the repair is not merged and the owner decides. The four commits on top of 1.6.1 are no way out: with them N6 still has 40.0 frames above 6 dB per minute, against 25.5 for M72.
+
+**Expected:** all rules pass. PLCMOS comes out about 0.08 lower than A72-deep on N3-10 and 0.03 lower on N3-5, and a little higher on N4, as measured before.
+
+### How to repeat it
+
+After `teams.py`, as above:
+
+```bash
+VISQOL=N1,N2,N3-2,N3-5,N3-10,N4,N5,N6 bash trial.sh HARNESS WORK A72 A72-deep M72
+mkdir -p WORK/frames
+for trace in N3-5 N3-10 N4 N5 N6; do
+    for cell in A72 A72-deep M72 E34 E34-deep E43 E43-deep; do
+        cargo run --release -p brmble-testkit --example loud -- \
+            $cell WORK/trial-speech.wav WORK/traces/$trace.json WORK/frames/$cell.$trace.json
+    done
+done
+python loud.py WORK/trial-speech.json WORK/frames results/loud.json
+python loud.py results/loud.json                 # the table of loud frames
+python conceal.py pack WORK/trial-speech.json WORK results/conceal.csv
+python conceal.py results/conceal.csv results/loud.json                # rules 1 to 4
+cargo bench -p brmble-engine --bench playout                           # rule 5: 0 starts against 2
+cargo test -p brmble-engine --test loss concealment_has_no_edges       # rule 6
+```
+
+### Outcome of the repair
+
+**It passes all six rules.**
+
+| Rule | Outcome |
+|---|---|
+| 1. Loud frames, per minute | Fewer than A72-deep and not more than M72 on every trace, see the table |
+| 2. PLCMOS and ViSQOL against M72 | The lowest end of an interval is -0.02. On average it is above M72 on every trace |
+| 3. Without loss | Equal bit for bit |
+| 4. Missing speech, delay, gaps and jumps | Missing speech and the delay are equal, gaps and jumps differ by at most 0.07 per minute |
+| 5. Ten talkers who lose the same packets | A round in the gap takes 194 to 195 µs at the median and 256 to 263 µs at p99.9. With deep concealment that was 1317 to 1321 and 1748 to 1766 µs. Measured at c2dd7c4 |
+| 6. No new edges | The test passes |
+
+| Above 6 dB, per minute (first count) | N3-5 | N3-10 | N4 | N5 | N6 |
+|---|---|---|---|---|---|
+| A72-deep | 15.0 (14.8) | 25.8 (25.6) | 26.3 (25.9) | 23.7 (23.5) | 66.5 (65.7) |
+| **A72, plain** | **10.6** (10.4) | **15.7** (15.3) | **11.4** (11.4) | **14.3** (14.2) | **17.3** (17.0) |
+| M72 | 10.6 (10.4) | 15.7 (15.3) | 14.3 (14.3) | 14.3 (14.2) | 25.5 (25.2) |
+| E34-deep | 6.1 (5.9) | 7.8 (7.7) | 19.0 (18.9) | 12.1 (11.9) | 56.1 (55.6) |
+| E34, plain | 5.8 (5.7) | 7.3 (7.2) | 8.6 (8.6) | 8.2 (8.0) | 14.1 (13.8) |
+| E43-deep | 6.5 (6.3) | 8.3 (8.1) | 18.8 (18.6) | 12.9 (12.7) | 55.7 (55.2) |
+| E43, plain | 6.1 (5.8) | 7.5 (7.2) | 8.9 (8.8) | 8.6 (8.5) | 15.6 (15.3) |
+
+| Above 12 dB, per minute (first count) | N3-5 | N3-10 | N4 | N5 | N6 |
+|---|---|---|---|---|---|
+| A72-deep | 2.3 (2.3) | 5.2 (5.2) | 7.2 (7.2) | 5.3 (5.3) | 20.5 (20.3) |
+| **A72, plain** | **0.8** (0.8) | **1.8** (1.8) | **1.5** (1.5) | **1.7** (1.7) | **2.8** (2.7) |
+| M72 | 0.8 (0.8) | 1.8 (1.8) | 2.4 (2.4) | 1.8 (1.8) | 6.5 (6.4) |
+| E34-deep | 0.3 (0.3) | 1.1 (1.1) | 5.2 (5.2) | 2.0 (1.9) | 19.0 (18.9) |
+| E34, plain | 0.2 (0.2) | 0.5 (0.4) | 1.1 (1.1) | 0.8 (0.8) | 2.3 (2.3) |
+| E43-deep | 0.2 (0.2) | 1.0 (1.0) | 4.8 (4.7) | 2.0 (2.0) | 17.8 (17.6) |
+| E43, plain | 0.2 (0.2) | 0.4 (0.4) | 1.2 (1.2) | 0.9 (0.9) | 2.4 (2.3) |
+
+[measured on GitHub's machines with Linux, the loud frames at 6836f60, the first count and the scores at 459f0c6]
+
+- **The first count rounded to 0.1 dB,** so a frame of 6.04 dB did not count. A review found it. Rule 1 passes with both counts, and the test in `brmble-engine` and the file `loud.json` have the right one.
+- The table at the top of this section is older. It was rounded as well, and made on Windows, where the same libopus gives other last digits.
+- A72 and M72 have the same loud frames where no gap reaches the fade at 60 ms. In longer gaps the fade takes some away.
+- E34 is the way with copies at 33.6 kb/s, twice in each packet. It has no scores here.
+
+| Difference | N1 | N2 | N3-2 | N3-5 | N3-10 | N4 | N5 | N6 |
+|---|---|---|---|---|---|---|---|---|
+| PLCMOS, against M72 | +0.01 [-0.02, 0.03] | +0.01 [-0.01, 0.03] | +0.04 [0.00, 0.06] | +0.06 [0.03, 0.09] | +0.09 [0.06, 0.12] | +0.07 [0.03, 0.11] | +0.04 [0.00, 0.08] | +0.03 [0.02, 0.05] |
+| ViSQOL, against M72 | +0.15 [0.12, 0.19] | +0.04 [0.03, 0.05] | +0.13 [0.10, 0.17] | +0.12 [0.09, 0.16] | +0.13 [0.10, 0.16] | +0.17 [0.14, 0.20] | +0.14 [0.11, 0.16] | +0.16 [0.14, 0.19] |
+| PLCMOS, against A72-deep | 0.00 [0.00, 0.00] | -0.01 [-0.01, 0.00] | -0.01 [-0.02, 0.01] | -0.01 [-0.04, 0.02] | -0.03 [-0.08, 0.01] | -0.06 [-0.10, -0.02] | -0.03 [-0.06, 0.00] | -0.07 [-0.12, -0.02] |
+| ViSQOL, against A72-deep | 0.00 [0.00, 0.00] | -0.02 [-0.02, -0.01] | -0.01 [-0.01, -0.01] | -0.02 [-0.03, -0.01] | -0.05 [-0.06, -0.03] | -0.05 [-0.06, -0.04] | -0.04 [-0.05, -0.03] | -0.12 [-0.14, -0.10] |
+
+[measured, PLCMOS and ViSQOL of 190 clips, each twice. The intervals draw whole speakers]
+
+**The scores are a little lower than with deep concealment,** clearly so on N4, N5 and N6 and for ViSQOL on every trace with loss. That was foreseen for N3-5 and N3-10, but on N4 a small gain was expected and PLCMOS lost 0.06. The rules only report this difference, because these scores reward sound that is made up.
+
+**How this got into the program:**
+
+- **PLCMOS hardly hears loudness,** and it liked the network a little better. On N6 a libopus with fewer loud frames even scored lower.
+- **The level check of the harness** looks at a whole piece and at the noise floor, not at each frame in a gap.
+- **Our test of edges** uses a held vowel. Nobody goes quiet in it, so talking on is right there.
+- **There was a hint:** on N4 the network scored 0.03 below plain concealment. It was written down, and explained with the long gaps.
+
+Now two tests in `brmble-engine` count loud frames where the talker goes quiet in a gap.
