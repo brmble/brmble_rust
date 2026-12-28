@@ -387,7 +387,7 @@ def test_the_budget_counts_what_the_detector_counts(monkeypatch):
     bands = calibrate._mismatches(0, "codec-40k-20ms", 20)["bands"]
     a = detect.prepare(x, opus.roundtrip(x, rate, frame), calibrate.FIXED["jump_cost"])
     a.other_mode = detect.other_mode(a, rate, frame)
-    a.alone = detect.opus_alone(a, rate, frame)
+    a.alone = detect.opus_alone(a, rate, frame, places=detect.KNOWN_PLACE)
     seen = 0
     for band, limit in itertools.product(("low", "mid"), (30, 60, 80, 90, 95)):
         only = calibrate.FIXED | {"match_low": -9.0, "match_mid": -9.0, f"match_{band}": limit / 100}

@@ -75,7 +75,7 @@ def cases(split, speakers=None):
 def _offline_trials(split, codec, speaker, piece, names):
     lim = limits()
     case = trials.offline_case(split, speaker, piece, codec)
-    m = analysis.analyse(case.ref, case.deg, lim["detectors"], case.codec)[1]
+    m = analysis.analyse(case.ref, case.deg, lim["detectors"], case.codec, case.places)[1]
     who, key = {"profile": codec, "unit": speaker}, (codec, speaker, piece)
     beside = trials.level_once_more(case) if trials.NEED_THE_SAME_SPEECH & set(names) else None
     context = lim["detectors"], lim["ranges"][codec], m["events"], trials.has_output(m), beside
@@ -102,7 +102,7 @@ def _rig_trials(folder, run, part, other, names):
     """`other` is the recording with the same speech, as trials.same_speech() gives it."""
     lim, profile = limits(), f"rig-{run['variant']}"
     case = trials.rig_case(folder, run, part)
-    m = analysis.analyse(case.ref, case.deg, lim["detectors"], case.codec)[1]
+    m = analysis.analyse(case.ref, case.deg, lim["detectors"], case.codec, case.places)[1]
     speakers = {c["speaker"] for c in trials.part_clips(run, part)}
     if len(speakers) != 1:
         raise RigError(f"{folder}, part {part}: a trial counts for one speaker, but this part has {sorted(speakers)}")

@@ -279,7 +279,7 @@ def fault_trial(case, name, key, lim, ranges, base_events, heard=True, same_spee
     except ValueError as e:
         return {"fault": name, "key": key, "skipped": str(e)}
     y = opus.to_float(opus.to_int16(y))  # recordings hold 16 bits
-    _, m = analysis.analyse(case.ref, y, lim, case.codec)
+    _, m = analysis.analyse(case.ref, y, lim, case.codec, case.places)
     if name in NEED_THE_SAME_SPEECH:
         known = has_output(m) and None not in (m["level_change_db"], same_speech_db)
         m["level_beside_db"] = m["level_change_db"] - same_speech_db if known else None

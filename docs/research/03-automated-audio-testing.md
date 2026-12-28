@@ -707,7 +707,7 @@ Added on 2026-12-28, after the rehearsal. **This was a proposal. The owner agree
 | Too soft, too loud | The level of the whole piece, and not the median of the gain. The margin for "too soft" stays the 0.5 dB of question B | Gain 1.9 to 8.5 dB tuned, 1.6 to 8.5 default | Level 3.2 to 8.0 and 3.2 to 7.9 |
 | Above 20.4 kHz | A voice peak cut off at full scale is loud there too. The windows that touch one do not count, unless there are more such peaks than Mumble makes | -75.2 and -77.6 dB | The same limits |
 | Cut-off peaks | Counted and reported for each side. In a recording of Mumble they are real, as its clicks are, so they are no false alarm of the control | Only runs of 3 samples or more were seen | Every sample at full scale. A client may have 10.8 or 11.5 per minute, and Brmble may not have more than Mumble with the same speech |
-| Blind spot of `mismatch` | Behind a chirp it saw nothing in the whole stretch that Opus codes in another mode. Now it is blind only where Opus alone breaks the wave as well | 5.6% of the speech | 0.07% with 10 ms, 0.13% with 20 ms |
+| Blind spot of `mismatch` | Behind a chirp it saw nothing in the whole stretch that Opus codes in another mode. Now it is blind only where Opus alone breaks the wave as well. Later narrowed again, see "A review of the frozen state" in section G | 5.6% of the speech | 0.07% with 10 ms, 0.13% with 20 ms |
 
 All other limits stay as they are frozen, the two match limits too. Behind a codec the level gets limits of its own kind as well: -1.0 or -1.2 to between 1.7 and 1.9 dB, where the gain had -1.2 or -1.6 to between 0.9 and 1.0 dB. No cut-off peak was seen there, and 2 per minute are allowed.
 
@@ -866,6 +866,22 @@ The chance to pass the proof is then 78 to 95%, and 42 to 78% for the rehearsal 
 - **Real losses confirm the computed ones.** Losses of 2, 3 and 4 dB were made in the audio of 60 pieces for each of the five profiles, all calibration speech. Beside the same speech every one was found, everywhere. By itself, tuned Mumble gave 22, 54 and 60 of 60, as computed. No untouched piece was called wrong (measured, with the limits from before the 24 speakers).
 - **Two limits for a mix of talkers stay as they were frozen,** because the rule does not work on the mixes of the 24. In three of the 72 mixes of default Mumble one talker changes his delay by 10 ms within the clip. He is there, but his peak (5.0 to 5.4 dB) is lower than the highest one of somebody who is not (6.4 dB). So nothing lies between them, and `talker_peak_db` stays 8.1. The new `talker_step_db` finds him. The same step would widen the allowed difference between talkers from 10.1 to 19.9 ms, for tuned Mumble as well. It stays 10.1, and all mixes are within it.
 - **The limits for single moments,** such as a gap or a click, still come from the ten calibration speakers only. Their false alarms are counted on the 24, so they may not learn from them.
+
+**A review of the frozen state** found two more things in `mismatch`, on 2026-12-28. Both excused too much, so both repairs make the detector stricter. No limit changed with them.
+
+- **One band excused the other.** `mismatch` compares the wave in a low and a middle band. At a moment where Opus alone breaks the wave in one of them, a fault in the other did not count either. Now each band is excused by itself.
+- **Nine places of the packets were tried behind our own codec too.** In a recording nobody knows where the packets begin, so what Opus breaks at any of nine places is no fault there. Behind our own codec the place is known, and this text said so, but the code tried all nine. Now it takes the one that is known.
+
+What it changes (measured, calibration speech):
+
+- In 60 pieces at 40 kb/s with 10 ms, 62 seconds lie in stretches that Opus codes in another mode. The old code excused 0.175 s of that. With the known place it is 0.092 s. All of it is in the low band.
+- **In the self-test nothing changes.** Untouched speech, one swap and five swaps give the same answer in all 300 pieces of the five profiles, down to the number of mismatches. No other fault is judged by this detector.
+- **The faults were real all the same.** At three such moments the middle band was turned upside down. The old code found two of the three. With either repair it is three.
+- **The two limits hold.** On 2.6 hours of calibration speech for each setting, the speech that the limits were made with, the rule gives 0.85 and 0.33 again. At most 0.38 false alarms an hour are left in each band, where 0.50 are allowed. The counts are the same with and without the repairs.
+
+The same review led to four changes outside the detectors: `proof.json` names every gate that decides, and not only how many there are; nobody can look at single results of the speech for the false alarms; speech that is not recognised has no level; and the table about the level says "unknown" where the verdict does.
+
+**The count of false alarms was started once before that review, and stopped after five minutes,** because these two repairs change what is counted. No total was made, printed or seen. So the count is still made once.
 
 **The new limits.** The owner saw them on 2026-12-28 next to the ones that were frozen on 2026-12-27, and agreed to exactly these numbers. "Found" counts pieces in which the fault was made: 204 of Mumble and 136 for the way Brmble sends. "Wrong" is good speech outside a limit: for the old limits in the 144 pieces of the 24 speakers, for the new ones in all 204.
 

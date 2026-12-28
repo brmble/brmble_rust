@@ -13,7 +13,7 @@ from functools import cached_property
 import numpy as np
 from scipy.signal import firwin, oaconvolve
 
-from . import opus
+from . import detect, opus
 from .signals import SR, active_level, db, frame_power, no_rumble
 
 MS = SR // 1000
@@ -40,6 +40,11 @@ class Case:
     @property
     def codec(self):
         return self.bitrate, self.frame_ms, self.mode
+
+    @property
+    def places(self):
+        """Where the packets may begin, see detect.PLACES."""
+        return detect.PLACES if self.live else detect.KNOWN_PLACE
 
     @cached_property
     def voice(self):

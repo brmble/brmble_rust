@@ -215,7 +215,7 @@ def _mismatches(seed, codec, seconds):
     m = material.build("calibration", seconds, seed)
     a = detect.prepare(m.audio, opus.roundtrip(m.audio, rate, frame), FIXED["jump_cost"])
     a.other_mode = detect.other_mode(a, rate, frame)
-    a.alone = detect.opus_alone(a, rate, frame)
+    a.alone = detect.opus_alone(a, rate, frame, places=detect.KNOWN_PLACE)
     bands = {k: [_stretches(a, k, v, x) for x in MATCH_LIMITS] for k, v in detect.match_scores(a).items()}
     return {"codec": codec, "hours": a.seconds / 3600, "bands": bands}
 
@@ -375,7 +375,7 @@ def good_audio(number, codec, lim):
     """
     rate, frame = trials.OFFLINE[codec]
     m = material.assemble(material.pieces("false_alarms")[number])
-    _, got = analysis.analyse(m.audio, opus.roundtrip(m.audio, rate, frame), lim, (rate, frame))
+    _, got = analysis.analyse(m.audio, opus.roundtrip(m.audio, rate, frame), lim, (rate, frame), detect.KNOWN_PLACE)
     events = got["events"] + got["clip_all"]
     share = got["seconds_judged"] / sum(c.end - c.start for c in m.clips)
     speakers = {}

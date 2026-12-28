@@ -350,13 +350,14 @@ def other_mode(a, bitrate, frame_ms, mode=None):
     return [(s * frame_ms / 1000 + lag - 0.02, e * frame_ms / 1000 + lag + 0.04) for s, e in runs(differs)]
 
 
-# Where the packets may begin, in ms of the 20 after which Opus repeats itself. Behind a codec that is 0. In a recording
-# nobody knows it, so there are eight more.
+# Where the packets may begin, in ms of the 20 after which Opus repeats itself. Behind our own codec that is 0. In a
+# recording nobody knows it, so there are eight more, and what Opus breaks at any of them is no fault.
+KNOWN_PLACE = (0,)
 PLACES = (0, 1.25, 3.75, 6.25, 8.75, 11.25, 13.75, 16.25, 18.75)
 
 
 @functools.lru_cache(maxsize=4)
-def _alone(ref, chirps, stretches, bitrate, frame_ms, mode):
+def _alone(ref, chirps, stretches, bitrate, frame_ms, mode, places):
     """The worst match of the waveform that Opus alone gives, per band and per ms of the input. See opus_alone()."""
     ref = np.frombuffer(ref)
     look = opus.lookahead(bitrate)
@@ -364,7 +365,7 @@ def _alone(ref, chirps, stretches, bitrate, frame_ms, mode):
     near = np.concatenate([np.zeros(look), speech[:-look]])
     level, worst = active_level(speech)[0], {}
     end = min(len(ref), int((max(e for _, e in stretches) + 0.1) * SR))  # Opus knows nothing of what comes later
-    for k in (int(ms * MS) for ms in PLACES):
+    for k in (int(ms * MS) for ms in places):
         out = opus.roundtrip(ref[k:end], bitrate, frame_ms, mode)
         deg = np.concatenate([np.zeros(k), out])
         b = Aligned(ref[:end], deg, [], [], [], [], near=near[:end], far=near[:end], level=level)
@@ -374,7 +375,7 @@ def _alone(ref, chirps, stretches, bitrate, frame_ms, mode):
     return worst
 
 
-def opus_alone(a, bitrate, frame_ms, mode=None):
+def opus_alone(a, bitrate, frame_ms, mode=None, places=PLACES):
     """The worst match that Opus alone gives in the stretches of other_mode(), per band and per ms of the output.
 
     A stretch lasts half a second or longer, but only at a few moments in it Opus itself makes another waveform.
@@ -389,7 +390,7 @@ def opus_alone(a, bitrate, frame_ms, mode=None):
     out, n = {}, len(a.deg) // MS
     t = np.arange(n) / 1000
     inside = np.any([(t >= s) & (t <= e) for s, e in a.other_mode], axis=0)
-    for band, v in _alone(a.ref.tobytes(), chirps, sent, bitrate, frame_ms, mode).items():
+    for band, v in _alone(a.ref.tobytes(), chirps, sent, bitrate, frame_ms, mode, places).items():
         at = np.arange(n) - round(lag)
         moved = np.where((at >= 0) & (at < len(v)), v[np.clip(at, 0, len(v) - 1)], 1.0)
         out[band] = np.where(inside, minimum_filter1d(moved, 2 * MATCH_MS + 1), 1.0)
@@ -397,13 +398,18 @@ def opus_alone(a, bitrate, frame_ms, mode=None):
 
 
 def wrong_waveform(a, scores, limits):
-    """Per ms: whether a band falls below its limit where Opus alone does not. `limits` holds one per band."""
+    """Per ms: whether a band falls below its limit where Opus alone does not. `limits` holds one per band.
+
+    What Opus breaks in one band says nothing about the other, so there a fault still counts.
+    """
     n = min(map(len, scores.values()))
-    low = np.any([v[:n] < limits[band] for band, v in scores.items()], axis=0)
-    for band, v in a.alone.items():
-        if band in limits:
-            low[: len(v)] &= ~(v[:n] < limits[band])
-    return low
+    wrong = np.zeros(n, bool)
+    for band, v in scores.items():
+        low = v[:n] < limits[band]
+        if band in a.alone:
+            low &= a.alone[band][:n] >= limits[band]
+        wrong |= low
+    return wrong
 
 
 def mismatches(a, limits, follow=True):

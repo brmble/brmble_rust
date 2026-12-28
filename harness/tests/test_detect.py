@@ -1,3 +1,4 @@
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -100,10 +101,11 @@ def test_click_in_the_input_is_not_a_fault_of_the_output(clean):
 
 
 def test_mismatch_leaves_out_only_what_opus_alone_breaks(clean, monkeypatch):
-    """Behind a chirp Opus codes a stretch in another mode. A fault there is a fault, unless Opus alone gives it too."""
+    """Behind a chirp Opus codes a stretch in another mode. A fault there is a fault, unless Opus alone gives it too, in
+    the same band."""
     x, (z, at) = clean[0], replaced(clean)
 
-    def judged(opus_breaks):
+    def judged(*opus_breaks):
         """What is found when the stretch around the fault has another mode, and Opus alone breaks the wave there."""
 
         def modes(audio, bitrate, frame_ms, mode):
@@ -112,11 +114,11 @@ def test_mismatch_leaves_out_only_what_opus_alone_breaks(clean, monkeypatch):
                 out[int((at - 0.3) * 1000) // frame_ms : int((at + 0.3) * 1000) // frame_ms] = "C"
             return out
 
-        def alone(ref, chirps, stretches, bitrate, frame_ms, mode):
-            match = np.ones(len(x) * 1000 // SR)
-            if opus_breaks:
-                match[int(at * 1000) - 60 : int(at * 1000) + 60] = 0
-            return {"low": match, "mid": match}
+        def alone(ref, chirps, stretches, bitrate, frame_ms, mode, places):
+            match = {band: np.ones(len(x) * 1000 // SR) for band in ("low", "mid")}
+            for band in opus_breaks:
+                match[band][int(at * 1000) - 60 : int(at * 1000) + 60] = 0
+            return match
 
         monkeypatch.setattr(opus, "modes", modes)
         monkeypatch.setattr(detect, "_alone", alone)
@@ -125,13 +127,26 @@ def test_mismatch_leaves_out_only_what_opus_alone_breaks(clean, monkeypatch):
     def found(m):
         return any(e["kind"] == "mismatch" and abs(e["at_s"] - at) < 0.05 for e in m["events"])
 
-    fault, codec = judged(False), judged(True)
+    fault, codec = judged(), judged("low", "mid")
     assert found(fault) and not found(codec)
+    # What Opus breaks in one band is no excuse for the other.
+    assert found(judged("low")) and found(judged("mid"))
     assert fault["speech_without_mismatch_ms"] == 0 and codec["speech_without_mismatch_ms"] > 50
     # Every other detector keeps judging that place.
     assert [e for e in fault["events"] if e["kind"] != "mismatch"] == [
         e for e in codec["events"] if e["kind"] != "mismatch"
     ]
+
+
+def test_behind_our_own_codec_only_the_known_place_of_the_packets_counts(clean):
+    """A recording can have them anywhere, so more is left out there."""
+    a = detect.prepare(clean[0], clean[1])
+    a.other_mode = [(2.0, 6.0)]
+    one, nine = (detect.opus_alone(a, 40000, 10, places=p) for p in (detect.KNOWN_PLACE, detect.PLACES))
+    for band in ("low", "mid"):
+        assert (nine[band] <= one[band] + 1e-9).all() and (nine[band] < one[band] - 0.01).any()
+    ours = faults.Case(clean[0], clean[1], [], None)
+    assert ours.places == (0,) and len(replace(ours, live=True).places) == 9
 
 
 def test_opus_alone_is_found_at_the_right_time(clean):
