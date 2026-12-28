@@ -507,6 +507,7 @@ E34 failed on rule 11, and that stays a no. The concealment is [repaired](#conce
     |---|---|---|---|
     | Without giving up | 15.9, 2.9, 3.4, 2.1, 0.7 | 14.3, 2.1, 1.4, 1.2, 0.2 | 32.0, 6.5, 7.1, 3.1, 2.1 |
     | As it is now | 14.7, 2.1, 2.5, 1.8, 0.6 | 14.6, 2.1, 1.4, 1.2, 0.2 | 32.0, 5.9, 5.9, 2.3, 1.2 |
+13. **What was seen of X34 in the last try,** the one of commit 05416eb, before any score of the exam: its delay, gaps, lost packets, silence and share with copies on, and whether its PLCMOS and loud frames were above or below those of A72 and M72. How much, and which of those rules it met, was hidden. It was again one minute per draw of old speech. Neither X34 nor a rule was changed after it.
 
 ### What is new in it
 
