@@ -4,6 +4,7 @@ import json
 import shutil
 import sys
 from collections import defaultdict
+from dataclasses import replace
 from pathlib import Path
 from textwrap import shorten
 
@@ -92,6 +93,8 @@ def report(root):
             if not run["trial"] or not _readable(folder):
                 continue
         events = judge(mute_rig.read(folder))
+        if run["kind"] == YOUNG_KIND:
+            events = [_only_young(event) for event in events]
         combinations[run["kind"], run["route"]] += events
         bad += [
             {"recording": name, "event": e.name, "at": e.at, "over": e.over, "values": e.values, "notes": e.notes}
@@ -106,8 +109,13 @@ def report(root):
             planned = dict.fromkeys(NAMES[kind], mute_rig.RECORDINGS[kind] * mute_rig.EVENTS[kind])
         parts[f"{kind} {route}"] = {"kind": kind, "route": route} | summary(events, planned)
     share = rig.invalid_share(found)
-    kinds = (*mute_rig.KINDS, YOUNG_KIND)
-    missing = [f"{k} {r}" for k in kinds for r in mute_rig.ROUTES if f"{k} {r}" not in parts]
+    # Every one of them, because 9 of 10 recordings can have enough events for a verdict.
+    planned = {f"{kind}-{route}-{number}" for kind, route, number in plan() + young_plan()}
+    there = [path.parent.parent.name for path, run in found if not run["invalid"]]
+    missing, more = (
+        sorted(planned - set(there)),
+        sorted(name for name in there if name not in planned or there.count(name) > 1),
+    )
     trials = sorted({run["trial"] for _, run in found if run["trial"]})
     tools, builds = {run["tool"] for _, run in found}, {json.dumps(run["brmble"]) for _, run in found}
     why = []
@@ -123,7 +131,11 @@ def report(root):
         why.append(f"the machine spoilt {share['invalid']} of {share['runs']} recordings")
     verdicts = {part["verdict"] for part in parts.values()}
     if missing:
-        why.append(f"there is nothing of {', '.join(missing)}")
+        why.append(
+            shorten(f"{len(missing)} of the {len(planned)} planned recordings are not there: {', '.join(missing)}", 200)
+        )
+    if more:
+        why.append(shorten(f"{len(more)} recordings are not in the plan, or there twice: {', '.join(more)}", 200))
     if "none" in verdicts:
         why.append("too few events could be judged")
     return {
@@ -139,6 +151,14 @@ def report(root):
         "over": bad,
         "refused": refused,
     }
+
+
+def _only_young(event):
+    """A mute that came later than planned says nothing about mutes right after somebody began to speak. If it is over a
+    limit, that stays."""
+    if event.name != "mute" or event.not_judged or event.over or (event.age is not None and event.age < YOUNG):
+        return event
+    return replace(event, not_judged="somebody spoke for longer already")
 
 
 def _young(young):

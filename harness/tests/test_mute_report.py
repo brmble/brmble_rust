@@ -15,8 +15,8 @@ GOOD = {
 }
 
 
-def session(root, **changed):
-    for kind, route, number in mute_report.plan() + mute_report.young_plan():
+def session(root, runs=None, **changed):
+    for kind, route, number in runs or mute_report.plan() + mute_report.young_plan():
         folder = root / f"{kind}-{route}-{number}" / "try1"
         folder.mkdir(parents=True)
         run = {"kind": kind, "route": route, "trial": None, "tool": mute_rig.tool(), "invalid": []}
@@ -28,8 +28,8 @@ def session(root, **changed):
 def report(tmp_path, monkeypatch):
     """report(change, **run): the report about a whole session. `change` gets the events of every recording."""
 
-    def make(change=lambda folder, events: events, **run):
-        session(tmp_path, **run)
+    def make(change=lambda folder, events: events, runs=None, **run):
+        session(tmp_path, runs, **run)
         monkeypatch.setattr(mute_rig, "read", lambda folder: folder)
 
         def judge(folder):
@@ -131,10 +131,47 @@ def test_no_verdict(report, run, why):
     assert any(why in reason for reason in r["no_verdict_because"])
 
 
-def test_a_part_of_the_plan_is_no_verdict():
+def test_a_part_of_the_plan():
     runs = mute_report.plan(("mute",), ("udp",), 2)
     assert runs == [("mute", "udp", 0), ("mute", "udp", 1)]
     assert len(mute_report.plan()) == 50
+
+
+def test_a_part_of_the_plan_is_no_verdict(report):
+    r = report(runs=mute_report.plan(("mute",), ("udp",), 2))
+    assert r["status"] == "no verdict"
+    assert "50 of the 52 planned recordings are not there" in " ".join(r["no_verdict_because"])
+
+
+def test_one_recording_less_is_no_verdict(report):
+    """72 of the 80 mutes would be enough for the rule of 90%."""
+    runs = [run for run in mute_report.plan() + mute_report.young_plan() if run != ("mute", "udp", 4)]
+    r = report(runs=runs)
+    assert r["combinations"]["mute udp"]["verdict"] == "green"
+    assert r["status"] == "no verdict"
+    assert r["no_verdict_because"] == ["1 of the 52 planned recordings are not there: mute-udp-4"]
+
+
+def test_one_recording_too_many_is_no_verdict(report):
+    r = report(runs=mute_report.plan() + mute_report.young_plan() + [("mute", "udp", 10)])
+    assert r["status"] == "no verdict"
+    assert "1 recordings are not in the plan, or there twice: mute-udp-10" in " ".join(r["no_verdict_because"])
+
+
+@pytest.mark.parametrize(("over", "status"), [(0.0, "no verdict"), (11.0, "red")])
+def test_a_mute_that_is_not_young_does_not_count_as_one(report, over, status):
+    def late(folder, events):
+        if folder == "young-udp-final":
+            for event in events[:2]:
+                event.age, event.values = 0.45, {"mute_after": over}
+        return events
+
+    r = report(late)
+    assert r["status"] == status
+    if not over:
+        part = r["combinations"]["young udp"]
+        assert part["judged"] == {"mute": 8} and part["events"] == {"mute": 10}
+        assert part["not_judged"]["mute"] == {"somebody spoke for longer already": 2}
 
 
 def test_a_session_goes_on_only_with_the_same_program_and_judge(tmp_path):

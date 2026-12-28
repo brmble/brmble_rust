@@ -156,6 +156,16 @@ def mute(args):
     return {"green": PASS, "red": FAILED}.get(r["status"], NOTHING_PROVEN)
 
 
+def mute_account(args):
+    from . import mute_account, report
+
+    r = mute_account.of_all(args.recordings, args.jobs)
+    # Not next to the report of the judge, which has the same name.
+    out = report.write(args.out or Path(args.recordings) / "account", r, mute_account.markdown(r))
+    print(f"{r['status']}: {out / 'report.md'}")
+    return {"good": PASS, "found": FAILED}.get(r["status"], NOTHING_PROVEN)
+
+
 def analyse(args):
     import soundfile as sf
 
@@ -330,6 +340,11 @@ def parser():
     s.add_argument("--route", nargs="+", choices=("udp", "tunnel"), default=("udp", "tunnel"))
     s.add_argument("--number", type=int, help="at most so many recordings of each kind. Too few for a verdict")
     s.add_argument("--trial", metavar="WHY", help="these recordings count for nothing, and may be made at any time")
+    s.add_argument("--out")
+
+    s = add("mute-account", mute_account, "where is the sound of every packet of these recordings from?")
+    s.add_argument("recordings", help="a folder with recordings of `mute`")
+    s.add_argument("--jobs", type=int, default=1, help="recordings at the same time")
     s.add_argument("--out")
 
     s = add("analyse", analyse, "all signal measures of one file as JSON")
