@@ -9,6 +9,8 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use brmble_device::{Backend, CaptureReader, Captured};
+#[cfg(test)]
+use brmble_engine::capture::CaptureConfig;
 use brmble_engine::capture::{Capture, Format, Input, KeyConfig, Outgoing, Transmit, VoiceConfig};
 
 use super::orders::Received;
@@ -36,7 +38,8 @@ pub(super) enum Order {
         turns: u32,
         channel: u32,
     },
-    Transmit(Transmit, Time),
+    /// Always with what opens the microphone by voice, so that both change at the same moment.
+    Transmit(Transmit, VoiceConfig, Time),
     Voice(VoiceConfig),
     Key(KeyConfig),
     /// The best that the encoder may make. The limit of the server can ask for less.
@@ -98,6 +101,11 @@ impl Exit {
 }
 
 impl Sending {
+    #[cfg(test)]
+    pub fn config(&self) -> CaptureConfig {
+        *self.mouth.capture.config()
+    }
+
     /// `silent` is what the user wants at the start.
     pub fn new(
         backend: Arc<dyn Backend>,
@@ -280,7 +288,8 @@ impl Mouth {
                     }
                 }
             }
-            Order::Transmit(transmit, at) => {
+            Order::Transmit(transmit, voice, at) => {
+                self.capture.set_voice(voice);
                 self.by_key = false;
                 if board.lease.end() {
                     self.release(latest);
@@ -663,9 +672,53 @@ mod tests {
         anna.give(Order::Release(anna.fake.now()));
         anna.run(ms(300));
         anna.check_ends(1);
-        anna.give(Order::Transmit(Transmit::Continuous, anna.fake.now()));
+        let voice = VoiceConfig::default();
+        anna.give(Order::Transmit(
+            Transmit::Continuous,
+            voice,
+            anna.fake.now(),
+        ));
         anna.run(ms(100));
         assert!(!anna.take().is_empty());
+    }
+
+    /// She speaks with the key up or muted, and from the middle of a word on her voice may open the
+    /// microphone. That brings nothing from before along, also if less is enough from that moment on.
+    #[test]
+    fn a_voice_brings_nothing_from_before_it_could_open_the_microphone() {
+        let above_noise = |above_noise| VoiceConfig {
+            above_noise,
+            ..VoiceConfig::default()
+        };
+        for by_unmute in [false, true] {
+            for later in 0..20 {
+                let mut anna = ByHand::speaking();
+                let by_voice = |value, now| {
+                    Order::Transmit(Transmit::VoiceActivation, above_noise(value), now)
+                };
+                if by_unmute {
+                    anna.give(Order::Silence);
+                    anna.give(by_voice(7.0, anna.fake.now()));
+                }
+                anna.run(ms(later));
+                assert_eq!(anna.take(), []);
+                let now = anna.fake.now();
+                if by_unmute {
+                    anna.give(Order::Voice(above_noise(0.0)));
+                    anna.give(Order::Speak(now));
+                } else {
+                    anna.give(by_voice(0.0, now));
+                }
+                anna.run(ms(200));
+                let sent = anna.take();
+                let (first, newest) = (sent[0].0, sent.last().unwrap().0);
+                // A packet for every 10 ms since then, and one that began before that with silence.
+                assert!(
+                    newest - first < 21,
+                    "{by_unmute} {later}: {first} to {newest}"
+                );
+            }
+        }
     }
 
     /// What happened around a release, while somebody spoke all the time.
@@ -813,7 +866,8 @@ mod tests {
             anna.check_ends(1);
         }
         for transmit in [Transmit::Continuous, Transmit::PushToTalk] {
-            anna.give(Order::Transmit(transmit, wrong(&anna)));
+            let voice = VoiceConfig::default();
+            anna.give(Order::Transmit(transmit, voice, wrong(&anna)));
         }
         anna.run(ms(300));
         anna.take();

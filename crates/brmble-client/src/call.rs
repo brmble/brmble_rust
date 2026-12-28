@@ -171,6 +171,10 @@ pub struct Call {
     sending: Arc<Orders<sending::Order>>,
     playing: Arc<Orders<playing::Order>>,
     talk_key: TalkKey,
+    /// Goes along with every order for the way of sending. Held while an order with it is given, so that the
+    /// last value is also in the last order. Giving never takes longer because of that: the queue has one
+    /// giver at a time anyway.
+    voice: Mutex<VoiceConfig>,
     /// Both change together with the queue of their order.
     transmit: Mutex<InForce<Transmit>>,
     volume: Mutex<InForce<f32>>,
@@ -254,7 +258,7 @@ impl Call {
             shut: false,
         };
         let engine = |error| io::Error::other(format!("audio engine: {error}"));
-        let mode = config.capture.transmit;
+        let (mode, voice) = (config.capture.transmit, config.capture.voice);
         let encoder = Capture::new(config.capture).map_err(engine)?;
         let mut playout = Playout::new(config.playout).map_err(engine)?;
         playout.set_volume(config.volume);
@@ -325,6 +329,7 @@ impl Call {
             board,
             standing,
             wishes: Mutex::new((wishes, Owed::default())),
+            voice: Mutex::new(voice),
             transmit: Mutex::new(transmit),
             volume: Mutex::new(volume),
             sending: to_sending,
@@ -485,11 +490,12 @@ impl Call {
             self.talk_key.button_up(up);
             owed.release = None;
         }
-        if let Some((transmit, at)) = owed.transmit
-            && let Some(number) = number(sending::Order::Transmit(transmit, at))
-        {
-            lock(&self.transmit).give(number, transmit);
-            owed.transmit = None;
+        if let Some((transmit, at)) = owed.transmit {
+            let voice = lock(&self.voice);
+            if let Some(number) = number(sending::Order::Transmit(transmit, *voice, at)) {
+                lock(&self.transmit).give(number, transmit);
+                owed.transmit = None;
+            }
         }
         !owed.silence && owed.release.is_none() && owed.transmit.is_none()
     }
@@ -528,7 +534,20 @@ impl Call {
     /// Changes when our voice is sent. Returns whether the thread of the microphone got it; if not, the
     /// user is muted. It counts a moment later, see [`Call::transmit`].
     pub fn set_transmit(&self, transmit: Transmit) -> bool {
+        self.change_transmit(transmit, None)
+    }
+
+    /// Together with what [`Call::set_voice`] changes, in one order: there is no moment with the one and
+    /// without the other. If it is refused, both come when the user speaks again.
+    pub fn set_transmit_and_voice(&self, transmit: Transmit, voice: VoiceConfig) -> bool {
+        self.change_transmit(transmit, Some(voice))
+    }
+
+    fn change_transmit(&self, transmit: Transmit, voice: Option<VoiceConfig>) -> bool {
         let (wishes, owed) = &mut *self.wishes();
+        if let Some(voice) = voice {
+            *lock(&self.voice) = voice;
+        }
         // A talk key stops before the order, and starts after it.
         let talks = transmit == Transmit::PushToTalk;
         if !talks {
@@ -575,8 +594,19 @@ impl Call {
         settled
     }
 
-    pub fn set_voice(&self, voice: VoiceConfig) {
-        self.sending.give(sending::Order::Voice(voice));
+    /// What it takes to open the microphone with [`Transmit::VoiceActivation`], and how long it stays open.
+    /// Push-to-talk listens to it too, for the last word after the key goes up. Returns whether the thread of
+    /// the microphone got it; if not, nothing changes.
+    ///
+    /// It gives no permission: what was recorded before an unmute or under another way of sending stays here,
+    /// whatever this says.
+    pub fn set_voice(&self, voice: VoiceConfig) -> bool {
+        let mut now = lock(&self.voice);
+        let arrived = self.sending.give(sending::Order::Voice(voice)).is_some();
+        if arrived {
+            *now = voice;
+        }
+        arrived
     }
 
     pub fn set_key(&self, key: KeyConfig) {
@@ -960,6 +990,49 @@ mod tests {
         anna.call.set_muted(false);
         anna.run(1);
         assert_eq!(anna.call.transmit(), Transmit::VoiceActivation);
+    }
+
+    /// There is no moment with the one and without the other, also if the thread refuses it at first.
+    #[test]
+    fn the_way_of_sending_and_what_opens_it_change_together() {
+        use Transmit::{PushToTalk, VoiceActivation};
+        let above_noise = |above_noise| VoiceConfig {
+            above_noise,
+            ..VoiceConfig::default()
+        };
+        let mut anna = ByHand::online(PushToTalk);
+        let both = |anna: &mut ByHand| {
+            anna.run(1);
+            let config = anna.sending.config();
+            (config.transmit, config.voice.above_noise)
+        };
+        assert_eq!(both(&mut anna), (PushToTalk, 5.0));
+        let change = anna
+            .call
+            .set_transmit_and_voice(VoiceActivation, above_noise(0.0));
+        assert!(change);
+        assert_eq!(both(&mut anna), (VoiceActivation, 0.0));
+        assert!(anna.call.set_voice(above_noise(7.0)));
+        assert_eq!(both(&mut anna), (VoiceActivation, 7.0));
+
+        // Refused: it says no, and nothing changes, also not later.
+        anna.fill();
+        assert!(!anna.call.set_voice(above_noise(3.0)));
+        assert!(!anna.call.is_self_muted());
+        assert_eq!(both(&mut anna), (VoiceActivation, 7.0));
+        assert!(anna.call.set_transmit(VoiceActivation));
+        assert_eq!(both(&mut anna), (VoiceActivation, 7.0));
+
+        // Refused together: both come when the user speaks again.
+        anna.fill();
+        assert!(
+            !anna
+                .call
+                .set_transmit_and_voice(PushToTalk, above_noise(5.0))
+        );
+        assert_eq!(both(&mut anna), (VoiceActivation, 7.0));
+        anna.call.set_muted(false);
+        assert_eq!(both(&mut anna), (PushToTalk, 5.0));
     }
 
     /// Two callers at once: whoever comes last also has the later time. The engine goes by the time,
