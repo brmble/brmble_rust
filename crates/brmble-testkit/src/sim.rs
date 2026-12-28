@@ -15,7 +15,7 @@
 //! call back in blocks of any size, and be late.
 
 mod brmble;
-mod device;
+pub(crate) mod device;
 mod guard;
 mod live;
 mod log;
