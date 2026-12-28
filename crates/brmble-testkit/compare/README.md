@@ -651,13 +651,31 @@ Against M72 all these intervals are below 0, and c, e and f hold everywhere. The
 
 ## Above 8 kHz
 
-The exam could not say whether somebody hears the difference above 8 kHz while copies are on, and copies stay off until that is known. **What is compared for that, and by which rule, is in [`above-8-khz.md`](above-8-khz.md).** It was written before there was any script for it or any number:
+The exam could not say whether somebody hears the difference above 8 kHz while copies are on, and copies stay off until that is known. **What is compared for that, and by which rule, is in [`above-8-khz.md`](above-8-khz.md).** All versions are from before any real number:
 
 ```text
-SHA-256 24a577fe1dacb5562a4ada8029ca868390e0ca4380139aa6a782dad336c819ed
+SHA-256 894ebf8badbba3983665644e64952b34f33f35b0eb5a933a28595e6822979ae0  the rule, since 2026-12-28
+SHA-256 37be8dba5aa1ec8e06e2a95213d7a69c5b39fe23690be52577be00b1df67322f  the same rule, commit 7fdb50e
+SHA-256 24a577fe1dacb5562a4ada8029ca868390e0ca4380139aa6a782dad336c819ed  the first version, commit 67c69e7
 ```
 
-That is of the file with line ends of one character, as in the repository. If it is another one now, the rule was changed afterwards.
+The first version was written before there was any script. It could never give an answer, and the page says why, what changed and what that costs. The owner agreed to the change on 2026-12-28, before any real number. **Between the last two only two sentences differ, and nothing that decides.** The page said that speech is sent "above -45 dBFS", and now has the number that the program uses. And it says that a verdict only counts from the workflow. The hashes are of the file with line ends of one character, as in the repository. If it is another one now, the rule was changed afterwards.
+
+**The scripts came after the rule, and nothing of the exam's speech was measured with them yet.** `above.py` measures and decides, `above_checks.py` has the checks, `above_visqol.py` the second witness, and `above_run.py` runs all of it in two steps:
+
+```sh
+python above_run.py HARNESS WORK checks
+python above_run.py HARNESS WORK verdict   # and the names of checks that were not good
+```
+
+- **HARNESS and WORK** are as for `exam.sh`, and the traces are those of `exam_traces.py`. N3-3 is made from N3-5 here.
+- **The first step cannot give a number of X34 or MX34.** It asks for their sound on one trace only and looks at its place in time. The function that measures refuses both until the second step, and that one refuses without the first.
+- **The second step prints nothing before it has all numbers,** so a run that breaks down has shown none.
+- **On GitHub** the workflow `Above 8 kHz` does the two steps, only by hand and only on `main`. `verdict` wants the number of the run of `checks`, the hash that it printed, and the names of the checks that were not good. It has not run yet.
+- **A verdict only counts from that workflow;** one that was made by hand does not. It keeps the outcome as an artifact before it prints it, and it runs no second time. The outcome goes to `results/above-8-khz.json`, because artifacts are deleted after 90 days. With that file there both the workflow and the script refuse another one.
+- **What is no number is no pass.** If a score, a difference or an end of an interval is not finite the outcome is undecided, unless an average is above its margin somewhere else.
+- **In the part with playout,** which has no say, frames are left out in which one of the two skipped or repeated something, and the report says how many. Many of those are where packets were lost, so both look better there than they sounded.
+- **`test_above.py`** tries this on sound that `made_up.py` makes. However X34 sounds there, the first step prints and writes the same.
 
 ## The switch in the client
 
