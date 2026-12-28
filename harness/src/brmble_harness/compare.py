@@ -383,8 +383,8 @@ def _cut_off(rows, first, variant):
     else:
         too_many = more > fewer and binomtest(more, more + fewer, alternative="greater").pvalue < 0.05
     return {
-        "here": sum(here),
-        "first": sum(there),
+        "here": here,
+        "first": there,
         "texts_more": more,
         "texts_fewer": fewer,
         "too_many": bool(too_many),

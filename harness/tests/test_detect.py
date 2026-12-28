@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from scipy.signal import butter, firwin, oaconvolve, sosfiltfilt
@@ -438,9 +440,9 @@ def test_missing_talker():
 
 def test_a_talker_whose_delay_steps_in_the_middle_is_there():
     """Default Mumble moved its buffer by 10 ms in the middle of 1.5 s of speech, among three who talk all the time."""
-    talk = [np.concatenate([speech(4, seed=s), np.zeros(SR)]) for s in (11, 12, 13, 14)]
+    talk = [np.concatenate([speech(4, seed=s), np.zeros(SR)]) for s in (11, 12, 13, 16)]
     talk[3][:SR] = talk[3][int(2.5 * SR) :] = 0
-    talk[3] /= 2
+    talk[3] /= 4
     k = int(1.75 * SR)
     steps = np.concatenate([talk[3][:k], np.zeros(480), talk[3][k:-480]])
     who = detect.talkers(talk, sum(talk[:3]) + steps)
@@ -525,11 +527,22 @@ def test_a_cut_just_after_the_buffer_moved_is_still_a_jump(clean, speech_ms):
 def test_a_jump_where_the_client_left_soft_speech_out_lies_between_two_moments(clean):
     """Soft speech that is not in the output has no delay, so it cannot tell on which side of it the jump was."""
     x, y, k = after_a_pause(clean, soft=250)
-    at = k + 30 * 48
+    at = k + 5 * 48  # with more speech in front of it the old delay would be heard there
     z = np.concatenate([y[:at], y[at + 480 :], np.zeros(480)])
     (e,) = events(x, z, "delay_jump")
     assert e["ms"] == pytest.approx(-10, abs=0.5)
-    assert e["between_s"][0] < k / SR - 0.2 and e["between_s"][1] > at / SR - 0.02
+    assert e["between_s"][0] < k / SR - 0.2 and e["between_s"][1] > at / SR - 0.05  # heard over 40 ms
+
+
+def test_the_time_of_a_jump_comes_from_where_the_delay_was_heard():
+    """In soft speech that the client left out the path may change anywhere, because nothing speaks against it."""
+    lag = np.repeat([100, 90], 50) * delay.R // 1000
+    corr = np.full(100, 0.9)
+    corr[45:90] = 0.1
+    p, q = segs = delay.segments(lag, corr, np.ones(100, bool))
+    (e,) = analysis.jump_events(SimpleNamespace(segs=segs, jumps=delay.jumps(segs, 99)), LIM)
+    last, first = (44 * delay.HOP + delay.WIN) / delay.R + 0.1, 90 * delay.HOP / delay.R + 0.09
+    assert (p.last_ms, q.first_ms) == (100, 90) and e["between_s"] == pytest.approx([last, first])
 
 
 def test_a_jump_costs_half_after_a_pause_and_at_a_click():
