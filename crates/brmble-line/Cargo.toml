@@ -1,0 +1,31 @@
+[package]
+name = "brmble-line"
+description = "Measures which packets a real line loses: a client for somebody at home and a small server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "line-test"
+path = "src/bin/line_test.rs"
+
+[[bin]]
+name = "line-server"
+path = "src/bin/line_server.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+lexopt = "0.3"
+ring = "0.17.14"
+socket2 = "0.6"
+
+# Only for src/awake.rs, see there.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_Power"] }
+
+[dev-dependencies]
+proptest = "1"

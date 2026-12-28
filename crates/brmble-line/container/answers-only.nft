@@ -1,0 +1,15 @@
+# ONLY FOR container/test.sh, NEVER FOR A HOST. It drops everything that leaves and is no answer, so it would cut a host
+# off. The test sets it inside the network of the container. What a host needs instead is in the README, in words.
+#
+# The container may answer, and cannot start a connection by itself.
+
+table inet line_out
+delete table inet line_out
+
+table inet line_out {
+    chain leaving {
+        type filter hook output priority filter; policy drop;
+        oif lo accept
+        ct state established accept
+    }
+}
