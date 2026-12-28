@@ -8,6 +8,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, channel};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
+use brmble_engine::codec::copies::{MAX_OPENED, without_copy};
 use brmble_engine::playout::Level;
 use brmble_proto::{
     Changes, Config, Credentials, Event as SessionEvent, Fingerprint, OfflineReason, Output, Route,
@@ -221,20 +222,28 @@ impl State {
         let gate = self.network.gate.clone();
         while let Ok(packet) = self.network.outgoing.pop() {
             let pass = gate.pass(packet.ticket);
-            if pass.is_none() || packet.ticket.period != self.period {
+            let Some(pass) = pass.filter(|_| packet.ticket.period == self.period) else {
                 continue;
-            }
+            };
             self.ticket = packet.ticket;
             let backlog = self.link.as_ref().map_or(0, |link| link.tcp.backlog());
             if backlog > MAX_BACKLOG {
                 self.voice_late += 1;
                 continue;
             }
+            // Nothing gets lost in the tunnel, and what waits there may still be thrown away.
+            let in_tunnel = self.session.statistics().route == Route::Tunnel;
+            let mut room = [0; MAX_OPENED];
+            let opus = if pass.allows_copy() && !in_tunnel {
+                packet.opus()
+            } else {
+                without_copy(packet.opus(), &mut room)
+            };
             // Why voice is blocked goes to the application as `Event::VoiceBlocked`.
             let result = self.session.send_voice(
                 self.network.clock.now(),
                 packet.sequence,
-                packet.opus(),
+                opus,
                 packet.last,
             );
             self.handle_outputs(None);
@@ -572,6 +581,8 @@ pub(crate) mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::Sender;
 
+    use brmble_engine::codec::MAX_PACKET_BYTES;
+    use brmble_engine::codec::copies::Copier;
     use brmble_proto::VoiceSettings;
     use brmble_proto::control::ControlMessage;
     use brmble_proto::control::messages::{ChannelState, UserRemove, UserState};
@@ -1081,6 +1092,50 @@ pub(crate) mod tests {
         anna.say(3);
         anna.state.send_voice();
         assert_eq!(counts(&anna.state), (1, 2));
+    }
+
+    /// Three packets of a word that ended by itself, so the last one has a copy of the first. Before they leave the user
+    /// mutes, and then only the last one may. Nothing in the tunnel has a copy, also if the packet was made before.
+    #[test]
+    fn a_copy_of_what_may_not_leave_stays_here() {
+        // 10 ms, one frame.
+        let alone = [0xf0, 1, 2, 3];
+        let mut copier = Copier::default();
+        copier.keep(1, &alone);
+        let mut room = [0; MAX_PACKET_BYTES];
+        let with_copy = copier.attach(3, &alone, &mut room).unwrap();
+        let (short, long) = (alone.len(), with_copy.len());
+        type Case<'a> = (Route, bool, &'a [(u64, usize)]);
+        let cases: [Case<'_>; 4] = [
+            (Route::Udp, false, &[(1, short), (2, short), (3, long)]),
+            (Route::Udp, true, &[(3, short)]),
+            (Route::Tunnel, false, &[(1, short), (2, short), (3, short)]),
+            (Route::Tunnel, true, &[(3, short)]),
+        ];
+        for (route, mutes, left) in cases {
+            let fake = FakeServer::start("").unwrap();
+            fake.block_udp(route == Route::Tunnel);
+            let mut anna = ByHand::by(&fake, Arc::default(), route);
+            anna.voice.send(1, &alone, false).unwrap();
+            anna.voice.send(2, &alone, false).unwrap();
+            anna.voice.send(3, with_copy, true).unwrap();
+            if mutes {
+                anna.state.network.gate.keep_last();
+            }
+            anna.state.round();
+            let seen = || {
+                let seen = fake.seen().into_iter();
+                let seen = seen.filter_map(|(_, seen)| match seen {
+                    Seen::Voice {
+                        sequence, bytes, ..
+                    } => Some((sequence, bytes)),
+                    _ => None,
+                });
+                seen.collect::<Vec<_>>()
+            };
+            wait_until(|| seen().last().is_some_and(|(sequence, _)| *sequence == 3));
+            assert_eq!(seen(), left, "{route:?}, mutes: {mutes}");
+        }
     }
 
     /// This thread stood still while the user spoke, muted and spoke again.

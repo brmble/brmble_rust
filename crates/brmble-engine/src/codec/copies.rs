@@ -197,6 +197,13 @@ impl<'a> Opened<'a> {
 /// Room for every packet that Mumble allows.
 pub const MAX_OPENED: usize = 1024;
 
+/// This packet as it was before a copy was added, if it has one.
+pub fn without_copy<'a>(opus: &'a [u8], room: &'a mut [u8; MAX_OPENED]) -> &'a [u8] {
+    let opened = Opened::of(opus);
+    let alone = opened.and_then(|opened| opened.carrier(room));
+    alone.unwrap_or(opus)
+}
+
 /// The number of bytes at the end that are padding, and what follows this number.
 fn length_of_padding(mut data: &[u8]) -> Option<(usize, &[u8])> {
     let mut length = 0;
