@@ -30,7 +30,7 @@ Everything below is a proposal, including the choice of crates and the exact set
 
 | # | Question | Recommendation | Blocks |
 |---|---|---|---|
-| 1 | Production server: `bandwidth` value | Look it up when possible. Until then the client reads the limit from `ServerSync`, and we test with the default limit and with a low one (72 kb/s) | Milestone 7 |
+| 1 | Production server: `bandwidth` value | Answered: it is not set, so the default of 558 kb/s counts (looked up on 2026-12-27; the default is in `src/murmur/Meta.cpp` at v1.5.939). The client still reads the limit from `ServerSync`, and we test with the default limit and with a low one (72 kb/s) | Nothing |
 | 2 | May old and new client use one account at the same time? | No. The server removes the older session. The new client imports the account and leaves the old files unchanged | Import in milestone 2 |
 | 3 | A thin test app before the audio work is finished? | Yes, after milestone 4. It finds problems with real microphones and Bluetooth that automated tests cannot. It does not replace any gate | Milestone 4b |
 | 4 | Is Brmble strictly non-commercial? | Avoid non-commercial models and datasets, so the answer does not matter | Nothing, if followed |

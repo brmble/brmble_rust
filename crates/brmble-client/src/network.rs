@@ -4,9 +4,9 @@
 //! `unpark`. Voice from the encoder goes first in every round.
 
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, channel};
 use std::thread::{self, Thread};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use brmble_engine::playout::Level;
 use brmble_proto::{
@@ -39,7 +39,7 @@ const MAX_BACKLOG: usize = 16 * 1024;
 /// Bytes on their way to the server after which it counts as gone. A server that asks without reading
 /// our answers would fill the memory. No message of ours comes close to this.
 const MAX_UNSENT: usize = 1024 * 1024;
-/// Time for the sockets to close when the client ends.
+/// Time for the sockets to close when the client ends, with what is still written then.
 const SHUTDOWN: Duration = Duration::from_millis(200);
 
 pub(crate) enum Command {
@@ -134,10 +134,7 @@ impl Network {
                 Round::Stop => break,
             }
         }
-        let now = state.network.clock.now();
-        state.session.disconnect(now);
-        state.handle_outputs(None);
-        state.network.runtime.shutdown_timeout(SHUTDOWN);
+        state.end();
     }
 }
 
@@ -169,6 +166,25 @@ impl State {
             voice_late: 0,
             voice_rejected: 0,
         }
+    }
+
+    /// Leaves the server and closes the sockets.
+    fn end(mut self) {
+        self.session.disconnect(self.now());
+        self.handle_outputs(None);
+        let start = Instant::now();
+        let runtime = self.network.runtime;
+        // The runtime throws away what still waits for the tunnel, so that goes first. This thread keeps the
+        // time itself, in case that the one of the runtime hangs.
+        if let Some(closing) = self.closing {
+            let (closes, closed) = channel::<()>();
+            runtime.spawn(async move {
+                let _ = closing.await;
+                drop(closes);
+            });
+            let _ = closed.recv_timeout(SHUTDOWN);
+        }
+        runtime.shutdown_timeout(SHUTDOWN.saturating_sub(start.elapsed()));
     }
 
     fn now(&self) -> Time {
@@ -410,7 +426,7 @@ impl State {
         }
         let stalled = |link: &mut Link| link.tcp.backlog() > MAX_UNSENT;
         if let Some(link) = self.link.take_if(stalled) {
-            self.closing = Some(link.tcp.close());
+            self.closing = Some(link.tcp.abort());
             self.lost(ConnectionError::Stalled);
         }
     }
@@ -541,8 +557,7 @@ struct ClientGone;
 #[cfg(test)]
 pub(crate) mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc::{Sender, channel};
-    use std::time::Instant;
+    use std::sync::mpsc::Sender;
 
     use brmble_proto::VoiceSettings;
     use brmble_proto::control::ControlMessage;
@@ -568,8 +583,27 @@ pub(crate) mod tests {
             Self::online_as(fake, Arc::default())
         }
 
+        /// Logged in, with voice in the tunnel. Its only thread stands still until the sender is dropped, so
+        /// what is said now waits there.
+        fn behind_in_the_tunnel(fake: &FakeServer) -> (Self, Sender<()>) {
+            fake.block_udp(true);
+            let anna = Self::by(fake, Arc::default(), Route::Tunnel);
+            let (hold, held) = channel();
+            let (stands, still) = channel();
+            anna.state.network.runtime.spawn(async move {
+                stands.send(()).unwrap();
+                let _ = held.recv();
+            });
+            still.recv().unwrap();
+            (anna, hold)
+        }
+
         /// The audio side already has `standing`.
         pub fn online_as(fake: &FakeServer, standing: Arc<Standing>) -> Self {
+            Self::by(fake, standing, Route::Udp)
+        }
+
+        fn by(fake: &FakeServer, standing: Arc<Standing>, wanted: Route) -> Self {
             let gate = Arc::new(Gate::default());
             let (commands, received_commands) = channel();
             let (outgoing, to_network) = outgoing_queue();
@@ -591,7 +625,7 @@ pub(crate) mod tests {
             wait_until(|| {
                 state.round();
                 let route = state.session.statistics().route;
-                state.session.voice_blocked().is_none() && route == Route::Udp
+                state.session.voice_blocked().is_none() && route == wanted
             });
             Self {
                 state,
@@ -787,6 +821,62 @@ pub(crate) mod tests {
             anna.state.handle_outputs(None);
             wait_until(|| heard(&fake) == [1]);
         }
+    }
+
+    /// What waits in the tunnel leaves before the connection ends, but only what may still leave.
+    #[test]
+    fn voice_that_waits_in_the_tunnel_leaves_before_the_end() {
+        type Case<'a> = (fn(&Gate), &'a [u64]);
+        let cases: [Case<'_>; 3] = [
+            (|_| {}, &[1, 2, 3]),
+            // A mute just before the end.
+            (Gate::keep_last, &[3]),
+            // The same, but the encoder did not answer.
+            (Gate::start_period, &[]),
+        ];
+        for (silence, left) in cases {
+            let fake = FakeServer::start("").unwrap();
+            let (mut anna, hold) = ByHand::behind_in_the_tunnel(&fake);
+            anna.say(1);
+            anna.say(2);
+            anna.voice.send(3, b"opus", true).unwrap();
+            anna.state.send_voice();
+            silence(&anna.state.network.gate);
+            anna.commands.send(Command::Disconnect).unwrap();
+            anna.state.obey_commands().ok().unwrap();
+            drop(hold);
+            wait_until(|| fake.count(|seen| matches!(seen, Seen::Left(_))) == 1);
+            assert_eq!(heard(&fake), left);
+        }
+    }
+
+    /// The runtime throws away what is not done yet, so the sockets get some time for that first.
+    #[test]
+    fn the_end_waits_for_the_sockets_but_not_without_end() {
+        for (takes, in_time) in [(SHUTDOWN / 20, true), (SHUTDOWN * 100, false)] {
+            let fake = FakeServer::start("").unwrap();
+            let mut anna = ByHand::online(&fake);
+            anna.commands.send(Command::Disconnect).unwrap();
+            anna.state.obey_commands().ok().unwrap();
+            let closed = Arc::new(AtomicBool::new(false));
+            let closes = closed.clone();
+            let closing = anna.state.network.runtime.spawn(async move {
+                tokio::time::sleep(takes).await;
+                closes.store(true, Ordering::SeqCst);
+            });
+            anna.state.closing = Some(closing);
+            let start = Instant::now();
+            anna.state.end();
+            assert_eq!(closed.load(Ordering::SeqCst), in_time);
+            assert!(start.elapsed() < SHUTDOWN * 20, "{:?}", start.elapsed());
+        }
+        let fake = FakeServer::start("").unwrap();
+        let (mut anna, _hold) = ByHand::behind_in_the_tunnel(&fake);
+        anna.say(1);
+        anna.state.send_voice();
+        let start = Instant::now();
+        anna.state.end();
+        assert!(start.elapsed() < SHUTDOWN * 20, "{:?}", start.elapsed());
     }
 
     /// The calls of the user, seen from here: the gate first, and the command some time later.
