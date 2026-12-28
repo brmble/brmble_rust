@@ -320,14 +320,16 @@ What the misses are, as far as the report shows them. It keeps the first five of
 | Tuned, p270.2, first half | Too dull | -4.3 dB | -3.7 | Added, but no treble is lost: 0.1 dB when the changes of the volume are taken out |
 | Tuned, p282.1, second half | Too dull | -4.4 dB | -3.7 | The same: 0.3 dB |
 | Default, p282.1, second half | Too dull | -5.4 dB | -4.9 | The same: -0.1 dB |
-| Default, p276.2, first half | Above 20.4 kHz | **-65.6 dB** | -77.6 | **Added: a real click** at 11.67 s, which the detector for clicks reports too. 87% of this energy is in 50 ms around it |
-| Default, p234.1, second half | Above 20.4 kHz | -75.1 dB | -77.6 | **Added: a real click** at 4.25 s, also reported. The loudest 50 ms hold 41% |
-| Tuned, p285.0, second half | Clipped peaks | **4.1 per minute** | 2.0 | **Added: one clipped peak** of 3 samples. A piece is 12 to 20 s long, so a single one is always above this limit |
+| Default, p276.2, first half | Above 20.4 kHz | **-65.6 dB** | -77.6 | **Added: a voice peak cut off at full scale**, one sample at 11.67 s. The detector reports a click there. Without the windows that touch it: -85.0 dB |
+| Default, p234.1, second half | Above 20.4 kHz | -75.1 dB | -77.6 | **Added: the same**, one sample at 4.25 s, also reported. Without it: -83.5 dB |
+| Tuned, p285.0, second half | Clipped peaks | **4.1 per minute** | 2.0 | **Added: a voice peak cut off at full scale**, 3 samples. A piece is 12 to 20 s long, so a single one is always above this limit |
 
-- **None of the ten is in the source.** All speech goes in at the same level, -26 dBFS. Through Opus alone the same speech has no lost treble, no clipped peak, and -80 dB above 20.4 kHz.
-- **In three of them the harness was right:** something was really added, by Mumble or by the rig. The control counts it as a false alarm, because it expects an untouched recording to be clean.
-- **In the other seven the volume control of Mumble moves during the speech.** In calibration speech it moves by about 11 dB within a piece. The measures for level and treble take one number over the whole piece, so they mistake that for speech that is too soft or too dull.
-- So this is not a matter of other voices only. The spread of the treble in calibration speech gets three times smaller for tuned Mumble when the volume is taken out (standard deviation 0.5 instead of 1.7 dB), and two times smaller for default Mumble (1.1 instead of 2.1 dB).
+- **None of the ten is in the source.** All speech goes in at the same level, -26 dBFS. Through Opus alone the same speech has no lost treble, no clipped peak, and about -80 dB above 20.4 kHz.
+- **The volume control of Mumble is behind all ten** (inferred from the gain over time and from the samples). It starts low and rises during the speech: in calibration speech by 5.5 dB from the first quarter of a piece to the last (median).
+- **Cut-off peaks, three pieces: the harness was right.** The voice was made so loud that it hit full scale. The control counts it as a false alarm, because it expects an untouched recording to be clean. Whether it can be heard was not measured.
+- **Too soft, four pieces: three really are softer.** Their level rises by 2.9 to 3.2 dB, and by at least 3.7 dB in every calibration piece. Only p234.1 has a normal level (5.1 dB).
+- **Too dull, three pieces: the measure is wrong.** It takes one number over the whole piece, so it mistakes a moving volume for lost treble.
+- The spread of the treble in calibration speech gets three times smaller for tuned Mumble when the volume is taken out (standard deviation 0.5 instead of 1.7 dB), and two times smaller for default Mumble (1.1 instead of 2.1 dB).
 
 **What it means for the proof** (computed; pieces count as independent): 17 misses in 512 are allowed. At the rate of the rehearsal each of the two failed gates would pass with a chance of about 1%, and at the rate of both series together with 13% and 29%.
 
