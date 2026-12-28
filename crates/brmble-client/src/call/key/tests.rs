@@ -16,8 +16,8 @@ use super::super::sending::Sending;
 use super::super::{Call, CallConfig};
 use super::*;
 use crate::network::tests::{self as network, MUTE, TO_LOBBY, TO_TEAM, UNMUTE};
-use crate::talk_key::Bell;
 use crate::talk_key::tests::{Imagined, key};
+use crate::talk_key::{Bell, Button};
 use crate::{ClientConfig, Credentials, Identity, ServerAddress, TransmitMode, VoiceSettings};
 
 const F8: u16 = 0x42;
@@ -56,6 +56,8 @@ struct Desk {
     /// When the thread wants to go on, if nothing happens.
     due: Option<Time>,
     rang: Arc<AtomicBool>,
+    /// Happens after the thread took the next event, and before it does anything with it.
+    meanwhile: Option<Box<dyn FnOnce()>>,
 }
 
 #[derive(Clone)]
@@ -69,6 +71,9 @@ impl Listener for Keyboard {
 
     fn listen(&mut self, to: Option<Listen>) -> io::Result<()> {
         let mut desk = self.0.borrow_mut();
+        if to.is_some() {
+            desk.events.clear();
+        }
         desk.listening = to.filter(|_| !desk.refuses);
         if to.is_none() && desk.is_open && desk.goes_on {
             return Err(io::Error::other("it goes on"));
@@ -102,6 +107,11 @@ impl Listener for Keyboard {
         let event = desk.events.pop_front();
         // After an event the thread comes back at once, and only then it says how long it waits.
         desk.rang.store(event.is_some(), Ordering::SeqCst);
+        let meanwhile = desk.meanwhile.take_if(|_| event.is_some());
+        drop(desk);
+        if let Some(meanwhile) = meanwhile {
+            meanwhile();
+        }
         event.unwrap_or(KeyEvent::Nothing)
     }
 }
@@ -113,6 +123,8 @@ struct Anna {
     /// The key thread, until it ends.
     watch: Option<Watch>,
     keyboard: Keyboard,
+    /// What she talks with.
+    talk: Key,
     server: FakeServer,
     /// The network thread that is connected to it.
     network: Option<network::ByHand>,
@@ -173,6 +185,7 @@ fn assemble(keyboard: Option<Arc<dyn crate::talk_key::Keyboard>>) -> Anna {
         asked: 0,
         due: None,
         rang: Arc::new(AtomicBool::new(true)),
+        meanwhile: None,
     };
     let keyboard = Keyboard(Rc::new(RefCell::new(desk)));
     Anna {
@@ -180,6 +193,7 @@ fn assemble(keyboard: Option<Arc<dyn crate::talk_key::Keyboard>>) -> Anna {
         watch: Some(call.talk_key.watch(Box::new(keyboard.clone()))),
         call,
         keyboard,
+        talk: key(F8),
         server: FakeServer::start("").unwrap(),
         network: None,
         sending: assembled.sending,
@@ -203,17 +217,22 @@ impl Anna {
 
     /// With a server and a key.
     fn online() -> Self {
+        Self::online_with(key(F8))
+    }
+
+    fn online_with(talk: Key) -> Self {
         let mut this = assemble(None);
+        this.talk = talk;
         this.connect();
-        this.choose(Some(F8));
+        this.choose(Some(talk));
         assert_eq!(this.run(200), 0);
         assert_eq!(this.state(), KeyState::Up);
         this
     }
 
     /// As `Call::set_talk_key`, without a thread.
-    fn choose(&self, code: Option<u16>) {
-        self.call.talk_key.wish(|wish| wish.key = code.map(key));
+    fn choose(&self, talk: Option<Key>) {
+        self.call.talk_key.wish(|wish| wish.key = talk);
     }
 
     fn event(&self, event: KeyEvent) {
@@ -275,11 +294,13 @@ impl Anna {
         is_due || !desk.events.is_empty() || desk.rang.load(Ordering::SeqCst)
     }
 
-    /// The key is still down, and repeats itself as every key does.
+    /// The key is still down, and repeats itself as every key does. A button of the mouse says nothing.
     fn repeat(&mut self, time: u64) -> u64 {
         (0..time / 30)
             .map(|_| {
-                self.event(KeyEvent::Down);
+                if self.talk.button().is_none() {
+                    self.event(KeyEvent::Down);
+                }
                 self.run(30)
             })
             .sum()
@@ -317,13 +338,14 @@ struct Row {
 
 const NOTHING: fn(&mut Anna) = |_| {};
 
-const ROWS: [Row; 20] = [
+const ROWS: [Row; 21] = [
     row("up", Anna::up, NOTHING, 1, None).without_key(),
     row("up is lost", |anna| anna.system(false), NOTHING, 50, LOST).without_key(),
     row("rights", Anna::rights, NOTHING, 1, LOST).without_key(),
     row("lock", end::<0>, NOTHING, 1, Some(Why::Session)),
     row("sleep", end::<1>, NOTHING, 1, Some(Why::Sleep)),
     row("unplugged", end::<2>, NOTHING, 1, Some(Why::KeyboardGone)),
+    row("no mouse", end::<4>, NOTHING, 1, Some(Why::MouseGone)),
     row("unreadable", end::<3>, NOTHING, 1, Some(Why::Unreadable)),
     row(
         "mute",
@@ -362,7 +384,7 @@ const ROWS: [Row; 20] = [
     ),
     row(
         "another key",
-        |anna| anna.choose(Some(0x43)),
+        |anna| anna.choose(Some(key(0x43))),
         Anna::choose_again,
         1,
         None,
@@ -436,7 +458,13 @@ impl Row {
 }
 
 fn end<const WHY: usize>(anna: &mut Anna) {
-    let all = [Why::Session, Why::Sleep, Why::KeyboardGone, Why::Unreadable];
+    let all = [
+        Why::Session,
+        Why::Sleep,
+        Why::KeyboardGone,
+        Why::Unreadable,
+        Why::MouseGone,
+    ];
     anna.event(KeyEvent::End(all[WHY]));
 }
 
@@ -478,7 +506,7 @@ impl Anna {
     }
 
     fn choose_again(&mut self) {
-        self.choose(Some(F8));
+        self.choose(Some(self.talk));
     }
 
     fn change_mind(&mut self) {
@@ -519,9 +547,19 @@ impl Anna {
 
 #[test]
 fn everything_that_ends_a_hold_closes_the_microphone() {
+    everything_ends_a_hold(key(F8));
+}
+
+/// It says nothing while it is held.
+#[test]
+fn everything_that_ends_a_hold_also_ends_one_of_the_mouse() {
+    everything_ends_a_hold(Button::Back.into());
+}
+
+fn everything_ends_a_hold(talk: Key) {
     for row in ROWS {
         let name = row.name;
-        let mut anna = Anna::online();
+        let mut anna = Anna::online_with(talk);
         anna.press();
         // So long that the engine knows the noise of the room, or nobody would have a last word. She is in
         // the middle of one now.
@@ -559,6 +597,138 @@ fn everything_that_ends_a_hold_closes_the_microphone() {
         assert!(anna.run(100) > 5, "{name}: it does not open again");
         assert_eq!(anna.state(), KeyState::Held, "{name}");
         assert_eq!(anna.heard(), 0, "{name}: it sounds again");
+    }
+}
+
+type Act = fn(&mut Anna);
+
+/// What takes the permission to speak away, and what gives it back.
+const WAYS: [(&str, Act, Act); 6] = [
+    ("mute", |anna| anna.call.set_muted(true), Anna::unmute),
+    (
+        "deafen",
+        |anna| anna.call.set_deafened(true),
+        Anna::undeafen,
+    ),
+    ("key", |anna| anna.choose(None), Anna::choose_again),
+    (
+        "mode",
+        |anna| {
+            anna.call.set_transmit(Transmit::VoiceActivation);
+        },
+        Anna::push_to_talk,
+    ),
+    (
+        "server",
+        |anna| anna.server(false),
+        |anna| anna.server(true),
+    ),
+    ("channel", |_| {}, Anna::moved),
+];
+
+/// The key thread stands still just after it took a press, and before it does anything with it. In that time
+/// the user is muted and unmuted, for example.
+#[test]
+fn a_press_that_was_taken_before_a_change_never_opens() {
+    for talk in [key(F8), Button::Back.into()] {
+        for (name, forbid, allow) in WAYS {
+            let case = format!("{name}, {}", talk.name());
+            let anna = Rc::new(RefCell::new(Anna::online_with(talk)));
+            anna.borrow_mut().run(600);
+            anna.borrow().press();
+            let other = anna.clone();
+            let meanwhile = move || {
+                let anna = &mut *other.borrow_mut();
+                forbid(anna);
+                allow(anna);
+            };
+            let keyboard = anna.borrow().keyboard.clone();
+            keyboard.0.borrow_mut().meanwhile = Some(Box::new(meanwhile));
+            let mut watch = anna.borrow_mut().watch.take().unwrap();
+            assert!(watch.round(), "{case}");
+            let mut anna = Rc::into_inner(anna).expect(&case).into_inner();
+            anna.watch = Some(watch);
+            assert_eq!(anna.repeat(600), 0, "{case}: it opens");
+            assert_eq!(anna.state(), KeyState::Blocked, "{case}");
+            anna.let_go();
+            assert_eq!(anna.run(100), 0, "{case}");
+            anna.press();
+            assert!(anna.run(100) > 5, "{case}: it does not open again");
+        }
+    }
+}
+
+/// The key thread hangs, and in that time the user is muted, presses, and is unmuted. So the thread finds
+/// everything as it was, and a press that waits. No permission reaches back past that.
+#[test]
+fn a_press_from_while_it_was_not_allowed_never_opens() {
+    // How often the key goes down and up in that time. The last one is still down if this is odd.
+    for (moves, talk) in [1, 2, 3]
+        .into_iter()
+        .flat_map(|moves| [key(F8), Button::Back.into()].map(|talk| (moves, talk)))
+    {
+        for (name, forbid, allow) in WAYS {
+            // A key that the system does not know, or a button that a game hides.
+            for is_known in [true, false] {
+                let case = format!("{name}, {moves}, {is_known}, {}", talk.name());
+                let mut anna = Anna::online_with(talk);
+                anna.run(600);
+                forbid(&mut anna);
+                for step in 0..moves {
+                    if step % 2 == 0 {
+                        anna.press()
+                    } else {
+                        anna.let_go()
+                    }
+                }
+                if !is_known {
+                    anna.system(false);
+                }
+                allow(&mut anna);
+                assert_eq!(anna.keyboard.0.borrow().events.len(), moves, "{case}");
+                let is_down = moves % 2 == 1;
+                let sent = if is_down {
+                    anna.repeat(600)
+                } else {
+                    anna.run(600)
+                };
+                assert_eq!(sent, 0, "{case}: it opens");
+                if is_down && is_known {
+                    assert_eq!(anna.state(), KeyState::Blocked, "{case}");
+                }
+                assert_eq!(anna.call.talk_key().ended, 0, "{case}: there was no hold");
+                anna.let_go();
+                assert_eq!(anna.run(100), 0, "{case}");
+                anna.press();
+                assert!(anna.run(100) > 5, "{case}: it does not open again");
+            }
+        }
+    }
+}
+
+/// Windows does not say that the button is down, for example because a game hides it. Then nobody could find
+/// an "up" that gets lost, so the microphone closes. The user hears that, and the window says it.
+#[test]
+fn a_button_that_windows_hides_closes_the_microphone() {
+    for button in Button::ALL {
+        let mut anna = Anna::online_with(button.into());
+        anna.run(500);
+        for press in 1..=2 {
+            anna.event(KeyEvent::Down);
+            let most = (50 + TAIL + LAST) / 10;
+            let sent = anna.run(50 + TAIL + LAST);
+            assert!(sent <= most, "{press}: {sent} packets");
+            assert_eq!(anna.run(900), 0, "{press}");
+            let status = anna.call.talk_key();
+            assert_eq!((status.ended, status.why), (press, LOST));
+            assert!((190..=200).contains(&anna.heard().div_ceil(48)), "{press}");
+            anna.event(KeyEvent::Up);
+            assert_eq!(anna.run(100), 0, "{press}");
+        }
+        // There it is not hidden.
+        anna.press();
+        anna.run(500);
+        assert_eq!(anna.state(), KeyState::Held);
     }
 }
 
@@ -1009,7 +1179,7 @@ fn the_keyboard_is_only_read_while_the_key_can_do_something() {
     anna.connect();
     anna.run(100);
     assert!(!anna.listening(), "no key");
-    anna.choose(Some(F8));
+    anna.choose(Some(key(F8)));
     anna.run(2);
     assert!(anna.listening());
     type Act = fn(&mut Anna);

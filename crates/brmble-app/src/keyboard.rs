@@ -1,12 +1,12 @@
-//! An imagined keyboard, for tests and for the feature `driver`. **A build that has this module never
-//! listens to the real one.**
+//! An imagined keyboard and mouse, for tests and for the feature `driver`. **A build that has this module
+//! never listens to the real ones.**
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use std::{fmt, io};
 
-use brmble_client::talk_key::{Bell, Key, KeyEvent, Keyboard, Listen, Listener, Why};
+use brmble_client::talk_key::{Bell, Button, Key, KeyEvent, Keyboard, Listen, Listener, Why};
 
 /// How long a key from [`Imagined::follow_input`] waits for somebody who listens.
 #[cfg(feature = "driver")]
@@ -35,6 +35,8 @@ struct State {
     to: Option<Listen>,
     events: VecDeque<KeyEvent>,
     down: BTreeSet<u16>,
+    /// The button of the mouse that is down.
+    clicked: Option<Button>,
     /// The user is in another program.
     away: bool,
     /// It cannot be opened, and says this.
@@ -48,6 +50,10 @@ struct State {
 impl State {
     fn is(&self, code: u16) -> bool {
         matches!(self.to, Some(Listen::To(key)) if Some(key) == key_of(code))
+    }
+
+    fn is_button(&self, button: Button) -> bool {
+        self.to == Some(Listen::To(button.into()))
     }
 }
 
@@ -82,6 +88,27 @@ impl Imagined {
         self.change(|state| {
             state.down.remove(&code);
             if state.is(code) {
+                state.events.push_back(KeyEvent::Up);
+            }
+        });
+    }
+
+    /// A button of the mouse goes down, and says nothing more until it goes up.
+    pub fn click(&self, button: Button) {
+        self.change(|state| {
+            state.clicked = Some(button);
+            if state.to == Some(Listen::Any) {
+                state.events.push_back(KeyEvent::Clicked(button));
+            } else if state.is_button(button) {
+                state.events.push_back(KeyEvent::Down);
+            }
+        });
+    }
+
+    pub fn unclick(&self) {
+        self.change(|state| {
+            let button = state.clicked.take();
+            if button.is_some_and(|button| state.is_button(button)) {
                 state.events.push_back(KeyEvent::Up);
             }
         });
@@ -207,7 +234,8 @@ impl Listener for Ear {
 
     fn is_down(&mut self) -> bool {
         let state = self.keyboard.lock();
-        state.down.iter().any(|code| state.is(*code))
+        let clicked = state.clicked.is_some_and(|button| state.is_button(button));
+        clicked || state.down.iter().any(|code| state.is(*code))
     }
 
     fn next(&mut self, wait: Option<Duration>) -> KeyEvent {

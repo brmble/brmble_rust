@@ -1,18 +1,21 @@
-//! The one real test of the talk key, see section 8.3 of `docs/research/05-talk-key.md`.
+//! The real test of the talk key, see sections 8.3 and 8.4 of `docs/research/05-talk-key.md`.
 //!
-//! **It listens to the keyboard, so only the person whose keyboard it is may start it.** It shows the
-//! chosen key and nothing about any other. It opens no microphone, connects to nothing and makes no keys.
-//! It writes no file: to keep the times, save what it prints. It ends by itself after 15 minutes.
+//! **It listens to the keyboard or to the mouse, so only the person whose they are may start it.** It shows
+//! the chosen key or button and nothing about any other, also not how many there were. It opens no
+//! microphone, connects to nothing and makes no keys or clicks. It writes no file: to keep the times, save
+//! what it prints. It ends by itself after 15 minutes.
 //!
 //! It also shows **what kind** of window is in front: this console, a program with more rights, or another
 //! one. It asks for no name and no title.
 //!
 //! ```text
 //! cargo run --release -p brmble-client --example talk_key_check -- --listen-to-my-keyboard
+//! cargo run --release -p brmble-client --example talk_key_check -- --listen-to-my-mouse
 //! ```
 //!
-//! What to type in its own window, each with Enter: nothing for the next part of the test, `ctrl` for the
-//! left Ctrl, `f8` for F8 again, or `q` to stop.
+//! What to type in its own window, each with Enter: nothing for the next part of the test, or `q` to stop.
+//! With the keyboard also `ctrl` for the left Ctrl and `f8` for F8 again. With the mouse `3` for the wheel
+//! button, `4` for the back button, with which it begins, and `5` for the forward button.
 
 #[cfg(not(windows))]
 fn main() {
@@ -44,18 +47,22 @@ mod windows {
     };
     use windows_sys::Win32::System::Console::GetConsoleWindow;
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcessId, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetCurrentProcessId, GetCurrentThread, OpenProcess, OpenProcessToken,
+        PROCESS_QUERY_LIMITED_INFORMATION,
     };
+    use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW,
+        GetAsyncKeyState, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GA_ROOTOWNER, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId,
     };
 
-    const YES: &str = "--listen-to-my-keyboard";
     const F8: &str = "key:0042";
     const LEFT_CTRL: &str = "key:001d";
+    const WHEEL: &str = "mouse:3";
+    const BACK: &str = "mouse:4";
+    const FORWARD: &str = "mouse:5";
     const LIMIT: Duration = Duration::from_secs(15 * 60);
     /// How often a program would look that only looks.
     const POLL: Duration = Duration::from_millis(5);
@@ -64,13 +71,47 @@ mod windows {
     /// How long it can take until something that was typed is done, or until the other thread is missed.
     const PAUSE: Duration = Duration::from_millis(250);
 
+    /// Whoever agreed to the one did not agree to the other.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Device {
+        Keyboard,
+        Mouse,
+    }
+
+    impl Device {
+        fn agreed(argument: Option<&str>) -> Option<Self> {
+            match argument {
+                Some("--listen-to-my-keyboard") => Some(Self::Keyboard),
+                Some("--listen-to-my-mouse") => Some(Self::Mouse),
+                _ => None,
+            }
+        }
+
+        fn first(self) -> &'static str {
+            match self {
+                Self::Keyboard => F8,
+                Self::Mouse => BACK,
+            }
+        }
+
+        fn help(self) -> &'static str {
+            match self {
+                Self::Keyboard => "Enter: next part. ctrl: the left Ctrl. f8: F8. q: stop",
+                Self::Mouse => {
+                    "Enter: next part. 3: wheel button. 4: back button. 5: forward button. q: stop"
+                }
+            }
+        }
+    }
+
     pub fn main() -> ExitCode {
-        if std::env::args().nth(1).as_deref() != Some(YES) {
+        let Some(device) = Device::agreed(std::env::args().nth(1).as_deref()) else {
             println!(
-                "This listens to the keyboard, for one key. If it is yours, start it with {YES}"
+                "This listens to the keyboard for one key, or to the mouse for one button. If they are \
+                 yours, start it with --listen-to-my-keyboard or --listen-to-my-mouse"
             );
             return ExitCode::FAILURE;
-        }
+        };
         let start = Instant::now();
         let (stop, polled) = (AtomicBool::new(false), Mutex::new(None));
         let mut out = |time, what: &str| say(time, what);
@@ -80,7 +121,7 @@ mod windows {
                 poll(&polled, start, &stop);
             });
             let _stop = StopBoth(&stop);
-            listen(start, &mut out, &stop, |key| {
+            listen(device, start, &mut out, &stop, |key| {
                 // Waits until the other thread has written what it saw last.
                 *polled.lock().unwrap() = key.map(virtual_key);
             })
@@ -88,7 +129,7 @@ mod windows {
         match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                println!("the keyboard: {error}");
+                println!("the {device:?}: {error}");
                 ExitCode::FAILURE
             }
         }
@@ -107,8 +148,9 @@ mod windows {
         println!("{:8.3}  {what}", time.as_secs_f64());
     }
 
-    /// The only function that asks for the real keyboard.
+    /// The only function that asks for the real keyboard or mouse.
     fn listen(
+        device: Device,
         start: Instant,
         out: Out,
         stop: &AtomicBool,
@@ -121,8 +163,8 @@ mod windows {
             // Only what is typed in the window of this program. Without that window there is no way to
             // stop it, so the end of this is the end of the test.
             for line in io::stdin().lines().map_while(Result::ok) {
-                let Some(wish) = understand(&line) else {
-                    println!("Only Enter, ctrl, f8 or q");
+                let Some(wish) = understand(&line, device) else {
+                    println!("{}", device.help());
                     continue;
                 };
                 if tell.send(wish).is_err() {
@@ -130,8 +172,30 @@ mod windows {
                 }
             }
         });
-        println!("Listens for 15 minutes. Enter: next part. ctrl: the left Ctrl. f8: F8. q: stop.");
-        Check::new(&mut *listener, start, out, &in_front).run(&typed, LIMIT, stop, polls)
+        println!("Listens for 15 minutes. {}", device.help());
+        let first = device.first();
+        Check::new(&mut *listener, start, out, &in_front).run(first, &typed, LIMIT, stop, polls)
+    }
+
+    /// How much the processor worked for this thread, in a unit of its own. It is the thread that gets every
+    /// event of the keyboard or mouse. What Windows does for that itself is not in it.
+    fn cycles() -> u64 {
+        let mut cycles = 0;
+        // SAFETY: the number is valid during the call, and a thread always has a handle of itself.
+        unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) };
+        cycles
+    }
+
+    /// So many of them are a second of work. Another program can only take some away, so the most counts.
+    fn cycles_per_second() -> f64 {
+        let once = |_| {
+            let (start, before) = (Instant::now(), cycles());
+            while start.elapsed() < Duration::from_millis(20) {
+                std::hint::spin_loop();
+            }
+            (cycles() - before) as f64 / start.elapsed().as_secs_f64()
+        };
+        (0..5).map(once).fold(1.0, f64::max)
     }
 
     enum Wish {
@@ -140,14 +204,18 @@ mod windows {
         Stop,
     }
 
-    fn understand(line: &str) -> Option<Wish> {
-        match line.trim() {
-            "" => Some(Wish::NextPart),
-            "q" => Some(Wish::Stop),
-            "ctrl" => Some(Wish::Other(LEFT_CTRL)),
-            "f8" => Some(Wish::Other(F8)),
-            _ => None,
-        }
+    fn understand(line: &str, device: Device) -> Option<Wish> {
+        let key = match (line.trim(), device) {
+            ("", _) => return Some(Wish::NextPart),
+            ("q", _) => return Some(Wish::Stop),
+            ("ctrl", Device::Keyboard) => LEFT_CTRL,
+            ("f8", Device::Keyboard) => F8,
+            ("3", Device::Mouse) => WHEEL,
+            ("4", Device::Mouse) => BACK,
+            ("5", Device::Mouse) => FORWARD,
+            _ => return None,
+        };
+        Some(Wish::Other(key))
     }
 
     /// Who gets the keys that somebody types now. **Only the kind.**
@@ -291,6 +359,9 @@ mod windows {
         hold: Option<Hold>,
         holds: u32,
         part: Part,
+        /// When this part began, and what [`cycles`] said then.
+        begun: (Instant, u64),
+        cycles_per_second: f64,
         /// A hold that ended because the system says "up", and the event was not here yet.
         doubt: Option<(u32, Duration)>,
         /// The key goes down while the rules are blocked: how often it said that again.
@@ -316,6 +387,8 @@ mod windows {
                     number: 1,
                     ..Part::default()
                 },
+                begun: (Instant::now(), cycles()),
+                cycles_per_second: cycles_per_second(),
                 doubt: None,
                 refused: None,
             }
@@ -323,12 +396,13 @@ mod windows {
 
         fn run(
             mut self,
+            first: &'static str,
             typed: &Receiver<Wish>,
             limit: Duration,
             stop: &AtomicBool,
             polls: impl Fn(Option<&str>),
         ) -> io::Result<()> {
-            let result = self.follow(typed, limit, stop, &polls);
+            let result = self.follow(first, typed, limit, stop, &polls);
             // Before anything is written, and whatever happened.
             let stopped = self.listener.listen(None);
             polls(None);
@@ -343,13 +417,14 @@ mod windows {
 
         fn follow(
             &mut self,
+            first: &'static str,
             typed: &Receiver<Wish>,
             limit: Duration,
             stop: &AtomicBool,
             polls: &impl Fn(Option<&str>),
         ) -> io::Result<()> {
-            self.listen_to(F8)?;
-            polls(Some(F8));
+            self.listen_to(first)?;
+            polls(Some(first));
             while self.start.elapsed() < limit && !stop.load(Ordering::Relaxed) {
                 match typed.try_recv() {
                     Ok(Wish::NextPart) => self.next_part(),
@@ -371,7 +446,7 @@ mod windows {
             let key = Key::parse(key).ok_or(io::ErrorKind::InvalidInput)?;
             self.listener.listen(Some(Listen::To(key)))?;
             let now = self.start.elapsed();
-            self.rules = Rules::new(now, self.listener.is_down());
+            self.rules = Rules::of(key, now, self.listener.is_down());
             (self.out)(now, &format!("listens to {}", key.name()));
             Ok(())
         }
@@ -381,6 +456,16 @@ mod windows {
             self.rules.end(now);
             self.end_hold(now, Some("another part began"));
             (self.out)(now, &self.part.to_string());
+            let (start, before) = self.begun;
+            let (time, worked) = (start.elapsed().as_secs_f64(), cycles() - before);
+            let worked = worked as f64 / self.cycles_per_second;
+            let share = 100.0 * worked / time.max(0.001);
+            let what = format!(
+                "    in {time:.1} s this thread worked {:.1} ms, {share:.2}% of one processor",
+                worked * 1000.0
+            );
+            (self.out)(now, &what);
+            self.begun = (Instant::now(), cycles());
             self.part = Part {
                 number: self.part.number + 1,
                 ..Part::default()
@@ -528,6 +613,12 @@ mod windows {
     }
 
     fn virtual_key(key: &str) -> i32 {
+        match key {
+            WHEEL => return VK_MBUTTON.into(),
+            BACK => return VK_XBUTTON1.into(),
+            FORWARD => return VK_XBUTTON2.into(),
+            _ => {}
+        }
         let code = key.trim_start_matches("key:");
         let code = u32::from_str_radix(code, 16).unwrap_or_default();
         // SAFETY: takes and gives numbers only.
@@ -626,6 +717,10 @@ mod windows {
         }
 
         fn run(steps: &[Step], wishes: Vec<Wish>, stop: bool) -> Test {
+            run_with(F8, steps, wishes, stop)
+        }
+
+        fn run_with(first: &'static str, steps: &[Step], wishes: Vec<Wish>, stop: bool) -> Test {
             let (tell, typed) = channel();
             for wish in wishes {
                 tell.send(wish).unwrap();
@@ -643,7 +738,7 @@ mod windows {
             let start = Instant::now();
             let check = Check::new(&mut imagined, start, &mut out, &front);
             let stop = AtomicBool::new(stop);
-            let result = check.run(&typed, Duration::from_secs(10), &stop, polls);
+            let result = check.run(first, &typed, Duration::from_secs(10), &stop, polls);
             let text = text.into_inner();
             // Not because the time is over: nobody can type any more, or something stopped it.
             assert!(start.elapsed() < Duration::from_secs(5));
@@ -703,6 +798,43 @@ mod windows {
             assert!(result.is_ok());
         }
 
+        /// This is how a game would look that hides the button from Windows.
+        #[test]
+        fn a_button_that_nobody_confirms_is_seen() {
+            use KeyEvent::{Down, Nothing, Up};
+            let steps = [(Down, false), (Nothing, false), (Up, false)];
+            let text = run_with(BACK, &steps, vec![], false).text;
+            assert!(text.contains("listens to Mouse: back button\n"), "{text}");
+            assert!(text.contains("NOT CONFIRMED. BRMBLE: NotDown"), "{text}");
+            assert!(text.contains("% of one processor\n"), "{text}");
+            // A key that Windows never knew may stay down.
+            let text = run(&steps, vec![], false).text;
+            assert!(text.contains("NOT CONFIRMED. the key went up"), "{text}");
+        }
+
+        #[test]
+        fn a_mouse_is_no_keyboard() {
+            assert_eq!(Device::agreed(None), None);
+            assert_eq!(Device::agreed(Some("--listen")), None);
+            let keyboard = Device::agreed(Some("--listen-to-my-keyboard")).unwrap();
+            let mouse = Device::agreed(Some("--listen-to-my-mouse")).unwrap();
+            assert_eq!((keyboard, mouse), (Device::Keyboard, Device::Mouse));
+            let is_button = |key: &str| Key::parse(key).unwrap().button().is_some();
+            assert!(!is_button(keyboard.first()) && is_button(mouse.first()));
+            let check = |lines: &[&str], own, other| {
+                for line in lines {
+                    let Some(Wish::Other(key)) = understand(line, own) else {
+                        panic!("{line}");
+                    };
+                    assert_eq!(is_button(key), own == mouse, "{line}");
+                    assert!(understand(line, other).is_none(), "{line}");
+                }
+            };
+            check(&["ctrl", "f8"], keyboard, mouse);
+            check(&["3", "4", "5"], mouse, keyboard);
+            assert_eq!([WHEEL, BACK, FORWARD].map(virtual_key), [4, 5, 6]);
+        }
+
         /// What went wrong in the first real test: another window, and the key is down before it is heard.
         #[test]
         fn a_press_that_is_swallowed_is_seen() {
@@ -738,6 +870,7 @@ mod windows {
 
         #[test]
         fn what_is_typed_begins_a_part_or_chooses_a_key() {
+            let understand = |line| understand(line, Device::Keyboard);
             let wishes = ["", "ctrl", "f8"].map(|line| understand(line).unwrap());
             let Test { text, open, .. } = run(&[(KeyEvent::Down, true)], wishes.into(), false);
             assert_eq!(text.matches("===").count(), 4, "{text}");

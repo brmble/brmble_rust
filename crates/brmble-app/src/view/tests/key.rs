@@ -1,11 +1,15 @@
 //! The talk key in the window. The worker hears it; the window gets the same keys from the system.
 
 use brmble_client::talk_key::{KeyKind, Why};
+use gpui::NavigationDirection;
 
 use super::*;
-use crate::key::{Choice, KeyNow, KeyTrouble, LIMIT, PRIVACY, Unchosen};
+use crate::key::{
+    CHOOSING, Choice, KeyNow, KeyTrouble, LIMIT, LIMIT_MOUSE, MOUSE, PRIVACY, PRIVACY_MOUSE,
+    Unchosen,
+};
 
-const WAITS: &str = "Press the key that you want. Esc keeps the old one";
+const WAITS: &str = "Press a key or mouse button. Esc or a click here keeps the old one";
 
 impl Bench<'_> {
     fn open_settings(&mut self) {
@@ -87,11 +91,87 @@ fn no_key_does_anything_else_while_the_user_chooses(cx: &mut TestAppContext) {
     assert_eq!(bench.says("settings-key"), "Talk key: Caps Lock");
     assert_eq!(
         bench.says("settings-key-result"),
-        "Nothing changed: no key in 10 seconds"
+        "Nothing changed: no key or mouse button in 10 seconds"
     );
     bench.down("enter");
     bench.up("enter");
     assert_eq!(bench.intents(), [Intent::ChooseKey(true)]);
+}
+
+/// The buttons of the mouse that can be a talk key, and the right one, which cannot.
+const OTHERS: [MouseButton; 4] = [
+    MouseButton::Middle,
+    MouseButton::Navigate(NavigationDirection::Back),
+    MouseButton::Navigate(NavigationDirection::Forward),
+    MouseButton::Right,
+];
+
+/// The user presses the button beside the line of the choice. That takes the keyboard away from the line, and
+/// without the keyboard there is no choice.
+#[gpui::test]
+fn a_button_of_the_mouse_does_not_end_its_own_choice(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    bench.open_settings();
+    let places = [bench.middle("settings-key"), bench.middle("settings-title")];
+    let click = |bench: &mut Bench, button, position| {
+        bench.cx.simulate_event(MouseDownEvent {
+            button,
+            position,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        });
+        bench.cx.simulate_event(MouseUpEvent {
+            button,
+            position,
+            click_count: 1,
+            ..MouseUpEvent::default()
+        });
+    };
+    // From the click on, also before the worker listens.
+    bench.click("settings-key");
+    assert_eq!(bench.intents(), [Intent::ChooseKey(true)]);
+    for waits in [false, true] {
+        if waits {
+            bench.choice(Choice::Waiting);
+        }
+        for button in OTHERS {
+            for place in places {
+                click(&mut bench, button, place);
+                assert_eq!(bench.intents(), [], "{button:?} {place:?}");
+                assert_eq!(bench.focus(), "settings-key", "{button:?} {place:?}");
+            }
+        }
+    }
+    // The left one is the way to end it, on the line and beside it.
+    click(&mut bench, MouseButton::Left, places[0]);
+    assert_eq!(bench.intents(), [Intent::ChooseKey(false)]);
+    bench.choice(Choice::None);
+    bench.start_to_choose();
+    click(&mut bench, MouseButton::Left, places[1]);
+    assert_eq!(bench.intents(), [Intent::ChooseKey(false)]);
+    bench.choice(Choice::None);
+
+    // Without a choice they do what they always did.
+    bench.start_to_choose();
+    bench.choice(Choice::None);
+    assert_eq!(bench.focus(), "settings-key");
+    click(&mut bench, OTHERS[0], places[1]);
+    assert_ne!(bench.focus(), "settings-key");
+}
+
+/// The window waits for the new key to go up, but only if it is one.
+#[gpui::test]
+fn after_a_button_of_the_mouse_the_next_key_works(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    bench.open_settings();
+    for (kind, works) in [(KeyKind::Button, true), (KeyKind::Types, false)] {
+        bench.start_to_choose();
+        bench.model.settings.kind = Some(kind);
+        bench.choice(Choice::Taken);
+        assert_eq!(!bench.is_swallowed("a", false), works, "{kind:?}");
+        bench.up("a");
+        bench.live(Duration::from_millis(2100));
+    }
 }
 
 /// Without this, a click on the button would follow, and the next choice begin.
@@ -417,6 +497,7 @@ fn the_page_says_what_a_key_costs(cx: &mut TestAppContext) {
     bench.publish();
     // What it costs has to be there before somebody chooses.
     assert_eq!(bench.says("settings-key-privacy"), PRIVACY);
+    assert_eq!(bench.says("settings-key-mouse"), MOUSE);
     let gone = ["settings-key-remove", "settings-key-remark"];
     let nodes = bench.nodes();
     assert!(nodes.iter().all(|(id, _)| !gone.contains(&id.as_str())));
@@ -425,8 +506,78 @@ fn the_page_says_what_a_key_costs(cx: &mut TestAppContext) {
     bench.choice(Choice::Waiting);
     assert_eq!(
         bench.says("settings-key"),
-        "Press the key that you want. Esc ends this"
+        "Press a key or mouse button. Esc or a click here ends this"
     );
+}
+
+/// While it waits, Brmble gets keys and the mouse, also while the user is muted and outside a call. The text
+/// about a call says the opposite.
+#[gpui::test]
+fn the_page_says_what_it_gets_while_the_user_chooses(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    bench.open_settings();
+    for (kind, privacy) in [
+        (KeyKind::Modifier, PRIVACY),
+        (KeyKind::Button, PRIVACY_MOUSE),
+    ] {
+        bench.model.settings.kind = Some(kind);
+        bench.choice(Choice::None);
+        assert_eq!(bench.says("settings-key-privacy"), privacy);
+        // The worker can listen before the model says so.
+        bench.click("settings-key");
+        assert_eq!(bench.says("settings-key-privacy"), CHOOSING);
+        assert_eq!(bench.intents(), [Intent::ChooseKey(true)]);
+        bench.choice(Choice::Waiting);
+        assert_eq!(bench.says("settings-key-privacy"), CHOOSING);
+        // The user takes it back, and the worker does not know that yet.
+        bench.click("settings-key");
+        assert_eq!(bench.says("settings-key-privacy"), CHOOSING);
+        assert_eq!(bench.intents(), [Intent::ChooseKey(false)]);
+        for choice in [
+            Choice::Taken,
+            Choice::Unchanged(Unchosen::TimeOver),
+            Choice::None,
+        ] {
+            bench.choice(choice);
+            assert_eq!(bench.says("settings-key-privacy"), privacy);
+        }
+    }
+}
+
+/// The texts of this line are longer than it is.
+#[gpui::test]
+fn the_line_of_the_choice_stays_on_the_page(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Mouse, cx);
+    bench.open_settings();
+    for (width, height) in [SMALLEST, (1024., 720.), (1280., 1300.)] {
+        bench.resize(width, height);
+        for choice in [Choice::None, Choice::Waiting] {
+            bench.choice(choice);
+            let page = bench.bounds("settings-talk-key".into());
+            let line = bench.bounds("settings-key".into());
+            let remove = bench.bounds("settings-key-remove".into());
+            assert!(line.right() < remove.left(), "{width}: {line:?}");
+            assert!(remove.right() <= page.right(), "{width}: {remove:?}");
+        }
+    }
+}
+
+/// With a button of the mouse, what it says about keys would be wrong.
+#[gpui::test]
+fn the_page_says_what_a_button_of_the_mouse_costs(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    bench.open_settings();
+    assert_eq!(bench.says("settings-key-mouse"), MOUSE);
+    bench.model.settings.talk = Talk::Key(Some("Mouse: back button".into()));
+    bench.model.settings.kind = Some(KeyKind::Button);
+    bench.publish();
+    assert_eq!(bench.says("settings-key"), "Talk key: Mouse: back button");
+    assert_eq!(bench.says("settings-key-privacy"), PRIVACY_MOUSE);
+    assert_eq!(bench.says("settings-key-limit"), LIMIT_MOUSE);
+    let remark = "This button still does its normal work too, such as \"back\" in a browser.";
+    assert_eq!(bench.says("settings-key-remark"), remark);
+    let nodes = bench.nodes();
+    assert!(nodes.iter().all(|(id, _)| id != "settings-key-mouse"));
 }
 
 #[gpui::test]
@@ -434,7 +585,7 @@ fn the_bar_says_what_the_key_does(cx: &mut TestAppContext) {
     let mut bench = Bench::new(Scene::Key, cx);
     bench.resize(SMALLEST.0, SMALLEST.1);
     // The second one is the right Shift on a German keyboard.
-    for name in ["F8", "UMSCHALT RECHTS"] {
+    for name in ["F8", "UMSCHALT RECHTS", "Mouse: forward button"] {
         bench.model.settings.talk = Talk::Key(Some(name.into()));
         for (key, text) in [
             (KeyNow::Works, format!("Hold {name} to talk")),
@@ -471,6 +622,7 @@ fn every_reason_fits_in_the_bar(cx: &mut TestAppContext) {
             Why::Session,
             Why::Sleep,
             Why::KeyboardGone,
+            Why::MouseGone,
             Why::NotDown,
             Why::Silence,
             Why::Late,
