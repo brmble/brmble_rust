@@ -56,6 +56,7 @@ class Start:
     sample: int  # of the microphone: the first one in the packets
     silent: int = 0  # samples of silence before it
     cuts: dict = field(default_factory=dict)  # packet -> samples that are left out at its begin
+    fade_in: int = FADE_IN
     same: int = 0  # packets that are the same then
 
     def samples(self, mic, count):
@@ -63,7 +64,7 @@ class Start:
         x = np.zeros(count * FRAME + sum(self.cuts.values()) + FADE)
         spoken = mic[self.sample : self.sample + len(x) - self.silent]
         x[self.silent : self.silent + len(spoken)] = spoken
-        x[self.silent : self.silent + FADE_IN] *= _rise(FADE_IN)
+        x[self.silent : self.silent + self.fade_in] *= _rise(self.fade_in)
         parts, at = [], 0
         for packet in range(count):
             if cut := self.cuts.get(packet, 0):
@@ -146,6 +147,26 @@ def _without_cut(utterance, mic):
     return best[1]
 
 
+def _peaks(piece, mic, earliest, latest):
+    """The samples between these two that are most like this piece, the best one first."""
+    like = _likeness(piece, mic[earliest : latest + len(piece)])
+    peaks = np.flatnonzero((like[1:-1] >= like[:-2]) & (like[1:-1] > like[2:])) + 1
+    return [earliest + int(i) for i in sorted(peaks, key=lambda i: -like[i])[:20]]
+
+
+def _anywhere(utterance, mic, earliest):
+    """The first packet can have sound from any place, whatever comes after it, and also without a fade."""
+    held = opus.lookahead(64000)
+    for fade_in in (FADE_IN, 0):
+        piece = utterance.sound[fade_in + held : FRAME]
+        places = _peaks(piece, mic, earliest, utterance.begin + FRAME)
+        for sample in (place - fade_in + off for place in places for off in (0, -1, 1, -2, 2)):
+            start = Start(sample, fade_in=fade_in)
+            if sample >= 0 and start.error(mic, utterance, 1)[0] < SAME:
+                return start
+    return None
+
+
 def _with_cut(utterance, mic, earliest):
     """The first packet can begin with a cut. Then what comes after the fade is from the place after the cut."""
     held = opus.lookahead(64000)
@@ -153,11 +174,8 @@ def _with_cut(utterance, mic, earliest):
     places = {utterance.begin: None}
     # The second piece begins in the fade. It is longer, so less is like it by chance.
     for first in (FADE + held, FADE):
-        piece = utterance.sound[first : FRAME + held]
-        like = _likeness(piece, mic[earliest : utterance.begin + 48 + len(piece)])
-        peaks = np.flatnonzero((like[1:-1] >= like[:-2]) & (like[1:-1] > like[2:])) + 1
-        for i in sorted(peaks, key=lambda i: -like[i])[:20]:
-            places[earliest + int(i) - first + held] = None
+        for place in _peaks(utterance.sound[first : FRAME + held], mic, earliest, utterance.begin + FRAME):
+            places[place - first + held] = None
     for begin in dict.fromkeys(place + off for place in places for off in (0, -1, 1, -2, 2)):
         if begin < 0:
             continue
@@ -178,7 +196,7 @@ def explain(utterance, mic, earliest):
     """The numbers that make the first packets again from the microphone, or None. `earliest` is the first sample from
     which they can be."""
     count = min(CHECKED, len(utterance.sound) // FRAME)
-    found = _without_cut(utterance, mic) or _with_cut(utterance, mic, earliest)
+    found = _without_cut(utterance, mic) or _anywhere(utterance, mic, earliest) or _with_cut(utterance, mic, earliest)
     while found:
         differ = np.flatnonzero(found.error(mic, utterance, count) > SAME)
         found.same = int(differ[0]) if len(differ) else count
@@ -187,7 +205,7 @@ def explain(utterance, mic, earliest):
             break
 
         def more(cut, found=found, packet=packet):
-            return Start(found.sample, found.silent, found.cuts | {packet: cut})
+            return Start(found.sample, found.silent, found.cuts | {packet: cut}, found.fade_in)
 
         def left(cut, more=more, packet=packet):
             return more(cut).error(mic, utterance, packet + 1)[packet]

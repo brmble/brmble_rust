@@ -4,6 +4,7 @@ import made_up
 import numpy as np
 import pytest
 
+from brmble_harness import opus
 from brmble_harness.mute import BITRATE, LIMITS, ROWS, Event, find_clicks, judge, summary
 from brmble_harness.packets import FRAME, utterances
 from brmble_harness.signals import SR
@@ -101,9 +102,20 @@ def test_old_sound_in_a_packet_with_a_good_number_does_not_pass(old_ms):
         pieces = [(at, begin), (4.0, 4.0 + old_ms / 1000), (begin + old_ms / 1000, 7.5)]
         first = (recording.clicks[0].at - 1, [(recording.clicks[0].at - 1, 2.0)])
         _, unmute = judge(made_up.recording([first, (at, pieces)], recording.clicks, recording.mic))
-        # If it comes first, it says from when it is.
-        old = unmute.over == ["unmute_before"] and unmute.values["unmute_before"] == pytest.approx(1000, abs=0.05)
-        assert old or ("cannot be made again" in unmute.not_judged and not unmute.values)
+        if begin == at:
+            assert unmute.over == ["unmute_before"]
+            assert unmute.values["unmute_before"] == pytest.approx(1000, abs=0.05)
+        else:
+            assert "a later packet cannot be made again" in unmute.not_judged and not unmute.values
+
+
+def test_old_sound_does_not_have_to_begin_with_a_fade():
+    recording = made_up.mute()
+    old, new = recording.utterances[-1], round(4.0 * SR)
+    spoken = np.concatenate([recording.mic[new : new + FRAME], recording.mic[old.begin + FRAME : 7 * SR]])
+    old.sound = opus.decode(opus.encode(spoken[: 200 * FRAME], BITRATE, as_float=True))
+    _, unmute = judge(recording)
+    assert unmute.values["unmute_before"] == pytest.approx(1000, abs=0.05)
 
 
 def test_the_two_listeners_have_to_agree():

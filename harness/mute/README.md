@@ -39,7 +39,7 @@ The commands come where somebody speaks, at moments that follow from the number 
 
 A number in a packet only claims where its sound is from. Old sound in a packet with a good number would be the very fault that this looks for. So `packets.py` looks at the sound itself: **it makes the first 30 packets again from the microphone**. The program begins an utterance with silence up to some sample and fades the microphone in. If it looked back, it is behind, and leaves out up to 12 ms at the begin of a packet until it no longer is. With the right numbers for that, Opus gives the same packets again, bit for bit.
 
-So a search for these few numbers says to the sample where the sound starts, and that nothing else is in those 300 ms. If the first packets cannot be made again, or a later one cannot, the event is not judged. It never passes in silence.
+So a search for these few numbers says to the sample where the sound starts, and that nothing else is in those 300 ms. It looks for the first packet everywhere since the last mute or release. If that packet is from before the limit, the event is red, whatever comes after it. If the first packets cannot be made again, or a later one cannot, the event is not judged. It never passes in silence.
 
 The second listener uses the reader of packets that the app has too. A fault in that reader could hide the same thing on both sides. So official Mumble, which shares nothing with the app, has to play the same utterance from about the same moment on. If it does not, the event is not judged.
 
