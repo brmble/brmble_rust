@@ -663,7 +663,7 @@ The client can now do what X34 did: `brmble talk --copies loss`. **It is off wit
 | Off after 12 s with little loss | New. The exam took three reports in a row. Three pieces of 4 to 5 s are never less than 12 s, and two always are | A server that answers every 10 s ends copies after two answers, and one that answers every 15 s after one. Two pieces that were put together count for their whole time as well, where the exam counted one report |
 | Off after 30 s without a piece that counts | The exam only began to count again then, and left copies on | No answer for so long, or somebody who is silent and only sends pings |
 
-These also mean no copies, and the count begins again: a new connection, voice over TCP, new keys or a resync of the encryption, and a count that goes back. With another format than 72 kb/s in packets of 10 ms there are none either, also if that is because the server allows less.
+These also mean no copies, and the count begins again: a new connection, voice over TCP, new keys or a resync of the encryption, and a count that goes back. With another format than 72 kb/s in packets of 10 ms there are none either, also if that is because the server allows less. `--copies always`, which is for tests, does not look at the rule, but it sends none over TCP either.
 
 **Is it still X34?** The program of the exam (fed8b5d) and the new one made every call of the exam again, with its speech and its losses.
 
@@ -673,10 +673,12 @@ These also mean no copies, and the count begins again: a new connection, voice o
 - **A real server switches it too.** Official Mumble server 1.5.939 with 12% loss on the way to it for 11 s: copies go on, a lost packet comes back from one, and after that they go off. [measured once, in the test `copies_go_along_while_the_server_misses_much`]
 - **What the new rule does elsewhere was not in the exam,** such as late answers and long pauses. Tests hold what it does there, but nobody measured how that sounds.
 
+**In a real call the last packet of an utterance can be without its copy.** After a mute only that packet may still leave, and a copy in it would bring back one that was just thrown away. The same goes for the key that goes up and for a stricter rule. Nobody mutes in the simulator, so there the last packet always has one.
+
 **One difference was a fault of the client.** When the format changes, X34 forgets the packets that it kept for copies, and the client did not. They are of 72 kb/s, so the first two packets with a copy had 138 bytes and not 90. That is repaired, and it never happened to anybody, because nothing sent copies.
 
 ### Listeners who do not know copies
 
 A copy is in the padding of an Opus packet, which a decoder has to skip. [`decoders.py`](decoders.py) gives the same call to two decoders of one libopus, with the copies and without them, and looks whether every sample is the same. **None differs,** in libopus 1.3.1, which is in the first Brmble, 1.4, 1.5.2, which is in Mumble 1.5.857 for Windows, and 1.6.1, which is ours and that of Mumble in the rig. That is over 88,000 packets that were decoded and 4,500 that were concealed, as floats, as whole numbers, and with error correction from the next packet. One wrong byte in one packet is found. [measured: run 52310342467, with builds from the released source; the library of the first Brmble itself gave the same with other speech]
 
-This is about the decoder alone. Whether the program around it plays the packets as well is for the rig to show.
+This is about the decoder alone. Whether the program around it plays the packets as well is for the rig to show. **Nobody has tried N4 from Brmble to Mumble there.** Rule 5 of the exam covers it, but only in the simulator.
