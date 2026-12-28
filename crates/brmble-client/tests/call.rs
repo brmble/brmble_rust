@@ -94,12 +94,12 @@ fn mute_is_complete_when_it_returns() {
 /// The server mutes: the program shows it, although the user did nothing.
 #[test]
 fn what_is_shown_follows_the_server() {
-    let (_fake, server) = start();
+    let (fake, server) = start();
     let stage = Stage::new().unwrap();
     let anna = enter(&stage, &server, "anna", Transmit::Continuous);
     wait_until("open", || !anna.call.is_muted());
     // The session closes by itself. Nobody asked the engine.
-    anna.call.client().disconnect();
+    fake.kick(fake.session_of("anna").unwrap(), "bye");
     wait_until("closed", || anna.call.is_muted());
 }
 
@@ -264,7 +264,7 @@ fn volumes_are_told_as_the_engine_has_them() {
     let id = fake.session_of("ben").unwrap();
     // The server knows ben a moment before anna does, and a level for somebody unknown is lost.
     wait_until("anna knows ben", || {
-        anna.call.client().snapshot().users.contains_key(&id)
+        anna.call.snapshot().users.contains_key(&id)
     });
     assert_eq!(
         (anna.call.volume(), anna.call.level(id)),
@@ -321,9 +321,7 @@ fn nobody_inherits_the_level_of_somebody_else() {
             assert!(!loud(&anna));
         }
         drop(ben);
-        wait_until("ben left", || {
-            !anna.call.client().snapshot().users.contains_key(&id)
-        });
+        wait_until("ben left", || !anna.call.snapshot().users.contains_key(&id));
         if late {
             // The user still sees ben for a moment.
             anna.call.set_level(id, muted);
@@ -337,7 +335,7 @@ fn nobody_inherits_the_level_of_somebody_else() {
         wait_until("carl is heard", || loud(&anna));
         drop(carl);
         wait_until("carl left", || {
-            !anna.call.client().snapshot().users.contains_key(&id)
+            !anna.call.snapshot().users.contains_key(&id)
         });
         fake.give_next(id + 10);
     }
@@ -433,8 +431,10 @@ fn ten_people_who_lose_the_same_packets() {
     for talker in &talkers {
         talker.client.connect();
     }
-    let ready = |client: &Client| client.snapshot().voice_blocked.is_none();
-    wait_until("everybody", || talkers.iter().all(|t| ready(&t.client)));
+    let ready = |now: Snapshot| now.voice_blocked.is_none();
+    wait_until("everybody", || {
+        talkers.iter().all(|t| ready(t.client.snapshot()))
+    });
 
     // The loudspeaker of the owner with 7 ms, and the shortest period that Windows offers.
     for period in [336, 144] {
@@ -453,8 +453,7 @@ fn ten_people_who_lose_the_same_packets() {
         let anna = stage.enter(config(&behind, "anna"), calls, Spec::default(), speaker);
         let anna = anna.unwrap();
         wait_until("voice", || {
-            ready(anna.call.client())
-                && anna.call.client().snapshot().statistics.route == Route::Udp
+            ready(anna.call.snapshot()) && anna.call.snapshot().statistics.route == Route::Udp
         });
         let stop = std::sync::atomic::AtomicBool::new(false);
         thread::scope(|scope| {

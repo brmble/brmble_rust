@@ -71,7 +71,10 @@ pub use brmble_engine::playout::{Level, PlayoutConfig};
 
 use crate::talk_key::{Key, Keyboard};
 use crate::voice::Standing;
-use crate::{Client, ClientConfig, Events, Started, Time, TransmitMode};
+use crate::{
+    Client, ClientConfig, Clock, Credentials, Events, Fingerprint, Snapshot, Started, Time,
+    TransmitMode,
+};
 use bluetooth::Guard;
 use key::{Ends, TalkKey};
 pub use key::{KeyState, TalkKeyStatus};
@@ -377,11 +380,35 @@ impl Call {
         })
     }
 
-    /// The client behind it, for everything that has nothing to do with sound: channels, credentials,
-    /// certificates and [`Client::snapshot`]. Mute, deafen, connect and disconnect with the methods
-    /// of the call: those of the client work too, but cut off the last word.
-    pub fn client(&self) -> &Client {
+    /// Not public: who mutes or connects here goes past the thread of the microphone, and then sound from during a
+    /// mute can leave after it.
+    fn client(&self) -> &Client {
         self.client.as_ref().expect("only gone while dropping")
+    }
+
+    /// See [`Client::snapshot`].
+    pub fn snapshot(&self) -> Snapshot {
+        self.client().snapshot()
+    }
+
+    /// The clock of the times in [`Events`].
+    pub fn clock(&self) -> Clock {
+        self.client().clock()
+    }
+
+    /// See [`Client::join_channel`].
+    pub fn join_channel(&self, channel: u32) {
+        self.client().join_channel(channel);
+    }
+
+    /// See [`Client::set_credentials`].
+    pub fn set_credentials(&self, credentials: Credentials) {
+        self.client().set_credentials(credentials);
+    }
+
+    /// See [`Client::trust_certificate`].
+    pub fn trust_certificate(&self, certificate: Fingerprint) {
+        self.client().trust_certificate(certificate);
     }
 
     /// Connects now, see [`Client::connect`].
@@ -812,7 +839,7 @@ mod tests {
     use brmble_device::fake::{Fake, Spec};
 
     use super::*;
-    use crate::{Credentials, Identity, ServerAddress, VoiceSettings};
+    use crate::{Identity, ServerAddress, VoiceSettings};
 
     struct ByHand {
         fake: Arc<Fake>,
@@ -1235,34 +1262,6 @@ mod tests {
                     assert!(!anna.call.is_muted(), "case {n}");
                 }
             }
-        }
-    }
-
-    /// The client is public, so somebody can mute and unmute there and not in the call. The thread hears nothing of
-    /// that, and the user may not stay silent. But it does not open what the call closed.
-    #[test]
-    fn muting_and_unmuting_the_client_itself_leaves_nobody_silent() {
-        let mut anna = ByHand::online(Transmit::Continuous);
-        let acts: [fn(&Client, bool); 2] = [Client::set_self_mute, Client::set_self_deaf];
-        for act in acts {
-            act(anna.call.client(), true);
-            anna.run(100);
-            act(anna.call.client(), false);
-            anna.watch();
-            anna.run(100);
-            assert!(anna.leaving() > 5);
-        }
-        for act in acts {
-            anna.fill();
-            anna.call.set_muted(true);
-            act(anna.call.client(), false);
-            anna.watch();
-            assert!(anna.run(100) > 5, "the thread missed it");
-            assert_eq!(anna.leaving(), 0);
-            assert!(anna.call.is_muted());
-            anna.call.set_muted(false);
-            anna.run(100);
-            assert!(anna.leaving() > 5);
         }
     }
 
