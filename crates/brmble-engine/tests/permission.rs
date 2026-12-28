@@ -546,6 +546,18 @@ impl Series {
     /// Runs it again with the opposite sign in what may not leave. Returns how often that was compared,
     /// or the first difference.
     fn compare(&self) -> Result<Compared, String> {
+        let voice = marked(&vec![true; self.length()]);
+        if !self.is_plain() {
+            return self.compare_with(&voice);
+        }
+        // Loud all the time, so nothing is left out as a pause.
+        let mut noise = Noise::new(3);
+        let loud = voice.iter().map(|s| 0.5 * s + 0.1 * noise.next());
+        self.compare_with(&loud.collect::<Vec<f32>>())
+    }
+
+    /// The same with this sound.
+    fn compare_with(&self, sound: &[f32]) -> Result<Compared, String> {
         let plain = self.is_plain();
         let small;
         let series = if plain {
@@ -557,15 +569,7 @@ impl Series {
         let steps = series.steps();
         let model = series.model(&steps);
         let (closed, came) = (&model.closed, &model.came);
-        let sound: Vec<f32> = if plain {
-            // Loud all the time, so nothing is left out as a pause.
-            let voice = marked(&vec![true; closed.len()]);
-            let mut noise = Noise::new(3);
-            voice.iter().map(|s| 0.5 * s + 0.1 * noise.next()).collect()
-        } else {
-            marked(&vec![true; closed.len()])
-        };
-        let run = series.play(&steps, &sound);
+        let run = series.play(&steps, sound);
 
         // First what was closed when it came in. That may not be in any packet. Then all that was
         // closed later, step by step: from there on it may not be in one.
@@ -618,7 +622,7 @@ impl Series {
                 }
             }
         }
-        compared.by_key = series.compare_the_key(&steps, &model, &sound, &run)?;
+        compared.by_key = series.compare_the_key(&steps, &model, sound, &run)?;
         Ok(compared)
     }
 
@@ -687,6 +691,17 @@ fn marked(allowed: &[bool]) -> Vec<f32> {
         0.12 * loud * voice + 0.0005 * noise.next() + mark
     };
     allowed.iter().enumerate().map(one).collect()
+}
+
+/// Noise that is hard to catch up with. Nothing in it repeats itself, and it is silent for 40 ms in every
+/// second or it would count as the noise of the room, which is left out at once.
+fn loud_noise(length: usize) -> Vec<f32> {
+    let mut noise = Noise::new(5);
+    let mut one = |n: usize| {
+        let loud = if n % 48_000 < 1920 { 0.0 } else { 0.3 };
+        loud * noise.next()
+    };
+    (0..length).map(&mut one).collect()
 }
 
 /// The first place where the mark is louder than `limit`, in windows of `length` samples.
@@ -1118,6 +1133,67 @@ fn late_release_while_behind(frames: u32) {
     }
 }
 
+/// The packets become longer while the sound is behind. Then more of it waits than the engine remembers the
+/// times of, and the release is from before all that it still remembers.
+#[test]
+fn a_late_release_takes_back_what_was_forgotten() {
+    let mut settings = config(Transmit::PushToTalk, 1);
+    settings.key.lead = ms(100);
+    settings.key.tail = Duration::ZERO;
+    // Ten frames without a sound, ten with it before the key, and seven after that.
+    let mut sound = vec![0.0; 6 * FRAME_SAMPLES];
+    sound.extend(loud_noise(21 * FRAME_SAMPLES));
+    // The first frame leaves in a packet of 10 ms. The 10 after it and 5 new ones wait. The one sample
+    // more makes room, and then only the times of 11 frames are left.
+    let mut blocks = vec![block(FRAME_SAMPLES, 0); 26];
+    blocks.push(block(1, 0));
+    let comes = 26 * FRAME_SAMPLES + 1;
+    for released in 11..26 {
+        let from = released * FRAME_SAMPLES;
+        let acts = vec![
+            deed(20 * FRAME_SAMPLES, Act::Press),
+            deed(21 * FRAME_SAMPLES, Act::Format(72_000, 6)),
+            late(comes, (comes - from) as i64, Act::Release),
+        ];
+        let series = Series::new(settings, acts, blocks.clone());
+        let run = series.play(&series.steps(), &sound);
+        assert_eq!(run.sent.len(), 2);
+        let end = &run.sent[1];
+        assert!(end.last && end.sound.len() == 6 * FRAME_SAMPLES);
+        let count = end.sound.iter().filter(|sample| **sample != 0.0).count();
+        let allowed = (released - 11) * FRAME_SAMPLES;
+        assert!(count <= allowed + FADE, "{released}: {count}");
+        // Of the last 110 ms every time is known, so nothing more is taken back there.
+        if comes - from < 5280 {
+            let caught_up = run.decisions.last().unwrap().0 as usize;
+            let least = allowed.min(5 * FRAME_SAMPLES) - caught_up;
+            assert!(count >= least, "{released}: {count} of {least}");
+        }
+        series.check();
+    }
+}
+
+/// The release is from before all that the engine remembers, but nothing of that time waits any more. So the
+/// word goes on until the end that belongs to it, in the same utterance.
+#[test]
+fn a_very_late_release_does_not_break_a_word() {
+    for frames in [1, 2, 4, 6] {
+        let mut settings = config(Transmit::PushToTalk, frames);
+        settings.key.tail = ms(300);
+        let acts = vec![deed(4000, Act::Press), late(26_000, 14_000, Act::Release)];
+        let series = Series::new(settings, acts, vec![block(480, 0); 80]);
+        let packets = series.check();
+        assert_eq!(packets.iter().filter(|(_, last)| *last).count(), 1);
+        // From 20 ms before the key to 300 ms after the release, and the rest of the last packet.
+        let count: usize = packets.iter().map(|(sound, _)| sound.len()).sum();
+        let expected = 12_000 + 14_400 - 4000 + 960;
+        assert!(
+            (expected - 480..expected + 3400).contains(&count),
+            "{count}"
+        );
+    }
+}
+
 /// The rule is set again, with a time from before the key went down.
 #[test]
 fn the_same_rule_again_ends_nothing() {
@@ -1495,6 +1571,16 @@ fn blocks() -> impl Strategy<Value = Vec<Block>> {
     prop_oneof![2 => any, 1 => steady]
 }
 
+/// Never exactly up to a sample, where one nanosecond of rounding would decide. The user's clock is 10 us
+/// off, so this is another number.
+fn near(time: u64) -> Duration {
+    if time == 0 {
+        Duration::ZERO
+    } else {
+        ms(time) + Duration::from_micros(7)
+    }
+}
+
 fn series() -> impl Strategy<Value = Series> {
     let lead = prop_oneof![Just(0u64), 0u64..60];
     let key = (lead, prop_oneof![Just(0u64), 0u64..250]);
@@ -1503,15 +1589,6 @@ fn series() -> impl Strategy<Value = Series> {
     (settings, acts, blocks()).prop_map(|(settings, acts, blocks)| {
         let (transmit, frames, (lead, tail), hold) = settings;
         let mut config = config(transmit, frames);
-        // Never exactly up to a sample, where one nanosecond of rounding would decide. The user's
-        // clock is 10 us off, so this is another number.
-        let near = |time| {
-            if time == 0 {
-                Duration::ZERO
-            } else {
-                ms(time) + Duration::from_micros(7)
-            }
-        };
         config.key.lead = near(lead);
         config.key.tail = near(tail);
         config.voice.hold = ms(hold);
@@ -1612,6 +1689,49 @@ fn switching_series(only_rules: bool) -> impl Strategy<Value = Series> {
     })
 }
 
+/// The key goes down with a long time before it that belongs to it, and the packets become longer while that
+/// sound still waits. Then the program hears late that the key went up, often later than the engine remembers
+/// what it has.
+///
+/// More than it remembers only waits for one frame: when 60 ms are nearly full, and the packets before that
+/// were short and few. So most of this is close to that.
+fn waiting_series() -> impl Strategy<Value = Series> {
+    let hold = |change, hold, late, frames| {
+        let format = (48_000u32..200_000, frames);
+        (4000usize..9000, change, hold, late, format)
+    };
+    let hold = prop_oneof![
+        1 => hold(0usize..1500, 1000usize..3500, 2000i64..9000, 2u32..9),
+        3 => hold(480usize..1000, 2000usize..2900, 5500i64..9000, 6u32..7),
+    ];
+    let lead = prop_oneof![1 => 50u64..100, 3 => Just(100)];
+    // The comparison looks at six moments at most.
+    let holds = prop::collection::vec(hold, 1..6);
+    // What comes late is no longer from before the key, so most devices here are on time.
+    let on_time = (prop::sample::select(vec![128, 144, 336, 480]), 0usize..100);
+    let on_time = on_time.prop_map(|(samples, late)| vec![block(samples, late); 64_000 / samples]);
+    let blocks = prop_oneof![1 => blocks(), 3 => on_time];
+    (series(), lead, holds, blocks).prop_map(|(mut series, lead, holds, blocks)| {
+        series.blocks = blocks;
+        series.config.transmit = Transmit::PushToTalk;
+        series.config.key.lead = near(lead);
+        series.acts.clear();
+        let mut time = 0;
+        for (pause, change, hold, by, (bitrate, frames)) in holds {
+            let press = time + pause;
+            let longer = press + change;
+            time = longer + hold;
+            series.acts.extend([
+                deed(press, Act::Format(bitrate, 1)),
+                deed(press, Act::Press),
+                deed(longer, Act::Format(bitrate, frames)),
+                late(time, by, Act::Release),
+            ]);
+        }
+        series
+    })
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(300))]
 
@@ -1632,6 +1752,11 @@ proptest! {
         ]
     ) {
         let compared = series.compare();
+        prop_assert!(compared.is_ok(), "{}", compared.unwrap_err());
+    }
+    #[test]
+    fn what_waits_too_long_is_taken_back_too(series in waiting_series()) {
+        let compared = series.compare_with(&loud_noise(series.length()));
         prop_assert!(compared.is_ok(), "{}", compared.unwrap_err());
     }
 }
