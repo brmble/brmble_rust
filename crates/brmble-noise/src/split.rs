@@ -148,3 +148,25 @@ fn scaled(sound: &[f32; FRAME_SIZE]) -> [f32; FRAME_SIZE] {
     out.iter_mut().for_each(|sample| *sample *= SCALE);
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nothing outside shows it for `Ears`: in silence the network is not asked, so the gains are the same.
+    #[test]
+    fn both_filters_against_rumble_stop_in_silence() {
+        let (mut ears, mut mouth) = (Ears::new(), Mouth::new());
+        let mut sound = [0.4; FRAME_SIZE];
+        sound[..FRAME_SIZE / 2].fill(-0.5);
+        mouth.speak(&sound, &ears.hear(&sound));
+        assert!(ears.high_pass.0.iter().all(|rest| *rest != 0.0));
+        assert!(mouth.high_pass.0.iter().all(|rest| *rest != 0.0));
+        for _ in 0..100 {
+            let silence = [0.0; FRAME_SIZE];
+            mouth.speak(&silence, &ears.hear(&silence));
+        }
+        assert_eq!(ears.high_pass.0, [0.0; 2]);
+        assert_eq!(mouth.high_pass.0, [0.0; 2]);
+    }
+}
