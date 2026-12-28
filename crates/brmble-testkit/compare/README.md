@@ -481,17 +481,32 @@ E34 failed on rule 11, and that stays a no. The concealment is [repaired](#conce
     5. A reader chose it anew: the same one who chose the limits of rule 11, and who has seen no result. They knew the purpose, how many draws and clips there are, and a guessed spread of 0.04 between draws. They did not know that there had been a clause, nor that a try had failed one. It was taken over as it is.
 
     **It is easier to meet than the 0.15 for each draw,** and the try would have passed it, with 0.14, 0.15 and 0.13. The reasons of that reader: it asks directly whether there is still a clear gain without the best draw, so one draw of 0.30 and two of 0.075 fail, and three near 0.15 pass. It is 0.10 because leaving out the best one lowers the average by chance alone, and 0.15 a second time would only repeat the main rule. With that guessed spread a true gain of 0.15 fails it in about 9% of the cases with three draws and 2% with five, and one of 0.20 almost never [computed by hand]. If the spread is far above 0.04, that is a finding about the exam and no reason to move the 0.10. So the verdict prints it.
-9. **The scripts were repaired after a review, before any score.** Loud frames are now counted on the packets of the simulator: before, speech was encoded on through silence, so that the last two frames of a piece of speech had copies that nobody sends. Missing or broken numbers no longer pass, nothing is rounded before it is compared, and rule 9 counts to the end of the call. No limit moved. The numbers of A72 on which the limits of rule 11 were chosen did, on the same old speech and losses [measured]:
+9. **The scripts were repaired after a review, before any score.** Loud frames are now counted on the packets of the simulator: before, speech was encoded on through silence, so that the last two frames of a piece of speech had copies that nobody sends. Missing or broken numbers no longer pass, nothing is rounded before it is compared, and rule 9 counts to the end of the call. No limit moved by that. The numbers of A72 on which the limits of rule 11 were chosen did, on the same old speech and losses [measured]:
 
     | A72, per minute of speech | N3-5 | N3-10 | N4 | N5 | N6 |
     |---|---|---|---|---|---|
     | a, b, d when the limits were chosen | 10.6, 1.3, 0.8 | 15.7, 2.5, 1.8 | 11.4, 1.5, 1.5 | 14.3, 1.5, 1.7 | 17.3, 3.6, 2.8 |
-    | a, b, d now | 11.0, 1.0, 0.5 | 15.1, 1.9, 1.3 | 11.6, 1.5, 1.5 | 14.3, 2.1, 1.4 | 24.1, 4.5, 4.1 |
+    | a, b, d now | 10.8, 1.0, 0.5 | 15.1, 1.9, 1.3 | 11.6, 1.5, 1.5 | 14.4, 2.1, 1.4 | 24.1, 4.5, 4.1 |
     | c before the concealment was repaired | 1.9% | 2.1% | 4.8% | 1.6% | 2.1% |
     | c when the limits were chosen | 1.4% | 1.3% | 3.3% | 1.1% | 1.1% |
     | c now | 1.7% | 1.5% | 2.2% | 1.2% | 1.6% |
 
     **What X34 has to reach in c moved with the repair of the concealment,** and became harder. The tables above this section were counted with the old way.
+10. **Rule 11a got a ceiling after that repair,** before any score. With 24.1 on N6 in the place of 17.3, the same 25% would allow 6.0 in the place of 4.3. The author and the coordinator both knew results, so neither could decide whether that is right. The reader who chose the limits got the new numbers of A72 and M72 only, and nothing about X34. They kept the 25% and put a ceiling of 5.0 on it, because in their first answer they had called a limit between 2 and 5 defensible. So the ceiling comes from that answer and not from the new numbers. On the old speech it binds only on N6. They kept e and f as they are.
+11. **How `loud.rs` compares with what the program plays.** It has no playout. The sound of the program itself, from the simulator with the real playout, has fewer frames that are more than 6 dB too loud, on the old speech [measured]:
+
+    | A72, a per minute of speech | N3-5 | N3-10 | N4 | N5 | N6 |
+    |---|---|---|---|---|---|
+    | `loud.rs` | 10.8 | 15.1 | 11.6 | 14.4 | 24.1 |
+    | What the program plays | 8.8 | 10.2 | 11.0 | 11.4 | 20.5 |
+
+    All cells are counted with the same measure, so the rules compare like with like. But **the numbers per minute are not what a listener hears.** For M72 this was not compared, because its delay moves within a clip.
+12. **M72 now gives up after 11 lost frames** and is silent then, as Mumble does (`iMissCount > 10`, src/mumble/AudioOutputSpeech.cpp:333 of version 1.5.939), and the next packet gets a new decoder. Before, `loud.rs` concealed for as long as the gap was. Only N4, N5 and N6 have gaps that long. Most numbers of M72 went down by it, which is harder for X34 [measured, old speech, per minute]:
+
+    | M72: a, b, d, e, f | N4 | N5 | N6 |
+    |---|---|---|---|
+    | Without giving up | 15.9, 2.9, 3.4, 2.1, 0.7 | 14.3, 2.1, 1.4, 1.2, 0.2 | 32.0, 6.5, 7.1, 3.1, 2.1 |
+    | As it is now | 14.7, 2.1, 2.5, 1.8, 0.6 | 14.6, 2.1, 1.4, 1.2, 0.2 | 32.0, 5.9, 5.9, 2.3, 1.2 |
 
 ### What is new in it
 
@@ -518,7 +533,7 @@ X34 is compared with A72 and with M72, tuned Mumble that hears A72. MX34 is tune
 
     | | What is counted | Against M72 | Against A72 |
     |---|---|---|---|
-    | **a** | Frames more than 6 dB louder than the original | The whole interval below 0 | Average at most 0, upper end at most 25% of what A72 has there in this exam |
+    | **a** | Frames more than 6 dB louder than the original | The whole interval below 0 | Average at most 0, upper end at most 25% of what A72 has there in this exam, and never more than 5.0 |
     | **b** | Those of a that are above -30 dBFS | The whole interval below 0 | Average at most 0, upper end at most 1.0 |
     | **d** | Frames more than 12 dB louder | The whole interval below 0 | Average at most 0, upper end at most 0.5 |
     | **e** | Moments of three or more frames of a in a row | At most as many, with the allowance of rule 4 | The same |
@@ -545,7 +560,9 @@ Rule 7 chose between two ways and rule 10 was about DRED, so there are none.
 
 **A job that breaks down** has ended with an error or without its files, and nothing of its scores was printed. It runs again, at most three times, and the outcome says how often that was. A job that gave its numbers never runs again, also not after a failed check.
 
-**For the report, without any say in the outcome:** N42, which is the losses of N4 with the delays of N2; the delay of X34 and A72 on N5 and N6; the energy above 8 kHz while copies are on; and frames that are too loud in the 400 ms behind each clip, where voice activation holds on and a gap can go on.
+**A try of the scripts** (`exam.py try`) leaves out the check of the simulator, because it has too little speech for that. Its outcome is always "try" and never one of the three. `test_exam.py` tries the verdict with something wrong on purpose each time, and just below and above the limits of 11a.
+
+**For the report, without any say in the outcome:** N42, which is the losses of N4 with the delays of N2; the delay of X34 and A72 on N5 and N6; the energy above 8 kHz while copies are on; frames that are too loud in the 400 ms behind each clip, where voice activation holds on and a gap can go on; and frames of silence where the original has speech, per minute. A listener hears those as holes, and of the rules only the ones with PLCMOS see them. Silence is below -60 dBFS while the original is above -45 dBFS, which is where voice activation begins here.
 
 **About rule 11:**
 

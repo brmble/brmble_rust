@@ -148,9 +148,12 @@ def ceiling(packed, out):
     """Rule 11a asks for at most 25% of A72, and never for more than 5.0 per minute."""
     found = json.loads((packed / "exam.json").read_text(encoding="utf-8"))
     (out / "exam.csv").write_bytes((packed / "exam.csv").read_bytes())
-    # As many up as down, so the average is 0. The end of the interval grows with the size.
+    # Up for some speakers and down for others, so that the average is 0. The end of the interval grows with the size.
+    x34 = [one["speakers"].values() for one in found["loud"] if (one["cell"], one["trace"]) == ("X34", "N6")]
+    count = np.sum([[sums[exam.COLUMNS.index("frames")] for sums in speakers] for speakers in x34], axis=0)
     shape = np.array([1, -1] * (exam.SPEAKERS // 2), dtype=float)
-    end = exam.interval(shape, np.full(len(shape), float(exam.MINUTE)))[1]
+    shape -= np.average(shape, weights=count)
+    end = exam.interval(shape * count / exam.MINUTE, count)[1]
     for a72, high, wanted in [(24, 4.99, "yes"), (24, 5.01, "?"), (16, 3.99, "yes"), (16, 4.01, "?")]:
         # A bit below 0, so that rounding does not make the average positive.
         more = (shape * high / end - 1e-6).tolist()
