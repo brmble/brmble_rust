@@ -40,14 +40,20 @@ def difference(a, b):
     return np.mean([a[key] - b[key] for key in a]), low, high
 
 
-def main():
-    results = Path(sys.argv[1])
+def load(results):
+    """The reports by cell and trace, and the scores by cell."""
     reports = {}
-    for path in results.glob("*.jsonl"):
-        for line in lines(path):
-            if line["run"] is None:
-                reports[path.stem, line["trace"]] = line["report"]
-    found = {path.stem: scores(path) for path in results.glob("*.csv")}
+    for cell in CELLS:
+        path = results / f"{cell}.jsonl"
+        if path.exists():
+            for line in lines(path):
+                if line["run"] is None:
+                    reports[cell, line["trace"]] = line["report"]
+    return reports, {cell: scores(results / f"{cell}.csv") for cell in CELLS if (results / f"{cell}.csv").exists()}
+
+
+def main():
+    reports, found = load(Path(sys.argv[1]))
     cells = [cell for cell in CELLS if (cell, "N4") in reports]
 
     def show(title, value):
