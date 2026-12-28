@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::mem;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::Thread;
 use std::time::Instant;
@@ -57,6 +57,8 @@ pub(crate) struct Standing {
     turns: AtomicU32,
     /// What the server allows in bits per second. 0 before it said so.
     limit: AtomicU32,
+    /// Much gets lost on the way to the server.
+    copies: AtomicBool,
     /// Number of the present connection, or of the last one, see [`VoicePacket::connection`].
     connection: AtomicU32,
     /// Another number each time that the user gets into another channel, so also after a way back.
@@ -124,6 +126,14 @@ impl Standing {
 
     pub fn limit(&self) -> Option<u32> {
         Some(self.limit.load(Ordering::Relaxed)).filter(|limit| *limit > 0)
+    }
+
+    pub fn set_copies(&self, needed: bool) {
+        self.copies.store(needed, Ordering::Relaxed);
+    }
+
+    pub fn copies(&self) -> bool {
+        self.copies.load(Ordering::Relaxed)
     }
 
     pub fn set_connection(&self, connection: u32) {

@@ -91,6 +91,7 @@ pub struct CallConfig {
     /// `None` to only speak.
     pub loudspeaker: Option<StreamConfig>,
     pub capture: CaptureConfig,
+    pub copies: SendCopies,
     pub playout: PlayoutConfig,
     /// Volume of everybody from the first sample on, see [`Call::set_volume`].
     pub volume: f32,
@@ -112,12 +113,26 @@ impl Default for CallConfig {
             }),
             loudspeaker: Some(StreamConfig::default()),
             capture: CaptureConfig::default(),
+            copies: SendCopies::default(),
             playout: PlayoutConfig::default(),
             volume: 1.0,
             bluetooth: Vec::new(),
             keyboard: None,
         }
     }
+}
+
+/// When every packet also has a [copy](brmble_engine::codec::copies) of an older one, which brings back speech that got
+/// lost. Only packets of the [usual format](Format::default) have them, so not if the user or the server wants less.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SendCopies {
+    /// Until it is known what the clients of others and real networks make of them.
+    #[default]
+    Never,
+    /// While the server misses much of what we send, see [`brmble_proto::copies`].
+    AgainstLoss,
+    /// Only for tests.
+    Always,
 }
 
 /// A started call and what it tells.
@@ -303,7 +318,8 @@ impl Call {
             received,
             board.clone(),
             wishes.silent(),
-        );
+        )
+        .with_copies(config.copies);
         let (to_playing, received) = orders(writer.waker());
         let playing = Playing::new(
             backend.clone(),

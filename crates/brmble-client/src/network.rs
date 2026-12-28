@@ -204,6 +204,8 @@ impl State {
         self.session.on_timeout(self.now());
         self.handle_outputs(None);
         self.report_voice_blocked();
+        let needed = self.session.needs_copies(self.now());
+        self.network.standing.set_copies(needed);
         if busy {
             return Round::Busy;
         }
