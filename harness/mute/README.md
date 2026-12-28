@@ -34,6 +34,8 @@ The route is `udp`, or `tunnel` with UDP blocked. The log of the proxy has to sh
 - **A click is late and never early**, so it could hide a leak. The talker hears every click back. The time that this takes is the most that the click can be late, and it is added to every value.
 - **All values are speech at the microphone.** "10 ms after" is a sound that was made 10 ms after the click, whenever it was heard. For that the judge looks for the delay of the speech around every command.
 
+**A verdict is about one commit.** It is in every `run.json` and in the report. After a change of the way in which the app sends, `changes` at least has to be run again.
+
 The commands come where somebody speaks, at moments that follow from the number of the recording. They use only the speakers of the split `calibration`.
 
 ### What is in a packet
