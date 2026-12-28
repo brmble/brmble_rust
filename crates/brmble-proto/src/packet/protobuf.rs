@@ -332,7 +332,7 @@ mod tests {
 
     #[test]
     fn what_cannot_be_sent() {
-        let encode = |voice| Protobuf::Server.encode(&Packet::Voice(voice));
+        let encode = |voice: Voice<'_>| Protobuf::Server.encode(&Packet::Voice(voice));
         let nobody = Voice {
             speaker: None,
             ..voice(b"opus")
