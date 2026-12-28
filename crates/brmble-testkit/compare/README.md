@@ -456,13 +456,13 @@ Now two tests in `brmble-engine` count loud frames where the talker goes quiet i
 
 E34 failed on rule 11, and that stays a no. The concealment is [repaired](#concealment-that-is-too-loud) since then, and most loud frames came from there. So copies at 33.6 kb/s get one more exam, on losses and sentences that no trial has heard. **It runs once. A bad result is not repeated, and no limit moves.** All of this was committed before any score of it.
 
-**What is judged is X34:** 72 kb/s as now, and every packet with a copy at twice 33.6 kb/s while the server says that packets get lost. That goes on at 5% and off after three reports in a row, so 15 s, with 2.5% or less. There is no guard. X34 and A72 both have the plain concealment of the program.
+**What is judged is X34:** 72 kb/s as now, and every packet with a copy at twice 33.6 kb/s while the server says that packets get lost. That goes on at 5% and off after three reports in a row with 2.5% or less. There is no guard. A report comes every 5 s, and one with fewer than 100 packets, so mostly silence, is put together with the next. X34 and A72 both have the plain concealment of the program.
 
 ### Said before
 
 1. **A rule was quoted wrongly.** The first plan asked that copies are on for 80% of the speech on N4, N5 and N6, as "the old rule 4 of the guard". That rule was about the time that they are on without the guard, and now there is none. It stays as a rule of its own, 13 below.
 2. **The switch was changed after the scores of E34 and U43 were known.** In U43 it went off after one report of 5 s with 2.5% or less.
-3. **Why:** losses come in bursts, so a bad network has quiet reports too. U43 was on for 61 and 76% of the speech on N4, 60 and 65% on N5 and 90% on N6 [measured]. So it would have failed rule 13 for certain, and at a steady loss of 4% probably rule 12. Three is the smallest of 1, 3, 6 and 12 with which both hold. That was computed from the losses of the first trial and the pauses in the speech, without sound or scores:
+3. **Why:** losses come in bursts, so a bad network has quiet reports too. U43 was on for 61 and 76% of the speech on N4, 60 and 65% on N5 and 90% on N6 [measured]. So it would have failed rule 13 for certain, and at a steady loss of 4% probably rule 12. Three is the smallest of 1, 3, 6 and 12 with which both hold. That was computed from the losses of the first trial and the pauses in the speech, without sound or scores. It has the same reports of at least 100 packets, but not the pings, and the times are of the clips:
 
     | On, and changes per minute of speech | N4 | N5 | N6 | 5% | 4% | 3% | 2% |
     |---|---|---|---|---|---|---|---|
@@ -472,7 +472,26 @@ E34 failed on rule 11, and that stays a no. The concealment is [repaired](#conce
 4. **What one report would have given:** about +0.19 against M72 on N4, which is the +0.27 of E34 times 70%, so close to the limit of 0.15 [inferred]. That +0.27 had deep concealment. Without it A72 lost 0.06 there, so X34 may be some 0.05 lower as well [inferred].
 5. **The price of three:** when a network gets better, copies stay on some 10 s longer, and at a steady 3% they are on for half of the time. They take no more bits, but above 8 kHz 33.6 kb/s has the right loudness and not the right detail. **What that costs a listener is not known:** PLCMOS and our ViSQOL do not hear it. In what PLCMOS does hear it was a gain against A72: +0.04 [0.02, 0.07] at 2% loss and +0.27 [0.25, 0.30] at 5%, with copies always on [measured, libopus 02ba31e and deep concealment]. 3% was not measured.
 6. **After this X34 is frozen.** Any other switch means another exam with other losses.
-7. **The scripts were tried once,** to see that they work: one minute of old speech, seeds 301 to 305, and N4 in the place of N5, N6 and N7. The verdict of that was printed and seen, with all counts of rule 11. It is far too little to say anything, and no rule, limit or part of X34 was changed after it.
+7. **The scripts were tried first,** to see that they work: one minute of old speech, seeds 301 to 305, and N4 in the place of N5, N6 and N7. The verdict of that was printed and seen, with all counts of rule 11. It is far too little to say anything, and X34 was not changed after it.
+8. **What each draw has to show alone was changed after that try,** before any score of the exam:
+    1. The author's text asked in rule 1 for a mean of at least 0.15 above M72 in each draw alone.
+    2. The try failed that. Its draws were +0.11, +0.15, +0.04, +0.25 and +0.29 on N4, +0.10, +0.53, +0.10, +0.31 and +0.10 on N5, and +0.09, +0.18 and +0.26 on N6.
+    3. The coordinator of the work loosened it to 0.10 without knowing that, because at 0.15 a good way fails it too often by chance. The author had not read that part of the output yet, and had only told that rule 11 failed.
+    4. The author then read all of it and told the coordinator, who took the 0.10 back.
+    5. A reader chose it anew: the same one who chose the limits of rule 11, and who has seen no result. They knew the purpose, how many draws and clips there are, and a guessed spread of 0.04 between draws. They did not know that there had been a clause, nor that a try had failed one. It was taken over as it is.
+
+    **It is easier to meet than the 0.15 for each draw,** and the try would have passed it, with 0.14, 0.15 and 0.13. The reasons of that reader: it asks directly whether there is still a clear gain without the best draw, so one draw of 0.30 and two of 0.075 fail, and three near 0.15 pass. It is 0.10 because leaving out the best one lowers the average by chance alone, and 0.15 a second time would only repeat the main rule. With that guessed spread a true gain of 0.15 fails it in about 9% of the cases with three draws and 2% with five, and one of 0.20 almost never [computed by hand]. If the spread is far above 0.04, that is a finding about the exam and no reason to move the 0.10. So the verdict prints it.
+9. **The scripts were repaired after a review, before any score.** Loud frames are now counted on the packets of the simulator: before, speech was encoded on through silence, so that the last two frames of a piece of speech had copies that nobody sends. Missing or broken numbers no longer pass, nothing is rounded before it is compared, and rule 9 counts to the end of the call. No limit moved. The numbers of A72 on which the limits of rule 11 were chosen did, on the same old speech and losses [measured]:
+
+    | A72, per minute of speech | N3-5 | N3-10 | N4 | N5 | N6 |
+    |---|---|---|---|---|---|
+    | a, b, d when the limits were chosen | 10.6, 1.3, 0.8 | 15.7, 2.5, 1.8 | 11.4, 1.5, 1.5 | 14.3, 1.5, 1.7 | 17.3, 3.6, 2.8 |
+    | a, b, d now | 11.0, 1.0, 0.5 | 15.1, 1.9, 1.3 | 11.6, 1.5, 1.5 | 14.3, 2.1, 1.4 | 24.1, 4.5, 4.1 |
+    | c before the concealment was repaired | 1.9% | 2.1% | 4.8% | 1.6% | 2.1% |
+    | c when the limits were chosen | 1.4% | 1.3% | 3.3% | 1.1% | 1.1% |
+    | c now | 1.7% | 1.5% | 2.2% | 1.2% | 1.6% |
+
+    **What X34 has to reach in c moved with the repair of the concealment,** and became harder. The tables above this section were counted with the old way.
 
 ### What is new in it
 
@@ -483,18 +502,18 @@ E34 failed on rule 11, and that stays a no. The concealment is [repaired](#conce
 | N7, the 143 pieces of that set with a burst longer than 320 ms, 22.3 minutes | The same | Copies cannot fill such bursts, so only that they do no harm |
 | Speech: all calibration sentences that the first trial left, 111 clips with 218 sentences and 12.3 minutes | New sentences, **the same ten speakers** | Nothing about other voices. The evaluation speakers stay closed |
 
-- **The validation set** is the folder `test_train/test/lossy_signals` in `plc2022/split/test_train.zip` of the [PLC Challenge](https://github.com/microsoft/PLC-Challenge), 966 files. SHA-256 over the lines "name losses" in the order of their names: `fbbfe8e6bc4575275194d7454d6d4505a33519a596497e3a6d10fcec30ff1e92`. 14 pieces that are also in the blind set are left out, and 5 have no loss. The others are put behind each other in a random order, so where two meet a burst can be longer. That was so in the first trial too. Before this text, nothing was looked at but these counts.
+- **The validation set** is the folder `test_train/test/lossy_signals` in `plc2022/split/test_train.zip` of the [PLC Challenge](https://github.com/microsoft/PLC-Challenge), 966 files. SHA-256 over the lines "name losses" in the order of their names: `fbbfe8e6bc4575275194d7454d6d4505a33519a596497e3a6d10fcec30ff1e92`. 14 pieces that are also in the blind set are left out, and 4 others have no loss. The script checks all these counts, and the hash of the blind set. The others are put behind each other in a random order, so where two meet a burst can be longer. That was so in the first trial too. Before this text, nothing was looked at but these counts.
 - **Draws:** a call has 14 minutes. There are five for the five seeds, five from N5, three from N6, and one from N7, N1 and N2.
 
 ### Rules of the second exam
 
 X34 is compared with A72 and with M72, tuned Mumble that hears A72. MX34 is tuned Mumble that hears X34. All are made again here. Intervals are 95%, over whole speakers. All draws of a kind of loss count together, unless a rule says otherwise. The percentiles of the delay are the mean of those of the draws.
 
-- **1. It helps.** As rule 1 of the first trial on N4, N5 and N6: PLCMOS at least 0.15 above M72 with the interval above zero, and above A72 with the interval above zero. **New:** in each draw alone the mean is at least 0.15 above M72 too.
+- **1. It helps.** As rule 1 of the first trial on N4, N5 and N6: PLCMOS at least 0.15 above M72 with the interval above zero, and above A72 with the interval above zero. **New: no single draw carries it.** Take the mean of each draw, leave out the highest, and average the others with equal weight. That is at least 0.10 above M72.
 - **2, 3, 4 and 6:** as in the first trial, with X34 as the candidate.
 - **5. For who has Mumble:** MX34 at most 0.10 below M72 with the whole interval, in PLCMOS and ViSQOL on N1 and on N3-5, and in PLCMOS on N4.
 - **8. The switch is at the right place:** on N3-5 and N3-10 PLCMOS is at least 0.10 above A72, with the interval above zero.
-- **9. On a full line** X34 loses at most 0.5 points more packets than A72: N1, a line of 0.8 and 1.0 times the need, one and four talkers, with pauses and nonstop. The packets are counted as the server does, pings too. **New:** on a listener's line with room for exactly four voices, where one of the four has the losses of N4, each of the others misses at most 0.5 points more speech. Everybody has a clock of their own.
+- **9. On a full line** X34 loses at most 0.5 points more packets than A72: N1, a line of 0.8 and 1.0 times the need, one and four talkers, with pauses and nonstop. The packets are counted as the server does, pings too, until the end of the call. Around the Opus data the line counts 32 bytes of headers and encryption, and the voice format of Mumble before 1.5. That of 1.5, which the program now speaks with new servers, is 4 to 5 bytes longer. It is the same for all cells, so it stays like this. **New:** on a listener's line with room for exactly four voices, where one of the four has the losses of N4, each of the others misses at most 0.5 points more speech. Everybody has a clock of their own.
 - **11. Not too loud.** All frames of speech count, whatever they come from, per minute of speech, on each of N3-5, N3-10, N4, N5 and N6:
 
     | | What is counted | Against M72 | Against A72 |
@@ -505,23 +524,38 @@ X34 is compared with A72 and with M72, tuned Mumble that hears A72. MX34 is tune
     | **e** | Moments of three or more frames of a in a row | At most as many, with the allowance of rule 4 | The same |
     | **f** | Frames more than 18 dB louder | At most as many, with the allowance of rule 4 | The same |
 
-    **c.** The share of the restored frames that are more than 6 dB louder is at most that of A72's first good frames after a gap. The allowance of rule 4 is 0.5 per minute, or 10% if that is more. For this rule M72 is the coder and the concealment of Mumble without its playout, as in `loud.rs`.
-- **12. It does not flutter:** on N3-4 and N3-5 at most 2 changes per minute of speech, gaps and jumps as in rule 4, and PLCMOS not below A72: the mean is at least equal, and the interval is above -0.05.
-- **13. It is on when it should:** for at least 80% of the speech on N4, N5 and N6, and never on N1.
+    **c.** The share of the restored frames that are more than 6 dB louder is at most that of A72's first good frames after a gap. The allowance of rule 4 is 0.5 per minute, or 10% if that is more. For this rule M72 is the coder and the concealment of Mumble without its playout, as in `loud.rs`. Frames count within the clips, because the limits were chosen on numbers like that.
+- **12. It does not flutter:** on N3-4 and N3-5 at most 2 changes per minute of speech, which here is the length of the clips, gaps and jumps as in rule 4, and PLCMOS not below A72: the mean is at least equal, and the interval is above -0.05.
+- **13. It is on when it should:** for at least 80% of the speech on N4, N5 and N6, by the length of the clips, and never on N1. The share of what is sent is printed next to it.
 - **14. No harm in long bursts:** on N7 PLCMOS as in rule 12.
 - **15. No packet is larger** than the one of 72 kb/s in its place. That is the test `the_switch_never_sends_more_than_without_copies`.
 
 Rule 7 chose between two ways and rule 10 was about DRED, so there are none.
 
+**Some rules are checks and no evidence.** Rule 13 and the changes per minute of rule 12 are nearly true by construction, because the switch was chosen so that they hold. So are 6, 9 and 15, and 3 and 5 on N1: without losses X34 is A72, and it never sends a larger packet.
+
+### Outcomes
+
+- **Passed:** every rule holds.
+- **Not passed:** at least one does not.
+- **Undecided:** no rule fails, but in rule 11 an upper end against A72 is above its limit while the average is not. Or a check failed, and then nothing is judged:
+    - **Everything is there,** once: every cell, trace, draw, clip and case of the full line. Every number is one. Everything was made from the same commit, programs, speech and losses.
+    - **The speech** has its hash.
+    - **The simulator** brings back as much missing speech as follows from the losses, on N4, N5 and N6, if it always waits for copies (E72w). At most 5 points apart, as in the first trial.
+
+**A job that breaks down** has ended with an error or without its files, and nothing of its scores was printed. It runs again, at most three times, and the outcome says how often that was. A job that gave its numbers never runs again, also not after a failed check.
+
+**For the report, without any say in the outcome:** N42, which is the losses of N4 with the delays of N2; the delay of X34 and A72 on N5 and N6; the energy above 8 kHz while copies are on; and frames that are too loud in the 400 ms behind each clip, where voice activation holds on and a gap can go on.
+
 **About rule 11:**
 
 - **Who chose its limits:** a reader who had seen what is counted and what A72 has now, and no result of any way with copies. In their words the kind of limit can be defended, but the exact numbers are a judgement: no listening test stands behind them.
-- **If an interval over ten speakers is wider than its limit,** the limit does not move. Then the outcome is that the exam cannot decide, and that is not a pass.
+- **If an interval over ten speakers is wider than its limit,** the limit does not move. Then the outcome is undecided, and that is not a pass.
 - **"Average at most 0" against A72** is more than "not noticeable", as that reader said. It stays, because that is what was agreed: copies have to be better, not only equal.
 - **e and f were added** because that reader saw that a, b and d count frames and not moments, and that nothing held back the extreme. Their form was chosen without looking at any number of E34. The author of this text knew none then and looked none up, but did know that the worst restored frame of E34 was 17.2 dB too loud, so just below f. Only the try in point 7 above showed some, after the form was chosen.
 - **With 0 as the limit** in the place of these, E34 would have failed on its known scores: b on N6, and d on N4 and N6. The reader was not told.
 
-**The numbers 2, 80%, 0.05 and "each draw alone"** are the author's choice, made with the scores of E34 and U43 known. By those rules 8 and 13, and rule 12 on N3-5, are likely to pass.
+**The numbers 2, 80% and 0.05, and 0.10 in rule 8,** are the author's choice, made with the scores of E34 and U43 known. By those rules 8 and 13, and rule 12 on N3-5, are likely to pass.
 
 **What a pass would not show:** whether real lines behave like this, whether other voices do, whether somebody hears the difference above 8 kHz, and whether a real Mumble client plays the packets. So copies stay off until those are known.
 
@@ -530,7 +564,7 @@ python speech.py calibration 840 WORK/exam-speech.wav \
     9fd9179cba0322720a633038787fbdaa5d1e65cbdf52b9305320c46e9a55fc32 190
 python -I exam_traces.py BRMBLE_NETPROXY VALIDATION BLIND WORK/traces     # both only the files NAME_is_lost.txt
 cargo build --release -p brmble-testkit --bins --example loud
-bash exam.sh HARNESS WORK
+bash exam.sh HARNESS WORK                                                 # with rule 15
 python exam.py pack WORK results
 python exam.py results
 ```

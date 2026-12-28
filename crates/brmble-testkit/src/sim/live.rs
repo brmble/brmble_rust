@@ -113,6 +113,10 @@ pub struct Live {
     pub copies: Vec<Vec<Range<Duration>>>,
     /// What the server told each talker.
     pub reports: Vec<Vec<News>>,
+    /// How many packets of each talker the server got and missed in the whole call, pings too.
+    pub counted: Vec<(u32, u32)>,
+    /// How many packets with speech each talker made while copies were on.
+    pub made_while_on: Vec<usize>,
 }
 
 impl Live {
@@ -250,9 +254,14 @@ impl Live {
             length,
             copies: Vec::new(),
             reports: Vec::new(),
+            counted: Vec::new(),
+            made_while_on: Vec::new(),
         };
         for mut person in people {
             person.note(length, false);
+            let came = person.server.count(Duration::MAX).good;
+            live.counted.push((came, person.server.sent - came));
+            live.made_while_on.push(person.made_while_on);
             live.copies.push(person.on);
             live.reports.push(person.reports);
             live.talkers.push(Talker {
@@ -423,6 +432,7 @@ struct Person {
     last_report: CryptStats,
     on: Vec<Range<Duration>>,
     on_since: Option<Duration>,
+    made_while_on: usize,
     reports: Vec<News>,
 }
 
@@ -455,6 +465,7 @@ impl Person {
             last_report: CryptStats::default(),
             on: Vec::new(),
             on_since: None,
+            made_while_on: 0,
             reports: Vec::new(),
         })
     }
@@ -520,6 +531,7 @@ impl Person {
             return Ok(None);
         };
         let with_copies = self.sends_copies();
+        self.made_while_on += usize::from(with_copies);
         let bitrate = self.config.bitrate;
         let config = EncoderConfig {
             bitrate: match self.when {

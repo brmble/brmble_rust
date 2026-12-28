@@ -8,7 +8,9 @@ with only the files NAME_is_lost.txt. They are not in this repository, see READM
 N1, N2, N3-5, N3-10 and N4 are those of the repository with other seeds. N3-4 is N3-5 with less loss. N5, N6 and N7 have
 every piece of the validation set once, in a random order: N5 those whose longest burst is at most 120 ms, N6 those from
 there to 320 ms, as in teams.py, and N7 the rest. A piece that is also in the blind set is left out, because trials and
-the gate use that one."""
+the gate use that one.
+
+N42 is only for the report: the losses of N4 with the delays of N2."""
 
 import hashlib
 import json
@@ -21,8 +23,11 @@ from pathlib import Path
 SEEDS = range(101, 106)
 SLOT = 20
 SETS = {"N5": (0, 120), "N6": (120, 320), "N7": (320, 10**9)}
-# Over the lines "name losses" of all files of the validation set, in the order of their names.
+# Over the lines "name losses" of all files of a set, in the order of their names.
 VALIDATION = "fbbfe8e6bc4575275194d7454d6d4505a33519a596497e3a6d10fcec30ff1e92"
+BLIND = "4a8a1c38e7c233580cef72361a805df7951866feca83d7bda0f590787b2e70cd"
+# Files in the validation set, those that are in the blind set too, others without any loss, and those for each name.
+COUNTS = {"files": 966, "doubles": 14, "without loss": 4, "N5": 509, "N6": 296, "N7": 143}
 
 
 def pieces(directory):
@@ -51,6 +56,30 @@ def generated(program, out):
                 period = trace["periods"][0] | {"loss": 0.04}
                 about = {"name": f"N3-4-{seed}", "description": "Random loss of 4%.", "periods": [period]}
                 write(out, trace | about)
+            if profile == "N2":
+                delays = trace["periods"]
+            if profile == "N4":
+                about = {"name": f"N42-{seed}", "description": "The losses of N4 with the delays of N2."}
+                write(out, trace | about | {"periods": with_delays(trace["periods"], delays)})
+
+
+def with_delays(losses, delays):
+    """Periods in which everything is lost, put over periods with a delay. Both have the length of the call."""
+    lost = {start for period in losses if period.get("loss")
+            for start in range(period["start_ms"], end_of(period), SLOT)}
+    periods = []
+    for period in delays:
+        for start in range(period["start_ms"], end_of(period), SLOT):
+            if periods and end_of(periods[-1]) == start and start - SLOT >= period["start_ms"] \
+                    and (periods[-1]["loss"] == 1) == (start in lost):
+                periods[-1]["duration_ms"] += SLOT
+            else:
+                periods.append(period | {"start_ms": start, "duration_ms": SLOT, "loss": float(start in lost)})
+    return periods
+
+
+def end_of(period):
+    return period["start_ms"] + period["duration_ms"]
 
 
 def bursts(losses):
@@ -58,17 +87,21 @@ def bursts(losses):
         yield {"start_ms": burst.start() * SLOT, "duration_ms": len(burst.group()) * SLOT, "loss": 1.0}
 
 
+def digest(found):
+    return hashlib.sha256("".join(f"{name} {losses}\n" for name, losses in found.items()).encode()).hexdigest()
+
+
 def real(validation, blind, out):
-    found = dict(pieces(validation))
-    whole = hashlib.sha256("".join(f"{name} {losses}\n" for name, losses in found.items()).encode())
-    if whole.hexdigest() != VALIDATION:
-        sys.exit("this is another validation set")
-    known = {losses for _, losses in pieces(blind)}
-    if not known:
-        sys.exit("the blind set is empty")
+    found, known = dict(pieces(validation)), dict(pieces(blind))
+    if (digest(found), digest(known)) != (VALIDATION, BLIND):
+        sys.exit("these are other losses")
+    known = set(known.values())
+    new = [losses for losses in found.values() if losses not in known]
+    counts = {"files": len(found), "doubles": len(found) - len(new)}
+    counts["without loss"] = sum("1" not in losses for losses in new)
     for name, (above, most) in SETS.items():
-        chosen = [losses for losses in found.values()
-                  if losses not in known and above < max(map(len, re.findall("1+", losses)), default=0) * SLOT <= most]
+        chosen = [losses for losses in new if above < max(map(len, re.findall("1+", losses)), default=0) * SLOT <= most]
+        counts[name] = len(chosen)
         random.Random(f"{name}-exam").shuffle(chosen)
         losses = "".join(chosen)
         write(out, {
@@ -82,6 +115,8 @@ def real(validation, blind, out):
             "periods": list(bursts(losses)),
         })
         print(f"{name}: {len(chosen)} pieces, {len(losses) * SLOT / 60000:.1f} minutes")
+    if counts != COUNTS:
+        sys.exit(f"other counts: {counts}")
 
 
 def main():

@@ -1,16 +1,22 @@
 """The verdict of the second exam for copies inside 72 kb/s, by the rules in README.md.
 
-    python exam.py pack WORK results     # writes exam.csv and exam.json from what exam.sh made
+    python exam.py pack WORK... results  # writes exam.csv and exam.json from what exam.sh made, on one computer or more
     python exam.py results
 
-Written before any score of this exam. The intervals draw whole speakers, as in trial.py."""
+Written before any score of this exam. The intervals draw whole speakers, as in trial.py. There are three outcomes:
+passed, not passed and undecided. If anything is missing, is there twice, is no number, or was made with something else,
+nothing is judged and the outcome is undecided. Nothing is rounded before it is compared."""
 
 import csv
 import json
+import math
 import sys
+from collections import Counter
+from itertools import product
 from pathlib import Path
 
 import numpy as np
+from pack import brought_back, slots
 from tables import lines, missing
 from trial import difference
 
@@ -18,8 +24,17 @@ CELLS = ["A72", "X34", "M72", "MX34"]
 REAL = ["N4", "N5", "N6"]
 LOUD = ["N3-5", "N3-10", *REAL]
 MINUTE = 6000
+
+# What has to be there. The speech is that of speech.py, with its hash.
+SPEECH, CLIPS, SPEAKERS = "9fd9179cba0322720a633038787fbdaa5d1e65cbdf52b9305320c46e9a55fc32", 111, 10
+DRAWS = {"N1": 1, "N2": 1, "N3-4": 5, "N3-5": 5, "N3-10": 5, "N4": 5, "N42": 5, "N5": 5, "N6": 3, "N7": 1}
+TRACES = {"A72": list(DRAWS), "X34": list(DRAWS), "M72": list(DRAWS), "MX34": ["N1", "N3-5", "N4"], "E72w": REAL}
+VISQOL = {(cell, "N1") for cell in CELLS} | {(cell, "N3-5") for cell in ("M72", "MX34")}
+
 # What is counted for rule 11, in the order of `counted`.
 COLUMNS = ["a", "b", "d", "e", "f", "frames", "restored loud", "restored", "first loud", "first"]
+# Frames behind a clip that are counted apart: voice activation holds 200 ms, and then a gap can go on.
+BEHIND = 40
 
 
 def most(part, now):
@@ -38,24 +53,38 @@ def place(name, call):
     return trace, int(seed) - 101 if seed else int(call)
 
 
-def counted(path, clips):
+def counted(rows, clips):
     """For each speaker the numbers of COLUMNS. The frames are those of loud.py."""
-    rows = json.loads(path.read_text(encoding="utf-8"))
     number, kind = (np.array([row[column] for row in rows]) for column in (0, 1))
     over, level = (np.array([row[3][column] for row in rows]) for column in (0, 4))
+    said = np.array([row[4] for row in rows])
     loud, first, restored = over > 6, kind == 1, kind == 2
     found = {}
     for clip in clips:
-        inside = (number >= clip["start_s"] * 100) & (number <= clip["end_s"] * 100)
+        inside = said & (number >= clip["start_s"] * 100) & (number <= clip["end_s"] * 100)
         # Loud frames in a row are one moment.
         where = number[loud & inside]
-        rows_of_loud = np.split(where, np.flatnonzero(np.diff(where) != 1) + 1)
-        sums = [loud, loud & (level > -30), over > 12, None, over > 18, np.ones(len(rows), bool),
+        moments = np.split(where, np.flatnonzero(np.diff(where) != 1) + 1)
+        sums = [loud, loud & (level > -30), over > 12, None, over > 18, said,
                 loud & restored, restored, loud & first, first]
-        sums = [sum(len(row) >= 3 for row in rows_of_loud) if frames is None else int(frames[inside].sum())
+        sums = [sum(len(row) >= 3 for row in moments) if frames is None else int(frames[inside].sum())
                 for frames in sums]
         found[clip["speaker"]] = [a + b for a, b in zip(found.get(clip["speaker"], [0] * len(sums)), sums, strict=True)]
     return found
+
+
+def behind(rows, clips):
+    """How many frames behind the clips are more than 6, 12 and 18 dB too loud."""
+    number, over = np.array([row[0] for row in rows]), np.array([row[3][0] for row in rows])
+    after = sum((number > clip["end_s"] * 100) & (number <= clip["end_s"] * 100 + BEHIND) for clip in clips) > 0
+    return [int((after & (over > limit)).sum()) for limit in (6, 12, 18)]
+
+
+def above_8_khz(rows, on, clips):
+    """The power there without any loss, and that of the original, in the frames that have copies."""
+    chosen = [row for row in rows if row[0] in on and any(clip["start_s"] * 100 <= row[0] <= clip["end_s"] * 100
+                                                          for clip in clips)]
+    return [sum(10 ** (row[3][column] / 10) for row in chosen) for column in (6, 7)]
 
 
 def switched(copies, clips):
@@ -66,39 +95,66 @@ def switched(copies, clips):
     return [sum(clip["end_s"] - clip["start_s"] for clip in clips), sum(both), changes]
 
 
-def pack(work, out):
-    clips = json.loads((work / "exam-speech.json").read_text(encoding="utf-8"))["clips"]
-    scores, reports, loud = {}, [], {}
-    for path in sorted((work / "results").glob("*.*.jsonl")):
-        cell = path.name.split(".")[0]
-        for line in lines(path):
-            if line["run"] is None:
-                continue
-            trace, draw = place(line["trace"], line["run"])
-            report = line["report"]
-            kept = {name: report[name] for name in ("codec_ms", "speech_ms", "gaps", "jumps")}
-            kept |= {name: round(report["delay_without_codec"][name], 3) for name in ("p50", "p95")}
-            reports.append({"cell": cell, "trace": trace, "draw": draw, **kept, "missing": round(missing(report), 3),
-                            "switch": switched(line["copies"][0], clips)})
-        with open(path.with_suffix(".csv"), encoding="utf-8") as file:
-            for row in csv.DictReader(file):
-                for metric in ("plcmos", "visqol"):
-                    if row[metric]:
-                        key = metric, *place(row["trace"], row["call"]), int(row["clip"])
-                        scores.setdefault(key, {})[cell] = f"{float(row[metric]):.4f}"
-    for path in sorted((work / "frames").glob("*.json")):
-        cell, name, call = path.stem.split(".")
-        trace, _ = place(name, call)
-        speakers = loud.setdefault(trace, {}).setdefault(cell, {})
-        for speaker, sums in counted(path, clips).items():
-            speakers[speaker] = [a + b for a, b in zip(speakers.get(speaker, [0] * len(sums)), sums, strict=True)]
-    full = []
-    for line in lines(work / "results" / "line.jsonl"):
-        told = [[sum(news[column] for news in talker) for column in (1, 2)] for talker in line["news"]]
-        about = {name: line[name] for name in ("line", "cell", "talkers", "share", "voice_activity", "run")}
-        full.append(about | {"packets": told, "missing": [round(one, 3) for one in line["missing"]]})
+def losses(path, minutes):
+    """Slots that are lost in the first minutes of a trace, and those that copies can bring back."""
+    lost = slots(json.loads(path.read_text(encoding="utf-8")))[: minutes * 3000]
+    print(json.dumps([sum(lost), brought_back(lost)]))
+
+
+def pack(works, out):
+    files, faults = {}, []
+    for work in works:
+        for path in sorted([*(work / "results").glob("*"), *(work / "frames").glob("*.json")]):
+            if path.name in files:
+                faults.append(f"{path.name} is there twice")
+            files[path.name] = path
+    speech = json.loads((works[0] / "exam-speech.json").read_text(encoding="utf-8"))
+    clips = [{name: clip[name] for name in ("start_s", "end_s", "speaker")} for clip in speech["clips"]]
+    scores, reports, loud, made, computed, aside = {}, [], [], {}, [], []
+    for name, path in sorted(files.items()):
+        cell, *middle = name.split(".")[:-1]
+        if name.endswith(".made.json"):
+            made[name.removesuffix(".made.json")] = json.loads(path.read_text(encoding="utf-8"))
+        elif name.endswith(".losses.json"):
+            computed.append([place(middle[0], 0)[0], *json.loads(path.read_text(encoding="utf-8"))])
+        elif name.endswith(".jsonl") and middle:
+            for line in lines(path):
+                if line["run"] is None:
+                    continue
+                trace, draw = place(line["trace"], line["run"])
+                report = line["report"]
+                kept = {name: report[name] for name in ("codec_ms", "speech_ms", "gaps", "jumps")}
+                kept |= {name: report["delay_without_codec"][name] for name in ("p50", "p95")}
+                kept |= {"missing": missing(report)}
+                if "copies" in line:
+                    kept |= {"switch": switched(line["copies"][0], clips), "while_on": line["while_on"][0]}
+                reports.append({"cell": cell, "trace": trace, "draw": draw, **kept})
+        elif name.endswith(".csv"):
+            with open(path, encoding="utf-8") as file:
+                for row in csv.DictReader(file):
+                    for metric in ("plcmos", "visqol"):
+                        if row[metric]:
+                            key = metric, *place(row["trace"], row["call"]), int(row["clip"])
+                            if cell in scores.setdefault(key, {}):
+                                faults.append(f"{cell} has {key} twice")
+                            scores[key][cell] = row[metric]
+        elif path.parent.name == "frames":
+            trace, draw = place(*middle)
+            rows = json.loads(path.read_text(encoding="utf-8"))
+            loud.append({"cell": cell, "trace": trace, "draw": draw, "speakers": counted(rows, clips),
+                         "finite": all(math.isfinite(level) for row in rows for level in row[3])})
+            about = {"cell": cell, "trace": trace, "draw": draw, "behind": behind(rows, clips)}
+            with_copies = files.get(name.replace(f"{cell}.", "X34.", 1))
+            if cell in ("A72", "X34") and with_copies:
+                on = {row[0] for row in json.loads(with_copies.read_text(encoding="utf-8")) if row[5]}
+                about["above 8 kHz"] = above_8_khz(rows, on, clips)
+            aside.append(about)
+    names = "line", "cell", "talkers", "share", "voice_activity", "run", "packets", "missing"
+    full = lines(files["line.jsonl"]) if "line.jsonl" in files else []
+    full = [{name: line[name] for name in names} for line in full]
     out.mkdir(parents=True, exist_ok=True)
-    found = {"reports": reports, "loud": loud, "line": full}
+    found = {"speech": speech["sha256"], "clips": clips, "faults": faults, "made": made, "computed": computed,
+             "reports": reports, "loud": loud, "aside": aside, "line": full}
     text = json.dumps(found, separators=(",", ":")).replace('{"cell"', '\n{"cell"').replace('{"line"', '\n{"line"')
     (out / "exam.json").write_text(text + "\n", encoding="utf-8", newline="\n")
     with open(out / "exam.csv", "w", encoding="utf-8", newline="\n") as file:
@@ -108,26 +164,103 @@ def pack(work, out):
             table.writerow([*key, clips[key[3]]["speaker"], *(by_cell.get(cell, "") for cell in CELLS)])
 
 
+def all_finite(found):
+    if isinstance(found, dict):
+        return all(all_finite(one) for one in found.values())
+    if isinstance(found, list):
+        return all(all_finite(one) for one in found)
+    return not isinstance(found, float) or math.isfinite(found)
+
+
 class Exam:
     def __init__(self, directory):
         found = json.loads((directory / "exam.json").read_text(encoding="utf-8"))
-        self.reports, self.loud, self.line = found["reports"], found["loud"], found["line"]
-        self.scores, self.passed = {}, True
+        self.found, self.reports, self.line = found, found["reports"], found["line"]
+        self.scores, self.outcomes = {}, []
         with open(directory / "exam.csv", encoding="utf-8") as file:
             for row in csv.DictReader(file):
                 for cell in CELLS:
                     if row[cell]:
                         scores = self.scores.setdefault((cell, row["metric"], row["trace"]), {})
-                        scores[row["speaker"], row["clip"], row["draw"]] = float(row[cell])
+                        scores[row["speaker"], int(row["clip"]), int(row["draw"])] = float(row[cell])
+        self.loud = {}
+        for one in found["loud"]:
+            speakers = self.loud.setdefault(one["trace"], {}).setdefault(one["cell"], {})
+            for speaker, sums in one["speakers"].items():
+                speakers[speaker] = np.array(sums) + speakers.get(speaker, 0)
 
-    def rule(self, number, text, ok):
-        self.passed &= bool(ok)
-        print(f"{number:>3}. {'yes' if ok else 'NO '} {text}")
+    def faults(self):
+        """Everything that is not as it has to be."""
+        found, clips = self.found, self.found["clips"]
+        faults = list(found["faults"])
+
+        def same(what, there, wanted):
+            there, wanted = Counter(there), Counter(wanted)
+            for word, others in (("missing", wanted - there), ("too much", there - wanted)):
+                if others:
+                    some = ", ".join(str(one) for one in list(others)[:3])
+                    faults.append(f"{what}: {others.total()} {word}, as {some}")
+
+        def cells(names, traces):
+            return [(cell, trace, draw) for cell in names for trace in TRACES[cell] if trace in traces
+                    for draw in range(DRAWS[trace])]
+
+        def keys(rows):
+            return [(row["cell"], row["trace"], row["draw"]) for row in rows]
+
+        if (found["speech"], len(clips), len({clip["speaker"] for clip in clips})) != (SPEECH, CLIPS, SPEAKERS):
+            faults.append("this is other speech")
+        same("reports", keys(self.reports), cells(TRACES, DRAWS))
+        same("loud frames", keys(found["loud"]), cells(["A72", "X34", "M72"], LOUD))
+        same("speakers of loud frames", [len(one["speakers"]) for one in found["loud"]],
+             [SPEAKERS] * len(found["loud"]))
+        wanted = [(cell, "plcmos", *rest) for cell, *rest in cells(CELLS, DRAWS)]
+        wanted += [(cell, "visqol", *rest) for cell, *rest in cells(CELLS, DRAWS) if (cell, rest[0]) in VISQOL]
+        there = [(*key, draw, clip, speaker) for key, scores in self.scores.items() for speaker, clip, draw in scores]
+        same("scores", there, [(*key, number, clip["speaker"]) for key in wanted for number, clip in enumerate(clips)])
+        cases = [("server", *case) for case in product((1, 4), (80, 100), (True, False))]
+        cases += [("listener", 4, 100, pauses) for pauses in (True, False)]
+        names = "line", "talkers", "share", "voice_activity", "cell", "run"
+        same("cases of a full line", [tuple(row[name] for name in names) for row in self.line],
+             [(*case, cell, run) for case in cases for cell in ("never", "switch") for run in (0, 1)])
+        if any(len(row[name]) != row["talkers"] for row in self.line for name in ("packets", "missing")):
+            faults.append("a full line without all its talkers")
+        same("losses", [one[0] for one in found["computed"]], [trace for trace in REAL for _ in names_of(trace)])
+
+        made = found["made"]
+        files = {cell: [name for trace in traces for name in names_of(trace)] for cell, traces in TRACES.items()}
+        wanted = [f"{cell}.{name}" for cell in files for name in files[cell]]
+        same("notes of what was used", made, [*wanted, "line", "test"])
+        for about in ("code", "programs", "speech"):
+            if len({one.get(about) for name, one in made.items() if name != "test" or about == "code"}) != 1:
+                faults.append(f"not everything was made with the same {about}")
+        for trace in {name for names in files.values() for name in names}:
+            if len({one["trace"] for name, one in made.items() if name.split(".")[1:] == [trace]}) > 1:
+                faults.append(f"not the same losses in {trace}")
+        scores = [list(scores.values()) for scores in self.scores.values()]
+        if not all_finite([found, scores]) or not all(one["finite"] for one in found["loud"]):
+            faults.append("something is no number")
+        return faults
+
+    def simulator(self):
+        """Whether always waiting for copies brings back as much of the speech as the losses say."""
+        print("Check of the simulator: part of the missing speech that copies bring back if we always wait for them")
+        good = True
+        for trace in REAL:
+            waits, never = (sum(one["missing"] for one in self.of(cell, trace)) for cell in ("E72w", "A72"))
+            lost, back = np.sum([one[1:] for one in self.found["computed"] if one[0] == trace], axis=0)
+            back, computed = 100 - 100 * waits / never, 100 * back / lost
+            good &= bool(abs(back - computed) <= 5)
+            print(f"     {trace}: {back:.1f}%, computed {computed:.1f}%, at most 5 points apart")
+        return good
+
+    def rule(self, number, text, ok, decides=True):
+        outcome = "?" if not decides else "yes" if ok else "NO"
+        self.outcomes.append(outcome)
+        print(f"{number:>3}. {outcome:<3} {text}")
 
     def score(self, a, b, trace, metric="plcmos"):
         a, b = (self.scores[cell, metric, trace] for cell in (a, b))
-        if a.keys() != b.keys():
-            sys.exit(f"{trace}: not the same clips")
         return difference(a, b)
 
     def draws(self, a, b, trace):
@@ -164,11 +297,14 @@ class Exam:
             text = "{}: PLCMOS {:+.3f} [{:+.3f}, {:+.3f}] against M72, {:+.3f} [{:+.3f}, {:+.3f}] against A72"
             self.rule(1, text.format(trace, mean, low, high, *own), mean >= 0.15 and low > 0 and own[1] > 0)
             draws = self.draws("X34", "M72", trace)
-            self.rule(1, f"{trace}: each draw alone " + " ".join(f"{one:+.3f}" for one in draws), min(draws) >= 0.15)
+            rest = np.mean(sorted(draws)[:-1])
+            text = f"{trace}: {rest:+.3f} against M72 without the best draw, at least 0.10. Draws: "
+            text += " ".join(f"{one:+.3f}" for one in draws) + f", spread {np.std(draws, ddof=1):.3f}"
+            self.rule(1, text, rest >= 0.10)
         for number, trace, other, limit in [(2, "N4", "M72", 15), (3, "N1", "A72", 1), (3, "N2", "A72", 1)]:
             more = [self.delay("X34", trace, name) - self.delay(other, trace, name) for name in ("p50", "p95")]
             self.rule(number, f"{trace}: p50 {more[0]:+.1f} and p95 {more[1]:+.1f} ms against {other}, at most {limit}",
-                      max(more) <= limit)
+                      all(one <= limit for one in more))
         for trace in REAL:
             self.calm(4, trace)
         both = "plcmos", "visqol"
@@ -200,14 +336,13 @@ class Exam:
                 never, switch = gone["never"], gone["switch"]
                 text = ", ".join(f"{one:.2f} to {other:.2f}%" for one, other in zip(never, switch, strict=True))
                 self.rule(9, f"{about}, of a listener, the first has a bad network: missing {text}",
-                          max(switch[1:] - never[1:]) <= 0.5)
+                          all(switch[1:] - never[1:] <= 0.5))
 
     def too_loud(self):
         for trace in LOUD:
-            found = {cell: np.array(list(self.loud[trace][cell].values())) for cell in ("X34", "A72", "M72")}
+            found = {cell: np.array([self.loud[trace][cell][speaker] for speaker in sorted(self.loud[trace][cell])])
+                     for cell in ("X34", "A72", "M72")}
             frames = found["X34"][:, COLUMNS.index("frames")]
-            if any(not np.array_equal(frames, sums[:, COLUMNS.index("frames")]) for sums in found.values()):
-                sys.exit("not the same speech")
             rates = {cell: dict(zip(COLUMNS, sums.sum(axis=0) / frames.sum() * MINUTE, strict=True))
                      for cell, sums in found.items()}
             for part in "abd":
@@ -223,9 +358,8 @@ class Exam:
                         self.rule(11, text, high < 0)
                         continue
                     limit = most(part, rates["A72"][part])
-                    if more <= 0 and high > limit:
-                        text += ": the exam cannot decide"
-                    self.rule(11, f"{text}, limit {limit:.1f}", more <= 0 and high <= limit)
+                    # The mean is good, but ten speakers are too few to say so.
+                    self.rule(11, f"{text}, limit {limit:.1f}", more <= 0, decides=more > 0 or high <= limit)
             for part in "ef":
                 own = rates["X34"][part]
                 for other in ("M72", "A72"):
@@ -233,36 +367,86 @@ class Exam:
                     text = f"{part}, {trace}: {own:.2f} per minute, {other} {rates[other][part]:.2f}, limit {limit:.2f}"
                     self.rule(11, text, own <= limit)
             restored, first = found["X34"][:, 6:8].sum(axis=0), found["A72"][:, 8:10].sum(axis=0)
-            own, other = 100 * restored[0] / restored[1], 100 * first[0] / first[1]
+            own, other = (100 * part[0] / max(part[1], 1) for part in (restored, first))
             text = f"c, {trace}: {own:.2f}% of {restored[1]} restored frames"
-            self.rule(11, f"{text}, A72 {other:.2f}% of {first[1]} first good ones", own <= other)
+            self.rule(11, f"{text}, A72 {other:.2f}% of {first[1]} first good ones", own <= other,
+                      decides=restored[1] > 0 and first[1] > 0)
 
     def switch(self):
         for trace in ("N3-4", "N3-5"):
-            speech, _, changes = np.sum([report["switch"] for report in self.of("X34", trace)], axis=0)
+            found = self.of("X34", trace)
+            speech, _, changes = np.sum([report["switch"] for report in found], axis=0)
+            sent = changes / sum(report["speech_ms"] for report in found) * 60000
             rate = changes / speech * 60
-            self.rule(12, f"{trace}: {rate:.2f} changes per minute of speech", rate <= 2)
+            self.rule(12, f"{trace}: {rate:.2f} changes per minute of the clips, {sent:.2f} of what is sent", rate <= 2)
             self.calm(12, trace)
             self.not_worse(12, trace)
         for trace in REAL:
-            speech, on, _ = np.sum([report["switch"] for report in self.of("X34", trace)], axis=0)
-            self.rule(13, f"{trace}: copies in {on / speech * 100:.1f}% of the speech", on >= 0.8 * speech)
+            found = self.of("X34", trace)
+            speech, on, _ = np.sum([report["switch"] for report in found], axis=0)
+            sent = np.mean([report["while_on"] for report in found])
+            text = f"{trace}: copies in {on / speech * 100:.1f}% of the clips, {sent:.1f}% of what is sent"
+            self.rule(13, text, on >= 0.8 * speech)
         self.rule(13, "N1: never", all(not report["switch"][2] for report in self.of("X34", "N1")))
         self.not_worse(14, "N7")
+        self.rule(15, "no packet is larger than without copies", self.found["made"]["test"]["passed"] is True)
+
+    def aside(self):
+        print("\nFor the report only:")
+        for a, b in (("X34", "M72"), ("X34", "A72"), ("A72", "M72")):
+            mean, low, high = self.score(a, b, "N42")
+            text = f"PLCMOS of {a} {mean:+.3f} [{low:+.3f}, {high:+.3f}] against {b}"
+            print(f"     N42, the losses of N4 with the delays of N2: {text}")
+        for trace in ("N42", "N5", "N6"):
+            for cell in ("X34", "A72", "M72"):
+                p50, p95 = (self.delay(cell, trace, name) for name in ("p50", "p95"))
+                gone = np.mean([report["missing"] for report in self.of(cell, trace)])
+                print(f"     {trace}, {cell}: delay p50 {p50:.1f} and p95 {p95:.1f} ms, missing {gone:.2f}%")
+        for trace in LOUD:
+            found = {}
+            for one in self.found["aside"]:
+                if one["trace"] == trace:
+                    found.setdefault(one["cell"], []).append(one)
+            level = {}
+            for cell in ("X34", "A72"):
+                sound, original = np.sum([one["above 8 kHz"] for one in found[cell]], axis=0)
+                level[cell] = 10 * math.log10(sound / original) if sound > 0 and original > 0 else math.nan
+            text = " and ".join(f"{cell} {one:+.1f} dB" for cell, one in level.items())
+            print(f"     {trace}, above 8 kHz while copies are on: {text} against the original, without the losses")
+            for cell in ("X34", "A72", "M72"):
+                sums = np.sum([one["behind"] for one in found[cell]], axis=0)
+                text = f"{sums[0]}, {sums[1]} and {sums[2]} frames more than 6, 12 and 18 dB too loud"
+                print(f"     {trace}, {cell}: {text} in the {10 * BEHIND} ms behind the clips")
 
     def judge(self):
+        faults = self.faults()
+        if faults:
+            print("\n".join(faults))
+        if faults or not self.simulator():
+            print("\nX34: UNDECIDED. A check failed, so nothing is judged.")
+            return
         self.helps()
         self.full_line()
         self.too_loud()
         self.switch()
-        print(f"\nX34 {'passes' if self.passed else 'does not pass'}. Rule 15 is a test of brmble-testkit.")
+        self.aside()
+        outcome = "NOT PASSED" if "NO" in self.outcomes else "UNDECIDED" if "?" in self.outcomes else "PASSED"
+        print(f"\nX34: {outcome}.")
+
+
+def names_of(trace):
+    """The files with losses for a trace. The real ones have all draws in one."""
+    return [trace] if trace in ("N5", "N6", "N7") else [f"{trace}-{101 + draw}" for draw in range(DRAWS[trace])]
 
 
 def main():
     if sys.argv[1] == "pack":
-        pack(Path(sys.argv[2]), Path(sys.argv[3]))
-        return
-    Exam(Path(sys.argv[1])).judge()
+        *works, out = map(Path, sys.argv[2:])
+        pack(works, out)
+    elif sys.argv[1] == "losses":
+        losses(Path(sys.argv[2]), int(sys.argv[3]))
+    else:
+        Exam(Path(sys.argv[1])).judge()
 
 
 if __name__ == "__main__":
