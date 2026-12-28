@@ -20,11 +20,14 @@ its very end. That is how long sound can wait in the program.
 **If a packet can be from two places,** because every byte is the same at both, the packets cannot tell which it was.
 Then this does not take the one that is best for the program:
 
-- Only zeros are between them. Then nothing was said there, and it does not matter which it was.
-- Other cuts, or another start or end, give the same packets, because the sound there is too soft to be sent. If one of
-  those has sound from a time that was closed, the packet is unknown, and in `near`.
+- Other cuts, or another start or end, give the same packets, because the sound there is too soft to be sent. So all
+  histories of an utterance are followed that give its packets (histories.py). If one of them has sound from a time that
+  was closed, or if they cannot all be followed to the end, the utterance is in `near`, and one of those is enough for
+  "unknown". Zeros are no sound.
 - The very same sound is in a time that was closed as well. A microphone does not do that, but a made-up sound can. Then
   the packet is unknown, and in `near`.
+
+**If a search was broken off** because it took too long, that is in `near` as well, whatever it found.
 
 **The outcome of all recordings together:**
 
@@ -48,12 +51,12 @@ import itertools
 import json
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
-from . import mute_rig, opus
+from . import histories, mute_rig, opus
 from .mute import CLOSES, OPENS, ROWS, SAYS, judge
 from .packets import (
     BEHIND,
@@ -64,10 +67,10 @@ from .packets import (
     LONGEST,
     MISSING,
     Maker,
+    Way,
     _likeness,
     _piece,
     _rise,
-    earliest,
     explain,
 )
 from .report import _table
@@ -89,7 +92,7 @@ GOES_ON = -6.0
 
 def tool():
     """What this check is: the file itself, where it runs, and the judge that it uses."""
-    parts = [Path(__file__), mute_rig.FOLDER / "check.Dockerfile"]
+    parts = [Path(__file__), Path(histories.__file__), mute_rig.FOLDER / "check.Dockerfile"]
     text = b"\0".join(path.read_text(encoding="utf-8").encode() for path in parts)
     return hashlib.sha256(text + mute_rig.tool().encode()).hexdigest()
 
@@ -101,10 +104,7 @@ class Piece:
     how: str  # same, elsewhere, unknown or missing
     first: int | None = None  # samples of the microphone
     until: int | None = None
-    sounds: bool = True  # not every sample in it is 0
-    # The same packet can also have sound from here on, or up to here.
-    or_first: int | None = None
-    or_until: int | None = None
+    sounds: bool = True  # not every sample that went into its packet is 0, also if nobody can hear it
 
 
 def closed_times(clicks, by_key, seconds):
@@ -150,6 +150,9 @@ class Trace:
         self.sound, self.make = utterance.sound, Maker(utterance, mic)
         self.last = len(utterance.packets) - 1
         self.start, self.pieces, self.at = None, [], None
+        # For each packet that is explained: the end of what the packet before it got, and what it got itself.
+        self.known = []
+        self.root = None  # the way to the first packet after one that is not explained
 
     def run(self):
         """One Piece for each packet."""
@@ -183,20 +186,49 @@ class Trace:
                 on = list(dict.fromkeys(on + places + self.again(n + 1)))
             else:
                 goes_on, strange = on[0], 0
+            if lost or self.at is None:
+                self.known.append(None)
+            else:
+                if n and self.known[-1] is None:
+                    self.root = Way(n, make.coder.copy(), make.before, self.at, self.at)
+                self.known.append((make.before, frame))
+            piece.sounds = self.sounds(n, frame, on[0] - self.at if self.known[n] else FRAME)
             make.step(frame, n, None if lost else self.at)
-            piece.sounds = not make.silent[n]
             pieces.append(piece)
             ways = on
         return pieces
 
-    def widen(self):
-        """After run(): how far the pieces can reach if other places give the very same packets."""
-        if self.start and self.pieces[0].how == "same":
-            self.pieces[0].or_first = min(self.pieces[0].first, earliest(self.utterance, self.mic, self.start))
-        if self.pieces[-1].how == "same":
-            for n, until in self.make.latest().items():
-                self.pieces[n].or_until = max(self.pieces[n].until, until)
-        return self.pieces
+    def sounds(self, n, frame, count):
+        """Did anything but zeros go into packet n? The last one has so many samples of this frame, and then what was
+        before them once more, backwards."""
+        if n < self.last or count >= FRAME:
+            return bool(np.any(frame))
+        return bool(np.any(np.append(self.make.before, frame[:count])[-FADE_OUT:]) or np.any(frame[:count]))
+
+    def histories(self, shut, border=None):
+        """After run(): do all histories that give these packets stay out of the closed times? `shut` is from
+        histories.shut. None if there is no sound from a closed time in reach."""
+        low, high = histories.reach(self.utterance, self.mic)
+        if shut[low] == shut[high]:
+            return None
+        gaps = [n for n, pair in enumerate(self.known) if pair is None]
+        if not gaps:
+            return histories.histories(self.utterance, self.mic, self.known, shut, border=border)
+        found, parts = histories.Histories(), []
+        if len(gaps) <= gaps[-1] - gaps[0]:
+            found.lost = "there are packets between two that are not explained"
+        if gaps[0]:
+            parts.append({"until": gaps[0]})
+        if gaps[-1] < self.last:
+            parts.append({"root": self.root})
+        for part in parts:
+            one = histories.histories(self.utterance, self.mic, self.known, shut, border=border, **part)
+            found.closed |= one.closed
+            found.lost = found.lost or one.lost
+            found.tried += one.tried
+            found.skipped += one.skipped
+            found.closest += one.closest
+        return found
 
     def explained(self, n, ways):
         """The packet goes on where the one before it ended, or a little later."""
@@ -208,8 +240,11 @@ class Trace:
             elif (cut := self.make.cut(n, at)) is not None:
                 return self.taken(at, cut)
         if path := self.make.another_way(n):
-            for k, at, cut in path[:-1]:
-                self.pieces[k] = replace(self.taken(at, cut)[0], sounds=self.pieces[k].sounds)
+            for i, (k, at, cut) in enumerate(path[:-1]):
+                self.pieces[k], frame, _ = self.taken(at, cut)
+                self.pieces[k].sounds = bool(np.any(frame))
+                # The first one that is different still comes after the same packet.
+                self.known[k] = self.known[k - 1][1][-FADE_OUT:] if i else self.known[k][0], frame
             _, at, cut = path[-1]
             return self.taken(at, self.make.ends(at)[-1] - FRAME if n == self.last else cut)
         return None
@@ -312,28 +347,18 @@ class Repeats:
         return (sums[self.SIZE :] - sums[: -self.SIZE]) * back[: count - self.SIZE + 1]
 
     def of(self, piece):
-        """From where else the sound of a packet can be. Not from long before it, and not from after it was sent."""
-        at = piece.until - self.SIZE
-        if at < piece.first or at >= len(self.hashes) or not self.enough[at]:
-            return None
-        a, b = (np.searchsorted(self.sorted, self.hashes[at], side) for side in ("left", "right"))
-        for other in self.places[a:b].tolist():
-            near = at - REACH <= other <= at + OLDEST * SR and other != at
-            if near and np.array_equal(self.mic[other:][: self.SIZE], self.mic[at:][: self.SIZE]):
-                return other
+        """From where else any half packet in the sound of a packet can be. Not from long before it, and not from after
+        it was sent."""
+        ats = np.arange(max(0, piece.first), min(piece.until - self.SIZE + 1, len(self.hashes)))
+        ats = ats[self.enough[ats]]
+        lows, highs = (np.searchsorted(self.sorted, self.hashes[ats], side) for side in ("left", "right"))
+        for k in np.flatnonzero(highs > lows).tolist():
+            at, others = int(ats[k]), self.places[lows[k] : highs[k]]
+            near = others[(others >= at - REACH) & (others <= at + OLDEST * SR) & (others != at)]
+            for other in near.tolist():
+                if np.array_equal(self.mic[other:][: self.SIZE], self.mic[at:][: self.SIZE]):
+                    return other
         return None
-
-
-def also_closed(piece, mic, inside, repeats):
-    """Why the same packet can have sound from a time that was closed, although it is explained without. Or None."""
-    more = [(piece.or_first, piece.first), (piece.until, piece.or_until)]
-    for low, high in inside:
-        for a, b in more:
-            if a is not None and b is not None and np.any(mic[max(a, int(np.ceil(low))) : max(0, min(b, int(high)))]):
-                return "another place that was closed gives the same packet"
-    if repeats.of(piece) is not None:
-        return "the very same sound was there while it was closed"
-    return None
 
 
 def of_all(root, jobs=1):
@@ -393,10 +418,11 @@ def look(recording, packets, by_key):
     closed = closed_times(recording.clicks, by_key, recording.seconds)
     inside = [(low * SR, high * SR) for low, high in closed]
     traces, came, repeats = [], [], Repeats(recording.mic, inside)
+    shut, others = histories.shut(recording.mic, inside), []
     for utterance, group in zip(recording.utterances, packets, strict=True):
         trace = Trace(utterance, recording.mic, inside)
-        trace.run()
-        pieces = trace.widen()
+        pieces = trace.run()
+        others.append((trace.histories(shut), utterance.gave_up))
         times = np.full(len(pieces), np.nan)
         for packet in group:
             if (n := packet["sequence"] - group[0]["sequence"]) < len(times):
@@ -419,6 +445,12 @@ def look(recording, packets, by_key):
         "unknown": [],
         "left": [],
         "oldest_ms": 0.0,
+        # The search for other histories: utterances, packets that were made, and those that were not.
+        "followed": 0,
+        "tried": 0,
+        "skipped": 0,
+        "closest": 0.0,
+        "histories": [],
     }
     jitter, end = 0.0, 0
     for pieces, times in zip(traces, came, strict=True):
@@ -448,8 +480,21 @@ def look(recording, packets, by_key):
                     low - TURN < late - way and early - way - OLDEST < high for low, high in closed
                 )
                 result["near" if near else "unknown"].append({"at": at, "why": how, "from": place})
-            elif placed and (why := also_closed(piece, recording.mic, inside, repeats)):
+            elif placed and repeats.of(piece) is not None:
+                why = "the very same sound was there while it was closed"
                 result["near"].append({"at": at, "why": why, "from": round(piece.first / SR, 3)})
+    for pieces, times, (other, gave_up) in zip(traces, came, others, strict=True):
+        at = None if way is None else round(float(np.nanmin(times)) - way, 3)
+        place = None if pieces[0].first is None else round(pieces[0].first / SR, 3)
+        why = [gave_up and "a search was broken off"]
+        if other:
+            why += [other.closed and "other sound, from a closed time, gives the same packets", other.lost]
+            result["followed"] += 1
+            result["tried"] += other.tried
+            result["skipped"] += sum(other.skipped)
+            result["closest"] = max([result["closest"], *other.closest])
+            result["histories"].append({"at": at, "skipped": other.skipped, "closest": other.closest})
+        result["near"] += [{"at": at, "why": one, "from": place} for one in why if one]
     for group, after in zip(packets, [*packets[1:], None], strict=True):
         if not group[-1]["last"]:
             at = None if way is None else round(group[-1]["at_us"] / 1e6 - way, 3)
@@ -515,6 +560,11 @@ def summary(accounts):
         "left": sum(len(a["left"]) for a in seen),
         "clock_ms": max((a["clock_ms"] for a in seen), default=None),
         "oldest_ms": max((a["oldest_ms"] for a in seen), default=None),
+        "histories": {
+            **{name: sum(a.get(name, 0) for a in seen) for name in ("followed", "tried", "skipped")},
+            "closest": max((a.get("closest", 0) for a in seen), default=0),
+            "border": histories.BORDER,
+        },
         "mute_after_the_command": max(late, default=None),
         "from_key_up_to_silent": min(silent, default=None),
         "accounts": accounts,
@@ -534,6 +584,14 @@ def markdown(r):
         ("Last packets that nobody got, because the talker left", r["left"]),
         ("The oldest sound when its packet left, in ms", r["oldest_ms"] and round(r["oldest_ms"])),
     ]
+    if r["histories"]["followed"]:
+        h = r["histories"]
+        rows += [
+            ("Utterances with a closed time in reach, of which all histories were followed", h["followed"]),
+            ("Packets that were made for that", h["tried"]),
+            (f"and that were not, because they look too little like it (below {h['border']})", h["skipped"]),
+            ("The closest of those", round(h["closest"], 3)),
+        ]
     late, silent = r["mute_after_the_command"], r["from_key_up_to_silent"]
     if late is not None:
         rows.append(("The last speech after the command to mute, in ms, at most", round(late, 1)))

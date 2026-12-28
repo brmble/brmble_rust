@@ -6,9 +6,9 @@ import numpy as np
 import pytest
 from made_up import PATH, UNMUTE, heard, key, mute, recording, sent, voices
 
-from brmble_harness import mute_account, mute_rig, opus
+from brmble_harness import histories, mute_account, mute_rig, opus
 from brmble_harness.mute import BITRATE, Click, judge
-from brmble_harness.packets import FRAME, Utterance, _likeness, earliest, explain
+from brmble_harness.packets import FRAME, Start, Utterance, _likeness
 from brmble_harness.signals import SR, db
 
 NOTHING = {"mute_after_the_command": [], "from_key_up_to_silent": []}
@@ -51,10 +51,15 @@ def test_the_program_and_the_check_have_the_same_encoder_and_nothing_else_counts
                 break
         packets.append(coder.step(frame))
     assert changed == 1
-    r.utterances[1] = Utterance(packets, r.utterances[1].came)
+    r.utterances[1] = another(r, packets)
     whole, found = account(r)
     assert whole["status"] == "unknown" and found["how"]["unknown"] >= 1
     assert not found["outside"] and not found["from_closed"]
+
+
+def another(r, packets):
+    """The second utterance of a recording, with other packets."""
+    return Utterance(packets, r.utterances[1].came, sent=r.utterances[1].sent)
 
 
 def account(r, by_key=False, lost=()):
@@ -168,7 +173,7 @@ def test_a_packet_that_is_not_there_is_unknown_and_never_found(encoded):
     r = in_the_next((5.5, 6.0), (6.0 if encoded else 6.01, 8.0))
     packets = sent(r.mic, [(UNMUTE, 6.0), (6.0 if encoded else 6.01, 8.0)])
     packets = [*packets[:100], None, *packets[101 if encoded else 100 :]]
-    r.utterances[1] = Utterance(packets, r.utterances[1].came)
+    r.utterances[1] = another(r, packets)
     whole, found = account(r, lost=[(1, 100)])
     assert whole["status"] == "unknown"
     assert not found["outside"] and not found["from_closed"]
@@ -208,39 +213,82 @@ def ends_in_nothing(gap):
     utterance = Utterance(packets, 1.0, sent=SR + FRAME)
     trace = mute_account.Trace(utterance, mic)
     assert {piece.how for piece in trace.run()} == {"same"}
-    return mic, trace.widen()
+    return mic, trace
 
 
 def test_zeros_say_nothing_and_do_no_harm():
     """The search takes one of the cuts, and another one reaches into the closed time. There are only zeros in there."""
-    mic, pieces = ends_in_nothing(10_000)
-    piece = pieces[8]
-    assert piece.until < 52_896 <= piece.or_until
-    inside = [(piece.until, 60_000)]
-    assert mute_account.also_closed(piece, mic, inside, mute_account.Repeats(mic, inside)) is None
+    mic, trace = ends_in_nothing(10_000)
+    until = trace.pieces[8].until
+    assert until < 52_896
+    assert trace.histories(histories.shut(mic, [(until, 60_000)])) is None
+    # And if there is something that is closed in reach, but in none of the histories.
+    found = trace.histories(histories.shut(mic, [(46_000, 46_100), (until, 60_000)]))
+    assert not found.closed and not found.lost
 
 
-def test_a_packet_that_can_be_from_a_closed_time_as_well_is_unknown():
-    """The same, but with sound where the closed time is. Whoever takes the earliest place would call this good."""
-    mic, pieces = ends_in_nothing(10_000)
-    piece = pieces[8]
-    mic[52_890] = 0.1
-    inside = [(piece.until, 60_000)]
-    assert "another place" in mute_account.also_closed(piece, mic, inside, mute_account.Repeats(mic, inside))
-    first = mute_account.Piece("same", 48_100, 48_480, or_first=48_000)
-    assert "another place" in mute_account.also_closed(first, mic, [(0, 48_050)], mute_account.Repeats(mic, []))
-    assert mute_account.also_closed(first, mic, [(0, 48_000)], mute_account.Repeats(mic, [])) is None
+@pytest.mark.parametrize("gap", [None, 6])
+def test_a_packet_that_can_be_from_a_closed_time_as_well_is_unknown(gap):
+    """The first samples of a fade are so soft that one more or less can give the same packets. Those starts are tried
+    one by one here, and the account has to know of every one of them that has sound from the closed time. Also if a
+    packet after them is not explained."""
+    known = []
+    for begin in range(SR, SR + 12_000, 1000):
+        mic = voices(3)
+        packets = sent(mic, [(begin / SR, (begin + 10 * FRAME) / SR)])
+        given = [packet if n != gap else bytes([packet[0], *packets[0][1:]]) for n, packet in enumerate(packets)]
+        utterance = Utterance(given, 1.0, sent=begin + FRAME)
+        trace = mute_account.Trace(utterance, mic)
+        pieces = trace.run()
+        assert [n for n, piece in enumerate(pieces) if piece.how != "same"] == ([] if gap is None else [gap])
+        sample, earlier = trace.start.sample, False
+        on = sample - trace.start.silent + trace.start.cuts.get(0, 0)
+        for other in range(sample - 8, sample):
+            first = Start(other, max(0, other - on), {0: on - other} if other < on else {})
+            frames, coder = first.samples(mic, 4).reshape(-1, FRAME), opus.Coder(BITRATE)
+            earlier |= [coder.step(frame) for frame in frames] == packets[:4] and bool(np.any(mic[other:sample]))
+        found = trace.histories(histories.shut(mic, [(0, sample)]))
+        assert found.closed or not earlier
+        assert not found.lost
+        # The fade begins with nearly nothing, but nobody takes 5 ms more for the same.
+        assert not trace.histories(histories.shut(mic, [(0, sample - 240)])).closed
+        known.append(earlier)
+    assert any(known)
 
 
-def test_the_account_asks_how_far_every_piece_can_reach(monkeypatch):
-    def widen(trace):
-        trace.pieces[-1].or_until = trace.pieces[-1].until + 4800
-        return trace.pieces
-
+def test_the_account_asks_for_all_histories(monkeypatch):
     assert account(mute())[0]["status"] == "good"
-    monkeypatch.setattr(mute_account.Trace, "widen", widen)
+    for found, why in (
+        (histories.Histories(closed=True), "other sound, from a closed time, gives the same packets"),
+        (histories.Histories(lost="there are too many histories"), "there are too many histories"),
+    ):
+        monkeypatch.setattr(mute_account.Trace, "histories", lambda *_, found=found: found)
+        whole, account_ = account(mute())
+        assert whole["status"] == "unknown" and {one["why"] for one in account_["near"]} == {why}
+
+
+def test_a_search_that_was_broken_off_is_never_good(monkeypatch):
+    run = mute_account.Trace.run
+
+    def gives_up(trace):
+        trace.utterance.gave_up = True
+        return run(trace)
+
+    monkeypatch.setattr(mute_account.Trace, "run", gives_up)
     whole, found = account(mute())
-    assert whole["status"] == "unknown" and "another place" in found["near"][0]["why"]
+    assert whole["status"] == "unknown" and {one["why"] for one in found["near"]} == {"a search was broken off"}
+
+
+def test_closed_sound_that_the_decoder_holds_back_is_found():
+    """A frame that is silent up to its last 2.5 ms decodes to silence, and the packet has that sound all the same."""
+    mic, end = voices(8), round((UNMUTE - 0.01) * SR)
+    # The next utterance begins with nothing but the last 100 samples of the closed time, and those are soft.
+    mic[end - 5000 : end - 100] = 0
+    mic[end - 100 : end] = np.resize([3, -3], 100) / 32768
+    r = mute(mic=mic, before_ms=20.0)
+    assert not np.any(opus.decode(r.utterances[1].packets[:1]))
+    whole, found = account(r)
+    assert whole["status"] == "found" and len(found["from_closed"]) == 1
 
 
 def test_sound_that_repeats_in_a_closed_time_is_unknown():
@@ -262,18 +310,15 @@ def test_sound_that_repeats_in_a_closed_time_is_unknown():
     assert account(mute(mic=mic))[0]["status"] == "good"
 
 
-def test_the_earliest_start_that_gives_the_same_packets():
-    """Everything before the sound is zeros, so the utterance can begin anywhere in there. The sound cannot."""
-    mic = voices(3)
-    mic[SR - 2000 : SR + 200] = 0
-    utterance = Utterance(sent(mic, [(1.0, 1.5)]), 1.0, sent=SR + FRAME)
-    start = explain(utterance, mic, 0)
-    first = earliest(utterance, mic, start)
-    assert first <= start.sample and not np.any(mic[first : start.sample])
-    loud = voices(3)
-    utterance = Utterance(sent(loud, [(1.0, 1.5)]), 1.0, sent=SR + FRAME)
-    # The first samples of a fade are so soft that one more or less can give the same packet.
-    assert SR - 5 <= earliest(utterance, loud, explain(utterance, loud, 0)) <= SR
+@pytest.mark.parametrize("offset", [0, 90, 180])
+def test_a_repeat_anywhere_in_a_packet_is_unknown(offset):
+    """300 samples, which is less than a packet, at its start, in its middle or at its end."""
+    mic = voices(8)
+    a, b = round(UNMUTE * SR) + 40 * FRAME + offset, round(4.7 * SR)
+    mic[b : b + 300] = mic[a : a + 300]
+    whole, found = account(mute(mic=mic))
+    assert whole["status"] == "unknown" and len(found["near"]) == 1
+    assert found["near"][0]["why"] == "the very same sound was there while it was closed"
 
 
 @pytest.mark.parametrize(
