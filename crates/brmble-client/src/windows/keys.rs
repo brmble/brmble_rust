@@ -1,12 +1,17 @@
-//! The keyboard, also while another program is in front, with Raw Input.
+//! The keyboard or the mouse, also while another program is in front, with Raw Input.
 //!
 //! **This is the only place that ever gets a key that is not the talk key**, and there it gets as far as
 //! [`decode`]: one comparison in one buffer, which is then wiped. No other function knows that there was
 //! one. Nothing here counts, stores, prints or logs keys, in no kind of build.
 //!
-//! Windows is asked for keys by [`Ear::listen`] and nowhere else.
+//! The same goes for the mouse, and Windows only gives that if the talk key is one of its buttons. Of each
+//! event one number is read, which says what buttons changed. Where the mouse is, or how it moves, nobody
+//! looks at.
+//!
+//! Windows is asked for keys and for the mouse by [`Ear::listen`] and nowhere else.
 
 use std::cell::Cell;
+use std::mem::offset_of;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -29,26 +34,28 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyNameTextW, MAPVK_VK_TO_VSC_EX, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW,
-    VIRTUAL_KEY, VK_CONTROL, VK_DECIMAL, VK_MENU, VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD4, VK_NUMPAD7,
-    VK_SHIFT,
+    VIRTUAL_KEY, VK_CONTROL, VK_DECIMAL, VK_MBUTTON, VK_MENU, VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD4,
+    VK_NUMPAD7, VK_SHIFT, VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows_sys::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, RAWINPUTDEVICE, RAWINPUTDEVICE_FLAGS, RAWINPUTHEADER, RAWKEYBOARD,
-    RID_INPUT, RIDEV_DEVNOTIFY, RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEKEYBOARD,
-    RegisterRawInputDevices,
+    RAWMOUSE, RID_INPUT, RIDEV_DEVNOTIFY, RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEKEYBOARD,
+    RIM_TYPEMOUSE, RegisterRawInputDevices,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DestroyWindow, DispatchMessageW,
     EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_FOREGROUND, GIDC_REMOVAL, GetForegroundWindow,
     GetWindowThreadProcessId, HWND_MESSAGE, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
     PBT_APMSUSPEND, PM_REMOVE, PeekMessageW, QS_ALLINPUT, RI_KEY_BREAK, RI_KEY_E0, RI_KEY_E1,
-    RIM_INPUT, RegisterClassW, WINEVENT_OUTOFCONTEXT, WM_INPUT, WM_INPUT_DEVICE_CHANGE,
-    WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WNDCLASSW,
+    RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_4_UP, RI_MOUSE_BUTTON_5_DOWN, RI_MOUSE_BUTTON_5_UP,
+    RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_UP, RIM_INPUT, RegisterClassW,
+    WINEVENT_OUTOFCONTEXT, WM_INPUT, WM_INPUT_DEVICE_CHANGE, WM_POWERBROADCAST,
+    WM_WTSSESSION_CHANGE, WNDCLASSW,
 };
 use windows_sys::core::w;
 use zeroize::Zeroize;
 
-use crate::talk_key::{Bell, KeyEvent, Keyboard, Listen, Listener, Why};
+use crate::talk_key::{Bell, Button, KeyEvent, Keyboard, Listen, Listener, Why};
 
 /// `KEYBOARD_OVERRUN_MAKE_CODE`: more keys at once than the keyboard can tell.
 const OVERRUN: u16 = 0xFF;
@@ -131,7 +138,35 @@ impl Windows for System {
     }
 }
 
-/// One event of Raw Input: a header and the part of a keyboard, 40 bytes. A mouse would need 48.
+/// What Windows gives, each only if somebody asked for it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Device {
+    Keyboard,
+    Mouse,
+}
+
+impl Device {
+    const ALL: [Self; 2] = [Self::Keyboard, Self::Mouse];
+
+    /// What is needed to hear this, and nothing more.
+    fn needed(to: Listen) -> &'static [Self] {
+        match to {
+            Listen::To(key) if key.button().is_some() => &[Self::Mouse],
+            Listen::To(_) => &[Self::Keyboard],
+            Listen::Any => &Self::ALL,
+        }
+    }
+
+    /// On the usage page "generic desktop".
+    fn usage(self) -> u16 {
+        match self {
+            Self::Keyboard => 6,
+            Self::Mouse => 2,
+        }
+    }
+}
+
+/// One event of Raw Input: a header and the part of a keyboard, 40 bytes, or that of a mouse, 48.
 #[repr(C, align(8))]
 struct Buffer([u8; Buffer::SIZE]);
 
@@ -147,7 +182,7 @@ impl Buffer {
     }
 }
 
-/// What an event says about the keys that we listen to.
+/// What an event says about the keys and buttons that we listen to.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Heard {
     /// Nothing, and nobody can know more about it.
@@ -156,8 +191,15 @@ enum Heard {
     Up(VIRTUAL_KEY),
     /// Only while the user chooses a key.
     Pressed(u16),
+    /// The same for a button of the mouse.
+    Clicked(Button),
     Broken,
 }
+
+const HEADER: usize = size_of::<RAWINPUTHEADER>();
+const KEY_EVENT: usize = HEADER + size_of::<RAWKEYBOARD>();
+const MOUSE_EVENT: usize = HEADER + size_of::<RAWMOUSE>();
+const _: () = assert!(KEY_EVENT <= Buffer::SIZE && MOUSE_EVENT <= Buffer::SIZE);
 
 /// Compares the event with the key, and wipes it.
 fn decode(buffer: &mut Buffer, size: u32, to: Listen) -> Heard {
@@ -167,15 +209,58 @@ fn decode(buffer: &mut Buffer, size: u32, to: Listen) -> Heard {
 }
 
 fn compare(buffer: &Buffer, size: u32, to: Listen) -> Heard {
-    const HEADER: usize = size_of::<RAWINPUTHEADER>();
-    const ALL: usize = HEADER + size_of::<RAWKEYBOARD>();
-    if !(ALL..=Buffer::SIZE).contains(&(size as usize)) {
+    let size = size as usize;
+    if !(HEADER..=Buffer::SIZE).contains(&size) {
         return Heard::Broken;
     }
     // The type is the first field of the header, and a small number.
-    if u32::from(buffer.word(0)) != RIM_TYPEKEYBOARD || buffer.word(2) != 0 {
-        return Heard::Other;
+    let kind = u32::from(buffer.word(0)) | u32::from(buffer.word(2)) << 16;
+    match kind {
+        RIM_TYPEKEYBOARD if size >= KEY_EVENT => compare_key(buffer, to),
+        RIM_TYPEMOUSE if size >= MOUSE_EVENT => compare_buttons(buffer, to),
+        RIM_TYPEKEYBOARD | RIM_TYPEMOUSE => Heard::Broken,
+        _ => Heard::Other,
     }
+}
+
+/// One event can have several changes of buttons, together with the wheel and with a movement. So each
+/// button is looked at by itself. If ours went down and up in one event, nobody knows which was last, and
+/// it counts as "up".
+fn compare_buttons(buffer: &Buffer, to: Listen) -> Heard {
+    // `usButtonFlags`, the first part of the union.
+    let changes = u32::from(buffer.word(HEADER + offset_of!(RAWMOUSE, Anonymous)));
+    let went = |button| {
+        let (down, up) = match button {
+            Button::Wheel => (RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_UP),
+            Button::Back => (RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_4_UP),
+            Button::Forward => (RI_MOUSE_BUTTON_5_DOWN, RI_MOUSE_BUTTON_5_UP),
+        };
+        (changes & down != 0, changes & up != 0)
+    };
+    match to {
+        Listen::To(key) => match key.button().map(|button| (button, went(button))) {
+            Some((button, (_, true))) => Heard::Up(button_key(button)),
+            Some((button, (true, false))) => Heard::Down(button_key(button)),
+            _ => Heard::Other,
+        },
+        Listen::Any => {
+            let clicked = Button::ALL.into_iter().find(|button| went(*button).0);
+            clicked.map_or(Heard::Other, Heard::Clicked)
+        }
+    }
+}
+
+/// `GetAsyncKeyState` has these for the buttons of the device. Swapping left and right changes nothing
+/// about them.
+fn button_key(button: Button) -> VIRTUAL_KEY {
+    match button {
+        Button::Wheel => VK_MBUTTON,
+        Button::Back => VK_XBUTTON1,
+        Button::Forward => VK_XBUTTON2,
+    }
+}
+
+fn compare_key(buffer: &Buffer, to: Listen) -> Heard {
     // MakeCode, Flags, Reserved, VKey.
     let make = buffer.word(HEADER);
     let flags = u32::from(buffer.word(HEADER + 2));
@@ -260,7 +345,7 @@ impl<W: Windows> Reader<W> {
             alarms: None,
             window: Window::new()?,
             signal: Arc::new(Signal::new()?),
-            is_open: false,
+            open: [false; 2],
             to: None,
             meanings: [0; 2],
         })
@@ -281,8 +366,8 @@ struct Ear<W: Windows> {
     alarms: Option<Alarms>,
     window: Window,
     signal: Arc<Signal>,
-    /// Windows gives keys. It can refuse to stop, and only when it did stop this is over.
-    is_open: bool,
+    /// Which of [`Device::ALL`] Windows gives. It can refuse to stop, and only when it did stop this is over.
+    open: [bool; 2],
     /// What an event is compared with. Without it none is read, whatever Windows gives.
     to: Option<Listen>,
     /// The virtual keys to ask about.
@@ -290,30 +375,56 @@ struct Ear<W: Windows> {
 }
 
 impl<W: Windows> Ear<W> {
-    fn register(&self, flags: RAWINPUTDEVICE_FLAGS, window: HWND) -> bool {
+    fn register(&self, device: Device, flags: RAWINPUTDEVICE_FLAGS, window: HWND) -> bool {
         self.windows.register(&RAWINPUTDEVICE {
-            // Generic desktop, keyboard.
+            // Generic desktop.
             usUsagePage: 1,
-            usUsage: 6,
+            usUsage: device.usage(),
             dwFlags: flags,
             hwndTarget: window,
         })
     }
 
+    fn gets(&self, device: Device) -> bool {
+        self.open[device as usize]
+    }
+
     fn stop(&mut self) -> io::Result<()> {
         self.alarms = None;
         self.to = None;
-        if self.is_open {
-            // Windows wants no window here.
-            if !self.register(RIDEV_REMOVE, ptr::null_mut()) {
-                let error = io::Error::last_os_error();
-                let text = format!("Windows does not stop giving keys: {error}");
-                return Err(io::Error::new(error.kind(), text));
+        let was_open = self.is_open();
+        let mut result = Ok(());
+        for device in Device::ALL {
+            if !self.gets(device) {
+                continue;
             }
-            self.is_open = false;
+            // Windows wants no window here.
+            if self.register(device, RIDEV_REMOVE, ptr::null_mut()) {
+                self.open[device as usize] = false;
+            } else {
+                let error = io::Error::last_os_error();
+                let what = match device {
+                    Device::Keyboard => "giving keys",
+                    Device::Mouse => "telling about the mouse",
+                };
+                let text = format!("Windows does not stop {what}: {error}");
+                result = Err(io::Error::new(error.kind(), text));
+            }
+        }
+        if was_open && !self.is_open() {
             self.busy.store(false, Ordering::Release);
         }
-        Ok(())
+        result
+    }
+
+    /// Windows only tells that a device is gone. It does so for what it gives us, and with a button as the
+    /// talk key that is the mouse.
+    fn named(&self, event: KeyEvent) -> KeyEvent {
+        let is_button = matches!(self.to, Some(Listen::To(key)) if key.button().is_some());
+        match event {
+            KeyEvent::End(Why::KeyboardGone) if is_button => KeyEvent::End(Why::MouseGone),
+            event => event,
+        }
     }
 
     /// `None` if it was another key.
@@ -340,6 +451,7 @@ impl<W: Windows> Ear<W> {
                 Some(KeyEvent::Up)
             }
             Heard::Pressed(code) => Some(KeyEvent::Pressed(code)),
+            Heard::Clicked(button) => Some(KeyEvent::Clicked(button)),
             Heard::Broken => Some(KeyEvent::End(Why::Unreadable)),
         }
     }
@@ -352,15 +464,21 @@ impl<W: Windows> Listener for Ear<W> {
     }
 
     fn listen(&mut self, to: Option<Listen>) -> io::Result<()> {
-        if to == self.to && to.is_some() == self.is_open {
+        if to == self.to && to.is_some() == self.is_open() {
             return Ok(());
         }
         let stopped = self.stop();
         let Some(to) = to else {
             return stopped;
         };
-        // If Windows did not stop, it is still ours, and what comes now takes the place of that.
-        if !self.is_open && self.busy.swap(true, Ordering::Acquire) {
+        // If Windows did not stop, it is still ours, and what comes now takes the place of that. But only for
+        // the same device: a mouse does not replace a keyboard that goes on, and then nothing new begins.
+        let needed = Device::needed(to);
+        let in_the_way = |device: &Device| self.gets(*device) && !needed.contains(device);
+        if Device::ALL.iter().any(in_the_way) {
+            return stopped;
+        }
+        if !self.is_open() && self.busy.swap(true, Ordering::Acquire) {
             return Err(io::ErrorKind::ResourceBusy.into());
         }
         // Never `RIDEV_NOLEGACY`: our own window would get no keys any more.
@@ -369,15 +487,22 @@ impl<W: Windows> Listener for Ear<W> {
             // Without the first one Windows only gives what is pressed in a window of this program.
             Listen::Any => RIDEV_DEVNOTIFY,
         };
-        if !self.register(flags, self.window.0) {
-            let error = io::Error::last_os_error();
-            self.busy.store(self.is_open, Ordering::Release);
-            return Err(error);
+        for device in needed {
+            if !self.register(*device, flags, self.window.0) {
+                let error = io::Error::last_os_error();
+                // The other one can have begun. If that does not stop, [`Listener::is_open`] says so.
+                let _ = self.stop();
+                self.busy.store(self.is_open(), Ordering::Release);
+                return Err(error);
+            }
+            self.open[*device as usize] = true;
         }
-        self.is_open = true;
         self.to = Some(to);
         if let Listen::To(key) = to {
-            self.meanings = key.code().map_or([0; 2], meanings);
+            self.meanings = match (key.code(), key.button()) {
+                (Some(code), _) => meanings(code),
+                (None, button) => [button.map_or(0, button_key); 2],
+            };
             self.alarms = self.windows.watch(&self.window);
         }
         SEEN.set(None);
@@ -385,7 +510,7 @@ impl<W: Windows> Listener for Ear<W> {
     }
 
     fn is_open(&self) -> bool {
-        self.is_open
+        self.open.contains(&true)
     }
 
     fn is_in_front(&self) -> bool {
@@ -403,7 +528,7 @@ impl<W: Windows> Listener for Ear<W> {
             // The end of a hold does not wait for keys.
             if let Some(end @ KeyEvent::End(_)) = SEEN.get() {
                 SEEN.set(None);
-                return end;
+                return self.named(end);
             }
             // Before every message, so that nobody waits until there are no more keys.
             if self.signal.rang() {
@@ -420,7 +545,8 @@ impl<W: Windows> Listener for Ear<W> {
                 if let Some(event) = event {
                     return event;
                 }
-                // Somebody can type without end, and the talk key still has to be looked after.
+                // Somebody can type or move the mouse without end, and the talk key still has to be looked
+                // after.
                 if wait.is_some_and(|wait| start.elapsed() >= wait) {
                     return KeyEvent::Nothing;
                 }
@@ -430,7 +556,7 @@ impl<W: Windows> Listener for Ear<W> {
             // for the next key. That key is down by then, and it would seem to be an old one. For the same
             // reason this comes after the keys that wait.
             if let Some(event) = SEEN.take() {
-                return event;
+                return self.named(event);
             }
             let left = wait.map_or(INFINITE, |wait| {
                 let left = wait.saturating_sub(start.elapsed());
