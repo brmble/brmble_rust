@@ -677,6 +677,33 @@ These also mean no copies, and the count begins again: a new connection, voice o
 
 **One difference was a fault of the client.** When the format changes, X34 forgets the packets that it kept for copies, and the client did not. They are of 72 kb/s, so the first two packets with a copy had 138 bytes and not 90. That is repaired, and it never happened to anybody, because nothing sent copies.
 
+### A real call once more
+
+`brmble talk --show-copies` prints a line for each answer of the server and for each change of the switch, also when no copies are sent:
+
+```text
+copies: asked 10.000000000 answered 10.040300000 good 934 late 2 lost 66 resync 0
+copies: on 10.040300000
+copies: anew 61.200000000
+```
+
+The times count from the start of the program. `anew` says that the count began again without an answer: voice over TCP, new keys, or the end of the connection. **There is no name and no address in these lines,** so they can be kept when the rest of the log cannot.
+
+```console
+$ cargo run --release -p brmble-testkit --example replay -- LOG.txt
+10 answers of the server
+the call: on after 3, off after 6
+the rule: on after 3, off after 6
+the simulator: on after 3, off after 6
+all the same
+```
+
+This gives the same answers to the rule alone and to a talker of the simulator, and says whether all three change at the same answers. So it shows two things that the 40 cases above cannot: whether the client gives the rule what a real server says at the right moment, and whether the simulator does the same with real answers. It says nothing about sound.
+
+The simulator looks every 10 ms, so it hears an answer up to 10 ms later than the call did. An answer that close to one of the limits in time can differ without a fault.
+
+**No log of the rig was done again this way yet.** The tests do it with made-up calls, with a call over the fake server, and with the official server when one is there.
+
 ### Listeners who do not know copies
 
 A copy is in the padding of an Opus packet, which a decoder has to skip. [`decoders.py`](decoders.py) gives the same call to two decoders of one libopus, with the copies and without them, and looks whether every sample is the same. **None differs,** in libopus 1.3.1, which is in the first Brmble, 1.4, 1.5.2, which is in Mumble 1.5.857 for Windows, and 1.6.1, which is ours and that of Mumble in the rig. That is over 88,000 packets that were decoded and 4,500 that were concealed, as floats, as whole numbers, and with error correction from the next packet. One wrong byte in one packet is found. [measured: run 52310342467, with builds from the released source; the library of the first Brmble itself gave the same with other speech]

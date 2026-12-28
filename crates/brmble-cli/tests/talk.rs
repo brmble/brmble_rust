@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use brmble_testkit::fake_server::FakeServer;
 use brmble_testkit::path::compare;
-use brmble_testkit::sim::{read_wav, write_wav};
+use brmble_testkit::sim::{Replay, read_wav, write_wav};
 use brmble_testkit::suppression::clicks::Dice;
 
 /// A folder that is removed again.
@@ -92,9 +92,8 @@ fn from_file_to_file() -> f64 {
     let said = sound::speech(4.0);
     write_wav(&folder.file("said.wav"), &[&said]).unwrap();
     let heard = folder.file("heard.wav");
-    let ben = brmble(&fake, "ben", &["--to", text(&heard), "--seconds", "12"])
-        .spawn()
-        .unwrap();
+    let to = ["--to", text(&heard), "--seconds", "12", "--show-copies"];
+    let ben = brmble(&fake, "ben", &to).spawn().unwrap();
     wait_for(&fake, "ben");
     let file = folder.file("said.wav");
     let echo = folder.file("nothing.wav");
@@ -120,6 +119,15 @@ fn from_file_to_file() -> f64 {
         assert!(anna.contains(expected), "{expected}: {anna}");
     }
     assert!(ben.contains("anna speaks"), "{ben}");
+    // Only who asked for them gets the lines about copies, and nobody can be found by them.
+    assert!(!anna.contains("copies: "), "{anna}");
+    assert!(Replay::of_log(&ben).unwrap().answers > 0, "{ben}");
+    for line in ben.lines().filter(|line| line.contains("copies: ")) {
+        assert!(line.starts_with("copies: "), "{line}");
+        for other in ["anna", "ben", "127.0.0.1"] {
+            assert!(!line.contains(other), "{line}");
+        }
+    }
     // Anna hears nobody, and knows where her own file was in that silence.
     assert!(begins(&anna) > 0.0);
     let echo = read_wav(&echo).unwrap();

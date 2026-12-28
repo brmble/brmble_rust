@@ -23,6 +23,7 @@ use brmble_testkit::network::Network;
 use brmble_testkit::path::{Person, Stage, compare, line_up};
 use brmble_testkit::proxy::{Config as ProxyConfig, Proxy};
 use brmble_testkit::relay::{Passed, Relay};
+use brmble_testkit::sim::Replay;
 use brmble_testkit::trace::{FORMAT, Period, Trace, VERSION};
 use ring::digest;
 
@@ -693,7 +694,7 @@ pub fn copies_go_along(server: &Server) {
         copies: SendCopies::AgainstLoss,
         ..call_config(Transmit::Continuous)
     };
-    let anna = enter_as(&stage, &behind, "anna", config);
+    let mut anna = enter_as(&stage, &behind, "anna", config);
     until_both_are_heard(&anna, &ben);
     let sending = |person: &Person| person.call.report().sending;
     assert_eq!(sending(&anna).format, Format::default());
@@ -710,6 +711,17 @@ pub fn copies_go_along(server: &Server) {
     wait_until("the usual format again", usual);
     let bens = sending(&ben);
     assert_eq!((bens.format, bens.counters.copies), (Format::default(), 0));
+
+    // What she was told is enough to do it again, by the rule and in the simulator.
+    let events = std::iter::from_fn(|| anna.events.try_recv());
+    let lines = events.filter_map(|event| match event {
+        Event::Copies(news) => Some(format!("{news}\n")),
+        _ => None,
+    });
+    let replay = Replay::of_log(&lines.collect::<String>()).unwrap();
+    let switched: Vec<bool> = replay.call.iter().map(|switched| switched.on).collect();
+    assert_eq!(switched, [true, false], "{replay}");
+    assert!(replay.agrees(), "{replay}");
 }
 
 /// Both say something else, and each hears what the other said. Any other sound, or none, is not
