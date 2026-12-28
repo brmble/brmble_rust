@@ -240,27 +240,29 @@ fn voice_since(server: &FakeServer, me: u32, start: Instant) -> Vec<(Duration, b
     .collect()
 }
 
-/// All voice of this user that the server got, for a message: how many ms after `moment`, and whether an
-/// utterance ended with it.
+/// All voice of this user that the server got, for a message: how many ms after `moment`, whether an
+/// utterance ended with it, and whether the user had left by then.
 fn times_around(server: &FakeServer, me: u32, moment: Instant) -> String {
     let ms = |time: Duration| time.as_secs_f64() * 1000.0;
     let seen = server.seen().into_iter();
-    let times = seen.filter_map(|(at, seen)| match seen {
-        Seen::Voice { speaker, last, .. } if speaker == me => {
-            let after = at.saturating_duration_since(moment);
-            let before = moment.saturating_duration_since(at);
-            let end = if last { " end" } else { "" };
-            Some(format!("{:.1}{end}", ms(after) - ms(before)))
-        }
-        _ => None,
+    let times = seen.filter_map(|(at, seen)| {
+        let (last, late) = match seen {
+            Seen::Voice { speaker, last, .. } if speaker == me => (last, ""),
+            Seen::TooLate { speaker, last, .. } if speaker == me => (last, " after leaving"),
+            _ => return None,
+        };
+        let after = at.saturating_duration_since(moment);
+        let before = moment.saturating_duration_since(at);
+        let end = if last { " end" } else { "" };
+        Some(format!("{:.1}{end}{late}", ms(after) - ms(before)))
     });
     times.collect::<Vec<_>>().join(", ")
 }
 
-/// Whether the last thing that this user said is an end. The packets have numbers, and those count here and
-/// not the order in which they came: UDP can overtake older voice that still waits for TCP, and the goodbye
-/// over TCP can overtake UDP.
-fn has_ended(server: &FakeServer, me: u32) -> bool {
+/// The number of the last thing that this user said, and whether it is an end. The numbers count here and
+/// not the order in which the packets came: UDP can overtake older voice that still waits for TCP, and the
+/// goodbye over TCP can overtake UDP.
+fn last_said(server: &FakeServer, me: u32) -> Option<(u64, bool)> {
     let seen = server.seen().into_iter();
     let said = seen.filter_map(|(_, seen)| match seen {
         Seen::Voice {
@@ -276,7 +278,7 @@ fn has_ended(server: &FakeServer, me: u32) -> bool {
         } if speaker == me => Some((sequence, last)),
         _ => None,
     });
-    said.max().is_some_and(|(_, last)| last)
+    said.max()
 }
 
 /// What this user said last is an end. It can also be from before `stopped`, if the microphone gave nothing
@@ -284,10 +286,10 @@ fn has_ended(server: &FakeServer, me: u32) -> bool {
 ///
 /// Only a call that says that it closed our voice without an answer of the thread that sends may miss it.
 /// That the thread or the computer was late is no excuse. This is about the end alone: how long voice may
-/// still leave is demanded elsewhere, always.
+/// still leave is demanded by [`assert_ends_at_once`], always.
 #[track_caller]
 fn assert_clean_end(desk: &Desk, server: &FakeServer, me: u32, stopped: Instant) {
-    if has_ended(server, me) {
+    if last_said(server, me).is_some_and(|(_, last)| last) {
         return;
     }
     let times = times_around(server, me, stopped);
@@ -297,16 +299,17 @@ fn assert_clean_end(desk: &Desk, server: &FakeServer, me: u32, stopped: Instant)
     let _ = writeln!(io::stderr(), "{name}: excused, no clean end: {times}");
 }
 
-/// The user goes on speaking after `closed`, and almost nothing of it leaves.
+/// The user asked for a mute or closed the program at `stopped` and goes on speaking. Almost nothing of
+/// that leaves.
 #[track_caller]
-fn assert_ends_at_once(desk: &Desk, server: &FakeServer, me: u32, closed: Instant) {
+fn assert_ends_at_once(desk: &Desk, server: &FakeServer, me: u32, stopped: Instant) {
     // Whatever still comes would be here by now.
     thread::sleep(Duration::from_millis(500));
-    let late = voice_since(server, me, closed);
+    let late = voice_since(server, me, stopped);
     let (time, _) = late.last().copied().unwrap_or_default();
     assert!(time < Duration::from_millis(500), "{late:?}");
     assert!(late.len() <= 25, "{late:?}");
-    assert_clean_end(desk, server, me, closed);
+    assert_clean_end(desk, server, me, stopped);
 }
 
 /// Nothing arrives any more, although somebody speaks. What left just before is still on its way.
@@ -346,16 +349,22 @@ fn after_you_are_muted_nothing_arrives() {
     assert_eq!(model.person(me, true).text(), "Speaking");
     wait_until("Ben hears it", || !ben.call().talking().is_empty());
 
+    let mut before = None;
     for (intent, state) in [
         (Intent::Mute(true), VoiceState::Muted),
         (Intent::Deafen(true), VoiceState::Deafened),
     ] {
+        // The end of the utterance before this one must not count for this one.
+        wait_until("something new", || {
+            last_said(&server, me).is_some_and(|(number, last)| !last && Some(number) > before)
+        });
         let start = Instant::now();
         program.send(intent.clone());
         let model = program.wait_for_voice(state);
         assert!(model.voice.as_ref().unwrap().silent);
         assert_silent(&server, me);
-        assert_clean_end(&desk, &server, me, start);
+        assert_ends_at_once(&desk, &server, me, start);
+        before = last_said(&server, me).map(|(number, _)| number);
         program.send(match intent {
             Intent::Mute(_) => Intent::Mute(false),
             _ => Intent::Deafen(false),

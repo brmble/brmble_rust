@@ -403,8 +403,9 @@ impl Call {
         self.wishes().0.muted
     }
 
-    /// Whether our voice was closed without an answer of the thread that sends, because that took more than
-    /// some 20 ms. Nothing leaves, but the last packet may be missing, so that others hear no clean end. It
+    /// Whether our voice was closed without an answer of the thread that sends. Either that took more than
+    /// some 20 ms, or the thread did not take an order at all: to be silent, to follow a stricter rule, or to
+    /// speak again. Nothing leaves, but the last packet may be missing, so that others hear no clean end. It
     /// goes back when the user speaks again.
     pub fn closed_without_answer(&self) -> bool {
         self.wishes().0.shut
