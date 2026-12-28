@@ -28,11 +28,8 @@ const REST: Duration = Duration::from_secs(1);
 pub(super) enum Order {
     /// The user may not be heard from now on.
     Silence,
-    /// The user was muted, and this thread did not hear of it. The gate was closed instead, and can be open again when
-    /// this comes. So the end of the utterance stays here: what the user said while muted can be in it.
-    MissedSilence,
-    /// The user may be heard again, from this moment on.
-    Speak(Time),
+    /// The user may be heard again, from this moment on, in this period of the [`Gate`](crate::gate::Gate).
+    Speak(Time, u64),
     Press(Time),
     Release(Time),
     /// The talk key went down. It counts as long as its [`Lease`](super::key::Lease) is renewed, and only
@@ -116,16 +113,23 @@ impl Sending {
         *self.mouth.capture.config()
     }
 
+    #[cfg(test)]
+    pub fn voice(&mut self) -> &mut VoiceSender {
+        &mut self.mouth.exit.voice
+    }
+
     /// `silent` is what the user wants at the start.
     pub fn new(
         backend: Arc<dyn Backend>,
         reader: CaptureReader,
         capture: Capture,
-        voice: VoiceSender,
+        mut voice: VoiceSender,
         orders: Received<Order>,
         board: Arc<Board>,
         silent: bool,
     ) -> Self {
+        // Until the first order to speak.
+        voice.speak_in(voice.period());
         let wanted = capture.config().format;
         let mut mouth = Mouth {
             capture,
@@ -287,13 +291,8 @@ impl Mouth {
                 self.silent = true;
                 self.decide(Time::ZERO);
             }
-            Order::MissedSilence => {
-                self.silent = true;
-                self.capture.mute(&mut |_| ());
-                self.cut(latest);
-                self.decide(Time::ZERO);
-            }
-            Order::Speak(at) => {
+            Order::Speak(at, period) => {
+                self.exit.voice.speak_in(period);
                 self.silent = false;
                 self.decide(at.min(latest));
             }
@@ -669,7 +668,7 @@ mod tests {
         while anna.network.pop().is_ok() {}
         let gain = anna.sending.mouth.capture.gain();
         run(&mut anna, 4000, false);
-        anna.give(Order::Speak(anna.fake.now()));
+        anna.give(Order::Speak(anna.fake.now(), anna.gate.period()));
         run(&mut anna, 6000, false);
         // The clock begins at 1 s, so she was heard for 2 s before it and for 2 s after it.
         assert!((390..400).contains(&left.len()), "{}", left.len());
@@ -691,15 +690,18 @@ mod tests {
     }
 
     /// The thread did not take an order, so the user is muted, but the thread hears nothing of that. 205 ms later the
-    /// user speaks again, before the network thread looked at either of the two. `first` goes before the order that
-    /// was refused. Returns what left in all, and the gain at the end.
+    /// user speaks again, before the network thread looked at either of the two. Returns what left in all, and the
+    /// gain at the end.
+    ///
+    /// Two faults: the thread never hears of the mute, or it takes the period of the moment.
     fn what_leaves_after_a_missed_mute(
         loud: f32,
         volume: bool,
-        first: Option<Order>,
+        [never_hears, forgets]: [bool; 2],
     ) -> (Vec<Vec<u8>>, f32) {
         let mut anna = ByHand::new(Transmit::Continuous, false);
         anna.sending.mouth.capture.set_automatic_volume(volume);
+        anna.sending.voice().by_hand.forgets_the_period = forgets;
         anna.standing.set_open(true);
         // Words, and something else while muted. Both moments are in the middle of a word.
         anna.fake.set_room(&anna.device, move |time| {
@@ -733,32 +735,31 @@ mod tests {
         anna.gate.start_period();
         run(&mut anna, 3705, false);
         let now = anna.fake.now();
-        if let Some(first) = first {
-            anna.give(first);
+        if !never_hears {
+            anna.give(Order::Silence);
         }
         let refused = Order::Transmit(Transmit::Continuous, VoiceConfig::default(), ms(3500));
         anna.give(refused);
         anna.gate.start_period();
-        anna.give(Order::Speak(now));
+        anna.give(Order::Speak(now, anna.gate.period()));
         run(&mut anna, 6000, true);
         (left, anna.sending.mouth.capture.gain())
     }
 
     #[test]
     fn what_was_said_during_a_missed_mute_changes_nothing() {
-        let both = |volume, first: fn() -> Option<Order>| {
-            [0.1, 1.0].map(|loud| what_leaves_after_a_missed_mute(loud, volume, first()))
+        let both = |volume, faults| {
+            [0.1, 1.0].map(|loud| what_leaves_after_a_missed_mute(loud, volume, faults))
         };
         for volume in [false, true] {
-            let [one, two] = both(volume, || Some(Order::MissedSilence));
+            let [one, two] = both(volume, [false, false]);
             assert!(one == two, "volume {volume}, gain {} and {}", one.1, two.1);
             // For 2.5 s before it and for 2.3 s after it.
             assert!((470..480).contains(&one.0.len()), "{}", one.0.len());
-            // Without it the old utterance goes on, and with a usual end the last of it leaves.
-            let wrong: [fn() -> Option<Order>; 2] = [|| None, || Some(Order::Silence)];
-            for (n, first) in wrong.into_iter().enumerate() {
-                let [one, two] = both(volume, first);
-                assert!(one.0 != two.0, "volume {volume}, {n}");
+            // The old utterance goes on, or its end leaves.
+            for faults in [[true, false], [false, true]] {
+                let [one, two] = both(volume, faults);
+                assert!(one.0 != two.0, "volume {volume}, {faults:?}");
             }
         }
     }
@@ -770,7 +771,7 @@ mod tests {
         for _ in 0..20 {
             anna.give(Order::Silence);
             anna.round();
-            anna.give(Order::Speak(anna.fake.now()));
+            anna.give(Order::Speak(anna.fake.now(), anna.gate.period()));
             anna.run(ms(33));
         }
         anna.fake.unplug(&anna.device);
@@ -824,7 +825,7 @@ mod tests {
             anna.run(ms(100));
             assert_eq!(anna.take(), []);
         }
-        anna.give(Order::Speak(anna.fake.now()));
+        anna.give(Order::Speak(anna.fake.now(), anna.gate.period()));
         anna.run(ms(50));
         assert!(!anna.take().is_empty());
     }
@@ -835,7 +836,7 @@ mod tests {
         anna.standing.set_open(true);
         anna.run(ms(300));
         assert_eq!(anna.take(), []);
-        anna.give(Order::Speak(anna.fake.now()));
+        anna.give(Order::Speak(anna.fake.now(), anna.gate.period()));
         anna.run(ms(50));
         assert!(!anna.take().is_empty());
     }
@@ -883,7 +884,7 @@ mod tests {
         anna.give(Order::Suppress(true));
         anna.run(ms(2500));
         assert_eq!(anna.take(), []);
-        anna.give(Order::Speak(anna.fake.now()));
+        anna.give(Order::Speak(anna.fake.now(), anna.gate.period()));
         anna.run(ms(100));
         assert!(!anna.take().is_empty());
     }
@@ -911,7 +912,7 @@ mod tests {
                 let now = anna.fake.now();
                 if by_unmute {
                     anna.give(Order::Voice(above_noise(0.0)));
-                    anna.give(Order::Speak(now));
+                    anna.give(Order::Speak(now, anna.gate.period()));
                 } else {
                     anna.give(by_voice(0.0, now));
                 }
@@ -1078,7 +1079,7 @@ mod tests {
         anna.run(ms(300));
         anna.take();
         anna.give(Order::Silence);
-        anna.give(Order::Speak(wrong(&anna)));
+        anna.give(Order::Speak(wrong(&anna), anna.gate.period()));
         anna.give(Order::Press(anna.fake.now()));
         anna.run(ms(100));
         assert!(!anna.take().is_empty());
@@ -1100,7 +1101,8 @@ mod tests {
             after(&mut |anna| anna.standing.set_open(false)),
             (false, false)
         );
-        let speak = &mut |anna: &mut ByHand| anna.give(Order::Speak(anna.fake.now()));
+        let speak =
+            &mut |anna: &mut ByHand| anna.give(Order::Speak(anna.fake.now(), anna.gate.period()));
         assert_eq!(after(speak), (false, false));
         assert_eq!(
             after(&mut |anna| anna.standing.set_open(true)),

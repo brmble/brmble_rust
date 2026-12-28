@@ -208,6 +208,11 @@ impl Client {
         })
     }
 
+    /// The period of our voice that the last call to mute or unmute began, see [`Gate`].
+    pub(crate) fn period(&self) -> u64 {
+        self.gate.period()
+    }
+
     #[cfg(test)]
     pub(crate) fn gate(&self) -> &Gate {
         &self.gate

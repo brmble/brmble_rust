@@ -177,6 +177,22 @@ pub struct VoiceSender {
     network: Thread,
     gate: Arc<Gate>,
     standing: Arc<Standing>,
+    /// See [`VoiceSender::speak_in`]. `None` is the one of the moment.
+    period: Option<u64>,
+    #[cfg(test)]
+    pub(crate) by_hand: ByHand,
+}
+
+/// What a test can do in the middle of [`VoiceSender::send`].
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct ByHand {
+    /// Runs when a packet is encoded and has no ticket yet.
+    pub before: Option<Box<dyn FnMut() + Send>>,
+    /// Gets all tickets.
+    pub tickets: Option<Arc<std::sync::Mutex<Vec<crate::gate::Ticket>>>>,
+    /// A deliberate fault: every packet gets the period of the moment.
+    pub forgets_the_period: bool,
 }
 
 /// Why a packet did not get to the network thread.
@@ -214,10 +230,25 @@ impl VoiceSender {
     /// The network thread drops the packet if voice is not possible at that moment, see
     /// [`Event::VoiceBlocked`](crate::Event::VoiceBlocked).
     pub fn send(&mut self, sequence: u64, opus: &[u8], last: bool) -> Result<(), SendError> {
+        #[cfg(test)]
+        if let Some(before) = &mut self.by_hand.before {
+            before();
+        }
+        let period = self.period;
+        #[cfg(test)]
+        let period = period.filter(|_| !self.by_hand.forgets_the_period);
+        let ticket = match period {
+            Some(period) => self.gate.ticket_in(period),
+            None => self.gate.ticket(),
+        };
+        #[cfg(test)]
+        if let Some(tickets) = &self.by_hand.tickets {
+            tickets.lock().unwrap().push(ticket);
+        }
         let packet = OutgoingPacket {
             sequence,
             last,
-            ticket: self.gate.ticket(),
+            ticket,
             handed: Instant::now(),
             opus: Opus::new(opus).ok_or(SendError::TooLong)?,
         };
@@ -231,6 +262,17 @@ impl VoiceSender {
 
     pub(crate) fn standing(&self) -> &Arc<Standing> {
         &self.standing
+    }
+
+    /// From now on packets belong to this period of the [`Gate`], and to no newer one until the next call. So what is
+    /// made before somebody heard that he may speak again stays here, however late that is.
+    pub(crate) fn speak_in(&mut self, period: u64) {
+        self.period = Some(period);
+    }
+
+    /// See [`Gate::period`].
+    pub(crate) fn period(&self) -> u64 {
+        self.gate.period()
     }
 
     /// See [`Gate::left_and_made`].
@@ -517,6 +559,9 @@ impl VoiceSender {
             network,
             gate,
             standing,
+            period: None,
+            #[cfg(test)]
+            by_hand: ByHand::default(),
         }
     }
 }

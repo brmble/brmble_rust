@@ -9,6 +9,9 @@ use brmble_engine::codec::copies::DISTANCE;
 /// the encoder handed it over, and only after the network thread obeyed the call that started that
 /// period. What waits in a queue when the user mutes therefore never leaves, also not after unmuting.
 ///
+/// The thread of the microphone can hear late of a new period, and still make packets of older sound. So in a call it
+/// stays in the period that the last order to speak named, see [`VoiceSender::speak_in`](crate::voice::VoiceSender).
+///
 /// Who mutes with a clean end does not start a new period, but calls [`Gate::keep_last`]. Then only the
 /// last packet that the encoder made can still leave, however many are waiting. A copy of one of the others in that
 /// packet stays here too, see [`Pass::allows_copy`].
@@ -53,8 +56,13 @@ impl Pass<'_> {
 impl Gate {
     /// For the next packet of the encoder, also if it gets lost on the way to the network thread.
     pub fn ticket(&self) -> Ticket {
+        self.ticket_in(self.period())
+    }
+
+    /// The same, for somebody who may not have heard yet of a newer period.
+    pub fn ticket_in(&self, period: u64) -> Ticket {
         Ticket {
-            period: self.period.load(SeqCst),
+            period,
             number: self.made.fetch_add(1, SeqCst) + 1,
         }
     }
@@ -68,6 +76,10 @@ impl Gate {
     /// Number of the last packet that left for certain, and of the last one that the encoder made.
     pub fn left_and_made(&self) -> (u64, u64) {
         (self.left.load(SeqCst), self.made.load(SeqCst))
+    }
+
+    pub fn period(&self) -> u64 {
+        self.period.load(SeqCst)
     }
 
     /// After this returns, nothing from an earlier period leaves any more.

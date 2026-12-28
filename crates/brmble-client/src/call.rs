@@ -31,6 +31,9 @@
 //! in front of the sockets. Of what waits in a queue at that moment only the end of the utterance still
 //! leaves, one packet.
 //!
+//! `brmble-send` can hear of all that later than the gate. So what it makes only leaves once it obeyed the order
+//! to speak again: before that, the gate takes it for sound from before the unmute, and keeps it.
+//!
 //! **One clock.** Keys, changes and samples all have times of [`Backend::now`]. A time in the future
 //! counts as now where it comes in, so no mistake with a clock can keep the user silent.
 
@@ -477,7 +480,8 @@ impl Call {
         }
         if before.silent() && !wishes.silent() {
             wishes.shut = false;
-            let speak = sending::Order::Speak(self.backend.now());
+            // The gate is open again. Only what the thread makes after this order belongs to that.
+            let speak = sending::Order::Speak(self.backend.now(), client.period());
             if self.sending.give(speak).is_none() {
                 self.shut(wishes);
             }
@@ -501,7 +505,7 @@ impl Call {
         let number = |order| self.sending.give(order);
         let give = |order| number(order).is_some();
         if owed.silence {
-            owed.silence = !give(sending::Order::MissedSilence);
+            owed.silence = !give(sending::Order::Silence);
         }
         if let Some(at) = owed.release
             && let Some(up) = number(sending::Order::Release(at))
@@ -797,6 +801,7 @@ impl Drop for Call {
 /// The thread of the microphone by hand, so that it can stand still.
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
     use brmble_device::fake::{Fake, Spec};
@@ -865,10 +870,7 @@ mod tests {
         fn run(&mut self, ms: u64) -> u64 {
             let before = self.packets();
             for _ in 0..ms {
-                self.microphone.step(self.fake.now());
-                self.fake
-                    .advance(self.fake.now() + Duration::from_millis(1));
-                self.sending.round();
+                step(&self.fake, &mut self.microphone, &mut self.sending);
             }
             self.packets() - before
         }
@@ -877,11 +879,63 @@ mod tests {
             self.call.report().sending.counters.packets
         }
 
+        fn utterances(&self) -> u64 {
+            self.call.report().sending.counters.utterances
+        }
+
+        /// Remembers the tickets of all packets from here on.
+        fn watch(&mut self) {
+            self.sending.voice().by_hand.tickets = Some(Arc::default());
+        }
+
+        /// How many packets since the last time the gate lets through now.
+        fn leaving(&mut self) -> usize {
+            let tickets = self.sending.voice().by_hand.tickets.as_ref().unwrap();
+            let tickets = std::mem::take(&mut *lock(tickets));
+            let gate = self.call.client().gate();
+            let passes = tickets
+                .into_iter()
+                .filter(|ticket| gate.pass(*ticket).is_some());
+            passes.count()
+        }
+
+        /// Runs up to the round in which the thread hands over a packet. The user does this in the middle of it, when
+        /// the packet is encoded and has no ticket yet.
+        fn hand_over_while(&mut self, act: fn(&Call)) {
+            let ((begin, begun), (end, ended)) = (channel(), channel());
+            let done = Arc::new(AtomicBool::new(false));
+            let tell = done.clone();
+            self.sending.voice().by_hand.before = Some(Box::new(move || {
+                if !tell.swap(true, Relaxed) {
+                    begin.send(()).unwrap();
+                    ended.recv().unwrap();
+                }
+            }));
+            let call = &self.call;
+            thread::scope(|scope| {
+                scope.spawn(move || {
+                    begun.recv().unwrap();
+                    act(call);
+                    end.send(()).unwrap();
+                });
+                while !done.load(Relaxed) {
+                    step(&self.fake, &mut self.microphone, &mut self.sending);
+                }
+            });
+        }
+
         /// The thread stands still for so long that it takes no more orders.
         fn fill(&self) {
             let order = || sending::Order::Key(KeyConfig::default());
             while self.call.sending.give(order()).is_some() {}
         }
+    }
+
+    /// One millisecond.
+    fn step(fake: &Fake, microphone: &mut Driver, sending: &mut Sending) {
+        microphone.step(fake.now());
+        fake.advance(fake.now() + Duration::from_millis(1));
+        sending.round();
     }
 
     /// A computer with a microphone and a loudspeaker, on which every thread runs.
@@ -1100,31 +1154,104 @@ mod tests {
         assert_eq!(call.wishes().1.transmit, change);
     }
 
-    /// Whatever the thread did not take: the user was muted, so it has to begin anew. It may not even give the end
-    /// of the utterance, because what was said while muted can be in it, and the gate is open again.
+    type Act = fn(&Call);
+
+    /// Orders that can be refused. Then the user is muted, and the thread hears nothing of it.
+    const REFUSED: [Act; 3] = [
+        |call| call.set_muted(true),
+        Call::release,
+        |call| assert!(!call.set_transmit(Transmit::Continuous)),
+    ];
+
+    /// Whatever the thread did not take: the user was muted, so it has to begin anew, and the end of the utterance
+    /// before stays here, because what was said while muted can be in it.
     #[test]
     fn a_mute_that_the_thread_missed_leaves_nothing_behind() {
-        type Act = fn(&Call);
-        let mute: Act = |call| call.set_muted(true);
-        let same: Act = |call| assert!(!call.set_transmit(Transmit::Continuous));
-        for refused in [mute, Call::release, same] {
+        for refused in REFUSED {
             let mut anna = ByHand::online(Transmit::Continuous);
-            let utterances = |anna: &ByHand| anna.call.report().sending.counters.utterances;
-            let given = |anna: &ByHand| anna.call.client().gate().left_and_made().1;
+            anna.watch();
             anna.fill();
             refused(&anna.call);
             assert!(anna.call.is_muted() && anna.call.closed_without_answer());
             assert!(anna.run(105) > 5, "it knows nothing");
-            assert_eq!(utterances(&anna), 1);
+            assert_eq!(anna.utterances(), 1);
+            assert_eq!(anna.leaving(), 0);
 
             anna.call.set_muted(false);
-            let before = given(&anna);
             anna.sending.round();
-            assert_eq!(given(&anna), before);
-            assert!(anna.run(100) > 5);
-            assert!(given(&anna) > before + 5);
-            assert_eq!(utterances(&anna), 2);
+            assert_eq!(anna.leaving(), 0);
+            anna.run(100);
+            assert!(anna.leaving() > 5);
+            assert_eq!(anna.utterances(), 2);
             assert!(!anna.call.is_muted() && !anna.call.closed_without_answer());
+        }
+    }
+
+    /// The user speaks again while the thread has a packet in hand that is encoded and has no ticket yet. The thread did
+    /// not hear of the mute, or it was asked and gave no answer in time. Neither that packet leaves nor the end of its
+    /// utterance. After that she is heard.
+    #[test]
+    fn nothing_from_before_an_unmute_gets_through_in_the_middle_of_a_round() {
+        let again: Act = |call| {
+            call.set_muted(true);
+            assert!(call.closed_without_answer());
+            call.set_muted(false);
+        };
+        let unmute: Act = |call| call.set_muted(false);
+        let deaf_too: Act = |call| {
+            call.set_muted(true);
+            call.set_deafened(true);
+            call.set_muted(false);
+            assert!(call.is_muted());
+            call.set_deafened(false);
+        };
+        let cases = REFUSED
+            .map(|refused| (Some(refused), unmute))
+            .into_iter()
+            .chain([(None, again), (None, deaf_too)]);
+        for (n, (refused, act)) in cases.enumerate() {
+            for forgets in [false, true] {
+                let mut anna = ByHand::online(Transmit::Continuous);
+                anna.sending.voice().by_hand.forgets_the_period = forgets;
+                if let Some(refused) = refused {
+                    anna.fill();
+                    refused(&anna.call);
+                    anna.run(105);
+                }
+                anna.watch();
+                anna.hand_over_while(act);
+                let leaving = anna.leaving();
+                // The fault has to be found.
+                assert_eq!(leaving > 0, forgets, "case {n}: {leaving}");
+                if !forgets {
+                    anna.run(100);
+                    assert!(anna.leaving() > 5, "case {n}");
+                    assert_eq!(anna.utterances(), 2, "case {n}");
+                    assert!(!anna.call.is_muted(), "case {n}");
+                }
+            }
+        }
+    }
+
+    /// The usual case: the thread runs and answers.
+    #[test]
+    fn who_unmutes_right_after_a_mute_is_heard() {
+        let mut anna = ByHand::online(Transmit::Continuous);
+        for _ in 0..5 {
+            let call = &anna.call;
+            thread::scope(|scope| {
+                let user = scope.spawn(|| {
+                    call.set_muted(true);
+                    call.set_muted(false);
+                });
+                while !user.is_finished() {
+                    step(&anna.fake, &mut anna.microphone, &mut anna.sending);
+                }
+            });
+            anna.watch();
+            anna.run(100);
+            assert!(anna.leaving() > 5);
+            assert!(!anna.call.is_muted());
         }
     }
 
