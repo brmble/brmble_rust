@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use brmble_testkit::suppression::clicks::Dice;
 use brmble_testkit::suppression::measure::{Found, Hears, Trial, Verdict, Way};
-use brmble_testkit::suppression::{EMPTY_FRAMES, Kind};
+use brmble_testkit::suppression::{EMPTY_FRAMES, Kind, part_of_a_mix};
 use sonora::config::NoiseSuppressionLevel;
 
 const RNNOISE: Kind = Kind::Rnnoise { floor: None };
@@ -254,4 +254,12 @@ fn the_engine_does_the_same_as_rnnoise() {
     assert!(outside.into_iter().all(|sample| *sample == 0.0));
     let within = off(&part, open.start + 2000..open.end - 1000);
     assert!(within < 1e-4, "{within}");
+
+    // The measure that takes the two parts of the suppressor apart does what the engine does.
+    let everything = 0..sound.len();
+    for (open, engine) in [(open, part), (everything, Kind::Engine.run(&sound))] {
+        let apart = part_of_a_mix(&sound, &sound, Some(std::slice::from_ref(&open)));
+        let judged = open.start..open.end - 1000;
+        assert!(apart[judged.clone()] == engine[judged], "{open:?}");
+    }
 }

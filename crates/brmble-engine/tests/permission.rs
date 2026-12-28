@@ -1897,8 +1897,9 @@ proptest! {
     }
 }
 
-/// Of so many random series at most one may only be equal without what had left before it was forbidden. If the
-/// engine takes less back than it has to, it becomes more, also before something leaves.
+/// Of so many random series at most one may need the second comparison, so that it does not become the normal way
+/// out. Four runs of 1000 series needed it 0, 2, 2 and 2 times, so about 1 in 670. In 300 series this allows 6,
+/// and by chance it is more less than once in a million runs.
 #[cfg(feature = "faults")]
 const REMEMBERED: usize = 50;
 

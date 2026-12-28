@@ -1,7 +1,7 @@
 //! What noise suppression does to speech, and what it leaves of a click. For the choice of milestone 6.
 //!
-//! [`Kind`] has the candidates, the one that the engine has, and two fakes that every limit has to refuse, [`clicks`] makes clicks of a mouse, and [`measure`] has the limits and the measures. The
-//! README has the reasons, and `examples/suppression.rs` runs it on real speech.
+//! [`Kind`] has the candidates, the one that the engine has, and two fakes that every limit has to refuse,
+//! [`clicks`] makes clicks of a mouse, and [`measure`] has the limits and the measures. The README has the reasons, and `examples/suppression.rs` runs it on real speech.
 
 pub mod clicks;
 pub mod measure;
@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use brmble_engine::capture::{Capture, CaptureConfig, Input, KeyConfig, Outgoing, Transmit};
 use brmble_engine::codec::FRAME_SAMPLES;
+use brmble_noise::{Ears, Mouth};
 use nnnoiseless::DenoiseState;
 use sonora::config::{NoiseSuppression, NoiseSuppressionLevel};
 use sonora::{AudioProcessing, Config, StreamConfig};
@@ -171,6 +172,58 @@ fn send(sound: &[f32], open: Option<&[Range<usize>]>) -> Vec<f32> {
         capture.push(&input, &mut put);
     }
     out
+}
+
+/// The suppressor of the engine with two sounds: its network hears `whole`, and its filter gets `part`, as far as
+/// that may leave. So this is what happens to one part of a mix, for example the speech in the noise. With the same
+/// sound twice it is [`Kind::Engine`].
+pub fn part_of_a_mix(whole: &[f32], part: &[f32], open: Option<&[Range<usize>]>) -> Vec<f32> {
+    let everything = 0..part.len();
+    let open = open.unwrap_or(std::slice::from_ref(&everything));
+    let mut open = open.iter().cloned().peekable();
+    let (mut network, mut filter) = (Ears::new(), Mouth::new());
+    let mut out = vec![0.0; part.len()];
+    let mut was_open = false;
+    for number in 0..part.len().div_ceil(FRAME_SAMPLES) + EMPTY_FRAMES {
+        let from = number * FRAME_SAMPLES;
+        let frame = |sound: &[f32], open: &Range<usize>| -> [f32; FRAME_SAMPLES] {
+            std::array::from_fn(|n| match sound.get(from + n) {
+                Some(sample) if open.contains(&(from + n)) => *sample,
+                _ => 0.0,
+            })
+        };
+        let gains = network.hear(&frame(whole, &(0..whole.len())));
+        while open.next_if(|open| open.end <= from).is_some() {
+            was_open = false;
+        }
+        let now = open.peek().cloned().unwrap_or_default();
+        if !was_open && now.start < from + FRAME_SAMPLES && !now.is_empty() {
+            filter.forget();
+            was_open = true;
+        }
+        let mut given = frame(part, &now);
+        for (n, sample) in given.iter_mut().enumerate() {
+            // The engine lets every utterance rise in 2.5 ms.
+            let since = (from + n).saturating_sub(now.start);
+            *sample *= rise(since);
+        }
+        let filtered = filter.speak(&given, &gains);
+        if let Some(from) = from.checked_sub(FRAME_SAMPLES) {
+            let to = out.iter_mut().skip(from);
+            to.zip(filtered).for_each(|(to, sample)| *to = sample);
+        }
+    }
+    out
+}
+
+/// As `rise` in the engine, over 2.5 ms.
+fn rise(since: usize) -> f32 {
+    const LENGTH: usize = 120;
+    if since >= LENGTH {
+        return 1.0;
+    }
+    let turn = std::f32::consts::PI * (since as f32 + 0.5) / LENGTH as f32;
+    0.5 - 0.5 * turn.cos()
 }
 
 enum Running {
