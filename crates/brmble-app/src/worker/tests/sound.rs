@@ -1185,7 +1185,9 @@ fn how_strictly_noise_is_kept_out_reaches_the_engine() {
 }
 
 /// The user holds the talk button, says something, and goes on holding it, so that others hear the noise of the
-/// room. Without a word before it the network takes many seconds to see that white noise is noise.
+/// room. Without a word before it the network takes many seconds to see that white noise is noise. On a machine
+/// that is too busy the microphone loses sound, and the noise comes back for a moment after each hole. So this asks
+/// whether it gets softer, and not how soon: that is for the tests of the engine.
 #[test]
 fn a_choice_for_steady_noise_reaches_what_others_hear() {
     let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
@@ -1226,26 +1228,29 @@ fn a_choice_for_steady_noise_reaches_what_others_hear() {
         10.0 * (power / samples.len() as f32).log10()
     };
 
+    // It is -40 dBFS as it is, and this wants it at least 15 dB softer.
+    let wait_for = |program: &mut Program, softer: bool| {
+        let end = Instant::now() + SOON;
+        loop {
+            let now = level(program);
+            if (softer && now < -55.0) || (!softer && (now + 40.0).abs() < 2.0) {
+                break;
+            }
+            assert!(Instant::now() < end, "{now} dBFS, softer: {softer}");
+        }
+    };
+
     let mut program = Program::on(&desk, &data);
     let model = program.enter(&server);
     assert!(!model.settings.suppresses_noise, "off at first");
     program.send(Intent::PushToTalk(true));
     program.wait_for_voice(VoiceState::HoldKey(None));
-    let usual = level(&mut program);
-    assert!((-45.0..-35.0).contains(&usual), "{usual} dBFS");
-    let choose = |program: &mut Program, on| {
+    wait_for(&mut program, false);
+    for on in [true, false, true] {
         program.send(Intent::SuppressNoise(on));
         program.wait("the choice", |model| model.settings.suppresses_noise == on);
-        level(program)
-    };
-    let softer = choose(&mut program, true);
-    assert!(softer < usual - 15.0, "{softer} dBFS, and {usual} before");
-    let again = choose(&mut program, false);
-    assert!(
-        (again - usual).abs() < 2.0,
-        "{again} dBFS, and {usual} before"
-    );
-    choose(&mut program, true);
+        wait_for(&mut program, on);
+    }
     program.close();
 
     // The next call begins with it.
@@ -1253,8 +1258,7 @@ fn a_choice_for_steady_noise_reaches_what_others_hear() {
     program.connect(&place(server.address()), "");
     let model = program.wait_for_voice(VoiceState::HoldKey(None));
     assert!(model.settings.suppresses_noise);
-    let softer = level(&mut program);
-    assert!(softer < usual - 15.0, "{softer} dBFS, and {usual} before");
+    wait_for(&mut program, true);
     program.close();
 }
 
