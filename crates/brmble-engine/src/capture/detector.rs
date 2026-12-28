@@ -4,9 +4,11 @@
 //! as noise, and speech is what rises above that. Only the difference counts, so a quiet microphone
 //! works like a loud one, and a hum in one band does not hide a voice in the others.
 //!
-//! A voice has to stand out for four frames in a row before it counts, because the click of a key
-//! or a mouse is shorter. That loses nothing: the answer comes with how far back the sound began,
-//! and [`Capture`](super::Capture) sends that part as well.
+//! A voice has to stand out for four frames in a row before it counts. That keeps out the click of a
+//! mouse or a key if it is short or not much louder than the room. It does not if the microphone is
+//! silent between sounds: there every bit of a click stands out, and 32 ms is enough. The four frames
+//! lose nothing: the answer comes with how far back the sound began, and
+//! [`Capture`](super::Capture) sends that part as well.
 //!
 //! The numbers were chosen on the calibration part of the speech corpus of the harness, with eight
 //! kinds of noise. The README has the results on the other part.

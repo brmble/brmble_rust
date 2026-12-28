@@ -166,7 +166,7 @@ Every utterance ends with a packet that is marked as the last, has real sound in
 
 ### Voice activation
 
-The detector compares five frequency bands with their own quietest moment of the last two seconds. Only the difference counts, so it needs no threshold from the user and works the same with a quiet microphone. A voice has to stand out for 40 ms, so the click of a key does not open the microphone.
+The detector compares five frequency bands with their own quietest moment of the last two seconds. Only the difference counts, so it needs no threshold from the user and works the same with a quiet microphone. A voice has to stand out for 40 ms. That keeps out clicks that are short or not much louder than the room, and not the others. With noise at -60 dBFS no click of a mouse opened the microphone, but a loud one of a key did: 15 of 40 of 32 ms, and all from 45 ms. **On a microphone that is silent between sounds nearly every click of 32 ms or longer opens it,** because there every bit of it stands out: 33 to 40 of 40, of 25 ms 6 to 26, and of 16 ms none (measured, with made clicks that have the sound and the level of the first real ones in the [test kit](../brmble-testkit/README.md)). A gate or a noise filter in front of Brmble makes such silence, and some microphones have one inside.
 
 That is late, so sending starts further back. From then on one packet leaves per 10 ms, with the number that belongs to that moment, so a receiver sees nothing unusual; the sound in them is behind. It catches up by leaving out pitch periods and pieces of noise. The delay is 48 ms at first (median; at most 100 ms). It is below 5 ms after 0.1 s (median) and 0.32 s (p95).
 
@@ -313,7 +313,8 @@ If that comparison is not equal, it is done again with only the sound that had n
 
 `CaptureConfig::automatic_volume` and `set_automatic_volume` switch it. **It is off by default.** It makes a soft talker as loud as a loud one, to about -18.7 dBFS of active speech. Mumble brings the same voices to about -18.4. The gain is between -20 and +29 dB, and `Capture::gain` gives it.
 
-- **It costs no delay.** It works on the finished packet, right before the encoder. Peaks do not get above -1 dBFS: it has the whole frame in hand, so it turns down before a peak comes.
+- **It costs no delay.** It works on the finished packet, right before the encoder. Peaks do not get above -1 dBFS: it has the whole packet in hand, so it turns down before a peak comes.
+- **A peak right at the start of a packet comes too early for that,** because the packet before it has left. Then the gain goes straight down to the peak, by at most 20 dB in 1 ms, and what is still too high gets a flat top. It never makes a step, because that is a click. `tests/volume.rs` tries a peak at every place in packets of 10, 20 and 60 ms.
 - **It hears only what leaves.** So no sound that may not leave has any influence on it, however long ago it was, and sound that is taken back never got there. The detector that opens the microphone hears everything and remembers it, so the volume does not ask it anything. It has a second one, which gets the packets.
 - **It opens and closes nothing.** Voice activation and the meter keep hearing the microphone as it is.
 - **The gain is steady while somebody speaks on.** It follows the mean power of the last 10 s of speech, and goes up by at most 12 dB per second. In a pause it stays where it is, so it does not raise the noise of the room between the words.
@@ -334,12 +335,15 @@ If that comparison is not equal, it is done again with only the sound that had n
 | 12 dB louder: the gain is within 3 dB for the first time after | 1.2 s | 1.2 s | 1.8 s |
 | After a shout of 1 s, 15 dB louder: gain too low by, 1 to 3 s later | 2.4 dB | 2.1 dB | 3.2 dB |
 | Somebody else speaks in the pauses, 12, 20 and 26 dB softer: how far below the user that stays | 12, 21, 26 dB | 11, 19, 26 dB | 5, 13, 20 dB, with its filter against noise |
+| Clicks that the guard against peaks makes, per minute | 0.01 | - | 1.1 |
+| Moments of 5 ms in which it bends the voice by more than a tenth, per minute | 0.6 | - | 0.4 |
 | Delay | 0 | 10 ms, of the suppression | 10 ms |
 
-[measured, by a program outside this repository: ten calibration speakers of the audio harness, means; made steady noise 30 dB below the voice; everything sent. Movement: from the 1st to the 99th percentile within speech, after 15 s. Mumble is the source of its filter with its settings, not the program itself, and differs from recordings of it by up to 2.2 dB. **So this says how it works, and is no proof that it is as good as Mumble.** That takes recordings of both, which are not made yet.]
+[measured, by a program outside this repository: ten calibration speakers of the audio harness, means; made steady noise 30 dB below the voice; everything sent. Movement: from the 1st to the 99th percentile within speech, after 15 s. Clicks: sound above 9 kHz, louder than -60 dBFS in 5 ms, from voices without anything above 7 kHz; 70 minutes, soft voices, and voices that become 12 or 15 dB louder. Bent: what no gain that moves within 10 ms explains. Mumble is the source of its filter with its settings, not the program itself, and differs from recordings of it by up to 2.2 dB. **So this says how it works, and is no proof that it is as good as Mumble.** That takes recordings of both, which are not made yet.]
 
 **What is not as good:**
 
+- The flat tops are at -1 dBFS, so a count of samples at full scale does not see them.
 - With the noise suppression on, two of the ten voices had one more short jump of more than 3 dB, 7 and 14 s after they became 12 dB louder.
 - If a cough or a chair is the very first sound, that sets the level. The first 3 s of the voice were then up to 10 dB too loud, as in Mumble. After a loud cough and with a soft voice (-40 dBFS) they were 8 dB too soft, against 2 dB in Mumble. In the middle of a conversation it hardly matters: only a loud cough with a soft voice made the next sentence softer, by 5 dB, against 11 dB in Mumble. [measured, with made coughs and a made chair]
 

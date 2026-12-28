@@ -114,6 +114,8 @@ Six crates: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-client`, `
 
 **An idea for milestone 6, not planned:** when the microphone loses sound, give the network of the noise suppression something better than silence, because now the noise comes back for a moment ([numbers](../crates/brmble-engine/README.md#noise-suppression)).
 
+**Another idea for milestone 6, not planned:** make the first moment after the press of a talk key softer, because the click of that key falls in it ([the first real ones](../crates/brmble-testkit/README.md)). Not now: how long that moment has to be depends on the delay of each microphone, somebody who speaks at once would lose the start of a word, and all we have is one person with 14 or 15 presses. If it comes, then as a choice of the user ("start sending so many ms after the press"), off by default, and after recordings of more people.
+
 **DRED in milestone 5 is decided:** tried on 2026-12-28 with libopus 02ba31e, no. On N4 it gave no gain over what we send now, and on N5 a small one, with deep concealment on our side. Look again only if there is a reason ([numbers](../crates/brmble-testkit/compare/README.md#copies-inside-the-present-rate-and-dred)).
 
 **Copies of packets inside 72 kb/s:** the first way (E34) failed, and X34, with the repaired concealment and a switch, passed a second exam with new speech and losses on 2026-12-28, in the simulator only. The client has the switch (`brmble talk --copies loss`), and it is off without that option. Copies stay off for people until a real Mumble client, the sound above 8 kHz and real lines were looked at ([numbers, and what they do not say](../crates/brmble-testkit/compare/README.md#outcome-of-the-second-exam)).

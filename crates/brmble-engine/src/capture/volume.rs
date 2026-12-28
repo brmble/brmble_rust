@@ -11,14 +11,15 @@
 //!    one and a half, the level starts anew from there. If it was only a shout, or somebody else in the room,
 //!    the level from before comes back. Speech that is very much softer takes longer to count.
 //! 3. **The gain** goes to where the level wants it, with a limited speed, and up only while somebody speaks.
-//! 4. **A guard against peaks** has the whole frame in hand, so it can turn down before a peak comes. That
-//!    costs no delay.
+//! 4. **A guard against peaks** has the whole packet in hand, so it can turn down before a peak comes. That
+//!    costs no delay. A peak right at the start of a packet leaves little time for it: then the guard goes
+//!    straight down to it, but never in a step, because that is a click. What is still too high gets a flat top.
 //!
 //! Steady sounds, short ones such as clicks, and frames that are silent in part say nothing about a voice, so they
 //! do not count.
 
-use super::decibels;
 use super::detector::Detector;
+use super::{MAX_FRAMES, decibels};
 use crate::codec::{FRAME_SAMPLES, SAMPLE_RATE};
 
 /// Where the mean power of speech goes, in dB of full scale. As active speech level (ITU-T P.56) that is
@@ -76,10 +77,14 @@ const SILENT: f32 = 1000.0;
 
 /// No sample gets above this: -1 dB of full scale. Opus makes some peaks higher.
 const TOP: f32 = 0.891;
-/// The guard goes down by this factor per sample before a peak (20 dB in 5 ms), and comes back by this one
-/// after it (20 dB per second).
-const BEFORE: f32 = 0.99;
+/// The guard goes down by this factor per sample before a peak (20 dB in 20 ms), and comes back by this one
+/// after it (20 dB per second). Faster than that bends the voice more.
+const BEFORE: f32 = 0.9975;
 const AFTER: f32 = 1.000_048;
+/// By this factor at most if a peak comes too early in a packet for that: 20 dB in 1 ms.
+const LATE: f32 = 0.95;
+/// It comes back by this one when the volume is off, as fast as the gain goes to 0 dB (60 dB per second).
+const OFF: f32 = 1.000_144;
 
 pub(super) struct Volume {
     is_on: bool,
@@ -179,6 +184,7 @@ impl Volume {
 
     /// Changes a packet that leaves now.
     pub(super) fn run(&mut self, packet: &mut [f32]) {
+        let is_off = !self.is_on && self.factor == 1.0;
         for frame in packet.as_chunks_mut::<FRAME_SAMPLES>().0 {
             #[cfg(feature = "faults")]
             if self.faults.gain_per_frame {
@@ -193,7 +199,16 @@ impl Volume {
                 self.hear(frame);
             }
             self.turn();
-            self.apply(frame);
+            self.amplify(frame);
+        }
+        #[cfg(feature = "faults")]
+        if self.faults.gain_per_frame {
+            return;
+        }
+        if is_off {
+            self.let_go(packet);
+        } else {
+            self.protect(packet);
         }
     }
 
@@ -263,30 +278,56 @@ impl Volume {
         }
     }
 
-    fn apply(&mut self, frame: &mut [f32; FRAME_SAMPLES]) {
+    fn amplify(&mut self, frame: &mut [f32; FRAME_SAMPLES]) {
         let (from, to) = (self.factor, 10f32.powf(self.gain / 20.0));
         self.factor = to;
         // Off means that every sample stays as it is.
-        if from == 1.0 && to == 1.0 && self.guard == 1.0 && !self.is_on {
+        if from == 1.0 && to == 1.0 {
             return;
         }
-        let mut peak = 0f32;
         for (n, sample) in frame.iter_mut().enumerate() {
             *sample *= from + (to - from) * (n + 1) as f32 / FRAME_SAMPLES as f32;
-            peak = peak.max(sample.abs());
         }
+    }
+
+    /// Keeps the peaks of a packet below [`TOP`].
+    fn protect(&mut self, packet: &mut [f32]) {
+        let peak = packet.iter().fold(0f32, |peak, s| peak.max(s.abs()));
         if peak <= TOP && self.guard == 1.0 {
             return;
         }
         // From the back, so that it is down when the peak comes.
-        let mut room = [1.0; FRAME_SAMPLES];
+        let mut room = [1.0; MAX_FRAMES * FRAME_SAMPLES];
         let mut next = 1.0;
-        for (room, sample) in room.iter_mut().zip(frame.iter()).rev() {
+        for (room, sample) in room.iter_mut().zip(packet.iter()).rev() {
             next = (next / BEFORE).min(TOP / sample.abs().max(TOP));
             *room = next;
         }
-        for (sample, room) in frame.iter_mut().zip(room) {
-            self.guard = (self.guard * AFTER).min(room);
+        let down = self.way_down(packet);
+        for (sample, room) in packet.iter_mut().zip(room) {
+            let back = (self.guard * AFTER).min(1.0);
+            self.guard = back.min(room.max(self.guard * down));
+            *sample = (*sample * self.guard).clamp(-TOP, TOP);
+        }
+    }
+
+    /// How fast the guard may go down in this packet, as a factor per sample. The packet before it has left, so at the
+    /// edge it can still be too high. Then it goes evenly to the peak that asks most of it.
+    fn way_down(&self, packet: &[f32]) -> f32 {
+        let samples = packet.iter().zip(1i16..);
+        let needs = samples.map(|(sample, n)| (TOP / (sample.abs() * self.guard), f32::from(n)));
+        let needs = needs.filter(|(need, _)| *need < 1.0);
+        let ways = needs.map(|(need, n)| need.powf(1.0 / n));
+        ways.fold(BEFORE, f32::min).max(LATE)
+    }
+
+    /// Nothing is made louder, so there is nothing to guard. It only comes back from where it is.
+    fn let_go(&mut self, packet: &mut [f32]) {
+        for sample in packet {
+            if self.guard == 1.0 {
+                return;
+            }
+            self.guard = (self.guard * OFF).min(1.0);
             *sample *= self.guard;
         }
     }

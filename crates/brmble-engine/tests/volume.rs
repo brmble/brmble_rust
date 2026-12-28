@@ -13,6 +13,8 @@ use common::{Noise, speech, vowel};
 
 /// The highest sample that may leave: -1 dB of full scale.
 const TOP: f32 = 0.8911;
+/// So much further than the sound itself a sample may be from the one before it: a twentieth of the highest.
+const STEP: f32 = 0.05;
 /// The fastest change of the gain, in dB per frame.
 const FASTEST: f32 = 0.6;
 const SECOND: usize = 48_000;
@@ -416,6 +418,83 @@ fn it_can_be_switched_in_the_middle_of_a_word() {
     assert!(off < 1230 + 60, "{off}");
     let from = (off + 1) * FRAME_SAMPLES;
     assert_eq!(run.sound()[from..], sound[from..]);
+}
+
+/// The packet before a peak has left, so a peak that comes early in the next one leaves no time to turn down. That
+/// may bend the peak, but it may make no step at the edge: that is a click.
+#[test]
+fn a_peak_makes_no_jump_wherever_it_is_in_a_packet() {
+    for frames_per_packet in [1, 2, 6] {
+        let before = voice(9.0, -38.0);
+        let start = before.len();
+        // Long enough for the guard to come back, and a whole number of packets.
+        let length = 72 * FRAME_SAMPLES;
+        let mut sound = before;
+        for place in (0..frames_per_packet * FRAME_SAMPLES).step_by(12 * frames_per_packet) {
+            // From a level that just needs no guard it rises to five times that in 40 samples, so in 0.8 ms.
+            let bump = (0..length).map(|n| {
+                let away = n as f32 - (48 * FRAME_SAMPLES + place) as f32;
+                let near = (1.0 - away.abs() / 40.0).max(0.0);
+                0.07 + 0.28 * near * near * (3.0 - 2.0 * near)
+            });
+            sound.extend(bump);
+        }
+        let mut settings = config(Transmit::Continuous);
+        settings.format.frames_per_packet = frames_per_packet as u32;
+        let run = run(settings, &sound, |_, _| ());
+        let after = run.sound();
+        let gain = factor(run.gains[start / FRAME_SAMPLES]);
+        assert!(gain * 0.35 > 2.0 * TOP, "{gain}: there is nothing to guard");
+        assert!(highest(&after[start..]) < TOP);
+        // Only a peak in the first 2 ms of a packet may get a flat top: later there is time enough.
+        let is_flat = |part: &[f32]| part.iter().all(|sample| *sample > 0.8909);
+        let packets = after[start..].chunks(frames_per_packet * FRAME_SAMPLES);
+        let flat = packets.filter_map(|packet| packet.windows(5).position(is_flat));
+        let latest = flat.max();
+        println!("{frames_per_packet} frames: flat at {latest:?} at the latest");
+        assert!(latest.is_none_or(|place| place < 96), "{latest:?}");
+
+        // How far the sound itself goes from one sample to the next, and how much further it went.
+        let steps = |sound: &[f32]| -> Vec<f32> {
+            let pairs = sound[start..].windows(2);
+            pairs.map(|pair| (pair[1] - pair[0]).abs()).collect()
+        };
+        let pairs = steps(&sound).into_iter().zip(steps(&after)).enumerate();
+        let further = pairs.map(|(n, (own, sent))| (sent - own * gain, n));
+        let (most, place) = further.max_by(|one, two| one.0.total_cmp(&two.0)).unwrap();
+        println!(
+            "{frames_per_packet} frames: at most {most} further, at {}",
+            place % 2880
+        );
+        assert!(
+            most < STEP,
+            "{frames_per_packet} frames: {most} at {}",
+            place % 2880
+        );
+    }
+}
+
+/// Also while a sound at full scale goes on. The guard has work until the gain is at 0, and none after that.
+#[test]
+fn when_it_is_off_a_sound_at_full_scale_stays_as_it_is() {
+    let loud = vowel(1.0);
+    let change = 0.999 / highest(&loud);
+    let loud: Vec<f32> = loud.iter().map(|sample| sample * change).collect();
+    let sound = [voice(9.0, -38.0), loud.repeat(3)].concat();
+    let off = 910;
+    let with = run(config(Transmit::Continuous), &sound, |n, capture| {
+        if n == off {
+            capture.set_automatic_volume(false);
+        }
+    });
+    assert!(with.gains[off - 1] > 10.0);
+    let mut never = config(Transmit::Continuous);
+    never.automatic_volume = false;
+    let without = run(never, &sound, |_, _| ());
+    // Half a second for the gain, and as long for the guard.
+    let from = (off + 100) * FRAME_SAMPLES;
+    assert!(highest(&sound[from..]) > TOP);
+    assert_eq!(with.sound()[from..], without.sound()[from..]);
 }
 
 #[test]
