@@ -159,7 +159,14 @@ The last 0.1 s of a piece is in no number, because the delay of a canceller eats
 - a room that changes at 11 s to the next room of the same list;
 - delay and cost of both.
 
-Only the first two are there now. Two clocks, one of eight channels, the room that changes, and delay and cost come together with our own canceller, and so does the program that opens the rooms for the verdict. That one runs once and leaves a trace in the repository.
+How the last four are made was written down with our own canceller, before a number of it. They are on the rooms for choosing, with the first sound after 80 ms, and ours is held against the version of Mumble that decides:
+
+- **Two clocks:** the reference that the canceller gets runs faster by so many millionths, by the same windowed sinc of 32 samples to each side. So the echo comes later and later, by 6 ms at the end with 300 ppm. Rows 1, 2, 4 and 6 are measured, with voice and echo equally loud. Real devices also give their blocks at other moments. That is not in it.
+- **One of eight channels:** both get the mean of the eight, so the reference is 18 dB softer. The same rows.
+- **The room that changes:** the far voice alone, and at 11 s the echo comes from the next room, each at -30 dBFS. After the sixth room comes the first. The number is that of row 7: the time until the echo is within 3 dB of before.
+- **Delay and cost:** what each adds to the way of the microphone, and the time that 10 ms of sound take, on one processor that does nothing else.
+
+The rooms for the verdict are only named in `examples/echo_verdict.rs`. It writes `echo/verdict.md` with the commit and the settings before it makes its first sound, and does nothing if that file is there.
 
 ## What this cannot show
 
