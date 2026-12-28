@@ -557,7 +557,8 @@ impl Capture {
     }
 
     /// Makes steady noise softer in what is sent, such as that of a fan. It does not take away the clicks of
-    /// keys and buttons, see the README. It costs 10 ms, and it has to learn the room after it was switched on.
+    /// keys and buttons, see the README. It costs 10 ms. After it was switched on, some noise gets softer only
+    /// when somebody has spoken.
     ///
     /// The delay changes with it, so this waits for the end of the utterance. If that has not come after 2 s,
     /// the sound breaks off for a moment and goes on with the change. A push-to-talk key ends the utterance

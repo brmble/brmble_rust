@@ -102,6 +102,27 @@ fn it_is_rnnoise_when_everything_may_leave() {
     assert_eq!(got, original(&sound));
 }
 
+/// White noise is the hardest: before the first word the network can take it for speech for many seconds.
+#[test]
+fn after_a_second_of_speech_steady_noise_is_softer() {
+    for level in [0.03, 0.01, 0.003] {
+        let mut noise = Noise::new(8);
+        let mut sound = speech(1.0);
+        sound.resize(3 * 48_000, 0.0);
+        sound.iter_mut().for_each(|s| *s += level * noise.next());
+        let heard = |suppresses: bool| {
+            let mut config = config(Transmit::Continuous);
+            config.noise_suppression = suppresses;
+            let sent = run(config, &sound, |_, _| ());
+            let all: Vec<f32> = sent.into_iter().flat_map(|packet| packet.sound).collect();
+            10.0 * power(&all[72_000..120_000]).log10()
+        };
+        let (without, with) = (heard(false), heard(true));
+        println!("{without} dBFS, and {with} dBFS with it");
+        assert!(with < without - 20.0, "{without} dBFS, and {with} with it");
+    }
+}
+
 /// A packet says when its sound was recorded. The suppression has the sound longer, and the time has to know.
 #[test]
 fn every_packet_keeps_its_time() {
@@ -273,8 +294,12 @@ fn an_utterance_that_does_not_end_is_broken_off_once() {
                 // It goes on with the frame in which it was broken off. Without the suppression the delay is
                 // shorter, so then it can leave a part out at once, as after every start.
                 let later = sent[place + 1].from - end * FRAME_SAMPLES;
-                let most = if starts_on { FRAME_SAMPLES } else { 0 };
-                assert!(later <= most, "{case}: {later}");
+                let most_gone = if starts_on && frames == 1 {
+                    FRAME_SAMPLES
+                } else {
+                    0
+                };
+                assert!(later <= most_gone, "{case}: {later}");
 
                 // What was left of the old one is there, apart from what the filter had.
                 let kept = end - usize::from(starts_on);
@@ -287,16 +312,29 @@ fn an_utterance_that_does_not_end_is_broken_off_once() {
                 let most = if frames < 4 { 480 } else { 960 };
                 assert!((300..most).contains(&silent), "{case}: {silent}");
 
+                // Without the suppression the delay is one frame shorter. A longer packet has room for that frame.
+                // Otherwise it is taken out, in some steps. That shows in the time of the packet, or of the next one
+                // if it was not at the start.
+                let after = &sent[place + 1..];
+                let ends = after.iter().map(|packet| packet.from + packet.sound.len());
+                let ends = [end * FRAME_SAMPLES].into_iter().chain(ends);
+                let gone: Vec<usize> = after
+                    .iter()
+                    .zip(ends)
+                    .map(|(p, end)| p.from - end)
+                    .collect();
+                assert_eq!(gone.iter().sum::<usize>(), most_gone, "{case}: {gone:?}");
+                // All other sound is that of the microphone, after the 2.5 ms in which it fades in.
                 let sound = in_noise(5.0, 0.005);
-                let is_original = |packet: &&Sent| {
-                    sound.get(packet.from..packet.from + packet.sound.len())
-                        == Some(&packet.sound[..])
-                };
-                // Apart from a moment in which it makes up for time.
-                let after = &sent[place + 40 / frames as usize..];
-                let original = after.iter().filter(is_original).count();
-                let wanted = if starts_on { after.len() } else { 0 };
-                assert_eq!(original, wanted, "{case}");
+                for (n, packet) in after.iter().enumerate() {
+                    let fade = if n == 0 { 120 } else { 0 };
+                    let part = packet.from + fade..packet.from + packet.sound.len();
+                    let is_original = sound.get(part) == Some(&packet.sound[fade..]);
+                    let whole = gone[n] == 0 && gone.get(n + 1).is_none_or(|gone| *gone == 0);
+                    if whole || !starts_on {
+                        assert_eq!(is_original, starts_on, "{case}: {}", packet.from);
+                    }
+                }
             }
         }
     }
