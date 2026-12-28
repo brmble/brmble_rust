@@ -2,8 +2,8 @@
 
     python tables.py results
 
-Needs only numpy. An interval is the middle 95% of the mean over 4000 random draws of the clips. A clip that was
-played in several calls is drawn with all of them, because those are not independent."""
+Needs only numpy. An interval is the middle 95% of the mean over 4000 random draws of the speakers. A speaker is drawn
+with all clips and calls, because what one speaker says is not independent."""
 
 import csv
 import json
@@ -65,7 +65,7 @@ def calls(path):
 
 
 def interval(differences, rng):
-    """`differences` has one list per clip."""
+    """`differences` has one list for each speaker."""
     sums = np.array([sum(d) for d in differences])
     counts = np.array([len(d) for d in differences])
     drawn = rng.integers(len(sums), size=(4000, len(sums)))
@@ -74,12 +74,14 @@ def interval(differences, rng):
 
 
 def clips(path):
+    speech = json.loads((path.parent / "speech.json").read_text(encoding="utf-8"))
+    speakers = [clip["speaker"] for clip in speech["clips"]]
     scores = {"plcmos": defaultdict(dict), "visqol": defaultdict(dict)}
     with open(path, encoding="utf-8") as file:
         for row in csv.DictReader(file):
             for metric, found in scores.items():
                 if row[metric]:
-                    found[row["trace"], row["receiver"]][row["clip"], row["call"]] = float(row[metric])
+                    found[row["trace"], row["receiver"]][int(row["clip"]), row["call"]] = float(row[metric])
     for metric, found in scores.items():
         rng = np.random.default_rng(1)
         rows = []
@@ -87,10 +89,10 @@ def clips(path):
             row = [trace]
             for ours, other in PAIRS:
                 a, b = found[trace, ours], found[trace, other]
-                by_clip = defaultdict(list)
+                by_speaker = defaultdict(list)
                 for key in a:
-                    by_clip[key[0]].append(a[key] - b[key])
-                low, high = interval(list(by_clip.values()), rng)
+                    by_speaker[speakers[key[0]]].append(a[key] - b[key])
+                low, high = interval(list(by_speaker.values()), rng)
                 mean = np.mean([a[key] - b[key] for key in a])
                 row.append(f"{np.mean(list(a.values())):.2f}, {np.mean(list(b.values())):.2f}: "
                            f"{mean:+.2f} [{low:+.2f}, {high:+.2f}]")

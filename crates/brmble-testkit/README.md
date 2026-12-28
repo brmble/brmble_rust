@@ -504,13 +504,13 @@ PLCMOS, mean of 196 clips each, and the difference with its interval:
 
 | Trace | `brmble`, `mumble-tuned` | `brmble-20`, `mumble-default` | `brmble`, `neteq` |
 |---|---|---|---|
-| N1 | 3.97, 3.98: -0.02 [-0.04, +0.00] | 4.01, 3.99: +0.03 [-0.00, +0.05] | 3.97, 4.03: -0.06 [-0.10, -0.02] |
-| N2 | 3.92, 3.90: +0.02 [-0.00, +0.04] | 3.97, 3.92: +0.05 [+0.02, +0.08] | 3.92, 3.99: -0.08 [-0.12, -0.03] |
-| N3-2 | 3.90, 3.89: +0.01 [-0.01, +0.04] | 3.94, 3.87: +0.08 [+0.05, +0.11] | 3.90, 3.92: -0.02 [-0.06, +0.02] |
-| N3-5 | 3.80, 3.76: +0.04 [+0.01, +0.07] | 3.83, 3.72: +0.11 [+0.08, +0.15] | 3.80, 3.76: +0.04 [-0.01, +0.09] |
-| N3-10 | 3.59, 3.52: +0.07 [+0.03, +0.11] | 3.64, 3.44: +0.19 [+0.15, +0.24] | 3.59, 3.45: +0.15 [+0.08, +0.21] |
-| N4 | 3.68, 3.70: -0.02 [-0.07, +0.02] | 3.73, 3.66: +0.07 [+0.03, +0.11] | 3.68, 3.61: +0.06 [-0.00, +0.13] |
-| N8 | 3.91, 3.88: +0.03 [+0.00, +0.06] | 3.94, 3.91: +0.04 [+0.01, +0.07] | 3.91, 3.99: -0.08 [-0.12, -0.03] |
+| N1 | 3.97, 3.98: -0.02 [-0.04, +0.01] | 4.01, 3.99: +0.03 [-0.00, +0.06] | 3.97, 4.03: -0.06 [-0.10, -0.03] |
+| N2 | 3.92, 3.90: +0.02 [-0.01, +0.04] | 3.97, 3.92: +0.05 [+0.02, +0.09] | 3.92, 3.99: -0.08 [-0.12, -0.03] |
+| N3-2 | 3.90, 3.89: +0.01 [-0.01, +0.04] | 3.94, 3.87: +0.08 [+0.05, +0.11] | 3.90, 3.92: -0.02 [-0.06, +0.01] |
+| N3-5 | 3.80, 3.76: +0.04 [+0.01, +0.07] | 3.83, 3.72: +0.11 [+0.07, +0.15] | 3.80, 3.76: +0.04 [-0.01, +0.08] |
+| N3-10 | 3.59, 3.52: +0.07 [+0.03, +0.12] | 3.64, 3.44: +0.19 [+0.15, +0.24] | 3.59, 3.45: +0.15 [+0.09, +0.20] |
+| N4 | 3.68, 3.70: -0.02 [-0.06, +0.02] | 3.73, 3.66: +0.07 [+0.03, +0.12] | 3.68, 3.61: +0.06 [-0.00, +0.14] |
+| N8 | 3.91, 3.88: +0.03 [-0.00, +0.06] | 3.94, 3.91: +0.04 [+0.01, +0.07] | 3.91, 3.99: -0.08 [-0.12, -0.04] |
 
 ViSQOL, mean of 196 clips each, and the difference with its interval:
 
@@ -556,7 +556,7 @@ The same calls on N0: delay p50 / p95 in ms, and missing speech in %:
 - **NetEq misses less on N2 and N8:** 0.7 and 1.6 points, at 36 to 49 ms more delay at the median. It also changes more: per minute it cuts out 0.1 to 0.3 s of speech there, and adds 0.1 to 0.4 s of concealment.
 - **PLCMOS against NetEq:** 0.06 to 0.08 lower on N1, N2 and N8. We are 0.15 higher on N3-10, and the intervals of the other three include zero.
 
-**PLCMOS against tuned Mumble is mostly a draw.** We are 0.03 to 0.07 higher on N3-5, N3-10 and N8; on the other four the interval includes zero. The lowest end of an interval is -0.07, and the margin of the gates is 0.10. With packets of 20 ms we are 0.04 to 0.19 higher than default Mumble on every trace but N1. ViSQOL is only here for N1, because it does not judge concealment well.
+**PLCMOS against tuned Mumble is mostly a draw.** We are 0.04 and 0.07 higher on N3-5 and N3-10; on the other five the interval includes zero. The lowest end of an interval is -0.06, and the margin of the gates is 0.10. With packets of 20 ms we are 0.04 to 0.19 higher than default Mumble on every trace but N1. ViSQOL is only here for N1, because it does not judge concealment well.
 
 ### Waiting for reordered packets
 
@@ -633,4 +633,4 @@ Everything is in [`compare/`](compare): `run.sh` does all steps, `tables.py` mak
 | `speech.json` | Which sentences of the corpus the clips are, where they are, and their hashes. The sound itself is not here |
 | `trial.csv`, `trial.jsonl`, `reach.json`, `line.jsonl` | The trial with lost packets: scores by clip, reports, what a copy can bring back, and the narrow line |
 
-The simulation gives the same numbers every time on the same computer. With another processor the mean delay of a call moved by less than 0.01 ms.
+The simulation gives the same numbers every time on the same computer. With another processor a few numbers move a little: the mean delay of a call by less than 0.01 ms, and in 48 minutes with lost packets one gap of 1158 and one jump of the delay of 233.

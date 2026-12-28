@@ -43,7 +43,7 @@ The receivers with the same length of packets get the same calls, so they can be
 | PLCMOS v2 | `c0ad3fc64ef9682b4749c0e96636b41c73b4b30bd123b9348feea06a96895286` |
 | ViSQOL lattice | `4bd031d6c95594ae2cd1d471aa6611bff26b3bbf816528431ff1741bcd798dc6` |
 
-The interval of a difference is a bootstrap over the clips, 4000 draws with a fixed seed. A clip is drawn with both of its calls, because those are not independent.
+The interval of a difference is a bootstrap over the 24 speakers, 4000 draws with a fixed seed. A speaker is drawn with all clips and both calls of each, because what one speaker says is not independent. Until 2026-12-28 the clips were drawn. Of the 24 intervals 16 became wider, and no end moved by more than 0.01.
 
 ## The trial with lost packets
 
