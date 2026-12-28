@@ -23,7 +23,7 @@ use tokio::net::TcpStream;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
-use tokio::time::timeout;
+use tokio::time::{self, timeout_at};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
@@ -39,7 +39,7 @@ const NEXT_ADDRESS: Duration = Duration::from_millis(250);
 const MAX_ADDRESSES: usize = 8;
 /// How long the last words may take when a connection closes. A server that reads needs a moment, and one
 /// that does not must not hold up the end.
-const LAST_WORDS: Duration = Duration::from_millis(100);
+pub(crate) const LAST_WORDS: Duration = Duration::from_millis(100);
 
 /// Why there is no connection to the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,6 +190,7 @@ impl TcpLink {
     /// [`LAST_WORDS`]. Voice still needs its permission for that. If there are no last words it closes at
     /// once. The task that is returned ends when the socket is closed.
     pub fn close(self) -> JoinHandle<()> {
+        let deadline = time::Instant::now() + LAST_WORDS;
         // What was written a moment ago is perhaps not read yet, and can get lost too.
         let just_sent = self.sent.is_some_and(|at| at.elapsed() < LAST_WORDS);
         // Also while it still connects: before that is done nobody has anything to send.
@@ -207,7 +208,7 @@ impl TcpLink {
         // Without them the task ends after the last message, and does not wait for somebody who listens.
         drop((events, outgoing));
         runtime.spawn(async move {
-            if timeout(LAST_WORDS, &mut task).await.is_err() {
+            if timeout_at(deadline, &mut task).await.is_err() {
                 drop(stop);
                 let _ = task.await;
             }
@@ -519,14 +520,23 @@ mod tests {
             let _link = open(Some(previous));
 
             listener.set_nonblocking(true).unwrap();
+            let somebody_came = || match listener.accept() {
+                Ok(_) => true,
+                Err(error) => {
+                    assert_eq!(error.kind(), ErrorKind::WouldBlock);
+                    false
+                }
+            };
             std::thread::sleep(Duration::from_millis(300));
-            assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+            assert!(!somebody_came());
             close.send(()).unwrap();
-            listener.set_nonblocking(false).unwrap();
-            listener.accept().unwrap();
+            let start = Instant::now();
+            while !somebody_came() {
+                assert!(start.elapsed() < Duration::from_secs(20), "it never came");
+                std::thread::sleep(Duration::from_millis(1));
+            }
             // The others never came.
-            listener.set_nonblocking(true).unwrap();
-            assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+            assert!(!somebody_came());
         }
     }
 
@@ -589,8 +599,9 @@ mod tests {
 
     /// Closes a connection right after three words. The network is as wide as `room`. If they fit in there
     /// they are all written before the closing, and otherwise some of them wait. Returns how long it took,
-    /// and what got through before the end. A server that `reads` also closes.
-    fn close(room: usize, reads: bool) -> (Duration, String) {
+    /// and what got through before the end. A server that `reads` also closes. When the closing begins the
+    /// computer is busy for `late` with something else.
+    fn close(room: usize, reads: bool, late: Duration) -> (Duration, String) {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -633,6 +644,14 @@ mod tests {
         while fits && link.backlog() > 0 {
             std::thread::sleep(Duration::from_millis(1));
         }
+        // They stay the last words, however slow this computer is.
+        link.sent = link.sent.map(|at| at + Duration::from_secs(60));
+        let (stands, still) = std::sync::mpsc::channel();
+        runtime.spawn(async move {
+            stands.send(()).unwrap();
+            std::thread::sleep(late);
+        });
+        still.recv().unwrap();
         let text = async move {
             let mut text = String::new();
             theirs.read_to_string(&mut text).await.unwrap();
@@ -651,17 +670,24 @@ mod tests {
 
     #[test]
     fn closing_writes_what_waits_but_not_without_end() {
-        // A server that reads and closes does not cost all of the time. Several times, because this computer
-        // can be late.
-        let quick = (0..10).any(|_| {
-            let (took, text) = close(4, true);
-            assert_eq!(text, "onetwothree");
-            took < LAST_WORDS
+        // A server that reads and closes does not cost all of the time. If it did, this computer can have
+        // been late, and then it says nothing about the words.
+        let quick = (0..20).any(|_| {
+            let (took, text) = close(4, true, Duration::ZERO);
+            println!("closed after {took:?}: {text}");
+            took < LAST_WORDS && {
+                assert_eq!(text, "onetwothree");
+                true
+            }
         });
         assert!(quick, "it always waits until the limit");
+        // The time begins with the closing, also if the computer is late.
+        let late = LAST_WORDS * 2;
+        let in_time = (0..20).any(|_| close(4, false, late).0 < late + LAST_WORDS / 2);
+        assert!(in_time, "it begins to count too late");
         // It reads nothing, or it does not close.
         for (room, words) in [(4, "onet"), (64, "onetwothree")] {
-            let (took, text) = close(room, false);
+            let (took, text) = close(room, false, Duration::ZERO);
             assert_eq!(text, words);
             assert!(took >= LAST_WORDS, "{took:?}");
             assert!(took < LAST_WORDS * 10, "{took:?}");

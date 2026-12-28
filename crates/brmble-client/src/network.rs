@@ -398,19 +398,12 @@ impl State {
 
     /// Does what the session wants. `source` is where and when the bytes arrived that it just got.
     fn handle_outputs(&mut self, source: Option<(Time, Route)>) {
+        // `Output::Close` is always followed by the event with the reason, and that says how to close.
+        let mut closed = None;
         while let Some(output) = self.session.poll_output() {
             match output {
                 Output::Connect => self.connect(),
-                Output::Close => {
-                    if let Some(link) = self.link.take() {
-                        // After something that the server said, such as a kick or a refusal, it has removed
-                        // us already, and nobody hears what still waits.
-                        self.closing = Some(match source {
-                            Some(_) => link.tcp.abort(),
-                            None => link.tcp.close(),
-                        });
-                    }
-                }
+                Output::Close => closed = self.link.take(),
                 Output::Tcp(bytes) => {
                     if let Some(link) = &mut self.link {
                         link.tcp.send(bytes);
@@ -426,7 +419,20 @@ impl State {
                         udp.send(&datagram);
                     }
                 }
-                Output::Event(event) => self.on_session_event(event, source),
+                Output::Event(event) => {
+                    if let SessionEvent::Offline { reason, .. } = &event
+                        && let Some(link) = closed.take()
+                    {
+                        self.closing = Some(match reason {
+                            // The server has removed us already, and nobody hears what still waits.
+                            OfflineReason::Kicked { .. }
+                            | OfflineReason::Rejected { .. }
+                            | OfflineReason::LoggedInElsewhere => link.tcp.abort(),
+                            _ => link.tcp.close(),
+                        });
+                    }
+                    self.on_session_event(event, source);
+                }
             }
         }
         let stalled = |link: &mut Link| link.tcp.backlog() > MAX_UNSENT;
@@ -570,6 +576,7 @@ pub(crate) mod tests {
     use brmble_testkit::fake_server::{FakeServer, LOBBY, Seen, TEAM};
 
     use super::*;
+    use crate::tls::LAST_WORDS;
     use crate::voice::{VoiceReceiver, VoiceSender, incoming_queue, outgoing_queue};
 
     pub(crate) struct ByHand {
@@ -840,19 +847,36 @@ pub(crate) mod tests {
             (Gate::start_period, &[]),
         ];
         for (silence, left) in cases {
-            let fake = FakeServer::start("").unwrap();
-            let (mut anna, hold) = ByHand::behind_in_the_tunnel(&fake);
-            anna.say(1);
-            anna.say(2);
-            anna.voice.send(3, b"opus", true).unwrap();
-            anna.state.send_voice();
-            silence(&anna.state.network.gate);
-            anna.commands.send(Command::Disconnect).unwrap();
-            anna.state.obey_commands().ok().unwrap();
-            drop(hold);
-            wait_until(|| fake.count(|seen| matches!(seen, Seen::Left(_))) == 1);
-            assert_eq!(heard(&fake), left);
+            let heard = in_time(|| {
+                let fake = FakeServer::start("").unwrap();
+                let (mut anna, hold) = ByHand::behind_in_the_tunnel(&fake);
+                anna.say(1);
+                anna.say(2);
+                anna.voice.send(3, b"opus", true).unwrap();
+                anna.state.send_voice();
+                silence(&anna.state.network.gate);
+                let start = Instant::now();
+                anna.commands.send(Command::Disconnect).unwrap();
+                anna.state.obey_commands().ok().unwrap();
+                drop(hold);
+                wait_until(|| fake.count(|seen| matches!(seen, Seen::Left(_))) == 1);
+                (start.elapsed(), heard(&fake))
+            });
+            assert_eq!(heard, left);
         }
+    }
+
+    /// What the server hears if `close` does not take all of the time for the last words. If it does, this
+    /// computer was late, and then it says nothing about them.
+    fn in_time(mut close: impl FnMut() -> (Duration, Vec<u64>)) -> Vec<u64> {
+        for _ in 0..20 {
+            let (took, heard) = close();
+            if took < LAST_WORDS {
+                return heard;
+            }
+            println!("too late to say anything, {took:?}: {heard:?}");
+        }
+        panic!("it always takes all of the time");
     }
 
     #[test]
@@ -874,18 +898,49 @@ pub(crate) mod tests {
         assert!(heard(&fake).is_empty());
     }
 
+    /// The session looks at the time too when something comes in. It is not the server that ends it then.
+    #[test]
+    fn what_waits_in_the_tunnel_leaves_after_a_time_out() {
+        let heard = in_time(|| {
+            let fake = FakeServer::start("").unwrap();
+            let (mut anna, hold) = ByHand::behind_in_the_tunnel(&fake);
+            anna.say(1);
+            anna.state.send_voice();
+            let start = Instant::now();
+            // The server did not answer in all that time.
+            let late = anna.state.now() + Duration::from_secs(120);
+            anna.state.session.on_tcp(late, &[]);
+            anna.state.handle_outputs(Some((late, Route::Tunnel)));
+            assert!(anna.state.link.is_none());
+            drop(hold);
+            wait_until(|| fake.count(|seen| matches!(seen, Seen::Left(_))) == 1);
+            (start.elapsed(), heard(&fake))
+        });
+        assert_eq!(heard, [1]);
+    }
+
+    /// Sets it when it is dropped, also if a test fails.
+    struct Ends<'a>(&'a AtomicBool);
+
+    impl Drop for Ends<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
     /// The server always has something to say and reads late. If we closed the socket at once, the system
     /// would answer with a reset, and the server would lose what it did not read yet. That is so for what
     /// still waits here, and for what was written just before.
     #[test]
     fn what_is_said_last_arrives_while_the_server_goes_on_sending() {
-        for waits in [true, false].repeat(3) {
+        let close = |waits: bool| {
             let fake = FakeServer::start("").unwrap();
             let (mut anna, hold) = ByHand::behind_in_the_tunnel(&fake);
             let me = fake.session_of("anna").unwrap();
             fake.delay_tcp(Duration::from_millis(20));
             let ends = AtomicBool::new(false);
-            thread::scope(|scope| {
+            let took = thread::scope(|scope| {
+                let _ends = Ends(&ends);
                 scope.spawn(|| {
                     while !ends.load(Ordering::SeqCst) {
                         fake.repeat_user(me, 20);
@@ -901,13 +956,17 @@ pub(crate) mod tests {
                     hold = None;
                     wait_until(|| anna.state.link.as_ref().unwrap().tcp.backlog() == 0);
                 }
+                let start = Instant::now();
                 anna.commands.send(Command::Disconnect).unwrap();
                 anna.state.obey_commands().ok().unwrap();
                 drop(hold);
                 wait_until(|| fake.count(|seen| matches!(seen, Seen::Left(_))) == 1);
-                ends.store(true, Ordering::SeqCst);
+                start.elapsed()
             });
-            assert_eq!(heard(&fake), [1, 2, 3], "still waits: {waits}");
+            (took, heard(&fake))
+        };
+        for waits in [true, false].repeat(3) {
+            assert_eq!(in_time(|| close(waits)), [1, 2, 3], "still waits: {waits}");
         }
     }
 
