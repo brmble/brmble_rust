@@ -7,16 +7,29 @@ from collections import defaultdict
 from pathlib import Path
 from textwrap import shorten
 
-from . import mute_rig, rig
+from . import mute_rig, mute_young, rig
 from .mute import GUARD, LIMITS, ROWS, YOUNG, judge, summary
 from .report import _table
 
-NAMES = {"mute": ("mute", "unmute"), "changes": ("mute", "unmute"), "key": ("key down", "key up")}
+YOUNG_KIND = mute_young.KIND
+NAMES = {
+    "mute": ("mute", "unmute"),
+    "changes": ("mute", "unmute"),
+    "key": ("key down", "key up"),
+    # Its unmutes come in a silence, so nobody can judge them. One that is over a limit is red all the same.
+    YOUNG_KIND: ("mute",),
+}
 TITLES = {
     "mute": "Mute while speaking",
     "key": "Hold the talk key",
     "changes": "Everything else changes during a mute",
+    YOUNG_KIND: "Mute right after somebody began to speak",
 }
+
+
+def young_plan(routes=mute_rig.ROUTES):
+    """The recordings of mute_young.py that are in a session."""
+    return [(YOUNG_KIND, route, "final") for route in routes]
 
 
 def plan(kinds=mute_rig.KINDS, routes=mute_rig.ROUTES, recordings=None):
@@ -50,7 +63,10 @@ def record_plan(root, runs, built, trial=None):
             out = folder / f"try{len(tries) + 1}"
             if out.exists():  # left by a session that was stopped
                 shutil.rmtree(out)
-            run = mute_rig.record(out, kind, route, number, built, trial)
+            if kind == YOUNG_KIND:
+                run = mute_young.record(out, number, route, built, trial)
+            else:
+                run = mute_rig.record(out, kind, route, number, built, trial)
             tries.append(run)
             state = "INVALID: " + "; ".join(run["invalid"]) if run["invalid"] else "valid"
             cpu = run["host_cpu"]["mean"]
@@ -84,10 +100,14 @@ def report(root):
         ]
     parts = {}
     for (kind, route), events in sorted(combinations.items()):
-        planned = dict.fromkeys(NAMES[kind], mute_rig.RECORDINGS[kind] * mute_rig.EVENTS[kind])
+        if kind == YOUNG_KIND:
+            planned = {"mute": sum(what == "mute" for _, what in mute_young.plans()["final"]["commands"])}
+        else:
+            planned = dict.fromkeys(NAMES[kind], mute_rig.RECORDINGS[kind] * mute_rig.EVENTS[kind])
         parts[f"{kind} {route}"] = {"kind": kind, "route": route} | summary(events, planned)
     share = rig.invalid_share(found)
-    missing = [f"{k} {r}" for k in mute_rig.KINDS for r in mute_rig.ROUTES if f"{k} {r}" not in parts]
+    kinds = (*mute_rig.KINDS, YOUNG_KIND)
+    missing = [f"{k} {r}" for k in kinds for r in mute_rig.ROUTES if f"{k} {r}" not in parts]
     trials = sorted({run["trial"] for _, run in found if run["trial"]})
     tools, builds = {run["tool"] for _, run in found}, {json.dumps(run["brmble"]) for _, run in found}
     why = []
@@ -95,6 +115,8 @@ def report(root):
         why.append(f"these recordings test the tool and count for nothing ({', '.join(trials)})")
     if tools != {mute_rig.tool()}:
         why.append("they were made with another version of the judge or of the plan")
+    if {run["young"] for _, run in found if run["kind"] == YOUNG_KIND} - {mute_young.tool()}:
+        why.append("the mutes right after somebody began to speak were made with another plan")
     if len(builds) > 1:
         why.append("they are of more than one build of Brmble")
     if not share["fit_for_a_verdict"] and not trials:
@@ -113,9 +135,18 @@ def report(root):
         "brmble": [json.loads(build) for build in sorted(builds)],
         "sessions": share,
         "combinations": parts,
+        "young": summary([e for events in combinations.values() for e in events], {})["young"],
         "over": bad,
         "refused": refused,
     }
+
+
+def _young(young):
+    worst = ", ".join(f"{ROWS[row]['what']}: {value:.1f}" for row, value in young["worst"].items())
+    return (
+        f"{young['events']} of these, somebody had begun to speak less than {1000 * YOUNG:.0f} ms before. "
+        f"Judged: {young['judged']}, over a limit: {young['red']}. The worst of them: {worst or 'nothing'}."
+    )
 
 
 def _readable(folder):
@@ -153,12 +184,13 @@ def markdown(r):
             for cause, number in part["not_judged"][event].items() or [("", 0)]
         ]
         parts.append(_table(("Event", "Judged", "Of", "Why the others were not", "How many"), rows))
-        if (young := part["young"])["events"]:
-            worst = ", ".join(f"{ROWS[row]['what']}: {value:.1f}" for row, value in young["worst"].items())
-            parts.append(
-                f"In {young['events']} of these, somebody had begun to speak less than {1000 * YOUNG:.0f} ms before. "
-                f"Judged: {young['judged']}, over a limit: {young['red']}. The worst of them: {worst or 'nothing'}."
-            )
+        if part["young"]["events"]:
+            parts.append(f"In {_young(part['young'])}")
+    if r["young"]["events"]:
+        parts += [
+            "## All mutes right after somebody began to speak",
+            f"In all kinds and routes: {_young(r['young'])}",
+        ]
     if r["over"]:
         lines = []
         for e in r["over"]:

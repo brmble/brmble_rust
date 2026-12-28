@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from brmble_harness import mute_report, mute_rig, rig
+from brmble_harness import mute_report, mute_rig, mute_young, rig
 from brmble_harness.mute import Event
 
 GOOD = {
@@ -16,11 +16,11 @@ GOOD = {
 
 
 def session(root, **changed):
-    for kind, route, number in mute_report.plan():
+    for kind, route, number in mute_report.plan() + mute_report.young_plan():
         folder = root / f"{kind}-{route}-{number}" / "try1"
         folder.mkdir(parents=True)
         run = {"kind": kind, "route": route, "trial": None, "tool": mute_rig.tool(), "invalid": []}
-        run |= {"brmble": {"commit": "a" * 40, "sha256": "b" * 64}} | changed
+        run |= {"brmble": {"commit": "a" * 40, "sha256": "b" * 64}, "young": mute_young.tool()} | changed
         (folder / "run.json").write_text(json.dumps(run))
 
 
@@ -34,8 +34,9 @@ def report(tmp_path, monkeypatch):
 
         def judge(folder):
             kind = folder.parent.name.split("-")[0]
-            names = mute_report.NAMES[kind] * mute_rig.EVENTS[kind]
-            return change(folder.parent.name, [Event(name, 1.0, dict(GOOD[name])) for name in names])
+            names = mute_report.NAMES[kind] * (mute_rig.EVENTS | {"young": 10})[kind]
+            events = [Event(name, 1.0, dict(GOOD[name]), age=0.3 if kind == "young" else None) for name in names]
+            return change(folder.parent.name, events)
 
         monkeypatch.setattr(mute_report, "judge", judge)
         return mute_report.report(tmp_path)
@@ -48,6 +49,8 @@ def test_a_whole_session_without_a_fault_is_green(report):
     assert r["status"] == "green" and not r["no_verdict_because"]
     assert r["combinations"]["mute udp"]["judged"] == {"mute": 80, "unmute": 80}
     assert r["combinations"]["changes tunnel"]["judged"] == {"mute": 10, "unmute": 10}
+    assert r["combinations"]["young udp"]["judged"] == {"mute": 10}
+    assert r["young"] == {"events": 20, "judged": 20, "red": 0, "worst": {"mute_after": 0.0}}
     assert "# Mute and the talk key: green" in mute_report.markdown(r)
 
 
@@ -84,8 +87,34 @@ def test_mutes_right_after_somebody_began_to_speak_have_a_line_of_their_own(repo
         return events
 
     text = mute_report.markdown(report(early))
-    assert text.count("somebody had begun to speak less than 450 ms before") == 1
     assert "In 3 of these" in text and "Judged: 2, over a limit: 0." in text and ": 4.0." in text
+    assert "In all kinds and routes: 23 of these" in text and "Judged: 22, over a limit: 0." in text
+
+
+def test_two_of_ten_that_nobody_can_judge_right_after_somebody_began_to_speak_is_no_verdict(report):
+    def unclear(folder, events):
+        if folder == "young-udp-final":
+            events[:2] = [Event("mute", 1.0, not_judged="no packet comes before it", age=0.3) for _ in range(2)]
+        return events
+
+    r = report(unclear)
+    assert r["status"] == "no verdict" and r["combinations"]["young udp"]["verdict"] == "none"
+
+
+def test_another_plan_for_those_mutes_is_no_verdict(report):
+    assert "made with another plan" in " ".join(report(young="another")["no_verdict_because"])
+
+
+def test_the_plan_for_those_mutes():
+    plans = mute_young.plans()
+    names = [name for plan in plans.values() for name in plan["sentences"]]
+    assert len(names) == len(set(names))
+    for plan in plans.values():
+        times = [at for at, _ in plan["commands"]]
+        assert [what for _, what in plan["commands"]] == ["mute", "unmute"] * 10
+        assert min(b - a for a, b in zip(times[::2], times[1::2], strict=True)) >= 1.999
+        assert len(plan["expected_age_ms"]) == 10
+        assert min(plan["expected_age_ms"]) >= 220 and max(plan["expected_age_ms"]) <= 400
 
 
 @pytest.mark.parametrize(
@@ -93,7 +122,7 @@ def test_mutes_right_after_somebody_began_to_speak_have_a_line_of_their_own(repo
     [
         ({"trial": "a fault on purpose"}, "count for nothing"),
         ({"tool": "of last week"}, "another version of the judge"),
-        ({"invalid": ["machine stalled"]}, "the machine spoilt 50 of 50"),
+        ({"invalid": ["machine stalled"]}, "the machine spoilt 52 of 52"),
     ],
 )
 def test_no_verdict(report, run, why):

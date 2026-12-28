@@ -46,7 +46,7 @@ So a search for these few numbers says to the sample where the sound starts, and
 
 **The end works the same way.** After its last sound the program plays the last 2.5 ms once more, backwards and fading out, and then silence up to the end of the packet. An encoder that begins somewhere in the middle of the utterance is after a while in the same state as the one of the program. From there on the packets are the same again, and in the last one only the number of samples before the fade is unknown. How long that while is differs, so it is tried from many places. An utterance that is too short for it is made again from its first packet on. If more than one number gives the same packet, the worst one counts.
 
-**A mute right after somebody began to speak** is counted apart too, in a line of its own in the report: less than 450 ms after the first packet. The program still catches up then, and has old sound that the mute must throw away. So a fault could hide there.
+**A mute right after somebody began to speak** is counted apart too, in a line of its own in the report: less than 450 ms after the first packet. The program still catches up then, and has old sound that the mute must throw away. So a fault could hide there. The usual recordings have about 7 such mutes on each route. So there are two recordings more with ten in each, the same moments on both routes (`--kind young`, [young.json](young.json)). Their moments were chosen before any recording, by the rule of the program for when an utterance begins: its sending side ran over the sound on a virtual clock. The same limits hold for them, and at least 90% has to be judged there as well. Only their mutes count, because they are unmuted in a silence.
 
 An utterance that begins in a mute and goes on after it belongs to the unmute. There its first sample is from before the command, so that one is red.
 
@@ -102,7 +102,7 @@ The report counts these for each command, with the cause. They are never green.
 1. The first one, with the limits, was there before anything was recorded (f11215f). It judged openings by what official Mumble plays, and could judge only 11 of 20 of the good program.
 2. The second one judges openings by the packets. It was frozen (dfb7fc8) before the recordings in the first table.
 3. The third one judges closings by the packets as well, because by ear a leak of up to 10 ms could hide in the last packet. It was frozen (11ca5e1) before the recordings in the second table. **They did not confirm it:** it judged 16 of the 18 mutes of the good program, which is less than the 90% that was fixed before.
-4. The fourth one can also judge a mute right after somebody began to speak. The two that the third one could not judge were such mutes, so a fault could have hidden there. **It was not tried on new recordings yet.**
+4. The fourth one can also judge a mute right after somebody began to speak. The two that the third one could not judge were such mutes, so a fault could have hidden there. For that, three searches changed: the one for the first packet, the one for old sound, and the comparison with official Mumble. It was frozen (73fe33f) before the recordings in the third table. **They did not confirm it either:** nothing in them was judged wrongly, but only 2 such mutes of the good program were in them, and at least 4 had been fixed before.
 
 The first table is from the second version. The programs are broken on purpose, apart from the good one. All 14 recordings were valid, and they count for nothing but this.
 
@@ -130,5 +130,20 @@ The second table is from the third version. All 10 recordings were valid. The ou
 | The first packet has sound of a second ago, under a good number | 1 | 6 of 8 unmutes | 6 |
 
 The smallest leak of the fifth one was 10.6 ms, so near what can be told apart.
+
+The third table is from the fourth version. All 11 recordings were valid. The outcome was "not good", because of the 2 mutes.
+
+| Program | Recordings | Judged | Red |
+|---|---|---|---|
+| Good | 6: all kinds, and both routes for two of them | 25 of 26 mutes, 26 of 26 unmutes, 32 of 32 of the talk key | 0 |
+| A mute never reaches the engine | 1 | 8 of 8 mutes | 8 |
+| The look back reaches into the mute | 1 | 8 of 8 unmutes | 8 |
+| The talk key goes on for 300 ms and not for 200 | 1 | 8 of 8 releases | 8 |
+| The window says "muted" 15 ms too early | 1 | 8 of 8 mutes | 8 |
+| The first packet has sound of a second ago, under a good number | 1 | 6 of 8 unmutes | 6 |
+
+Some of those moments were recorded before: 3 mutes and 6 unmutes of the good program, and 8 of the events in which a fault had to be found. Without them it judged 22 of 23 mutes and 20 of 20 unmutes, and every fault was found as well.
+
+It had been said before that no recordings would be added after the outcome. **Three were added all the same**, as a confirmation of its own for mutes right after somebody began to speak. The reason: what was missing was material, and no verdict was wrong. The judge did not change for it, and the conditions were fixed before: at least 12 such mutes of the good program, 90% of them judged and none over a limit; and at least 5 with the window that says "muted" 15 ms too early, half of them judged and every judged one red. **These recordings are not made yet.**
 
 **The fourth version was first tried on made-up mutes**, 250 to 450 ms after somebody began to speak, with real speech and with pieces left out from the first packet on. It found the end of 60 of the 60 that it was made with, and of 59 of 60 new ones. All were right to the sample. The third version found 21 of the first 60. What was left out there follows a copy of how the program does it, so only recordings can show that it works for the program.

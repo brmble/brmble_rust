@@ -147,7 +147,8 @@ def mute(args):
         if not args.commit:
             raise ValueError("--commit says which Brmble to record")
         corpus.verify()
-        runs = mute_report.plan(args.kind, args.route, args.number)
+        runs = mute_report.plan([k for k in args.kind if k != "young"], args.route, args.number)
+        runs += mute_report.young_plan(args.route) if "young" in args.kind else []
         mute_report.record_plan(root, runs, mute_rig.build(args.commit), args.trial)
     r = mute_report.report(root)
     out = report.write(args.out or root, r, mute_report.markdown(r))
@@ -324,7 +325,8 @@ def parser():
     s.set_defaults(run=mute)
     s.add_argument("--recordings", help="judge a folder that exists")
     s.add_argument("--commit", help="of Brmble. It is built once")
-    s.add_argument("--kind", nargs="+", choices=("mute", "key", "changes"), default=("mute", "key", "changes"))
+    kinds = ("mute", "key", "changes", "young")
+    s.add_argument("--kind", nargs="+", choices=kinds, default=kinds)
     s.add_argument("--route", nargs="+", choices=("udp", "tunnel"), default=("udp", "tunnel"))
     s.add_argument("--number", type=int, help="at most so many recordings of each kind. Too few for a verdict")
     s.add_argument("--trial", metavar="WHY", help="these recordings count for nothing, and may be made at any time")
