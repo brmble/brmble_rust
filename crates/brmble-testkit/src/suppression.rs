@@ -5,6 +5,7 @@
 
 pub mod clicks;
 pub mod measure;
+pub mod mumble;
 
 use std::ops::Range;
 use std::time::Duration;
@@ -12,6 +13,7 @@ use std::time::Duration;
 use brmble_engine::capture::{Capture, CaptureConfig, Input, KeyConfig, Outgoing, Transmit};
 use brmble_engine::codec::FRAME_SAMPLES;
 use brmble_noise::{Ears, Mouth};
+use mumble::{Microphone, Noise};
 use nnnoiseless::DenoiseState;
 use sonora::config::{NoiseSuppression, NoiseSuppressionLevel};
 use sonora::{AudioProcessing, Config, StreamConfig};
@@ -34,6 +36,8 @@ pub enum Kind {
     Rnnoise { floor: Option<f32> },
     /// `sonora`, the suppressor of WebRTC, for steady noise.
     WebRtc { level: NoiseSuppressionLevel },
+    /// What official Mumble does before its encoder, without its volume control.
+    Mumble { noise: Noise },
     /// The sending side of the engine with its noise suppression, up to the encoder. It always sends, and
     /// behind the gate it has a talk key.
     Engine,
@@ -47,6 +51,7 @@ impl Kind {
             Self::Rnnoise { floor: None } => "rnnoise".into(),
             Self::Rnnoise { floor: Some(floor) } => format!("rnnoise-{floor:.0}"),
             Self::WebRtc { level } => format!("webrtc-{level:?}").to_lowercase(),
+            Self::Mumble { noise } => format!("mumble-{noise:?}").to_lowercase(),
             Self::Engine => "engine".into(),
         }
     }
@@ -58,6 +63,7 @@ impl Kind {
             Self::Nothing | Self::Mute => 0,
             Self::Rnnoise { .. } | Self::Engine => FRAME_SAMPLES,
             Self::WebRtc { .. } => 327,
+            Self::Mumble { noise } => Microphone::delay(noise),
         }
     }
 
@@ -84,6 +90,7 @@ impl Kind {
                 let builder = builder.capture_config(stream).render_config(stream);
                 Running::WebRtc(Box::new(builder.build()))
             }
+            Self::Mumble { noise } => Running::Mumble(Box::new(Microphone::new(noise))),
             Self::Engine => unreachable!("it runs as a whole"),
         }
     }
@@ -235,6 +242,7 @@ enum Running {
         last: Box<[f32; FRAME_SAMPLES]>,
     },
     WebRtc(Box<AudioProcessing>),
+    Mumble(Box<Microphone>),
 }
 
 impl Running {
@@ -275,6 +283,10 @@ impl Running {
                 processing
                     .process_capture_f32(&[&given], &mut [frame])
                     .expect("one frame of 10 ms at 48 kHz, as configured");
+            }
+            Self::Mumble(microphone) => {
+                let flat = microphone.frame(frame).flat;
+                *frame = flat.map(|sample| f32::from(sample) / FULL_SCALE);
             }
         }
     }

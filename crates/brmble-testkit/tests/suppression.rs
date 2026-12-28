@@ -10,6 +10,7 @@ use std::ops::Range;
 
 use brmble_testkit::suppression::clicks::Dice;
 use brmble_testkit::suppression::measure::{Found, Hears, Trial, Verdict, Way};
+use brmble_testkit::suppression::mumble::Noise;
 use brmble_testkit::suppression::{EMPTY_FRAMES, Kind, part_of_a_mix};
 use sonora::config::NoiseSuppressionLevel;
 
@@ -176,7 +177,10 @@ fn the_delays_are_right() {
     let speech = common::speech(4.0);
     // Without the low tones: the filter against rumble in `nnnoiseless` shifts those by a sample.
     let steps = |sound: &[f32], n: usize| f64::from(sound[n] - sound[n - 1]);
-    for (kind, exact) in [(RNNOISE, true), (WEBRTC, false)] {
+    let mumble = [Noise::Off, Noise::Speex, Noise::Rnnoise, Noise::Both];
+    let mumble = mumble.map(|noise| (Kind::Mumble { noise }, true));
+    let others = [(RNNOISE, true), (WEBRTC, false)];
+    for (kind, exact) in others.into_iter().chain(mumble) {
         let out = kind.run(&speech);
         let fits = |shift: isize| {
             let pair = |n: usize| (steps(&speech, n), steps(&out, n.strict_add_signed(shift)));

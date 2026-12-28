@@ -21,6 +21,7 @@ use brmble_testkit::suppression::Kind;
 use brmble_testkit::suppression::measure::{
     CUT, ClickLeft, Found, Hears, Lost, NOISES, Trial, Verdict, Way,
 };
+use brmble_testkit::suppression::mumble::Noise;
 use sonora::config::NoiseSuppressionLevel;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
@@ -39,6 +40,7 @@ fn ways() -> Vec<Way> {
     };
     let rnnoise = |floor| Kind::Rnnoise { floor };
     let webrtc = |level| Kind::WebRtc { level };
+    let mumble = |noise| everything(Kind::Mumble { noise });
     vec![
         everything(Kind::Nothing),
         everything(Kind::Mute),
@@ -58,6 +60,10 @@ fn ways() -> Vec<Way> {
         key(rnnoise(Some(24.0)), 20),
         key(webrtc(NoiseSuppressionLevel::VeryHigh), 800),
         key(webrtc(NoiseSuppressionLevel::VeryHigh), 20),
+        mumble(Noise::Off),
+        mumble(Noise::Speex),
+        mumble(Noise::Rnnoise),
+        mumble(Noise::Both),
     ]
 }
 
@@ -217,6 +223,34 @@ fn main() -> Result<()> {
     })?;
     let mut results = results.into_inner()?;
     results.sort_by_key(|(way, speaker, _)| (*way, *speaker));
+
+    // For `suppression/against_mumble.py`: everything per speaker, and the losses per sentence in ms.
+    let mut table = String::new();
+    for (way, speaker, found) in &results {
+        let edges = |of: fn(&Lost) -> u32| {
+            let noises = found.lost.iter();
+            noises
+                .map(|lost| lost.iter().map(of).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        };
+        let line = serde_json::json!({
+            "way": ways[*way].name(),
+            "speaker": speakers[*speaker].0,
+            "noise_db": NOISES.map(|below| -below),
+            "start_lost_ms": edges(|lost| lost.start),
+            "end_lost_ms": edges(|lost| lost.end),
+            "noise_less_db": found.quieter,
+            "noise_less_after_db": found.quieter_after,
+            "noise_left_dbfs": found.noise_left,
+            "noise_left_after_dbfs": found.noise_left_after,
+            "voice_db": found.voice,
+            "treble_db": found.treble,
+            "clicks_gone": found.clicks.iter().filter(|click| click.is_gone()).count(),
+            "clicks": found.clicks.len(),
+        });
+        table += &format!("{line}\n");
+    }
+    fs::write(out.join("speakers.jsonl"), table)?;
 
     let mut lines = String::new();
     for (number, way) in ways.iter().enumerate() {
