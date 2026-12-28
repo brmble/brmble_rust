@@ -49,6 +49,8 @@ pub struct CopySwitch {
     on: bool,
     /// Where the piece of time begins that has not counted yet.
     since: Option<Reported>,
+    /// What the last answer said, also if that was too little to count.
+    newest: CryptStats,
     /// How long little got lost by now, while copies are on.
     calm: Duration,
 }
@@ -60,9 +62,13 @@ impl CopySwitch {
 
     /// Answers have to come in the order in which they arrived.
     pub fn reported(&mut self, now: Reported) {
-        let Some(before) = self.since.filter(|before| before.goes_on(&now)) else {
+        let last = std::mem::replace(&mut self.newest, now.counted);
+        let goes_on =
+            |before: &Reported| before.goes_on(&now) && is_same_count(&last, &now.counted);
+        let Some(before) = self.since.filter(goes_on) else {
             *self = Self {
                 since: Some(now),
+                newest: now.counted,
                 ..Self::default()
             };
             return;
@@ -101,14 +107,15 @@ impl Reported {
         (good.max(0) as u32, lost.max(0) as u32)
     }
 
-    /// Whether `now` is about the same count, and not too long after this one.
+    /// Whether `now` is a possible answer, and not too long after this one.
     fn goes_on(&self, now: &Self) -> bool {
-        let good = now.counted.good.wrapping_sub(self.counted.good) as i32;
-        good >= 0
-            && now.counted.resync == self.counted.resync
-            && now.asked <= now.answered
-            && !self.is_old(now.answered)
+        now.asked <= now.answered && !self.is_old(now.answered)
     }
+}
+
+/// Whether the server went on counting between two answers, and did not start anew.
+fn is_same_count(before: &CryptStats, now: &CryptStats) -> bool {
+    now.good.wrapping_sub(before.good) as i32 >= 0 && now.resync == before.resync
 }
 
 #[cfg(test)]
@@ -286,6 +293,23 @@ mod tests {
             counted: call.counted,
         });
         assert!(!call.switch.is_on(answered));
+    }
+
+    /// The answer in between has too few packets to count, but it does show that the server started anew after it.
+    #[test]
+    fn a_count_that_starts_anew_after_a_small_piece_ends_them() {
+        for (good, on) in [(1080, true), (1079, false), (1010, false)] {
+            let mut call = Call::with_copies();
+            call.counted.good = 1000;
+            call.now += seconds(5.0);
+            assert!(call.ask());
+            for good in [1080, good] {
+                call.counted.good = good;
+                call.now += seconds(1.0);
+                call.ask();
+            }
+            assert_eq!(call.switch.is_on(call.now + call.trip), on, "{good}");
+        }
     }
 
     #[test]
