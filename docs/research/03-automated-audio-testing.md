@@ -813,59 +813,40 @@ With fewer than 5 steps of Mumble, point 3 decides nothing, and that is said. If
 
 #### G. Another form of the proof (proposal)
 
-Added on 2026-12-28. **A proposal: nothing is built, and the owner has not decided.** It has to be chosen before the proof speakers are used, and not after.
+Added on 2026-12-28. **Nothing is built and nothing is decided. The owner has to choose before the proof speakers are used, not after.**
 
-**Now** all 170 gates must pass at once, and one that fails means no proof. **Proposed:**
+**Now** all 170 gates must pass at once. **Proposed:** a short list must pass, with the present demand for each entry (at least 95% right, so at most 17 misses in 512). For all other faults the share that was found is published, as "what this instrument sees and does not see". The verdict about Brmble rests only on the list, and on the comparison with Mumble on the same piece.
 
-1. A short list, fixed beforehand, of faults that must be found and controls that must stay silent. Each has the present demand: at least 95% right, proven, so at most 17 misses in 512.
-2. For everything else the share that was found is published, as "what this instrument sees and does not see".
-3. The verdict about Brmble rests only on what was proven, and on the comparison with Mumble on the same piece.
-
-**The list.** The question for each fault was what a listener notices, not what passed.
+**The list,** chosen by what a listener notices:
 
 | Must be found | What a listener notices |
 |---|---|
-| No output at all; 2 s missing | Nobody is heard, or a sentence is gone |
-| One of the talkers missing | One person is not heard, and the others do not know it |
+| No output at all; 2 s missing; one talker missing | Somebody is not heard |
 | The first 60 ms of a word missing | Words without their beginning |
 | A gap of 10 ms; five swapped packets | Ticks and a rough voice |
-| 20 ms more delay; delay that stays after a stall | Answers come later, and people talk at the same time |
-| A clock that is 200 ppm too fast or too slow | In an hour 0.7 s more delay, or as much speech lost |
-| Clipping | A harsh voice |
-| 6 dB too soft | Somebody has to turn the volume up |
-| Treble gone; a bad resampler | A dull voice, or a sharp edge on it |
-| Noise at -50 dBFS | Hiss in every pause |
+| 20 ms more delay; delay that stays after a stall; a clock 200 ppm too fast or too slow | Answers come later, and in an hour 0.7 s later or lost |
+| Clipping; treble gone; a bad resampler | A harsh, dull or sharp voice |
+| 6 dB too soft; noise at -50 dBFS | A weak voice; hiss in every pause |
 
-Three controls must stay silent: untouched speech, a mix in which everybody is there, and a delay that recovers. That is 18 gates for each profile. Not on the list are faults that a listener hardly hears once (a single skip of 10 ms, one word clipped by 2 dB), faults that the list has in another form, and the two scores for speech quality.
+Untouched speech, a mix in which everybody is there and a delay that recovers must stay silent. That makes 18 gates for each profile. Five of these faults were missed at least once so far: a missing talker, lost beginnings, delay that stays, five swaps and 6 dB too soft. They stay on the list, because otherwise it would be chosen by what passed.
 
-**Five of these faults were missed at least once in the self-test or the rehearsal**: a missing talker, lost beginnings, delay that stays, five swaps and 6 dB too soft. A list without them would look better, and it would be chosen by what passed.
-
-**What it does to the chances** (computed; "speakers differ" means that misses come together in some voices, with a correlation of 0.1):
+**The chance of a "yes"** (computed; the lower number is for misses that come together in some voices, with a correlation of 0.1):
 
 | | All 170 gates | The list, five profiles | The list, two profiles |
 |---|---|---|---|
-| Good instrument: every gate really misses 1% | 0.90 to 1.00 | 0.93 to 1.00 | 0.97 to 1.00 |
+| Good: every gate really misses 1% | 0.90 to 1.00 | 0.93 to 1.00 | 0.97 to 1.00 |
 | Middling: every gate really misses 2% | 0.00 to 0.11 | 0.01 to 0.22 | 0.15 to 0.55 |
-| Ours, with what is known now and both repairs | 0.73 | 0.78 | 0.90 |
+| Ours, as far as known, with both repairs | 0.73 | 0.78 | 0.90 |
 | Bad: one gate on the list really misses 5.6% | at most 0.04 | at most 0.04 | at most 0.04 |
-| Bad: one gate that is not on the list misses 5.6% | at most 0.04 | as a good one, and the table shows it | as a good one, and the table shows it |
+| Bad: one gate that is not on the list misses 5.6% | at most 0.04 | not stopped, only shown in the table | not stopped, only shown in the table |
 
-The low end is with speakers that differ. The first two rows count the 130 gates with misses out of a number of trials, or the 90 or 36 of them on the list.
+- **The gain is small with five profiles.** A good instrument passes in both forms. It goes wrong when many gates miss about 2%.
+- **The price is that a "yes" says less:** nothing about what is only in the table.
+- **Two profiles** are tuned Mumble, which Brmble is compared with, and 40 kb/s with 10 ms, which is how it sends. That leaves out default Mumble, where both weak spots were.
 
-- **So 170 gates are no trap for a good instrument.** With 512 pieces a gate that really misses 1% almost never fails by accident. It goes wrong when many gates miss about 2%.
-- **A wrong "yes" does not become more likely with more gates or fewer.** All of the list must pass, so an instrument with one really bad gate on it (5% or more) gets through in at most about 1 of 20 cases, and in 1 of 10 if speakers differ.
-- **The price is that a "yes" says less.** It says nothing about what is only in the table, and nobody may lean on that.
-- **Two profiles or five?** Two are enough for the verdict about Brmble: tuned Mumble is what it is compared with, and 40 kb/s with 10 ms is how it sends. But this also leaves out default Mumble, where both weak spots were. That is why both are given.
+**A second chance for a gate** can be honest if it is fixed beforehand: at most 15 misses in 512 pass at once, and 16 to 30 get 512 new pieces and then at most 39 misses in 1024. A gate that really misses 5% still passes in 1 of 20 cases. One that misses 3% passes with 0.94 instead of 0.72. It needs as much new speech again, and that is not there now.
 
-**A second chance for a gate that fails** can be honest too, if it is fixed beforehand. For example: 15 misses or fewer in 512 pass at once. A gate with 16 to 30 gets 512 other pieces, and passes with at most 39 misses in all 1024. A gate that really misses 5% then still gets through in 1 of 20 cases, as now. One that misses 3% passes with 0.94 instead of 0.72. But it needs as much new speech again, and only ten speakers are left that no list has or that only counted false alarms.
-
-**The 24 speakers of the rehearsal** can prove nothing any more about what changed because of them. They can still go to the calibration, which then has 34 speakers instead of 10:
-
-- The chance that a new voice lies outside everything seen so far, for one measure and one side, goes from 1 in 11 to 1 in 35, before any margin.
-- Ranges can only become wider, so small faults are found a little less well. How much was not calculated, on purpose.
-- No new recordings are needed for it. But a rehearsal then has only the last ten speakers, and those 24 can never be evidence again.
-
-This is a new division of the speakers, and so a decision of the owner.
+**The 24 speakers of the rehearsal could go to the calibration,** 34 instead of 10. For one measure and one side, a new voice then lies outside everything seen so far in 1 of 35 cases instead of 1 of 11, before any margin. Ranges can only become wider, so small faults are found a little less well. Those 24 can never be evidence again. How much it changes was not calculated, because the division of the speakers is a decision of the owner.
 
 ## 9. The loop for an AI coding agent
 
