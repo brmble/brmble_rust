@@ -80,8 +80,8 @@ impl Who {
 }
 
 impl Set {
-    /// Every number of one speaker, who is far away with a room and near with a headset. `keep` gets the piece
-    /// and the sound of row 8, for ViSQOL.
+    /// Every number of one speaker, who is far away with a room and near with a headset. `keep` gets row 8
+    /// without the noise of the microphone, for ViSQOL.
     pub fn numbers(
         &self,
         who: Who,
@@ -142,7 +142,8 @@ impl Set {
             let piece = Piece::headset(Some(near), game, seed);
             let parts = who.run(&piece);
             add(0, parts.fit(&piece), with_a_headset(&piece, &parts));
-            keep(&piece, &parts);
+            let piece = piece.without_noise();
+            keep(&piece, &who.run(&piece));
         }
         if who.wants(9) {
             let piece = Piece::headset(None, game, seed);

@@ -114,4 +114,12 @@ impl Piece {
         }
         Self::new(game(game_seed, LENGTH), voice, vec![0.0; LENGTH], seed)
     }
+
+    /// The same without the noise of the microphone, for ViSQOL in row 8.
+    pub fn without_noise(self) -> Self {
+        Self {
+            near: self.voice.clone(),
+            ..self
+        }
+    }
 }

@@ -47,7 +47,7 @@ static MUMBLE: LazyLock<Vec<Number>> = LazyLock::new(|| numbers(Who::Mumble(Vers
 fn of(judged: &[Judged], number: usize) -> Vec<&Judged> {
     judged
         .iter()
-        .filter(|judged| judged.row.number() == number)
+        .filter(|judged| judged.row.decides() && judged.row.number() == number)
         .collect()
 }
 
@@ -89,8 +89,8 @@ fn mumble_is_as_good_as_itself_and_each_fault_fails_its_rows() {
         let mut lines = rows.iter().flat_map(|row| of(judged, *row));
         lines.all(|line| line.outcome == Outcome::Passes)
     };
-    // By itself Mumble does not have to pass rows 3 and 8, which are not only about the difference with it.
-    assert!(passes(&mumble, &[1, 2, 4, 5, 6, 9]), "{mumble:#?}");
+    // Not row 8: with a headset a voice gets weaker in Mumble too.
+    assert!(passes(&mumble, &[1, 2, 3, 4, 5, 6, 9]), "{mumble:#?}");
     assert!(passes(&without, &[8, 9]), "{without:#?}");
     assert!(!passes(&without, &[1]) && !passes(&without, &[2]) && !passes(&without, &[6]));
     let mut wrong = Vec::new();
@@ -101,12 +101,8 @@ fn mumble_is_as_good_as_itself_and_each_fault_fails_its_rows() {
         }
         let judged = judge(&numbers(Who::Faulty(fault)), &MUMBLE);
         for row in fault.rows() {
-            // In row 3 it has to be the difference, because the other half fails without a fault too.
-            let fails = |line: &&Judged| {
-                line.outcome == Outcome::Fails && (*row != 3 || line.why == "against Mumble")
-            };
             let lines = of(&judged, *row);
-            if !lines.iter().any(fails) {
+            if !lines.iter().any(|line| line.outcome == Outcome::Fails) {
                 wrong.push(format!("{fault:?} does not fail row {row}: {lines:#?}"));
             }
         }

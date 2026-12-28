@@ -123,15 +123,17 @@ fn run(speech: &Path, out: &Path, names: &[String]) -> Result<()> {
         for speaker in 0..speakers.len() {
             let mut kept = Vec::new();
             let numbers = CHOOSING.numbers(who, &speakers, speaker, |piece, parts| {
-                kept.push((piece.voice.clone(), piece.near.clone(), parts.heard.clone()));
+                let sound = (piece.voice.clone(), piece.near.clone(), parts.heard.clone());
+                kept.push(parts.fit(piece).then_some(sound));
             });
             for number in numbers {
                 let who = who.name();
                 writeln!(lines, "{}", serde_json::to_string(&Line { who, number })?)?;
             }
-            for (voice, near, heard) in kept {
+            for sound in kept {
+                let (voice, near, heard) =
+                    sound.ok_or("the parts of the run for ViSQOL do not fit")?;
                 write(&out.join("voice"), speaker, &voice, false)?;
-                write(&out.join("microphone"), speaker, &near, false)?;
                 write(&out.join("heard/without"), speaker, &near, true)?;
                 write(&out.join("heard").join(who.name()), speaker, &heard, true)?;
             }

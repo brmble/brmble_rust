@@ -29,13 +29,14 @@ pub enum Row {
     LaterEcho {
         delay: usize,
     },
+    /// Above 150 Hz.
     NearWeaker {
         to_echo: i32,
         delay: usize,
     },
-    /// The same above 150 Hz. It is shown and does not decide: the rule was fixed without it. Mumble has a
-    /// high-pass that makes a voice weaker below that, where there is more rumble than speech.
-    NearWeakerAbove {
+    /// The same over all frequencies. It is shown and does not decide. Mumble has a high-pass that makes a voice
+    /// weaker below 150 Hz, where there is more rumble than speech.
+    NearWeakerOverall {
         to_echo: i32,
         delay: usize,
     },
@@ -46,11 +47,8 @@ pub enum Row {
     Jump {
         up: bool,
     },
+    /// With a microphone without noise.
     Quality,
-    /// The same, held against what the microphone picked up in place of the clean voice. It is shown and does
-    /// not decide. Against the clean voice the noise of the microphone alone costs more than a point, so that
-    /// score rises when a canceller takes noise away.
-    QualityToMicrophone,
     Level,
     Treble {
         from: usize,
@@ -63,7 +61,7 @@ impl Row {
         match self {
             Self::FirstEcho { .. } => 1,
             Self::LaterEcho { .. } => 2,
-            Self::NearWeaker { to_echo, .. } | Self::NearWeakerAbove { to_echo, .. } => {
+            Self::NearWeaker { to_echo, .. } | Self::NearWeakerOverall { to_echo, .. } => {
                 match to_echo {
                     10 => 3,
                     0 => 4,
@@ -72,17 +70,14 @@ impl Row {
             }
             Self::EchoWhileBoth { .. } => 6,
             Self::Jump { .. } => 7,
-            Self::Quality | Self::QualityToMicrophone | Self::Level | Self::Treble { .. } => 8,
+            Self::Quality | Self::Level | Self::Treble { .. } => 8,
             Self::Game => 9,
         }
     }
 
     /// If it counts for the verdict.
     pub fn decides(self) -> bool {
-        !matches!(
-            self,
-            Self::NearWeakerAbove { .. } | Self::QualityToMicrophone
-        )
+        !matches!(self, Self::NearWeakerOverall { .. })
     }
 
     /// The delay, for the rows about echo that is left.
@@ -117,10 +112,10 @@ impl fmt::Display for Row {
                     "near voice weaker by, {to_echo:+} dB to the echo, {delay} ms"
                 )
             }
-            Self::NearWeakerAbove { to_echo, delay } => {
+            Self::NearWeakerOverall { to_echo, delay } => {
                 write!(
                     f,
-                    "*shown:* the same above 150 Hz, {to_echo:+} dB, {delay} ms"
+                    "*shown:* the same over all frequencies, {to_echo:+} dB, {delay} ms"
                 )
             }
             Self::EchoWhileBoth { to_echo, delay } => {
@@ -129,9 +124,6 @@ impl fmt::Display for Row {
             Self::Jump { up: true } => write!(f, "seconds after a jump from 20 to 80 ms"),
             Self::Jump { up: false } => write!(f, "seconds after a jump from 80 to 20 ms"),
             Self::Quality => write!(f, "headset, ViSQOL against no canceller"),
-            Self::QualityToMicrophone => {
-                write!(f, "*shown:* the same, with the microphone as the example")
-            }
             Self::Level => write!(f, "headset, level of the voice"),
             Self::Treble { from } => {
                 write!(
@@ -189,16 +181,17 @@ fn near_weaker(near: &[f32], part: &[f32], count: &[bool], time: Range<usize>) -
 /// Rows 1 to 6, from a piece with this delay and this near voice against the echo.
 pub fn with_a_room(piece: &Piece, parts: &Parts, delay: usize, to_echo: i32) -> Vec<(Row, f64)> {
     let both = MIDDLE..LENGTH - RATE / 10;
+    // Decided before the cut below 150 Hz, so that it is the same for everybody.
     let count = active(&piece.voice);
     let weaker = |near: &[f32], part: &[f32]| near_weaker(near, part, &count, both.clone());
     let above = |sound: &[f32]| band(sound, 150.0, 24_000.0);
     let mut found = vec![
         (
-            Row::NearWeaker { to_echo, delay },
+            Row::NearWeakerOverall { to_echo, delay },
             weaker(&piece.near, &parts.near),
         ),
         (
-            Row::NearWeakerAbove { to_echo, delay },
+            Row::NearWeaker { to_echo, delay },
             weaker(&above(&piece.near), &above(&parts.near)),
         ),
         (
@@ -400,7 +393,7 @@ fn judge_row(ours: &[Number], mumble: &[Number], row: Row) -> Judged {
         )
     };
     match row {
-        Row::Quality | Row::QualityToMicrophone => {
+        Row::Quality => {
             let found = interval(&own());
             line(found, -0.10, found.low >= -0.10, "against no canceller")
         }
@@ -416,7 +409,7 @@ fn judge_row(ours: &[Number], mumble: &[Number], row: Row) -> Judged {
             }
             judged
         }
-        Row::NearWeaker { to_echo, .. } | Row::NearWeakerAbove { to_echo, .. } => {
+        Row::NearWeaker { to_echo, .. } | Row::NearWeakerOverall { to_echo, .. } => {
             let against = below(&differences(ours, row, mumble, row), 1.0, "against Mumble");
             if to_echo != 10 || against.outcome == Outcome::Fails {
                 return against;
