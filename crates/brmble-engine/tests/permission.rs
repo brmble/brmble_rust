@@ -19,6 +19,14 @@
 //! brought back by the key. So where the key began an utterance, the comparison also turns the sound
 //! from under other rules around, and nothing of that may be in there.
 //!
+//! Every series also runs with noise suppression, which mixes what it is given. Its network hears
+//! everything, and how loud each band becomes depends on that. So in the comparison the network hears made
+//! sound, see `Faults::other_ears`, and the filter gets what it always gets. And there is a third way, with
+//! the network as it is:
+//!
+//! - **The silence.** What may leave is nothing but zeros and what may not is loud. Then only zeros may
+//!   leave, whatever the gains are.
+//!
 //! The model knows nothing of blocks, frames, packets or delay. Those are what can go wrong. It does
 //! know in which order things came in, because the clock can be wrong.
 
@@ -658,11 +666,69 @@ impl Series {
         Ok(compared)
     }
 
+    /// Without the faults the gains depend on all sound, and then there is nothing to compare.
+    #[cfg(feature = "faults")]
+    fn with_suppression(&self) -> Self {
+        let mut series = self.clone();
+        series.config.noise_suppression = true;
+        series.config.faults.other_ears = true;
+        series
+    }
+
+    /// It as it is, and with noise suppression.
+    fn both(&self) -> Vec<Self> {
+        vec![
+            self.clone(),
+            #[cfg(feature = "faults")]
+            self.with_suppression(),
+        ]
+    }
+
     fn check(&self) -> Vec<(Vec<f32>, bool)> {
-        if let Err(leak) = self.compare() {
-            panic!("{leak}");
+        let mut packets = self.both().into_iter().map(|series| {
+            let on = series.config.noise_suppression;
+            if let Err(leak) = series.compare() {
+                panic!("suppression {on}: {leak}");
+            }
+            let packets = series.look();
+            packets.unwrap_or_else(|leak| panic!("suppression {on}: {leak}"))
+        });
+        let first = packets.next().unwrap();
+        packets.for_each(drop);
+        first
+    }
+
+    /// Runs it with noise suppression as it is. What may not leave when it comes in, or after the step
+    /// `closing`, is loud, and all else is silence. Returns how many packets had to be silent. The end of what
+    /// left before that step may still fade out.
+    fn leaves_only_silence(&self, closing: usize) -> usize {
+        let mut series = self.clone();
+        series.config.noise_suppression = true;
+        let steps = series.steps();
+        let Model { closed, came, .. } = series.model(&steps);
+        let mut noise = Noise::new(11);
+        let pairs = closed.iter().zip(&came);
+        let sound = pairs.map(|(closed, came)| {
+            let forbidden = closed.is_some_and(|closed| closed <= *came.max(&closing));
+            if forbidden { 0.5 * noise.next() } else { 0.0 }
+        });
+        let sound: Vec<f32> = sound.collect();
+        assert!(
+            sound.iter().any(|sample| *sample != 0.0),
+            "nothing is forbidden"
+        );
+        let run = series.play(&steps, &sound);
+        let (mut count, mut fades) = (0, false);
+        for (n, packet) in run.sent.iter().enumerate() {
+            let from = if fades { FADE } else { 0 };
+            let left = packet.sound[from..].iter().position(|s| *s != 0.0);
+            fades = packet.step < closing && packet.sound.iter().any(|s| *s != 0.0);
+            if packet.step >= closing {
+                count += 1;
+                assert_eq!(left, None, "packet {n} of step {}", packet.step);
+            }
         }
-        self.look().unwrap_or_else(|leak| panic!("{leak}"))
+        count
     }
 }
 
@@ -759,6 +825,67 @@ fn a_gap_after_unmute_repeats_nothing_from_before() {
             }
         }
     }
+}
+
+/// The first sample that may leave is at each place in a frame once. The user mutes and unmutes quickly, so
+/// what the suppression mixes has sound from before both.
+#[test]
+fn suppression_mixes_nothing_from_before_unmute() {
+    for place in 0..480 {
+        let mut acts = vec![deed(4000, Act::Mute)];
+        for (n, shut) in [2300, 700, 60].into_iter().enumerate() {
+            let open = 9600 + 2880 * n + place;
+            acts.push(deed(open, Act::Unmute));
+            acts.push(deed(open + 2880 - shut, Act::Mute));
+        }
+        acts.push(deed(9600 + 2880 * 3 + place, Act::Unmute));
+        let series = Series::new(
+            config(Transmit::Continuous, 1),
+            acts,
+            vec![block(480, 0); 60],
+        );
+        let count = series.leaves_only_silence(0);
+        assert!(count > 30, "{place}: {count}");
+    }
+}
+
+/// As above, with the key. A tenth of a second of what is on the line may leave after all, all at once, and
+/// what comes before that not.
+#[test]
+fn suppression_mixes_nothing_from_before_the_key() {
+    for place in 0..480 {
+        let mut settings = config(Transmit::PushToTalk, 1);
+        settings.key.lead = ms([0, 20, 100][place % 3]) + Duration::from_micros(7);
+        settings.key.tail = Duration::ZERO;
+        let mut acts = Vec::new();
+        for n in 0..3 {
+            let down = 9600 + 7200 * n + place;
+            acts.extend([deed(down, Act::Press), deed(down + 1000, Act::Release)]);
+        }
+        let count = Series::new(settings, acts, vec![block(480, 0); 80]).leaves_only_silence(0);
+        assert!(count >= 6, "{place}: {count}");
+    }
+}
+
+/// The program hears late that the key went up. The suppression has mixed sound of after that with sound of
+/// before it, and that waits in a long packet.
+#[test]
+fn what_suppression_mixed_with_taken_back_sound_is_taken_back() {
+    let mut silent = 0;
+    for place in 0..480 {
+        let mut settings = config(Transmit::PushToTalk, 6);
+        (settings.key.lead, settings.key.tail) = (Duration::ZERO, Duration::ZERO);
+        for by in [100, 700, 1500] {
+            let up = late(24_000 + place, by, Act::Release);
+            let again = deed(24_100 + place, Act::Press);
+            let acts = vec![deed(4800, Act::Press), up, again];
+            let series = Series::new(settings, acts, vec![block(480, 0); 80]);
+            let is_up = |step: &Step| matches!(step, Step::Act(Act::Release, _));
+            let closing = series.steps().iter().position(is_up).unwrap();
+            silent += series.leaves_only_silence(closing);
+        }
+    }
+    assert!(silent > 480 * 3 * 3, "{silent}");
 }
 
 /// Finding 2. The look back does not reach into the time of another rule.
@@ -1615,10 +1742,12 @@ proptest! {
 
     #[test]
     fn nothing_leaves_that_was_not_allowed(series in series()) {
-        let packets = series.look();
-        prop_assert!(packets.is_ok(), "{}", packets.unwrap_err());
-        let packets = packets.unwrap();
-        prop_assert!(packets.last().is_none_or(|(_, last)| *last));
+        for series in series.both() {
+            let packets = series.look();
+            prop_assert!(packets.is_ok(), "{}", packets.unwrap_err());
+            let packets = packets.unwrap();
+            prop_assert!(packets.last().is_none_or(|(_, last)| *last));
+        }
     }
     #[test]
     fn what_is_forbidden_changes_nothing(
@@ -1629,8 +1758,10 @@ proptest! {
             switching_series(true)
         ]
     ) {
-        let compared = series.compare();
-        prop_assert!(compared.is_ok(), "{}", compared.unwrap_err());
+        for series in series.both() {
+            let compared = series.compare();
+            prop_assert!(compared.is_ok(), "{}", compared.unwrap_err());
+        }
     }
 }
 
@@ -1762,12 +1893,18 @@ fn a_rule_for_one_moment_still_counts_after_the_next_change() {
 /// The comparison says nothing where the detector decided otherwise. That may not be the rule.
 #[test]
 fn most_series_are_compared() {
+    most_are_compared(|series| series);
+    #[cfg(feature = "faults")]
+    most_are_compared(|series| series.with_suppression());
+}
+
+fn most_are_compared(change: impl Fn(Series) -> Series) {
     let mut runner = TestRunner::deterministic();
     let mut count = |strategy: BoxedStrategy<Series>| {
         let mut all = Compared::default();
         for _ in 0..40 {
             let series = strategy.new_tree(&mut runner).unwrap().current();
-            let more = series.compare().unwrap();
+            let more = change(series).compare().unwrap();
             all.times += more.times;
             all.unclear += more.unclear;
             all.by_key += more.by_key;

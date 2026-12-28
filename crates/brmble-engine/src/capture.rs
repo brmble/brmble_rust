@@ -5,6 +5,9 @@
 //!           `line`             `processing`  `detector`
 //!              │
 //!              ▼ may this sample leave? `permission`
+//!            filter against noise, if that is on
+//!              │                `suppression`
+//!              ▼
 //!            tape ─► packets ─► encoder
 //!            `tape`, `seam`
 //! ```
@@ -32,6 +35,7 @@ mod permission;
 mod processing;
 mod seam;
 mod stamps;
+mod suppression;
 mod tape;
 
 use std::time::Duration;
@@ -44,6 +48,7 @@ use permission::{Nanos, Permission};
 use processing::Processing;
 use seam::{SEAM, Seam, fade_out};
 use stamps::Stamps;
+use suppression::{DELAY, Suppression};
 use tape::Tape;
 
 /// Lengths of a packet that Opus and we can make, in frames.
@@ -182,6 +187,8 @@ pub struct CaptureConfig {
     pub format: Format,
     pub voice: VoiceConfig,
     pub key: KeyConfig,
+    /// See [`Capture::set_noise_suppression`].
+    pub noise_suppression: bool,
     #[cfg(feature = "faults")]
     pub faults: Faults,
 }
@@ -200,6 +207,10 @@ pub struct Faults {
     pub count_packets: bool,
     /// Never makes up for the start of an utterance, so the delay stays.
     pub keep_delay: bool,
+    /// The network of the noise suppression hears made sound and not the microphone. The filter gets the same
+    /// as always. Then no gain depends on what may not leave, so two runs in which only that differs can be
+    /// compared to the last bit. The detector hears the microphone.
+    pub other_ears: bool,
 }
 
 /// A block of sound from the microphone: mono, 48 kHz.
@@ -289,10 +300,11 @@ pub struct Capture {
     detector: Detector,
     permission: Permission,
     seam: Seam,
+    suppression: Suppression,
     tape: Tape,
     /// Samples that this utterance brought to the tape.
     passed: u64,
-    /// Samples at the end of the tape that were recorded when nothing may leave. They are silence.
+    /// Samples that came last and were recorded when nothing may leave. They are silence.
     outside: usize,
     /// When the sample after the newest one on the line would be recorded.
     recorded: Time,
@@ -358,6 +370,7 @@ impl Capture {
             detector: Detector::new(config.voice.above_noise),
             permission: Permission::new(config.transmit),
             seam: Seam::new(),
+            suppression: Suppression::new(config.noise_suppression),
             tape: Tape::new(HISTORY + 2 * FRAME_SAMPLES),
             passed: 0,
             outside: 0,
@@ -518,6 +531,15 @@ impl Capture {
         self.config.format = format;
     }
 
+    /// Makes steady noise softer in what is sent, such as that of a fan. It does not take away the clicks of
+    /// keys and buttons, see the README. It costs 10 ms, and it has to learn the room after it was switched on.
+    ///
+    /// The delay changes with it, so this waits for the end of the utterance. With
+    /// [`Transmit::Continuous`] that never comes, and there the sound breaks off for a moment.
+    pub fn set_noise_suppression(&mut self, on: bool) {
+        self.config.noise_suppression = on;
+    }
+
     pub fn config(&self) -> &CaptureConfig {
         &self.config
     }
@@ -543,6 +565,14 @@ impl Capture {
         let mut frame = self.line.frame();
         self.processing.run(&mut frame);
         self.line.change_frame(&frame);
+        self.switch_suppression(send);
+        let heard = &frame;
+        #[cfg(feature = "faults")]
+        let heard = match self.config.faults.other_ears {
+            true => &suppression::made(self.counters.frames),
+            false => heard,
+        };
+        self.suppression.hear(heard);
         let began = if real { self.listen(&frame) } else { None };
         let end = self.line.newest().saturating_add(nanos(1));
         self.recorded = Time::from_nanos(end);
@@ -563,14 +593,32 @@ impl Capture {
         self.go_on(send);
     }
 
+    fn switch_suppression(&mut self, send: &mut dyn FnMut(Outgoing<'_>)) {
+        let wanted = self.config.noise_suppression;
+        if wanted == self.suppression.is_on() {
+            return;
+        }
+        if self.permission.rule(self.line.newest()) == Some(Transmit::Continuous) {
+            self.stop(0, send);
+        }
+        if self.utterance.is_none() {
+            self.suppression.switch(wanted);
+        }
+    }
+
     /// Brings everything that is new on the line to the tape. **This is where it is decided what
     /// may leave**, for each sample by itself.
     fn pass(&mut self) {
-        let mut sound = [0.0; FRAME_SAMPLES];
         let mut answer = self.permission.start();
         let by_key = self.utterance.as_ref().is_some_and(|now| now.by_key);
-        for part in self.line.passing().chunks(FRAME_SAMPLES) {
-            for (sound, recorded) in sound.iter_mut().zip(part) {
+        // In the frames in which the noise was heard. The utterance can begin in the middle of the first one.
+        let mut rest = self.line.passing();
+        while !rest.is_empty() {
+            let count = (rest.len() - 1) % FRAME_SAMPLES + 1;
+            let (part, later) = rest.split_at(count);
+            rest = later;
+            let mut sound = [0.0; FRAME_SAMPLES];
+            for (sound, recorded) in sound[FRAME_SAMPLES - count..].iter_mut().zip(part) {
                 if !answer.covers(recorded) {
                     answer = self.permission.ask(recorded);
                 }
@@ -580,8 +628,10 @@ impl Capture {
                 *sound = self.seam.next(sample, recorded.kind == Kind::Sound);
                 self.outside = if allowed { 0 } else { self.outside + 1 };
             }
-            self.tape.push(&sound[..part.len()]);
-            self.passed += part.len() as u64;
+            let back = later.len() / FRAME_SAMPLES;
+            let ready = self.suppression.filter(&mut sound, count, back);
+            self.tape.push(&sound[FRAME_SAMPLES - ready..]);
+            self.passed += ready as u64;
         }
         self.line.all_passed();
     }
@@ -593,7 +643,8 @@ impl Capture {
             return;
         }
         let passed = self.line.passed();
-        let ours = usize::try_from(self.passed).map_or(0, |ours| passed.len().saturating_sub(ours));
+        let ours = self.passed + self.suppression.waiting() as u64;
+        let ours = usize::try_from(ours).map_or(0, |ours| passed.len().saturating_sub(ours));
         let mut answer = self.permission.start();
         let first = passed[ours..].iter().position(|recorded| {
             if !answer.covers(recorded) {
@@ -706,11 +757,13 @@ impl Capture {
         self.outside = 0;
         self.line.keep(count);
         self.tape.clear();
-        // Silence before a start in the middle of a frame.
-        let short = FRAME_SAMPLES.saturating_sub(count);
-        self.tape.push(&[0.0; FRAME_SAMPLES][..short]);
+        self.suppression.begin();
+        // Silence before a start in the middle of a frame, or for what the filter keeps.
+        let delay = self.suppression.delay();
+        let short = (FRAME_SAMPLES + delay).saturating_sub(count);
+        self.tape.push(&[0.0; FRAME_SAMPLES + DELAY][..short]);
         // What is there already goes into the first packet, as far as it fits.
-        let there = ((short + count) / FRAME_SAMPLES).min(frames) as u64;
+        let there = ((short + count - delay) / FRAME_SAMPLES).min(frames) as u64;
         let sequence = number.saturating_add(1).saturating_sub(there);
         self.utterance = Some(Utterance {
             sequence: sequence.max(self.unused),
@@ -736,7 +789,7 @@ impl Capture {
             None
         } else {
             let more = |beyond| beyond + FRAME_SAMPLES;
-            Some(now.beyond.map_or(0, more).max(self.outside))
+            Some(now.beyond.map_or(0, more).max(self.silence_at_end()))
         };
         let there = self.tape.len() / FRAME_SAMPLES;
         let format = self.config.format.frames();
@@ -776,7 +829,8 @@ impl Capture {
             now.frames = shortest(now.filled);
             self.finish(&now, now.filled * FRAME_SAMPLES, send);
             // The next utterance can begin in what is left.
-            self.line.give_back(self.tape.len());
+            let left = self.tape.len() + self.suppression.waiting();
+            self.line.give_back(left);
             return;
         }
         if now.filled == now.frames {
@@ -791,12 +845,19 @@ impl Capture {
     /// Whether the utterance goes on after this frame.
     fn wanted(&self) -> bool {
         let rule = self.permission.rule(self.line.newest());
-        self.outside == 0 && (rule != Some(Transmit::VoiceActivation) || self.quiet < self.hold())
+        self.silence_at_end() == 0
+            && (rule != Some(Transmit::VoiceActivation) || self.quiet < self.hold())
+    }
+
+    /// Samples at the end of the tape that were recorded when nothing may leave.
+    fn silence_at_end(&self) -> usize {
+        self.outside.saturating_sub(self.suppression.waiting())
     }
 
     /// When the first sample on the tape was recorded.
     fn start_of_tape(&self) -> Time {
-        self.recorded.saturating_sub(time(self.tape.len()))
+        let after = self.tape.len() + self.suppression.waiting();
+        self.recorded.saturating_sub(time(after))
     }
 
     fn hold(&self) -> u32 {
@@ -883,6 +944,7 @@ impl Capture {
             if now.filled == 0 {
                 now.recorded = self.start_of_tape();
             }
+            let closed = self.suppression.mixed(closed);
             self.tape.drop_last(closed);
             let from = now.until(self.passed.saturating_sub(closed as u64));
             let to = now.frames * FRAME_SAMPLES - SEAM;
@@ -928,7 +990,8 @@ impl Capture {
         let frames = self.config.format.frames();
         let now = self.utterance.as_mut()?;
         let whole = left >= frames * FRAME_SAMPLES && self.line.waiting() == 0;
-        if !whole || now.filled > 0 || self.tape.len() > 0 {
+        let is_empty = self.tape.len() == 0 && self.suppression.is_empty();
+        if !whole || now.filled > 0 || !is_empty {
             return None;
         }
         now.sequence = now.sequence.saturating_add(frames as u64);

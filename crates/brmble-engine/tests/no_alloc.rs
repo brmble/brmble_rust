@@ -162,7 +162,8 @@ fn codec_does_not_allocate() {
     assert_eq!(in_use, 0);
 }
 
-/// The whole way from the microphone to packets, with everything that can happen on it.
+/// The whole way from the microphone to packets, with everything that can happen on it. The thread that does
+/// it did nothing before: memory that belongs to a thread would be made here.
 #[test]
 fn capture_does_not_allocate() {
     // Words with silence between them, long enough for the numbers to start again.
@@ -172,7 +173,19 @@ fn capture_does_not_allocate() {
     sound.resize(10 * 48_000, 0.0);
     sound.extend(speech(2.0));
 
-    let mut capture = Capture::new(CaptureConfig::default()).unwrap();
+    for noise_suppression in [false, true] {
+        let config = CaptureConfig {
+            noise_suppression,
+            ..CaptureConfig::default()
+        };
+        let (capture, sound) = (Capture::new(config).unwrap(), sound.clone());
+        let work = move || use_capture(capture, &sound);
+        std::thread::spawn(work).join().unwrap();
+    }
+}
+
+fn use_capture(mut capture: Capture, sound: &[f32]) {
+    let starts_on = capture.config().noise_suppression;
     let (mut packets, mut ends) = (0, 0);
     let in_use = calls(|| {
         for (part, transmit) in [
@@ -196,6 +209,9 @@ fn capture_does_not_allocate() {
                     150 => capture.release(now, send),
                     160 => capture.mute(send),
                     170 => capture.unmute(now),
+                    // Most of the time as it was, and also changed while something is sent.
+                    60 | 180 => capture.set_noise_suppression(!starts_on),
+                    70 | 190 => capture.set_noise_suppression(starts_on),
                     _ => {}
                 }
                 capture.set_format(Format {

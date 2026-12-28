@@ -6,6 +6,9 @@
 #[path = "../../brmble-engine/tests/common/mod.rs"]
 mod common;
 
+use std::ops::Range;
+
+use brmble_testkit::suppression::clicks::Dice;
 use brmble_testkit::suppression::measure::{Found, Hears, Trial, Verdict, Way};
 use brmble_testkit::suppression::{EMPTY_FRAMES, Kind};
 use sonora::config::NoiseSuppressionLevel;
@@ -185,4 +188,28 @@ fn the_empty_frames_push_out_everything_from_the_opening_before() {
     // Its filter against rumble rings on for a while, below the steps of 16-bit samples (-90 dB).
     assert!(out[96_000..].iter().all(|sample| sample.abs() < 1e-5));
     assert_eq!(EMPTY_FRAMES, 4);
+}
+
+/// The engine has the same suppressor, and says when each packet was recorded. With a key it only sends what is
+/// under that key, and there the first word is filtered as if it had always been open.
+#[test]
+fn the_engine_does_the_same_as_rnnoise() {
+    let mut noise = Dice::new(21);
+    let voice = |n: usize| (n % 96_000 > 30_000) as u8 as f32 * (n as f32 * 0.02).sin();
+    let sound = (0..240_000).map(|n| 0.2 * voice(n) + noise.between(-0.02, 0.02));
+    let sound: Vec<f32> = sound.collect();
+    let expected = RNNOISE.run(&sound);
+    let off = |got: &[f32], part: Range<usize>| {
+        let pairs = got[part.clone()].iter().zip(&expected[part]);
+        pairs.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+    };
+    let all = off(&Kind::Engine.run(&sound), 48_000..230_000);
+    assert!(all < 1e-4, "{all}");
+    let open = 125_100..200_000;
+    let part = Kind::Engine.run_behind_the_gate(&sound, std::slice::from_ref(&open));
+    // The last window of the filter can still sound in the frame in which the key goes up.
+    let outside = part[..open.start].iter().chain(&part[open.end + 480..]);
+    assert!(outside.into_iter().all(|sample| *sample == 0.0));
+    let within = off(&part, open.start + 2000..open.end - 1000);
+    assert!(within < 1e-4, "{within}");
 }

@@ -1,14 +1,15 @@
 //! What noise suppression does to speech, and what it leaves of a click. For the choice of milestone 6.
 //!
-//! Nothing here is part of the engine. [`Kind`] has the candidates and two fakes that every limit has
-//! to refuse, [`clicks`] makes clicks of a mouse, and [`measure`] has the limits and the measures. The
+//! [`Kind`] has the candidates, the one that the engine has, and two fakes that every limit has to refuse, [`clicks`] makes clicks of a mouse, and [`measure`] has the limits and the measures. The
 //! README has the reasons, and `examples/suppression.rs` runs it on real speech.
 
 pub mod clicks;
 pub mod measure;
 
 use std::ops::Range;
+use std::time::Duration;
 
+use brmble_engine::capture::{Capture, CaptureConfig, Input, KeyConfig, Outgoing, Transmit};
 use brmble_engine::codec::FRAME_SAMPLES;
 use nnnoiseless::DenoiseState;
 use sonora::config::{NoiseSuppression, NoiseSuppressionLevel};
@@ -32,6 +33,9 @@ pub enum Kind {
     Rnnoise { floor: Option<f32> },
     /// `sonora`, the suppressor of WebRTC, for steady noise.
     WebRtc { level: NoiseSuppressionLevel },
+    /// The sending side of the engine with its noise suppression, up to the encoder. It always sends, and
+    /// behind the gate it has a talk key.
+    Engine,
 }
 
 impl Kind {
@@ -42,6 +46,7 @@ impl Kind {
             Self::Rnnoise { floor: None } => "rnnoise".into(),
             Self::Rnnoise { floor: Some(floor) } => format!("rnnoise-{floor:.0}"),
             Self::WebRtc { level } => format!("webrtc-{level:?}").to_lowercase(),
+            Self::Engine => "engine".into(),
         }
     }
 
@@ -50,7 +55,7 @@ impl Kind {
     pub fn delay(self) -> usize {
         match self {
             Self::Nothing | Self::Mute => 0,
-            Self::Rnnoise { .. } => FRAME_SAMPLES,
+            Self::Rnnoise { .. } | Self::Engine => FRAME_SAMPLES,
             Self::WebRtc { .. } => 327,
         }
     }
@@ -78,12 +83,16 @@ impl Kind {
                 let builder = builder.capture_config(stream).render_config(stream);
                 Running::WebRtc(Box::new(builder.build()))
             }
+            Self::Engine => unreachable!("it runs as a whole"),
         }
     }
 
     /// The whole sound, as if the suppressor hears everything all the time. The delay is taken out, so
     /// the result lies on the sound that went in.
     pub fn run(self, sound: &[f32]) -> Vec<f32> {
+        if self == Self::Engine {
+            return send(sound, None);
+        }
         let mut out = vec![0.0; sound.len()];
         self.start().piece(sound, self.delay(), &mut out);
         out
@@ -92,6 +101,9 @@ impl Kind {
     /// Only these parts of the sound, with [`EMPTY_FRAMES`] before and after each. So the suppressor
     /// never hears what may not leave, and learns the noise from what is sent. The rest is silence.
     pub fn run_behind_the_gate(self, sound: &[f32], open: &[Range<usize>]) -> Vec<f32> {
+        if self == Self::Engine {
+            return send(sound, Some(open));
+        }
         let mut out = vec![0.0; sound.len()];
         let mut running = self.start();
         for part in open {
@@ -103,6 +115,62 @@ impl Kind {
         }
         out
     }
+}
+
+/// What the engine gives its encoder, each packet at the time that it says itself. With `open` a key is down
+/// in those parts and nowhere else.
+fn send(sound: &[f32], open: Option<&[Range<usize>]>) -> Vec<f32> {
+    let config = CaptureConfig {
+        transmit: match open {
+            Some(_) => Transmit::PushToTalk,
+            None => Transmit::Continuous,
+        },
+        key: KeyConfig {
+            lead: Duration::ZERO,
+            tail: Duration::ZERO,
+        },
+        noise_suppression: true,
+        ..CaptureConfig::default()
+    };
+    let mut capture = Capture::new(config).expect("the usual settings");
+    let time = |sample: usize| Duration::from_nanos(sample as u64 * 1_000_000_000 / 48_000);
+    let mut out = vec![0.0; sound.len()];
+    let mut put = |packet: Outgoing<'_>| {
+        let from = (packet.recorded.as_secs_f64() * 48_000.0).round() as usize;
+        for (n, sample) in packet.sound.iter().enumerate() {
+            if let Some(to) = out.get_mut(from + n) {
+                *to = *sample;
+            }
+        }
+    };
+    let parts = open.unwrap_or_default().iter();
+    let mut keys = parts
+        .flat_map(|part| [(part.start, true), (part.end, false)])
+        .peekable();
+    for number in 0..sound.len().div_ceil(FRAME_SAMPLES) + EMPTY_FRAMES {
+        let from = number * FRAME_SAMPLES;
+        let to = from + FRAME_SAMPLES;
+        while let Some((at, down)) = keys.next_if(|(at, _)| *at < to) {
+            if down {
+                capture.press(time(at));
+            } else {
+                capture.release(time(at), &mut put);
+            }
+        }
+        let mut samples = [0.0; FRAME_SAMPLES];
+        let given = sound.get(from..).unwrap_or_default();
+        let count = given.len().min(FRAME_SAMPLES);
+        samples[..count].copy_from_slice(&given[..count]);
+        let input = Input {
+            samples: &samples,
+            time: time(from),
+            arrived: time(to),
+            lost: 0,
+            first: number == 0,
+        };
+        capture.push(&input, &mut put);
+    }
+    out
 }
 
 enum Running {
