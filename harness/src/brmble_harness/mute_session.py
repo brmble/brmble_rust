@@ -8,10 +8,10 @@ judge and the account refuse the folder until it is opened, and that needs their
 import hashlib
 import json
 import random
-import shutil
 import stat
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from . import mute_account, mute_report, mute_rig, mute_young, rig
@@ -23,7 +23,7 @@ PLAN = mute_rig.FOLDER / "session2.json"
 FILES = mute_rig.FOLDER / "session2-files.json"
 # The versions of the plan, the judge and the account that may open it. Made after the recordings.
 FROZEN = mute_rig.FOLDER / "session2-frozen.json"
-SEALED, OPENED = "sealed.json", "opened.json"
+SEALED, OPENED, BROKE_OFF = "sealed.json", "opened.json", "broke-off.txt"
 # Which recording each fault gets, as in the README. Two for 3 and 8: the machine spoilt those in the first session.
 FAULTS = {
     1: [("mute", "udp", 0)],
@@ -122,7 +122,10 @@ def check_plan():
 
 def record(root):
     """Makes every recording of the plan that is not there yet, and seals it. Says no more about one than whether it is
-    valid: a reason can have an amount in it, and that is for the report."""
+    valid: a reason can have an amount in it, and that is for the report.
+
+    The folder is sealed before the first one, and a try is written down before it begins. So one that breaks off, or
+    during which this program is stopped, counts as a try and stays, with what it left."""
     root, fixed, made_by = Path(root).resolve(), check_plan(), plan_hash()
     note = root / SEALED
     sealed = json.loads(note.read_text()) if note.exists() else {"plan": made_by, "tries": []}
@@ -130,21 +133,60 @@ def record(root):
         raise rig.RigError(f"{root} was made by another plan. Use another folder")
     if (root / OPENED).exists():
         raise rig.RigError(f"{root} was opened. Nothing may be added to it any more")
+    _write(note, sealed)
+    if stopped := [t for t in sealed["tries"] if "files" not in t]:
+        _wait_for_containers()
+        for t in stopped:
+            _broke_off(root, t, "the session ended during this try")
+        _write(note, sealed)
+    in_a_row = 0
     for i, one in enumerate(fixed["recordings"]):
         while True:
             tries = [t for t in sealed["tries"] if t["folder"] == one["folder"]]
             if (tries and tries[-1]["valid"]) or len(tries) >= fixed["invalid"]["tries"]:
                 break
             rig.wait_for_quiet()
-            out = root / one["folder"] / f"try{len(tries) + 1}"
-            if out.exists():  # left by a session that was stopped
-                shutil.rmtree(out)
-            valid = not _record(out, one, fixed, made_by)["invalid"]
-            sealed["tries"].append({"folder": one["folder"], "try": out.name, "valid": valid, "files": _seal(out)})
+            this = {"folder": one["folder"], "try": f"try{len(tries) + 1}", "valid": False}
+            out = root / this["folder"] / this["try"]
+            if out.exists():
+                raise rig.RigError(f"{out} is there, and nobody wrote down that it was made")
+            sealed["tries"].append(this)
+            _write(note, sealed)
+            try:
+                this["valid"] = not _record(out, one, fixed, made_by)["invalid"]
+                this["files"], in_a_row = _seal(out), 0
+            except Exception as error:  # noqa: BLE001 - whatever it is, the try was made and counts
+                _broke_off(root, this, f"{type(error).__name__}: {error}")
+                in_a_row += 1
             _write(note, sealed)
             left = len(fixed["recordings"]) - i - 1
-            print(f"{one['folder']}: {'ok' if valid else 'invalid'}, {left} to go", file=sys.stderr, flush=True)
+            said = "ok" if this["valid"] else "invalid"
+            print(f"{one['folder']}: {said}, {left} to go", file=sys.stderr, flush=True)
+            if in_a_row > 1:
+                # Something is wrong with the machine, and it would only use up the tries of all the others.
+                raise rig.RigError(f"two tries in a row broke off. {BROKE_OFF} in their folders says why")
     return _write(FILES, sealed)
+
+
+def _broke_off(root, this, why):
+    """Writes down a try that has no outcome, and keeps what it left. Its run.json gets another name, if there is one,
+    so that nothing takes it for a recording."""
+    out = root / this["folder"] / this["try"]
+    out.mkdir(parents=True, exist_ok=True)
+    if (out / "run.json").exists():
+        (out / "run.json").rename(out / "run-broke-off.json")
+    if not (out / BROKE_OFF).exists():
+        (out / BROKE_OFF).write_text(why + "\n", encoding="utf-8", newline="\n")
+    this |= {"valid": False, "why": "broke off", "files": _seal(out)}
+
+
+def _wait_for_containers():
+    """After a stop the container goes on until its recording ends, and writes in the folder until then."""
+    for _ in range(60):
+        if not rig.docker("ps", "--filter", "name=brmble-app-mute-", "--format", "{{.Names}}").stdout.strip():
+            return
+        time.sleep(10)
+    raise rig.RigError("a container of the session that was stopped is still running")
 
 
 def _record(out, one, fixed, made_by):

@@ -13,8 +13,9 @@ COMMITS = [f"{n}" * 40 for n in range(9)]
 
 @pytest.fixture
 def session(tmp_path, monkeypatch):
-    """A plan of ten recordings, and a rig that only pretends. `rig.bad` are folders of which every try is invalid."""
-    made, bad = [], set()
+    """A plan of ten recordings, and a rig that only pretends. `bad` are folders of which every try is invalid, and
+    `breaks` has for a folder what its next tries raise, before or after they wrote a run.json."""
+    made, bad, breaks = [], set(), {}
     (tmp_path / "programs").mkdir()
     (tmp_path / "programs" / mute_rig.ENCODER).write_bytes(b"encoder")
 
@@ -24,9 +25,18 @@ def session(tmp_path, monkeypatch):
         (out / "rec.wav").write_bytes(b"what was heard")
         folder = f"{out.parent.parent.name}/{out.parent.name}"
         made.append((folder, built[0]["commit"], trial, warm))
+        noted = json.loads((session.root / mute_session.SEALED).read_text())
+        assert noted["tries"][-1] == {"folder": folder, "try": out.name, "valid": False}
+        with pytest.raises(rig.RigError, match="is sealed"):
+            mute_session.refuse_sealed(out)
+        errors = breaks.get(folder, [])
+        if errors and errors[0][0] == "before":
+            raise errors.pop(0)[1]
         why = ["host CPU 71% on average, limit 50%"] if folder in bad else []
         run = {"kind": kind, "route": route, "number": number, "trial": trial, "tool": made_by, "invalid": why}
         (out / "run.json").write_text(json.dumps(run | {"brmble": built[0]}))
+        if errors:
+            raise errors.pop(0)[1]
         return run
 
     sound = np.zeros(4800), [(0.05, "mute"), (0.1, "end")]
@@ -37,10 +47,11 @@ def session(tmp_path, monkeypatch):
     monkeypatch.setattr(mute_session, "_image", lambda: {"name": "image", "id": "1"})
     monkeypatch.setattr(mute_report, "plan", lambda: [("mute", "udp", 0), ("key", "tunnel", 1)])
     monkeypatch.setattr(rig, "wait_for_quiet", lambda: 0)
+    monkeypatch.setattr(mute_session, "_wait_for_containers", lambda: None)
     for name in ("PLAN", "FILES", "FROZEN"):
         monkeypatch.setattr(mute_session, name, tmp_path / f"{name}.json")
     mute_session.write_plan(COMMITS[0], COMMITS[1:])
-    session = type("Session", (), {"made": made, "bad": bad, "root": tmp_path / "out"})
+    session = type("Session", (), {"made": made, "bad": bad, "breaks": breaks, "root": tmp_path / "out"})
     yield session
     for path in session.root.rglob("*"):
         path.chmod(stat.S_IREAD | stat.S_IWRITE | stat.S_IEXEC)
@@ -76,6 +87,82 @@ def test_a_session_goes_on_where_it_stopped(session):
     before = len(session.made)
     mute_session.record(session.root)
     assert len(session.made) == before
+
+
+def noted(session, folder):
+    return [t for t in json.loads((session.root / mute_session.SEALED).read_text())["tries"] if t["folder"] == folder]
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_a_try_that_breaks_off_counts_and_stays(session, capsys, when):
+    folder = "good/key-tunnel-1"
+    session.breaks[folder] = [(when, rig.RigError("it hung after 12.3 s"))]
+    mute_session.record(session.root)
+    first, second = noted(session, folder)
+    assert (first["valid"], first["why"]) == (False, "broke off") and second["valid"] and "why" not in second
+    assert {"rec.wav", "in.wav", mute_session.BROKE_OFF} <= set(first["files"]) and "run.json" not in first["files"]
+    assert ("run-broke-off.json" in first["files"]) == (when == "after")
+    left = session.root / folder / "try1"
+    assert "12.3" in (left / mute_session.BROKE_OFF).read_text() and "12.3" not in capsys.readouterr().err
+    freeze()
+    mute_session.open_sealed(session.root)
+
+
+def test_a_session_that_was_stopped_in_a_try_counts_it(session):
+    folder = "good/key-tunnel-1"
+    session.breaks[folder] = [("before", KeyboardInterrupt()), ("after", KeyboardInterrupt())]
+    for _ in range(2):
+        with pytest.raises(KeyboardInterrupt):
+            mute_session.record(session.root)
+        assert not mute_session.FILES.exists()
+    mute_session.record(session.root)
+    tries = noted(session, folder)
+    assert [(t["try"], t["valid"], t.get("why")) for t in tries] == [
+        ("try1", False, "broke off"),
+        ("try2", False, "broke off"),
+        ("try3", True, None),
+    ]
+    assert all("rec.wav" in t["files"] for t in tries)
+    assert (
+        json.loads(mute_session.FILES.read_text())["tries"]
+        == json.loads((session.root / mute_session.SEALED).read_text())["tries"]
+    )
+
+
+def test_three_tries_that_break_off_are_all_that_there_are(session):
+    folder = "good/key-tunnel-1"
+    session.breaks[folder] = [("before", KeyboardInterrupt()) for _ in range(3)]
+    for _ in range(3):
+        with pytest.raises(KeyboardInterrupt):
+            mute_session.record(session.root)
+    mute_session.record(session.root)
+    assert len(noted(session, folder)) == 3 and [made[0] for made in session.made].count(folder) == 3
+
+
+def test_a_machine_that_breaks_does_not_use_up_all_tries(session):
+    session.breaks["good/mute-udp-0"] = [("before", OSError("no docker")) for _ in range(2)]
+    with pytest.raises(rig.RigError, match="two tries in a row"):
+        mute_session.record(session.root)
+    assert len(session.made) == 2 and not mute_session.FILES.exists()
+    mute_session.record(session.root)
+    assert [t["valid"] for t in noted(session, "good/mute-udp-0")] == [False, False, True]
+
+
+def test_a_folder_that_nobody_wrote_down_is_not_thrown_away(session):
+    left = session.root / "good/mute-udp-0/try1"
+    left.mkdir(parents=True)
+    (left / "rec.wav").write_bytes(b"from somewhere")
+    with pytest.raises(rig.RigError, match="nobody wrote down"):
+        mute_session.record(session.root)
+    assert (left / "rec.wav").read_bytes() == b"from somewhere" and not session.made
+
+
+def test_the_container_of_a_session_that_was_stopped_ends_first(monkeypatch):
+    names, slept = ["brmble-app-mute-1-a", "brmble-app-mute-1-a", ""], []
+    monkeypatch.setattr(rig, "docker", lambda *_: type("Out", (), {"stdout": names.pop(0)}))
+    monkeypatch.setattr(mute_session.time, "sleep", slept.append)
+    mute_session._wait_for_containers()
+    assert slept == [10, 10] and not names
 
 
 def test_what_is_sealed_cannot_be_looked_at(session, monkeypatch):
