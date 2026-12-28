@@ -403,16 +403,21 @@ impl State {
                 Output::Connect => self.connect(),
                 Output::Close => {
                     if let Some(link) = self.link.take() {
-                        self.closing = Some(link.tcp.close());
+                        // After something that the server said, such as a kick or a refusal, it has removed
+                        // us already, and nobody hears what still waits.
+                        self.closing = Some(match source {
+                            Some(_) => link.tcp.abort(),
+                            None => link.tcp.close(),
+                        });
                     }
                 }
                 Output::Tcp(bytes) => {
-                    if let Some(link) = &self.link {
+                    if let Some(link) = &mut self.link {
                         link.tcp.send(bytes);
                     }
                 }
                 Output::TunnelVoice(bytes) => {
-                    if let Some(link) = &self.link {
+                    if let Some(link) = &mut self.link {
                         link.tcp.send_voice(bytes, self.ticket);
                     }
                 }
@@ -561,7 +566,7 @@ pub(crate) mod tests {
 
     use brmble_proto::VoiceSettings;
     use brmble_proto::control::ControlMessage;
-    use brmble_proto::control::messages::{ChannelState, UserState};
+    use brmble_proto::control::messages::{ChannelState, UserRemove, UserState};
     use brmble_testkit::fake_server::{FakeServer, LOBBY, Seen, TEAM};
 
     use super::*;
@@ -847,6 +852,62 @@ pub(crate) mod tests {
             drop(hold);
             wait_until(|| fake.count(|seen| matches!(seen, Seen::Left(_))) == 1);
             assert_eq!(heard(&fake), left);
+        }
+    }
+
+    #[test]
+    fn what_waits_in_the_tunnel_stays_here_after_a_kick() {
+        let fake = FakeServer::start("").unwrap();
+        let (mut anna, hold) = ByHand::behind_in_the_tunnel(&fake);
+        anna.say(1);
+        anna.state.send_voice();
+        let kick = ControlMessage::from(UserRemove {
+            session: fake.session_of("anna").unwrap(),
+            ..Default::default()
+        });
+        anna.state.on_tcp_event(TcpEvent::Data {
+            arrival: anna.state.now(),
+            bytes: kick.to_frame(),
+        });
+        drop(hold);
+        wait_until(|| fake.count(|seen| matches!(seen, Seen::Left(_))) == 1);
+        assert!(heard(&fake).is_empty());
+    }
+
+    /// The server always has something to say and reads late. If we closed the socket at once, the system
+    /// would answer with a reset, and the server would lose what it did not read yet. That is so for what
+    /// still waits here, and for what was written just before.
+    #[test]
+    fn what_is_said_last_arrives_while_the_server_goes_on_sending() {
+        for waits in [true, false].repeat(3) {
+            let fake = FakeServer::start("").unwrap();
+            let (mut anna, hold) = ByHand::behind_in_the_tunnel(&fake);
+            let me = fake.session_of("anna").unwrap();
+            fake.delay_tcp(Duration::from_millis(20));
+            let ends = AtomicBool::new(false);
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !ends.load(Ordering::SeqCst) {
+                        fake.repeat_user(me, 20);
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                });
+                anna.say(1);
+                anna.say(2);
+                anna.voice.send(3, b"opus", true).unwrap();
+                anna.state.send_voice();
+                let mut hold = Some(hold);
+                if !waits {
+                    hold = None;
+                    wait_until(|| anna.state.link.as_ref().unwrap().tcp.backlog() == 0);
+                }
+                anna.commands.send(Command::Disconnect).unwrap();
+                anna.state.obey_commands().ok().unwrap();
+                drop(hold);
+                wait_until(|| fake.count(|seen| matches!(seen, Seen::Left(_))) == 1);
+                ends.store(true, Ordering::SeqCst);
+            });
+            assert_eq!(heard(&fake), [1, 2, 3], "still waits: {waits}");
         }
     }
 
