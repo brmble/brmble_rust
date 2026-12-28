@@ -329,6 +329,7 @@ impl Mouth {
         let format = Format {
             bitrate: fitting.bitrate,
             frames_per_packet: fitting.frames_per_packet,
+            copies: false,
         };
         self.capture.set_format(format);
         self.exit.board.put_format(format);
@@ -880,6 +881,7 @@ mod tests {
         anna.give(Order::Format(Format {
             bitrate: 24_000,
             frames_per_packet: 1,
+            copies: false,
         }));
         anna.run(ms(100));
         assert_eq!(anna.sending.mouth.exit.board.format().bitrate, 24_000);

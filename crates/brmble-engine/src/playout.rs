@@ -8,6 +8,7 @@
 //! After construction nothing here allocates, locks, logs or waits. No packet can make it panic or
 //! grow, whatever it contains.
 
+mod copies;
 mod delay;
 mod store;
 mod stream;
@@ -17,6 +18,7 @@ use std::time::Duration;
 pub use store::MAX_RECEIVED_BYTES;
 pub use stream::Arrived;
 
+use crate::codec::copies::{DISTANCE, MAX_OPENED, Opened};
 use crate::codec::{Error, FRAME_SAMPLES, MAX_PACKET_SAMPLES, Packet};
 use crate::dsp::Kernel;
 use crate::limiter::{Limiter, Peak};
@@ -98,7 +100,8 @@ pub struct PlayoutConfig {
 }
 
 /// The time of arrival of a packet that only came as a copy in a later one. That says nothing about how late
-/// packets are, so it has no influence on the delay. For the simulator, like [`Faults::wait`].
+/// packets are, so the delay does not learn from it. If it is late playback does hurry, as in the trial with lost
+/// packets, but not for a real copy. For the simulator, like [`Faults::wait`].
 #[cfg(feature = "faults")]
 pub const COPY: Time = Time::MAX;
 
@@ -281,7 +284,11 @@ pub struct Playhead {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counters {
     pub packets: u64,
+    /// Those of `packets` that came as a copy in a later one first. Most of them got lost themselves.
+    pub copies: u64,
+    /// Too late to play. Also a copy, if the packet itself did not come.
     pub late: u64,
+    /// The sound of these came before, by themselves or as a copy.
     pub duplicates: u64,
     pub strays: u64,
     pub invalid: u64,
@@ -381,9 +388,29 @@ impl Playout {
         })
     }
 
-    /// Takes a packet, in the order of arrival.
+    /// Takes a packet, in the order of arrival. If it carries a [copy](crate::codec::copies) of an older one that
+    /// did not come, that one is taken too.
     pub fn insert(&mut self, packet: &Received) -> Arrived {
-        let arrived = self.sort(packet);
+        let fits = packet.opus.len() <= MAX_RECEIVED_BYTES;
+        let Some(opened) = fits.then(|| Opened::of(packet.opus)).flatten() else {
+            return self.insert_one(packet, false);
+        };
+        let mut room = [0; MAX_OPENED];
+        // Without the copy it is the same as when it comes as a copy itself.
+        let opus = opened.carrier(&mut room).unwrap_or(packet.opus);
+        let arrived = self.insert_one(&Received { opus, ..*packet }, true);
+        // Also when a copy of this one was faster. What this one carries can still be missing.
+        if matches!(
+            arrived,
+            Arrived::Stored | Arrived::Late | Arrived::Duplicate
+        ) {
+            self.insert_copy(packet, opened.copy());
+        }
+        arrived
+    }
+
+    fn insert_one(&mut self, packet: &Received, has_copy: bool) -> Arrived {
+        let arrived = self.sort(packet, has_copy);
         *match arrived {
             Arrived::Stored => &mut self.counters.packets,
             Arrived::Late => &mut self.counters.late,
@@ -395,7 +422,25 @@ impl Playout {
         arrived
     }
 
-    fn sort(&mut self, packet: &Received) -> Arrived {
+    /// Takes the copy that came in this packet, which has its place already.
+    fn insert_copy(&mut self, carrier: &Received, opus: &[u8]) {
+        let sequence = carrier.sequence.checked_sub(DISTANCE);
+        let (Some(sequence), Some(place)) = (sequence, self.place_of(carrier.talker)) else {
+            return;
+        };
+        let stream = &mut self.streams[place];
+        match stream.insert_copy(sequence, opus, self.clock) {
+            Some(Arrived::Stored) => {
+                self.counters.packets += 1;
+                self.counters.copies += 1;
+            }
+            Some(_) => self.counters.late += 1,
+            None => {}
+        }
+        self.counters.discarded += stream.unplayed();
+    }
+
+    fn sort(&mut self, packet: &Received, has_copy: bool) -> Arrived {
         let length = match packet.opus {
             [] => 0,
             opus if opus.len() > MAX_RECEIVED_BYTES => return Arrived::Invalid,
@@ -418,7 +463,7 @@ impl Playout {
             },
         };
         let stream = &mut self.streams[place];
-        let arrived = stream.insert(packet, length, self.clock);
+        let arrived = stream.insert(packet, length, has_copy, self.clock);
         self.counters.discarded += stream.unplayed();
         arrived
     }

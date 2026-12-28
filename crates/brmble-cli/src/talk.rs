@@ -770,6 +770,7 @@ mod tests {
         let wanted = Format {
             bitrate: 40_000,
             frames_per_packet: 1,
+            copies: false,
         };
         let enough = "the server allows 68.8 kb/s with overhead";
         assert_eq!(allowed(wanted, 68_800), enough);

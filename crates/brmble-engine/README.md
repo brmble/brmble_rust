@@ -56,6 +56,25 @@ Mumble does not change the application when the server lowers the bitrate. Neith
 - It restores one Opus frame. Packets of 40 and 60 ms mostly consist of 20 ms frames, so only their last 20 ms come back. Conceal the part before it.
 - The copy costs bandwidth. At 24 kb/s with 10 ms packets, libopus drops to 6 kHz of audio, where deep concealment also does not work. From 32 kb/s on, 8 kHz or more remains.
 
+### A copy of an older packet
+
+`codec::copies` puts the packet from two places back into the padding of a packet, as an [extension of Opus](https://datatracker.ietf.org/doc/draft-ietf-mlcodec-opus-extension/). `Copier` makes such packets and `Opened` takes them apart:
+
+| Bytes | Meaning |
+|---|---|
+| First byte of the packet, with code 3 | A number of frames follows |
+| `0x41` | One frame, and there is padding |
+| Length of the padding | 255 stands for 254 bytes and one more number |
+| The frame | As it was |
+| `121 << 1 \| 1` | The padding is an extension with number 121 and a length. 120 to 126 are for experiments; libopus uses 124 and 126 |
+| Length of the rest | 255 stands for 255 bytes and one more number |
+| `B`, `1` | Whose experiment it is, and its version |
+| The older packet | As it was |
+
+- **It costs 6 bytes and the copy,** only for packets of 10 ms with one frame.
+- **For any other decoder nothing changes.** libopus gives the same samples with and without the copy, and its own reader of extensions finds the same bytes as ours, also in random padding. Both are tests. Whether official Mumble plays such packets well has not been tried yet, so nothing sends them by default.
+- **`Opened::of` checks all that comes in.** All lengths must fit in the packet. The copy must be a valid packet of one frame of 10 ms with as many channels as its carrier, and it cannot have a copy itself. Otherwise it is a packet like any other.
+
 ### Known edge after a gap
 
 Concealment joins the audio before a gap without an edge, and frames of both kinds can alternate. After a gap in `LowDelay` packets the audio also continues smoothly. After a gap in packets of the speech coder there is a small jump, 2 to 6 times the sharpest edge in a held vowel; leaving the gap silent gives 36 to 54 times. libopus does this itself, after plain and deep concealment and after FEC, also when it is built without deep PLC. The jitter buffer could fade there.
@@ -240,6 +259,7 @@ The default is **72 kb/s in packets of 10 ms**, always with the low-delay coding
 
 - **Not more than 72 kb/s:** 96 kb/s scored 4.58 and 3.87, 128 kb/s 4.58 and 3.88. That is hardly better, and every listener has to download it.
 - **10 ms as long as 24 kb/s are left.** Packets of 20 ms save 14 kb/s of overhead and cost 10 ms of delay. At a limit of 64 kb/s that bandwidth changes the scores by +0.05 and -0.01, so it is not worth it. At 48 kb/s only 19 kb/s would be left, which scored 4.15 and 3.45, so there packets get longer.
+- **`copies`** puts the packet from two places back into each packet of 10 ms, so the audio takes its bitrate twice. The first two packets of an utterance have none. Going from 72 kb/s to 43 kb/s with copies and back in the middle of a word makes no click and no jump: the sharpest corner near the 84 changes in 20 s of speech and of a held vowel was at most 1.03 times that without a change, and the level stayed within 0.3 dB of that of the two formats. [measured]
 - **No FEC.** The low-delay coding has none. With 5% of the packets lost and deep concealment, 43 kb/s scored 4.08 and 3.38, and the speech coder, also without FEC, 3.74 and 3.45. Milestone 5 has to find out from which loss on FEC is worth its delay and quality. `Encoder` can do it already; `capture` cannot.
 
 ### Place for milestone 6
@@ -350,6 +370,10 @@ All delays are in one type, `DelayConfig`.
 
 In this order: the copy in the next packet, if that packet is there and has one; deep concealment, if the budget allows; plain concealment. Between 60 and 120 ms the concealment fades out. A packet that comes while its concealment still plays takes over from there.
 
+A copy of a packet that came in a [later one](#a-copy-of-an-older-packet) takes the place of that packet if it did not come. It counts in `packets` and in `copies`, or in `late`. It has no say in anything else: a copy never replaces what came by itself, only gets a free place, and says nothing about how long the network takes, also not if it comes too late itself. If the packet itself comes later, it counts as any other for the delay and the loss, what it carries is used, and it takes the place of its copy if that was not played yet. If it was, and the packet is not the same, the talker started to count again, as always. It never crosses the end of an utterance that playback knows of.
+
+**Playback waits 20 ms longer for copies while they are worth it:** the talker sends copies, and more than 3% of what they say gets lost, until it is less than 1% (over about 2 s). Every talker has a wait of their own, so nobody else is delayed by it. After 10 s of silence it starts anew.
+
 With `wait_for_fec`, playback waits one packet longer while packets are being lost, so that the copy is there in time. It is off until milestone 5 turns on FEC in our encoder. Mumble never sends copies.
 
 ### The budget for deep concealment
@@ -453,6 +477,7 @@ Its cost cannot be spread or avoided through the documented interface of libopus
 |---|---|
 | `tests/codec.rs` | Round trip at every packet duration and 14 bitrates from 8 to 510 kb/s, delay, changes of settings, reset, equal output on any thread, wrong use |
 | `tests/mumble.rs` | Packets equal to those of libopus, called as Mumble 1.5.939 calls it, at every packet duration and every step of Mumble's slider (8 to 192 kb/s). It uses the libopus of this workspace, so a Mumble release with another version can still differ. |
+| `src/codec/copies.rs` | Copies of every size, the same samples as without them, the same bytes as libopus finds, other extensions, and random and damaged packets |
 | `src/limiter.rs` | One talker to the bit, nothing cut off whatever is said, the same result for blocks of 1 to 480 samples, a steady gain for eight steady voices |
 | `tests/loss.rs` | FEC against concealment, edges, choice per frame, fading out |
 | `tests/packets.rs` | Broken, unusual and stereo packets |

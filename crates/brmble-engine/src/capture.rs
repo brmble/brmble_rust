@@ -36,6 +36,7 @@ mod tape;
 
 use std::time::Duration;
 
+use crate::codec::copies::Copier;
 use crate::codec::{Application, Encoder, EncoderConfig, Error, FRAME_SAMPLES, MAX_PACKET_BYTES};
 use crate::{Time, samples};
 use detector::{BACK, Detector};
@@ -94,6 +95,9 @@ pub struct Format {
     pub bitrate: u32,
     /// Length of a packet in units of 10 ms: 1, 2, 4 or 6. Another number is rounded down.
     pub frames_per_packet: u32,
+    /// Every packet also has a [copy](crate::codec::copies) of an older one, which takes `bitrate` once more. Only
+    /// for packets of 10 ms.
+    pub copies: bool,
 }
 
 impl Default for Format {
@@ -102,6 +106,7 @@ impl Default for Format {
         Self {
             bitrate: 72_000,
             frames_per_packet: 1,
+            copies: false,
         }
     }
 }
@@ -125,6 +130,7 @@ impl Format {
         Self {
             bitrate: possible_bitrate(self.bitrate, frames),
             frames_per_packet: frames as u32,
+            copies: self.copies && frames == 1,
         }
     }
 
@@ -270,6 +276,8 @@ pub struct Counters {
     pub frames: u64,
     pub utterances: u64,
     pub packets: u64,
+    /// Those that carry a copy of an older one.
+    pub copies: u64,
     /// Samples that the device lost.
     pub lost: u64,
     /// Samples taken out to make up for the start of an utterance.
@@ -297,6 +305,7 @@ pub struct Capture {
     /// When the sample after the newest one on the line would be recorded.
     recorded: Time,
     encoder: Encoder,
+    copier: Copier,
 
     /// Number of the next frame from the microphone.
     counter: u64,
@@ -363,6 +372,7 @@ impl Capture {
             outside: 0,
             recorded: Time::ZERO,
             encoder: Encoder::new(config.format.coding(config.format.frames()))?,
+            copier: Copier::default(),
             counter: 0,
             unused: 0,
             silent: 0,
@@ -700,6 +710,7 @@ impl Capture {
         if self.encoder.reset().is_err() {
             self.counters.failed += 1;
         }
+        self.copier.forget();
         self.ending = [0.0; SEAM];
         self.seam = Seam::new();
         self.passed = 0;
@@ -851,18 +862,24 @@ impl Capture {
         self.unused = now.sequence.saturating_add(now.frames as u64);
         #[cfg(feature = "faults")]
         let last = last && !self.config.faults.no_last;
-        let mut buffer = [0; MAX_PACKET_BYTES];
+        let (mut buffer, mut room) = ([0; MAX_PACKET_BYTES], [0; MAX_PACKET_BYTES]);
         match self.encoder.encode(sound, &mut buffer) {
             Ok(opus) => {
                 self.counters.packets += 1;
+                let wanted = self.config.format.copies;
+                let with_copy = wanted
+                    .then(|| self.copier.attach(now.sequence, opus, &mut room))
+                    .flatten();
+                self.counters.copies += u64::from(with_copy.is_some());
                 send(Outgoing {
                     sequence: now.sequence,
                     last,
-                    opus,
+                    opus: with_copy.unwrap_or(opus),
                     frames: now.frames,
                     recorded: now.recorded,
                     sound,
                 });
+                self.copier.keep(now.sequence, opus);
             }
             Err(_) => self.counters.failed += 1,
         }
