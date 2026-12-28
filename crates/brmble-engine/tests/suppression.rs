@@ -6,11 +6,12 @@ use std::time::Duration;
 
 use brmble_engine::capture::*;
 use brmble_engine::codec::FRAME_SAMPLES;
+use brmble_engine::playout::{Budget, Playout, PlayoutConfig, Received};
 use brmble_noise::DenoiseState;
 
 mod common;
 
-use common::{Noise, speech};
+use common::{Noise, speech, vowel};
 
 fn at(sample: usize) -> Duration {
     Duration::from_nanos(sample as u64 * 1_000_000_000 / 48_000)
@@ -297,6 +298,67 @@ fn an_utterance_that_does_not_end_is_broken_off_once() {
                 let wanted = if starts_on { after.len() } else { 0 };
                 assert_eq!(original, wanted, "{case}");
             }
+        }
+    }
+}
+
+/// The same break at the other end, on a network without delay. A loudspeaker that asks for `round` samples at a
+/// time plays a held vowel. Returns the longest time in which nothing of it is heard, in samples.
+fn longest_break(starts_on: bool, change: Option<fn(&mut Capture)>, round: usize) -> usize {
+    let mut config = config(Transmit::Continuous);
+    config.noise_suppression = starts_on;
+    let mut capture = Capture::new(config).unwrap();
+    let mut playout = Playout::new(PlayoutConfig::default()).unwrap();
+    let mut noise = Noise::new(8);
+    let sound = vowel(6.0).into_iter().map(|s| s + 0.0005 * noise.next());
+    let sound: Vec<f32> = sound.collect();
+    let mut heard: Vec<f32> = Vec::new();
+    for (n, block) in sound.chunks(FRAME_SAMPLES).enumerate() {
+        let (from, to) = (n * FRAME_SAMPLES, (n + 1) * FRAME_SAMPLES);
+        while heard.len() + round < to {
+            let mut out = vec![0.0; round];
+            playout.render(&mut out, at(heard.len() + round), Budget::NONE);
+            heard.extend(out);
+        }
+        if let Some(act) = change.filter(|_| n == 200) {
+            act(&mut capture);
+        }
+        let input = Input {
+            samples: block,
+            time: at(from),
+            arrived: at(to),
+            lost: 0,
+            first: n == 0,
+        };
+        capture.push(&input, &mut |packet| {
+            playout.insert(&Received {
+                talker: 1,
+                sequence: packet.sequence,
+                last: packet.last,
+                opus: packet.opus,
+                arrival: at(to),
+            });
+        });
+    }
+    let there = heard[300 * FRAME_SAMPLES..550 * FRAME_SAMPLES].split(|s| s.abs() > 0.02);
+    there.map(<[f32]>::len).max().unwrap()
+}
+
+#[test]
+fn a_listener_hears_a_short_break() {
+    for (starts_on, act) in [(false, ON), (true, OFF)] {
+        for round in [128, 480, 1024] {
+            let usual = longest_break(starts_on, None, round);
+            let with = longest_break(starts_on, Some(act), round);
+            let ms = |samples: usize| samples as f32 / 48.0;
+            println!(
+                "on at first: {starts_on}, {round} samples: {} ms, and {} ms without a change",
+                ms(with),
+                ms(usual)
+            );
+            // In a vowel there is always something, so without a change this is less than one period of it.
+            assert!(usual < 320 && with > 320, "{round}: {with}, {usual}");
+            assert!(with < 30 * 48, "{round}: {} ms", ms(with));
         }
     }
 }
