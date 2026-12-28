@@ -583,6 +583,53 @@ SHA-256 2f481603f5ec3b87f76a32f058a4864b1f6f0052fd648b8c50bac26a8bf3996a
 
 That is of the file with line ends of one character, as in the repository. If it is another one now, the rule was changed afterwards.
 
+### What Mumble does, on the rooms for choosing
+
+There is no canceller of ours in this yet. These numbers are the bar, and they show whether the measure works. Measured with the model of Mumble that decides, on 10 speakers and 6 rooms. Echo in dB of the echo at the microphone, so lower is better.
+
+| # | First sound of the echo after | 20 ms | 80 ms | 200 ms |
+|---|---|---|---|---|
+| 1 | Echo left in the first 2 s | -5.8 | -3.3 | -0.8 |
+| 2 | Echo left after 5 s | -18.1 | -11.0 | -0.8 |
+| 3 | Near voice weaker, 10 dB louder than the echo | 3.8 | 4.0 | 4.2 |
+| 4 | The same, equally loud | 3.4 | 4.0 | 4.3 |
+| 5 | The same, 10 dB softer | 3.2 | 4.2 | 4.4 |
+| 6 | Echo left while both talk, the worst of the three | -15.9 | -9.1 | -0.6 |
+
+| # | | |
+|---|---|---|
+| 7 | Time after a jump from 80 to 20 ms, and from 20 to 80 ms | 3.3 s, 8.7 s |
+| 8 | Headset: ViSQOL, level, 8-16 kHz, 16-20 kHz | +0.05 (-0.10 to +0.21), -1.4 dB, -0.6 dB, -1.8 dB |
+| 9 | Headset: game sound against the noise of the microphone | -28.3 dB |
+
+- **Its filter reaches 120 ms, 20 ms of which go to its own queue.** So with 200 ms, as a slow output or Bluetooth has, it takes nothing away that counts, and still makes the near voice weaker.
+- **With a headset it makes a voice 1.4 dB weaker**, although there is no echo. By itself it would not pass row 8, and not the 3 dB of row 3.
+- **Which of its versions decides makes little difference.** The defaults leave at most 0.5 dB less echo. The filter alone leaves 5.4 dB more after 5 s.
+
+### Does the measure see a fault
+
+Each fault fails its rows, on real speech and in `tests/echo.rs` on speech that is made. In every run the parts add up to what came out, within the limit of the rule. Three things to know:
+
+- **Row 1 is weak on real speech.** Mumble takes 5.8 dB away in the first 2 s at 20 ms. That is less than the 6 dB that make it a bar, so there it fails with and without the fault. Only on made-up speech does the fault alone make the difference.
+- **Rows 3 to 5 see "twice as strong" only just:** +0.5 to +1.1 dB, for a margin of 1 dB. At 20 ms it passes rows 4 and 5.
+- **Row 7 is easy one way.** From 20 to 80 ms Mumble often is not back within the 10 s at which the clock stops.
+
+Two lines are shown beside the rule, because the first numbers raised a question about it. They do not decide:
+
+- **Near voice above 150 Hz** (rows 3 to 5). The filter of Mumble has a high-pass, and the filter alone already makes a voice 2.4 dB "weaker" in this measure. Nearly all of that is below 150 Hz, where there is more rumble than speech. A canceller without a high-pass gets that for nothing. Above 150 Hz Mumble makes the near voice 1.0 to 1.9 dB weaker.
+- **ViSQOL with the microphone as the example** (row 8). Against the clean voice the noise of the microphone alone costs more than a point: no canceller scores 3.00. So one that takes noise away scores higher than none, as the defaults of Mumble do (+0.49), and the speakers scatter by 0.3 where the margin is 0.10. With the microphone as the example no canceller scores 4.61, but there the filter of Mumble alone loses 0.82, for a change of 0.15 dB above 150 Hz. **So neither is good at a margin of 0.10.** That margin comes from the noise suppression, where ViSQOL is held against clean speech *without* noise at the microphone.
+
+### Repeating it
+
+```text
+uv run --project harness --extra metrics python crates/brmble-testkit/suppression/score.py prepare SPEECH
+cargo run --release -p brmble-testkit --example echo -- run SPEECH OUT
+uv run --project harness --extra metrics python crates/brmble-testkit/echo/score.py OUT
+cargo run --release -p brmble-testkit --example echo -- table OUT
+```
+
+It takes one thread, about half an hour for the runs and twenty minutes for ViSQOL. The rooms for the verdict cannot be run with it yet: that comes with the canceller.
+
 ## brmble-sim: compare jitter buffers on the same packets
 
 ```bash

@@ -4,7 +4,8 @@ In the root of the repository, after `examples/echo.rs run SPEECH OUT`:
 
     uv run --project harness --extra metrics python crates/brmble-testkit/echo/score.py OUT
 
-It writes `OUT/visqol.jsonl`, which `examples/echo.rs table OUT` reads.
+Shown beside it: the same with what the microphone picked up as the example, in place of the clean voice. It
+takes about ten seconds for each voice, and writes `OUT/visqol.jsonl`, which `examples/echo.rs table OUT` reads.
 """
 
 import json
@@ -21,16 +22,21 @@ def score(voice, heard):
 
 
 def main(out):
-    voices = sorted((out / "voice").iterdir(), key=lambda path: int(path.stem))
-    without = {voice: score(voice, out / "heard/without" / voice.name) for voice in voices}
-    print(f"without a canceller: {sum(without.values()) / len(without):.2f}")
+    names = sorted((path.name for path in (out / "voice").iterdir()), key=lambda name: int(Path(name).stem))
+    rows = {"Quality": out / "voice", "QualityToMicrophone": out / "microphone"}
+    without = {}
+    for row, example in rows.items():
+        for name in names:
+            without[row, name] = score(example / name, out / "heard/without" / name)
+        print(f"{row} without a canceller: {sum(without[row, name] for name in names) / len(names):.2f}", flush=True)
     with (out / "visqol.jsonl").open("w", encoding="utf-8", newline="\n") as lines:
         for way in sorted(path for path in (out / "heard").iterdir() if path.name != "without"):
-            for voice in voices:
-                value = score(voice, way / voice.name) - without[voice]
-                number = {"who": way.name, "row": "Quality", "speaker": int(voice.stem), "place": 0, "value": value}
-                lines.write(json.dumps(number) + "\n")
-            print(way.name)
+            for row, example in rows.items():
+                for name in names:
+                    value = score(example / name, way / name) - without[row, name]
+                    number = {"who": way.name, "row": row, "speaker": int(Path(name).stem), "place": 0, "value": value}
+                    lines.write(json.dumps(number) + "\n")
+            print(way.name, flush=True)
 
 
 if __name__ == "__main__":

@@ -47,6 +47,10 @@ pub enum Row {
         up: bool,
     },
     Quality,
+    /// The same, held against what the microphone picked up in place of the clean voice. It is shown and does
+    /// not decide. Against the clean voice the noise of the microphone alone costs more than a point, so that
+    /// score rises when a canceller takes noise away.
+    QualityToMicrophone,
     Level,
     Treble {
         from: usize,
@@ -68,14 +72,17 @@ impl Row {
             }
             Self::EchoWhileBoth { .. } => 6,
             Self::Jump { .. } => 7,
-            Self::Quality | Self::Level | Self::Treble { .. } => 8,
+            Self::Quality | Self::QualityToMicrophone | Self::Level | Self::Treble { .. } => 8,
             Self::Game => 9,
         }
     }
 
     /// If it counts for the verdict.
     pub fn decides(self) -> bool {
-        !matches!(self, Self::NearWeakerAbove { .. })
+        !matches!(
+            self,
+            Self::NearWeakerAbove { .. } | Self::QualityToMicrophone
+        )
     }
 
     /// The delay, for the rows about echo that is left.
@@ -122,6 +129,9 @@ impl fmt::Display for Row {
             Self::Jump { up: true } => write!(f, "seconds after a jump from 20 to 80 ms"),
             Self::Jump { up: false } => write!(f, "seconds after a jump from 80 to 20 ms"),
             Self::Quality => write!(f, "headset, ViSQOL against no canceller"),
+            Self::QualityToMicrophone => {
+                write!(f, "*shown:* the same, with the microphone as the example")
+            }
             Self::Level => write!(f, "headset, level of the voice"),
             Self::Treble { from } => {
                 write!(
@@ -390,7 +400,7 @@ fn judge_row(ours: &[Number], mumble: &[Number], row: Row) -> Judged {
         )
     };
     match row {
-        Row::Quality => {
+        Row::Quality | Row::QualityToMicrophone => {
             let found = interval(&own());
             line(found, -0.10, found.low >= -0.10, "against no canceller")
         }

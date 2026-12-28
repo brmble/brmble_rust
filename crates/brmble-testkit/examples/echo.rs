@@ -131,6 +131,7 @@ fn run(speech: &Path, out: &Path, names: &[String]) -> Result<()> {
             }
             for (voice, near, heard) in kept {
                 write(&out.join("voice"), speaker, &voice, false)?;
+                write(&out.join("microphone"), speaker, &near, false)?;
                 write(&out.join("heard/without"), speaker, &near, true)?;
                 write(&out.join("heard").join(who.name()), speaker, &heard, true)?;
             }
@@ -186,6 +187,7 @@ fn table(out: &Path) -> Result<()> {
                 ""
             };
             let outcome = match line.outcome {
+                _ if !line.row.decides() => "",
                 Outcome::Passes => "passes",
                 Outcome::Fails => "**FAILS**",
                 Outcome::Open => "**OPEN**",
