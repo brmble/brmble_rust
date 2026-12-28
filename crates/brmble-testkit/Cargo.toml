@@ -23,6 +23,8 @@ neteq = { version = "1.0.4", default-features = false, features = ["parity"] }
 # Candidates for noise suppression, see src/suppression.rs. Without the default features the first has
 # no command line and no file formats.
 nnnoiseless = { version = "0.5.2", default-features = false }
+# The same build of Opus as in the engine, for examples/encoder.rs. The version and the features have to be those.
+opusic-sys = { version = "0.7.9", features = ["osce"] }
 prost = "0.14.6"
 rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring"] }
 ring = "0.17.14"
@@ -32,6 +34,11 @@ socket2 = "0.6"
 sonora = "0.3.0"
 tokio = { version = "1.52", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+
+# A library for harness/mute, which makes the packets of the program again.
+[[example]]
+name = "encoder"
+crate-type = ["cdylib"]
 
 [build-dependencies]
 cc = "1.2"
