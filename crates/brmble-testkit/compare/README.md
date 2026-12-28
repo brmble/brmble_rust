@@ -240,3 +240,38 @@ What to keep in mind:
 ### The narrow line
 
 The narrow line is a fixed rate with a queue of 100 ms; what would wait longer is lost. Each packet takes 32 bytes for IP, UDP and the encryption, and what Mumble puts around the sound. "Worse" means more missing speech than without copies, or a median delay more than 20 ms above that.
+
+## Concealment that is too loud
+
+Counted on 2026-12-28: how many frames of 10 ms are far louder than what was said, per minute of speech. A frame counts when it is more than 6 or 12 dB above the loudest place of the original within 5 ms.
+
+| Above 6 dB, libopus 1.6.1 | N3-5 | N3-10 | N4 | N5 | N6 | Above 12 dB on N6 |
+|---|---|---|---|---|---|---|
+| M72 | 10.7 | 15.5 | 14.5 | 14.5 | 25.5 | 6.4 |
+| A72 with deep concealment, as the program had it | 14.8 | 25.1 | 29.0 | 24.2 | 66.3 | 19.5 |
+
+[measured with `examples/loud.rs`, the speech and the traces of the trial above]
+
+**The cause:** the neural network of libopus 1.6.1 keeps leftovers of the gap before and starts the next one with them. With the low-delay coder it gets only the last 40 ms of sound, too little to replace them. The maintainer repaired this on 2026-12-07 in 85f943d, 7c734c1, f5247d6 and a8e93f5, which are in no release yet. [read in the source of libopus]
+
+**The repair to judge:** plain concealment by default, which is what Mumble does. The fade between 60 and 120 ms stays.
+
+### Rules for the repair
+
+These were fixed before A72 with plain concealment got any score or count. A72 is now the program with plain concealment, and `A72-deep` is what it was. All of it with libopus 1.6.1, on known traces and the calibration speakers: this is a repair and no exam.
+
+1. **Loud frames**, above 6 dB and above 12 dB, on N3-5, N3-10, N4, N5 and N6:
+   - fewer than A72-deep, with the whole interval below zero;
+   - the average at most 10% above M72;
+   - the upper end of the interval at most 10% of the rate of M72 above it, or 0.5 per minute if that is more. That is what document 03 allows for events.
+2. **PLCMOS and ViSQOL** on every trace: the low end of the interval at most 0.10 below M72, as in document 03, section 7.2. The difference with A72-deep is only reported, because these scores reward sound that was made up.
+3. **Without loss (N1)** the sound is equal bit for bit.
+4. **Missing speech, gaps, jumps and delay** are equal to those of A72-deep. Where the playout takes out a pitch period depends on the sound, so "equal" means: missing speech within 0.1 percentage point, p50 and p95 of the delay within 1 ms, and gaps and jumps together within 0.5 per minute.
+5. **Ten talkers who lose the same packet:** the median and the p99.9 of a round in a gap are not longer than with deep concealment.
+6. **No new edges:** `concealment_has_no_edges` passes.
+
+For information only: E34 and E43 with plain concealment. The numbers of the trial above are with deep concealment and stay as they are.
+
+If a rule fails, the repair is not merged and the owner decides. The four commits on top of 1.6.1 are no way out: with them N6 still has 40.0 frames above 6 dB per minute, against 25.5 for M72.
+
+**Expected:** all rules pass. PLCMOS comes out about 0.08 lower than A72-deep on N3-10 and 0.03 lower on N3-5, and a little higher on N4, as measured before.

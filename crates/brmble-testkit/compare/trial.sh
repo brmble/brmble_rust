@@ -3,7 +3,8 @@
 #
 # HARNESS is the directory of the audio harness with its Python environment and its corpus. WORK holds the traces
 # N5.json and N6.json from teams.py in WORK/traces, and gets the sound of one cell at a time, some 9 GB. The numbers go
-# to WORK/results. THREADS is 4 by default. The speech is that of the calibration speakers.
+# to WORK/results. THREADS is 4 by default. The speech is that of the calibration speakers. ONLY are the traces to take,
+# and VISQOL those with a score by ViSQOL, which is slow. `-deep` behind a cell gives it deep concealment.
 set -euo pipefail
 
 HARNESS=$1
@@ -27,7 +28,10 @@ fi
 for name in N1 N2 N3-2 N3-5 N3-10 N4; do
     "$BIN/brmble-netproxy" generate $name --seed 7 --dir "$WORK/traces" >/dev/null
 done
-TRACES=("$WORK"/traces/{N1,N2,N3-2,N3-5,N3-10,N4,N5,N6}.json)
+TRACES=()
+for name in ${ONLY:-N1 N2 N3-2 N3-5 N3-10 N4 N5 N6}; do
+    TRACES+=("$WORK/traces/$name.json")
+done
 SPEECH=$WORK/trial-speech
 "$PYTHON" "$HERE/speech.py" calibration 1440 "$SPEECH.wav" \
     6c681636387e3f312a401caa02f3384d1222e54545d532fe5c0748a4651a1701
@@ -58,15 +62,21 @@ cell() {
 
 for name in "${@:-A72 M72 E72 B72 S72 E72w E43 A43 M43 B43 S43 MB72 MB43 L72}"; do
     for name in $name; do
-        read -r receiver options <<<"$(cell "$name")"
+        read -r receiver options <<<"$(cell "${name%-deep}")"
+        [ "$name" = "${name%-deep}" ] || receiver+=-deep
         sound=$WORK/sound-$name
         mkdir -p "$sound"
         # shellcheck disable=SC2086 # The options are separate words.
         "$BIN/brmble-sim" --speech "$SPEECH.wav" --lead-ms 5 --threads 2 --voice-activity --minutes 48 --runs 2 \
             --receivers "$receiver" $options --json --out "$sound" "${TRACES[@]}" >"$OUT/$name.jsonl"
         if [ "$name" != E72w ]; then
-            "$PYTHON" "$HERE/score.py" "$SPEECH.json" "$sound" "$OUT/$name.part" --workers "$THREADS" --visqol N1
+            "$PYTHON" "$HERE/score.py" "$SPEECH.json" "$sound" "$OUT/$name.part" --workers "$THREADS" \
+                --visqol "${VISQOL:-N1}"
             mv "$OUT/$name.part" "$OUT/$name.csv"
+        fi
+        # Without loss two ways to conceal must sound the same.
+        if compgen -G "$sound/N1.*.wav" >/dev/null; then
+            cat "$sound"/N1.*.wav | sha256sum >"$OUT/$name.N1.sha256"
         fi
         rm "$sound"/*.wav "$sound"/*.log
         rmdir "$sound"
