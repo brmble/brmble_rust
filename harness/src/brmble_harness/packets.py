@@ -129,9 +129,9 @@ def place(sound, mic, mic16):
 
 
 def _search(error, numbers):
-    """The number with the smallest error. First every fourth one, and then around the best of those."""
-    rough = sorted((error(n), n) for n in numbers[::4])[:8]
-    near = {m for _, n in rough for m in range(n - 3, n + 4) if m in numbers}
+    """The number with the smallest error. First every second one, and then around the best of those."""
+    rough = sorted((error(n), n) for n in numbers[::2])[:16]
+    near = {m for _, n in rough for m in (n - 1, n, n + 1) if m in numbers}
     return min((error(n), n) for n in near)
 
 
@@ -160,9 +160,10 @@ def _anywhere(utterance, mic, earliest):
     for fade_in in (FADE_IN, 0):
         piece = utterance.sound[fade_in + held : FRAME]
         places = _peaks(piece, mic, earliest, utterance.begin + FRAME)
-        for sample in (place - fade_in + off for place in places for off in (0, -1, 1, -2, 2)):
-            start = Start(sample, fade_in=fade_in)
-            if sample >= 0 and start.error(mic, utterance, 1)[0] < SAME:
+        for place in places:
+            near = [Start(max(0, place - fade_in + off), fade_in=fade_in) for off in range(-2, 3)]
+            error, start = min(((s.error(mic, utterance, 1)[0], s) for s in near), key=lambda found: found[0])
+            if error < SAME:
                 return start
     return None
 
@@ -176,19 +177,19 @@ def _with_cut(utterance, mic, earliest):
     for first in (FADE + held, FADE):
         for place in _peaks(utterance.sound[first : FRAME + held], mic, earliest, utterance.begin + FRAME):
             places[place - first + held] = None
-    for begin in dict.fromkeys(place + off for place in places for off in (0, -1, 1, -2, 2)):
-        if begin < 0:
-            continue
+    for place in places:
+        found = []
+        # One sample off can be nearly the same. So the best of them counts, and not the first that is good enough.
+        for begin in range(max(0, place - 2), place + 3):
 
-        def start(cut, begin=begin):
-            return Start(begin - cut, 0, {0: cut})
+            def left(cut, begin=begin):
+                return Start(begin - cut, 0, {0: cut}).error(mic, utterance, 1)[0]
 
-        def left(cut, start=start):
-            return start(cut).error(mic, utterance, 1)[0]
-
-        error, cut = _search(left, range(min(begin, LONGEST) + 1))
+            error, cut = _search(left, range(min(begin, LONGEST) + 1))
+            found.append((error, begin, cut))
+        error, begin, cut = min(found)
         if error < SAME:
-            return start(cut)
+            return Start(begin - cut, 0, {0: cut})
     return None
 
 

@@ -5,6 +5,7 @@ import shutil
 import sys
 from collections import defaultdict
 from pathlib import Path
+from textwrap import shorten
 
 from . import mute_rig, rig
 from .mute import GUARD, LIMITS, ROWS, judge, summary
@@ -160,7 +161,8 @@ def markdown(r):
             lines.append(f"- {e['recording']}, {e['event']} at {e['at']:.2f} s: {values}{notes}")
         parts += ["## Over a limit", "\n".join(lines)]
     if r["refused"]:
-        lines = [f"- {x['recording']}: {'; '.join(x['why'])}" for x in r["refused"]]
+        # The list of all stalls of a busy machine is long. All of it is in run.json.
+        lines = [f"- {x['recording']}: {'; '.join(shorten(why, 160) for why in x['why'])}" for x in r["refused"]]
         parts += ["## Refused, because of the machine or the rig", "\n".join(lines)]
     parts.append(
         f"The guard is {GUARD} ms. Not covered: WASAPI, and the click in the real window together with real sound."
