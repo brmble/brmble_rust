@@ -47,7 +47,8 @@ brmble-sim --speech FILE [options] TRACE...
     --copy-wait-ms N    How long our engine waits for them, or for those of --fec, while packets are lost.
                         0 by default
     --copy-wait-always  It always waits so long
-    --line-kbps N       All packets share a line this fast. A packet that would wait longer than 100 ms is lost
+    --line-kbps N       All packets share a line this fast, with everything around the sound. A packet that would
+                        wait longer than 100 ms is lost
     --lead-ms N         Time that our playout thread gets for its work, 0 by default
     --set NAME=MS       Change a setting of our jitter buffer: margin, start, loss-cost, reorder-cost,
                         window, max, fade-from or fade-to

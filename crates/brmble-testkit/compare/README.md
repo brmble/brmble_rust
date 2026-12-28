@@ -53,7 +53,7 @@ Which way to send helps most when packets are lost. The result is in the [README
 python teams.py LOSSY_SIGNALS WORK/traces even   # N5 and N6
 bash trial.sh HARNESS WORK                       # every cell, or those named after WORK
 bash line.sh WORK                                # the narrow line
-python pack.py WORK/results results              # two small files of it
+python pack.py WORK results                      # three small files of it
 python verdict.py results                        # the rules
 python trial.py results                          # all tables
 python line.py results/line.jsonl
@@ -61,7 +61,9 @@ python line.py results/line.jsonl
 
 A cell takes 10 to 20 minutes with 4 threads and has 9 GB of sound, which is removed after scoring. `BIN` is a directory with the programs if they are built already.
 
-**Speech:** the calibration speakers, `speech.py calibration 1440`: 190 clips. SHA-256 of the samples: `6c681636387e3f312a401caa02f3384d1222e54545d532fe5c0748a4651a1701`. Every trace has two calls that say the same at two places, so there are 380 scores in 190 pairs for each cell. Voice activation, lead 5 ms, callbacks of 480 samples.
+**Speech:** the calibration speakers, `speech.py calibration 1440`: 190 clips of ten speakers. SHA-256 of the samples: `6c681636387e3f312a401caa02f3384d1222e54545d532fe5c0748a4651a1701`. `trial.sh` stops if it finds other speech. Every trace has two calls that say the same at two places, so there are 380 scores for each cell. Voice activation, lead 5 ms, callbacks of 480 samples.
+
+**Intervals:** 4000 draws of ten speakers, each with all clips and calls, because what one speaker says is not independent. The rules use these. Ten are few to draw from, so `verdict.py results t` shows the same rules with a t-interval over the means of the speakers.
 
 **Losses:** N1 to N4 are made again with seed 7. N5 and N6 are calls in Microsoft Teams from the [PLC Challenge](https://github.com/microsoft/PLC-Challenge), the archive `blind.tar.gz` of 2022, SHA-256 `8db6de0d66bc10528eef854bde0bd06e29aba757045dad895f2e35e6c340eb71`. They are not in this repository. Only the files with an even number are used here; the odd ones are for the gate, and so are the traces in `traces/`.
 
@@ -72,7 +74,7 @@ A cell takes 10 to 20 minutes with 4 threads and has 9 GB of sound, which is rem
 | Cell | What is sent |
 |---|---|
 | A72, A43 | The low-delay coder, as now |
-| E72, E43 | The same with a copy of the packet from two places back. The listener waits 20 ms longer while more than 3% is lost, until it is less than 1% (over about 2 s) |
+| E72, E43 | The same with a copy of the packet from two places back. The listener waits 20 ms longer while more than 3% is lost, until it is less than 1% (over about 2 s). It knows only what a real one can know: a gap in the numbers inside a piece of speech |
 | B72, B43 | The speech coder with FEC for 15% loss. The listener waits 10 ms longer by the same rule |
 | S72, S43 | The speech coder without FEC, as a control |
 | E72w | As E72, but always waiting: a check of the simulator |
@@ -91,15 +93,39 @@ A cell takes 10 to 20 minutes with 4 threads and has 9 GB of sound, which is rem
 7. If both win it is E, unless B is 0.10 better on N4, N5 and N6.
 8. Switch on at the lowest of 2, 5 and 10% loss where the gain over A72 is at least 0.10 with the interval above zero, and at every higher step too. Off at half of that.
 
-If E72w does not bring back the computed part of the missing speech within 5 points, the simulator is wrong and nothing is judged. A slot of 20 ms is lost as a whole, so a copy two places back can restore only the last 20 ms of each gap.
+E43 is what would be built, so it has to pass all of them by itself: against M72 and A72, and against M43 and A43.
+
+**One rule came later.** After the first scores were seen, E43 was held to rule 5 as well, with M43 against M72: listeners with official Mumble get 43 kb/s while copies are on. It passes: PLCMOS +0.02 [0.01, 0.03] on N1 and +0.01 [-0.01, 0.03] on N4, and ViSQOL -0.02 [-0.03, -0.01] on N1.
+
+If E72w does not bring back the computed part of the missing speech within 5 points, the simulator is wrong and nothing is judged. A slot of 20 ms is lost as a whole, so a copy two places back can restore only the last 20 ms of each gap. `pack.py` computes that from the losses of the whole hour.
 
 | Missing speech that comes back | N4 | N5 | N6 |
 |---|---|---|---|
-| Computed from the losses | 29.8% | 73.2% | 42.3% |
+| Computed from the losses | 30.1% | 73.5% | 43.2% |
 | Measured | 29.7% | 73.7% | 42.8% |
 
 **Rule 3 was not fair to B**: its coder needs 4 ms more by itself. B does not win without that rule either, because of rule 6.
 
 `verdict.py` was committed before any score was seen, and the scores in a later commit.
 
-The narrow line is a fixed rate with a queue of 100 ms; what would wait longer is lost. "Worse" means more missing speech than without copies, or a median delay more than 20 ms above that.
+### Repaired after a review
+
+The first runs had faults, so all cells ran again with the same seeds. The rules did not change, and the outcome did not either.
+
+| PLCMOS against M72 | N4 | N5 | N6 |
+|---|---|---|---|
+| E72, first runs with intervals over clips | +0.25 [0.20, 0.29] | +0.45 [0.40, 0.51] | +0.56 [0.51, 0.62] |
+| E72, first runs with intervals over speakers | +0.25 [0.16, 0.33] | +0.45 [0.37, 0.54] | +0.56 [0.48, 0.64] |
+| E72, new runs | +0.24 [0.16, 0.33] | +0.45 [0.37, 0.53] | +0.56 [0.48, 0.64] |
+| E43, first runs with intervals over clips | +0.27 [0.22, 0.32] | +0.47 [0.42, 0.53] | +0.58 [0.52, 0.64] |
+| E43, first runs with intervals over speakers | +0.27 [0.20, 0.34] | +0.47 [0.40, 0.55] | +0.58 [0.50, 0.65] |
+| E43, new runs | +0.27 [0.20, 0.34] | +0.47 [0.39, 0.55] | +0.58 [0.50, 0.66] |
+| E43, new runs with a t-interval | +0.27 [0.19, 0.35] | +0.47 [0.38, 0.57] | +0.58 [0.49, 0.67] |
+
+- **Intervals** were over clips, as if every clip had a speaker of its own, so they were too narrow. The draws have a fixed seed, so the table comes out the same every time.
+- **The listener** in the simulator also knew of losses at the start of speech and in pauses, which nobody can see. No mean score of any cell moved by more than 0.01.
+- **The narrow line** left out what Mumble itself puts around the sound, 4 to 7 bytes for each packet, and 2 bytes of the copy. The largest change is 0.9 points of missing speech, for E72.
+- **A copy that came before its late packet** was thrown away.
+- **`verdict.py`** did not judge E43 by all rules, and did not stop when the check of the simulator failed. **`trial.sh`** took any speech that was there. Neither did harm: the check had passed, and the hash was that of the right speech.
+
+The narrow line is a fixed rate with a queue of 100 ms; what would wait longer is lost. Each packet takes 32 bytes for IP, UDP and the encryption, and what Mumble puts around the sound. "Worse" means more missing speech than without copies, or a median delay more than 20 ms above that.

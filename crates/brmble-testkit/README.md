@@ -593,30 +593,32 @@ Which way to send helps most when packets are lost, tried before anything of it 
 
 | PLCMOS, mean difference [95% interval] | N1 | N4 | N5 | N6 |
 |---|---|---|---|---|
-| 72 kb/s with a copy, against tuned Mumble at 72. At least 0.15 is needed on N4 to N6 | +0.00 [-0.01, 0.02] | +0.25 [0.20, 0.29] | +0.45 [0.40, 0.51] | +0.56 [0.51, 0.62] |
-| 43 kb/s with a copy, against the same | +0.03 [0.01, 0.05] | +0.27 [0.22, 0.32] | +0.47 [0.42, 0.53] | +0.58 [0.52, 0.64] |
-| 72 with a copy, against us at 72 without it | 0.00 | +0.11 [0.09, 0.13] | +0.38 [0.33, 0.43] | +0.46 [0.41, 0.50] |
-| 43 with a copy, against 72 with a copy | +0.03 [0.02, 0.03] | +0.02 [0.01, 0.04] | +0.02 [0.01, 0.03] | +0.01 [-0.01, 0.03] |
-| Us at 72 without it, against tuned Mumble | +0.00 [-0.01, 0.02] | +0.13 [0.09, 0.18] | +0.07 [0.04, 0.11] | +0.11 [0.06, 0.15] |
+| 72 kb/s with a copy, against tuned Mumble at 72. At least 0.15 is needed on N4 to N6 | +0.01 [-0.02, 0.03] | +0.24 [0.16, 0.33] | +0.45 [0.37, 0.53] | +0.56 [0.48, 0.64] |
+| 43 kb/s with a copy, against the same | +0.03 [0.01, 0.05] | +0.27 [0.20, 0.34] | +0.47 [0.39, 0.55] | +0.58 [0.50, 0.66] |
+| 72 with a copy, against us at 72 without it | 0.00 | +0.11 [0.09, 0.13] | +0.38 [0.33, 0.42] | +0.45 [0.41, 0.50] |
+| 43 with a copy, against us at 72 without it | +0.02 [0.02, 0.03] | +0.14 [0.12, 0.15] | +0.40 [0.37, 0.44] | +0.47 [0.43, 0.52] |
+| 43 with a copy, against 72 with a copy | +0.02 [0.01, 0.03] | +0.03 [0.01, 0.04] | +0.02 [0.01, 0.04] | +0.02 [0.01, 0.03] |
+| Us at 72 without it, against tuned Mumble | +0.00 [-0.02, 0.03] | +0.14 [0.06, 0.20] | +0.07 [0.02, 0.13] | +0.11 [0.05, 0.16] |
 
-[measured in the simulator: 190 clips of calibration speakers, each twice]
+[measured in the simulator: 190 clips of ten calibration speakers, each clip twice. The intervals draw whole speakers]
 
-- **It costs bits and time, only while packets are lost.** For each talker, headers included: 98 kb/s as now, 170 with a copy at 72, and 113 with a copy at 43. On N4 the median delay is 15 ms longer than without it, and 5.6 ms longer than that of tuned Mumble. On N1 and N2 nothing changes.
-- **It is worth it from 5% loss on.** At 2% the gain is 0.04, at 5% 0.26 and at 10% 0.52.
+- **These are the second runs.** The first had faults, among them intervals that were too narrow and a listener that knew too much. No mean score moved by more than 0.01 after the repair. Old and new are [next to each other](compare/README.md#repaired-after-a-review).
+- **It costs bits and time, only while packets are lost.** For each talker, with everything around the sound: 102 kb/s as now, 179 with a copy at 72, and 120 with a copy at 43. [computed] On N4 the median delay is 15 ms longer than without it, and 5.6 ms longer than that of tuned Mumble. On N1 and N2 the median and p95 do not change.
+- **It is worth it from 5% loss on.** With a copy at 43 the gain over 72 without one is 0.06 at 2% loss, 0.29 at 5% and 0.55 at 10%.
 - **On a line that is full it does harm**, and much less so at 43 kb/s. The losses of a trace do not react to what we send. With the option `--line-kbps` they do. Without copies, with one at 72, and with one at 43:
 
 | Line, as a multiple of what the talkers need | 0.8 | 1.0 | 1.2 | 1.5 | 2.0 |
 |---|---|---|---|---|---|
-| One talker, missing speech | 15.6%, 42.6%, 0.4% | 0%, 27.5%, 0.1% | 0%, 0.4%, 0% | 0%, 0.1%, 0% | 0% |
+| One talker, missing speech | 15.6%, 42.8%, 0.4% | 0%, 26.6%, 0.1% | 0%, 0.4%, 0% | 0%, 0.2%, 0% | 0% |
 | The same, median delay in ms | 151, 181, 171 | 51, 176, 166 | 46, 171, 51 | 46, 167, 46 | 46 |
-| Four talkers, missing speech | 3.6%, 25.1%, 6.1% | 0%, 13.8%, 1.7% | 0%, 6.1%, 0% | 0%, 1.7%, 0% | 0% |
-| The same, median delay in ms | 136, 161, 156 | 41, 156, 151 | 41, 156, 41 | 41, 151, 41 | 41 |
+| Four talkers, missing speech | 3.7%, 25.1%, 6.2% | 0%, 13.8%, 1.6% | 0%, 6.1%, 0% | 0%, 1.6%, 0% | 0% |
+| The same, median delay in ms | 136, 161, 156 | 46, 156, 151 | 41, 156, 41 | 41, 151, 41 | 41 |
 
-- **So a copy at 43 kb/s is the one to build.** Both were candidates before the trial. The choice between them was made after the scores were seen: they are equal within 0.03 where packets are lost, and 43 costs far less and does less harm. ViSQOL on N1 is 0.017 lower. While copies are on, listeners with official Mumble get 43 kb/s as well; for the model of it that made no difference (N1 +0.02, N4 +0.01).
+- **So a copy at 43 kb/s is the one to build.** It passes all rules by itself. Both were candidates before the trial. The choice between them was made after the scores were seen: they are equal within 0.03 where packets are lost, and 43 costs far less and does less harm. ViSQOL on N1 is 0.017 lower. While copies are on, listeners with official Mumble get 43 kb/s as well; for the model of it that made no difference (N1 +0.02, N4 +0.01).
 - **The copies were always sent here.** A real sender hears of loss up to 5 s late. That is not in these numbers.
 - **There is no packet with a copy yet.** The simulator lets a lost packet come in together with the one that would carry it. `tests/copies.rs` proves that this and the narrow line do what they say.
 - "Tuned Mumble" is the model described above: our own libopus on our own packets. Its listeners get nothing from a copy.
-- **FEC** reaches 0.15 as well (+0.18, +0.35, +0.57), but scores 0.10 lower on a clean network, with an interval down to -0.13 where the limit is -0.10. The speech coder itself is no help: without FEC it scores 0.14 to 0.31 lower than the low-delay coder on every trace. It would help listeners with official Mumble: +0.20 on N4, +0.21 on N5 and +0.33 on N6 against what we send now, for 0.03 less on N1 and 4 ms. That is an open possibility.
+- **FEC** reaches 0.15 as well (+0.19, +0.35, +0.57), but scores 0.10 lower on a clean network, with an interval down to -0.14 where the limit is -0.10. The speech coder itself is no help: without FEC it scores 0.14 to 0.31 lower than the low-delay coder on every trace. It would help listeners with official Mumble: +0.20 on N4, +0.21 on N5 and +0.33 on N6 against what we send now, for 0.03 less on N1 and 4 ms. That is an open possibility.
 
 ### Repeating it
 
@@ -629,6 +631,6 @@ Everything is in [`compare/`](compare): `run.sh` does all steps, `tables.py` mak
 | `starts.jsonl` | As `calls.jsonl`, for callbacks of several sizes and 10 phases |
 | `reorder.jsonl` | As `calls.jsonl`, for several values of `reorder_cost` |
 | `speech.json` | Which sentences of the corpus the clips are, where they are, and their hashes. The sound itself is not here |
-| `trial.csv`, `trial.jsonl`, `line.jsonl` | The trial with lost packets: scores by clip, reports, and the narrow line |
+| `trial.csv`, `trial.jsonl`, `reach.json`, `line.jsonl` | The trial with lost packets: scores by clip, reports, what a copy can bring back, and the narrow line |
 
-The simulation gives the same numbers every time.
+The simulation gives the same numbers every time on the same computer. With another processor the mean delay of a call moved by less than 0.01 ms.
