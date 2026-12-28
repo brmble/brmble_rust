@@ -343,6 +343,10 @@ async fn transfer(
 
 /// Reads before it writes when both can go on, and ends with `read`. A server that never stops sending does
 /// not hold up `write`: tokio makes `read` pause after a while, and `write` does not count for that.
+///
+/// `write` also goes on while `read` waits for room in the queue to the network thread. So a kick can still
+/// get lost behind a full queue. The other way round would be worse: that thread takes nothing out while the
+/// application is far behind with its events, and then our voice in the tunnel would stop.
 async fn read_first<T>(
     read: impl Future<Output = T>,
     write: impl Future<Output = std::convert::Infallible>,
@@ -613,6 +617,49 @@ mod tests {
         assert_eq!(written.into_inner(), 0, "nothing counts as waiting");
         drop(sender);
         text
+    }
+
+    /// The server has said its last words and closed, and we have something to say. Like the real network,
+    /// this one shows what came in only after the runtime has looked.
+    #[test]
+    fn nothing_is_written_when_the_last_words_have_come_in() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        // More than once, because without an order between the two it goes well now and then.
+        for _ in 0..20 {
+            let (ours, mut theirs) = tokio::io::duplex(64);
+            let (mut reader, writer) = tokio::io::split(ours);
+            let (sender, queue) = mpsc::unbounded_channel();
+            let message = Message {
+                bytes: b"voice".into(),
+                ticket: None,
+            };
+            assert!(sender.send(message).is_ok());
+            let (gate, written) = (Gate::default(), AtomicUsize::new(5));
+            let write = Write {
+                queue,
+                written: &written,
+                gate: &gate,
+            };
+            let (read, heard) = runtime.block_on(async {
+                theirs.write_all(b"kick").await.unwrap();
+                theirs.shutdown().await.unwrap();
+                let read = async {
+                    yield_now().await;
+                    let mut text = String::new();
+                    reader.read_to_string(&mut text).await.unwrap();
+                    text
+                };
+                let read = read_first(read, write.run(writer)).await;
+                drop(reader);
+                let mut heard = String::new();
+                theirs.read_to_string(&mut heard).await.unwrap();
+                (read, heard)
+            });
+            assert_eq!((read.as_str(), heard.as_str()), ("kick", ""));
+        }
     }
 
     #[test]
