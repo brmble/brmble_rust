@@ -875,13 +875,24 @@ The chance to pass the proof is then 78 to 95%, and 42 to 78% for the rehearsal 
 What it changes (measured, calibration speech):
 
 - In 60 pieces at 40 kb/s with 10 ms, 62 seconds lie in stretches that Opus codes in another mode. The old code excused 0.175 s of that. With the known place it is 0.092 s. All of it is in the low band.
+- **Each excused moment is 20 ms wider on both sides than what Opus breaks.** The detector compares windows of 20 ms, and in a recording the delay is only known as the median of the chirps, while it can move in between. Without that room, a moment that Opus broke could count as a fault because it came a little earlier or later. Behind our own codec the delay is known to within 1 ms, so there it is more than needed, and a real fault that close to such a moment is not seen. It stays as it is, because the 0.092 s above already include it: that is all that is excused in 60 pieces. How much of it is this widening was not measured apart.
 - **In the self-test nothing changes.** Untouched speech, one swap and five swaps give the same answer in all 300 pieces of the five profiles, down to the number of mismatches. No other fault is judged by this detector.
 - **The faults were real all the same.** At three such moments the middle band was turned upside down. The old code found two of the three. With either repair it is three.
 - **The two limits hold.** On 2.6 hours of calibration speech for each setting, the speech that the limits were made with, the rule gives 0.85 and 0.33 again. At most 0.38 false alarms an hour are left in each band, where 0.50 are allowed. The counts are the same with and without the repairs.
 
 The same review led to four changes outside the detectors: `proof.json` names every gate that decides, and not only how many there are; nobody can look at single results of the speech for the false alarms; speech that is not recognised has no level; and the table about the level says "unknown" where the verdict does.
 
-**The count of false alarms was started once before that review, and stopped after five minutes,** because these two repairs change what is counted. No total was made, printed or seen. So the count is still made once.
+**The count of false alarms was started once before that review, and stopped after five minutes,** because these two repairs change what is counted. No total was made, printed or seen. So the count is still made once. The stopped one is the first line in `config/false-alarms.json`.
+
+**A second part of the review** looked at everything around the detectors, also on 2026-12-28. No detector and no limit changed with it:
+
+- **The proof needs the rehearsal.** The command did not ask for it. Now it wants "passed", or "not passed" with the written decision of the owner. After "failed" it never starts.
+- **The instrument of the proof is that of the rehearsal.** The hash of the detectors left out the code that makes the faults, judges and adds up. Now one hash covers all code, the rig, the versions and the limits.
+- **A count leaves a trace.** It could be seen and repeated without one. Now the start is written first, the totals before they are shown, and another count needs a reason. The detectors have to be the same before and after it, and as committed.
+- **Two of these commands cannot run at the same time.**
+- **Speech that is kept is closed where it is read,** and no longer only in the commands. One script for the simulator went past the old check. It was never used with these speakers, as far as its results in the repository say.
+- **`harness trial` judges as the self-test does.** It did not know the codec, so it could show another outcome for the same case.
+- **The table "Change of the speech level"** leaves out recordings in which the speech was not recognised, and says how many.
 
 **The new limits.** The owner saw them on 2026-12-28 next to the ones that were frozen on 2026-12-27, and agreed to exactly these numbers. "Found" counts pieces in which the fault was made: 204 of Mumble and 136 for the way Brmble sends. "Wrong" is good speech outside a limit: for the old limits in the 144 pieces of the 24 speakers, for the new ones in all 204.
 
