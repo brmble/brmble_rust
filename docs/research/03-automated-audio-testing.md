@@ -367,6 +367,8 @@ All numbers are a [proposal]. Both clients run with their processing on; Mumble 
 | Double talk | The same rooms, both ends talk | AECMOS echo score **and** degradation score non-inferior, margin 0.10 each |
 | Level | Speech at -40, -26 and -12 dBFS | Spread of the output level over the three inputs at most 1 dB more than Mumble; 0 clipped samples; noise in pauses at most 1 dB louder |
 
+**"0 clipped samples" in the row "Level" means added ones**, as in section 7.2 (explanation of 2026-12-28; the limit is the same). The peaks of the calibration voices are 15 to 21 dB above their level [measured]. At -12 dBFS the input is clipped before a client gets it, so no client could pass another reading.
+
 **Decision:** milestone 6 is done when every row passes. Better noise suppression does not make up for more echo or damaged speech. Sample sizes follow section 7.1, with the spread measured from Mumble against Mumble under the same conditions and the number of gates in this table. AECMOS and DNSMOS have not been tried on the rig, so their spread is unknown, and the margins may change before they are frozen.
 
 ---
