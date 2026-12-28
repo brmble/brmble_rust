@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from synth import recording
 
-from brmble_harness import analysis, faults, opus, trials
+from brmble_harness import analysis, detect, faults, opus, trials
 from brmble_harness.config import limits
 
 SR = 48000
@@ -183,6 +183,14 @@ def test_nobody_can_forget_the_same_speech(case):
     assert not trials.fault_trial(case, "none", (0,), *context, same_speech_db=same)["found"]
     # Good speech that is much softer than the same speech elsewhere is a false alarm.
     assert trials.fault_trial(case, "none", (0,), *context, same_speech_db=same + 3)["found"]
+
+
+def test_other_speech_has_no_level_beside_this_speech(case):
+    """Backwards it is exactly as loud, and it is other speech."""
+    other = case.deg[::-1].copy()
+    a = detect.prepare(case.ref, other)
+    assert abs(detect.levels(a)["level_change_db"] - trials.speech_level(case.ref, case.deg)) < 0.1
+    assert trials.speech_level(case.ref, other) is None
 
 
 def test_a_skip_counts_with_a_click_or_with_a_jump(case):

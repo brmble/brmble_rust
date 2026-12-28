@@ -159,10 +159,22 @@ def test_other_commands_refuse_the_proof_speakers(ready, capsys, command):
         ["calibrate"],
     ],
 )
-@pytest.mark.parametrize(("split", "speaker"), [("proof", "p240"), ("calibration", "a proof speaker")])
-def test_the_recordings_themselves_say_whose_they_are(ready, tmp_path, monkeypatch, capsys, command, split, speaker):
+@pytest.mark.parametrize(
+    ("split", "speaker", "why"),
+    [
+        ("proof", "p240", "proof speakers are still unused"),
+        ("calibration", "a proof speaker", "proof speakers are still unused"),
+        ("false_alarms", "p240", "only for the count of false alarms"),
+        ("calibration", "a counted speaker", "only for the count of false alarms"),
+    ],
+)
+def test_the_recordings_themselves_say_whose_they_are(
+    ready, tmp_path, monkeypatch, capsys, command, split, speaker, why
+):
     if speaker == "a proof speaker":
         speaker = corpus.speakers("proof")[0]
+    elif speaker == "a counted speaker":
+        speaker = only_counted()[0]
     monkeypatch.setattr(rig, "session", reached)
     out = tmp_path / "s" / "a_r1" / "try1"
     out.mkdir(parents=True)
@@ -170,7 +182,28 @@ def test_the_recordings_themselves_say_whose_they_are(ready, tmp_path, monkeypat
            "material": {"clips": [{"speaker": speaker}]}}  # fmt: skip
     (out / "run.json").write_text(json.dumps(run))
     assert cli.main([*command, str(tmp_path / "s")]) == cli.BROKEN
-    assert "proof speakers are still unused" in capsys.readouterr().err
+    assert why in capsys.readouterr().err
+
+
+def only_counted():
+    return sorted(set(corpus.speakers("false_alarms")) - set(corpus.speakers("evaluation")))
+
+
+@pytest.mark.parametrize(
+    "command", [["trial", "gap_10ms", "codec-40k-10ms/p230/0"], ["record"], ["selftest"], ["report", "x"]]
+)
+def test_no_command_takes_the_speech_of_the_count(ready, monkeypatch, capsys, command):
+    """It gives totals only. A trial would show how one speaker does."""
+    for module, name in ((corpus, "verify"), (rig, "session")):
+        monkeypatch.setattr(module, name, reached)
+    with pytest.raises(SystemExit):
+        cli.main([*command, "--split", "false_alarms"])
+    assert "invalid choice" in capsys.readouterr().err
+    assert len(only_counted()) == 4
+    for split, speakers in (("false_alarms", ()), ("calibration", only_counted()[:1])):
+        with pytest.raises(proof.ProofError, match="only for the count"):
+            proof.allow(split, speakers)
+    proof.allow("evaluation", corpus.speakers("evaluation"))
 
 
 @pytest.mark.parametrize("more", [["--offline"], ["--recordings", "x"], []])
@@ -212,7 +245,27 @@ def refused(ready, capsys, why):
 @pytest.mark.parametrize("name", ["limits_sha256", "speech_sha256", "plan"])
 def test_the_proof_must_be_the_declared_one(ready, capsys, name):
     change(proof.PATH, **{name: proof.plan() | {"speakers": 10} if name == "plan" else "0" * 64})
-    refused(ready, capsys, name)
+    refused(ready, capsys, "another plan: speakers" if name == "plan" else name)
+
+
+@pytest.mark.parametrize("what", ["another gate", "one decides no more", "both ways", "unknown"])
+def test_the_names_of_the_gates_are_declared_and_not_only_their_number(ready, monkeypatch, capsys, what):
+    p = proof.plan()
+    assert (len(p["deciding"]), len(p["only_published"])) == (67, 103)
+    if what == "another gate":  # in the code, with the same numbers
+        gates = [
+            ("found.rig-tuned.nothing", *g[1:]) if g[0] == "found.rig-tuned.gap_10ms" else g
+            for g in selftest.expected(True)
+        ]
+        monkeypatch.setattr(selftest, "expected", lambda with_rig: gates)
+    elif what == "one decides no more":
+        change(proof.PATH, plan=p | {"deciding": p["deciding"][1:]})
+    elif what == "both ways":  # two profiles change places. That is more than two names, and as many
+        monkeypatch.setattr(selftest, "DECIDING", ("rig-tuned", "codec-72k-10ms"))
+        assert len(proof.plan()["deciding"]) == 67
+    else:
+        change(proof.PATH, plan=p | {"more": 1})
+    refused(ready, capsys, "another plan: " + ("more" if what == "unknown" else "deciding"))
 
 
 def test_undeclared_limits_stop_the_proof(ready, capsys):

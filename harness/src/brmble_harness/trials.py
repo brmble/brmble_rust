@@ -83,8 +83,12 @@ def rig_case(folder, run, part=None):
 
 
 def speech_level(ref, deg):
-    """How much louder the speech comes out than it went in, in dB. None if it does not come out."""
-    return detect.levels(detect.prepare(ref, deg))["level_change_db"]
+    """How much louder the speech comes out than it went in, in dB. None if this speech does not come out.
+
+    Another voice that is just as loud is not this speech.
+    """
+    a = detect.prepare(ref, deg)
+    return detect.levels(a)["level_change_db"] if analysis.speech_delay(a) else None
 
 
 def level_once_more(case):
@@ -277,7 +281,7 @@ def fault_trial(case, name, key, lim, ranges, base_events, heard=True, same_spee
     y = opus.to_float(opus.to_int16(y))  # recordings hold 16 bits
     _, m = analysis.analyse(case.ref, y, lim, case.codec)
     if name in NEED_THE_SAME_SPEECH:
-        known = None not in (m["level_change_db"], same_speech_db)
+        known = has_output(m) and None not in (m["level_change_db"], same_speech_db)
         m["level_beside_db"] = m["level_change_db"] - same_speech_db if known else None
     found, evidence = judge(name, marks, m, ranges)
     return {"fault": name, "key": key, "found": bool(found), "marks": marks[:5], "evidence": evidence}

@@ -20,6 +20,7 @@ PATH = config.PATH.parent / "proof.json"
 OUT = ROOT / "out" / "proof"
 FINAL = ("pass", "fail")
 NO_VERDICT = "no verdict"
+COUNTED = "false_alarms"  # the split of that count. It starts with other sentences of the evaluation speakers
 RECORDINGS = selftest.PIECES["proof"] // rig.PIECES  # of every speaker, with every variant
 
 
@@ -41,7 +42,13 @@ def verdict(d):
 
 
 def allow(split, speakers=()):
-    """Raise when a command other than `harness proof` would use the proof speakers before there is a verdict."""
+    """Raise when a command would use speakers that are kept for another one.
+
+    The proof speakers are for `harness proof`, until there is a verdict. Those that are only in the count of false
+    alarms are for `harness false-alarms`: it gives totals, and nobody may see how one of them does.
+    """
+    if split == COUNTED or set(speakers) & (set(corpus.speakers(COUNTED)) - set(corpus.speakers("evaluation"))):
+        raise ProofError("these speakers are only for the count of false alarms: by `harness false-alarms`")
     if (split == "proof" or set(speakers) & set(corpus.speakers("proof"))) and not verdict(declared()):
         raise ProofError(
             "the proof speakers are still unused, and can be used once: by `harness proof`. Use --split calibration"
@@ -52,15 +59,16 @@ def allow(split, speakers=()):
 
 
 def plan():
-    """What this code would do. It has to be what the declaration says."""
+    """What this code would do. It has to be what the declaration says, down to the name of every gate."""
+    gates = selftest.expected(True)
     return {
         "speakers": len(corpus.speakers("proof")),
         "pieces_per_speaker": selftest.PIECES["proof"],
         "recordings_per_speaker": RECORDINGS,
         "variants": list(trials.VARIANTS),
         "codecs": list(trials.OFFLINE),
-        "gates": len(selftest.expected(True)),
-        "deciding": sum(profile in selftest.DECIDING for _, _, profile, _ in selftest.expected(True)),
+        "deciding": [name for name, _, profile, _ in gates if profile in selftest.DECIDING],
+        "only_published": [name for name, _, profile, _ in gates if profile not in selftest.DECIDING],
     }
 
 
@@ -134,9 +142,12 @@ def require_ready(d):
         raise ProofError(f"these limits are not final: {', '.join(lim['not_final'])}")
     if not d["limits_sha256"]:
         raise ProofError(f"{PATH.name} declares no limits: they are not frozen yet")
-    for name, now in (("limits_sha256", limits_sha256()), ("speech_sha256", speech_sha256()), ("plan", plan())):
+    for name, now in (("limits_sha256", limits_sha256()), ("speech_sha256", speech_sha256())):
         if d[name] != now:
             raise ProofError(f"{name} is {now}, but {PATH.name} declares {d[name]}")
+    now, then = plan(), d["plan"]
+    if wrong := sorted(k for k in now.keys() | then.keys() if now.get(k) != then.get(k)):
+        raise ProofError(f"{PATH.name} declares another plan: {', '.join(wrong)}")
     if lim["false_alarms"].get("detectors_sha256") != calibrate.detectors_sha256(lim["detectors"]):
         raise ProofError("the false alarms were counted with other detectors. Run: harness false-alarms --write")
     if changed := _changes():

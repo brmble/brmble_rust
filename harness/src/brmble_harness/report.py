@@ -307,7 +307,7 @@ def _level_words(v, x):
     d, limit = x["difference"], x["limit_of_a_piece"]
     if x["silent"]:
         return f"**{v}: the level cannot be measured** in {', '.join(x['silent'])}, so it does not pass."
-    if x["ok"] is None or (x["ok"] and x["nothing_beside_it"]):
+    if x["ok"] is None:
         return f"**{v}: nobody can say whether Brmble changes the level**, so this is unknown and not good."
     if x["ok"] is False:
         return (

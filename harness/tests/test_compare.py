@@ -256,6 +256,9 @@ def test_a_level_that_cannot_be_measured_is_not_fine():
     # If it is Mumble that gives nothing, then nobody knows what should come out. That is no fault, and no pass.
     r, text = leveled({FOUR[0]: [(None, 0)] + [(0, 0)] * 5})
     assert r["status"] == "unknown" and r["variants"][FOUR[1]]["level"]["nothing_beside_it"] == ["p0.0, piece 1"]
+    # The table says the same as the verdict.
+    mine = [line.split(" | ") for line in text.splitlines() if line.startswith(f"| {FOUR[1]} | {FOUR[0]} |")]
+    assert [x[3] for x in mine if len(x) == 6] == [report.WITHIN[None]]
     assert f"**{FOUR[1]}: nobody can say whether Brmble changes the level**" in text
     assert "because Mumble gave no output there:** p0.0, piece 1" in text
 

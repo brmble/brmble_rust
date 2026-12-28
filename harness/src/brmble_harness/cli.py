@@ -320,7 +320,10 @@ def parser():
     s = add("trial", trial, "repeat one case of the self-test and keep its audio")
     s.add_argument("fault")
     s.add_argument("key", help="codec/speaker/piece, or recording/part")
-    s.add_argument("--split", default="calibration", help="of the speaker, for a codec")
+    s.add_argument(
+        "--split", choices=("calibration", "evaluation", "proof"), default="calibration",
+        help="of the speaker, for a codec",
+    )  # fmt: skip
     s.add_argument("--recordings", help="where the recording is, for one of the rig")
     s.add_argument("--out")
 

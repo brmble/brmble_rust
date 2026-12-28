@@ -353,7 +353,7 @@ def summary(every, variants, kind):
     # Not enough speakers, or nothing to hold the level of a text against. The demand is about all texts, so then
     # nobody knows, and that is no pass.
     against = [x["level"] for x in out.values() if x["level"]]
-    unknown = any(x["ok"] is None or x["nothing_beside_it"] for x in against)
+    unknown = any(x["ok"] is None for x in against)
     return {
         "status": "fail" if failed else "unknown" if unknown else "pass",
         "limits": kind,
@@ -425,8 +425,8 @@ def _level(rows, first, variant, kind):
     """How much softer or louder Brmble is than what should come out, over all pieces of speech.
 
     When Mumble talks, that is what Mumble makes of the same speech for itself: its volume control works before the
-    packets are sent. When Brmble talks, it is what Opus alone makes of the microphone. `ok` is None when there are too
-    few speakers for an interval, and then nothing is shown.
+    packets are sent. When Brmble talks, it is what Opus alone makes of the microphone. `ok` is None when nobody can
+    say it: too few speakers for an interval, or speech with nothing to hold it against.
     """
     talker = rig.clients(variant)[0]
     own, ranges = rig.is_brmble(talker), limits()["ranges"]
@@ -444,13 +444,15 @@ def _level(rows, first, variant, kind):
                 factors[f].append(value)
     all_of_them = baseline._interval([p["db"] for p in pieces], factors)
     ok = None if all_of_them is None else -LEVEL_DB <= all_of_them["low"] and all_of_them["high"] <= LEVEL_DB
+    if ok and alone:
+        ok = None  # Mumble gave no output there, so nobody knows what should come out
     worst = sorted(pieces, key=lambda p: -abs(p["db"]))
     return {
         "against": "Opus alone" if own else first,
         "difference": all_of_them,
         "ok": False if silent else ok,  # what cannot be measured is not fine
         "silent": silent,
-        "nothing_beside_it": alone,  # Mumble gave no output there, so nobody knows what should come out
+        "nothing_beside_it": alone,
         "limit_of_a_piece": limit,
         "outside": [p for p in worst if limit is not None and abs(p["db"]) > limit],
         "worst": worst[:WORST],
