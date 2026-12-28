@@ -36,6 +36,7 @@ packages = ["src/brmble_harness"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = ["every_start: the search tries every start, as it does outside the tests. That can take minutes"]
 
 [tool.ruff]
 line-length = 120

@@ -34,6 +34,7 @@ def found(mic, begin, end, silent=0, cuts=None):
     return explain(utterance, mic, max(0, utterance.sent - 5 * SR)), utterance
 
 
+@pytest.mark.every_start
 @pytest.mark.parametrize("cuts", [{0: 576, 1: 96}, {0: 576, 1: 576, 2: 200}, {0: 31, 1: 480, 2: 7, 3: 576}])
 def test_cuts_in_a_row_with_a_very_soft_first_packet(cuts):
     """The start that was missed in 2 of the first 52 recordings: cuts in packet 0 and in packet 1."""
@@ -96,6 +97,7 @@ def test_a_cut_into_nothing_after_a_packet_that_did_not_come():
     assert pieces[-1].until == utterance.end
 
 
+@pytest.mark.every_start
 def test_every_start_is_in_the_list_once():
     """The right one can be anywhere in it, so none may be left out."""
     mic = voices(3)
@@ -110,6 +112,7 @@ def test_every_start_is_in_the_list_once():
     assert np.array_equal(came, (np.arange(places)[:, None] * 2000 + kinds).ravel())
 
 
+@pytest.mark.every_start
 @pytest.mark.parametrize(("silent", "samples"), [(400, 121), (300, 300), (400, 480), (439, 42), (0, 700)])
 def test_an_utterance_of_two_packets(silent, samples):
     """The shortest one that the program sends. The first packet can be silent, and the last one can have nothing but
@@ -120,6 +123,7 @@ def test_an_utterance_of_two_packets(silent, samples):
     assert abs(start.sample - SR) <= 3 and abs(start.end - utterance.end) <= 3
 
 
+@pytest.mark.every_start
 @pytest.mark.parametrize("silent", [346, 358, 474, 479])
 @pytest.mark.parametrize(("level", "twice"), [(1, 0), (0.01, 0), (0.01, 1)])
 def test_a_first_packet_that_is_too_soft_to_hear(silent, level, twice):

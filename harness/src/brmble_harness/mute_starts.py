@@ -138,6 +138,19 @@ def sent(base):
     return mic, found
 
 
+def elsewhere(piece, place, mic):
+    """Has a packet other sound than the program says? `place` is that of the packet after its cut.
+
+    There are two cases in which nobody can tell two places apart, because every byte is the same. The microphone gives
+    nothing but zeros between them: then only the zeros that were left out are more or fewer. Or the sound is the very
+    same, because a hum without noise is that one period later. Only the sound that is in the packet counts."""
+    off = piece.until - place - FRAME
+    low, high = sorted((piece.until, place + FRAME))
+    first = max(piece.first, piece.until - FRAME)
+    same = np.array_equal(mic[first : piece.until], mic[first - off : place + FRAME])
+    return bool(np.any(mic[low:high])) and not same
+
+
 def search(base):
     """One row for each utterance of a scene."""
     (mic, found), rows = sent(base), []
@@ -147,15 +160,11 @@ def search(base):
         pieces = trace.run()
         took = time.perf_counter() - began
         missed = [n for n, piece in enumerate(pieces) if piece.how != "same"]
-        # A hum without noise is the very same one period later, so the place alone says nothing. The last packet has an
-        # end somewhere in it, and nobody else knows where.
+        # The last packet has an end somewhere in it, and nobody else knows where.
         wrong = [
             n
             for n, (piece, place) in enumerate(zip(pieces[:-1], places, strict=False))
-            if piece.how == "same"
-            and piece.sounds
-            and piece.until != place + FRAME
-            and not np.array_equal(mic[piece.until - FRAME : piece.until], mic[place : place + FRAME])
+            if piece.how == "same" and piece.sounds and elsewhere(piece, place, mic)
         ]
         cuts = [b - a - FRAME for a, b in zip(places, places[1:], strict=False)]
         start = trace.start

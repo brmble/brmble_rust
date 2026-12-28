@@ -8,7 +8,6 @@ bit for bit. So a search for them says to the sample where the sound starts, and
 """
 
 import itertools
-from collections import deque
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -31,6 +30,7 @@ BEHIND = 7200  # samples: more than the program can be behind when it sends the 
 # them, because the right one can be anywhere in the list. harness/mute/README.md says where it stood in thousands of
 # starts of the real engine.
 FIRST = 100_000
+MOST = None  # The tests of other things stop after so many, see tests/conftest.py.
 VOTES = 12  # so many packets after the first one say where that one ends
 
 BLOCK = 15  # bytes that are zero in a block of 16 that the encryption changes
@@ -39,7 +39,6 @@ HEADERS = range(3, 7)
 
 LOUDER = 100  # times the power, which is 20 dB: such a sound is no candidate for a packet
 A_CUT = 10  # so much better a start with one more cut has to fit. One packet of speech is worth hundreds
-BACK = (1, 2, 4, 8, 16)  # packets with sound that the search goes back if a packet does not go on after the one before
 PATIENCE = 300_000  # packets that it makes then for each of three kinds of cuts, which takes some seconds
 SOFTEST = 2.0**-24  # Opus takes a packet for digital silence if no sample is over this
 TRIED_ALONE = 200  # starts for an utterance of which only the last packet has sound: three numbers have to be found
@@ -314,7 +313,7 @@ def _by_likeness(utterance, mic):
         power = _slide(squares, shape**2)[:count]
         likes[LONGEST + silent] = _fits(_slide(x, came * shape)[:count], power, energy, FRAME) + straight[:count]
     parts = np.argpartition(-likes, FIRST, axis=None)
-    for part in (parts[:FIRST], parts[FIRST:]):
+    for part in (parts[:FIRST], parts[FIRST:MOST]):
         best = part[np.argsort(-likes.ravel()[part])]
         for row, place in zip(*np.unravel_index(best, likes.shape), strict=True):
             # Either a cut or silence, never both.
@@ -366,7 +365,7 @@ class Maker:
         self.zeros = np.array([is_from(packet, nothing) for packet in self.packets])
         self.earlier = self.coder  # as it was one packet before
         self.before = np.zeros(FADE_OUT, np.float32)  # the end of what the packet before got
-        self.past = deque(maxlen=BACK[-1])  # the ways to the last packets that got sound
+        self.past = []  # the ways to all packets that got sound
         self.open = {}  # from one of those: all ways to a later packet that nothing speaks against yet
         self.skipped = set()  # those from which cuts at the far end of a long silence were not tried
         if start:
@@ -431,14 +430,17 @@ class Maker:
         packet from the first one on that is different, up to n. Or None.
 
         More than one cut can give the very same packet, if the sound there is softer than what Opus sends, and then a
-        later packet tells which one it was. After digital silence nobody knows how much of it was left out. So this
-        goes back to the last packets with sound, takes every way from there, and is on the right one after it."""
-        roots = list(self.past)
+        later packet tells which one it was. That can be one much later, because only what the encoder remembers is
+        different then. After digital silence nobody knows how much of it was left out. So this goes back to a packet
+        with sound, takes every way from there, and is on the right one after it: first from the last packet, then from
+        twice as far back each time, and in the end from the start."""
+        roots, count = self.past, len(self.past)
+        backs = [*(2**k for k in range(count.bit_length()) if 2**k < count), count] if count else []
         self.open = {key: ways for key, ways in self.open.items() if key[0] in roots}
         self.skipped &= set(roots)
         # Where the search was before, it goes on.
         before = [root for root, _ in self.open]
-        roots = list(dict.fromkeys([*before, *(roots[-min(back, len(roots))] for back in BACK if roots)]))
+        roots = list(dict.fromkeys([*before, *(roots[-back] for back in backs)]))
         for all_cuts in (False, True):
             for root in roots:
                 if all_cuts and root not in self.skipped:

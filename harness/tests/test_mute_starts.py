@@ -7,6 +7,7 @@ import pytest
 from made_up import sent, voices
 
 from brmble_harness import mute_starts
+from brmble_harness.mute_account import Piece
 from brmble_harness.packets import FRAME
 from brmble_harness.signals import SR
 
@@ -43,6 +44,27 @@ def test_a_start_at_another_place_than_the_program_says_is_wrong(scene):
     r = scene(said=1.001)
     assert r["status"] == "NOT all found" and r["all"]["wrong"] == 1 and r["all"]["missed"] == 0
     assert '"wrong": 29' in mute_starts.markdown(r)
+
+
+def test_only_places_that_the_bytes_tell_apart_can_be_wrong():
+    mic = voices(2)
+    mic[60_000:70_000] = 0
+    mic[[29_999, 59_999, 70_000, 79_999]] = 0.5
+    n = np.arange(FRAME * 10)
+    mic[80_000 : 80_000 + len(n)] = np.tile(np.sin(2 * np.pi * np.arange(960) / 960), len(n) // 960)
+
+    def elsewhere(until, place, samples=FRAME):
+        return mute_starts.elsewhere(Piece("same", until - samples, until), place, mic)
+
+    # More or fewer zeros were left out. One sample of sound between the two is another place.
+    assert not elsewhere(60_300, 60_000) and not elsewhere(60_900, 60_000)
+    assert elsewhere(59_999, 60_000) and elsewhere(70_001, 60_000)
+    # The same hum one period later, and half a period later.
+    assert not elsewhere(82_000, 82_480) and not elsewhere(82_960, 81_520)
+    assert elsewhere(82_000, 82_000)
+    # What is before the sound in the packet does not count, and what is in it does.
+    assert not elsewhere(80_200, 80_680, samples=200) and elsewhere(80_200, 80_680, samples=201)
+    assert elsewhere(30_000, 29_519) and not elsewhere(30_000, 29_520)
 
 
 def test_a_packet_that_is_not_explained_is_missed(scene):
