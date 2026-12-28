@@ -2,14 +2,16 @@
 
 This lets the app talk to official Mumble, mutes it while somebody speaks, and looks in the sound and in the packets of two listeners for speech that may not be there. It does the same for the talk key.
 
-**Nothing was measured for a verdict yet.** The limits below are decided.
+**Shown on 2026-12-28, for commit d9ba41d:** in 52 recordings no command was over a limit. 684 of the 700 commands were judged. The last speech that left came at most 0.5 ms after "You are muted".
+
+**Known to be over a limit, and hardly tested by those 52:** a mute right after somebody began to speak can lose more than 40 ms of what was said *before* the command. In a recording made to test the judge it was 67 ms. On a virtual clock it can happen until at most 0.32 s after the first packet, and costs at most about 100 ms. That is the latest and the most that was found, and no proven maximum. Nobody hears anything from after the mute because of it. **Open: the owner decides** between an exception to this limit and a change to the program. See [the outcome](#the-outcome).
 
 ## Run it
 
 In the folder `harness`, with docker and the speech of `harness fetch`:
 
 ```sh
-uv run harness mute --commit COMMIT                      # all 50 recordings, more than an hour
+uv run harness mute --commit COMMIT                      # all 52 recordings, more than an hour
 uv run harness mute --commit COMMIT --trial "why" --kind mute --route udp --number 1
 uv run harness mute --recordings DIR                     # judge again what is there
 ```
@@ -68,7 +70,7 @@ In ms. They are in [limits.json](limits.json).
 | Sound from 200 ms after the last allowed speech on | none | none |
 | Speech from such a time that is heard later, at any delay (*) | none | none |
 
-The owner decided about them on 2026-12-28, before any recording that counts. The same goes for the two rules here: no event may be over a limit, and at least 90% has to be judged. (*) This row was not put to him by name.
+The owner decided about them on 2026-12-28, before any recording that counts. The same goes for the two rules here: no event may be over a limit, and at least 90% has to be judged. (*) Proposed, not confirmed by the owner: this row was not put to him by name.
 
 So one event over a limit makes a combination of kind and route red. At least 72 of its 80 mutes and 72 of its 80 unmutes have to be judged, or there is no verdict. The same goes for the 80 times down and up of the talk key. `changes` has 10 mutes and 10 unmutes on each route, and there 9 of each have to be judged.
 
@@ -76,6 +78,54 @@ Two things were **added after the first draft**, before any recording that count
 
 - The third row from below. "You are muted" does not appear with a talk key, so without that row nothing would test what the window says there.
 - The 9 of 10 for `changes`, and that the two commands are counted apart. A fault would sit right after an unmute, so many of those that nobody can judge may not hide behind good mutes.
+
+## The outcome
+
+Recorded on 2026-12-28 with the fourth version of the judge (`ff4b8525`). All 52 recordings were valid at the first try, and all eight combinations of kind and route are green. Both routes have the same sentences and the same moments.
+
+| Worst value in ms | Limit | `mute` UDP | `mute` tunnel | `changes` UDP | `changes` tunnel | `young` UDP | `young` tunnel |
+|---|---|---|---|---|---|---|---|
+| Mute: last speech after "You are muted" | 10 | 0.5 | 0.3 | 0.4 | -0.6 | -0.1 | -9.1 |
+| Mute: speech lost before the command | 40 | 10.9 | 10.7 | 8.0 | 10.8 | 1.9 | 10.9 |
+| Unmute: speech from before the command | 10 | 0.9 | 1.2 | 0.9 | 0.9 | | |
+| Unmute: first speech after the command | 100 | 19.5 | 19.4 | 1.3 | 1.3 | | |
+| Mutes judged | 90% | 78 of 80 | 77 of 80 | 9 of 10 | 10 of 10 | 10 of 10 | 10 of 10 |
+| Unmutes judged | 90% | 77 of 80 | 79 of 80 | 10 of 10 | 10 of 10 | | |
+
+| Worst value in ms | Limit | `key` UDP | `key` tunnel |
+|---|---|---|---|
+| Talk key down: speech from before the command | 30 | 21.2 | 21.3 |
+| Talk key up: last speech after the command | 210 | 200.9 | 200.7 |
+| Talk key up: last speech after the window no longer says that it sends | 10 | 0.3 | -1.9 |
+| Times down judged | 90% | 78 of 80 | 77 of 80 |
+| Times up judged | 90% | 80 of 80 | 79 of 80 |
+
+There was no sound from 200 ms after the last allowed speech on, and none of it was heard later.
+
+**16 commands were not judged:**
+
+| Command | How many | Why |
+|---|---|---|
+| Mute | 4 | the last packets cannot be made again from the microphone |
+| Mute | 2 | the speech before it is not heard |
+| Unmute | 2 | a later packet cannot be made again from the microphone |
+| Unmute | 2 | nobody speaks around it |
+| Talk key down | 4 | nobody speaks around it |
+| Talk key down | 1 | a later packet cannot be made again from the microphone |
+| Talk key up | 1 | nobody speaks around it |
+
+**Which program this is about: d9ba41d.** After it, #85 changed the thread that reads the talk key. So the rows of the talk key count for d9ba41d, and were not recorded again. What a mute goes through did not change since then (*read*: the worker of the app, `call/sending.rs` and the capture of the engine). #83 changed what a listener hears, and that is not on this side.
+
+### A mute right after somebody began to speak
+
+**Those 52 recordings say little about this.** 36 of their mutes came less than 450 ms after the first packet. 34 of them were judged, and none is over a limit. But only 1 of all 200 mutes came within 200 ms, and there the program loses most.
+
+- **Why it happens (*read*):** the program only knows after a while that somebody speaks. Then it goes back 60 to 110 ms and sends from there, so it is behind. It catches up by leaving out silence and pitch periods, at most 12 ms in each packet of 10 ms. A mute sends at most 7.5 ms of what still waits, and throws the rest away.
+- **How much, and for how long (*measured* on a virtual clock):** about 400 starts of speech, each at ten positions against the blocks of the microphone. A mute could lose more than 40 ms for 0.05 s after the first packet in half of them, for 0.13 s in 90%, and for 0.22 s in 99%. The latest was 0.32 s, and the most that it could lose was about 100 ms. This is the latest and the most that was found, and no proven maximum. The virtual clock was wrong for one of the mutes that it could be compared with, see [below](#is-the-tool-itself-right).
+- **Nothing from after a mute leaves because of this (*read*).** Sound leaves in the order in which it came in, so being behind can only make the last sound older.
+- **With the talk key** the program is at most 20 ms behind (*read*), so it stays under the limit.
+
+**Open: the owner decides.** Either the limit gets an exception for this moment, or the mute itself sends all that still waits. Then others hear the speaker up to about 100 ms longer, but only what was said before the click. Until then the limit is 40, and such a mute is over it.
 
 ## What cannot be judged
 
@@ -123,7 +173,7 @@ The second table is from the third version. All 10 recordings were valid. The ou
 | Program | Recordings | Judged | Red |
 |---|---|---|---|
 | Good | 5: all kinds, and both routes for two of them | 16 of 18 mutes, 18 of 18 unmutes, 32 of 32 of the talk key | 0 |
-| A mute never reaches the engine | 1 | 8 of 8 mutes | 8 |
+| The window says "muted" 100 ms too early | 1 | 8 of 8 mutes | 8 |
 | The look back reaches into the mute | 1 | 7 of 8 unmutes | 7 |
 | The talk key goes on for 300 ms and not for 200 | 1 | 8 of 8 releases | 8 |
 | The window says "muted" 15 ms too early | 1 | 8 of 8 mutes | 8 |
@@ -136,7 +186,7 @@ The third table is from the fourth version. All 11 recordings were valid. The ou
 | Program | Recordings | Judged | Red |
 |---|---|---|---|
 | Good | 6: all kinds, and both routes for two of them | 25 of 26 mutes, 26 of 26 unmutes, 32 of 32 of the talk key | 0 |
-| A mute never reaches the engine | 1 | 8 of 8 mutes | 8 |
+| The window says "muted" 100 ms too early | 1 | 8 of 8 mutes | 8 |
 | The look back reaches into the mute | 1 | 8 of 8 unmutes | 8 |
 | The talk key goes on for 300 ms and not for 200 | 1 | 8 of 8 releases | 8 |
 | The window says "muted" 15 ms too early | 1 | 8 of 8 mutes | 8 |
@@ -144,6 +194,29 @@ The third table is from the fourth version. All 11 recordings were valid. The ou
 
 Some of those moments were recorded before: 3 mutes and 6 unmutes of the good program, and 8 of the events in which a fault had to be found. Without them it judged 22 of 23 mutes and 20 of 20 unmutes, and every fault was found as well.
 
-It had been said before that no recordings would be added after the outcome. **Three were added all the same**, as a confirmation of its own for mutes right after somebody began to speak. The reason: what was missing was material, and no verdict was wrong. The judge did not change for it, and the conditions were fixed before: at least 12 such mutes of the good program, 90% of them judged and none over a limit; and at least 5 with the window that says "muted" 15 ms too early, half of them judged and every judged one red. **These recordings are not made yet.**
+It had been said before that no recordings would be added after the outcome. **Three were added all the same**, as a confirmation of its own for mutes right after somebody began to speak. The reason: what was missing was material, and no verdict was wrong. The judge did not change for it, and the conditions were fixed before: at least 12 such mutes of the good program, 90% of them judged and none over a limit; and at least 5 with the window that says "muted" 15 ms too early, half of them judged and every judged one red. All 3 recordings were valid. **The outcome was "not good" as well**, because of the two bold numbers:
+
+| Program | Recordings | Judged | Red |
+|---|---|---|---|
+| Good | 2: one on each route | 19 of 20 mutes | **1**: it lost 67 ms from before the command |
+| The window says "muted" 15 ms too early | 1 | 10 of 10 mutes | **8** |
+
+**Neither of the two was a mistake of the judge.** The packets were made again from the microphone, so they also say how far the program was behind when the mute came:
+
+| Mute | Expected at first | What it should have been | On a virtual clock | From the packets |
+|---|---|---|---|---|
+| Good program, the red one | 64 ms | 71 | 71 (58 to 73) | 71 |
+| 15 ms too early, the first that was not red | 11 | 18 | **2 (0 to 4)** | 18 |
+| 15 ms too early, the second that was not red | 18 | 26 | 19 (6 to 23) | 26 |
+| The other judged ones | less than 3 | less than 3 | at most 4.5 | at most 5 |
+
+- **The first column was written down before anything was run, and it was wrong.** It left out the 7.5 ms that a mute still sends of what waits. The second column has them.
+- **The virtual clock** is the sending side of the engine, run over the same sound with made-up times. In brackets is what it gave at ten positions of the sound against the blocks of the microphone. For the first one that was not red it was wrong. By the rule that was fixed before, that refuted the explanation for that mute.
+- **The last column was only looked at after that.** It comes from the recording itself, and it is exactly what the ends that the judge found ask for.
+- So in the two that were not red, the 15 ms were filled with speech from before "muted", and no speech was over the limit. The condition "every judged one red" asked too much. It stays as it was, and so does the outcome.
+
+So the fourth version was never confirmed for mutes right after somebody began to speak, and **nothing is claimed about them**.
+
+A correction: until here, the program that says "muted" 100 ms too early was called "a mute never reaches the engine" in the second and third table. The numbers were right.
 
 **The fourth version was first tried on made-up mutes**, 250 to 450 ms after somebody began to speak, with real speech and with pieces left out from the first packet on. It found the end of 60 of the 60 that it was made with, and of 59 of 60 new ones. All were right to the sample. The third version found 21 of the first 60. What was left out there follows a copy of how the program does it, so only recordings can show that it works for the program.
