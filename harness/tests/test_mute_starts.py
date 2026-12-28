@@ -71,7 +71,8 @@ def test_only_places_that_the_bytes_tell_apart_can_be_wrong():
 
 
 def test_places_that_are_alike_are_counted_and_named(scene, monkeypatch):
-    monkeypatch.setattr(mute_starts, "elsewhere", lambda piece, place, mic: "zeros" if place == 2 * SR + FRAME else None)
+    second = 2 * SR + FRAME  # the place of packet 1, with the second of silence that comes before every scene
+    monkeypatch.setattr(mute_starts, "elsewhere", lambda piece, place, mic: "zeros" if place == second else None)
     r = scene()
     assert r["status"] == "all found" and r["all"]["zeros"] == 1 and r["all"]["repeats"] == r["all"]["wrong"] == 0
     assert "Another place with the very same packets" in mute_starts.markdown(r) and r["alike"][0]["zeros"] == 1
