@@ -76,6 +76,27 @@ Text, about 1.5 MB for an hour. After four lines at the top there is one line fo
 
 **Not in the file:** addresses, the code, the name of the server, of the computer or of the user, and the date.
 
+## The outcome
+
+```console
+$ cargo run --release -p brmble-line --example outcome -- line-test-3.txt --beside line-test-4.txt \
+      --suspect 19:43 --traces FOLDER
+```
+
+It computes what was fixed before the first file was there, for each direction:
+
+- how many packets got lost, and how many came too late to be heard: more than 31 ms above the lowest delay of the last 10 s;
+- how many losses come in a row;
+- of the lost packets, for how many the one two places later was there, at most 11 ms late. That is the most that copies can bring back. The same for one, three and four places, as if our buffer waited that much longer or shorter;
+- how often and for how long our own rule would send copies, given an answer of the server every 5 s. The rule itself is used, from `brmble-proto`. The server only counts what never comes, so what comes too late is not in this;
+- the delay in the 200 ms before a loss, next to the usual one.
+
+With fewer than 50 separate pieces of loss there are numbers and no percentages. What the table above says does not count is left out, and so are the minutes after `--suspect`, in which the filter of the server took packets away. If more than 1% is left out, the line has to be measured again.
+
+`--beside` takes the file of a client on another line that ran at the same time. Loss on both at the same moment is on the side of the server.
+
+`--traces` writes traces for the simulator, with only the losses and with the delays too. **They are not to be published,** and neither are the files.
+
 ## The server in a container
 
 [`compose.yml`](compose.yml) runs it without root, with nothing to write to, with half a processor and 128 MB. The port, the commit and the place of the codes come from outside.
@@ -96,4 +117,4 @@ $ docker cp $(docker create brmble-line:COMMIT):/line-server - | tar -xO | sha25
 
 `cargo test -p brmble-line` has a line with known losses, delays, stalls and breaks, and compares every character of the file with them. It also sends the server anything that a stranger, somebody with a code or somebody on the line could send.
 
-`container/test.sh` runs the container with all its limits and both rules: three clients at once, packets of another size, too many packets, a server that stands still, and junk as fast as it comes. It needs Docker and nothing else.
+The tests of the outcome have lines of which every number is known. `container/test.sh` runs the container with all its limits and both rules: three clients at once, packets of another size, too many packets, a server that stands still, and junk as fast as it comes. It needs Docker and nothing else.

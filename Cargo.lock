@@ -746,6 +746,8 @@ dependencies = [
 name = "brmble-line"
 version = "0.1.0"
 dependencies = [
+ "brmble-proto",
+ "brmble-testkit",
  "lexopt",
  "proptest",
  "ring",

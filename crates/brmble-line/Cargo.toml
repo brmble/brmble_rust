@@ -15,6 +15,12 @@ path = "src/bin/line_test.rs"
 name = "line-server"
 path = "src/bin/line_server.rs"
 
+# Works with the files afterwards. An example, so that nothing of it is in the two programs.
+[[example]]
+name = "outcome"
+path = "examples/outcome/main.rs"
+test = true
+
 [lints]
 workspace = true
 
@@ -28,4 +34,6 @@ socket2 = "0.6"
 windows-sys = { version = "0.61.2", features = ["Win32_System_Power"] }
 
 [dev-dependencies]
+brmble-proto.workspace = true
+brmble-testkit.workspace = true
 proptest = "1"
