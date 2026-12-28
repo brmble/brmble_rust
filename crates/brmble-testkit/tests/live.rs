@@ -260,6 +260,34 @@ fn a_file_on_the_same_line_makes_the_pings_longer() {
     assert!((80.0..145.0).contains(&ping), "{ping}");
 }
 
+/// The client asks the server every 5 s by a timer of its own, also while it is silent and pings over UDP only once a
+/// second.
+#[test]
+fn the_server_is_asked_every_five_seconds_also_in_a_pause() {
+    let mut speech = speech(120);
+    // A word now and then.
+    let quiet = speech.audio.len() / 10;
+    speech.audio[quiet..].fill(0.0);
+    let network = network(&[(120, 0.0)]);
+    for own_clocks in [false, true] {
+        let scene = Scene {
+            networks: vec![&network, &network],
+            narrow: None,
+            when: When::News,
+            own_clocks,
+            upload: false,
+        };
+        let live = Live::play_scene(&speech, &scene).unwrap();
+        for reports in &live.reports {
+            assert!(reports.len() >= 23, "{}", reports.len());
+            for two in reports.windows(2) {
+                let apart = (two[1].at - two[0].at).as_secs_f64();
+                assert!((apart - 5.0).abs() < 0.011, "{own_clocks} {apart}");
+            }
+        }
+    }
+}
+
 /// One with a bad network of their own, and nobody else hears of it.
 #[test]
 fn everybody_has_their_own_network() {

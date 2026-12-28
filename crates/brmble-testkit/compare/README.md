@@ -196,39 +196,40 @@ The guard ran after the playback with real copies was in the engine. What that b
 
 ### Who shares which line
 
-After the guard failed, [`cases.py`](cases.py) looked at who sees what, and what copies do there. **There are no rules here, and nothing was decided with it.** Here every talker begins at another moment, has a clock that is up to 50 ppm off, and pings on a timer of their own (`--own-clocks`). Each cell is 2 calls of 10 minutes. Copies go on at 5% reported loss and off at 2.5%, without a guard.
+After the guard failed, [`cases.py`](cases.py) looked at who sees what, and what copies do there. **There are no rules here, and nothing was decided with it.** Here every talker begins at another moment, has a clock that is up to 50 ppm off, and timers of their own for the pings (`--own-clocks`). Each cell is 2 calls of 10 minutes. Copies go on at 5% reported loss and off at 2.5%, without a guard.
 
-Four talkers without pauses on a line of 0.8 times the need now lose 26, 16, 23 and 21%. Copies bring what is missing from 20.3 to 16.5%. In step it went from 20.3 to 24.4%. On a line of 1.0 copies still do harm to four such talkers: 7.3 to 11.8%, and in step 6.1 to 12.5% (with N4, now with N4w).
+Four talkers without pauses on a line of 0.8 times the need now lose 26, 16, 23 and 21%. Copies bring what is missing from 20.3 to 16.7%. In step it went from 20.3 to 24.4%. On a line of 1.0 copies still do harm to four such talkers: 7.3 to 11.7%, and in step 6.1 to 12.5% (with N4, now with N4w).
 
 N4w, N5w and N6w have the losses of N4, N5 and N6 with the delay of N2. "Nonstop" is without pauses. How often a case occurs is a guess [inferred], the rest is measured in the simulator.
 
 | Case | Occurs | What a sender sees | Missing speech and median delay, without copies to with |
 |---|---|---|---|
-| One talker, a line that loses packets (N3-5, N4 to N6, N4w to N6w) | Often | Loss. The ping is 0 or 17 ms above that of an empty line | 1.0 to 9.9 points less, 17 to 20 ms longer |
-| One talker, their line is full of an upload (1 to 10 Mb/s) | Often | 2 to 7% loss, ping 71 to 94 ms longer | 0 to 5.9 points less, 0 to 20 ms longer |
-| One talker, the line is too narrow for the voice alone (0.8) | Rare | 17 to 23% loss, ping 68 to 119 ms longer | 15.9 to 1.0%, nonstop 20.4 to 0.9%; 22 ms longer |
-| The same, just wide enough (1.0) with N4w | Rare | 6 to 8% loss, ping 28 ms longer, nonstop 119 ms | 6.6 to 4.8%, but **75 to 181 ms**; nonstop 7.0 to 5.1%, 156 to 181 ms |
-| Four talkers on one line to the server, 0.8 | Very rare | All see the loss, ping 28 ms longer, nonstop 102 ms | 3.6 to 4.3%, nonstop 20.3 to 16.5% |
-| The same, 1.0 with N4w | Very rare | All see the loss, ping 21 ms longer, nonstop 116 ms | 6.6 to 5.1%, but **57 to 161 ms**; nonstop **7.3 to 11.8%**, one of them 7.2 to 15.9% |
-| The line of a listener, 1.0 for four voices, one talker with N4 | Rare | Only the loss of their own network. The others see 0% | The others 0 to 0.1%, 38 to 56 ms for all. Nonstop the one with N4 5.7 to 4.4%, the others **0 to 1.8, 2.4 and 2.6%**, 43 to 134 ms for all |
+| One talker, a line that loses packets (N3-5, N4 to N6, N4w to N6w) | Often | Loss. The ping is 0 to 18 ms above that of an empty line | 1.1 to 9.9 points less, 17 to 20 ms longer |
+| One talker, their line is full of an upload (1 to 10 Mb/s) | Often | 2 to 7% loss, ping 70 to 94 ms longer | 0 to 5.9 points less, 0 to 20 ms longer |
+| One talker, the line is too narrow for the voice alone (0.8) | Rare | 17 to 23% loss, ping 72 to 119 ms longer | 15.9 to 1.0%, nonstop 20.4 to 0.9%; 22 ms longer |
+| The same, just wide enough (1.0) with N4w | Rare | 6 to 8% loss, ping 29 ms longer, nonstop 119 ms | 6.6 to 4.8%, but **75 to 181 ms**; nonstop 7.0 to 5.1%, 156 to 181 ms |
+| Four talkers on one line to the server, 0.8 | Very rare | All see the loss, ping 12 ms longer, nonstop 102 ms | 3.6 to 4.1%, nonstop 20.3 to 16.7% |
+| The same, 1.0 with N4w | Very rare | All see the loss, ping 21 ms longer, nonstop 116 ms | 6.6 to 5.2%, but **57 to 159 ms**; nonstop **7.3 to 11.7%**, one of them 7.2 to 15.8% |
+| The line of a listener, 1.0 for four voices, one talker with N4 | Rare | Only the loss of their own network. The others see 0% | The others 0 to 0.1%, 38 to 58 ms for all. Nonstop the one with N4 5.7 to 4.4%, the others **0 to 1.8, 2.4 and 2.6%**, 43 to 134 ms for all |
 | The same, 0.8, one talker with N4 | Very rare | Only the loss of their own network | The others 3.5 to 4.5%, 132 to 134 ms for all. Nonstop the one with N4 25.7 to 12.3%, the others 18.4 to 25.3%, **one of them 20.9 to 34.2%** |
-| The same, 1.0, all four with N4 | Very rare | Only the loss of their own network | 6.1 to 5.2%, 28 to 106 ms; nonstop **6.2 to 8.8%**, 29 to 143 ms |
-| The line of a listener is full of a download (5 Mb/s), one talker with N4 or N6 | Fairly often | Only the loss of their own network | That one 7.8 to 5.9% or 25.6 to 16.6%, the others 0.2 points less to 0.4 more, 2 to 3 ms longer |
+| The same, 1.0, all four with N4 | Very rare | Only the loss of their own network | 6.1 to 5.1%, 28 to 101 ms; nonstop **6.2 to 8.8%**, 29 to 143 ms |
+| The line of a listener is full of a download (5 Mb/s), one talker with N4 or N6 | Fairly often | Only the loss of their own network | That one 7.8 to 5.7% or 25.6 to 16.2%, the others 0.4 points less to 0.3 more, 2 to 3 ms longer |
 
 - **One talker on a line of their own never had more missing speech with copies**, in 40 cells. In one of them the median delay went up by more than 100 ms.
 - **The harm is where several voices share a line that they nearly fill themselves.** On the line of a listener no sender can see it.
 
-**Can a sender tell a full line from one that loses packets?** Of the reports with 5% loss or more, the share whose median ping is more than 30 ms above the lowest:
+**Can a sender tell a full line from one that loses packets?** This is about the reports with 5% loss or more. In some of them no ping came back at all. The last two columns are the share of the others whose median ping is more than 30 ms above the lowest:
 
-| Line | Reports | Above the lowest of their own last 2 minutes | Above the ping of the empty line |
-|---|---|---|---|
-| Loses packets, nothing else on it | 1,972 | 0% | 0% |
-| Full of an upload | 984 | 92% | 100% |
-| Full of one voice | 1,407 | 35% | 88% |
-| Full of four voices | 1,897 | 16% | 70% |
+| Line | Reports | No ping came back | Above the lowest of their own last 2 minutes | Above the ping of the empty line |
+|---|---|---|---|---|
+| Loses packets, nothing else on it | 2,037 | 12 | 0% | 0% |
+| Full of an upload | 1,012 | 0 | 92% | 100% |
+| Full of one voice | 1,445 | 10 | 35% | 87% |
+| Full of four voices | 2,050 | 138 | 15% | 69% |
 
+- **No ping back in 5 s is a sign of trouble by itself.** It is not in the percentages, because there is no length to compare. It is 7% of the reports with four voices, and less than 1% elsewhere.
 - Who talks without a pause keeps the queue full, so the lowest ping of the last minutes is a long one too. The ping of an empty line works better. Here it is the lowest of all calls on that trace, so known afterwards; a client would have to know it from before.
-- **It is the wrong question.** A sender who stops on a full line stops where copies help a single talker most, by up to 20 points. That saves at most 4.5 points for four on one line together, and nothing on the line of a listener.
+- **It is the wrong question.** A sender who stops on a full line stops where copies help a single talker most, by up to 20 points. That saves at most 4.4 points for four on one line together, and nothing on the line of a listener.
 
 What to keep in mind:
 

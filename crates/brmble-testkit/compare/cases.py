@@ -170,8 +170,8 @@ def show(path):
         print(f"\n{name}")
         table(["Bad", *head] if case in ("listener", "download") else head[: len(rows[0])], rows)
 
-    print("\nReports with 5% lost whose ping is more than so many ms above the lowest: of the last two minutes, of the "
-          "empty line")
+    print("\nReports with 5% lost or more. In some no ping came back at all. Of the others, how many have a median"
+          "\nping of more than so many ms above the lowest: of the last two minutes, of the empty line")
     limits = (20, 30, 40, 50)
 
     def share(pings, limit, which):
@@ -182,8 +182,8 @@ def show(path):
         known = [ping for ping in pings if ping]
         if known:
             both = [f"{share(known, limit, 0)}, {share(known, limit, 1)}" for limit in limits]
-            rows.append([kind, str(len(known)), str(len(pings) - len(known)), *both])
-    table(["Line", "Reports", "No ping came back", *map(str, limits)], rows)
+            rows.append([kind, str(len(pings)), str(len(pings) - len(known)), *both])
+    table(["Line", "Reports", "Without a ping back", *map(str, limits)], rows)
 
 
 if sys.argv[1] == "make":

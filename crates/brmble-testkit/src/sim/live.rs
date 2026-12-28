@@ -8,7 +8,8 @@
 //!
 //! The packets are the real ones here, with the copies inside them. Pings go the same way as the voice, so they wait
 //! for it. The way back has the delay and the loss that the trace has at that moment. The ping over TCP never gets
-//! lost. TCP would send it again, so in reality some reports come later still.
+//! lost. TCP would send it again, so in reality some reports come later still. In two things the client does more: it
+//! pings at once when somebody speaks after a silence, and it asks over TCP earlier when pings get no answer.
 //!
 //! [`Live::talk`] lets all talkers send at the same moments, and always in the same order. So when they share a line
 //! that is full, the last one loses nearly everything. Real people are not that much in step: with
@@ -35,8 +36,9 @@ const COPIES_BITRATE: u32 = 43_000;
 const TALK_PING: Duration = Duration::from_millis(250);
 const QUIET_PING: Duration = Duration::from_secs(1);
 const TCP_PING: Duration = Duration::from_secs(5);
-/// Instead of the number of a packet: it is time for a ping.
-const PING: usize = usize::MAX;
+/// Instead of the number of a packet: it is time for a ping over UDP or over TCP.
+const UDP_IS_DUE: usize = usize::MAX;
+const TCP_IS_DUE: usize = usize::MAX - 1;
 /// Bits of a ping over UDP: the headers, its type and the time.
 const PING_BITS: f64 = 8.0 * 42.0;
 /// Between two people who all begin to ping at another moment.
@@ -146,16 +148,20 @@ impl Live {
             .map(|(talker, person)| Reverse((person.clock.moment(1), talker, 0)))
             .collect();
         if scene.own_clocks {
-            // The timer of the pings has nothing to do with the sound card.
+            // The timers of the pings have nothing to do with the sound card, nor with each other, as in the client:
+            // `Session::next_timeout` is the first of the two.
             for (talker, person) in people.iter_mut().enumerate() {
-                person.next_ping += Clock::of_somebody(talker + 5).begin;
-                next.push(Reverse((person.next_ping, talker, PING)));
+                let begin = Clock::of_somebody(talker + 5).begin;
+                person.next_ping += begin;
+                person.next_tcp_ping += begin;
+                next.push(Reverse((person.next_ping, talker, UDP_IS_DUE)));
+                next.push(Reverse((person.next_tcp_ping, talker, TCP_IS_DUE)));
             }
         }
         let mut length = Duration::ZERO;
         while let Some(Reverse((now, talker, unit))) = next.pop() {
             let person = &mut people[talker];
-            if unit == PING {
+            if unit == UDP_IS_DUE || unit == TCP_IS_DUE {
                 if let (Some(upload), Some(line)) = (&mut upload, &mut line) {
                     upload.go_on(line, now);
                 }
@@ -163,9 +169,15 @@ impl Live {
                     line: line.as_mut(),
                     network: scene.networks[talker],
                 };
-                person.ping(now, &mut way);
-                if person.next_ping < speech.length {
-                    next.push(Reverse((person.next_ping, talker, PING)));
+                let again = if unit == UDP_IS_DUE {
+                    person.ping_over_udp(now, &mut way);
+                    person.next_ping
+                } else {
+                    person.ping_over_tcp(now, &way);
+                    person.next_tcp_ping
+                };
+                if again < speech.length {
+                    next.push(Reverse((again, talker, unit)));
                 }
                 continue;
             }
@@ -194,7 +206,12 @@ impl Live {
                 }));
             }
             if !scene.own_clocks {
-                person.ping(now, &mut way);
+                if person.next_ping <= now {
+                    person.ping_over_udp(now, &mut way);
+                }
+                if person.next_tcp_ping <= now {
+                    person.ping_over_tcp(now, &way);
+                }
             }
         }
         if let Some(Narrow::ToListener(line)) = scene.narrow {
@@ -520,30 +537,30 @@ impl Person {
         Ok(Some(self.packets.len() - 1))
     }
 
-    fn ping(&mut self, now: Duration, way: &mut Way<'_>) {
-        if self.next_ping <= now {
-            let lately = Duration::from_millis(10);
-            let speaks = self
-                .packets
-                .last()
-                .is_some_and(|last| last.sent + lately > now);
-            self.next_ping = now + if speaks { TALK_PING } else { QUIET_PING };
-            let arrivals = way.send(now, PING_BITS);
-            self.server.expect(arrivals);
-            if let Some(arrival) = arrivals[0]
-                && !way.network.decide(arrival.as_micros() as i64).lost
-            {
-                let back = arrival + delay(way.network, arrival);
-                self.trips.push((back, back - now));
-            }
+    fn ping_over_udp(&mut self, now: Duration, way: &mut Way<'_>) {
+        let lately = Duration::from_millis(10);
+        let speaks = self
+            .packets
+            .last()
+            .is_some_and(|last| last.sent + lately > now);
+        self.next_ping = now + if speaks { TALK_PING } else { QUIET_PING };
+        let arrivals = way.send(now, PING_BITS);
+        self.server.expect(arrivals);
+        if let Some(arrival) = arrivals[0]
+            && !way.network.decide(arrival.as_micros() as i64).lost
+        {
+            let back = arrival + delay(way.network, arrival);
+            self.trips.push((back, back - now));
         }
-        if self.next_tcp_ping <= now {
-            self.next_tcp_ping = now + TCP_PING;
-            let waits = way
-                .line
-                .as_ref()
-                .map_or(Duration::ZERO, |line| line.wait(now));
-            self.asked = Some(now + waits + delay(way.network, now));
-        }
+    }
+
+    /// The server answers it with how many packets it got.
+    fn ping_over_tcp(&mut self, now: Duration, way: &Way<'_>) {
+        self.next_tcp_ping = now + TCP_PING;
+        let waits = way
+            .line
+            .as_ref()
+            .map_or(Duration::ZERO, |line| line.wait(now));
+        self.asked = Some(now + waits + delay(way.network, now));
     }
 }

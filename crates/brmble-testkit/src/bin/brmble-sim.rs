@@ -380,7 +380,9 @@ fn compare(options: &Options) -> Result<()> {
     let audio = read_wav(path)?;
     let traces: Result<Vec<Trace>> = options.traces.iter().map(|p| Ok(Trace::read(p)?)).collect();
     let traces = traces?;
-    if let Some(trace) = traces.iter().find(|t| t.changes_connection()) {
+    let good = options.good.as_deref().map(Trace::read).transpose()?;
+    let mut all = traces.iter().chain(&good);
+    if let Some(trace) = all.find(|t| t.changes_connection()) {
         let name = &trace.name;
         return Err(format!("{name} changes the connection, and there is none here").into());
     }
@@ -399,7 +401,7 @@ fn compare(options: &Options) -> Result<()> {
                     if run >= options.runs {
                         return;
                     }
-                    match play(options, &audio, &traces, run) {
+                    match play(options, &audio, &traces, good.as_ref(), run) {
                         Ok(new) => cells.lock().expect("no panic").extend(new),
                         Err(error) => *failed.lock().expect("no panic") = Some(error),
                     }
@@ -429,7 +431,13 @@ fn offset_ms(options: &Options, run: usize) -> u64 {
     run as u64 * length(options).as_millis() as u64
 }
 
-fn play(options: &Options, audio: &[f32], traces: &[Trace], run: usize) -> Result<Vec<Cell>> {
+fn play(
+    options: &Options,
+    audio: &[f32],
+    traces: &[Trace],
+    good: Option<&Trace>,
+    run: usize,
+) -> Result<Vec<Cell>> {
     let length = length(options);
     let speech = |units: usize| {
         let mut speech = Speech::new(audio.to_vec(), length);
@@ -459,10 +467,10 @@ fn play(options: &Options, audio: &[f32], traces: &[Trace], run: usize) -> Resul
                     Narrow::ToServer
                 });
                 // With `--apart` at another place in the trace. Those after `--bad` have the good network.
-                let good = Trace::read(options.good.as_deref().unwrap_or(&options.traces[trace]))?;
                 let networks: std::result::Result<Vec<Network>, _> = (0..options.talkers)
                     .map(|n| {
-                        let file = if n < options.bad { file } else { &good };
+                        let good = good.filter(|_| n >= options.bad);
+                        let file = good.unwrap_or(file);
                         Network::new(
                             file,
                             offset_ms(options, run) + n as u64 * options.apart * 1000,
