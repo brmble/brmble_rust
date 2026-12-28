@@ -114,7 +114,7 @@ Six crates: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-client`, `
 
 **DRED in milestone 5 is decided:** tried on 2026-12-28 with libopus 02ba31e, no. On N4 it gave no gain over what we send now, and on N5 a small one, with deep concealment on our side. Look again only if there is a reason ([numbers](../crates/brmble-testkit/compare/README.md#copies-inside-the-present-rate-and-dred)).
 
-**Copies of packets inside 72 kb/s:** the first way (E34) failed, and X34, with the repaired concealment and a switch, passed a second exam with new speech and losses on 2026-12-28, in the simulator only. Copies stay off ([numbers, and what they do not say](../crates/brmble-testkit/compare/README.md#outcome-of-the-second-exam)).
+**Copies of packets inside 72 kb/s:** the first way (E34) failed, and X34, with the repaired concealment and a switch, passed a second exam with new speech and losses on 2026-12-28, in the simulator only. The client has the switch (`brmble talk --copies loss`), and it is off without that option. Copies stay off for people until a real Mumble client, the sound above 8 kHz and real lines were looked at ([numbers, and what they do not say](../crates/brmble-testkit/compare/README.md#outcome-of-the-second-exam)).
 
 **Every session on the Windows PC needs the owner's agreement first**; an earlier one never counts for the next. The steps are in [`harness/windows/README.md`](../harness/windows/README.md#one-session).
 

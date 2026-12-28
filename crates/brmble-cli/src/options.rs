@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use brmble_client::ServerAddress;
-use brmble_client::call::{Format, Transmit};
+use brmble_client::call::{Format, SendCopies, Transmit};
 use brmble_device::{DeviceId, Role, Selection};
 use lexopt::prelude::*;
 
@@ -42,6 +42,10 @@ OPTIONS
   --bitrate N         kb/s of the voice, without overhead; default 72. The server may allow less, and
                       then it says so
   --packet N          length of a packet: 10 (default), 20, 40 or 60 ms
+  --copies WHEN       send every packet twice, the second time along with a later one: `never` (default),
+                      `loss` while the server misses much of what we send, or `always` for a test.
+                      A packet does not get larger, so both have less quality. Listeners with a
+                      client that does not know this hear the lower quality, and nothing else changes
   --suppress-noise    make steady noise softer in what is sent, such as that of a fan. Clicks of keys
                       stay. It adds 10 ms of delay, and is off without this
   --mute              start muted
@@ -106,6 +110,7 @@ pub struct Options {
     pub transmit: Transmit,
     /// The best that we send. The server can make it less.
     pub format: Format,
+    pub copies: SendCopies,
     pub suppress_noise: bool,
     pub mute: bool,
     pub sound: Sound,
@@ -142,6 +147,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, E
     let (mut from, mut to) = (None, None);
     let mut transmit = None;
     let mut format = Format::default();
+    let mut copies = SendCopies::default();
     let (mut time, mut identity, mut certificate) = (None, None, None);
     let (mut mute, mut allow_bluetooth, mut audible) = (false, false, false);
     let mut suppress_noise = false;
@@ -164,6 +170,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, E
             Long("packet") => {
                 format.frames_per_packet = parse_packet(&arguments.value()?.string()?)?;
             }
+            Long("copies") => copies = parse_copies(&arguments.value()?.string()?)?,
             Long("suppress-noise") => suppress_noise = true,
             Long("mute") => mute = true,
             Long("audible") if check => audible = true,
@@ -187,6 +194,9 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, E
             possible.bitrate / 1000
         )
         .into());
+    }
+    if copies != SendCopies::Never && format.against_loss() == format {
+        return Err("--copies only goes with the usual --bitrate and --packet".into());
     }
     let sound = match (microphone, loudspeaker) {
         (None, None) if from.is_some() || to.is_some() => Sound::Files { from, to },
@@ -215,6 +225,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, E
             false => Transmit::VoiceActivation,
         }),
         format,
+        copies,
         suppress_noise,
         mute,
         sound,
@@ -286,6 +297,15 @@ pub fn parse_mode(text: &str, check: bool) -> Result<Transmit, Error> {
 }
 
 /// In bits per second. What Opus can do, so that nobody measures something else than was asked for.
+fn parse_copies(text: &str) -> Result<SendCopies, Error> {
+    match text {
+        "never" => Ok(SendCopies::Never),
+        "loss" => Ok(SendCopies::AgainstLoss),
+        "always" => Ok(SendCopies::Always),
+        _ => Err("--copies is never, loss or always".into()),
+    }
+}
+
 fn parse_bitrate(text: &str) -> Result<u32, Error> {
     match text.parse() {
         Ok(kilobits @ 8..=510) => Ok(kilobits * 1000),
@@ -425,6 +445,28 @@ mod tests {
         }
         let error = read(&format!("{talk} --bitrate 200 --packet 40")).unwrap_err();
         assert_eq!(error, "packets of 40 ms have room for 192 kb/s at most");
+    }
+
+    #[test]
+    fn copies_are_only_sent_if_asked_for() {
+        let talk = "talk --server a --name b --from x.wav";
+        assert_eq!(options(talk).copies, SendCopies::Never);
+        for (word, copies) in [
+            ("never", SendCopies::Never),
+            ("loss", SendCopies::AgainstLoss),
+            ("always", SendCopies::Always),
+        ] {
+            assert_eq!(options(&format!("{talk} --copies {word}")).copies, copies);
+        }
+        for wrong in [
+            "--copies",
+            "--copies yes",
+            "--copies loss --bitrate 64",
+            "--packet 20 --copies always",
+        ] {
+            assert!(read(&format!("{talk} {wrong}")).is_err(), "{wrong}");
+        }
+        assert!(read(&format!("{talk} --copies never --bitrate 64")).is_ok());
     }
 
     #[test]

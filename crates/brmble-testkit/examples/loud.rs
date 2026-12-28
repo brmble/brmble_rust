@@ -58,7 +58,7 @@ fn way(cell: &str) -> Result<Way, Box<dyn Error>> {
         "M72" => (72_000, When::Never, false),
         "E43" => (43_000, When::Always, true),
         "E34" => (33_600, When::Always, true),
-        "X34" => (72_000, When::SWITCH, true),
+        "X34" => (72_000, When::Switch, true),
         _ => return Err(format!("no cell is called {cell}").into()),
     };
     Ok(Way {

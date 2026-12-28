@@ -231,6 +231,14 @@ fn a_ping_over_tcp_leaves_the_voice_of_the_server_on_udp() {
     ben.stop(talker);
 }
 
+/// The real server says how much it misses, and that switches them on and off.
+#[test]
+#[ignore = "needs Docker"]
+fn copies_go_along_while_the_server_misses_much() {
+    // With less than this there is no room for the usual format, and copies only go with that one.
+    copies_go_along(&Container::start_with(HIGH_BANDWIDTH).server);
+}
+
 #[test]
 #[ignore = "needs Docker"]
 fn reconnects_after_the_network_was_gone() {
