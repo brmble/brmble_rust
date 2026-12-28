@@ -168,7 +168,7 @@ ViSQOL and PLCMOS must drop for a bad resampler and for noise. For clipping they
 - **Beside the same speech the limit is 1.4 dB.** It was 1.1 dB with the ten calibration speakers only.
 - **Speech that is 1 to 2 dB too loud, in the way Brmble sends,** had not been tried when he agreed. The self-test then did it, in 60 pieces: beside the same speech 1 dB and 2 dB are found every time. By itself, 1 dB is never found and 2 dB in 1 piece. In recordings of Mumble 2 dB is found every time, and 1 dB in 1 of 60, because the limit there is 1.4 dB.
 
-**The full self-test passed with these limits before they were frozen** (measured on 2026-12-28, calibration speech, 60 pieces for each profile). In the 67 gates that decide nothing was missed: 15 are proven, and for 52 ten speakers are too few to prove what was found. None of the other 103 failed. One control gave one alarm there: default Mumble moved its delay by 10 ms itself, just before the stall that we add.
+**The full self-test passed with these limits before they were frozen** (measured on 2026-12-28, calibration speech, 60 pieces for each profile). In the 67 gates that decide nothing was missed: 15 are proven, and for 52 ten speakers are too few to prove what was found. None of the other 103 failed. One control gave one alarm there: default Mumble moved its delay by 10 ms itself, just before the stall that we add. After the two repairs of `mismatch` it was run again on the same speech and recordings, with commit `d70660d`: every gate and every number is the same.
 
 **The results below are from the limits that were frozen on 2026-12-27, unless they say something else.** Those came from the ten calibration speakers:
 

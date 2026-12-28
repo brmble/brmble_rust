@@ -894,6 +894,8 @@ The same review led to four changes outside the detectors: `proof.json` names ev
 - **`harness trial` judges as the self-test does.** It did not know the codec, so it could show another outcome for the same case.
 - **The table "Change of the speech level"** leaves out recordings in which the speech was not recognised, and says how many.
 
+**Frozen again.** After both parts of the review the full self-test was run once more (measured, 2026-12-28 to 29, commit `d70660d`, calibration speech, 60 pieces for each profile, the same 60 recordings). All 170 gates, every number of every fault and the scores are the same as before the repairs: none failed, and of the 67 that decide 15 are proven, while for 52 ten speakers are too few to prove what was found. So the detectors as they are in that commit are the frozen ones (`detectors_sha256` starts with `65deea1421ca`), with the unchanged `limits.json`. The count of false alarms is made with these.
+
 **The new limits.** The owner saw them on 2026-12-28 next to the ones that were frozen on 2026-12-27, and agreed to exactly these numbers. "Found" counts pieces in which the fault was made: 204 of Mumble and 136 for the way Brmble sends. "Wrong" is good speech outside a limit: for the old limits in the 144 pieces of the 24 speakers, for the new ones in all 204.
 
 | What it guards | Frozen on 2026-12-27 | New | Found, old and new | Wrong, old and new |
