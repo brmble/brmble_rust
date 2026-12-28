@@ -253,15 +253,28 @@ def test_a_level_that_cannot_be_measured_is_not_fine():
     r, text = leveled({FOUR[3]: [(None, 0)] + [(0, 0)] * 5})
     assert r["status"] == "fail" and r["variants"][FOUR[3]]["level"]["silent"] == ["p0.0, piece 1"]
     assert f"{FOUR[3]}: the level cannot be measured** in p0.0, piece 1" in text
-    # If it is Mumble that gives nothing, then nobody knows what should come out. That is told, and it is not ours.
+    # If it is Mumble that gives nothing, then nobody knows what should come out. That is no fault, and no pass.
     r, text = leveled({FOUR[0]: [(None, 0)] + [(0, 0)] * 5})
-    assert r["status"] == "pass" and r["variants"][FOUR[1]]["level"]["nothing_beside_it"] == ["p0.0, piece 1"]
+    assert r["status"] == "unknown" and r["variants"][FOUR[1]]["level"]["nothing_beside_it"] == ["p0.0, piece 1"]
+    assert f"**{FOUR[1]}: nobody can say whether Brmble changes the level**" in text
     assert "because Mumble gave no output there:** p0.0, piece 1" in text
 
 
 def test_one_speaker_shows_nothing_about_the_level():
     r, text = leveled({}, texts=["p0.0", "p0.1"])
-    assert r["variants"][FOUR[1]]["level"]["ok"] is None and "too few speakers to say" in text
+    assert r["variants"][FOUR[1]]["level"]["ok"] is None
+    assert r["status"] == "unknown" and "nobody can say whether Brmble changes the level" in text
+
+
+@pytest.mark.parametrize(("status", "code"), [("pass", 0), ("fail", 1), ("unknown", 2)])
+def test_an_unknown_level_is_no_pass(tmp_path, monkeypatch, status, code):
+    from brmble_harness import cli
+
+    monkeypatch.setattr(corpus, "verify", lambda *a, **k: 0)
+    monkeypatch.setattr(rig, "session", lambda *a, **k: ([], {}))
+    monkeypatch.setattr(compare, "report", lambda *a: {"status": status})
+    monkeypatch.setattr(report, "compare_md", lambda r: "")
+    assert cli.main(["compare", "--recordings", str(tmp_path)]) == code
 
 
 def test_the_report_says_which_mumble_it_is_about():

@@ -141,7 +141,7 @@ def test_only_a_value_on_the_right_side_finds_a_fault(case, name):
         assert not trials.judge(name, [], m | {"seconds_judged": 20, "clip_runs": 0} | wrong, RANGES)[0]
 
 
-LOSSES = {"quiet_2db": 2, "quiet_3db": 3, "quiet_4db": 4, "quiet_6db": 6.02}
+LOSSES = {"quiet_2db": 2, "quiet_3db": 3, "quiet_4db": 4, "quiet_6db": 6.02, "loud_2db": -2, "loud_1db": -1}
 
 
 @pytest.mark.parametrize("name", LOSSES)
@@ -161,6 +161,13 @@ def test_the_level_is_judged_by_itself_and_beside_the_same_speech(case):
             found, evidence = trials.judge("quiet_3db", [], m, RANGES)
             assert found == (itself == low or beside == far)
             assert evidence["ways"] == {"by itself": itself == low, "beside the same speech": beside == far}
+    # Too loud is the other side of the same two measures.
+    for itself in (RANGES["level_max_db"] + 0.1, 0):
+        for beside in (RANGES["level_beside_db"] + 0.1, 0):
+            m |= {"level_change_db": itself, "level_beside_db": beside}
+            found, evidence = trials.judge("loud_2db", [], m, RANGES)
+            assert evidence["ways"] == {"by itself": itself > 0, "beside the same speech": beside > 0}
+            assert found == (itself > 0 or beside > 0)
     # Louder is not softer, and no value is no finding.
     for value in (20, None):
         m |= {"level_change_db": value, "level_beside_db": value}

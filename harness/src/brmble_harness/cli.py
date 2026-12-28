@@ -136,8 +136,8 @@ def compare(args):
     r = report.rounded(four.report(found, args.workers))
     r["sessions"] = shares
     out = report.write(args.out or root, r, report.compare_md(r))
-    print(out / "report.md")
-    return PASS if r["status"] == "pass" else FAILED
+    print(f"{r['status']}: {out / 'report.md'}")
+    return {"pass": PASS, "fail": FAILED}.get(r["status"], NOTHING_PROVEN)
 
 
 def analyse(args):

@@ -307,6 +307,8 @@ def _level_words(v, x):
     d, limit = x["difference"], x["limit_of_a_piece"]
     if x["silent"]:
         return f"**{v}: the level cannot be measured** in {', '.join(x['silent'])}, so it does not pass."
+    if x["ok"] is None or (x["ok"] and x["nothing_beside_it"]):
+        return f"**{v}: nobody can say whether Brmble changes the level**, so this is unknown and not good."
     if x["ok"] is False:
         return (
             f"**{v}: Brmble is {'softer' if d['mean'] < 0 else 'louder'} than it should be**, by {_better(d)} dB "
@@ -318,7 +320,7 @@ def _level_words(v, x):
     return None
 
 
-WITHIN = {True: "yes", False: "**no**", None: "too few speakers to say"}
+WITHIN = {True: "yes", False: "**no**", None: "**unknown**: too few speakers, or nothing to hold it against"}
 
 
 def _against_what_should_come_out(r):

@@ -20,10 +20,10 @@ CONTROLS = {"none", "stall_delay_recovers", "plc_procedure_only", "talker_contro
 # The smaller losses of level show from where each of the two measures for it finds one.
 INFORMATION = {
     "plc_correct", "swapped_packets_once", "clipping_word_1db", "clipping_word_half_db",
-    "quiet_4db", "quiet_3db", "quiet_2db",
+    "quiet_4db", "quiet_3db", "quiet_2db", "loud_2db", "loud_1db",
 }  # fmt: skip
 # These are judged beside the same speech as well, see `level_beside_db` in run_alarms().
-LEVEL_FAULTS = ("quiet_6db", "quiet_4db", "quiet_3db", "quiet_2db")
+LEVEL_FAULTS = ("quiet_6db", "quiet_4db", "quiet_3db", "quiet_2db", "loud_2db", "loud_1db")
 NEED_THE_SAME_SPEECH = {"none", *LEVEL_FAULTS}
 TALKER_FAULTS = ("talker_missing", "packets_buffered_by_count")
 TALKERS = (*TALKER_FAULTS, "talker_control")
@@ -195,7 +195,13 @@ def judge(name, marks, m, kind):
         return alarm["value"] > alarm["high"] if side == "high" else alarm["value"] < alarm["low"], alarm
     if name in LEVEL_FAULTS:
         alarms = {way: run_alarms(m, kind).get(measure) for way, measure in LEVEL_WAYS.items()}
-        ways = {way: bool(a and a["value"] is not None and a["value"] < a["low"]) for way, a in alarms.items()}
+        known = {way: a for way, a in alarms.items() if a and a["value"] is not None}
+        loud = name.startswith("loud")
+        ways = {
+            way: way in known
+            and (known[way]["value"] > known[way]["high"] if loud else known[way]["value"] < known[way]["low"])
+            for way in LEVEL_WAYS
+        }
         # Either warns for a real loss. At 6 dB both have to, because that is what proves each of them.
         found = all(ways.values()) if name == "quiet_6db" else any(ways.values())
         return found, {"ways": ways, "run": alarms}

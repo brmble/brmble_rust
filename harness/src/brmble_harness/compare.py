@@ -350,8 +350,12 @@ def summary(every, variants, kind):
         or (x["level"] and x["level"]["ok"] is False)
         for x in out.values()
     )
+    # Not enough speakers, or nothing to hold the level of a text against. The demand is about all texts, so then
+    # nobody knows, and that is no pass.
+    against = [x["level"] for x in out.values() if x["level"]]
+    unknown = any(x["ok"] is None or x["nothing_beside_it"] for x in against)
     return {
-        "status": "fail" if failed else "pass",
+        "status": "fail" if failed else "unknown" if unknown else "pass",
         "limits": kind,
         "block_measured": all(r.get("block_ms") for r in every),
         "not_final": limits()["not_final"],

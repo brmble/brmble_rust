@@ -1,6 +1,6 @@
 {
  "not_final": [
-  "the ranges for level, treble and cut-off peaks, and the limits talker_step_db and level_beside_db, are made before the 24 evaluation speakers were added (docs/research/03, section 8.4, G)"
+  "the full self-test has not passed with the limits of 2026-12-28 yet, and the false alarms have to be counted again with the present detectors (docs/research/03, section 8.4, G)"
  ],
  "run_validity": {
   "comment": "Causes outside the client. Set before the first run.",
@@ -28,85 +28,85 @@
   "match_low": 0.85,
   "match_mid": 0.33,
   "onset_lost_ms": 11.0,
-  "talker_peak_db": 8.1,
   "talker_step_db": 7.1,
+  "talker_peak_db": 8.1,
   "talker_spread_ms": 10.1
  },
  "ranges": {
   "codec-40k-10ms": {
-   "runs": 151,
+   "runs": 856,
    "events_may_be_real": false,
-   "delay_max_ms": 8.5,
-   "drift_ppm": 23.2,
-   "stopband_max_db": -73.8,
+   "delay_max_ms": 8.6,
+   "drift_ppm": 23.7,
+   "stopband_max_db": -72.4,
    "treble_min_db": -2.2,
-   "clips_per_minute": 2.0,
+   "clips_per_minute": 6.7,
    "cut_off_per_minute": 2.0,
-   "level_min_db": -1.2,
-   "level_max_db": 1.7,
-   "noise_max_dbfs": -64.8,
+   "level_min_db": -2.0,
+   "level_max_db": 2.4,
+   "noise_max_dbfs": -63.7,
    "level_beside_db": 0.6
   },
   "codec-72k-10ms": {
-   "runs": 151,
+   "runs": 856,
    "events_may_be_real": false,
    "delay_max_ms": 4.5,
    "drift_ppm": 20.3,
-   "stopband_max_db": -76.8,
-   "treble_min_db": -2.2,
-   "clips_per_minute": 2.0,
-   "cut_off_per_minute": 2.0,
-   "level_min_db": -1.0,
-   "level_max_db": 1.9,
-   "noise_max_dbfs": -64.6,
-   "level_beside_db": 0.5
-  },
-  "codec-40k-20ms": {
-   "runs": 151,
-   "events_may_be_real": false,
-   "delay_max_ms": 8.5,
-   "drift_ppm": 23.4,
-   "stopband_max_db": -74.0,
+   "stopband_max_db": -75.9,
    "treble_min_db": -2.3,
    "clips_per_minute": 2.0,
    "cut_off_per_minute": 2.0,
-   "level_min_db": -1.2,
-   "level_max_db": 1.8,
-   "noise_max_dbfs": -64.8,
+   "level_min_db": -1.9,
+   "level_max_db": 2.3,
+   "noise_max_dbfs": -63.5,
    "level_beside_db": 0.6
   },
-  "rig-tuned": {
-   "runs": 60,
-   "events_may_be_real": true,
-   "delay_max_ms": 72.4,
-   "drift_ppm": 23.3,
-   "stopband_max_db": -75.2,
-   "treble_min_db": -1.1,
-   "clips_per_minute": 2.0,
-   "cut_off_per_minute": 10.8,
-   "level_min_db": 3.2,
-   "level_max_db": 8.0,
-   "noise_max_dbfs": -64.3,
-   "level_beside_db": 1.1
+  "codec-40k-20ms": {
+   "runs": 856,
+   "events_may_be_real": false,
+   "delay_max_ms": 8.6,
+   "drift_ppm": 23.7,
+   "stopband_max_db": -72.4,
+   "treble_min_db": -2.4,
+   "clips_per_minute": 6.6,
+   "cut_off_per_minute": 2.0,
+   "level_min_db": -2.0,
+   "level_max_db": 2.4,
+   "noise_max_dbfs": -63.5,
+   "level_beside_db": 0.6
   },
   "rig-default": {
-   "runs": 60,
+   "runs": 204,
    "events_may_be_real": true,
    "delay_max_ms": 111.9,
-   "drift_ppm": 22.6,
-   "stopband_max_db": -77.6,
-   "treble_min_db": -4.1,
-   "clips_per_minute": 6.0,
-   "cut_off_per_minute": 11.5,
-   "level_min_db": 3.2,
+   "drift_ppm": 23.3,
+   "stopband_max_db": -77.2,
+   "treble_min_db": -4.6,
+   "clips_per_minute": 6.6,
+   "cut_off_per_minute": 18.1,
+   "level_min_db": 2.5,
    "level_max_db": 7.9,
-   "noise_max_dbfs": -67.1,
-   "level_beside_db": 1.1
+   "noise_max_dbfs": -64.4,
+   "level_beside_db": 1.4
+  },
+  "rig-tuned": {
+   "runs": 204,
+   "events_may_be_real": true,
+   "delay_max_ms": 72.4,
+   "drift_ppm": 23.4,
+   "stopband_max_db": -76.3,
+   "treble_min_db": -1.1,
+   "clips_per_minute": 6.1,
+   "cut_off_per_minute": 18.1,
+   "level_min_db": 2.4,
+   "level_max_db": 8.0,
+   "noise_max_dbfs": -63.7,
+   "level_beside_db": 1.4
   }
  },
  "calibration": {
-  "date": "2026-12-27",
-  "speakers": "calibration split of corpus/vctk-subset.json",
+  "date": "2026-12-28",
+  "speakers": "corpus/vctk-subset.json: calibration and evaluation for whole pieces and talkers in recordings, calibration for everything else",
   "offline_hours": 3.12,
   "mismatch_hours": {
    "codec-40k-10ms": 2.6,
@@ -124,13 +124,17 @@
    "match_mid": 0.06
   },
   "talker_peak_db": {
-   "lowest_present": 11.0185,
-   "highest_absent": 5.2165
+   "lowest_present": 4.9792,
+   "highest_absent": 6.3911
   },
-  "talker_spread_ms_max": 0.125,
+  "talker_step_db": {
+   "lowest_present": 8.0559,
+   "highest_absent": 6.1732
+  },
+  "talker_spread_ms_max": 9.9375,
   "recordings": {
-   "default": 30,
-   "tuned": 30
+   "default": 102,
+   "tuned": 102
   }
  },
  "false_alarms": {
