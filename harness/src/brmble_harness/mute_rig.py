@@ -1,0 +1,263 @@
+"""Make the recordings that mute.py judges: the app without its window talks to official Mumble, and mutes.
+
+What a recording is, comes from three words: its kind (mute, key or changes), its route (udp or tunnel) and its
+number. See harness/mute/README.md.
+"""
+
+import hashlib
+import json
+import os
+import random
+import re
+import time
+import uuid
+from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+
+from . import corpus, rig
+from .config import limits
+from .material import SPEECH_DBFS
+from .mute import LOUD, Click, Recording, find_clicks
+from .signals import SR, active_level, db, fade, frame_power, runs, undb
+
+FOLDER = rig.ROOT / "mute"
+KINDS = ("mute", "key", "changes")
+ROUTES = ("udp", "tunnel")
+EVENTS = 8  # mutes, or holds of the talk key, in one recording
+RECORDINGS = 10  # of each kind on each route
+LISTENER = "tuned"
+# The evaluation speakers stay unused until the owner decides about them (docs/research/03, section 8.4).
+SPLIT = "calibration"
+
+LEAD = 1.0  # seconds before the speech. The first sample is a sound, so that the talker knows when it begins
+SPOT = 0.6  # somebody speaks without a pause for this long around a command: 0.1 s before it and 0.4 s after it
+BEFORE, AFTER = 0.13, 0.45
+APART = 2.0  # seconds between two commands
+LONG = 20.0  # seconds of a mute in which everything else changes
+FORGOTTEN = 3.0  # seconds at the end, in which what was said before can still come
+
+
+def make(kind, number):
+    """(speech, plan of the commands as [(seconds, command)]). No sentence is in two recordings of one kind."""
+    if not 0 <= number < RECORDINGS:
+        raise ValueError(f"there are {RECORDINGS} recordings of each kind")
+    sentences = corpus.utterances(SPLIT)
+    sentences = random.Random(f"mute/{kind}").sample(sentences, len(sentences))[number::RECORDINGS]
+    rng = random.Random(f"mute/{kind}/{number}")
+    closes, opens = ("key-up", "key-down") if kind == "key" else ("mute", "unmute")
+    # With a talk key nobody hears anything until the first hold.
+    commands = [opens, closes] * EVENTS if kind == "key" else [closes, opens] * (2 if kind == "changes" else EVENTS)
+    parts, plan, n, last = [], [], 0, LEAD
+    while commands and sentences:
+        x = _sentence(sentences.pop())
+        found = _spots(x)
+        wait = LONG if kind == "changes" and commands[0] == opens else APART
+        for start, end in found:
+            at = LEAD + n / SR + rng.uniform(start + BEFORE, end - AFTER)
+            if commands and at - last >= wait:
+                plan.append((at, commands.pop(0)))
+                last, wait = at, LONG if kind == "changes" and commands[:1] == [opens] else APART
+        # Without a moment for a command a sentence only makes the recording longer, but a long mute needs that.
+        if found or wait == LONG or not parts:
+            parts.append(x)
+            n += len(x)
+    while sentences and LEAD + n / SR < last + FORGOTTEN:
+        parts.append(_sentence(sentences.pop()))
+        n += len(parts[-1])
+    if commands:
+        raise corpus.CorpusError(f"there is too little speech for {kind} {number}")
+    x = np.concatenate([np.zeros(int(LEAD * SR)), *parts])
+    x[0] = 0.01
+    if kind == "changes":
+        plan = sorted(plan + _changes(plan))
+    return x, [*plan, (len(x) / SR, "end")]
+
+
+def _sentence(entry):
+    """At the usual level, and without the silence around it."""
+    x = corpus.load_vctk(entry)
+    loud = np.flatnonzero(_loud(x))
+    x = x[max(0, loud[0] - 5) * SR // 100 : (loud[-1] + 7) * SR // 100]
+    x = x * undb(SPEECH_DBFS - active_level(x)[0])
+    return fade(x * min(1, 0.95 / np.abs(x).max()))
+
+
+def _loud(x):
+    # A little stricter than the judge, for whom the level is that of the whole recording.
+    return db(frame_power(x, SR // 50, SR // 100)) > active_level(x)[0] - LOUD + 1
+
+
+def _spots(x):
+    return [(a / 100, b / 100) for a, b in runs(_loud(x)) if b - a >= 100 * SPOT]
+
+
+# While somebody is muted, everything else changes that also opens or closes the microphone. In seconds after the mute.
+CHANGES = ((2.0, "key"), (4.0, "voice"), (6.0, "deafen"), (8.0, "undeafen"))
+RECONNECT = 10.0  # the network changes then, and the program needs some seconds to come back
+
+
+def _changes(plan):
+    return [(at + after, what) for at, command in plan if command == "mute" for after, what in CHANGES]
+
+
+def trace(route, plan):
+    """What the network does. Its time runs from a little over a second before the sound."""
+    period = {"start_ms": 0, "duration_ms": 600_000, "loss": 1.0, "before_start": True}
+    periods = [period] if route == "tunnel" else []
+    mutes = [at for at, what in plan if what == "mute"] if any(what == "deafen" for _, what in plan) else []
+    for at in mutes:
+        start = 20 * round((at + RECONNECT + 1.1) * 50)
+        moved = {"start_ms": start, "duration_ms": 20, "new_source": "address"}
+        if route == "tunnel":
+            before = periods.pop()
+            end = before["start_ms"] + before["duration_ms"]
+            moved |= {"loss": 1.0}
+            after = {"start_ms": start + 20, "duration_ms": end - start - 20, "loss": 1.0}
+            periods += [before | {"duration_ms": start - before["start_ms"]}, moved, after]
+        else:
+            periods.append(moved)
+    return {
+        "format": "brmble-net-trace",
+        "version": 1,
+        "name": f"mute-{route}",
+        "description": "For harness/mute",
+        "seed": 1,
+        "slot_ms": 20,
+        "duration_ms": 600_000,
+        "keep_order": True,
+        "periods": periods,
+    }
+
+
+def ensure_image():
+    """The image of the rig with our two scripts on top. Its name has a hash of all that is in it."""
+    base = rig.ensure_image()
+    files = [FOLDER / name for name in ("Dockerfile", "pulse.sh", "run.sh")]
+    made = hashlib.sha256(base.encode() + b"".join(p.read_bytes() for p in files)).hexdigest()
+    name = f"brmble-mute:{made[:12]}"
+    if rig.docker("image", "inspect", name).returncode:
+        r = rig.docker("build", "-t", name, "--build-arg", f"RIG={base}", str(FOLDER))
+        if r.returncode:
+            raise rig.RigError("the image for mutes does not build:\n" + r.stderr[-2000:])
+    return name
+
+
+def build(commit):
+    """The programs as one commit has them, see rig.build_brmble()."""
+    return rig.build_brmble(commit, FOLDER / "brmble.Dockerfile", "mute", "mute-talker")
+
+
+def record(out, kind, route, number, built, trial):
+    """One recording with everything that is needed to judge it. Returns what is in run.json.
+
+    `trial` says why it does not count, or is None if it does.
+    """
+    out = Path(out).resolve()
+    out.mkdir(parents=True)
+    audio, plan = make(kind, number)
+    sf.write(out / "in.wav", audio, SR, subtype="PCM_16")
+    text = "".join(f"{at:.6f} {what}\n" for at, what in plan)
+    (out / "plan.txt").write_text(text, newline="\n")
+    (out / "trace.json").write_text(json.dumps(trace(route, plan)), newline="\n")
+    warm = round(random.uniform(2, 5), 3)
+    image, name = ensure_image(), f"brmble-app-mute-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    build_, programs = built
+    cmd = ["run", "--rm", "--name", name, "--network", "none", "-v", f"{out}:/out", "-v", f"{programs}:/brmble:ro"]
+    values = {"TALK": "key" if kind == "key" else "voice", "LISTENER": rig.settings(LISTENER), "WARM": warm}
+    for k, v in values.items():
+        cmd += ["-e", f"{k}={v}"]
+    started = time.strftime("%Y-%m-%dT%H:%M:%S")
+    with rig.HostLoad() as load:
+        try:
+            r = rig.docker(*cmd, image, timeout=len(audio) / SR + 120)
+        except rig.subprocess.TimeoutExpired as e:
+            rig.docker("rm", "-f", name)
+            raise rig.RigError(f"{out.name} hung") from e
+    stall = out / "stall.json"
+    run = {
+        "kind": kind,
+        "route": route,
+        "number": number,
+        "trial": trial,
+        "brmble": build_,
+        "image": image,
+        "started": started,
+        "warm": warm,
+        "exit_code": r.returncode,
+        "host_cpu": load.summary(),
+        "stall": json.loads(stall.read_text()) if stall.exists() else None,
+        "block_ms": rig._read_blocks(out),
+    }
+    run["invalid"] = invalid_reasons(run, out)
+    (out / "run.json").write_text(json.dumps(run, indent=1))
+    return run
+
+
+CLICK = re.compile(r"^click (.+) ([\d.]+) ([\d.]+)$", re.M)
+
+
+def read(out):
+    """A recording, with the name of every click from what the talker says."""
+    x, _ = sf.read(out / "rec.wav", always_2d=True)
+    said = [(name, float(at), float(late)) for name, at, late in CLICK.findall((out / "talker.log").read_text())]
+    found = find_clicks(x[:, 2])
+    if len(found) != len(said):
+        raise rig.RigError(f"{out.name}: {len(found)} clicks are in the recording, and the talker played {len(said)}")
+    begin = np.flatnonzero(x[:, 0])[0] / SR
+    for at, (name, told, late) in zip(found, said, strict=True):
+        # The talker heard the first sound a little later than it was.
+        if not -1 <= 1000 * (at - begin - told) <= late + 10:
+            raise rig.RigError(f"{out.name}: the click for {name} is at {at - begin:.4f} s, and not at {told:.4f} s")
+    clicks = [Click(name, at, late) for at, (name, _, late) in zip(found, said, strict=True)]
+    return Recording(x[:, 0], x[:, 1], clicks)
+
+
+VOICE_BYTES = 60  # a ping is shorter, and a packet of speech at the lowest bit rate that we use is longer
+
+
+def by_udp(out):
+    """Seconds of speech that went to the server by UDP, from the log of the proxy."""
+    lines = (out / "proxy-packets.csv").read_text().splitlines()
+    names = lines[0].split(",")
+    rows = [dict(zip(names, line.split(","), strict=True)) for line in lines[1:]]
+    times = [float(r["time_ms"]) for r in rows
+             if r["direction"] == "up" and r["fate"] == "sent" and int(r["bytes"]) > VOICE_BYTES]  # fmt: skip
+    if len(times) < 2:
+        return 0.0
+    return len(times) * round(float(np.median(np.diff(times))) / 10) / 100
+
+
+def invalid_reasons(run, out):
+    """Causes outside of the program only, as for the other recordings of the rig (docs/research/03, section 7.1).
+    A bad result is never a reason."""
+    lim, why = limits()["run_validity"], []
+    if run["exit_code"]:
+        error = out / "rig-error.txt"
+        why.append(f"rig exit code {run['exit_code']}: {error.read_text().strip() if error.exists() else ''}")
+    if not (out / "rec.wav").exists():
+        return [*why, "no recording"]
+    if set(run["block_ms"].values()) != {rig.BLOCK_MS}:
+        why.append(f"the virtual devices made blocks of {run['block_ms']} ms, not {rig.BLOCK_MS}")
+    if run["host_cpu"]["mean"] > lim["host_cpu_mean"]:
+        why.append(f"host CPU {run['host_cpu']['mean']:.1%} on average, limit {lim['host_cpu_mean']:.0%}")
+    if run["stall"] is None or run["stall"]["late_ms_max"] > lim["stall_ms"]:
+        why.append(f"machine stalled: {run['stall']}, limit {lim['stall_ms']} ms")
+    problems = json.loads((out / "proxy-stats.json").read_text())["problems"]
+    why += [f"proxy: {problem}" for problem in problems]
+    return why + wrong_route(run, out)
+
+
+def wrong_route(run, out):
+    """The speech has to go the way that the recording is about."""
+    try:
+        heard = np.count_nonzero(read(out).ear) / SR
+    except rig.RigError as e:
+        return [str(e)]
+    udp = by_udp(out)
+    if run["route"] == "tunnel" and udp:
+        return [f"{udp:.1f} s of speech went by UDP, which is blocked"]
+    if run["route"] == "udp" and udp < 0.9 * heard:
+        return [f"only {udp:.1f} s of {heard:.1f} s of speech went by UDP"]
+    return []

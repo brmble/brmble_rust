@@ -14,6 +14,8 @@ workspace = true
 # A server on this PC that lets a test look at the window and click in it. build.rs and src/lib.rs
 # refuse it in a release build.
 driver = ["dep:gpui-driver", "gpui_platform/test-support"]
+# For the example `mute-talker`, which only the test rig uses. The program itself stays the same.
+pulse = ["brmble-device/pulse"]
 
 [dependencies]
 brmble-client.workspace = true
@@ -40,6 +42,11 @@ unicode-segmentation = "1"
 
 [target.'cfg(windows)'.dev-dependencies]
 gpui = { version = "=0.3.0", default-features = false, features = ["test-support"] }
+
+# The program without its window, for harness/mute.
+[[example]]
+name = "mute-talker"
+required-features = ["pulse"]
 
 # Opens real windows, see the file.
 [[test]]
