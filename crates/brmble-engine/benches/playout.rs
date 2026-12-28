@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use brmble_engine::codec::{EncoderConfig, FRAME_SAMPLES};
-use brmble_engine::playout::{Budget, Playout, PlayoutConfig, Received};
+use brmble_engine::playout::{Budget, ConcealConfig, Playout, PlayoutConfig, Received};
 
 #[path = "../tests/common/mod.rs"]
 mod common;
