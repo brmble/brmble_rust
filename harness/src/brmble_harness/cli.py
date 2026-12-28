@@ -1,4 +1,4 @@
-"""harness: fetch, selftest, proof, record, report, compare, analyse, trial, calibrate, false-alarms.
+"""harness: fetch, selftest, proof, record, report, compare, mute, analyse, trial, calibrate, false-alarms.
 
 Exit codes: 0 pass, 1 a gate failed, 2 the harness itself is broken, its input is invalid, or no gate failed but
 there were not enough speakers to prove anything.
@@ -137,6 +137,22 @@ def compare(args):
     out = report.write(args.out or root, r, report.compare_md(r))
     print(out / "report.md")
     return PASS if r["status"] == "pass" else FAILED
+
+
+def mute(args):
+    from . import corpus, mute_report, mute_rig, report
+
+    root = args.recordings or args.out or _stamp("mute")
+    if not args.recordings:
+        if not args.commit:
+            raise ValueError("--commit says which Brmble to record")
+        corpus.verify()
+        runs = mute_report.plan(args.kind, args.route, args.number)
+        mute_report.record_plan(root, runs, mute_rig.build(args.commit), args.trial)
+    r = mute_report.report(root)
+    out = report.write(args.out or root, r, mute_report.markdown(r))
+    print(f"{r['status']}: {out / 'report.md'}")
+    return {"green": PASS, "red": FAILED}.get(r["status"], NOTHING_PROVEN)
 
 
 def analyse(args):
@@ -302,6 +318,16 @@ def parser():
     s.add_argument("--order", type=int, default=1, help="another number gives another random order")
     s.add_argument("--netem", help="tc netem arguments, applied per hop")
     s.add_argument("--env", nargs="*", default=[], metavar="NAME=VALUE", help="passed to rig/run.sh: the proxy hook")
+    s.add_argument("--out")
+
+    s = sub.add_parser("mute", help="does anybody hear what is said while the app says that you are muted?")
+    s.set_defaults(run=mute)
+    s.add_argument("--recordings", help="judge a folder that exists")
+    s.add_argument("--commit", help="of Brmble. It is built once")
+    s.add_argument("--kind", nargs="+", choices=("mute", "key", "changes"), default=("mute", "key", "changes"))
+    s.add_argument("--route", nargs="+", choices=("udp", "tunnel"), default=("udp", "tunnel"))
+    s.add_argument("--number", type=int, help="at most so many recordings of each kind. Too few for a verdict")
+    s.add_argument("--trial", metavar="WHY", help="these recordings count for nothing, and may be made at any time")
     s.add_argument("--out")
 
     s = add("analyse", analyse, "all signal measures of one file as JSON")

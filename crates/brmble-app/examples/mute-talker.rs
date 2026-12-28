@@ -10,8 +10,8 @@
 //!
 //! A line of the plan is a time in seconds since the microphone gave the first sound, and what happens
 //! then: `mute`, `unmute`, `key-down`, `key-up`, `voice`, `key`, `deafen`, `undeafen`, `leave` (the server),
-//! `again` (to it) or `end`. For every click it writes a line: `click NAME AT LATE`, with the time of the command in seconds and the most
-//! milliseconds that the click can be late.
+//! `again` (to it) or `end`. For every click it writes a line: `click NAME AT LATE`, with the time of the
+//! command in seconds and the most milliseconds that the click can be late.
 
 use std::process::ExitCode;
 

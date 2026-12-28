@@ -34,7 +34,7 @@ jobs:
   pulse:
     runs-on: ubuntu-latest
     env:
-      FEATURES: brmble-device/pulse,brmble-cli/pulse
+      FEATURES: brmble-device/pulse,brmble-cli/pulse,brmble-app/pulse
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -42,8 +42,10 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libpulse-dev
-      - run: cargo clippy -p brmble-device -p brmble-cli --features "$FEATURES" --all-targets --locked -- -D warnings
-      - run: cargo test -p brmble-device -p brmble-cli --features "$FEATURES" --lib --locked
+      - run: >
+          cargo clippy -p brmble-device -p brmble-cli -p brmble-app --features "$FEATURES" --all-targets --locked
+          -- -D warnings
+      - run: cargo test -p brmble-device -p brmble-cli --features brmble-device/pulse,brmble-cli/pulse --lib --locked
       - run: cargo build -p brmble-cli --features "$FEATURES" --example brmble-pulse --locked
 
   # The portable crates must keep compiling for Android (docs/PLAN.md, principle 6).
@@ -111,4 +113,4 @@ jobs:
       - run: uv run --no-sync ruff format --check .
       - run: uv run --no-sync pytest -n auto
       - name: Check shell scripts
-        run: bash -n rig/run.sh && bash -n rig/floor.sh && bash -n rig/pulse.sh && bash -n rig/clients.sh
+        run: for script in rig/*.sh mute/*.sh; do bash -n "$script" || exit 1; done
