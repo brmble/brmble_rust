@@ -649,6 +649,16 @@ Against M72 all these intervals are below 0, and c, e and f hold everywhere. The
 - **With the delays of N2,** the losses of N4 give X34 +0.139 [0.096, 0.188] against M72 and +0.164 [0.137, 0.197] against A72.
 - **PLCMOS and ViSQOL do not hear** what 33.6 kb/s costs above 8 kHz. Only the loudness there was measured, and it is right to 0.1 dB.
 
+## Above 8 kHz
+
+The exam could not say whether somebody hears the difference above 8 kHz while copies are on, and copies stay off until that is known. **What is compared for that, and by which rule, is in [`above-8-khz.md`](above-8-khz.md).** It was written before there was any script for it or any number:
+
+```text
+SHA-256 24a577fe1dacb5562a4ada8029ca868390e0ca4380139aa6a782dad336c819ed
+```
+
+That is of the file with line ends of one character, as in the repository. If it is another one now, the rule was changed afterwards.
+
 ## The switch in the client
 
 The client can now do what X34 did: `brmble talk --copies loss`. **It is off without that option,** and the app has no way to turn it on. The rule is in [`copies.rs`](../../brmble-proto/src/copies.rs) of `brmble-proto`, and the simulator uses the same code.
