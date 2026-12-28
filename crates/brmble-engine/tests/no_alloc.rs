@@ -15,7 +15,7 @@ use brmble_engine::codec::{
     MAX_PACKET_SAMPLES, Packet,
 };
 use brmble_engine::output::output_queue;
-use brmble_engine::playout::{Budget, Level, Playout, PlayoutConfig, Received};
+use brmble_engine::playout::{Budget, ConcealConfig, Level, Playout, PlayoutConfig, Received};
 
 mod common;
 
@@ -261,6 +261,10 @@ fn playout_does_not_allocate() {
 
     let mut playout = Playout::new(PlayoutConfig {
         talkers: 8,
+        conceal: ConcealConfig {
+            deep: true,
+            ..ConcealConfig::default()
+        },
         ..PlayoutConfig::default()
     })
     .unwrap();

@@ -39,8 +39,13 @@ fn main() {
         limited(3),
         Budget::UNLIMITED,
     ] {
+        // Without a budget it is what the program does.
         let mut playout = Playout::new(PlayoutConfig {
             talkers,
+            conceal: ConcealConfig {
+                deep: true,
+                ..ConcealConfig::default()
+            },
             ..PlayoutConfig::default()
         })
         .expect("memory");

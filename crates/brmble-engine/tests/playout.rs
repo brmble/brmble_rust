@@ -10,8 +10,8 @@ use brmble_engine::codec::{
 };
 use brmble_engine::output::output_queue;
 use brmble_engine::playout::{
-    Arrived, Budget, Costs, Counters, Event, Level, MAX_RECEIVED_BYTES, Playout, PlayoutConfig,
-    Received, Source, Stop,
+    Arrived, Budget, ConcealConfig, Costs, Counters, Event, Level, MAX_RECEIVED_BYTES, Playout,
+    PlayoutConfig, Received, Source, Stop,
 };
 use proptest::prelude::*;
 
@@ -64,6 +64,18 @@ impl Rig {
     fn small() -> Rig {
         Rig::new(PlayoutConfig {
             talkers: 4,
+            ..PlayoutConfig::default()
+        })
+    }
+
+    /// With deep concealment, which is off by default.
+    fn deep(talkers: usize) -> Rig {
+        Rig::new(PlayoutConfig {
+            talkers,
+            conceal: ConcealConfig {
+                deep: true,
+                ..ConcealConfig::default()
+            },
             ..PlayoutConfig::default()
         })
     }
@@ -156,6 +168,120 @@ impl Rig {
 
 fn concealed(counters: &Counters) -> u64 {
     counters.deep + counters.plain
+}
+
+/// Somebody who says words, and which of the packets are lost in each. Everything counts in packets of 10 ms.
+struct Words {
+    what: &'static str,
+    word: usize,
+    /// How much of the word and of the silence after it is sent.
+    sent: usize,
+    every: usize,
+    /// The first lost packet, and the first that comes again.
+    gaps: &'static [(usize, usize)],
+}
+
+/// Where the network of libopus goes wrong: the talker goes quiet in a gap, and an earlier gap left something behind.
+const WORDS: [Words; 3] = [
+    Words {
+        what: "a gap at the end of a word",
+        word: 30,
+        sent: 50,
+        every: 50,
+        gaps: &[(27, 33)],
+    },
+    Words {
+        what: "two gaps within a second",
+        word: 60,
+        sent: 80,
+        every: 80,
+        gaps: &[(20, 25), (57, 63)],
+    },
+    Words {
+        what: "a gap right after a reset",
+        word: 12,
+        sent: 25,
+        every: 140,
+        gaps: &[(9, 15)],
+    },
+];
+
+/// How many frames of 10 ms are more than 6 dB louder than the loudest place within 5 ms of the same sound without
+/// loss, which counts as at least -50 dBFS. All of it through the playout, with its fade.
+fn loud_frames(words: &Words, conceal: ConcealConfig) -> usize {
+    const TIMES: usize = 60;
+    let mut audio = speech((TIMES * words.every) as f32 / 100.0);
+    for (n, sample) in audio.iter_mut().enumerate() {
+        let at = n % (words.every * FRAME);
+        let left = (words.word * FRAME).saturating_sub(at);
+        // In 10 ms from and to the noise of a quiet room.
+        *sample *= (at.min(left) as f32 / FRAME as f32).clamp(0.001, 1.0);
+    }
+    let packets = encode(EncoderConfig::new(72_000), &audio, FRAME);
+    let [clean, torn] = [false, true].map(|lossy| {
+        let mut rig = Rig::new(PlayoutConfig {
+            talkers: 1,
+            conceal,
+            ..PlayoutConfig::default()
+        });
+        for (n, opus) in packets.iter().enumerate() {
+            let at = n % words.every;
+            let lost = lossy && words.gaps.iter().any(|gap| (gap.0..gap.1).contains(&at));
+            if at < words.sent && !lost {
+                rig.insert(1, n as u64, at + 1 == words.sent, opus);
+            }
+            rig.round();
+        }
+        // Otherwise the two are not at the same place.
+        assert_eq!(rig.counters().stretched, 0);
+        assert_eq!(concealed(&rig.counters()) > 0, lossy);
+        rig.sound
+    });
+    let is_loud = |frame: &usize| {
+        let around = (frame - FRAME / 2..=frame + FRAME / 2).step_by(24);
+        let places = around.filter_map(|at| clean.get(at..at + FRAME));
+        power(&torn[*frame..][..FRAME]) > 4.0 * places.map(power).fold(1e-5, f32::max)
+    };
+    let frames = (FRAME..torn.len()).step_by(FRAME);
+    frames.filter(is_loud).count()
+}
+
+/// Mumble has plain concealment. Quality scores hardly hear it when a gap is filled with something far too loud, so
+/// this counts it.
+#[test]
+fn what_fills_a_gap_is_no_louder_than_with_the_concealment_of_mumble() {
+    let ours = ConcealConfig::default();
+    let plain = ConcealConfig {
+        deep: false,
+        ..ours
+    };
+    for words in &WORDS {
+        assert!(
+            loud_frames(words, ours) <= loud_frames(words, plain),
+            "{}",
+            words.what
+        );
+    }
+}
+
+/// The network of libopus 1.6.1 starts a gap with what is left of an earlier one. If this fails after an update of
+/// libopus, that is probably repaired. Then deep concealment deserves a new trial, see "Lost packets" in the README.
+#[test]
+fn deep_concealment_is_still_too_loud() {
+    for words in &WORDS {
+        let [plain, deep] = [false, true].map(|deep| {
+            let conceal = ConcealConfig {
+                deep,
+                ..ConcealConfig::default()
+            };
+            loud_frames(words, conceal)
+        });
+        println!(
+            "{}: {plain} loud frames, {deep} with deep concealment",
+            words.what
+        );
+        assert!(deep > plain, "{}", words.what);
+    }
 }
 
 fn power(samples: &[f32]) -> f32 {
@@ -977,7 +1103,7 @@ fn fast_talker(
     budget: impl Fn(u64) -> Budget,
 ) -> Vec<(usize, usize, usize)> {
     let packets = packets(&speech(4.0), 1);
-    let mut rig = Rig::small();
+    let mut rig = Rig::deep(4);
     let mut sequence = 0;
     for round in 0..rounds {
         while sequence * 996 / 1000 <= round {
@@ -1021,7 +1147,7 @@ fn every_deep_frame_is_paid_for() {
 #[test]
 fn a_packet_in_between_makes_it_a_new_gap() {
     let packets = packets(&speech(3.0), 1);
-    let mut rig = Rig::small();
+    let mut rig = Rig::deep(4);
     for (sequence, opus) in &packets[..250] {
         rig.insert(1, *sequence, false, opus);
         rig.round();
@@ -1277,10 +1403,7 @@ fn the_limiter_forgets_loud_talkers_while_nobody_asks() {
 /// Ten talkers all lose the same three packets.
 fn shared_loss(budget: Budget) -> Rig {
     let packets = packets(&speech(1.0), 1);
-    let mut rig = Rig::new(PlayoutConfig {
-        talkers: 10,
-        ..PlayoutConfig::default()
-    });
+    let mut rig = Rig::deep(10);
     rig.budget = budget;
     for (sequence, opus) in &packets {
         for talker in 0..10 {
@@ -1321,7 +1444,7 @@ fn deep_concealment_starts_a_few_at_a_time_and_goes_on() {
 #[test]
 fn nobody_spends_time_on_a_muted_talker() {
     let packets = packets(&speech(1.0), 1);
-    let mut rig = Rig::small();
+    let mut rig = Rig::deep(4);
     let muted = Level {
         muted: true,
         ..Level::default()

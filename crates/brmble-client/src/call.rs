@@ -203,7 +203,9 @@ impl Call {
         client: ClientConfig,
         config: CallConfig,
     ) -> io::Result<StartedCall> {
-        let measure = || costs::measure().ok();
+        // Only deep concealment needs to know it.
+        let deep = config.playout.conceal.deep;
+        let measure = move || deep.then(costs::measure)?.ok();
         Self::start_with(backend, client, config, READY, measure)
     }
 
