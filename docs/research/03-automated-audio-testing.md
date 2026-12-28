@@ -668,6 +668,14 @@ It also shows for the first time whether the misses come from a few speakers.
 
 There was no such rule before. The owner had said yes to the proof on the condition that the rehearsal is good, and the agents that build and coordinate this project then worked out what "good" means. So the rule is not his, and he hears that.
 
+**The outcome, on 2026-12-28: not good enough.** The rehearsal was judged once, with the frozen limits. Both parts of the rule say no: two gates failed, and three have more than 3 misses together. The [README](../../harness/README.md#rehearsal-on-evaluation-speech) has the numbers. So the proof was not started, and the 64 speakers are still unused.
+
+What the owner has to decide before there can be a proof:
+
+1. **The ranges for untouched speech and the limit for a missing talker.** They come from ten speakers, and more speakers would make them wider. But the ten cases that were looked at all come from the volume control of Mumble (inferred from the gain over time and from the samples). In three it pushes the voice into full scale, which is really in the recording. In three it makes the speech softer than in any calibration piece. In three the measure mistakes the moving volume for lost treble, and one is softer only in the median. So more speakers alone may not be enough. Every way out changes what is frozen.
+2. **Which speakers a second rehearsal uses.** If limits change because of this outcome, the 24 evaluation speakers are no longer independent of them.
+3. **Five swapped packets at 40 kb/s with 10 ms.** A swap in a voiced sound can leave the wave nearly as it was. First it has to be clear, on calibration speech, whether a better detector exists. If not, the question is what the harness has to find here.
+
 **How the sentences are drawn.** Written before anybody has heard or measured one of them. `corpus/make_manifest.py --more-proof` does it:
 
 1. The speakers stay the same 64, and their 20 sentences stay.

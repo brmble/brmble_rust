@@ -145,6 +145,13 @@ def test_a_recording_that_was_stopped_halfway_is_made_again(tmp_path, monkeypatc
     assert len(found) == 2 and all(r["split"] == "calibration" and r["client_error"] == [] for _, r in found)
 
 
+def test_the_same_recording_cannot_be_planned_twice(tmp_path, monkeypatch):
+    calls = fake_docker(monkeypatch)
+    with pytest.raises(rig.RigError, match="planned twice"):
+        rig.record_plan(tmp_path, [*PLAN, PLAN[0]], seconds=12)
+    assert calls == [] and list(tmp_path.iterdir()) == []
+
+
 def test_run_json_is_written_once_and_whole(tmp_path, monkeypatch):
     """Stopped at any moment, a session leaves either everything about a recording or no run.json."""
     fake_docker(monkeypatch)

@@ -73,8 +73,8 @@ def selftest_md(r):
         fault_table(r["faults"], {g["id"] for g in failed}, {g["id"] for g in few}),
         "Bold failed. In italics: at least 95% was right, but so few speakers cannot prove it.",
         "A profile passes a row when at least 95% right is proven with 95% confidence, counted per speaker: with 64 "
-        "speakers and 512 trials that allows 17 misses if all are of different speakers, and fewer if not. Mixes of "
-        "talkers share speakers, so for them only the share is judged.",
+        "speakers and 512 trials that allows 17 misses if all are of different speakers, and can be fewer if not. "
+        "Mixes of talkers share speakers, so for them only the share is judged.",
     ]
     ladder = r["clipping_ladder"]
     if ladder["found_of"]:
