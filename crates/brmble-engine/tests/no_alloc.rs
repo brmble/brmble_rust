@@ -9,6 +9,7 @@ use std::cell::Cell;
 use std::time::Duration;
 
 use brmble_engine::capture::{Capture, CaptureConfig, Format, Input, Transmit};
+use brmble_engine::codec::copies::Copier;
 use brmble_engine::codec::{
     Application, Concealment, Decoder, Encoder, EncoderConfig, FRAME_SAMPLES, MAX_PACKET_BYTES,
     MAX_PACKET_SAMPLES, Packet,
@@ -217,6 +218,7 @@ fn use_capture(mut capture: Capture, sound: &[f32]) {
                 capture.set_format(Format {
                     bitrate: 30_000 + n as u32 * 40,
                     frames_per_packet: 1 + n as u32 / 300,
+                    copies: n % 50 < 25,
                 });
                 let input = Input {
                     samples: block,
@@ -246,6 +248,16 @@ fn playout_does_not_allocate() {
         ..EncoderConfig::new(32_000)
     };
     let packets = encode(config, &pcm, FRAME_SAMPLES);
+    let mut copier = Copier::default();
+    let mut room = [0; MAX_PACKET_BYTES];
+    let with_copies: Vec<Vec<u8>> = (0..)
+        .zip(&packets)
+        .map(|(n, opus)| {
+            let sent = copier.attach(n, opus, &mut room).unwrap_or(opus).to_vec();
+            copier.keep(n, opus);
+            sent
+        })
+        .collect();
 
     let mut playout = Playout::new(PlayoutConfig {
         talkers: 8,
@@ -255,7 +267,7 @@ fn playout_does_not_allocate() {
     let (mut writer, mut reader) = output_queue(4096);
     let mut out = [0.0; 1024];
     let in_use = calls(|| {
-        for (n, opus) in packets.iter().enumerate() {
+        for (n, both) in packets.iter().zip(&with_copies).enumerate() {
             let n = n as u64;
             let now = Duration::from_millis(n * 10);
             for talker in 0..12u32 {
@@ -271,7 +283,7 @@ fn playout_does_not_allocate() {
                     talker,
                     sequence,
                     last: n % 40 == 39,
-                    opus,
+                    opus: if talker % 2 == 0 { both.0 } else { both.1 },
                     arrival: now,
                 });
             }
@@ -303,6 +315,7 @@ fn playout_does_not_allocate() {
     let counters = playout.counters();
     assert!(counters.from_fec > 0 && counters.deep > 0 && counters.plain > 0);
     assert!(counters.late > 0 && counters.strays > 0 && counters.no_room > 0);
+    assert!(counters.copies > 0, "{counters:?}");
     assert!(counters.stretched > 0, "{counters:?}");
     assert_eq!(in_use, 0);
 }

@@ -77,12 +77,17 @@ pub fn report(report: &Report, snapshot: &Snapshot) -> String {
         text.push_str(&line);
         text.push('\n');
     };
+    let copies = |count: u64, what: &str| match count {
+        0 => String::new(),
+        _ => format!(", {count} of them {what}"),
+    };
     line(format!(
-        "Sending: {} packets of {} ms in {} utterances, {}",
+        "Sending: {} packets of {} ms in {} utterances, {}{}",
         counters.packets,
         sending.format.frames_per_packet * 10,
         counters.utterances,
-        kbps(sending.format.bitrate)
+        kbps(sending.format.bitrate),
+        copies(counters.copies, "with a copy of an older one")
     ));
     line(format!("  from the microphone  {}", sending.microphone));
     line(format!("  until it is encoded  {}", sending.waited));
@@ -99,8 +104,10 @@ pub fn report(report: &Report, snapshot: &Snapshot) -> String {
     ));
     let heard = &receiving.counters;
     line(format!(
-        "Receiving: {} packets in {} utterances",
-        heard.packets, heard.spurts
+        "Receiving: {} packets in {} utterances{}",
+        heard.packets,
+        heard.spurts,
+        copies(heard.copies, "first as a copy in a later one")
     ));
     line(format!("  waiting for others   {}", receiving.buffered));
     line(format!("  until it is heard    {}", receiving.loudspeaker));
@@ -231,6 +238,10 @@ pub fn faults(
         .packets
         .saturating_sub(heard.packets + refused);
     count(gone, "packets that never reached the other user");
+    count(
+        heard.copies,
+        "packets that came first as a copy in a later one",
+    );
     let dropped = listener.statistics.dropped;
     count(dropped.unknown_speaker, "of them from somebody unknown");
     let broken = dropped.malformed + dropped.oversized + dropped.undecryptable;
@@ -240,7 +251,7 @@ pub fn faults(
         "packets for which the playout thread was too slow",
     );
     count(heard.late, "packets too late");
-    count(heard.duplicates, "packets twice");
+    count(heard.duplicates, "packets twice or after their copy");
     count(heard.strays, "packets that did not fit");
     count(heard.invalid, "packets that were invalid");
     count(heard.no_room, "packets of too many talkers");
@@ -447,7 +458,7 @@ mod tests {
         };
         assert_eq!(look(&report, &snapshot), [""; 0]);
 
-        let changes: [Change; 32] = [
+        let changes: [Change; 33] = [
             |report, _| microphone(report).gaps = 7,
             |report, _| microphone(report).lost = 7,
             |report, _| microphone(report).dropped = 7,
@@ -462,6 +473,7 @@ mod tests {
             |report, _| report.sending.counters.packets = 7,
             |report, _| report.sending.refused = 7,
             |report, _| report.sending.broken_off = 7,
+            |report, _| report.receiving.counters.copies = 7,
             |report, _| report.receiving.counters.late = 7,
             |report, _| report.receiving.counters.duplicates = 7,
             |report, _| report.receiving.counters.strays = 7,
@@ -485,7 +497,7 @@ mod tests {
             let (mut report, mut snapshot) = (report.clone(), snapshot.clone());
             change(&mut report, &mut snapshot);
             let found = look(&report, &snapshot);
-            let number = if index == 31 { "1 " } else { "7 " };
+            let number = if index == 32 { "1 " } else { "7 " };
             assert!(
                 found.len() == 1 && found[0].starts_with(number),
                 "{index}: {found:?}"

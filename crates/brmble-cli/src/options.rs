@@ -399,6 +399,7 @@ mod tests {
             let expected = Format {
                 bitrate,
                 frames_per_packet,
+                copies: false,
             };
             assert_eq!(options(&format!("{talk} {line}")).format, expected);
         }

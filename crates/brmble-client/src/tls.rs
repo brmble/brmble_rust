@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::Thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use brmble_proto::{Fingerprint, Time};
 use ring::digest;
@@ -21,8 +21,9 @@ use rustls::{CertificateError, ClientConfig, DigitallySignedStruct, SignatureSch
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf};
 use tokio::net::TcpStream;
 use tokio::runtime::Handle;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::{self, timeout_at};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
@@ -36,6 +37,9 @@ const CHUNK: usize = 16 * 1024;
 /// Head start of an address before the next one is tried as well.
 const NEXT_ADDRESS: Duration = Duration::from_millis(250);
 const MAX_ADDRESSES: usize = 8;
+/// How long the last words may take when a connection closes. A server that reads needs a moment, and one
+/// that does not must not hold up the end.
+pub(crate) const LAST_WORDS: Duration = Duration::from_millis(100);
 
 /// Why there is no connection to the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,7 +111,12 @@ pub(crate) struct TcpLink {
     outgoing: mpsc::UnboundedSender<Message>,
     /// Bytes handed over and not yet written.
     backlog: Arc<AtomicUsize>,
+    /// When the last message was handed over.
+    sent: Option<Instant>,
     task: JoinHandle<()>,
+    /// Once it is dropped the task closes its socket and ends.
+    stop: oneshot::Sender<()>,
+    runtime: Handle,
 }
 
 impl TcpLink {
@@ -125,10 +134,8 @@ impl TcpLink {
         let backlog = Arc::new(AtomicUsize::new(0));
         let events_out = EventSender { sender, network };
         let written = backlog.clone();
-        let task = runtime.spawn(async move {
-            if let Some(previous) = previous {
-                let _ = previous.await;
-            }
+        let (stop, stopped) = oneshot::channel();
+        let work = async move {
             let end = match connect(target, &events_out).await {
                 Ok(Some(stream)) => {
                     let write = Write {
@@ -142,12 +149,16 @@ impl TcpLink {
                 Err(error) => error,
             };
             events_out.send(TcpEvent::Lost(end)).await;
-        });
+        };
+        let task = runtime.spawn(work_after(previous, stopped, work));
         Self {
             events,
             outgoing,
             backlog,
+            sent: None,
             task,
+            runtime: runtime.clone(),
+            stop,
         }
     }
 
@@ -155,16 +166,17 @@ impl TcpLink {
         self.events.try_recv().ok()
     }
 
-    pub fn send(&self, bytes: Vec<u8>) {
+    pub fn send(&mut self, bytes: Vec<u8>) {
         self.enqueue(bytes, None);
     }
 
     /// Drops it if it still waits when it may not leave any more.
-    pub fn send_voice(&self, bytes: Vec<u8>, ticket: Ticket) {
+    pub fn send_voice(&mut self, bytes: Vec<u8>, ticket: Ticket) {
         self.enqueue(bytes, Some(ticket));
     }
 
-    fn enqueue(&self, bytes: Vec<u8>, ticket: Option<Ticket>) {
+    fn enqueue(&mut self, bytes: Vec<u8>, ticket: Option<Ticket>) {
+        self.sent = Some(Instant::now());
         self.backlog.fetch_add(bytes.len(), Ordering::Relaxed);
         // Fails only if the connection is gone, which `Lost` reports.
         let _ = self.outgoing.send(Message { bytes, ticket });
@@ -174,10 +186,56 @@ impl TcpLink {
         self.backlog.load(Ordering::Relaxed)
     }
 
-    /// Closes the socket. The task that is returned ends when that has happened.
+    /// Writes what waits, lets the server close first, and then closes the socket, all within
+    /// [`LAST_WORDS`]. Voice still needs its permission for that. If there are no last words it closes at
+    /// once. The task that is returned ends when the socket is closed.
     pub fn close(self) -> JoinHandle<()> {
-        self.task.abort();
+        let deadline = time::Instant::now() + LAST_WORDS;
+        // What was written a moment ago is perhaps not read yet, and can get lost too.
+        let just_sent = self.sent.is_some_and(|at| at.elapsed() < LAST_WORDS);
+        // Also while it still connects: before that is done nobody has anything to send.
+        if self.backlog() == 0 && !just_sent {
+            return self.abort();
+        }
+        let Self {
+            events,
+            outgoing,
+            stop,
+            mut task,
+            runtime,
+            ..
+        } = self;
+        // Without them the task ends after the last message, and does not wait for somebody who listens.
+        drop((events, outgoing));
+        runtime.spawn(async move {
+            if timeout_at(deadline, &mut task).await.is_err() {
+                drop(stop);
+                let _ = task.await;
+            }
+        })
+    }
+
+    /// Closes the socket at once, whatever waits. The task that is returned ends when that has happened.
+    pub fn abort(self) -> JoinHandle<()> {
+        drop(self.stop);
         self.task
+    }
+}
+
+/// Works until that is done or the other side of `stopped` is dropped. It always waits for `previous` first,
+/// even if there is nothing to do any more: whoever waits for this one waits for that socket too.
+async fn work_after(
+    previous: Option<JoinHandle<()>>,
+    stopped: oneshot::Receiver<()>,
+    work: impl Future<Output = ()>,
+) {
+    if let Some(previous) = previous {
+        let _ = previous.await;
+    }
+    tokio::select! {
+        biased;
+        _ = stopped => {}
+        () = work => {}
     }
 }
 
@@ -271,7 +329,7 @@ async fn connect_tcp(addresses: Vec<SocketAddr>) -> io::Result<TcpStream> {
     result
 }
 
-/// Moves data in both directions until nothing more can arrive.
+/// Moves data in both directions until nothing more can arrive, or [`TcpLink::close`] has nothing left to write.
 async fn transfer(
     stream: TlsStream<TcpStream>,
     events: &EventSender,
@@ -316,8 +374,11 @@ struct Write<'a> {
 }
 
 impl Write<'_> {
-    /// Writes until that fails, and then waits for `read` to end. What the server said last, such as
-    /// the reason of a kick, may still be on its way when writing already fails.
+    /// Writes until that fails or the queue ends, and then waits for `read` to end.
+    ///
+    /// If it fails, what the server said last, such as the reason of a kick, may still be on its way. If the
+    /// queue ends, the server has to close first: when we close and it goes on sending, the system answers
+    /// with a reset, and the server may lose what it did not read yet. That happened on Windows.
     async fn run(mut self, mut writer: impl AsyncWrite + Unpin) -> std::convert::Infallible {
         while let Some(Message { bytes, ticket }) = self.queue.recv().await {
             let mut pass = ticket.map(|ticket| self.gate.pass(ticket));
@@ -339,6 +400,7 @@ impl Write<'_> {
             }
             self.written.fetch_sub(bytes.len(), Ordering::Relaxed);
         }
+        let _ = writer.shutdown().await;
         std::future::pending().await
     }
 }
@@ -424,46 +486,58 @@ mod tests {
     use std::net::TcpListener;
     use std::task::Poll;
 
-    use tokio::sync::oneshot;
-
     use super::*;
 
+    /// Also if there was another one in between, which was closed before it could begin.
     #[test]
     fn connects_only_after_the_previous_connection_has_closed() {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let target = Target {
-            server: ServerAddress {
-                host: "127.0.0.1".into(),
-                port: listener.local_addr().unwrap().port(),
-            },
-            identity: Identity::create().unwrap(),
-            certificate: None,
-        };
-        let (close, closed) = oneshot::channel::<()>();
-        let previous = runtime.spawn(async { closed.await.unwrap() });
-        let network = std::thread::current();
-        let clock = Clock::start();
-        let gate = Arc::default();
-        let _link = TcpLink::open(
-            runtime.handle(),
-            target,
-            clock,
-            gate,
-            network,
-            Some(previous),
-        );
+        for others in 0..3 {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let open = |previous| {
+                let target = Target {
+                    server: ServerAddress {
+                        host: "127.0.0.1".into(),
+                        port,
+                    },
+                    identity: Identity::create().unwrap(),
+                    certificate: None,
+                };
+                let (clock, network) = (Clock::start(), std::thread::current());
+                let gate = Arc::default();
+                TcpLink::open(runtime.handle(), target, clock, gate, network, previous)
+            };
+            let (close, closed) = oneshot::channel::<()>();
+            let mut previous = runtime.spawn(async { closed.await.unwrap() });
+            for _ in 0..others {
+                previous = open(Some(previous)).close();
+            }
+            let _link = open(Some(previous));
 
-        listener.set_nonblocking(true).unwrap();
-        std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
-        close.send(()).unwrap();
-        listener.set_nonblocking(false).unwrap();
-        listener.accept().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let somebody_came = || match listener.accept() {
+                Ok(_) => true,
+                Err(error) => {
+                    assert_eq!(error.kind(), ErrorKind::WouldBlock);
+                    false
+                }
+            };
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!somebody_came());
+            close.send(()).unwrap();
+            let start = Instant::now();
+            while !somebody_came() {
+                assert!(start.elapsed() < Duration::from_secs(20), "it never came");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // The others never came.
+            assert!(!somebody_came());
+        }
     }
 
     /// What is written after a user mutes, of `messages` that waited then. The server does not read, so
@@ -482,7 +556,6 @@ mod tests {
             };
             assert!(sender.send(message).is_ok());
         }
-        drop(sender);
         let length = messages.iter().map(|(text, _)| text.len()).sum();
         let written = AtomicUsize::new(length);
         let write = Write {
@@ -520,7 +593,106 @@ mod tests {
             String::from_utf8(text).unwrap()
         });
         assert_eq!(written.into_inner(), 0, "nothing counts as waiting");
+        drop(sender);
         text
+    }
+
+    /// Closes a connection right after three words. The network is as wide as `room`. If they fit in there
+    /// they are all written before the closing, and otherwise some of them wait. Returns how long it took,
+    /// and what got through before the end. A server that `reads` also closes. When the closing begins the
+    /// computer is busy for `late` with something else.
+    fn close(room: usize, reads: bool, late: Duration) -> (Duration, String) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (ours, mut theirs) = tokio::io::duplex(room);
+        let (mut reader, writer) = tokio::io::split(ours);
+        let (outgoing, queue) = mpsc::unbounded_channel();
+        let (_sender, events) = mpsc::channel(1);
+        let backlog = Arc::new(AtomicUsize::new(0));
+        let written = backlog.clone();
+        let (stop, stopped) = oneshot::channel();
+        let work = async move {
+            let gate = Gate::default();
+            let write = Write {
+                queue,
+                written: &written,
+                gate: &gate,
+            };
+            tokio::select! {
+                end = reader.read_u8() => assert!(end.is_err()),
+                never = write.run(writer) => match never {},
+            }
+        };
+        let task = runtime.spawn(work_after(None, stopped, work));
+        let mut link = TcpLink {
+            events,
+            outgoing,
+            backlog,
+            sent: None,
+            task,
+            runtime: runtime.handle().clone(),
+            stop,
+        };
+        let words = ["one", "two", "three"];
+        for word in words {
+            link.send(word.into());
+        }
+        let fits = words.concat().len() <= room;
+        while fits && link.backlog() > 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // They stay the last words, however slow this computer is.
+        link.sent = link.sent.map(|at| at + Duration::from_secs(60));
+        let (stands, still) = std::sync::mpsc::channel();
+        runtime.spawn(async move {
+            stands.send(()).unwrap();
+            std::thread::sleep(late);
+        });
+        still.recv().unwrap();
+        let text = async move {
+            let mut text = String::new();
+            theirs.read_to_string(&mut text).await.unwrap();
+            text
+        };
+        let start = Instant::now();
+        let closing = link.close();
+        if reads {
+            let text = runtime.block_on(text);
+            runtime.block_on(closing).unwrap();
+            return (start.elapsed(), text);
+        }
+        runtime.block_on(closing).unwrap();
+        (start.elapsed(), runtime.block_on(text))
+    }
+
+    #[test]
+    fn closing_writes_what_waits_but_not_without_end() {
+        // A server that reads and closes does not cost all of the time. If it did, this computer can have
+        // been late, and then the last words may be missing, but nothing else.
+        let quick = (0..20).any(|_| {
+            let (took, text) = close(4, true, Duration::ZERO);
+            println!("closed after {took:?}: {text}");
+            assert!("onetwothree".starts_with(&text), "{text}");
+            took < LAST_WORDS && {
+                assert_eq!(text, "onetwothree");
+                true
+            }
+        });
+        assert!(quick, "it always waits until the limit");
+        // The time begins with the closing, also if the computer is late.
+        let late = LAST_WORDS * 2;
+        let in_time = (0..20).any(|_| close(4, false, late).0 < late + LAST_WORDS / 2);
+        assert!(in_time, "it begins to count too late");
+        // It reads nothing, or it does not close.
+        for (room, words) in [(4, "onet"), (64, "onetwothree")] {
+            let (took, text) = close(room, false, Duration::ZERO);
+            assert_eq!(text, words);
+            assert!(took >= LAST_WORDS, "{took:?}");
+            assert!(took < LAST_WORDS * 10, "{took:?}");
+        }
     }
 
     #[test]

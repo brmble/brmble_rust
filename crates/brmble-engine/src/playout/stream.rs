@@ -4,9 +4,11 @@
 //! the packets. The *clock* counts the samples that were played. Playback keeps some offset between
 //! them, and changing the delay means changing that offset.
 
+use super::copies::Losses;
 use super::delay::Arrivals;
-use super::store::{Ends, Span, Store};
+use super::store::{Came, Ends, Span, Store};
 use super::{Budget, Counters, Event, Playhead, PlayoutConfig, Received, Source, Stop};
+use crate::codec::copies::DISTANCE;
 use crate::codec::{Concealment, Decoder, Error, FRAME_SAMPLES, MAX_PACKET_SAMPLES, Packet};
 use crate::dsp::{Cut, Fifo, HALF, Kernel, MAX_PERIOD, MIN_PERIOD, rise};
 use crate::{Time, samples};
@@ -130,6 +132,8 @@ pub(super) struct Stream {
     loss: f32,
     /// Samples of the previous audio that packets carry a copy of.
     fec: i64,
+    /// Whether to wait for copies of older packets.
+    losses: Losses,
 }
 
 /// What happened to a packet.
@@ -139,7 +143,8 @@ pub enum Arrived {
     Stored,
     /// Its turn has passed, completely or in part.
     Late,
-    /// It came before.
+    /// Its sound came before, also if that was a copy in a later packet. If that was not played yet, this one takes
+    /// its place.
     Duplicate,
     /// Its number makes no sense with those before it. If the next one agrees, playback moves there.
     Stray,
@@ -186,6 +191,7 @@ impl Stream {
             late_at: -RECENT,
             loss: 0.0,
             fec: 0,
+            losses: Losses::new(),
         })
     }
 
@@ -207,6 +213,7 @@ impl Stream {
         self.fresh = true;
         self.loss = 0.0;
         self.fec = 0;
+        self.losses = Losses::new();
         self.late_at = clock - RECENT;
     }
 
@@ -236,22 +243,16 @@ impl Stream {
         })
     }
 
-    /// Takes a packet whose Opus data has been checked. `length` is 0 for a packet without sound.
-    pub fn insert(&mut self, packet: &Received, length: i64, clock: i64) -> Arrived {
-        let place = self.base.and_then(|base| self.place(base, packet, clock));
-        let fits = |start: &i64| {
-            let span = Span {
-                start: *start,
-                length,
-            };
-            !self.store.is_reused(span, packet.opus)
-        };
-        // If only the network was slow, this loses nothing: speech always plays from its start.
-        let counts = |start: &i64| {
-            let begins = self.state == State::Idle && self.fresh && *start >= self.decode_at;
-            !begins || clock + self.offset - start <= UNCOUNTED
-        };
-        let start = match place.filter(fits).filter(counts) {
+    /// Takes a packet whose Opus data has been checked. `length` is 0 for a packet without sound. `has_copy` says
+    /// that it came with a copy of an older one.
+    pub fn insert(
+        &mut self,
+        packet: &Received,
+        length: i64,
+        has_copy: bool,
+        clock: i64,
+    ) -> Arrived {
+        let start = match self.place(packet.sequence, packet.opus, length, clock) {
             Some(start) => start,
             None => {
                 let busy = self.state != State::Idle && clock - self.heard < SECOND / 10;
@@ -271,24 +272,31 @@ impl Stream {
         if length == 0 {
             return Arrived::Stored;
         }
-        if !self.store.first_time(span, packet.opus) {
+        let came = self.store.came(span, packet.opus);
+        if came == Came::Again {
             return Arrived::Duplicate;
         }
+        let silence = clock - self.heard;
         self.heard = clock;
-        self.arrivals.arrived(start, length, packet.arrival);
-        let settled = match self.state {
-            // Speech ended properly before this packet came.
-            State::Idle if self.fresh => self.decode_at,
-            // Speech was given up. The packet may still be of use, `begin` decides.
-            State::Idle => i64::MIN,
-            _ => self.needed(),
-        };
-        let late = start < settled;
+        let units = (length / FRAME) as u64;
+        self.losses
+            .came(packet.sequence, units, packet.last, has_copy, silence);
+        #[cfg(feature = "faults")]
+        let copy = packet.arrival == super::COPY;
+        #[cfg(not(feature = "faults"))]
+        let copy = false;
+        if !copy {
+            self.arrivals.arrived(start, length, packet.arrival);
+        }
+        let (late, useful) = self.judge(span);
+        // Also if a copy was faster: that says nothing about the network.
         if late {
             self.late_at = clock;
         }
-        // A late packet stays for now: if all are late, playback goes back to them.
-        let useful = self.state != State::Idle || span.end() > settled;
+        if came == Came::AfterCopy {
+            self.store.replace_copy(span, packet.opus);
+            return Arrived::Duplicate;
+        }
         if !useful {
             self.store.refuse();
         }
@@ -299,12 +307,59 @@ impl Stream {
         }
     }
 
+    /// Takes the copy of an older packet of 10 ms out of one that [`insert`](Self::insert) got just before. Nothing
+    /// if that packet came already, or if its number does not fit: only packets themselves start a new count, and
+    /// say how long the network takes. If that one comes later and this was not played yet, it takes over.
+    /// A copy that is late is no reason to hurry either.
+    /// Nothing either if speech ended between the two, which the sender never does, or if there is no free place.
+    pub fn insert_copy(&mut self, sequence: u64, opus: &[u8], clock: i64) -> Option<Arrived> {
+        let start = self.place(sequence, opus, FRAME, clock)?;
+        let carrier = start + DISTANCE as i64 * FRAME;
+        if self.ends.last_until(carrier).is_some_and(|end| end > start) {
+            return None;
+        }
+        let span = Span {
+            start,
+            length: FRAME,
+        };
+        let is_full = self.store.is_full();
+        if is_full || !self.store.copy_came(span, opus) {
+            return None;
+        }
+        let (late, useful) = self.judge(span);
+        if useful {
+            self.store.insert_copy(span, opus);
+        } else {
+            self.store.refuse();
+        }
+        Some(if late { Arrived::Late } else { Arrived::Stored })
+    }
+
+    /// Whether a packet is too late, at least in part, and whether it can still be of use.
+    fn judge(&self, span: Span) -> (bool, bool) {
+        let settled = match self.state {
+            // Speech ended properly before this packet came.
+            State::Idle if self.fresh => self.decode_at,
+            // Speech was given up. The packet may still be of use, `begin` decides.
+            State::Idle => i64::MIN,
+            _ => self.needed(),
+        };
+        let late = span.start < settled;
+        // A late packet stays for now: if all are late, playback goes back to them.
+        let useful = self.state != State::Idle || span.end() > settled;
+        (late, useful)
+    }
+
     /// Position of a packet, if its number fits to those before it.
-    fn place(&self, base: u64, packet: &Received, clock: i64) -> Option<i64> {
-        let units = packet.sequence.wrapping_sub(base) as i64;
+    fn place(&self, sequence: u64, opus: &[u8], length: i64, clock: i64) -> Option<i64> {
+        let units = sequence.wrapping_sub(self.base?) as i64;
         let start = units.checked_mul(FRAME)?;
         let early = start.checked_sub(clock + self.offset)?;
-        (-BEHIND..AHEAD).contains(&early).then_some(start)
+        let fits = (-BEHIND..AHEAD).contains(&early)
+            && !self.store.is_reused(Span { start, length }, opus);
+        // If only the network was slow, this loses nothing: speech always plays from its start.
+        let begins = self.state == State::Idle && self.fresh && start >= self.decode_at;
+        (fits && (!begins || -early <= UNCOUNTED)).then_some(start)
     }
 
     fn confirms_stray(&self, sequence: u64, clock: i64) -> bool {
@@ -326,6 +381,7 @@ impl Stream {
         self.offset = due * FRAME - clock;
         self.store.clear();
         self.arrivals.restart();
+        self.losses.jump();
         self.passed = i64::MIN;
         self.ends.clear();
         self.fresh = true;
@@ -541,11 +597,16 @@ impl Stream {
 
     /// The offset that playback should have.
     fn wanted(&mut self, config: &PlayoutConfig) -> Option<i64> {
+        #[cfg(feature = "faults")]
+        let longer = samples(config.faults.wait);
+        #[cfg(not(feature = "faults"))]
+        let longer = 0;
         let config = &config.delay;
-        let target = self.arrivals.target(config)?;
+        let target = self.arrivals.target(config)? - longer;
         // The copy of a lost packet is in the next one, so that has to be there as well.
         let wait = config.wait_for_fec && self.loss > 0.01;
-        Some(target - CLOSE - if wait { self.fec } else { 0 })
+        let wait = if wait { self.fec } else { 0 };
+        Some(target - CLOSE - wait.max(self.losses.wait()))
     }
 
     /// Decodes packets that have come before they are needed.
