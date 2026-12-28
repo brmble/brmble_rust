@@ -11,7 +11,7 @@ import subprocess
 import uuid
 from pathlib import Path
 
-from . import mute_rig, rig
+from . import mute_rig, mute_session, rig
 
 FILE = mute_rig.FOLDER / "check.Dockerfile"
 
@@ -32,6 +32,8 @@ def run(recordings, jobs=1, encoder=None):
     """`encoder` is only for recordings of a program that was built without its encoder next to it. Returns the worst
     exit code of the two."""
     root = Path(recordings).resolve()
+    # Here as well, because the container only sees this one folder.
+    mute_session.refuse_sealed(root)
     runs = [json.loads(path.read_text()) for path in sorted(root.glob("**/try*/run.json"))]
     images, commits = {r["image"] for r in runs}, {r["brmble"]["commit"] for r in runs}
     if len(images) != 1 or (len(commits) != 1 and not encoder):

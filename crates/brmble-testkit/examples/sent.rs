@@ -2,16 +2,70 @@
 //! (`SECONDS WHAT`), on a virtual clock, and writes what left to BASE.sent: a line per packet with the sample of the
 //! microphone at which it left, its number, whether it is the last, the sample of the microphone that comes first in
 //! it, and the packet itself in hex. Opens no device and no network. For harness/src/brmble_harness/mute_starts.py.
+//!
+//! With `--udp` before the names, every packet is written as it comes out of the encryption of UDP, once from the
+//! talker to the server and once from there to the listener. That can change a bit of a silent packet.
 
 use std::fmt::Write;
 use std::time::Duration;
 
 use brmble_engine::capture::{Capture, CaptureConfig, Input, KeyConfig, Outgoing, Transmit};
+use brmble_proto::crypt::CryptState;
+use brmble_proto::packet::{Legacy, Packet, PacketFormat, TARGET_NORMAL, Voice};
 
 const WARM: usize = 300; // blocks of silence before the sound, as the talker waits for it
 
+/// The way of a packet by UDP.
+struct Udp {
+    talker: CryptState,
+    server: CryptState,
+}
+
+impl Udp {
+    fn new() -> Self {
+        let state = || CryptState::new(&[7; 16], [1; 16], [1; 16]);
+        Self {
+            talker: state(),
+            server: state(),
+        }
+    }
+
+    fn carry(&mut self, packet: &Outgoing<'_>) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let mut voice = Voice {
+            speaker: None,
+            target: TARGET_NORMAL,
+            sequence: packet.sequence,
+            last: packet.last,
+            opus: packet.opus,
+        };
+        // Both ends have the same key and nonce here, so that one state can do both.
+        let sent = self
+            .talker
+            .encrypt(&Legacy::Client.encode(&Packet::Voice(voice))?);
+        let came = self.talker.decrypt(&sent).map_err(|_| "not decrypted")?;
+        let Packet::Voice(at_server) = Legacy::Server.decode(&came)? else {
+            return Err("no voice".into());
+        };
+        voice = Voice {
+            speaker: Some(1),
+            ..at_server
+        };
+        let sent = self
+            .server
+            .encrypt(&Legacy::Server.encode(&Packet::Voice(voice))?);
+        let came = self.server.decrypt(&sent).map_err(|_| "not decrypted")?;
+        let Packet::Voice(at_listener) = Legacy::Client.decode(&came)? else {
+            return Err("no voice".into());
+        };
+        Ok(at_listener.opus.to_vec())
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    for base in std::env::args().skip(1) {
+    let mut bases: Vec<_> = std::env::args().skip(1).collect();
+    let by_udp = bases.first().is_some_and(|first| first == "--udp");
+    for base in bases.drain(usize::from(by_udp)..) {
+        let mut udp = by_udp.then(Udp::new);
         let bytes = std::fs::read(format!("{base}.f32"))?;
         let mut speech: Vec<f32> = bytes
             .as_chunks::<4>()
@@ -47,7 +101,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     packet.sequence,
                     u8::from(packet.last)
                 );
-                for byte in packet.opus {
+                let opus = match &mut udp {
+                    Some(udp) => udp.carry(&packet).expect("every packet is a good one"),
+                    None => packet.opus.to_vec(),
+                };
+                for byte in opus {
                     let _ = write!(lines, "{byte:02x}");
                 }
                 lines.push('\n');

@@ -86,6 +86,9 @@ def _events(folder):
 
 
 def report(root, jobs=1):
+    from . import mute_session
+
+    mute_session.refuse_sealed(root)
     found = _runs(root)
     if not found:
         raise ValueError(f"there are no recordings in {root}")
@@ -131,9 +134,11 @@ def report(root, jobs=1):
     why = []
     if trials:
         why.append(f"these recordings test the tool and count for nothing ({', '.join(trials)})")
-    if tools != {mute_rig.tool()}:
+    # What was recorded by a plan of before does not depend on the judge. The seal says which one may look at it.
+    by_plan = tools == {mute_session.plan_hash()}
+    if tools != {mute_rig.tool()} and not by_plan:
         why.append("they were made with another version of the judge or of the plan")
-    if {run["young"] for _, run in found if run["kind"] == YOUNG_KIND} - {mute_young.tool()}:
+    if not by_plan and {run["young"] for _, run in found if run["kind"] == YOUNG_KIND} - {mute_young.tool()}:
         why.append("the mutes right after somebody began to speak were made with another plan")
     if len(builds) > 1:
         why.append("they are of more than one build of Brmble")
@@ -153,6 +158,7 @@ def report(root, jobs=1):
         "status": "no verdict" if trials else "red" if "red" in verdicts else "no verdict" if why else "green",
         "no_verdict_because": why,
         "limits": LIMITS["status"],
+        "judge": mute_rig.tool(),
         "tool": sorted(tools),
         "brmble": [json.loads(build) for build in sorted(builds)],
         "sessions": share,
@@ -190,7 +196,8 @@ def markdown(r):
     builds = ", ".join(build["commit"][:12] for build in r["brmble"])
     parts = [
         f"# Mute and the talk key: {r['status']}",
-        f"Brmble {builds} talks to official Mumble. Judge and plan: {', '.join(tool[:12] for tool in r['tool'])}. "
+        f"Brmble {builds} talks to official Mumble. Judge: {r['judge'][:12]}. "
+        f"Recorded by: {', '.join(tool[:12] for tool in r['tool'])}. "
         f"Limits: {r['limits']}.",
     ]
     if r["no_verdict_because"]:

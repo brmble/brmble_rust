@@ -114,7 +114,8 @@ def make(folder, count, seed):
         x.astype("<f4").tofile(folder / f"{name}.f32")
         plan = "".join(f"{at:.6f} {what}\n" for at, what in _commands(kind, rng, begins))
         (folder / f"{name}.plan").write_text(plan, newline="\n")
-        scenes.append({"scene": name, "kind": kind, "other_speech": new, **about})
+        udp = k // (2 * len(KINDS)) % 2 == 0
+        scenes.append({"scene": name, "kind": kind, "other_speech": new, "udp": udp, **about})
     return scenes
 
 
@@ -178,7 +179,9 @@ def search(base):
 def run(folder, program, scenes, jobs=1):
     """Lets the program send the scenes, and searches all packets."""
     bases = [str(Path(folder) / scene["scene"]) for scene in scenes]
-    subprocess.run([str(program), *bases], check=True)
+    for by_udp in (False, True):
+        if some := [base for base, scene in zip(bases, scenes, strict=True) if scene["udp"] == by_udp]:
+            subprocess.run([str(program), *(["--udp"] if by_udp else []), *some], check=True)
     with ProcessPoolExecutor(jobs) as pool:
         rows = [row for part in pool.map(search, bases) for row in part]
     return summary(scenes, rows)
@@ -201,6 +204,7 @@ def summary(scenes, rows):
     groups = {kind: [r for r in rows if about[r["scene"]]["kind"] == kind] for kind in dict.fromkeys(KINDS)}
     groups |= {
         "speech that was in no recording": [r for r in rows if about[r["scene"]]["other_speech"]],
+        "through the encryption of UDP": [r for r in rows if about[r["scene"]]["udp"]],
         "one packet": [r for r in rows if r["packets"] == 1],
         "two to four packets": [r for r in rows if 1 < r["packets"] < 5],
         "a first packet without any sound": [r for r in rows if r["level_db"] <= -115],

@@ -5,9 +5,9 @@ import numpy as np
 import pytest
 from made_up import recording, sent, voices
 
-from brmble_harness import mute_account
-from brmble_harness.mute import Click, judge
-from brmble_harness.packets import FADE_OUT, FRAME, Utterance, explain
+from brmble_harness import mute_account, opus
+from brmble_harness.mute import BITRATE, Click, judge
+from brmble_harness.packets import FADE_OUT, FRAME, Start, Utterance, comes_as, endings, explain, is_from
 from brmble_harness.signals import SR
 
 
@@ -57,6 +57,64 @@ def test_an_utterance_of_two_packets(silent, samples):
     assert len(utterance.packets) == 2 and start.same == 2
     # The first sample of a fade is so soft that one more or less can give the same packets.
     assert abs(start.sample - SR) <= 3 and abs(start.end - utterance.end) <= 3
+
+
+@pytest.mark.parametrize("silent", [346, 358, 474, 479])
+@pytest.mark.parametrize(("level", "twice"), [(1, 0), (0.01, 0), (0.01, 1)])
+def test_a_first_packet_that_is_too_soft_to_hear(silent, level, twice):
+    """As long as it takes to get to the end of the first packet, and then only the fade. Nobody hears the first one,
+    but it was not made from zeros. Six of these were missed in the first proof of the search."""
+    mic = np.round(level * voices(3) * 32768) / 32768
+    x = Start(SR, silent).samples(mic, 1)
+    last = endings(x[-FADE_OUT:], np.zeros(FRAME, np.float32), 0)[twice]
+    coder = opus.Coder(BITRATE)
+    utterance = Utterance([coder.step(x), coder.step(last)], 1.0)
+    utterance.sent = SR + FRAME
+    start = explain(utterance, mic, 0)
+    assert start.same == 2
+    # Some of it can be so soft that one sample more or less gives the same packets.
+    assert np.abs(start.samples(mic, 1) - x).max() < 1 / 32768
+
+
+def test_only_zeros_count_as_zeros():
+    nothing = opus.Coder(BITRATE).step(np.zeros(FRAME, np.float32))
+    x = np.zeros(4 * FRAME, np.float32)
+    x[FRAME - 1] = 1e-6
+    coder = opus.Coder(BITRATE)
+    packets = [coder.step(frame) for frame in x.reshape(-1, FRAME)]
+    assert [packet == nothing for packet in packets] == [False, False, True, True]
+    assert not np.any(opus.decode(packets))
+
+
+@pytest.mark.parametrize("header", [3, 4, 5, 6])
+def test_the_bit_that_the_encryption_changes(header):
+    """Every silent packet in the recordings by UDP had it, and none by TCP. It says nothing about the sound."""
+    mic = voices(3)
+    mic[: round(1.045 * SR) + 7] = 0
+    packets, nothing = sent(mic, [(1.0, 1.5)]), opus.Coder(BITRATE).step(np.zeros(FRAME, np.float32))
+    changed = bytearray(nothing)
+    changed[64 - header] ^= 1
+    assert packets[:4] == [nothing] * 4 and is_from(bytes(changed), nothing)
+    utterance = Utterance([bytes(changed) if packet == nothing else packet for packet in packets], 1.0)
+    utterance.sent = SR + FRAME
+    start = explain(utterance, mic, 0)
+    assert start.same == len(packets) and start.end
+
+
+def test_no_other_change_is_forgiven():
+    coder = opus.Coder(BITRATE)
+    nothing, sound = coder.step(np.zeros(FRAME, np.float32)), coder.step(np.float32(voices(1)[FRAME : 2 * FRAME]))
+    assert len(comes_as(nothing)) == 5 and comes_as(sound) == [sound]
+    right = {64 - header for header in range(3, 7)}
+    for packet, places in ((nothing, right), (sound, set())):
+        for at in range(len(packet)):
+            for bit in range(8):
+                changed = bytearray(packet)
+                changed[at] ^= 1 << bit
+                assert is_from(bytes(changed), packet) == (bit == 0 and at in places)
+    both = bytearray(nothing)
+    both[60] = both[61] = 1
+    assert not is_from(bytes(both), nothing) and not is_from(None, nothing)
 
 
 @pytest.mark.parametrize("samples", [1, 40, 121, 240, 360])

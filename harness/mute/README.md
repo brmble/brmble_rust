@@ -7,7 +7,7 @@ This lets the app talk to official Mumble, mutes it while somebody speaks, and l
 - **The judge: green.** In 52 recordings no command was over a limit. 684 of the 700 commands were judged. The last speech that left came at most 0.5 ms after "You are muted".
 - **The account: unknown, and it stays unknown.** It found nothing that was not allowed. But 60 of the 97,392 packets were not explained, 5 of them near a time that was closed, and there not one was allowed. The cause was found afterwards: a start that the search missed, in 2 recordings.
 
-Both tools have a next version now, and it needs new recordings: [the second session](#the-second-session). It is not recorded yet.
+Both tools get a next version, and that needs new recordings: [the second session](#the-second-session). Its plan is fixed. It is not recorded yet, and the search of the tools is still being repaired.
 
 **Known to be over the limit of that session, and hardly tested by its 52 recordings:** a mute right after somebody began to speak can lose more than 40 ms of what was said *before* the command. In a recording made to test the judge it was 67 ms. On a virtual clock it can happen until at most 0.32 s after the first packet, and costs at most 102.5 ms. That is the latest and the most that was found, and no proven maximum. Nobody hears anything from after the mute because of it. The owner made **an exception** for it on 2026-12-28, after these recordings: in the first 0.3 s it may be 100 ms. A mute can still fall just outside of that, see [below](#a-mute-right-after-somebody-began-to-speak).
 
@@ -20,6 +20,7 @@ uv run harness mute --commit COMMIT                      # all 52 recordings, mo
 uv run harness mute --commit COMMIT --trial "why" --kind mute --route udp --number 1
 uv run harness mute-check DIR --jobs 2                   # the judge and the account again, on what is there
 uv run harness mute-starts --sent PROGRAM --count 60     # does their search find every start? See below
+uv run harness mute-session --record DIR                 # the second session, by its plan. It shows nothing of it
 ```
 
 With `--trial` the recordings count for nothing, and the report says so. Exit codes: 0 green, 1 red, 2 no verdict.
@@ -184,25 +185,36 @@ It was frozen (`84f539f3`) before it ran over the 52 recordings of the first ses
 
 - **The encoder is the one of the program.** The first version used another build of the same Opus. It rounds differently in about 1 of 3,500 packets, and then a noise far below the last bit of the microphone was tried until the packet came out. It also calculated the fades with more bits than the program. Now both are the same, so every packet has to come out at once, and there is no noise any more.
 - **All bytes are compared, and not the sound that they give.** In a very soft utterance two places can give the same sound. The bytes tell them apart.
-- **The search for the start** has votes, tries 33 times as many starts, and knows utterances that begin in nothing at all and those of two packets.
+- **The search for the start** has votes, and knows utterances that begin in nothing at all and those of two packets. For an utterance of at most 13 packets it tries every start, more than four million of them. For a longer one it tries the 100,000 most likely ones, which is 33 times as many as before.
+- **It knows the bit that the encryption changes.** By UDP, Mumble's encryption turns over one bit of a packet that is nearly all zeros, against [an attack](https://eprint.iacr.org/2019/311), and the program does the same. That happens to a packet of digital silence, and nobody can hear it. The account forgives this one bit in such a packet, and no other. It came out when the second version went over the 52 recordings: 433 packets in 6 of them were unknown, all of those by UDP, because the first packet of the recording was silent.
 - **A mistake of the fourth judge was found on the way:** it tried a start in the middle of a packet only with 12 ms left out as well, which never happens. So it could miss such a start and then not judge it. It could never call it good. In the 52 recordings are 154 of them, and it missed none.
 
 ## Does the search find every start?
 
-One start that it misses makes the account say "unknown", and in a recording nobody can see where the start really was. So this was tried without recordings, **before the second session: not one may be missed.** `harness mute-starts` lets the sending side of the program run over made-up scenes of real speech on a virtual clock (`crates/brmble-testkit/examples/sent.rs`). That knows where every packet is from. The hard starts are made on purpose: very soft first packets, cuts in a row, a few milliseconds of sound, and speech that begins right after an unmute. Half of the scenes have only sentences that were in no recording of the first session.
+One start that it misses makes the account say "unknown", and in a recording nobody can see where the start really was. So this was tried without recordings, **before the second session: not one may be missed.** `harness mute-starts` lets the sending side of the program run over made-up scenes of real speech on a virtual clock (`crates/brmble-testkit/examples/sent.rs`). That knows where every packet is from. The hard starts are made on purpose: very soft first packets, cuts in a row, a few milliseconds of sound, and speech that begins right after an unmute. Half of the scenes have only sentences that were in no recording of the first session, and half go through the encryption of UDP.
 
-SEARCH-TABLE
+**The first time it failed.** Of 16,138 utterances, 75 were not explained to the last packet, and 2 more were explained with a wrong place. In 53 of the 75 there are only two packets, and the first one is so soft that it decodes to nothing but zeros. The search took such a packet for silence, and now it looks at the bytes. The other 22 are longer. The search is repaired with these starts, so they prove nothing any more. What counts is a second time, with other scenes:
+
+*Not done yet.*
 
 ## The second session
 
-The first session shaped the next version of both tools. So whatever they say about those 52 recordings now is only a report, and cannot make anything green. That needs new recordings. **All of this was fixed before the first of them:**
+The first session shaped the next version of both tools. So whatever they say about those 52 recordings now is only a report, and cannot make anything green. That needs new recordings.
+
+**They are made before both tools are final, and nobody looks at them until then.** The search for the start was not good enough yet when there was time to record, and the recordings do not depend on it. So the order is:
+
+1. The plan is fixed in [session2.json](session2.json), before the first recording: which ones, in which order, the hash of every program, and the hash of the sound, the commands and the network of each. It also says when a recording is invalid, and that is only by signs about the machine.
+2. `harness mute-session --record` makes them by that plan. It says `ok` or `invalid` about each one and nothing else, writes down the hash of every file, and closes the folder. That list is committed as `session2-files.json` right after the last one.
+3. The search is finished and tried with new starts, somebody else reads both tools, and then their versions are fixed in `session2-frozen.json`.
+4. Only then `harness mute-session --open` lets the judge and the account in. It checks first that no file changed and that the versions are those. Both run once.
+
+That the files were fixed before the tools can be seen in the history of this repository. **That nobody looked in between is a promise, and no file here can prove it.** In the first session the tools were final before the first recording, so this is a little less strict. If a repair of the tools needs something that these recordings do not have, all of them are made again, and it says so here. An outcome is never a reason for that.
 
 | What | |
 |---|---|
-| Program | PROGRAM |
-| Judge, version 5 | JUDGE |
-| Account, version 2 | ACCOUNT |
-| Moments right after somebody began to speak | YOUNG |
+| Plan | `6b791dee2b1b` |
+| Program | be3db93, of which the engine, the client and the protocol are those of `main` at 86eb26a |
+| Judge, version 5, and account, version 2 | not final yet |
 
 **What is recorded:** again 52 recordings, with the same kinds and the same numbers, but at other moments. A kind first gets the sentences that it did not have in the first session. Only a third of all sentences is fit for a command, so those are not enough: 206 of the 340 commands come in a new sentence, and the others at least 0.2 s from the command that was in it before. The ten mutes right after somebody began to speak are all in sentences that had such a mute before, because hardly any other is fit for one. The new one is at least 50 ms earlier or later.
 
@@ -225,7 +237,7 @@ The first session shaped the next version of both tools. So whatever they say ab
 2. The account is `good`, or `good, except for the packets that are named`. So it found nothing, no unknown packet is near a time that was closed, and at most 1 in 10,000 of the others is unknown.
 3. In every one of the ten recordings of a broken program the judge is red in the way of the table, and the account says `found`.
 
-If the judge is red or the account found something in the 52, the outcome is red. In every other case there is no verdict. A recording that the machine spoilt is made again, at most three times in all, and stays in the report. A bad outcome is never a reason to make one again, and both checks run once.
+If the judge is red or the account found something in the 52, the outcome is red. In every other case there is no verdict. A recording that the machine spoilt is made again. After three tries it counts as missing, and then there is no verdict. Every try stays in the report. A program that stops is such a sign as well, and it could be the program's own fault, so the report names the reason of each. A bad outcome is never a reason to make one again, and both checks run once.
 
 **What it can say then:** nobody hears what is said while the app says that you are muted, or after the talk key, for this commit, in Linux with the virtual devices of PulseAudio, over UDP and over the tunnel, with noise suppression and copies off.
 

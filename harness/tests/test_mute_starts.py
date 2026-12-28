@@ -10,7 +10,7 @@ from brmble_harness import mute_starts
 from brmble_harness.packets import FRAME
 from brmble_harness.signals import SR
 
-SCENE = {"scene": "calm-1-000", "kind": "calm", "other_speech": True, "gain_db": 0, "under": "nothing"}
+SCENE = {"scene": "calm-1-000", "kind": "calm", "other_speech": True, "udp": True, "gain_db": 0, "under": "nothing"}
 
 
 @pytest.fixture

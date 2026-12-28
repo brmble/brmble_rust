@@ -247,19 +247,25 @@ def build(commit):
     return rig.build_brmble(commit, FOLDER / "brmble.Dockerfile", "mute", "mute-talker")
 
 
-def record(out, kind, route, number, built, trial):
-    """One recording with everything that is needed to judge it. Returns what is in run.json.
-
-    `trial` says why it does not count, or is None if it does.
-    """
-    out = Path(out).resolve()
-    out.mkdir(parents=True)
-    audio, plan = make(kind, number)
+def write_given(out, route, audio, plan):
+    """What the talker gets: the sound, the commands and the network."""
     sf.write(out / "in.wav", audio, SR, subtype="PCM_16")
     text = "".join(f"{at:.6f} {what}\n" for at, what in plan)
     (out / "plan.txt").write_text(text, newline="\n")
     (out / "trace.json").write_text(json.dumps(trace(route, plan)), newline="\n")
-    warm = round(random.uniform(2, 5), 3)
+
+
+def record(out, kind, route, number, built, trial, warm=None, made_by=None):
+    """One recording with everything that is needed to judge it. Returns what is in run.json.
+
+    `trial` says why it does not count, or is None if it does. `made_by` is the hash of a plan that was fixed before,
+    see mute_session.py. Then the version of the judge says nothing about the recording.
+    """
+    out = Path(out).resolve()
+    out.mkdir(parents=True)
+    audio, plan = make(kind, number)
+    write_given(out, route, audio, plan)
+    warm = warm or round(random.uniform(2, 5), 3)
     image, name = ensure_image(), f"brmble-app-mute-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     build_, programs = built
     cmd = ["run", "--rm", "--name", name, "--network", "none", "-v", f"{out}:/out", "-v", f"{programs}:/brmble:ro"]
@@ -280,7 +286,7 @@ def record(out, kind, route, number, built, trial):
         "route": route,
         "number": number,
         "trial": trial,
-        "tool": tool(),
+        "tool": made_by or tool(),
         "brmble": build_,
         "encoder": hashlib.sha256((programs / ENCODER).read_bytes()).hexdigest(),
         "image": image,

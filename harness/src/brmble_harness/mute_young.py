@@ -60,10 +60,10 @@ def make(name):
     return x, [*((at, what) for at, what in plans()[name]["commands"]), (len(x) / SR, "end")]
 
 
-def record(out, name, route, built, trial):
+def record(out, name, route, built, trial, **how):
     """One recording, as mute_rig.record() makes it."""
     with mock.patch.object(mute_rig, "make", lambda kind, number: make(number)):
-        run = mute_rig.record(out, KIND, route, name, built, trial)
+        run = mute_rig.record(out, KIND, route, name, built, trial, **how)
     run["young"] = tool()
     (Path(out) / "run.json").write_text(json.dumps(run, indent=1), newline="\n")
     return run

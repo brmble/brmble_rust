@@ -255,8 +255,11 @@ class Trace:
 
 def of_all(root, jobs=1):
     """The outcome of every recording in a folder. The encoder has to be the one of the program that was recorded."""
+    from . import mute_session
+
     if not opus.own_encoder():
         raise ValueError("BRMBLE_ENCODER has to be the encoder of the program, see harness/mute/README.md")
+    mute_session.refuse_sealed(root)
     folders = [path.parent for path in sorted(Path(root).glob("**/try*/run.json"))]
     with ProcessPoolExecutor(jobs) as pool:
         return summary(list(pool.map(account, folders)))
