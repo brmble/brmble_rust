@@ -100,7 +100,8 @@ pub struct PlayoutConfig {
 }
 
 /// The time of arrival of a packet that only came as a copy in a later one. That says nothing about how late
-/// packets are, so it has no influence on the delay. For the simulator, like [`Faults::wait`].
+/// packets are, so the delay does not learn from it. If it is late playback does hurry, as in the trial with lost
+/// packets, but not for a real copy. For the simulator, like [`Faults::wait`].
 #[cfg(feature = "faults")]
 pub const COPY: Time = Time::MAX;
 

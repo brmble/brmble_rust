@@ -101,14 +101,23 @@ impl Store {
     }
 
     /// Whether the numbers of a packet were used before, for something else. Then the talker started
-    /// to count again, because a packet that comes twice is always the same. What a later packet says
-    /// that it was is no reason: only packets themselves say how a talker counts.
+    /// to count again, because a packet that comes twice is always the same. As long as a copy waits it is no
+    /// reason: then the packet itself knows better what it was.
     pub fn is_reused(&self, span: Span, data: &[u8]) -> bool {
         let mark = mark(data);
         units(span).any(|unit| {
             let seen = self.seen[place(unit)];
-            seen.unit == unit && !seen.as_copy && seen.mark != mark
+            seen.unit == unit && seen.mark != mark && !(seen.as_copy && self.waits_as_copy(unit))
         })
+    }
+
+    fn waits_as_copy(&self, unit: i64) -> bool {
+        const UNIT: i64 = FRAME_SAMPLES as i64;
+        let span = Span {
+            start: unit * UNIT,
+            length: UNIT,
+        };
+        (0..SLOTS).any(|slot| self.is_copy_of(slot, span))
     }
 
     /// Notes that a packet came by itself.
@@ -413,29 +422,53 @@ mod tests {
             assert!(!store.copy_came(span(unit), &[2]));
             assert!(store.insert_copy(span(unit), &[1]));
         }
-        // What a copy says that it was has no say in how the talker counts.
+        // While a copy waits, what it says has no say in how the talker counts.
         assert!(!store.is_reused(span(20), &[3]));
         assert_eq!(store.came(span(20), &[3]), Came::AfterCopy);
         assert!(store.is_reused(span(20), &[1]));
         store.replace_copy(span(20), &[3]);
         assert_eq!((store.data(span(20)), store.taken().count()), (&[3][..], 3));
-        // It was played, so there is nothing to replace.
+        // It was played, so there is nothing to replace, and something else means what it always means.
         store.remove(span(21));
+        assert!(store.is_reused(span(21), &[3]));
+        assert!(!store.is_reused(span(21), &[1]));
         assert_eq!(store.came(span(21), &[1]), Came::AfterCopy);
         store.replace_copy(span(21), &[1]);
         assert_eq!((store.taken().count(), store.unplayed()), (2, 0));
-        // One of 20 ms, whose second half came as a copy of 10 ms.
+    }
+
+    #[test]
+    fn a_long_packet_takes_the_place_of_a_copy_of_a_part_of_it() {
         let long = Span {
             start: 22 * 480,
             length: 2 * 480,
         };
-        assert_eq!(store.came(long, &[4]), Came::First);
-        assert!(store.insert(long, &[4]));
-        assert_eq!(store.covering(22 * 480), Some(long));
-        assert_eq!(store.came(long, &[4]), Came::Again);
-        assert!(!store.copy_came(span(23), &[4]));
-        // Both counted as a packet, and only one will be played.
-        assert_eq!((store.taken().count(), store.unplayed()), (2, 1));
+        for (halves, came) in [
+            (&[22][..], Came::First),
+            (&[23], Came::First),
+            (&[22, 23], Came::AfterCopy),
+        ] {
+            let mut store = Store::new();
+            for half in halves {
+                assert!(store.copy_came(span(*half), &[1]));
+                assert!(store.insert_copy(span(*half), &[1]));
+            }
+            assert!(!store.is_reused(long, &[4]));
+            assert_eq!(store.came(long, &[4]), came, "{halves:?}");
+            if came == Came::First {
+                assert!(store.insert(long, &[4]));
+            } else {
+                store.replace_copy(long, &[4]);
+            }
+            let held: Vec<Span> = store.taken().copied().collect();
+            assert_eq!((held, store.data(long)), (vec![long], &[4][..]));
+            // Each copy counted as a packet, and so did this one if it was the first of a part. One will be played.
+            let counted = halves.len() + usize::from(came == Came::First);
+            assert_eq!(store.unplayed(), counted as u64 - 1, "{halves:?}");
+            // Whatever comes for either half after that is no news.
+            assert_eq!(store.came(long, &[4]), Came::Again);
+            assert!(!store.copy_came(span(22), &[1]) && !store.copy_came(span(23), &[1]));
+        }
     }
 
     #[test]

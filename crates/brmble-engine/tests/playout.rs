@@ -1729,6 +1729,79 @@ fn an_overtaken_packet_counts_by_itself_too() {
     assert_eq!(steady(&with), steady(&without));
 }
 
+/// Whoever counts from 0 again says something else with the same numbers, also if those came as copies before.
+#[test]
+fn a_talker_can_count_again_over_numbers_that_came_as_copies() {
+    let said = packets(&speech(2.0), 1);
+    let sent = with_copies(&said);
+    for pause in [0, 20] {
+        let mut rig = patient();
+        // The first two are lost, so they only come as copies.
+        for (n, (sequence, opus)) in sent[..80].iter().enumerate() {
+            if n >= 2 {
+                rig.insert(1, *sequence, pause > 0 && n == 79, opus);
+            }
+            rig.round();
+        }
+        rig.rounds(pause);
+        let before = rig.counters();
+        assert_eq!((before.copies, before.duplicates), (2, 0));
+        for (n, (_, opus)) in said[100..150].iter().enumerate() {
+            let arrived = rig.insert(1, n as u64, n == 49, opus);
+            // Only in the middle of speech, one number is not enough to be sure.
+            let expected = if n == 0 && pause == 0 {
+                Arrived::Stray
+            } else {
+                Arrived::Stored
+            };
+            assert_eq!(arrived, expected, "{pause} {n}");
+            rig.round();
+        }
+        rig.rounds(20);
+        let frames = (rig.counters().from_packets - before.from_packets) / FRAME as u64;
+        assert!(frames >= 50 - u64::from(pause == 0), "{pause}: {frames}");
+    }
+}
+
+/// Playback only repeats a piece of the sound to get further behind if a packet itself was late.
+#[test]
+fn a_late_copy_is_no_reason_to_hurry() {
+    let said = packets(&speech(12.0), 1);
+    let sent = with_copies(&said);
+    // One in 50 is lost, too few to wait for copies, so those come too late. After 6 s the network becomes a bit
+    // slower for one in 5, but all of them are in time.
+    let play = |packets: &[(u64, Vec<u8>)]| {
+        let mut rig = Rig::small();
+        for (n, (sequence, opus)) in packets.iter().enumerate() {
+            let slower = if n >= 600 && n % 5 == 0 { 4 } else { 0 };
+            if n % 50 != 10 {
+                let arrived = rig.playout.insert(&Received {
+                    talker: 1,
+                    sequence: *sequence,
+                    last: false,
+                    opus,
+                    arrival: Duration::from_millis(rig.round * 10 + slower),
+                });
+                assert_eq!(arrived, Arrived::Stored);
+            }
+            rig.round();
+        }
+        rig
+    };
+    let (with, without) = (play(&sent), play(&said));
+    let (late, repeated) = (with.counters().late, |rig: &Rig| -> Vec<(u64, i32)> {
+        let longer = |(round, event): &(u64, Event)| match event {
+            Event::Stretched { samples, .. } if *samples > 0 => Some((*round, *samples)),
+            _ => None,
+        };
+        rig.events.iter().filter_map(longer).collect()
+    });
+    assert!(late >= 20, "{:?}", with.counters());
+    assert_eq!((repeated(&with), repeated(&without)), (vec![], vec![]));
+    // The delay did grow.
+    assert!(with.counters().slower > 48, "{:?}", with.counters());
+}
+
 /// The tunnel can bring more than a datagram. That is refused before anything looks into it.
 #[test]
 fn a_packet_that_is_too_long_is_refused_with_its_copy() {

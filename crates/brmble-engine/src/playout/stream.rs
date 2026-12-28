@@ -288,11 +288,15 @@ impl Stream {
         if !copy {
             self.arrivals.arrived(start, length, packet.arrival);
         }
+        let (late, useful) = self.judge(span);
+        // Also if a copy was faster: that says nothing about the network.
+        if late {
+            self.late_at = clock;
+        }
         if came == Came::AfterCopy {
             self.store.replace_copy(span, packet.opus);
             return Arrived::Duplicate;
         }
-        let (late, useful) = self.judge(span, clock);
         if !useful {
             self.store.refuse();
         }
@@ -304,8 +308,9 @@ impl Stream {
     }
 
     /// Takes the copy of an older packet of 10 ms out of one that [`insert`](Self::insert) got just before. Nothing
-    /// if that packet came already, or if its number does not fit: only packets themselves say how the talker
-    /// counts, and how long the network takes. If that one comes later and this was not played yet, it takes over.
+    /// if that packet came already, or if its number does not fit: only packets themselves start a new count, and
+    /// say how long the network takes. If that one comes later and this was not played yet, it takes over.
+    /// A copy that is late is no reason to hurry either.
     /// Nothing either if speech ended between the two, which the sender never does, or if there is no free place.
     pub fn insert_copy(&mut self, sequence: u64, opus: &[u8], clock: i64) -> Option<Arrived> {
         let start = self.place(sequence, opus, FRAME, clock)?;
@@ -321,7 +326,7 @@ impl Stream {
         if is_full || !self.store.copy_came(span, opus) {
             return None;
         }
-        let (late, useful) = self.judge(span, clock);
+        let (late, useful) = self.judge(span);
         if useful {
             self.store.insert_copy(span, opus);
         } else {
@@ -331,7 +336,7 @@ impl Stream {
     }
 
     /// Whether a packet is too late, at least in part, and whether it can still be of use.
-    fn judge(&mut self, span: Span, clock: i64) -> (bool, bool) {
+    fn judge(&self, span: Span) -> (bool, bool) {
         let settled = match self.state {
             // Speech ended properly before this packet came.
             State::Idle if self.fresh => self.decode_at,
@@ -340,9 +345,6 @@ impl Stream {
             _ => self.needed(),
         };
         let late = span.start < settled;
-        if late {
-            self.late_at = clock;
-        }
         // A late packet stays for now: if all are late, playback goes back to them.
         let useful = self.state != State::Idle || span.end() > settled;
         (late, useful)
