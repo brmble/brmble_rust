@@ -22,6 +22,11 @@ pub const PRIVACY_MOUSE: &str = "To hear this button while another program is in
 pub const MOUSE: &str = "You can also choose the wheel button or a side button of your mouse. Brmble then \
     gets every movement and click of your mouse during a call, and no keys.";
 
+/// What happens while Brmble waits for the choice. That is something else than during a call.
+pub const CHOOSING: &str = "While you choose, for 10 seconds at most, Brmble gets every key, mouse \
+    movement and click in its own window, even if you are muted or not in a call, and keeps only your \
+    choice.";
+
 /// What Windows does not give us. In the real test (section 8.3 of the document) none of 5 presses arrived.
 /// Only this, the one for the mouse and the reason for [`Why::NotDown`] below say it.
 pub const LIMIT: &str = "The key does not work while a program with administrator rights is in front. \
@@ -31,13 +36,15 @@ pub const LIMIT_MOUSE: &str = "The button does not work while a program that run
     front. \"While you speak\" does.";
 
 /// What stands next to the choice, for the key that the user has: what does not work, what happens with
-/// his keys or his mouse, and what else he can choose.
-pub fn notes(kind: Option<KeyKind>) -> [Option<&'static str>; 3] {
-    if kind == Some(KeyKind::Button) {
+/// his keys or his mouse, and what else he can choose. `waits` is while Brmble listens for the choice.
+pub fn notes(kind: Option<KeyKind>, waits: bool) -> [Option<&'static str>; 3] {
+    let [limit, privacy, mouse] = if kind == Some(KeyKind::Button) {
         [Some(LIMIT_MOUSE), Some(PRIVACY_MOUSE), None]
     } else {
         [Some(LIMIT), Some(PRIVACY), Some(MOUSE)]
-    }
+    };
+    let privacy = if waits { Some(CHOOSING) } else { privacy };
+    [limit, privacy, mouse]
 }
 
 /// A state that is normal for a moment is only shown after this long. The microphone needs some time to

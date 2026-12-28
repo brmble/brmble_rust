@@ -108,6 +108,8 @@ The settings show the short version next to the choice: *"To hear your talk key 
 
 Below it stands that there is another choice: *"You can also choose the wheel button or a side button of your mouse. Brmble then gets every movement and click of your mouse during a call, and no keys."*
 
+While Brmble waits for the choice, it listens in another way than during a call. So this stands in the place of the first text then: *"While you choose, for 10 seconds at most, Brmble gets every key, mouse movement and click in its own window, even if you are muted or not in a call, and keeps only your choice."*
+
 Whoever chose such a button reads this in the place of both: *"To hear this button while another program is in front, Brmble gets every movement and click of your mouse during a call, and no keys. It only checks whether it is this button. Nothing else is stored or sent. While you are muted or deafened it does not listen."*
 
 ### 3.2 In the code
@@ -232,7 +234,8 @@ The rule: **if Brmble is not certain that the key is down, the microphone is clo
 
 - When the user gets into another channel, one last packet that fades out still leaves (10 ms by default), and so does what is between the audio thread and the network thread. The server puts everything that is still on its way into the new channel, and that is more.
 - If the key thread hangs *and* the server ends the hold within the 300 ms of the lease, there is no sound. Those are two faults at once, and the window shows the mute.
-- After every change of what the user may do, and of his channel, a press in the first 50 ms does not count. The key then has to go up first.
+- After an ordinary unmute a press counts at once, because the thread starts to listen anew. A press in the first 50 ms does not count after a change of channel, and after a mute that was already over when the key thread looked. The key then has to go up first.
+- If the user unmutes while he holds a key that Windows never calls "down", its next repeat opens the microphone. For all other keys, and for the mouse, he has to let go first [inferred from the code, not tested]. He really holds his talk key then.
 - If the loudspeaker goes away in the middle of the sound and is back within a second, the rest is played.
 - While somebody types other keys, the question after a change of window waits behind them. During a hold the regular question still comes after 50 ms. If an "up" was lost and the user presses again within that time, the key is down in the end, and the hold goes on.
 - A key that is held repeats itself every 33 ms, after half a second (*calculated* from two measured holds on one PC: 2.115 s with 49 repeats, and 3.240 s with 83). Windows can be set to as slow as every 500 ms [memory]. If it is slower than 50 ms, *and* Windows still says "up" after unlocking for a key that is held, its next repeat opens the microphone. The same can happen at any speed if the key went down less than half a second before unlocking, because it does not repeat itself yet. The user really holds the key then, so the rules allow this.

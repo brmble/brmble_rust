@@ -5,7 +5,8 @@ use gpui::NavigationDirection;
 
 use super::*;
 use crate::key::{
-    Choice, KeyNow, KeyTrouble, LIMIT, LIMIT_MOUSE, MOUSE, PRIVACY, PRIVACY_MOUSE, Unchosen,
+    CHOOSING, Choice, KeyNow, KeyTrouble, LIMIT, LIMIT_MOUSE, MOUSE, PRIVACY, PRIVACY_MOUSE,
+    Unchosen,
 };
 
 const WAITS: &str = "Press a key or mouse button. Esc or a click here keeps the old one";
@@ -507,6 +508,40 @@ fn the_page_says_what_a_key_costs(cx: &mut TestAppContext) {
         bench.says("settings-key"),
         "Press a key or mouse button. Esc or a click here ends this"
     );
+}
+
+/// While it waits, Brmble gets keys and the mouse, also while the user is muted and outside a call. The text
+/// about a call says the opposite.
+#[gpui::test]
+fn the_page_says_what_it_gets_while_the_user_chooses(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Key, cx);
+    bench.open_settings();
+    for (kind, privacy) in [
+        (KeyKind::Modifier, PRIVACY),
+        (KeyKind::Button, PRIVACY_MOUSE),
+    ] {
+        bench.model.settings.kind = Some(kind);
+        bench.choice(Choice::None);
+        assert_eq!(bench.says("settings-key-privacy"), privacy);
+        // The worker can listen before the model says so.
+        bench.click("settings-key");
+        assert_eq!(bench.says("settings-key-privacy"), CHOOSING);
+        assert_eq!(bench.intents(), [Intent::ChooseKey(true)]);
+        bench.choice(Choice::Waiting);
+        assert_eq!(bench.says("settings-key-privacy"), CHOOSING);
+        // The user takes it back, and the worker does not know that yet.
+        bench.click("settings-key");
+        assert_eq!(bench.says("settings-key-privacy"), CHOOSING);
+        assert_eq!(bench.intents(), [Intent::ChooseKey(false)]);
+        for choice in [
+            Choice::Taken,
+            Choice::Unchanged(Unchosen::TimeOver),
+            Choice::None,
+        ] {
+            bench.choice(choice);
+            assert_eq!(bench.says("settings-key-privacy"), privacy);
+        }
+    }
 }
 
 /// The texts of this line are longer than it is.

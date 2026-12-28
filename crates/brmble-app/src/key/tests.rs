@@ -337,7 +337,7 @@ fn every_end_of_the_choice_has_its_own_words() {
 #[test]
 fn the_text_about_privacy_is_the_one_of_the_document() {
     let document = include_str!("../../../../docs/research/05-talk-key.md");
-    for text in [PRIVACY, PRIVACY_MOUSE, MOUSE] {
+    for text in [PRIVACY, PRIVACY_MOUSE, MOUSE, CHOOSING] {
         assert!(document.contains(&format!("*\"{text}\"*")), "{text}");
     }
 }
@@ -345,12 +345,14 @@ fn the_text_about_privacy_is_the_one_of_the_document() {
 /// Who has a button of the mouse gets the mouse, and nobody else does.
 #[test]
 fn the_notes_are_about_what_the_user_has() {
-    assert_eq!(
-        notes(Some(KeyKind::Button)),
-        [Some(LIMIT_MOUSE), Some(PRIVACY_MOUSE), None]
-    );
+    let button = Some(KeyKind::Button);
+    let all = [Some(LIMIT_MOUSE), Some(PRIVACY_MOUSE), None];
+    assert_eq!(notes(button, false), all);
+    assert_eq!(notes(button, true), [all[0], Some(CHOOSING), None]);
     for kind in [None, Some(KeyKind::Types), Some(KeyKind::Other)] {
-        assert_eq!(notes(kind), [Some(LIMIT), Some(PRIVACY), Some(MOUSE)]);
+        let all = [Some(LIMIT), Some(PRIVACY), Some(MOUSE)];
+        assert_eq!(notes(kind, false), all);
+        assert_eq!(notes(kind, true), [all[0], Some(CHOOSING), all[2]]);
     }
 }
 

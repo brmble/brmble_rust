@@ -385,7 +385,9 @@ fn expect_settings(model: &Model, add: &mut impl FnMut(&str, Role, &str)) {
             "settings-key-privacy",
             "settings-key-mouse",
         ];
-        for (id, text) in ids.into_iter().zip(crate::key::notes(settings.kind)) {
+        let waits = settings.choice == crate::key::Choice::Waiting;
+        let notes = crate::key::notes(settings.kind, waits);
+        for (id, text) in ids.into_iter().zip(notes) {
             if let Some(text) = text {
                 add(id, Role::Label, text);
             }

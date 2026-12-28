@@ -148,7 +148,9 @@ impl View {
             Choice::None | Choice::Waiting | Choice::Taken => None,
         };
         let kind = settings.kind.filter(|_| key.is_some());
-        let [limit, privacy, mouse] = key::notes(kind);
+        // From the click on, and until the worker says that it is over: it can listen before the model says
+        // so, and after the user took his click back.
+        let [limit, privacy, mouse] = key::notes(kind, waits || self.is_choosing());
         part("settings-talk-key", Role::Group, "Talk key")
             .flex()
             .flex_col()
