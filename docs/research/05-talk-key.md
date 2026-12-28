@@ -316,7 +316,8 @@ The sound from 20 ms before the press also leaves (`KeyConfig::lead`) [read]. So
 | 4,000 | 4.4-6.2% | 11-15 us | 3%, 5 us |
 | 8,000 | 8.7-10.4% | 11-13 us | 3%, 5 us |
 
-No memory was asked for. If 5,000 events wait already, each one takes 1.7-1.9 us (two runs). So most of the work is waking the thread up, once for each movement, and not looking at the event. What would help is to wake up less often, for example by reading what came in the last millisecond or two at once. That adds as much to the delay of a click. **Not decided yet:** whether to do that, or to accept the work. Until then this measurement fails when somebody runs it.
+No memory was asked for. If 5,000 events wait already, each one takes 1.7-1.9 us (two runs). So most of the work is waking the thread up, once for each movement, and not looking at the event. 
+**The next step** depends on the owner's own mouse in a game (section 8.4), because Windows 11 may give fewer movements to a program in the background. If the work is over the limits there too, the thread reads at most once every 2 to 4 ms. The 20 ms of sound before the press cover that, so no speech is lost, and the "up" comes at most that much later. From the numbers above that gives about 2% at 8,000 movements per second, which is within the limit, and 0.6-1% at 1,000, which is still a little over it [inferred]. Nothing of this is built. The limits stay as they are, so **this measurement fails today when somebody runs it.**
 
 *Not in it:* the work inside Windows, and the call that really reads the event. The real test (section 8.4) shows that call too, because it prints the work of the thread with a real mouse. Microsoft advises to read many events at once with `GetRawInputBuffer` for such mice [read]. By itself that only saves a part of the 1.7-1.9 us [inferred], because the thread would still wake up for each movement.
 
