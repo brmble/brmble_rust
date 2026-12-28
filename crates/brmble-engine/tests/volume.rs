@@ -474,6 +474,35 @@ fn a_peak_makes_no_jump_wherever_it_is_in_a_packet() {
     }
 }
 
+/// It keeps everything below -1 dB, but a sound at full scale has to get there without a step.
+#[test]
+fn switching_it_on_makes_no_step_in_a_sound_at_full_scale() {
+    // Its highest and lowest samples are at the edges of the packets.
+    let one = |n: usize| 0.999 * (std::f32::consts::TAU * n as f32 / 960.0).cos();
+    let sound: Vec<f32> = (0..2 * SECOND).map(one).collect();
+    for on in [50, 51] {
+        let mut settings = config(Transmit::Continuous);
+        settings.automatic_volume = false;
+        let run = run(settings, &sound, |n, capture| {
+            if n == on {
+                capture.set_automatic_volume(true);
+            }
+        });
+        let after = run.sound();
+        let on = on * FRAME_SAMPLES;
+        // Every utterance begins with a short fade.
+        assert_eq!(after[FRAME_SAMPLES..on], sound[FRAME_SAMPLES..on]);
+        let largest = |sound: &[f32]| {
+            let pairs = sound[FRAME_SAMPLES..].windows(2);
+            let steps = pairs.map(|pair| (pair[1] - pair[0]).abs());
+            steps.fold(0f32, f32::max)
+        };
+        let (own, sent) = (largest(&sound), largest(&after));
+        assert!(sent < own + 0.005, "{sent} instead of {own}");
+        assert!(highest(&after[on + FRAME_SAMPLES..]) < TOP);
+    }
+}
+
 /// Also while a sound at full scale goes on. The guard has work until the gain is at 0, and none after that.
 #[test]
 fn when_it_is_off_a_sound_at_full_scale_stays_as_it_is() {

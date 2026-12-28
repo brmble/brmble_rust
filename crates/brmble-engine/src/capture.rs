@@ -246,6 +246,8 @@ pub struct Faults {
     pub keep_all: bool,
     /// The automatic volume hears what the microphone hears, also what may not leave.
     pub volume_hears_all: bool,
+    /// Every packet also has the last 10 ms that came while nothing was sent, 60 dB softer.
+    pub whispers: bool,
     /// Instead of the automatic volume every 10 ms get the gain that they need by themselves, as in the first
     /// Brmble.
     pub gain_per_frame: bool,
@@ -342,6 +344,9 @@ pub struct Capture {
     seam: Seam,
     suppression: Suppression,
     volume: Volume,
+    /// The last frame that came while nothing was sent, for a deliberate fault.
+    #[cfg(feature = "faults")]
+    kept_back: [f32; FRAME_SAMPLES],
     tape: Tape,
     /// Samples that this utterance brought to the tape.
     passed: u64,
@@ -419,6 +424,8 @@ impl Capture {
         Ok(Self {
             config,
             volume,
+            #[cfg(feature = "faults")]
+            kept_back: [0.0; FRAME_SAMPLES],
             stamps: Stamps::default(),
             line: Line::new(HISTORY),
             processing: Processing::new(),
@@ -668,6 +675,10 @@ impl Capture {
             let Some(count) = count else {
                 self.line.keep(HISTORY);
                 self.silence();
+                #[cfg(feature = "faults")]
+                {
+                    self.kept_back = frame;
+                }
                 return;
             };
             self.begin(number, count, by_key);
@@ -1029,6 +1040,11 @@ impl Capture {
         self.configure(now.frames);
         let sound = &mut self.packet[..now.frames * FRAME_SAMPLES];
         self.ending.copy_from_slice(&sound[sound.len() - SEAM..]);
+        #[cfg(feature = "faults")]
+        if self.config.faults.whispers {
+            let pairs = sound.iter_mut().zip(self.kept_back.iter().cycle());
+            pairs.for_each(|(sample, other)| *sample += 0.001 * other);
+        }
         // Only now, when nothing of it can be taken back any more.
         self.volume.run(sound);
         let sound = &*sound;

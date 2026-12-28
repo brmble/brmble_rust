@@ -5,8 +5,9 @@
 //! sound that is taken back never got here. The detector that opens the microphone hears everything and
 //! remembers it for seconds, so it has no say in here: there is a second one that only hears what leaves.
 //!
-//! 1. **The level** is the mean power of the speech of the last 10 s. It is steady on purpose: a gain that
-//!    follows every word makes the noise between the words go up and down.
+//! 1. **The level** is an average of the power of speech that fades with 10 s of speech. What is older counts less and
+//!    less, but never for exactly nothing. It is steady on purpose: a gain that follows every word makes the noise
+//!    between the words go up and down.
 //! 2. **A change that lasts** cannot wait for that. If somebody is much louder for half a second, or softer for
 //!    one and a half, the level starts anew from there. If it was only a shout, or somebody else in the room,
 //!    the level from before comes back. Speech that is very much softer takes longer to count.
@@ -33,7 +34,7 @@ const UP: f32 = 0.12;
 const QUICK: f32 = 0.6;
 const DOWN: f32 = 0.6;
 
-/// Frames of speech that the level remembers: 10 s.
+/// Frames of speech with which the level fades: 10 s. After that time a frame counts for a third of what it did.
 const MEMORY: u32 = 1000;
 /// The level says enough to move the gain after this many frames of speech, and is steady after this many.
 const ENOUGH: u32 = 10;
@@ -79,10 +80,10 @@ const SILENT: f32 = 1000.0;
 const TOP: f32 = 0.891;
 /// The guard goes down by this factor per sample before a peak (20 dB in 20 ms), and comes back by this one
 /// after it (20 dB per second). Faster than that bends the voice more.
-const BEFORE: f32 = 0.9975;
+const BEFORE: f32 = 0.9976;
 const AFTER: f32 = 1.000_048;
 /// By this factor at most if a peak comes too early in a packet for that: 20 dB in 1 ms.
-const LATE: f32 = 0.95;
+const LATE: f32 = 0.9532;
 /// It comes back by this one when the volume is off, as fast as the gain goes to 0 dB (60 dB per second).
 const OFF: f32 = 1.000_144;
 
@@ -93,6 +94,8 @@ pub(super) struct Volume {
     factor: f32,
     /// What the guard leaves of a sample. 1 is all.
     guard: f32,
+    /// What it kept the end of the last packet below: [`TOP`], or 1 while it is off.
+    top: f32,
     gate: Detector,
     /// Frames since the last speech.
     quiet: u32,
@@ -138,6 +141,7 @@ impl Volume {
             gain: 0.0,
             factor: 1.0,
             guard: 1.0,
+            top: TOP,
             gate: Detector::new(above_noise),
             quiet: ENDED,
             lately: Ring::new(),
@@ -165,7 +169,7 @@ impl Volume {
     /// Another microphone. Between two utterances.
     pub(super) fn restart(&mut self) {
         self.forget();
-        (self.gain, self.factor, self.guard) = (0.0, 1.0, 1.0);
+        (self.gain, self.factor, self.guard, self.top) = (0.0, 1.0, 1.0, TOP);
     }
 
     fn forget(&mut self) {
@@ -293,36 +297,45 @@ impl Volume {
     /// Keeps the peaks of a packet below [`TOP`].
     fn protect(&mut self, packet: &mut [f32]) {
         let peak = packet.iter().fold(0f32, |peak, s| peak.max(s.abs()));
+        // Just switched on, a sound at full scale has to come down evenly.
+        let from = if self.top > TOP {
+            peak.max(self.top)
+        } else {
+            TOP
+        };
+        self.top = TOP;
         if peak <= TOP && self.guard == 1.0 {
             return;
         }
         // From the back, so that it is down when the peak comes.
         let mut room = [1.0; MAX_FRAMES * FRAME_SAMPLES];
         let mut next = 1.0;
-        for (room, sample) in room.iter_mut().zip(packet.iter()).rev() {
-            next = (next / BEFORE).min(TOP / sample.abs().max(TOP));
+        for (n, (room, sample)) in room.iter_mut().zip(packet.iter()).enumerate().rev() {
+            let top = top(from, n);
+            next = (next / BEFORE).min(top / sample.abs().max(top));
             *room = next;
         }
-        let down = self.way_down(packet);
-        for (sample, room) in packet.iter_mut().zip(room) {
-            let back = (self.guard * AFTER).min(1.0);
+        let down = self.way_down(packet, from);
+        for (n, (sample, room)) in packet.iter_mut().zip(room).enumerate() {
+            let (back, top) = ((self.guard * AFTER).min(1.0), top(from, n));
             self.guard = back.min(room.max(self.guard * down));
-            *sample = (*sample * self.guard).clamp(-TOP, TOP);
+            *sample = (*sample * self.guard).clamp(-top, top);
         }
     }
 
     /// How fast the guard may go down in this packet, as a factor per sample. The packet before it has left, so at the
     /// edge it can still be too high. Then it goes evenly to the peak that asks most of it.
-    fn way_down(&self, packet: &[f32]) -> f32 {
-        let samples = packet.iter().zip(1i16..);
-        let needs = samples.map(|(sample, n)| (TOP / (sample.abs() * self.guard), f32::from(n)));
-        let needs = needs.filter(|(need, _)| *need < 1.0);
-        let ways = needs.map(|(need, n)| need.powf(1.0 / n));
+    fn way_down(&self, packet: &[f32], from: f32) -> f32 {
+        let samples = packet.iter().enumerate();
+        let needs = samples.map(|(n, sample)| (n, top(from, n) / (sample.abs() * self.guard)));
+        let needs = needs.filter(|(_, need)| *need < 1.0);
+        let ways = needs.map(|(n, need)| need.powf(1.0 / (n + 1) as f32));
         ways.fold(BEFORE, f32::min).max(LATE)
     }
 
     /// Nothing is made louder, so there is nothing to guard. It only comes back from where it is.
     fn let_go(&mut self, packet: &mut [f32]) {
+        self.top = 1.0;
         for sample in packet {
             if self.guard == 1.0 {
                 return;
@@ -442,6 +455,12 @@ fn power(frame: &[f32; FRAME_SAMPLES]) -> Option<f32> {
     whole.then(|| parts.iter().sum::<f32>() / FRAME_SAMPLES as f32)
 }
 
+/// What sample `n` of a packet has to stay below: [`TOP`], and in the first frame on the way from `from` to there.
+fn top(from: f32, n: usize) -> f32 {
+    let way = ((n + 1) as f32 / FRAME_SAMPLES as f32).min(1.0);
+    from + (TOP - from) * way
+}
+
 /// The last `N` numbers.
 struct Ring<const N: usize> {
     numbers: [f32; N],
@@ -509,3 +528,26 @@ const _: () = assert!(
     SAMPLE_RATE as usize == 100 * FRAME_SAMPLES,
     "the speeds are per 10 ms"
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_guard_is_as_fast_as_the_text_says() {
+        // 20 dB in 20 ms and in 1 ms, and per second 20 dB and 60 dB back.
+        let rows = [
+            (BEFORE, 960, -20.0),
+            (LATE, 48, -20.0),
+            (AFTER, 48_000, 20.0),
+            (OFF, 48_000, 60.0),
+        ];
+        let change =
+            |factor: f32, samples: u32| f64::from(factor).log10() * 20.0 * f64::from(samples);
+        for (factor, samples, wanted) in rows {
+            let change = change(factor, samples);
+            assert!((change - wanted).abs() < 0.2, "{factor}: {change}");
+        }
+        assert!(change(LATE, 48) >= -20.0, "at most");
+    }
+}
