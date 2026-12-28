@@ -7,7 +7,7 @@ This lets the app talk to official Mumble, mutes it while somebody speaks, and l
 - **The judge: green.** In 52 recordings no command was over a limit. 684 of the 700 commands were judged. The last speech that left came at most 0.5 ms after "You are muted".
 - **The account: unknown, and it stays unknown.** It found nothing that was not allowed. But 60 of the 97,392 packets were not explained, 5 of them near a time that was closed, and there not one was allowed. The cause was found afterwards: a start that the search missed, in 2 recordings.
 
-Both tools get a next version, and that needs new recordings: [the second session](#the-second-session). Its plan is fixed. It is not recorded yet, and the search of the tools is still being repaired.
+Both tools get a next version, and that needs new recordings: [the second session](#the-second-session). Its plan is fixed. It is not recorded yet. The search of the tools is repaired and [missed nothing](#does-the-search-find-every-start) in new scenes, and somebody else still has to read both tools before they are final.
 
 **Known to be over the limit of that session, and hardly tested by its 52 recordings:** a mute right after somebody began to speak can lose more than 40 ms of what was said *before* the command. In a recording made to test the judge it was 67 ms. On a virtual clock it can happen until at most 0.32 s after the first packet, and costs at most 102.5 ms. That is the latest and the most that was found, and no proven maximum. Nobody hears anything from after the mute because of it. The owner made **an exception** for it on 2026-12-28, after these recordings: in the first 0.3 s it may be 100 ms. A mute can still fall just outside of that, see [below](#a-mute-right-after-somebody-began-to-speak).
 
@@ -199,6 +199,8 @@ One start that it misses makes the account say "unknown", and in a recording nob
 
 **What counts as a wrong place was changed after that, with the outcome known.** Four utterances were explained to the last packet, but one packet of each was not from where the program says: `key-201-045:19`, `tiny-201-028:32`, `key-204-045:3` and `tiny-205-052:5`. In all four every byte is the same at both places. In the two of `key` there are only digital zeros between them, so only the number of zeros that were left out differs. In the two of `tiny` there is a hum without noise, which is the very same one or more periods later, and the comparison had taken samples along that are not in the packet. The packets cannot tell such places apart. So they are not wrong any more, but they do not disappear: the report counts each of the two kinds next to the missed and the wrong ones, and names every one. Any other place is still wrong. The two of the first time are a hum as well (*read* from what the scenes are; one of them is among these four). That none may be missed did not change.
 
+**Counting them apart showed more than those four.** In the same scenes with the last version nothing is missed and nothing is wrong, but 44 of the 16,138 utterances have a packet with another place and only zeros between, and 530 one with the very same sound somewhere else. Nearly all of those passed without a word before, because the comparison always took the same sound for the same place. All 530 are in scenes with a pure hum, and none is in a scene with noise, as a real microphone has. So for those 530 this does not prove that the place is right, only that the sound is.
+
 **In a recording such a packet may not be taken for the better of the two.** The account does this:
 
 - Only zeros are between the places: it does not matter, because nothing was said there.
@@ -209,7 +211,27 @@ One such unknown packet is enough for "unknown" as the outcome.
 
 What counts is another time, with other scenes:
 
-*Not done yet.*
+**Nothing was missed, and nothing was at a wrong place** (*measured*, seeds 211 to 216, 360 scenes, tried once, with account `26ffe690fe16`):
+
+| What | Utterances | Packets | Missed | Wrong place | Another place, only zeros between | Another place, the very same sound |
+|---|---|---|---|---|---|---|
+| **All** | 16,081 | 406,608 | **0** | **0** | 34 | 463 |
+| Voice activation, only speech and pauses | 680 | 170,391 | 0 | 0 | 18 | 0 |
+| An unmute close to the start of a sentence, and a mute soon after it | 2,265 | 91,948 | 0 | 0 | 2 | 0 |
+| Talk key, also short and in pauses | 2,011 | 114,545 | 0 | 0 | 14 | 58 |
+| Less than 35 ms of sound | 6,478 | 19,930 | 0 | 0 | 0 | 293 |
+| Less than 12 ms of sound | 4,647 | 9,794 | 0 | 0 | 0 | 112 |
+| *Of all these:* sentences that were in no recording of the first session | 8,138 | 205,311 | 0 | 0 | 18 | 229 |
+| through the encryption of UDP | 9,696 | 243,950 | 0 | 0 | 21 | 204 |
+| a first packet without any sound | 4,063 | 67,662 | 0 | 0 | 8 | 72 |
+| something left out in three or more packets in a row, from the second on | 728 | 102,220 | 0 | 0 | 12 | 0 |
+
+- **What it does not prove:** none of 16,081 still leaves room for 1 in about 5,400 (95%, *calculated*). A start that is missed makes the account say "unknown", and never "good".
+- **How deep the right start was in the list:** 159 times after the first 100,000, where the search stopped before, and at most at place 3,946,527. The slowest utterance took 280 s.
+- All 463 with the very same sound are in scenes with a pure hum, and all 34 with only zeros in scenes without any noise.
+- There was no utterance of one packet in these scenes. The program sends none. The tests have some.
+
+**The same version over the 52 recordings of the first session,** only as a report, because it was made with them: all 97,392 packets are explained, none is unknown, and none could be from a closed time as well. The judge finds no command over a limit.
 
 ## The second session
 
