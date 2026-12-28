@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 brmble-client.workspace = true
 brmble-device.workspace = true
+brmble-echo.workspace = true
 brmble-engine = { workspace = true, features = ["faults"] }
 brmble-noise.workspace = true
 brmble-proto.workspace = true

@@ -6,7 +6,7 @@ use super::measure::{
 use super::mumble::{self, Version};
 use super::piece::{BEGIN, ECHO, Far, LENGTH, Piece, ms};
 use super::room::Room;
-use super::{Fault, Parts, RATE};
+use super::{Fault, Parts, RATE, ours};
 
 /// Which rooms, and which sentences of each speaker.
 #[derive(Debug, Clone, Copy)]
@@ -40,6 +40,9 @@ pub enum Who {
     /// No canceller.
     Nothing,
     Mumble(Version),
+    Ours,
+    /// Ours, with a fault that has to fail its row.
+    OursFaulty(Fault),
     /// The version that decides, with a fault. It has to fail the row of that fault. In row 8 it is no
     /// canceller, with a fault.
     Faulty(Fault),
@@ -50,6 +53,8 @@ impl Who {
         match self {
             Self::Nothing => "Nothing".to_owned(),
             Self::Mumble(version) => format!("{version:?}"),
+            Self::Ours => "Ours".to_owned(),
+            Self::OursFaulty(fault) => format!("Ours{fault:?}"),
             Self::Faulty(fault) => format!("{fault:?}"),
         }
     }
@@ -58,6 +63,8 @@ impl Who {
         match self {
             Self::Nothing => Parts::untouched(piece),
             Self::Mumble(version) => mumble::run(piece, version, None),
+            Self::Ours => ours::run(piece, None),
+            Self::OursFaulty(fault) => ours::run(piece, Some(fault)),
             Self::Faulty(fault @ (Fault::Leaks | Fault::CutsTreble)) => {
                 Parts::spoiled(piece, fault)
             }
@@ -68,8 +75,8 @@ impl Who {
     /// If it is needed for this row. A fault only is for its own.
     fn wants(self, row: usize) -> bool {
         match self {
-            Self::Nothing | Self::Mumble(_) => true,
-            Self::Faulty(fault) => fault.rows().contains(&row),
+            Self::Nothing | Self::Mumble(_) | Self::Ours => true,
+            Self::Faulty(fault) | Self::OursFaulty(fault) => fault.rows().contains(&row),
         }
     }
 }

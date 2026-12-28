@@ -733,6 +733,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "brmble-echo"
+version = "0.1.0"
+dependencies = [
+ "sonora-aec3",
+ "sonora-common-audio",
+ "sonora-fft",
+ "sonora-simd",
+]
+
+[[package]]
 name = "brmble-engine"
 version = "0.1.0"
 dependencies = [
@@ -784,6 +794,7 @@ version = "0.1.0"
 dependencies = [
  "brmble-client",
  "brmble-device",
+ "brmble-echo",
  "brmble-engine",
  "brmble-noise",
  "brmble-proto",

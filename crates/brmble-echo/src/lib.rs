@@ -1,0 +1,67 @@
+//! AEC3, the echo canceller of WebRTC, whose decisions can be used again on parts of a sound.
+//!
+//! A copy of `sonora-aec3` with a few marked changes. The README of this crate says which files are ours.
+
+mod adaptive_fir_filter;
+mod adaptive_fir_filter_erl;
+mod aec3_fft;
+mod aec_state;
+mod alignment_mixer;
+pub mod block;
+mod block_buffer;
+mod block_framer;
+pub mod block_processor;
+mod block_processor_metrics;
+mod canceller;
+mod cascaded_biquad_filter;
+mod circular_buffer;
+mod clockdrift_detector;
+mod coarse_filter_update_gain;
+mod comfort_noise_generator;
+pub mod common;
+pub mod config;
+mod decimator;
+mod decisions;
+mod delay_estimate;
+mod downsampled_render_buffer;
+mod echo_audibility;
+mod echo_path_delay_estimator;
+mod echo_path_variability;
+mod echo_remover;
+mod echo_remover_metrics;
+mod erl_estimator;
+mod erle_estimator;
+mod fft_buffer;
+mod fft_data;
+mod filter_analyzer;
+mod frame_blocker;
+mod fullband_erle_estimator;
+mod matched_filter;
+mod matched_filter_lag_aggregator;
+mod moving_average;
+mod nearend_detector;
+mod refined_filter_update_gain;
+mod render_buffer;
+mod render_delay_buffer;
+mod render_delay_controller;
+mod render_delay_controller_metrics;
+mod render_signal_analyzer;
+mod residual_echo_estimator;
+mod reverb_decay_estimator;
+mod reverb_frequency_response;
+mod reverb_model;
+mod reverb_model_estimator;
+mod signal_dependent_erle_estimator;
+mod spectrum_buffer;
+mod stationarity_estimator;
+mod subband_erle_estimator;
+mod subtractor;
+mod subtractor_output;
+mod subtractor_output_analyzer;
+mod suppression_filter;
+mod suppression_gain;
+mod three_band_filter_bank;
+mod transparent_mode;
+mod vector_math;
+
+pub use canceller::{Canceller, DELAY, FRAME, Frame, Parts};
