@@ -736,20 +736,8 @@ impl State {
         Strictness::from_key(self.kept.strictness.as_deref())
     }
 
-    /// What the engine gets for that. With a key it is always the usual one: there it only finds the end of
-    /// the last word after the key goes up.
     fn voice_config(&self) -> VoiceConfig {
-        let usual = VoiceConfig::default();
-        let above_noise = match self.strictness() {
-            _ if self.kept.push_to_talk => usual.above_noise,
-            Strictness::Low => 0.0,
-            Strictness::Normal => usual.above_noise,
-            Strictness::High => 7.0,
-        };
-        VoiceConfig {
-            above_noise,
-            ..usual
-        }
+        voice_config(self.strictness(), self.kept.push_to_talk)
     }
 
     fn complain(&mut self, problem: Option<String>) {
@@ -1155,6 +1143,22 @@ impl Keys {
     /// What the call should listen to.
     fn wanted(&self) -> Option<Key> {
         self.key.filter(|_| self.choice != Choice::Waiting)
+    }
+}
+
+/// What the engine gets for a choice. With a key it is always the usual one: there it only finds the end of
+/// the last word after the key goes up.
+fn voice_config(strictness: Strictness, by_key: bool) -> VoiceConfig {
+    let usual = VoiceConfig::default();
+    let above_noise = match strictness {
+        _ if by_key => usual.above_noise,
+        Strictness::Low => 0.0,
+        Strictness::Normal => usual.above_noise,
+        Strictness::High => 7.0,
+    };
+    VoiceConfig {
+        above_noise,
+        ..usual
     }
 }
 

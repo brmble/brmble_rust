@@ -1083,6 +1083,22 @@ fn the_settings_show_what_is_there_now() {
     program.close();
 }
 
+/// The values that the engine was measured with. A key leaves no choice.
+#[test]
+fn each_choice_has_its_own_value() {
+    let value = |strictness, by_key| {
+        let config = voice_config(strictness, by_key);
+        let usual = VoiceConfig {
+            above_noise: config.above_noise,
+            ..VoiceConfig::default()
+        };
+        assert_eq!(config, usual, "nothing else changes");
+        config.above_noise
+    };
+    assert_eq!(Strictness::ALL.map(|it| value(it, false)), [0., 5., 7.]);
+    assert_eq!(Strictness::ALL.map(|it| value(it, true)), [5.; 3]);
+}
+
 /// A sound that is a bit louder than the room opens the microphone only with the lowest value.
 #[test]
 fn how_strictly_noise_is_kept_out_reaches_the_engine() {
@@ -1093,9 +1109,10 @@ fn how_strictly_noise_is_kept_out_reaches_the_engine() {
     let desk = Desk::new();
     let mut program = Program::on(&desk, &data);
     program.send(Intent::ShowLevel(true));
+    // Before the microphone opens. After a softer room the noise itself would count as speech at first.
+    desk.say(bursts());
     let model = program.enter(&server);
     assert_eq!(model.settings.strictness, Strictness::Normal);
-    desk.say(bursts());
 
     let counts = |model: &Model| model.settings.speech == Some(true);
     let sends = |model: &Model| model.voice.as_ref().is_some_and(Voice::is_sending);
@@ -1113,10 +1130,18 @@ fn how_strictly_noise_is_kept_out_reaches_the_engine() {
         // It still says how the sound counts, and nobody hears it.
         (Strictness::Low, false, true, true),
     ];
+    let mut before = (false, false);
     for step @ (strictness, by_key, muted, speech) in steps {
         program.send(Intent::Strictness(strictness));
-        program.send(Intent::PushToTalk(by_key));
-        program.send(Intent::Mute(muted));
+        // Only when they change: the way of talking takes the choice along, and would hide that it did not
+        // arrive by itself.
+        if by_key != before.0 {
+            program.send(Intent::PushToTalk(by_key));
+        }
+        if muted != before.1 {
+            program.send(Intent::Mute(muted));
+        }
+        before = (by_key, muted);
         program.wait("the choice", |model| {
             let settings = &model.settings;
             let has_key = settings.talk != Talk::Voice;
