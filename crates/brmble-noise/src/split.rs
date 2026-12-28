@@ -12,6 +12,9 @@ use crate::{interp_band_gain, RnnModel, FRAME_SIZE, FREQ_SIZE, NB_BANDS, PITCH_B
 const SCALE: f32 = 32_768.0;
 /// A gain is at least this much of the one before it, as in `DenoiseState`.
 const HOLD: f32 = 0.6;
+/// What the filter against rumble remembers counts as nothing below this, 300 dB under the softest sound of
+/// 16 bits. Its square is still a normal number.
+const NOTHING: f32 = 1e-15;
 
 /// How much of each band is speech, for the window of one frame and the one before it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -33,8 +36,26 @@ impl Gains {
     };
 }
 
+/// The filter against rumble, as in `DenoiseFeatures::shift_and_filter_input`. That one never ends: after a
+/// sound it gives smaller and smaller numbers, and the smallest (subnormal) cost a processor more time. It also
+/// keeps a rest which nobody can clear. This one stops when there is nothing left to hear.
+#[derive(Default)]
+struct HighPass([f32; 2]);
+
+impl HighPass {
+    fn filter(&mut self, sound: &[f32; FRAME_SIZE]) -> [f32; FRAME_SIZE] {
+        let mut high = [0.0; FRAME_SIZE];
+        BIQUAD_HP.filter(&mut high, &mut self.0, &scaled(sound));
+        if self.0.iter().all(|rest| rest.abs() < NOTHING) {
+            self.0 = [0.0; 2];
+        }
+        high
+    }
+}
+
 /// The network. It says what is noise, and gives no sound out.
 pub struct Ears {
+    high_pass: HighPass,
     held: [f32; NB_BANDS],
     network: RnnState<'static>,
     features: Box<DenoiseFeatures>,
@@ -44,15 +65,16 @@ impl Ears {
     /// Allocates all memory.
     pub fn new() -> Self {
         Ears {
+            high_pass: HighPass::default(),
             held: [0.0; NB_BANDS],
             network: RnnState::new(Cow::Owned(RnnModel::default())),
             features: Box::new(DenoiseFeatures::new()),
         }
     }
 
-    /// Hears the next 10 ms. Full scale is 1.
+    /// Hears the next 10 ms. Full scale is 1, and every sample has to be finite.
     pub fn hear(&mut self, sound: &[f32; FRAME_SIZE]) -> Gains {
-        self.features.shift_and_filter_input(&scaled(sound));
+        self.features.shift_input(&self.high_pass.filter(sound));
         let mut gains = Gains::OPEN;
         if self.features.compute_frame_features() {
             return gains;
@@ -72,7 +94,7 @@ impl Ears {
 /// The filter. Only what it is given can be in what comes out, but it mixes sound of 36 ms and gives it out
 /// 10 ms later.
 pub struct Mouth {
-    high_pass: [f32; 2],
+    high_pass: HighPass,
     features: Box<DenoiseFeatures>,
 }
 
@@ -80,7 +102,7 @@ impl Mouth {
     /// Allocates all memory.
     pub fn new() -> Self {
         let mut mouth = Mouth {
-            high_pass: [0.0; 2],
+            high_pass: HighPass::default(),
             features: Box::new(DenoiseFeatures::new()),
         };
         mouth.forget();
@@ -89,7 +111,7 @@ impl Mouth {
 
     /// Forgets all sound, to the last bit.
     pub fn forget(&mut self) {
-        self.high_pass = [0.0; 2];
+        self.high_pass = HighPass::default();
         for _ in 0..PITCH_BUF_SIZE / FRAME_SIZE {
             self.features.shift_input(&[0.0; FRAME_SIZE]);
         }
@@ -99,12 +121,10 @@ impl Mouth {
         }
     }
 
-    /// Takes the next 10 ms with the gains of that time, and gives the 10 ms before it.
+    /// Takes the next 10 ms with the gains of that time, and gives the 10 ms before it. Every sample has to be
+    /// finite.
     pub fn speak(&mut self, sound: &[f32; FRAME_SIZE], gains: &Gains) -> [f32; FRAME_SIZE] {
-        // The filter of `shift_and_filter_input`. That one keeps a rest which nothing can clear.
-        let mut high = [0.0; FRAME_SIZE];
-        BIQUAD_HP.filter(&mut high, &mut self.high_pass, &scaled(sound));
-        self.features.shift_input(&high);
+        self.features.shift_input(&self.high_pass.filter(sound));
         let silence = self.features.compute_frame_features();
         if !gains.silence {
             if !silence {

@@ -59,6 +59,38 @@ fn both_parts_with_the_same_sound_are_the_original() {
     );
 }
 
+/// The smallest numbers cost a processor more time, and digital silence can last for hours. The original goes on
+/// with them. Ours stops, and that is the only difference: with the next sound both are the same again.
+#[test]
+fn nothing_is_left_of_a_sound_after_half_a_second_of_silence() {
+    let mut original = DenoiseState::new();
+    let (mut ears, mut mouth) = (Ears::new(), Mouth::new());
+    let silence = 100..400;
+    let mut rests = 0;
+    for (n, frame) in sound(600, 2).iter().enumerate() {
+        let is_silent = silence.contains(&n);
+        let frame = if is_silent { &[0.0; FRAME] } else { frame };
+        let mut expected = [0.0; FRAME];
+        let scaled: Vec<f32> = frame.iter().map(|sample| sample * 32_768.0).collect();
+        original.process_frame(&mut expected, &scaled);
+        expected.iter_mut().for_each(|sample| *sample /= 32_768.0);
+        let out = mouth.speak(frame, &ears.hear(frame));
+        assert!(out.iter().all(|sample| !sample.is_subnormal()), "{}", n);
+        if is_silent && bits(&out) != bits(&expected) {
+            // -360 dB of full scale.
+            let both = out.iter().chain(&expected);
+            assert!(both.into_iter().all(|sample| sample.abs() < 1e-18), "{}", n);
+            rests += 1;
+        } else {
+            assert_eq!(bits(&out), bits(&expected), "frame {}", n);
+        }
+        if is_silent && n >= silence.start + 50 {
+            assert_eq!(bits(&out), [0; FRAME], "{}", n);
+        }
+    }
+    assert!(rests > 0, "the original stops too");
+}
+
 #[test]
 fn a_filter_that_forgot_is_as_new() {
     let mut ears = Ears::new();

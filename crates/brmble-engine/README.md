@@ -271,6 +271,16 @@ The default is **72 kb/s in packets of 10 ms**, always with the low-delay coding
 - **Switching waits for the end of the utterance**, because the delay changes. With `Continuous` there is no end, and there the sound breaks off for one packet. After it was switched on, the network first has to learn the room.
 - The detector and the meter get the sound as it comes from the microphone, so voice activation decides the same with and without it.
 
+**It takes about 0.05 ms more per block of 10 ms at first sight, and 0.1 ms as a microphone gives them.** The slowest block in a thousand stays far below half of a period, 5 ms:
+
+| Time per block at 72 kb/s, in µs | p50 without | p50 with | p99.9 without | p99.9 with | max with |
+|---|---|---|---|---|---|
+| All blocks one after the other, `Continuous` | 35 | 85 | 84 | 166 (125 to 216) | 1922 |
+| The same, `VoiceActivation` | 34 | 74 | 80 | 254 (244 to 270) | 828 |
+| One block each 10 ms, right after the thread slept | 118 | 220 | 248 | 450 | 1236 |
+
+[measured, Ryzen 7 9850X3D, while other programs used 18 to 25% of the processor. The first two rows: `cargo bench -p brmble-engine --bench capture`, median of 14 runs of 30,000 blocks with the lowest and the highest run, and the highest value of all. The last row: 18,000 blocks each, by a program outside this repository. A real microphone thread also competes with its own program, which is not in here.]
+
 **It has two parts, one on each side of the permission.** A suppressor has to know the room before somebody speaks. One that only hears what may leave cuts 94 of 600 starts if the key goes down 20 ms before the sentence. This one cuts 1, the same as if everything may leave. [measured] But a suppressor also mixes sound of 36 ms, so one that hears everything brings sound from before a key press to after it.
 
 | Part | Gets | Gives |
@@ -283,11 +293,11 @@ The default is **72 kb/s in packets of 10 ms**, always with the low-delay coding
 - If sound is taken back, the frame before it is taken back too, because the filter mixed the two. At a release that comes late, up to 20 ms from before it are lost with it.
 - The last window of the filter can ring for up to 10 ms after the key went up. That is made of sound that was allowed: -87 dBFS at most in the test of the test kit. [measured]
 - **What forbidden sound still changes:** the network heard it, so it has an influence on how much noise is taken out of what leaves after it. No sound of it leaves, only the gains depend on it. The network remembers, so that influence has no fixed end.
-- **What had left before it was forbidden** cannot be called back. If a restriction comes late, the engine takes back the last 110 ms of the utterance, and the filter forgets everything. Of older sound the filter against rumble still has a trace in the last bits.
+- **What had left before it was forbidden** cannot be called back. If a restriction comes late, the engine takes back all that waits, and the filter forgets everything. Of what had left, the filter against rumble still has a trace in the last bits.
 
 `tests/permission.rs` runs all its series with the suppression too. It has a third way there: what may leave is nothing but zeros and what may not is loud, with the border at each of the 480 places in a frame. Then only zeros leave: after quick mutes, when the 100 ms before a key press may leave after all, and when sound is taken back. For the comparison to the bit the network has to hear the same in both runs, so there it gets made sound (`Faults::other_ears`). The filter gets what it always gets.
 
-If that comparison is not equal, it is done again with only the sound that had not left when it was forbidden, and that has to be equal to the last bit. What had left is measured from the packets, and in doubt it had not. In 4000 random series this was needed 6 times with the suppression, and never without it. [measured] The test fails if it is needed more than once in 50 series, or if the comparison misses sound that the engine keeps on purpose (`Faults::keep_some`, `Faults::keep_all`).
+If that comparison is not equal, it is done again with only the sound that had not left when it was forbidden, and that has to be equal to the last bit. What had left is measured from the packets, and in doubt it had not. In 8000 random series this was needed 14 times with the suppression, and never without it. In 4000 more, in which more sound waits than the line remembers, it was never needed. [measured] The test fails if it is needed more than once in 50 series, or if the comparison misses sound that the engine keeps on purpose (`Faults::keep_some`, `Faults::keep_all`).
 
 ### Place for echo cancellation and gain
 

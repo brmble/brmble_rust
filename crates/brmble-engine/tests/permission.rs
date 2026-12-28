@@ -1442,7 +1442,7 @@ fn a_late_release_takes_back_what_was_forgotten() {
         }
         series.check();
         for series in series.both() {
-            series.compare_with(&sound).unwrap();
+            series.compare_with(&sound[..series.length()]).unwrap();
         }
     }
 }
@@ -2021,8 +2021,8 @@ proptest! {
 }
 
 /// Of so many random series at most one may need the second comparison, so that it does not become the normal way
-/// out. Four runs of 1000 series needed it 0, 2, 2 and 2 times, so about 1 in 670. In 300 series this allows 6,
-/// and by chance it is more less than once in a million runs.
+/// out. Eight runs of 1000 series needed it 14 times, at most 3 times each, so about 1 in 570. In 300 series this
+/// allows 6, and by chance it is more about once in 700,000 runs.
 #[cfg(feature = "faults")]
 const REMEMBERED: usize = 50;
 

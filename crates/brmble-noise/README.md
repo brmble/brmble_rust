@@ -5,7 +5,7 @@ RNNoise in two parts that can hear different sound. The noise suppression of `br
 - `Ears` is the network. It hears everything and gives 22 gains for each 10 ms, but no sound.
 - `Mouth` is the filter. It uses those gains on the sound that it is given, and gives it out 10 ms later.
 
-With the same sound for both, the result is that of the crate to the last bit (`tests/split.rs`).
+With the same sound for both, the result is that of the crate to the last bit, except in digital silence. There the crate never stops: its filter against rumble gives smaller and smaller numbers, and the smallest cost a processor more time. Ours gives nothing but zeros after half a second. Per frame that is 39 µs instead of 90 in the second half of the first second, and 38 instead of 44 after that. [measured on a Ryzen 7 9850X3D; other processors can be slower with such numbers] Where they differ, both are below -360 dB of full scale (`tests/split.rs`).
 
 ## What is copied
 
