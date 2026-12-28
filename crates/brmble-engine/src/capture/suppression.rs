@@ -115,6 +115,12 @@ impl Suppression {
         self.waiting
     }
 
+    /// So many samples less than a frame come out with the next one: the utterance began in the middle of the
+    /// last frame. The tape has silence for them, and that has to stay there.
+    pub(super) fn owes(&self) -> usize {
+        self.delay().saturating_sub(self.waiting)
+    }
+
     /// Nothing that could be heard still has to come out.
     pub(super) fn is_empty(&self) -> bool {
         !self.is_on || self.silent >= EMPTY

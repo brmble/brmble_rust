@@ -146,6 +146,33 @@ fn every_packet_keeps_its_time() {
     }
 }
 
+/// The filter still owes a part of a frame then. That is no delay to make up for.
+#[test]
+fn a_start_in_the_middle_of_a_frame_has_no_hole() {
+    let mut noise = Noise::new(3);
+    let sound: Vec<f32> = (0..24_000).map(|_| 0.1 * noise.next()).collect();
+    for frames_per_packet in [1, 2, 4] {
+        for place in 0..FRAME_SAMPLES {
+            let mut config = config(Transmit::PushToTalk);
+            config.format.frames_per_packet = frames_per_packet;
+            config.key.lead = Duration::ZERO;
+            let press = |n: usize, capture: &mut Capture| {
+                // Before the block that has its moment, as it comes in a call.
+                if n == 20 {
+                    capture.press(at(20 * FRAME_SAMPLES + place));
+                }
+            };
+            let sent = run(config, &sound, press);
+            let got: Vec<f32> = sent.iter().flat_map(|p| p.sound.clone()).collect();
+            let first = got.iter().position(|sample| *sample != 0.0).unwrap();
+            // The first sample of a fade is nothing.
+            assert!(first <= 2 * FRAME_SAMPLES, "{place}: {first}");
+            let holes = got[first..].iter().filter(|sample| **sample == 0.0).count();
+            assert_eq!(holes, 0, "{frames_per_packet} frames, {place}");
+        }
+    }
+}
+
 /// The delay changes, so it waits for the end of what is being said. What is always sent has no end, and is
 /// broken off.
 #[test]

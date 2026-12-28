@@ -802,7 +802,8 @@ impl Capture {
         now.frames = shortest(format.max(now.filled + frames));
         // At the end there is nothing left that could be heard sooner. It would also move the end.
         if now.beyond.is_none() {
-            self.catch_up(&mut now, frames * FRAME_SAMPLES);
+            let keep = frames * FRAME_SAMPLES + self.suppression.owes();
+            self.catch_up(&mut now, keep);
         }
 
         if now.filled == 0 {
@@ -820,6 +821,7 @@ impl Capture {
             *end = self.passed.saturating_sub(after as u64);
         }
         // There is always enough: every frame that came is one that leaves.
+        debug_assert_eq!(from + count, now.filled * FRAME_SAMPLES);
         self.packet[from + count..now.filled * FRAME_SAMPLES].fill(0.0);
 
         self.silent = 0;

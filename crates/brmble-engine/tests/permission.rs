@@ -1744,7 +1744,7 @@ proptest! {
     fn nothing_leaves_that_was_not_allowed(series in series()) {
         for series in series.both() {
             let packets = series.look();
-            prop_assert!(packets.is_ok(), "{}", packets.unwrap_err());
+            prop_assert!(packets.is_ok(), "suppression {}: {}", series.config.noise_suppression, packets.unwrap_err());
             let packets = packets.unwrap();
             prop_assert!(packets.last().is_none_or(|(_, last)| *last));
         }
@@ -1760,7 +1760,8 @@ proptest! {
     ) {
         for series in series.both() {
             let compared = series.compare();
-            prop_assert!(compared.is_ok(), "{}", compared.unwrap_err());
+            let on = series.config.noise_suppression;
+            prop_assert!(compared.is_ok(), "suppression {on}: {}", compared.unwrap_err());
         }
     }
 }
