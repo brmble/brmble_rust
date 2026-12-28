@@ -27,7 +27,10 @@ SCORED = (*METRIC_FAULTS, "clipping")
 MAX_SKIPPED = 0.25
 # Per speaker, as many as four or three recordings of each hold. For the proof that is 512 in all: with the same
 # demand, a good self-test then passes more often than with 128 (docs/research/03, section 8.4).
-PIECES = {"proof": 8, "evaluation": 6, "calibration": 6}
+PIECES = {"proof": 8, "rehearsal": 12, "evaluation": 6, "calibration": 6}
+# Behind a codec every speaker is the first of so many mixes, each with other sentences. Ten speakers with one mix each
+# would say too little about somebody who is missing.
+MIXES = {"rehearsal": 6}
 
 
 # What the verdict about Brmble needs (docs/research/03, section 8.4, G): the Mumble that it is compared with, and the
@@ -122,8 +125,8 @@ def clean_row(profile, m):
     }
 
 
-def _offline_talkers(split, codec, speakers, number):
-    mixed = [trials.offline_case(split, s, 0, codec) for s in speakers]
+def _offline_talkers(split, codec, speakers, number, piece=0):
+    mixed = [trials.offline_case(split, s, piece, codec) for s in speakers]
     got = trials.talker_trial(trials.talker_pairs(mixed), (codec, "mix", number), limits()["detectors"])
     return trials.talker_rows(got, codec)
 
@@ -323,8 +326,11 @@ def run(recordings, split, speakers=None, workers=None):
     jobs = [(split, c, s, n, p) for s, n in todo for c in trials.OFFLINE for p in parts]
     done = run_all(_offline_trials, jobs, workers, "offline faults")
     mixes = [[who[(i + k) % len(who)] for k in range(4)] for i in range(len(who))] if len(who) >= 4 else []
-    talk = run_all(_offline_talkers, [(split, c, m, i) for i, m in enumerate(mixes) for c in trials.OFFLINE],
-                   workers, "talkers")  # fmt: skip
+    jobs = [
+        (split, c, m, n * len(mixes) + i, n)
+        for n in range(MIXES.get(split, 1)) for i, m in enumerate(mixes) for c in trials.OFFLINE
+    ]  # fmt: skip
+    talk = run_all(_offline_talkers, jobs, workers, "talkers")
     drops = run_all(_offline_drops, [(split, c, s) for s in who for c in trials.OFFLINE], workers, "perceptual scores")
     if recordings:
         pieces = recorded_parts(recordings)

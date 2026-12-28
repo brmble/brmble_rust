@@ -65,10 +65,10 @@ def selftest(args):
 
 
 def the_proof(args):
-    """No options: config/proof.json says what happens. The verdict is in there before it is shown here."""
+    """No options: config/proof.json or rehearsal.json says what happens. The verdict is in there before it is shown."""
     from . import proof, report
 
-    r, out = proof.run()
+    r, out = proof.run(args.once)
     return _judged(report.rounded(r), out)
 
 
@@ -81,8 +81,9 @@ def _judged(r, out):
             print(f"{'FAILED' if g['decides'] else 'only published:'} {g['id']}: {g['value']}, limit {g['limit']}")
     if few := sum(g["state"] == "unproven" and g["decides"] for g in r["gates"]):
         print(f"{few} gates: enough was found, but there were too few speakers to prove it")
-    print(f"{r['status']}: {out / 'report.md'}")
-    return {"pass": PASS, "fail": FAILED}.get(r["status"], NOTHING_PROVEN)
+    result = r.get("rehearsal", {"result": r["status"], "why": []})
+    print(*result["why"], f"{result['result']}: {out / 'report.md'}", sep="\n")
+    return {"pass": PASS, "fail": FAILED}.get(result["result"], NOTHING_PROVEN)
 
 
 def record(args):
@@ -275,7 +276,10 @@ def parser():
     s.add_argument("--out")
 
     s = sub.add_parser("proof", help="the one self-test on unused speakers, as config/proof.json declares it")
-    s.set_defaults(run=the_proof)
+    s.set_defaults(run=the_proof, once="proof")
+
+    s = sub.add_parser("rehearsal", help="the proof once before, on ten other speakers, as config/rehearsal.json says")
+    s.set_defaults(run=the_proof, once="rehearsal")
 
     s = add("record", record, "record official Mumble in the rig, in real time")
     s.add_argument("--variant", nargs="+", default=["tuned"])
@@ -321,7 +325,7 @@ def parser():
     s.add_argument("fault")
     s.add_argument("key", help="codec/speaker/piece, or recording/part")
     s.add_argument(
-        "--split", choices=("calibration", "evaluation", "proof"), default="calibration",
+        "--split", choices=("calibration", "evaluation", "rehearsal", "proof"), default="calibration",
         help="of the speaker, for a codec",
     )  # fmt: skip
     s.add_argument("--recordings", help="where the recording is, for one of the rig")

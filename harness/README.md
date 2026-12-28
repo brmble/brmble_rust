@@ -8,7 +8,7 @@ Needs [uv](https://docs.astral.sh/uv/), and docker for the rig. Run everything i
 
 ```sh
 uv sync --extra metrics
-uv run harness fetch                  # once: 800 MB of speech, see corpus/
+uv run harness fetch                  # once: 850 MB of speech, see corpus/
 uv run harness selftest --offline     # no docker, only the offline gates
 uv run harness selftest               # records official Mumble 512 times as well
 
@@ -20,16 +20,17 @@ uv run harness selftest --offline --split calibration
 |---|---|
 | 0 | Every gate passed |
 | 1 | A gate failed. `report.md` names it, with a command that repeats one failing case and keeps its audio |
-| 2 | There is no verdict: the harness is broken, its input is invalid, or nothing failed but there were not enough speakers to prove it |
+| 2 | There is no verdict: the harness is broken, its input is invalid, or nothing failed but there were not enough speakers to prove it. Of `rehearsal` also: just not good enough, and the owner chooses |
 
 `selftest` and `report` write `report.json` and a short `report.md` to a new folder under `out/`.
 
 | Command | Purpose |
 |---|---|
-| `harness proof` | The final proof, once. See below |
+| `harness proof` | The final proof, once. See [below](#the-final-proof) |
+| `harness rehearsal` | The same on ten other speakers, once and before it. See [below](#the-final-proof) |
 | `harness selftest --recordings DIR` | The self-test with recordings that exist already |
 | `harness selftest --split calibration` | The self-test on calibration speakers, while developing. Ten speakers are too few to pass |
-| `harness selftest --split evaluation --recordings DIR` | The rehearsal of the proof, on 24 speakers that no limit comes from. It wants all 144 recordings, and no other. [Document 03, section 8.4](../docs/research/03-automated-audio-testing.md), says when it is good enough |
+| `harness selftest --split evaluation --recordings DIR` | The first rehearsal again, on the 24 speakers. It wants all 144 recordings, and no other. It says nothing new any more, because limits come from these speakers now |
 | `harness record --variant tuned default --seeds 10 --repeats 2` | Record official Mumble, in real time: about 85 s for each minute of audio |
 | `harness record --variant tuned default --split calibration --per-speaker 3 --parallel 8` | Three recordings of every speaker, eight side by side: the input of `calibrate` |
 | `harness report DIR` | Spread over repeated runs, Mumble against Mumble |
@@ -680,7 +681,7 @@ Nothing here is in the repository. `harness fetch` downloads it to `data/` and c
 
 | Set | Used | Licence, read at the source |
 |---|---|---|
-| [VCTK 0.92](https://datashare.ed.ac.uk/handle/10283/3443), microphone 2, 48 kHz | 98 of 110 speakers, and 4 more for the false alarms. 6040 files, 706 MB, and 7925 more for the false alarms, 939 MB. Only these are fetched from the 11 GB archive | CC BY 4.0. Veaux, Yamagishi, MacDonald, University of Edinburgh |
+| [VCTK 0.92](https://datashare.ed.ac.uk/handle/10283/3443), microphone 2, 48 kHz | All 108 speakers with this microphone. 6501 files, 762 MB, and 7925 for the false alarms, 939 MB, of which 181 are in both. Only these are fetched from the 11 GB archive | CC BY 4.0. Veaux, Yamagishi, MacDonald, University of Edinburgh |
 | [PLC Challenge 2022](https://github.com/microsoft/PLC-Challenge) blind set references | 48 clips, 233 MB archive | The repository is MIT. Its paper calls the source a public domain podcast set (LibriVox). There is no separate statement for the audio |
 
 Every speaker has one task:
@@ -689,7 +690,8 @@ Every speaker has one task:
 |---|---|---|
 | `calibration` | 10 | Limits, and all development |
 | `evaluation` | 24 | The first rehearsal, on 2026-12-28. Since then the limits for whole pieces. Also part of `false_alarms` |
-| `false_alarms` | 28 | Ten hours in which no sentence repeats: all speech of the evaluation speakers and of 4 more |
+| `false_alarms` | 28 | Ten hours in which no sentence repeats: all speech of the evaluation speakers and of 4 of `rehearsal`. Only `harness false-alarms` may use it, and it gives totals |
+| `rehearsal` | 10 | The second rehearsal, and nothing else: all speakers that the other lists do not have. 43 to 49 sentences each, drawn on 2026-12-28 ([rule](../docs/research/03-automated-audio-testing.md), section 8.4, G) |
 | `proof` | 64 | The self-test, and nothing else. Each has 40 sentences: 20 of the first draw and 20 of a second one, made on 2026-12-27 for 512 pieces instead of 128 ([rule](../docs/research/03-automated-audio-testing.md), section 8.4) |
 
 ## The final proof
@@ -697,6 +699,8 @@ Every speaker has one task:
 The proof speakers can prove something only once, so there is one command for them, without options: `uv run harness proof`. It makes the 512 recordings and gives the verdict. [config/proof.json](config/proof.json) declares what it does: the plan, the speech and the limits by hash, how the faults are placed, and what counts as a pass. That was written before anybody saw a result.
 
 **The limits are frozen since 2026-12-28,** in place of those of the day before. `limits_sha256` is the hash of all of `limits.json`, the counted false alarms included. If one number in it changes, the command refuses.
+
+**`uv run harness rehearsal` comes first,** once, on the ten speakers that are in no other list. It has the same lock, with its own declaration in [config/rehearsal.json](config/rehearsal.json): 120 recordings, 120 pieces for each profile, and 60 mixes of talkers. It proves nothing. It says whether the proof has a fair chance, by a rule that was fixed before it: [document 03, section 8.4, G](../docs/research/03-automated-audio-testing.md). Its three outcomes are "pass", "not passed" (the owner chooses) and "fail". What follows here holds for both.
 
 It starts only when no limit is listed under `not_final`, speech, limits and plan are the declared ones, the false alarms were counted with the present detectors, code included, and every file of the harness is committed. Before a verdict it checks that exactly the planned recordings, speakers, trials and gates are there.
 
@@ -710,7 +714,7 @@ It starts only when no limit is listed under `not_final`, speech, limits and pla
 
 **The whole path was tried once, on 2026-12-28, with the ten calibration speakers** in a throw-away copy: 60 recordings and 8 of the faults. It was killed during the first three recordings, started again, made those three again, and ended with a verdict in the log. That verdict was "fail", as it has to be: ten speakers cannot prove 95%. A third start was refused. The numbers of the real plan, with 64 speakers, are only tried in a test without audio.
 
-Until there is a verdict, every other command that knows whose speech it gets refuses these speakers, also when a recording of them is given with another `--split`. `harness analyse` does not know that: it opens any file. So do not use it on `out/proof`. Every command that needs the corpus also checks the SHA-256 of all its files, these speakers included. That reads their bytes and measures nothing. After it they are a fixed regression set: a detector that is changed because of them needs new speakers for its proof. VCTK has 5 speakers left.
+Until there is a verdict, every other command that knows whose speech it gets refuses these speakers, also when a recording of them is given with another `--split`. `harness analyse` does not know that: it opens any file. So do not use it on `out/proof` or `out/rehearsal-of-ten`. Every command that needs the corpus also checks the SHA-256 of all its files, these speakers included. That reads their bytes and measures nothing. After it they are a fixed regression set: a detector that is changed because of them needs new speakers for its proof. VCTK has none left.
 
 ## Tests
 

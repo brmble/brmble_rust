@@ -951,6 +951,33 @@ That is 26 for each profile. With them come 8 gates for ViSQOL and PLCMOS and 7 
 6. Only the chosen files are fetched, from the same archive as the rest, with their SHA-256 in the list. With more than 80 MB nothing is fetched.
 7. The list, its hash and the number of pieces are committed before the rehearsal starts. **No result of the rehearsal changes the sentences, the speakers or the number.**
 
+**The draw** (2026-12-28, after the rule was committed): 43 to 49 sentences of each speaker, 461 together, 25 minutes and 56 MB. 181 of them are also in the count of false alarms. Names, lengths and checksums were checked. Nobody listened to a sentence, and nothing about its sound was measured, not even how loud it is.
+
+**The plan of the second rehearsal.** `harness rehearsal` does it, and `harness/config/rehearsal.json` declares it.
+
+| | |
+|---|---|
+| Speakers | The last ten. **None of the 24,** because limits come from them now: that they pass would prove nothing. The 204 recordings that exist cannot be used for the same reason |
+| Recordings | 120: every speaker says 12 pieces, two in a recording, with tuned and with default Mumble. Default Mumble is needed too, because "too soft" is judged beside it |
+| Trials | 120 pieces for every fault in every profile, and 60 mixes of four talkers. Behind a codec each speaker takes part in more mixes for that, each with other sentences |
+| Quiet PC | About 32 minutes (inferred: 144 recordings took 38 minutes, three at a time), and more if some have to be made again |
+| Calculating | 2 to 4 hours with 6 threads (inferred from two earlier runs on a busy PC) |
+| Good enough | The table under "What the rehearsal decides", at the end of this part. Only the 67 gates count |
+| Chance to pass | 42 to 78% (computed before the last repairs) |
+
+What is opened, and when:
+
+1. The list, its hash and the plan are committed first. No result changes them.
+2. During the recordings only their validity is checked, and no score.
+3. The self-test runs once. The verdict is written down before it is shown, and all 170 gates are published.
+4. If it passes, the proof uses exactly the same code and limits.
+
+**If this rehearsal does not pass, there are no unused speakers left outside the 64 of the proof.** Then this happens:
+
+- **Just not passed** (one or two gates with 4 or 5 misses, or 3 in the mixes): the owner chooses between the proof without any change, knowing the chance, and no proof.
+- **Failed:** no proof with this instrument. What was missed is looked at, and repaired with calibration speech. A repaired instrument needs another rehearsal with new voices. They can come from another free source of speech, at 48 kHz and just as clean, which has to be found and agreed on first. Or they are ten of the 64, and then the proof has 54 speakers and passes a good instrument less often. The owner chooses.
+- **Until there is a proof** the comparison of Brmble with Mumble can be published only with the words "the instrument is not proven".
+
 **Too soft: beside Mumble, with the same speech.** A listener notices a loss of 3 dB, and it is a likely fault. With a limit for one piece by itself it is found in 9 of 10 pieces, and with the wider limit that the 24 speakers bring in half of them. The softness of a good piece comes from the speech: the text with 2.9 dB is the softest with both variants of Mumble (2.9 and 3.0). It is not the start of a call: the first clip of a recording is only 0.1 to 0.2 dB softer than the second. How loud the voice is at its loudest does not explain it either (correlation -0.1 to -0.3), so what does is not known.
 
 But Mumble does nearly the same with the same speech every time. Between two recordings of one text the level differs by at most 0.62 dB (480 pairs, SD 0.17), while the texts run from 3.7 to 7.0 dB. So a piece is held against another recording of Mumble with the same speech. The limit follows from calibration speech with the same margin of 0.5 dB: 1.1 dB. (With the 24 speakers it became 1.4 dB, see above. The table here is from before that.)

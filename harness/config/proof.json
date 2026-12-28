@@ -1,10 +1,12 @@
 {
  "purpose": "The one run that proves the self-test. Written before anybody saw a result of these speakers.",
  "command": "uv run harness proof",
+ "split": "proof",
  "plan": {
   "speakers": 64,
   "pieces_per_speaker": 8,
   "recordings_per_speaker": 4,
+  "mixes_per_speaker_behind_a_codec": 1,
   "variants": [
    "tuned",
    "default"

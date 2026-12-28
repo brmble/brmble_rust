@@ -74,6 +74,18 @@ def _labels(rows):
 ONLY_TUNED = "Compared with Mumble tuned for low latency. This says nothing about Mumble with its default settings."
 
 
+def _rehearsal(x):
+    if not x:
+        return []
+    return [
+        f"**As a rehearsal of the proof: {x['result']}.** It proves nothing. Good enough is at most 3 misses in 120 "
+        "pieces or 2 in 60 mixes for every gate that decides, with the scores and the counted false alarms within "
+        "their limits. With one or two gates at 4 or 5 misses, or 3 in the mixes, it has not passed, and the owner "
+        "chooses. Anything worse has failed.",
+        *(["\n".join(f"- {w}" for w in x["why"])] if x["why"] else []),
+    ]
+
+
 def selftest_md(r):
     from .selftest import DECIDING
 
@@ -82,6 +94,7 @@ def selftest_md(r):
     elsewhere = [g for g in r["gates"] if not g["decides"] and g["state"] == "failed"]
     parts = [
         f"# Self-test: {r['status']}",
+        *_rehearsal(r.get("rehearsal")),
         f"Of {len(r['gates'])} gates {len(decide)} decide: everything in {' and '.join(DECIDING)}. "
         f"{len(decide) - len(failed) - len(few)} of those passed, {len(failed)} failed, and for "
         f"{len(few)} there were not enough speakers to prove what was found. It took {r['seconds']:.0f} s. "

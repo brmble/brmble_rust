@@ -37,12 +37,13 @@ def vctk(name="vctk-subset.json"):
     return json.loads((MANIFESTS / name).read_text())
 
 
-FALSE_ALARMS = "vctk-false-alarms.json"  # only `calibrate` needs these files
+FALSE_ALARMS = "vctk-false-alarms.json"  # only `false-alarms` needs these files
+REHEARSAL = "vctk-rehearsal.json"
 
 
 @functools.cache
 def _splits():
-    return vctk()["splits"] | vctk(FALSE_ALARMS)["splits"]
+    return vctk()["splits"] | vctk(REHEARSAL)["splits"] | vctk(FALSE_ALARMS)["splits"]
 
 
 @functools.cache
@@ -94,7 +95,7 @@ def _fetch_vctk(entry):
 
 
 def fetch_vctk(false_alarms=False):
-    names = [*vctk()["splits"], *(["false_alarms"] if false_alarms else [])]
+    names = [s for s in _splits() if s != "false_alarms" or false_alarms]
     files = [e for split in names for e in _splits()[split]]
     with ThreadPoolExecutor(8) as pool:
         got = sum(pool.map(_fetch_vctk, files))
@@ -129,7 +130,7 @@ def _sha(path):
 @functools.cache
 def verify(false_alarms=False):
     """Check every file against the manifests. Cached per process; takes about a second."""
-    names = [*vctk()["splits"], *(["false_alarms"] if false_alarms else [])]
+    names = [s for s in _splits() if s != "false_alarms" or false_alarms]
     entries = [(_vctk_path(e["name"]), e) for s in names for e in _splits()[s]]
     entries += [(data_dir() / "plc-challenge" / e["name"], e) for s in plc_challenge()["splits"].values() for e in s]
     with ThreadPoolExecutor(8) as pool:
