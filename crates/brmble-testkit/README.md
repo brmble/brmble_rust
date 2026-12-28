@@ -580,7 +580,8 @@ Nothing of this is in the engine yet. **What is compared, on which rooms and by 
 | SHA-256 | |
 |---|---|
 | `2f481603f5ec3b87f76a32f058a4864b1f6f0052fd648b8c50bac26a8bf3996a` | until 2026-12-29 |
-| `089c79cf70a5d4329f787a6113a4c8f4f9f31ed85600ec7724253c9122bc46a9` | now |
+| `089c79cf70a5d4329f787a6113a4c8f4f9f31ed85600ec7724253c9122bc46a9` | with the two rows that changed |
+| `343a6d7d4620c1be1c8b50ba70c010a4846ea4a740f2ecc3a3be6a57cb32ba1e` | now, only said more exactly |
 
 That is of the file with line ends of one character, as in the repository. If it is another one now, the rule was changed again.
 

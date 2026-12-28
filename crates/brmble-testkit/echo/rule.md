@@ -13,6 +13,8 @@
 
 By then rows 1 to 9 of all three versions of Mumble had been measured on the rooms for choosing, with every planted fault. Nothing of a canceller of ours had been measured or built, and nobody had opened the rooms for the verdict.
 
+On the same day some places were said more exactly, after somebody else had read the script: what happens when a number is missing, what the check of the parts holds against each other, what the last 0.1 s still counts for, where the fault of row 8 is planted, and what comes later. That changed no row and no margin.
+
 The owner agreed to the table on 2026-12-28. **A number in it changes only by the owner.** The rest of this file says how each number is made.
 
 ## The question
@@ -42,7 +44,7 @@ Row 10 needs the engine, so it is judged in the step after this one. How its num
 
 - **Rows 1 to 9 all pass on the rooms for the verdict:** the canceller goes into the engine, off by default.
 - **One of them fails:** we stop and report. There is no second try on the same rooms, and no setting is changed to pass them.
-- **A row gives no answer** (see below): it is reported as open and somebody decides before anything is built on it. Open is not passed.
+- **A row gives no answer**: it is reported as open and somebody decides before anything is built on it. Open is not passed. That is so if Mumble is no bar in row 7, and in every row if one number is missing, of ours or of Mumble, for one speaker, room, delay or level; if one is there twice; or if one is not finite.
 - Rows that Mumble wins are shown, also if they are within the margin.
 
 Settings are only chosen on the rooms for choosing. The rooms for the verdict are opened once, with everything fixed, after somebody else has read the script.
@@ -127,11 +129,11 @@ What comes out is near voice and echo in one. But a canceller does two things on
 
 For Speex a file of ours includes the unchanged source and adds this. For AEC3 our copy does it.
 
-**The check:** both parts together have to be what came out, with an error at least 60 dB below the microphone or below -90 dBFS, whichever is louder, in every run. The second is there because Mumble's chain counts in 16 bits, whose steps alone are at about -101 dBFS. If not, the run gives no number, and the row is open. The first plan ran each piece twice with the near voice turned around. That is not exact, because the second run decides otherwise.
+**The check:** the near part and the echo part, added up, have to be what came out, with an error at least 60 dB below the microphone or below -90 dBFS, whichever is louder, in every run. The second is there because Mumble's chain counts in 16 bits, whose steps alone are at about -101 dBFS. If not, the run gives no number, and the row is open. This holds for the run for ViSQOL as well. Mumble's automatic gain is left out of what came out; that the gains are the right ones is then checked with it. The first plan ran each piece twice with the near voice turned around. That is not exact, because the second run decides otherwise.
 
 ## The numbers
 
-The last 0.1 s of a piece counts nowhere, because the delay of a canceller eats some of it.
+The last 0.1 s of a piece is in no number, because the delay of a canceller eats some of it. It does count for which frames are active and for setting the levels: those follow from the whole piece, as it goes in.
 
 - **Echo left:** the mean power of the echo part in that time, against the mean power of the echo at the microphone, in dB. Only frames in which the echo at the microphone is active.
 - **How much weaker the near voice gets:** for each active frame of the near voice the level at the microphone less that of the near part, in dB, held between -10 and 20; and then the mean. The delay of the canceller is taken out. Both sounds are first cut off below 150 Hz, in the same way: the whole piece goes through one Fourier transform, everything below 150 Hz becomes zero, and it is transformed back. So the cut has no delay and takes nothing above 150 Hz. It is the same for Mumble and for ours, and for the difference and the 3 dB of row 3 alike.
@@ -146,7 +148,7 @@ The last 0.1 s of a piece counts nowhere, because the delay of a canceller eats 
 
 **A row has to be able to fail.** If Mumble takes less than 6 dB of the echo away at one of the delays, in the mean, it is no bar for the echo there. In rows 1, 2 and 6 ours may then be at most 3 dB worse than ours at 20 ms. If that is so at 20 ms itself, ours has to take away at least 6 dB there. In row 7 it leaves the row open. The 6 dB are our judgement too.
 
-**This already counts for row 1.** On the rooms for choosing Mumble takes 5.8 dB away in the first 2 s at 20 ms, 3.3 dB at 80 ms and 0.8 dB at 200 ms. So it is just no bar at 20 ms, and none at the others. If that is so on the rooms for the verdict too, row 1 asks of ours at least 6 dB at 20 ms, and at 80 and 200 ms at most 3 dB less than that same number of ours. If Mumble gets to 6 dB there, the 3 dB of the table count. For the same reason the fault of row 1 proves nothing when it is planted in Mumble. It has to be planted in our own canceller, which has to pass without it.
+**This already counts for row 1.** On the rooms for choosing Mumble takes 5.8 dB away in the first 2 s at 20 ms, 3.3 dB at 80 ms and 0.8 dB at 200 ms. So it is just no bar at 20 ms, and none at the others. If that is so on the rooms for the verdict too, row 1 asks of ours at least 6 dB at 20 ms, and at 80 and 200 ms at most 3 dB less than that same number of ours. If Mumble gets to 6 dB there, the 3 dB of the table count. For the same reason the fault of row 1 proves nothing when it is planted in Mumble. It has to be planted in our own canceller, which has to pass without it. The faults of row 8 are planted in no canceller at all, because Mumble does not pass that row by itself.
 
 ## Shown, and not deciding
 
@@ -156,6 +158,8 @@ The last 0.1 s of a piece counts nowhere, because the delay of a canceller eats 
 - a reference with sound on one of eight channels only;
 - a room that changes at 11 s to the next room of the same list;
 - delay and cost of both.
+
+Only the first two are there now. Two clocks, one of eight channels, the room that changes, and delay and cost come together with our own canceller, and so does the program that opens the rooms for the verdict. That one runs once and leaves a trace in the repository.
 
 ## What this cannot show
 
