@@ -743,6 +743,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "brmble-line"
+version = "0.1.0"
+dependencies = [
+ "brmble-proto",
+ "brmble-testkit",
+ "lexopt",
+ "proptest",
+ "ring",
+ "socket2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "brmble-noise"
 version = "0.1.0"
 dependencies = [

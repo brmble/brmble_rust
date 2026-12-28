@@ -1,0 +1,237 @@
+name: Above 8 kHz
+
+# The two steps of crates/brmble-testkit/compare/above_run.py, for the rule in above-8-khz.md next to it. Only by hand:
+# first `checks`, and after somebody has read what it said `verdict`, with the hash that `checks` printed at its end.
+#
+# This is public, so the logs have what the scripts print and nothing more. The speech and the losses come from their
+# sources and are checked by hash. They, and the numbers that `checks` keeps for `verdict`, go to the cache and are no
+# download.
+#
+# A verdict only counts from here. Its outcome goes to results/above-8-khz.json, and from then on this refuses another.
+on:
+  workflow_dispatch:
+    inputs:
+      step:
+        description: What to run
+        type: choice
+        options: [checks, verdict]
+        required: true
+      checks_run:
+        description: "Only for verdict: the number of the run of checks, as in its address"
+        type: string
+      checks_hash:
+        description: "Only for verdict: the hash that this run printed"
+        type: string
+      not_good:
+        description: 'Only for verdict: the checks that were not good, as printed under the hash, such as "4, 8 S". Empty if all were good'
+        type: string
+
+run-name: "Above 8 kHz: ${{ inputs.step }}"
+
+permissions:
+  contents: read
+  actions: read
+
+# One at a time, and none is stopped by another.
+concurrency:
+  group: above-8-khz
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  OMP_NUM_THREADS: 1
+  OPENBLAS_NUM_THREADS: 1
+  PYTHONDONTWRITEBYTECODE: 1
+  THREADS: 4
+
+jobs:
+  checks:
+    if: inputs.step == 'checks' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p brmble-testkit --bins --example loud
+      - uses: astral-sh/setup-uv@v8.3.2
+        with:
+          version: "0.12.23"
+          enable-cache: true
+          cache-dependency-glob: harness/uv.lock
+      - run: uv sync --locked --extra metrics
+        working-directory: harness
+      - name: Speech
+        run: |
+          harness/.venv/bin/python - <<'EOF'
+          from concurrent.futures import ThreadPoolExecutor
+          from brmble_harness import corpus
+          with ThreadPoolExecutor(4) as pool:
+              print(sum(pool.map(corpus._fetch_vctk, corpus.vctk()["splits"]["calibration"])), "bytes of speech")
+          EOF
+      # exam_traces.py stops if these are other losses than those of the exam.
+      - name: Losses
+        run: |
+          mkdir -p work/traces blind validation
+          curl -sSf -o blind.tar.gz https://crowdsourcedatapub.blob.core.windows.net/crowdsource-data/plc_challenge_data_downloads/plc2022/blind.tar.gz
+          echo "8db6de0d66bc10528eef854bde0bd06e29aba757045dad895f2e35e6c340eb71  blind.tar.gz" | sha256sum -c
+          tar -xzf blind.tar.gz -C blind --wildcards '*_is_lost.txt'
+          python3 -I crates/brmble-testkit/compare/fetch_losses.py validation
+          python3 -I crates/brmble-testkit/compare/exam_traces.py target/release/brmble-netproxy validation \
+              "$(dirname "$(find blind -name '*_is_lost.txt' | head -1)")" work/traces
+      # The hash of every trace is in the results of the exam. N3-3 is made later, and is new.
+      - name: The traces are those of the exam
+        run: |
+          python3 -I - <<'EOF'
+          import hashlib, json, pathlib, sys
+          made = json.loads(pathlib.Path("crates/brmble-testkit/compare/results/exam.json").read_text())["made"]
+          known = {name.split(".", 1)[1]: about["trace"] for name, about in made.items() if name.startswith("A72.")}
+          found = {path.stem: hashlib.sha256(path.read_bytes()).hexdigest() for path in pathlib.Path("work/traces").iterdir()}
+          if not known or found != known:
+              sys.exit("these are other traces")
+          print(len(found), "traces")
+          EOF
+      - name: Checks
+        run: |
+          mkdir -p work/programs/examples
+          cp target/release/brmble-sim work/programs/
+          cp target/release/examples/loud work/programs/examples/
+          BIN=$PWD/work/programs harness/.venv/bin/python crates/brmble-testkit/compare/above_run.py harness work checks \
+              | tee work/checks.txt
+          rm -r work/frames
+      - name: What verdict asks for
+        run: |
+          hash=$(cd work && sha256sum checks.txt checks.json numbers/open.json | sha256sum | cut -c1-64)
+          not_good=$(python3 -c 'import json; print(", ".join(json.load(open("work/checks.json"))["not good"]))')
+          {
+            echo "checks_run:  $GITHUB_RUN_ID"
+            echo "checks_hash: $hash"
+            echo "not_good:    $not_good"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/cache/save@v4
+        with:
+          path: work
+          key: above-8-khz-${{ github.run_id }}
+
+  verdict:
+    if: inputs.step == 'verdict' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CHECKS_RUN: ${{ inputs.checks_run }}
+      CHECKS_HASH: ${{ inputs.checks_hash }}
+      NOT_GOOD: ${{ inputs.not_good }}
+    steps:
+      # main can be further by now, and above_run.py wants exactly the code of the checks.
+      - name: The run of the checks, and no verdict before this one
+        id: before
+        run: |
+          [[ $CHECKS_RUN =~ ^[0-9]+$ ]] || { echo "checks_run is no number"; exit 1; }
+          [[ $CHECKS_HASH =~ ^[0-9a-f]{64}$ ]] || { echo "checks_hash is no hash"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CHECKS_RUN" \
+              -q '.head_sha, .path, .display_title, .conclusion, .head_branch' >run.txt
+          tail -n +2 run.txt | cmp -s - <(printf '%s\n' .github/workflows/above-8-khz.yml "Above 8 kHz: checks" success main) \
+              || { echo "that is no run of the checks that ended well"; exit 1; }
+          echo "commit=$(head -1 run.txt)" >>"$GITHUB_OUTPUT"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" -q '.artifacts[].name' >artifacts.txt
+          if grep -qx 'above-8-khz-verdict' artifacts.txt; then
+              echo "there is a verdict already, and it runs once"
+              exit 1
+          fi
+          # Artifacts are deleted after 90 days, and what is on main stays.
+          gh api "repos/$GITHUB_REPOSITORY/contents/crates/brmble-testkit/compare/results" -q '.[].name' >results.txt
+          if grep -qx 'above-8-khz.json' results.txt; then
+              echo "the outcome is in the repository already"
+              exit 1
+          fi
+          # Those that began. One that had an outcome and could not keep it may not start again either.
+          grep '^above-8-khz-begun-' artifacts.txt >began.txt || true
+          while IFS=- read -r _ _ _ _ run attempt; do
+              gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/attempts/$attempt/jobs" \
+                  -q '.jobs[].steps[] | select(.conclusion == "success") | .name' >steps.txt </dev/null
+              if grep -qx 'There is an outcome' steps.txt; then
+                  echo "run $run had an outcome already, and it runs once"
+                  exit 1
+              fi
+          done <began.txt
+          echo "attempt=$(($(wc -l <began.txt) + 1))" >>"$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ steps.before.outputs.commit }}
+      - uses: actions/cache/restore@v4
+        with:
+          path: work
+          key: above-8-khz-${{ inputs.checks_run }}
+          fail-on-cache-miss: true
+      - name: The hash and the checks that were not good are the ones that were named
+        run: |
+          hash=$(cd work && sha256sum checks.txt checks.json numbers/open.json | sha256sum | cut -c1-64)
+          [ "$hash" = "$CHECKS_HASH" ] || { echo "the checks have another hash"; exit 1; }
+          not_good=$(python3 -c 'import json; print(", ".join(json.load(open("work/checks.json"))["not good"]))')
+          [ "$not_good" = "$NOT_GOOD" ] \
+              || { echo "other checks were not good than those that were named"; exit 1; }
+      - uses: astral-sh/setup-uv@v8.3.2
+        with:
+          version: "0.12.23"
+          enable-cache: true
+          cache-dependency-glob: harness/uv.lock
+      - run: uv sync --locked --extra metrics
+        working-directory: harness
+      # So that the next one knows how often it broke down.
+      - run: echo "$CHECKS_HASH" >begun.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: above-8-khz-begun-${{ github.run_id }}-${{ github.run_attempt }}
+          path: begun.txt
+          retention-days: 90
+      # The log of a step can be read while it runs. So nothing is printed here, not even what goes wrong.
+      - name: Verdict
+        env:
+          ATTEMPT: ${{ steps.before.outputs.attempt }}
+        run: |
+          # Those are the names in checks.json, by the step before.
+          names=()
+          [ -z "$NOT_GOOD" ] || mapfile -t names <<<"${NOT_GOOD//, /$'\n'}"
+          BIN=$PWD/work/programs harness/.venv/bin/python crates/brmble-testkit/compare/above_run.py harness work verdict \
+              "${names[@]}" >work/verdict.txt 2>&1
+      # Also if the report broke down after the outcome, because then it was seen. verdict.json is only there with one.
+      - name: Is there an outcome
+        id: outcome
+        if: always()
+        run: |
+          if [ -e work/verdict.json ]; then echo "there=yes" >>"$GITHUB_OUTPUT"; fi
+      # The first step of the next one looks for this name.
+      - name: There is an outcome
+        if: always() && steps.outcome.outputs.there == 'yes'
+        run: echo "It is kept first, and then printed."
+      - id: keep
+        uses: actions/upload-artifact@v4
+        if: always() && steps.outcome.outputs.there == 'yes'
+        continue-on-error: true
+        with:
+          name: above-8-khz-verdict
+          path: |
+            work/checks.txt
+            work/checks.json
+            work/verdict.txt
+            work/verdict.json
+          retention-days: 90
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.keep.outcome == 'failure'
+        with:
+          name: above-8-khz-verdict
+          path: |
+            work/checks.txt
+            work/checks.json
+            work/verdict.txt
+            work/verdict.json
+          retention-days: 90
+          overwrite: true
+      # If it could not be kept, this log is all there is, because it does not run again.
+      - name: What it said
+        if: always()
+        run: if [ -e work/verdict.txt ]; then cat work/verdict.txt; fi

@@ -65,7 +65,7 @@ jobs:
           export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
           export ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME"
           cargo check --locked --target aarch64-linux-android \
-            -p brmble-proto -p brmble-engine -p brmble-device -p brmble-client
+            -p brmble-proto -p brmble-engine -p brmble-device -p brmble-client -p brmble-line
 
   # Opens the real window of brmble-app, clicks in it and takes pictures of it.
   window:
