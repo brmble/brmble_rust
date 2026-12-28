@@ -765,6 +765,8 @@ In italics what is found less well: with default Mumble a loss of treble of 3 dB
 | False alarms on untouched recordings | 0 of 210 mixes, as before | No new jump in 120 pieces |
 | The known misses | All repaired | Two of three. The last has 0.15 s of speech between the two jumps |
 
+**The repair for the talkers is a loosening.** `talker_peak_db` stays 8.1. `talker_step_db`, 7.1, is a second way to be recognised, for when Mumble steps: who reaches one of the two counts as heard. So somebody who is not there has two chances to be taken for heard. On calibration speech nobody who was left out reached it: the highest was 6.2, in 600 trials.
+
 **No other fault is found less well:** in 1196 trials on calibration speech with 14 kinds of fault and control, in all five profiles, every one that a gate counts was right. One swapped pair, which is only reported, was missed in 3 of 50; two of those were missed before as well, and of the third that is not known. The calibration code itself gives 7.1 dB for the limit of a talker with a step. The proposal first had 7.2, from a separate script with other mixes. With 7.1 the 257 extra mixes behind the codec are all right as well, and in the 150 recordings nobody who was taken out came above 4.3. With a price of less than half for a jump, the first false one appeared, so half it is.
 
 **In every missed skip the click detector did sound, within 1 ms of the right moment.** So nothing went by unnoticed, but it was not called a jump. In the trials on calibration speech a click or a jump was found in 635 of 637. The gate asks for the jump. Whether a click at the right moment is enough is a question for the owner (section G), and nothing was changed for it.
@@ -834,17 +836,27 @@ With fewer than 5 steps of Mumble, point 3 decides nothing, and that is said. If
 
 Added on 2026-12-28, and changed the same day after a second reader and after the 150 recordings. **Nothing is built and nothing is decided.** It has to be chosen before the proof speakers are used.
 
-**In short: one choice, yes or no.** Before our measuring tool may judge Brmble, it must prove that it hears faults. We ask one yes for five changes:
+**In short: two questions for the owner.** Before our measuring tool may judge Brmble, it must prove that it hears faults.
 
-1. **The tool gets fairer and sharper.** It no longer takes Mumble's volume control or timing for a fault, and it hears a loss of 2 dB.
-2. **Two situations decide:** Mumble set for low delay, and the way Brmble sends. Ordinary Mumble is measured and published, but the verdict says nothing about it.
-3. **10 ms that are missing** count as found if the tool hears the tick or sees the shift.
-4. **The 24 voices we already used** help to set the limits. They can never be proof again.
-5. **A new demand for Brmble:** at most 1 dB softer or louder than it should be. (Less is hard to hear: general knowledge, not measured.) Mumble makes voices about 5 dB louder and Brmble does not yet. That is no fault; the report says it.
+**A. May the tool and its proof change like this?** The advice is yes.
 
-The chance to pass the proof is 78 to 95%. The rehearsal before it has 42 to 78% and uses our last ten new voices. If it fails, we may need new ones first.
+| What changes | What it gives | What you give up |
+|---|---|---|
+| 1. The tool allows for Mumble's own volume control and timing | Good speech is called bad less often: 5 of 300 pieces instead of 19 | Somebody in a group also counts as heard in a second way, for when Mumble shifts. That is easier than before |
+| 2. "Too soft" is judged beside a second recording of the same speech | A loss of 2 dB should then be heard (computed, not yet tried with a real loss) | For one recording by itself it gets worse: a loss of 3 dB is found in 29 of 60 pieces, where it was 54 |
+| 3. Two situations decide: Mumble set for low delay, and the way Brmble sends | The proof is about what the verdict needs | A proof for ordinary Mumble and for two other settings. They are only measured and published |
+| 4. 10 ms that are missing count as found if the tool hears the tick **or** sees the shift | It fits what a listener hears | The demand that it sees the shift |
+| 5. The 24 voices we already used help to set the limits, by the same rule as before | Fewer false alarms with new voices | They can never be proof again, and limits only get wider |
 
-Our advice is yes.
+**Points 3, 4 and 5 each make it easier to pass, and so does the second way in point 1.** With a yes you approve the rule for the new limits, and not yet the limits. Before they are frozen you see a table with the old and the new ones, treble included.
+
+The chance to pass the proof is then 78 to 95%, and 42 to 78% for the rehearsal before it. The low numbers are the safer guess. The rehearsal uses the last ten new voices. If it fails, there are two ways on: speech from another source, or ten of the 64 voices of the proof.
+
+**B. May Brmble get a new demand?** Over all texts together it may be at most 1 dB softer or louder than it should be. The advice is yes.
+
+- It was set after it was known that Brmble passes it. So it guards against a loss that comes later, and it proves nothing about today.
+- A mean can hide a loss in a few texts. So the worst texts stand next to it.
+- Mumble makes voices louder by itself, about 5 dB with our test speech, and Brmble does not yet. That is no fault, and the report says it next to the verdict.
 
 **Now** all 170 gates must pass at once: five profiles, with every fault in each. **Proposed: two profiles decide, with everything that is checked in them, and the other three are measured and published.** So no fault is left out, and nobody has to believe that the list was not chosen by what passed.
 
@@ -908,7 +920,13 @@ But Mumble does nearly the same with the same speech every time. Between two rec
 | The mean of 6 pieces of a speaker | 9 of 10 | 10 of 10 | 10 of 10 | 1 of the 24 speakers |
 | **Beside Mumble, limit 1.1 dB** | **60 of 60** | **60 of 60** | **60 of 60** | **0 of 144** (at most 0.8 softer) |
 
-At 1.5 dB it still finds 59 of 60. No new recordings are needed: both variants record the same texts, in the rehearsal and in the proof. The wide limit for one piece stays beside it, in case both recordings are wrong. (Measured levels; the loss is computed from them, and is not injected yet.)
+At 1.5 dB it still finds 59 of 60. No new recordings are needed: both variants record the same texts, in the rehearsal and in the proof. (Measured levels; the loss is computed from them, and is not injected yet.)
+
+**What it cannot see, and who the partner is:**
+
+- **A fault that is in both recordings cancels.** Only the wide limit for one piece is left for that. With the 24 speakers it finds a loss of 4 dB in 57 of 60 pieces, and every one only from 4.6 dB.
+- **In the proof the partner of tuned Mumble is default Mumble.** So default Mumble does take part in a gate that decides, although the verdict says nothing about it. It is only the ruler there: a second recording of tuned Mumble with the same speech is not in the plan. On calibration speech it makes no difference that can be seen: tuned beside tuned differs by at most 0.53 dB (144 pairs, SD 0.16, some with an older image of the rig), and tuned beside default by at most 0.62 dB (486 pairs, SD 0.17). The other way is to record tuned Mumble twice. That costs 60 more recordings in the rehearsal and 256 in the proof.
+- **In the comparison with Brmble this does not come up.** There the partner is tuned Mumble to tuned Mumble, with the same speech.
 
 **What the level says about Brmble.** Mumble has an automatic volume control on the side of the talker, and it cannot be switched off. Brmble has none until milestone 6. So with the same voice Brmble can be several dB softer without a fault: Mumble made the calibration speech 3.7 to 7.0 dB louder, and a softer voice gets more, up to 29.5 dB (read in the source, [02](02-audio-stack.md)).
 
@@ -923,12 +941,13 @@ At 1.5 dB it still finds 59 of 60. No new recordings are needed: both variants r
 | Mumble, to Brmble | What Mumble makes of this voice. The volume control works before the packets are sent, so a Brmble that listens must not change it | Mumble to Mumble, the same speech |
 | Brmble, to Mumble or to Brmble | What the microphone got. Without a volume control Brmble must not change it | The input of the same speech, sent through Opus alone |
 
-- **This is a new pass criterion for Brmble, and part of the verdict.** Over all texts together Brmble may not be more than 1 dB softer or louder than what should come out (95% interval). That is about the smallest difference that a listener notices (general knowledge, not measured here). A single text outside the limit for one piece is shown with its place.
+- **This is a new pass criterion for Brmble, and part of the verdict.** Over all texts together Brmble may not be more than 1 dB softer or louder than what should come out (95% interval). That is about the smallest difference that a listener notices (general knowledge, not measured here). A mean can hide a loss in a few texts. So the five texts that differ most stand next to it, and every text outside the limit for one piece is shown with its place.
 - **The missing volume control is no fault in it.** It is a number in the report, in plain words next to the verdict: "with this speech Brmble is so many dB softer than Mumble, because Mumble raises the voice and Brmble does not". A listener does notice that, so it may not be left out. But it says nothing about a loss.
 - **Both rules are proven by the two profiles that decide.** Recorded tuned Mumble proves the first one, with a loss made on purpose beside the same speech without it. The profile behind the codec proves the second one, because there the input is what it is compared with.
 - **The word "expected" goes away** for a low level.
 - **Tried on real recordings of Brmble** with calibration speech, 51 of each combination in two series (measured). When Brmble talks its level is 0.1 dB above that of Opus alone, and between -0.1 and 0.2 dB in every piece. When it listens to Mumble it is 0.0 dB beside Mumble to Mumble, and between -0.6 and 0.5 dB. So today Brmble passes both. Beside a talking Mumble it is 5.3 dB softer, between 3.5 and 7.0 dB.
-- **In which order this went.** The 1 dB was written down on 2026-12-28, from general knowledge, and about an hour and a half later the recordings above were measured for it. But a report of 2026-12-27 already had the level of Brmble: 0.1 dB louder than the microphone when it talks, and as loud as Mumble when it listens. It was not looked up when the 1 dB was chosen. Nobody can check that, and no commit shows the order. So read it as a limit that was chosen while it could be known that Brmble passes it. It guards against a loss that comes later, and it is no proof that Brmble was good at a demand it did not know.
+- **The worst texts of those recordings,** in dB: when it listens to Mumble -0.63, 0.50, -0.47, -0.42 and -0.42. When it talks to Mumble 0.24, 0.22, 0.21, 0.20 and 0.18, and to Brmble 0.24, 0.23, 0.22, 0.22 and 0.20.
+- **The 1 dB was set after it was known that Brmble passes it.** It was written down on 2026-12-28 from general knowledge, and about an hour and a half later the recordings above were measured for it. But a report of 2026-12-27 already had the level of Brmble: 0.1 dB louder than the microphone when it talks, and as loud as Mumble when it listens. That it was not looked up is something nobody can check, and no commit shows the order. So this guards against a loss that comes later. It is no proof that Brmble was good at a demand it did not know.
 - **A loss of 3 dB is found by both.** The limit for one piece is 1.1 dB beside Mumble. Beside Opus alone 1 dB would do, and it is fixed on calibration speech with the same rule.
 - **When Brmble has a volume control,** the second rule is checked with that control off, and with it on section 7.5 decides.
 
