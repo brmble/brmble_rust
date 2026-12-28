@@ -20,6 +20,11 @@ const WEBRTC: Kind = Kind::WebRtc {
 
 /// 24 sentences, so 8 clicks far from speech and 4 pairs in words.
 fn trial() -> Trial {
+    trial_with(|_| {})
+}
+
+/// The same, after `change` on the speech of each sentence.
+fn trial_with(change: impl Fn(&mut [f32])) -> Trial {
     let speech = common::speech(30.0);
     let sentences: Vec<Vec<f32>> = (0..24)
         .map(|n| {
@@ -27,6 +32,7 @@ fn trial() -> Trial {
             let from = 480 * (13 * n + 1);
             let mut sentence = vec![0.0; 9600];
             sentence.extend(&speech[from..from + 48_000]);
+            change(&mut sentence[9600..]);
             sentence.extend([0.0; 9600]);
             sentence
         })
@@ -84,9 +90,12 @@ fn smaller_faults_are_found_as_well() {
         hears: Hears::Everything,
     });
     let ducks = trial.judge_with(Hears::Everything, |sound| {
-        // It hears a click by comparing with the sound without one.
+        // It hears a click by comparing with the sound without one, and only knows the quiet room.
         let mut out = sound.to_vec();
         let differs = |n: usize| (sound[n] - plain.room[n]).abs() > 1e-4;
+        if (0..sound.len()).filter(|n| differs(*n)).count() > sound.len() / 10 {
+            return out;
+        }
         let mut quiet = 0;
         for (n, sample) in out.iter_mut().enumerate() {
             quiet = if differs(n) {
@@ -103,6 +112,39 @@ fn smaller_faults_are_found_as_well() {
     let verdict = Verdict::of([&ducks]);
     assert!(verdict.hurt.0 >= 3, "{verdict:?}");
     assert_eq!(verdict.starts[0].0, 0, "{verdict:?}");
+}
+
+/// The noise that stays may not hide speech that is gone. The first 60 ms are 7 dB below the voice here,
+/// so 8 dB above the noise of -15 dB: if they go completely, the sound only gets some 9 dB weaker.
+#[test]
+fn soft_starts_that_are_gone_while_the_noise_stays_are_found() {
+    const SOFT: usize = 2880;
+    let level = |sound: &[f32]| {
+        let sum: f32 = sound.iter().map(|sample| sample * sample).sum();
+        (sum / sound.len() as f32).sqrt()
+    };
+    let trial = trial_with(|sentence| {
+        let voice = level(sentence);
+        for piece in sentence[..SOFT].as_chunks_mut::<240>().0 {
+            let gain = 0.45 * voice / level(piece);
+            piece.iter_mut().for_each(|sample| *sample *= gain);
+        }
+    });
+    let (speech, sentences) = trial.speech();
+    let found = trial.judge_with(Hears::Everything, |sound| {
+        // The speech can be upside down.
+        let alike: f32 = sound.iter().zip(speech).map(|(a, b)| a * b).sum();
+        let mut out = sound.to_vec();
+        for part in &sentences {
+            for at in part.start..part.start + SOFT {
+                out[at] -= speech[at] * alike.signum();
+            }
+        }
+        out
+    });
+    let verdict = Verdict::of([&found]);
+    assert_eq!(verdict.starts[..2], [(24, 24); 2], "{verdict:?}");
+    assert_eq!(verdict.ends[..2], [(0, 24); 2], "{verdict:?}");
 }
 
 /// Otherwise nothing could pass, and a refusal would say nothing.

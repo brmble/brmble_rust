@@ -56,6 +56,8 @@ fn ways() -> Vec<Way> {
         key(Kind::Nothing, 20),
         key(rnnoise(None), 20),
         key(rnnoise(Some(24.0)), 20),
+        key(webrtc(NoiseSuppressionLevel::VeryHigh), 800),
+        key(webrtc(NoiseSuppressionLevel::VeryHigh), 20),
     ]
 }
 
