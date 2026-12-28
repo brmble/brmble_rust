@@ -87,6 +87,22 @@ class Trial:
         print(f"    {cell} {'passes' if passed else 'does not pass'}")
         return passed
 
+    def judge_sender(self, cell):
+        """The sender that decides by itself hears of loss up to 5 s late. In G43 the guard can stop it as well."""
+        print(f"\n{cell} against M72, with A72 and E43 to see what the late news costs")
+        passed = True
+        for trace in LOSSY:
+            (mean, low, high), own, always = (self.score(cell, other, trace) for other in ("M72", "A72", "E43"))
+            ok = mean >= 0.15 and low > 0
+            passed &= bool(ok)
+            print(f"    {'yes' if ok else 'NO '} {trace}: {mean:+.3f} [{low:+.3f}, {high:+.3f}], "
+                  f"{own[0]:+.3f} against A72, {always[0]:+.3f} against E43")
+        for trace in ("N1", "N2"):
+            now, never = ([self.delay(who, trace, name) for name in ("p50", "p95")] for who in (cell, "A72"))
+            passed &= now == never
+            print(f"    {'yes' if now == never else 'NO '} {trace}: p50 and p95 {now}, without copies {never}")
+        print(f"    {cell} {'passes' if passed else 'does not pass'}")
+
 
 def main():
     directory = Path(sys.argv[1])
@@ -108,6 +124,9 @@ def main():
     now = trial.judge("E43", "A72", "M72", "M43")
     alike = trial.judge("E43", "A43", "M43")
     print(f"\nE43 {'passes both' if now and alike else 'does not pass both'}")
+    for cell in ("G43", "U43"):
+        if cell in trial.found:
+            trial.judge_sender(cell)
 
 
 if __name__ == "__main__":

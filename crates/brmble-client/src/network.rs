@@ -585,7 +585,7 @@ pub(crate) mod tests {
         marks: u32,
         commands: Sender<Command>,
         voice: VoiceSender,
-        _events: mpsc::Receiver<Event>,
+        events: mpsc::Receiver<Event>,
         _receiver: VoiceReceiver,
     }
 
@@ -644,7 +644,7 @@ pub(crate) mod tests {
                 marks: 1000,
                 commands,
                 voice: VoiceSender::new(outgoing, thread::current(), gate, standing),
-                _events: events,
+                events,
                 _receiver: receiver,
             }
         }
@@ -898,6 +898,33 @@ pub(crate) mod tests {
         drop(hold);
         wait_until(|| fake.count(|seen| matches!(seen, Seen::Left(_))) == 1);
         assert!(heard(&fake).is_empty());
+    }
+
+    /// The server kicks us and closes while this computer is late. Then we have something to say.
+    #[test]
+    fn a_kick_is_read_before_anything_is_written() {
+        let fake = FakeServer::start("").unwrap();
+        let (mut anna, hold) = ByHand::behind_in_the_tunnel(&fake);
+        fake.kick(fake.session_of("anna").unwrap(), "bye");
+        wait_until(|| fake.count(|seen| matches!(seen, Seen::Left(_))) == 1);
+        anna.say(1);
+        anna.state.send_voice();
+        drop(hold);
+        wait_until(|| {
+            anna.state.receive_tcp();
+            anna.state.link.is_none()
+        });
+        let mut events = std::iter::from_fn(|| anna.events.try_recv().ok());
+        let reason = events.find_map(|event| match event {
+            Event::Offline { reason, .. } => Some(reason),
+            _ => None,
+        });
+        let kicked = OfflineReason::Kicked {
+            by: None,
+            reason: "bye".into(),
+            banned: false,
+        };
+        assert_eq!(reason, Some(kicked));
     }
 
     /// The session looks at the time too when something comes in. It is not the server that ends it then.
