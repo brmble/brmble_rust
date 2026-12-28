@@ -1,12 +1,13 @@
 //! Turns a file into traces for the simulator, so that a call can meet the same losses as the line had.
 //!
 //! A trace has a slot of 10 ms for each packet, and so has our voice. So each packet meets what the one with its number
-//! met. Lines that do not count are left out and not filled in, and so are breaks.
+//! met. Lines that do not count are left out and not filled in, and so are breaks
+//! and places for packets that were never sent.
 
 use brmble_line::record::LINE;
 use brmble_testkit::trace::{FORMAT, MAX_DELAY_MS, Period, Trace, VERSION};
 
-use crate::numbers::{Fate, Piece};
+use crate::numbers::{Fate, Hundredths, Piece, ms};
 
 /// The two clocks do not run equally fast. The lowest delay of so many packets around each one, 60 s, takes that out.
 const AROUND: usize = 3_000;
@@ -20,22 +21,26 @@ pub enum With {
 }
 
 /// The lowest known delay around each packet.
-fn lowest(piece: &Piece) -> Vec<f64> {
+fn lowest(piece: &Piece) -> Vec<Hundredths> {
     let delay = |fate: &Fate| match fate {
         Fate::Came(Some(delay)) => *delay,
-        _ => f64::INFINITY,
+        _ => Hundredths::MAX,
     };
     // Of each hundred first, so that this is not slow.
-    let parts: Vec<f64> = piece
+    let parts: Vec<Hundredths> = piece
         .fates
         .chunks(LINE)
-        .map(|part| part.iter().map(delay).fold(f64::INFINITY, f64::min))
+        .map(|part| {
+            part.iter()
+                .map(delay)
+                .fold(Hundredths::MAX, Hundredths::min)
+        })
         .collect();
     let around = AROUND / LINE;
     let lowest = |n: usize| {
         let part = n / LINE;
         let parts = &parts[part.saturating_sub(around)..(part + around + 1).min(parts.len())];
-        parts.iter().copied().fold(f64::INFINITY, f64::min)
+        parts.iter().copied().fold(Hundredths::MAX, Hundredths::min)
     };
     (0..piece.fates.len()).map(lowest).collect()
 }
@@ -56,7 +61,7 @@ pub fn trace(name: &str, pieces: &[Piece], with: With) -> Option<Trace> {
             }
             for (i, fate) in fates.iter().enumerate() {
                 if let Fate::Came(Some(delay)) = fate {
-                    last = (delay - lowest[n * LINE + i]).clamp(0.0, MAX_DELAY_MS);
+                    last = ms(delay - lowest[n * LINE + i]).clamp(0.0, MAX_DELAY_MS);
                 }
                 let period = Period {
                     start_ms: now,

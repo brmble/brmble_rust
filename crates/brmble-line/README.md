@@ -34,6 +34,12 @@ $ line-server new-codes 8 > codes.txt
 $ line-server --port PORT --codes codes.txt
 ```
 
+With the image it is this. Without `--log-driver none` Docker writes the codes to its log as well:
+
+```console
+$ docker run --rm --network none --log-driver none brmble-line:COMMIT new-codes 8 > codes.txt
+```
+
 In the container the file with the codes belongs to the server alone. Root does this once for each new file:
 
 ```console
@@ -106,7 +112,13 @@ It computes what was fixed before the first file was there, for each direction:
 - how often and for how long our own rule would send copies, given an answer of the server every 5 s. The rule itself is used, from `brmble-proto`. The server only counts what never comes, so what comes too late is not in this;
 - the delay in the 200 ms before a loss, next to the usual one.
 
-With fewer than 50 separate pieces of loss there are numbers and no percentages. What the table above says does not count is left out, and so are the minutes after `--suspect` with the 12 s before them, because a packet can be held back for 10 s. If more than 1% is left out, the line has to be measured again.
+With fewer than 50 separate pieces of loss there are numbers and no percentages. What the table above says does not count is left out, and so are the minutes after `--suspect` with the 12 s before them, because a packet can be held back for 10 s. Next to the loss that counts stands the loss in what was left out, so that everybody can see whether leaving it out makes the line look better.
+
+**If more than 5% of the seconds are left out, there is no outcome,** only how many and why, and there are no traces. That line has to be measured again. The same goes for the delays apart from the losses: if those of more than 5% do not count, there is nothing about what came too late, and no trace with delays.
+
+**That limit was 1%, and 5% is less strict.** It was changed on 2026-12-28, when no line of anybody had been measured yet. The 1% is from when a fault took one second out. Now each one takes 13 seconds, because everything that it could be about is left out, and one minute of the filter takes 72, which is 2% of an hour. So nearly every good hour would have had to be measured again.
+
+**The file can have been changed on its way,** so numbers that no measurement can have are refused. Of its last line only the reason for the end is used, if it is one that the client can write. All totals are computed again from what counts.
 
 `--beside` takes the file of a client on another line that ran at the same time. Loss on both at the same moment is on the side of the server.
 

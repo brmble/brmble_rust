@@ -1,18 +1,31 @@
 //! What is computed from a file. All of it was fixed before the first file was there.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use brmble_line::record::{Entry, LINE, Line, Mark, Record};
 use brmble_proto::copies::{CopySwitch, Reported};
 use brmble_proto::crypt::CryptStats;
 
+/// Delays in hundredths of a ms, as they are in the file. In whole numbers, so that 32.20 - 1.20 is not over 31.
+pub type Hundredths = i64;
+
+pub fn ms(delay: Hundredths) -> f64 {
+    delay as f64 / 100.0
+}
+
+/// If more than so many percent of the seconds do not count, there is no outcome.
+///
+/// This was 1% until the review of this program, before there was any file of a real line. It was made when a fault took
+/// one second out. Now each one takes 13, and a minute of the filter takes 72, which is 2% of an hour by itself.
+pub const MOST_LEFT_OUT: usize = 5;
+
 /// A packet that is later than this, above the lowest delay of the last 10 s, comes too late to be heard: 11 ms of our
 /// buffer, and 20 ms more while it waits for copies.
-pub const TOO_LATE: f64 = 31.0;
+pub const TOO_LATE: Hundredths = 31_00;
 /// A copy has to be there when the packet should have been. The packet that has it leaves later, by as much as the
 /// buffer waits longer for it. So what is left is this.
-pub const TOO_LATE_FOR_A_COPY: f64 = 11.0;
+pub const TOO_LATE_FOR_A_COPY: Hundredths = 11_00;
 /// Packets in those 10 s.
 const LOWEST_OF: usize = 1_000;
 /// With fewer separate pieces of loss there is no percentage.
@@ -29,7 +42,7 @@ const ASKS_EVERY: f64 = 5.0;
 pub enum Fate {
     /// With its delay in ms. That is between two clocks, so only the changes mean something. It is not known if the
     /// answer got lost, or if the delays of this line do not count.
-    Came(Option<f64>),
+    Came(Option<Hundredths>),
     Lost,
     /// Nobody knows, or it was our own fault and not that of the line.
     Unknown,
@@ -64,13 +77,72 @@ pub enum Way {
 /// Minutes of the day by the clock of the server in which the filter in front of it took packets away.
 pub type Suspect = BTreeSet<u32>;
 
-/// Why seconds do not count.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// How many seconds count, and why the others do not.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Counted {
     pub all: usize,
     pub losses: usize,
     pub delays: usize,
     pub suspect: usize,
+    /// For each word in the file. A second can have more than one.
+    pub why: BTreeMap<String, usize>,
+}
+
+impl Counted {
+    fn is_enough(&self, count: usize) -> bool {
+        self.all > 0 && (self.all - count) * 100 <= self.all * MOST_LEFT_OUT
+    }
+
+    /// Whether there is an outcome at all.
+    pub fn has_losses(&self) -> bool {
+        self.is_enough(self.losses)
+    }
+
+    /// Whether there is one about what came too late.
+    pub fn has_delays(&self) -> bool {
+        self.is_enough(self.delays)
+    }
+}
+
+/// A code lasts for 75 minutes, and a minute more for how it ends.
+const LONGEST: f64 = 76.0 * 60.0;
+/// Between the clocks of the client and the server, in ms. More does not fit in a packet.
+const MOST_BETWEEN_CLOCKS: f64 = u32::MAX as f64 / 100.0;
+
+/// Somebody can have changed a file. Whether each number is one that the client could have written.
+pub fn check(record: &Record) -> Result<(), String> {
+    let within = |number: f64, most: f64| (0.0..=most).contains(&number);
+    let mut before = 0.0;
+    let mut is_possible = |entry: &Entry| {
+        let (at, is_good) = match entry {
+            Entry::Break { at, length } => (*at, within(*length, LONGEST)),
+            Entry::Line(line) => {
+                let is_sent = |mark: &Mark| *mark != Mark::NotSent;
+                let sent = line.there.iter().take_while(|mark| is_sent(mark)).count();
+                let is_whole = |marks: &[Mark; LINE]| {
+                    let (first, rest) = marks.split_at(sent);
+                    first.iter().all(is_sent) && !rest.iter().any(is_sent)
+                };
+                let base = line.base.iter();
+                let is_good = sent > 0
+                    && is_whole(&line.there)
+                    && is_whole(&line.back)
+                    && within(line.late, LONGEST * 1e3)
+                    && base
+                        .into_iter()
+                        .all(|base| within(base.abs(), MOST_BETWEEN_CLOCKS));
+                (line.at, is_good)
+            }
+        };
+        let is_good = is_good && within(at, LONGEST) && at >= before;
+        before = at;
+        is_good
+    };
+    match record.entries.iter().position(|entry| !is_possible(entry)) {
+        Some(n) => Err(format!("number {} after its head cannot be", n + 1)),
+        None if record.began >= 24 * 3600 => Err("no day has the time at which it began".into()),
+        None => Ok(()),
+    }
 }
 
 fn is_suspect(record: &Record, line: &Line, suspect: &Suspect) -> bool {
@@ -87,6 +159,10 @@ pub fn counted(record: &Record, suspect: &Suspect) -> Counted {
     for entry in &record.entries {
         let Entry::Line(line) = entry else { continue };
         counted.all += 1;
+        let why = line.why.to_string();
+        for word in why.split('+').filter(|word| *word != "ok") {
+            *counted.why.entry(word.into()).or_default() += 1;
+        }
         if is_suspect(record, line, suspect) {
             counted.suspect += 1;
             continue;
@@ -97,8 +173,21 @@ pub fn counted(record: &Record, suspect: &Suspect) -> Counted {
     counted
 }
 
-/// All packets of a file in one direction.
+/// All packets of a file in one direction. What does not count is not known.
 pub fn pieces(record: &Record, way: Way, suspect: &Suspect) -> Vec<Piece> {
+    pieces_of(record, way, |line| {
+        line.why.losses_count() && !is_suspect(record, line, suspect)
+    })
+}
+
+/// Only what does not count. It shows whether leaving that out makes a line look better.
+pub fn left_out(record: &Record, way: Way, suspect: &Suspect) -> Vec<Piece> {
+    pieces_of(record, way, |line| {
+        !line.why.losses_count() || is_suspect(record, line, suspect)
+    })
+}
+
+fn pieces_of(record: &Record, way: Way, is_wanted: impl Fn(&Line) -> bool) -> Vec<Piece> {
     let mut pieces = vec![Piece::new()];
     for entry in &record.entries {
         let line = match entry {
@@ -112,28 +201,36 @@ pub fn pieces(record: &Record, way: Way, suspect: &Suspect) -> Vec<Piece> {
             Way::There => (&line.there, line.base[0]),
             Way::Back => (&line.back, line.base[1]),
         };
-        let losses_count = line.why.losses_count() && !is_suspect(record, line, suspect);
-        let delays_count = losses_count && line.why.delays_count();
+        // After the last one before a break there are places for packets that were never sent.
+        let sent = marks.iter().take_while(|mark| **mark != Mark::NotSent);
+        let is_wanted = is_wanted(line);
+        let delays_count = is_wanted && line.why.delays_count();
+        let base = (base * 100.0).round() as Hundredths;
         let Some(piece) = pieces.last_mut() else {
             continue;
         };
         piece.at.push(line.at);
         piece.timed.push(delays_count);
-        piece.fates.extend(marks.iter().map(|mark| match mark {
-            _ if !losses_count => Fate::Unknown,
-            Mark::After(ms) => Fate::Came(delays_count.then_some(base + f64::from(*ms))),
+        piece.fates.extend(sent.map(|mark| match mark {
+            _ if !is_wanted => Fate::Unknown,
+            Mark::After(ms) => {
+                Fate::Came(delays_count.then_some(base + 100 * Hundredths::from(*ms)))
+            }
             Mark::Came => Fate::Came(None),
             Mark::Lost => Fate::Lost,
             Mark::NoAnswer | Mark::Unknown | Mark::NotSent => Fate::Unknown,
         }));
+        if piece.fates.len() % LINE > 0 {
+            pieces.push(Piece::new());
+        }
     }
     pieces.retain(|piece| !piece.fates.is_empty());
     pieces
 }
 
 /// How much later than the lowest delay of the last 10 s each packet was, if that is known.
-pub fn lateness(piece: &Piece) -> Vec<Option<f64>> {
-    let mut lowest: std::collections::VecDeque<(usize, f64)> = Default::default();
+pub fn lateness(piece: &Piece) -> Vec<Option<Hundredths>> {
+    let mut lowest: std::collections::VecDeque<(usize, Hundredths)> = Default::default();
     let mut late = Vec::with_capacity(piece.fates.len());
     for (n, fate) in piece.fates.iter().enumerate() {
         while lowest.front().is_some_and(|(at, _)| at + LOWEST_OF <= n) {
@@ -171,7 +268,7 @@ fn uses(piece: &Piece, counting: Counting) -> Vec<Use> {
     let uses = fates.map(|(n, (fate, late))| {
         // Without the delays only the lost ones would be known here, and that looks like more loss than there was.
         let is_known = counting == Counting::OnlyLost || piece.timed[n / LINE];
-        let within = |most: f64| match (counting, fate) {
+        let within = |most: Hundredths| match (counting, fate) {
             _ if !is_known => None,
             (_, Fate::Unknown) => None,
             (_, Fate::Lost) => Some(false),
@@ -242,6 +339,8 @@ pub fn copies_on(pieces: &[Piece]) -> Vec<(f64, f64)> {
     let mut asks = ASKS_EVERY;
     let mut last = 0.0;
     for piece in pieces {
+        // Nothing is sent in a break, so no copies either.
+        on.extend(since.take().map(|since| (since, last + 0.01)));
         for (from, fates) in piece.at.iter().zip(piece.fates.chunks(LINE)) {
             for (n, fate) in fates.iter().enumerate() {
                 let now = from + n as f64 / 100.0;
@@ -279,7 +378,8 @@ pub fn copies_on(pieces: &[Piece]) -> Vec<(f64, f64)> {
 
 fn median(mut values: Vec<f64>) -> Option<f64> {
     values.sort_by(f64::total_cmp);
-    values.get(values.len() / 2).copied()
+    let (low, high) = (values.len().checked_sub(1)? / 2, values.len() / 2);
+    Some((values[low] + values[high]) / 2.0)
 }
 
 /// How late packets are as a rule, and in the 200 ms before a loss. Both are medians in ms, the second one of the means
@@ -288,13 +388,13 @@ pub fn before_losses(pieces: &[Piece]) -> (Option<f64>, Option<f64>) {
     let (mut usual, mut before) = (Vec::new(), Vec::new());
     for piece in pieces {
         let late = lateness(piece);
-        usual.extend(late.iter().flatten());
+        usual.extend(late.iter().flatten().map(|late| ms(*late)));
         for n in 1..piece.fates.len() {
             if piece.fates[n] == Fate::Lost && matches!(piece.fates[n - 1], Fate::Came(_)) {
                 let known: Vec<f64> = late[n.saturating_sub(BEFORE)..n]
                     .iter()
                     .flatten()
-                    .copied()
+                    .map(|late| ms(*late))
                     .collect();
                 if !known.is_empty() {
                     before.push(known.iter().sum::<f64>() / known.len() as f64);
