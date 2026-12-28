@@ -237,10 +237,6 @@ pub struct Found {
     /// The same just after a sentence, where every way can be compared. Some of it is the room of the
     /// recording.
     pub quieter_after: [f32; NOISES.len()],
-    /// The noise that is left in both places, in dB of full scale from 100 Hz on. The voice is at -26. Only for
-    /// information: less noise says little where nobody hears it.
-    pub noise_left: [f32; NOISES.len()],
-    pub noise_left_after: [f32; NOISES.len()],
     /// Change of the speech in the quiet room, from 100 Hz on and from 8 to 16 kHz, in dB.
     pub voice: f32,
     pub treble: f32,
@@ -379,7 +375,6 @@ impl Trial {
         let mut lost: [Vec<Lost>; NOISES.len()] = Default::default();
         let mut quieter = [0.0; NOISES.len()];
         let mut quieter_after = [0.0; NOISES.len()];
-        let (mut noise_left, mut noise_left_after) = (quieter, quieter);
         let mut quiet_room = None;
         let speech = pieces(&Filter::audible().run(&self.speech));
         for (n, below) in NOISES.into_iter().enumerate() {
@@ -399,8 +394,6 @@ impl Trial {
                 quieter[n] = less(Place::Before);
             }
             quieter_after[n] = less(Place::After);
-            noise_left[n] = self.noise(&after, Place::Before);
-            noise_left_after[n] = self.noise(&after, Place::After);
             quiet_room.get_or_insert((given, got, before, after));
         }
         let (given, got, before, after) = quiet_room.expect("there is at least one level of noise");
@@ -422,8 +415,6 @@ impl Trial {
             in_words: self.left(&self.inside, &given, &got, &pass),
             quieter,
             quieter_after,
-            noise_left,
-            noise_left_after,
             voice: change(&before, &after),
             treble: change(&treble(&given), &treble(&got)),
             room: got,
