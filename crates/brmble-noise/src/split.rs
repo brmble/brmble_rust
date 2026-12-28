@@ -38,7 +38,9 @@ impl Gains {
 
 /// The filter against rumble, as in `DenoiseFeatures::shift_and_filter_input`. That one never ends: after a
 /// sound it gives smaller and smaller numbers, and the smallest (subnormal) cost a processor more time. It also
-/// keeps a rest which nobody can clear. This one stops when there is nothing left to hear.
+/// keeps a rest which nobody can clear. This one stops when there is nothing left to hear. The search for the pitch
+/// compares even that rest, so the first sound within about a second after it can differ a little from the original.
+/// The README has the numbers.
 #[derive(Default)]
 struct HighPass([f32; 2]);
 

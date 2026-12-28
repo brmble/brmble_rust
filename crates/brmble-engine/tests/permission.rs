@@ -2021,8 +2021,8 @@ proptest! {
 }
 
 /// Of so many random series at most one may need the second comparison, so that it does not become the normal way
-/// out. Eight runs of 1000 series needed it 14 times, at most 3 times each, so about 1 in 570. In 300 series this
-/// allows 6, and by chance it is more about once in 700,000 runs.
+/// out. Sixteen runs of 1000 series needed it 19 times, at most 3 times each, so about 1 in 840. In 300 series this
+/// allows 6, and by chance it is more about once in 9 million runs.
 #[cfg(feature = "faults")]
 const REMEMBERED: usize = 50;
 

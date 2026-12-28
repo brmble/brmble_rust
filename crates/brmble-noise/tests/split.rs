@@ -60,7 +60,8 @@ fn both_parts_with_the_same_sound_are_the_original() {
 }
 
 /// The smallest numbers cost a processor more time, and digital silence can last for hours. The original goes on
-/// with them. Ours stops, and that is the only difference: with the next sound both are the same again.
+/// with them, and ours stops. After these 3 s both are the same again. After a shorter silence the next sound can
+/// differ, because the original finds the pitch of its first frame in what is left over: see the README.
 #[test]
 fn nothing_is_left_of_a_sound_after_half_a_second_of_silence() {
     let mut original = DenoiseState::new();
