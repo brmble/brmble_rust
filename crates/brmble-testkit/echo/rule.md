@@ -2,6 +2,8 @@
 
 **Written before the first number.** No script for this exists yet and nothing was computed. The README of this crate has the hash of this file, so a later change shows.
 
+**Made more precise once, also before the first number:** how exact the check of the parts can be with 16-bit samples, the seeds of the noise, where the loudspeaker stands, and the level of the game sound. No row, no margin and no room seed changed.
+
 The owner agreed to the table on 2026-12-28. **A number in it changes only by the owner.** The rest of this file says how each number is made.
 
 ## The question
@@ -85,7 +87,7 @@ A room follows from its seed alone, by SplitMix64 that starts at the seed. A dra
 | Height, m | 2.3 to 2.6 | 2.4 to 2.7 | 2.6 to 3.2 |
 | Reverberation time, s | 0.25 to 0.35 | 0.35 to 0.5 | 0.5 to 0.8 |
 
-Then for each of the six walls a factor from 0.8 to 1.2 on what it absorbs, which is `1 - exp(-0.161 V / (S T))`, at most 0.98. Then the microphone: length and width at least 0.8 m from a wall, height 0.7 to 1.1 m. Then the loudspeaker: 0.3 to 1.2 m away, in any direction, height 0.7 to 1.2 m; closer than 0.2 m to a wall is drawn again.
+Then for each of the six walls a factor from 0.8 to 1.2 on what it absorbs, which is `1 - exp(-0.161 V / (S T))`, at most 0.98. Then the microphone: length and width at least 0.8 m from a wall, height 0.7 to 1.1 m. Then the loudspeaker: distance over the floor 0.3 to 1.2 m, direction, and height 0.7 to 1.2 m; closer than 0.2 m to a wall, and all three are drawn again. The walls come as length, width and height, each time the one at 0 first. Sound goes 343 m/s.
 
 | | Seeds |
 |---|---|
@@ -94,7 +96,7 @@ Then for each of the six walls a factor from 0.8 to 1.2 on what it absorbs, whic
 
 `(seed - 1) mod 3` is 0 for small, 1 for medium and 2 for large. So 101 and 104 are medium, 102 and 105 large, and 103 and 106 small, two of each again.
 
-**The game sound** of rows 8 and 9 is made too, seeds 1 to 10 for choosing and 101 to 110 for the verdict, one for each near speaker. It never stops: noise below 200 Hz that swells and fades, chords of four saw-tooth tones that change every half second, and bursts of noise, two in a second on average, that die out within 80 ms. The three are equally loud. -14 dBFS mean, and rounded off above -1 dBFS.
+**The game sound** of rows 8 and 9 is made too, seeds 1 to 10 for choosing and 101 to 110 for the verdict, one for each near speaker. The noise of the microphone has the seed 1000 times that of the room or of the game sound, plus the number of the far speaker, 0 to 9. The game sound never stops: noise below 200 Hz that swells and fades, chords of four saw-tooth tones that change every half second, and bursts of noise, two in a second on average, that die out within 80 ms. The three are equally loud. -14 dBFS mean, and then rounded off with `c tanh(x / c)`, where *c* is -1 dBFS.
 
 ## The pieces
 
@@ -116,7 +118,7 @@ What comes out is near voice and echo in one. But a canceller does two things on
 
 For Speex a file of ours includes the unchanged source and adds this. For AEC3 our copy does it.
 
-**The check:** both parts together have to be what came out, with an error at least 60 dB below the microphone, in every run. If not, the run gives no number, and the row is open. The first plan ran each piece twice with the near voice turned around. That is not exact, because the second run decides otherwise.
+**The check:** both parts together have to be what came out, with an error at least 60 dB below the microphone or below -90 dBFS, whichever is louder, in every run. The second is there because Mumble's chain counts in 16 bits, whose steps alone are at about -101 dBFS. If not, the run gives no number, and the row is open. The first plan ran each piece twice with the near voice turned around. That is not exact, because the second run decides otherwise.
 
 ## The numbers
 

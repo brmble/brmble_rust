@@ -578,7 +578,7 @@ The place follows from the rig: the recorder and Mumble both begin with a block 
 Nothing of this is in the engine yet. **What is compared, on which rooms and by which rule is in [`echo/rule.md`](echo/rule.md).** It was written before there was any script for it or any number:
 
 ```text
-SHA-256 1b912aa68bcc0dc65127f0522d462151d39e112ad3d81eefdf1acc212d03adde
+SHA-256 f8c6a7b4857cb90c405c1fe66414bc5fd9dd2400b5b01b75c215e8887e25ebf4
 ```
 
 That is of the file with line ends of one character, as in the repository. If it is another one now, the rule was changed afterwards.
