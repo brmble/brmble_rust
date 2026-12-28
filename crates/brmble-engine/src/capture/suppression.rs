@@ -133,7 +133,8 @@ impl Suppression {
     /// frame that has one of those samples, and the newest frame did not come out yet.
     pub(super) fn mixed(&self, closed: usize) -> usize {
         if self.is_on {
-            closed.div_ceil(FRAME_SAMPLES) * FRAME_SAMPLES
+            let frames = closed.div_ceil(FRAME_SAMPLES);
+            frames.saturating_mul(FRAME_SAMPLES)
         } else {
             closed
         }

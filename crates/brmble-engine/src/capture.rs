@@ -355,6 +355,8 @@ struct Utterance {
     recorded: Time,
     /// Samples that the utterance had brought to the tape up to the end of each frame in it.
     ends: [u64; MAX_FRAMES],
+    /// The same up to the end of the last packet that left. Nothing after that has left.
+    left: u64,
     /// It is the first one.
     first: bool,
     /// Frames that the sound was behind.
@@ -653,20 +655,29 @@ impl Capture {
     /// Something that holds from `from` on closed more. If a part of the utterance may not leave any
     /// more, it ends before that. What comes after that part can begin another one.
     fn take_back(&mut self, from: Nanos, send: &mut dyn FnMut(Outgoing<'_>)) {
-        if self.utterance.is_none() {
+        let Some(now) = &self.utterance else {
             return;
-        }
+        };
         let passed = self.line.passed();
-        let ours = self.passed + self.suppression.waiting() as u64;
-        let ours = usize::try_from(ours).map_or(0, |ours| passed.len().saturating_sub(ours));
+        let all = self.passed + self.suppression.waiting() as u64;
+        let brought = usize::try_from(all).unwrap_or(usize::MAX);
+        let ours = &passed[passed.len().saturating_sub(brought)..];
         let mut answer = self.permission.start();
-        let first = passed[ours..].iter().position(|recorded| {
+        let first = ours.iter().position(|recorded| {
             if !answer.covers(recorded) {
                 answer = self.permission.ask(recorded);
             }
             recorded.place >= from && !answer.allowed
         });
-        let closed = first.map_or(0, |first| passed.len() - ours - first);
+        let mut closed = first.map_or(0, |first| ours.len() - first);
+        // The line can have forgotten the oldest of what still waits. Only one thing is certain about when
+        // that was recorded: before all that is still here. If this holds from before that too, it can
+        // hold for what was forgotten, and then none of it leaves.
+        let waits = now.left < all - ours.len() as u64;
+        let oldest = ours.first().map_or(Nanos::MAX, |recorded| recorded.place);
+        if waits && from < oldest {
+            closed = brought;
+        }
         #[cfg(feature = "faults")]
         if self.config.faults.keep_all || self.config.faults.keep_some && closed <= 300 {
             return;
@@ -791,6 +802,7 @@ impl Capture {
             filled: 0,
             recorded: Time::ZERO,
             ends: [0; MAX_FRAMES],
+            left: 0,
             first: true,
             behind: 0,
             beyond: None,
@@ -857,6 +869,7 @@ impl Capture {
         if now.filled == now.frames {
             self.send(&now, false, send);
             now.sequence = now.sequence.saturating_add(now.frames as u64);
+            now.left = now.ends[now.filled - 1];
             now.filled = 0;
             now.first = false;
         }

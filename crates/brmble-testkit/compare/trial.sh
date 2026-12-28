@@ -44,6 +44,8 @@ cell() {
     S43) echo brmble --bitrate 43000 $speech ;;
     E72) echo brmble --bitrate 72000 $low --copies 2 --copy-wait-ms 20 ;;
     E43) echo brmble --bitrate 43000 $low --copies 2 --copy-wait-ms 20 ;;
+    G43) echo brmble --bitrate 72000 $low --sender news ;;
+    U43) echo brmble --bitrate 72000 $low --sender no-guard ;;
     E72w) echo brmble --bitrate 72000 $low --copies 2 --copy-wait-ms 20 --copy-wait-always ;;
     L72) echo brmble --bitrate 72000 $low --copies 1,2,3,4 --copy-wait-ms 40 ;;
     M72) echo mumble-tuned --bitrate 72000 $low ;;
