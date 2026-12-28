@@ -269,8 +269,11 @@ fn an_utterance_that_does_not_end_is_broken_off_once() {
                 let length = |packet: &Sent| (packet.sound.len() / FRAME_SAMPLES) as u64;
                 let next = |two: &[Sent]| two[0].sequence + length(&two[0]) == two[1].sequence;
                 assert!(sent.windows(2).all(next), "{case}");
-                // It goes on with the frame in which it was broken off.
-                assert_eq!(sent[place + 1].from, end * FRAME_SAMPLES, "{case}");
+                // It goes on with the frame in which it was broken off. Without the suppression the delay is
+                // shorter, so then it can leave a part out at once, as after every start.
+                let later = sent[place + 1].from - end * FRAME_SAMPLES;
+                let most = if starts_on { FRAME_SAMPLES } else { 0 };
+                assert!(later <= most, "{case}: {later}");
 
                 // What was left of the old one is there, apart from what the filter had.
                 let kept = end - usize::from(starts_on);
