@@ -595,7 +595,7 @@ python exam.py results
 
 **What this does not say:** it was measured in the simulator only, with the same ten speakers as before. Copies cost 20 ms of delay while they are on. Somebody who listens with Mumble has a small real loss at 5% of random loss. Real lines, the sound above 8 kHz and a real Mumble client were not tested. **So copies stay off.**
 
-The exam ran once, on 2026-12-28 with commit 6fce28d, on eight machines of GitHub (run 52291693143). No job had to run again. The losses had the hashes that were published before, and the check of the simulator was at most 1.0 point off. `python exam.py results` prints the verdict with its numbers; the table of missing speech comes from the same files. All of it is measured.
+The exam ran once, on 2026-12-28 with commit 6fce28d, on eight machines of GitHub (run 52291693143). No job had to run again. The losses had the hashes that were published before, and the check of the simulator was at most 1.02 points off. `python exam.py results` prints the verdict with its numbers; the table of missing speech comes from the same files. All of it is measured.
 
 **It helps** (rule 1, PLCMOS of X34 minus that of the other):
 
@@ -636,7 +636,7 @@ Against M72 all these intervals are below 0, and c, e and f hold everywhere. The
 | X34, A72, M72 | N3-4 | N3-5 | N3-10 | N4 | N5 | N6 | N7 |
 |---|---|---|---|---|---|---|---|
 | Missing, % | 0.3, 4.0, 5.3 | 0.4, 5.0, 6.3 | 1.3, 10.1, 11.4 | 4.6, 6.4, 8.0 | 3.1, 9.3, 10.6 | 16.3, 27.3, 29.0 | 25.3, 32.9, 34.8 |
-| Delay p50, ms | 48, 28, 38 | 48, 28, 38 | 48, 28, 38 | 48, 28, 38 | 44, 24, 38 | 45, 25, 38 | 48, 28, 38 |
+| Delay p50, ms | 48.1, 28.1, 37.5 | 48.1, 28.1, 37.5 | 48.1, 28.1, 37.5 | 48.1, 28.1, 37.5 | 44.1, 24.1, 37.5 | 44.7, 24.7, 37.5 | 48.1, 28.1, 37.5 |
 
 **Say this with it:**
 
