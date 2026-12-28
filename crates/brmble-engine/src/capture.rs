@@ -217,6 +217,10 @@ pub struct Faults {
     /// as always. Then no gain depends on what may not leave, so two runs in which only that differs can be
     /// compared to the last bit. The detector hears the microphone.
     pub other_ears: bool,
+    /// Up to 300 samples that did not leave yet still leave, although they may not any more.
+    pub keep_some: bool,
+    /// The same for all of them.
+    pub keep_all: bool,
 }
 
 /// A block of sound from the microphone: mono, 48 kHz.
@@ -663,6 +667,10 @@ impl Capture {
             recorded.place >= from && !answer.allowed
         });
         let closed = first.map_or(0, |first| passed.len() - ours - first);
+        #[cfg(feature = "faults")]
+        if self.config.faults.keep_all || self.config.faults.keep_some && closed <= 300 {
+            return;
+        }
         // The utterance ends by itself where nothing was allowed to begin with.
         if closed > self.outside {
             self.stop(closed, send);

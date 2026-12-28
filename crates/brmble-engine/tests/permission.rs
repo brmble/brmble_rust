@@ -24,20 +24,28 @@
 //! sound, see `Faults::other_ears`, and the filter gets what it always gets. And there is a third way, with
 //! the network as it is:
 //!
+//! A filter also remembers what it had before, the one against rumble without an end. So what comes after a
+//! sample still has a trace of it, in the last bits. If that sample had left before it was forbidden, this is
+//! no forbidden sound: nobody can call back what left. So then only what had not left is turned around, and all
+//! has to be equal again, to the last bit. What had left is measured from the packets, and in doubt a sample
+//! had not. This is counted, see `REMEMBERED`.
+//!
 //! - **The silence.** What may leave is nothing but zeros and what may not is loud. Then only zeros may
 //!   leave, whatever the gains are.
 //!
 //! The model knows nothing of blocks, frames, packets or delay. Those are what can go wrong. It does
 //! know in which order things came in, because the clock can be wrong.
 
+use std::cell::RefCell;
 use std::f32::consts::TAU;
+use std::ops::Not;
 use std::time::Duration;
 
 use brmble_engine::capture::*;
 use brmble_engine::codec::{Decoder, FRAME_SAMPLES, MAX_PACKET_SAMPLES, Packet};
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
-use proptest::test_runner::TestRunner;
+use proptest::test_runner::{TestRunner, contextualize_config};
 
 mod common;
 
@@ -46,6 +54,8 @@ use common::Noise;
 const MARK: f32 = 0.3;
 /// Level of the mark that counts as found. One single sample of it gives more than this.
 const FOUND: f32 = 0.006;
+/// Says that the second comparison found something too.
+const WITHOUT: &str = "without what had left";
 /// The codec spreads and changes sound a bit, so what comes out of it needs more.
 const HEARD: f32 = 0.02;
 /// Length of a fade. It is made of what left just before.
@@ -186,11 +196,24 @@ struct Model {
 /// How often something was compared.
 #[derive(Debug, Default)]
 struct Compared {
+    series: usize,
     times: usize,
     /// The detector decided otherwise.
     unclear: usize,
     /// Utterances that the key began.
     by_key: usize,
+    /// Only equal without what had left before it was forbidden.
+    remembered: usize,
+}
+
+impl Compared {
+    fn add(&mut self, more: &Self) {
+        self.series += more.series;
+        self.times += more.times;
+        self.unclear += more.unclear;
+        self.by_key += more.by_key;
+        self.remembered += more.remembered;
+    }
 }
 
 struct Sent {
@@ -217,6 +240,38 @@ impl Run {
                 (one.sequence, one.recorded, one.last, one.sound.len())
                     == (two.sequence, two.recorded, two.last, two.sound.len())
             })
+    }
+
+    /// The sound of what was sent before that step.
+    fn before(&self, moment: usize) -> impl Iterator<Item = &[f32]> {
+        let sent = self.sent.iter();
+        sent.take_while(move |sent| sent.step < moment)
+            .map(|sent| &sent.sound[..])
+    }
+
+    /// The first sample from that step on that is not the same, in words.
+    fn differs(&self, other: &Self, moment: usize) -> Option<String> {
+        for (n, (one, two)) in self.sent.iter().zip(&other.sent).enumerate() {
+            if one.step < moment {
+                continue;
+            }
+            // What left before it was forbidden may fade out after that.
+            let before = n.checked_sub(1).filter(|n| self.sent[*n].step < moment);
+            let fades = before.is_some_and(|before| {
+                let end = |run: &Self| {
+                    let sound = &run.sent[before].sound;
+                    sound[sound.len() - FADE..].to_vec()
+                };
+                !self.sent[before].last && end(self) != end(other)
+            });
+            let from = if fades { FADE } else { 0 };
+            let mut pairs = one.sound.iter().zip(&two.sound).skip(from);
+            if let Some(place) = pairs.position(|(one, two)| one != two) {
+                let place = place + from;
+                return Some(format!("step {moment}, packet {n}, sample {place}"));
+            }
+        }
+        None
     }
 
     /// The step with which each utterance began.
@@ -586,15 +641,21 @@ impl Series {
         let mut moments: Vec<usize> = moments.into_iter().step_by(some).collect();
         moments.insert(0, 0);
 
-        let mut compared = Compared::default();
+        let mut compared = Compared {
+            series: 1,
+            ..Compared::default()
+        };
         for moment in moments {
             let forbidden = |n: usize| {
                 let until = if moment == 0 { came[n] } else { moment };
                 closed[n].is_some_and(|closed| closed <= until)
             };
-            let turned = sound.iter().enumerate();
-            let turned = turned.map(|(n, s)| if forbidden(n) { -s } else { *s });
-            let other = series.play(&steps, &turned.collect::<Vec<f32>>());
+            let turn = |from: usize| {
+                let turned = sound.iter().enumerate();
+                let turned = turned.map(|(n, s)| if n >= from && forbidden(n) { -s } else { *s });
+                series.play(&steps, &turned.collect::<Vec<f32>>())
+            };
+            let other = turn(0);
             if !run.decides_like(&other) {
                 // Only what had to be caught up with depends on the detector in a plain series.
                 let caught_up = |run: &Run| run.decisions.last().is_some_and(|last| last.0 > 0);
@@ -605,29 +666,55 @@ impl Series {
                 continue;
             }
             compared.times += 1;
-            for (n, (one, two)) in run.sent.iter().zip(&other.sent).enumerate() {
-                if one.step < moment {
-                    continue;
-                }
-                // What left before it was forbidden may fade out after that.
-                let before = n.checked_sub(1).filter(|n| run.sent[*n].step < moment);
-                let fades = before.is_some_and(|before| {
-                    let end = |run: &Run| {
-                        let sound = &run.sent[before].sound;
-                        sound[sound.len() - FADE..].to_vec()
-                    };
-                    !run.sent[before].last && end(&run) != end(&other)
-                });
-                let from = if fades { FADE } else { 0 };
-                let pairs = one.sound.iter().zip(&two.sound).skip(from);
-                if let Some(place) = pairs.into_iter().position(|(one, two)| one != two) {
-                    let place = place + from;
-                    return Err(format!("step {moment}, packet {n}, sample {place}"));
-                }
+            let Some(first) = run.differs(&other, moment) else {
+                continue;
+            };
+            // Sound that was forbidden when it came in never left.
+            if !series.config.noise_suppression || moment == 0 {
+                return Err(first);
             }
+            let Some(left) = series.had_left(&steps, &sound, &run, moment) else {
+                return Err(format!("{first}, and nothing had left"));
+            };
+            let other = turn(left);
+            if !run.decides_like(&other) {
+                return Err(format!("{first}, and other packets {WITHOUT}"));
+            }
+            if let Some(second) = run.differs(&other, moment) {
+                return Err(format!("{first}, and {second} {WITHOUT}"));
+            }
+            compared.remembered += 1;
         }
         compared.by_key = series.compare_the_key(&steps, &model, &sound, &run)?;
         Ok(compared)
+    }
+
+    /// So many samples had left for sure before the step `moment`, or `None` if nothing had.
+    ///
+    /// It turns all sound from a place on around, and looks whether that changes a packet from before. The last
+    /// place that does was at least in the filter. That mixes two frames, so what is older than those had left.
+    fn had_left(&self, steps: &[Step], sound: &[f32], run: &Run, moment: usize) -> Option<usize> {
+        let changes = |from: usize| {
+            let turned = sound.iter().enumerate();
+            let turned = turned.map(|(n, s)| if n >= from { -s } else { *s });
+            let other = self.play(steps, &turned.collect::<Vec<f32>>());
+            // With another decision a packet can also change by that.
+            run.decisions[..moment] == other.decisions[..moment]
+                && run.before(moment).eq(other.before(moment)).not()
+        };
+        if !changes(0) {
+            return None;
+        }
+        let (mut yes, mut no) = (0, sound.len());
+        while yes + 1 < no {
+            let middle = usize::midpoint(yes, no);
+            if changes(middle) {
+                yes = middle;
+            } else {
+                no = middle;
+            }
+        }
+        Some((yes + 1).saturating_sub(2 * FRAME_SAMPLES))
     }
 
     /// Runs it again with the opposite sign in what was recorded under another rule than push-to-talk.
@@ -1062,6 +1149,63 @@ fn a_late_release_takes_back_what_did_not_leave() {
                 let series = Series::new(settings, acts, vec![block(336, 0); 100]);
                 let packets = series.check();
                 assert_eq!(packets.iter().filter(|(_, last)| *last).count(), 1);
+            }
+        }
+    }
+}
+
+/// The rule changed to push-to-talk before the key went down, and the program hears that more than 110 ms
+/// after the press. What was said between the two had left long before, and speech goes on.
+#[cfg(feature = "faults")]
+fn closed_long_after_it_left() -> Series {
+    let needs_key = Act::Transmit(Transmit::PushToTalk);
+    let acts = vec![deed(13_392, Act::Press), late(20_400, 11_400, needs_key)];
+    let mut settings = config(Transmit::Continuous, 4);
+    (settings.key.lead, settings.key.tail) = (Duration::ZERO, Duration::ZERO);
+    let series = Series::new(settings, acts, vec![block(336, 0); 100]);
+    let Model { closed, .. } = series.model(&series.steps());
+    // Everything is closed at the end, but that before the press sooner.
+    assert!(closed[12_000] < closed[14_000]);
+    series
+}
+
+#[cfg(feature = "faults")]
+#[test]
+fn what_the_filter_remembers_of_sound_that_left_is_no_leak() {
+    let series = closed_long_after_it_left();
+    assert_eq!(series.compare().unwrap().remembered, 0);
+    let compared = series.with_suppression().compare().unwrap();
+    assert_eq!(compared.remembered, 1, "{compared:?}");
+}
+
+/// The comparison itself, with an engine that keeps what it has to take back. Both comparisons have to see
+/// it, also if the filter remembers other sound that had left.
+#[cfg(feature = "faults")]
+#[test]
+fn sound_that_is_not_taken_back_is_found() {
+    let late_release = |by| {
+        let mut settings = config(Transmit::PushToTalk, 4);
+        settings.key.tail = Duration::ZERO;
+        let acts = vec![deed(3000, Act::Press), late(26_780, by, Act::Release)];
+        Series::new(settings, acts, vec![block(336, 0); 100])
+    };
+    let after_another = |by| {
+        let mut series = closed_long_after_it_left();
+        series.acts.push(late(26_780, by, Act::Release));
+        series
+    };
+    // The last 380 samples did not come yet, or wait for a whole frame. The faults do not reach those.
+    for (keep_all, times) in [(false, [400, 500, 650]), (true, [400, 700, 1700])] {
+        for by in times {
+            for series in [late_release(by), after_another(by)] {
+                for mut series in series.both() {
+                    series.compare().unwrap();
+                    series.config.faults.keep_all = keep_all;
+                    series.config.faults.keep_some = !keep_all;
+                    let on = series.config.noise_suppression;
+                    let found = series.compare().unwrap_err();
+                    assert_eq!(found.contains(WITHOUT), on, "{by}: {found}");
+                }
             }
         }
     }
@@ -1751,21 +1895,48 @@ proptest! {
             prop_assert!(packets.last().is_none_or(|(_, last)| *last));
         }
     }
-    #[test]
-    fn what_is_forbidden_changes_nothing(
-        series in prop_oneof![
-            plain_series(),
-            series(),
-            switching_series(false),
-            switching_series(true)
-        ]
-    ) {
+}
+
+/// Of so many random series at most one may only be equal without what had left before it was forbidden. If the
+/// engine takes less back than it has to, it becomes more, also before something leaves.
+#[cfg(feature = "faults")]
+const REMEMBERED: usize = 50;
+
+#[test]
+fn what_is_forbidden_changes_nothing() {
+    let config = ProptestConfig {
+        test_name: Some("permission::what_is_forbidden_changes_nothing"),
+        source_file: Some(file!()),
+        ..contextualize_config(ProptestConfig::with_cases(300))
+    };
+    let all = prop_oneof![
+        plain_series(),
+        series(),
+        switching_series(false),
+        switching_series(true)
+    ];
+    // Without and with noise suppression.
+    let count = RefCell::new([Compared::default(), Compared::default()]);
+    let mut runner = TestRunner::new(config);
+    let result = runner.run(&all, |series| {
         for series in series.both() {
-            let compared = series.compare();
             let on = series.config.noise_suppression;
-            prop_assert!(compared.is_ok(), "suppression {on}: {}", compared.unwrap_err());
+            let found = series.compare();
+            let found =
+                found.map_err(|leak| TestCaseError::fail(format!("suppression {on}: {leak}")))?;
+            count.borrow_mut()[usize::from(on)].add(&found);
         }
+        Ok(())
+    });
+    if let Err(error) = result {
+        panic!("{error}\n{runner}");
     }
+    let [off, on] = count.into_inner();
+    println!("without suppression: {off:?}");
+    println!("with suppression: {on:?}");
+    assert_eq!(off.remembered, 0);
+    #[cfg(feature = "faults")]
+    assert!(on.remembered * REMEMBERED <= on.series, "{on:?}");
 }
 
 /// Found by random input. The clock of one block is ahead by a number of whole samples, so its end is at
@@ -1908,9 +2079,7 @@ fn most_are_compared(change: impl Fn(Series) -> Series) {
         for _ in 0..40 {
             let series = strategy.new_tree(&mut runner).unwrap().current();
             let more = change(series).compare().unwrap();
-            all.times += more.times;
-            all.unclear += more.unclear;
-            all.by_key += more.by_key;
+            all.add(&more);
         }
         all
     };
