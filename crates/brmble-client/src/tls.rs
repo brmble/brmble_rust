@@ -22,7 +22,8 @@ use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf};
 use tokio::net::TcpStream;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::coop::unconstrained;
+use tokio::task::{JoinHandle, JoinSet, yield_now};
 use tokio::time::{self, timeout_at};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
@@ -329,7 +330,7 @@ async fn connect_tcp(addresses: Vec<SocketAddr>) -> io::Result<TcpStream> {
     result
 }
 
-/// Moves data in both directions until nothing more can arrive, or [`TcpLink::close`] has nothing left to write.
+/// Moves data in both directions until nothing more can arrive.
 async fn transfer(
     stream: TlsStream<TcpStream>,
     events: &EventSender,
@@ -337,9 +338,19 @@ async fn transfer(
     clock: Clock,
 ) -> ConnectionError {
     let (reader, writer) = tokio::io::split(stream);
+    read_first(read(reader, events, clock), write.run(writer)).await
+}
+
+/// Reads before it writes when both can go on, and ends with `read`. A server that never stops sending does
+/// not hold up `write`: tokio makes `read` pause after a while, and `write` does not count for that.
+async fn read_first<T>(
+    read: impl Future<Output = T>,
+    write: impl Future<Output = std::convert::Infallible>,
+) -> T {
     tokio::select! {
-        end = read(reader, events, clock) => end,
-        never = write.run(writer) => match never {},
+        biased;
+        end = read => end,
+        never = unconstrained(write) => match never {},
     }
 }
 
@@ -381,6 +392,10 @@ impl Write<'_> {
     /// with a reset, and the server may lose what it did not read yet. That happened on Windows.
     async fn run(mut self, mut writer: impl AsyncWrite + Unpin) -> std::convert::Infallible {
         while let Some(Message { bytes, ticket }) = self.queue.recv().await {
+            // One look at what came in, which is read first. If the server has closed and we write, its
+            // system answers with a reset, and Windows throws away what we did not read yet. The reason of
+            // a kick was lost that way.
+            yield_now().await;
             let mut pass = ticket.map(|ticket| self.gate.pass(ticket));
             if !matches!(pass, Some(None)) {
                 let mut writing = pin!(async {
@@ -571,8 +586,11 @@ mod tests {
         let text = runtime.block_on(async {
             let (ours, mut theirs) = tokio::io::duplex(2);
             let mut writing = pin!(write.run(ours));
-            let first = poll_fn(|context| Poll::Ready(writing.as_mut().poll(context)));
-            assert!(first.await.is_pending());
+            // The first time it only looks at what came in.
+            for _ in 0..2 {
+                let turn = poll_fn(|context| Poll::Ready(writing.as_mut().poll(context)));
+                assert!(turn.await.is_pending());
+            }
             // Returns although the network is stuck.
             mute(&gate);
 
@@ -595,6 +613,46 @@ mod tests {
         assert_eq!(written.into_inner(), 0, "nothing counts as waiting");
         drop(sender);
         text
+    }
+
+    #[test]
+    fn a_server_that_never_stops_sending_does_not_hold_up_what_we_write() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (ours, mut theirs) = tokio::io::duplex(64);
+        let (sender, queue) = mpsc::unbounded_channel();
+        for word in ["one", "two", "three"] {
+            let bytes = word.into();
+            let message = Message {
+                bytes,
+                ticket: None,
+            };
+            assert!(sender.send(message).is_ok());
+        }
+        runtime.spawn(async move {
+            let (gate, written) = (Gate::default(), AtomicUsize::new(11));
+            let write = Write {
+                queue,
+                written: &written,
+                gate: &gate,
+            };
+            let never_pauses = async {
+                loop {
+                    tokio::task::coop::consume_budget().await;
+                }
+            };
+            read_first::<()>(never_pauses, write.run(ours)).await;
+        });
+        let mut text = [0; 11];
+        let read = runtime.block_on(async {
+            time::timeout(Duration::from_secs(20), theirs.read_exact(&mut text)).await
+        });
+        assert!(read.is_ok(), "nothing is written");
+        assert_eq!(&text, b"onetwothree");
+        runtime.shutdown_background();
     }
 
     /// Closes a connection right after three words. The network is as wide as `room`. If they fit in there
