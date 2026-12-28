@@ -22,8 +22,40 @@ pub struct Packet {
     pub sent: Duration,
 }
 
+/// When a talker began, and how much faster their clock runs than that of the listener.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Clock {
+    pub begin: Duration,
+    pub ppm: f64,
+}
+
+impl Clock {
+    /// When so many seconds of speech were recorded, in seconds of the listener.
+    pub fn at(&self, seconds: f64) -> f64 {
+        self.begin.as_secs_f64() + seconds / (1.0 + self.ppm / 1e6)
+    }
+
+    pub(super) fn moment(&self, unit: usize) -> Duration {
+        if *self == Self::default() {
+            return Duration::from_millis(10 * unit as u64);
+        }
+        Duration::from_secs_f64(self.at(unit as f64 / 100.0))
+    }
+
+    /// Somebody who has nothing to do with the others: up to 10 ms later, and up to 50 ppm faster or slower.
+    pub fn of_somebody(number: usize) -> Clock {
+        // The golden ratio spreads them evenly, whatever their count.
+        let share = |start: f64| (start + number as f64 * 0.618_034).fract();
+        Clock {
+            begin: Duration::from_secs_f64(0.01 * share(0.31)),
+            ppm: 100.0 * share(0.77) - 50.0,
+        }
+    }
+}
+
 /// One talker with everything they sent.
 pub struct Talker {
+    pub clock: Clock,
     pub packets: Vec<Packet>,
     /// What they said, for comparison. As long as the call.
     pub speech: Vec<f32>,
@@ -63,6 +95,7 @@ impl Talker {
             }
         }
         Ok(Talker {
+            clock: Clock::default(),
             packets,
             speech,
             codec_delay: Self::codec_delay(&encoder),

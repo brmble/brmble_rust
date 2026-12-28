@@ -728,5 +728,6 @@ Everything is in [`compare/`](compare): `run.sh` does all steps, `tables.py` mak
 | `speech.json` | Which sentences of the corpus the clips are, where they are, and their hashes. The sound itself is not here |
 | `trial.csv`, `trial.jsonl`, `reach.json`, `line.jsonl` | The trial with lost packets: scores by clip, reports, what a copy can bring back, and the narrow line |
 | `guard.jsonl` | The guard that failed: reports of each call, when each talker sent copies, and what the server said that they lost |
+| `cases.jsonl` | Who shares which line: what was missing, the delay, what the server said, and the pings of each report with 5% loss or more |
 
 The simulation gives the same numbers every time on the same computer. With another processor a few numbers move a little: the mean delay of a call by less than 0.01 ms, and in 48 minutes with lost packets one gap of 1158 and one jump of the delay of 233. The most so far is 13 gaps of 2829, with four talkers on a line that is full.

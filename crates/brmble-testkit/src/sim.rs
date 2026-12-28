@@ -34,13 +34,13 @@ use crate::network::Network;
 
 pub use brmble::{Brmble, CopyWait};
 pub use device::{Blocks, Device};
-pub use live::{Live, Narrow, When};
+pub use live::{Live, Narrow, News, Scene, When};
 pub use log::{Kind, Log, Percentiles, Report};
 pub use microphone::{Act, Microphone, Recording, Sent, record};
 pub use mumble::Mumble;
 pub use neteq::NetEq;
 pub use sound::{read_wav, write_wav};
-pub use talk::{Packet, Speech, Talker, spurts};
+pub use talk::{Clock, Packet, Speech, Talker, spurts};
 
 /// Something that turns packets into sound: a jitter buffer with a decoder, for any number of
 /// talkers.

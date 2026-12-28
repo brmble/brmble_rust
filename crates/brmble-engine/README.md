@@ -257,6 +257,7 @@ The default is **72 kb/s in packets of 10 ms**, always with the low-delay coding
 
 [measured: 48 clips of 8 s from 24 speakers, without loss. 95% intervals: ViSQOL ±0.05 for the low-delay coding and ±0.18 for the speech coder, PLCMOS ±0.1]
 
+- **Servers before 1.5** count the whole Mumble packet and not only the Opus data, so at a limit that is used in full, such as 72 kb/s, a packet counts one byte too many after 164 s in a channel and about 1% could be dropped, with official Mumble as well. [inferred from the code of the server]
 - **Not more than 72 kb/s:** 96 kb/s scored 4.58 and 3.87, 128 kb/s 4.58 and 3.88. That is hardly better, and every listener has to download it.
 - **10 ms as long as 24 kb/s are left.** Packets of 20 ms save 14 kb/s of overhead and cost 10 ms of delay. At a limit of 64 kb/s that bandwidth changes the scores by +0.05 and -0.01, so it is not worth it. At 48 kb/s only 19 kb/s would be left, which scored 4.15 and 3.45, so there packets get longer.
 - **`copies`** puts the packet from two places back into each packet of 10 ms, so the audio takes its bitrate twice. The first two packets of an utterance have none. Going from 72 kb/s to 43 kb/s with copies and back in the middle of a word makes no click and no jump: the sharpest corner near the 84 changes in 20 s of speech and of a held vowel was at most 1.03 times that without a change, and the level stayed within 0.3 dB of that of the two formats. [measured]
