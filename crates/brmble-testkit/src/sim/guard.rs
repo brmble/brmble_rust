@@ -211,11 +211,14 @@ mod tests {
         }
 
         fn report_of(&mut self, packets: u32, loss: u32, round_trip: u64) -> bool {
+            self.report_lost(packets, packets * loss / 100, round_trip)
+        }
+
+        fn report_lost(&mut self, packets: u32, lost: u32, round_trip: u64) -> bool {
             for _ in 0..20 {
                 self.copies.round_trip(Duration::from_millis(round_trip));
             }
             self.now += Duration::from_secs(5);
-            let lost = packets * loss / 100;
             self.counted.good = self.counted.good.wrapping_add(packets - lost);
             self.counted.lost = self.counted.lost.wrapping_add(lost);
             self.copies.reported(self.now, self.counted);
@@ -236,11 +239,11 @@ mod tests {
     fn begins_at_5_percent_and_ends_at_2_and_a_half() {
         let mut rig = Rig::new();
         assert!(!rig.report(0, 40));
-        assert!(!rig.report(4, 40));
-        assert!(rig.report(5, 40));
-        assert!(rig.report(3, 40));
-        assert!(!rig.report(2, 40));
-        assert!(!rig.report(4, 40));
+        assert!(!rig.report_lost(1000, 49, 40));
+        assert!(rig.report_lost(1000, 50, 40));
+        assert!(rig.report_lost(1000, 26, 40));
+        assert!(!rig.report_lost(1000, 25, 40));
+        assert!(!rig.report_lost(1000, 49, 40));
     }
 
     #[test]

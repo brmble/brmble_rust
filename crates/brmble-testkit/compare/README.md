@@ -51,12 +51,15 @@ Which way to send helps most when packets are lost. The result is in the [README
 
 ```bash
 python teams.py LOSSY_SIGNALS WORK/traces even   # N5 and N6
-bash trial.sh HARNESS WORK                       # every cell, or those named after WORK
+bash trial.sh HARNESS WORK                       # every cell but the next two, or those named after WORK
+bash trial.sh HARNESS WORK G43 U43               # the sender that decides itself, for its part of the verdict
 bash line.sh WORK                                # the narrow line
 python pack.py WORK results                      # three small files of it
 python verdict.py results                        # the rules
 python trial.py results                          # all tables
 python line.py results/line.jsonl
+bash guard.sh WORK                               # the guard that failed, into WORK/results
+python guard.py results                          # its rules
 ```
 
 A cell takes 10 to 20 minutes with 4 threads and has 9 GB of sound, which is removed after scoring. `BIN` is a directory with the programs if they are built already.
@@ -161,7 +164,7 @@ A sender knows little: every 5 s the server tells how many of its packets arrive
 | 4. N6 | **No**, 18% | **No**, 25% |
 | 5. Without the guard, 1 and 2 fail | Yes | Only 1 fails |
 
-**`guard.py` is looser on rule 5 than this text**: it asks that rule 2 fails for one of the two, and then says yes. By the text it is a no for four talkers.
+**`guard.py` is looser on rule 5 than this text**: it asks that rule 2 fails for one of the two, and then says yes. By the text it is a no for four talkers. It also allows 10.01 s on rule 1, and the guard compares shares that are rounded, so it could miss a rise of exactly 5 points. Neither changes anything here: the longest times are 10.1 and 45 s, and all six rises of exactly 5 points, in calls without a pause, were noticed.
 
 With people who all talk without a pause it is worse. There is no rule for that, because the case was added after the first runs were seen. Missing speech without copies, with the guard, and without the guard:
 
