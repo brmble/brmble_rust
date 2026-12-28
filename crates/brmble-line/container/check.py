@@ -1,4 +1,4 @@
-"""Reads files of the client and says whether they can be right: check.py [--stood] [--only-look] FOLDER...
+"""Reads files of the client and says whether they can be right: check.py [--calm] [--stood] [--only-look] FOLDER...
 
 The network of one computer loses nothing. So every packet that is missing was lost by us, and the line of the file has
 to say so.
@@ -7,6 +7,10 @@ to say so.
 import collections
 import glob
 import sys
+
+
+# With one of these the losses of a line do not count.
+OURS = {"server-drop", "server-limit", "client-stopped", "not-checked"}
 
 
 def look(path):
@@ -21,8 +25,7 @@ def look(path):
             count = sum(marks[at : at + 2] in ("..", "??") for at in range(0, 200, 2))
             lost[way] += count
             # The delays do not count when somebody was late, but the losses do.
-            ours = {"server-drop", "server-limit", "client-stopped", "not-checked"}
-            if count and not ours & set(words[1].split("+")):
+            if count and not OURS & set(words[1].split("+")):
                 wrong.append(f"{words[0]} s: {count} lost, {way}, {words[1]}")
     name = path.removeprefix("/data/")
     print(f"{name}: {sum(why.values())} s, {dict(why)}, lost {dict(lost)}, {lines[-1]}")
@@ -40,6 +43,10 @@ def main():
         for line in wrong:
             print("  NOT EXPLAINED", line)
         good &= is_whole and not wrong
+        counts = sum(count for word, count in why.items() if not OURS & set(word.split("+")))
+        if "--calm" in options and counts < 0.95 * sum(why.values()):
+            print(f"  nothing went wrong, and only {counts} s count")
+            good = False
         for reason in ("server-drop", "server-late"):
             if "--stood" in options and not any(reason in word for word in why):
                 print(f"  the server stood still, and the file does not say {reason}")

@@ -427,6 +427,9 @@ impl Client {
                 State::Knocking { .. },
             ) => {
                 self.until = now + Duration::from_secs(left.into());
+                if self.begun.is_none() {
+                    self.trouble = trouble;
+                }
                 self.begin(now, clock);
                 self.hear_of(trouble);
             }
@@ -484,7 +487,11 @@ impl Client {
         // One that is later than this counts as lost.
         if back <= sent + LONGEST {
             (probe.came, probe.back) = (arrived.at, steps(back));
-            self.about[number as usize / LINE].why.server_late |= arrived.late;
+            // It can have stood still while it answered the one before.
+            let line = number as usize / LINE;
+            for about in &mut self.about[line.saturating_sub(1)..=line] {
+                about.why.server_late |= arrived.late;
+            }
         }
         self.heard = self.heard.max(now);
         self.hear_of(arrived.trouble);
@@ -539,6 +546,7 @@ impl Client {
         }
         self.told += 1;
         let probes = &self.probes[first as usize..last as usize];
+        let is_unknown = |probe: &Probe| probe.sent != NEVER && probe.there == There::Unknown;
         let about = &self.about[first as usize / LINE];
         let there = |probe: &Probe| i64::from(probe.came) - i64::from(probe.sent);
         let back = |probe: &Probe| i64::from(probe.back) - i64::from(probe.came);
@@ -552,7 +560,7 @@ impl Client {
         let mut line = Line {
             at: f64::from(probes[0].sent) / 1e5,
             why: Why {
-                not_checked: self.checked < last.min(self.next),
+                not_checked: self.checked < last.min(self.next) || probes.iter().any(is_unknown),
                 ..about.why
             },
             late: about.late.as_secs_f64() * 1e3,
@@ -581,8 +589,7 @@ impl Client {
         let count = |marks: &[Mark], is: fn(&Mark) -> bool| {
             marks.iter().filter(|mark| is(mark)).count() as u32
         };
-        let is_known = |mark: &Mark| !matches!(mark, Mark::Unknown | Mark::NotSent);
-        self.counts.counted += count(&line.there, is_known);
+        self.counts.counted += count(&line.there, |mark| *mark != Mark::NotSent);
         self.counts.lost_there += count(&line.there, |mark| *mark == Mark::Lost);
         self.counts.lost_back += count(&line.back, |mark| *mark == Mark::Lost);
     }

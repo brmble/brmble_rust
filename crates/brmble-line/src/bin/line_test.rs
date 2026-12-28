@@ -123,7 +123,7 @@ this computer.
           {}
           Nothing is sent on by itself. You decide whether to send it.
   Stop:   close this window at any time. What was measured until then is kept,
-          except for the last 15 seconds.
+          except for the last 15 seconds, or some more on a bad connection.
 ",
         file.display()
     )
@@ -327,7 +327,7 @@ fn summary(counts: &Counts) -> [String; 4] {
             percent(counts.lost_back, arrived)
         ),
         format!(
-            "left out: {} seconds in which this computer or the server was to blame",
+            "left out: {} seconds that do not count, the file says why",
             counts.left_out
         ),
     ]

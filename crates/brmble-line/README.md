@@ -1,6 +1,6 @@
 # brmble-line
 
-Measures which packets a real line loses. A client at somebody's home sends a packet as large as our voice every 10 ms, 360,000 in all, so an hour if nothing breaks. A small server answers each one. The client writes down which packets arrived, in both directions, and how late.
+Measures which packets a real line loses. A client at somebody's home sends a packet as large as our voice every 10 ms, for an hour if nothing breaks. A small server answers each one. The client writes down which packets arrived, in both directions, and how late.
 
 **Why:** Brmble can send copies of packets when a line loses a lot of them. The simulator says that this helps. Whether real lines lose packets in the way that the simulator does is not known, and this finds out.
 
@@ -47,7 +47,7 @@ server NAME:PORT
 code 3 0123456789abcdef0123456789abcdef
 ```
 
-`line-test.exe` then asks one question, how the computer is connected, and measures. After a break it makes up for what was not sent, but 75 minutes after its first packet it ends in any case. It writes `line-test-3.txt` beside itself and sends that nowhere.
+`line-test.exe` then asks one question, how the computer is connected, and measures. A break is made up for at the end, apart from the rest of the 100 packets in which it began: after it the next line of the file begins. 75 minutes after its first packet it ends in any case. It writes `line-test-3.txt` beside itself and sends that nowhere.
 
 - **Codes are secrets.** They go to somebody as a file and never into a message, a log or the repository. The same goes for the name, the address and the port of the server.
 - **Every start of the server needs new codes,** because it keeps nothing. After a restart all of them are good again.
@@ -78,10 +78,10 @@ Text, about 1.5 MB for an hour. After four lines at the top there is one line fo
 | `server-drop` | The server did not read packets in time | No |
 | `server-limit` | There were more probes than its limits allow | No |
 | `client-stopped` | The client stood still for a second, for example because the computer slept | No |
-| `not-checked` | It ended before the server could say what it lost itself | No |
+| `not-checked` | It ended before the server could say which packets arrived, or what it lost itself | No |
 | `server-late`, `client-late` | One of them stood still for more than 20 ms | Yes, but the delays do not |
 
-**When in doubt, a line does not count.** The server only knows that it lost something, and not what. So all lines are marked that could be about it, some 13 for each time. A line goes into the file when an answer came to something that was asked 12 s after its last packet: then nothing of it can still be under way. So the last 15 seconds are missing if somebody closes the window. The percentages at the end of the file are of the lines that count, and what was left out stands next to them.
+**When in doubt, a line does not count.** The server only knows that it lost something, and not what. So all lines are marked that could be about it, some 13 for each time. A line goes into the file when an answer came to something that was asked 12 s after its last packet: then nothing of it can still be under way. So the last 15 seconds are missing if somebody closes the window, and more if the answers to its questions got lost for longer than that. The percentages at the end of the file are of the lines that count, and what was left out stands next to them.
 
 **What a filter in front of the server takes away looks like loss of the line,** and neither end can see it. Whoever runs the filter keeps its count for each minute, and a minute in which it went up does not count, whatever is in the file.
 
@@ -120,7 +120,7 @@ A bridge of Docker does not lock a container in, and Docker opens a port past a 
 
 | Where | Only for | What |
 |---|---|---|
-| `prerouting`, before connection tracking | UDP to our port | Drops and counts every packet that is not 104 bytes (112 with the header of UDP), that comes from outside the country, or that is over 600 a second. **With room for 3,000 at once,** 1,000 for each client, or it takes away what comes after a stall |
+| `prerouting`, before connection tracking | UDP to our port that comes in at the public network card. Without that last part it also catches what goes to the same port over a VPN of the host | Drops and counts every packet that is not 104 bytes (112 with the header of UDP), that comes from outside the country, or that is over 600 a second. **With room for 3,000 at once,** 1,000 for each client, or it takes away what comes after a stall |
 | `forward`, to the outside | What comes in from the bridge `br-line` | Lets answers pass and drops the rest |
 | `input`, to the host itself | What comes in from the bridge `br-line` | The same. Otherwise the container reaches whatever listens on the host |
 

@@ -553,15 +553,14 @@ fn what_comes_very_late_did_arrive() {
 }
 
 /// Of these probes the server did not read ten, and it finds out a second later.
-fn dropped_by_the_server(probes: std::ops::Range<u32>, finds_out: Duration) -> Rig {
+fn dropped_by_the_server(before: u64, probes: std::ops::Range<u32>, finds_out: Duration) -> Rig {
     let mut rig = Rig::new(secs(20));
-    // From an evening that began long ago, and just before the count starts anew.
-    rig.server.set_dropped(u64::from(u32::MAX) - 4);
+    rig.server.set_dropped(Some(before));
     assert_eq!(probes.len(), 10);
     rig.there = Box::new(move |_, n| (!probes.contains(&n)).then_some(ms(12)));
     let count: Change = (
         finds_out,
-        Box::new(|rig| rig.server.set_dropped(u64::from(u32::MAX) + 6)),
+        Box::new(move |rig| rig.server.set_dropped(Some(before + 10))),
     );
     assert_eq!(rig.run(vec![count]), End::Whole);
     rig.is_true();
@@ -578,11 +577,60 @@ fn what_the_server_did_not_read_is_never_the_line() {
         (1_980, ms(120_900)),
         (1_990, ms(121_300)),
     ] {
-        let rig = dropped_by_the_server(first..first + 10, finds_out);
-        let dropped = rig.with(|line| line.why.server_dropped);
-        assert!(dropped.contains(&(first as usize / LINE)), "{first}");
-        assert!(dropped.len() <= 15, "{first}: {dropped:?}");
+        // At the start, after a long flood, and just before the count starts anew.
+        for before in [0, 3_000_000_000, u64::from(u32::MAX) - 4] {
+            let rig = dropped_by_the_server(before, first..first + 10, finds_out);
+            let dropped = rig.with(|line| line.why.server_dropped);
+            assert!(dropped.contains(&(first as usize / LINE)), "{first}");
+            assert!(dropped.len() <= 15, "{first}: {dropped:?}");
+        }
     }
+}
+
+#[test]
+fn a_count_that_is_gone_is_no_zero() {
+    for before in [None, Some(5)] {
+        let mut rig = Rig::new(secs(40));
+        rig.server.set_dropped(before);
+        let gone: Change = (secs(120), Box::new(|rig| rig.server.set_dropped(None)));
+        assert_eq!(rig.run(vec![gone]), End::Whole);
+        let dropped = rig.with(|line| line.why.server_dropped);
+        // A system without any count is only for tests.
+        assert_eq!(dropped.contains(&19), before.is_some());
+        assert!(dropped.len() <= 15, "{dropped:?}");
+    }
+}
+
+/// The server answers all probes that arrive, and all questions about the others get lost.
+#[test]
+fn a_line_with_something_unknown_does_not_count() {
+    let mut rig = Rig::new(secs(30));
+    rig.there = Box::new(|_, n| (n % 200 != 50).then_some(ms(12)));
+    rig.back = Box::new(|now, n| (now < secs(101) || n != u32::MAX).then_some(ms(9)));
+    assert_eq!(rig.run(vec![]), End::Whole);
+    let unknown = rig.with(|line| line.there.contains(&Mark::Unknown));
+    assert_eq!(unknown.len(), 15);
+    for (n, line) in rig.lines().enumerate() {
+        assert!(!unknown.contains(&n) || line.why.not_checked, "line {n}");
+    }
+    // The others count, as far as there was an answer from late enough.
+    let counts = rig.client.counts();
+    assert!((800..=1_000).contains(&counts.counted), "{counts:?}");
+}
+
+/// It took a probe at the right moment, and stood still before the answer left. Only what it reads after that says so.
+#[test]
+fn an_answer_that_left_late_does_not_count_either() {
+    let mut rig = Rig::new(secs(30));
+    let last_of_a_line = 1_499;
+    rig.back = Box::new(move |_, n| Some(ms(if n == last_of_a_line { 309 } else { 9 })));
+    let stands: Change = (ms(115_045), Box::new(|rig| rig.stands = ms(115_344)));
+    assert_eq!(rig.run(vec![stands]), End::Whole);
+    rig.is_true();
+    let slow = rig.with(|line| line.back.contains(&Mark::After(300)));
+    assert_eq!(slow, [14]);
+    let late = rig.with(|line| line.why.server_late);
+    assert!(late.contains(&14) && late.len() <= 3, "{late:?}");
 }
 
 #[test]
@@ -666,7 +714,7 @@ fn a_server_that_stood_still_explains_all_that_it_lost() {
         (secs(112) + ms(11), Box::new(|rig| rig.stands = secs(118))),
         (
             secs(118) + ms(1),
-            Box::new(|rig| rig.server.set_dropped(400)),
+            Box::new(|rig| rig.server.set_dropped(Some(400))),
         ),
     ];
     assert_eq!(rig.run(changes), End::Whole);
@@ -693,7 +741,7 @@ fn trouble_at_the_server_is_not_everywhere() {
     let mut rig = Rig::new(secs(60));
     (rig.there, rig.back) = (bad(7, 0.05), bad(8, 0.05));
     let changes: Vec<Change> = vec![
-        (secs(130), Box::new(|rig| rig.server.set_dropped(10))),
+        (secs(130), Box::new(|rig| rig.server.set_dropped(Some(10)))),
         (secs(150), Box::new(|rig| rig.stands = ms(150_025))),
     ];
     assert_eq!(rig.run(changes), End::Whole);
