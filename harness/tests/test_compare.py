@@ -1,6 +1,9 @@
 """The four combinations of official Mumble and Brmble: what is recorded, what is refused, and what is reported."""
 
+import copy
+import hashlib
 import json
+import pickle
 import subprocess
 from collections import Counter
 
@@ -8,7 +11,7 @@ import numpy as np
 import pytest
 from test_rig import STUBS, fake_docker, mat, shell, speech  # noqa: F401
 
-from brmble_harness import bare, cli, compare, corpus, metrics, opus, report, rig
+from brmble_harness import analysis, bare, cli, compare, corpus, detect, metrics, opus, report, rig
 from brmble_harness.config import limits
 
 OURS = "brmble-40k-10ms"
@@ -610,8 +613,25 @@ def test_the_report_says_whether_the_limits_are_frozen():
         assert says in text and "gives no verdict" in text
 
 
+def once(f):
+    """`f`, but the same audio is computed once. Every caller gets its own copy, so nobody can change the answer."""
+    seen = {}
+
+    def answer(*args, **kw):
+        key = hashlib.sha256(pickle.dumps((args, kw))).digest()
+        if key not in seen:
+            seen[key] = f(*args, **kw)
+        return copy.deepcopy(seen[key])
+
+    return answer
+
+
 def test_the_whole_command(tmp_path, monkeypatch):
     fake_docker(monkeypatch)
+    # The stand-in gives every combination of a text the same recording, and the last command judges all of them again.
+    # Both depend on their arguments only.
+    monkeypatch.setattr(detect, "prepare", once(detect.prepare))
+    monkeypatch.setattr(analysis, "analyse", once(analysis.analyse))
     monkeypatch.setattr(rig, "build_brmble", lambda commit: (BUILD | {"commit": commit * 40}, tmp_path))
     monkeypatch.setattr(corpus, "verify", lambda *a: 0)
     monkeypatch.setattr(corpus, "speakers", lambda split, real=corpus.speakers: real(split)[:3])

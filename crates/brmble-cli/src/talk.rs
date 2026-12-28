@@ -86,6 +86,10 @@ pub fn talk(options: Options, backend: Arc<dyn Backend>) -> Result<(), Error> {
     config.loudspeaker = choose(config.loudspeaker, loudspeaker);
     config.capture.transmit = options.transmit;
     config.capture.format = options.format;
+    config.capture.noise_suppression = options.suppress_noise;
+    if options.suppress_noise {
+        println!("noise suppression is on");
+    }
     if options.allows_bluetooth() {
         let headsets = backend.devices(Direction::Capture)?;
         config.bluetooth = headsets.into_iter().map(|device| device.id).collect();

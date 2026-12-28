@@ -16,7 +16,7 @@ use brmble_client::{Fingerprint, Route, UserHash};
 use brmble_proto::control::messages::{self, reject::RejectType};
 use brmble_proto::control::{ControlMessage, tunnel_frame};
 use brmble_proto::crypt::CryptState;
-use brmble_proto::packet::{Legacy, Packet, PacketFormat, Voice};
+use brmble_proto::packet::{Packet, PacketFormat, Protobuf, Voice};
 use prost::Message;
 use rcgen::{CertificateParams, KeyPair};
 use ring::digest;
@@ -41,6 +41,8 @@ pub const LOBBY: u32 = 1;
 pub const TEAM: u32 = 2;
 /// First session of [`FakeServer::set_crowd`].
 const CROWD: u32 = 1_000_000;
+/// We are a server of version 1.5.0, so voice has the protobuf format.
+const VERSION: u64 = 1 << 48 | 5 << 32;
 
 /// A certificate of the server with its key.
 #[derive(Clone, Debug)]
@@ -585,7 +587,11 @@ fn log_in(
         },
     );
 
-    send(messages::Version::default().into());
+    let version = messages::Version {
+        version_v2: Some(VERSION),
+        ..Default::default()
+    };
+    send(version.into());
     let crypt = messages::CryptSetup {
         key: Some(key.into()),
         client_nonce: Some(theirs.into()),
@@ -739,7 +745,7 @@ fn note_too_late(state: &mut State, sender: SocketAddr, datagram: &[u8]) {
     let mut gone = state.gone.iter_mut().filter(|gone| gone.udp == sender);
     let found = gone.find_map(|gone| Some((gone.session, gone.crypt.decrypt(datagram).ok()?)));
     if let Some((speaker, packet)) = found
-        && let Ok(Packet::Voice(voice)) = Legacy::Server.decode(&packet)
+        && let Ok(Packet::Voice(voice)) = Protobuf::Server.decode(&packet)
     {
         state.note(Seen::TooLate {
             speaker,
@@ -750,7 +756,7 @@ fn note_too_late(state: &mut State, sender: SocketAddr, datagram: &[u8]) {
 }
 
 fn on_packet(shared: &Shared, state: &mut State, session: u32, packet: &[u8], route: Route) {
-    let voice = match Legacy::Server.decode(packet).expect("a valid packet") {
+    let voice = match Protobuf::Server.decode(packet).expect("a valid packet") {
         Packet::Voice(voice) => voice,
         Packet::Ping { .. } => {
             if route == Route::Udp
@@ -818,7 +824,7 @@ impl Client {
 }
 
 fn voice(speaker: u32, sequence: u64, last: bool, opus: &[u8]) -> Vec<u8> {
-    Legacy::Server
+    Protobuf::Server
         .encode(&Packet::Voice(Voice {
             speaker: Some(speaker),
             target: 0,

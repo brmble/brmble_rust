@@ -249,6 +249,15 @@ impl<'a> Call<'a> {
         }
     }
 
+    /// How many packets did not come by themselves, in % of all.
+    pub fn lost(&self) -> f64 {
+        let all: usize = self.talkers.iter().map(|sender| sender.packets.len()).sum();
+        let mut came: Vec<_> = self.deliveries.iter().filter(|d| !d.copy).collect();
+        came.sort_by_key(|d| (d.talker, d.packet));
+        came.dedup_by_key(|d| (d.talker, d.packet));
+        100.0 * (all - came.len()) as f64 / all.max(1) as f64
+    }
+
     /// Plays the whole call and returns the sound as one channel, with the log.
     pub fn play(&self, receiver: &mut dyn Receiver, device: &Device) -> (Vec<f32>, Log) {
         let mut log = Log::new(self.talkers);

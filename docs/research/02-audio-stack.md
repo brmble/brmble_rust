@@ -42,9 +42,9 @@ The container rig runs **1.5.857**. Between 1.5.857 and 1.5.939, `AudioInput`, `
 | FEC, DTX, DRED, complexity, expected loss | Never set: a search of `mumble/` and `murmur/` finds none of these controls | grep |
 | Encoder reset | At the start of each talk spurt | `AudioInput.cpp` (`bResetEncoder`) |
 | Transmit mode | Voice activation, amplitude, thresholds 0.80/0.98, hold 20 frames (200 ms) | `Settings.h:219,260,273-274` |
-| Noise suppression | Speex by default, -30 dB; RNN optional | `Settings.h:263-264` |
+| Noise suppression | Off, Speex, RNNoise or both. Speex is the default, at -30 dB minus the gain of the AGC at that moment. RNNoise is ReNameNoise, which has the network of RNNoise v0.1 [measured: the same 87,503 numbers] | `Settings.h:263-264`, `AudioInput.cpp:898-925` |
 | AGC | Speex AGC **always on**, target 30000, maximum gain 20·log10(30000/1000) = 29.5 dB. Its windows overlap by a frame, so all sound comes out **10 ms later**, also with noise suppression off [ran, SpeexDSP 1.2.1] | `AudioInput.cpp:752-765`, `Settings.h:257` |
-| Dereverb | Speex dereverb control always set | `AudioInput.cpp:755` |
+| Dereverb | Speex dereverb control always set. It does nothing: SpeexDSP has no code left that uses it | `AudioInput.cpp:755`, `preprocess.c` of SpeexDSP 738e179 |
 | Echo cancellation | Speex, mixed channel, default on where the backend supports it. Tail is 480 × (10 + 2) = 120 ms. The microphone goes through a resynchroniser with nominal lag 2 frames | `Settings.h:336`, `AudioInput.cpp:773`, `AudioInput.h` |
 | Resampler | Speex, quality 3, capture and playback | `AudioInput.cpp:507`, `AudioOutputSpeech.cpp:121` |
 | Jitter buffer | Speex, step 10 ms, margin `iJitterBufferSize = 1` (10 ms) | `AudioOutputSpeech.cpp:133-135`, `Settings.h:261` |
@@ -97,7 +97,7 @@ With echo cancellation on, the resynchroniser can add up to about 20 ms more. [i
 | Weakness | Improvement | Evidence |
 |---|---|---|
 | 60 ms render buffer | One engine period of 7 or 10 ms, or two of 3 ms | [ran] 60 ms gap between default and tuned |
-| Plain PLC only | Deep PLC within a time budget, also for speech from Mumble senders | [ran] PLCMOS +0.13 [0.08, 0.19] at bursts up to 120 ms; not shown for longer bursts |
+| Plain PLC only | Not with libopus 1.6.1: its deep PLC scores a little higher, but is far too loud much more often. Brmble has plain PLC too since 2026-12-28 | [ran] PLCMOS +0.13 [0.08, 0.19] at bursts up to 120 ms; not shown for longer bursts. Loud frames: [engine README](../../crates/brmble-engine/README.md#lost-packets) |
 | No FEC | In-band FEC between Brmble clients | [ran] PLCMOS +0.27 at bursts up to 120 ms, +0.29 at 120-320 ms, with plain PLC |
 | Jitter steps of 10 ms by insertion or skipping | Time stretching | [inferred] |
 | Default noise suppression | Less destructive, or off | [ran] ViSQOL 3.89 to 4.19 with it off. One clean speaker only, so an indication |
@@ -130,7 +130,7 @@ libopus 1.6.1 from Rust, 40 clips per group, packet loss traces from Teams calls
 
 What this suggests:
 
-1. Deep PLC alone gives a small gain at short bursts, costs no bits and works with every sender, but its time cost comes in peaks (see below). On top of FEC it added nothing measurable here. Use it when there is no FEC data, with plain PLC as fallback, and let milestone 3 decide whether it is worth its cost.
+1. Deep PLC alone gives a small gain at short bursts, costs no bits and works with every sender, but its time cost comes in peaks (see below). On top of FEC it added nothing measurable here. Use it when there is no FEC data, with plain PLC as fallback, and let milestone 3 decide whether it is worth its cost. **Decided on 2026-12-28: no, not with libopus 1.6.1.** After somebody goes quiet it often talks on loudly, which these scores hardly hear. See the [engine README](../../crates/brmble-engine/README.md#lost-packets).
 2. FEC gives most of the gain at normal buffer depth. DRED only pays off when the buffer is already deep.
 3. On a clean link, spend bits on quality, not on protection. At 64 kb/s long bursts sound worse, in Mumble's low-delay mode and in AUDIO mode alike, so "more bitrate" is not a fix for loss.
 4. ViSQOL can score deep PLC and speech enhancement lower because the waveform changes. Do not judge those by ViSQOL alone.
@@ -196,7 +196,7 @@ In its favour: real time stretching, and 408 unit tests that pass here. [ran] Th
 | Packets of 2.5 or 5 ms | **Dropped** by Mumble's frame-size check | Not sent | Avoid |
 
 - DRED travels in Opus padding, which older decoders skip. The 1.5 and 1.6 formats are incompatible with each other but cause no noise. Sources: [Opus 1.5](https://opus-codec.org/demo/opus-1.5), [Opus 1.6](https://opus-codec.org/demo/opus-1.6).
-- DRED is left out for now: the encoder of libopus 1.6.1 can read outside its history (see `crates/brmble-engine/README.md`). It is also still an Internet-Draft, [draft-07, in working group last call](https://datatracker.ietf.org/doc/draft-ietf-mlcodec-opus-dred/). The format may still change, so negotiate a version between Brmble clients.
+- DRED is left out: milestone 5 tried it at 10 ms packets, with a later libopus and deep concealment, and it [gave no gain on N4 and a small one on N5](../../crates/brmble-testkit/compare/README.md#copies-inside-the-present-rate-and-dred). The encoder of libopus 1.6.1 can also read outside its history (see `crates/brmble-engine/README.md`). It is also still an Internet-Draft, [draft-07, in working group last call](https://datatracker.ietf.org/doc/draft-ietf-mlcodec-opus-dred/). The format may still change, so negotiate a version between Brmble clients.
 - **FEC and the lowest look-ahead exclude each other.** In-band FEC does not exist in CELT-only mode (`opus_encoder.c`, `decide_fec`), and only that mode, used by RESTRICTED_LOWDELAY, has the 2.5 ms look-ahead. With FEC the look-ahead is 6.5 ms. [read]
 - **FEC needs the next packet.** With a buffer target of 10 ms the next packet has often not arrived when its FEC data is needed. Adapting to loss therefore means FEC on *and* a deeper buffer, and costs delay. [inferred]
 - Deep PLC needs decoder complexity 5 or higher; 6 adds LACE and 7 NoLACE, which need 20 ms frames (`dnn/osce.c`).

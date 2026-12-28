@@ -31,8 +31,8 @@ For a lost packet the caller chooses per frame, in the order of the audio:
 | Call | When |
 |---|---|
 | `decode_fec(&next, out)` | The next packet is there and `fec_samples(&next)` is not 0. Then `decode(&next, ..)` as usual. |
-| `conceal(Concealment::Plain, out)` | Cheap. What Mumble does. |
-| `conceal(Concealment::Deep, out)` | Better in short gaps, but the first frame is expensive, see [below](#the-first-deep-frame). |
+| `conceal(Concealment::Plain, out)` | Cheap. What Mumble does, and `playout` by default. |
+| `conceal(Concealment::Deep, out)` | A neural network. With libopus 1.6.1 it is [often far too loud](#lost-packets), and the first frame is expensive, see [below](#the-first-deep-frame). |
 
 - **Threads:** `new` allocates. After that no call allocates, locks or logs, so audio threads may make them. ARM with Linux or Android is an exception for now, see [below](#required-before-android). Encoder and decoder can move between threads.
 - **Talk spurts:** Mumble resets its encoder at the start of each one. Call `Encoder::reset` there.
@@ -81,7 +81,7 @@ Concealment joins the audio before a gap without an edge, and frames of both kin
 
 ### Left out
 
-- **DRED**, in both directions, and libopus is built without it. Milestone 5 can bring it back once libopus is fixed. Both faults are in 1.6.1:
+- **DRED**, in both directions, and libopus is built without it. Milestone 5 tried it with a later libopus and deep concealment: [no gain on N4 and a small one on N5](../brmble-testkit/compare/README.md#copies-inside-the-present-rate-and-dred), so look again only if there is a reason. Two faults of 1.6.1, repaired after it [read, not tested]:
   - *Encoder, read in the source:* it reads outside an array. `activity_mem` holds 416 bytes (`src/opus_encoder.c:140`). `latents_buffer_fill` grows to 52 (`dnn/dred_encoder.c:110`), so the search for the end of a silence (`dnn/dred_encoder.c:303`) reaches offset 51, where `dred_voice_active` reads the bytes 408 to 423 (`dnn/dred_encoder.c:271-275`). About a second of silence is enough, at any DRED duration.
   - *Decoder, measured:* after one use of DRED, all later plain concealment of speech packets runs the neural network until a reset. 26 µs became 736 µs, and nothing documented prevents that.
 - **LACE and NoLACE**, which change speech that was not lost. They start at decoder complexity 6; this module uses 0, and 5 only during deep concealment.
@@ -117,7 +117,7 @@ A packet is made in the call that brings its last sample. Nothing waits for a cl
 |---|---|---|
 | Frame: the first sample waits for the last one | 10 ms | 10 ms [read] |
 | Block of the device that does not end with a frame | 0 with blocks of 10 ms; mean 3, at most 6 ms with 7 ms; mean 1, at most 2 ms with 3 ms [measured] | 0 with blocks of 10 ms [read] |
-| Processing | 0 | **10 ms**, also with noise suppression off [measured] |
+| Processing | 0, or 10 ms with [noise suppression](#noise-suppression) | **10 ms**, also with noise suppression off [measured] |
 | Encoder and the rest, time to compute | 0.04 ms, 99.9% below 0.3 ms [measured, `cargo bench --bench capture`, on a busy PC] | About the same [inferred] |
 | Look-ahead of Opus from 64 kb/s | 2.5 ms | 2.5 ms [read] |
 | **Sum** | **12.5 ms** | **22.5 ms** |
@@ -263,19 +263,53 @@ The default is **72 kb/s in packets of 10 ms**, always with the low-delay coding
 - **`copies`** puts the packet from two places back into each packet of 10 ms, so the audio takes its bitrate twice. The first two packets of an utterance have none. Going from 72 kb/s to 43 kb/s with copies and back in the middle of a word makes no click and no jump: the sharpest corner near the 84 changes in 20 s of speech and of a held vowel was at most 1.03 times that without a change, and the level stayed within 0.3 dB of that of the two formats. [measured]
 - **No FEC.** The low-delay coding has none. With 5% of the packets lost and deep concealment, 43 kb/s scored 4.08 and 3.38, and the speech coder, also without FEC, 3.74 and 3.45. Milestone 5 has to find out from which loss on FEC is worth its delay and quality. `Encoder` can do it already; `capture` cannot.
 
-### Place for milestone 6
+### Noise suppression
 
-`capture/processing.rs` is where echo cancellation, noise suppression and gain control go, in that order. It is empty. What the candidates would add, measured as the shift with the best correlation over 20 s of speech:
+`CaptureConfig::noise_suppression` and `set_noise_suppression` switch it. **It is off by default**, and while it is off it costs no time and no delay. It is RNNoise, in the copy that `brmble-noise` has.
+
+- **It is for steady noise, such as that of a fan. It does not take away the clicks of keys and buttons.** What it does to speech, noise and clicks is measured in [the test kit](../brmble-testkit/README.md#noise-suppression-which-one-keeps-the-speech).
+- **It costs 10 ms**, because each frame comes out of the window over itself and the next one. The time in every packet takes that into account.
+- **Switching waits for the end of the utterance**, because the delay changes. With `Continuous` there is no end, and there the sound breaks off for one packet. After it was switched on, the network first has to learn the room.
+- The detector and the meter get the sound as it comes from the microphone, so voice activation decides the same with and without it.
+
+**It takes about 0.05 ms more per block of 10 ms at first sight, and 0.1 ms as a microphone gives them.** The slowest block in a thousand stays far below half of a period, 5 ms:
+
+| Time per block at 72 kb/s, in µs | p50 without | p50 with | p99.9 without | p99.9 with | max with |
+|---|---|---|---|---|---|
+| All blocks one after the other, `Continuous` | 35 | 85 | 84 | 166 (125 to 216) | 1922 |
+| The same, `VoiceActivation` | 34 | 74 | 80 | 254 (244 to 270) | 828 |
+| One block each 10 ms, right after the thread slept | 118 | 220 | 248 | 450 | 1236 |
+
+[measured, Ryzen 7 9850X3D, while other programs used 18 to 25% of the processor. The first two rows: `cargo bench -p brmble-engine --bench capture`, median of 14 runs of 30,000 blocks with the lowest and the highest run, and the highest value of all. The last row: 18,000 blocks each, by a program outside this repository. A real microphone thread also competes with its own program, which is not in here.]
+
+**It has two parts, one on each side of the permission.** A suppressor has to know the room before somebody speaks. One that only hears what may leave cuts 94 of 600 starts if the key goes down 20 ms before the sentence. This one cuts 1, the same as if everything may leave. [measured] But a suppressor also mixes sound of 36 ms, so one that hears everything brings sound from before a key press to after it.
+
+| Part | Gets | Gives |
+|---|---|---|
+| The network | Everything, also what may not leave | How much of each of 22 bands is speech, for each frame. No sound |
+| The filter | Only what may leave. The rest is silence | The sound for the packets |
+
+- The filter forgets all sound when an utterance begins, to the last bit.
+- Of the 11 frames that look back can still bring, the gains are kept. So the first word is filtered as if the filter had been open all the time.
+- If sound is taken back, the frame before it is taken back too, because the filter mixed the two. At a release that comes late, up to 20 ms from before it are lost with it.
+- The last window of the filter can ring for up to 10 ms after the key went up. That is made of sound that was allowed: -87 dBFS at most in the test of the test kit. [measured]
+- **What forbidden sound still changes:** the network heard it, so it has an influence on how much noise is taken out of what leaves after it. No sound of it leaves, only the gains depend on it. The network remembers, so that influence has no fixed end.
+- **What had left before it was forbidden** cannot be called back. If a restriction comes late, the engine takes back all that waits, and the filter forgets everything. Of what had left, the filter against rumble still has a trace in the last bits.
+
+`tests/permission.rs` runs all its series with the suppression too. It has a third way there: what may leave is nothing but zeros and what may not is loud, with the border at each of the 480 places in a frame. Then only zeros leave: after quick mutes, when the 100 ms before a key press may leave after all, and when sound is taken back. For the comparison to the bit the network has to hear the same in both runs, so there it gets made sound (`Faults::other_ears`). The filter gets what it always gets.
+
+If that comparison is not equal, it is done again with only the sound that had not left when it was forbidden, and that has to be equal to the last bit. What had left is measured from the packets, and in doubt it had not. In 16,000 random series this was needed 19 times with the suppression, and never without it. In 12,000 more, in which more sound waits than the line remembers, it was never needed. [measured] The test fails if it is needed more than once in 50 series, or if the comparison misses sound that the engine keeps on purpose (`Faults::keep_some`, `Faults::keep_all`).
+
+### Place for echo cancellation and gain
+
+`capture/processing.rs` is where echo cancellation and gain control go, in that order. It is empty. What the candidates would add, measured as the shift with the best correlation over 20 s of speech:
 
 | Candidate | Delay | Time per frame, median |
 |---|---|---|
 | Echo cancellation, `sonora` 0.3.0 | About 9 ms | 51 µs |
-| Noise suppression, `sonora` | About 7 ms | 19 µs |
 | Gain control, `sonora` | 0 | 22 µs |
-| All three | About 15 ms | 76 µs |
-| Noise suppression, `nnnoiseless` 0.5.2 | 10 ms [read in the source] | Not measured |
 
-The delays of echo cancellation and noise suppression are less exact, because the filters change the shape of the sound (correlation 0.58). Each part should therefore be off unless it is needed.
+The delay of echo cancellation is less exact, because the filter changes the shape of the sound. Each part should be off unless it is needed.
 
 ### How this was measured
 
@@ -354,7 +388,7 @@ If nobody asked for sound for 100 ms or more, and in that time one piece of spee
 | Pause between the two | Lost, at most | Guessed, at most |
 |---|---|---|
 | 30 to 200 ms (`DelayConfig::max`), hold-ups of 100 to 600 ms | 30 ms | 0 |
-| 400 ms, in a hold-up of 600 ms | 433 ms | 340 ms |
+| 400 ms, in a hold-up of 600 ms | 435 ms | 340 ms |
 
 Measured with packets of 10 ms on a steady network. Up to 200 ms the new distance is found from the first packets, in 30 ms. After a longer pause it lies beyond the longest delay, so about the whole pause is lost. `speech_that_begins_while_nobody_asks_goes_on_where_it_is_by_then` holds these numbers.
 
@@ -369,7 +403,7 @@ All delays are in one type, `DelayConfig`.
 
 ### Lost packets
 
-In this order: the copy in the next packet, if that packet is there and has one; deep concealment, if the budget allows; plain concealment. Between 60 and 120 ms the concealment fades out. A packet that comes while its concealment still plays takes over from there.
+In this order: the copy in the next packet, if that packet is there and has one; deep concealment, if `ConcealConfig::deep` is on and the budget allows; plain concealment. Between 60 and 120 ms the concealment fades out. A packet that comes while its concealment still plays takes over from there.
 
 A copy of a packet that came in a [later one](#a-copy-of-an-older-packet) takes the place of that packet if it did not come. It counts in `packets` and in `copies`, or in `late`. It has no say in anything else: a copy never replaces what came by itself, only gets a free place, and says nothing about how long the network takes, also not if it comes too late itself. If the packet itself comes later, it counts as any other for the delay and the loss, what it carries is used, and it takes the place of its copy if that was not played yet. If it was, and the packet is not the same, the talker started to count again, as always. It never crosses the end of an utterance that playback knows of.
 
@@ -377,7 +411,25 @@ A copy of a packet that came in a [later one](#a-copy-of-an-older-packet) takes 
 
 With `wait_for_fec`, playback waits one packet longer while packets are being lost, so that the copy is there in time. It is off until milestone 5 turns on FEC in our encoder. Mumble never sends copies.
 
+**Plain concealment is the default since 2026-12-28, because the network of libopus 1.6.1 is too loud.** It starts a gap with leftovers of the gap before. If somebody goes quiet in a gap, it often talks on loudly. Frames of 10 ms that are more than 6 dB above what was said, per minute of speech:
+
+| | N3-5 | N3-10 | N4 | N5 | N6 |
+|---|---|---|---|---|---|
+| Deep, the default before | 15.0 | 25.8 | 26.3 | 23.7 | 66.5 |
+| Plain, the default now | 10.6 | 15.7 | 11.4 | 14.3 | 17.3 |
+| Mumble's way: plain, and no fade | 10.6 | 15.7 | 14.3 | 14.3 | 25.5 |
+
+[measured with `brmble-testkit/examples/loud.rs`, ten calibration speakers, 72 kb/s]
+
+- **The price:** PLCMOS is up to 0.07 lower than with the network, on N6, and ViSQOL up to 0.12. Both stay above tuned Mumble on every trace. The rules were fixed before, and they are with the [outcome](../brmble-testkit/compare/README.md#outcome-of-the-repair).
+- **It can also be too soft.** In one of ten places of our test speech, a gap of 30 ms came out 13 dB below what was said, where the network had it right. In two others both kinds were 10 to 29 dB too soft. [measured] Mumble has the same, because its concealment is the same call to libopus. The playout adds or loses nothing: `a_gap_is_filled_with_all_that_plain_concealment_gives` compares bit for bit with a decoder beside it.
+- **A round is cheaper:** 0.2 ms at the median for ten talkers who lose the same packets, and it was 1.3 ms.
+- **Two tests guard it,** through the whole playout and with the talker going quiet in a gap. `what_fills_a_gap_is_no_louder_than_with_the_concealment_of_mumble` counts for whatever is the default. `deep_concealment_is_still_too_loud` fails when a repaired libopus comes, and then the network deserves a new trial: [issue 84](https://github.com/brmble/brmble_rust/issues/84).
+- **Count again before every update of libopus,** also with the network off. In a version after 1.6.1 the way of Mumble had 1.6 to 2.2 times as many loud frames [measured, commit 02ba31e].
+
 ### The budget for deep concealment
+
+Only for `ConcealConfig::deep`, which is off. The client then gives no budget, and does not measure the costs at the start.
 
 The first deep frame of a gap is expensive, and one lost packet can hit everybody at once. `render` and `fill` therefore take a `Budget`: how many talkers may begin, and how many deep frames there may be in total. The others get plain concealment for that round and begin in the next one, the loudest first. Whoever already uses it goes on, which is cheap. Every deep frame is paid for, also a second one of the same talker in one round, and a new gap after a packet that came just in time counts as a start.
 
@@ -399,7 +451,7 @@ The gate is a p99.9 below 5 ms, half of a period of 10 ms. Without a limit it fa
 
 - **Waiting a round costs nearly nothing.** If deep concealment always began one frame late, PLCMOS changed by -0.01 [-0.03, 0.00] on N3-5 and +0.01 [0.00, 0.03] on N4. [measured, 196 clips each]
 - **So concealing ahead on a copy of the decoder is not built.** It would cost a first deep frame for every packet of every talker, about 5% of a core each [inferred], to save at most that 0.01. With 10 talkers in the same gap the last ones wait 4 rounds, so a short gap is over by then; they lose at most the gain in the next point.
-- **Deep concealment itself gains little:** +0.08 [0.06, 0.12] PLCMOS over plain on N3-10, +0.03 [0.02, 0.05] on N3-5, and -0.03 [-0.05, -0.01] on N4, where gaps last up to half a second. [measured] It is on, because short gaps are the common case. Switching it off, with `ConcealConfig::deep` or `Budget::NONE`, is a real option for slow machines and phones.
+- **Deep concealment itself gains little:** +0.08 [0.06, 0.12] PLCMOS over plain on N3-10, +0.03 [0.02, 0.05] on N3-5, and -0.03 [-0.05, -0.01] on N4, where gaps last up to half a second. [measured] It is off since 2026-12-28, see [above](#lost-packets).
 
 ### Output
 
@@ -416,7 +468,7 @@ The playout adds the talkers with their volume in `f32`, which has unlimited hea
 | 8 | 1.72 | 0, 18 (113 events) | -4.9 dB, -4.7 dB | -34.5 dB, -35.0 dB |
 
 - **It does not hold a conversation down.** The gain is below -1 dB for at most 2.1% of the samples in a mix with four talkers. The limit for that was 5%, fixed beforehand. With eight talkers who all talk all the time it is at most 11.3%, and 3.9% on average. The table below has every mix.
-- **Two measures were fixed beforehand and are not met. They are proposed for withdrawal**, because they say little about what is heard:
+- **Two measures were fixed beforehand and are not met. They were withdrawn by the owner on 2026-12-28**, because they say little about what is heard. The numbers stay here:
   - *A smaller error than cutting off, in every mix with four and eight talkers.* It is smaller in none of the 40, although each 20 ms first gets the gain that fits best. That error counts every changed sample. Voices have their peaks together so seldom that cutting off changes only 0 to 209 samples in 10 s, and a gain that moves changes thousands a little. What the limiter takes away is the flat tops, which is what the gate counts.
   - *No larger step of the gain from one sample to the next.* The largest is 1.2 dB for both, but in 20 of the 40 mixes that of the limiter is larger. On a rising peak a step of the gain is no step in the sound. Steps next to a sample below 0.01 are not counted.
 - Whether anybody hears the limiter or the cutting off is not measured.
@@ -484,4 +536,6 @@ Its cost cannot be spread or avoided through the documented interface of libopus
 | `tests/packets.rs` | Broken, unusual and stereo packets |
 | `tests/playout.rs` | Order, copies, wrapped and absurd numbers, ends of speech, places for talkers, volume, the budget, the output queue; and random series of packets and calls, which must never panic, grow or give invalid samples |
 | `tests/capture.rs` | Any size of block, first and last sound of a word, numbers, key, mute, lost sound, changes of format; and random series of events, after which no rule may be broken |
+| `tests/permission.rs` | Nothing leaves that was not allowed, with and without noise suppression, see [above](#what-may-leave) |
+| `tests/suppression.rs` | The same bits as RNNoise when everything may leave, the time in each packet, switching |
 | `tests/no_alloc.rs` | No allocation after construction. Only the Linux build also counts allocations inside libopus. |

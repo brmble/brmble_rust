@@ -71,7 +71,9 @@ impl Default for DelayConfig {
 /// What to do about audio that is missing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConcealConfig {
-    /// Use the neural network, as far as the [`Budget`] allows.
+    /// Use the neural network, as far as the [`Budget`] allows. Off, because with libopus 1.6.1 it
+    /// is far louder than what was said much more often than plain concealment, see "Lost packets"
+    /// in the README of this crate.
     pub deep: bool,
     /// Concealment fades out between these two lengths of a gap. After that the talker is silent
     /// until a packet comes.
@@ -82,7 +84,7 @@ pub struct ConcealConfig {
 impl Default for ConcealConfig {
     fn default() -> Self {
         Self {
-            deep: true,
+            deep: false,
             fade_from: Duration::from_millis(60),
             fade_to: Duration::from_millis(120),
         }

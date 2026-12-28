@@ -29,8 +29,8 @@ brmble-sim --speech FILE [options] TRACE...
     --receivers LIST    Separated by commas. All of them by default:
                         brmble          our engine, packets of 10 ms
                         brmble-20       the same with packets of 20 ms
+                        brmble-deep     with deep concealment, as the program was until 2026-12-28
                         brmble-late     deep concealment from the second lost packet on
-                        brmble-plain    without deep concealment
                         mumble-default  model of official Mumble, packets of 20 ms
                         mumble-tuned    the same with packets of 10 ms
                         neteq           WebRTC, packets of 10 ms
@@ -273,8 +273,8 @@ fn milliseconds(ms: f64) -> Result<Duration> {
 const NAMES: [&str; 7] = [
     "brmble",
     "brmble-20",
+    "brmble-deep",
     "brmble-late",
-    "brmble-plain",
     "mumble-default",
     "mumble-tuned",
     "neteq",
@@ -305,8 +305,8 @@ fn receiver(name: &str, options: &Options) -> Result<Box<dyn Receiver>> {
         ..options.config
     };
     match name {
-        "brmble-plain" => {
-            config.conceal.deep = false;
+        "brmble-deep" | "brmble-late" => {
+            config.conceal.deep = true;
             brmble(config)
         }
         "mumble-default" | "mumble-tuned" => Ok(Box::new(Mumble::new(options.talkers, 1))),
@@ -322,6 +322,8 @@ struct Cell {
     run: usize,
     log: Log,
     sent: Option<Seen>,
+    /// In %, those that did not come by themselves.
+    packets_lost: f64,
 }
 
 /// What the talkers knew and did, for each of them.
@@ -498,6 +500,7 @@ fn play(
                 let talkers = said.as_ref().ok_or("no speech")?;
                 Call::sent_as(talkers, &network, &options.sending)
             };
+            let packets_lost = call.lost();
             let (sound, log) = call.play(receiver(name, options)?.as_mut(), &device);
             if let Some(out) = &options.out {
                 let file = format!("{}.{name}.{run}", file.name);
@@ -514,6 +517,7 @@ fn play(
                 run,
                 log,
                 sent,
+                packets_lost,
             });
         }
     }
@@ -532,6 +536,7 @@ fn print(options: &Options, traces: &[Trace], mut cells: Vec<Cell>) -> Result<()
     while !cells.is_empty() {
         let (trace, receiver) = (cells[0].trace, cells[0].receiver);
         let same = cells.partition_point(|cell| (cell.trace, cell.receiver) == (trace, receiver));
+        let packets_lost: Vec<f64> = cells[..same].iter().map(|c| c.packets_lost).collect();
         let (logs, sent): (Vec<Log>, Vec<Option<Seen>>) = cells
             .drain(..same)
             .map(|cell| (cell.log, cell.sent))
@@ -554,6 +559,7 @@ fn print(options: &Options, traces: &[Trace], mut cells: Vec<Cell>) -> Result<()
                     "phase_us": run.map(|run| phase(options, run).as_micros() as u64),
                     "offset_ms": run.map(|run| offset_ms(options, run)),
                     "report": report,
+                    "packets_lost": run.map(|run| packets_lost[run]),
                 });
                 if let Some(seen) = run.and_then(|run| sent[run].as_ref()) {
                     line["copies"] = serde_json::json!(seen.copies);

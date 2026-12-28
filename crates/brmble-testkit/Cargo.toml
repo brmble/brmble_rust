@@ -14,6 +14,7 @@ workspace = true
 brmble-client.workspace = true
 brmble-device.workspace = true
 brmble-engine = { workspace = true, features = ["faults"] }
+brmble-noise.workspace = true
 brmble-proto.workspace = true
 hound = "3.5"
 lexopt = "0.3"

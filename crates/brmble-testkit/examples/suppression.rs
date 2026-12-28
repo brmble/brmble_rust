@@ -1,6 +1,6 @@
 //! Judges the candidates for noise suppression on real speech.
 //!
-//! `cargo run --release -p brmble-testkit --example suppression -- SPEECH OUT [THREADS]`
+//! `cargo run --release -p brmble-testkit --example suppression -- SPEECH OUT [THREADS [WAY...]]`
 //!
 //! `SPEECH` has a folder per speaker with a sentence per file, 48 kHz mono as little-endian `f32`.
 //! `suppression/score.py prepare` makes it. The results go to `OUT`, with each sentence as others hear
@@ -19,7 +19,7 @@ use brmble_engine::codec::{
 };
 use brmble_testkit::suppression::Kind;
 use brmble_testkit::suppression::measure::{
-    CUT, ClickLeft, Found, Hears, NOISES, Trial, Verdict, Way,
+    CUT, ClickLeft, Found, Hears, Lost, NOISES, Trial, Verdict, Way,
 };
 use sonora::config::NoiseSuppressionLevel;
 
@@ -47,6 +47,9 @@ fn ways() -> Vec<Way> {
         everything(rnnoise(Some(12.0))),
         everything(webrtc(NoiseSuppressionLevel::VeryHigh)),
         everything(webrtc(NoiseSuppressionLevel::Moderate)),
+        everything(Kind::Engine),
+        key(Kind::Engine, 800),
+        key(Kind::Engine, 20),
         key(Kind::Nothing, 800),
         key(rnnoise(None), 800),
         key(rnnoise(Some(24.0)), 800),
@@ -143,6 +146,13 @@ fn main() -> Result<()> {
     };
     let (speech, out) = (PathBuf::from(folder()?), PathBuf::from(folder()?));
     let threads = arguments.next().map_or(Ok(4), |threads| threads.parse())?;
+    // Only these, or all.
+    let names: Vec<String> = arguments.collect();
+    let mut ways = ways();
+    ways.retain(|way| names.is_empty() || names.contains(&way.name()));
+    if ways.is_empty() {
+        return Err("no way has such a name".into());
+    }
 
     let mut speakers = Vec::new();
     for (number, folder) in sorted(&speech)?.into_iter().enumerate() {
@@ -170,7 +180,6 @@ fn main() -> Result<()> {
             .sum::<usize>()
     );
 
-    let ways = ways();
     let jobs: Vec<(usize, usize)> = (0..ways.len())
         .flat_map(|way| (0..speakers.len()).map(move |speaker| (way, speaker)))
         .collect();
@@ -282,6 +291,22 @@ fn show(name: String, names: &[&str], found: &[&Found]) -> String {
             values(|click| click.left, 0.95),
         )
     };
+    for (n, below) in NOISES.into_iter().enumerate() {
+        let speakers: Vec<_> = found.iter().filter_map(|f| f.by_gains.as_ref()).collect();
+        if speakers.is_empty() {
+            break;
+        }
+        let all: Vec<Lost> = speakers.iter().flat_map(|f| f.lost[n].clone()).collect();
+        let cut = |of: fn(&Lost) -> u32| all.iter().filter(|lost| of(lost) > CUT).count();
+        text += &format!(
+            "  the speech alone with the gains of the mix, noise at -{below:.0} dB: {} starts and {} ends of {} cut; the parts differ from the whole by {:.1} dB against the speech, at most {:.1}\n",
+            cut(|lost| lost.start),
+            cut(|lost| lost.end),
+            all.len(),
+            at(speakers.iter().map(|f| f.rest[n]), 0.5),
+            at(speakers.iter().map(|f| f.rest[n]), 1.0),
+        );
+    }
     let far: &dyn Fn(&Found) -> &Vec<ClickLeft> = &|found| &found.clicks;
     let inside: &dyn Fn(&Found) -> &Vec<ClickLeft> = &|found| &found.in_words;
     text += &format!(

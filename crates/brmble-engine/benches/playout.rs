@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use brmble_engine::codec::{EncoderConfig, FRAME_SAMPLES};
-use brmble_engine::playout::{Budget, Playout, PlayoutConfig, Received};
+use brmble_engine::playout::{Budget, ConcealConfig, Playout, PlayoutConfig, Received};
 
 #[path = "../tests/common/mod.rs"]
 mod common;
@@ -39,8 +39,13 @@ fn main() {
         limited(3),
         Budget::UNLIMITED,
     ] {
+        // Without a budget it is what the program does.
         let mut playout = Playout::new(PlayoutConfig {
             talkers,
+            conceal: ConcealConfig {
+                deep: true,
+                ..ConcealConfig::default()
+            },
             ..PlayoutConfig::default()
         })
         .expect("memory");

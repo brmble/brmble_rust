@@ -29,7 +29,7 @@ A Windows client that connects to the existing Mumble server and sends and recei
 | Brmble beside Opus alone | The harness may also compare Brmble with Opus alone, without a change to the limit of the detector. Agreed on 2026-12-27 with "ja dat mag" ("yes, that is allowed") ([03, section 8.4](research/03-automated-audio-testing.md), question D) |
 | Installing packages | `apt-get` inside Docker for test images, and `sudo apt-get install libpulse-dev` in the job on GitHub. Nothing else with `sudo` or `apt` (2026-12-27) |
 | Windows test PC | The owner's Windows PC may be used for testing, including the official Mumble client and the virtual audio devices already on it (2026-12-26) |
-| Talk key | It works while another program is in front, through Raw Input: Brmble sees every key press and keeps nothing. No default key. A hold ends after 30 seconds of continuous silence, without a limit on the total time. A short local sound tells the user that Brmble closed the microphone by itself. Mouse buttons come after the first version ([05](research/05-talk-key.md), 2026-12-27) |
+| Talk key | It works while another program is in front, through Raw Input: Brmble sees every key press and keeps nothing. No default key. A hold ends after 30 seconds of continuous silence, without a limit on the total time. A short local sound tells the user that Brmble closed the microphone by itself. The wheel button and the side buttons of a mouse can be the talk key too, only for who chooses one: Brmble then gets every movement and click of the mouse instead of the keys. **The buttons are built and reviewed, but not tried with a real mouse yet.** Whether a game hides the button is not known, and a moving mouse costs more work than our own proposed limits ([05](research/05-talk-key.md), 2026-12-27 and 2026-12-28) |
 
 Everything below is a proposal, including the choice of crates and the exact settings of tuned Mumble. Those are the files in `harness/rig/settings/`, and they are frozen in milestone 1.
 
@@ -58,7 +58,7 @@ Everything below is a proposal, including the choice of crates and the exact set
 - The whole path took 46.1 ms from microphone to loudspeaker in the simulation, median of one hour: a microphone with 10 ms and a loudspeaker with 7 ms at a time, and a network of 11 ms. No sound was missing (measured in PR #19, with imagined devices).
 - With one real microphone and one real loudspeaker, an hour of the whole program had no dropout, and what the program can time added up to 34.7 ms (measured, 2026-12-27). That is not the delay from mouth to ear, and no comparison with Mumble: see [what it is and is not](../crates/brmble-device/README.md#an-hour-with-the-whole-program).
 - With ten talkers who lose the same packets, the playout thread took at most 1.7 ms for one period, deep PLC included (measured in PR #19 on a busy PC). It has 5 ms.
-- Hiding lost packets with deep PLC takes about 0.6 ms per talker at the start of a burst, and took up to 2.1 ms on a fast PC under full load (measured in PR #7). Several talkers can lose packets at the same moment, so the times add up. It cannot run unguarded in the device callback.
+- Hiding lost packets with deep PLC takes about 0.6 ms per talker at the start of a burst, and took up to 2.1 ms on a fast PC under full load (measured in PR #7). Several talkers can lose packets at the same moment, so the times add up. It cannot run unguarded in the device callback. It is off since 2026-12-28, because with libopus 1.6.1 it is often far too loud after somebody goes quiet: see the [engine README](../crates/brmble-engine/README.md#lost-packets).
 - A session can be linked to a UDP address only once. After a new port or IP address voice must go through TCP until the client reconnects.
 - The server silently drops voice above its bandwidth limit, and small packets count heavily towards it.
 - On the production server, UDP for voice is open to the outside and the Ice port (6502) is not. Stated by the owner on 2026-12-26, not checked by us.
@@ -111,6 +111,8 @@ Six crates: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-client`, `
 - The loss at the start of a call: repair it in the product, and show on the real loudspeaker that it is gone. In the client of the harness it was gone in one run.
 - Sound that is lost during a call, for all three clients: none was found in one run of each on a calm PC. That looked at 20% of the time only, so it does not replace the gate for dropouts.
 - A busy PC, and another microphone and loudspeaker.
+
+**DRED in milestone 5 is decided:** tried on 2026-12-28 with libopus 02ba31e, no. On N4 it gave no gain over what we send now, and on N5 a small one, with deep concealment on our side. Look again only if there is a reason ([numbers](../crates/brmble-testkit/compare/README.md#copies-inside-the-present-rate-and-dred)).
 
 **Every session on the Windows PC needs the owner's agreement first**; an earlier one never counts for the next. The steps are in [`harness/windows/README.md`](../harness/windows/README.md#one-session).
 

@@ -736,9 +736,20 @@ dependencies = [
 name = "brmble-engine"
 version = "0.1.0"
 dependencies = [
+ "brmble-noise",
  "opusic-sys",
  "proptest",
  "rtrb",
+]
+
+[[package]]
+name = "brmble-noise"
+version = "0.1.0"
+dependencies = [
+ "nnnoiseless",
+ "once_cell",
+ "realfft",
+ "static_assertions",
 ]
 
 [[package]]
@@ -761,6 +772,7 @@ dependencies = [
  "brmble-client",
  "brmble-device",
  "brmble-engine",
+ "brmble-noise",
  "brmble-proto",
  "cc",
  "hound",

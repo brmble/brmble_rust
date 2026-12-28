@@ -15,6 +15,7 @@ workspace = true
 faults = []
 
 [dependencies]
+brmble-noise.workspace = true
 # `osce` is here for deep PLC, which has no feature of its own. Not `dred`: see the README.
 opusic-sys = { version = "0.7.9", features = ["osce"] }
 rtrb = "0.4.1"

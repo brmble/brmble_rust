@@ -51,8 +51,8 @@ Which way to send helps most when packets are lost. The result is in the [README
 
 ```bash
 python teams.py LOSSY_SIGNALS WORK/traces even   # N5 and N6
-bash trial.sh HARNESS WORK                       # every cell but the next two, or those named after WORK
-bash trial.sh HARNESS WORK G43 U43               # the sender that decides itself, for its part of the verdict
+bash trial.sh HARNESS WORK {A72,E72,B72,S72,E72w,L72,A43,E43,B43,S43}-deep M72 M43 MB72 MB43
+bash trial.sh HARNESS WORK {G43,U43}-deep        # the sender that decides itself, for its part of the verdict
 bash line.sh WORK                                # the narrow line
 python pack.py WORK results                      # three small files of it
 python verdict.py results                        # the rules
@@ -74,7 +74,7 @@ A cell takes 10 to 20 minutes with 4 threads and has 9 GB of sound, which is rem
 
 ### Cells
 
-72 and 43 are kb/s. The listener is our engine, and for M and MB the model of tuned Mumble.
+72 and 43 are kb/s. The listener is our engine, and for M and MB the model of tuned Mumble. Our engine had deep concealment then. That is what `-deep` behind a cell means in the commands above; without it a cell has plain concealment, as the program now.
 
 | Cell | What is sent |
 |---|---|
@@ -240,3 +240,214 @@ What to keep in mind:
 ### The narrow line
 
 The narrow line is a fixed rate with a queue of 100 ms; what would wait longer is lost. Each packet takes 32 bytes for IP, UDP and the encryption, and what Mumble puts around the sound. "Worse" means more missing speech than without copies, or a median delay more than 20 ms above that.
+
+## Copies inside the present rate, and DRED
+
+Copies pass the trial above but make every talker send more, so they do harm on a full line. This trial asked for two ways that send no more than now. **Neither passed, and nothing of it is in the program.** The rules were in a local commit before any score. That one was never pushed; the commit before this text has them as they were.
+
+| | Outcome |
+|---|---|
+| **E34:** copies inside 72 kb/s, so 33.6 kb/s twice | **No.** It passed rules 1 to 6, 8 and 9 and failed rule 11 |
+| **DRED** in 72 and in 90 kb/s (D72, D90) | **No.** Both failed rule 1: no gain on N4 against what we send now, and a small one on N5. Stopped there |
+
+All of it was measured in the simulator with commit `02ba31e11009478dfde4a0604f2e56a8cefd7548` of libopus, from after 1.6.1 and not released. The controls were made again with it. On N6 A72 went from 2.68 to 2.61 and E43 from 3.15 to 3.07; the others moved by at most 0.05. Speech, seeds, traces and calls are those of the first trial. Our side still had deep concealment. So these numbers are not those of the program today, which has libopus 1.6.1 and plain concealment.
+
+### Rules of this trial
+
+Those of the first trial, with E34, D72 or D90 in the place of E43 (rule 5 with 33.6 kb/s, or with D72, heard by the model of tuned Mumble), and:
+
+- Every rule compares cells of this trial, never with stored scores.
+- **9. On a full line** (N1, 0.8 and 1.0 times the need, one and four talkers, with pauses and nonstop) E34 and D72 lose at most 0.5 points more packets than A72.
+- **10. Time, only for DRED.** Not measured, because DRED stopped before it.
+- **11. No restored frame is more than 6 dB louder than the original,** on N4, N5 and N6. A frame has 10 ms. The original is what was said, at the loudest place within 5 ms, and at least -50 dBFS. A frame that is as much too loud without any loss is the coder's own and does not count.
+
+**E34 was thought of after the scores of the first trial were known**, so it had to pass all rules by itself.
+
+### E34
+
+| Rule | N4 | N5 | N6 |
+|---|---|---|---|
+| 1. PLCMOS against tuned Mumble | +0.27 [0.22, 0.32] | +0.48 [0.39, 0.57] | +0.53 [0.44, 0.61] |
+| 1. PLCMOS against A72 | +0.12 [0.10, 0.14] | +0.39 [0.35, 0.43] | +0.45 [0.41, 0.49] |
+| 4. Gaps and jumps per minute, tuned Mumble | 51, 250 | 72, 373 | 160, 539 |
+| **11. Restored frames that are too loud** | **8 of 2,554** | **15 of 11,126** | **67 of 15,068** |
+
+- **Without loss** (rule 6) it is as good as A72: PLCMOS +0.01 [0.00, 0.03], ViSQOL -0.02 [-0.03, -0.01]. For a listener with Mumble (rule 5) the same: +0.01 [-0.01, 0.02] and -0.02 [-0.03, -0.02].
+- **Delay:** 5.6 ms above tuned Mumble on N4 (rule 2), and nothing on N1 and N2 (rule 3).
+- **Rule 8:** worth it from 5% loss.
+- **A full line** (rule 9) gets no fuller: at most as many packets lost as with A72 in all eight cases. One talker with pauses on a line of 0.8 then misses 0.2% of the speech, and 15.6% without copies.
+- **What the scores do not hear:** PLCMOS and our ViSQOL (speech mode) work at 16 kHz, so nothing above 8 kHz counts. There 33.6 kb/s has the right loudness, within 0.2 dB in every band, but not the right detail: from 8 to 12 kHz the signal is 0.6 dB below the error, and 6.9 dB above it at 72 kb/s.
+
+### DRED
+
+A small description of the last speech in every packet, from which a neural network makes the speech again. The least that is of use repeats 80 ms and costs 24 kb/s at 10 ms packets [computed]. It was set once, for 10% expected loss, and not tuned.
+
+| PLCMOS | N4 | N5 |
+|---|---|---|
+| D72 against A72 | **-0.000 [-0.024, 0.023]** | +0.06 [0.03, 0.09] |
+| D90 against A72 | **-0.005 [-0.021, 0.012]** | +0.07 [0.05, 0.09] |
+| D72, D90 against tuned Mumble | +0.16, +0.15 | +0.15, +0.16 |
+
+- **Why it stopped before N6 and the other rules.** The rules had this text: "DRED stops early if neither D72 nor D90 is at least 0.15 above M72 on both N4 and N5." **That did not happen:** D72 was +0.156 and +0.153 above M72, and D90 +0.151 and +0.160. We stopped because rule 1 also asks for a gain over A72 on N4, with the interval above zero. Neither had one, so no later outcome could change the verdict. That was a decision during the trial, not a rule from before it.
+- It did bring speech back: 10.5 s in one N4 call of 24 minutes.
+- **3 to 5% of its restored frames are more than 6 dB too loud**, against less than 1% for E34.
+- **For who tries again:** `OPUS_RESET_STATE` also clears the setting for DRED, so it has to be set after every reset. The two faults of 1.6.1 in the [README of the engine](../../brmble-engine/README.md#left-out) are repaired in this commit [read, not tested].
+
+### Too loud after a loss
+
+Rule 11 looks at restored frames only. What somebody hears are all frames, so they were counted afterwards, for information. That does not change the outcome. Frames more than 6 dB louder than the original, per minute of speech, whatever they come from:
+
+| Libopus of this trial | N3-5 | N3-10 | N4 | N5 | N6 |
+|---|---|---|---|---|---|
+| M72 | 20.3 | 31.4 | 22.9 | 29.3 | 55.9 |
+| A72 | 11.7 | 17.1 | 19.5 | 18.4 | 40.0 |
+| E34 | 6.2 | 8.1 | 14.5 | 10.2 | 34.8 |
+
+[measured. The fade of the program from 60 to 120 ms is in A72 and E34. M72 is the coder and the concealment of Mumble, without its playout]
+
+- **Most of them are concealed frames,** in every way to send. In the 15 worst of E34 the talker had gone quiet in the gap, and the concealment before the restored frame had talked on.
+- **That led to a fault in what we had:** with libopus 1.6.1 our concealment was much louder than that of Mumble. It is [repaired](#concealment-that-is-too-loud).
+- **These counts, and that of rule 11, were rounded to 0.1 dB,** so they are slightly low. The worst restored frames are 14 to 17 dB too loud, so rule 11 fails either way.
+
+A new trial of E34 comes after the repair, with rules of its own.
+
+```bash
+bash trial.sh HARNESS WORK E34-deep M34          # after the other cells
+python pack.py WORK results
+python verdict.py results                        # all but rules 9 and 11
+cargo run --release -p brmble-testkit --example loud -- E34-deep WORK/trial-speech.wav WORK/traces/N4.json FRAMES.json
+```
+
+Rule 11 counts the rows of kind 2 in FRAMES.json, but not those that are as loud without loss. Rule 9 is the mean of `packets_lost` over the two calls:
+
+```bash
+for talkers in 1 4; do
+    for share in 80 100; do
+        for pauses in "" --voice-activity; do
+            for way in "--bitrate 72000" "--bitrate 33600 --copies 2 --copy-wait-ms 20"; do     # A72 and E34
+                brmble-sim --speech WORK/trial-speech.wav --lead-ms 5 --minutes 24 --runs 2 --receivers brmble \
+                    --coder low-delay --talkers $talkers $pauses $way --json \
+                    --line-kbps $((102 * talkers * share / 100)) WORK/traces/N1.json
+            done
+        done
+    done
+done
+```
+
+These commands use libopus 1.6.1. The later one was put in with a `patch` for `opusic-sys`, and that is not kept.
+
+## Concealment that is too loud
+
+Counted on 2026-12-28: how many frames of 10 ms are far louder than what was said, per minute of speech. A frame counts when it is more than 6 or 12 dB above the loudest place of the original within 5 ms.
+
+| Above 6 dB, libopus 1.6.1 | N3-5 | N3-10 | N4 | N5 | N6 | Above 12 dB on N6 |
+|---|---|---|---|---|---|---|
+| M72 | 10.7 | 15.5 | 14.5 | 14.5 | 25.5 | 6.4 |
+| A72 with deep concealment, as the program had it | 14.8 | 25.1 | 29.0 | 24.2 | 66.3 | 19.5 |
+
+[measured with `examples/loud.rs`, the speech and the traces of the trial above]
+
+**The cause:** the neural network of libopus 1.6.1 keeps leftovers of the gap before and starts the next one with them. With the low-delay coder it gets only the last 40 ms of sound, too little to replace them. The maintainer repaired this on 2026-12-07 in 85f943d, 7c734c1, f5247d6 and a8e93f5, which are in no release yet. [read in the source of libopus]
+
+**The repair to judge:** plain concealment by default, which is what Mumble does. The fade between 60 and 120 ms stays.
+
+### Rules for the repair
+
+These were fixed before A72 with plain concealment got any score or count. A72 is now the program with plain concealment, and `A72-deep` is what it was. All of it with libopus 1.6.1, on known traces and the calibration speakers: this is a repair and no exam.
+
+1. **Loud frames**, above 6 dB and above 12 dB, on N3-5, N3-10, N4, N5 and N6:
+   - fewer than A72-deep, with the whole interval below zero;
+   - the average at most 10% above M72;
+   - the upper end of the interval at most 10% of the rate of M72 above it, or 0.5 per minute if that is more. That is what document 03 allows for events.
+2. **PLCMOS and ViSQOL** on every trace: the low end of the interval at most 0.10 below M72, as in document 03, section 7.2. The difference with A72-deep is only reported, because these scores reward sound that was made up.
+3. **Without loss (N1)** the sound is equal bit for bit.
+4. **Missing speech, gaps, jumps and delay** are equal to those of A72-deep. Where the playout takes out a pitch period depends on the sound, so "equal" means: missing speech within 0.1 percentage point, p50 and p95 of the delay within 1 ms, and gaps and jumps together within 0.5 per minute.
+5. **Ten talkers who lose the same packet:** the median and the p99.9 of a round in a gap are not longer than with deep concealment.
+6. **No new edges:** `concealment_has_no_edges` passes.
+
+For information only: E34 and E43 with plain concealment. The numbers of the trial above are with deep concealment and stay as they are.
+
+If a rule fails, the repair is not merged and the owner decides. The four commits on top of 1.6.1 are no way out: with them N6 still has 40.0 frames above 6 dB per minute, against 25.5 for M72.
+
+**Expected:** all rules pass. PLCMOS comes out about 0.08 lower than A72-deep on N3-10 and 0.03 lower on N3-5, and a little higher on N4, as measured before.
+
+### How to repeat it
+
+After `teams.py`, as above:
+
+```bash
+VISQOL=N1,N2,N3-2,N3-5,N3-10,N4,N5,N6 bash trial.sh HARNESS WORK A72 A72-deep M72
+mkdir -p WORK/frames
+for trace in N3-5 N3-10 N4 N5 N6; do
+    for cell in A72 A72-deep M72 E34 E34-deep E43 E43-deep; do
+        cargo run --release -p brmble-testkit --example loud -- \
+            $cell WORK/trial-speech.wav WORK/traces/$trace.json WORK/frames/$cell.$trace.json
+    done
+done
+python loud.py WORK/trial-speech.json WORK/frames results/loud.json
+python loud.py results/loud.json                 # the table of loud frames
+python conceal.py pack WORK/trial-speech.json WORK results/conceal.csv
+python conceal.py results/conceal.csv results/loud.json                # rules 1 to 4
+cargo bench -p brmble-engine --bench playout                           # rule 5: 0 starts against 2
+cargo test -p brmble-engine --test loss concealment_has_no_edges       # rule 6
+```
+
+### Outcome of the repair
+
+**It passes all six rules.**
+
+| Rule | Outcome |
+|---|---|
+| 1. Loud frames, per minute | Fewer than A72-deep and not more than M72 on every trace, see the table |
+| 2. PLCMOS and ViSQOL against M72 | The lowest end of an interval is -0.02. On average it is above M72 on every trace |
+| 3. Without loss | Equal bit for bit |
+| 4. Missing speech, delay, gaps and jumps | Missing speech and the delay are equal, gaps and jumps differ by at most 0.07 per minute |
+| 5. Ten talkers who lose the same packets | A round in the gap takes 194 to 195 µs at the median and 256 to 263 µs at p99.9. With deep concealment that was 1317 to 1321 and 1748 to 1766 µs. Measured at c2dd7c4 |
+| 6. No new edges | The test passes |
+
+| Above 6 dB, per minute (first count) | N3-5 | N3-10 | N4 | N5 | N6 |
+|---|---|---|---|---|---|
+| A72-deep | 15.0 (14.8) | 25.8 (25.6) | 26.3 (25.9) | 23.7 (23.5) | 66.5 (65.7) |
+| **A72, plain** | **10.6** (10.4) | **15.7** (15.3) | **11.4** (11.4) | **14.3** (14.2) | **17.3** (17.0) |
+| M72 | 10.6 (10.4) | 15.7 (15.3) | 14.3 (14.3) | 14.3 (14.2) | 25.5 (25.2) |
+| E34-deep | 6.1 (5.9) | 7.8 (7.7) | 19.0 (18.9) | 12.1 (11.9) | 56.1 (55.6) |
+| E34, plain | 5.8 (5.7) | 7.3 (7.2) | 8.6 (8.6) | 8.2 (8.0) | 14.1 (13.8) |
+| E43-deep | 6.5 (6.3) | 8.3 (8.1) | 18.8 (18.6) | 12.9 (12.7) | 55.7 (55.2) |
+| E43, plain | 6.1 (5.8) | 7.5 (7.2) | 8.9 (8.8) | 8.6 (8.5) | 15.6 (15.3) |
+
+| Above 12 dB, per minute (first count) | N3-5 | N3-10 | N4 | N5 | N6 |
+|---|---|---|---|---|---|
+| A72-deep | 2.3 (2.3) | 5.2 (5.2) | 7.2 (7.2) | 5.3 (5.3) | 20.5 (20.3) |
+| **A72, plain** | **0.8** (0.8) | **1.8** (1.8) | **1.5** (1.5) | **1.7** (1.7) | **2.8** (2.7) |
+| M72 | 0.8 (0.8) | 1.8 (1.8) | 2.4 (2.4) | 1.8 (1.8) | 6.5 (6.4) |
+| E34-deep | 0.3 (0.3) | 1.1 (1.1) | 5.2 (5.2) | 2.0 (1.9) | 19.0 (18.9) |
+| E34, plain | 0.2 (0.2) | 0.5 (0.4) | 1.1 (1.1) | 0.8 (0.8) | 2.3 (2.3) |
+| E43-deep | 0.2 (0.2) | 1.0 (1.0) | 4.8 (4.7) | 2.0 (2.0) | 17.8 (17.6) |
+| E43, plain | 0.2 (0.2) | 0.4 (0.4) | 1.2 (1.2) | 0.9 (0.9) | 2.4 (2.3) |
+
+[measured on GitHub's machines with Linux, the loud frames at 6836f60, the first count and the scores at 459f0c6]
+
+- **The first count rounded to 0.1 dB,** so a frame of 6.04 dB did not count. A review found it. Rule 1 passes with both counts, and the test in `brmble-engine` and the file `loud.json` have the right one.
+- The table at the top of this section is older. It was rounded as well, and made on Windows, where the same libopus gives other last digits.
+- A72 and M72 have the same loud frames where no gap reaches the fade at 60 ms. In longer gaps the fade takes some away.
+- E34 is the way with copies at 33.6 kb/s, twice in each packet. It has no scores here.
+
+| Difference | N1 | N2 | N3-2 | N3-5 | N3-10 | N4 | N5 | N6 |
+|---|---|---|---|---|---|---|---|---|
+| PLCMOS, against M72 | +0.01 [-0.02, 0.03] | +0.01 [-0.01, 0.03] | +0.04 [0.00, 0.06] | +0.06 [0.03, 0.09] | +0.09 [0.06, 0.12] | +0.07 [0.03, 0.11] | +0.04 [0.00, 0.08] | +0.03 [0.02, 0.05] |
+| ViSQOL, against M72 | +0.15 [0.12, 0.19] | +0.04 [0.03, 0.05] | +0.13 [0.10, 0.17] | +0.12 [0.09, 0.16] | +0.13 [0.10, 0.16] | +0.17 [0.14, 0.20] | +0.14 [0.11, 0.16] | +0.16 [0.14, 0.19] |
+| PLCMOS, against A72-deep | 0.00 [0.00, 0.00] | -0.01 [-0.01, 0.00] | -0.01 [-0.02, 0.01] | -0.01 [-0.04, 0.02] | -0.03 [-0.08, 0.01] | -0.06 [-0.10, -0.02] | -0.03 [-0.06, 0.00] | -0.07 [-0.12, -0.02] |
+| ViSQOL, against A72-deep | 0.00 [0.00, 0.00] | -0.02 [-0.02, -0.01] | -0.01 [-0.01, -0.01] | -0.02 [-0.03, -0.01] | -0.05 [-0.06, -0.03] | -0.05 [-0.06, -0.04] | -0.04 [-0.05, -0.03] | -0.12 [-0.14, -0.10] |
+
+[measured, PLCMOS and ViSQOL of 190 clips, each twice. The intervals draw whole speakers]
+
+**The scores are a little lower than with deep concealment,** clearly so on N4, N5 and N6 and for ViSQOL on every trace with loss. That was foreseen for N3-5 and N3-10, but on N4 a small gain was expected and PLCMOS lost 0.06. The rules only report this difference, because these scores reward sound that is made up.
+
+**How this got into the program:**
+
+- **PLCMOS hardly hears loudness,** and it liked the network a little better. On N6 a libopus with fewer loud frames even scored lower.
+- **The level check of the harness** looks at a whole piece and at the noise floor, not at each frame in a gap.
+- **Our test of edges** uses a held vowel. Nobody goes quiet in it, so talking on is right there.
+- **There was a hint:** on N4 the network scored 0.03 below plain concealment. It was written down, and explained with the long gaps.
+
+Now two tests in `brmble-engine` count loud frames where the talker goes quiet in a gap.

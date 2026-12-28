@@ -421,7 +421,7 @@ The other tests are about the key, mute, a new limit of the server and sound tha
 
 ## Noise suppression: which one keeps the speech
 
-`src/suppression.rs` judges candidates for the noise suppression of milestone 6. Nothing of it is in the engine. It answers two questions: does speech stay whole, and is the click of a mouse gone? It does not compare with Mumble. The rows for noise of section 7.5 in `docs/research/03` need DNSMOS and the word error rate, and those for echo and level are about other parts. All of that comes later.
+`src/suppression.rs` judges candidates for the noise suppression of milestone 6. The engine has `rnnoise`, in [two parts](../brmble-engine/README.md#noise-suppression) and off by default. The tool answers two questions: does speech stay whole, and is the click of a mouse gone? It does not compare with Mumble: [that was tried](#against-the-noise-suppression-of-mumble-no-comparison) and did not work. The rows for noise of section 7.5 in `docs/research/03` need DNSMOS and the word error rate, and those for echo and level are about other parts. All of that comes later.
 
 ```bash
 P="uv run --project harness --extra metrics python crates/brmble-testkit/suppression/score.py"
@@ -438,7 +438,8 @@ $P score OUT/clean 20  # ViSQOL, behind Opus at 72 kb/s: 20 sentences of each sp
 | `rnnoise` | [`nnnoiseless`](https://crates.io/crates/nnnoiseless) 0.5.2 | 10 ms |
 | `rnnoise-24`, `rnnoise-12` | The same, but nothing gets more than 24 or 12 dB weaker. The second is not meant to pass on clicks | 10 ms |
 | `webrtc-veryhigh`, `webrtc-moderate` | [`sonora`](https://crates.io/crates/sonora) 0.3.0, the suppressor of WebRTC, at most 21 and 12 dB. For steady noise only: it learns too slowly for a click | 6.8 ms |
-| `…-key800`, `…-key20` | It hears only what may leave: from 800 or 20 ms before a sentence until 200 ms after it, with 4 empty frames around that | The same |
+| `engine` | The whole sending side of the engine with its noise suppression, up to the encoder | 10 ms |
+| `…-key800`, `…-key20` | It hears only what may leave (of the engine, only the filter: its network hears everything): from 800 or 20 ms before a sentence until 200 ms after it, with 4 empty frames around that | The same |
 
 The last ones matter for privacy. A suppressor keeps some sound in its memory. If it also hears what the gate keeps back, some of that can still leave in the first 36 ms after the gate opens, and a little of it later.
 
@@ -455,6 +456,7 @@ They were fixed before the first result, and only the owner changes them.
 
 - The speech is measured by itself. A second run has the speech upside down and the noise as it is, and half of the difference is the speech. Without that, a piece 7 dB above the noise that disappears completely would only count as 7.8 dB weaker, because the noise stays.
 - **What that does not see:** half of the difference is only the speech if the suppressor does the same in both runs. If it takes a start away completely in one run and leaves it in the other, half of the speech is left. That is 6 dB weaker, and does not count as lost. The first measure compared the mix, and had the opposite weakness: it did not depend on a second run, but noise that stays could hide a loss. Both gave nearly the same for `rnnoise`: 2 starts and 1 end cut in the quiet room with the first, 1 and 1 with this one, and 1 start and no end with noise at 15 dB with both. [measured]
+- **For the engine there is a third measure without a second run:** its network hears the mix, and its filter applies those gains to the speech alone. That is exact for the gains. But the filter also looks for the pitch in what it gets, so speech and noise do not add up to the mix exactly. That difference is 44.5 dB below the speech in the quiet room, 22.7 dB with noise at 15 dB and 14.5 dB at 5 dB. [measured]
 - Only pieces above the noise count, by 6 dB, and at most 30 dB below the voice. Taking out what is below the noise is no fault. So in noise not every start can be judged. `mute` shows how many can: with noise at 15 dB 533 starts and 162 ends of the 600, at 5 dB 361 and 4. The limits count against all 600.
 - Levels are measured from 100 Hz on, because a suppressor may take out rumble. For clicks from 1 kHz on.
 - ViSQOL gets the sentences without the noise. In the quiet room a suppressor also earns points for the noise that it takes out (0.12 in a first try with 12 sentences), and that would hide damage to the speech. This is the only change after a first number, and it makes the limit stricter.
@@ -481,20 +483,24 @@ They were fixed before the first result, and only the owner changes them.
 | `rnnoise-12` | 0 / 0 | 0 / 0 | 0 | 6.6 dB | 5.2 / 11.8 dB | -0.1 / -0.5 dB | -0.003 (-0.031 to +0.027) |
 | `webrtc-veryhigh` | 0 / 0 | 1 / 0 | 0 | 4.4 dB | 11.5 / 21.1 dB | -0.8 / -1.7 dB | +0.029 (-0.015 to +0.071) |
 | `webrtc-moderate` | 0 / 0 | 0 / 0 | 0 | 3.3 dB | 8.4 / 12.3 dB | -0.8 / -1.5 dB | +0.049 (+0.012 to +0.085) |
+| `engine` | 1 / 1 | 1 / 0 | 33 | 10.2 dB | 6.9 / 37.6 dB | -0.2 / -0.6 dB | -0.010 (-0.042 to +0.024) |
 | `nothing-key800` | 0 / 0 | 0 / 0 | 0 | 0.0 dB | 0.0 / 0.0 dB | 0.0 / 0.0 dB | - |
 | `rnnoise-key800` | 17 / 0 | 4 / 0 | 148 | 24.1 dB | 10.2 / 29.5 dB | -0.2 / -0.6 dB | -0.005 (-0.035 to +0.025) |
 | `rnnoise-24-key800` | 15 / 0 | 4 / 0 | 69 | 18.9 dB | 9.5 / 21.4 dB | -0.2 / -0.6 dB | -0.004 (-0.033 to +0.026) |
 | `nothing-key20` | 0 / 0 | 0 / 0 | - | - | - | 0.0 / 0.0 dB | - |
 | `rnnoise-key20` | 94 / 1 | 87 / 0 | - | - | - | -0.2 / -0.7 dB | -0.043 (-0.077 to -0.013) |
 | `rnnoise-24-key20` | 79 / 1 | 73 / 0 | - | - | - | -0.2 / -0.6 dB | -0.041 (-0.074 to -0.011) |
-| `webrtc-veryhigh-key800` | 6 / 1 | 6 / 1 | 0 | 4.9 dB | 13.1 / 20.4 dB | -0.9 / -1.8 dB | not measured |
-| `webrtc-veryhigh-key20` | 16 / 14 | 3 / 5 | - | - | - | -0.8 / -1.6 dB | not measured |
+| `webrtc-veryhigh-key800` | 6 / 1 | 6 / 1 | 0 | 4.9 dB | 13.1 / 20.4 dB | -0.9 / -1.8 dB | -0.183 (-0.269 to -0.098) |
+| `webrtc-veryhigh-key20` | 16 / 14 | 3 / 5 | - | - | - | -0.8 / -1.6 dB | -0.413 (-0.486 to -0.340) |
+| `engine-key800` | 1 / 1 | 1 / 0 | 33 | 10.2 dB | 6.9 / 37.6 dB | -0.2 / -0.6 dB | -0.010 (-0.042 to +0.024) |
+| `engine-key20` | 1 / 1 | 1 / 0 | - | - | - | -0.2 / -0.6 dB | -0.011 (-0.042 to +0.023) |
 
 **What this says:**
 
 - **Noise suppression is for steady noise. It does not take out clicks.** The best that keeps the speech takes out 33 of 200, and half of the clicks get less than about 10 dB weaker. The suppressor of WebRTC takes out none: a click 35 to 45 dB above the room gets 2 dB weaker, one of 15 to 25 dB 7 dB. So no setting for noise suppression may promise anything about a mouse or keys. By the rule above nothing is chosen.
 - **Against steady noise both keep the speech**, as long as they hear everything. RNNoise takes out the most of a loud noise, WebRTC of a soft one. With noise only 5 dB below the voice, which has no limit, `webrtc-veryhigh` cuts 33 of the 600 starts and `rnnoise` none.
-- **A suppressor that only hears what may leave is out**, RNNoise and WebRTC both. If the key goes down 20 ms before the sentence, they cut 94 and 16 of 600 starts in the quiet room, and WebRTC also 14 ends. 6 are allowed. If it goes down 800 ms before, RNNoise cuts 17 and WebRTC 6, which is just enough. ViSQOL was not measured for WebRTC there: the starts decide. RNNoise takes out more clicks there (148), but only because it takes everything away for about a second after the opening, starts of words too. That is no way to remove clicks.
+- **A suppressor that only hears what may leave is out**, RNNoise and WebRTC both. If the key goes down 20 ms before the sentence, they cut 94 and 16 of 600 starts in the quiet room, and WebRTC also 14 ends. 6 are allowed. If it goes down 800 ms before, RNNoise cuts 17. WebRTC cuts 6, which is just enough, but there it damages the speech: ViSQOL gives -0.183, and -0.413 with the key 20 ms before. RNNoise takes out more clicks there (148), but only because it takes everything away for about a second after the opening, starts of words too. That is no way to remove clicks.
+- **The engine does not have this problem**, because its network hears everything and only its filter waits for the key. It cuts 1 start and 1 end in the quiet room, with the key 20 and 800 ms before and without a key. With the gains of the mix on the speech alone that is 2 starts and 1 end. With noise at 15 dB it is 1 start and no end in both ways.
 - **ViSQOL does not notice cut starts.** In the 200 sentences that it judged, `rnnoise-key20` cuts 15 starts, counted without noise as ViSQOL hears them. It still passes, with -0.043. That is why they are counted.
 
 **Trials outside this repository**, with a changed copy of `nnnoiseless` [measured]. They were counted before the speech was measured by itself. In the table above that changed the 2 starts of `rnnoise` to 1, and the 101 of `rnnoise-key20` to 94:
@@ -506,6 +512,66 @@ They were fixed before the first result, and only the owner changes them.
 | It hears everything, and the first 36 ms after the opening are the sound itself | Cuts 1 start. But after those 36 ms the sound still depends on speech from before the opening: by up to -63 dBFS above 100 Hz, with speech at -26 dBFS, and the limit was -90. The filter against rumble in the crate keeps something of it. Without that filter the bits are equal after 34 ms |
 | Gains that may fall at once, and not by 4.4 dB per 10 ms | 41 clicks gone instead of 34 |
 | 5 s more silence before each sentence | 15 clicks gone |
+
+### Against the noise suppression of Mumble: no comparison
+
+**There is no comparison with default Mumble, and nobody may use the numbers here as one.** The question was whether ours takes away as much as that of official Mumble 1.5.939, and cuts no more. For that a model did what Mumble does to the microphone, with the C code of Speex that Mumble builds. It had to prove itself first, against recordings of the real client. It did not, so no score was made.
+
+**The rule, fixed before the first recording was opened.** The model gets the microphone of a recording that the rig made before, and Opus comes behind it. The result has to be as loud as what the other client played: in each of ten recordings, one per calibration speaker, 90% of the pieces of 10 ms are at most 1 dB off, and at most 2 dB where the microphone is below -60 dBFS. Pieces where it is at -90 dBFS or below are left out. And the same comparison with no suppression in the model, and with RNNoise, must be outside these limits. If one recording fails, there is no comparison. The limits come from the model against itself with the last bit of one in ten samples changed, which gives at most 0.5 and 1.4 dB. [measured]
+
+**The outcome: 9 of 10.** [measured, on ten recordings that were not opened before] "Loud" and "soft" say how far 90% of those pieces are off at most, here and in the text below. The other 10% are further off.
+
+| Speaker | Loud, dB | Soft, dB | Frames before the recording: found, by the log | Within the rule |
+|---|---|---|---|---|
+| p240 | 0.14 | 1.82 | 105, 100 | yes |
+| p247 | 0.18 | 1.93 | 233, 231 | yes |
+| p256 | 0.22 | 1.96 | 257, 252 | yes |
+| p308 | 0.20 | 1.56 | 49, 47 | yes |
+| p314 | 0.12 | 1.27 | 303, 298 | yes |
+| p326 | 0.23 | 1.85 | 59, 53 | yes |
+| p329 | 0.16 | 1.04 | 88, 83 | yes |
+| p339 | 0.07 | 1.50 | 223, 215 | yes |
+| p347 | 0.21 | **2.27** | 156, 151 | **no** |
+| p374 | 0.13 | 0.80 | 280, 276 | yes |
+
+- **What the model does:** of the loud pieces 90% are at most 0.23 dB off in each of these ten. For soft pieces that number is 12 to 33 dB for a model without suppression, and 20 to 30 dB for one with RNNoise.
+- **What it does not do:** give the soft pieces exactly. Three others are only just inside, at 1.85 to 1.96 dB, so p347 does not stand alone. Something small in soft sound is different in the real client, and nobody knows what. Soft sound is where the suppression does the most.
+- **The limits stay as they were.** Making them wider after this result would say nothing.
+- **Ten other recordings of the same speakers pass, all ten, but they decide nothing.** The faults in the search below were found on them. There 90% of the pieces are at most 0.29 and 1.94 dB off. [measured]
+- **It may not be only the suppression.** The same model for recordings of Mumble with its suppression off is within the limits in 16 of 20. In the worst, 90% of the soft pieces are at most 3.7 dB off. [measured] There the delay may follow the recording, because the small jitter buffer of those settings changes it during the call.
+
+**The limits never changed, but which recordings decide did, and the search was repaired three times.** First text 0 of each speaker decided. Two of the first six were outside the limits, so by the rule that was already a no. After the third repair text 1 decided, ten recordings that were not opened before. Before that run the expectation was written down that all ten would pass, and that did not come true. For text 0 nothing was written down beforehand.
+
+The search is there because a recording does not say what its delay is, where the frames of Mumble begin, and how long the client was open.
+
+1. The search lined up on the chirp at the start of each recording, and was 20 ms wrong. In the first recording 90% of the pieces were at most 16 dB off.
+2. It judged how long the client was open on the first 8 s. There, a start that is one round of Speex off looks the same. This was found on recordings that the model made itself.
+3. It looked for the place where the frames begin, and did not always find it. That was after this result on text 0. The run was stopped after six of the ten: [measured]
+
+| Speaker | Loud, dB | Soft, dB | Place found | Frames before the recording: found, by the log | Within the rule |
+|---|---|---|---|---|---|
+| p240 | 0.13 | 0.90 | 0 | 83, 80 | yes |
+| p326 | 0.15 | 1.17 | 0 | 199, 195 | yes |
+| p374 | 0.15 | 1.80 | 0 | 73, 70 | yes |
+| p256 | 0.45 | 0.96 | 3 | 20, 163 | yes |
+| p247 | 0.63 | 2.10 | 9 | 286, 279 | **no** |
+| p308 | 0.76 | 2.41 | 12 | 132, 128 | **no** |
+
+The place follows from the rig: the recorder and Mumble both begin with a block of the sound device, and default Mumble made those 10 ms, so it is 0. After that it was no longer searched, and how long the client was open only from the number in the logs to 10 frames more. With that, 30 of 30 recordings that the model made itself were judged right: ten with Speex passed, and twenty with another suppression failed. Then the ten above were opened.
+
+**The model, the files of Speex and the scripts are not here,** because nothing uses them. They are in commit 2f50ff4, with the notices. Whoever repeats it needs recordings from before 2026-12-27 (538d6c5). Since then the rig makes the blocks 0.5 ms for everybody, so the frames can begin at any of 20 places.
+
+**The rules of a comparison** were fixed before any score, and stay for another way to do it. It is ours minus the default of Mumble. Each side is measured against its own chain without suppression. The intervals are 95%, over speakers and not over sentences.
+
+| Measure | Good enough |
+|---|---|
+| Noise that is taken away, at 40 and at 15 dB below the voice, before a sentence and just after it | The lower end is at most 1 dB below that of Mumble. The 1 dB is that of the choice above |
+| Starts and ends that are cut, at the same two levels | The upper end is at most 1% of the sentences more than Mumble, and ours stays within the limit above. **This 1% is new, and a proposal: the owner has not decided about it** |
+| ViSQOL of clean speech | The lower end is above -0.10, as above |
+
+- **Every line gets its own answer.** There is no average over them.
+- How much noise is left, in dB of full scale, stands next to it without a rule. 30 dB less of something that nobody hears says little. But it cannot make up for a line that fails.
+- Noise 5 dB below the voice, clicks and 8 to 16 kHz are only reported. So are the other modes of Mumble. Its RNNoise has the network of ours: all 87,503 numbers are the same. [measured]
 
 ## brmble-sim: compare jitter buffers on the same packets
 
@@ -519,6 +585,7 @@ cargo run --release -p brmble-testkit --bin brmble-sim -- --speech speech.wav --
 |---|---|
 | `brmble` | `brmble-engine`, called as the client will call it, with packets of 10 ms |
 | `brmble-20` | The same with packets of 20 ms |
+| `brmble-deep` | `brmble` with deep concealment, as it was until 2026-12-28 |
 | `mumble-tuned` | A **model** of official Mumble 1.5.939 with packets of 10 ms |
 | `mumble-default` | The same with packets of 20 ms, which is Mumble's default |
 | `neteq` | WebRTC's jitter buffer with packets of 10 ms, as ported to Rust in the crate [`neteq`](https://crates.io/crates/neteq), with its default settings and its own concealment |
@@ -544,7 +611,7 @@ All of it is counted when a sample goes to the mixer, in the same way for every 
 
 **Exploratory: simulator and model, not the gate of [document 03](../../docs/research/03-automated-audio-testing.md).**
 
-[measured, 2026-12-26] An hour of each trace in 5 calls with different phases, one talker, 40 kb/s, callbacks of 10 ms, `--lead-ms 5`. The speech is the evaluation part of the corpus; the settings of our engine were chosen on the calibration part. "In pieces" is with voice activity: 42% of that hour is pauses. "All the time" is without, or with a push-to-talk key held down.
+[measured, 2026-12-26] An hour of each trace in 5 calls with different phases, one talker, 40 kb/s, callbacks of 10 ms, `--lead-ms 5`. The speech is the evaluation part of the corpus; the settings of our engine were chosen on the calibration part. Our engine still had deep concealment then, so `brmble` is what is `brmble-deep` now. Delay and missing speech do not depend on that, the scores on lossy traces do. "In pieces" is with voice activity: 42% of that hour is pauses. "All the time" is without, or with a push-to-talk key held down.
 
 Delay without codec, p50 / p95 in ms, and missing speech in %:
 
@@ -679,6 +746,8 @@ The other traces do not change at all, because nothing is overtaken there. That 
 
 Which way to send helps most when packets are lost, tried before anything of it was built. **A copy of the packet from two places back wins.** The speech coder with FEC does not. The rules were fixed before any score was seen, except for one that came later and holds 43 kb/s to more. They are with everything else in [`compare/`](compare/README.md#the-trial-with-lost-packets).
 
+Copies that fit inside the present 72 kb/s, and DRED, were tried later and [did not pass](compare/README.md#copies-inside-the-present-rate-and-dred).
+
 | PLCMOS, mean difference [95% interval] | N1 | N4 | N5 | N6 |
 |---|---|---|---|---|
 | 72 kb/s with a copy, against tuned Mumble at 72. At least 0.15 is needed on N4 to N6 | +0.01 [-0.02, 0.03] | +0.24 [0.16, 0.33] | +0.45 [0.37, 0.53] | +0.56 [0.48, 0.64] |
@@ -690,6 +759,7 @@ Which way to send helps most when packets are lost, tried before anything of it 
 
 [measured in the simulator: 190 clips of ten calibration speakers, each clip twice. The intervals draw whole speakers]
 
+- **Our side had deep concealment here, which is no longer the sound of the program.** Since 2026-12-28 it has [plain concealment](../brmble-engine/README.md#lost-packets), as Mumble has. The scores above, also those of FEC, are not measured again. They say how the ways to send compare with each other.
 - **These are the second runs.** The first had faults, among them intervals that were too narrow and a listener that knew too much. No mean score moved by more than 0.01 after the repair. Old and new are [next to each other](compare/README.md#repaired-after-a-review).
 - **It costs bits and time, only while packets are lost.** For each talker, with everything around the sound: 102 kb/s as now, 179 with a copy at 72, and 120 with a copy at 43. [computed] On N4 the median delay is 15 ms longer than without it, and 5.6 ms longer than that of tuned Mumble. On N1 and N2 the median and p95 do not change.
 - **It is worth it from 5% loss on.** With a copy at 43 the gain over 72 without one is 0.06 at 2% loss, 0.29 at 5% and 0.55 at 10%.
