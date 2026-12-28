@@ -16,12 +16,16 @@ mod common;
 
 /// 20 ms of delay, and the loss of each part: its length in seconds and the share that gets lost.
 fn network(parts: &[(u64, f64)]) -> Network {
+    network_with_delay(20.0, parts)
+}
+
+fn network_with_delay(delay_ms: f64, parts: &[(u64, f64)]) -> Network {
     let mut start_ms = 0;
     let period = |(seconds, loss): &(u64, f64)| {
         let period = Period {
             start_ms,
             duration_ms: seconds * 1000,
-            delay_ms: 20.0,
+            delay_ms,
             loss: *loss,
             ..Period::default()
         };
@@ -285,6 +289,24 @@ fn the_server_is_asked_every_five_seconds_also_in_a_pause() {
                 assert!((apart - 5.0).abs() < 0.011, "{own_clocks} {apart}");
             }
         }
+    }
+}
+
+/// An answer that takes longer than the time to the next question still belongs to its own one. The first piece of time
+/// that counts is at least 4 s long: from the first answer until the first question after it that is so much later.
+#[test]
+fn a_late_answer_keeps_the_time_of_its_question() {
+    let speech = speech(40);
+    for (delay_ms, first, on) in [(2800.0, 5.6, 15.6), (4500.0, 9.0, 24.0)] {
+        let network = network_with_delay(delay_ms, &[(40, 0.1)]);
+        let live = Live::talk(&speech, 1, &network, None, When::Switch).unwrap();
+        let reports = &live.reports[0];
+        let near = |at: Duration, wanted: f64| (at.as_secs_f64() - wanted).abs() < 0.011;
+        for (n, report) in reports.iter().enumerate() {
+            assert!(near(report.at, first + 5.0 * n as f64), "{report:?}");
+        }
+        let begins = reports.iter().find(|report| report.on).unwrap();
+        assert!(near(begins.at, on), "{delay_ms} ms: {begins:?}");
     }
 }
 

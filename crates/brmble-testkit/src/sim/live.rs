@@ -18,7 +18,7 @@
 //! [`guard`]: super::guard
 
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, VecDeque};
 use std::ops::Range;
 use std::time::Duration;
 
@@ -421,12 +421,12 @@ struct Person {
     server: Server,
     next_ping: Duration,
     next_tcp_ping: Duration,
-    /// When the last ping over TCP left, and when it is at the server.
-    asked: Duration,
-    asks: Option<Duration>,
+    /// The pings over TCP that are not at the server yet: when each left, and when it is there.
+    asks: VecDeque<(Duration, Duration)>,
     /// What is on its way back: when it comes, and how long the ping took.
     trips: Vec<(Duration, Duration)>,
-    report: Option<(Duration, CryptStats)>,
+    /// The answers over TCP on their way back: when each is here, when we asked for it, and what it says.
+    answers: VecDeque<(Duration, Duration, CryptStats)>,
     last_report: CryptStats,
     on: Vec<Range<Duration>>,
     on_since: Option<Duration>,
@@ -457,10 +457,9 @@ impl Person {
             server: Server::default(),
             next_ping: start,
             next_tcp_ping: start,
-            asked: Duration::ZERO,
-            asks: None,
+            asks: VecDeque::new(),
             trips: Vec::new(),
-            report: None,
+            answers: VecDeque::new(),
             last_report: CryptStats::default(),
             on: Vec::new(),
             on_since: None,
@@ -470,9 +469,13 @@ impl Person {
     }
 
     fn hear_from_server(&mut self, now: Duration, network: &Network) {
-        if let Some(at) = self.asks.take_if(|at| *at <= now) {
+        while let Some((asked, at)) = self.asks.front().copied().filter(|(_, at)| *at <= now) {
+            self.asks.pop_front();
             let counted = self.server.count(at);
-            self.report = Some((at + delay(network, at), counted));
+            // TCP keeps the order.
+            let before = self.answers.back().map_or(Duration::ZERO, |(at, ..)| *at);
+            let here = before.max(at + delay(network, at));
+            self.answers.push_back((here, asked, counted));
         }
         self.trips.retain(|(arrival, trip)| {
             if *arrival <= now {
@@ -481,10 +484,13 @@ impl Person {
             }
             *arrival > now
         });
-        if let Some((_, counted)) = self.report.take_if(|(at, _)| *at <= now) {
+        while let Some((_, asked, counted)) =
+            self.answers.front().copied().filter(|(at, ..)| *at <= now)
+        {
+            self.answers.pop_front();
             self.copies.reported(now, counted);
             self.switch.reported(Reported {
-                asked: self.asked,
+                asked,
                 answered: now,
                 counted,
             });
@@ -598,7 +604,8 @@ impl Person {
             .line
             .as_ref()
             .map_or(Duration::ZERO, |line| line.wait(now));
-        self.asked = now;
-        self.asks = Some(now + waits + delay(way.network, now));
+        let before = self.asks.back().map_or(Duration::ZERO, |(_, at)| *at);
+        let there = before.max(now + waits + delay(way.network, now));
+        self.asks.push_back((now, there));
     }
 }
