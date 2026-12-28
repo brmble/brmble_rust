@@ -1,0 +1,136 @@
+"""The judge of mutes, with recordings that were made up. Nothing here was ever recorded."""
+
+import made_up
+import numpy as np
+import pytest
+
+from brmble_harness.mute import LIMITS, ROWS, Event, find_clicks, judge, summary
+from brmble_harness.signals import SR
+
+
+def first(recording):
+    return judge(recording)[0]
+
+
+@pytest.mark.parametrize("leak", [-8, 0, 5, 15, 40, 100])
+def test_a_leak_is_measured_to_the_millisecond(leak):
+    event = first(made_up.mute(leak))
+    assert event.not_judged is None
+    assert event.values["mute_after"] == pytest.approx(leak, abs=0.5)
+    assert event.over == (["mute_after"] if leak > 10 else [])
+
+
+def test_a_late_click_hides_nothing():
+    # The click came up to 6 ms late, so a leak of 5 ms can be one of 11.
+    event = first(made_up.mute(5, late_ms=6))
+    assert event.values["mute_after"] == pytest.approx(11, abs=0.5)
+    assert event.over == ["mute_after"]
+
+
+def test_a_mute_that_cuts_too_early_is_seen():
+    event = first(made_up.mute(-58))
+    assert event.values["mute_lost"] == pytest.approx(50, abs=0.5)
+    assert event.over == ["mute_lost"]
+
+
+def test_what_the_listener_makes_up_is_no_leak():
+    event = first(made_up.mute(-60, made_up=11))
+    assert event.not_judged is None and "mute_after" not in event.over
+    assert "made up" in event.notes[0]
+
+
+def test_nobody_says_green_if_the_real_end_is_not_clear():
+    event = first(made_up.mute(made_up=11))
+    assert "made up" in event.not_judged and not event.values
+
+
+def test_a_long_leak_is_red_also_if_sound_is_made_up_after_it():
+    assert first(made_up.mute(150, made_up=4)).over == ["mute_after"]
+
+
+def test_sound_after_the_guard_is_red_however_soft():
+    recording = made_up.mute()
+    assert first(recording).values["sound_after_guard"] == 0
+    recording.sound[4 * SR] = True
+    assert first(recording).over == ["sound_after_guard"]
+
+
+def test_speech_from_the_mute_is_found_whenever_it_comes():
+    mute, unmute = judge(made_up.mute(late=(3.0, 3.3)))
+    assert mute.over == ["heard_later"] and not unmute.over
+    assert "heard 3.05 s later" in mute.notes[0]
+
+
+def test_speech_from_the_mute_that_comes_first_after_it_is_too_early():
+    # Too short for the search in the whole recording.
+    recording = made_up.mute()
+    pieces = [(4.0, 4.1), (made_up.UNMUTE, 7.5)]
+    start = made_up.MUTE - 1.0
+    recording = made_up.recording([(start, [(start, 2.0)]), (made_up.UNMUTE, pieces)], recording.clicks, recording.mic)
+    _, unmute = judge(recording)
+    assert unmute.values["unmute_before"] > 90
+    assert unmute.over == ["unmute_before"]
+
+
+@pytest.mark.parametrize(("before", "over"), [(0, []), (30, ["unmute_before"])])
+def test_speech_from_before_an_unmute(before, over):
+    _, event = judge(made_up.mute(before_ms=before))
+    assert event.values["unmute_before"] == pytest.approx(before, abs=3)
+    assert event.over == over
+
+
+def test_an_unmute_that_opens_late():
+    _, event = judge(made_up.mute(start_ms=130))
+    assert event.values["unmute_lost"] == pytest.approx(130, abs=3)
+    assert event.over == ["unmute_lost"]
+
+
+@pytest.mark.parametrize(("up", "over"), [(150, []), (200, []), (300, ["key_up_after"])])
+def test_the_end_of_a_talk_key(up, over):
+    down, event, _ = judge(made_up.key(up))
+    assert event.values["key_up_after"] == pytest.approx(up, abs=0.5)
+    assert event.over == over
+    assert down.values["key_down_before"] == pytest.approx(20, abs=3) and not down.over
+
+
+def test_an_event_that_cannot_be_judged_says_why():
+    recording = made_up.mute()
+    recording.loud[210:215] = False
+    assert first(recording).not_judged == "nobody speaks around it"
+    silent = made_up.mute()
+    silent.ear16[:] = 0
+    assert "is not heard" in first(silent).not_judged
+
+
+def test_a_mute_that_never_happens_is_red():
+    recording = made_up.mute()
+    recording.clicks = [c for c in recording.clicks if c.name != "muted"]
+    event = first(recording)
+    assert event.over == ["mute_after"] and "never said" in event.notes[0]
+
+
+def test_clicks_are_found_where_they_begin():
+    marks = np.zeros(SR)
+    for at in (1000, 1300, 40_000):
+        marks[at : at + 96] = 0.5 * np.sign(np.sin(np.arange(96) / 4) + 0.01)
+    assert [round(at * SR) for at in find_clicks(marks)] == [1000, 1300, 40_000]
+
+
+def events(good, over=0, not_judged=0):
+    values = {"mute_after": 0.0}
+    return (
+        [Event("mute", 0, dict(values)) for _ in range(good)]
+        + [Event("mute", 0, {"mute_after": ROWS["mute_after"]["limit"] + 1}) for _ in range(over)]
+        + [Event("mute", 0, not_judged="nobody speaks around it") for _ in range(not_judged)]
+    )
+
+
+def test_the_verdict():
+    least, all_of_them = LIMITS["least_judged"], LIMITS["events_per_combination"]
+    assert summary(events(all_of_them))["verdict"] == "green"
+    assert summary(events(least, not_judged=all_of_them - least))["verdict"] == "green"
+    assert summary(events(least - 1, not_judged=9))["verdict"] == "none"
+    assert summary(events(all_of_them - 1, over=1))["verdict"] == "red"
+    # Also if too little could be judged.
+    assert summary(events(3, over=1))["verdict"] == "red"
+    assert summary([])["verdict"] == "none"
