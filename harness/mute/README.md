@@ -42,9 +42,11 @@ The commands come where somebody speaks, at moments that follow from the number 
 
 A number in a packet only claims where its sound is from. Old sound in a packet with a good number would be the very fault that this looks for. So `packets.py` looks at the sound itself: **it makes the first 30 packets again from the microphone**. The program begins an utterance with silence up to some sample and fades the microphone in. If it looked back, it is behind, and leaves out up to 12 ms at the begin of a packet until it no longer is. With the right numbers for that, Opus gives the same packets again, bit for bit.
 
-So a search for these few numbers says to the sample where the sound starts, and that nothing else is in those 300 ms. It looks for the first packet everywhere since the last mute or release. If that packet is from before the limit, the event is red, whatever comes after it. If the first packets cannot be made again, or a later one cannot, the event is not judged. It never passes in silence.
+So a search for these few numbers says to the sample where the sound starts, and that nothing else is in those 300 ms. It weighs every start in the 150 ms before the packet was sent with every piece that can be left out there and with every silence, and tries the 3000 most likely ones with Opus. It does not use how the program chooses what it leaves out. After that it looks everywhere since the last mute or release. If that packet is from before the limit, the event is red, whatever comes after it. If the first packets cannot be made again, or a later one cannot, the event is not judged. It never passes in silence.
 
-**The end works the same way.** After its last sound the program plays the last 2.5 ms once more, backwards and fading out, and then silence up to the end of the packet. An encoder that begins somewhere in the middle of the utterance is after a while in the same state as the one of the program. From there on the packets are the same again, and in the last one only the number of samples before the fade is unknown. How long that while is differs, so it is tried from many places. If more than one number gives the same packet, the worst one counts.
+**The end works the same way.** After its last sound the program plays the last 2.5 ms once more, backwards and fading out, and then silence up to the end of the packet. An encoder that begins somewhere in the middle of the utterance is after a while in the same state as the one of the program. From there on the packets are the same again, and in the last one only the number of samples before the fade is unknown. How long that while is differs, so it is tried from many places. An utterance that is too short for it is made again from its first packet on. If more than one number gives the same packet, the worst one counts.
+
+**A mute right after somebody began to speak** is counted apart too, in a line of its own in the report: less than 450 ms after the first packet. The program still catches up then, and has old sound that the mute must throw away. So a fault could hide there.
 
 An utterance that begins in a mute and goes on after it belongs to the unmute. There its first sample is from before the command, so that one is red.
 
@@ -79,11 +81,11 @@ Two things were **added after the first draft**, before any recording that count
 
 The report counts these for each command, with the cause. They are never green.
 
-- **The first or the last packets cannot be made again from the microphone.** That happens if the talker lost sound of its microphone right there, as on a computer that is too busy, or if somebody began to speak only a moment before. It would also happen if the app began or ended an utterance in another way than it does now: then `packets.py` has to learn that first.
+- **The first or the last packets cannot be made again from the microphone.** That happens if the talker lost sound of its microphone right there, as on a computer that is too busy. It would also happen if the app began or ended an utterance in another way than it does now: then `packets.py` has to learn that first.
 - **Official Mumble does not play the same**, see above. It also makes up to 110 ms of sound itself if the packet that says "this was the last one" is lost. That is taken off as far as it can be told apart.
 - **Nobody speaks there, or the speech around it is not found in the loudspeaker.**
 
-**How small a leak can be and still be found.** The end is known to the sample, so speech from more than 10 ms after "You are muted" is red. The click can be up to about 2 ms late, and that makes it stricter. What the program sends last is a little older than the command, because sound needs some time from the microphone to the engine. So a mute that comes too late by 10 to 19 ms is not always over the limit, and one that comes later than that is (*inferred* from the 36 mutes of the good program below).
+**How small a leak can be and still be found.** The end is known to the sample (0.02 ms), so speech from more than 10 ms after "You are muted" is red. What is not known so well is when the window said it: that click is up to 2.4 ms late, and the most that it can be late is always added. So a measured 10.6 ms is really between 8.2 and 10.6 ms, and a leak of a little less than 10 ms can be red too. What the program sends last is a little older than the command, because sound needs some time from the microphone to the engine. So a mute that comes too late by 10 to 19 ms is not always over the limit, and one that comes later than that is (*inferred* from the 36 mutes of the good program below).
 
 ## Not covered
 
@@ -95,13 +97,14 @@ The report counts these for each command, with the cause. They are never green.
 
 `tests/test_mute.py` has recordings that were made up, with the real codec. There the leak is known to the sample, and the judge finds it to 0.05 ms.
 
-**This is the third version of the judge**, and each was made after seeing recordings. No limit changed for that.
+**This is the fourth version of the judge**, and each was made after seeing recordings. No limit changed for that.
 
 1. The first one, with the limits, was there before anything was recorded (f11215f). It judged openings by what official Mumble plays, and could judge only 11 of 20 of the good program.
-2. The second one judges openings by the packets. It was frozen (dfb7fc8) before the recordings in this table.
-3. The third one judges closings by the packets as well, because by ear a leak of up to 10 ms could hide in the last packet. **It was not tried on new recordings yet.**
+2. The second one judges openings by the packets. It was frozen (dfb7fc8) before the recordings in the first table.
+3. The third one judges closings by the packets as well, because by ear a leak of up to 10 ms could hide in the last packet. It was frozen (11ca5e1) before the recordings in the second table. **They did not confirm it:** it judged 16 of the 18 mutes of the good program, which is less than the 90% that was fixed before.
+4. The fourth one can also judge a mute right after somebody began to speak. The two that the third one could not judge were such mutes, so a fault could have hidden there. **It was not tried on new recordings yet.**
 
-The table is from the second version. The programs are broken on purpose, apart from the good one. All 14 recordings were valid, and they count for nothing but this.
+The first table is from the second version. The programs are broken on purpose, apart from the good one. All 14 recordings were valid, and they count for nothing but this.
 
 | Program | Recordings | Judged | Red |
 |---|---|---|---|
@@ -115,4 +118,17 @@ In the other 5 unmutes of the fourth one, the old packet came from a pause betwe
 
 In the one unmute of the second program that was not judged, the first packet came from a pause with a steady hum. The third version tries every place there, and finds that it began 6.5 ms before the unmute. That is less than the limit, because nobody spoke yet.
 
-The third version judges the same 9 recordings of the good program as follows. **It was made with them, so this proves nothing yet:** all 60 closings are judged, and none is over a limit. The last sound is from 8.6 to 0.2 ms before "You are muted", and from 200.1 to 200.5 ms after a talk key goes up, with the lateness of the click added.
+The second table is from the third version. All 10 recordings were valid. The outcome was "not good", because of the 16 of 18.
+
+| Program | Recordings | Judged | Red |
+|---|---|---|---|
+| Good | 5: all kinds, and both routes for two of them | 16 of 18 mutes, 18 of 18 unmutes, 32 of 32 of the talk key | 0 |
+| A mute never reaches the engine | 1 | 8 of 8 mutes | 8 |
+| The look back reaches into the mute | 1 | 7 of 8 unmutes | 7 |
+| The talk key goes on for 300 ms and not for 200 | 1 | 8 of 8 releases | 8 |
+| The window says "muted" 15 ms too early | 1 | 8 of 8 mutes | 8 |
+| The first packet has sound of a second ago, under a good number | 1 | 6 of 8 unmutes | 6 |
+
+The smallest leak of the fifth one was 10.6 ms, so near what can be told apart.
+
+**The fourth version was first tried on made-up mutes**, 250 to 450 ms after somebody began to speak, with real speech and with pieces left out from the first packet on. It found the end of 60 of the 60 that it was made with, and of 59 of 60 new ones. All were right to the sample. The third version found 21 of the first 60. What was left out there follows a copy of how the program does it, so only recordings can show that it works for the program.

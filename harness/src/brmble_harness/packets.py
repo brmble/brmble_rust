@@ -7,11 +7,11 @@ pieces out at the begin of packets until it no longer is. Whoever knows these fe
 bit for bit. So a search for them says to the sample where the sound starts, and that nothing else is in the packets.
 """
 
+import itertools
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.ndimage import minimum_filter1d
-from scipy.signal import correlate
+from scipy.signal import correlate, fftconvolve
 
 from . import opus
 from .delay import R, _emphasis, _vertex
@@ -26,8 +26,9 @@ CHECKED = 30  # packets
 # dB: a packet that was made again is the same from here on. The right numbers give no difference at all.
 SAME = -60
 EXACT = -100  # dB: nothing else can be better than this
-REACH = 10 * LONGEST  # samples: the most that is left out in the first packets together
-CUT = 0.05  # how much more like it another place has to be, before that counts as a cut and not as chance
+BEHIND = 7200  # samples: more than the program can be behind when it sends the first packet of an utterance
+TRIED = 3000  # starts that are tried with Opus. In 50 made-up ones the right one was among the first 1200
+FOLLOWED = 40  # starts of which more than the first packet is tried
 FOUND = 0.93  # the same as LATER in mute.py
 MISSING = 10  # packets: the most that can miss in the middle of an utterance
 
@@ -52,6 +53,7 @@ class Utterance:
     bitrate: int
     came: float  # seconds on the clock of the second listener: when the first packet came
     begin: int | None = None  # the sample of the microphone at which it would begin without silence and without cuts
+    sent: int = 0  # about the sample that the microphone gave when the first packet was sent
 
 
 @dataclass
@@ -65,6 +67,11 @@ class Start:
     same: int = 0  # packets that are the same then
     end: int | None = None  # of the microphone: the sample after the last one in the packets, if all are the same
     unsure: int = 0  # samples: the end can be so much earlier as well
+
+    @property
+    def begin(self):
+        """Where the utterance would begin without silence and without cuts."""
+        return self.sample - self.silent + sum(self.cuts.values())
 
     def samples(self, mic, count):
         """What the encoder gets for the first packets."""
@@ -135,17 +142,9 @@ def place(sound, mic, mic16):
     return None
 
 
-def _search(error, numbers, rough=True):
-    """The number with the smallest error. `rough` takes half the time: first every second one, and then around the best
-    of those. In noise one off can be as bad as any other, so that can miss it."""
-    if not rough:
-        return min((error(n), n) for n in numbers)
-    rough = sorted((error(n), n) for n in numbers[::2])[:16]
-    near = {m for _, n in rough for m in (n - 1, n, n + 1) if m in numbers}
-    return min((error(n), n) for n in near)
-
-
 def _without_cut(utterance, mic):
+    if utterance.begin is None:
+        return None
     best = (SAME, None)
     for begin in range(max(0, utterance.begin - 1), utterance.begin + 2):
         for silent in range(FRAME):
@@ -157,116 +156,107 @@ def _without_cut(utterance, mic):
     return best[1]
 
 
-def _peaks(piece, mic, earliest, latest):
-    """The samples between these two that are most like this piece, the best one first."""
-    like = _likeness(piece, mic[earliest : latest + len(piece)])
-    peaks = np.flatnonzero((like[1:-1] >= like[:-2]) & (like[1:-1] > like[2:])) + 1
-    return [earliest + int(i) for i in sorted(peaks, key=lambda i: -like[i])[:20]]
+def _slide(sound, kernel):
+    """The sum of the kernel times what comes from every place of the sound on."""
+    return fftconvolve(sound, kernel[::-1], "valid")
+
+
+def _emphasized(sound, times=2):
+    """Without the low sound, of which Opus leaves out a part, and which is most of a pause."""
+    for _ in range(times):
+        sound = np.convolve(sound, [1, -0.95])[: len(sound)]
+    return sound
+
+
+def _by_likeness(utterance, mic):
+    """Every start of the first packet that can be, the one that looks most like it first: (place, cut, silence).
+
+    An utterance begins with silence, if something forbade the sound up to there, or with a cut, if the program looked
+    back and is behind. The sound says nothing about which: before and after a cut it is nearly the same, and in a pause
+    with a hum every place is like every other. So this weighs each place with each cut and with each silence. That
+    is quick, because how like it a start is splits into a part of the place, one of the place after the cut, and one of
+    both."""
+    held, low = opus.lookahead(64000), max(0, utterance.sent - BEHIND)
+    count = utterance.sent + FRAME - low
+    x = np.zeros(count + LONGEST + FRAME)
+    near = mic[low : low + len(x)]
+    x[: len(near)] = near
+    x, came = _emphasized(x), _emphasized(utterance.sound[: held + FRAME])[held:]
+    squares, fade_in = x**2, np.append(_rise(FADE_IN), np.ones(FRAME + LONGEST))
+    likes = np.full((LONGEST + FRAME, count), -np.inf, dtype=np.float32)
+
+    def after(cut):
+        fade = min(FADE, cut)
+        rise = np.append(_rise(fade), np.ones(FRAME - fade)) if cut else np.ones(FRAME)
+        old, new = (1 - rise) * fade_in[:FRAME], rise * fade_in[cut : cut + FRAME]
+        parts = [_slide(x, came * old), _slide(squares, old**2), _slide(x, came * new), _slide(squares, new**2)]
+        return *parts, (old * new)[:FADE]
+
+    for cut in range(LONGEST + 1):
+        if cut <= FADE:
+            # A longer cut has the same fade.
+            old, old_power, new, new_power, both = after(cut)
+        product = x[: count + FADE - 1] * x[cut : cut + count + FADE - 1]
+        power = old_power[:count] + new_power[cut : cut + count] + 2 * _slide(product, both)
+        likes[cut] = (old[:count] + new[cut : cut + count]) / np.sqrt(np.maximum(power, 1e-15))
+    for silent in range(1, FRAME):
+        shape = np.append(np.zeros(silent), fade_in)[:FRAME]
+        power = _slide(squares, shape**2)[:count]
+        likes[LONGEST + silent] = _slide(x, came * shape)[:count] / np.sqrt(np.maximum(power, 1e-15))
+    best = np.argpartition(-likes, TRIED, axis=None)[:TRIED]
+    best = best[np.argsort(-likes.ravel()[best])]
+    for row, place in zip(*np.unravel_index(best, likes.shape), strict=True):
+        yield low + int(place), min(int(row), LONGEST), max(0, int(row) - LONGEST)
+
+
+def _looking_back(utterance, mic):
+    """All starts that give the first packet. More than one can: what differs in the fade is too soft to be sent, and
+    only a later packet tells."""
+    new = opus.Coder(utterance.bitrate)
+    for place, cut, silent in _by_likeness(utterance, mic):
+        start = Start(place + silent, silent, {0: cut} if cut else {})
+        if _error(utterance.sound[:FRAME], new.copy().step(start.samples(mic, 1))) < SAME:
+            yield start
 
 
 def _anywhere(utterance, mic, earliest):
-    """The first packet can have sound from any place, whatever comes after it, and also without a fade."""
-    held = opus.lookahead(64000)
+    """All starts from any place since then that give the first packet, whatever comes after it, and also without a
+    fade. Old sound can have those."""
+    held, new, tried = opus.lookahead(64000), opus.Coder(utterance.bitrate), set()
+    sound = np.append(mic[earliest : utterance.sent + 2 * FRAME], np.zeros(FRAME))
     for fade_in in (FADE_IN, 0):
-        piece = utterance.sound[fade_in + held : FRAME]
-        places = _peaks(piece, mic, earliest, utterance.begin + FRAME)
-        for place in places:
-            near = [Start(max(0, place - fade_in + off), fade_in=fade_in) for off in range(-2, 3)]
-            error, start = min(((s.error(mic, utterance, 1)[0], s) for s in near), key=lambda found: found[0])
-            if error < SAME:
-                return start
-    return None
-
-
-def _ways(utterance, mic):
-    """Where the first packet and the second one can be from, seen from all packets together: the best places for the
-    first one, and the best one for the second. As the sample at which the utterance would begin without earlier cuts.
-
-    The program leaves out whole pitch periods, so before and after a cut the sound is nearly the same. One packet alone
-    cannot tell. But every packet is from the same place as the next one, or up to LONGEST before it, and the places of
-    the later ones are known. So this finds the way through all of them that fits best."""
-    held, spare = opus.lookahead(64000), 2
-    lowest = utterance.begin - REACH
-    before = max(0, -lowest)
-    x = np.concatenate([np.zeros(before), mic[max(0, lowest) : utterance.begin + (CHECKED + 2) * FRAME]])
-    # How badly each place fits, and the best way from there on. In the end it is the place that is known.
-    total = np.full(REACH + spare + 1, np.inf)
-    total[-1 - 2 * spare :] = 0
-    second = total
-    for packet in range(min(CHECKED, len(utterance.sound) // FRAME - 1) - 1, -1, -1):
-        first = packet * FRAME + FADE
-        piece = utterance.sound[first + held : first + held + FRAME - FADE]
-        like = _likeness(piece, x[first : first + REACH + spare + len(piece)])
-        after = np.append(total[1:], np.inf)
-        cut = minimum_filter1d(after, LONGEST, mode="constant", cval=np.inf, origin=-(LONGEST // 2))
-        second, total = total, np.minimum(total, CUT + cut)
-        total[: len(like)] += 1 - like
-        total[len(like) :] = np.inf
-    edge = np.concatenate([[np.inf], total, [np.inf]])
-    low = np.flatnonzero((total <= edge[:-2]) & (total < edge[2:]))
-    best = sorted(low, key=lambda i: total[i])[:20]
-    return [max(0, lowest + int(i)) for i in best], max(0, lowest + int(np.argmin(second)))
-
-
-def _with_cut(utterance, mic, earliest):
-    """The first packet can begin with a cut. Then what comes after the fade is from the place after the cut."""
-    held = opus.lookahead(64000)
-    places = [utterance.begin, *_ways(utterance, mic)[0]]
-    # The second piece begins in the fade. It is longer, so less is like it by chance.
-    for first in (FADE + held, FADE):
-        found = _peaks(utterance.sound[first : FRAME + held], mic, earliest, utterance.begin + FRAME)
-        places += [max(0, place - first + held) for place in found]
-    tried = {}
-    for number, place in enumerate(places):
-        # One sample off can be nearly the same. So the best of all counts, and not the first that is good enough.
-        for begin in range(max(0, place - 2), place + 3):
-            if begin not in tried:
-
-                def left(cut, begin=begin):
-                    return Start(begin - cut, 0, {0: cut}).error(mic, utterance, 1)[0]
-
-                tried[begin] = _search(left, range(min(begin, LONGEST) + 1), rough=number > 3)
-        if min(tried.values())[0] < EXACT:
-            break
-    begin, (error, cut) = min(tried.items(), key=lambda found: found[1])
-    return Start(begin - cut, 0, {0: cut}) if error < SAME else None
-
-
-def _everywhere(utterance, mic):
-    """In a pause with a steady hum every place is like every other. So this tries all that the next packets leave, with
-    every cut and every silence: first in steps, and then around the best ones."""
-    latest = _ways(utterance, mic)[1]
-
-    def start(begin, cut, silent):
-        return Start(max(0, begin - cut + silent), silent, {0: cut} if cut else {})
-
-    def error(numbers):
-        return start(*numbers).error(mic, utterance, 1)[0], numbers
-
-    begins = range(max(0, latest - LONGEST), latest + 1, 5)
-    ways = [(cut, 0) for cut in range(0, LONGEST + 1, 5)] + [(0, silent) for silent in range(5, FRAME, 5)]
-    rough = sorted(error((begin, *way)) for begin in begins for way in ways)[:12]
-    near = set()
-    for _, (begin, cut, silent) in rough:
-        for a in range(-3, 4):
-            for b in range(-3, 4):
-                near.add((begin + a, cut, max(0, silent + b)) if silent else (begin + a, max(0, cut + b), 0))
-    best, numbers = min(map(error, near))
-    return start(*numbers) if best < SAME else None
+        shape = np.append(_rise(fade_in), np.ones(FRAME - fade_in))
+        # In a pause the low sound hides everything else. But a start without a fade is a jump, and that hides
+        # everything if the low sound is gone. So both count.
+        for times in (0, 1, 2):
+            x, came = _emphasized(sound, times), _emphasized(utterance.sound[: held + FRAME], times)[held:]
+            likes = _slide(x, came * shape) / np.sqrt(np.maximum(_slide(x**2, shape**2), 1e-15))
+            for place in np.argsort(-likes)[: TRIED // 6].tolist():
+                if (place, fade_in) in tried:
+                    continue
+                tried.add((place, fade_in))
+                start = Start(earliest + place, fade_in=fade_in)
+                if _error(utterance.sound[:FRAME], new.copy().step(start.samples(mic, 1))) < SAME:
+                    yield start
 
 
 def explain(utterance, mic, earliest):
     """The numbers that make the packets again from the microphone, or None. `earliest` is the first sample from which
-    the first one can be."""
-    found = (
-        _without_cut(utterance, mic)
-        or _anywhere(utterance, mic, earliest)
-        or _with_cut(utterance, mic, earliest)
-        or _everywhere(utterance, mic)
-    )
-    if found:
-        _follow(found, utterance, mic)
-    return found
+    the first one can be. Of all starts that give the first packet this takes the one that gives the most of them."""
+
+    def starts():
+        yield _without_cut(utterance, mic)
+        yield from itertools.islice(_looking_back(utterance, mic), FOLLOWED)
+        yield from itertools.islice(_anywhere(utterance, mic, earliest), FOLLOWED)
+
+    best = None
+    for start in filter(None, starts()):
+        _follow(start, utterance, mic)
+        if best is None or start.same > best.same:
+            best = start
+        if best.end is not None:
+            break
+    return best
 
 
 def _follow(found, utterance, mic):
@@ -298,7 +288,7 @@ def _follow(found, utterance, mic):
         cut = found.cuts.get(number, 0)
         frame = with_cut(cut)
         if left(frame) > SAME and not cut:
-            _, cut = _search(lambda cut: left(with_cut(cut)), range(1, LONGEST + 1), rough=False)
+            cut = min(range(1, LONGEST + 1), key=lambda cut: left(with_cut(cut)))
             frame = with_cut(cut)
         if left(frame) > SAME:
             return

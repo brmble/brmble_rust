@@ -8,7 +8,7 @@ from pathlib import Path
 from textwrap import shorten
 
 from . import mute_rig, rig
-from .mute import GUARD, LIMITS, ROWS, judge, summary
+from .mute import GUARD, LIMITS, ROWS, YOUNG, judge, summary
 from .report import _table
 
 NAMES = {"mute": ("mute", "unmute"), "changes": ("mute", "unmute"), "key": ("key down", "key up")}
@@ -153,6 +153,12 @@ def markdown(r):
             for cause, number in part["not_judged"][event].items() or [("", 0)]
         ]
         parts.append(_table(("Event", "Judged", "Of", "Why the others were not", "How many"), rows))
+        if (young := part["young"])["events"]:
+            worst = ", ".join(f"{ROWS[row]['what']}: {value:.1f}" for row, value in young["worst"].items())
+            parts.append(
+                f"In {young['events']} of these, somebody had begun to speak less than {1000 * YOUNG:.0f} ms before. "
+                f"Judged: {young['judged']}, over a limit: {young['red']}. The worst of them: {worst or 'nothing'}."
+            )
     if r["over"]:
         lines = []
         for e in r["over"]:

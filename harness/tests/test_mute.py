@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from brmble_harness import opus
-from brmble_harness.mute import BITRATE, LIMITS, ROWS, Event, Recording, find_clicks, judge, summary
+from brmble_harness.mute import BITRATE, LIMITS, ROWS, YOUNG, Event, Recording, find_clicks, judge, summary
 from brmble_harness.packets import FRAME, Utterance, utterances
 from brmble_harness.signals import SR
 
@@ -38,6 +38,21 @@ def test_the_last_sound_is_found_in_the_middle_of_a_packet(samples, twice):
     values = first(recording).values
     assert values["mute_after"] == pytest.approx(1000 * (end - made_up.MUTED), abs=0.03)
     assert values["mute_lost"] == pytest.approx(1000 * (made_up.MUTE - end), abs=0.1)
+
+
+@pytest.mark.parametrize("leak", [-8.0, 9.9, 10.1, 40.0])
+def test_a_mute_right_after_somebody_began_to_speak(leak):
+    # The program still catches up, so in no 300 ms is the sound from one place. Then a leak has to be found as well.
+    whole, end = made_up.mute(), made_up.MUTED + leak / 1000
+    cuts = {0: 400, 1: 333, 2: 96, 4: 201, 7: 150, 10: 300, 13: 120, 16: 250, 20: 177}
+    begin = end - (sum(cuts.values()) + 28 * FRAME + 240) / SR
+    packets = made_up.sent(whole.mic, [(begin, end)], cuts=cuts)
+    utterance = Utterance(opus.decode(packets), BITRATE, 3.21 + begin + sum(cuts.values()) / SR)
+    event = first(Recording(whole.mic, whole.ear, whole.clicks, [utterance, whole.utterances[1]]))
+    assert utterance.begin is None and event.age < YOUNG
+    assert event.not_judged is None
+    assert event.values["mute_after"] == pytest.approx(leak, abs=0.03)
+    assert event.over == (["mute_after"] if leak > 10 else [])
 
 
 @pytest.mark.parametrize("seconds", [0.05, 0.5])

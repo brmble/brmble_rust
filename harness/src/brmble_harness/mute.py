@@ -42,6 +42,9 @@ PIECE = 0.2  # seconds: the pieces that are searched there. Shorter ones are fou
 # 11 made-up frames: it looked real for 18 ms at the median, 45 in 90% and 88 in 99%. Of 110 ms that were real, the
 # judge saw all in 90%, and never less than 72.
 UNCLEAR = 0.09  # seconds
+# Seconds. A mute so soon after somebody began to speak comes while the program still catches up: it has old sound that
+# it must throw away. And there are few packets to go by. A fault could hide there, so these are also counted apart.
+YOUNG = 0.45
 LOUD = 20  # an event can be judged if the microphone is at most this many dB below its speech level around it
 STEPS = 0.025  # seconds: the buffer of Mumble moves in steps of 10 ms, also in the middle of an utterance
 APART = 0.05  # seconds: the first and the last sound of Mumble can be so far from the packets, as its buffer moves
@@ -65,6 +68,7 @@ class Event:
     values: dict = field(default_factory=dict)  # row -> ms or a number
     not_judged: str | None = None
     notes: list = field(default_factory=list)
+    age: float | None = None  # seconds from the first packet of the utterance to the command that ends it
 
     @property
     def over(self):
@@ -91,6 +95,8 @@ class Recording:
         placed = [u.came - u.begin / SR for u in self.utterances if u.begin is not None]
         # From the clock of the second listener to the time in the microphone. To about a packet, so only to choose.
         self.way = float(np.median(placed)) if placed else None
+        for utterance in self.utterances:
+            utterance.sent = round((utterance.came - (self.way or 0)) * SR)
         self.sent16 = _emphasis(to_16k(np.concatenate([np.zeros(SR), *(u.sound for u in self.utterances)])))
 
     def __repr__(self):
@@ -130,7 +136,7 @@ class Recording:
         """Where in the microphone the last sound of an utterance is from, and from where it can be as well, in seconds.
         None if the packets cannot be made again."""
         found = ending(utterance, self.mic, int(after * SR), int(until * SR))
-        if not found and utterance.begin is not None:
+        if not found:
             start = explain(utterance, self.mic, int(after * SR))
             found = start and start.end is not None and (start.end, start.unsure)
         return (found[0] / SR, (found[0] - found[1]) / SR) if found else None
@@ -141,10 +147,11 @@ class Recording:
         if first is None:
             return False
         # What the program left out makes the way of the first packets longer.
-        apart = APART + max(0, utterance.begin - start.sample) / SR
+        begin = start.begin if utterance.begin is None else utterance.begin
+        apart = APART + max(0, begin - start.sample) / SR
         for later in (0.1, 0.2, 0.3):
             delay, like = self.origin(first + later, min(first + later + 0.3, self.seconds))
-            if like > FOUND and abs(first - delay - utterance.begin / SR) < apart:
+            if like > FOUND and abs(first - delay - begin / SR) < apart:
                 return True
         return False
 
@@ -229,6 +236,9 @@ def _closing(recording, click, later, closed, until):
         event.values[f"{kind}_after"] = float("inf")
         event.notes.append(f"the program never said {SAYS[kind]!r}")
         return event
+    sent = recording.sent_around(click.at, until)
+    if sent and (age := click.at - sent[0].came + recording.way) >= 0:
+        event.age = age
     if not recording.is_loud(click.at - 0.1, max(click.at, said.at if kind == "mute" else 0) + 0.3):
         event.not_judged = "nobody speaks around it"
         return event
@@ -240,7 +250,6 @@ def _closing(recording, click, later, closed, until):
         """How far this end is over a limit, in seconds. Below 0 it is within all of them."""
         return max(at - mark.at + (mark.late_ms - ROWS[row]["limit"]) / 1000 for row, mark in marks.items())
 
-    sent = recording.sent_around(click.at, until)
     found = [recording.sent_until(utterance, closed, until) for utterance in sent]
     last = max((places for places in found if places), default=None)
     known = last is not None and (None not in found or over(last[0]) > 0)
@@ -280,6 +289,13 @@ def _heard(recording, click, end, until, over, event):
     how much later it is heard, or None if it is not heard at all."""
     begin = click.at - 0.5
     delay, like = recording.delay(begin, click.at - 0.05)
+    if like < FOUND and event.age is not None and event.age < 0.5:
+        # That piece begins before the utterance, and the program left out some of it. But when Mumble plays the first
+        # packet says about how much later it plays the last ones, and those are from one place.
+        spoke = click.at - event.age
+        if first := recording.first_sound(spoke, click.at):
+            pieces = [(click.at - back, click.at - 0.03) for back in (0.15, 0.12, 0.09)]
+            like, delay = max(recording.delay(*piece, near=first - spoke)[::-1] for piece in pieces)
     if like < FOUND:
         event.notes.append(f"official Mumble: likeness {like:.2f}")
         return None, None
@@ -307,7 +323,7 @@ def _opening(recording, click, closed, until):
     if utterance is None:
         event.not_judged = "no packet comes after it"
         return event
-    start = utterance.begin is not None and explain(utterance, recording.mic, int(closed * SR))
+    start = explain(utterance, recording.mic, int(closed * SR))
     if not start:
         event.not_judged = "the first packets cannot be made again from the microphone"
         return event
@@ -344,6 +360,11 @@ def summary(events, planned):
     # Right after an unmute is where a fault would sit. So a mute and its unmute are counted apart, with all causes.
     counts = {name: sum(e.name == name for e in judged) for name in names}
     causes = {name: dict(Counter(e.not_judged for e in events if e.name == name and e.not_judged)) for name in names}
+    young = [e for e in events if e.age is not None and e.age < YOUNG]
+    seen = [e for e in young if e.not_judged is None]
+    worst = {
+        row: max(e.values[row] for e in seen if row in e.values) for row in ROWS if any(row in e.values for e in seen)
+    }
     share = LIMITS["least_judged"] / LIMITS["events_per_combination"]
     if red > LIMITS["events_over_a_limit"]:
         verdict = "red"
@@ -356,6 +377,7 @@ def summary(events, planned):
         "events": {name: sum(e.name == name for e in events) for name in names},
         "judged": counts,
         "not_judged": causes,
+        "young": {"events": len(young), "judged": len(seen), "red": sum(bool(e.over) for e in seen), "worst": worst},
         "red": red,
         "verdict": verdict,
         "rows": rows,

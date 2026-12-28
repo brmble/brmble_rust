@@ -74,6 +74,20 @@ def test_the_report_counts_what_was_not_judged_with_its_cause(report):
     assert "| unmute | 8 | 10 | nobody speaks around it | 2 |" in mute_report.markdown(r)
 
 
+def test_mutes_right_after_somebody_began_to_speak_have_a_line_of_their_own(report):
+    def early(folder, events):
+        if folder in ("mute-udp-0", "mute-udp-1", "mute-udp-2"):
+            events[0].age = 0.3
+            events[0].values["mute_after"] = 4.0
+        if folder == "mute-udp-2":
+            events[0] = Event("mute", 1.0, not_judged="no packet comes before it", age=0.44)
+        return events
+
+    text = mute_report.markdown(report(early))
+    assert text.count("somebody had begun to speak less than 450 ms before") == 1
+    assert "In 3 of these" in text and "Judged: 2, over a limit: 0." in text and ": 4.0." in text
+
+
 @pytest.mark.parametrize(
     ("run", "why"),
     [
