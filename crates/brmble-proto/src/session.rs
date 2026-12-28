@@ -335,6 +335,7 @@ struct Connection {
     udp: Option<UdpLink>,
     /// How voice and pings over UDP look. The server says its version before anything else.
     format: &'static dyn PacketFormat,
+    format_is_known: bool,
     bandwidth_limit: Option<u32>,
 
     next_ping: Time,
@@ -364,6 +365,7 @@ impl Connection {
             own_session: 0,
             udp: None,
             format: &Legacy::Client,
+            format_is_known: false,
             bandwidth_limit: None,
             next_ping: now,
             unanswered_since: None,
@@ -1076,10 +1078,7 @@ impl Session {
 
     fn on_message(&mut self, now: Time, message: ControlMessage) {
         match message {
-            // Once, before anything else. A later one must not change the format in the middle of a call.
-            ControlMessage::Version(version) if matches!(self.phase, Phase::LoggingIn(_)) => {
-                self.on_version(&version);
-            }
+            ControlMessage::Version(version) => self.on_version(&version),
             ControlMessage::Reject(reject) => self.on_reject(now, &reject),
             ControlMessage::CryptSetup(setup) => self.on_crypt_setup(now, &setup),
             ControlMessage::CodecVersion(codec) if codec.opus != Some(true) => {
@@ -1107,7 +1106,13 @@ impl Session {
     }
 
     /// `MumbleProto::getVersion`: servers before 1.5 only have the old number, with a byte for each part.
+    ///
+    /// Only the first one of a connection counts. A server sends no other, and a change in the middle of a call would
+    /// stop all voice.
     fn on_version(&mut self, version: &Version) {
+        if std::mem::replace(&mut self.connection.format_is_known, true) {
+            return;
+        }
         let version = version.version_v2.unwrap_or_else(|| {
             let [_, major, minor, patch] = version.version_v1().to_be_bytes().map(u64::from);
             major << 48 | minor << 32 | patch << 16
