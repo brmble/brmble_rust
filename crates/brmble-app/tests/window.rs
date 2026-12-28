@@ -191,6 +191,7 @@ fn the_window_shows_every_scene() {
         ("muted", voice, "You are muted"),
         ("deafened", voice, "You are deafened"),
         ("key", voice, "Hold Caps Lock to talk"),
+        ("mouse", voice, "Hold Mouse: forward button to talk"),
         ("key-closed", voice, "Let go of Caps Lock first"),
         ("kept", voice, "Nobody hears you: muted by an administrator"),
         ("no-microphone", voice, "No microphone"),
@@ -224,6 +225,7 @@ fn the_window_shows_every_scene() {
         scenes.map(|(name, ..)| name),
         brmble_app::demo::Scene::ALL.map(|(name, _)| name)
     );
+    let waits = "Press a key or mouse button. Esc or a click here keeps the old one";
     for size in ["1280x800", "960x600"] {
         for (scene, id, text) in scenes {
             let app = App::open(scene, size);
@@ -231,15 +233,22 @@ fn the_window_shows_every_scene() {
             app.ask(&["wait-idle"]);
             app.picture(&folder.join(format!("{scene}-{size}.png")));
         }
-        let app = App::open("key", size);
-        app.ask(&["click", "open-settings"]);
-        app.wait_for("settings-key", "Talk key: Caps Lock");
-        app.ask(&["wait-idle"]);
-        app.picture(&folder.join(format!("settings-{size}.png")));
-        app.ask(&["scroll", "settings", "--delta-y", "-2000"]);
-        app.ask(&["wait-idle"]);
-        app.picture(&folder.join(format!("settings-key-{size}.png")));
-        drop(app);
+        for (scene, name) in [("key", "Caps Lock"), ("mouse", "Mouse: forward button")] {
+            let app = App::open(scene, size);
+            app.ask(&["click", "open-settings"]);
+            app.wait_for("settings-key", &format!("Talk key: {name}"));
+            app.ask(&["wait-idle"]);
+            if scene == "key" {
+                app.picture(&folder.join(format!("settings-{size}.png")));
+            }
+            app.ask(&["scroll", "settings", "--delta-y", "-2000"]);
+            app.ask(&["wait-idle"]);
+            app.picture(&folder.join(format!("settings-{scene}-{size}.png")));
+            app.ask(&["click", "settings-key"]);
+            app.wait_for("settings-key", waits);
+            app.ask(&["wait-idle"]);
+            app.picture(&folder.join(format!("settings-{scene}-waits-{size}.png")));
+        }
         let app = App::open("ready", size);
         app.ask(&["click", "person-3-sound"]);
         app.wait_for("person-3-volume", "Volume: 50 %");
@@ -423,7 +432,7 @@ fn a_key_is_chosen_and_opens_the_microphone() {
         app.ask(&["click", id]);
         app.wait_for("voice-state", "Hold the button to talk");
     }
-    app.wait_for("settings-key", "Press the key that you want. Esc ends this");
+    app.wait_for("settings-key", "Press a key or mouse button. Esc or a click here ends this");
     // 42 is the scan code of F8. The key that was chosen has to go up before it counts.
     app.keyboard("down 42");
     app.wait_for("settings-key", "Talk key: F8");

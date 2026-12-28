@@ -39,6 +39,8 @@ pub enum Scene {
     Deafened,
     /// Push-to-talk.
     Key,
+    /// The talk key is a button of the mouse, the one with the longest name.
+    Mouse,
     /// Brmble closed the microphone while the user held the key. With the longest reason.
     KeyClosed,
     /// An administrator muted us.
@@ -69,12 +71,13 @@ pub enum Scene {
 }
 
 impl Scene {
-    pub const ALL: [(&str, Self); 21] = [
+    pub const ALL: [(&str, Self); 22] = [
         ("ready", Self::Ready),
         ("sending", Self::Sending),
         ("muted", Self::Muted),
         ("deafened", Self::Deafened),
         ("key", Self::Key),
+        ("mouse", Self::Mouse),
         ("key-closed", Self::KeyClosed),
         ("kept", Self::Kept),
         ("no-microphone", Self::NoMicrophone),
@@ -162,6 +165,11 @@ impl Scene {
             Self::Sending => voice.sending = true,
             Self::Muted => (voice.silent, voice.muted) = (true, true),
             Self::Deafened => (voice.silent, voice.deafened) = (true, true),
+            Self::Mouse => {
+                model.settings.talk = Talk::Key(Some("Mouse: forward button".into()));
+                model.settings.kind = Some(KeyKind::Button);
+                voice.key = KeyNow::Works;
+            }
             Self::Key | Self::KeyClosed => {
                 model.settings.talk = Talk::Key(Some("Caps Lock".into()));
                 model.settings.kind = Some(KeyKind::Lock);
