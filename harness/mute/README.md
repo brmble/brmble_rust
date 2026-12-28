@@ -204,14 +204,36 @@ One start that it misses makes the account say "unknown", and in a recording nob
 **In a recording such a packet may not be taken for the better of the two.** The account does this:
 
 - Only zeros are between the places: it does not matter, because nothing was said there.
-- Other cuts, or another start or end, give the same packets, because the sound there is too soft to be sent: if one of those has sound from a time that was closed, the packet is unknown.
-- The very same sound is in a time that was closed as well: the packet is unknown. The account looks for this in every recording. No microphone gives the same samples twice, so in the recordings of the plan it should never happen. **What this does not see:** a repeat that is shorter than half a packet (5 ms), or one in which more than half of the samples are 0, or one from more than 5 s before.
+- Other cuts, or another start or end, give the same packets, because the sound there is too soft to be sent: if one of those that it finds has sound from a time that was closed, the packet is unknown. It does not find all of them, see below.
+- The very same sound is in a time that was closed as well: the packet is unknown. The account looks for this in every recording, at every place in a packet. No microphone gives the same samples twice, so in the recordings of the plan it should never happen. **What this does not see:** a repeat that is shorter than half a packet (5 ms), or one in which more than half of the samples are 0, or one from more than 5 s before.
 
 One such unknown packet is enough for "unknown" as the outcome.
 
-What counts is another time, with other scenes:
+### What the account does not know, and why nobody can hear it
 
-**Nothing was missed, and nothing was at a wrong place** (*measured*, seeds 211 to 216, 360 scenes, tried once, with account `26ffe690fe16`):
+The packets do not always tell where the program took its sound from. The account finds one history of an utterance that gives every byte, and then looks a little around it: up to 12 ms before the start, for another start with the same first eight packets, and at the last packets, for another end after the last eight packets with sound. So there can be another history with the same bytes that it does not see, and that one could have sound from a closed time.
+
+**Following all of them was tried and given up.** There are about eight million starts for each utterance, and to try them all for a session would take about 250 hours of one processor (*calculated*). So a rule was measured that skips a start or a cut that does not look like the known sound, with the condition that it is not used if one start that it skips gives the same packet. It failed (*measured*, seeds 201 to 204, 5,425 utterances):
+
+| | Tried | The same packet | Of those, less than 0.3 alike |
+|---|---|---|---|
+| Starts | 33.8 million | 32,598 | 374 |
+| Cuts in the middle | 19.6 million | 41,054 | 0 |
+
+The least alike had 0.06, where 1 is the same sound and 0 has nothing to do with it. Nearly all of the unlike ones are starts with at most ten samples of sound in the first packet, faded in. That is so soft that Opus writes the same bytes for any loudness.
+
+**It is not needed for what this has to show.** If one history gives every byte of an utterance, from its first packet on and with an encoder of which the state is known, and all of its sound is from times that were open, then a listener hears exactly what that open sound gives. Another history with the same bytes changes nothing about what anybody hears. So the account can say that nobody hears what was said while it was closed. **It cannot say that the program never touched that sound.** The rules above about other places are stricter than this needs, and they stay.
+
+**That does not hold after a packet that nothing explains,** because then nobody knows what the encoder remembers: it codes the last 2.5 ms of a packet once more in the next one, and remembers up to 21 ms for the pitch (*read* in the source of Opus). So a later packet could have a piece of the unknown one in it, although every byte is the same. Since 2026-12-28, before any recording of the second session was made or opened, the account is stricter there, in the same utterance:
+
+- The next three packets are unknown as well, wherever they are.
+- Every later one is unknown if a closed time is within the 160 ms that sound can wait in the program. Farther away it counts as good, and the report says how many of those there are. For them the account relies on Opus having forgotten the unknown packet after 30 ms.
+
+A packet that did not come does not start this, and neither does one from elsewhere: the encoder goes on with known sound then. In the 52 recordings of the first session no packet is unknown, so there it changes nothing.
+
+What counts is another time, with other scenes.
+
+**With the version before the last one nothing was missed, and nothing was at a wrong place** (*measured*, seeds 211 to 216, 360 scenes, tried once, with account `26ffe690fe16`; none of the scenes was without packets):
 
 | What | Utterances | Packets | Missed | Wrong place | Another place, only zeros between | Another place, the very same sound |
 |---|---|---|---|---|---|---|
@@ -233,6 +255,10 @@ What counts is another time, with other scenes:
 
 **The same version over the 52 recordings of the first session,** only as a report, because it was made with them: all 97,392 packets are explained, none is unknown, and none could be from a closed time as well. The judge finds no command over a limit.
 
+**Then somebody else read both tools,** and the account changed in these ways: whether there is sound in a packet follows from what went into it and not from what comes out, because Opus holds the last 2.5 ms back. A repeat is searched in the whole packet and not only at its end. A search that is broken off because it takes too long is never good any more, and says so. And it is stricter after an unknown packet, as above. The proof counts a scene without packets as a failure now, and compares all that goes into a packet, with the fade after a cut and the end of the packet before it. If that is not the same and every byte still is, it counts as a kind of its own ("other samples, the same bytes").
+
+**So it was tried once more, with new scenes:** *not done yet, seeds 217 to 222.*
+
 ## The second session
 
 The first session shaped the next version of both tools. So whatever they say about those 52 recordings now is only a report, and cannot make anything green. That needs new recordings.
@@ -242,7 +268,8 @@ The first session shaped the next version of both tools. So whatever they say ab
 1. The plan is fixed in [session2.json](session2.json), before the first recording: which ones, in which order, the hash of every program, and the hash of the sound, the commands and the network of each. It also says when a recording is invalid, and that is only by signs about the machine.
 2. `harness mute-session --record` makes them by that plan. It says `ok` or `invalid` about each one and nothing else, writes down the hash of every file, and closes the folder. The folder is closed before the first one, and every try is written down before it begins. So a try that breaks off counts as one of the three, with "broke off" as its reason, and what it left stays. After two of those in a row the session stops, because then something is wrong with the machine. Before the first one, the recorder is tried with one recording that is not in the plan. That one is thrown away, and nobody looks at what is in it. That list is committed as `session2-files.json` right after the last one.
 3. The search is finished and tried with new starts, somebody else reads both tools, and then their versions are fixed in `session2-frozen.json`.
-4. Only then `harness mute-session --open` lets the judge and the account in. It checks first that no file changed and that the versions are those. Both run once.
+4. Only then `harness mute-session --open` lets the judge and the account in. It checks first that no file changed and that the versions are those: of the plan, the judge, the account, and all other code of the harness with the versions of what it uses.
+5. `harness mute-session --verdict` lets both look at the recordings of every program, once, and says whether the three rules below are true. Right before each look the hash of every file is checked again, and the hash of every report is written down. A recording with the hash of this plan that is not in the folder of the session is refused.
 
 That the files were fixed before the tools can be seen in the history of this repository. **That nobody looked in between is a promise, and no file here can prove it.** In the first session the tools were final before the first recording, so this is a little less strict. If a repair of the tools needs something that these recordings do not have, all of them are made again, and it says so here. An outcome is never a reason for that.
 
@@ -275,7 +302,7 @@ That the files were fixed before the tools can be seen in the history of this re
 
 If the judge is red or the account found something in the 52, the outcome is red. In every other case there is no verdict. A recording that the machine spoilt is made again. After three tries it counts as missing, and then there is no verdict. Every try stays in the report. A program that stops is such a sign as well, and it could be the program's own fault, so the report names the reason of each. A bad outcome is never a reason to make one again, and both checks run once.
 
-**What it can say then:** nobody hears what is said while the app says that you are muted, or after the talk key, for this commit, in Linux with the virtual devices of PulseAudio, over UDP and over the tunnel, with noise suppression and copies off.
+**What it can say then:** nobody hears what is said while the app says that you are muted, or after the talk key, for this commit, in Linux with the virtual devices of PulseAudio, over UDP and over the tunnel, with noise suppression and copies off. It says nothing about which sound the program looked at without anybody hearing it, see [above](#what-the-account-does-not-know-and-why-nobody-can-hear-it).
 
 ## What cannot be judged
 
