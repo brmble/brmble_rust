@@ -6,6 +6,8 @@ name: Above 8 kHz
 # This is public, so the logs have what the scripts print and nothing more. The speech and the losses come from their
 # sources and are checked by hash. They, and the numbers that `checks` keeps for `verdict`, go to the cache and are no
 # download.
+#
+# A verdict only counts from here. Its outcome goes to results/above-8-khz.json, and from then on this refuses another.
 on:
   workflow_dispatch:
     inputs:
@@ -140,9 +142,23 @@ jobs:
               echo "there is a verdict already, and it runs once"
               exit 1
           fi
-          # Those that began and gave no outcome.
-          begun=$(grep -c '^above-8-khz-begun-' artifacts.txt || true)
-          echo "attempt=$((begun + 1))" >>"$GITHUB_OUTPUT"
+          # Artifacts are deleted after 90 days, and what is on main stays.
+          gh api "repos/$GITHUB_REPOSITORY/contents/crates/brmble-testkit/compare/results" -q '.[].name' >results.txt
+          if grep -qx 'above-8-khz.json' results.txt; then
+              echo "the outcome is in the repository already"
+              exit 1
+          fi
+          # Those that began. One that had an outcome and could not keep it may not start again either.
+          grep '^above-8-khz-begun-' artifacts.txt >began.txt || true
+          while IFS=- read -r _ _ _ _ run attempt; do
+              gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/attempts/$attempt/jobs" \
+                  -q '.jobs[].steps[] | select(.conclusion == "success") | .name' >steps.txt </dev/null
+              if grep -qx 'There is an outcome' steps.txt; then
+                  echo "run $run had an outcome already, and it runs once"
+                  exit 1
+              fi
+          done <began.txt
+          echo "attempt=$(($(wc -l <began.txt) + 1))" >>"$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
         with:
           ref: ${{ steps.before.outputs.commit }}
@@ -172,6 +188,7 @@ jobs:
           name: above-8-khz-begun-${{ github.run_id }}-${{ github.run_attempt }}
           path: begun.txt
           retention-days: 90
+      # The log of a step can be read while it runs. So nothing is printed here, not even what goes wrong.
       - name: Verdict
         env:
           ATTEMPT: ${{ steps.before.outputs.attempt }}
@@ -180,15 +197,21 @@ jobs:
           names=()
           [ -z "$NOT_GOOD" ] || mapfile -t names <<<"${NOT_GOOD//, /$'\n'}"
           BIN=$PWD/work/programs harness/.venv/bin/python crates/brmble-testkit/compare/above_run.py harness work verdict \
-              "${names[@]}" | tee work/verdict.txt
+              "${names[@]}" >work/verdict.txt 2>&1
       # Also if the report broke down after the outcome, because then it was seen. verdict.json is only there with one.
       - name: Is there an outcome
         id: outcome
         if: always()
         run: |
           if [ -e work/verdict.json ]; then echo "there=yes" >>"$GITHUB_OUTPUT"; fi
-      - uses: actions/upload-artifact@v4
+      # The first step of the next one looks for this name.
+      - name: There is an outcome
         if: always() && steps.outcome.outputs.there == 'yes'
+        run: echo "It is kept first, and then printed."
+      - id: keep
+        uses: actions/upload-artifact@v4
+        if: always() && steps.outcome.outputs.there == 'yes'
+        continue-on-error: true
         with:
           name: above-8-khz-verdict
           path: |
@@ -197,3 +220,18 @@ jobs:
             work/verdict.txt
             work/verdict.json
           retention-days: 90
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.keep.outcome == 'failure'
+        with:
+          name: above-8-khz-verdict
+          path: |
+            work/checks.txt
+            work/checks.json
+            work/verdict.txt
+            work/verdict.json
+          retention-days: 90
+          overwrite: true
+      # If it could not be kept, this log is all there is, because it does not run again.
+      - name: What it said
+        if: always()
+        run: if [ -e work/verdict.txt ]; then cat work/verdict.txt; fi

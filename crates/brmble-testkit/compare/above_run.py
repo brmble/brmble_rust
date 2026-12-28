@@ -11,7 +11,8 @@ trace only, and looks at nothing of it but its place in time. `Run.sums` and `Ru
 with. The second step refuses without that file, or if anything is different now. If a check was not good it refuses
 too, unless exactly those checks are named: that is for after somebody has looked whether the script does what the page
 says. It prints nothing before all of its numbers are there, so if it breaks down nobody has seen one. After that it
-never runs again in this folder.
+never runs again in this folder, and nowhere once the outcome is in the repository. A verdict only counts from the
+workflow "Above 8 kHz".
 
 The sound is large and is deleted as soon as it was measured. WORK/numbers gets the
 sums of A72 and M72 and of speech without losses, for the second step."""
@@ -19,6 +20,7 @@ sums of A72 and M72 and of speech without losses, for the second step."""
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from itertools import product
@@ -57,6 +59,11 @@ LOSSES = {"N3-3": 5, "N3-4": 5, "N3-5": 5, "N4": 5, "N5": 5, "N6": 3}
 FIRST = "N4-101"
 # The speech of the exam: its hash, its length and what to leave out. Only a test takes other speech.
 SPEECH = "9fd9179cba0322720a633038787fbdaa5d1e65cbdf52b9305320c46e9a55fc32", "840", "190"
+# Where the outcome goes in the repository, as verdict.json was.
+OUTCOME = "above-8-khz.json"
+# Whose playout is in the report. brmble-sim asks for sound each 10 ms, and its log rounds times to 0.1 ms.
+PLAYED = ["X34", "M72"]
+CALLBACK, ROUNDING = 0.01, 0.0002
 CHECKS = ["1", "2", "3", *(f"4 {band}" for band in BANDS), "5", "6", "7", "8 L", "8 S", "8 T", "9", "10", "11"]
 
 
@@ -88,7 +95,9 @@ class Run:
         self.get_speech(harness)
         self.more_losses()
         traces = sorted((work / "traces").glob("*.json"))
-        self.made_with |= {"speech": digest(self.speech_file), "traces": digest(*traces)}
+        # Next to the sound is which speaker is where.
+        speech = digest(self.speech_file, self.speech_file.with_suffix(".json"))
+        self.made_with |= {"speech": speech, "traces": digest(*traces)}
         samples, rate = sf.read(self.speech_file)
         if rate != SR:
             sys.exit("the speech is not 48 kHz")
@@ -197,11 +206,18 @@ def as_in_the_exam(run):
     return good
 
 
+def stop_if_decided(run):
+    if (run.work / "verdict.json").exists() or (HERE / "results" / OUTCOME).exists():
+        sys.exit("there is a verdict already, and it runs once")
+
+
 def checks(run):
+    stop_if_decided(run)
     path = run.work / "checks.json"
-    if (run.work / "verdict.json").exists():
-        sys.exit("there is a verdict already")
     path.unlink(missing_ok=True)
+    # `rows` takes what is there, and that may be from another program.
+    for old in (run.work / "frames").iterdir():
+        old.unlink()
 
     # First what does not depend on any loss.
     rows = run.rows("A72", FIRST)
@@ -232,9 +248,13 @@ def checks(run):
     scores = [run.witness.scores(sound) for sound in [*clean.values(), run.speech.sound, cut]]
     speaks = may_speak(scores[:4], scores[4], scores[5], run.clips)
 
-    counts = {cell: [run.original(run.rows(cell, *place)).frames().tolist()
-                     for loss in LOSSES for place in places(loss)] for cell in [*OPEN, *CLOSED]}
-    good["10"] = all(each == original.frames().tolist() for lists in counts.values() for each in lists)
+    # One line for each number of frames that is another one.
+    others = [[cell, loss, str(draw), speaker, band, str(new), str(count)]
+              for cell in [*OPEN, *CLOSED] for loss in LOSSES for draw, place in enumerate(places(loss))
+              for band, found, known in zip(BANDS, run.original(run.rows(cell, *place)).frames().tolist(),
+                                            original.frames().tolist(), strict=True)
+              for speaker, new, count in zip(run.speech.speakers, found, known, strict=True) if new != count]
+    good["10"] = not others
     good["7"] = as_in_the_exam(run)
 
     numbers = {cell: run.losses(cell) for cell in OPEN}
@@ -257,6 +277,9 @@ def checks(run):
     print("\nCheck 10, frames that count:")
     table(["Speaker", *BANDS], [[speaker, *map(str, each)] for speaker, each in
                                 zip(run.speech.speakers, original.frames().T.tolist(), strict=True)])
+    if others:
+        print("\nCheck 10, where it is another number:")
+        table(["", "Loss", "Draw", "Speaker", "Band", "Frames", "And not"], others)
     print("\nCheck 11, half of the width of the interval of M72 minus A72. * is more than the margin:")
     names = list(MARGINS)
     table(["Loss", "Band", *names], [
@@ -275,9 +298,8 @@ def as_lists(sums, apart, scores):
 
 
 def verdict(run, accepted):
+    stop_if_decided(run)
     path = run.work / "verdict.json"
-    if path.exists():
-        sys.exit("there is a verdict already, and it runs once")
     try:
         found = json.loads((run.work / "checks.json").read_text(encoding="utf-8"))
         kept = json.loads((run.work / "numbers" / "open.json").read_text(encoding="utf-8"))
@@ -355,40 +377,59 @@ def report(run, sides, apart, known, kept, scores, rows):
     print("\nViSQOL for 48 kHz, minus M72:")
     table(["", *LOSSES], [[cell, *(with_interval(*more(each[loss], kept["M72"]["scores"][loss], run.clips))
                                    for loss in LOSSES)] for cell, each in scores.items()])
-    played = {(cell, loss): with_playout(run, cell, loss) for cell in ("X34", "M72") for loss in ("N4", "N5")}
+    played = {loss: with_playout(run, loss) for loss in ("N4", "N5")}
     differences("Without a say: with the playout of both", [
-        ("X34", loss, played["X34", loss], played["M72", loss]) for loss in ("N4", "N5")])
+        ("X34", loss, sums["X34"], sums["M72"]) for loss, (sums, _) in played.items()])
+    print("\nFrames left out there, for both if one of them skipped or repeated something in it. Many of those are "
+          "where\npackets were lost, so both look better there than they sounded:")
+    table(["Loss", "Frames that count", *(f"{what} by {cell}" for cell in PLAYED for what in ("Skipped", "Repeated")),
+           "Left out"], [[loss, *map(str, counts)] for loss, (_, counts) in played.items()])
 
 
-def with_playout(run, cell, loss):
-    """The sums of what brmble-sim plays, each frame next to its own original by the delay in the log."""
+def play_later(run, cell, trace, runs):
+    """Lets brmble-sim play, and gives its files and by how much each begins later than the speech, for each call."""
     run.closed(cell)
-    total, folder = 0, run.work / "played"
-    calls = {}
+    folder = run.work / "played" / cell
+    receiver = "mumble-tuned" if cell.startswith("M") else "brmble"
+    sender = "switch" if cell in CLOSED else "never"
+    minutes = len(run.speech.sound) / SR / 60 * runs
+    # As in exam.sh.
+    options = ["--lead-ms", "5", "--coder", "low-delay", "--bitrate", "72000", "--json", "--voice-activity",
+               "--receivers", receiver, "--sender", sender, "--minutes", f"{minutes:g}", "--runs", str(runs)]
+    files = ["--speech", str(run.speech_file), "--out", str(folder), str(run.work / "traces" / f"{trace}.json")]
+    lines = subprocess.check_output([*run.sim, *options, *files], text=True).splitlines()
+    # The file begins with the first callback, and that is so much later than the speech.
+    phases = {line["run"]: line["phase_us"] / 1e6 for line in map(json.loads, lines) if line["run"] is not None}
+    found = {}
+    for call in range(runs):
+        [file] = folder.glob(f"{trace}.*.{call}.wav")
+        found[call] = file, phases[call]
+    return found
+
+
+def with_playout(run, loss):
+    """The sums of what brmble-sim plays for each of PLAYED, each frame next to its own original by the delay in the
+    log. Then how many frames count, how many of those each of them skipped and repeated, and how many were left out."""
+    sums, counts, calls = dict.fromkeys(PLAYED, 0), np.zeros(2 + 2 * len(PLAYED), int), {}
     for trace, call in places(loss):
         calls.setdefault(trace, []).append(call)
     for trace, numbers in calls.items():
-        receiver = "mumble-tuned" if cell.startswith("M") else "brmble"
-        sender = "switch" if cell in CLOSED else "never"
-        minutes = len(run.speech.sound) / SR / 60 * len(numbers)
-        # As in exam.sh.
-        options = ["--lead-ms", "5", "--coder", "low-delay", "--bitrate", "72000", "--json", "--voice-activity",
-                   "--receivers", receiver, "--sender", sender, "--minutes", f"{minutes:g}",
-                   "--runs", str(len(numbers))]
-        files = ["--speech", str(run.speech_file), "--out", str(folder), str(run.work / "traces" / f"{trace}.json")]
-        lines = subprocess.check_output([*run.sim, *options, *files], text=True).splitlines()
-        # The file begins with the first callback, and that is so much later than the speech.
-        phases = {line["run"]: line["phase_us"] / 1e6 for line in map(json.loads, lines) if line["run"] is not None}
-        original = run.original(run.rows(cell, trace))
+        files = {cell: play_later(run, cell, trace, len(numbers)) for cell in PLAYED}
+        rows = run.rows(PLAYED[0], trace)
+        original, sent = run.original(rows), np.array([row[0] for row in rows if row[4]])
+        counting = np.any(original.counting, axis=0)
         for call in numbers:
-            [file] = folder.glob(f"{trace}.*.{call}.wav")
-            heard = sf.read(file)[0][:, 1]
-            starts = places_in(*read_log(file.with_suffix(".log")), phases[call], len(run.speech.who))
-            total = total + original.compare(heard, starts=starts)
-        for file in folder.iterdir():
-            file.unlink()
-    folder.rmdir()
-    return total
+            logs = {cell: read_log(files[cell][call][0].with_suffix(".log")) for cell in PLAYED}
+            wrong = [each for log in logs.values() for each in out_of_place(*log, sent, len(counting))]
+            left_out = np.any(wrong, axis=0)
+            counts += [(each & counting).sum() for each in (counting, *wrong, left_out)]
+            for cell, (codec, delays) in logs.items():
+                file, phase = files[cell][call]
+                heard = sf.read(file)[0][:, 1]
+                starts = places_in(codec, delays, phase, len(counting))
+                sums[cell] = sums[cell] + original.without(left_out).compare(heard, starts=starts)
+        shutil.rmtree(run.work / "played")
+    return sums, counts.tolist()
 
 
 def places_in(codec, delays, phase, count):
@@ -398,6 +439,43 @@ def places_in(codec, delays, phase, count):
     said = np.maximum.accumulate(delays[:, 0] - delays[:, 1] / 1000)
     callback = np.minimum(np.searchsorted(said, middles), len(said) - 1)
     return np.round((middles + delays[callback, 1] / 1000 - phase) * SR).astype(int) - SR // 100
+
+
+def out_of_place(codec, delays, sent, count):
+    """Which frames have something in their window that was skipped, and which something that was repeated. For those
+    `places_in` cannot say where they are. `sent` are the numbers of the frames that were sent, in order.
+
+    A callback plays 10 ms, up to what was said as long before its end as its delay. So where the delay changes, the
+    sound between two callbacks does not fit together: with a hole it was skipped, and else it was repeated or
+    something was put in between. Where exactly in a callback that is, the log does not say. A hole after which the
+    delay is the same was silent, and nothing is out of its place."""
+    ends = delays[:, 0] - delays[:, 1] / 1000
+    begins = ends - CALLBACK
+    changed = np.diff(delays[:, 1]) / 1000
+    hole = begins[1:] - ends[:-1] > ROUNDING
+    at_once = np.diff(delays[:, 0]) < 1.5 * CALLBACK
+    skipped = hole & (np.abs(changed) > ROUNDING)
+    repeated = ~hole & (changed > ROUNDING)
+    pieces = {
+        "skipped": [(-np.inf, begins[0]), (ends[-1], np.inf),
+                    *zip(ends[:-1][skipped], np.where(at_once, ends[1:], begins[1:])[skipped], strict=True)],
+        "repeated": list(zip(np.minimum(ends[:-1], begins[1:])[repeated], np.maximum(ends[:-1], ends[1:])[repeated],
+                             strict=True)),
+    }
+    # The window of each frame in what the coder gives, but only as far as it was sent.
+    breaks = np.flatnonzero(np.diff(sent) > 1)
+    lengths = np.diff([0, *(breaks + 1), len(sent)])
+    first, last = (np.repeat(sent[edges], lengths) for edges in (np.r_[0, breaks + 1], np.r_[breaks, len(sent) - 1]))
+    middles = (sent + 0.5) / 100 + codec / 1000
+    low = np.maximum(middles - 0.01, first / 100) + ROUNDING
+    high = np.minimum(middles + 0.01, (last + 1) / 100) - ROUNDING
+    found = []
+    for each in pieces.values():
+        touched = np.zeros(count, bool)
+        for start, end in each:
+            touched[sent[np.searchsorted(high, start, "right") : np.searchsorted(low, end)]] = True
+        found.append(touched)
+    return found
 
 
 def main():

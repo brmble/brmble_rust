@@ -79,12 +79,22 @@ def more(a, b, clips):
 def may_speak(steps, original, cut, clips):
     """`steps` are the scores without loss from the highest bitrate to the lowest, `original` those of the original next
     to itself, and `cut` those of the original that stops at 8 kHz."""
-    lowest_is_worse = more([steps[0]], [steps[-1]], clips)[1] > 0
-    wrong_way = any(more([higher], [lower], clips)[2] < 0 for higher, lower in zip(steps, steps[1:], strict=False))
-    return lowest_is_worse and not wrong_way and more([original], [cut], clips)[0] >= ENOUGH
+    whole, without_top = more([steps[0]], [steps[-1]], clips), more([original], [cut], clips)
+    each = [more([higher], [lower], clips) for higher, lower in zip(steps, steps[1:], strict=False)]
+    if not np.isfinite([whole, without_top, *each]).all():
+        return False
+    return whole[1] > 0 and all(high >= 0 for _, _, high in each) and without_top[0] >= ENOUGH
 
 
 def against(sides, mumble, clips):
-    """Where a listener is worse off than with M72. Both have lists of scores for each loss."""
-    return [f"{listener} on {loss}" for listener, losses in sides.items() for loss, scores in losses.items()
-            if more(scores, mumble[loss], clips)[2] < -ENOUGH]
+    """Where a listener is worse off than with M72, or where a score is no number, because then nobody knows. Both have
+    lists of scores for each loss."""
+    found = []
+    for listener, losses in sides.items():
+        for loss, scores in losses.items():
+            than_mumble = more(scores, mumble[loss], clips)
+            if not np.isfinite(than_mumble).all():
+                found.append(f"{listener} on {loss} is no number")
+            elif than_mumble[2] < -ENOUGH:
+                found.append(f"{listener} on {loss}")
+    return found

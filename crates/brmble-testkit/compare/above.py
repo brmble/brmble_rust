@@ -128,6 +128,12 @@ class Original:
         other.speech.sound, other.speech.powers = np.asarray(sound, float), powers(sound, all_borders())
         return other
 
+    def without(self, frames):
+        """The same with the same noise, but these frames do not count."""
+        other = copy.copy(self)
+        other.counting = [counts & ~frames for counts in self.counting]
+        return other
+
     def frames(self):
         """How many frames count, for each band and speaker."""
         who = self.speech.who
@@ -235,8 +241,6 @@ def decide(sides, mumble, bands, not_good, worse):
             for band in bands:
                 for measure in decides(band, not_good):
                     of = found[:, list(BANDS).index(band), MEASURES.index(measure)]
-                    if not np.isfinite(of).all():
-                        raise ValueError("a comparison is no number")
                     rows.append((listener, loss, band, measure, *of.tolist()))
     broken = [name for name in not_good if name not in ONLY_S]
     if broken:
@@ -246,6 +250,9 @@ def decide(sides, mumble, bands, not_good, worse):
     above = [row for row in rows if row[4] > MARGINS[row[3]]]
     if above:
         return "not passed", f"{len(above)} of {len(rows)} averages are above their margin", rows
+    lacking = [row for row in rows if not np.isfinite(row[4:]).all()]
+    if lacking:
+        return "undecided", f"{len(lacking)} of {len(rows)} comparisons are no number", rows
     above = [row for row in rows if row[6] > MARGINS[row[3]]]
     if above:
         return "undecided", f"{len(above)} of {len(rows)} intervals end above their margin", rows

@@ -57,7 +57,7 @@ While copies are on, the voice goes at 33.6 kb/s in the place of 72. PLCMOS and 
 
 **n, the noise.** The mean power in frames that were not sent, for each speaker and for each band and piece.
 
-- *Sent* is what the test sends: from the first frame above -45 dBFS until 200 ms after the last one. X34, MX34 and M72 send the same frames.
+- *Sent* is what the test sends: from the first frame of 10 ms with a mean power of 3.2e-5 or more, which is -44.95 dBFS, until 200 ms after the last one. X34, MX34 and M72 send the same frames.
 - Used are all frames inside the clips of that speaker that were not sent. Left out are those with 1 ms of exact zeros in the window or within 10 ms of it, because the pauses between sentences were added and have no noise.
 - It is one n for a speaker and not for a clip, because the sentences were cut close and one clip can have too few such frames.
 - A speaker with fewer than 100 of them gets the median n of the other speakers. That is printed. If all have fewer, nothing is judged.
@@ -112,7 +112,7 @@ That is 54 comparisons for each of the two listeners, and all have to hold. So c
 - **Not passed:** somewhere an average is above its margin. For the listener with Mumble this means the same as rule 5 of the exam: it is a no for the whole. Copies stay off, and the owner hears what they cost and what they bring.
 - **Undecided:** no average is above its margin but an upper end is, or a check says so, or no band can be judged. That is no pass.
 
-**It runs once.** Neither a no nor an undecided outcome is run again, and no margin moves. Only a job that broke down before it gave any number runs again, at most three times, and the outcome says how often.
+**It runs once.** Neither a no nor an undecided outcome is run again, and no margin moves. Only a job that broke down before it gave any number runs again, at most three times, and the outcome says how often. **A verdict only counts from the workflow `Above 8 kHz`;** one that was made by hand does not.
 
 ## Checks, before X34 is looked at
 

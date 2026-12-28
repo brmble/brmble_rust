@@ -66,7 +66,8 @@ def check_4(steps):
     """For each band. `steps` are the sums without loss, from the highest bitrate to the lowest."""
     whole = difference(steps[-1], steps[0])[1, :, S] > 0
     for higher, lower in zip(steps, steps[1:], strict=False):
-        whole &= ~(difference(lower, higher)[2, :, S] < 0)
+        found = difference(lower, higher)[:, :, S]
+        whole &= np.isfinite(found).all(axis=0) & (found[2] >= 0)
     return dict(zip(BANDS, whole.tolist(), strict=True))
 
 
@@ -127,12 +128,17 @@ def other_noise(speech, seed):
 
 def check_8(original):
     """L, S and T of one noise next to another that sounds the same, each good or not. And the numbers of one of them
-    next to the original, which have no say."""
+    next to the original, which have no say.
+
+    None is good if any two of the three are the same sound, because then nothing was compared."""
     one, other = (other_noise(original.speech, seed) for seed in (1, 2))
-    found = average(original.instead(one).compare(other))
+    found, *next_to_original = (average(sums) for sums in (
+        original.instead(one).compare(other), original.compare(one), original.compare(other)))
+    # Of single frames, where two noises are never alike. What is left of the same sound is rounding.
+    apart = all((each[:, MEASURES.index("S of frames")] > 1e-6).all() for each in (found, *next_to_original))
     limits = {"L": 0.25, "S": 0.25, "T": 0.1}
-    good = {name: bool((found[:, MEASURES.index(name)] <= most).all()) for name, most in limits.items()}
-    return good, average(original.compare(one))
+    good = {name: bool(apart and (found[:, MEASURES.index(name)] <= most).all()) for name, most in limits.items()}
+    return good, next_to_original[0]
 
 
 def check_9(original):

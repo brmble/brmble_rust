@@ -6,6 +6,7 @@ Needs numpy and soundfile. It never decodes anything: what a listener hears is t
 nothing about X34 or MX34. ViSQOL is replaced too."""
 
 import contextlib
+import functools
 import io
 import json
 import sys
@@ -270,6 +271,10 @@ def check_4_for_each_band():
     assert good(numbers(1), numbers(1), numbers(1), numbers(2)) == [True] * 3
     # The lowest is above the highest on average, but not for certain.
     assert good(numbers(1), numbers(1), numbers(1), numbers(1.05, 0.5)) == [False] * 3
+    # Without any frame that counts there is no number, and that is not good. The first and the last do not tell.
+    broken = [each.copy() for each in steps]
+    broken[1][0, 0, 1] = np.nan
+    assert good(*broken) == [False, True, True]
     one_band = [each.copy() for each in steps]
     one_band[3][1] = steps[0][1]
     assert not good(*one_band)[1] and good(*one_band)[0] and good(*one_band)[2]
@@ -314,26 +319,37 @@ def check_8_compares_two_noises():
     assert np.array_equal(other.frames(), ORIGINAL.frames()) and ORIGINAL.speech is SPEECH
 
     def found(second):
-        with patch.object(above_checks, "other_noise", lambda _, seed: SPEECH.sound if seed == 1 else second):
+        with patch.object(above_checks, "other_noise", lambda _, seed: one if seed == 1 else second):
             return "".join(name for name, each in above_checks.check_8(ORIGINAL)[0].items() if each)
+
+    noisy = other.speech
 
     def tilted(decibels):
         """Pieces that are off against each other: the level of the band is about right and its shape is not."""
-        sound = SPEECH.sound.copy()
+        sound = one.copy()
         for low, high, sign in ((8000, 10000, 1), (10000, 12000, -1), (12000, 14000, 1), (14000, 16000, -1),
                                 (16000, 18000, 1), (18000, 20000, -1)):
-            sound += above_checks.changed(SPEECH, low, high, 10 ** (sign * decibels / 20)) - SPEECH.sound
+            sound += above_checks.changed(noisy, low, high, 10 ** (sign * decibels / 20)) - one
         return sound
 
-    assert found(SPEECH.sound) == "LST" and found(tilted(0.4)) == "LT"
-    assert found(above_checks.changed(SPEECH, 8000, 24001, 10 ** (0.2 / 20))) == "LST"
-    assert found(above_checks.changed(SPEECH, 8000, 24001, 10 ** (0.3 / 20))) == "T"
+    assert found(tilted(0.4)) == "LT"
+    assert found(above_checks.changed(noisy, 8000, 24001, 10 ** (0.2 / 20))) == "LST"
+    assert found(above_checks.changed(noisy, 8000, 24001, 10 ** (0.3 / 20))) == "T"
     # It is about the two noises and not about the original, from which both of these are far off.
-    with patch.object(above_checks, "other_noise", lambda *_: SPEECH.sound * 2):
+    with patch.object(above_checks, "other_noise", lambda _, seed: SPEECH.sound * (2 + 0.02 * seed)):
         good, next_to_original = above_checks.check_8(ORIGINAL)
         assert all(good.values()) and (next_to_original[:, 0] > 5).all()
     # 20 ms in each 2 s: that is 0.5% of the frames or more.
-    assert "T" not in found(np.where(np.arange(len(SAMPLES)) % 96000 < 960, 0, SAMPLES))
+    assert "T" not in found(np.where(np.arange(len(SAMPLES)) % 96000 < 960, 0, one))
+
+
+@test
+def check_8_wants_three_sounds():
+    """With two that are the same, but for rounding, nothing was compared."""
+    one, said = above_checks.other_noise(SPEECH, 1), SPEECH.sound
+    for first, second in ((one, one), (one, one * (1 + 1e-12)), (said, one), (one, said)):
+        with patch.object(above_checks, "other_noise", lambda _, seed, both=(first, second): both[seed - 1]):
+            assert not any(above_checks.check_8(ORIGINAL)[0].values())
 
 
 NAMES = ["N3-3", "N4"]
@@ -383,8 +399,14 @@ def what_is_missing_gives_no_outcome():
     whole = {loss: numbers(5) for loss in NAMES}
     fails(ValueError, above.decide, {"X34": {"N4": numbers(5)}}, whole, ["8-12"], [], [])
     broken = {loss: numbers(5) for loss in NAMES}
-    broken["N4"][0, 0, 0] = np.nan
-    fails(ValueError, above.decide, {"X34": broken}, whole, ["8-12"], [], [])
+    for value in (np.nan, np.inf, -np.inf):
+        broken["N4"][0, 0, 0] = value
+        # Unless it is above the margin somewhere else, because that is a no in any case.
+        outcome, why, _ = above.decide({"X34": broken}, whole, ["8-12"], [], [])
+        assert outcome == "not passed" if value == np.inf else (outcome, why[:4]) == ("undecided", "1 of"), value
+        broken["N4"][0, :, 1] += 9000
+        assert above.decide({"X34": broken}, whole, ["8-12"], [], [])[0] == "not passed"
+        broken["N4"][0, :, 1] -= 9000
     broken["N4"][0, 0] = [1, 1, 1, 1, 1, 1, 7]
     fails(ValueError, above.decide, {"X34": broken}, whole, ["8-12"], [], [])
 
@@ -411,6 +433,23 @@ def the_second_witness():
 
 
 @test
+def a_score_that_is_no_number():
+    clips = [{"speaker": str(number % 10)} for number in range(20)]
+    flat, holes = [4.0] * 20, [4.0] * 19 + [float("nan")]
+    for sides in (([holes], [flat]), ([flat], [holes]), ([[np.inf] * 20], [[np.inf] * 20])):
+        a, b = sides
+        assert above_visqol.against({"MX34": {"N4": a}}, {"N4": b}, clips) == ["MX34 on N4 is no number"]
+    assert decided(worse=["MX34 on N4 is no number"]) == "undecided"
+    steps = [[value] * 20 for value in (4.0, 3.9, 3.8, 3.7)]
+    all_of_it = [*steps, [4.7] * 20, [4.0] * 20]
+    assert above_visqol.may_speak(all_of_it[:4], *all_of_it[4:], clips)
+    for place in range(6):
+        for value in (np.nan, np.inf):
+            broken = [each if number != place else [*each[:-1], value] for number, each in enumerate(all_of_it)]
+            assert not above_visqol.may_speak(broken[:4], *broken[4:], clips), (place, value)
+
+
+@test
 def sound_that_was_played_later():
     """A delay that goes from 30 to 50 ms, with a coder of 2.5 ms. The first callback comes after 3 ms."""
     rng, count = np.random.default_rng(4), 200
@@ -429,8 +468,104 @@ def sound_that_was_played_later():
     assert np.allclose(found[whole], was[whole])
 
 
+def played(ends, late, codec=2.5):
+    """A log with callbacks that end at `ends` seconds and are `late` ms behind."""
+    return codec, np.array([(end, each) for end, each in zip(ends, late, strict=True)], float)
+
+
+@test
+def frames_that_were_skipped_or_repeated():
+    sent = np.arange(100)
+
+    def places(late, missing=(), sent=sent):
+        late = np.broadcast_to(late, 110)
+        # The delay is that at the end of the callback, and the callbacks come at whole times.
+        log = [(number / 100, each) for number, each in enumerate(late, 1) if number not in missing]
+        found = above_run.out_of_place(*played(*zip(*log, strict=True)), sent, 120)
+        return [np.flatnonzero(each).tolist() for each in found]
+
+    # A frame has its window from 2.5 ms before what the coder gives for it until 17.5 ms after.
+    late = np.full(110, 20.0)
+    assert places(late) == [[], []]
+    # Rounding of the log is no change.
+    assert places(late + np.random.default_rng(1).uniform(-0.006, 0.006, 110)) == [[], []]
+    # From the callback that ends at 0.51 s on 5 ms sooner: what was said from 0.48 to 0.495 s played in 10 ms.
+    late[50:] = 15
+    assert places(late) == [[47, 48, 49], []]
+    # And 5 ms later: from 0.475 s to 0.485 again or something in between.
+    late[50:] = 25
+    assert places(late) == [[], [46, 47, 48]]
+    # 10 ms of something that has no place, so that callback is not in the log.
+    late[50:] = 30
+    assert places(late, missing=[51]) == [[], [47, 48, 49]]
+    # Callbacks that are not in the log with the same delay after it were silent.
+    assert places(np.full(110, 20.0), missing=range(40, 50)) == [[], []]
+    # Then nobody knows where in time the silence was.
+    late = np.where(np.arange(1, 111) < 50, 20.0, 25.0)
+    assert places(late, missing=range(40, 50)) == [[*range(36, 47)], []]
+    # In a pause between two pieces that were sent the delay may change.
+    apart = np.r_[0:30, 60:100]
+    for new in (15.0, 25.0):
+        late = np.where(np.arange(1, 111) < 50, 20.0, new)
+        pause = [number for number in range(1, 111) if 32 < number <= 60 + new // 10]
+        assert places(late, pause, apart) == [[], []], new
+    # The first 20 ms of a piece never played, and neither did the end of the last.
+    late = np.full(110, 20.0)
+    assert places(np.where(np.arange(1, 111) < 50, 30.0, 20.0), range(34, 65), apart) == [[60, 61, 62], []]
+    assert places(late, range(100, 111)) == [[96, 97, 98, 99], []]
+
+
+@test
+def the_report_with_playout_leaves_them_out():
+    """X34 skips 5 ms in the middle of a clip, and M72 repeats 5 ms in another. Everything else is as it was said."""
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder)
+        run = Pretend(work)
+        places_of = {name: int(CLIPS[number]["start_s"] * 100) + 200 for name, number in (("X34", 2), ("M72", 5))}
+
+        def simulator(command, text):
+            assert text and command[command.index("--runs") + 1] == "2" and command[-1].endswith("N5.json")
+            out = Path(command[command.index("--out") + 1])
+            out.mkdir(parents=True)
+            cell = out.name
+            for call in range(2):
+                number, count = np.arange(len(SAMPLES) // 480), len(SAMPLES) // 480
+                late = np.where(number >= places_of[cell], 15 if cell == "X34" else 25, 20)
+                heard = np.zeros((len(SAMPLES) + 4800, 2), "float32")
+                for callback in range(3, count):
+                    end = (callback + 1) * 480 - late[callback] * 48
+                    heard[callback * 480 : (callback + 1) * 480, 1] = SAMPLES[end - 480 : end]
+                # The file begins with the first callback, and the first is here after 0.
+                sf.write(out / f"N5.x.{call}.wav", heard, 48000, subtype="FLOAT")
+                lines = [f"{(each + 1) / 100:.4f}\t0\tDelay {late[each]:.2f}\n" for each in range(3, count)]
+                (out / f"N5.x.{call}.log").write_text("".join(["0.0000\t0\tCodec 0.00\n", *lines]))
+            return "\n".join(json.dumps({"run": each, "phase_us": 0}) for each in (0, 1, None))
+
+        with patch.object(above_run, "LOSSES", {"N5": 2}), \
+                patch.object(above_run.subprocess, "check_output", simulator):
+            assert "closed" in fails(PermissionError, above_run.with_playout, run, "N5")
+            run.open = True
+            sums, counts = above_run.with_playout(run, "N5")
+        assert not (work / "played").exists()
+        whole, skipped, repeated, skipped_by_mumble, repeated_by_mumble, left_out = counts
+        assert skipped == 2 * 3 and repeated_by_mumble == 2 * 2 and left_out == 2 * 5, counts
+        assert repeated == skipped_by_mumble == 0 and whole > 2 * ORIGINAL.counting[0].sum() - 1, counts
+        # With them there would be frames that are far off.
+        for each in sums.values():
+            assert (each[..., 2] == 0).all() and np.allclose(each[..., 4], 0, atol=0.1), each[..., 4]
+        above.difference(sums["X34"], sums["M72"])
+
+
 # What is wrong with the sound of each cell in the runs below.
 FAULTS = {"A72": 1e-4, "M72": 2e-4, "A48": 4e-4, "E34": 8e-4, "A24": 2e-3, "X34": 2e-4, "MX34": 2e-4}
+
+
+@functools.cache
+def speech_file():
+    """Made once, because the time is in it."""
+    made = io.BytesIO()
+    sf.write(made, SAMPLES, 48000, format="WAV", subtype="FLOAT")
+    return made.getvalue()
 
 
 class PretendWitness:
@@ -444,14 +579,16 @@ class PretendWitness:
 class Pretend(above_run.Run):
     """Everything of the runner but the coder, the simulator, ViSQOL and the speech."""
 
-    def __init__(self, work, faults=None):
-        self.faults = FAULTS | (faults or {})
+    def __init__(self, work, faults=None, clips=CLIPS):
+        self.faults, self.given = FAULTS | (faults or {}), clips
         (work / "traces").mkdir(exist_ok=True)
         for seed in above_run.SEEDS:
             periods = [{"start_ms": 0, "loss": 0.05}]
             trace = {"name": f"N3-5-{seed}", "description": "Random loss of 5%.", "periods": periods}
             (work / "traces" / f"N3-5-{seed}.json").write_text(json.dumps(trace))
-        with patch.object(above_run, "digest", lambda *paths: str(len(paths))), \
+        real = above_run.digest
+        # There are no programs.
+        with patch.object(above_run, "digest", lambda *paths: real(*filter(Path.exists, map(Path, paths)))), \
                 patch.object(above_run, "Witness", lambda *_: PretendWitness()):
             super().__init__(Path("none"), work)
 
@@ -459,8 +596,8 @@ class Pretend(above_run.Run):
         return "code"
 
     def get_speech(self, _):
-        sf.write(self.speech_file, SAMPLES, 48000, subtype="FLOAT")
-        self.speech_file.with_suffix(".json").write_text(json.dumps({"clips": CLIPS}))
+        self.speech_file.write_bytes(speech_file())
+        self.speech_file.with_suffix(".json").write_text(json.dumps({"clips": self.given}))
 
     def rows(self, cell, trace, call=0, sound=None):
         if sound:
@@ -484,7 +621,8 @@ def smaller(work):
     (work / "results" / "exam.json").write_text(json.dumps(known))
     with patch.object(above_run, "LOSSES", {"N3-3": 1, "N5": 2}), patch.object(above, "ENOUGH", 300), \
             patch.object(above_run, "SEEDS", range(101, 102)), patch.object(above_run, "HERE", work), \
-            patch.object(above_run, "with_playout", lambda *_: numbers(1)):
+            patch.object(above_run, "with_playout",
+                         lambda *_: (dict.fromkeys(above_run.PLAYED, numbers(1)), [9, 1, 2, 3, 4, 8])):
         yield
 
 
@@ -537,6 +675,14 @@ def the_second_step_wants_the_first():
             run.made_with = run.made_with | {"code": "other"}
             assert "something else" in fails(SystemExit, above_run.verdict, run, [])
             assert not run.open
+            # Another speaker for the first clip, with the same sound.
+            other = Pretend(work, clips=[CLIPS[0] | {"speaker": CLIPS[1]["speaker"]}, *CLIPS[1:]])
+            assert "something else" in fails(SystemExit, above_run.verdict, other, [])
+            outcome = work / "results" / "above-8-khz.json"
+            outcome.write_text("{}")
+            for step in (lambda run: above_run.verdict(run, []), above_run.checks):
+                assert "once" in fails(SystemExit, step, run)
+            outcome.unlink()
             # It breaks down in the middle, and then nobody has seen a number.
             run, count = Pretend(work), []
 
@@ -574,6 +720,39 @@ def the_outcome_of_a_run():
                     assert "not good, and not named: 9" in fails(SystemExit, above_run.verdict, run, [])
                 text = said(above_run.verdict, run, ["9"] if wrong else [])
                 assert text.startswith(f"Outcome: {outcome}."), text
+
+
+@test
+def the_first_step_makes_all_frames_again():
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder)
+        with smaller(work):
+            run = Pretend(work)
+            (work / "frames" / "X34.N5.1.json").write_text("[]")
+            said(above_run.checks, run)
+            assert not list((work / "frames").iterdir())
+
+
+@test
+def check_10_says_what_differs():
+    real = Pretend.rows
+
+    def rows(self, cell, trace, call=0, sound=None):
+        """MX34 sends less of the fourth clip in its second draw of N5."""
+        found = real(self, cell, trace, call, sound)
+        if (cell, trace, call) == ("MX34", "N5", 1):
+            return [row for row in found if not 0 <= row[0] - CLIPS[3]["start_s"] * 100 < 150]
+        return found
+
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder)
+        with smaller(work), patch.object(Pretend, "rows", rows):
+            text = said(above_run.checks, Pretend(work))
+    where = text[text.index("Check 10, where it is another number") : text.index("Check 11, half")]
+    lines = [[cell.strip() for cell in line.strip("| ").split("|")] for line in where.splitlines() if "MX34" in line]
+    assert "Check 10: not good" in text and "X34 " not in where.replace("MX34 ", "") and lines, text
+    for line in lines:
+        assert line[:4] == ["MX34", "N5", "1", CLIPS[3]["speaker"]] and int(line[5]) != int(line[6]), line
 
 
 @test
