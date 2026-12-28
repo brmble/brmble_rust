@@ -1,8 +1,9 @@
 """Speech for brmble-sim from the corpus of the audio harness.
 
-    python speech.py evaluation 720 speech.wav [SHA256]
+    python speech.py evaluation 720 speech.wav [SHA256|- [SKIP]]
 
-With a hash, the samples must have that one, also when the file is there already. Then it is not made again.
+With a hash, the samples must have that one, also when the file is there already. Then it is not made again. SKIP is
+how many clips to leave out at the start, for speech that no trial has heard yet.
 
 Clips of 5 to 10 s with 0.8 s of silence around them. Next to the sound it writes speech.json, which says exactly
 which clips these are: the sentences, where they are, and a hash of the samples. The corpus is VCTK 0.92 (CC BY
@@ -36,13 +37,22 @@ def check(path, expected):
 
 def main():
     split, seconds, out = sys.argv[1], float(sys.argv[2]), Path(sys.argv[3])
-    expected = sys.argv[4] if len(sys.argv) > 4 else None
+    expected = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] != "-" else None
+    skip = int(sys.argv[5]) if len(sys.argv) > 5 else 0
     if expected and out.exists():
         check(out, expected)
         return
     gap = np.zeros(int(GAP * SR))
     parts, clips, n = [gap], [], len(gap)
-    for entries in material.clips(split, SEED):
+    said = set()
+    for number, entries in enumerate(material.clips(split, SEED)):
+        names = {entry["name"] for entry in entries}
+        if skip and names & said:
+            # All sentences were used once, so there is no more new speech.
+            break
+        said |= names
+        if number < skip:
+            continue
         audio = material.make_clip(entries)
         if n + len(audio) + len(gap) > seconds * SR:
             break

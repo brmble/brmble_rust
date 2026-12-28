@@ -52,7 +52,9 @@ brmble-sim --speech FILE [options] TRACE...
                         wait longer than 100 ms is lost
     --sender WHEN       Make the packets during the call, with real copies at 43 kb/s. The client does not do this:
                         news (while the server says that packets get lost), no-guard (the same without the guard),
-                        always or never
+                        always, never, or switch (the same as no-guard, at 33.6 kb/s, so that a packet with a
+                        copy is as large as one of 72 kb/s without, and until the server says three times in a
+                        row that little gets lost)
     --line-at SIDE      With --sender, who has the line: the talkers together, so that the server hears what gets
                         lost (server, the default), or the listener
     --own-clocks        With --sender, everybody begins at another moment, with a clock that runs up to 50 ppm faster
@@ -190,6 +192,7 @@ fn options() -> Result<Option<Options>> {
                     "no-guard" => When::NewsWithoutGuard,
                     "always" => When::Always,
                     "never" => When::Never,
+                    "switch" => When::SWITCH,
                     name => return Err(format!("no sender is called {name}").into()),
                 });
             }

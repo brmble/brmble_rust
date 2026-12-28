@@ -30,7 +30,7 @@ use super::guard::Copies;
 use super::{Call, Clock, Delivery, Line, Packet, Queue, Speech, Talker, bits};
 use crate::network::Network;
 
-/// The bitrate of a packet and of its copy while copies are on.
+/// The bitrate of a packet and of its copy while copies are on, if [`When`] does not say another.
 const COPIES_BITRATE: u32 = 43_000;
 /// How the client pings: over UDP while it talks and while it is silent, and over TCP.
 const TALK_PING: Duration = Duration::from_millis(250);
@@ -53,6 +53,21 @@ pub enum When {
     News,
     /// The same without the guard, to see what that is for.
     NewsWithoutGuard,
+    /// Without the guard, with this bitrate for a packet and for its copy, and until this many reports in a row have
+    /// little loss.
+    Switch {
+        bitrate: u32,
+        patience: u32,
+    },
+}
+
+impl When {
+    /// The way that goes to the second exam of `compare/README.md`. With 33.6 kb/s a packet with a copy is as large as
+    /// one of 72 kb/s without.
+    pub const SWITCH: When = When::Switch {
+        bitrate: 33_600,
+        patience: 3,
+    };
 }
 
 /// Where the packets of all talkers share a narrow line.
@@ -428,6 +443,7 @@ impl Person {
             when,
             copies: match when {
                 When::NewsWithoutGuard => Copies::without_guard(),
+                When::Switch { patience, .. } => Copies::patient(patience),
                 _ => Copies::default(),
             },
             server: Server::default(),
@@ -479,7 +495,7 @@ impl Person {
         match self.when {
             When::Never => false,
             When::Always => true,
-            When::News | When::NewsWithoutGuard => self.copies.are_on(),
+            When::News | When::NewsWithoutGuard | When::Switch { .. } => self.copies.are_on(),
         }
     }
 
@@ -506,15 +522,19 @@ impl Person {
         let with_copies = self.sends_copies();
         let bitrate = self.config.bitrate;
         let config = EncoderConfig {
-            bitrate: if with_copies {
-                bitrate.min(COPIES_BITRATE)
-            } else {
-                bitrate
+            bitrate: match self.when {
+                _ if !with_copies => bitrate,
+                When::Switch { bitrate: less, .. } => bitrate.min(less),
+                _ => bitrate.min(COPIES_BITRATE),
             },
             ..self.config
         };
         if config != *self.encoder.config() {
             self.encoder.configure(config)?;
+            if let When::Switch { .. } = self.when {
+                // The packets of before are twice as large, so their copies would make these too large.
+                self.copier.forget();
+            }
         }
         if unit == spurt.start {
             self.encoder.reset()?;
