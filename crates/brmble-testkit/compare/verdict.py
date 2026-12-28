@@ -1,8 +1,9 @@
 """The verdict of the trial with lost packets, by the rules that were fixed before any score was seen.
 
-    python verdict.py results
+    python verdict.py results [t]
 
-The rules are in README.md in this directory. It stops if the check of the simulator fails."""
+The rules are in README.md in this directory. It stops if the check of the simulator fails. With `t` the intervals are
+t-intervals over the speakers, only to see whether that would change anything."""
 
 import json
 import sys
@@ -10,17 +11,18 @@ from pathlib import Path
 
 from pack import LOSSY
 from tables import missing
-from trial import difference, load
+from trial import difference, difference_t, load
 
 STEPS = {"N3-2": 2, "N3-5": 5, "N3-10": 10}
 
 
 class Trial:
-    def __init__(self, directory):
+    def __init__(self, directory, difference):
         self.reports, self.found = load(directory)
+        self.difference = difference
 
     def score(self, a, b, trace, metric="plcmos"):
-        return difference(self.found[a][metric][trace], self.found[b][metric][trace])
+        return self.difference(self.found[a][metric][trace], self.found[b][metric][trace])
 
     def delay(self, cell, trace, name):
         report = self.reports[cell, trace]
@@ -88,7 +90,7 @@ class Trial:
 
 def main():
     directory = Path(sys.argv[1])
-    trial = Trial(directory)
+    trial = Trial(directory, difference_t if sys.argv[2:] == ["t"] else difference)
     if not trial.check(json.loads((directory / "reach.json").read_text(encoding="utf-8"))):
         sys.exit("The simulator is wrong, so nothing is judged.")
 

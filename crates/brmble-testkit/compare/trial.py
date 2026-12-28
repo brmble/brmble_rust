@@ -36,14 +36,28 @@ def load(directory):
     return reports, found
 
 
-def difference(a, b):
-    """The mean, and its 95% interval."""
+def speakers(a, b):
+    """The differences of each speaker."""
     by_speaker = defaultdict(list)
     for key in a:
         by_speaker[key[0]].append(a[key] - b[key])
-    low, high = interval(list(by_speaker.values()), np.random.default_rng(1))
-    return np.mean([a[key] - b[key] for key in a]), low, high
+    return list(by_speaker.values())
 
+
+def difference(a, b):
+    """The mean, and its 95% interval."""
+    found = speakers(a, b)
+    low, high = interval(found, np.random.default_rng(1))
+    return np.mean(np.concatenate(found)), low, high
+
+
+def difference_t(a, b):
+    """The same with a t-interval over the means of the ten speakers, which are few to draw from."""
+    means = np.array([np.mean(found) for found in speakers(a, b)])
+    if len(means) != 10:
+        raise ValueError("the factor is for ten speakers")
+    half = 2.262 * means.std(ddof=1) / np.sqrt(10)
+    return means.mean(), means.mean() - half, means.mean() + half
 
 
 def main():
