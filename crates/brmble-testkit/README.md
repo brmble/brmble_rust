@@ -449,16 +449,18 @@ They were fixed before the first result, and only the owner changes them.
 | Measure | Limit |
 |---|---|
 | Starts, and ends: the first and the last 100 ms of a sentence, in pieces of 5 ms. A piece is lost if it gets more than 10 dB weaker. More than 20 ms lost is a cut | At most 1% of the starts and 1% of the ends, in a quiet room (noise 40 dB below the voice) and with noise 15 dB below it. At 5 dB it is only reported |
-| A click in a word: speech that is lost around it, and is not lost without the click | More than 20 ms at no more than 1% of the clicks |
+| A click in a word: speech that is lost around it, and is not lost without the click | More than 20 ms at no more than 1% of the 100 presses, each counted together with its release |
 | A click far from speech, in the quiet room | At least 95% gone: 20 dB weaker, or not above the noise that is left |
 | ViSQOL of clean speech, with minus without the suppressor | The lower end of the 95% interval is above -0.10 |
 
 - The speech is measured by itself. A second run has the speech upside down and the noise as it is, and half of the difference is the speech. Without that, a piece 7 dB above the noise that disappears completely would only count as 7.8 dB weaker, because the noise stays.
+- **What that does not see:** half of the difference is only the speech if the suppressor does the same in both runs. If it takes a start away completely in one run and leaves it in the other, half of the speech is left. That is 6 dB weaker, and does not count as lost. The first measure compared the mix, and had the opposite weakness: it did not depend on a second run, but noise that stays could hide a loss. Both gave nearly the same for `rnnoise`: 2 starts and 1 end cut in the quiet room with the first, 1 and 1 with this one, and 1 start and no end with noise at 15 dB with both. [measured]
 - Only pieces above the noise count, by 6 dB, and at most 30 dB below the voice. Taking out what is below the noise is no fault. So in noise not every start can be judged. `mute` shows how many can: with noise at 15 dB 533 starts and 162 ends of the 600, at 5 dB 361 and 4. The limits count against all 600.
 - Levels are measured from 100 Hz on, because a suppressor may take out rumble. For clicks from 1 kHz on.
 - ViSQOL gets the sentences without the noise. In the quiet room a suppressor also earns points for the noise that it takes out (0.12 in a first try with 12 sentences), and that would hide damage to the speech. This is the only change after a first number, and it makes the limit stricter.
-- What is left of a click is the sound with the click minus the same sound without it, both behind the suppressor. For a click in a word there is a third run with the click upside down: half the sum of both is the speech.
-- The 200 clicks are 100 presses, each with its release after it. The history that the press leaves for the release hardly matters: measured one by one also 33 are gone, and for 95% of the clicks the difference is at most about 0.2 dB. [measured, `rnnoise`]
+- What is left of a click is the sound with the click minus the same sound without it, both behind the suppressor. For a click in a word there is a third run with the click upside down: half the sum of both is the speech, if the suppressor does the same in both.
+- The 200 clicks far from speech are 100 presses, each with its release after it, and all 200 count by themselves. The history that the press leaves for the release hardly matters: measured one by one also 33 are gone, and for 95% of the clicks the difference is at most about 0.2 dB. [measured, `rnnoise`]
+- In a word there are also 100 presses with their release, but there both count as one: what they take from the speech together may not be more than what one click may take. That is stricter.
 - **What this cannot show:** 1% of 600 starts is 6, and 10 speakers only show gross faults. 20 dB weaker is much quieter, not inaudible, so the level above the noise that is left is reported too. ViSQOL hears nothing above 8 kHz, and both sounds get the same level first; so the change of level, and that of 8 to 16 kHz, are reported.
 - **The clicks are made, not recorded**, and so is the noise. How loud a real click is, and how long before the event of the button it sounds, is not known. So this says nothing about the click of the talk button itself.
 

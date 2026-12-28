@@ -341,7 +341,7 @@ impl Trial {
             let given = self.in_noise(below, 1.0);
             let got = pass(&given);
             // Without the noise: a piece of speech just above it could go completely, and the noise that
-            // stays would hide that.
+            // stays would hide that. This is only right if the gains are the same in both runs, see the README.
             let other = pass(&self.in_noise(below, -1.0));
             let both = got.iter().zip(&other);
             let left: Vec<f32> = both.map(|(got, other)| (got - other) / 2.0).collect();
@@ -453,8 +453,11 @@ impl Trial {
         found
     }
 
-    /// Half the sum of the runs with a click and with its mirror is the speech without the click. The noise
-    /// is still in it, but in the quiet room it is 10 dB below the softest speech that counts.
+    /// What each press takes from the speech, together with its release.
+    ///
+    /// Half the sum of the runs with a click and with its mirror is the speech without the click, if the gains
+    /// are the same in both. The noise is still in it, but in the quiet room it is 10 dB below the softest
+    /// speech that counts.
     fn hurt(
         &self,
         given: &[f32],
