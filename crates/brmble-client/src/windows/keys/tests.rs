@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize};
 use std::sync::mpsc;
 use std::thread;
 
+use windows_sys::Win32::System::Threading::GetCurrentThread;
+use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
 use windows_sys::Win32::UI::Accessibility::NotifyWinEvent;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_F8, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
@@ -541,8 +543,9 @@ fn a_keyboard_that_goes_on_is_not_forgotten_for_the_mouse() {
         windows.goes_on.store(false, Ordering::SeqCst);
         test.1.listen(to).unwrap();
         assert_eq!(registered(), [end, (second, CALL, true)]);
-        let ours = if to == back { mouse(BACK_DOWN) } else { event(F8, 0, VK_F8) };
-        moves(&test, ours);
+        // One of the two is ours.
+        moves(&test, event(F8, 0, VK_F8));
+        moves(&test, mouse(BACK_DOWN));
         assert!(next(&mut test.1) == KeyEvent::Down);
     }
 }
@@ -842,17 +845,44 @@ fn the_alarms_start_and_stop() {
 #[test]
 #[ignore = "takes half a minute, and is a measurement"]
 fn the_time_from_the_message_to_the_thread() {
+    measure_the_delay(key(F8), event(F8, 0, VK_F8), 0);
+}
+
+/// The same for a button, while the mouse moves 8,000 times per second.
+#[test]
+#[ignore = "takes half a minute, and is a measurement"]
+fn the_time_from_the_message_to_the_thread_with_a_mouse() {
+    measure_the_delay(Button::Back.into(), mouse(BACK_DOWN), 16);
+}
+
+/// Waits without sleep, because a sleep is longer than the time between two movements.
+fn spin_until(time: Instant) {
+    while Instant::now() < time {
+        std::hint::spin_loop();
+    }
+}
+
+/// Before each press come so many `movements`, in 2 ms.
+fn measure_the_delay(talk: Key, down: Vec<u8>, movements: u32) {
     const COUNT: usize = 10_000;
+    const PAUSE: Duration = Duration::from_millis(2);
     crate::windows::raise_thread_priority();
-    let mut test = listening(Listen::To(key(F8)));
-    *test.0.events.lock().unwrap() = vec![event(F8, 0, VK_F8)];
+    let mut test = listening(Listen::To(talk));
+    *test.0.events.lock().unwrap() = vec![down, mouse(0)];
     let window = test.1.window.0 as usize;
     let start = Instant::now();
     let posted: Arc<Vec<AtomicU64>> = Arc::new((0..COUNT).map(|_| AtomicU64::new(0)).collect());
     let times = posted.clone();
     let sender = thread::spawn(move || {
         for time in &*times {
-            thread::sleep(Duration::from_millis(2));
+            if movements == 0 {
+                thread::sleep(PAUSE);
+            }
+            let begin = Instant::now();
+            for movement in 1..=movements {
+                spin_until(begin + PAUSE * movement / movements);
+                post(window as HWND, WM_INPUT, BEHIND, 1);
+            }
             time.store(start.elapsed().as_nanos() as u64, Ordering::SeqCst);
             post(window as HWND, WM_INPUT, BEHIND, 0);
         }
@@ -876,4 +906,75 @@ fn the_time_from_the_message_to_the_thread() {
     );
     // The plan: 2 ms on a quiet computer, and 10 ms on a busy one.
     assert!(at(0.99) <= 10.0);
+}
+
+/// How much the processor worked for this thread, in a unit of its own.
+fn cycles() -> u64 {
+    let mut cycles = 0;
+    // SAFETY: the number is valid during the call, and a thread always has a handle of itself.
+    let known = unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) };
+    assert_ne!(known, 0, "{}", io::Error::last_os_error());
+    cycles
+}
+
+/// So many of them are a second of work. Another program can only take some away, so the most counts.
+fn cycles_per_second() -> f64 {
+    let once = |_| {
+        let (start, before) = (Instant::now(), cycles());
+        spin_until(start + Duration::from_millis(50));
+        (cycles() - before) as f64 / start.elapsed().as_secs_f64()
+    };
+    (0..5).map(once).fold(1.0, f64::max)
+}
+
+/// What a mouse costs that moves all the time, with one click per second: the work of our thread. **Not in
+/// it:** what Windows does to make an event and to bring it here, and the real call that reads it. The
+/// events are made up and go to the window of this test only.
+///
+/// `cargo test --release -p brmble-client --lib a_moving_mouse -- --ignored --nocapture`
+#[test]
+#[ignore = "takes half a minute, and is a measurement"]
+fn what_a_moving_mouse_costs() {
+    const SECONDS: u32 = 5;
+    /// No more than this for one event, in microseconds.
+    const EACH: f64 = 5.0;
+    let per_second = cycles_per_second();
+    let mut too_much = Vec::new();
+    // Movements per second, and the most that is allowed, in percent of one processor.
+    for (rate, most) in [(0, 0.5), (125, 0.5), (1000, 0.5), (4000, 3.0), (8000, 3.0)] {
+        let mut test = listening(Listen::To(Button::Back.into()));
+        *test.0.events.lock().unwrap() = vec![mouse(0), mouse(BACK_DOWN), mouse(BACK_UP)];
+        let window = test.1.window.0 as usize;
+        let start = Instant::now();
+        let sender = thread::spawn(move || {
+            let send = |event| post(window as HWND, WM_INPUT, BEHIND, event);
+            for second in 0..SECONDS {
+                let begin = start + Duration::from_secs(second.into());
+                for movement in 1..=rate {
+                    spin_until(begin + Duration::from_secs(1) * movement / rate);
+                    send(0);
+                }
+                spin_until(begin + Duration::from_secs(1));
+                send(1);
+                send(2);
+            }
+        });
+        // A new thread asks for memory, so this comes after it.
+        let before = (cycles(), allocations());
+        for _ in 0..SECONDS {
+            assert!(test.1.next(None) == KeyEvent::Down);
+            assert!(test.1.next(None) == KeyEvent::Up);
+        }
+        let worked = (cycles() - before.0) as f64 / per_second;
+        let (time, allocated) = (start.elapsed().as_secs_f64(), allocations() - before.1);
+        sender.join().unwrap();
+        assert_eq!(allocated, 0);
+        let share = 100.0 * worked / time;
+        let each = 1e6 * worked / f64::from((rate + 2) * SECONDS);
+        println!("{rate:5} per second: {share:.3}% of one processor, {each:.2} us for each");
+        if share > most || (rate > 0 && each > EACH) {
+            too_much.push(rate);
+        }
+    }
+    assert!(too_much.is_empty(), "too much work at {too_much:?}");
 }

@@ -299,6 +299,10 @@ The sound from 20 ms before the press also leaves (`KeyConfig::lead`) [read]. So
 2. *The real thread and window, no real key:* a test posts a message to **its own** window, with imagined functions for registering and reading. It goes through the same loop, comparison and code as a key. Measured: from the post to `press`, and to the audio thread, 10,000 times, with and without load. This needs no registration, reads no keyboard and sends nothing to the desktop. It does not contain the step inside Windows that makes the event.
 3. That last step can only be seen with real presses. The real test in section 8.3 does not measure it either: it would need hardware that knows when the key went down.
 
+**A button of the mouse** goes the same way. The movements that wait before the click come first. A measurement for it exists next to that of the key, with 8,000 movements per second around the clicks.
+
+**What a moving mouse costs.** A good mouse says 1,000 to 8,000 times per second where it is, and every one of these wakes the key thread. This only happens while a button of the mouse is the talk key and Brmble listens. An automatic measurement with made-up events counts the work of our thread at 0 to 8,000 per second. **Limits [proposal]:** 0.5% of one processor at 1,000 per second, 3% at 8,000, 5 microseconds for each event, and no memory asked for. They are a guard against a mistake of ours. *Not in it:* the work inside Windows, and the call that really reads the event. The real test (section 8.4) shows that call too, because it prints the work of the thread with a real mouse. If it is too much, reading many events at once with `GetRawInputBuffer` is the next step, as Microsoft advises for such mice [read].
+
 ## 8. Building and tests
 
 ### 8.1 Steps, one PR each
@@ -384,6 +388,23 @@ What is not certain without it: steps 3, 5, 7, 8 and 10. All others only confirm
 
 **Not tried:** holding the key until after unlocking. A key that already repeats itself at the usual speed now stays closed, whatever Windows says then. In the first half second of a press that still depends on Windows, see "Known" in section 5.2. The program of this run still had the rule from before that. Also not tried: another keyboard, another layout, a wireless keyboard that goes out of reach.
 
+### 8.4 The real test of a button
+
+**Again only by the owner, who presses the buttons. No program sends any click or movement.** It is the same program, started with `--listen-to-my-mouse`. It asks for the mouse and never for the keyboard. It begins with the back button (`4`); `3` is the wheel button and `5` the forward button. It says nothing about movements or other buttons, also not how many there were. After each part it prints how much its thread worked. Enter begins the next part.
+
+| # | The owner does | Expected |
+|---|---|---|
+| 1 | Another program in front. Press 20 times, some very short | 20 holds, all ended by the button |
+| 2 | Hold for 10 s, move fast, turn the wheel, and click left and right meanwhile | 1 hold, about 10 s, confirmed |
+| 3 | **In a game:** press 10 times. Then hold for 5 s, look around, shoot and turn the wheel | **Not known:** 11 holds that the button ended. If Brmble ended them after 50 ms, this game hides the button |
+| 4 | Go to another window 10 times, and press once after each | **Not known:** 10 holds. Fewer means that Windows wrongly said "down" |
+| 5 | Hold, and lock with Windows+L. Let go, unlock, and press once | Ended by the lock. Then 1 hold |
+| 6 | Hold, and start Notepad with "Run as administrator" | Ended |
+| 7 | Hold, and unplug the mouse or its receiver. With a wireless mouse also: hold, and switch it off | Unplugged: ended at once. Switched off: after 30 s at the latest |
+| 8 | Only move the mouse, for 20 s | The work of the thread, with a real mouse |
+
+**It has not been run yet**, so every row about a real mouse in this document is expected and not measured.
+
 ## 9. Decisions
 
 By the owner, 2026-12-27:
@@ -403,7 +424,7 @@ Technical, after the review:
 | Programs with administrator rights in front | We accept that the key does not work there, and the settings say so. Look again when Brmble has an installer and a signature |
 | Combinations of keys | No, single keys. Combinations would mean following other keys too |
 
-The real test was done twice (section 8.3), and nothing more is needed from the owner for this part.
+The real test of the keys was done twice (section 8.3). The one of the buttons (section 8.4) is still to be done.
 
 ## Sources
 
