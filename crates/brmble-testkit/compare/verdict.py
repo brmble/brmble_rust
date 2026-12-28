@@ -124,7 +124,9 @@ def main():
     now = trial.judge("E43", "A72", "M72", "M43")
     alike = trial.judge("E43", "A43", "M43")
     print(f"\nE43 {'passes both' if now and alike else 'does not pass both'}")
-    if "E34" in trial.found:
+    if "E34" in trial.found and "M34" not in trial.found:
+        print("\nE34 is not judged: rule 5 needs M34, what a listener with Mumble gets of it")
+    elif "E34" in trial.found:
         trial.judge("E34", "A72", "M72", "M34")
         print("    Rules 9 and 11 are apart, see README.md")
     for cell in ("G43", "U43"):

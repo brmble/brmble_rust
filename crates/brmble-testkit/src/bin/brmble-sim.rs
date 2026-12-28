@@ -322,6 +322,8 @@ struct Cell {
     run: usize,
     log: Log,
     sent: Option<Seen>,
+    /// In %, those that did not come by themselves.
+    packets_lost: f64,
 }
 
 /// What the talkers knew and did, for each of them.
@@ -498,6 +500,7 @@ fn play(
                 let talkers = said.as_ref().ok_or("no speech")?;
                 Call::sent_as(talkers, &network, &options.sending)
             };
+            let packets_lost = call.lost();
             let (sound, log) = call.play(receiver(name, options)?.as_mut(), &device);
             if let Some(out) = &options.out {
                 let file = format!("{}.{name}.{run}", file.name);
@@ -514,6 +517,7 @@ fn play(
                 run,
                 log,
                 sent,
+                packets_lost,
             });
         }
     }
@@ -532,6 +536,7 @@ fn print(options: &Options, traces: &[Trace], mut cells: Vec<Cell>) -> Result<()
     while !cells.is_empty() {
         let (trace, receiver) = (cells[0].trace, cells[0].receiver);
         let same = cells.partition_point(|cell| (cell.trace, cell.receiver) == (trace, receiver));
+        let packets_lost: Vec<f64> = cells[..same].iter().map(|c| c.packets_lost).collect();
         let (logs, sent): (Vec<Log>, Vec<Option<Seen>>) = cells
             .drain(..same)
             .map(|cell| (cell.log, cell.sent))
@@ -554,6 +559,7 @@ fn print(options: &Options, traces: &[Trace], mut cells: Vec<Cell>) -> Result<()
                     "phase_us": run.map(|run| phase(options, run).as_micros() as u64),
                     "offset_ms": run.map(|run| offset_ms(options, run)),
                     "report": report,
+                    "packets_lost": run.map(|run| packets_lost[run]),
                 });
                 if let Some(seen) = run.and_then(|run| sent[run].as_ref()) {
                     line["copies"] = serde_json::json!(seen.copies);

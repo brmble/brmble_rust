@@ -248,9 +248,9 @@ Copies pass the trial above but make every talker send more, so they do harm on 
 | | Outcome |
 |---|---|
 | **E34:** copies inside 72 kb/s, so 33.6 kb/s twice | **No.** It passed rules 1 to 6, 8 and 9 and failed rule 11 |
-| **DRED** in 72 and in 90 kb/s (D72, D90) | **No.** Both failed rule 1 on N4: no better than what we send now. Stopped there |
+| **DRED** in 72 and in 90 kb/s (D72, D90) | **No.** Both failed rule 1: no gain on N4 against what we send now, and a small one on N5. Stopped there |
 
-All of it was measured in the simulator with commit `02ba31e11009478dfde4a0604f2e56a8cefd7548` of libopus, from after 1.6.1 and not released. The controls were made again with it. On N6 A72 went from 2.68 to 2.61 and E43 from 3.15 to 3.07; the others moved by at most 0.05. Speech, seeds, traces and calls are those of the first trial. Our side still had deep concealment.
+All of it was measured in the simulator with commit `02ba31e11009478dfde4a0604f2e56a8cefd7548` of libopus, from after 1.6.1 and not released. The controls were made again with it. On N6 A72 went from 2.68 to 2.61 and E43 from 3.15 to 3.07; the others moved by at most 0.05. Speech, seeds, traces and calls are those of the first trial. Our side still had deep concealment. So these numbers are not those of the program today, which has libopus 1.6.1 and plain concealment.
 
 ### Rules of this trial
 
@@ -288,6 +288,7 @@ A small description of the last speech in every packet, from which a neural netw
 | D90 against A72 | **-0.005 [-0.021, 0.012]** | +0.07 [0.05, 0.09] |
 | D72, D90 against tuned Mumble | +0.16, +0.15 | +0.15, +0.16 |
 
+- **Why it stopped before N6 and the other rules.** The rules had this text: "DRED stops early if neither D72 nor D90 is at least 0.15 above M72 on both N4 and N5." **That did not happen:** D72 was +0.156 and +0.153 above M72, and D90 +0.151 and +0.160. We stopped because rule 1 also asks for a gain over A72 on N4, with the interval above zero. Neither had one, so no later outcome could change the verdict. That was a decision during the trial, not a rule from before it.
 - It did bring speech back: 10.5 s in one N4 call of 24 minutes.
 - **3 to 5% of its restored frames are more than 6 dB too loud**, against less than 1% for E34.
 - **For who tries again:** `OPUS_RESET_STATE` also clears the setting for DRED, so it has to be set after every reset. The two faults of 1.6.1 in the [README of the engine](../../brmble-engine/README.md#left-out) are repaired in this commit [read, not tested].
@@ -317,7 +318,23 @@ python verdict.py results                        # all but rules 9 and 11
 cargo run --release -p brmble-testkit --example loud -- E34-deep WORK/trial-speech.wav WORK/traces/N4.json FRAMES.json
 ```
 
-Rule 11 counts the rows of kind 2 in FRAMES.json, but not those that are as loud without loss. Rule 9 is `brmble-sim` with N1, `--line-kbps` and `--talkers`, as in `line.sh`, and looks at `packets_lost`. These commands use libopus 1.6.1. The later one was put in with a `patch` for `opusic-sys`, and that is not kept.
+Rule 11 counts the rows of kind 2 in FRAMES.json, but not those that are as loud without loss. Rule 9 is the mean of `packets_lost` over the two calls:
+
+```bash
+for talkers in 1 4; do
+    for share in 80 100; do
+        for pauses in "" --voice-activity; do
+            for way in "--bitrate 72000" "--bitrate 33600 --copies 2 --copy-wait-ms 20"; do     # A72 and E34
+                brmble-sim --speech WORK/trial-speech.wav --lead-ms 5 --minutes 24 --runs 2 --receivers brmble \
+                    --coder low-delay --talkers $talkers $pauses $way --json \
+                    --line-kbps $((102 * talkers * share / 100)) WORK/traces/N1.json
+            done
+        done
+    done
+done
+```
+
+These commands use libopus 1.6.1. The later one was put in with a `patch` for `opusic-sys`, and that is not kept.
 
 ## Concealment that is too loud
 
