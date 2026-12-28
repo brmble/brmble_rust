@@ -197,11 +197,21 @@ impl<'a> Opened<'a> {
 /// Room for every packet that Mumble allows.
 pub const MAX_OPENED: usize = 1024;
 
-/// This packet as it was before a copy was added, if it has one.
-pub fn without_copy<'a>(opus: &'a [u8], room: &'a mut [u8; MAX_OPENED]) -> &'a [u8] {
-    let opened = Opened::of(opus);
-    let alone = opened.and_then(|opened| opened.carrier(room));
-    alone.unwrap_or(opus)
+/// This packet as it was before a copy was added, if it has one. `None` if there is something where a copy would be and
+/// it cannot be taken apart: then nobody knows what would leave with it. No packet of [`Copier`] is like that.
+pub fn without_copy<'a>(opus: &'a [u8], room: &'a mut [u8; MAX_OPENED]) -> Option<&'a [u8]> {
+    if let Some(opened) = Opened::of(opus) {
+        return opened.carrier(room);
+    }
+    let [toc, ONE_WITH_PADDING, rest @ ..] = opus else {
+        return Some(opus);
+    };
+    if toc & CODE != CODE {
+        return Some(opus);
+    }
+    let (padding, rest) = length_of_padding(rest)?;
+    let (_, padding) = rest.split_at_checked(rest.len().checked_sub(padding)?)?;
+    padding.iter().all(|byte| *byte == 0).then_some(opus)
 }
 
 /// The number of bytes at the end that are padding, and what follows this number.
@@ -396,6 +406,34 @@ mod tests {
         let opus = &packets(43_000, 1, 1)[0];
         let head = [opus[0] | CODE, ONE_WITH_PADDING, padding.len() as u8];
         [&head, &opus[1..], padding].concat()
+    }
+
+    #[test]
+    fn only_what_is_surely_no_copy_is_left_after_taking_it_out() {
+        let [older, _, newer] = &packets(43_000, 3, 1)[..] else {
+            panic!()
+        };
+        let mut copier = Copier::default();
+        copier.keep(1, older);
+        let mut room = [0; MAX_PACKET_BYTES];
+        let both = copier.attach(3, newer, &mut room).unwrap();
+        let mut room = [0; MAX_OPENED];
+        assert_eq!(without_copy(both, &mut room), Some(&newer[..]));
+        let long = &packets(43_000, 1, 2)[0];
+        let padded = with_padding(&[0; 9]);
+        for alone in [newer, long, &padded, &with_padding(&[])] {
+            assert_eq!(without_copy(alone, &mut room), Some(&alone[..]));
+        }
+        // The mark is of another version, a part is missing, or there is more padding than packet.
+        let mark = both.len() - older.len() - MARK.len();
+        let mut other = both.to_vec();
+        other[mark + 1] += 1;
+        let short = &both[..both.len() - 1];
+        let endless = [newer[0] | CODE, ONE_WITH_PADDING, 200, 0, 0];
+        for doubtful in [&other[..], short, &endless, &endless[..2]] {
+            assert_eq!(Opened::of(doubtful), None);
+            assert_eq!(without_copy(doubtful, &mut room), None);
+        }
     }
 
     /// What others may put into the padding before it, by the rules of the extensions.

@@ -237,9 +237,14 @@ impl State {
             let in_tunnel = self.session.statistics().route == Route::Tunnel;
             let mut room = [0; MAX_OPENED];
             let opus = if pass.allows_copy() && !in_tunnel {
-                packet.opus()
+                Some(packet.opus())
             } else {
                 without_copy(packet.opus(), &mut room)
+            };
+            // In doubt it stays here.
+            let Some(opus) = opus else {
+                self.voice_rejected += 1;
+                continue;
             };
             // Why voice is blocked goes to the application as `Event::VoiceBlocked`.
             let result = self.session.send_voice(
@@ -752,13 +757,21 @@ pub(crate) mod tests {
         }
     }
 
-    fn heard(fake: &FakeServer) -> Vec<u64> {
+    /// The number and the content of each packet.
+    fn voice(fake: &FakeServer) -> Vec<(u64, Vec<u8>)> {
         let seen = fake.seen().into_iter();
         seen.filter_map(|(_, seen)| match seen {
-            Seen::Voice { sequence, .. } => Some(sequence),
+            Seen::Voice { sequence, opus, .. } => Some((sequence, opus)),
             _ => None,
         })
         .collect()
+    }
+
+    fn heard(fake: &FakeServer) -> Vec<u64> {
+        voice(fake)
+            .into_iter()
+            .map(|(sequence, _)| sequence)
+            .collect()
     }
 
     pub(crate) type Change = fn(&mut UserState);
@@ -1100,19 +1113,18 @@ pub(crate) mod tests {
     /// mutes, and then only the last one may. Nothing in the tunnel has a copy, also if the packet was made before.
     #[test]
     fn a_copy_of_what_may_not_leave_stays_here() {
-        // 10 ms, one frame.
-        let alone = [0xf0, 1, 2, 3];
+        // 10 ms, one frame each. They are as long as each other, so only the content says which one left.
+        let [one, two, three] = [1, 2, 3].map(|n| [0xf0, n, n, n]);
         let mut copier = Copier::default();
-        copier.keep(1, &alone);
+        copier.keep(1, &one);
         let mut room = [0; MAX_PACKET_BYTES];
-        let with_copy = copier.attach(3, &alone, &mut room).unwrap();
-        let (short, long) = (alone.len(), with_copy.len());
-        type Case<'a> = (Route, bool, &'a [(u64, usize)]);
+        let with_copy = copier.attach(3, &three, &mut room).unwrap();
+        type Case<'a> = (Route, bool, &'a [(u64, &'a [u8])]);
         let cases: [Case<'_>; 4] = [
-            (Route::Udp, false, &[(1, short), (2, short), (3, long)]),
-            (Route::Udp, true, &[(3, short)]),
-            (Route::Tunnel, false, &[(1, short), (2, short), (3, short)]),
-            (Route::Tunnel, true, &[(3, short)]),
+            (Route::Udp, false, &[(1, &one), (2, &two), (3, with_copy)]),
+            (Route::Udp, true, &[(3, &three)]),
+            (Route::Tunnel, false, &[(1, &one), (2, &two), (3, &three)]),
+            (Route::Tunnel, true, &[(3, &three)]),
         ];
         for (route, mutes, left) in cases {
             let fake = FakeServer::start("").unwrap();
@@ -1120,26 +1132,36 @@ pub(crate) mod tests {
             let mut anna = ByHand::by(&fake, Arc::default(), route);
             let standing = &anna.state.network.standing;
             assert_eq!(standing.is_over_udp(), route == Route::Udp);
-            anna.voice.send(1, &alone, false).unwrap();
-            anna.voice.send(2, &alone, false).unwrap();
+            anna.voice.send(1, &one, false).unwrap();
+            anna.voice.send(2, &two, false).unwrap();
             anna.voice.send(3, with_copy, true).unwrap();
             if mutes {
                 anna.state.network.gate.keep_last();
             }
             anna.state.round();
-            let seen = || {
-                let seen = fake.seen().into_iter();
-                let seen = seen.filter_map(|(_, seen)| match seen {
-                    Seen::Voice {
-                        sequence, bytes, ..
-                    } => Some((sequence, bytes)),
-                    _ => None,
-                });
-                seen.collect::<Vec<_>>()
-            };
-            wait_until(|| seen().last().is_some_and(|(sequence, _)| *sequence == 3));
-            assert_eq!(seen(), left, "{route:?}, mutes: {mutes}");
+            wait_until(|| heard(&fake).last() == Some(&3));
+            let left = left.iter().map(|(n, opus)| (*n, opus.to_vec()));
+            let left: Vec<_> = left.collect();
+            assert_eq!(voice(&fake), left, "{route:?}, mutes: {mutes}");
         }
+    }
+
+    /// Something is where a copy would be, and nobody can say what.
+    #[test]
+    fn a_packet_that_cannot_be_taken_apart_stays_here() {
+        let fake = FakeServer::start("").unwrap();
+        fake.block_udp(true);
+        let mut anna = ByHand::by(&fake, Arc::default(), Route::Tunnel);
+        let alone = [0xf0, 1, 2, 3];
+        // One frame with padding, and what is in there is not the mark of a copy.
+        let doubtful = [0xf3, 0x41, 2, 1, 2, 3, 9, 9];
+        anna.voice.send(1, &alone, false).unwrap();
+        anna.voice.send(2, &doubtful, false).unwrap();
+        anna.voice.send(3, &alone, true).unwrap();
+        anna.state.round();
+        wait_until(|| heard(&fake).last() == Some(&3));
+        assert_eq!(heard(&fake), [1, 3]);
+        assert_eq!(anna.state.voice_rejected, 1);
     }
 
     /// This thread stood still while the user spoke, muted and spoke again.

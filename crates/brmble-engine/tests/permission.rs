@@ -260,7 +260,7 @@ fn check_copies(sent: &[Sent]) {
         let opened = Opened::of(&packet.opus).unwrap();
         // That one can have a copy too, which does not come along.
         let alone = without_copy(&sent[copied(sent, n)].opus, &mut room);
-        assert_eq!(opened.copy(), alone, "packet {n}");
+        assert_eq!(Some(opened.copy()), alone, "packet {n}");
     }
 }
 

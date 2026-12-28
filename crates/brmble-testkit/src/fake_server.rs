@@ -96,8 +96,7 @@ pub enum Seen {
         route: Route,
         sequence: u64,
         last: bool,
-        /// Length of the Opus packet.
-        bytes: usize,
+        opus: Vec<u8>,
     },
     /// The first datagram of a session that could be decrypted, and where it came from.
     Linked { name: String, address: SocketAddr },
@@ -786,7 +785,7 @@ fn on_packet(shared: &Shared, state: &mut State, session: u32, packet: &[u8], ro
         route,
         sequence: voice.sequence,
         last: voice.last,
-        bytes: voice.opus.len(),
+        opus: voice.opus.to_vec(),
     });
     for (id, client) in &mut state.clients {
         if *id == session || client.channel != channel || client.self_deaf {
