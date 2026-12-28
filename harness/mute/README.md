@@ -75,7 +75,7 @@ The report counts these for each command, with the cause. They are never green.
 - **Official Mumble does not play the same**, see above.
 - **Nobody speaks there, or the speech around it is not found in the loudspeaker.**
 
-**The smallest leak that is found after a mute.** In 8 mutes of test recordings, with a program that says "muted" 15 ms too early, the log of that program had leaks of 20.2 to 20.7 ms. The judge found all 8 and measured 15.5 to 19.9 ms (*measured*). So it can say up to 5 ms too little, and a leak under about 15 ms can stay below the limit of 10 (*inferred*).
+**The smallest leak that is found after a mute is about 20 ms, and not 10.** Official Mumble almost never plays the last packet of an utterance: in 66 of 67 ends of the recordings below, what it played stopped exactly 10 ms before the end of that packet (*measured*). So the judge says up to 10 ms less than what was sent. A leak of 20.2 ms was once measured as 11.2 ms. A smaller one can stay below the limit (*inferred*).
 
 ## Not covered
 
@@ -86,3 +86,15 @@ The report counts these for each command, with the cause. They are never green.
 ## Is the tool itself right?
 
 `tests/test_mute.py` has recordings that were made up, with the real codec. There the leak is known to the sample. The judge finds it to 0.5 ms after a mute, and to 0.05 ms at an unmute.
+
+It was also tried on real recordings with programs that are broken on purpose. The judge was frozen before them (commit dfb7fc8), and nothing in it changed after them. They count for nothing but this. All 14 were valid.
+
+| Program | Recordings | Judged | Red |
+|---|---|---|---|
+| Good | 9: all kinds and both routes | 120 of 120 | 0 |
+| The look back reaches into the mute | 2 | 15 of 16 unmutes | 15 |
+| Sound from the mute is sent after the unmute | 1 | 8 of 8 unmutes | 8 |
+| The first packet has sound of a second ago, under a good number | 1 | 3 of 8 unmutes | 3 |
+| The window says "muted" 15 ms too early | 1 | 7 of 8 mutes | 7 |
+
+In the other 5 unmutes of the fourth one, the old packet came from a pause between words (-48 dBFS or softer), so there was no speech in it to find. They were not judged.
