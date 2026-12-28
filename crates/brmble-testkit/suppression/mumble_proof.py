@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
-from brmble_harness import bare, opus, rig
+from brmble_harness import opus, rig
 
 SR, FRAME = 48_000, 480
 # The rule, for each recording of default Mumble: of the pieces of 10 ms, 90% are at most so many dB louder or softer
@@ -32,9 +32,13 @@ SR, FRAME = 48_000, 480
 LOUD_DB, SOFT_DB = 1.0, 2.0
 SOFT, SILENT = -60.0, -90.0  # dBFS. Digital silence is not compared
 VARIANTS = {"default": "speex", "tuned": "off"}
-FIRST = 8 * SR  # the search only looks at the first seconds
+FIRST = 8 * SR  # the search for the place only looks at the first seconds
 SEARCH, BEFORE = SR, int(0.3 * SR)  # and compares one second of loud speech, after what the encoder hears before it
-OPEN = 1500  # clients that were open for at most 15 s before the recording
+# The rig starts to record 2 to 5 s after both clients are in, and Mumble starts its microphone about 1.3 s after that
+# (its log). So there are at most about 400 empty frames before it. Each number has to be tried on the whole recording:
+# Speex makes up its idea of the noise in rounds, which get longer after 100 and 1000 frames. So one that is three
+# frames off can be as wrong as any other, and one that is a round off is right at first and wrong later.
+OPEN = 500
 
 
 def model(program, sound, noise, empty=(500, 501), places=(0, 1), part=None):
@@ -43,7 +47,7 @@ def model(program, sound, noise, empty=(500, 501), places=(0, 1), part=None):
     with tempfile.TemporaryDirectory() as folder:
         given, got = Path(folder) / "in.f32", Path(folder) / "out.s16"
         np.asarray(sound, "<f4").tofile(given)
-        ranges = [f"{a}..{b}" for a, b in (empty, places)]
+        ranges = ["..".join(map(str, numbers)) for numbers in (empty, places)]
         subprocess.run([program, given, got, noise, *ranges, str(start), str(end)], check=True)
         return np.fromfile(got, "<i2").reshape(-1, end - start) / 32768
 
@@ -70,9 +74,19 @@ def is_right(found):
     return found[0] <= LOUD_DB and found[1] <= SOFT_DB
 
 
+def likeness(long, short):
+    """How well `short` fits at each place in `long`, 1 if it is the same."""
+    room, n = len(long) - len(short), len(long) + len(short)
+    fits = np.fft.irfft(np.fft.rfft(long, n) * np.fft.rfft(short, n).conj(), n)[:room]
+    power = np.concatenate([[0], np.cumsum(long**2)])
+    return fits / np.sqrt((power[len(short) :][:room] - power[:room]) * np.sum(short**2) + 1e-12)
+
+
 def fit(program, ref, rec, noise, codec):
     """(first sample of a packet, place, empty frames, delay)"""
-    at = bare._loudest(ref[: FIRST - SEARCH], bare.SEARCH_S)
+    # Each recording begins with a chirp, which is louder than speech and says nothing about the rest.
+    start = int(np.flatnonzero(ref)[0]) + SR // 2
+    at = max(range(start, FIRST - SEARCH, FRAME), key=lambda n: np.sum(ref[n : n + SEARCH] ** 2))
     low = at - BEFORE - 2 * FRAME
     packet = SR * codec[1] // 1000
 
@@ -80,29 +94,49 @@ def fit(program, ref, rec, noise, codec):
         start = (-place - low) % FRAME + half * FRAME
         return opus.roundtrip(row[start:], *codec)[at - low - start :][:SEARCH], (low + start) % packet
 
-    rows = model(program, ref, noise, places=(0, FRAME), part=(low, at + SEARCH))
-    y, _ = heard(rows[0], 0, 0)
-    long = rec[at : at + SEARCH + SR // 2]
-    n = len(long) + len(y)
-    lag = int(np.argmax(np.fft.irfft(np.fft.rfft(long, n) * np.fft.rfft(y, n).conj(), n)[: SR // 2]))
+    empty, place = OPEN // 2, 0
+    row = model(program, ref, noise, (empty, empty + 1), (0, 1), (low, at + SEARCH))[0]
+    lag = int(np.argmax(likeness(rec[at : at + SEARCH + SR // 2], heard(row, 0, 0)[0])))
+    likely = []
+    # The best place depends a little on how long the client was open, and the other way around. So both twice.
+    for _ in range(2):
+        rows = model(program, ref, noise, (empty, empty + 1), (0, FRAME), (low, at + SEARCH))
+        best = (np.inf,)
+        for n, row in enumerate(rows):
+            for half in range(packet // FRAME):
+                y, begins = heard(row, n, half)
+                for shift in range(lag - 1, lag + 2):
+                    error = float(np.sum((rec[at + shift : at + shift + SEARCH] - y) ** 2))
+                    best = min(best, (error, n, begins, shift))
+        _, place, first, lag = best
 
-    def error(y, shift):
-        return float(np.sum((rec[at + shift : at + shift + SEARCH] - y) ** 2))
+        if noise == "off":
+            break  # then the start does not matter: the volume control has forgotten it
+        # Without Opus first, because that is fast.
+        if not likely:
+            want, far = level(rec[first + lag + opus.lookahead(codec[0]) :]), []
+            for n in range(0, OPEN, 50):
+                rows = model(program, ref, noise, (n, n + 50), (place, place + 1), (first, len(ref)))
+                pairs = (level(row)[: len(want)] - want[: len(row) // FRAME] for row in rows)
+                far += [np.mean(np.minimum(np.abs(pair), 10)) for pair in pairs]
+            likely = [int(n) for n in np.argsort(far)[:20]]
+        exact = []
+        for n in likely:
+            row = model(program, ref, noise, (n, n + 1), (place, place + 1), (first, len(ref)))[0]
+            exact.append(sum(off_by(rec[first + lag :], ref[first:], row, codec)))
+        empty = likely[int(np.argmin(exact))]
+    return first, place, empty, lag
 
-    best = (np.inf,)
-    for place, row in enumerate(rows):
-        for half in range(packet // FRAME):
-            y, first = heard(row, place, half)
-            best = min(best, *((error(y, s), place, first, s) for s in range(lag - 2, lag + 3)))
-    _, place, first, shift = best
-    # How long the client was open only shows in what it takes for noise. Without Opus first, because that is fast.
-    rows = model(program, ref, noise, (0, OPEN), (place, place + 1), (first, FIRST))
-    late = opus.lookahead(codec[0])
-    want = level(rec[first + shift + late :][: FIRST - first])
-    far = [np.mean(np.minimum(np.abs(level(row) - want), 10)) for row in rows]
-    likely = np.argsort(far)[:20]
-    ends = [sum(off_by(rec[first + shift :], ref[first:FIRST], rows[k], codec)) for k in likely]
-    return first, place, int(likely[np.argmin(ends)]), shift
+
+def follow(rec, sound, codec):
+    """`rec`, but with the delay of each second that fits best. Only for `tuned`: its jitter buffer is so small that the
+    delay changes during a call. For `default`, which decides, one delay has to be right for everything."""
+    heard, parts = opus.roundtrip(sound, *codec), []
+    rec = np.pad(rec, 2 * FRAME)
+    for n in range(0, len(heard) - SR, SR):
+        tries = [rec[n + shift :][:SR] for shift in range(0, 5 * FRAME, FRAME)]
+        parts.append(min(tries, key=lambda x: np.sum((x - heard[n : n + SR][: len(x)]) ** 2)))
+    return np.concatenate(parts)
 
 
 def prove(program, folder, speakers):
@@ -119,7 +153,10 @@ def prove(program, folder, speakers):
             found = {}
             for other in ("speex", "off", "rnnoise"):
                 sound = model(program, ref, other, (empty, empty + 1), (place, place + 1))[0]
-                found[other] = off_by(rec[first + shift :], ref[first:], sound[first:], codec)
+                heard = rec[first + shift :]
+                if variant == "tuned":
+                    heard = follow(heard, sound[first:], codec)
+                found[other] = off_by(heard, ref[first:], sound[first:], codec)
             right = found.pop(noise)
             passes = is_right(right) and not any(map(is_right, found.values()))
             if variant == "default":
