@@ -8,8 +8,8 @@
 //!            filter against noise, if that is on
 //!              │                `suppression`
 //!              ▼
-//!            tape ─► packets ─► encoder
-//!            `tape`, `seam`
+//!            tape ─► packets ─► volume, if that is on ─► encoder
+//!            `tape`, `seam`     `volume`
 //! ```
 //!
 //! **Only sound that the user allowed gets beyond the line.** Mute, the key and the way of sending
@@ -37,6 +37,7 @@ mod seam;
 mod stamps;
 mod suppression;
 mod tape;
+mod volume;
 
 use std::time::Duration;
 
@@ -51,6 +52,7 @@ use seam::{SEAM, Seam, fade_out};
 use stamps::Stamps;
 use suppression::{DELAY, Suppression};
 use tape::Tape;
+use volume::Volume;
 
 /// Lengths of a packet that Opus and we can make, in frames.
 const LENGTHS: [usize; 4] = [1, 2, 4, 6];
@@ -197,6 +199,8 @@ pub struct CaptureConfig {
     pub key: KeyConfig,
     /// See [`Capture::set_noise_suppression`].
     pub noise_suppression: bool,
+    /// See [`Capture::set_automatic_volume`].
+    pub automatic_volume: bool,
     #[cfg(feature = "faults")]
     pub faults: Faults,
 }
@@ -223,6 +227,11 @@ pub struct Faults {
     pub keep_some: bool,
     /// The same for all of them.
     pub keep_all: bool,
+    /// The automatic volume hears what the microphone hears, also what may not leave.
+    pub volume_hears_all: bool,
+    /// Instead of the automatic volume every 10 ms get the gain that they need by themselves, as in the first
+    /// Brmble.
+    pub gain_per_frame: bool,
 }
 
 /// A block of sound from the microphone: mono, 48 kHz.
@@ -315,6 +324,7 @@ pub struct Capture {
     permission: Permission,
     seam: Seam,
     suppression: Suppression,
+    volume: Volume,
     tape: Tape,
     /// Samples that this utterance brought to the tape.
     passed: u64,
@@ -383,8 +393,15 @@ impl Utterance {
 impl Capture {
     /// Allocates all memory.
     pub fn new(config: CaptureConfig) -> Result<Self, Error> {
+        #[cfg_attr(not(feature = "faults"), expect(unused_mut))]
+        let mut volume = Volume::new(config.automatic_volume, config.voice.above_noise);
+        #[cfg(feature = "faults")]
+        {
+            volume.faults = config.faults;
+        }
         Ok(Self {
             config,
+            volume,
             stamps: Stamps::default(),
             line: Line::new(HISTORY),
             processing: Processing::new(),
@@ -441,6 +458,7 @@ impl Capture {
             let away = samples(Time::from_nanos(time).saturating_sub(self.recorded));
             self.interrupt(away.unsigned_abs(), send);
             self.detector.restart();
+            self.volume.restart();
         } else if input.lost > LONGEST_GAP {
             let waiting = self.line.waiting() as u64;
             self.interrupt(input.lost.saturating_add(waiting), send);
@@ -544,6 +562,7 @@ impl Capture {
     pub fn set_voice(&mut self, voice: VoiceConfig) {
         self.config.voice = voice;
         self.detector.set_above_noise(voice.above_noise);
+        self.volume.set_above_noise(voice.above_noise);
     }
 
     pub fn set_key(&mut self, key: KeyConfig) {
@@ -565,6 +584,20 @@ impl Capture {
     /// itself, so there it waits for as long as it takes. Only the last choice counts.
     pub fn set_noise_suppression(&mut self, on: bool) {
         self.config.noise_suppression = on;
+    }
+
+    /// Makes a soft talker as loud as a loud one, see the README. It costs no delay and counts at once: the
+    /// gain moves to where it has to be. It says nothing about whether something is sent, and it hears only
+    /// what leaves.
+    pub fn set_automatic_volume(&mut self, on: bool) {
+        self.config.automatic_volume = on;
+        self.volume.switch(on);
+    }
+
+    /// How much louder the automatic volume made the end of the last packet, in dB, without what its guard
+    /// against peaks took away.
+    pub fn gain(&self) -> f32 {
+        self.volume.gain()
     }
 
     pub fn config(&self) -> &CaptureConfig {
@@ -600,6 +633,10 @@ impl Capture {
             false => heard,
         };
         self.suppression.hear(heard);
+        #[cfg(feature = "faults")]
+        if self.config.faults.volume_hears_all {
+            self.volume.hear(&frame);
+        }
         let began = if real { self.listen(&frame) } else { None };
         let end = self.line.newest().saturating_add(nanos(1));
         self.recorded = Time::from_nanos(end);
@@ -968,8 +1005,11 @@ impl Capture {
 
     fn send(&mut self, now: &Utterance, last: bool, send: &mut dyn FnMut(Outgoing<'_>)) {
         self.configure(now.frames);
-        let sound = &self.packet[..now.frames * FRAME_SAMPLES];
+        let sound = &mut self.packet[..now.frames * FRAME_SAMPLES];
         self.ending.copy_from_slice(&sound[sound.len() - SEAM..]);
+        // Only now, when nothing of it can be taken back any more.
+        self.volume.run(sound);
+        let sound = &*sound;
         self.unused = now.sequence.saturating_add(now.frames as u64);
         #[cfg(feature = "faults")]
         let last = last && !self.config.faults.no_last;

@@ -174,9 +174,10 @@ fn capture_does_not_allocate() {
     sound.resize(10 * 48_000, 0.0);
     sound.extend(speech(2.0));
 
-    for noise_suppression in [false, true] {
+    for (noise_suppression, automatic_volume) in [(false, false), (true, false), (true, true)] {
         let config = CaptureConfig {
             noise_suppression,
+            automatic_volume,
             ..CaptureConfig::default()
         };
         let (capture, sound) = (Capture::new(config).unwrap(), sound.clone());
@@ -187,6 +188,7 @@ fn capture_does_not_allocate() {
 
 fn use_capture(mut capture: Capture, sound: &[f32]) {
     let starts_on = capture.config().noise_suppression;
+    let starts_with_volume = capture.config().automatic_volume;
     let (mut packets, mut ends) = (0, 0);
     let in_use = calls(|| {
         for (part, transmit) in [
@@ -213,6 +215,8 @@ fn use_capture(mut capture: Capture, sound: &[f32]) {
                     // Most of the time as it was, and also changed while something is sent.
                     60 | 180 => capture.set_noise_suppression(!starts_on),
                     70 | 190 => capture.set_noise_suppression(starts_on),
+                    65 | 185 => capture.set_automatic_volume(!starts_with_volume),
+                    75 | 195 => capture.set_automatic_volume(starts_with_volume),
                     _ => {}
                 }
                 capture.set_format(Format {
