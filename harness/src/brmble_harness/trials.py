@@ -9,7 +9,7 @@ import zlib
 import numpy as np
 import soundfile as sf
 
-from . import analysis, detect, faults, material, opus, rig
+from . import analysis, closed, detect, faults, material, opus, rig
 from .signals import SR
 
 # Faults that must stay unnoticed. If one is found, the injector or a detector is wrong.
@@ -60,6 +60,7 @@ def part_clips(run, part):
 
 def rig_case(folder, run, part=None):
     """A recording as a case for fault injection: all of it, or one of its parts."""
+    closed.may_be_heard(name for c in run["material"]["clips"] for name in c["files"])
     rec, sr = sf.read(folder / "rec.wav")
     if sr != SR:
         raise ValueError("rig recordings are 48 kHz")

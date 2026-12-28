@@ -227,14 +227,12 @@ def calibrate(args):
 
 def false_alarms(args):
     """Limits come first and are then judged on other speakers: never the other way round."""
-    from . import calibrate as cal
-    from . import config, corpus
+    from . import proof
 
-    corpus.verify(false_alarms=True)
-    new = json.loads(config.PATH.read_text())
-    new["false_alarms"] = cal.false_alarms(new["detectors"], args.workers)
-    print(json.dumps({c: v["kinds"] for c, v in new["false_alarms"]["codecs"].items()}, indent=1))
-    return _write_limits(args, new)
+    got = proof.count(args.reason, args.workers)
+    print(json.dumps({c: v["kinds"] for c, v in got["codecs"].items()}, indent=1))
+    print("written: limits.json and false-alarms.json. The hash of the limits is another one now")
+    return PASS
 
 
 def _write_limits(args, new):
@@ -336,7 +334,7 @@ def parser():
     s.add_argument("--write", action="store_true")
 
     s = add("false-alarms", false_alarms, "count false alarms of the present limits in ten hours of unused speech")
-    s.add_argument("--write", action="store_true")
+    s.add_argument("--reason", help="why it is counted again. It stays in config/false-alarms.json")
     return p
 
 

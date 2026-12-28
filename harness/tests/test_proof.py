@@ -6,7 +6,21 @@ import subprocess
 
 import pytest
 
-from brmble_harness import calibrate, cli, config, corpus, detect, faults, metrics, proof, report, rig, selftest, trials
+from brmble_harness import (
+    calibrate,
+    cli,
+    closed,
+    config,
+    corpus,
+    detect,
+    faults,
+    metrics,
+    proof,
+    report,
+    rig,
+    selftest,
+    trials,
+)
 
 
 def reached(*a, **k):
@@ -82,6 +96,9 @@ def result(status="pass"):
     return {"status": status, "gates": gates, "faults": rows, "scored": mixed}
 
 
+REHEARSED = {"attempt": 1, "result": "pass", "made_up": True, "log": []}
+
+
 @pytest.fixture
 def ready(tmp_path, monkeypatch):
     """A repository in which everything is frozen, and a rig and a self-test that only note that they ran."""
@@ -90,17 +107,19 @@ def ready(tmp_path, monkeypatch):
     lim["false_alarms"] = {"detectors_sha256": calibrate.detectors_sha256(lim["detectors"]), "codecs": {}}
     monkeypatch.setattr(config, "PATH", tmp_path / "limits.json")
     config.PATH.write_text(json.dumps(lim))
-    monkeypatch.setattr(proof, "PATH", tmp_path / "proof.json")
+    monkeypatch.setenv("BRMBLE_HARNESS_DATA", str(tmp_path / "data"))
     monkeypatch.setattr(proof, "OUT", tmp_path / "out")
     for split in proof.ONCE:
         proof.path(split).write_text(json.dumps(
             {"plan": proof.plan(split), "side_by_side": 8, "workers": 8, "speech_sha256": proof.speech_sha256(split),
              "limits_sha256": proof.limits_sha256(), "attempts": []}))  # fmt: skip
+    change(proof.path("rehearsal"), attempts=[REHEARSED | {"instrument": closed.instrument()}])
     steps = []
 
     def step(name, value):
         def f(*a, **k):
-            steps.append((name, a, [x for split in proof.ONCE for x in proof.declared(split)["attempts"]]))
+            log = [x for split in proof.ONCE for x in proof.declared(split)["attempts"]]
+            steps.append((name, a, [x for x in log if "made_up" not in x]))
             if isinstance(value, BaseException):
                 raise value
             return value
@@ -116,7 +135,7 @@ def ready(tmp_path, monkeypatch):
     use()
     config.limits.cache_clear()  # what a test reads here is not for the tests after it
     for module, name in ((corpus, "verify"), (selftest, "versions"), (rig, "ensure_image")):
-        monkeypatch.setattr(module, name, lambda *a: None)
+        monkeypatch.setattr(module, name, lambda *a, **k: None)
     monkeypatch.setattr(rig, "make_material", lambda split, source, seconds: f"{split}/{source}")
     monkeypatch.setattr(rig, "recipe", recipe)
     monkeypatch.setattr(proof, "_changes", lambda split: [])
@@ -125,12 +144,18 @@ def ready(tmp_path, monkeypatch):
     config.limits.cache_clear()
 
 
+@pytest.fixture
+def unrehearsed(ready):
+    change(proof.path("rehearsal"), attempts=[])
+    return ready
+
+
 def change(file, **values):
     file.write_text(json.dumps(json.loads(file.read_text()) | values))
 
 
 def attempts():
-    return json.loads(proof.PATH.read_text())["attempts"]
+    return json.loads(proof.path("proof").read_text())["attempts"]
 
 
 # --- no other command ----------------------------------------------------------------------------------
@@ -172,7 +197,7 @@ def test_other_commands_refuse_the_proof_speakers(ready, capsys, command):
     ],
 )
 def test_the_recordings_themselves_say_whose_they_are(
-    ready, tmp_path, monkeypatch, capsys, command, split, speaker, why
+    unrehearsed, tmp_path, monkeypatch, capsys, command, split, speaker, why
 ):
     if speaker == "a proof speaker":
         speaker = corpus.speakers("proof")[0]
@@ -195,7 +220,7 @@ def only_counted():
 @pytest.mark.parametrize(
     "command", [["trial", "gap_10ms", "codec-40k-10ms/p230/0"], ["record"], ["selftest"], ["report", "x"]]
 )
-def test_no_command_takes_the_speech_of_the_count(ready, monkeypatch, capsys, command):
+def test_no_command_takes_the_speech_of_the_count(unrehearsed, monkeypatch, capsys, command):
     """It gives totals only. A trial would show how one speaker does."""
     for module, name in ((corpus, "verify"), (rig, "session")):
         monkeypatch.setattr(module, name, reached)
@@ -237,20 +262,20 @@ def test_the_proof_takes_no_options(ready, more):
 
 def test_limits_that_are_not_final_stop_the_proof(ready, capsys):
     change(config.PATH, not_final=["ranges.rig-tuned"])
-    change(proof.PATH, limits_sha256=proof.limits_sha256())
+    change(proof.path("proof"), limits_sha256=proof.limits_sha256())
     refused(ready, capsys, "not final: ranges.rig-tuned")
 
 
 def refused(ready, capsys, why):
-    before = proof.PATH.read_text()
+    before = proof.path("proof").read_text()
     assert cli.main(["proof"]) == cli.BROKEN
     assert why in capsys.readouterr().err
-    assert ready[0] == [] and proof.PATH.read_text() == before
+    assert ready[0] == [] and proof.path("proof").read_text() == before
 
 
 @pytest.mark.parametrize("name", ["limits_sha256", "speech_sha256", "plan"])
 def test_the_proof_must_be_the_declared_one(ready, capsys, name):
-    change(proof.PATH, **{name: proof.plan() | {"speakers": 10} if name == "plan" else "0" * 64})
+    change(proof.path("proof"), **{name: proof.plan() | {"speakers": 10} if name == "plan" else "0" * 64})
     refused(ready, capsys, "another plan: speakers" if name == "plan" else name)
 
 
@@ -265,24 +290,24 @@ def test_the_names_of_the_gates_are_declared_and_not_only_their_number(ready, mo
         ]
         monkeypatch.setattr(selftest, "expected", lambda with_rig: gates)
     elif what == "one decides no more":
-        change(proof.PATH, plan=p | {"deciding": p["deciding"][1:]})
+        change(proof.path("proof"), plan=p | {"deciding": p["deciding"][1:]})
     elif what == "both ways":  # two profiles change places. That is more than two names, and as many
         monkeypatch.setattr(selftest, "DECIDING", ("rig-tuned", "codec-72k-10ms"))
         assert len(proof.plan()["deciding"]) == 67
     else:
-        change(proof.PATH, plan=p | {"more": 1})
+        change(proof.path("proof"), plan=p | {"more": 1})
     refused(ready, capsys, "another plan: " + ("more" if what == "unknown" else "deciding"))
 
 
 def test_undeclared_limits_stop_the_proof(ready, capsys):
-    change(proof.PATH, limits_sha256=None)
+    change(proof.path("proof"), limits_sha256=None)
     refused(ready, capsys, "not frozen")
 
 
 def test_false_alarms_of_other_settings_stop_the_proof(ready, capsys):
     lim = json.loads(config.PATH.read_text())
     change(config.PATH, detectors=lim["detectors"] | {"residual_db": 99})
-    change(proof.PATH, limits_sha256=proof.limits_sha256())
+    change(proof.path("proof"), limits_sha256=proof.limits_sha256())
     refused(ready, capsys, "false alarms were counted with other")
     # The limits about several talkers play no part in that count.
     talkers = calibrate.detectors_sha256(lim["detectors"] | {"talker_peak_db": 99})
@@ -295,7 +320,7 @@ def test_false_alarms_of_other_detector_code_stop_the_proof(ready, tmp_path, mon
     monkeypatch.setattr(detect, "__file__", str(changed))
     changed.write_text("# only a comment\n" + source, encoding="utf-8")
     assert cli.main(["proof"]) == cli.PASS
-    change(proof.PATH, attempts=[])
+    change(proof.path("proof"), attempts=[])
     (proof.OUT / "1").rename(tmp_path / "elsewhere")
     ready[0].clear()
     changed.write_text(source.replace("BEGUN_MS = 20", "BEGUN_MS = 5"), encoding="utf-8")
@@ -382,8 +407,8 @@ def test_the_real_self_test_of_the_whole_plan_ends_with_a_verdict(ready, monkeyp
 
 
 @pytest.mark.parametrize(("misses", "want"), [(0, "pass"), (1, "pass"), (80, "fail")])
-def test_the_real_self_test_of_the_whole_rehearsal_ends_with_a_verdict(ready, monkeypatch, misses, want):
-    ready[1](session=recorded("rehearsal"))
+def test_the_real_self_test_of_the_whole_rehearsal_ends_with_a_verdict(unrehearsed, monkeypatch, misses, want):
+    unrehearsed[1](session=recorded("rehearsal"))
     jobs, missed = {}, {("faults in recordings", n) for n in range(misses)}
     monkeypatch.setattr(report, "selftest_md", REAL_REPORT)
     monkeypatch.setattr(selftest, "run", REAL_RUN)
@@ -566,8 +591,8 @@ TUNED, OURS = selftest.DECIDING
         ({}, ("found.rig-tuned.gap_10ms",), "fail"),  # for another reason than misses: no place for most of them
     ],
 )
-def test_what_a_rehearsal_says(ready, capsys, missed, failed, want):
-    ready[1](session=recorded("rehearsal"), test=rehearsal_result(missed.items(), failed))
+def test_what_a_rehearsal_says(unrehearsed, capsys, missed, failed, want):
+    unrehearsed[1](session=recorded("rehearsal"), test=rehearsal_result(missed.items(), failed))
     assert cli.main(["rehearsal"]) == {"pass": cli.PASS, "fail": cli.FAILED}.get(want, cli.NOTHING_PROVEN)
     d = proof.declared("rehearsal")
     assert proof.verdict(d) == want and bool(d["attempts"][0]["why"]) == (want != "pass")
@@ -580,20 +605,20 @@ def test_what_a_rehearsal_says(ready, capsys, missed, failed, want):
 
 
 @pytest.mark.parametrize("command", [["trial", "gap_10ms", "codec-40k-10ms/s5/0", "--split", "rehearsal"]])
-def test_the_speakers_of_the_rehearsal_are_closed_until_then(ready, capsys, command):
+def test_the_speakers_of_the_rehearsal_are_closed_until_then(unrehearsed, capsys, command):
     assert cli.main(command) == cli.BROKEN
     assert "rehearsal speakers are still unused" in capsys.readouterr().err
 
 
-def test_the_rehearsal_must_be_the_declared_one(ready, monkeypatch, capsys):
+def test_the_rehearsal_must_be_the_declared_one(unrehearsed, monkeypatch, capsys):
     for name, value in (("speech_sha256", "0"), ("limits_sha256", "0"), ("plan", proof.plan())):
         before = proof.path("rehearsal").read_text()
         change(proof.path("rehearsal"), **{name: value})
-        assert cli.main(["rehearsal"]) == cli.BROKEN and ready[0] == []
+        assert cli.main(["rehearsal"]) == cli.BROKEN and unrehearsed[0] == []
         assert ("another plan" if name == "plan" else name) in capsys.readouterr().err
         proof.path("rehearsal").write_text(before)
     with pytest.raises(proof.ProofError, match="trials"):
-        ready[1](session=recorded("rehearsal"), test=rehearsal_result(skipped=0) | {"faults": []})
+        unrehearsed[1](session=recorded("rehearsal"), test=rehearsal_result(skipped=0) | {"faults": []})
         proof.run("rehearsal")
 
 

@@ -406,10 +406,13 @@ def false_alarms(lim, workers=None, pieces=None):
     All speech of the "false_alarms" split goes once through each codec, and no sentence comes twice. The codecs carry
     the same speech, so their counts are never added up.
     """
+    before = detectors_sha256(lim)
     count = len(material.pieces("false_alarms")[:pieces])
     rows = run_all(good_audio, [(n, c, lim) for n in range(count) for c in trials.OFFLINE], workers, "false alarms")
     codecs = {c: rates([r for r in rows if r["codec"] == c]) for c in trials.OFFLINE}
-    return {"detectors_sha256": detectors_sha256(lim), "codecs": codecs}
+    if detectors_sha256(lim) != before:
+        raise RigError("the detectors were changed while they were counted, so nobody knows whose count this is")
+    return {"detectors_sha256": before, "codecs": codecs}
 
 
 def rates(rows):

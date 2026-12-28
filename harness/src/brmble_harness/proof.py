@@ -6,67 +6,29 @@ config/rehearsal.json. The commands take no options. The start of an attempt is 
 the verdict before any result is shown. A verdict is final, good or bad. Only an attempt that the machine spoilt may be
 followed by another.
 
-Until there is a verdict, `allow` keeps every other command away from these speakers.
+The proof comes after a rehearsal, with the same instrument. `harness false-alarms` keeps a log in the same way, in
+config/false-alarms.json. Until there is a verdict, `closed` keeps everybody else away from these speakers.
 """
 
 import hashlib
 import json
 import subprocess
-import time
 from collections import Counter
 
-from . import calibrate, config, corpus, faults, material, rig, selftest, trials
+from . import calibrate, closed, config, corpus, faults, material, report, rig, selftest, trials
 
 ROOT = config.PATH.parents[1]
-PATH = config.PATH.parent / "proof.json"
 OUT = ROOT / "out" / "proof"
 FINAL = ("pass", "fail")
-NOT_PASSED = "not passed"  # only a rehearsal can end like this: the owner chooses
 NO_VERDICT = "no verdict"
-ONCE = ("proof", "rehearsal")  # splits that are used once, each by the command with that name
-COUNTED = "false_alarms"  # the split of that count. It starts with other sentences of the evaluation speakers
+STOPPED = "stopped"  # a count without totals
 
-
-class ProofError(RuntimeError):
-    """The proof speakers would be used in another way than declared."""
-
-
-def path(split):
-    return PATH.with_name(f"{split}.json")
+ProofError, ONCE, NOT_PASSED, COUNTED = closed.ProofError, closed.ONCE, closed.NOT_PASSED, closed.COUNTED
+path, declared, verdict, allow = closed.path, closed.declared, closed.verdict, closed.allow
 
 
 def recorded_in(split):
     return OUT if split == "proof" else OUT.with_name("rehearsal-of-ten")
-
-
-def declared(split="proof"):
-    return json.loads(path(split).read_text(encoding="utf-8")) | {"split": split}
-
-
-def _save(d):
-    path(d["split"]).write_text(json.dumps(d, indent=1) + "\n", encoding="utf-8", newline="\n")
-
-
-def verdict(d):
-    """The result of the attempt that gave one, "pass" or "fail". None before that."""
-    return next((a["result"] for a in d["attempts"] if a["result"] in (*FINAL, NOT_PASSED)), None)
-
-
-def allow(split, speakers=()):
-    """Raise when a command would use speakers that are kept for another one.
-
-    The proof speakers are for `harness proof`, until there is a verdict, and those of the rehearsal in the same way for
-    `harness rehearsal`. The speech of the count of false alarms is for `harness false-alarms`, which gives totals. Four
-    of its speakers are in the rehearsal too, and nobody may see how one of them does.
-    """
-    if split == COUNTED:
-        raise ProofError("this speech is only for the count of false alarms: by `harness false-alarms`")
-    for kept in ONCE:
-        if (split == kept or set(speakers) & set(corpus.speakers(kept))) and not verdict(declared(kept)):
-            raise ProofError(
-                f"the {kept} speakers are still unused, and can be used once: by `harness {kept}`. "
-                "Use --split calibration"
-            )
 
 
 # --- what is declared ----------------------------------------------------------------------------------
@@ -140,7 +102,7 @@ def commit():
 def _changes(split="proof"):
     """Files of the harness that are not as committed. The log of the attempts itself does not count."""
     lines = _git("status", "--porcelain", "--", ".").splitlines()
-    return [line[3:] for line in lines if not line.endswith(f"config/{split}.json")]
+    return [line[3:] for line in lines if not line.endswith(f"config/{path(split).name}")]
 
 
 def _git(*args):
@@ -167,12 +129,30 @@ def require_ready(d):
     if wrong := sorted(k for k in now.keys() | then.keys() if now.get(k) != then.get(k)):
         raise ProofError(f"{name} declares another plan: {', '.join(wrong)}")
     if lim["false_alarms"].get("detectors_sha256") != calibrate.detectors_sha256(lim["detectors"]):
-        raise ProofError("the false alarms were counted with other detectors. Run: harness false-alarms --write")
+        raise ProofError("the false alarms were counted with other detectors. Run: harness false-alarms")
     if changed := _changes(split):
         raise ProofError(f"commit these first, so that the code of the {split} is known: {', '.join(changed)}")
+    if split == "proof":
+        _require_rehearsal(d)
     corpus.verify()
     selftest.versions()
     rig.ensure_image()
+
+
+def _require_rehearsal(d):
+    """The proof can be given once, so first the same instrument has to be good enough on ten other speakers."""
+    a = closed.judged(declared("rehearsal"))
+    if not a:
+        raise ProofError("the rehearsal comes first: `harness rehearsal`")
+    if a["result"] not in ("pass", NOT_PASSED):
+        raise ProofError(f"the rehearsal ended with {a['result']!r}, so there is no proof with this instrument")
+    if a["result"] == NOT_PASSED and not str(d.get("owner_decision") or "").strip():
+        raise ProofError(
+            f"the rehearsal has not passed. Only the owner can choose the proof now: write what he decided, with the "
+            f"date, as owner_decision in {path('proof').name}"
+        )
+    if a.get("instrument") != closed.instrument():
+        raise ProofError("the instrument was changed after the rehearsal: code, rig, versions or limits")
 
 
 # --- the attempt ---------------------------------------------------------------------------------------
@@ -183,24 +163,34 @@ def _attempt(d):
     if d["attempts"] and d["attempts"][-1]["result"] is None:
         # The recordings that exist are kept, so nobody can choose between two of the same.
         a, what = d["attempts"][-1], "continued"
+        _require_the_same(a)
     else:
         number = len(d["attempts"]) + 1
         folder = recorded_in(d["split"]) / str(number)
         if folder.exists():
             raise ProofError(f"{folder} exists, but {path(d['split']).name} knows no such attempt")
         a, what = {"attempt": number, "result": None, "image": rig.image(), "log": []}, "started"
+        a["instrument"] = closed.instrument()
         d["attempts"].append(a)
-    _log(d, a, f"{what} with {commit()}")
+    closed.log(d, a, f"{what} with {commit()}")
     return a
 
 
-def _log(d, a, what):
-    a["log"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "what": what})
-    _save(d)
+def _require_the_same(a):
+    if a["instrument"] != closed.instrument():
+        raise ProofError(
+            "the instrument was changed since this attempt began: code, rig, versions or limits. Put it back, or let "
+            f"the owner end this attempt by hand, as {NO_VERDICT!r} with the reason in its log"
+        )
 
 
 def run(split="proof"):
     """The whole proof, or the whole rehearsal. Returns (result of the self-test, folder)."""
+    with closed.locked(split), closed.opened(split):
+        return _run(split)
+
+
+def _run(split):
     d = declared(split)
     require_ready(d)
     a = _attempt(d)
@@ -211,15 +201,16 @@ def run(split="proof"):
         check_recordings(found, split)
         r = selftest.run(found, split, None, d["workers"])
         check_result(r, split)
+        _require_the_same(a)
         if split == "rehearsal":
             r["rehearsal"] = rehearsed(r)
     except rig.SpoiltSession as e:
         a |= {"result": NO_VERDICT}
-        _log(d, a, f"ended, the machine spoilt it: {e}")
+        closed.log(d, a, f"ended, the machine spoilt it: {e}")
         raise
     except BaseException as e:
         # No verdict, and not the machine. The attempt stays open and goes on with the same recordings.
-        _log(d, a, f"stopped, {type(e).__name__}: {e}")
+        closed.log(d, a, f"stopped, {type(e).__name__}: {e}")
         raise
     made = sorted((f.parent.name, run["recording_sha256"]) for f, run in found)
     a |= r.get("rehearsal") or {"result": r["status"]}
@@ -233,8 +224,48 @@ def run(split="proof"):
         "invalid_runs": sum(s["invalid"] for s in shares.values()),
         "recordings_sha256": hashlib.sha256(json.dumps(made).encode()).hexdigest(),
     }
-    _log(d, a, "ended")
+    closed.log(d, a, "ended")
     return r, folder
+
+
+def count(reason=None, workers=None):
+    """The false alarms of the frozen limits, in speech that they never saw. Returns the totals.
+
+    Whoever counts again until the number is nice has tuned the detectors on this speech. So every start stays in the
+    log, the totals are in it before anybody sees them, and another count needs a reason.
+    """
+    with closed.locked(COUNTED), closed.opened(COUNTED):
+        d = declared(COUNTED)
+        if d["attempts"] and not (reason or "").strip():
+            raise ProofError(
+                f"{path(COUNTED).name} has {len(d['attempts'])} earlier counts, finished or not. "
+                "Another one needs --reason, and that stays in the file"
+            )
+        _require_committed()
+        corpus.verify(false_alarms=True)
+        lim = json.loads(config.PATH.read_text())
+        a = {"attempt": len(d["attempts"]) + 1, "result": None, "reason": reason, "log": []}
+        a["instrument"] = closed.instrument()
+        d["attempts"].append(a)
+        closed.log(d, a, f"started with {commit()}")
+        try:
+            got = report.rounded(calibrate.false_alarms(lim["detectors"], workers))
+            _require_committed()
+            if closed.instrument() != a["instrument"]:
+                raise ProofError("the harness was changed during the count, so nobody knows whose count this is")
+        except BaseException as e:
+            a["result"] = STOPPED
+            closed.log(d, a, f"stopped without totals, {type(e).__name__}: {e}")
+            raise
+        a |= {"result": "counted", **got}
+        closed.log(d, a, "ended")
+        config.PATH.write_text(json.dumps(lim | {"false_alarms": got}, indent=1) + "\n", newline="\n")
+        return got
+
+
+def _require_committed():
+    if changed := _changes(COUNTED):
+        raise ProofError(f"commit these first, so that it is known what is counted: {', '.join(changed)}")
 
 
 # --- is it complete? ------------------------------------------------------------------------------------

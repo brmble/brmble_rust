@@ -143,10 +143,19 @@ def verify(false_alarms=False):
 
 
 def load_vctk(entry):
+    """The only way to the sound of a sentence. What is kept for another command stays closed, whoever asks."""
+    from . import closed
+
+    closed.may_be_heard([entry["name"]])
     x, sr = sf.read(_vctk_path(entry["name"]), dtype="float64")
     if sr != SR or x.ndim != 1:
         raise CorpusError(f"{entry['name']} is not 48 kHz mono")
     return x
+
+
+def only_in(name):
+    """The entries of one list, as it is in the manifest."""
+    return _splits()[name]
 
 
 def splits(name):

@@ -1,0 +1,24 @@
+{
+ "purpose": "Every count of the false alarms, in speech that no limit for a single moment comes from. Counting until the number is nice would tune the detectors on this speech, so every start stays here.",
+ "command": "uv run harness false-alarms [--reason TEXT]",
+ "split": "false_alarms",
+ "rule": "The start is written before anything is counted, and the totals before they are shown. Another count needs a reason. Only totals come out, because four of the speakers are in the rehearsal too",
+ "before_this_log": "The counts before 2026-12-28 are in the README of the harness and in document 03, section 8.4",
+ "attempts": [
+  {
+   "attempt": 1,
+   "result": "stopped",
+   "reason": null,
+   "log": [
+    {
+     "at": "2026-12-28T19:07:00+0100",
+     "what": "started with af6f08e91"
+    },
+    {
+     "at": "2026-12-28T19:12:00+0100",
+     "what": "stopped without totals, by hand: a review had found two faults in a detector that was counted. No total was made, printed or read. Written down by hand afterwards"
+    }
+   ]
+  }
+ ]
+}

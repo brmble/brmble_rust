@@ -38,7 +38,7 @@ uv run harness selftest --offline --split calibration
 | `harness analyse FILE.wav [--reference IN.wav]` | All signal measures of one file as JSON, with the time of every event |
 | `harness trial gap_10ms codec-40k-10ms/p250/0` | Repeat one case of the self-test |
 | `harness calibrate DIR DIR [--write]` | New limits, from recordings of the calibration and the evaluation speakers. Writing them is an owner decision |
-| `harness false-alarms [--write]` | Count false alarms of the present limits. Needs `harness fetch --false-alarms`, 900 MB more |
+| `harness false-alarms [--reason TEXT]` | Count false alarms of the present limits, and write them to `limits.json`. Every start is logged in `config/false-alarms.json`, and a second one needs a reason. Needs `harness fetch --false-alarms`, 900 MB more |
 
 A session of recordings gives no verdict when more than 10% of its runs were spoilt by the machine, or when one needed more than three tries. `selftest`, `report` and `calibrate` then all end with exit code 2. They do the same with recordings of other settings or another image than the present ones, and, except for `report`, of a damaged network. With several sessions in one folder, each is judged on its own.
 
@@ -141,7 +141,7 @@ A lost start is speech that is missing before the output has been present for 20
 All limits are in [config/limits.json](config/limits.json). Changing one is an owner decision.
 
 1. `calibrate` makes limits of two sorts. A limit is the worst score that good audio reached plus a margin that is fixed in `calibrate.py`. The limits for **single moments**, such as a gap or a click, come from the ten **calibration** speakers only. What a **whole piece** may look like, such as its level and its treble, comes from the 24 **evaluation** speakers as well. A rehearsal that failed used those up, and the owner agreed to this on 2026-12-28. They can never prove anything again. The gap limit is the 30 dB of the specification. The waveform match has rare outliers on good audio, so it has a budget instead: at most one false event per hour, for both bands together, in the setting of Opus that has the most ([how these two limits came about](#how-the-two-limits-of-mismatch-came-about)).
-2. `false-alarms` then counts how often the limits for single moments are wrong, on 28 speakers that those limits never saw, 24 of them the evaluation speakers. Only totals come out of it.
+2. `false-alarms` then counts how often the limits for single moments are wrong, on 28 speakers that those limits never saw, 24 of them the evaluation speakers. Only totals come out of it. Counting until the number is nice would tune the detectors on this speech, so [config/false-alarms.json](config/false-alarms.json) keeps every start, the totals before they are shown, and the reason for another count. It counts only committed code, and refuses the result if anything of the harness changed meanwhile.
 3. The self-test injects faults in audio of 64 **proof** speakers that nothing else uses, offline and in recordings.
 
 A fault with a time is only "found" when the right detector reports it at that time. A fault without a time must move its own measure outside the calibrated range, in the right direction.
@@ -702,6 +702,10 @@ The proof speakers can prove something only once, so there is one command for th
 
 **`uv run harness rehearsal` comes first,** once, on the ten speakers that are in no other list. It has the same lock, with its own declaration in [config/rehearsal.json](config/rehearsal.json): 120 recordings, 120 pieces for each profile, and 60 mixes of talkers. It proves nothing. It says whether the proof has a fair chance, by a rule that was fixed before it: [document 03, section 8.4, G](../docs/research/03-automated-audio-testing.md). Its three outcomes are "pass", "not passed" (the owner chooses) and "fail". What follows here holds for both.
 
+**The proof starts only after a rehearsal that passed.** After "not passed" it needs what the owner decided, written as `owner_decision` in `proof.json`. After "fail" it never starts.
+
+**And only with the instrument that was rehearsed.** Every attempt records one hash of all code of the harness (comments aside), the rig, `uv.lock` and the limits. The proof compares it with that of the rehearsal, and compares it again before the verdict. So also a change that only touches a table closes the way to the proof. That is strict on purpose: nobody has to argue about which change was harmless.
+
 It starts only when no limit is listed under `not_final`, speech, limits and plan are the declared ones, the false alarms were counted with the present detectors, code included, and every file of the harness is committed. Before a verdict it checks that exactly the planned recordings, speakers, trials and gates are there.
 
 `attempts` in the same file is the log. The start is written there before the first recording, and the verdict before anything is shown. Commit the file after each of them.
@@ -714,7 +718,9 @@ It starts only when no limit is listed under `not_final`, speech, limits and pla
 
 **The whole path was tried once, on 2026-12-28, with the ten calibration speakers** in a throw-away copy: 60 recordings and 8 of the faults. It was killed during the first three recordings, started again, made those three again, and ended with a verdict in the log. That verdict was "fail", as it has to be: ten speakers cannot prove 95%. A third start was refused. The numbers of the real plan, with 64 speakers, are only tried in a test without audio.
 
-Until there is a verdict, every other command that knows whose speech it gets refuses these speakers, also when a recording of them is given with another `--split`. `harness analyse` does not know that: it opens any file. So do not use it on `out/proof` or `out/rehearsal-of-ten`. Every command that needs the corpus also checks the SHA-256 of all its files, these speakers included. That reads their bytes and measures nothing. After it they are a fixed regression set: a detector that is changed because of them needs new speakers for its proof. VCTK has none left.
+Until there is a verdict, nothing else can open these speakers. The lock is where a sentence is read (`corpus.load_vctk`) and where a recording is taken apart (`trials.rig_case`), so it also holds for scripts outside the harness, such as `crates/brmble-testkit/compare/speech.py`. The speech of `false-alarms` has the same lock, and no result ever opens it. `harness analyse` does not know whose speech it gets: it opens any file. So do not use it on `out/proof` or `out/rehearsal-of-ten`. Every command that needs the corpus also checks the SHA-256 of all its files, these speakers included. That reads their bytes and measures nothing. After it they are a fixed regression set: a detector that is changed because of them needs new speakers for its proof. VCTK has none left.
+
+**Only one at a time.** `proof.lock`, `rehearsal.lock` and `false_alarms.lock` in the data folder exist while such a command runs, from reading its declaration until the result is written. After a crash the file stays, and the message says which file to delete.
 
 ## Tests
 
