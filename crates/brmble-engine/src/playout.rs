@@ -97,6 +97,11 @@ pub struct PlayoutConfig {
     pub faults: Faults,
 }
 
+/// The time of arrival of a packet that only came as a copy in a later one. That says nothing about how late
+/// packets are, so it has no influence on the delay. For the simulator, like [`Faults::wait`].
+#[cfg(feature = "faults")]
+pub const COPY: Time = Time::MAX;
+
 /// Deliberate faults, to prove that the tests notice them.
 #[cfg(feature = "faults")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -107,6 +112,9 @@ pub struct Faults {
     pub linear_resampler: bool,
     /// Cuts loud mixes off, as official Mumble does.
     pub no_limiter: bool,
+    /// Waits this much longer for every packet. No fault: the simulator tries copies of lost packets with
+    /// it, which nobody sends yet.
+    pub wait: Duration,
 }
 
 impl Default for PlayoutConfig {
@@ -477,6 +485,11 @@ impl Playout {
         for stream in self.streams.iter_mut().filter(|s| s.talker.is_some()) {
             stream.shift_rounds(count, self.clock);
         }
+    }
+
+    #[cfg(feature = "faults")]
+    pub fn set_faults(&mut self, faults: Faults) {
+        self.config.faults = faults;
     }
 
     /// Lets `count` samples pass from `now` on that nobody hears, because the computer slept or this thread

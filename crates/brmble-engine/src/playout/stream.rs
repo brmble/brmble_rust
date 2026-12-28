@@ -275,7 +275,13 @@ impl Stream {
             return Arrived::Duplicate;
         }
         self.heard = clock;
-        self.arrivals.arrived(start, length, packet.arrival);
+        #[cfg(feature = "faults")]
+        let copy = packet.arrival == super::COPY;
+        #[cfg(not(feature = "faults"))]
+        let copy = false;
+        if !copy {
+            self.arrivals.arrived(start, length, packet.arrival);
+        }
         let settled = match self.state {
             // Speech ended properly before this packet came.
             State::Idle if self.fresh => self.decode_at,
@@ -541,8 +547,12 @@ impl Stream {
 
     /// The offset that playback should have.
     fn wanted(&mut self, config: &PlayoutConfig) -> Option<i64> {
+        #[cfg(feature = "faults")]
+        let longer = samples(config.faults.wait);
+        #[cfg(not(feature = "faults"))]
+        let longer = 0;
         let config = &config.delay;
-        let target = self.arrivals.target(config)?;
+        let target = self.arrivals.target(config)? - longer;
         // The copy of a lost packet is in the next one, so that has to be there as well.
         let wait = config.wait_for_fec && self.loss > 0.01;
         Some(target - CLOSE - if wait { self.fec } else { 0 })
