@@ -1229,7 +1229,10 @@ impl Session {
             resync: ping.resync(),
         };
         connection.received_by_server = counted;
-        if connection.route() == Route::Udp {
+        // A number that is left out would count as 0, and the next one as a jump.
+        let numbers = [ping.good, ping.late, ping.lost, ping.resync];
+        let is_whole = ping.timestamp.is_some() && numbers.iter().all(Option::is_some);
+        if is_whole && connection.route() == Route::Udp {
             connection.copies.reported(Reported {
                 asked: sent,
                 answered: now,

@@ -1018,6 +1018,45 @@ fn no_copies_without_a_count_that_goes_on() {
     assert!(!rig.session.needs_copies(rig.now));
 }
 
+/// It neither turns copies on nor off, and the next whole answer goes on from the last whole one.
+#[test]
+fn an_answer_that_leaves_a_number_out_says_nothing_about_copies() {
+    type LeaveOut = fn(&mut messages::Ping);
+    let fields: [(&str, LeaveOut); 5] = [
+        ("timestamp", |pong| pong.timestamp = None),
+        ("good", |pong| pong.good = None),
+        ("late", |pong| pong.late = None),
+        ("lost", |pong| pong.lost = None),
+        ("resync", |pong| pong.resync = None),
+    ];
+    for (field, leave_out) in fields {
+        let mut rig = Rig::online();
+        rig.server.answers_tcp = false;
+        let mut answer = |good, lost, is_whole: bool| {
+            rig.run(secs(5));
+            let mut pong = messages::Ping {
+                timestamp: Some(rig.now.as_micros() as u64),
+                good: Some(good),
+                late: Some(20),
+                lost: Some(lost),
+                resync: Some(3),
+                ..Default::default()
+            };
+            if !is_whole {
+                leave_out(&mut pong);
+            }
+            rig.receive(pong);
+            rig.session.needs_copies(rig.now)
+        };
+        assert!(!answer(1000, 100, true));
+        assert!(!answer(1500, 100, false), "{field}");
+        assert!(!answer(2000, 100, true), "nothing got lost, {field}");
+        assert!(answer(2450, 150, true), "{field}");
+        assert!(answer(2900, 200, false), "{field}");
+        assert!(answer(3350, 250, true), "{field}");
+    }
+}
+
 /// Over TCP nothing gets lost. The server still counts what we try over UDP.
 #[test]
 fn no_copies_over_the_tunnel() {
