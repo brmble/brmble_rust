@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 from . import mute_account, mute_report, mute_rig, mute_young, rig
+from .config import PATH as LIMITS
 from .config import limits
 from .signals import SR
 
@@ -224,8 +225,27 @@ def _write(path, what):
     return _hash(text.encode())
 
 
+def instrument():
+    """The hash of all that has a part in a verdict: all code of the harness, its limits, the images and the versions of
+    what it uses. The hashes of the judge and of the account only say which of the two changed."""
+    package, root = Path(__file__).parent, rig.ROOT
+    files = [*sorted(package.glob("*.py")), LIMITS, root / "pyproject.toml", root / "uv.lock"]
+    files += sorted(path for path in mute_rig.FOLDER.iterdir() if path.suffix not in (".md", ".json"))
+    files += [mute_rig.FOLDER / name for name in ("limits.json", "young.json")]
+    parts = []
+    for path in files:
+        # The same on every system, whatever git does with line ends there.
+        parts += [path.relative_to(root).as_posix(), path.read_text(encoding="utf-8")]
+    return _hash("\0".join(parts).encode())
+
+
 def tools():
-    return {"plan": plan_hash(), "judge": mute_rig.tool(), "account": mute_account.tool()}
+    return {
+        "plan": plan_hash(),
+        "judge": mute_rig.tool(),
+        "account": mute_account.tool(),
+        "harness": instrument(),
+    }
 
 
 def open_sealed(root):
@@ -242,10 +262,27 @@ def open_sealed(root):
     _write(root / OPENED, tools())
 
 
-def refuse_sealed(folder):
-    """Raises if this folder is in, or has, a session that these versions of the tools may not look at."""
+def session_of(folder):
+    """The folder of the session in which this folder is, or None."""
     folder = Path(folder).resolve()
-    for note in [*(parent / SEALED for parent in (folder, *folder.parents)), *folder.glob(f"**/{SEALED}")]:
-        opened = note.with_name(OPENED)
-        if note.exists() and (not opened.exists() or json.loads(opened.read_text()) != tools()):
-            raise rig.RigError(f"{note.parent} is sealed. It opens only for the frozen versions of the tools")
+    return next((parent for parent in (folder, *folder.parents) if (parent / SEALED).exists()), None)
+
+
+def refuse_sealed(folder):
+    """Raises if this folder is in, or has, a session that these versions of the tools may not look at, or a recording
+    of it that is not as it was recorded. For right before each look at the recordings."""
+    folder, known = Path(folder).resolve(), set()
+    notes = [session_of(folder), *(note.parent for note in folder.glob(f"**/{SEALED}"))]
+    for root in dict.fromkeys(filter(None, notes)):
+        opened = root / OPENED
+        if not opened.exists() or json.loads(opened.read_text()) != tools():
+            raise rig.RigError(f"{root} is sealed. It opens only for the frozen versions of the tools")
+        for one in json.loads((root / SEALED).read_text())["tries"]:
+            path = root / one["folder"] / one["try"]
+            if folder in (path, *path.parents) or path in folder.parents:
+                known.add(path)
+                if _hashes(path) != one["files"]:
+                    raise rig.RigError(f"{one['folder']}/{one['try']} is not as it was recorded")
+    for path in folder.glob("**/run.json"):
+        if path.parent not in known and json.loads(path.read_text()).get("tool") == plan_hash():
+            raise rig.RigError(f"{path.parent} is by the plan of the session, and not in its folder")

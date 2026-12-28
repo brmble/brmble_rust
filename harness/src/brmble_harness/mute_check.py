@@ -32,8 +32,11 @@ def run(recordings, jobs=1, encoder=None):
     """`encoder` is only for recordings of a program that was built without its encoder next to it. Returns the worst
     exit code of the two."""
     root = Path(recordings).resolve()
-    # Here as well, because the container only sees this one folder.
+    # Here as well, so that it stops before anything is built.
     mute_session.refuse_sealed(root)
+    # In there it is looked at once more, and for that the container has to see the whole session.
+    top = mute_session.session_of(root) or root
+    inside = "/".join(["/recordings", *root.relative_to(top).parts])
     runs = [json.loads(path.read_text()) for path in sorted(root.glob("**/try*/run.json"))]
     images, commits = {r["image"] for r in runs}, {r["brmble"]["commit"] for r in runs}
     if len(images) != 1 or (len(commits) != 1 and not encoder):
@@ -43,10 +46,10 @@ def run(recordings, jobs=1, encoder=None):
     # As the user on Linux, so that the reports are not of root there.
     user = ["--user", f"{os.getuid()}:{os.getgid()}"] if hasattr(os, "getuid") else []
     cmd = ["docker", "run", "--rm", "--name", name, "--network", "none", "--cpus", str(jobs), *user]
-    cmd += ["-v", f"{rig.ROOT}:/harness:ro", "-v", f"{root}:/recordings", "-v", f"{encoder.parent}:/encoder:ro"]
+    cmd += ["-v", f"{rig.ROOT}:/harness:ro", "-v", f"{top}:/recordings", "-v", f"{encoder.parent}:/encoder:ro"]
     for k, v in {"BRMBLE_ENCODER": f"/encoder/{encoder.name}", "OPENBLAS_NUM_THREADS": 1, "OMP_NUM_THREADS": 1}.items():
         cmd += ["-e", f"{k}={v}"]
     cmd.append(ensure_image(*images))
-    judge = ["mute", "--recordings", "/recordings", "--jobs", str(jobs)]
-    account = ["mute-account", "/recordings", "--jobs", str(jobs)]
+    judge = ["mute", "--recordings", inside, "--jobs", str(jobs)]
+    account = ["mute-account", inside, "--jobs", str(jobs)]
     return max(subprocess.run([*cmd, *what]).returncode for what in (judge, account))

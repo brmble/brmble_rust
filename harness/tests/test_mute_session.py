@@ -1,7 +1,9 @@
 """A session that is recorded before the judge is final: by the plan and nothing else, and closed until then."""
 
 import json
+import shutil
 import stat
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -183,6 +185,52 @@ def test_what_is_sealed_cannot_be_looked_at(session, monkeypatch):
     monkeypatch.setattr(mute_rig, "tool", lambda: "another")
     with pytest.raises(rig.RigError, match="is sealed"):
         mute_session.refuse_sealed(session.root)
+
+
+def test_a_file_that_changes_after_the_opening_is_noticed(session):
+    mute_session.record(session.root)
+    freeze()
+    mute_session.open_sealed(session.root)
+    path = session.root / "good/mute-udp-0/try1/rec.wav"
+    path.chmod(stat.S_IREAD | stat.S_IWRITE)
+    path.write_bytes(b"something else")
+    for folder in (session.root, session.root / "good", path.parent):
+        with pytest.raises(rig.RigError, match="is not as it was recorded"):
+            mute_session.refuse_sealed(folder)
+    # Another program has nothing to do with it. A report next to the recordings is no change either.
+    (session.root / "fault-1" / "report.json").write_text("{}")
+    mute_session.refuse_sealed(session.root / "fault-1")
+
+
+def test_a_recording_of_the_plan_outside_of_its_folder_is_refused(session, tmp_path):
+    mute_session.record(session.root)
+    copy = tmp_path / "elsewhere" / "mute-udp-0" / "try1"
+    shutil.copytree(session.root / "good/mute-udp-0/try1", copy)
+    freeze()
+    mute_session.open_sealed(session.root)
+    for folder in (copy, tmp_path / "elsewhere"):
+        with pytest.raises(rig.RigError, match="not in its folder"):
+            mute_session.refuse_sealed(folder)
+    # Nor one that somebody put into the session.
+    shutil.copytree(copy, session.root / "good/mute-udp-0/try7")
+    with pytest.raises(rig.RigError, match="not in its folder"):
+        mute_session.refuse_sealed(session.root / "good")
+    run = json.loads((copy / "run.json").read_text()) | {"tool": "another plan"}
+    (copy / "run.json").chmod(stat.S_IREAD | stat.S_IWRITE)
+    (copy / "run.json").write_text(json.dumps(run))
+    mute_session.refuse_sealed(copy)
+
+
+@pytest.mark.parametrize("name", ["mute_report", "mute_check", "mute_session", "mute_verdict", "rig", "cli", "report"])
+def test_all_code_that_has_a_part_in_the_verdict_is_frozen(monkeypatch, name):
+    before, read = mute_session.tools(), Path.read_text
+
+    def changed(path, *args, **how):
+        return read(path, *args, **how) + ("# another line\n" if path.name == f"{name}.py" else "")
+
+    monkeypatch.setattr(Path, "read_text", changed)
+    after = mute_session.tools()
+    assert [what for what in before if before[what] != after[what]] == ["harness"]
 
 
 def test_a_file_that_changed_is_noticed(session):
