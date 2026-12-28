@@ -155,7 +155,7 @@ ViSQOL and PLCMOS must drop for a bad resampler and for noise. For clipping they
 
 ## Results
 
-**The limits are frozen, and nothing is proven yet.** The owner froze all of `limits.json` on 2026-12-27 ([what he agreed to](../docs/research/03-automated-audio-testing.md), section 8.4). The rehearsal has not been measured, and the proof on unused speakers has not been run.
+**The limits are frozen, and nothing is proven yet.** The owner froze all of `limits.json` on 2026-12-27 ([what he agreed to](../docs/research/03-automated-audio-testing.md), section 8.4). **The rehearsal on 2026-12-28 was not good enough** ([see below](#rehearsal-on-evaluation-speech)), so the proof on unused speakers has not been run.
 
 The limits in [config/limits.json](config/limits.json) come from the ten calibration speakers:
 
@@ -277,6 +277,41 @@ What the choice costs, in faults that are found (*measured* on calibration speec
 | One cut of 8 / 20 / 120 samples in speech, of 192 | 166 / 192 / 192 | 166 / 192 / 192 | 166 / 192 / 192 |
 | A cut undone after 10 ms: 11 / 20 / 36 samples, of 192 | 124 / 133 / 174 | 128 / 143 / 177 | 115 / 141 / 177 |
 | A cut undone after 20 ms: 11 / 20 / 36 samples, of 192 | 148 / 172 / 182 | 148 / 176 / 182 | 147 / 173 / 181 |
+
+### Rehearsal on evaluation speech
+
+Judged once, on 2026-12-28, with the frozen limits (*measured*): 144 recordings of 24 speakers that no limit comes from. **Not good enough by the rule that was fixed before** ([document 03](../docs/research/03-automated-audio-testing.md), section 8.4). Of 170 gates 46 passed and 2 failed, and for 122 there were too few speakers to prove what was found. These are all misses of the gates for faults and controls:
+
+| Gate | Self-test, 10 speakers | Rehearsal, 24 speakers | Together | |
+|---|---|---|---|---|
+| Five swapped packets are found, 40 kb/s with 10 ms | 1 of 60 | **8 of 144** | **9** | **Failed** |
+| Untouched speech stays quiet, tuned Mumble | 0 of 60 | **8 of 144** | **8** | **Failed** |
+| Untouched speech stays quiet, default Mumble | 0 of 60 | 6 of 144 | **6** | More than 3 |
+| A skip of 10 ms is found, default Mumble | 0 of 60 | 3 of 144 | 3 | |
+| A mix of talkers stays quiet, default Mumble | 0 of 30 | 3 of 72 | 3 | |
+| A lost start is found, tuned Mumble | 0 of 58 | 2 of 139 | 2 | |
+| A missing talker is found, default Mumble | 0 of 30 | 2 of 72 | 2 | |
+| A clipped word (2 dB) is found, 72 kb/s | 1 of 60 | 1 of 144 | 2 | |
+| A clipped word (2 dB) is found, default Mumble | 1 of 60 | 1 of 144 | 2 | |
+| A clipped word (2 dB) is found, 40 kb/s with 10 ms | 0 of 60 | 1 of 144 | 1 | |
+| A clipped word (2 dB) is found, tuned Mumble | 0 of 60 | 1 of 144 | 1 | |
+| Speech that is 6 dB too quiet is found, default Mumble | 0 of 60 | 1 of 144 | 1 | |
+| A lost start is found, default Mumble | 0 of 58 | 1 of 141 | 1 | |
+| A delay that stays after a stall is found, tuned Mumble | 0 of 58 | 1 of 143 | 1 | |
+| The same, 40 kb/s with 20 ms | 0 of 58 | 1 of 143 | 1 | |
+| A stall that recovers stays quiet, default Mumble | 0 of 59 | 1 of 143 | 1 | |
+
+The other 114 gates of this kind have none.
+
+What the misses are, as far as the report shows them. It keeps the first five of each gate:
+
+- **Untouched speech:** none of these ten pieces has a false event. The piece as a whole lies just outside a range: four are too soft, three too dull, two have too much energy above 20.4 kHz, and one has too many clipped peaks. The ranges come from 60 pieces of ten speakers for each variant. That is too few to hold for other voices.
+- **Five swapped packets:** in all five cases one of the five swaps was found, and that is too few to count.
+- **A mix of talkers:** a talker who was there gave a peak of 5.0 to 5.4 dB, where the limit is 8.1. The weakest of the calibration speakers gave 11.0. So this limit is too tight as well.
+
+**What it means for the proof** (computed; pieces count as independent): 17 misses in 512 are allowed. At the rate of the rehearsal each of the two failed gates would pass with a chance of about 1%, and at the rate of both series together with 13% and 29%.
+
+No limit was changed because of this. The 64 proof speakers are still unused. The 24 evaluation speakers have now shown their outcome: a limit that is changed because of it is not independent of them any more.
 
 ### Clipping
 

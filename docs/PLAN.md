@@ -97,7 +97,7 @@ Six crates: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-client`, `
 | 9 | Chat, direct messages, screen share and the other existing features | Planned separately | 8 |
 | 10 | Android and iPhone | Planned separately. Build libopus for ARM without its runtime CPU detection first: that reads a file on the audio thread (see `crates/brmble-engine/README.md`) | 7 |
 
-**State of milestone 0** (2026-12-27): the harness is built, and tested on calibration speech and 60 recordings of Mumble. It is **not proven yet**: the proof on 64 unused speakers has not been run. The limits are frozen ([03, section 8.4](research/03-automated-audio-testing.md)). What is left: the rehearsal on 24 other speakers, and then the proof.
+**State of milestone 0** (2026-12-28): the harness is built, and tested on calibration speech and 60 recordings of Mumble. It is **not proven yet**: the proof on 64 unused speakers has not been run. The limits are frozen ([03, section 8.4](research/03-automated-audio-testing.md)). The rehearsal on 24 other speakers was **not good enough**: two of 170 gates failed, because good speech of new voices falls outside some ranges, and because five swapped packets are not always found. So the proof waits for a decision of the owner.
 
 **In parallel:** 0 with 2, and 3 with 4. UI work can start after milestone 2, because the UI only uses the public API of `brmble-client`.
 
