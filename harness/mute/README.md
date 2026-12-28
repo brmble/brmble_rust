@@ -235,7 +235,7 @@ What counts is another time, with other scenes.
 
 **With the version before the last one nothing was missed** (*measured*, seeds 211 to 216, 360 scenes, tried once, with account `26ffe690fe16`; none of the scenes was without packets).
 
-**An earlier text said here that nothing was at a wrong place either. That was too wide.** The place was only compared for packets with sound, and whether there is sound was decided from what comes out. A packet that decodes to nothing but zeros was left out of that comparison, and nobody had written that down: 4,063 of these utterances have such a first packet. So the "0" in that column is only about the other packets. That it is explained and has every byte does hold for all of them.
+**An earlier text said here that nothing was at a wrong place either. That was too wide.** The place was only compared for packets with sound, and whether there is sound was decided from what comes out. A packet that decodes to nothing but zeros was left out of that comparison, and nobody had written that down: 4,063 of these utterances have such a first packet. So the "0" in that column is only about the other packets. Compared later in the new way, 13 of the 16,081 utterances have such a packet at another place than the true one. That it is explained and has every byte does hold for all of them.
 
 | What | Utterances | Packets | Missed | Wrong place | Another place, only zeros between | Another place, the very same sound |
 |---|---|---|---|---|---|---|
@@ -259,7 +259,30 @@ What counts is another time, with other scenes.
 
 **Then somebody else read both tools,** and the account changed in these ways: whether there is sound in a packet follows from what went into it and not from what comes out, because Opus holds the last 2.5 ms back. A repeat is searched in the whole packet and not only at its end. A search that is broken off because it takes too long is never good any more, and says so. And it is stricter after an unknown packet, as above. The proof counts a scene without packets as a failure now, and compares all that goes into a packet, with the fade after a cut and the end of the packet before it. If that is not the same and every byte still is, it counts as a kind of its own ("other samples, the same bytes").
 
-**So it was tried once more, with new scenes:** *not done yet, seeds 217 to 222.*
+**So it was tried once more, with new scenes, and that proof failed** (*measured*, seeds 217 to 222, 360 scenes, tried once, with account `00570b9d304b`). Nothing was missed, no search was broken off and no scene was without packets, but nine packets were at a wrong place:
+
+| What | Utterances | Packets | Missed | Wrong place | Another place, only zeros between | Another place, the very same sound | Other samples, the same bytes |
+|---|---|---|---|---|---|---|---|
+| **All** | 16,095 | 399,522 | **0** | **9** | 5 | 690 | 1 |
+| Voice activation, only speech and pauses | 671 | 167,482 | 0 | 0 | 1 | 0 | 0 |
+| An unmute close to the start of a sentence, and a mute soon after it | 2,211 | 91,747 | 0 | 0 | 0 | 0 | 0 |
+| Talk key, also short and in pauses | 2,066 | 110,478 | 0 | 0 | 4 | 69 | 1 |
+| Less than 35 ms of sound | 6,471 | 19,961 | 0 | 6 | 0 | 267 | 0 |
+| Less than 12 ms of sound | 4,676 | 9,854 | 0 | 3 | 0 | 354 | 0 |
+| *Of all these:* a first packet without any sound | 4,061 | 71,057 | 0 | 8 | 1 | 229 | 0 |
+
+By seed, 217 to 222: 0, 0, 4, 1, 1 and 3.
+
+**What they are.** These nine and the 13 of seeds 211 to 216 were looked at afterwards (*measured*):
+
+- All 22 utterances have two packets, and it is always the first one. At both places every byte is the same.
+- In 21 the first packet has only its last one to three samples of sound, faded in. The two places are 1.5 to 129 ms apart. The sound between them can be loud, but it is not in the packets.
+- The last one, `one-222-023:67`, is not like that. It has 332 samples of a soft hum, and the places are exactly two periods of 50 Hz apart. So it is probably almost a repeat (*inferred*). Its first packet does not decode to zeros, so the way of comparing before would have called it wrong as well.
+- **A listener gets the same from both, in every sample, in all 22.** In 18 that is only zeros, and in the others the loudest sample is 1, 1, 6 and 26 of 32,768. This is a weak test: if all bytes are the same, the decoder has to give the same.
+- In seven of them the place that the search found is in a closed time, by the limits of the judge, and the true one is not. That could give a false alarm. Whether the other rules of the account change that was not tried.
+- **The other way round, which would hide a leak, did not happen, and that proves nothing.** The program in these scenes has no fault, so its true place is never in a closed time. A program that does take such samples from a closed time could give the same bytes as a place that was open, and the account could call that good.
+
+*Not decided yet:* what a proof has to show about the place. Until then there is no new proof, and neither tool is final.
 
 ## The second session
 
