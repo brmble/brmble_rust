@@ -517,9 +517,9 @@ They were fixed before the first result, and only the owner changes them.
 
 **There is no comparison with default Mumble, and nobody may use the numbers here as one.** The question was whether ours takes away as much as that of official Mumble 1.5.939, and cuts no more. For that a model did what Mumble does to the microphone, with the C code of Speex that Mumble builds. It had to prove itself first, against recordings of the real client. It did not, so no score was made.
 
-**The rule, fixed before the first recording was opened.** The model gets the microphone of a recording that the rig made before, and Opus comes behind it. The result has to be as loud as what the other client played: in each of ten recordings, one per calibration speaker, 90% of the pieces of 10 ms are at most 1 dB off, and at most 2 dB where the microphone is below -60 dBFS. If one recording fails, there is no comparison. The limits come from the model against itself with the last bit of one in ten samples changed, which gives at most 0.5 and 1.4 dB. [measured]
+**The rule, fixed before the first recording was opened.** The model gets the microphone of a recording that the rig made before, and Opus comes behind it. The result has to be as loud as what the other client played: in each of ten recordings, one per calibration speaker, 90% of the pieces of 10 ms are at most 1 dB off, and at most 2 dB where the microphone is below -60 dBFS. Pieces where it is at -90 dBFS or below are left out. And the same comparison with no suppression in the model, and with RNNoise, must be outside these limits. If one recording fails, there is no comparison. The limits come from the model against itself with the last bit of one in ten samples changed, which gives at most 0.5 and 1.4 dB. [measured]
 
-**The outcome: 9 of 10.** [measured, on ten recordings that were not opened before]
+**The outcome: 9 of 10.** [measured, on ten recordings that were not opened before] "Loud" and "soft" say how far 90% of those pieces are off at most, here and in the text below. The other 10% are further off.
 
 | Speaker | Loud, dB | Soft, dB | Frames before the recording: found, by the log | Within the rule |
 |---|---|---|---|---|
@@ -534,17 +534,19 @@ They were fixed before the first result, and only the owner changes them.
 | p347 | 0.21 | **2.27** | 156, 151 | **no** |
 | p374 | 0.13 | 0.80 | 280, 276 | yes |
 
-- **What the model does:** in loud pieces it is at most 0.23 dB off in these ten. In soft pieces a model without suppression is 12 to 33 dB off, and one with RNNoise 20 to 30 dB.
+- **What the model does:** of the loud pieces 90% are at most 0.23 dB off in each of these ten. For soft pieces that number is 12 to 33 dB for a model without suppression, and 20 to 30 dB for one with RNNoise.
 - **What it does not do:** give the soft pieces exactly. Three others are only just inside, at 1.85 to 1.96 dB, so p347 does not stand alone. Something small in soft sound is different in the real client, and nobody knows what. Soft sound is where the suppression does the most.
 - **The limits stay as they were.** Making them wider after this result would say nothing.
-- **Ten other recordings of the same speakers pass, all ten, but they decide nothing.** The faults in the search below were found on them. They are at most 0.29 and 1.94 dB off. [measured]
-- **It may not be only the suppression.** The same model for recordings of Mumble with its suppression off is within the limits in 16 of 20, and up to 3.7 dB off in soft pieces. [measured] There the delay may follow the recording, because the small jitter buffer of those settings changes it during the call.
+- **Ten other recordings of the same speakers pass, all ten, but they decide nothing.** The faults in the search below were found on them. There 90% of the pieces are at most 0.29 and 1.94 dB off. [measured]
+- **It may not be only the suppression.** The same model for recordings of Mumble with its suppression off is within the limits in 16 of 20. In the worst, 90% of the soft pieces are at most 3.7 dB off. [measured] There the delay may follow the recording, because the small jitter buffer of those settings changes it during the call.
 
-**The rule never changed, but the search was repaired three times.** A recording does not say what its delay is, where the frames of Mumble begin, and how long the client was open.
+**The limits never changed, but which recordings decide did, and the search was repaired three times.** First text 0 of each speaker decided. Two of the first six were outside the limits, so by the rule that was already a no. After the third repair text 1 decided, ten recordings that were not opened before. Before that run the expectation was written down that all ten would pass, and that did not come true. For text 0 nothing was written down beforehand.
 
-1. The search lined up on the chirp at the start of each recording, and was 20 ms wrong. The first recording was 16 dB off.
+The search is there because a recording does not say what its delay is, where the frames of Mumble begin, and how long the client was open.
+
+1. The search lined up on the chirp at the start of each recording, and was 20 ms wrong. In the first recording 90% of the pieces were at most 16 dB off.
 2. It judged how long the client was open on the first 8 s. There, a start that is one round of Speex off looks the same. This was found on recordings that the model made itself.
-3. It looked for the place where the frames begin, and did not always find it. That was after this result, on other recordings of the same speakers. The run was stopped after six of the ten: [measured]
+3. It looked for the place where the frames begin, and did not always find it. That was after this result on text 0. The run was stopped after six of the ten: [measured]
 
 | Speaker | Loud, dB | Soft, dB | Place found | Frames before the recording: found, by the log | Within the rule |
 |---|---|---|---|---|---|
