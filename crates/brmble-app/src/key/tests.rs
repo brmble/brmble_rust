@@ -181,7 +181,7 @@ fn only_trouble_that_stays_is_told() {
 /// The keyboard ends the hold again and again, so it stays blocked and nobody holds it any more.
 #[test]
 fn a_keyboard_that_cannot_be_read_is_told() {
-    let trouble = || Some(KeyTrouble::Broken("the keyboard could not be read".into()));
+    let trouble = || Some(KeyTrouble::Broken("the talk key could not be read".into()));
     let mut test = Test::new(KeyState::Held);
     test.sending = true;
     test.at(0);
@@ -295,6 +295,7 @@ fn every_reason_has_its_own_words() {
         Why::Session,
         Why::Sleep,
         Why::KeyboardGone,
+        Why::MouseGone,
         Why::NotDown,
         Why::Silence,
         Why::Late,
@@ -325,7 +326,7 @@ fn every_end_of_the_choice_has_its_own_words() {
         texts,
         [
             "Nothing changed: you pressed Esc",
-            "Nothing changed: no key in 10 seconds",
+            "Nothing changed: no key or mouse button in 10 seconds",
             "Nothing changed: you went to another program",
             "Brmble cannot listen for a key: no keyboard",
         ]
@@ -336,7 +337,21 @@ fn every_end_of_the_choice_has_its_own_words() {
 #[test]
 fn the_text_about_privacy_is_the_one_of_the_document() {
     let document = include_str!("../../../../docs/research/05-talk-key.md");
-    assert!(document.contains(&format!("*\"{PRIVACY}\"*")), "{PRIVACY}");
+    for text in [PRIVACY, PRIVACY_MOUSE, MOUSE] {
+        assert!(document.contains(&format!("*\"{text}\"*")), "{text}");
+    }
+}
+
+/// Who has a button of the mouse gets the mouse, and nobody else does.
+#[test]
+fn the_notes_are_about_what_the_user_has() {
+    assert_eq!(
+        notes(Some(KeyKind::Button)),
+        [Some(LIMIT_MOUSE), Some(PRIVACY_MOUSE), None]
+    );
+    for kind in [None, Some(KeyKind::Types), Some(KeyKind::Other)] {
+        assert_eq!(notes(kind), [Some(LIMIT), Some(PRIVACY), Some(MOUSE)]);
+    }
 }
 
 #[test]
@@ -346,6 +361,7 @@ fn every_kind_of_key_has_a_remark() {
         KeyKind::Lock,
         KeyKind::Shift,
         KeyKind::Modifier,
+        KeyKind::Button,
         KeyKind::Other,
     ];
     let texts: std::collections::BTreeSet<_> = kinds.map(remark).into();

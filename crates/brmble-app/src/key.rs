@@ -12,10 +12,33 @@ pub const PRIVACY: &str = "To hear your talk key while another program is in fro
     key you press during a call. It only checks whether it is your talk key. Other keys are never \
     stored or sent. While you are muted or deafened it does not listen.";
 
+/// The same if the talk key is a button of the mouse.
+pub const PRIVACY_MOUSE: &str = "To hear this button while another program is in front, Brmble gets \
+    every movement and click of your mouse during a call, and no keys. It only checks whether it is this \
+    button. Nothing else is stored or sent. While you are muted or deafened it does not listen.";
+
+/// That a button of the mouse can be the talk key, and what that means. It has to be there before somebody
+/// chooses one.
+pub const MOUSE: &str = "You can also choose the wheel button or a side button of your mouse. Brmble then \
+    gets every movement and click of your mouse during a call, and no keys.";
+
 /// What Windows does not give us. In the real test (section 8.3 of the document) none of 5 presses arrived.
-/// Only this and the reason for [`Why::NotDown`] below say it.
+/// Only this, the one for the mouse and the reason for [`Why::NotDown`] below say it.
 pub const LIMIT: &str = "The key does not work while a program with administrator rights is in front. \
     \"While you speak\" does.";
+
+pub const LIMIT_MOUSE: &str = "The button does not work while a program that runs as administrator is in \
+    front. \"While you speak\" does.";
+
+/// What stands next to the choice, for the key that the user has: what does not work, what happens with
+/// his keys or his mouse, and what else he can choose.
+pub fn notes(kind: Option<KeyKind>) -> [Option<&'static str>; 3] {
+    if kind == Some(KeyKind::Button) {
+        [Some(LIMIT_MOUSE), Some(PRIVACY_MOUSE), None]
+    } else {
+        [Some(LIMIT), Some(PRIVACY), Some(MOUSE)]
+    }
+}
 
 /// A state that is normal for a moment is only shown after this long. The microphone needs some time to
 /// open, and the keyboard to start.
@@ -91,7 +114,7 @@ impl Unchosen {
     pub fn text(&self) -> String {
         match self {
             Self::Cancelled => "Nothing changed: you pressed Esc".into(),
-            Self::TimeOver => "Nothing changed: no key in 10 seconds".into(),
+            Self::TimeOver => "Nothing changed: no key or mouse button in 10 seconds".into(),
             Self::FocusLost => "Nothing changed: you went to another program".into(),
             Self::Failed(error) => format!("Brmble cannot listen for a key: {error}"),
         }
@@ -103,8 +126,8 @@ impl KeyTrouble {
         match self {
             Self::Broken(error) => format!("Your talk key does not work: {error}"),
             Self::Stuck => {
-                "Windows still gives Brmble the keys that you press, although it asked to \
-                            stop. Brmble throws them away. If this message stays, close Brmble"
+                "Windows still tells Brmble what you do with your keyboard or mouse, although it \
+                            asked to stop. Brmble throws that away. If this message stays, close Brmble"
                     .into()
             }
         }
@@ -122,12 +145,13 @@ fn cause(why: Why) -> &'static str {
         Why::Session => "Windows was locked, or asked for permission",
         Why::Sleep => "the computer went to sleep",
         Why::KeyboardGone => "a keyboard was disconnected",
+        Why::MouseGone => "a mouse was disconnected",
         // Windows says "up" too if it may not tell us that the key is down.
         Why::NotDown => "the key is up, or an admin program is in front",
         Why::Silence => "nobody spoke for 30 seconds",
         Why::Late => "the computer was too busy",
         Why::Interrupted => "the server, connection or channel changed",
-        Why::Unreadable => "the keyboard could not be read",
+        Why::Unreadable => "the talk key could not be read",
         Why::Failed => "the part that hears the key broke down",
         _ => "Brmble cannot say why",
     }
@@ -145,6 +169,9 @@ pub fn remark(kind: KeyKind) -> &'static str {
         // Both Ctrl and Alt. AltGr does not count as the left Ctrl, so that one needs no other remark.
         KeyKind::Modifier => {
             "While you hold it, other keys do something else in the program in front."
+        }
+        KeyKind::Button => {
+            "This button still does its normal work too, such as \"back\" in a browser."
         }
         _ => "The program in front gets this key too.",
     }

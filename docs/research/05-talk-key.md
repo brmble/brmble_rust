@@ -6,6 +6,8 @@ Marks: **[read]** in source code or in the documentation of Microsoft, **[inferr
 
 Agreed with the owner: the key also works while another program has the focus, Brmble sees every key press through Raw Input, it keeps nothing, and there is no default key.
 
+Buttons of the mouse were added on 2026-12-28, see [section 4.1](#41-a-button-of-the-mouse). What the rest says about the key is also true for such a button, unless that section says something else.
+
 ## Summary
 
 - **Two witnesses to talk, one to stop.** Only a real "down" event of the chosen key opens the microphone. While it is open, Brmble asks Windows every 50 ms whether that key is still down. The first of the two that says "up" closes it.
@@ -14,7 +16,7 @@ Agreed with the owner: the key also works while another program has the focus, B
 - **One case is left that no program can see:** a wireless keyboard that dies while the key is down. Windows itself then believes that it is held. 30 seconds without speech end that.
 - **Other keys** get as far as one comparison in one buffer, which is then wiped. Brmble listens only while a call can use the key.
 - **While a program with administrator rights is in front, the key does not work** [seen by the owner in the real test], and a hold ends when it comes in front [measured]. Mumble solves this with a signed program and a special right; I advise against that for now.
-- The first version has keys only. Mouse buttons come after it. All questions were answered, see [section 9](#9-decisions).
+- **The wheel button and the side buttons of a mouse can be the talk key too.** Brmble then gets the mouse and no keys. All questions were answered, see [section 9](#9-decisions).
 
 ## 1. What others do
 
@@ -98,11 +100,15 @@ It is not in `brmble-device`: that crate is about sound, and the key belongs to 
 | When does it listen? | Only in a call, with push-to-talk on, a key chosen, and while you are not muted or deafened. When one of these ends, Brmble tells Windows to stop, normally within some milliseconds. If Windows refuses, Brmble looks at no key that still comes, tries again, and tells you in the window. If that does not help either, it ends the part of itself that gets the keys. It also listens for 10 seconds at most when you choose a key, and stops when you go to another program. Windows then only gives it the keys that you press in Brmble itself |
 | How do I stop it? | Mute or deafen yourself, leave the call, switch to voice activation, or remove the talk key |
 | Does it take keys away from other programs, or change them? | No. It only listens. Your talk key also still does what it did before |
-| Does it look at my mouse? | Not for the talk key: the first version cannot use mouse buttons. Only while you hold the talk button in the window with the mouse, it asks whether that button is still down |
+| Does it look at my mouse? | Only if you choose a button of the mouse as your talk key. Brmble then gets every movement and click of your mouse, at the same moments as it would get your keys, and it gets no keys. It looks at one thing: did this button go down or up? It does not look at where the mouse is or what you click, and it keeps, counts and sends nothing of it. With a key as talk key Brmble gets nothing of the mouse. While you choose, it gets both for 10 seconds at most, and only what happens in Brmble itself. And while you hold the talk button in the window with the mouse, it asks whether that button is still down |
 | How do I know that this is true? | The source is public. The part that gets the keys is one small file, and automatic tests check the promises in this table that a test can check |
 | Can other programs do this too? | Yes. Every program that you start can ask Windows for all keys, without telling you. Brmble tells you |
 
 The settings show the short version next to the choice: *"To hear your talk key while another program is in front, Brmble gets every key you press during a call. It only checks whether it is your talk key. Other keys are never stored or sent. While you are muted or deafened it does not listen."*
+
+Below it stands that there is another choice: *"You can also choose the wheel button or a side button of your mouse. Brmble then gets every movement and click of your mouse during a call, and no keys."*
+
+Whoever chose such a button reads this in the place of both: *"To hear this button while another program is in front, Brmble gets every movement and click of your mouse during a call, and no keys. It only checks whether it is this button. Nothing else is stored or sent. While you are muted or deafened it does not listen."*
 
 ### 3.2 In the code
 
@@ -111,6 +117,8 @@ The settings show the short version next to the choice: *"To hear your talk key 
 3. There is no counter of other keys, no time of the last key, no log line and no `Debug` for the event. This is the same in debug builds. Errors carry the number that Windows gives, never an event.
 4. The chosen key is a setting. It is stored in the settings, shown in the window, and not in logs or reports.
 5. Crash reports: `avoid_crash_reports` asks Windows to make none, and to leave out the heap if it makes one all the same. That does not leave out the stacks [read], and the buffer is on one. The wipe empties that buffer. It does not reach single numbers of the last key that the processor still has in a register, or that the compiler put somewhere else on the stack; they stay until something else takes their place [inferred]. So a report can hold the key that is being compared at that moment, or parts of the last one before it, but no row of keys. The app has to call that function as well; today only `brmble-cli` does.
+
+**The mouse goes the same way.** An event of a mouse goes into the same buffer and is wiped in the same way. From its 48 bytes the code reads the kind, the size and the 16 bits that say which buttons changed. It never reads the movement.
 
 What we cannot wipe: Windows keeps the event in its own memory until we have read it, and every program of the user can listen in the same way. A virus scanner or an anti-cheat program may dislike a program that listens without the focus [inferred]; Mumble does the same all the time [read].
 
@@ -124,7 +132,9 @@ All of these must be true, and the registration ends (`RIDEV_REMOVE`) as soon as
 
 "Connected" and "not muted" include what the server says: a user whom the server muted, or who may not speak in this channel, cannot use the key either.
 
-There is one exception: while the user chooses a key in the settings, for 10 s at most (section 6), and without `RIDEV_INPUTSINK`. **A muted Brmble hears no keys.** If the registration fails, the window says that the key does not work, and the talk button stays.
+**Only the device of the talk key is registered:** the keyboard for a key, and the mouse for a button of the mouse. If Windows does not stop giving the one, the other does not begin. A mouse would not take the place of the keyboard, and nobody would know that keys still come.
+
+There is one exception: while the user chooses a key in the settings, for 10 s at most (section 6), both are registered, and without `RIDEV_INPUTSINK`. If one of the two cannot be had, neither is used. **A muted Brmble hears no keys and no mouse.** If the registration fails, the window says that the key does not work, and the talk button stays.
 
 **The end of the registration can fail too.** Then Windows goes on giving keys, and nothing may say that Brmble does not listen. From that moment no event is read, not even to compare it. Brmble asks again after a second and after two, and the window shows the problem. After the third time the key thread ends, and its window with it, so Windows has nobody left to give a key to [inferred]. The key then has to be chosen again.
 
@@ -143,8 +153,33 @@ The thread looks at every turn whether the call wants something else, and not on
 | Brmble runs here, a remote desktop is in front | Not certain: that program can take keys with a hook [inferred] | Not promised |
 | Keyboard with its own driver or macros | If it acts as a keyboard, yes. Keys that only its own program knows do not exist for us [inferred] | Such a key can be mapped to F13-F24, which nothing else uses |
 | Keys that another program makes (`SendInput`) | Yes [memory] | They count. Programs of mice and pedals work like that, and a program that wants to listen in does not need our key |
-| Extra mouse buttons | Buttons 4 and 5 as part of the mouse [read]. More buttons only if they act as keys | Not in the first version. The programs of most mice can turn a button into F13-F24 [memory] |
+| Mouse buttons | The wheel button and two side buttons as part of the mouse [read]. More buttons only if they act as keys | See section 4.1. The programs of most mice can turn a button into F13-F24 [memory], and that is a key |
 | Game controllers, foot pedals that are no keyboard | Possible, other kind of device | Not in the first version |
+
+### 4.1 A button of the mouse
+
+**Which ones:** the wheel button, the back button and the forward button. Windows calls them 3, 4 and 5, and so do the settings (`mouse:4`); the window uses the words. Left and right cannot be chosen, and a settings file with one of them has no talk key. If the program of the mouse turns a button into a key and sends that as a short tap, holding the button does not work.
+
+**Where a button is not like a key:**
+
+| | Key | Button |
+|---|---|---|
+| While it is held | Repeats its "down" | Says nothing more [read] |
+| One event | One change | Can have several: ours, the left button and the wheel. Mumble missed those, see section 1. We look at each bit. "Down" and "up" of our button in one event counts as "up" |
+| Windows never says that it is down | The hold goes on if Windows never confirmed this key, because there are keys that it does not know | **The hold always ends after 50 ms, also the first one.** Windows has to know its own mouse buttons. If the "up" of such a hold got lost, nothing would find it |
+| What is asked about | The meaning of the key | One of three fixed codes. They are the buttons as they are built, so swapping left and right changes nothing [read] |
+
+**What can go wrong,** besides the table in section 5.2, which counts for a button too:
+
+| What happens | What Brmble does |
+|---|---|
+| The mouse or its receiver is unplugged | Any mouse that goes ends the hold, at once |
+| A wireless mouse is switched off, and the receiver stays | Windows believes that the button is down [inferred]: 30 s without speech |
+| The user has two mice | They count as one, and the first "up" ends the hold |
+| The program of the mouse swallows only the "up", or changes its profile in the middle of a hold | 50 ms. If Windows then believes that the button is down: 30 s without speech |
+| **A game reads the mouse in a way that hides the button from `GetAsyncKeyState`** | Each hold ends after 50 ms, from the first press on. That is safe, and the button is useless there. Whether any game does this is not known. OBS asks in the same way about the same buttons [read] |
+| Windows wrongly says "down", as the old Brmble saw | Never opens. If it says so when another window comes in front, the next press is lost. A button only reports changes, so its "down" would prove that it was up. A rule for that is possible and was left out: one mistake in it could open the microphone. If the real test shows that presses are lost, we look at it again |
+| Windows gives the movements to programs in the background less often, and puts several together ([read](https://blogs.windows.com/windowsdeveloper/2023/05/26/delivering-delightful-performance-for-more-than-one-billion-users-worldwide/), Windows 11) | Several changes in one event are normal, see above. Whether a click then comes later is not known |
 
 **Not advised: the right of Mumble.** `uiAccess` lets a program hear keys above programs with administrator rights. It needs a signature that Windows checks, and by default a place in `Program Files` [[read](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/user-account-control/settings-and-configuration)]. It also gives Brmble more power over other programs than a voice client needs. Running Brmble as administrator would work too and is worse. The text in the settings says what helps: voice activation.
 
@@ -241,6 +276,10 @@ The key is chosen and recognised by the same code, so both see the same number, 
 
 Two keyboards: both count as the same key, and the first "up" ends the hold.
 
+**A button of the mouse** is chosen in the same line and in the same 10 s. Only a click with the left button ends the choice, because that one can never be the talk key. A click beside the line normally takes the focus away from it, and that ends the choice. So the window keeps the other buttons for itself while the user chooses.
+
+**An older Brmble** does not know `mouse:4`. It says once that the talk key is gone, and removes it. All other settings stay.
+
 ## 7. Delay
 
 From the finger to the network:
@@ -269,13 +308,13 @@ The sound from 20 ms before the press also leaves (`KeyConfig::lead`) [read]. So
 | 1 | Rules, imagined keyboard, lease, the sound. No platform code | `main` |
 | 2 | Reader for Windows and choosing a key, the program for the real test, delay measurement. **The real reader ran twice, in the real test, the second time with the repair of the first** | Together with step 1. `windows/input.rs` of the app branch already asks for the state of keys; whoever merges second joins the two |
 | 3 | Window: choose a key, show it, say why a hold ended, call `avoid_crash_reports` | Step 2 and the app on `main` |
-| 4 | Mouse buttons 3, 4 and 5, only for who chooses one, with a measurement of the cost at 1,000 to 8,000 movements per second. The kind of a key has room for them; nothing of it is built before | After the first version |
+| 4 | Mouse buttons 3, 4 and 5, only for who chooses one, with a measurement of the cost at up to 8,000 movements per second | The first three |
 
 The real test came after step 2, before anybody used the key. After its second run the owner agreed that the program listens to the keyboard (2026-12-27), and one PR of its own switched it on.
 
 ### 8.2 Automatic tests
 
-They use an imagined keyboard and an imagined clock. **No test and no CI job registers for real keys.** The functions that register, read an event and ask for the state are given to the reader from outside. So a test can count the calls and look at the flags: `INPUTSINK` and `DEVNOTIFY` in a call, only `DEVNOTIFY` while choosing, never `NOLEGACY`, and `REMOVE` with an empty window.
+They use an imagined keyboard and an imagined clock. **No test and no CI job registers for real keys or for a real mouse.** The functions that register, read an event and ask for the state are given to the reader from outside. So a test can count the calls and look at the flags: `INPUTSINK` and `DEVNOTIFY` in a call, only `DEVNOTIFY` while choosing, never `NOLEGACY`, and `REMOVE` with an empty window.
 
 - Every row of the table in 5.2, each with a limit on the sound that leaves after it, counted in packets behind a `Call` on imagined devices.
 - The same rows with the "up" missing, late, double, or before the "down".
@@ -290,6 +329,7 @@ They use an imagined keyboard and an imagined clock. **No test and no CI job reg
 - Choosing: Esc, focus, 10 s and refused keys.
 - The promises of section 3.1: another key leaves no trace in the state, the output, the logs and the error texts, in debug builds too; muted means not registered.
 - Decoding of events from bytes: wrong sizes and kinds, all prefixes. The buffer comes from outside, so the test sees that it is wiped each time, also after our own key and after an error.
+- A button of the mouse: every row of 5.2, the random series and the million other events once more with a button. All 65,536 values that the bits of the buttons can have, for each of the three. An event of a mouse is never a key, and the other way round. A key never registers the mouse, and a button never the keyboard.
 - The window on Windows without registration: it starts, takes its private message, stops, and a second reader is refused.
 
 ### 8.3 The one real test
@@ -353,7 +393,7 @@ By the owner, 2026-12-27:
 | How to hear the key | Raw Input. Brmble sees every key press and keeps nothing. No default key |
 | Longest hold | It ends after 30 seconds of continuous silence. **No limit on the total time** |
 | A sign that can be heard | Yes: a short sound when Brmble closes the microphone by itself, only for the user and never sent |
-| Mouse buttons as talk key | Yes, after the first version, and only for who chooses one. Brmble then also gets every movement and click while it listens, and the choice says so |
+| Mouse buttons as talk key | Yes, and only for who chooses one. Brmble then gets every movement and click while it listens, and the choice says so. First planned for after the first version, and brought forward on 2026-12-28 |
 
 Technical, after the review:
 

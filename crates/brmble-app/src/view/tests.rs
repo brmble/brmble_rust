@@ -380,8 +380,12 @@ fn expect_settings(model: &Model, add: &mut impl FnMut(&str, Role, &str)) {
         let name = key.as_deref().unwrap_or("none");
         add("settings-talk-key", Role::Group, "Talk key");
         add("settings-key", Role::Button, name);
-        add("settings-key-limit", Role::Label, crate::key::LIMIT);
-        add("settings-key-privacy", Role::Label, crate::key::PRIVACY);
+        let ids = ["settings-key-limit", "settings-key-privacy", "settings-key-mouse"];
+        for (id, text) in ids.into_iter().zip(crate::key::notes(settings.kind)) {
+            if let Some(text) = text {
+                add(id, Role::Label, text);
+            }
+        }
         if let (Some(_), Some(kind)) = (key, settings.kind) {
             add("settings-key-remove", Role::Button, "Remove");
             add("settings-key-remark", Role::Label, crate::key::remark(kind));

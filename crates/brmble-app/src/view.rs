@@ -470,6 +470,7 @@ impl Render for View {
         let voice = self.model.voice.as_ref().filter(|_| main).cloned();
         part("app", Role::Main, "Brmble")
             .track_focus(&self.root)
+            .capture_any_mouse_down(cx.listener(Self::mouse_down))
             .capture_key_down(cx.listener(|this, event, _, cx| this.key_down(event, cx)))
             .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
                 this.swallowed.up(&event.keystroke.key);

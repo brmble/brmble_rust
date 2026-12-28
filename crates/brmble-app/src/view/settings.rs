@@ -16,7 +16,7 @@ impl View {
         let settings = &self.model.settings;
         let by_key = matches!(settings.talk, Talk::Key(_));
         let hold = if settings.hears_keys {
-            "While you hold a key"
+            "While you hold a key or mouse button"
         } else {
             "While you hold the talk button"
         };
