@@ -442,6 +442,71 @@ fn sound_from_before_unmute_does_not_leave_through_the_look_back() {
     assert!(rig.sent[0].recorded < ms(1800));
 }
 
+fn above_noise(above_noise: f32) -> VoiceConfig {
+    VoiceConfig {
+        above_noise,
+        ..VoiceConfig::default()
+    }
+}
+
+/// Somebody speaks while muted, or with the key up. A lower value that comes together with the unmute or
+/// the change brings nothing along from before it.
+#[test]
+fn a_lower_value_opens_nothing_from_before_the_user_allowed_it() {
+    let sound = room(4000, &[(1500, 3500)]);
+    for transmit in [Transmit::VoiceActivation, Transmit::PushToTalk] {
+        for value_first in [false, true] {
+            for opened in (1530..1900).step_by(7) {
+                let mut rig = Rig::new(config(transmit));
+                rig.capture.set_voice(above_noise(7.0));
+                if transmit == Transmit::VoiceActivation {
+                    rig.mute();
+                }
+                rig.play(&sound[..opened * 48]);
+                assert_eq!(rig.sent, []);
+                let open = rig.now();
+                if value_first {
+                    rig.capture.set_voice(above_noise(0.0));
+                }
+                if transmit == Transmit::VoiceActivation {
+                    rig.capture.unmute(open);
+                } else {
+                    rig.set_transmit(Transmit::VoiceActivation, open);
+                }
+                if !value_first {
+                    rig.capture.set_voice(above_noise(0.0));
+                }
+                rig.play(&sound[opened * 48..]);
+                let first = &rig.sent[0];
+                // It can start in the middle of a frame, with silence before that.
+                assert!(first.recorded + ms(10) > open, "{first:?} {open:?}");
+                assert!(first.recorded < open + ms(400), "{first:?} {open:?}");
+            }
+        }
+    }
+}
+
+/// The three values of the app. The noise of the room gets louder for half a second.
+#[test]
+fn a_higher_value_needs_a_louder_sound() {
+    let opens = |value: f32, louder: u16| {
+        let mut sound = room(3000, &[]);
+        let gain = 10f32.powf(f32::from(louder) / 20.0);
+        let burst = &mut sound[2000 * 48..2500 * 48];
+        burst.iter_mut().for_each(|sample| *sample *= gain);
+        let mut rig = Rig::new(config(Transmit::VoiceActivation));
+        rig.capture.set_voice(above_noise(value));
+        rig.play(&sound);
+        !rig.sent.is_empty()
+    };
+    let needed = [0.0, 5.0, 7.0].map(|value| (0..40).find(|louder| opens(value, *louder)));
+    println!("dB louder than the room: {needed:?}");
+    let [Some(low), Some(normal), Some(high)] = needed else {
+        panic!("{needed:?}");
+    };
+    assert!(0 < low && low < normal && normal < high, "{needed:?}");
+}
+
 #[test]
 fn lost_sound_keeps_everything_after_it_in_its_place() {
     let sound = speech(2.0);

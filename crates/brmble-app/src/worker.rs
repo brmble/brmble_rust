@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use brmble_client::call::{
     Backend, CallConfig, CaptureConfig, DeviceEvent, DeviceId, Direction, Level, Microphone,
-    StartedCall, StreamConfig, Transmit,
+    StartedCall, StreamConfig, Transmit, VoiceConfig,
 };
 use brmble_client::storage::{Protector, Secret};
 use brmble_client::talk_key::{Choosing, Key, Keyboard, NotChosen};
@@ -33,7 +33,7 @@ use futures::channel::mpsc::Receiver;
 use crate::files::{Access, Done, Files, Job, Kept, Opened, Place};
 use crate::key::{Choice, KeyWatch, Unchosen};
 use crate::link::{Asked, Back, Closed, Front, Intent, Password, link};
-use crate::model::{Login, Model, Stage, Talk, Voice};
+use crate::model::{Login, Model, Stage, Strictness, Talk, Voice};
 use crate::notice::Notice;
 use crate::sound::{self, Devices, KeptDevice, Lister, Side, Watch};
 use crate::words::{self, Offline};
@@ -446,7 +446,7 @@ impl State {
             ("talk-key", None),
         ];
         let (mut microphone, mut loudspeaker) = (None, None);
-        let mut level = None;
+        let (mut level, mut speech) = (None, None);
         model.voice = None;
         model.talking.clear();
         model.levels.clear();
@@ -528,7 +528,7 @@ impl State {
                     .collect();
             }
             if sound.watched && microphone.is_some() {
-                level = model.settings.level;
+                (level, speech) = (model.settings.level, Some(meter.speech));
                 let old = |since: Instant| now.saturating_duration_since(since) >= LEVEL;
                 if level.is_none() || sound.level.is_none_or(old) {
                     level = Some(sound::loudness(meter.level));
@@ -539,7 +539,7 @@ impl State {
         for (kind, notice) in notices {
             set(model, kind, notice);
         }
-        model.settings.level = level;
+        (model.settings.level, model.settings.speech) = (level, speech);
         let choices = |side: &Side, chosen: &Option<KeptDevice>, used: &Option<DeviceId>| {
             side.choices(chosen.as_ref(), used.as_ref())
         };
@@ -646,12 +646,14 @@ impl State {
     fn show_talk(&mut self) {
         let call = self.call.as_ref();
         let transmit = call.map_or(self.transmit(), |call| call.voice.transmit());
+        let strictness = self.strictness();
         let settings = &mut self.model.settings;
         settings.talk = if transmit == Transmit::PushToTalk {
             Talk::Key(self.keys.key.map(Key::name))
         } else {
             Talk::Voice
         };
+        settings.strictness = strictness;
         settings.hears_keys = self.keys.keyboard.is_some();
         settings.kind = self.keys.key.map(Key::kind);
         settings.choice.clone_from(&self.keys.choice);
@@ -728,6 +730,14 @@ impl State {
         } else {
             Transmit::VoiceActivation
         }
+    }
+
+    fn strictness(&self) -> Strictness {
+        Strictness::from_key(self.kept.strictness.as_deref())
+    }
+
+    fn voice_config(&self) -> VoiceConfig {
+        voice_config(self.strictness(), self.kept.push_to_talk)
     }
 
     fn complain(&mut self, problem: Option<String>) {
@@ -843,6 +853,7 @@ impl State {
             loudspeaker: on(usual.loudspeaker, &self.kept.loudspeaker),
             capture: CaptureConfig {
                 transmit: self.transmit(),
+                voice: self.voice_config(),
                 ..usual.capture
             },
             bluetooth: self.kept.headsets.ids(),
@@ -961,12 +972,24 @@ impl State {
                 self.kept.push_to_talk = on;
                 if let Some(call) = &self.call {
                     // If it does not arrive we are muted, and it counts from the unmute on.
-                    call.voice.set_transmit(self.transmit());
+                    let (transmit, voice) = (self.transmit(), self.voice_config());
+                    call.voice.set_transmit_and_voice(transmit, voice);
                 }
                 if !on {
                     self.choose_key(None);
                 }
                 self.keep();
+            }
+            Intent::Strictness(strictness) => {
+                let before = self.kept.strictness.replace(strictness.key().to_owned());
+                let (voice, by_key) = (self.voice_config(), self.kept.push_to_talk);
+                let arrives = |call: &Call| by_key || call.voice.set_voice(voice);
+                if self.call.as_ref().is_none_or(arrives) {
+                    self.keep();
+                } else {
+                    // The page says what the engine has.
+                    self.kept.strictness = before;
+                }
             }
             Intent::ChooseKey(on) => {
                 let asked = self.keys.asked.take();
@@ -1120,6 +1143,22 @@ impl Keys {
     /// What the call should listen to.
     fn wanted(&self) -> Option<Key> {
         self.key.filter(|_| self.choice != Choice::Waiting)
+    }
+}
+
+/// What the engine gets for a choice. With a key it is always the usual one: there it only finds the end of
+/// the last word after the key goes up.
+fn voice_config(strictness: Strictness, by_key: bool) -> VoiceConfig {
+    let usual = VoiceConfig::default();
+    let above_noise = match strictness {
+        _ if by_key => usual.above_noise,
+        Strictness::Low => 0.0,
+        Strictness::Normal => usual.above_noise,
+        Strictness::High => 7.0,
+    };
+    VoiceConfig {
+        above_noise,
+        ..usual
     }
 }
 

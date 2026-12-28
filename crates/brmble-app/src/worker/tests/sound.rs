@@ -24,6 +24,23 @@ fn speech() -> Vec<f32> {
     (0..4 * 48_000).map(sample).collect()
 }
 
+/// The noise of a room that gets a bit louder for a moment, each 0.8 seconds.
+fn bursts() -> Vec<f32> {
+    let mut random = 1_u32;
+    let sample = |index: u32| {
+        random ^= random << 13;
+        random ^= random >> 17;
+        random ^= random << 5;
+        let noise = (f64::from(random) / f64::from(u32::MAX) - 0.5) as f32;
+        let is_loud = index % 38_400 < 9_600;
+        0.002 * noise * if is_loud { LOUDER } else { 1. }
+    };
+    (0..5 * 38_400).map(sample).collect()
+}
+
+/// Enough for the lowest value and not for the others.
+const LOUDER: f32 = 2.5;
+
 impl Desk {
     /// The user speaks from now on.
     pub(super) fn speak(&self) {
@@ -1064,6 +1081,102 @@ fn the_settings_show_what_is_there_now() {
     program.send(Intent::ShowLevel(false));
     program.wait("no level", |model| model.settings.level.is_none());
     program.close();
+}
+
+/// The values that the engine was measured with. A key leaves no choice.
+#[test]
+fn each_choice_has_its_own_value() {
+    let value = |strictness, by_key| {
+        let config = voice_config(strictness, by_key);
+        let usual = VoiceConfig {
+            above_noise: config.above_noise,
+            ..VoiceConfig::default()
+        };
+        assert_eq!(config, usual, "nothing else changes");
+        config.above_noise
+    };
+    assert_eq!(Strictness::ALL.map(|it| value(it, false)), [0., 5., 7.]);
+    assert_eq!(Strictness::ALL.map(|it| value(it, true)), [5.; 3]);
+}
+
+/// A sound that is a bit louder than the room opens the microphone only with the lowest value.
+#[test]
+fn how_strictly_noise_is_kept_out_reaches_the_engine() {
+    let (data, server) = (Folder::new(), FakeServer::start("").unwrap());
+    // A name from a version that does not exist yet costs nothing else.
+    let settings = json!({"strictness": "strangest", "old_account": false}).to_string();
+    fs::write(data.0.join("settings.json"), settings).unwrap();
+    let desk = Desk::new();
+    let mut program = Program::on(&desk, &data);
+    program.send(Intent::ShowLevel(true));
+    // Before the microphone opens. After a softer room the noise itself would count as speech at first.
+    desk.say(bursts());
+    let model = program.enter(&server);
+    assert_eq!(model.settings.strictness, Strictness::Normal);
+
+    let counts = |model: &Model| model.settings.speech == Some(true);
+    let sends = |model: &Model| model.voice.as_ref().is_some_and(Voice::is_sending);
+    // The choice, whether a key opens the microphone, muted, and whether the bursts count as speech.
+    let steps = [
+        (Strictness::High, false, false, false),
+        (Strictness::Low, false, false, true),
+        (Strictness::Normal, false, false, false),
+        (Strictness::Low, false, false, true),
+        // With a key it is always the usual one, whatever the user chose or chooses now.
+        (Strictness::Low, true, false, false),
+        (Strictness::High, true, false, false),
+        // Both change together.
+        (Strictness::Low, false, false, true),
+        // It still says how the sound counts, and nobody hears it.
+        (Strictness::Low, false, true, true),
+    ];
+    let mut before = (false, false);
+    for step @ (strictness, by_key, muted, speech) in steps {
+        program.send(Intent::Strictness(strictness));
+        // Only when they change: the way of talking takes the choice along, and would hide that it did not
+        // arrive by itself.
+        if by_key != before.0 {
+            program.send(Intent::PushToTalk(by_key));
+        }
+        if muted != before.1 {
+            program.send(Intent::Mute(muted));
+        }
+        before = (by_key, muted);
+        program.wait("the choice", |model| {
+            let settings = &model.settings;
+            let has_key = settings.talk != Talk::Voice;
+            let silent = model.voice.as_ref().is_some_and(|voice| voice.silent);
+            (settings.strictness, has_key, silent) == (strictness, by_key, muted)
+        });
+        if speech {
+            program.wait("speech", |model| counts(model) && sends(model) != muted);
+            continue;
+        }
+        // The last burst from before is over. After that come two more.
+        program.wait("noise", |model| !counts(model));
+        let end = Instant::now() + Duration::from_millis(1700);
+        while Instant::now() < end {
+            let model = program.model();
+            assert!(!counts(&model) && !sends(&model), "{step:?}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    program.close();
+    // The next call begins with it.
+    let mut program = Program::on(&desk, &data);
+    program.send(Intent::ShowLevel(true));
+    program.connect(&place(server.address()), "");
+    let model = program.wait_for(Stage::Online);
+    assert_eq!(model.settings.strictness, Strictness::Low);
+    program.wait("speech", |model| counts(model) && sends(model));
+    program.close();
+
+    let kept = fs::read_to_string(data.0.join("settings.json")).unwrap();
+    let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+    assert_eq!(
+        (&kept["strictness"], &kept["old_account"]),
+        (&json!("low"), &json!(false))
+    );
 }
 
 /// It opens before the server answers, so that the first word is not lost.

@@ -18,7 +18,7 @@ use super::scroll::SHORT;
 use super::*;
 use crate::demo::Scene;
 use crate::link::{Back, HOLD, PATIENCE, Password, link};
-use crate::model::{Login, Refusal, Voice};
+use crate::model::{Login, Refusal, Strictness, Voice};
 use crate::notice::{Notice, Trouble};
 use crate::sound::{MOST, from_percent};
 use crate::words::Offline;
@@ -366,6 +366,16 @@ fn expect_settings(model: &Model, add: &mut impl FnMut(&str, Role, &str)) {
         "hold the talk button"
     };
     add("settings-mode-key", Role::RadioButton, hold);
+    if settings.talk == Talk::Voice {
+        add("settings-noise", Role::RadioGroup, "noise");
+        for strictness in Strictness::ALL {
+            let id = format!("settings-noise-{}", strictness.key());
+            add(&id, Role::RadioButton, strictness.name());
+        }
+        if settings.speech.is_some() {
+            add("settings-noise-now", Role::Label, "Now: counts as");
+        }
+    }
     if let (Talk::Key(key), true) = (&settings.talk, settings.hears_keys) {
         let name = key.as_deref().unwrap_or("none");
         add("settings-talk-key", Role::Group, "Talk key");
@@ -1081,6 +1091,72 @@ fn the_settings_say_what_the_worker_says(cx: &mut TestAppContext) {
     bench.click("settings-close");
     assert_eq!(bench.intents(), [Intent::ShowLevel(false)]);
     assert_eq!(bench.focus(), "open-settings");
+}
+
+/// How the sound of now counts must never look like others hear it.
+#[gpui::test]
+fn the_settings_say_how_the_sound_of_now_counts(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Ready, cx);
+    // The whole page is visible.
+    bench.resize(1280., 1200.);
+    bench.click("open-settings");
+    bench.click("settings-noise-high");
+    let expected = [
+        Intent::ShowLevel(true),
+        Intent::Strictness(Strictness::High),
+    ];
+    assert_eq!(bench.intents(), expected);
+    let chosen = |bench: &mut Bench| {
+        let id = |it: &Strictness| format!("settings-noise-{}", it.key());
+        let is_on = |it: &Strictness| bench.node(&id(it))["toggled"] == "True";
+        Strictness::ALL
+            .into_iter()
+            .filter(is_on)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        chosen(&mut bench),
+        [Strictness::Normal],
+        "the worker decides"
+    );
+    bench.model.settings.strictness = Strictness::High;
+    bench.publish();
+    assert_eq!(chosen(&mut bench), [Strictness::High]);
+
+    let has = |bench: &mut Bench, id: &str| bench.nodes().iter().any(|(known, _)| known == id);
+    assert!(
+        !has(&mut bench, "settings-noise-now"),
+        "nobody measures yet"
+    );
+    let mut says = |speech, change: &dyn Fn(&mut Voice)| {
+        bench.model.settings.speech = Some(speech);
+        change(bench.model.voice.as_mut().unwrap());
+        bench.publish();
+        bench.says("settings-noise-now")
+    };
+    assert_eq!(says(true, &|_| ()), "Now: counts as speech");
+    assert_eq!(says(false, &|_| ()), "Now: counts as noise");
+    let mute = |voice: &mut Voice| (voice.silent, voice.muted) = (true, true);
+    assert_eq!(
+        says(true, &mute),
+        "Now: counts as speech. Nobody hears you."
+    );
+    assert_eq!(
+        says(false, &mute),
+        "Now: counts as noise. Nobody hears you."
+    );
+    assert_eq!(bench.says("voice-state"), "You are muted");
+    bench.model.voice = None;
+    bench.publish();
+    let says = bench.says("settings-noise-now");
+    assert_eq!(says, "Now: counts as noise. Nobody hears you.");
+
+    // With a key it does nothing, so it is not there.
+    bench.model.settings.talk = Talk::Key(None);
+    bench.publish();
+    for id in ["settings-noise", "settings-noise-now"] {
+        assert!(!has(&mut bench, id), "{id}");
+    }
 }
 
 /// A key that nobody listens to must not look like one that works.

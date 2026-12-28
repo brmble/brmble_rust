@@ -143,13 +143,55 @@ pub enum Talk {
     Key(Option<String>),
 }
 
+/// How much a sound must stand out before it counts as speech.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Strictness {
+    Low,
+    #[default]
+    Normal,
+    High,
+}
+
+impl Strictness {
+    pub const ALL: [Self; 3] = [Self::Low, Self::Normal, Self::High];
+
+    /// For the settings that are kept, and part of an id in the window. It never changes.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Normal => "normal",
+            Self::High => "high",
+        }
+    }
+
+    /// The usual one for a name that this version does not know.
+    pub fn from_key(key: Option<&str>) -> Self {
+        let known = Self::ALL.into_iter().find(|this| Some(this.key()) == key);
+        known.unwrap_or_default()
+    }
+
+    /// For people.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Low => "Lets more through",
+            Self::Normal => "Normal",
+            Self::High => "Keeps out more noise",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Settings {
     pub microphones: Vec<Device>,
     pub loudspeakers: Vec<Device>,
     /// How loud the microphone is, from 0 to 1. Only while somebody looks at it.
     pub level: Option<f32>,
+    /// Whether what the microphone hears now counts as speech. It does not say that others hear it. Comes and
+    /// goes with the level.
+    pub speech: Option<bool>,
     pub talk: Talk,
+    /// Only counts for [`Talk::Voice`].
+    pub strictness: Strictness,
     /// The program can hear a talk key, also while another window has the keyboard. Without that the
     /// page offers only the button.
     pub hears_keys: bool,

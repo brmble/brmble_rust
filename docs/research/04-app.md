@@ -131,7 +131,7 @@ One helper sets the id for GPUI, the driver and Windows together with role and n
 | Voice bar | A call exists | `voice-state`, `voice-closed`, `voice-talk`, `voice-mute`, `voice-deafen`, `voice-leave` |
 | Certificate changed | `CertificateChanged`. Full page, old and new fingerprint, focus on refuse | `certificate-old`, `certificate-new`, `certificate-refuse`, `certificate-trust` |
 | Refused or removed | `Rejected`, `Kicked`, `LoggedInElsewhere` or another end without `retry_at`, after we were online | `ended-reason`, `ended-retry`, `ended-change` |
-| Settings | Opened. Replaces the reading column; the voice bar stays | `settings-close`, `settings-microphone-ID`, `settings-loudspeaker-ID` with the id of the device, `settings-level`, `settings-mode-voice`, `settings-mode-key`; `settings-talk-key` with `settings-key`, `settings-key-remove`, `-result`, `-remark`, `-limit` and `-privacy` |
+| Settings | Opened. Replaces the reading column; the voice bar stays | `settings-close`, `settings-microphone-ID`, `settings-loudspeaker-ID` with the id of the device, `settings-level`, `settings-mode-voice`, `settings-mode-key`; without a key `settings-noise-low`, `-normal`, `-high` and `-now`; `settings-talk-key` with `settings-key`, `settings-key-remove`, `-result`, `-remark`, `-limit` and `-privacy` |
 
 Notices are a row above the people. Each has the id `notice-KIND`. Its buttons are `notice-KIND-act` and, if there is a second one, `notice-KIND-other`. A long one takes four lines and scrolls: `notice-KIND-text`. Without a sign of life the ones about this moment are gone, because "nobody hears you" may be wrong then. `first-visit` says that there is no earlier certificate of this server to compare with; we do not stop for that (`PLAN.md`).
 

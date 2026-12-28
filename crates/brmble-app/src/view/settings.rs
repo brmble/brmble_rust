@@ -8,7 +8,7 @@ use super::pages::{choice, heading, other_button, page};
 use super::part::{Part, part};
 use crate::key::Choice;
 use crate::link::Intent;
-use crate::model::{Device, Talk};
+use crate::model::{Device, Strictness, Talk};
 use crate::words::clean;
 
 impl View {
@@ -64,10 +64,41 @@ impl View {
                         }),
                     )),
             )
+            .when(!by_key, |page| page.child(self.strictness(cx)))
             .when(by_key && settings.hears_keys, |page| {
                 page.child(self.talk_key(cx))
             })
             .child(build())
+    }
+
+    /// How much a sound must stand out to open the microphone, and how the one of now counts.
+    fn strictness(&self, cx: &mut Context<Self>) -> Part {
+        let settings = &self.model.settings;
+        let lines = Strictness::ALL.map(|strictness| {
+            let id = format!("settings-noise-{}", strictness.key());
+            let chosen = strictness == settings.strictness;
+            self.radio(id, strictness.name(), chosen, cx)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.send(Intent::Strictness(strictness), cx);
+                }))
+        });
+        let heard = self.model.voice.as_ref().is_some_and(|voice| !voice.silent);
+        group("settings-noise", "Background noise")
+            .children(lines)
+            // An old answer would look like one of now.
+            .children(settings.speech.filter(|_| self.known).map(|speech| {
+                let text = match (speech, heard) {
+                    (true, true) => "Now: counts as speech",
+                    (false, true) => "Now: counts as noise",
+                    // Whoever tries this while muted must not believe that others hear it.
+                    (true, false) => "Now: counts as speech. Nobody hears you.",
+                    (false, false) => "Now: counts as noise. Nobody hears you.",
+                };
+                part("settings-noise-now", Role::Label, text)
+                    .pt(px(4.))
+                    .text_color(rgb(INK_SOFT))
+                    .child(text)
+            }))
     }
 
     /// `None` without a list to choose from.
