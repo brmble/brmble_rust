@@ -509,6 +509,24 @@ fn the_page_says_what_a_key_costs(cx: &mut TestAppContext) {
     );
 }
 
+/// The texts of this line are longer than it is.
+#[gpui::test]
+fn the_line_of_the_choice_stays_on_the_page(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(Scene::Mouse, cx);
+    bench.open_settings();
+    for (width, height) in [SMALLEST, (1024., 720.), (1280., 1300.)] {
+        bench.resize(width, height);
+        for choice in [Choice::None, Choice::Waiting] {
+            bench.choice(choice);
+            let page = bench.bounds("settings-talk-key".into());
+            let line = bench.bounds("settings-key".into());
+            let remove = bench.bounds("settings-key-remove".into());
+            assert!(line.right() < remove.left(), "{width}: {line:?}");
+            assert!(remove.right() <= page.right(), "{width}: {remove:?}");
+        }
+    }
+}
+
 /// With a button of the mouse, what it says about keys would be wrong.
 #[gpui::test]
 fn the_page_says_what_a_button_of_the_mouse_costs(cx: &mut TestAppContext) {

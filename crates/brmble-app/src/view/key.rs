@@ -122,15 +122,17 @@ impl View {
             .stop_with(line, &self.key)
             .when(!waits, |line| line.aria_description(act))
             .flex_1()
+            .min_w_0()
             .on_click(cx.listener(|this, _, _, cx| {
                 // A second click takes the first one back.
                 let on = !this.is_choosing();
                 this.swallowed.begin();
                 this.send(Intent::ChooseKey(on), cx);
             }))
-            .child(text)
+            // A long text gets a second line, and does not push the button beside it off the page.
+            .child(div().min_w_0().child(text))
             .when(!waits, |line| {
-                line.child(div().text_color(rgb(COBALT)).child(act))
+                line.child(div().flex_none().text_color(rgb(COBALT)).child(act))
             });
         let remove = key.is_some().then(|| {
             self.page_scroll

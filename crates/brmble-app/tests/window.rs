@@ -432,7 +432,10 @@ fn a_key_is_chosen_and_opens_the_microphone() {
         app.ask(&["click", id]);
         app.wait_for("voice-state", "Hold the button to talk");
     }
-    app.wait_for("settings-key", "Press a key or mouse button. Esc or a click here ends this");
+    app.wait_for(
+        "settings-key",
+        "Press a key or mouse button. Esc or a click here ends this",
+    );
     // 42 is the scan code of F8. The key that was chosen has to go up before it counts.
     app.keyboard("down 42");
     app.wait_for("settings-key", "Talk key: F8");
