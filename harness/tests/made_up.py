@@ -62,9 +62,11 @@ def mute(leak_ms=-8.0, before_ms=0.0, late=None, made_up=0, late_ms=0.0, mic=Non
     return recording([(start, [(start, end)]), (begin, pieces)], clicks, mic, made_up=[(0, made_up)])
 
 
-def key(up_ms=150.0, before_ms=20.0):
-    """A talk key that is held from 1 to 3 seconds and from 5 seconds on."""
+def key(up_ms=150.0, before_ms=20.0, says_ms=None):
+    """A talk key that is held from 1 to 3 seconds and from 5 seconds on. `says_ms` after it goes up, the window no
+    longer says that it sends. Without it that is when the last sound leaves."""
     first = 1.0 - before_ms / 1000
     end = first + round((3.0 + up_ms / 1000 - first) * 100) / 100
-    clicks = [Click("key down", 1.0), Click("key up", 3.0), Click("key down", 5.0)]
+    says = 3.0 + (up_ms if says_ms is None else says_ms) / 1000
+    clicks = [Click("key down", 1.0), Click("key up", 3.0), Click("silent", says), Click("key down", 5.0)]
     return recording([(first, [(first, end)]), (5.0 - before_ms / 1000, [(5.0 - before_ms / 1000, 8.0)])], clicks)

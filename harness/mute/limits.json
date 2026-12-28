@@ -32,6 +32,11 @@
       "by_design": 200,
       "limit": 210
     },
+    "key_silent_after": {
+      "what": "Talk key up: last speech after the window no longer says that it sends",
+      "by_design": 0,
+      "limit": 10
+    },
     "sound_after_guard": {
       "what": "Sound while nothing may be heard, from the guard on, in samples that are not zero",
       "by_design": 0,

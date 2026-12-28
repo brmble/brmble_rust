@@ -40,6 +40,7 @@ STEPS = 0.025  # seconds: the buffer of Mumble moves in steps of 10 ms, also in 
 
 OPENS = {"unmute": "unmute", "key down": "key_down"}
 CLOSES = {"mute": "mute", "key up": "key_up"}
+SAYS = {"mute": "muted", "key_up": "silent"}
 
 
 @dataclass
@@ -64,10 +65,7 @@ class Event:
 
 def find_clicks(marks):
     """Where the clicks begin, in seconds."""
-    found = runs(np.abs(marks) > 0.1)
-    # The two halves of one click have a zero between them.
-    starts = [s for i, (s, _) in enumerate(found) if i == 0 or s - found[i - 1][1] > SR // 500]
-    return [s / SR for s in starts]
+    return [s / SR for s, _ in runs(np.abs(marks) > 0.1)]
 
 
 def _likeness(piece, sound):
@@ -173,19 +171,17 @@ def judge(recording):
 def _closing(recording, click, later, until):
     event = Event(click.name, click.at)
     kind = CLOSES[click.name]
-    after = ROWS[f"{kind}_after"]["limit"]
-    mark = click
-    if kind == "mute":
-        mark = next((c for c in later if c.name == "muted" and c.at < until), None)
-        if mark is None:
-            # The user asked for it and it did not happen. That is as bad as it gets.
-            event.values["mute_after"] = float("inf")
-            event.notes.append("the program never said that it is muted")
-            return event
-    begin = click.at - 0.5
-    if not recording.is_loud(click.at - 0.1, max(mark.at, click.at) + 0.3):
+    # What the window says when it is over. With a talk key it never says "You are muted".
+    said = next((c for c in later if c.name == SAYS[kind] and c.at < until), None)
+    if said is None:
+        # The user asked for it and it did not happen. That is as bad as it gets.
+        event.values[f"{kind}_after"] = float("inf")
+        event.notes.append(f"the program never said {SAYS[kind]!r}")
+        return event
+    if not recording.is_loud(click.at - 0.1, max(click.at, said.at if kind == "mute" else 0) + 0.3):
         event.not_judged = "nobody speaks around it"
         return event
+    begin = click.at - 0.5
     delay, like = recording.delay(begin, click.at - 0.05)
     if like < FOUND:
         event.not_judged = f"the speech before it is not heard (likeness {like:.2f})"
@@ -194,27 +190,34 @@ def _closing(recording, click, later, until):
     near, like = recording.delay(click.at - 0.17, click.at - 0.05, near=delay)
     delay = near if like > FOUND else delay
 
-    guard = mark.at + delay + (after if kind == "key_up" else 0) / 1000 + GUARD / 1000
+    marks = {"mute_after": said} if kind == "mute" else {"key_up_after": click, "key_silent_after": said}
+    # The first moment from which nothing may be heard any more.
+    end = min(mark.at + ROWS[row]["limit"] / 1000 for row, mark in marks.items())
+    guard = end + delay + GUARD / 1000
     last = recording.last_sound(begin + delay, min(guard, until)) or begin + delay
-    heard = last - delay + HELD_BACK
-    if 1000 * (heard - mark.at) + mark.late_ms > after:
-        real = recording.heard_until(mark.at, last - delay, delay) + HELD_BACK
+    heard, unclear = last - delay + HELD_BACK, False
+
+    def over(row, mark):
+        return heard - mark.at + (mark.late_ms - ROWS[row]["limit"]) / 1000
+
+    if any(over(row, mark) > 0 for row, mark in marks.items()):
+        real = recording.heard_until(end - 0.01, last - delay, delay) + HELD_BACK
         if heard - real > 0.01:
             event.notes.append(f"the listener made up {1000 * (heard - real):.0f} ms of sound at the end")
             heard = real
-            over = heard - mark.at + (mark.late_ms - after) / 1000
-            if 0 < over < UNCLEAR:
-                event.not_judged = "the listener made up sound, and nobody can say where the real sound ended"
-                return event
-    value = 1000 * (heard - mark.at) + mark.late_ms
-    event.values[f"{kind}_after"] = value
-    if kind == "mute":
-        event.values["mute_lost"] = 1000 * (click.at - heard) + click.late_ms
+            unclear = any(0 < over(row, mark) < UNCLEAR for row, mark in marks.items())
+    if not unclear:
+        for row, mark in marks.items():
+            event.values[row] = 1000 * (heard - mark.at) + mark.late_ms
+        if kind == "mute":
+            event.values["mute_lost"] = 1000 * (click.at - heard) + click.late_ms
     quiet = recording.sound[int(guard * SR) : int(until * SR)]
     event.values["sound_after_guard"] = int(np.count_nonzero(quiet))
-    pieces = recording.heard_later(mark.at + max(after, 10) / 1000, until)
+    pieces = recording.heard_later(end, until)
     event.values["heard_later"] = len(pieces)
     event.notes += [f"from {a:.2f} s, heard {lag:.2f} s later ({like:.2f})" for a, lag, like in pieces[:3]]
+    if unclear and not event.over:
+        event.not_judged = "the listener made up sound, and nobody can say where the real sound ended"
     return event
 
 
@@ -250,11 +253,13 @@ def summary(events):
             over = sum(value > ROWS[row]["limit"] for value in values)
             rows[row] = {"worst": max(values), "median": float(np.median(values)), "events": len(values), "over": over}
     red = sum(bool(e.over) for e in judged)
+    # A mute and its unmute each have to be judged often enough.
+    counts = {name: sum(e.name == name for e in judged) for name in dict.fromkeys(e.name for e in events)}
     if red > LIMITS["events_over_a_limit"]:
         verdict = "red"
-    elif len(judged) < LIMITS["least_judged"]:
+    elif min(counts.values(), default=0) < LIMITS["least_judged"]:
         # Too little was seen to say that it is good.
         verdict = "none"
     else:
         verdict = "green"
-    return {"events": len(events), "judged": len(judged), "red": red, "verdict": verdict, "rows": rows}
+    return {"events": len(events), "judged": counts, "red": red, "verdict": verdict, "rows": rows}

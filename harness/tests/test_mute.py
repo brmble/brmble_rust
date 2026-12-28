@@ -41,7 +41,7 @@ def test_what_the_listener_makes_up_is_no_leak():
 
 def test_nobody_says_green_if_the_real_end_is_not_clear():
     event = first(made_up.mute(made_up=11))
-    assert "made up" in event.not_judged and not event.values
+    assert "made up" in event.not_judged and "mute_after" not in event.values
 
 
 def test_a_long_leak_is_red_also_if_sound_is_made_up_after_it():
@@ -93,6 +93,19 @@ def test_the_end_of_a_talk_key(up, over):
     assert down.values["key_down_before"] == pytest.approx(20, abs=3) and not down.over
 
 
+def test_a_window_that_says_too_early_that_it_no_longer_sends():
+    _, event, _ = judge(made_up.key(up_ms=190, says_ms=150))
+    assert event.values["key_silent_after"] == pytest.approx(40, abs=0.5)
+    assert event.over == ["key_silent_after"]
+
+
+def test_an_unclear_end_hides_no_other_fault():
+    recording = made_up.mute(made_up=11)
+    recording.sound[4 * SR] = True
+    event = first(recording)
+    assert event.not_judged is None and event.over == ["sound_after_guard"]
+
+
 def test_an_event_that_cannot_be_judged_says_why():
     recording = made_up.mute()
     recording.loud[210:215] = False
@@ -111,9 +124,9 @@ def test_a_mute_that_never_happens_is_red():
 
 def test_clicks_are_found_where_they_begin():
     marks = np.zeros(SR)
-    for at in (1000, 1300, 40_000):
-        marks[at : at + 96] = 0.5 * np.sign(np.sin(np.arange(96) / 4) + 0.01)
-    assert [round(at * SR) for at in find_clicks(marks)] == [1000, 1300, 40_000]
+    for at in (1000, 1072, 40_000):
+        marks[at : at + 48] = 0.5
+    assert [round(at * SR) for at in find_clicks(marks)] == [1000, 1072, 40_000]
 
 
 def events(good, over=0, not_judged=0):
@@ -131,6 +144,9 @@ def test_the_verdict():
     assert summary(events(least, not_judged=all_of_them - least))["verdict"] == "green"
     assert summary(events(least - 1, not_judged=9))["verdict"] == "none"
     assert summary(events(all_of_them - 1, over=1))["verdict"] == "red"
+    # Of each of the two commands.
+    half = [Event("unmute", 0, {"unmute_lost": 0.0}) for _ in range(least - 1)]
+    assert summary(events(all_of_them) + half)["verdict"] == "none"
     # Also if too little could be judged.
     assert summary(events(3, over=1))["verdict"] == "red"
     assert summary([])["verdict"] == "none"
