@@ -283,10 +283,11 @@ pub struct Playhead {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counters {
     pub packets: u64,
-    /// Those of `packets` that did not come themselves in time, but as a copy in a later one.
+    /// Those of `packets` that came as a copy in a later one first. Most of them got lost themselves.
     pub copies: u64,
     /// Too late to play. Also a copy, if the packet itself did not come.
     pub late: u64,
+    /// The sound of these came before, by themselves or as a copy.
     pub duplicates: u64,
     pub strays: u64,
     pub invalid: u64,
@@ -389,14 +390,19 @@ impl Playout {
     /// Takes a packet, in the order of arrival. If it carries a [copy](crate::codec::copies) of an older one that
     /// did not come, that one is taken too.
     pub fn insert(&mut self, packet: &Received) -> Arrived {
-        let Some(opened) = Opened::of(packet.opus) else {
+        let fits = packet.opus.len() <= MAX_RECEIVED_BYTES;
+        let Some(opened) = fits.then(|| Opened::of(packet.opus)).flatten() else {
             return self.insert_one(packet, false);
         };
         let mut room = [0; MAX_OPENED];
         // Without the copy it is the same as when it comes as a copy itself.
         let opus = opened.carrier(&mut room).unwrap_or(packet.opus);
         let arrived = self.insert_one(&Received { opus, ..*packet }, true);
-        if matches!(arrived, Arrived::Stored | Arrived::Late) {
+        // Also when a copy of this one was faster. What this one carries can still be missing.
+        if matches!(
+            arrived,
+            Arrived::Stored | Arrived::Late | Arrived::Duplicate
+        ) {
             self.insert_copy(packet, opened.copy());
         }
         arrived

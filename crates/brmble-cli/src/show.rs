@@ -107,7 +107,7 @@ pub fn report(report: &Report, snapshot: &Snapshot) -> String {
         "Receiving: {} packets in {} utterances{}",
         heard.packets,
         heard.spurts,
-        copies(heard.copies, "only as a copy in a later one")
+        copies(heard.copies, "first as a copy in a later one")
     ));
     line(format!("  waiting for others   {}", receiving.buffered));
     line(format!("  until it is heard    {}", receiving.loudspeaker));
@@ -240,7 +240,7 @@ pub fn faults(
     count(gone, "packets that never reached the other user");
     count(
         heard.copies,
-        "packets that came only as a copy in a later one",
+        "packets that came first as a copy in a later one",
     );
     let dropped = listener.statistics.dropped;
     count(dropped.unknown_speaker, "of them from somebody unknown");
@@ -251,7 +251,7 @@ pub fn faults(
         "packets for which the playout thread was too slow",
     );
     count(heard.late, "packets too late");
-    count(heard.duplicates, "packets twice");
+    count(heard.duplicates, "packets twice or after their copy");
     count(heard.strays, "packets that did not fit");
     count(heard.invalid, "packets that were invalid");
     count(heard.no_room, "packets of too many talkers");

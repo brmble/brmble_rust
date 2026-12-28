@@ -28,6 +28,8 @@ impl Span {
 pub(super) struct Store {
     /// A free slot has length 0.
     spans: [Span; SLOTS],
+    /// Which ones did not come by themselves, but in a later packet.
+    copies: [bool; SLOTS],
     lengths: [u16; SLOTS],
     bytes: Box<[[u8; MAX_RECEIVED_BYTES]; SLOTS]>,
     seen: Box<[Seen; MEMORY]>,
@@ -40,12 +42,25 @@ pub(super) struct Store {
 struct Seen {
     unit: i64,
     mark: u32,
+    /// So far only as a copy in a later packet.
+    as_copy: bool,
 }
 
 const UNSEEN: Seen = Seen {
     unit: i64::MIN,
     mark: 0,
+    as_copy: false,
 };
+
+/// How a packet came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Came {
+    First,
+    /// A copy of it in a later packet was faster.
+    AfterCopy,
+    /// It came before, or is so old that nobody knows.
+    Again,
+}
 
 fn units(span: Span) -> impl Iterator<Item = i64> {
     const UNIT: i64 = FRAME_SAMPLES as i64;
@@ -72,6 +87,7 @@ impl Store {
         let bytes: Box<[_]> = vec![[0; MAX_RECEIVED_BYTES]; SLOTS].into();
         Self {
             spans: [FREE; SLOTS],
+            copies: [false; SLOTS],
             lengths: [0; SLOTS],
             bytes: bytes.try_into().unwrap_or_else(|_| unreachable!()),
             seen: Box::new([UNSEEN; MEMORY]),
@@ -85,32 +101,92 @@ impl Store {
     }
 
     /// Whether the numbers of a packet were used before, for something else. Then the talker started
-    /// to count again, because a copy is always the same.
+    /// to count again, because a packet that comes twice is always the same. What a later packet says
+    /// that it was is no reason: only packets themselves say how a talker counts.
     pub fn is_reused(&self, span: Span, data: &[u8]) -> bool {
         let mark = mark(data);
         units(span).any(|unit| {
             let seen = self.seen[place(unit)];
-            seen.unit == unit && seen.mark != mark
+            seen.unit == unit && !seen.as_copy && seen.mark != mark
         })
     }
 
-    /// Notes that a packet came. False if its audio already did, or is so old that nobody knows.
-    pub fn first_time(&mut self, span: Span, data: &[u8]) -> bool {
+    /// Notes that a packet came by itself.
+    pub fn came(&mut self, span: Span, data: &[u8]) -> Came {
         let mark = mark(data);
-        let mut new = false;
+        let mut came = Came::Again;
         for unit in units(span) {
             let seen = &mut self.seen[place(unit)];
             if seen.unit < unit {
-                *seen = Seen { unit, mark };
-                new = true;
+                came = Came::First;
+            } else if seen.unit == unit && seen.as_copy {
+                if came == Came::Again {
+                    came = Came::AfterCopy;
+                }
+            } else {
+                continue;
             }
+            *seen = Seen {
+                unit,
+                mark,
+                as_copy: false,
+            };
+        }
+        came
+    }
+
+    /// Notes that a copy of a packet of one unit came. False if its audio already did, or is so old that nobody
+    /// knows.
+    pub fn copy_came(&mut self, span: Span, data: &[u8]) -> bool {
+        let unit = span.start.div_euclid(FRAME_SAMPLES as i64);
+        let seen = &mut self.seen[place(unit)];
+        let new = seen.unit < unit;
+        if new {
+            *seen = Seen {
+                unit,
+                mark: mark(data),
+                as_copy: true,
+            };
         }
         new
     }
 
-    /// Keeps a packet. When all places are taken, the oldest audio makes room: it is the furthest
-    /// behind. Returns false if that is this packet.
+    /// The packet itself came after its copy. If that still waits, the packet takes its place and counts as the
+    /// same one.
+    pub fn replace_copy(&mut self, span: Span, data: &[u8]) {
+        if (0..SLOTS).any(|slot| self.is_copy_of(slot, span)) && self.insert(span, data) {
+            self.unplayed = self.unplayed.saturating_sub(1);
+        }
+    }
+
+    fn is_copy_of(&self, slot: usize, span: Span) -> bool {
+        let other = self.spans[slot];
+        let overlaps = other.start < span.end() && span.start < other.end();
+        other.length > 0 && self.copies[slot] && overlaps
+    }
+
+    pub fn is_full(&self) -> bool {
+        !self.spans.contains(&FREE)
+    }
+
+    /// Keeps a copy if there is a free place. It never takes that of a packet.
+    pub fn insert_copy(&mut self, span: Span, data: &[u8]) -> bool {
+        let Some(slot) = self.spans.iter().position(|span| *span == FREE) else {
+            return false;
+        };
+        self.copies[slot] = true;
+        self.put(slot, span, data)
+    }
+
+    /// Keeps a packet that came by itself, in the place of its copies. When all places are taken, the oldest audio
+    /// makes room: it is the furthest behind. Returns false if that is this packet.
     pub fn insert(&mut self, span: Span, data: &[u8]) -> bool {
+        for slot in 0..SLOTS {
+            if self.is_copy_of(slot, span) {
+                self.spans[slot] = FREE;
+                self.unplayed += 1;
+            }
+        }
         let slot = match self.spans.iter().position(|span| *span == FREE) {
             Some(free) => free,
             None => {
@@ -124,6 +200,11 @@ impl Store {
                 oldest
             }
         };
+        self.copies[slot] = false;
+        self.put(slot, span, data)
+    }
+
+    fn put(&mut self, slot: usize, span: Span, data: &[u8]) -> bool {
         let Some(place) = self.bytes[slot].get_mut(..data.len()) else {
             return false;
         };
@@ -305,7 +386,7 @@ mod tests {
     #[test]
     fn a_second_copy_is_recognised_also_after_the_first_was_used() {
         let mut store = Store::new();
-        let mut first_time = |unit| store.first_time(span(unit), &[1; 9]);
+        let mut first_time = |unit| store.came(span(unit), &[1; 9]) == Came::First;
         assert!(first_time(100));
         assert!(!first_time(100));
         assert!(first_time(99));
@@ -319,16 +400,62 @@ mod tests {
             start: 5001 * 480,
             length: 4 * 480,
         };
-        assert!(store.first_time(long, &[1; 9]));
-        assert!(!store.first_time(long, &[1; 9]));
-        assert!(!store.first_time(span(5003), &[1; 9]));
+        assert_eq!(store.came(long, &[1; 9]), Came::First);
+        assert_eq!(store.came(long, &[1; 9]), Came::Again);
+        assert_eq!(store.came(span(5003), &[1; 9]), Came::Again);
+    }
+
+    #[test]
+    fn a_packet_takes_the_place_of_its_copies() {
+        let mut store = Store::new();
+        for unit in [20, 21, 22] {
+            assert!(store.copy_came(span(unit), &[1]));
+            assert!(!store.copy_came(span(unit), &[2]));
+            assert!(store.insert_copy(span(unit), &[1]));
+        }
+        // What a copy says that it was has no say in how the talker counts.
+        assert!(!store.is_reused(span(20), &[3]));
+        assert_eq!(store.came(span(20), &[3]), Came::AfterCopy);
+        assert!(store.is_reused(span(20), &[1]));
+        store.replace_copy(span(20), &[3]);
+        assert_eq!((store.data(span(20)), store.taken().count()), (&[3][..], 3));
+        // It was played, so there is nothing to replace.
+        store.remove(span(21));
+        assert_eq!(store.came(span(21), &[1]), Came::AfterCopy);
+        store.replace_copy(span(21), &[1]);
+        assert_eq!((store.taken().count(), store.unplayed()), (2, 0));
+        // One of 20 ms, whose second half came as a copy of 10 ms.
+        let long = Span {
+            start: 22 * 480,
+            length: 2 * 480,
+        };
+        assert_eq!(store.came(long, &[4]), Came::First);
+        assert!(store.insert(long, &[4]));
+        assert_eq!(store.covering(22 * 480), Some(long));
+        assert_eq!(store.came(long, &[4]), Came::Again);
+        assert!(!store.copy_came(span(23), &[4]));
+        // Both counted as a packet, and only one will be played.
+        assert_eq!((store.taken().count(), store.unplayed()), (2, 1));
+    }
+
+    #[test]
+    fn a_copy_only_gets_a_free_place() {
+        let mut store = Store::new();
+        for unit in 10..9 + SLOTS as i64 {
+            assert!(store.insert(span(unit), &[1]));
+        }
+        assert!(store.insert_copy(span(500), &[1]));
+        assert!(!store.insert_copy(span(501), &[1]));
+        assert_eq!((store.next(0), store.unplayed()), (Some(span(10)), 0));
+        assert!(store.insert(span(502), &[1]));
+        assert_eq!((store.next(0), store.unplayed()), (Some(span(11)), 1));
     }
 
     #[test]
     fn a_number_with_other_contents_was_used_again() {
         let mut store = Store::new();
         assert!(!store.is_reused(span(7), &[1, 2]));
-        store.first_time(span(7), &[1, 2]);
+        store.came(span(7), &[1, 2]);
         assert!(!store.is_reused(span(7), &[1, 2]));
         assert!(store.is_reused(span(7), &[2, 1]));
         assert!(store.is_reused(span(7), &[]));

@@ -6,7 +6,7 @@
 
 use super::copies::Losses;
 use super::delay::Arrivals;
-use super::store::{Ends, Span, Store};
+use super::store::{Came, Ends, Span, Store};
 use super::{Budget, Counters, Event, Playhead, PlayoutConfig, Received, Source, Stop};
 use crate::codec::copies::DISTANCE;
 use crate::codec::{Concealment, Decoder, Error, FRAME_SAMPLES, MAX_PACKET_SAMPLES, Packet};
@@ -143,7 +143,8 @@ pub enum Arrived {
     Stored,
     /// Its turn has passed, completely or in part.
     Late,
-    /// It came before.
+    /// Its sound came before, also if that was a copy in a later packet. If that was not played yet, this one takes
+    /// its place.
     Duplicate,
     /// Its number makes no sense with those before it. If the next one agrees, playback moves there.
     Stray,
@@ -271,7 +272,8 @@ impl Stream {
         if length == 0 {
             return Arrived::Stored;
         }
-        if !self.store.first_time(span, packet.opus) {
+        let came = self.store.came(span, packet.opus);
+        if came == Came::Again {
             return Arrived::Duplicate;
         }
         let silence = clock - self.heard;
@@ -286,29 +288,50 @@ impl Stream {
         if !copy {
             self.arrivals.arrived(start, length, packet.arrival);
         }
-        self.keep(span, packet.opus, clock)
+        if came == Came::AfterCopy {
+            self.store.replace_copy(span, packet.opus);
+            return Arrived::Duplicate;
+        }
+        let (late, useful) = self.judge(span, clock);
+        if !useful {
+            self.store.refuse();
+        }
+        if useful && self.store.insert(span, packet.opus) && !late {
+            Arrived::Stored
+        } else {
+            Arrived::Late
+        }
     }
 
     /// Takes the copy of an older packet of 10 ms out of one that [`insert`](Self::insert) got just before. Nothing
     /// if that packet came already, or if its number does not fit: only packets themselves say how the talker
-    /// counts, and how long the network takes. Nothing either if speech ended between the two. The sender never
-    /// does that.
+    /// counts, and how long the network takes. If that one comes later and this was not played yet, it takes over.
+    /// Nothing either if speech ended between the two, which the sender never does, or if there is no free place.
     pub fn insert_copy(&mut self, sequence: u64, opus: &[u8], clock: i64) -> Option<Arrived> {
         let start = self.place(sequence, opus, FRAME, clock)?;
         let carrier = start + DISTANCE as i64 * FRAME;
-        let end = self.ends.last_until(carrier).unwrap_or(i64::MIN);
-        if end.max(self.passed) > start {
+        if self.ends.last_until(carrier).is_some_and(|end| end > start) {
             return None;
         }
         let span = Span {
             start,
             length: FRAME,
         };
-        let new = self.store.first_time(span, opus);
-        new.then(|| self.keep(span, opus, clock))
+        let is_full = self.store.is_full();
+        if is_full || !self.store.copy_came(span, opus) {
+            return None;
+        }
+        let (late, useful) = self.judge(span, clock);
+        if useful {
+            self.store.insert_copy(span, opus);
+        } else {
+            self.store.refuse();
+        }
+        Some(if late { Arrived::Late } else { Arrived::Stored })
     }
 
-    fn keep(&mut self, span: Span, opus: &[u8], clock: i64) -> Arrived {
+    /// Whether a packet is too late, at least in part, and whether it can still be of use.
+    fn judge(&mut self, span: Span, clock: i64) -> (bool, bool) {
         let settled = match self.state {
             // Speech ended properly before this packet came.
             State::Idle if self.fresh => self.decode_at,
@@ -322,14 +345,7 @@ impl Stream {
         }
         // A late packet stays for now: if all are late, playback goes back to them.
         let useful = self.state != State::Idle || span.end() > settled;
-        if !useful {
-            self.store.refuse();
-        }
-        if useful && self.store.insert(span, opus) && !late {
-            Arrived::Stored
-        } else {
-            Arrived::Late
-        }
+        (late, useful)
     }
 
     /// Position of a packet, if its number fits to those before it.

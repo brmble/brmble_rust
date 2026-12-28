@@ -10,7 +10,8 @@ use brmble_engine::codec::{
 };
 use brmble_engine::output::output_queue;
 use brmble_engine::playout::{
-    Arrived, Budget, Costs, Counters, Event, Level, Playout, PlayoutConfig, Received, Source, Stop,
+    Arrived, Budget, Costs, Counters, Event, Level, MAX_RECEIVED_BYTES, Playout, PlayoutConfig,
+    Received, Source, Stop,
 };
 use proptest::prelude::*;
 
@@ -1637,6 +1638,138 @@ fn a_copy_never_crosses_the_end_of_speech() {
         rig.round();
     }
     assert_eq!(rig.counters().copies, 1);
+}
+
+/// A later packet overtakes an earlier one and says something else about it than what it was.
+#[test]
+fn the_packet_itself_wins_over_its_copy() {
+    let other = packets(&vowel(4.0), 1);
+    let said = packets(&speech(4.0), 1);
+    let mut room = [0; MAX_PACKET_BYTES];
+    let play = |with_false_copies: bool, room: &mut [u8; MAX_PACKET_BYTES]| {
+        let mut rig = patient();
+        for n in 0..said.len() {
+            // Number 98 comes after 100, which claims to have it, and so on. Both are in time. It is seldom enough
+            // that playback does not wait longer for copies.
+            let n = match n % 100 {
+                98 if n + 2 < said.len() => n + 2,
+                0 if n > 0 => n - 2,
+                _ => n,
+            };
+            let (sequence, opus) = &said[n];
+            let mut sent = opus.clone();
+            if with_false_copies && n >= 2 && n % 100 == 0 {
+                let mut copier = Copier::default();
+                copier.keep(sequence - 2, &other[n - 2].1);
+                sent = copier.attach(*sequence, opus, room).unwrap().to_vec();
+            }
+            let arrived = rig.insert(1, *sequence, false, &sent);
+            let after_copy = with_false_copies && n % 100 == 98 && n + 2 < said.len();
+            let expected = if after_copy {
+                Arrived::Duplicate
+            } else {
+                Arrived::Stored
+            };
+            assert_eq!(arrived, expected, "{n}");
+            rig.round();
+        }
+        rig
+    };
+    let (with, without) = (play(true, &mut room), play(false, &mut room));
+    assert_eq!(with.counters().copies, said.len() as u64 / 100 - 1);
+    assert_eq!((with.counters().strays, with.counters().discarded), (0, 0));
+    assert!(with.sound == without.sound);
+}
+
+/// A packet that a copy of it overtook is still a packet: what it carries itself is used, and when it came says how
+/// slow the network is.
+#[test]
+fn an_overtaken_packet_counts_by_itself_too() {
+    let said = packets(&speech(8.0), 1);
+    let sent = with_copies(&said);
+    // Number 100 is lost, and 104 comes before 102. So 104 has 102, and only 102 has 100.
+    let mut rig = patient();
+    let order = (0..200).filter(|n| *n != 100).map(|n| match n {
+        102 => 104,
+        104 => 102,
+        n => n,
+    });
+    for (round, n) in order.enumerate() {
+        rig.insert(1, sent[n].0, false, &sent[n].1);
+        // The gap of the lost packet passes as well.
+        for _ in 0..1 + usize::from(round == 100) {
+            rig.round();
+        }
+    }
+    let counters = rig.counters();
+    assert_eq!((counters.copies, counters.duplicates), (2, 1));
+    assert_eq!(concealed(&counters), 0, "{counters:?}");
+
+    // One in 50 is 40 ms late, so its copy comes first. The delay has to grow as if there were no copies.
+    let play = |packets: &[(u64, Vec<u8>)]| {
+        let mut rig = Rig::small();
+        for n in 0..packets.len() {
+            if n % 50 != 10 {
+                rig.insert(1, packets[n].0, false, &packets[n].1);
+            }
+            if n % 50 == 14 {
+                rig.insert(1, packets[n - 4].0, false, &packets[n - 4].1);
+            }
+            rig.round();
+        }
+        rig
+    };
+    let (with, without) = (play(&sent), play(&said));
+    assert!(with.counters().duplicates >= 15, "{:?}", with.counters());
+    // A piece that was missing at first can come in two parts, so look between those moments.
+    let steady = |rig: &Rig| -> Vec<(u64, u64)> {
+        let times = times(rig, 1).into_iter();
+        times.filter(|(number, _)| number % 50 >= 25).collect()
+    };
+    assert_eq!(steady(&with), steady(&without));
+}
+
+/// The tunnel can bring more than a datagram. That is refused before anything looks into it.
+#[test]
+fn a_packet_that_is_too_long_is_refused_with_its_copy() {
+    let said = packets(&speech(1.0), 1);
+    let sent = with_copies(&said);
+    // Zeros at the end are padding of one byte each.
+    let padded = |n: usize, length: usize| {
+        let (carrier, copy) = (&said[n].1, &said[n - 2].1);
+        // A number of 255 stands for 254 bytes and one more number.
+        let rest = length - 1 - carrier.len();
+        let more = (0..).find(|more| rest - (more + 1) - 254 * more <= 254);
+        let more = more.unwrap();
+        let mut packet = vec![carrier[0] | 3, 0x41];
+        packet.extend(vec![255; more]);
+        packet.push((rest - (more + 1) - 254 * more) as u8);
+        packet.extend(&carrier[1..]);
+        packet.extend([121 << 1 | 1, 2 + copy.len() as u8, b'B', 1]);
+        packet.extend(copy);
+        packet.extend(vec![0; length - packet.len()]);
+        packet
+    };
+    for (length, arrived) in [
+        (MAX_RECEIVED_BYTES, Arrived::Stored),
+        (MAX_RECEIVED_BYTES + 1, Arrived::Invalid),
+        (5000, Arrived::Invalid),
+    ] {
+        let mut rig = patient();
+        for (n, (sequence, opus)) in sent.iter().enumerate().take(50) {
+            match n {
+                20 => {}
+                22 => assert_eq!(rig.insert(1, *sequence, false, &padded(n, length)), arrived),
+                _ => assert_eq!(rig.insert(1, *sequence, false, opus), Arrived::Stored),
+            }
+            rig.round();
+        }
+        let copies = rig.counters().copies;
+        // The one that was refused is missing too, and 24 has it.
+        assert_eq!(copies, 1, "{length}");
+        let lost = u64::from(arrived == Arrived::Invalid) * FRAME as u64;
+        assert_eq!(concealed(&rig.counters()), lost, "{length}");
+    }
 }
 
 #[test]
