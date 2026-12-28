@@ -1,0 +1,220 @@
+//! Noise suppression on the way from the microphone to the network. That nothing leaves with it that may not
+//! is tested in `permission.rs`, and that it does not allocate in `no_alloc.rs`. Whether speech stays whole
+//! is measured with real voices, by the example `suppression` of the test kit.
+
+use std::time::Duration;
+
+use brmble_engine::capture::*;
+use brmble_engine::codec::FRAME_SAMPLES;
+use brmble_noise::DenoiseState;
+
+mod common;
+
+use common::{Noise, speech};
+
+fn at(sample: usize) -> Duration {
+    Duration::from_nanos(sample as u64 * 1_000_000_000 / 48_000)
+}
+
+struct Sent {
+    sequence: u64,
+    /// The first sample, as a place in the recording.
+    from: usize,
+    last: bool,
+    sound: Vec<f32>,
+}
+
+fn config(transmit: Transmit) -> CaptureConfig {
+    CaptureConfig {
+        transmit,
+        noise_suppression: true,
+        ..CaptureConfig::default()
+    }
+}
+
+/// Gives it blocks of 10 ms. `before` can change something before each of them.
+fn run(
+    config: CaptureConfig,
+    sound: &[f32],
+    mut before: impl FnMut(usize, &mut Capture),
+) -> Vec<Sent> {
+    let mut capture = Capture::new(config).unwrap();
+    let mut sent = Vec::new();
+    for (n, block) in sound.chunks(FRAME_SAMPLES).enumerate() {
+        before(n, &mut capture);
+        let from = n * FRAME_SAMPLES;
+        let input = Input {
+            samples: block,
+            time: at(from),
+            arrived: at(from + block.len()),
+            lost: 0,
+            first: n == 0,
+        };
+        capture.push(&input, &mut |packet| {
+            sent.push(Sent {
+                sequence: packet.sequence,
+                from: (packet.recorded.as_secs_f64() * 48_000.0).round() as usize,
+                last: packet.last,
+                sound: packet.sound.to_vec(),
+            });
+        });
+    }
+    assert_eq!(capture.counters().failed, 0);
+    sent
+}
+
+fn in_noise(seconds: f32, level: f32) -> Vec<f32> {
+    let mut noise = Noise::new(8);
+    let mut sound = vec![0.0; 48_000];
+    sound.extend(speech(seconds));
+    // Nothing at the start, so that it does not matter how the first sound rises.
+    let there = sound.iter_mut().skip(4800);
+    there.for_each(|s| *s += level * noise.next());
+    sound
+}
+
+/// What RNNoise makes of all of it. Each frame comes out one later.
+fn original(sound: &[f32]) -> Vec<f32> {
+    let mut original = DenoiseState::new();
+    let mut all = Vec::new();
+    for frame in sound.as_chunks::<FRAME_SAMPLES>().0 {
+        let frame: Vec<f32> = frame.iter().map(|sample| sample * 32_768.0).collect();
+        let mut out = [0.0; FRAME_SAMPLES];
+        original.process_frame(&mut out, &frame);
+        all.extend(out.map(|sample| sample / 32_768.0));
+    }
+    all
+}
+
+fn power(sound: &[f32]) -> f32 {
+    sound.iter().map(|sample| sample * sample).sum::<f32>() / sound.len() as f32
+}
+
+#[test]
+fn it_is_rnnoise_when_everything_may_leave() {
+    let sound = in_noise(3.0, 0.01);
+    let sent = run(config(Transmit::Continuous), &sound, |_, _| ());
+    let got: Vec<f32> = sent
+        .iter()
+        .flat_map(|packet| packet.sound.clone())
+        .collect();
+    assert_eq!(got, original(&sound));
+}
+
+/// A packet says when its sound was recorded. The suppression has the sound longer, and the time has to know.
+#[test]
+fn every_packet_keeps_its_time() {
+    let sound = in_noise(3.0, 0.0005);
+    let filtered = &original(&sound)[FRAME_SAMPLES..];
+    for transmit in [
+        Transmit::VoiceActivation,
+        Transmit::PushToTalk,
+        Transmit::Continuous,
+    ] {
+        for frames_per_packet in [1, 4] {
+            let mut config = config(transmit);
+            config.format.frames_per_packet = frames_per_packet;
+            // In the middle of a frame.
+            let press = |n: usize, capture: &mut Capture| {
+                if n == 115 {
+                    capture.press(at(55_000));
+                }
+            };
+            let sent = run(config, &sound, press);
+            let mut judged = 0;
+            for packet in &sent {
+                let end = packet.from + packet.sound.len();
+                // Loud enough, and not while time is made up for: there the sound is from two moments.
+                if end + 200 > filtered.len() || packet.from < 90_000 || power(&packet.sound) < 1e-4
+                {
+                    continue;
+                }
+                let off = |place: usize| -> f32 {
+                    let there = &filtered[place..place + packet.sound.len()];
+                    let pairs = there.iter().zip(&packet.sound);
+                    pairs.map(|(a, b)| (a - b) * (a - b)).sum()
+                };
+                let places = end - packet.sound.len() - 200..packet.from + 200;
+                let best = places.min_by(|a, b| off(*a).total_cmp(&off(*b))).unwrap();
+                assert!(best == packet.from, "{transmit:?}: {best} {}", packet.from);
+                judged += 1;
+            }
+            assert!(judged > 20, "{transmit:?}: {judged}");
+            let ahead = |two: &[Sent]| two[1].sequence > two[0].sequence;
+            assert!(sent.windows(2).all(ahead));
+        }
+    }
+}
+
+/// The filter still owes a part of a frame then. That is no delay to make up for.
+#[test]
+fn a_start_in_the_middle_of_a_frame_has_no_hole() {
+    let mut noise = Noise::new(3);
+    let sound: Vec<f32> = (0..24_000).map(|_| 0.1 * noise.next()).collect();
+    for frames_per_packet in [1, 2, 4] {
+        for place in 0..FRAME_SAMPLES {
+            let mut config = config(Transmit::PushToTalk);
+            config.format.frames_per_packet = frames_per_packet;
+            config.key.lead = Duration::ZERO;
+            let press = |n: usize, capture: &mut Capture| {
+                // Before the block that has its moment, as it comes in a call.
+                if n == 20 {
+                    capture.press(at(20 * FRAME_SAMPLES + place));
+                }
+            };
+            let sent = run(config, &sound, press);
+            let got: Vec<f32> = sent.iter().flat_map(|p| p.sound.clone()).collect();
+            let first = got.iter().position(|sample| *sample != 0.0).unwrap();
+            // The first sample of a fade is nothing.
+            assert!(first <= 2 * FRAME_SAMPLES, "{place}: {first}");
+            let holes = got[first..].iter().filter(|sample| **sample == 0.0).count();
+            assert_eq!(holes, 0, "{frames_per_packet} frames, {place}");
+        }
+    }
+}
+
+/// The delay changes, so it waits for the end of what is being said. What is always sent has no end, and is
+/// broken off.
+#[test]
+fn switching_waits_for_the_end_of_an_utterance() {
+    let sound = in_noise(5.0, 0.005);
+    let changes = |n: usize, capture: &mut Capture| match n {
+        10 => capture.press(at(n * FRAME_SAMPLES)),
+        200 => capture.set_noise_suppression(false),
+        300 => capture.release(at(n * FRAME_SAMPLES), &mut |_| ()),
+        350 => capture.press(at(n * FRAME_SAMPLES)),
+        450 => capture.set_noise_suppression(true),
+        _ => {}
+    };
+    let equals = |packet: &Sent| {
+        let there = &sound[packet.from..packet.from + packet.sound.len()];
+        there == packet.sound
+    };
+    let by_key = run(config(Transmit::PushToTalk), &sound, changes);
+    let unchanged = |from: usize, to: usize| {
+        let part = by_key.iter();
+        let part = part.filter(|packet| (from..to).contains(&(packet.from / FRAME_SAMPLES)));
+        let part: Vec<bool> = part.map(equals).collect();
+        assert!(part.len() > 20, "{from}: {}", part.len());
+        part.iter().filter(|same| **same).count() as f32 / part.len() as f32
+    };
+    assert_eq!(unchanged(20, 290), 0.0, "still on until the key is up");
+    assert_eq!(
+        unchanged(380, 590),
+        1.0,
+        "off, and it stays off while the key is down"
+    );
+
+    let always = run(config(Transmit::Continuous), &sound, changes);
+    let ends: Vec<u64> = always
+        .iter()
+        .filter(|p| p.last)
+        .map(|p| p.sequence)
+        .collect();
+    assert_eq!(ends.len(), 2, "{ends:?}");
+    let step = |two: &[Sent]| two[1].sequence - two[0].sequence;
+    assert!(always.windows(2).all(|two| step(two) == 1));
+    let there = always.iter().filter(|packet| packet.from > 4800);
+    let off = there.filter(|packet| equals(packet)).count();
+    assert!((235..=250).contains(&off), "{off}");
+}

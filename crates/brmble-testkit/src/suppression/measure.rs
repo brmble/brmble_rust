@@ -8,8 +8,8 @@ use std::ops::Range;
 
 use brmble_engine::codec::SAMPLE_RATE;
 
-use super::Kind;
 use super::clicks::{Click, Dice, LENGTH};
+use super::{Kind, part_of_a_mix};
 
 /// A piece is lost if it gets more than this much weaker, in dB.
 pub const LOST: f32 = 10.0;
@@ -208,10 +208,23 @@ impl ClickLeft {
     }
 }
 
+/// What is lost when the filter gets the speech alone, with the gains that the network finds in the mix. Then
+/// nothing has to be the same in a second run. But the filter also looks for the pitch in what it gets, and the
+/// speech alone can have another one. So the parts do not add up to the whole exactly.
+#[derive(Debug, Clone, Default)]
+pub struct ByGains {
+    pub lost: [Vec<Lost>; NOISES.len()],
+    /// What the filter makes of the speech and of the noise, minus what it makes of both together: its level in
+    /// speech, against that of the speech, in dB.
+    pub rest: [f32; NOISES.len()],
+}
+
 /// Everything about one way and one speaker.
 pub struct Found {
     /// For each of the [`NOISES`], and each sentence.
     pub lost: [Vec<Lost>; NOISES.len()],
+    /// The same in another way, only for the engine.
+    pub by_gains: Option<ByGains>,
     /// Presses and releases far from speech. Empty if the key was up then.
     pub clicks: Vec<ClickLeft>,
     /// Speech that is lost around a click in a word, but not without the click, in ms.
@@ -322,7 +335,34 @@ impl Trial {
     }
 
     pub fn judge(&self, way: Way) -> Found {
-        self.judge_with(way.hears, |sound| self.pass(way, sound))
+        let mut found = self.judge_with(way.hears, |sound| self.pass(way, sound));
+        if way.kind == Kind::Engine {
+            let open = match way.hears {
+                Hears::Everything => None,
+                Hears::FromTheKey(lead) => Some(self.open(lead)),
+            };
+            found.by_gains = Some(self.by_gains(open.as_deref()));
+        }
+        found
+    }
+
+    fn by_gains(&self, open: Option<&[Range<usize>]>) -> ByGains {
+        let levels = |sound: &[f32]| pieces(&Filter::audible().run(sound));
+        let before = levels(&self.speech);
+        let mut found = ByGains::default();
+        for (n, below) in NOISES.into_iter().enumerate() {
+            let mix = self.in_noise(below, 1.0);
+            let noise: Vec<f32> = mix.iter().zip(&self.speech).map(|(m, s)| m - s).collect();
+            let [speech, noise, both] =
+                [&self.speech, &noise, &mix].map(|part| part_of_a_mix(&mix, part, open));
+            let parts = speech.iter().zip(&noise).zip(&both);
+            let rest: Vec<f32> = parts.map(|((s, n), both)| s + n - both).collect();
+            let after = levels(&speech);
+            found.lost[n] = self.lost(&self.active[n], &before, &after);
+            found.rest[n] =
+                decibels(self.of_speech(&levels(&rest))) - decibels(self.of_speech(&after));
+        }
+        found
     }
 
     /// The same for anything else that changes the sound, for the tests of this measure.
@@ -369,6 +409,7 @@ impl Trial {
         };
         Found {
             lost,
+            by_gains: None,
             clicks,
             hurt: self.hurt(&given, &before, &after, &pass),
             in_words: self.left(&self.inside, &given, &got, &pass),

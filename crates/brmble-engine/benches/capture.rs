@@ -22,12 +22,18 @@ fn main() {
         let from = pause.len().min(72_000);
         pause[from..].fill(0.0);
     }
+    // With nothing but zeros the suppression would have little to do.
+    let mut noise = common::Noise::new(4);
+    let mut noisy = sound.clone();
+    noisy.iter_mut().for_each(|s| *s += 0.003 * noise.next());
     println!("| Transmission | Bitrate | Blocks | p50 | p99 | p99.9 | max, µs |");
     println!("|---|---|---|---|---|---|---|");
     for transmit in [Transmit::Continuous, Transmit::VoiceActivation] {
-        for bitrate in [72_000, 40_000] {
+        for (bitrate, noise_suppression) in [(72_000, false), (40_000, false), (72_000, true)] {
+            let sound = if noise_suppression { &noisy } else { &sound };
             let mut config = CaptureConfig {
                 transmit,
+                noise_suppression,
                 ..CaptureConfig::default()
             };
             config.format.bitrate = bitrate;
@@ -50,7 +56,12 @@ fn main() {
             all.sort_unstable_by(f64::total_cmp);
             let at = |share: f64| all[((all.len() - 1) as f64 * share) as usize];
             println!(
-                "| {transmit:?} | {} kb/s | {} | {:.0} | {:.0} | {:.0} | {:.0} |",
+                "| {transmit:?}{} | {} kb/s | {} | {:.0} | {:.0} | {:.0} | {:.0} |",
+                if noise_suppression {
+                    ", noise suppression"
+                } else {
+                    ""
+                },
                 bitrate / 1000,
                 all.len(),
                 at(0.5),

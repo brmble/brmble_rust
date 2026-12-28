@@ -13,8 +13,8 @@ use brmble_engine::codec::{Application, EncoderConfig};
 use brmble_engine::playout::PlayoutConfig;
 use brmble_testkit::network::Network;
 use brmble_testkit::sim::{
-    Blocks, Brmble, Call, CopyWait, Device, Line, Live, Log, Mumble, Narrow, NetEq, Percentiles,
-    Receiver, Report, Sending, Speech, Talker, When, read_wav, write_wav,
+    Blocks, Brmble, Call, CopyWait, Device, Line, Live, Log, Mumble, Narrow, NetEq, News,
+    Percentiles, Receiver, Report, Scene, Sending, Speech, Talker, When, read_wav, write_wav,
 };
 use brmble_testkit::trace::Trace;
 use lexopt::prelude::*;
@@ -55,6 +55,12 @@ brmble-sim --speech FILE [options] TRACE...
                         always or never
     --line-at SIDE      With --sender, who has the line: the talkers together, so that the server hears what gets
                         lost (server, the default), or the listener
+    --own-clocks        With --sender, everybody begins at another moment, with a clock that runs up to 50 ppm faster
+                        or slower. Otherwise all talkers send at the same moments
+    --upload            With --sender, a large file goes over the line of --line-kbps as well
+    --bad N             With --sender, only the first N talkers have the network of the trace
+    --good TRACE        That of the others
+    --apart SECONDS     With --sender, every next talker is so much further in the trace, 0 by default
     --lead-ms N         Time that our playout thread gets for its work, 0 by default
     --set NAME=MS       Change a setting of our jitter buffer: margin, start, loss-cost, reorder-cost,
                         window, max, fade-from or fade-to
@@ -77,6 +83,11 @@ struct Options {
     encoder: EncoderConfig,
     sending: Sending,
     sender: Option<When>,
+    own_clocks: bool,
+    upload: bool,
+    bad: usize,
+    good: Option<PathBuf>,
+    apart: u64,
     line_at_listener: bool,
     copy_wait: Duration,
     copy_wait_always: bool,
@@ -111,6 +122,11 @@ fn options() -> Result<Option<Options>> {
         encoder: EncoderConfig::mumble(40_000),
         sending: Sending::default(),
         sender: None,
+        own_clocks: false,
+        upload: false,
+        bad: usize::MAX,
+        good: None,
+        apart: 0,
         line_at_listener: false,
         copy_wait: Duration::ZERO,
         copy_wait_always: false,
@@ -163,6 +179,11 @@ fn options() -> Result<Option<Options>> {
                     queue: Duration::from_millis(100),
                 });
             }
+            Long("own-clocks") => o.own_clocks = true,
+            Long("upload") => o.upload = true,
+            Long("bad") => o.bad = parser.value()?.parse()?,
+            Long("good") => o.good = Some(parser.value()?.into()),
+            Long("apart") => o.apart = parser.value()?.parse()?,
             Long("sender") => {
                 o.sender = Some(match parser.value()?.string()?.as_str() {
                     "news" => When::News,
@@ -233,6 +254,14 @@ fn options() -> Result<Option<Options>> {
         if o.receivers.iter().any(|name| units(name) != 1) {
             return Err("--sender makes packets of 10 ms only".into());
         }
+    } else if o.own_clocks || o.upload || o.good.is_some() || o.bad != usize::MAX || o.apart > 0 {
+        return Err("--own-clocks, --upload, --bad, --good and --apart need --sender".into());
+    }
+    if o.upload && o.sending.line.is_none() {
+        return Err("--upload needs a line, --line-kbps".into());
+    }
+    if (o.bad != usize::MAX) != o.good.is_some() {
+        return Err("--bad and --good need each other".into());
     }
     Ok(Some(o))
 }
@@ -301,21 +330,47 @@ struct Seen {
     copies: Vec<Vec<[f64; 2]>>,
     /// Mean percentage of their packets that the server missed, in its reports.
     lost: Vec<f64>,
+    news: Vec<Vec<Told>>,
+    /// Percentage of the speech of each that is missing.
+    missing: Vec<f64>,
 }
 
+/// Second, packets that the server got and missed, median and shortest round trip in ms, and whether copies were on.
+type Told = (f64, u32, u32, Option<f64>, Option<f64>, bool);
+
 impl Seen {
-    fn of(live: &Live) -> Seen {
+    fn of(live: &Live, log: &Log) -> Seen {
+        let ms = |time: Duration| (time.as_secs_f64() * 1e4).round() / 10.0;
+        let news = live.reports.iter().map(|reports| {
+            let one = |news: &News| {
+                let middle = news.trips.map(|(middle, _)| ms(middle));
+                let least = news.trips.map(|(_, least)| ms(least));
+                let (good, lost) = news.counted;
+                (ms(news.at) / 1e3, good, lost, middle, least, news.on)
+            };
+            reports.iter().map(one).collect()
+        });
+        let missing = (0..live.talkers.len()).map(|talker| {
+            let (mut all, mut gone) = (0, 0);
+            for (_, kind) in log.speech(talker) {
+                all += 1;
+                gone += usize::from(kind.is_missing());
+            }
+            100.0 * gone as f64 / f64::from(all.max(1))
+        });
         let copies = live.copies.iter().map(|on| {
             let seconds = |on: &Range<Duration>| [on.start.as_secs_f64(), on.end.as_secs_f64()];
             on.iter().map(seconds).collect()
         });
         let lost = live.reports.iter().map(|reports| {
-            let sum: f64 = reports.iter().map(|(_, lost)| lost).sum();
+            let sum: f64 = reports.iter().map(|news| news.lost).sum();
             100.0 * sum / reports.len().max(1) as f64
         });
         Seen {
             copies: copies.collect(),
             lost: lost.collect(),
+            news: news.collect(),
+            missing: missing.collect(),
         }
     }
 }
@@ -325,7 +380,9 @@ fn compare(options: &Options) -> Result<()> {
     let audio = read_wav(path)?;
     let traces: Result<Vec<Trace>> = options.traces.iter().map(|p| Ok(Trace::read(p)?)).collect();
     let traces = traces?;
-    if let Some(trace) = traces.iter().find(|t| t.changes_connection()) {
+    let good = options.good.as_deref().map(Trace::read).transpose()?;
+    let mut all = traces.iter().chain(&good);
+    if let Some(trace) = all.find(|t| t.changes_connection()) {
         let name = &trace.name;
         return Err(format!("{name} changes the connection, and there is none here").into());
     }
@@ -344,7 +401,7 @@ fn compare(options: &Options) -> Result<()> {
                     if run >= options.runs {
                         return;
                     }
-                    match play(options, &audio, &traces, run) {
+                    match play(options, &audio, &traces, good.as_ref(), run) {
                         Ok(new) => cells.lock().expect("no panic").extend(new),
                         Err(error) => *failed.lock().expect("no panic") = Some(error),
                     }
@@ -374,7 +431,13 @@ fn offset_ms(options: &Options, run: usize) -> u64 {
     run as u64 * length(options).as_millis() as u64
 }
 
-fn play(options: &Options, audio: &[f32], traces: &[Trace], run: usize) -> Result<Vec<Cell>> {
+fn play(
+    options: &Options,
+    audio: &[f32],
+    traces: &[Trace],
+    good: Option<&Trace>,
+    run: usize,
+) -> Result<Vec<Cell>> {
     let length = length(options);
     let speech = |units: usize| {
         let mut speech = Speech::new(audio.to_vec(), length);
@@ -403,12 +466,27 @@ fn play(options: &Options, audio: &[f32], traces: &[Trace], run: usize) -> Resul
                 } else {
                     Narrow::ToServer
                 });
-                live = Some(Live::talk(
+                // With `--apart` at another place in the trace. Those after `--bad` have the good network.
+                let networks: std::result::Result<Vec<Network>, _> = (0..options.talkers)
+                    .map(|n| {
+                        let good = good.filter(|_| n >= options.bad);
+                        let file = good.unwrap_or(file);
+                        Network::new(
+                            file,
+                            offset_ms(options, run) + n as u64 * options.apart * 1000,
+                        )
+                    })
+                    .collect();
+                let networks = networks?;
+                live = Some(Live::play_scene(
                     &speech(1),
-                    options.talkers,
-                    &network,
-                    narrow,
-                    when,
+                    &Scene {
+                        networks: networks.iter().collect(),
+                        narrow,
+                        when,
+                        own_clocks: options.own_clocks,
+                        upload: options.upload,
+                    },
                 )?);
                 live.as_ref().ok_or("no call")?.call()
             } else {
@@ -429,12 +507,13 @@ fn play(options: &Options, audio: &[f32], traces: &[Trace], run: usize) -> Resul
                 )?;
                 log.write(&out.join(format!("{file}.log")))?;
             }
+            let sent = live.as_ref().map(|live| Seen::of(live, &log));
             cells.push(Cell {
                 trace,
                 receiver: number,
                 run,
                 log,
-                sent: live.as_ref().map(Seen::of),
+                sent,
             });
         }
     }
@@ -479,6 +558,8 @@ fn print(options: &Options, traces: &[Trace], mut cells: Vec<Cell>) -> Result<()
                 if let Some(seen) = run.and_then(|run| sent[run].as_ref()) {
                     line["copies"] = serde_json::json!(seen.copies);
                     line["lost"] = serde_json::json!(seen.lost);
+                    line["news"] = serde_json::json!(seen.news);
+                    line["missing"] = serde_json::json!(seen.missing);
                 }
                 println!("{line}");
             };

@@ -421,7 +421,7 @@ The other tests are about the key, mute, a new limit of the server and sound tha
 
 ## Noise suppression: which one keeps the speech
 
-`src/suppression.rs` judges candidates for the noise suppression of milestone 6. Nothing of it is in the engine. It answers two questions: does speech stay whole, and is the click of a mouse gone? It does not compare with Mumble. The rows for noise of section 7.5 in `docs/research/03` need DNSMOS and the word error rate, and those for echo and level are about other parts. All of that comes later.
+`src/suppression.rs` judges candidates for the noise suppression of milestone 6. The engine has `rnnoise`, in [two parts](../brmble-engine/README.md#noise-suppression) and off by default. The tool answers two questions: does speech stay whole, and is the click of a mouse gone? It does not compare with Mumble. The rows for noise of section 7.5 in `docs/research/03` need DNSMOS and the word error rate, and those for echo and level are about other parts. All of that comes later.
 
 ```bash
 P="uv run --project harness --extra metrics python crates/brmble-testkit/suppression/score.py"
@@ -438,7 +438,8 @@ $P score OUT/clean 20  # ViSQOL, behind Opus at 72 kb/s: 20 sentences of each sp
 | `rnnoise` | [`nnnoiseless`](https://crates.io/crates/nnnoiseless) 0.5.2 | 10 ms |
 | `rnnoise-24`, `rnnoise-12` | The same, but nothing gets more than 24 or 12 dB weaker. The second is not meant to pass on clicks | 10 ms |
 | `webrtc-veryhigh`, `webrtc-moderate` | [`sonora`](https://crates.io/crates/sonora) 0.3.0, the suppressor of WebRTC, at most 21 and 12 dB. For steady noise only: it learns too slowly for a click | 6.8 ms |
-| `…-key800`, `…-key20` | It hears only what may leave: from 800 or 20 ms before a sentence until 200 ms after it, with 4 empty frames around that | The same |
+| `engine` | The whole sending side of the engine with its noise suppression, up to the encoder | 10 ms |
+| `…-key800`, `…-key20` | It hears only what may leave (of the engine, only the filter: its network hears everything): from 800 or 20 ms before a sentence until 200 ms after it, with 4 empty frames around that | The same |
 
 The last ones matter for privacy. A suppressor keeps some sound in its memory. If it also hears what the gate keeps back, some of that can still leave in the first 36 ms after the gate opens, and a little of it later.
 
@@ -455,6 +456,7 @@ They were fixed before the first result, and only the owner changes them.
 
 - The speech is measured by itself. A second run has the speech upside down and the noise as it is, and half of the difference is the speech. Without that, a piece 7 dB above the noise that disappears completely would only count as 7.8 dB weaker, because the noise stays.
 - **What that does not see:** half of the difference is only the speech if the suppressor does the same in both runs. If it takes a start away completely in one run and leaves it in the other, half of the speech is left. That is 6 dB weaker, and does not count as lost. The first measure compared the mix, and had the opposite weakness: it did not depend on a second run, but noise that stays could hide a loss. Both gave nearly the same for `rnnoise`: 2 starts and 1 end cut in the quiet room with the first, 1 and 1 with this one, and 1 start and no end with noise at 15 dB with both. [measured]
+- **For the engine there is a third measure without a second run:** its network hears the mix, and its filter applies those gains to the speech alone. That is exact for the gains. But the filter also looks for the pitch in what it gets, so speech and noise do not add up to the mix exactly. That difference is 44.5 dB below the speech in the quiet room, 22.7 dB with noise at 15 dB and 14.5 dB at 5 dB. [measured]
 - Only pieces above the noise count, by 6 dB, and at most 30 dB below the voice. Taking out what is below the noise is no fault. So in noise not every start can be judged. `mute` shows how many can: with noise at 15 dB 533 starts and 162 ends of the 600, at 5 dB 361 and 4. The limits count against all 600.
 - Levels are measured from 100 Hz on, because a suppressor may take out rumble. For clicks from 1 kHz on.
 - ViSQOL gets the sentences without the noise. In the quiet room a suppressor also earns points for the noise that it takes out (0.12 in a first try with 12 sentences), and that would hide damage to the speech. This is the only change after a first number, and it makes the limit stricter.
@@ -481,20 +483,24 @@ They were fixed before the first result, and only the owner changes them.
 | `rnnoise-12` | 0 / 0 | 0 / 0 | 0 | 6.6 dB | 5.2 / 11.8 dB | -0.1 / -0.5 dB | -0.003 (-0.031 to +0.027) |
 | `webrtc-veryhigh` | 0 / 0 | 1 / 0 | 0 | 4.4 dB | 11.5 / 21.1 dB | -0.8 / -1.7 dB | +0.029 (-0.015 to +0.071) |
 | `webrtc-moderate` | 0 / 0 | 0 / 0 | 0 | 3.3 dB | 8.4 / 12.3 dB | -0.8 / -1.5 dB | +0.049 (+0.012 to +0.085) |
+| `engine` | 1 / 1 | 1 / 0 | 33 | 10.2 dB | 6.9 / 37.6 dB | -0.2 / -0.6 dB | -0.010 (-0.042 to +0.024) |
 | `nothing-key800` | 0 / 0 | 0 / 0 | 0 | 0.0 dB | 0.0 / 0.0 dB | 0.0 / 0.0 dB | - |
 | `rnnoise-key800` | 17 / 0 | 4 / 0 | 148 | 24.1 dB | 10.2 / 29.5 dB | -0.2 / -0.6 dB | -0.005 (-0.035 to +0.025) |
 | `rnnoise-24-key800` | 15 / 0 | 4 / 0 | 69 | 18.9 dB | 9.5 / 21.4 dB | -0.2 / -0.6 dB | -0.004 (-0.033 to +0.026) |
 | `nothing-key20` | 0 / 0 | 0 / 0 | - | - | - | 0.0 / 0.0 dB | - |
 | `rnnoise-key20` | 94 / 1 | 87 / 0 | - | - | - | -0.2 / -0.7 dB | -0.043 (-0.077 to -0.013) |
 | `rnnoise-24-key20` | 79 / 1 | 73 / 0 | - | - | - | -0.2 / -0.6 dB | -0.041 (-0.074 to -0.011) |
-| `webrtc-veryhigh-key800` | 6 / 1 | 6 / 1 | 0 | 4.9 dB | 13.1 / 20.4 dB | -0.9 / -1.8 dB | not measured |
-| `webrtc-veryhigh-key20` | 16 / 14 | 3 / 5 | - | - | - | -0.8 / -1.6 dB | not measured |
+| `webrtc-veryhigh-key800` | 6 / 1 | 6 / 1 | 0 | 4.9 dB | 13.1 / 20.4 dB | -0.9 / -1.8 dB | -0.183 (-0.269 to -0.098) |
+| `webrtc-veryhigh-key20` | 16 / 14 | 3 / 5 | - | - | - | -0.8 / -1.6 dB | -0.413 (-0.486 to -0.340) |
+| `engine-key800` | 1 / 1 | 1 / 0 | 33 | 10.2 dB | 6.9 / 37.6 dB | -0.2 / -0.6 dB | -0.010 (-0.042 to +0.024) |
+| `engine-key20` | 1 / 1 | 1 / 0 | - | - | - | -0.2 / -0.6 dB | -0.011 (-0.042 to +0.023) |
 
 **What this says:**
 
 - **Noise suppression is for steady noise. It does not take out clicks.** The best that keeps the speech takes out 33 of 200, and half of the clicks get less than about 10 dB weaker. The suppressor of WebRTC takes out none: a click 35 to 45 dB above the room gets 2 dB weaker, one of 15 to 25 dB 7 dB. So no setting for noise suppression may promise anything about a mouse or keys. By the rule above nothing is chosen.
 - **Against steady noise both keep the speech**, as long as they hear everything. RNNoise takes out the most of a loud noise, WebRTC of a soft one. With noise only 5 dB below the voice, which has no limit, `webrtc-veryhigh` cuts 33 of the 600 starts and `rnnoise` none.
-- **A suppressor that only hears what may leave is out**, RNNoise and WebRTC both. If the key goes down 20 ms before the sentence, they cut 94 and 16 of 600 starts in the quiet room, and WebRTC also 14 ends. 6 are allowed. If it goes down 800 ms before, RNNoise cuts 17 and WebRTC 6, which is just enough. ViSQOL was not measured for WebRTC there: the starts decide. RNNoise takes out more clicks there (148), but only because it takes everything away for about a second after the opening, starts of words too. That is no way to remove clicks.
+- **A suppressor that only hears what may leave is out**, RNNoise and WebRTC both. If the key goes down 20 ms before the sentence, they cut 94 and 16 of 600 starts in the quiet room, and WebRTC also 14 ends. 6 are allowed. If it goes down 800 ms before, RNNoise cuts 17. WebRTC cuts 6, which is just enough, but there it damages the speech: ViSQOL gives -0.183, and -0.413 with the key 20 ms before. RNNoise takes out more clicks there (148), but only because it takes everything away for about a second after the opening, starts of words too. That is no way to remove clicks.
+- **The engine does not have this problem**, because its network hears everything and only its filter waits for the key. It cuts 1 start and 1 end in the quiet room, with the key 20 and 800 ms before and without a key. With the gains of the mix on the speech alone that is 2 starts and 1 end. With noise at 15 dB it is 1 start and no end in both ways.
 - **ViSQOL does not notice cut starts.** In the 200 sentences that it judged, `rnnoise-key20` cuts 15 starts, counted without noise as ViSQOL hears them. It still passes, with -0.043. That is why they are counted.
 
 **Trials outside this repository**, with a changed copy of `nnnoiseless` [measured]. They were counted before the speech was measured by itself. In the table above that changed the 2 starts of `rnnoise` to 1, and the 101 of `rnnoise-key20` to 94:
@@ -722,5 +728,6 @@ Everything is in [`compare/`](compare): `run.sh` does all steps, `tables.py` mak
 | `speech.json` | Which sentences of the corpus the clips are, where they are, and their hashes. The sound itself is not here |
 | `trial.csv`, `trial.jsonl`, `reach.json`, `line.jsonl` | The trial with lost packets: scores by clip, reports, what a copy can bring back, and the narrow line |
 | `guard.jsonl` | The guard that failed: reports of each call, when each talker sent copies, and what the server said that they lost |
+| `cases.jsonl` | Who shares which line: what was missing, the delay, what the server said, and the pings of each report with 5% loss or more |
 
 The simulation gives the same numbers every time on the same computer. With another processor a few numbers move a little: the mean delay of a call by less than 0.01 ms, and in 48 minutes with lost packets one gap of 1158 and one jump of the delay of 233. The most so far is 13 gaps of 2829, with four talkers on a line that is full.

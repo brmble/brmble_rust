@@ -97,7 +97,7 @@ jobs:
   # Synthetic signals only: no speech corpus, no docker, no real-time recording. See harness/README.md.
   harness:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25 # what a machine gets, and no limit of a test: good runs took up to 13 minutes
     defaults:
       run:
         working-directory: harness
@@ -111,6 +111,6 @@ jobs:
       - run: uv sync --locked --extra metrics
       - run: uv run --no-sync ruff check .
       - run: uv run --no-sync ruff format --check .
-      - run: uv run --no-sync pytest -n auto
+      - run: uv run --no-sync pytest -n auto --durations=25
       - name: Check shell scripts
         run: for script in rig/*.sh mute/*.sh; do bash -n "$script" || exit 1; done
