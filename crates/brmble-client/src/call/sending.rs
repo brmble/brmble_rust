@@ -28,6 +28,9 @@ const REST: Duration = Duration::from_secs(1);
 pub(super) enum Order {
     /// The user may not be heard from now on.
     Silence,
+    /// The user was muted, and this thread did not hear of it. The gate was closed instead, and can be open again when
+    /// this comes. So the end of the utterance stays here: what the user said while muted can be in it.
+    MissedSilence,
     /// The user may be heard again, from this moment on.
     Speak(Time),
     Press(Time),
@@ -282,6 +285,12 @@ impl Mouth {
         match order {
             Order::Silence => {
                 self.silent = true;
+                self.decide(Time::ZERO);
+            }
+            Order::MissedSilence => {
+                self.silent = true;
+                self.capture.mute(&mut |_| ());
+                self.cut(latest);
                 self.decide(Time::ZERO);
             }
             Order::Speak(at) => {
@@ -679,6 +688,79 @@ mod tests {
         assert!(one != two, "gain {} and {}", one.1, two.1);
         let [one, two] = all(false, true);
         assert!(one == two && one == what_leaves(0.1, false, false));
+    }
+
+    /// The thread did not take an order, so the user is muted, but the thread hears nothing of that. 205 ms later the
+    /// user speaks again, before the network thread looked at either of the two. `first` goes before the order that
+    /// was refused. Returns what left in all, and the gain at the end.
+    fn what_leaves_after_a_missed_mute(
+        loud: f32,
+        volume: bool,
+        first: Option<Order>,
+    ) -> (Vec<Vec<u8>>, f32) {
+        let mut anna = ByHand::new(Transmit::Continuous, false);
+        anna.sending.mouth.capture.set_automatic_volume(volume);
+        anna.standing.set_open(true);
+        // Words, and something else while muted. Both moments are in the middle of a word.
+        anna.fake.set_room(&anna.device, move |time| {
+            let word = (time * 9.0).sin().max(0.0) as f32;
+            let loud = if (3.5..3.705).contains(&time) {
+                loud
+            } else {
+                0.1
+            };
+            loud * word * voice(time)
+        });
+        let mut left = Vec::new();
+        let mut run = |anna: &mut ByHand, until: u64, network_runs: bool| {
+            while anna.fake.now() < ms(until) {
+                anna.driver.step(anna.fake.now());
+                anna.fake.advance(anna.fake.now() + STEP);
+                anna.sending.round();
+                if !network_runs {
+                    continue;
+                }
+                while let Ok(packet) = anna.network.pop() {
+                    if anna.gate.pass(packet.ticket).is_some() {
+                        anna.gate.has_left(packet.ticket);
+                        left.push(packet.opus().to_vec());
+                    }
+                }
+            }
+        };
+        run(&mut anna, 3500, true);
+        // As `Client::set_self_mute` does, both times.
+        anna.gate.start_period();
+        run(&mut anna, 3705, false);
+        let now = anna.fake.now();
+        if let Some(first) = first {
+            anna.give(first);
+        }
+        let refused = Order::Transmit(Transmit::Continuous, VoiceConfig::default(), ms(3500));
+        anna.give(refused);
+        anna.gate.start_period();
+        anna.give(Order::Speak(now));
+        run(&mut anna, 6000, true);
+        (left, anna.sending.mouth.capture.gain())
+    }
+
+    #[test]
+    fn what_was_said_during_a_missed_mute_changes_nothing() {
+        let both = |volume, first: fn() -> Option<Order>| {
+            [0.1, 1.0].map(|loud| what_leaves_after_a_missed_mute(loud, volume, first()))
+        };
+        for volume in [false, true] {
+            let [one, two] = both(volume, || Some(Order::MissedSilence));
+            assert!(one == two, "volume {volume}, gain {} and {}", one.1, two.1);
+            // For 2.5 s before it and for 2.3 s after it.
+            assert!((470..480).contains(&one.0.len()), "{}", one.0.len());
+            // Without it the old utterance goes on, and with a usual end the last of it leaves.
+            let wrong: [fn() -> Option<Order>; 2] = [|| None, || Some(Order::Silence)];
+            for (n, first) in wrong.into_iter().enumerate() {
+                let [one, two] = both(volume, first);
+                assert!(one.0 != two.0, "volume {volume}, {n}");
+            }
+        }
     }
 
     /// An utterance ends in the middle of a packet, and the rest of that was not recorded yet.

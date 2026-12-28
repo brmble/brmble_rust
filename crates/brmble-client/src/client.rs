@@ -208,6 +208,11 @@ impl Client {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn gate(&self) -> &Gate {
+        &self.gate
+    }
+
     /// Connects now. While waiting to reconnect this skips the wait; with a connection it does
     /// nothing.
     pub fn connect(&self) {

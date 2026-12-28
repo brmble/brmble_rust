@@ -148,6 +148,7 @@ pub struct StartedCall {
 /// them it would go on under the old rule when the user speaks again, with a key that is up for example.
 #[derive(Default)]
 struct Owed {
+    /// The thread does not know that the user was muted, whatever the reason was.
     silence: bool,
     /// The last time that the key went up.
     release: Option<Time>,
@@ -500,7 +501,7 @@ impl Call {
         let number = |order| self.sending.give(order);
         let give = |order| number(order).is_some();
         if owed.silence {
-            owed.silence = !give(sending::Order::Silence);
+            owed.silence = !give(sending::Order::MissedSilence);
         }
         if let Some(at) = owed.release
             && let Some(up) = number(sending::Order::Release(at))
@@ -607,6 +608,8 @@ impl Call {
     fn restrict(&self, wishes: &mut Wishes, owed: &mut Owed) -> bool {
         let settled = self.settle(owed);
         if !settled {
+            // The thread hears nothing of this mute, and would go on after it as if nothing happened.
+            owed.silence = true;
             self.shut(wishes);
         }
         settled
@@ -1095,6 +1098,34 @@ mod tests {
         });
         let change = Some((Transmit::PushToTalk, later));
         assert_eq!(call.wishes().1.transmit, change);
+    }
+
+    /// Whatever the thread did not take: the user was muted, so it has to begin anew. It may not even give the end
+    /// of the utterance, because what was said while muted can be in it, and the gate is open again.
+    #[test]
+    fn a_mute_that_the_thread_missed_leaves_nothing_behind() {
+        type Act = fn(&Call);
+        let mute: Act = |call| call.set_muted(true);
+        let same: Act = |call| assert!(!call.set_transmit(Transmit::Continuous));
+        for refused in [mute, Call::release, same] {
+            let mut anna = ByHand::online(Transmit::Continuous);
+            let utterances = |anna: &ByHand| anna.call.report().sending.counters.utterances;
+            let given = |anna: &ByHand| anna.call.client().gate().left_and_made().1;
+            anna.fill();
+            refused(&anna.call);
+            assert!(anna.call.is_muted() && anna.call.closed_without_answer());
+            assert!(anna.run(105) > 5, "it knows nothing");
+            assert_eq!(utterances(&anna), 1);
+
+            anna.call.set_muted(false);
+            let before = given(&anna);
+            anna.sending.round();
+            assert_eq!(given(&anna), before);
+            assert!(anna.run(100) > 5);
+            assert!(given(&anna) > before + 5);
+            assert_eq!(utterances(&anna), 2);
+            assert!(!anna.call.is_muted() && !anna.call.closed_without_answer());
+        }
     }
 
     #[test]

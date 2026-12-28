@@ -76,7 +76,8 @@ const TRACE: f32 = 1e-5;
 /// By this part at most a copy may be louder or softer by what the automatic volume knew. The other sign changes the
 /// power of a frame a bit where it begins, so the level that is learned from it too.
 const LOUDER: f32 = 0.01;
-/// What may be left of the difference when that is taken out. Rounding gives less.
+/// What may be left of the difference when that is taken out. Rounding gives less. So forbidden sound below -120 dB of
+/// full scale is not found in a copy. That is far below the last bit of 16 (-90 dB).
 const REST: f32 = 1e-6;
 /// Length of a fade. It is made of what left just before.
 const FADE: usize = 120;
