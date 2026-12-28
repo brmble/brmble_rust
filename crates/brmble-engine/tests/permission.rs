@@ -763,6 +763,9 @@ impl Series {
 
     /// Runs it again with the opposite sign in what was recorded under another rule than push-to-talk.
     /// Nothing of that may be in an utterance that the key began. Returns how many those were.
+    ///
+    /// The volume may know what left under another rule, because everybody heard that. So with the volume it is
+    /// done again with only the sound that had not left when the utterance began, and that has to be equal.
     fn compare_the_key(
         &self,
         steps: &[Step],
@@ -785,10 +788,30 @@ impl Series {
             let end = blocks.find(|(step, _)| !model.keyed[*step]);
             let end = end.map_or(steps.len(), |(step, _)| step);
             compared += usize::from(end > start);
+            // All packets of this utterance are equal but for what the volume may know.
+            let mut remembered = false;
             for n in packets.by_ref() {
                 let (one, two) = (&run.sent[n], &other.sent[n]);
-                if one.step < end && one.sound != two.sound {
-                    return Err(format!("packet {n} has sound from under another rule"));
+                if one.step < end && one.sound != two.sound && !remembered {
+                    let leak = format!("packet {n} has sound from under another rule");
+                    if !self.config.automatic_volume {
+                        return Err(leak);
+                    }
+                    let Some(left) = self.had_left(steps, sound, run, start) else {
+                        return Err(format!("{leak}, and nothing had left"));
+                    };
+                    let turned = sound.iter().zip(&model.other_rule).enumerate();
+                    let turned =
+                        turned.map(|(n, (s, other))| if *other && n >= left { -s } else { *s });
+                    let other = self.play(steps, &turned.collect::<Vec<f32>>());
+                    let is_here = |sent: &Sent| (start..end).contains(&sent.step);
+                    let mut both = run.sent.iter().zip(&other.sent);
+                    if run.decides_like(&other)
+                        && both.any(|(one, two)| is_here(one) && one.sound != two.sound)
+                    {
+                        return Err(format!("{leak} {WITHOUT}"));
+                    }
+                    remembered = true;
                 }
                 if one.last {
                     break;
