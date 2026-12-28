@@ -237,6 +237,37 @@ fn use_capture(mut capture: Capture, sound: &[f32]) {
     assert_eq!(in_use, 0);
 }
 
+/// Noise suppression is switched while the microphone stays open, so the utterance is broken off.
+#[test]
+fn breaking_off_an_utterance_does_not_allocate() {
+    let sound = speech(8.0);
+    for transmit in [Transmit::VoiceActivation, Transmit::Continuous] {
+        let mut config = CaptureConfig {
+            transmit,
+            ..CaptureConfig::default()
+        };
+        config.voice.hold = Duration::from_secs(10);
+        let mut capture = Capture::new(config).unwrap();
+        let mut ends = 0;
+        let in_use = calls(|| {
+            for (n, block) in sound.chunks(480).enumerate() {
+                if n % 300 == 50 {
+                    capture.set_noise_suppression(n % 600 == 50);
+                }
+                let input = Input {
+                    samples: block,
+                    time: Duration::from_millis(n as u64 * 10),
+                    arrived: Duration::from_millis(n as u64 * 10 + 10),
+                    lost: 0,
+                    first: n == 0,
+                };
+                capture.push(&input, &mut |packet| ends += usize::from(packet.last));
+            }
+        });
+        assert_eq!((in_use, ends), (0, 2), "{transmit:?}");
+    }
+}
+
 /// The whole way from a packet to the device, with everything that can go wrong with packets.
 #[test]
 fn playout_does_not_allocate() {

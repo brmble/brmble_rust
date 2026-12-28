@@ -269,7 +269,10 @@ The default is **72 kb/s in packets of 10 ms**, always with the low-delay coding
 
 - **It is for steady noise, such as that of a fan. It does not take away the clicks of keys and buttons.** What it does to speech, noise and clicks is measured in [the test kit](../brmble-testkit/README.md#noise-suppression-which-one-keeps-the-speech).
 - **It costs 10 ms**, because each frame comes out of the window over itself and the next one. The time in every packet takes that into account.
-- **Switching waits for the end of the utterance**, because the delay changes. With `Continuous` there is no end, and there the sound breaks off for one packet. After it was switched on, the network first has to learn the room.
+- **Switching waits for the end of the utterance**, because the delay changes. In noise that keeps the microphone open that end may never come. So after 2 s the utterance is broken off, and the next frame begins a new one. A push-to-talk key ends the utterance itself, so with one it waits for the key. Changing it back in time breaks nothing off.
+- **That break is one packet of 10 ms:** 2.5 ms in which the sound fades out, and 7.5 ms of silence. With packets of 40 or 60 ms it is at most 20 ms. A listener starts the new utterance at the same delay, which can add up to one block of the sound device. [read in the code, not measured] Switching on loses no sound, switching off loses the 10 ms that wait in the filter.
+- **The new utterance gets no new permission.** It begins with the frame in which the old one was broken off, and each sample is asked about as always. If the user mutes between the two, there is nothing to go on with.
+- After it was switched on, the network first has to learn the room.
 - The detector and the meter get the sound as it comes from the microphone, so voice activation decides the same with and without it.
 
 **It takes about 0.05 ms more per block of 10 ms at first sight, and 0.1 ms as a microphone gives them.** The slowest block in a thousand stays far below half of a period, 5 ms:

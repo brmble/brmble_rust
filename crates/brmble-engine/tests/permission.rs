@@ -82,7 +82,12 @@ enum Act {
     Release,
     Transmit(Transmit),
     Format(u32, u32),
+    /// Noise suppression, on or off.
+    Suppress(bool),
 }
+
+/// Longer than any series, so the microphone never closes by itself.
+const FOREVER: Duration = Duration::from_secs(10);
 
 /// Something that the user does.
 #[derive(Debug, Clone, Copy)]
@@ -521,6 +526,7 @@ impl Series {
                         copies: false,
                     });
                 }
+                Step::Act(Act::Suppress(on), _) => capture.set_noise_suppression(on),
                 Step::Block {
                     from,
                     to,
@@ -576,6 +582,12 @@ impl Series {
         Ok(packets.map(|packet| (packet.sound, packet.last)).collect())
     }
 
+    /// Noise suppression is on, or comes on.
+    fn suppresses(&self) -> bool {
+        let mut acts = self.acts.iter();
+        self.config.noise_suppression || acts.any(|deed| deed.act == Act::Suppress(true))
+    }
+
     /// Nothing here depends on what the detector hears.
     fn is_plain(&self) -> bool {
         let voice = |transmit| transmit == Transmit::VoiceActivation;
@@ -587,10 +599,13 @@ impl Series {
     }
 
     /// The same with blocks of at most one frame, and with a hold time that is as long as the end
-    /// of speech after the key. Then the decisions after each step show all that was decided.
+    /// of speech after the key. Then the decisions after each step show all that was decided. An utterance that
+    /// never ends by itself stays like that: without a last word its end depends on nothing that is heard.
     fn in_small_steps(&self) -> Self {
         let mut series = self.clone();
-        series.config.voice.hold = ms(80);
+        if self.config.voice.hold < FOREVER || !self.config.key.tail.is_zero() {
+            series.config.voice.hold = ms(80);
+        }
         series.blocks.clear();
         for block in &self.blocks {
             let mut left = block.samples;
@@ -674,7 +689,7 @@ impl Series {
                 continue;
             };
             // Sound that was forbidden when it came in never left.
-            if !series.config.noise_suppression || moment == 0 {
+            if !series.suppresses() || moment == 0 {
                 return Err(first);
             }
             let Some(left) = series.had_left(&steps, sound, &run, moment) else {
@@ -950,6 +965,28 @@ fn suppression_mixes_nothing_from_before_unmute() {
         );
         let count = series.leaves_only_silence(0);
         assert!(count > 30, "{place}: {count}");
+    }
+}
+
+/// The suppression is switched on, and 2 s later the utterance is broken off for it. The user mutes and
+/// unmutes close to that, at each place in the frames around it. The new utterance begins one frame back, and
+/// nothing of before the unmute may be in there.
+#[test]
+fn a_break_for_the_suppression_brings_nothing_from_before_unmute() {
+    for place in (0..4 * 480).step_by(13) {
+        let there = 9600 + 96_000 + place;
+        let acts = vec![
+            deed(0, Act::Suppress(false)),
+            deed(4800, Act::Mute),
+            deed(7200, Act::Unmute),
+            deed(9600, Act::Suppress(true)),
+            deed(there, Act::Mute),
+            deed(there + 100, Act::Unmute),
+        ];
+        let config = config(Transmit::Continuous, 1);
+        let series = Series::new(config, acts, vec![block(480, 0); 240]);
+        let count = series.leaves_only_silence(0);
+        assert!(count > 200, "{place}: {count}");
     }
 }
 
@@ -2004,6 +2041,72 @@ fn waiting_series() -> impl Strategy<Value = Series> {
         }
         series
     })
+}
+
+/// The noise suppression is switched while the microphone stays open. So 2 s later the utterance is broken off
+/// and goes on in the next frame, and most of what the user does is close to that.
+#[cfg(feature = "faults")]
+fn breaking_series() -> impl Strategy<Value = Series> {
+    let voice = prop_oneof![3 => Just(Transmit::VoiceActivation), 1 => Just(Transmit::Continuous)];
+    let settings = (voice, 1u32..7, any::<bool>());
+    let near_it = (-1500i64..1500, off(), act());
+    let device = (prop::sample::select(vec![128, 144, 336, 480]), 0usize..1000);
+    let acts = prop::collection::vec(near_it, 0..6);
+    let all = (settings, 24_000usize..32_000, acts, device);
+    all.prop_map(|(settings, switch, mut near_it, (samples, late))| {
+        let (transmit, frames, starts_on) = settings;
+        let mut config = config(transmit, frames);
+        config.noise_suppression = starts_on;
+        config.faults.other_ears = true;
+        config.voice.hold = FOREVER;
+        (config.key.lead, config.key.tail) = (Duration::ZERO, Duration::ZERO);
+        near_it.sort_by_key(|(place, ..)| *place);
+        let mut acts = vec![deed(switch, Act::Suppress(!starts_on))];
+        acts.extend(near_it.into_iter().map(|(place, off, act)| {
+            let comes = (switch + 96_000).saturating_add_signed(place as isize);
+            self::late(comes, -off, act)
+        }));
+        Series::new(config, acts, vec![block(samples, late); 168_000 / samples])
+    })
+}
+
+/// What was forbidden is not in the utterance that goes on after the break either, by the mark and by the
+/// comparison.
+#[cfg(feature = "faults")]
+#[test]
+fn a_break_for_the_suppression_lets_nothing_out() {
+    let count = RefCell::new((Compared::default(), 0));
+    let mut runner = TestRunner::new(ProptestConfig {
+        test_name: Some("a_break_for_the_suppression_lets_nothing_out"),
+        source_file: Some(file!()),
+        ..contextualize_config(ProptestConfig::with_cases(100))
+    });
+    let result = runner.run(&breaking_series(), |series| {
+        series.look().map_err(TestCaseError::fail)?;
+        let compared = series.compare().map_err(TestCaseError::fail)?;
+        // Without the change there are fewer utterances if one was broken off for it.
+        let mut without = series.clone();
+        without
+            .acts
+            .retain(|deed| !matches!(deed.act, Act::Suppress(_)));
+        let sound = marked(&vec![true; series.length()]);
+        let starts = |series: &Series| series.play(&series.steps(), &sound).starts().len();
+        let mut count = count.borrow_mut();
+        count.0.add(&compared);
+        count.1 += usize::from(starts(&series) > starts(&without));
+        Ok(())
+    });
+    if let Err(error) = result {
+        panic!("{error}\n{runner}");
+    }
+    let (compared, broken_off) = count.into_inner();
+    println!("{broken_off} broken off, {compared:?}");
+    // If it hardly ever happens, this says nothing.
+    assert!(
+        broken_off * 2 > compared.series,
+        "{broken_off}, {compared:?}"
+    );
+    assert!(compared.unclear * 2 < compared.times, "{compared:?}");
 }
 
 proptest! {

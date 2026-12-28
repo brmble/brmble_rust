@@ -174,7 +174,7 @@ fn a_start_in_the_middle_of_a_frame_has_no_hole() {
 }
 
 /// The delay changes, so it waits for the end of what is being said. What is always sent has no end, and is
-/// broken off.
+/// broken off after 2 s.
 #[test]
 fn switching_waits_for_the_end_of_an_utterance() {
     let sound = in_noise(5.0, 0.005);
@@ -205,6 +205,11 @@ fn switching_waits_for_the_end_of_an_utterance() {
         "off, and it stays off while the key is down"
     );
 
+    let changes = |n: usize, capture: &mut Capture| match n {
+        100 => capture.set_noise_suppression(false),
+        350 => capture.set_noise_suppression(true),
+        _ => {}
+    };
     let always = run(config(Transmit::Continuous), &sound, changes);
     let ends: Vec<u64> = always
         .iter()
@@ -217,4 +222,149 @@ fn switching_waits_for_the_end_of_an_utterance() {
     let there = always.iter().filter(|packet| packet.from > 4800);
     let off = there.filter(|packet| equals(packet)).count();
     assert!((235..=250).contains(&off), "{off}");
+}
+
+/// So many frames after it was asked for, a change no longer waits for the end of the utterance.
+const WAIT: usize = 200;
+
+/// Something that the user does before the block with this number.
+type Deed = (usize, fn(&mut Capture));
+
+const ON: fn(&mut Capture) = |capture| capture.set_noise_suppression(true);
+const OFF: fn(&mut Capture) = |capture| capture.set_noise_suppression(false);
+
+/// Runs 5 s of speech in noise in which the microphone never closes by itself.
+fn run_open(transmit: Transmit, frames: u32, starts_on: bool, deeds: &[Deed]) -> Vec<Sent> {
+    let mut config = config(transmit);
+    config.noise_suppression = starts_on;
+    config.format.frames_per_packet = frames;
+    config.voice.hold = Duration::from_secs(10);
+    run(config, &in_noise(5.0, 0.005), |n, capture| {
+        let now = deeds.iter().filter(|(at, _)| *at == n);
+        now.for_each(|(_, act)| act(capture));
+    })
+}
+
+fn is_same(one: &[Sent], two: &[Sent]) -> bool {
+    let of = |sent: &Sent| (sent.sequence, sent.from, sent.last, sent.sound.clone());
+    one.len() == two.len() && one.iter().zip(two).all(|(one, two)| of(one) == of(two))
+}
+
+/// In noise the microphone may never close. The change still has to come, and the break for it is short.
+#[test]
+fn an_utterance_that_does_not_end_is_broken_off_once() {
+    let end = 200 + WAIT;
+    for transmit in [Transmit::VoiceActivation, Transmit::Continuous] {
+        for (starts_on, act) in [(false, ON), (true, OFF)] {
+            for frames in [1, 2, 4, 6] {
+                let case = format!("{transmit:?}, on at first: {starts_on}, {frames} frames");
+                let usual = run_open(transmit, frames, starts_on, &[]);
+                let sent = run_open(transmit, frames, starts_on, &[(200, act)]);
+                let lasts = |sent: &[Sent]| sent.iter().filter(|packet| packet.last).count();
+                assert_eq!((lasts(&usual), lasts(&sent)), (0, 1), "{case}");
+                let place = sent.iter().position(|packet| packet.last).unwrap();
+                assert!(is_same(&usual[..place], &sent[..place]), "{case}");
+
+                // No number is missing, or the listener would make up sound for it.
+                let length = |packet: &Sent| (packet.sound.len() / FRAME_SAMPLES) as u64;
+                let next = |two: &[Sent]| two[0].sequence + length(&two[0]) == two[1].sequence;
+                assert!(sent.windows(2).all(next), "{case}");
+                // It goes on with the frame in which it was broken off.
+                assert_eq!(sent[place + 1].from, end * FRAME_SAMPLES, "{case}");
+
+                // What was left of the old one is there, apart from what the filter had.
+                let kept = end - usize::from(starts_on);
+                let filled = kept * FRAME_SAMPLES - sent[place].from;
+                let two = sent[place..place + 2].iter();
+                let two: Vec<f32> = two.flat_map(|packet| packet.sound.clone()).collect();
+                let silent = two[filled..].iter().skip_while(|sample| **sample != 0.0);
+                let silent = silent.take_while(|sample| **sample == 0.0).count();
+                println!("{case}: {} ms of silence", silent as f32 / 48.0);
+                let most = if frames < 4 { 480 } else { 960 };
+                assert!((300..most).contains(&silent), "{case}: {silent}");
+
+                let sound = in_noise(5.0, 0.005);
+                let is_original = |packet: &&Sent| {
+                    sound.get(packet.from..packet.from + packet.sound.len())
+                        == Some(&packet.sound[..])
+                };
+                // Apart from a moment in which it makes up for time.
+                let after = &sent[place + 40 / frames as usize..];
+                let original = after.iter().filter(is_original).count();
+                let wanted = if starts_on { after.len() } else { 0 };
+                assert_eq!(original, wanted, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_talk_key_that_stays_down_is_not_broken_off() {
+    let press: Deed = (10, |capture| capture.press(at(10 * FRAME_SAMPLES)));
+    let release: Deed = (560, |capture| {
+        capture.release(at(560 * FRAME_SAMPLES), &mut |_| ());
+    });
+    for (starts_on, act) in [(false, ON), (true, OFF)] {
+        let run = |deeds: &[Deed]| run_open(Transmit::PushToTalk, 1, starts_on, deeds);
+        let (usual, sent) = (run(&[press, release]), run(&[press, (100, act), release]));
+        assert!(sent.len() > 500 && is_same(&usual, &sent), "{starts_on}");
+    }
+}
+
+#[test]
+fn only_the_last_choice_counts() {
+    for transmit in [Transmit::VoiceActivation, Transmit::Continuous] {
+        let run = |deeds: &[Deed]| run_open(transmit, 1, false, deeds);
+        let usual = run(&[]);
+        let others: [&[Deed]; 3] = [
+            &[(200, ON), (200 + WAIT - 1, OFF)],
+            &[(200, ON), (200, OFF)],
+            &[
+                (200, ON),
+                (250, OFF),
+                (300, ON),
+                (400, OFF),
+                (450, ON),
+                (590, OFF),
+            ],
+        ];
+        for deeds in others {
+            assert!(is_same(&usual, &run(deeds)), "{transmit:?}");
+        }
+        // The time begins again with it.
+        let sent = run(&[(200, ON), (300, OFF), (350, ON)]);
+        let lasts = sent.iter().filter(|packet| packet.last);
+        let lasts: Vec<usize> = lasts.map(|packet| packet.from / FRAME_SAMPLES).collect();
+        assert_eq!(lasts, [350 + WAIT], "{transmit:?}");
+    }
+}
+
+/// A mute ends the utterance, so there is nothing to go on with: not while the change waits, and not between
+/// the old utterance and the new one either.
+#[test]
+fn after_a_mute_nothing_goes_on() {
+    const MUTE: fn(&mut Capture) = |capture| capture.mute(&mut |_| ());
+    for place in [300, 200 + WAIT, 200 + WAIT + 1, 200 + WAIT + 2] {
+        for transmit in [Transmit::VoiceActivation, Transmit::Continuous] {
+            let deeds = &[(200, ON), (place, MUTE)];
+            let sent = run_open(transmit, 1, false, deeds);
+            let latest = sent.last().unwrap().from / FRAME_SAMPLES;
+            assert!(latest <= place, "{transmit:?}, {place}: {latest}");
+        }
+    }
+    // What came before the mute stays here, also if the user speaks again at once.
+    let sent = run_open(
+        Transmit::Continuous,
+        1,
+        false,
+        &[
+            (200, ON),
+            (200 + WAIT + 1, |capture| {
+                capture.mute(&mut |_| ());
+                capture.unmute(at((200 + WAIT + 1) * FRAME_SAMPLES));
+            }),
+        ],
+    );
+    let place = sent.iter().position(|packet| packet.last).unwrap();
+    assert!(sent[place + 1].from + FRAME_SAMPLES >= (200 + WAIT + 1) * FRAME_SAMPLES);
 }
