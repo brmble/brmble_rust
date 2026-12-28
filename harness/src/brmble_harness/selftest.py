@@ -24,12 +24,18 @@ METRIC_FAULTS = ("bad_resampler", "noise_minus_50dbfs")
 SCORED = (*METRIC_FAULTS, "clipping")
 # A fault may find no suitable place in a piece. If that happens often, nothing was proven.
 MAX_SKIPPED = 0.25
-# Per speaker. The ten calibration speakers give more, as many as three recordings of each hold.
-PIECES = {"proof": 2, "calibration": 6}
+# Per speaker, as many as four or three recordings of each hold. For the proof that is 512 in all: with the same
+# demand, a good self-test then passes more often than with 128 (docs/research/03, section 8.4).
+PIECES = {"proof": 8, "evaluation": 6, "calibration": 6}
 
 
 def profiles(with_rig):
     return [*trials.OFFLINE, *(f"rig-{v}" for v in trials.VARIANTS)] if with_rig else list(trials.OFFLINE)
+
+
+# Document 03, section 8.4, question A: in recordings of default Mumble ViSQOL is reported for this fault, and does not
+# decide. Our own detector and PLCMOS do.
+REPORTED_ONLY = {("visqol", "rig-default", "bad_resampler")}
 
 
 def expected(with_rig):
@@ -41,7 +47,8 @@ def expected(with_rig):
                 out.append((f"{'quiet' if f in trials.CONTROLS else 'found'}.{p}.{f}", "fault", p, f))
         if p in trials.OFFLINE:
             out += [(f"false_alarms.{p}.{k}", "alarms", p, k) for k in calibrate.KINDS]
-        out += [(f"{m}.drops_for.{p}.{f}", "drop", p, (m, f)) for f in METRIC_FAULTS for m in MIN_DROP]
+        asked = [(m, f) for f in METRIC_FAULTS for m in MIN_DROP if (m, p, f) not in REPORTED_ONLY]
+        out += [(f"{m}.drops_for.{p}.{f}", "drop", p, (m, f)) for m, f in asked]
     return out
 
 
@@ -56,7 +63,7 @@ def cases(split, speakers=None):
 def _offline_trials(split, codec, speaker, piece, names):
     lim = limits()
     case = trials.offline_case(split, speaker, piece, codec)
-    m = analysis.analyse(case.ref, case.deg, lim["detectors"])[1]
+    m = analysis.analyse(case.ref, case.deg, lim["detectors"], case.codec)[1]
     who, key = {"profile": codec, "unit": speaker}, (codec, speaker, piece)
     context = lim["detectors"], lim["ranges"][codec], m["events"], trials.has_output(m)
     rows = [who | trials.fault_trial(case, n, key, *context) for n in names]
@@ -81,7 +88,7 @@ def recorded_parts(recordings):
 def _rig_trials(folder, run, part, names):
     lim, profile = limits(), f"rig-{run['variant']}"
     case = trials.rig_case(folder, run, part)
-    m = analysis.analyse(case.ref, case.deg, lim["detectors"])[1]
+    m = analysis.analyse(case.ref, case.deg, lim["detectors"], case.codec)[1]
     speakers = {c["speaker"] for c in trials.part_clips(run, part)}
     if len(speakers) != 1:
         raise RigError(f"{folder}, part {part}: a trial counts for one speaker, but this part has {sorted(speakers)}")

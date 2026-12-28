@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from synth import recording, speech
 
-from brmble_harness import analysis, detect, opus
+from brmble_harness import analysis, delay, detect, faults, opus, trials
 from brmble_harness.config import limits
 from brmble_harness.signals import SR, db, frame_power
 
@@ -96,17 +96,184 @@ def test_click_in_the_input_is_not_a_fault_of_the_output(clean):
     assert events(both_in, both_out, "discontinuity") == []
 
 
+def test_mismatch_leaves_out_only_what_a_chirp_changed_in_the_codec(clean, monkeypatch):
+    x, (z, at) = clean[0], replaced(clean)
+
+    def stretch(start, end):
+        """Opus with another mode from start to end, for the input that still has its chirps."""
+
+        def modes(audio, bitrate, frame_ms, mode):
+            out = np.full(len(audio) * 1000 // SR // frame_ms, "H")
+            if np.array_equal(audio, x):
+                out[int(start * 1000) // frame_ms : int(end * 1000) // frame_ms] = "C"
+            return out
+
+        monkeypatch.setattr(opus, "modes", modes)
+        return analysis.analyse(x, z, LIM, (40000, 10))[1]
+
+    def found(m):
+        return any(e["kind"] == "mismatch" and abs(e["at_s"] - at) < 0.05 for e in m["events"])
+
+    inside, elsewhere = stretch(at - 0.3, at + 0.3), stretch(at + 0.5, at + 0.8)
+    assert not found(inside) and found(elsewhere)
+    assert inside["speech_without_mismatch_ms"] > 300
+    # Every other detector keeps judging that stretch.
+    assert [e for e in inside["events"] if e["kind"] != "mismatch"] == [
+        e for e in elsewhere["events"] if e["kind"] != "mismatch"
+    ]
+    assert found(analysis.analyse(x, z, LIM)[1]), "without a codec nothing is left out"
+
+
+def test_a_chirp_changes_nothing_in_the_mode_of_brmble(clean):
+    """It has one way to code only. What is left out for Mumble may not be left out for Brmble."""
+    assert set(opus.modes(clean[0], 40000, 10, opus.RESTRICTED_LOWDELAY)) == {"C"}
+    a = detect.prepare(clean[0], clean[1])
+    assert a.chirps and detect.other_mode(a, 40000, 10, opus.RESTRICTED_LOWDELAY) == []
+
+
+def test_without_chirps_nothing_is_left_out(clean):
+    a = detect.Aligned(clean[0], clean[1], [], [], [], [])
+    assert detect.other_mode(a, 40000, 10) == []
+
+
 def test_replaced_waveform_is_a_mismatch(clean):
     """Other speech at the same level: no gap and no click, only the wrong sound."""
-    x, y, clips = clean
+    x, y, _ = clean
+    z, at = replaced(clean)
+    assert events(x, y, "mismatch") == []
+    assert any(abs(e["at_s"] - at) < 0.05 for e in events(x, z, "mismatch"))
+
+
+def replaced(clean):
+    _, y, clips = clean
     k, n = loud_place(y, clips), 40 * 48
     other = speech(2, seed=77)
     i = int(np.argmax(frame_power(other, n, 48))) * 48
     w = np.minimum(1, np.minimum(np.arange(n), np.arange(n)[::-1]) / 480)
     z = y.copy()
     z[k : k + n] = (1 - w) * y[k : k + n] + w * other[i : i + n]
-    assert events(x, y, "mismatch") == []
-    assert any(abs(e["at_s"] - k / SR) < 0.05 for e in events(x, z, "mismatch"))
+    return z, k / SR
+
+
+def slid(y, k, samples, rate=0.004):
+    """`samples` later from k on, or earlier if below 0, because the client plays a bit slower or faster for a while."""
+    n = int(abs(samples) / rate)
+    at = np.r_[np.arange(k), k + np.arange(n + samples) * (n / (n + samples))]
+    return np.r_[np.interp(at, np.arange(len(y)), y), y[k + n :], np.zeros(max(0, -samples))][: len(y)]
+
+
+@pytest.mark.parametrize("samples", [11, 20, 36, -11, -20, -36])
+def test_a_few_samples_cut_out_or_repeated_are_a_fault(clean, samples):
+    x, y, clips = clean
+    k = loud_place(y, clips)
+    found = events(x, np.r_[y[:k], y[k + samples :], np.zeros(max(0, samples))][: len(y)], "mismatch")
+    assert len(found) == 1  # and not one for all speech behind it
+    assert found[0]["at_s"] == pytest.approx(k / SR, abs=0.03)
+    size, _, how = found[0]["looks_like"].partition(" samples ")
+    assert abs(int(size) - abs(samples)) <= 2 and how == ("cut out" if samples > 0 else "repeated")
+
+
+def cut(y, k, samples):
+    return np.r_[y[:k], y[k + samples :], np.zeros(max(0, samples))][: len(y)]
+
+
+def test_two_cuts_within_50_ms_are_two(clean):
+    x, y, clips = clean
+    k = loud_place(y, clips)
+    found = events(x, cut(cut(y, k, 20), k + 1920, 20), "mismatch")
+    assert [e["at_s"] for e in found] == [pytest.approx(t, abs=0.02) for t in (k / SR, k / SR + 0.04)]
+
+
+@pytest.mark.parametrize("samples", [60, 120, 180, -60, -120, -180])
+def test_a_cut_of_1_to_4_ms_is_one_fault(clean, samples):
+    """It makes a new segment, but it is too small for a delay jump. So no other detector has it."""
+    x, y, clips = clean
+    k = loud_place(y, clips)
+    z = cut(y, k, samples)
+    assert events(x, z, "delay_jump") == []
+    (found,) = events(x, z, "mismatch")
+    assert found["at_s"] == pytest.approx(k / SR, abs=0.05)
+    assert abs(int(found["looks_like"].split()[0]) - abs(samples)) <= 6
+
+
+@pytest.mark.parametrize("samples", [60, 120, 180, -60, -120, -180])
+def test_a_long_slide_of_1_to_4_ms_is_no_fault(clean, samples):
+    x, y, clips = clean
+    m = analysis.analyse(x, slid(y, loud_place(y, clips) - 4800, samples), LIM)[1]
+    assert m["counts"]["mismatch"] == m["counts"]["delay_jump"] == 0
+
+
+def test_following_never_adds_a_mismatch_in_the_waveform(clean):
+    """The path can lie a sample beside the best place, and then good sound fits less well."""
+    x, y, clips = clean
+    k = loud_place(y, clips)
+    a = detect.prepare(x, slid(cut(y, k, 20), k + SR, 25), LIM["jump_cost"])
+    a.small[0][:] += np.random.default_rng(1).integers(-2, 3, len(a.small[0]))
+    with_it, without = detect.match_scores(a), detect.match_scores(a, follow=False)
+    assert all((with_it[band] >= without[band] - 1e-9).all() for band in without)
+
+
+@pytest.mark.parametrize("samples", [11, 20, 36, -11, -20, -36])
+def test_playing_a_bit_faster_or_slower_is_no_fault(clean, samples):
+    x, y, clips = clean
+    z = slid(y, loud_place(y, clips), samples)
+    assert events(x, z, "mismatch") == []
+    lag, steps, unsure = delay.small_changes(y, z)
+    assert steps == unsure == [] and np.median(lag[:240]) - np.median(lag[-1000:]) == pytest.approx(samples, abs=1)
+    a = detect.prepare(x, z, LIM["jump_cost"])
+    assert detect.mismatches(a, LIM, follow=False)  # then the same speech is another waveform
+
+
+def test_a_cut_while_the_client_slides_and_changes_the_level_is_found(clean):
+    x, y, clips = clean
+    k = loud_place(y, clips)
+    z = slid(y, k - 9600, 30) * np.linspace(0.3, 1.0, len(y))
+    found = events(x, np.r_[z[:k], z[k + 20 :], np.zeros(20)], "mismatch")
+    assert [e["at_s"] for e in found] == [pytest.approx(k / SR, abs=0.03)]
+
+
+def test_a_moment_of_other_sound_is_no_cut(clean):
+    """It may look more like the speech beside it. But the delay is the same before and after it."""
+    x, y, clips = clean
+    k, z = loud_place(y, clips), y.copy()
+    z[k : k + 1440] = y[k + 40 : k + 1480]  # 30 ms from a bit later, and then on as if nothing happened
+    lag, steps, unsure = delay.small_changes(y, z)
+    assert steps == unsure == [] and abs(lag).max() <= 1
+    assert events(x, z, "mismatch")  # so it is still another waveform there
+
+
+@pytest.mark.parametrize("samples", [11, 36, -11, -36])
+def test_what_happens_in_a_pause_is_counted_apart(samples):
+    """A cut and a slide give the same recording there. It is no event, but it is not lost either."""
+    x = np.r_[speech(5, 1), np.zeros(SR // 2), speech(5, 2)]
+    y = opus.roundtrip(x)
+    k = 5 * SR + SR // 4
+    z = np.r_[y[:k], y[k + samples :], np.zeros(max(0, samples))][: len(y)]
+    m = analysis.analyse(x, z, LIM)[1]
+    assert m["counts"]["mismatch"] == 0 and m["mismatch_not_followed"]
+    ((at, n),) = m["cut_or_slide"]
+    assert 4.9 < at < 5.6 and n == pytest.approx(samples, abs=5)  # somewhere in the pause, and about as large
+
+
+def test_1_to_4_ms_in_a_pause_is_a_cut_only_if_there_is_no_time_for_a_slide():
+    for pause_s, samples, is_cut in ((1.2, 120, False), (0.2, 120, True)):
+        x = np.r_[speech(5, 1), np.zeros(int(pause_s * SR)), speech(5, 2), np.zeros(SR // 4)]
+        y = opus.roundtrip(x)
+        m = analysis.analyse(x, cut(y, 5 * SR + int(pause_s * SR / 2), samples), LIM)[1]
+        assert (m["counts"]["mismatch"] == 1) == is_cut and len(m["cut_or_slide"]) == (not is_cut)
+
+
+def test_a_new_segment_is_not_also_a_small_cut(clean):
+    x, y, clips = clean
+    k = loud_place(y, clips)
+    a = detect.prepare(x, np.r_[y[:k], np.zeros(20 * 48 + 17), y[k:]][: len(y)], LIM["jump_cost"])
+    assert len(a.jumps) == 1 and a.small[1] == []
+
+
+@pytest.mark.parametrize("n", [0, 1, 199, 200, 5000])
+def test_short_or_silent_output_has_no_small_changes(n):
+    lag, steps, unsure = delay.small_changes(np.zeros(n), np.zeros(n))
+    assert steps == unsure == [] and not lag.any() and len(delay.moved(np.zeros(n), lag)) == n
 
 
 @pytest.mark.parametrize("scale", [1.0, 0.25])
@@ -209,6 +376,22 @@ def test_start_that_is_lost_after_a_scrap_of_output(clean, left_ms, lost):
     assert events(x, z, "gap")
 
 
+@pytest.mark.parametrize("pause_ms", [160, 180, 400])
+def test_a_hole_in_the_next_word_does_not_make_a_short_sound_lost(pause_ms):
+    """A sound of 8 ms that arrives intact, a pause, and a word without its first 60 ms: one lost start, not two."""
+    rng = np.random.default_rng(1)
+    sound, word = (0.1 * rng.normal(0, 1, ms * 48) for ms in (8, 500))
+    # The frames of 5 ms reach into the pause from both sides.
+    x = np.concatenate([np.zeros(400 * 48), sound, np.zeros((pause_ms + 4) * 48), word, np.zeros(400 * 48)])
+    at = 408 + pause_ms + 4
+    y = x.copy()
+    y[at * 48 : (at + 60) * 48] = 0
+    a = detect.Aligned(x, y, [], [], [], [], near=x, level=-20.0)
+    got = detect.onsets(a)
+    assert [o["at_s"] for o in got] == pytest.approx([0.4, at / 1000], abs=0.006)
+    assert got[0]["lost_ms"] <= 1 and got[1]["lost_ms"] == pytest.approx(60, abs=6)
+
+
 def test_delay_that_stays_high_and_delay_that_recovers():
     x, clips = recording(clips=2, clip_seconds=9, seed=5)
     y = opus.roundtrip(x)
@@ -226,6 +409,53 @@ def test_missing_talker():
     assert min(t["peak_ratio_db"] for t in everyone) > LIM["talker_peak_db"]
     less = detect.talkers(talk, talk[0] + talk[2])
     assert [t["peak_ratio_db"] > LIM["talker_peak_db"] for t in less] == [True, False, True]
+
+
+def started_apart(*delays_ms):
+    """One recording per talker, each from another start of the clients, so with another delay."""
+    cases = []
+    for seed, ms in enumerate(delays_ms, 21):
+        x, clips = recording(seed=seed)
+        late = np.concatenate([np.zeros(int(ms * 48)), x])[: len(x)]
+        cases.append(faults.Case(x, late, [(s + ms / 1000, e + ms / 1000) for s, e in clips], None))
+    return cases
+
+
+def judged(pairs):
+    return trials.talker_trial(pairs, ("mix", 0), LIM)
+
+
+def test_talkers_from_different_starts_can_be_mixed():
+    """Default Mumble has any delay from 97 to 106 ms, and once it was 17 ms between two recordings of one mix."""
+    delays = (97.0, 101.5, 114.0, 106.0)
+    pairs = trials.talker_pairs(started_apart(*delays))
+    got = judged(pairs)
+    assert not got["talker_control"]["found"]
+    assert trials._spread(got["good"]) < 0.2
+    assert got["good"][0]["delay_ms"] == pytest.approx(min(delays), abs=0.2)
+    assert got["talker_missing"]["found"] and got["packets_buffered_by_count"]["found"]
+
+
+def test_a_recording_that_steps_to_another_delay_within_the_clip_can_be_mixed():
+    """Default Mumble did that in one of 30 recordings. It is a fault of that recording at most, and not of the mix."""
+    cases = started_apart(97.0, 101.0, 106.0, 91.0)
+    c = cases[3]
+    k = int((c.clips[0][0] + 1.5) * SR)
+    cases[3] = faults.Case(c.ref, np.concatenate([c.deg[:k], np.zeros(480), c.deg[k:-480]]), c.clips, None)
+    got = judged(trials.talker_pairs(cases))
+    assert not got["talker_control"]["found"]
+    assert trials._spread(got["good"]) < 0.2  # and not 10 ms, which is just within the limit
+
+
+@pytest.mark.parametrize("who", range(4))
+def test_a_talker_who_is_late_in_the_mix_is_still_found(who):
+    """What is taken off comes from each recording by itself, so a fault in the mix is not taken off with it."""
+    pairs = trials.talker_pairs(started_apart(97.0, 101.5, 114.0, 106.0))
+    ref, deg = pairs[who]
+    pairs[who] = ref, np.concatenate([np.zeros(12 * 48), deg])[: len(deg)]
+    got = judged(pairs)
+    assert got["talker_control"]["found"]
+    assert trials._spread(got["good"]) == pytest.approx(12, abs=0.2)
 
 
 def test_events_during_a_chirp_do_not_count(clean):

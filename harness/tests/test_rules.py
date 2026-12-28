@@ -1,21 +1,26 @@
 """Statistics, frozen files, run validity and exit codes: the rules around the measurements."""
 
 import hashlib
+import itertools
 import json
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from synth import recording
 
 from brmble_harness import (
     baseline,
     calibrate,
     cli,
     corpus,
+    detect,
     material,
     metrics,
+    opus,
     pool,
     proof,
     report,
@@ -132,7 +137,9 @@ def test_the_proof_has_enough_speakers_with_separate_speech():
     who = corpus.speakers("proof")
     assert len(who) >= 59
     for s in who:
-        names = [e["name"] for k in (0, 1) for g in material.speaker_piece("proof", s, k) for e in g]
+        names = [
+            e["name"] for k in range(selftest.PIECES["proof"]) for g in material.speaker_piece("proof", s, k) for e in g
+        ]
         assert len(set(names)) == len(names) and {n.split("_")[0] for n in names} == {s}
 
 
@@ -298,6 +305,55 @@ def test_mixed_recordings_have_different_speakers():
         assert len({r["seed"].split(".")[0] for _, r in group}) == 4
 
 
+def _good(codec, low, mid, hours=2.0):
+    """A row of calibrate._mismatches(): mismatches begin at these limits."""
+    bands = {"low": low, "mid": mid}
+    return {
+        "codec": codec,
+        "hours": hours,
+        "bands": {k: [sum(x > v for v in b) for x in calibrate.MATCH_LIMITS] for k, b in bands.items()},
+    }
+
+
+def test_the_budget_for_mismatches_holds_for_both_bands_together_and_in_the_worst_setting():
+    # In 2 hours each band may have one mismatch, so the second lowest score sets the limit.
+    noisy = _good("a", low=[0.5, 0.9, 0.91], mid=[0.2, 0.4, 0.5])
+    quiet = _good("b", low=[0.8, 0.85], mid=[])
+    assert calibrate.match_limits([noisy]) == {"match_low": 0.9, "match_mid": 0.4}
+    # A quiet setting leaves nothing over for a noisy one.
+    assert calibrate.match_limits([noisy, quiet]) == {"match_low": 0.85, "match_mid": 0.4}
+    for r in (noisy, quiet):
+        assert (r["bands"]["low"][85] + r["bands"]["mid"][40]) / r["hours"] <= calibrate.MISMATCH_PER_HOUR
+
+
+def test_more_mismatches_that_grow_together_do_not_raise_the_limit():
+    row = _good("a", low=[], mid=[])
+    row["bands"]["low"] = [0 if x < 0.5 else 3 if x < 0.7 else 1 for x in calibrate.MATCH_LIMITS]
+    assert calibrate.match_limits([row])["match_low"] == 0.49
+
+
+def test_no_limit_within_the_budget_is_an_error():
+    row = _good("a", low=[-1, -1], mid=[])
+    with pytest.raises(calibrate.RigError, match="low band"):
+        calibrate.match_limits([row])
+
+
+def test_the_budget_counts_what_the_detector_counts(monkeypatch):
+    rate, frame = trials.OFFLINE["codec-40k-20ms"]
+    x = recording()[0]
+    monkeypatch.setattr(material, "build", lambda *_: SimpleNamespace(audio=x))
+    bands = calibrate._mismatches(0, "codec-40k-20ms", 20)["bands"]
+    a = detect.prepare(x, opus.roundtrip(x, rate, frame), calibrate.FIXED["jump_cost"])
+    a.other_mode = detect.other_mode(a, rate, frame)
+    seen = 0
+    for band, limit in itertools.product(("low", "mid"), (30, 60, 80, 90, 95)):
+        only = calibrate.FIXED | {"match_low": -9.0, "match_mid": -9.0, f"match_{band}": limit / 100}
+        found = sum(bool(e["match"]) for e in detect.mismatches(a, only))
+        assert bands[band][limit] == found
+        seen += found
+    assert seen > 5
+
+
 @pytest.mark.parametrize("without", ["tuned", "default", "both"])
 def test_calibration_without_recorded_mixes_fails(monkeypatch, without):
     """The talker limits would then come from offline speech alone, and nothing would say so."""
@@ -339,6 +395,25 @@ def test_exit_code_follows_the_gates(monkeypatch, tmp_path, status, code):
     assert cli.main(["selftest", "--offline", "--out", str(tmp_path)]) == code
     assert json.loads((tmp_path / "report.json").read_text())["status"] == status
     assert f"Self-test: {status}" in (tmp_path / "report.md").read_text()
+
+
+def test_recordings_get_less_room_to_be_quiet_or_dull():
+    row = {"delay_ms": 60.0, "drift_ppm": 1.0, "stopband_level_db": -90.0, "treble_db": -1.0, "clips_per_minute": 0.0,
+           "stopband_db": 10.0, "gain_db": 3.0, "noise_dbfs": -80.0}  # fmt: skip
+    codec, recording = (calibrate.ranges([row], 15.0, live) for live in (False, True))
+    assert (codec["gain_min_db"], recording["gain_min_db"]) == (2.0, 2.5)
+    assert (codec["treble_min_db"], recording["treble_min_db"]) == (-3.0, -1.5)
+    assert codec["gain_max_db"] == recording["gain_max_db"] == 4.0
+
+
+def test_one_click_does_not_widen_the_range_of_the_highest_band():
+    row = {"delay_ms": 60.0, "drift_ppm": 1.0, "stopband_level_db": -83.0, "treble_db": -1.0, "clips_per_minute": 0.0,
+           "stopband_db": 10.0, "gain_db": 3.0, "noise_dbfs": -80.0}  # fmt: skip
+    click = row | {"stopband_level_db": -70.0, "stopband_db": 43.0, "gain_db": 2.0}
+    kind = calibrate.ranges([row, row, click], 15.0, True, 25)
+    assert kind["stopband_max_db"] == -77.0
+    assert kind["gain_min_db"] == 1.5 and kind["runs"] == 3  # for everything else the piece counts
+    assert calibrate.ranges([click], 15.0, True, 25)["stopband_max_db"] == -64.0
 
 
 def test_nothing_is_rounded_before_it_is_compared(monkeypatch):

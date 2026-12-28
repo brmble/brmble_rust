@@ -7,6 +7,7 @@ import json
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -21,7 +22,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from . import analysis, corpus, material
+from . import analysis, corpus, material, opus
 from .config import limits
 from .pool import paused, run_all, wait_while_paused
 
@@ -205,6 +206,13 @@ def bitrate(name):
     return own.get("audio", {}).get("audio_quality", 40000)  # the default of Mumble
 
 
+def codec(name):
+    """How this client codes speech, as `opus.roundtrip` takes it: bits per second, ms in a packet, mode of Opus."""
+    rate = bitrate(name)
+    # Brmble always takes the mode with the least look-ahead (`Format::coding` in capture.rs of the engine).
+    return rate, frame_ms(name), opus.RESTRICTED_LOWDELAY if is_brmble(name) else opus.application(rate)
+
+
 def build_brmble(commit):
     """Brmble as one commit has it: ({"commit", "sha256"}, the folder with the program). Builds it once."""
 
@@ -279,7 +287,17 @@ def _material_sha256(mat):
 
 
 def record(
-    out, mat, variant="tuned", seed=0, warm=None, netem=None, env=None, floor_ms=None, brmble=None, program=None
+    out,
+    mat,
+    variant="tuned",
+    seed=0,
+    warm=None,
+    netem=None,
+    env=None,
+    floor_ms=None,
+    brmble=None,
+    program=None,
+    planned=None,
 ):
     """One run. Writes rec.wav, the logs and run.json to `out` and returns run.json's content.
 
@@ -287,7 +305,8 @@ def record(
     server than its own.
 
     env passes the proxy hook of run.sh through, and nothing else. With floor_ms the clients are left out, and
-    only the PulseAudio path is recorded. `brmble` and `program` are what build_brmble() returns.
+    only the PulseAudio path is recorded. `brmble` and `program` are what build_brmble() returns. `planned` is what
+    the plan of a session adds to run.json.
     """
     what = recipe(mat, variant, netem, env, floor_ms, brmble)
     out = Path(out).resolve()
@@ -334,7 +353,10 @@ def record(
         run["invalid"].append("overlapped the start of another timing measurement")
     if (out / "rec.wav").exists():
         run["recording_sha256"] = _sha256((out / "rec.wav").read_bytes())
-    (out / "run.json").write_text(json.dumps(run, indent=1))
+    run |= planned or {}
+    # All of it or nothing: with run.json a try counts as made, also when the session is stopped right now.
+    (out / "run.json.new").write_text(json.dumps(run, indent=1))
+    os.replace(out / "run.json.new", out / "run.json")
     (out / "in.wav").unlink()  # the left channel of the recording is the reference
     return run
 
@@ -493,6 +515,19 @@ def make_material(split, source, seconds):
 MAX_TRIES = 3  # per planned run (docs/research/03, section 7.1)
 
 
+def _tries(folder):
+    """run.json of every try that was finished. A try without a whole one was stopped halfway: it was never made."""
+    out = []
+    for p in sorted(folder.glob("try*/run.json")):
+        try:
+            run = json.loads(p.read_text())
+        except ValueError:
+            continue
+        if "split" in run:
+            out.append(run)
+    return out
+
+
 def record_plan(root, runs, seconds=60, parallel=1, brmble=None, **kw):
     """Record every planned run once. Invalid runs are repeated right away, bad results never are.
 
@@ -514,7 +549,7 @@ def record_plan(root, runs, seconds=60, parallel=1, brmble=None, **kw):
         name = f"{source:03d}" if isinstance(source, int) else source
         folder = root / f"{variant}_{split}_{name}_r{repeat}"
         folders.append(folder)
-        tries = [json.loads(p.read_text()) for p in sorted(folder.glob("try*/run.json"))]
+        tries = _tries(folder)
         if tries:
             now = recipe(make_material(split, source, seconds), variant, **of(variant))
             other = sorted({k for t in tries for k in now if t.get(k) != now[k]})
@@ -528,11 +563,11 @@ def record_plan(root, runs, seconds=60, parallel=1, brmble=None, **kw):
         time.sleep(wait_s)  # not everything starts in the same second
         mat = make_material(split, source, seconds)
         out = folder / f"try{tried + 1}"
-        run = record(out, mat, variant, source, **of(variant), **programs(variant))
+        if out.exists():  # left by a session that was stopped, and nothing in it may end up in this try
+            shutil.rmtree(out)
         # `parallel` is what was asked for, and `together` how many really started together.
-        run |= {"split": split, "repeat": repeat, "parallel": parallel, "together": together}
-        (out / "run.json").write_text(json.dumps(run, indent=1))
-        return run
+        planned = {"split": split, "repeat": repeat, "parallel": parallel, "together": together}
+        return record(out, mat, variant, source, **of(variant), **programs(variant), planned=planned)
 
     left = len(todo)
     while todo:

@@ -1,7 +1,7 @@
 """Brmble in the place of official Mumble: the same speech with all four combinations of talker and listener.
 
-The rules are those of docs/research/03, section 3.4. Every combination uses the same rig, detectors and proposed
-limits. The limits are not frozen, so this gives no verdict, only numbers and what they would mean.
+The rules are those of docs/research/03, section 3.4. Every combination uses the same rig, detectors and
+limits. The rules for a verdict on a client belong to a later milestone, so this gives only numbers.
 """
 
 import functools
@@ -13,7 +13,7 @@ import statistics
 
 import numpy as np
 
-from . import baseline, opus, rig
+from . import bare, baseline, rig, trials
 from .config import limits
 from .pool import run_all
 
@@ -68,6 +68,10 @@ def own_words(folder):
 def analyse_run(folder, run, kind):
     row = baseline.analyse_run(folder, run, kind=kind)
     cpu, stall = run["host_cpu"], run["stall"]
+    beside = None
+    if bare.holds_for(run["variant"], network(run)):
+        case = trials.rig_case(folder, run)
+        beside = bare.compare(case.ref, case.deg, run["variant"])
     return row | {
         "session": folder.parents[1].name,
         "trace": network(run),
@@ -80,6 +84,7 @@ def analyse_run(folder, run, kind):
         "block_ms": (run.get("block_ms") or {}).get("bus"),  # older recordings did not measure it
         "load": {"cpu": cpu["mean"], "cpu_1s": cpu["max_1s"], "stall_ms": stall["late_ms_max"]},
         "refused": refused(folder),
+        "bare": beside,
     }
 
 
@@ -142,13 +147,7 @@ CODEC = {"mumble": "Opus alone, as Mumble sets it", "brmble": "Opus alone, as Br
 def codec_alone(folder, run, name, mumble, own):
     """What Opus alone makes of the microphone of this recording: no client and no rig. A row for _difference()."""
     client = mumble if name == CODEC["mumble"] else own
-    # Brmble always takes the mode with the least look-ahead (`Format::coding` in capture.rs of the engine).
-    mode = opus.application(rig.bitrate(client)) if client == mumble else opus.RESTRICTED_LOWDELAY
-
-    def through(ref):
-        return opus.roundtrip(ref, rig.bitrate(client), rig.frame_ms(client), mode)
-
-    row = baseline.analyse_run(folder, run, instead=through)
+    row = baseline.analyse_run(folder, run, instead=rig.codec(client))
     return row | {"variant": name, "session": folder.parents[1].name, "trace": network(run)}
 
 
@@ -303,6 +302,11 @@ def summary(every, variants, kind):
         out[v] = {
             **{k: x for k, x in whole[v].items() if k != "against_itself"},
             "recorded": len(all_mine),
+            "mismatch_ways": {
+                "followed": sum(r["counts"]["mismatch"] for r in mine),
+                "not_followed": sum(len(r["mismatch_not_followed"]) for r in mine),
+                "cut_or_slide": sum(len(r["cut_or_slide"]) for r in mine),
+            },
             "hidden_ms": hidden[rig.clients(v)[1]],
             "without_output": [r["run"] for r in all_mine if not r["delay_ms"]["speech"]],
             "client_failed": [{"run": r["run"], "why": r["client_error"]} for r in all_mine if r["client_error"]],
@@ -331,7 +335,7 @@ def summary(every, variants, kind):
 
 
 def _alarms(rows, variant):
-    """How many runs were outside the proposed range of each measure, and why that was to be expected."""
+    """How many runs were outside the range of each measure, and why that was to be expected."""
     talker = rig.clients(variant)[0]
     out = {}
     for r in rows:

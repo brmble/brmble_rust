@@ -43,16 +43,21 @@ def selftest(args):
     from . import corpus, proof, report, rig, trials
     from . import selftest as test
 
-    proof.allow(args.split)
+    proof.allow(args.split, corpus.speakers(args.split))
     corpus.verify()
     out = Path(args.out) if args.out else _stamp("selftest")
-    found = []
+    found, rehearsal = [], args.split == "evaluation" and not args.offline
+    if rehearsal and args.speakers:
+        raise proof.ProofError("the rehearsal is judged as a whole, so without --speakers")
     if args.recordings:
         found, _ = _recordings(args, args.split)
     elif not args.offline:
         plans = [rig.speaker_plan(v, args.split) for v in trials.VARIANTS]
-        rig.record_plan(out / "recordings", rig.interleave(*plans), parallel=args.parallel)
+        plan = proof.recordings(args.split) if rehearsal else rig.interleave(*plans)
+        rig.record_plan(out / "recordings", plan, parallel=args.parallel)
         found, _ = rig.session(out / "recordings", args.split, args.workers)
+    if rehearsal:
+        proof.check_recordings(found, args.split)
     r = report.rounded(test.run(found, args.split, args.speakers, args.workers))
     r |= {"limits_sha256": proof.limits_sha256(), "commit": proof.commit()}
     return _judged(r, out)
@@ -244,7 +249,7 @@ def parser():
         s.add_argument("--workers", type=int, help="parallel processes; default all but two")
         return s
 
-    s = add("fetch", fetch, "download the speech material, 800 MB once")
+    s = add("fetch", fetch, "download the speech material, 950 MB once")
     s.add_argument("--false-alarms", action="store_true", help="900 MB more, only needed for `false-alarms`")
     s.add_argument("--plc-archive", help="use a downloaded blind_set_reference.tar.gz")
 
@@ -252,7 +257,10 @@ def parser():
     how = s.add_mutually_exclusive_group()
     how.add_argument("--offline", action="store_true", help="without the rig, so only the offline gates")
     how.add_argument("--recordings", help="use recordings that exist already, one per speaker and variant")
-    s.add_argument("--split", choices=("calibration", "proof"), default="proof", help="calibration while developing")
+    s.add_argument(
+        "--split", choices=("calibration", "evaluation", "proof"), default="proof",
+        help="calibration while developing, evaluation for the rehearsal of the proof",
+    )  # fmt: skip
     s.add_argument("--speakers", type=int, help="use fewer. That is quicker, but too little to pass")
     s.add_argument("--parallel", type=int, default=4, help="recordings at the same time")
     s.add_argument("--out")

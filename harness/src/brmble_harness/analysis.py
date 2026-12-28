@@ -7,10 +7,15 @@ from .config import limits
 from .signals import SR
 
 
-def analyse(ref, deg, lim=None):
-    """All signal measures of one output against its input, both 48 kHz and on one clock."""
+def analyse(ref, deg, lim=None, codec=None):
+    """All signal measures of one output against its input, both 48 kHz and on one clock.
+
+    With `codec`, (bitrate, frame_ms) and maybe the mode of Opus, `mismatch` leaves out what Opus codes otherwise
+    because of our chirps.
+    """
     lim = lim or limits()["detectors"]
     a = detect.prepare(ref, deg, lim["jump_cost"])
+    a.other_mode = detect.other_mode(a, *codec) if codec else []
     return a, measures(a, lim)
 
 
@@ -39,24 +44,35 @@ def measures(a, lim):
             "chirps": _spread([d for _, d in a.chirps if d is not None]),
             "chirps_sent": len(a.chirps),
             "chirps_unclear": sum(d is None for _, d in a.chirps),
-            "speech": _spread(_path_delays(a.segs, a.sliding)),
+            "speech": speech_delay(a),
             "per_chirp": [[t, d] for t, d in a.chirps],
             "over_time": [[t, d, c] for t, d, c in a.sliding],
         },
         "drift_ppm": ppm,
         "drift_evidence_s": float(evidence),
         "counts": kinds,
+        # The two ways to count, see the README. Neither is an event of its own.
+        "mismatch_not_followed": [e["at_s"] for e in detect.mismatches(a, lim, follow=False)],
+        "cut_or_slide": [[t, n] for t, n in a.small_moves(lim["jump_ms"])[1] if not detect._ignored(a, t)],
         "events_per_minute": (kinds["gap"] + kinds["discontinuity"] + kinds["delay_jump"]) / minutes
         if minutes
         else None,
         # One long dropout is one event, so its length is reported too.
         "speech_ms": int(np.count_nonzero(speech)),
+        "speech_without_mismatch_ms": sum(
+            int(np.count_nonzero(speech[max(0, int(s * 1000)) : int(e * 1000) + 1])) for s, e in a.other_mode
+        ),
         "gap_ms": sum(e["ms"] for e in events if e["kind"] == "gap"),
         "clip_runs": len(clips),
         "clip_all": clips,
         **detect.levels(a),
         "events": events,
     }
+
+
+def speech_delay(a):
+    """What is judged, and what the limits come from: {"median": ms, ...}, or None if no speech came out."""
+    return _spread(_path_delays(a.segs, a.sliding))
 
 
 def _path_delays(segs, sliding=None):
