@@ -314,15 +314,23 @@ impl TalkKey {
     }
 }
 
+/// What the user and the server allow, and where. A press only counts for the terms that the key thread knew
+/// before it. If they are others by now, somebody took them back in between, also if they look the same.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+struct Terms {
+    /// See [`Wish::changes`].
+    changes: u32,
+    turns: u32,
+    channel: u32,
+}
+
 /// A hold, as it was when it began.
 #[derive(Clone, Copy)]
 struct Hold {
     until: Time,
     /// Of the order that began it.
     number: u64,
-    changes: u32,
-    turns: u32,
-    channel: u32,
+    terms: Terms,
 }
 
 /// The key thread.
@@ -336,8 +344,8 @@ pub(super) struct Watch {
     /// The rules are about this key.
     key: Option<Key>,
     rules: Rules,
-    /// See [`Wish::changes`].
-    changes: u32,
+    /// As the last round found them.
+    terms: Terms,
     hold: Option<Hold>,
     /// The thread of the microphone ended the last hold, and the user knows that.
     is_told: bool,
@@ -379,7 +387,7 @@ impl Watch {
             listening: None,
             key: None,
             rules: Rules::new(Time::ZERO, false),
-            changes: 0,
+            terms: Terms::default(),
             hold: None,
             is_told: false,
             doubt: None,
@@ -450,24 +458,50 @@ impl Watch {
         {
             self.end(now, why);
         }
-        self.changes = wish.changes;
-        let can_talk = self.ends.standing.turns() % 2 == 1;
+        let terms = Terms {
+            changes: wish.changes,
+            turns: self.ends.standing.turns(),
+            channel: self.ends.standing.channel(),
+        };
+        let is_other = std::mem::replace(&mut self.terms, terms) != terms;
+        let can_talk = terms.turns % 2 == 1;
         let key = wish.key().filter(|_| can_talk);
-        if key == self.listening && key.is_some() == self.listener.is_open() {
+        if key != self.listening || key.is_some() != self.listener.is_open() {
+            if self.again.is_none_or(|again| again <= now) {
+                self.listen(key, now);
+            }
+        } else {
             self.again = None;
-        } else if self.again.is_none_or(|again| again <= now) {
-            self.listen(key, now);
+            if is_other && key.is_some() {
+                self.begin_anew(key, now);
+            }
         }
         !wish.stop && self.stuck < STUCK
+    }
+
+    /// The user was muted, for example, and this thread only looks now that he is not any more. What he
+    /// pressed in between can still wait here, and it may not open the microphone. So this does what it
+    /// would have done if it had seen both, and the key has to go up first, whatever the system says of it.
+    fn begin_anew(&mut self, key: Option<Key>, now: Time) {
+        // If the system does not stop, it still throws away what waits, and `listen` finds out the rest.
+        let _ = self.listener.listen(None);
+        self.listen(key, now);
+        self.rules.block(now);
+        self.show();
     }
 
     /// Whether the call still agrees to a hold. If not, and the user did not do that himself, it says
     /// why.
     fn check(&self, hold: Hold, wish: Wish) -> Result<(), Option<Why>> {
         let standing = &self.ends.standing;
-        if hold.changes != wish.changes || hold.is_over(&wish) {
+        let Terms {
+            changes,
+            turns,
+            channel,
+        } = hold.terms;
+        if changes != wish.changes || hold.is_over(&wish) {
             Err(None)
-        } else if (hold.turns, hold.channel) != (standing.turns(), standing.channel()) {
+        } else if (turns, channel) != (standing.turns(), standing.channel()) {
             Err(Some(Why::Interrupted))
         } else {
             Ok(())
@@ -499,19 +533,17 @@ impl Watch {
         let until = now + LEASE;
         // Before the order, so that there never is a hold without a lease.
         self.ends.board.lease.start(now, until);
-        let turns = self.ends.standing.turns();
-        let channel = self.ends.standing.channel();
+        // From before the press. If they are others by now, the thread of the microphone refuses it.
+        let terms = self.terms;
         let number = self.ends.sending.give(Order::Hold {
             at: now,
-            turns,
-            channel,
+            turns: terms.turns,
+            channel: terms.channel,
         });
         self.hold = Some(Hold {
             until,
             number: number.unwrap_or(u64::MAX),
-            changes: self.changes,
-            turns,
-            channel,
+            terms,
         });
         if number.is_none() {
             // The thread of the microphone hangs, so nothing leaves. It finds a lease that is over.

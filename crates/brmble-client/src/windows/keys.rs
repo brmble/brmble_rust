@@ -417,6 +417,23 @@ impl<W: Windows> Ear<W> {
         result
     }
 
+    /// Throws away what was pressed before now. It was for something else, for example for before the user
+    /// was muted.
+    fn forget(&self) {
+        let mut message = MSG::default();
+        // No more than this can wait. If Windows did not stop, more could come all the time.
+        for _ in 0..10_000 {
+            // SAFETY: the message is valid during the call, and the window is ours.
+            let found =
+                unsafe { PeekMessageW(&mut message, self.window.0, WM_INPUT, WM_INPUT, PM_REMOVE) };
+            if found == 0 {
+                return;
+            }
+            // SAFETY: Windows just gave this message. It throws away the event after this.
+            unsafe { DispatchMessageW(&message) };
+        }
+    }
+
     /// Windows only tells that a device is gone. It does so for what it gives us, and with a button as the
     /// talk key that is the mouse.
     fn named(&self, event: KeyEvent) -> KeyEvent {
@@ -481,6 +498,7 @@ impl<W: Windows> Listener for Ear<W> {
         if !self.is_open() && self.busy.swap(true, Ordering::Acquire) {
             return Err(io::ErrorKind::ResourceBusy.into());
         }
+        self.forget();
         // Never `RIDEV_NOLEGACY`: our own window would get no keys any more.
         let flags = match to {
             Listen::To(_) => RIDEV_INPUTSINK | RIDEV_DEVNOTIFY,

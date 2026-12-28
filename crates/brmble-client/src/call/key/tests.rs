@@ -69,6 +69,9 @@ impl Listener for Keyboard {
 
     fn listen(&mut self, to: Option<Listen>) -> io::Result<()> {
         let mut desk = self.0.borrow_mut();
+        if to.is_some() {
+            desk.events.clear();
+        }
         desk.listening = to.filter(|_| !desk.refuses);
         if to.is_none() && desk.is_open && desk.goes_on {
             return Err(io::Error::other("it goes on"));
@@ -586,6 +589,77 @@ fn everything_ends_a_hold(talk: Key) {
         assert!(anna.run(100) > 5, "{name}: it does not open again");
         assert_eq!(anna.state(), KeyState::Held, "{name}");
         assert_eq!(anna.heard(), 0, "{name}: it sounds again");
+    }
+}
+
+/// The key thread hangs, and in that time the user is muted, presses, and is unmuted. So the thread finds
+/// everything as it was, and a press that waits. No permission reaches back past that.
+#[test]
+fn a_press_from_while_it_was_not_allowed_never_opens() {
+    type Act = fn(&mut Anna);
+    let ways: [(&str, Act, Act); 6] = [
+        ("mute", |anna| anna.call.set_muted(true), Anna::unmute),
+        (
+            "deafen",
+            |anna| anna.call.set_deafened(true),
+            Anna::undeafen,
+        ),
+        ("key", |anna| anna.choose(None), Anna::choose_again),
+        (
+            "mode",
+            |anna| {
+                anna.call.set_transmit(Transmit::VoiceActivation);
+            },
+            Anna::push_to_talk,
+        ),
+        (
+            "server",
+            |anna| anna.server(false),
+            |anna| anna.server(true),
+        ),
+        ("channel", |_| {}, Anna::moved),
+    ];
+    // How often the key goes down and up in that time. The last one is still down if this is odd.
+    for (moves, talk) in [1, 2, 3]
+        .into_iter()
+        .flat_map(|moves| [key(F8), Button::Back.into()].map(|talk| (moves, talk)))
+    {
+        for (name, forbid, allow) in ways {
+            // A key that the system does not know, or a button that a game hides.
+            for is_known in [true, false] {
+                let case = format!("{name}, {moves}, {is_known}, {}", talk.name());
+                let mut anna = Anna::online_with(talk);
+                anna.run(600);
+                forbid(&mut anna);
+                for step in 0..moves {
+                    if step % 2 == 0 {
+                        anna.press()
+                    } else {
+                        anna.let_go()
+                    }
+                }
+                if !is_known {
+                    anna.system(false);
+                }
+                allow(&mut anna);
+                assert_eq!(anna.keyboard.0.borrow().events.len(), moves, "{case}");
+                let is_down = moves % 2 == 1;
+                let sent = if is_down {
+                    anna.repeat(600)
+                } else {
+                    anna.run(600)
+                };
+                assert_eq!(sent, 0, "{case}: it opens");
+                if is_down && is_known {
+                    assert_eq!(anna.state(), KeyState::Blocked, "{case}");
+                }
+                assert_eq!(anna.call.talk_key().ended, 0, "{case}: there was no hold");
+                anna.let_go();
+                assert_eq!(anna.run(100), 0, "{case}");
+                anna.press();
+                assert!(anna.run(100) > 5, "{case}: it does not open again");
+            }
+        }
     }
 }
 

@@ -550,6 +550,29 @@ fn a_keyboard_that_goes_on_is_not_forgotten_for_the_mouse() {
     }
 }
 
+/// The thread was busy while the user was muted, and what he pressed then still waits.
+#[test]
+fn what_waits_from_before_does_not_count() {
+    for talk in [key(F8), Button::Back.into()] {
+        let mut test = listening(Listen::To(talk));
+        let (down, up) = if talk.button().is_some() {
+            (mouse(BACK_DOWN), mouse(BACK_UP))
+        } else {
+            (event(F8, 0, VK_F8), event(F8, RI_KEY_BREAK, VK_F8))
+        };
+        for bytes in [&down, &up, &down] {
+            moves(&test, bytes.clone());
+        }
+        test.1.listen(None).unwrap();
+        test.1.listen(Some(Listen::To(talk))).unwrap();
+        assert!(is_quiet(&mut test.1));
+        // Nobody looked at them.
+        assert_eq!(test.0.read.load(Ordering::SeqCst), 0);
+        moves(&test, up);
+        assert!(next(&mut test.1) == KeyEvent::Up);
+    }
+}
+
 /// Choosing needs both. If one of them cannot be had, the other one does not go on.
 #[test]
 fn half_a_choice_is_none() {

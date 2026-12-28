@@ -245,6 +245,8 @@ pub trait Listener {
     /// Starts to listen, goes on with something else, or stops. After an error it does not listen. The
     /// system can still give it keys then, if it did not want to stop, and all of them are thrown away.
     /// See [`Listener::is_open`].
+    ///
+    /// When it starts, what was pressed before and still waits is thrown away too.
     fn listen(&mut self, to: Option<Listen>) -> io::Result<()>;
 
     /// Whether the system gives keys. While this is `true` and nobody wants them, call
