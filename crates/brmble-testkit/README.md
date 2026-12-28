@@ -529,7 +529,7 @@ The question is whether ours takes away as much as that of official Mumble 1.5.9
 - Mumble hears everything all the time, also without a key. So there are no ways with a key.
 - It leaves out the echo canceller, which is off in the rig too.
 
-**First the model has to be right.** `suppression/mumble_proof.py` gives it the microphone of recordings of the real client that the rig made before, and puts Opus behind it. The result has to be as loud as what the other client played, in every 10 ms. **The rule:** in each of the 10 recordings of default Mumble, one per calibration speaker, 90% of the pieces are at most 1 dB off, and at most 2 dB where the microphone is below -60 dBFS. There the suppression does the most. With another noise suppression in the model it may not be so. If one recording fails, there is no comparison.
+**First the model has to be right.** `suppression/mumble_proof.py` gives it the microphone of recordings of the real client that the rig made before, and puts Opus behind it. The result has to be as loud as what the other client played, in every 10 ms. **The rule:** in each of 10 recordings of default Mumble, one per calibration speaker, 90% of the pieces are at most 1 dB off, and at most 2 dB where the microphone is below -60 dBFS. There the suppression does the most. With another noise suppression in the model it may not be so. If one recording fails, there is no comparison.
 
 The limits come from the model against itself, before any recording was opened (`mumble_proof.py reach`, 10 sentences of each speaker). [measured]
 
@@ -542,6 +542,32 @@ The limits come from the model against itself, before any recording was opened (
 | RNNoise instead of Speex | 11.7 to 30.7 | 19.2 to 30.4 | none |
 
 It compares loudness and not the sound itself, because Opus makes another packet of the smallest change: with only those last bits changed, no more than 21 to 53% of the pieces with sound were the same to -30 dB.
+
+**The first try did not pass, and the search was repaired three times.** The rule never changed. What is searched is not known from a recording: the delay, where the frames of Mumble begin, and how long the client was open.
+
+1. The search lined up on the chirp at the start of each recording, and was 20 ms wrong. The first recording was 16 dB off.
+2. It judged how long the client was open on the first 8 s. There, a start that is one round of Speex off looks the same. This was found on recordings that the model made itself.
+3. It looked for the place where the frames begin, and did not always find it. That was after this result on text 0 of the speakers. The run was stopped after six of the ten, and two of the six fail: [measured]
+
+| Speaker | Loud, dB | Soft, dB | Place found | Frames before the recording: found, by the log | Within the rule |
+|---|---|---|---|---|---|
+| p240 | 0.13 | 0.90 | 0 | 83, 80 | yes |
+| p326 | 0.15 | 1.17 | 0 | 199, 195 | yes |
+| p374 | 0.15 | 1.80 | 0 | 73, 70 | yes |
+| p256 | 0.45 | 0.96 | 3 | 20, 163 | yes |
+| p247 | 0.63 | 2.10 | 9 | 286, 279 | **no** |
+| p308 | 0.76 | 2.41 | 12 | 132, 128 | **no** |
+
+The place is not free. The recorder and Mumble both begin with a block of the sound device, and default Mumble makes those 10 ms. So it is 0, and the script no longer searches it. It also searches how long the client was open only from the number in the logs to 10 frames more, and no longer from 0 to 500. That leaves much less to fit than before.
+
+**What decides now**, fixed before the next run:
+
+- Text 1 of each speaker: ten recordings that were not opened before. Text 0 is only reported.
+- First, `mumble_proof.py check` judges 30 recordings that the model makes itself, ten each with Speex, without suppression and with RNNoise. All with Speex have to pass and all others have to fail. If not, the ten stay closed.
+- If one of the ten fails, it ends there: no comparison with the default of Mumble, and no other repair.
+- **Expected** [inferred]: all ten are within the rule.
+
+**This only works with recordings from before 2026-12-27** (538d6c5). Since then the rig makes the blocks 0.5 ms for everybody, so the frames of default Mumble can begin at any of 20 places. Do not take newer ones.
 
 **The rules of the comparison**, ours minus the default of Mumble. Each side is measured against its own chain without suppression. The intervals are 95%, over the 10 speakers and not over sentences.
 
@@ -563,7 +589,8 @@ It compares loudness and not the sound itself, because Opus makes another packet
 cargo build --release -p brmble-testkit --example mumble_microphone
 M="uv run --project harness --extra metrics python crates/brmble-testkit/suppression"
 $M/mumble_proof.py reach target/release/examples/mumble_microphone SPEECH
-$M/mumble_proof.py prove target/release/examples/mumble_microphone harness/out/calibration
+$M/mumble_proof.py check target/release/examples/mumble_microphone harness/out/calibration
+$M/mumble_proof.py prove target/release/examples/mumble_microphone harness/out/calibration 1
 cargo run --release -p brmble-testkit --example suppression -- SPEECH OUT 4 nothing engine mumble-off mumble-speex mumble-rnnoise mumble-both
 $M/against_mumble.py OUT
 ```

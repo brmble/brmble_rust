@@ -1,21 +1,28 @@
 """Does the model of Mumble's microphone give the sound that is in recordings of official Mumble?
 
     python mumble_proof.py reach PROGRAM SPEECH
-    python mumble_proof.py prove PROGRAM RECORDINGS [SPEAKER...]
+    python mumble_proof.py check PROGRAM RECORDINGS [SPEAKER...]
+    python mumble_proof.py prove PROGRAM RECORDINGS TEXT [SPEAKER...]
 
 PROGRAM is the example `mumble_microphone`, SPEECH comes from `score.py prepare`, and RECORDINGS has what the rig
 recorded: `default_calibration_*` and `tuned_calibration_*`. Nothing is recorded here.
 
 The model gets the left channel of a recording, which is what the microphone gave. Behind it comes Opus as Mumble
-sets it. The result has to be as loud as the right channel in every 10 ms. Four things are not known and are searched
-in the first seconds: where the frames of 10 ms begin, which of them begins a packet, the delay, and how long the
-client was open before the recording. Everything after that is one comparison of the whole recording.
+sets it. The result has to be as loud as the right channel in every 10 ms. Three things are not known and are searched:
+which frame of 10 ms begins a packet, the delay, and how long the client was open before the recording. The last one
+only in the 100 ms after the time in the logs. Where the frames begin follows from the rig.
 
 The rule was fixed before the first recording was opened. `reach` is where it comes from: the model against itself with
 the last bit of one in ten samples changed, and against models that are wrong. The sound itself is no good for this,
 because Opus makes another packet of the smallest change.
+
+`check` comes before `prove`. It judges recordings that the model makes itself, from the microphone of text 0. Those
+with the suppression of default Mumble have to pass, and those with another one have to fail. TEXT 1 decides: nothing of
+those recordings was opened while this was made. Text 0 is only reported.
 """
 
+import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -31,14 +38,20 @@ SR, FRAME = 48_000, 480
 # With another noise suppression in the model it must not be so, or this would not notice a wrong model.
 LOUD_DB, SOFT_DB = 1.0, 2.0
 SOFT, SILENT = -60.0, -90.0  # dBFS. Digital silence is not compared
-VARIANTS = {"default": "speex", "tuned": "off"}
-FIRST = 8 * SR  # the search for the place only looks at the first seconds
+# {settings: (suppression, samples in a block of the sound device)}. The recorder and Mumble both begin with a block of
+# the device, and frames follow each other without a gap. So the frames of Mumble begin at a whole number of blocks in
+# the recording: with 10 ms that is always 0. Default Mumble makes the blocks 10 ms and tuned Mumble 0.5 ms: see the
+# latency in `source-outputs.txt` next to each recording. This does not hold for recordings since 538d6c5 (2026-12-27),
+# because the rig now makes the blocks 0.5 ms for everybody.
+VARIANTS = {"default": ("speex", FRAME), "tuned": ("off", 24)}
+FIRST = 8 * SR  # the search for the delay only looks at the first seconds
 SEARCH, BEFORE = SR, int(0.3 * SR)  # and compares one second of loud speech, after what the encoder hears before it
-# The rig starts to record 2 to 5 s after both clients are in, and Mumble starts its microphone about 1.3 s after that
-# (its log). So there are at most about 400 empty frames before it. Each number has to be tried on the whole recording:
-# Speex makes up its idea of the noise in rounds, which get longer after 100 and 1000 frames. So one that is three
-# frames off can be as wrong as any other, and one that is a round off is right at first and wrong later.
-OPEN = 500
+# How many frames the client was open before the recording is only searched from the number in the logs to so many more.
+# The logs say when the rig had waited enough, and the recorder starts a little later. Each number has to be tried on
+# the whole recording. Speex makes up its idea of the noise in rounds, which get longer after 100 and 1000 frames. So
+# one that is three frames off can be as wrong as any other, and one that is a round off is right at first and wrong
+# later.
+LATER = 10
 
 
 def model(program, sound, noise, empty=(500, 501), places=(0, 1), part=None):
@@ -82,50 +95,33 @@ def likeness(long, short):
     return fits / np.sqrt((power[len(short) :][:room] - power[:room]) * np.sum(short**2) + 1e-12)
 
 
-def fit(program, ref, rec, noise, codec):
-    """(first sample of a packet, place, empty frames, delay)"""
+def fit(program, ref, rec, variant, opened):
+    """(first sample of a packet, place, empty frames, delay). `opened` is how many empty frames there are at least."""
+    (noise, block), codec = VARIANTS[variant], rig.codec(variant)
     # Each recording begins with a chirp, which is louder than speech and says nothing about the rest.
     start = int(np.flatnonzero(ref)[0]) + SR // 2
     at = max(range(start, FIRST - SEARCH, FRAME), key=lambda n: np.sum(ref[n : n + SEARCH] ** 2))
     low = at - BEFORE - 2 * FRAME
-    packet = SR * codec[1] // 1000
+    halves = SR * codec[1] // 1000 // FRAME  # frames in a packet
 
-    def heard(row, place, half):
-        start = (-place - low) % FRAME + half * FRAME
-        return opus.roundtrip(row[start:], *codec)[at - low - start :][:SEARCH], (low + start) % packet
+    def heard(place):
+        row = model(program, ref, noise, (opened, opened + 1), (place, place + 1), (low, at + SEARCH))[0]
+        start = (-place - low) % FRAME
+        return opus.roundtrip(row[start:], *codec)[at - low - start :][:SEARCH]
 
-    empty, place = OPEN // 2, 0
-    row = model(program, ref, noise, (empty, empty + 1), (0, 1), (low, at + SEARCH))[0]
-    lag = int(np.argmax(likeness(rec[at : at + SEARCH + SR // 2], heard(row, 0, 0)[0])))
-    likely = []
-    # The best place depends a little on how long the client was open, and the other way around. So both twice.
-    for _ in range(2):
-        rows = model(program, ref, noise, (empty, empty + 1), (0, FRAME), (low, at + SEARCH))
-        best = (np.inf,)
-        for n, row in enumerate(rows):
-            for half in range(packet // FRAME):
-                y, begins = heard(row, n, half)
-                for shift in range(lag - 1, lag + 2):
-                    error = float(np.sum((rec[at + shift : at + shift + SEARCH] - y) ** 2))
-                    best = min(best, (error, n, begins, shift))
-        _, place, first, lag = best
-
-        if noise == "off":
-            break  # then the start does not matter: the volume control has forgotten it
-        # Without Opus first, because that is fast.
-        if not likely:
-            want, far = level(rec[first + lag + opus.lookahead(codec[0]) :]), []
-            for n in range(0, OPEN, 50):
-                rows = model(program, ref, noise, (n, n + 50), (place, place + 1), (first, len(ref)))
-                pairs = (level(row)[: len(want)] - want[: len(row) // FRAME] for row in rows)
-                far += [np.mean(np.minimum(np.abs(pair), 10)) for pair in pairs]
-            likely = [int(n) for n in np.argsort(far)[:20]]
-        exact = []
-        for n in likely:
-            row = model(program, ref, noise, (n, n + 1), (place, place + 1), (first, len(ref)))[0]
-            exact.append(sum(off_by(rec[first + lag :], ref[first:], row, codec)))
-        empty = likely[int(np.argmin(exact))]
-    return first, place, empty, lag
+    lag = int(np.argmax(likeness(rec[at : at + SEARCH + SR // 2], heard(0))))
+    if noise == "off":
+        # How long the client was open does not matter: the volume control has forgotten it.
+        want = rec[at + lag : at + lag + SEARCH]
+        place = min(range(0, FRAME, block), key=lambda place: np.sum((want - heard(place)) ** 2))
+        return -place % FRAME, place, opened, lag
+    assert block == FRAME and halves == 2
+    best = (np.inf,)
+    for empty, row in enumerate(model(program, ref, noise, (opened, opened + LATER + 1)), opened):
+        for first in (0, FRAME):
+            best = min(best, (sum(off_by(rec[first + lag :], ref[first:], row[first:], codec)), first, empty))
+    _, first, empty = best
+    return first, 0, empty, lag
 
 
 def follow(rec, sound, codec):
@@ -139,37 +135,80 @@ def follow(rec, sound, codec):
     return np.concatenate(parts)
 
 
-def prove(program, folder, speakers):
+def judge(program, ref, rec, variant, opened):
+    """Whether the recording is what the model gives, and with another suppression is not: (answer, what was found)"""
+    (noise, _), codec = VARIANTS[variant], rig.codec(variant)
+    first, place, empty, shift = fit(program, ref, rec, variant, opened)
+    found = {}
+    for other in ("speex", "off", "rnnoise"):
+        sound = model(program, ref, other, (empty, empty + 1), (place, place + 1))[0]
+        heard = rec[first + shift :]
+        if variant == "tuned":
+            heard = follow(heard, sound[first:], codec)
+        found[other] = off_by(heard, ref[first:], sound[first:], codec)
+    right = found.pop(noise)
+    passes = is_right(right) and not any(map(is_right, found.values()))
+    others = ", ".join(f"with {k} {v[0]:.1f} and {v[1]:.1f}" for k, v in found.items())
+    where = f"place {place}, packet {first}, {empty} frames before, delay {shift / 48:.2f} ms"
+    return passes, f"{right[0]:.2f} and {right[1]:.2f} dB, {others}: {'yes' if passes else 'NO'} ({where}"
+
+
+def recordings(folder, variant, text, speakers):
+    for path in sorted(Path(folder).glob(f"{variant}_calibration_*.{text}_r1")):
+        name = path.name.split("_")[2].split(".")[0]
+        if not speakers or name in speakers:
+            yield name, sorted(path.glob("try*"))[-1]
+
+
+def logged(path):
+    """How many frames the client was open before the recording, by its log and that of the server. The rig waits `warm`
+    seconds after both clients are in."""
+
+    def moment(line):
+        hours, minutes, seconds = re.search(r" (\d\d):(\d\d):(\d\d\.\d+) ", line).groups()
+        return 3600 * int(hours) + 60 * int(minutes) + float(seconds)
+
+    def lines(name, text):
+        return [moment(x) for x in (path / name).read_text(errors="replace").splitlines() if text in x]
+
+    ready = max(lines("server.log", "Authenticated")) + json.loads((path / "run.json").read_text())["warm"]
+    return round(100 * (ready - lines("A.log", "Initialized mixer for")[0]))
+
+
+def prove(program, folder, text, speakers):
     good = []
-    for variant, noise in VARIANTS.items():
-        codec = rig.codec(variant)
-        print(f"{variant}, noise suppression {noise}, Opus {codec}. 90% of the pieces are at most so far off:")
-        for path in sorted(Path(folder).glob(f"{variant}_calibration_*.0_r1")):
-            name = path.name.split("_")[2].split(".")[0]
-            if speakers and name not in speakers:
-                continue
-            ref, rec = sf.read(sorted(path.glob("try*"))[-1] / "rec.wav", dtype="float64")[0].T
-            first, place, empty, shift = fit(program, ref, rec, noise, codec)
-            found = {}
-            for other in ("speex", "off", "rnnoise"):
-                sound = model(program, ref, other, (empty, empty + 1), (place, place + 1))[0]
-                heard = rec[first + shift :]
-                if variant == "tuned":
-                    heard = follow(heard, sound[first:], codec)
-                found[other] = off_by(heard, ref[first:], sound[first:], codec)
-            right = found.pop(noise)
-            passes = is_right(right) and not any(map(is_right, found.values()))
+    for variant, (noise, _) in VARIANTS.items():
+        print(f"{variant}, text {text}, noise suppression {noise}. 90% of the pieces are at most so far off:")
+        for name, path in recordings(folder, variant, text, speakers):
+            ref, rec = sf.read(path / "rec.wav", dtype="float64")[0].T
+            opened = logged(path)
+            passes, found = judge(program, ref, rec, variant, opened)
             if variant == "default":
                 good.append(passes)
-            others = ", ".join(f"with {k} {v[0]:.1f} and {v[1]:.1f}" for k, v in found.items())
-            print(
-                f"  {name}: {right[0]:.2f} and {right[1]:.2f} dB, {others}: {'yes' if passes else 'NO'} "
-                f"(place {place}, packet {first}, {empty} frames before, delay {shift / 48:.1f} ms)",
-                flush=True,
-            )
+            print(f"  {name}: {found}, {opened} by the log)", flush=True)
     right = bool(good) and all(good)
     print(f"{sum(good)} of {len(good)}. " + ("The model is right." if right else "So there is no comparison."))
     return right
+
+
+def check(program, folder, speakers):
+    """Recordings that the model makes itself. The place is fixed, and what is searched is random."""
+    good = []
+    codec = rig.codec("default")
+    for name, path in recordings(folder, "default", 0, speakers):
+        ref = sf.read(path / "rec.wav", dtype="float64")[0].T[0]
+        rng = np.random.default_rng(int(name[1:]))
+        for made in ("speex", "off", "rnnoise"):
+            first, empty, lag = FRAME * int(rng.integers(2)), int(rng.integers(20, 450)), int(rng.integers(2000, 12000))
+            sent = model(program, ref, made, (empty, empty + 1))[0]
+            sent += (rng.random(len(sent)) < 0.1) * rng.choice([-1, 1], len(sent)) / 32768
+            rec = np.concatenate([np.zeros(first + lag), opus.roundtrip(sent[first:], *codec)])[: len(ref)]
+            passes, found = judge(program, ref, rec, "default", empty - int(rng.integers(LATER + 1)))
+            good.append(passes == (made == "speex"))
+            text = f"made with {made}, packet {first}, {empty} frames before, delay {lag / 48:.2f} ms"
+            print(f"  {name}, {text}: {found}), {'as it should' if good[-1] else 'WRONG'}", flush=True)
+    print(f"{sum(good)} of {len(good)} as they should.")
+    return bool(good) and all(good)
 
 
 def reach(program, folder):
@@ -177,7 +216,7 @@ def reach(program, folder):
     print("90% of the pieces are off by at most, loud and soft, in dB")
     for speaker in sorted(Path(folder).iterdir()):
         sound = np.concatenate([np.fromfile(f, "<f4") for f in sorted(speaker.iterdir())[:10]])
-        for variant, noise in VARIANTS.items():
+        for variant, (noise, _) in VARIANTS.items():
             codec = rig.codec(variant)
             sent = model(program, sound, noise)[0]
             rec = opus.roundtrip(sent, *codec)
@@ -194,7 +233,9 @@ if __name__ == "__main__":
     match sys.argv[1:]:
         case ["reach", program, folder]:
             reach(program, folder)
-        case ["prove", program, folder, *speakers]:
-            sys.exit(not prove(program, folder, speakers))
+        case ["check", program, folder, *speakers]:
+            sys.exit(not check(program, folder, speakers))
+        case ["prove", program, folder, text, *speakers]:
+            sys.exit(not prove(program, folder, int(text), speakers))
         case _:
             sys.exit(__doc__)
