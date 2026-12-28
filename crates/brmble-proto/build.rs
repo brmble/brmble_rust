@@ -25,6 +25,7 @@ const MESSAGES: [&str; 13] = [
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=proto/Mumble.proto");
+    println!("cargo:rerun-if-changed=proto/MumbleUDP.proto");
 
     let mut files = protox::compile(["proto/Mumble.proto"], ["proto"])?;
     for file in &mut files.file {
@@ -45,6 +46,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // These carry passwords, tokens or keys. `control.rs` gives them a `Debug` that hides them.
         .skip_debug([".MumbleProto.Authenticate", ".MumbleProto.CryptSetup"])
         .compile_fds(files)?;
+
+    // Only the tests use it, see `packet/protobuf.rs`.
+    let mut voice = protox::compile(["proto/MumbleUDP.proto"], ["proto"])?;
+    for file in &mut voice.file {
+        file.source_code_info = None;
+    }
+    prost_build::Config::new().compile_fds(voice)?;
     Ok(())
 }
 
