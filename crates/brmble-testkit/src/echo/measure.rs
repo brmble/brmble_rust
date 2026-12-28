@@ -48,6 +48,8 @@ pub enum Row {
     Jump {
         up: bool,
     },
+    /// Shown: the time until the echo of another room is as well gone.
+    Move,
     /// With a microphone without noise.
     Quality,
     Level,
@@ -70,7 +72,7 @@ impl Row {
                 }
             }
             Self::EchoWhileBoth { .. } => 6,
-            Self::Jump { .. } => 7,
+            Self::Jump { .. } | Self::Move => 7,
             Self::Quality | Self::Level | Self::Treble { .. } => 8,
             Self::Game => 9,
         }
@@ -78,7 +80,7 @@ impl Row {
 
     /// If it counts for the verdict.
     pub fn decides(self) -> bool {
-        !matches!(self, Self::NearWeakerOverall { .. })
+        !matches!(self, Self::NearWeakerOverall { .. } | Self::Move)
     }
 
     /// The delay, for the rows about echo that is left.
@@ -124,6 +126,7 @@ impl fmt::Display for Row {
             }
             Self::Jump { up: true } => write!(f, "seconds after a jump from 20 to 80 ms"),
             Self::Jump { up: false } => write!(f, "seconds after a jump from 80 to 20 ms"),
+            Self::Move => write!(f, "*shown:* seconds after a change of the room"),
             Self::Quality => write!(f, "headset, ViSQOL against no canceller"),
             Self::Level => write!(f, "headset, level of the voice"),
             Self::Treble { from } => {
@@ -223,7 +226,7 @@ fn median(values: &mut [f64]) -> Option<f64> {
 }
 
 /// Row 7: how long after the jump the echo is as well gone as before it.
-pub fn after_a_jump(piece: &Piece, parts: &Parts, up: bool) -> (Row, f64) {
+pub fn after_a_jump(piece: &Piece, parts: &Parts, row: Row) -> (Row, f64) {
     let (window, step) = (RATE / 2, RATE / 10);
     let count = active(&piece.echo);
     // A window in which nobody talks says nothing.
@@ -237,7 +240,7 @@ pub fn after_a_jump(piece: &Piece, parts: &Parts, up: bool) -> (Row, f64) {
         .filter_map(gone)
         .collect();
     let Some(before) = median(&mut before) else {
-        return (Row::Jump { up }, f64::NAN);
+        return (row, f64::NAN);
     };
     let after: Vec<(usize, f64)> = (MIDDLE..=LENGTH - RATE / 10 - window)
         .step_by(step)
@@ -249,7 +252,7 @@ pub fn after_a_jump(piece: &Piece, parts: &Parts, up: bool) -> (Row, f64) {
     let time = back.map_or(NEVER, |windows| {
         (windows[0].0 + window - MIDDLE) as f64 / RATE as f64
     });
-    (Row::Jump { up }, time.min(NEVER))
+    (row, time.min(NEVER))
 }
 
 /// Row 8 without ViSQOL: how far the level and the treble of the voice are off, up or down.
@@ -307,6 +310,29 @@ pub fn interval(values: &[(usize, f64)]) -> Found {
         low: again[249],
         high: again[9_749],
     }
+}
+
+/// Ours, Mumble and the difference on the same pieces, for what is only shown. Nothing if a number is missing.
+pub fn compare(ours: &[Number], mumble: &[Number], row: Row) -> Option<(f64, f64, Found)> {
+    let mine = |numbers: &[Number]| -> Vec<Number> {
+        let mut mine: Vec<Number> = numbers.iter().copied().filter(|n| n.row == row).collect();
+        mine.sort_by_key(|number| (number.speaker, number.place));
+        mine
+    };
+    let (ours, mumble) = (mine(ours), mine(mumble));
+    let places = |numbers: &[Number]| -> Vec<(usize, u64)> {
+        numbers.iter().map(|n| (n.speaker, n.place)).collect()
+    };
+    let whole = ours
+        .iter()
+        .chain(&mumble)
+        .all(|number| number.get().is_finite());
+    if ours.is_empty() || !whole || places(&ours) != places(&mumble) {
+        return None;
+    }
+    let pairs = ours.iter().zip(&mumble);
+    let more: Vec<_> = pairs.map(|(a, b)| (a.speaker, a.get() - b.get())).collect();
+    Some((mean(&ours, row), mean(&mumble, row), interval(&more)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

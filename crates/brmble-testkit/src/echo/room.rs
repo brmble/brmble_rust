@@ -124,9 +124,30 @@ impl Room {
     pub const DIRECT: usize = SIDE;
 }
 
+/// A sound at a place between two samples, with the same sinc as the clicks of a room.
+pub(super) fn between(sound: &[f32], place: f64) -> f32 {
+    let middle = place.floor() as isize;
+    let near = middle + 1 - SIDE as isize..=middle + SIDE as isize;
+    let sum = near.filter_map(|n| {
+        let x = sound.get(usize::try_from(n).ok()?)?;
+        Some(f64::from(*x) * click(n as f64 - place))
+    });
+    sum.sum::<f64>() as f32
+}
+
 fn distance(one: [f64; 3], two: [f64; 3]) -> f64 {
     let squares = one.iter().zip(two).map(|(one, two)| (one - two).powi(2));
     squares.sum::<f64>().sqrt()
+}
+
+/// A click with nothing above half the sample rate, so far from its middle.
+fn click(off: f64) -> f64 {
+    let sinc = if off.abs() < 1e-9 {
+        1.0
+    } else {
+        (PI * off).sin() / (PI * off)
+    };
+    sinc * (0.5 + 0.5 * (PI * off / SIDE as f64).cos())
 }
 
 /// Adds a click between two samples. What goes past the end is cut off.
@@ -134,13 +155,7 @@ fn put(sound: &mut [f32], place: f64, loud: f64) {
     let first = place.floor() as usize + 1 - SIDE;
     for (n, x) in sound[first..].iter_mut().take(2 * SIDE).enumerate() {
         let off = (first + n) as f64 - place;
-        let sinc = if off.abs() < 1e-9 {
-            1.0
-        } else {
-            (PI * off).sin() / (PI * off)
-        };
-        let window = 0.5 + 0.5 * (PI * off / SIDE as f64).cos();
-        *x += (loud * sinc * window) as f32;
+        *x += (loud * click(off)) as f32;
     }
 }
 
@@ -148,6 +163,18 @@ fn put(sound: &mut [f32], place: f64, loud: f64) {
 mod tests {
     use super::super::sound::band;
     use super::*;
+
+    #[test]
+    fn a_sound_between_two_samples_is_on_the_same_wave() {
+        let wave = |place: f64| (place * 0.3).sin();
+        let sound: Vec<f32> = (0..1_000).map(|n| wave(f64::from(n)) as f32).collect();
+        for place in [100.0, 200.25, 300.5, 400.875] {
+            let off = f64::from(between(&sound, place)) - wave(place);
+            assert!(off.abs() < 1e-3, "{off} at {place}");
+        }
+        // Past the end there is nothing.
+        assert_eq!(between(&sound, 2_000.0), 0.0);
+    }
 
     fn energy(sound: &[f32]) -> f64 {
         sound.iter().map(|x| f64::from(*x).powi(2)).sum()

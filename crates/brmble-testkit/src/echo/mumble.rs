@@ -403,6 +403,32 @@ pub fn run(piece: &Piece, version: Version, fault: Option<Fault>) -> Parts {
     chain.piece(piece, fault)
 }
 
+/// Hands out the work of every block by itself, so that somebody can see how long it takes.
+pub fn blocks(piece: &Piece, mut each: impl FnMut(&mut dyn FnMut())) {
+    let filter = Filter::new();
+    let after = After::new(&filter, Version::Decides);
+    for start in (0..piece.reference.len()).step_by(BLOCK) {
+        let far = whole_numbers(&std::array::from_fn(|n| piece.reference[start + n]));
+        let microphone = |n: usize| piece.near[start + n] + piece.echo[start + n];
+        let microphone = whole_numbers(&std::array::from_fn(microphone));
+        let mut out = [0i16; BLOCK];
+        each(&mut || {
+            // SAFETY: both states are ours, and all blocks have the length that they were made with.
+            unsafe {
+                let filter = filter.st.as_ptr();
+                speex_echo_cancellation(
+                    filter,
+                    microphone.as_ptr(),
+                    far.as_ptr(),
+                    out.as_mut_ptr(),
+                );
+                speex_preprocess_run(after.st.as_ptr(), out.as_mut_ptr());
+            }
+        });
+        std::hint::black_box(out);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

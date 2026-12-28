@@ -81,7 +81,91 @@ impl Who {
     }
 }
 
+/// What the rule asks to show, and what does not decide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    /// The clock of the reference is faster by so many millionths.
+    Clocks(u32),
+    /// Only one of eight channels of the reference has the sound.
+    OneOfEight,
+    /// In the middle the echo comes from the next room of the set.
+    Moves,
+}
+
+impl Shown {
+    pub const ALL: [Self; 5] = [
+        Self::Clocks(20),
+        Self::Clocks(100),
+        Self::Clocks(300),
+        Self::OneOfEight,
+        Self::Moves,
+    ];
+    /// One of the three delays is enough to show it.
+    const DELAY: usize = 80;
+
+    pub fn name(self) -> String {
+        match self {
+            Self::Clocks(millionths) => format!("Clocks{millionths}"),
+            other => format!("{other:?}"),
+        }
+    }
+
+    pub fn rows(self) -> Vec<Row> {
+        let (delay, to_echo) = (Self::DELAY, 0);
+        match self {
+            Self::Moves => vec![Row::Move],
+            _ => vec![
+                Row::FirstEcho { delay },
+                Row::LaterEcho { delay },
+                Row::NearWeaker { to_echo, delay },
+                Row::EchoWhileBoth { to_echo, delay },
+            ],
+        }
+    }
+}
+
 impl Set {
+    /// The numbers of one far speaker for something that is only shown, with voice and echo equally loud.
+    pub fn shown(
+        &self,
+        shown: Shown,
+        who: Who,
+        speakers: &[Speaker],
+        speaker: usize,
+    ) -> Result<Vec<Number>, String> {
+        let other = (speaker + speakers.len() / 2) % speakers.len();
+        let near = Self::sentences(&speakers[other], self.near_from)?;
+        let voice = Self::sentences(&speakers[speaker], self.far_from)?;
+        let delay = ms(Shown::DELAY);
+        let mut numbers = Vec::new();
+        for (n, &room) in self.rooms.iter().enumerate() {
+            let far = Far::new(voice, &Room::new(room));
+            let seed = 1000 * room + speaker as u64;
+            let talks = || far.talks_with(near, delay, ECHO, seed);
+            let piece = match shown {
+                Shown::Clocks(millionths) => talks().with_a_fast_reference(millionths),
+                Shown::OneOfEight => talks().with_one_of_eight_channels(),
+                Shown::Moves => {
+                    let next = Room::new(self.rooms[(n + 1) % self.rooms.len()]);
+                    far.moves(&Far::new(voice, &next), delay, seed)
+                }
+            };
+            let parts = who.run(&piece);
+            let found = match shown {
+                Shown::Moves => vec![after_a_jump(&piece, &parts, Row::Move)],
+                _ => with_a_room(&piece, &parts, Shown::DELAY, 0),
+            };
+            let fits = parts.fit(&piece);
+            numbers.extend(found.into_iter().map(|(row, value)| Number {
+                row,
+                speaker,
+                place: room,
+                value: (fits && value.is_finite()).then_some(value),
+            }));
+        }
+        Ok(numbers)
+    }
+
     /// All lines that the rule asks for with these delays.
     pub fn rows(&self) -> Vec<Row> {
         let mut rows = vec![Row::Quality, Row::Level, Row::Game];
@@ -172,7 +256,7 @@ impl Set {
                 add(
                     room,
                     parts.fit(&piece),
-                    vec![after_a_jump(&piece, &parts, up)],
+                    vec![after_a_jump(&piece, &parts, Row::Jump { up })],
                 );
             }
         }

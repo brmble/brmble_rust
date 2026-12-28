@@ -49,3 +49,15 @@ pub fn run(piece: &Piece, fault: Option<Fault>) -> Parts {
         error: 0.0,
     }
 }
+
+/// Hands out the work of every block by itself, so that somebody can see how long it takes.
+pub fn blocks(piece: &Piece, mut each: impl FnMut(&mut dyn FnMut())) {
+    let mut canceller = Canceller::new(&settings());
+    for start in (0..piece.reference.len()).step_by(BLOCK) {
+        let reference: Frame = std::array::from_fn(|n| piece.reference[start + n]);
+        let sound: Frame = std::array::from_fn(|n| piece.near[start + n] + piece.echo[start + n]);
+        let mut out = [0.0; BLOCK];
+        each(&mut || out = canceller.run(&reference, &sound));
+        std::hint::black_box(out);
+    }
+}
