@@ -112,13 +112,15 @@ def ready(tmp_path, monkeypatch):
         monkeypatch.setattr(selftest, "run", step("test", test or result()))
 
     use()
+    config.limits.cache_clear()  # what a test reads here is not for the tests after it
     for module, name in ((corpus, "verify"), (selftest, "versions"), (rig, "ensure_image")):
         monkeypatch.setattr(module, name, lambda *a: None)
     monkeypatch.setattr(rig, "make_material", lambda split, source, seconds: f"{split}/{source}")
     monkeypatch.setattr(rig, "recipe", recipe)
     monkeypatch.setattr(proof, "_changes", list)
     monkeypatch.setattr(report, "selftest_md", lambda r: "text")
-    return steps, use
+    yield steps, use
+    config.limits.cache_clear()
 
 
 def change(file, **values):
