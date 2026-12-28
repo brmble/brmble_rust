@@ -76,6 +76,8 @@ pub enum Intent {
     },
     PushToTalk(bool),
     Strictness(Strictness),
+    /// Makes steady noise softer in what others hear.
+    SuppressNoise(bool),
     /// Whether the next key becomes the talk key. The worker hears it, and not the window.
     ChooseKey(bool),
     /// The user went away from this window during a choice. The next key is for something else, as after
@@ -104,6 +106,7 @@ enum Kind {
     Loudspeaker,
     Mode,
     Strictness,
+    SuppressNoise,
     ChooseKey,
     RemoveKey,
     TryKey,
@@ -133,6 +136,7 @@ impl Intent {
             Self::Loudspeaker(_) => Kind::Loudspeaker,
             Self::PushToTalk(_) => Kind::Mode,
             Self::Strictness(_) => Kind::Strictness,
+            Self::SuppressNoise(_) => Kind::SuppressNoise,
             Self::ChooseKey(_) | Self::LeaveChoice => Kind::ChooseKey,
             Self::RemoveKey => Kind::RemoveKey,
             Self::TryKey => Kind::TryKey,

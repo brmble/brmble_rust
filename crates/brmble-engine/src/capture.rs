@@ -70,6 +70,8 @@ const LONG: u32 = 1000;
 /// After release of the key, speech has ended when this many frames had none. A `t` at the end of
 /// a word comes after a silence of that order.
 const ENDED: u32 = 8;
+/// Noise suppression that was switched waits for this many frames for the end of an utterance: 2 s.
+const LONGEST_WAIT: u32 = 200;
 /// Sound counts as noise up to this many times the power of the noise in its quietest moments.
 const NOISE: f32 = 6.0;
 /// So does what is this many dB softer than the voice.
@@ -333,8 +335,12 @@ pub struct Capture {
     quiet: u32,
     zeros: u32,
     speech_level: Option<f32>,
+    /// Frames for which the noise suppression has not been what was asked for.
+    unswitched: u32,
 
     utterance: Option<Utterance>,
+    /// The last frame broke the utterance off to switch the suppression, and the next one goes on with it.
+    resumes: bool,
     /// Sound for the next packet.
     packet: Box<[f32; MAX_FRAMES * FRAME_SAMPLES]>,
     /// End of the last packet.
@@ -398,7 +404,9 @@ impl Capture {
             quiet: LONG,
             zeros: 0,
             speech_level: None,
+            unswitched: 0,
             utterance: None,
+            resumes: false,
             packet: Box::new([0.0; MAX_FRAMES * FRAME_SAMPLES]),
             ending: [0.0; SEAM],
             meter: Meter {
@@ -451,7 +459,8 @@ impl Capture {
         }
         self.permission.receive(self.line.ends());
         self.line.block_ends();
-        if self.utterance.is_none() || self.pauses() {
+        // What was broken off is no silence.
+        if (self.utterance.is_none() && !self.resumes) || self.pauses() {
             self.counters.aligned += self.line.align() as u64;
         }
     }
@@ -548,10 +557,12 @@ impl Capture {
     }
 
     /// Makes steady noise softer in what is sent, such as that of a fan. It does not take away the clicks of
-    /// keys and buttons, see the README. It costs 10 ms, and it has to learn the room after it was switched on.
+    /// keys and buttons, see the README. It costs 10 ms. After it was switched on, some noise gets softer only
+    /// when somebody has spoken.
     ///
-    /// The delay changes with it, so this waits for the end of the utterance. With
-    /// [`Transmit::Continuous`] that never comes, and there the sound breaks off for a moment.
+    /// The delay changes with it, so this waits for the end of the utterance. If that has not come after 2 s,
+    /// the sound breaks off for a moment and goes on with the change. A push-to-talk key ends the utterance
+    /// itself, so there it waits for as long as it takes. Only the last choice counts.
     pub fn set_noise_suppression(&mut self, on: bool) {
         self.config.noise_suppression = on;
     }
@@ -581,7 +592,7 @@ impl Capture {
         let mut frame = self.line.frame();
         self.processing.run(&mut frame);
         self.line.change_frame(&frame);
-        self.switch_suppression(send);
+        let breaks_off = self.switch_suppression(send);
         let heard = &frame;
         #[cfg(feature = "faults")]
         let heard = match self.config.faults.other_ears {
@@ -598,7 +609,9 @@ impl Capture {
         if let Some(now) = &mut self.utterance {
             now.by_key &= by_key;
         } else {
-            let Some(count) = self.begins(began) else {
+            let count = if breaks_off { None } else { self.begins(began) };
+            self.resumes = breaks_off;
+            let Some(count) = count else {
                 self.line.keep(HISTORY);
                 self.silence();
                 return;
@@ -609,17 +622,29 @@ impl Capture {
         self.go_on(send);
     }
 
-    fn switch_suppression(&mut self, send: &mut dyn FnMut(Outgoing<'_>)) {
+    /// Switches between two utterances, because the delay changes. If the one that goes on does not end, this
+    /// ends it, and the next frame goes on with it. Returns whether it did that.
+    fn switch_suppression(&mut self, send: &mut dyn FnMut(Outgoing<'_>)) -> bool {
         let wanted = self.config.noise_suppression;
         if wanted == self.suppression.is_on() {
-            return;
+            self.unswitched = 0;
+            return false;
         }
-        if self.permission.rule(self.line.newest()) == Some(Transmit::Continuous) {
+        self.unswitched = self.unswitched.saturating_add(1);
+        let rule = self.permission.rule(self.line.newest());
+        let waited =
+            self.unswitched > LONGEST_WAIT && rule.is_some_and(|rule| rule != Transmit::PushToTalk);
+        let mut breaks_off = false;
+        if waited && let Some(now) = &mut self.utterance {
+            // No longer than the fade needs, so the break is as short as it can be.
+            now.frames = shortest(now.filled + 1);
             self.stop(0, send);
+            breaks_off = true;
         }
         if self.utterance.is_none() {
             self.suppression.switch(wanted);
         }
+        breaks_off
     }
 
     /// Brings everything that is new on the line to the tape. **This is where it is decided what
@@ -735,8 +760,10 @@ impl Capture {
     fn begins(&self, began: Option<usize>) -> Option<usize> {
         let rule = self.permission.rule(self.line.newest())?;
         let back = match rule {
-            Transmit::Continuous => FRAME_SAMPLES,
             Transmit::PushToTalk => HISTORY,
+            // The frame in which it was broken off, and this one. Without the break both would be in it too.
+            _ if self.resumes && self.wanted() => 2 * FRAME_SAMPLES,
+            Transmit::Continuous => FRAME_SAMPLES,
             Transmit::VoiceActivation => {
                 let frames = began?;
                 #[cfg(feature = "faults")]
@@ -980,6 +1007,7 @@ impl Capture {
     /// Ends the utterance now, with one packet that fades out. It has nothing of the last `closed`
     /// samples that came.
     fn stop(&mut self, closed: usize, send: &mut dyn FnMut(Outgoing<'_>)) {
+        self.resumes = false;
         if let Some(mut now) = self.utterance.take() {
             if now.filled == 0 {
                 now.recorded = self.start_of_tape();

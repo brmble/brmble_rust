@@ -130,6 +130,8 @@ pub struct Kept {
     pub push_to_talk: bool,
     /// Text like the key: a name from a newer version must not cost the user all other settings.
     pub strictness: Option<String>,
+    /// Steady noise gets softer in what others hear.
+    pub suppress_noise: bool,
     pub key: Option<String>,
     pub people: People,
     /// Older settings are lost, and with them how the user wants to talk. So every start is muted until
@@ -734,6 +736,7 @@ mod tests {
         let text = r#"{"servers": [{"host": "a", "port": 1, "name": "b"}], "later": [1]}"#;
         let kept: Kept = serde_json::from_str(text).unwrap();
         assert_eq!(kept.servers[0].name, "b");
+        assert!(!kept.suppress_noise, "off unless somebody asks for it");
         let again = serde_json::from_slice(&serde_json::to_vec(&kept).unwrap());
         assert_eq!(kept, again.unwrap());
     }
