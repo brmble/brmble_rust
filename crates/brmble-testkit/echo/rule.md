@@ -2,7 +2,7 @@
 
 **Written before the first number.** No script for this exists yet and nothing was computed. The README of this crate has the hash of this file, so a later change shows.
 
-**Made more precise once, also before the first number:** how exact the check of the parts can be with 16-bit samples, the seeds of the noise, where the loudspeaker stands, and the level of the game sound. No row, no margin and no room seed changed.
+**Made more precise twice, also before the first number:** how exact the check of the parts can be with 16-bit samples, the seeds of the noise, where the loudspeaker stands, the level of the game sound, the last tenth of a second, and windows in which nobody talks. No row, no margin and no room seed changed.
 
 The owner agreed to the table on 2026-12-28. **A number in it changes only by the owner.** The rest of this file says how each number is made.
 
@@ -122,9 +122,11 @@ For Speex a file of ours includes the unchanged source and adds this. For AEC3 o
 
 ## The numbers
 
+The last 0.1 s of a piece counts nowhere, because the delay of a canceller eats some of it.
+
 - **Echo left:** the mean power of the echo part in that time, against the mean power of the echo at the microphone, in dB. Only frames in which the echo at the microphone is active.
 - **How much weaker the near voice gets:** for each active frame of the near voice the level at the microphone less that of the near part, in dB, held between -10 and 20; and then the mean. The delay of the canceller is taken out.
-- **Time after a jump:** the echo taken away is looked at in windows of 0.5 s that begin every 0.1 s. *Before* is the median of the windows between 6 and 11 s. The time runs from the jump to the end of the first window from which on ten windows in a row are within 3 dB of before. If that never comes, it is 10 s.
+- **Time after a jump:** the echo taken away is looked at in windows of 0.5 s that begin every 0.1 s. *Before* is the median of the windows between 6 and 11 s. The time runs from the jump to the end of the first window from which on ten windows in a row are within 3 dB of before. If that never comes, it is 10 s. A window without an active frame says nothing and is left out. Whether Mumble is a bar follows from its row 2 at 20 and 80 ms.
 - **Row 8, ViSQOL** of the voice from 1 to 21 s behind Opus at 72 kb/s, against the clean voice; once with and once without the canceller. *Level* is that of the active frames. *Treble* is the same for 8-16 and 16-20 kHz.
 - **Row 9:** the mean power of the echo part from 1 to 21 s, which here is all sound of the game that leaves, against the mean power of the noise at the microphone.
 
