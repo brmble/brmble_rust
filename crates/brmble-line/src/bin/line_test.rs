@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use brmble_line::awake::Awake;
-use brmble_line::client::{Client, End};
+use brmble_line::client::{Client, Counts, End};
 use brmble_line::code::{random, read_target};
 use brmble_line::packet::SIZE;
 use brmble_line::record::{Connection, head};
@@ -114,14 +114,16 @@ this computer.
   Where:  a test server of the person who sent you this. Like every server
           it sees your internet address. It does not write it down.
           It only answers inside the Netherlands, so turn a VPN off.
-  Time:   {length}. You can use the computer as usual. This program keeps it
-          awake for that time and no longer. A closed lid or an empty
-          battery still ends the measurement.
+  Time:   {length}. If the connection breaks for a while it takes longer, but it
+          never measures for more than 75 minutes. You can use the computer
+          as usual. This program keeps it awake until it is done. Leave the
+          lid open: a closed one makes it sleep.
   Data:   about {megabytes} MB. ON A PHONE HOTSPOT THIS COMES OFF YOUR DATA PLAN.
   File:   the numbers are written to
           {}
           Nothing is sent on by itself. You decide whether to send it.
-  Stop:   close this window at any time. What was measured until then is kept.
+  Stop:   close this window at any time. What was measured until then is kept,
+          except for the last 15 seconds.
 ",
         file.display()
     )
@@ -272,9 +274,7 @@ fn run(options: &Options) -> Result<String, Box<dyn Error>> {
             shown = Some(now.as_secs());
             show(&client);
         }
-        // Never for long, because an answer can change what comes next.
-        let wait = client.wakes(now).saturating_sub(start.elapsed());
-        thread::sleep(wait.min(Duration::from_millis(10)));
+        thread::sleep(client.wakes(now).saturating_sub(start.elapsed()));
     };
     drop(awake);
 
@@ -298,35 +298,54 @@ fn run(options: &Options) -> Result<String, Box<dyn Error>> {
         End::Gone => "there was no connection for five minutes",
         End::ServerStopped => "the time at the server is over, as planned",
     };
-    let summary = format!(
-        "{} sent; {} lost on the way there ({:.2}%), {} on the way back ({:.2}%)",
-        counts.sent,
-        counts.lost_there,
-        percent(counts.lost_there, counts.known),
-        counts.lost_back,
-        percent(counts.lost_back, counts.known - counts.lost_there),
-    );
+    let summary = summary(&counts);
     if let Some(file) = &mut file {
-        writeln!(file, "end: {words}; {summary}")?;
+        writeln!(file, "end: {words}; {}", summary.join("; "))?;
     }
     Ok(format!(
-        "Done: {words}.\n{summary}\n\nThe numbers are in\n  {}\nPlease send that file to the \
-         person who sent you this. Thank you!",
+        "Done: {words}.\n  {}\n\nThe numbers are in\n  {}\nPlease send that file to the person \
+         who sent you this. Thank you!",
+        summary.join("\n  "),
         path.display()
     ))
 }
 
+/// What was lost, of what counts. The rest is apart from it.
+fn summary(counts: &Counts) -> [String; 4] {
+    let arrived = counts.counted - counts.lost_there;
+    [
+        format!("{} packets sent", counts.sent),
+        format!(
+            "lost on the way there: {} of {} ({:.2}%)",
+            counts.lost_there,
+            counts.counted,
+            percent(counts.lost_there, counts.counted)
+        ),
+        format!(
+            "lost on the way back: {} of {arrived} ({:.2}%)",
+            counts.lost_back,
+            percent(counts.lost_back, arrived)
+        ),
+        format!(
+            "left out: {} seconds in which this computer or the server was to blame",
+            counts.left_out
+        ),
+    ]
+}
+
 fn show(client: &Client) {
     let counts = client.counts();
-    let line = if client.is_connected() {
+    let line = if !client.is_connected() {
+        "No connection with the test server, trying ...".into()
+    } else if client.left().is_zero() {
+        "Almost done, this takes up to 20 seconds ...".into()
+    } else {
         format!(
             "{} min left. Lost on the way there {:.2}%, back {:.2}%",
             client.left().as_secs().div_ceil(60),
-            percent(counts.lost_there, counts.known),
-            percent(counts.lost_back, counts.known - counts.lost_there),
+            percent(counts.lost_there, counts.counted),
+            percent(counts.lost_back, counts.counted - counts.lost_there),
         )
-    } else {
-        "No connection with the test server, trying ...".into()
     };
     print!("\r{line:<72}");
     std::io::stdout().flush().ok();

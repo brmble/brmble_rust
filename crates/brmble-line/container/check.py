@@ -1,4 +1,4 @@
-"""Reads files of the client and says whether they can be right: check.py [--drops] [--only-look] FOLDER...
+"""Reads files of the client and says whether they can be right: check.py [--stood] [--only-look] FOLDER...
 
 The network of one computer loses nothing. So every packet that is missing was lost by us, and the line of the file has
 to say so.
@@ -21,7 +21,8 @@ def look(path):
             count = sum(marks[at : at + 2] in ("..", "??") for at in range(0, 200, 2))
             lost[way] += count
             # The delays do not count when somebody was late, but the losses do.
-            if count and not {"server-drop", "server-limit", "client-stopped"} & set(words[1].split("+")):
+            ours = {"server-drop", "server-limit", "client-stopped", "not-checked"}
+            if count and not ours & set(words[1].split("+")):
                 wrong.append(f"{words[0]} s: {count} lost, {way}, {words[1]}")
     name = path.removeprefix("/data/")
     print(f"{name}: {sum(why.values())} s, {dict(why)}, lost {dict(lost)}, {lines[-1]}")
@@ -39,9 +40,10 @@ def main():
         for line in wrong:
             print("  NOT EXPLAINED", line)
         good &= is_whole and not wrong
-        if "--drops" in options and not any("server-drop" in word for word in why):
-            print("  the server dropped packets, and the file does not say so")
-            good = False
+        for reason in ("server-drop", "server-late"):
+            if "--stood" in options and not any(reason in word for word in why):
+                print(f"  the server stood still, and the file does not say {reason}")
+                good = False
     sys.exit(0 if good or "--only-look" in options else 1)
 
 

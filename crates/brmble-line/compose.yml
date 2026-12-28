@@ -4,13 +4,14 @@
 # repository.
 #
 # A bridge does not lock a container in, and Docker opens the port past a firewall such as ufw. So whoever runs this
-# adds two rules on the host, as in container/*.nft: only answers may leave through br-line, and only packets of the
-# right size and speed come in.
+# adds rules on the host: only packets of the right size and speed come in, and through br-line only answers leave, to
+# the outside and to the host itself. The README says how. The files in container/ are not for a host.
 
 services:
   line:
     # Built elsewhere from that commit and brought over, never built here.
     image: "brmble-line:${LINE_COMMIT:?}"
+    platform: linux/amd64
     # Passes SIGTERM on, so that `docker stop` works at once.
     init: true
     user: "65532:65532"
@@ -37,5 +38,5 @@ networks:
 
 secrets:
   codes:
-    # Outside the folder of the source, and readable for user 65532.
+    # Outside the folder of the source, of user 65532 and with mode 0400, so that only the server and root can read it.
     file: "${LINE_CODES:?}"

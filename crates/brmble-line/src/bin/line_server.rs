@@ -4,9 +4,6 @@ use std::error::Error;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use brmble_line::code::{new_codes, random, read_codes};
@@ -24,7 +21,9 @@ The server of the line test. It answers small packets of whoever has a code.
 
 It prints no addresses and no codes. It ends by itself, also if somebody still measures.";
 
-const TICK: Duration = Duration::from_millis(100);
+/// Never longer without a look around, so that this loop notices when it stood still. Linux loses nothing by it. Windows
+/// loses a packet that comes just when a wait ends, so there, where only tests run this, waits are long.
+const TICK: Duration = Duration::from_millis(if cfg!(windows) { 400 } else { 5 });
 const SECOND: Duration = Duration::from_secs(1);
 /// Enough for some seconds of all clients.
 const BUFFER: usize = 1 << 20;
@@ -110,22 +109,6 @@ fn dropped_in(table: &str, port: u16) -> Option<u64> {
     line.split_whitespace().last()?.parse().ok()
 }
 
-/// Wakes up every 10 ms on a thread of its own, and keeps how much too late that was at most.
-fn watch_ourselves() -> Arc<AtomicU64> {
-    let longest = Arc::new(AtomicU64::new(0));
-    let ours = longest.clone();
-    thread::spawn(move || {
-        let wait = Duration::from_millis(10);
-        loop {
-            let before = Instant::now();
-            thread::sleep(wait);
-            let late = before.elapsed().saturating_sub(wait);
-            ours.fetch_max(late.as_micros() as u64, Ordering::Relaxed);
-        }
-    });
-    longest
-}
-
 fn serve(options: &Options) -> Result<(), Box<dyn Error>> {
     // No path in the error, and nothing of what is in the file.
     let file = std::fs::read_to_string(&options.codes)
@@ -140,10 +123,7 @@ fn serve(options: &Options) -> Result<(), Box<dyn Error>> {
     let clock = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let mut server = Server::new(&codes, &random()?, clock, options.lasts);
     let start = Instant::now();
-    let stood = watch_ourselves();
-    // The second before counts too, because an answer can come just after a new one began.
-    let mut last_stood = 0;
-    let mut looked = start;
+    let mut counted = start;
     let counts = match dropped(options.port) {
         Some(_) => "it counts what it does not read in time",
         None => "it cannot count what it does not read in time",
@@ -156,18 +136,11 @@ fn serve(options: &Options) -> Result<(), Box<dyn Error>> {
     loop {
         let received = socket.recv_from(&mut bytes);
         let now = start.elapsed();
-        // Errors are about an earlier answer that did not arrive, a wait that is over, or a packet that is too long.
-        if let Ok((length, SocketAddr::V4(from))) = received
-            && let Some(answer) = server.receive(now, from, &bytes[..length])
-        {
-            socket.send_to(&answer, from).ok();
-        }
-        if looked.elapsed() >= SECOND || server.is_over(now) {
-            looked = Instant::now();
+        server.looks(now);
+        // Before the answer, so that no answer has a count of more than a second ago, also if this stood still.
+        if counted.elapsed() >= SECOND || server.is_over(now) {
+            counted = Instant::now();
             server.set_dropped(dropped(options.port).unwrap_or_default());
-            let stood = stood.swap(0, Ordering::Relaxed);
-            server.set_stood(Duration::from_micros(stood.max(last_stood)));
-            last_stood = stood;
             for line in server.news(now) {
                 println!("{} {line}", time_of_day(clock + now.as_secs()));
             }
@@ -175,6 +148,13 @@ fn serve(options: &Options) -> Result<(), Box<dyn Error>> {
         if server.is_over(now) {
             println!("{} the time is over", time_of_day(clock + now.as_secs()));
             return Ok(());
+        }
+        // Errors are about an earlier answer that did not arrive, a wait that is over, or a packet that is too long.
+        if let Ok((length, SocketAddr::V4(from))) = received
+            && let Some(answer) = server.receive(now, from, &bytes[..length])
+            && socket.send_to(&answer, from).is_err()
+        {
+            server.not_sent();
         }
     }
 }

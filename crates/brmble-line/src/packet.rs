@@ -61,8 +61,8 @@ pub enum Question {
     Hello { proof: Option<Proof>, next: u32 },
     /// One every 10 ms, counted from 0.
     Probe(u32),
-    /// Which of the probes before this number arrived?
-    Ask(u32),
+    /// Which of the probes before this number arrived? `count` is one more each time, so that a copy gets nothing.
+    Ask { before: u32, count: u32 },
     /// The code is not needed any more.
     End,
 }
@@ -76,6 +76,7 @@ pub enum Answer {
         left: u32,
         /// The clock of the server, in seconds since 1970.
         clock: u64,
+        trouble: Trouble,
     },
     /// There is no room, or the hour does not fit any more.
     No,
@@ -83,7 +84,18 @@ pub enum Answer {
     History {
         before: u32,
         arrived: History,
+        trouble: Trouble,
     },
+}
+
+/// What the server itself lost since it started, so that nobody takes it for the line. Only a change says something.
+/// The counts start anew after 4,294,967,295.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Trouble {
+    /// Packets that arrived and that it did not read in time, and answers that it could not send.
+    pub dropped: u32,
+    /// Probes that were too many.
+    pub limited: u32,
 }
 
 /// A probe arrived.
@@ -92,12 +104,9 @@ pub struct Arrived {
     pub probe: u32,
     /// The moment, in steps of 10 microseconds since the code was first used.
     pub at: u32,
-    /// Packets that arrived at the server and that it did not read in time. It starts anew after 65,535.
-    pub dropped: u16,
-    /// Packets with a good code that were too many. It starts anew as well.
-    pub limited: u16,
-    /// The longest that the server stood still in the last second or so, in steps of 0.1 ms.
-    pub stood: u16,
+    /// The server just stood still, so that moment can be too late.
+    pub late: bool,
+    pub trouble: Trouble,
     pub before: History,
 }
 
@@ -111,6 +120,11 @@ impl Content<&mut [u8]> {
         here.copy_from_slice(bytes);
         self.0 = rest;
     }
+
+    fn put_trouble(&mut self, trouble: &Trouble) {
+        self.put(&trouble.dropped.to_be_bytes());
+        self.put(&trouble.limited.to_be_bytes());
+    }
 }
 
 impl Content<&[u8]> {
@@ -120,8 +134,12 @@ impl Content<&[u8]> {
         Some(*here)
     }
 
-    fn u16(&mut self) -> Option<u16> {
-        self.take().map(u16::from_be_bytes)
+    fn flag(&mut self) -> Option<bool> {
+        match self.take()? {
+            [0] => Some(false),
+            [1] => Some(true),
+            [_] => None,
+        }
     }
 
     fn u32(&mut self) -> Option<u32> {
@@ -130,6 +148,13 @@ impl Content<&[u8]> {
 
     fn u64(&mut self) -> Option<u64> {
         self.take().map(u64::from_be_bytes)
+    }
+
+    fn trouble(&mut self) -> Option<Trouble> {
+        Some(Trouble {
+            dropped: self.u32()?,
+            limited: self.u32()?,
+        })
     }
 
     fn proof(&mut self) -> Option<Proof> {
@@ -170,8 +195,9 @@ impl Message for Question {
                 to.put(&number.to_be_bytes());
                 3
             }
-            Self::Ask(before) => {
+            Self::Ask { before, count } => {
                 to.put(&before.to_be_bytes());
+                to.put(&count.to_be_bytes());
                 4
             }
             Self::End => 5,
@@ -190,7 +216,10 @@ impl Message for Question {
                 proof: Some(from.proof()?),
             },
             3 => Self::Probe(from.u32()?),
-            4 => Self::Ask(from.u32()?),
+            4 => Self::Ask {
+                before: from.u32()?,
+                count: from.u32()?,
+            },
             5 => Self::End,
             _ => return None,
         };
@@ -209,24 +238,33 @@ impl Message for Answer {
                 to.put(&proof.tag);
                 11
             }
-            Self::Begin { left, clock } => {
+            Self::Begin {
+                left,
+                clock,
+                trouble,
+            } => {
                 to.put(&left.to_be_bytes());
                 to.put(&clock.to_be_bytes());
+                to.put_trouble(trouble);
                 12
             }
             Self::No => 13,
             Self::Arrived(arrived) => {
                 to.put(&arrived.probe.to_be_bytes());
                 to.put(&arrived.at.to_be_bytes());
-                to.put(&arrived.dropped.to_be_bytes());
-                to.put(&arrived.limited.to_be_bytes());
-                to.put(&arrived.stood.to_be_bytes());
+                to.put(&[arrived.late.into()]);
+                to.put_trouble(&arrived.trouble);
                 to.put(&arrived.before);
                 14
             }
-            Self::History { before, arrived } => {
+            Self::History {
+                before,
+                arrived,
+                trouble,
+            } => {
                 to.put(&before.to_be_bytes());
                 to.put(arrived);
+                to.put_trouble(trouble);
                 15
             }
         }
@@ -239,19 +277,20 @@ impl Message for Answer {
             12 => Self::Begin {
                 left: from.u32()?,
                 clock: from.u64()?,
+                trouble: from.trouble()?,
             },
             13 => Self::No,
             14 => Self::Arrived(Arrived {
                 probe: from.u32()?,
                 at: from.u32()?,
-                dropped: from.u16()?,
-                limited: from.u16()?,
-                stood: from.u16()?,
+                late: from.flag()?,
+                trouble: from.trouble()?,
                 before: from.take()?,
             }),
             15 => Self::History {
                 before: from.u32()?,
                 arrived: from.take()?,
+                trouble: from.trouble()?,
             },
             _ => return None,
         };
@@ -332,6 +371,11 @@ mod tests {
         tag: [255; TAG],
     };
 
+    const TROUBLE: Trouble = Trouble {
+        dropped: u32::MAX,
+        limited: 4,
+    };
+
     fn questions() -> Vec<Question> {
         vec![
             Question::Hello {
@@ -343,7 +387,10 @@ mod tests {
                 next: 7,
             },
             Question::Probe(359_999),
-            Question::Ask(320),
+            Question::Ask {
+                before: 320,
+                count: u32::MAX,
+            },
             Question::End,
         ]
     }
@@ -354,19 +401,20 @@ mod tests {
             Answer::Begin {
                 left: 4500,
                 clock: u64::MAX,
+                trouble: TROUBLE,
             },
             Answer::No,
             Answer::Arrived(Arrived {
                 probe: 1,
                 at: 2,
-                dropped: 3,
-                limited: 4,
-                stood: 5,
+                late: true,
+                trouble: TROUBLE,
                 before: [255; 40],
             }),
             Answer::History {
                 before: 640,
                 arrived: [9; 40],
+                trouble: TROUBLE,
             },
         ]
     }

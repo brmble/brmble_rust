@@ -76,7 +76,7 @@ impl Mark {
 pub struct Why {
     /// The server did not read all in time. The losses do not count.
     pub server_dropped: bool,
-    /// The server got too many packets. The losses do not count.
+    /// The server got too many probes. The losses do not count.
     pub server_limited: bool,
     /// The server stood still for more than 20 ms. The delays do not count.
     pub server_late: bool,
@@ -84,22 +84,25 @@ pub struct Why {
     pub client_late: bool,
     /// The computer slept, or stood still for a second or more. The losses do not count.
     pub client_stopped: bool,
+    /// It ended before the server could say what it lost itself. The losses do not count.
+    pub not_checked: bool,
 }
 
 /// One of the fields of [`Why`].
 type Field = fn(&mut Why) -> &mut bool;
 
-const WHY: [(&str, Field); 5] = [
+const WHY: [(&str, Field); 6] = [
     ("server-drop", |why| &mut why.server_dropped),
     ("server-limit", |why| &mut why.server_limited),
     ("server-late", |why| &mut why.server_late),
     ("client-late", |why| &mut why.client_late),
     ("client-stopped", |why| &mut why.client_stopped),
+    ("not-checked", |why| &mut why.not_checked),
 ];
 
 impl Why {
     pub fn losses_count(&self) -> bool {
-        !(self.server_dropped || self.server_limited || self.client_stopped)
+        !(self.server_dropped || self.server_limited || self.client_stopped || self.not_checked)
     }
 
     pub fn delays_count(&self) -> bool {
@@ -397,7 +400,12 @@ mod tests {
         assert!(why("ok").losses_count() && why("ok").delays_count());
         let late = why("client-late+server-late");
         assert!(late.losses_count() && !late.delays_count());
-        for word in ["server-drop", "server-limit", "client-stopped"] {
+        for word in [
+            "server-drop",
+            "server-limit",
+            "client-stopped",
+            "not-checked",
+        ] {
             assert!(!why(word).losses_count() && !why(word).delays_count());
             assert_eq!(why(word).to_string(), word);
         }

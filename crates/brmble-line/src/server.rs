@@ -5,9 +5,9 @@
 //! address that proved that somebody is there, apart from the proof itself. Whoever has a code gets no more than its
 //! limits, and all memory is taken at the start.
 //!
-//! **A packet that somebody copied does nothing.** A probe counts once. A hello with a proof only changes something if
-//! the proof is newer than the last one that was used, and only somebody with the code can sign a new one. What is
-//! copied and gets no answer does not take anything from the limits of the real client either.
+//! **A packet that somebody copied does nothing.** A probe and a question about them count once. A hello with a proof
+//! only changes something if the proof is newer than the last one that was used, and only somebody with the code can
+//! sign a new one. What is copied and gets no answer does not take anything from the limits of the real client either.
 
 use std::net::SocketAddrV4;
 use std::time::Duration;
@@ -16,8 +16,8 @@ use ring::hmac;
 
 use crate::code::Code;
 use crate::packet::{
-    Answer, Arrived, HISTORY, History, Key, NOTHING, Packet, Proof, Question, Wrong, code_of, open,
-    seal,
+    Answer, Arrived, HISTORY, History, Key, NOTHING, Packet, Proof, Question, Trouble, Wrong,
+    code_of, open, seal,
 };
 
 /// One hour, one probe every 10 ms.
@@ -39,8 +39,14 @@ const PROOF_LIFE: Duration = Duration::from_secs(30);
 const NEWS: Duration = Duration::from_secs(300);
 const REFUSED_NEWS: Duration = Duration::from_secs(3600);
 
-/// Packets of a second, for each code and for all together.
+/// Whoever reads what comes in has to look this often. If it was longer, the program stood still, and what came in the
+/// meantime is not from the moment that it is read. For a second after that no moment can be trusted.
+const LATE: Duration = Duration::from_millis(20);
+const NOT_TRUSTED: Duration = Duration::from_secs(1);
+
+/// Packets of a second of every kind, for each code and for all together, and how many of those can be hellos.
 const SPEED: u32 = 110;
+const HELLOS: u32 = 2;
 const SPEED_OF_ALL: u32 = 1_000;
 /// So many may come at once. Wi-Fi and phones hold packets back for seconds and then let them all go, and those are the
 /// seconds that say most about a line. After 10 s without an answer the client stops, and that is 1,000 packets.
@@ -116,10 +122,12 @@ struct Place {
     arrived: Box<[u8]>,
     /// One more than the highest that arrived.
     next: u32,
-    probes: Speed,
+    /// The highest count of the questions about them.
+    asked: Option<u32>,
+    packets: Speed,
     hellos: Speed,
-    /// Over those speeds.
-    limited: u16,
+    /// Probes for which the limits had no room.
+    limited: u32,
     /// Over all runs.
     count: u32,
     told: Told,
@@ -147,8 +155,9 @@ impl Place {
             heard: Duration::ZERO,
             arrived: vec![0; PROBES as usize / 8].into(),
             next: 0,
-            probes: Speed::new(SPEED, AT_ONCE),
-            hellos: Speed::new(2, 4),
+            asked: None,
+            packets: Speed::new(SPEED, AT_ONCE),
+            hellos: Speed::new(HELLOS, 4),
             limited: 0,
             count: 0,
             told: Told::Nothing,
@@ -168,9 +177,10 @@ impl Place {
         self.arrived[probe as usize / 8] >> (probe % 8) & 1 == 1
     }
 
-    /// When this began, if it is the client that proved its address.
-    fn begun_by(&self, run: u64, from: SocketAddrV4) -> Result<Duration, Refused> {
-        let is_known = self.run == Some(run) && self.address == Some(from);
+    /// When this began, if it is the client that proved its address. After a long silence somebody else can have the
+    /// place, so then it has to ask for one again.
+    fn begun_by(&self, now: Duration, run: u64, from: SocketAddrV4) -> Result<Duration, Refused> {
+        let is_known = self.run == Some(run) && self.address == Some(from) && self.is_here(now);
         self.begun.filter(|_| is_known).ok_or(Refused::Stranger)
     }
 
@@ -211,10 +221,13 @@ pub struct Server {
     /// The time of the day at the start, in seconds since 1970.
     clock: u64,
     all: Speed,
-    dropped: u16,
-    /// Over the speed of all together.
-    limited: u16,
-    stood: u16,
+    /// Not read in time.
+    dropped: u32,
+    /// Answers that did not leave.
+    not_sent: u32,
+    looked: Option<Duration>,
+    /// Before this, the moments can be too late.
+    trusted: Duration,
     refused: [u64; REFUSED.len()],
     told_refused: Duration,
 }
@@ -231,8 +244,9 @@ impl Server {
             clock,
             all: Speed::new(SPEED_OF_ALL, AT_ONCE * PLACES as u32),
             dropped: 0,
-            limited: 0,
-            stood: 0,
+            not_sent: 0,
+            looked: None,
+            trusted: Duration::ZERO,
             refused: [0; REFUSED.len()],
             told_refused: Duration::ZERO,
         }
@@ -240,12 +254,28 @@ impl Server {
 
     /// How many packets arrived here that nobody read in time, since the start.
     pub fn set_dropped(&mut self, count: u64) {
-        self.dropped = count as u16;
+        self.dropped = count as u32;
     }
 
-    /// The longest that this program stood still of late.
-    pub fn set_stood(&mut self, longest: Duration) {
-        self.stood = u16::try_from(longest.as_micros() / 100).unwrap_or(u16::MAX);
+    /// The last answer could not be sent.
+    pub fn not_sent(&mut self) {
+        self.not_sent = self.not_sent.wrapping_add(1);
+    }
+
+    /// The loop that reads what comes in is here. Say so each time before [`receive`](Self::receive), and every few
+    /// milliseconds if nothing comes in.
+    pub fn looks(&mut self, now: Duration) {
+        if self.looked.is_some_and(|looked| now > looked + LATE) {
+            self.trusted = now + NOT_TRUSTED;
+        }
+        self.looked = Some(now);
+    }
+
+    fn trouble(&self, n: usize) -> Trouble {
+        Trouble {
+            dropped: self.dropped.wrapping_add(self.not_sent),
+            limited: self.places[n].limited,
+        }
     }
 
     /// Nothing is answered any more.
@@ -278,7 +308,7 @@ impl Server {
             Wrong::Signature => Refused::Signature,
             Wrong::Form => Refused::Form,
         })?;
-        // What the limits refuse gets no answer. A hello changes nothing then, and a probe did arrive.
+        // What the limits refuse gets no answer. A hello and a question change nothing then, and a probe did arrive.
         let answer = match question {
             Question::Hello { proof, next } => {
                 match proof.filter(|proof| self.is_proof(now, from, n, proof)) {
@@ -291,31 +321,39 @@ impl Server {
             }
             Question::Probe(number) => {
                 let place = &mut self.places[n];
-                let since = now.saturating_sub(place.begun_by(run, from)?);
+                let since = now.saturating_sub(place.begun_by(now, run, from)?);
                 let before = place.take(now, number)?;
-                self.allow(now, n, false)?;
+                self.allow(now, n, false).inspect_err(|_| {
+                    // Not for the other kinds: those can be copies, and may not spoil what is measured.
+                    self.places[n].limited = self.places[n].limited.wrapping_add(1);
+                })?;
                 Answer::Arrived(Arrived {
                     probe: number,
                     at: (since.as_micros() / 10) as u32,
-                    dropped: self.dropped,
-                    limited: self.limited.wrapping_add(self.places[n].limited),
-                    stood: self.stood,
+                    late: now < self.trusted,
+                    trouble: self.trouble(n),
                     before,
                 })
             }
-            Question::Ask(before) => {
-                self.places[n].begun_by(run, from)?;
+            Question::Ask { before, count } => {
+                self.places[n].begun_by(now, run, from)?;
                 if before > PROBES {
                     return Err(Refused::Number);
                 }
+                if self.places[n].asked.is_some_and(|last| count <= last) {
+                    return Err(Refused::Copied);
+                }
                 self.allow(now, n, false)?;
+                self.places[n].asked = Some(count);
+                self.places[n].heard = now;
                 Answer::History {
                     before,
                     arrived: self.places[n].before(before),
+                    trouble: self.trouble(n),
                 }
             }
             Question::End => {
-                self.places[n].begun_by(run, from)?;
+                self.places[n].begun_by(now, run, from)?;
                 self.places[n].ended = true;
                 return Ok(None);
             }
@@ -329,20 +367,11 @@ impl Server {
     /// with copied packets, apart from hellos without a proof.
     fn allow(&mut self, now: Duration, n: usize, is_hello: bool) -> Result<(), Refused> {
         let place = &mut self.places[n];
-        let speed = match is_hello {
-            true => &mut place.hellos,
-            false => &mut place.probes,
-        };
-        // The own limit goes first. Whoever sends too much takes nothing from the others then.
-        if !speed.allows(now) {
-            place.limited = place.limited.wrapping_add(1);
-            return Err(Refused::TooMany);
-        }
-        if !self.all.allows(now) {
-            self.limited = self.limited.wrapping_add(1);
-            return Err(Refused::TooMany);
-        }
-        Ok(())
+        // The own limits go first. Whoever sends too much takes nothing from the others then.
+        let has_room = (!is_hello || place.hellos.allows(now))
+            && place.packets.allows(now)
+            && self.all.allows(now);
+        has_room.then_some(()).ok_or(Refused::TooMany)
     }
 
     /// Somebody proved an address and wants to begin, or to go on.
@@ -376,6 +405,7 @@ impl Server {
             if place.run != Some(run) {
                 place.arrived.fill(0);
                 place.next = 0;
+                place.asked = None;
             }
             place.run = Some(run);
             place.address = Some(from);
@@ -388,6 +418,7 @@ impl Server {
         Ok(Answer::Begin {
             left: left.as_secs() as u32,
             clock: self.clock + now.as_secs(),
+            trouble: self.trouble(n),
         })
     }
 
