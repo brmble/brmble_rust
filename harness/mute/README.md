@@ -2,7 +2,7 @@
 
 This lets the app talk to official Mumble, mutes it while somebody speaks, and looks in the sound and in the packets of two listeners for speech that may not be there. It does the same for the talk key.
 
-**Nothing was measured for a verdict yet. The owner decided about four of the limits below, and the others are a proposal.**
+**Nothing was measured for a verdict yet.** The limits below are decided.
 
 ## Run it
 
@@ -52,23 +52,23 @@ An utterance that begins in a mute and goes on after it belongs to the unmute. T
 
 In ms. They are in [limits.json](limits.json).
 
-| | By design | Limit | |
-|---|---|---|---|
-| Mute: last speech after "You are muted" | 0 | 10 | **decided** |
-| Mute: speech lost before the command | unknown | 40 | proposal |
-| Unmute: speech from before the command | 0 | 10 | **decided** |
-| Unmute: first speech after the command | unknown | 100 | proposal |
-| Talk key down: speech from before the command | 20 | 30 | **decided** |
-| Talk key up: last speech after the command | 200 | 210 | **decided** |
-| Talk key up: last speech after the window no longer says that it sends | 0 | 10 | proposal |
-| Sound from 200 ms after the last allowed speech on | none | none | proposal |
-| Speech from such a time that is heard later, at any delay | none | none | proposal |
+| | By design | Limit |
+|---|---|---|
+| Mute: last speech after "You are muted" | 0 | 10 |
+| Mute: speech lost before the command | unknown | 40 |
+| Unmute: speech from before the command | 0 | 10 |
+| Unmute: first speech after the command | unknown | 100 |
+| Talk key down: speech from before the command | 20 | 30 |
+| Talk key up: last speech after the command | 200 | 210 |
+| Talk key up: last speech after the window no longer says that it sends | 0 | 10 |
+| Sound from 200 ms after the last allowed speech on | none | none |
+| Speech from such a time that is heard later, at any delay (*) | none | none |
 
-The owner decided about four of them on 2026-12-28, and that no event may be over a limit. So one event over a limit makes a combination of kind and route red.
+The owner decided about them on 2026-12-28, before any recording that counts. The same goes for the two rules here: no event may be over a limit, and at least 90% has to be judged. (*) This row was not put to him by name.
 
-How many have to be judged is a proposal too. At least 72 of its 80 mutes and 72 of its 80 unmutes have to be judged, or there is no verdict. The same goes for the 80 times down and up of the talk key. `changes` has 10 mutes and 10 unmutes on each route, and there 9 of each have to be judged.
+So one event over a limit makes a combination of kind and route red. At least 72 of its 80 mutes and 72 of its 80 unmutes have to be judged, or there is no verdict. The same goes for the 80 times down and up of the talk key. `changes` has 10 mutes and 10 unmutes on each route, and there 9 of each have to be judged.
 
-Two things were **added after the first draft**, before any recording that counts:
+Two things were **added after the first draft**, before any recording that counts. The owner knew that when he decided:
 
 - The third row from below. "You are muted" does not appear with a talk key, so without that row nothing would test what the window says there.
 - The 9 of 10 for `changes`, and that the two commands are counted apart. A fault would sit right after an unmute, so many of those that nobody can judge may not hide behind good mutes.
