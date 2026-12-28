@@ -39,7 +39,7 @@ import itertools
 import json
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -136,19 +136,21 @@ class Trace:
         self.utterance, self.mic, self.closed = utterance, mic, closed
         self.sound, self.make = utterance.sound, Maker(utterance, mic)
         self.last = len(utterance.packets) - 1
-        self.start = None
+        self.start, self.pieces, self.at = None, [], None
 
     def run(self):
         """One Piece for each packet."""
-        make, pieces, ways = self.make, [], []
+        make, pieces, ways = self.make, self.pieces, []
         self.start = start = explain(self.utterance, self.mic, max(0, self.utterance.sent - REACH))
         if start:
-            make.start, ways = start, [start.sample - start.silent]
+            make.begin(start)
+            ways = [start.sample - start.silent]
         # Where the sound goes on after the last packet that is explained, and how many packets came since.
         goes_on, strange = ways[0] if ways else None, 0
         for n, packet in enumerate(make.packets):
             guess = self.sound[n * FRAME + FADE_OUT :][:FRAME]
             guess = np.pad(guess, (0, FRAME - len(guess)))
+            self.at = None
             if start and n < start.same:
                 cut = start.cuts.get(n, 0) if n < self.last else start.end - ways[0] - FRAME
                 piece, frame, on = self.taken(ways[0], cut)
@@ -168,7 +170,7 @@ class Trace:
                 on = list(dict.fromkeys(on + places + self.again(n + 1)))
             else:
                 goes_on, strange = on[0], 0
-            make.step(frame)
+            make.step(frame, n, None if lost else self.at)
             piece.sounds = not make.silent[n]
             pieces.append(piece)
             ways = on
@@ -183,13 +185,15 @@ class Trace:
                     return self.taken(at, counts[-1] - FRAME)
             elif (cut := self.make.cut(n, at)) is not None:
                 return self.taken(at, cut)
-        if n < self.last and ways and (over := self.make.after_silence(n, ways[0])):
-            place, cut, self.make.coder = over
-            self.make.start = None
-            return self.taken(place, cut)
+        if path := self.make.another_way(n):
+            for k, at, cut in path[:-1]:
+                self.pieces[k] = replace(self.taken(at, cut)[0], sounds=self.pieces[k].sounds)
+            _, at, cut = path[-1]
+            return self.taken(at, self.make.ends(at)[-1] - FRAME if n == self.last else cut)
         return None
 
     def taken(self, at, cut):
+        self.at = at
         first = max(at, self.make.start.sample) if self.make.start else at
         return Piece("same", first, max(first, at + cut + FRAME)), self.make.frame(at, max(0, cut)), [at + cut + FRAME]
 

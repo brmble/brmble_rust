@@ -200,6 +200,10 @@ class Coder:
         ctypes.memmove(other._e, self._e, self._size)
         return other
 
+    def state(self):
+        """All that it remembers. With the same state and the same sound it gives the same packets."""
+        return ctypes.string_at(self._e, self._size)
+
     def would(self, frame):
         """The packet that `step` gives for this frame, without going on. Faster than with a copy."""
         if self._spare is None:

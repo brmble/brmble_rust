@@ -7,7 +7,19 @@ from made_up import recording, sent, voices
 
 from brmble_harness import mute_account, opus
 from brmble_harness.mute import BITRATE, Click, judge
-from brmble_harness.packets import FADE_OUT, FRAME, Start, Utterance, comes_as, endings, explain, is_from
+from brmble_harness.packets import (
+    BEHIND,
+    FADE_OUT,
+    FRAME,
+    LONGEST,
+    Start,
+    Utterance,
+    _by_likeness,
+    comes_as,
+    endings,
+    explain,
+    is_from,
+)
 from brmble_harness.signals import SR
 
 
@@ -47,6 +59,55 @@ def test_sound_that_begins_after_nothing_at_all(cuts):
     mic[: round(1.045 * SR) + 7] = 0
     start, utterance = found(mic, SR, 72_000, cuts=cuts)
     assert start.end == utterance.end and start.same == len(utterance.packets)
+
+
+def test_a_long_time_of_nothing_with_cuts():
+    """With a muted headset the microphone gives only zeros, and the program can be behind in there as well."""
+    mic = voices(3)
+    mic[: SR + 24_007] = 0
+    start, utterance = found(mic, SR, 90_000, cuts={0: 400, 2: 120, 30: 576})
+    assert start.end == utterance.end and start.same == len(utterance.packets)
+
+
+def sound_and_nothing():
+    """The sound stops in packet 8, and comes back in packet 69 if 669 samples are left out before that."""
+    mic = voices(3)
+    mic[SR + 8 * FRAME + 40 : 81_880] = 0
+    return mic
+
+
+@pytest.mark.parametrize("later", [{}, {69: 50}, {69: 300}])
+def test_a_cut_from_sound_into_nothing(later):
+    """Hundreds of cuts give the same packet 8 then, and only a later one tells which it was. An earlier version took
+    the first of them, and lost everything after it."""
+    start, utterance = found(sound_and_nothing(), SR, 90_000, cuts={8: 576, 9: 93} | later)
+    assert start.end == utterance.end and start.same == len(utterance.packets)
+    assert start.begin == SR + 669 + sum(later.values())
+
+
+def test_a_cut_into_nothing_after_a_packet_that_did_not_come():
+    """The account goes on after a gap, and has to find the way back as well."""
+    mic = sound_and_nothing()
+    _, utterance = found(mic, SR, 90_000, cuts={8: 576, 9: 93})
+    packets = [None if n == 3 else packet for n, packet in enumerate(utterance.packets)]
+    broken = Utterance(packets, 1.0, sent=SR + FRAME)
+    pieces = mute_account.Trace(broken, mic).run()
+    assert [n for n, piece in enumerate(pieces) if piece.how != "same"] == [3] and pieces[3].how == "missing"
+    assert pieces[-1].until == utterance.end
+
+
+def test_every_start_is_in_the_list_once():
+    """The right one can be anywhere in it, so none may be left out."""
+    mic = voices(3)
+    _, utterance = found(mic, SR, 72_000)
+    places = BEHIND + FRAME
+    starts = (
+        (place - utterance.sent + BEHIND) * 2000 + cut + (silent and 1000 + silent)
+        for place, cut, silent in _by_likeness(utterance, mic)
+    )
+    came = np.sort(np.fromiter(starts, np.int64))
+    kinds = np.append(np.arange(LONGEST + 1), 1000 + np.arange(1, FRAME))
+    assert np.array_equal(came, (np.arange(places)[:, None] * 2000 + kinds).ravel())
 
 
 @pytest.mark.parametrize(("silent", "samples"), [(400, 121), (300, 300), (400, 480), (439, 42), (0, 700)])
