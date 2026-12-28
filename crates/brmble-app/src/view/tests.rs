@@ -1199,7 +1199,8 @@ fn the_choice_for_steady_noise_says_what_it_does_not_do(cx: &mut TestAppContext)
     assert_eq!(on(&mut bench), [false, true]);
     // With the keyboard alone.
     bench.go_to("settings-steady-keep");
-    bench.cx.simulate_keystrokes("enter");
+    bench.cx.simulate_event(key_down("space", false));
+    bench.cx.simulate_event(key_up("space"));
     assert_eq!(bench.intents(), [Intent::SuppressNoise(false)]);
 
     let text = bench.says("settings-steady-note");
