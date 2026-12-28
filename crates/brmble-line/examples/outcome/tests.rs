@@ -113,6 +113,36 @@ fn late_is_above_the_lowest_of_ten_seconds() {
 }
 
 #[test]
+fn there_is_no_outcome_without_the_counter_of_the_filter() {
+    let words =
+        |words: &[&str]| suspects(&words.iter().map(ToString::to_string).collect::<Vec<_>>());
+    assert!(words(&[]).is_err());
+    assert_eq!(words(&["none"]), Ok(Suspect::new()));
+    let two = Suspect::from([19 * 60 + 43, 0]);
+    assert_eq!(words(&["19:43", "00:00"]), Ok(two));
+    for wrong in [&["19:43", "none"][..], &["none", "none"], &["24:00"], &[""]] {
+        assert!(words(wrong).is_err(), "{wrong:?}");
+    }
+}
+
+/// What was held back for 10 s was sent in the minute before.
+#[test]
+fn a_minute_of_the_filter_begins_earlier() {
+    let record = record(200, |_| Some(1));
+    // From 19:00:59 on, so 19:02 begins after 61 s and ends after 121 s.
+    let suspect = Suspect::from([19 * 60 + 2]);
+    let pieces = pieces(&record, Way::There, &suspect);
+    let known: Vec<bool> = pieces[0]
+        .fates
+        .chunks(LINE)
+        .map(|fates| fates[0] != Fate::Unknown)
+        .collect();
+    let left_out: Vec<usize> = (0..200).filter(|n| !known[*n]).collect();
+    assert_eq!((left_out[0], left_out.last()), (49, Some(&121)));
+    assert_eq!(left_out.len(), 73);
+}
+
+#[test]
 fn what_was_our_fault_does_not_count() {
     let mut record = record(100, |n| (n % 50 != 0).then_some(1));
     why(&mut record, 10).server_dropped = true;

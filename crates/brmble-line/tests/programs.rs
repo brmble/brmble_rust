@@ -268,11 +268,17 @@ fn the_file_names_every_packet_that_the_line_lost() {
     assert_eq!((named(false), named(true)), (there.clone(), back.clone()));
     assert_eq!((there.len(), back.is_empty()), (80, false));
     let end = record.end.clone().unwrap();
-    let wanted = format!(
-        "800 sent; 80 lost on the way there (10.00%), {} on",
-        back.len()
-    );
-    assert!(end.contains(&wanted), "{end}");
+    let left_out = lines(&record).filter(|line| !line.why.losses_count());
+    let left_out = left_out.count();
+    let wanted = format!("left out: {left_out} seconds");
+    assert!(end.contains(&wanted) && screen.contains(&wanted), "{end}");
+    if left_out == 0 {
+        let wanted = format!(
+            "800 packets sent; lost on the way there: 80 of 800 (10.00%); lost on the way back: {} of 720",
+            back.len()
+        );
+        assert!(end.contains(&wanted), "{end}");
+    }
 
     // The code is used up, so a second try gets no answer, and leaves no file.
     let (screen, is_good) = rig.measure(rig.port, 1);
@@ -304,7 +310,7 @@ fn the_file_names_every_packet_that_the_line_lost() {
     rig.says_nothing(&[&log, &screen, &files[0]]);
 }
 
-/// Closing the window is no error: all lines until then are there.
+/// Closing the window is no error: all lines until then are there, but for the last 15 seconds, as the client says.
 #[test]
 fn what_was_measured_stays_when_the_window_is_closed() {
     let rig = Rig::new("closed");
@@ -315,13 +321,20 @@ fn what_was_measured_stays_when_the_window_is_closed() {
         let record = files.first().and_then(|file| Record::parse(file).ok());
         record.map_or(0, |record| lines(&record).count())
     };
-    while count() < 2 {
-        assert!(start.elapsed() < Duration::from_secs(30));
+    while count() == 0 {
+        assert!(start.elapsed() < Duration::from_secs(60));
         thread::sleep(Duration::from_millis(50));
     }
-    client.stop();
+    let first = start.elapsed();
+    println!("the first line is there after {first:.1?}");
+    assert!(first < Duration::from_secs(15), "{first:?}");
+    let screen = client.stop();
+    assert!(
+        screen.contains("except for the last 15 seconds"),
+        "{screen}"
+    );
     let record = Record::parse(&rig.folder.records()[0]).unwrap();
-    assert!(lines(&record).count() >= 2 && record.end.is_none());
+    assert!(lines(&record).count() >= 1 && record.end.is_none());
     // With the same code it can begin again, in a new file.
     let (screen, is_good) = rig.measure(rig.port, 1);
     assert!(is_good, "{screen}");

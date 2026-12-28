@@ -5,8 +5,8 @@
 #   container/test.sh [SECONDS]     how long the three clients measure, 600 if not given
 #   JOBS=2 WORK=/somewhere ...      build with 2 threads, and keep the files there and not in /tmp
 #
-# The rules are set inside the network of the container, by a second container. So this machine keeps its own. What it
-# cannot test is the rule about the country.
+# The rules are set inside the network of the container, by a second container. So this machine keeps its own. The two
+# files with rules are only for that, and never for a host. What it cannot test is the rule about the country.
 set -euo pipefail
 
 seconds=${1:-600}
@@ -14,6 +14,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 work=$(mktemp -d "${WORK:-/tmp}/line-XXXXXX")
 port=45992
+# The server reads one that belongs to it alone, and this test one of its own.
+codes=$work/own-codes.txt
 export LINE_COMMIT=test LINE_PORT=$port LINE_CODES=$work/codes.txt
 compose=(docker compose --project-name brmble-line-test --file "$here/../compose.yml")
 
@@ -44,8 +46,10 @@ log() { docker logs "$server" 2>&1; }
 
 start() {
     # Docker writes down what a container prints, unless it is told not to.
-    docker run --rm --log-driver none brmble-line:test new-codes 8 > "$LINE_CODES"
-    chmod 644 "$LINE_CODES"
+    (umask 077 && docker run --rm --log-driver none brmble-line:test new-codes 8 > "$codes")
+    docker run --rm --volume "$work:/data" brmble-line-tools:test \
+        install -o 65532 -g 65532 -m 0400 /data/own-codes.txt /data/codes.txt
+    [ "$(stat -c '%u %a' "$LINE_CODES")" = "65532 400" ] || fail "others can read the codes"
     docker rm --force line-inside > "$work/rm.log" 2>&1
     "${compose[@]}" down --timeout 1 > "$work/down.log" 2>&1
     "${compose[@]}" up --detach > "$work/up.log" 2>&1 || { cat "$work/up.log"; exit 1; }
@@ -59,7 +63,7 @@ start() {
 client() {
     local folder=$work/$3
     mkdir -p "$folder"
-    { echo "server $host:$port"; sed -n "$(($1 + 1))p" "$LINE_CODES"; } > "$folder/line.txt"
+    { echo "server $host:$port"; sed -n "$(($1 + 1))p" "$codes"; } > "$folder/line.txt"
     docker run --rm --name "line-client-$1" --network host --user "$(id -u):$(id -g)" \
         --volume "$folder:/data" brmble-line-client:test --file /data/line.txt --folder /data \
         --connection cable --seconds "$2" > "$folder/screen.txt" 2>&1 || true
@@ -79,7 +83,7 @@ says_nothing() {
     local code
     while read -r _ _ code; do
         ! grep -q "${code:0:8}" "$@" || fail "there is a code in $*"
-    done < "$LINE_CODES"
+    done < "$codes"
     ! grep -Eq '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' "$@" || fail "there is an address in $*"
 }
 
@@ -102,6 +106,10 @@ first=$(program brmble-line:test)
 again=$(program brmble-line:again)
 echo "line-server $first"
 [ "$first" = "$again" ] || fail "the second one is $again"
+# As on a computer of another kind.
+build --target server --tag brmble-line:other --platform linux/arm64
+other=$(program brmble-line:other)
+[ "$first" = "$other" ] || fail "built for another platform it is $other"
 
 say "One that lasts a minute ends by itself"
 docker run --detach --name line-outside --network host --volume "$work:/data:ro" \
@@ -114,7 +122,7 @@ say "Nobody can read the codes from outside"
 docker inspect "$server" > "$work/inspect.txt"
 while read -r _ _ code; do
     ! grep -q "$code" "$work/inspect.txt" || fail "docker inspect shows a code"
-done < "$LINE_CODES"
+done < "$codes"
 
 say "Only answers may leave"
 docker exec --detach line-outside python3 -m http.server 45993 --bind "$host"
@@ -136,9 +144,12 @@ check a b c
 [ "$(counter refused)" = 0 ] || fail "the filter took something away"
 echo "The filter let $(counter taken) packets in and took none away"
 
-say "All at once after a stall gets through"
-send 104 100 10 100
-[ "$(counter refused)" = 0 ] || fail "the filter refused $(counter refused) of them"
+say "Three stalls of 10 s that end at the same moment get through"
+sleep 6
+taken=$(counter taken)
+sent=$(send 104 3000 0.5 3000)
+echo "$(($(counter taken) - taken)) of $sent"
+[ "$sent" = 3000 ] && [ "$(counter refused)" = 0 ] || fail "the filter refused $(counter refused) of them"
 
 say "Another size does not get through"
 taken=$(counter taken) refused=$(counter refused) sent=0
@@ -149,13 +160,26 @@ done
 [ $(($(counter refused) - refused)) = "$sent" ] || fail "sent $sent, refused $(counter refused)"
 echo "$sent packets refused"
 
-say "700 a second do not get through"
-sleep 5
+say "900 a second do not get through"
+sleep 6
 taken=$(counter taken)
-sent=$(send 104 700 20)
+sent=$(send 104 900 20)
 taken=$(($(counter taken) - taken))
 echo "$taken of $sent got through in 20 s"
-[ "$taken" -le 13100 ] && [ "$taken" -lt "$sent" ] || fail "that is too much"
+[ "$taken" -le 15100 ] && [ "$taken" -lt "$sent" ] || fail "that is too much"
+
+say "Junk of the right size fills the filter, and only its counter knows"
+sleep 6
+refused=$(counter refused)
+client 3 30 j &
+begun j
+echo "$(send 104 5000 15) sent"
+wait
+refused=$(($(counter refused) - refused))
+echo "The filter refused $refused"
+[ "$refused" -gt 50000 ] || fail "it did not fill"
+# At both ends this looks like a bad line. So the minutes in which that counter goes up may not count.
+! check j || fail "the file explains it now, so the rule about those minutes can go"
 
 say "The server stands still for 8 s, and its queue gets full. No filter from here on"
 log > "$work/log-1.txt"
@@ -168,7 +192,7 @@ docker pause "$server" > "$work/pause.log"
 sleep 8
 docker unpause "$server" > "$work/pause.log"
 wait
-check --drops e f g
+check --stood e f g
 
 say "5,000 packets of junk in each second, next to a client"
 start

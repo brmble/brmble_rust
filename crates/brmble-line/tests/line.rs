@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 
-use brmble_line::client::{Client, End};
+use brmble_line::client::{Client, Counts, End};
 use brmble_line::code::{Code, Secret};
-use brmble_line::packet::{Key, Packet, Question, open};
+use brmble_line::packet::{Answer, Key, Packet, Question, Trouble, open, seal};
 use brmble_line::record::{Connection, Entry, LINE, Line, Mark, Record, Why, head};
 use brmble_line::server::Server;
 
@@ -46,6 +46,10 @@ struct Rig {
     back: Fate,
     /// Until then the client does nothing.
     asleep: Duration,
+    /// Until then the server does nothing. What comes in should wait too.
+    stands: Duration,
+    /// Answers that the server cannot send.
+    fails: fn(u32) -> bool,
     /// On their way: the direction, the port, the packet.
     under_way: BTreeMap<(Duration, u64), (bool, u16, Packet)>,
     count: u64,
@@ -73,6 +77,8 @@ impl Rig {
             there: always(ms(12)),
             back: always(ms(9)),
             asleep: Duration::ZERO,
+            stands: Duration::ZERO,
+            fails: |_| false,
             under_way: BTreeMap::new(),
             count: 0,
             truth: BTreeMap::new(),
@@ -111,6 +117,9 @@ impl Rig {
                 let (to_server, port, packet) = entry.remove();
                 self.deliver(to_server, port, &packet);
             }
+            if self.now >= self.stands {
+                self.server.looks(self.now);
+            }
             if self.now >= self.asleep && self.client.wakes(self.now) <= self.now {
                 while let Some(packet) = self.client.send(self.now) {
                     self.sent.push((self.now, self.port, packet));
@@ -141,11 +150,28 @@ impl Rig {
             }
             return;
         }
+        if self.now < self.stands {
+            // It waits until somebody reads it.
+            let waits = self.stands - self.now;
+            if let Some((Some(there), _)) = self
+                .probe_of(packet)
+                .and_then(|number| self.truth.get_mut(&number))
+            {
+                *there += waits;
+            }
+            self.put(Some(waits), true, port, *packet);
+            return;
+        }
+        self.server.looks(self.now);
         let answer = self.server.receive(self.now, address(port), packet);
         if let Some(answer) = answer {
             self.answers += 1;
             let number = self.probe_of(packet).unwrap_or(u32::MAX);
-            let delay = (self.back)(self.now, number);
+            let mut delay = (self.back)(self.now, number);
+            if (self.fails)(number) {
+                self.server.not_sent();
+                delay = None;
+            }
             if let Some(truth) = self.truth.get_mut(&number) {
                 truth.1 = delay;
             }
@@ -168,9 +194,24 @@ impl Rig {
         breaks.collect()
     }
 
-    /// What the lines should say by what the test did.
+    /// Which line was being sent at this moment, if there was no break. It takes some seconds to begin if a hello gets
+    /// lost.
+    fn line_at(&self, moment: Duration) -> usize {
+        let is_probe = |(.., packet): &&(Duration, u16, Packet)| self.probe_of(packet).is_some();
+        let begun = self.sent.iter().find(is_probe).unwrap().0;
+        (moment - begun).as_secs() as usize
+    }
+
+    /// The numbers of the lines that have this.
+    fn with(&self, is: impl Fn(&Line) -> bool) -> Vec<usize> {
+        let lines = self.lines().enumerate().filter(|(_, line)| is(line));
+        lines.map(|(n, _)| n).collect()
+    }
+
+    /// What the lines should say by what the test did, and what the client counts of it.
     fn is_true(&self) {
         let mut seen = 0;
+        let mut offsets = Vec::new();
         for (n, line) in self.lines().enumerate() {
             let of = |i: usize| self.truth.get(&((n * LINE + i) as u32));
             let both = |i: usize| of(i).and_then(|(there, back)| Some((*there)?).zip(*back));
@@ -182,6 +223,12 @@ impl Rig {
                     .unwrap_or_default()
             };
             let (there, back) = (least(|both| both.0), least(|both| both.1));
+            if (0..LINE).any(|i| both(i).is_some()) {
+                // The two clocks are not the same. What that adds to one way it takes from the other, always as much.
+                let [up, down] = line.base;
+                offsets.push(up - there.as_secs_f64() * 1e3);
+                offsets.push(back.as_secs_f64() * 1e3 - down);
+            }
             for i in 0..LINE {
                 let after = |delay: Duration, least: Duration| {
                     Mark::After(((delay - least).as_millis() as u16).min(Mark::MOST))
@@ -197,6 +244,27 @@ impl Rig {
             }
         }
         assert_eq!(seen, self.truth.len());
+        let is_same = |offset: &f64| (offset - offsets[0]).abs() < 0.011;
+        assert!(offsets.iter().all(is_same), "{offsets:?}");
+
+        let mut counts = Counts {
+            sent: self.truth.len() as u32,
+            ..Counts::default()
+        };
+        for (n, line) in self.lines().enumerate() {
+            if !line.why.losses_count() {
+                counts.left_out += 1;
+                continue;
+            }
+            for i in 0..LINE {
+                if let Some((there, back)) = self.truth.get(&((n * LINE + i) as u32)) {
+                    counts.counted += 1;
+                    counts.lost_there += u32::from(there.is_none());
+                    counts.lost_back += u32::from(there.is_some() && back.is_none());
+                }
+            }
+        }
+        assert_eq!(self.client.counts(), counts);
     }
 }
 
@@ -241,7 +309,7 @@ fn the_file_has_exactly_what_the_line_did() {
         .truth
         .values()
         .filter(|(there, back)| there.is_some() && back.is_none());
-    assert_eq!((counts.sent, counts.known), (18_000, 18_000));
+    assert_eq!((counts.sent, counts.counted), (18_000, 18_000));
     assert_eq!(counts.lost_there as usize, lost.count());
     assert_eq!(counts.lost_back as usize, lost_back.count());
     assert!(
@@ -334,7 +402,9 @@ fn a_break_is_no_loss_and_nothing_is_forgotten() {
             assert_eq!(breaks.len(), usize::from(length > 10), "{case}");
             for (at, long) in breaks {
                 assert!((at - stops).abs() < 1.0, "{case}: {at}");
-                assert!((long - length as f64 + 10.0).abs() < 2.0, "{case}: {long}");
+                // Each hello that gets lost takes a second more.
+                let more = long - (length as f64 - 10.0);
+                assert!((-2.0..4.0).contains(&more), "{case}: {long}");
             }
         }
     }
@@ -370,15 +440,11 @@ fn a_computer_that_sleeps_goes_on_afterwards() {
         assert_eq!(rig.run(vec![sleep]), End::Whole, "{length}");
         let sent: usize = rig.truth.len();
         assert!(sent > 5_900, "{sent}");
-        let stopped: Vec<usize> = (0..)
-            .zip(rig.lines())
-            .filter(|(_, line)| line.why.client_stopped)
-            .map(|(n, _)| n)
-            .collect();
-        assert!(
-            stopped == [19, 20] || stopped == [18, 19],
-            "{length}: {stopped:?}"
-        );
+        // Everything that could still be under way.
+        let stopped = rig.with(|line| line.why.client_stopped);
+        assert!(stopped.is_sorted_by(|a, b| a + 1 == *b), "{stopped:?}");
+        assert!(stopped.contains(&9) && stopped.contains(&19), "{stopped:?}");
+        assert!(stopped.len() <= 15, "{length}: {stopped:?}");
         assert!(
             rig.lines()
                 .filter(|line| line.why.losses_count())
@@ -428,6 +494,7 @@ fn it_says_why_it_ends() {
     // What was sent in the last ten seconds is not known, and the file says so.
     let last = rig.lines().last().unwrap();
     assert!(last.there.contains(&Mark::Unknown));
+    assert!(last.why.not_checked && rig.client.counts().lost_there == 0);
 }
 
 /// It is a hard end, also for somebody who measures.
@@ -465,6 +532,121 @@ fn an_hour_fits() {
     assert!(!news.contains("192.0.2"), "{news}");
 }
 
+/// The answers do not know about it, because they were given before it came. And then the answer to it gets lost.
+#[test]
+fn what_comes_very_late_did_arrive() {
+    let mut rig = Rig::new(secs(60));
+    let late = [ms(400), ms(1_500), secs(4), ms(9_500)];
+    rig.there = Box::new(move |_, n| {
+        let is_late = n % 100 == 50;
+        Some(if is_late {
+            late[n as usize / 100 % 4]
+        } else {
+            ms(12)
+        })
+    });
+    rig.back = Box::new(|_, n| (n % 100 != 50).then_some(ms(9)));
+    assert_eq!(rig.run(vec![]), End::Whole);
+    rig.is_true();
+    let counts = rig.client.counts();
+    assert_eq!((counts.lost_there, counts.lost_back), (0, 60));
+}
+
+/// Of these probes the server did not read ten, and it finds out a second later.
+fn dropped_by_the_server(probes: std::ops::Range<u32>, finds_out: Duration) -> Rig {
+    let mut rig = Rig::new(secs(20));
+    // From an evening that began long ago, and just before the count starts anew.
+    rig.server.set_dropped(u64::from(u32::MAX) - 4);
+    assert_eq!(probes.len(), 10);
+    rig.there = Box::new(move |_, n| (!probes.contains(&n)).then_some(ms(12)));
+    let count: Change = (
+        finds_out,
+        Box::new(|rig| rig.server.set_dropped(u64::from(u32::MAX) + 6)),
+    );
+    assert_eq!(rig.run(vec![count]), End::Whole);
+    rig.is_true();
+    assert_eq!(rig.client.counts().lost_there, 0);
+    rig
+}
+
+#[test]
+fn what_the_server_did_not_read_is_never_the_line() {
+    // In the middle, before the first answer, and so late that no probe follows.
+    for (first, finds_out) in [
+        (700, ms(107_900)),
+        (0, ms(100_060)),
+        (1_980, ms(120_900)),
+        (1_990, ms(121_300)),
+    ] {
+        let rig = dropped_by_the_server(first..first + 10, finds_out);
+        let dropped = rig.with(|line| line.why.server_dropped);
+        assert!(dropped.contains(&(first as usize / LINE)), "{first}");
+        assert!(dropped.len() <= 15, "{first}: {dropped:?}");
+    }
+}
+
+#[test]
+fn what_the_server_could_not_send_is_never_the_line() {
+    let mut rig = Rig::new(secs(30));
+    rig.fails = |n| (1_500..1_505).contains(&n) || n == 2_999;
+    assert_eq!(rig.run(vec![]), End::Whole);
+    rig.is_true();
+    let dropped = rig.with(|line| line.why.server_dropped);
+    assert!(dropped.contains(&15) && dropped.contains(&29));
+    assert_eq!(rig.client.counts().lost_back, 0);
+    assert!(rig.client.counts().counted > 0);
+}
+
+/// All was sent, and the last answers come while the computer sleeps.
+#[test]
+fn sleep_at_the_end_is_no_loss() {
+    let mut rig = Rig::new(secs(30));
+    rig.back = always(ms(800));
+    // The hellos take 0.8 s as well.
+    let sleep: Change = (ms(131_700), Box::new(|rig| rig.asleep = secs(136)));
+    assert_eq!(rig.run(vec![sleep]), End::Whole);
+    assert_eq!(rig.line_at(ms(131_600)), 29);
+    let lost = rig.with(|line| line.back.contains(&Mark::Lost));
+    assert_eq!(lost, [29]);
+    assert!(rig.lines().last().unwrap().why.client_stopped);
+    assert_eq!(rig.client.counts().lost_back, 0);
+}
+
+/// There is an answer to everything but to what was asked after the last probes.
+#[test]
+fn without_the_last_word_of_the_server_the_end_does_not_count() {
+    let mut rig = Rig::new(secs(30));
+    rig.there = Box::new(|now, _| (now < ms(130_050)).then_some(ms(12)));
+    assert_eq!(rig.run(vec![]), End::Whole);
+    let not_checked = rig.with(|line| line.why.not_checked);
+    assert_eq!(not_checked.last(), Some(&29));
+    assert!((11..=13).contains(&not_checked.len()), "{not_checked:?}");
+}
+
+/// The time of arrival is from another thread, so it can be from before the last thing that was sent.
+#[test]
+fn an_answer_from_just_before_makes_no_trouble() {
+    let mut client = Client::new(&code(5), 77, secs(60), secs(1));
+    let answer = |answer: Answer| seal(&Key::new(&code(5).secret), 5, 77, &answer);
+    let begin = answer(Answer::Begin {
+        left: 4_500,
+        clock: 0,
+        trouble: Trouble::default(),
+    });
+    let mut now = secs(1);
+    client.send(now).unwrap();
+    client.receive(now, &begin);
+    while client.is_connected() {
+        now += ms(1);
+        while client.send(now).is_some() {}
+    }
+    // Twice on the way, and the second one was held back for that long.
+    client.receive(now - ms(15), &begin);
+    assert!(client.is_connected());
+    while client.send(now).is_some() {}
+    assert!(client.entry().is_none());
+}
+
 /// What the server itself lost, or was too late for, is not the fault of the line.
 /// It stands still for 6 s, and after the first 2 s there is no room for what still comes. All of that has to be ours.
 #[test]
@@ -481,19 +663,17 @@ fn a_server_that_stood_still_explains_all_that_it_lost() {
         }
     });
     let changes: Vec<Change> = vec![
+        (secs(112) + ms(11), Box::new(|rig| rig.stands = secs(118))),
         (
             secs(118) + ms(1),
-            Box::new(|rig| {
-                rig.server.set_dropped(400);
-                rig.server.set_stood(secs(6));
-            }),
+            Box::new(|rig| rig.server.set_dropped(400)),
         ),
-        // It only tells about the last two seconds.
-        (secs(120), Box::new(|rig| rig.server.set_stood(ms(1)))),
     ];
     assert_eq!(rig.run(changes), End::Whole);
     rig.is_true();
-    assert_eq!(rig.client.counts().lost_there, 400);
+    assert_eq!(rig.client.counts().lost_there, 0);
+    let lost = rig.lines().flat_map(|line| line.there);
+    assert_eq!(lost.filter(|mark| *mark == Mark::Lost).count(), 400);
     for (n, line) in rig.lines().enumerate() {
         let has_lost = line.there.contains(&Mark::Lost);
         let is_late = line
@@ -504,27 +684,30 @@ fn a_server_that_stood_still_explains_all_that_it_lost() {
         assert!(line.why.server_late || !is_late, "line {n}");
     }
     let good = rig.lines().filter(|line| line.why == Why::default());
-    assert!(good.count() >= 30);
+    assert!(good.count() >= 20);
 }
 
+/// Only what could still be under way is in doubt, also if an answer that was overtaken comes with an older count.
 #[test]
-fn trouble_at_the_server_is_in_the_lines() {
-    let mut rig = Rig::new(secs(30));
+fn trouble_at_the_server_is_not_everywhere() {
+    let mut rig = Rig::new(secs(60));
+    (rig.there, rig.back) = (bad(7, 0.05), bad(8, 0.05));
     let changes: Vec<Change> = vec![
-        (secs(110), Box::new(|rig| rig.server.set_dropped(65_530))),
-        (secs(115), Box::new(|rig| rig.server.set_dropped(65_540))),
-        (secs(120), Box::new(|rig| rig.server.set_stood(ms(25)))),
-        (secs(121), Box::new(|rig| rig.server.set_stood(ms(3)))),
+        (secs(130), Box::new(|rig| rig.server.set_dropped(10))),
+        (secs(150), Box::new(|rig| rig.stands = ms(150_025))),
     ];
     assert_eq!(rig.run(changes), End::Whole);
-    let with = |is: fn(&Why) -> bool| -> Vec<usize> {
-        let lines = (0..).zip(rig.lines());
-        lines
-            .filter(|(_, line)| is(&line.why))
-            .map(|(n, _)| n)
-            .collect()
-    };
-    assert_eq!(with(|why| why.server_dropped), [8, 9, 13, 14]);
-    assert_eq!(with(|why| why.server_late), [18, 19, 20]);
-    assert_eq!(with(|why| why.server_limited || why.client_late), [0; 0]);
+    rig.is_true();
+    let dropped = rig.with(|line| line.why.server_dropped);
+    assert!(dropped.is_sorted_by(|a, b| a + 1 == *b), "{dropped:?}");
+    let now = rig.line_at(secs(130));
+    assert!(dropped.contains(&now) && dropped.contains(&(now - 11)));
+    assert!(dropped.len() <= 15, "{dropped:?}");
+    let late = rig.with(|line| line.why.server_late);
+    let now = rig.line_at(secs(150));
+    assert!(late.contains(&now) && late.len() <= 3, "{late:?}");
+    assert!(
+        rig.with(|line| line.why.server_limited || line.why.client_late)
+            .is_empty()
+    );
 }

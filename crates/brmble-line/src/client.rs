@@ -4,6 +4,10 @@
 //! mistake in the address does not send an hour of packets to a stranger. After ten seconds without an answer it goes
 //! back to that, and after five minutes it stops.
 //!
+//! **A line is only given out when an answer came to something that was asked [`AGE`] after its last probe.** Then no
+//! probe of it can still be under way, and what the server itself lost of it is known. If there is no such answer, the
+//! line does not count. Whatever the server or this program did wrong is held against all lines that were not given out.
+//!
 //! The numbers of the probes count what was sent and not the time, so they stand still in a break.
 
 use std::collections::VecDeque;
@@ -11,8 +15,8 @@ use std::time::Duration;
 
 use crate::code::Code;
 use crate::packet::{
-    Answer, Arrived, HISTORY, History, Key, Packet, Proof, Question, code_of, has_arrived, open,
-    seal,
+    Answer, Arrived, HISTORY, History, Key, Packet, Proof, Question, Trouble, code_of, has_arrived,
+    open, seal,
 };
 use crate::record::{Entry, LINE, Line, Mark, Why};
 use crate::server::PROBES;
@@ -26,19 +30,18 @@ const PATIENCE: Duration = Duration::from_secs(300);
 /// An answer that takes longer than this counts as lost. As long as the silence, so that everything that a line held
 /// back is known as late and not as lost.
 const LONGEST: Duration = SILENCE;
-/// After the last probe the client waits for its answer, and asks for what is not known then.
-const FINISH: Duration = Duration::from_secs(15);
-/// A packet that did not arrive before this many later ones may still come.
-const SURE: u32 = 50;
-/// Questions about packets of which nobody knows whether they arrived.
+/// The server counts once a second what it lost, so all about a probe is known this long after it left. The 2 s have
+/// some room in them.
+const AGE: Duration = LONGEST.saturating_add(Duration::from_secs(2));
+/// After the last probe the client waits until it is that old, and then asks for what is not known.
+const FINISH: Duration = AGE.saturating_add(Duration::from_secs(8));
+/// Questions about probes of which nobody knows whether they arrived.
 const ASK_EVERY: Duration = Duration::from_millis(200);
 /// So late that the delays say nothing, and so late that nobody can have listened either.
 const LATE: Duration = Duration::from_millis(20);
 const STOPPED: Duration = Duration::from_secs(1);
 /// What is later than this is not caught up with.
 const CATCH_UP: Duration = Duration::from_millis(100);
-/// The same as [`LATE`], for the server, in its steps of 0.1 ms.
-const SERVER_LATE: u16 = 200;
 /// Times are kept in steps of 10 microseconds.
 const NEVER: u32 = u32::MAX;
 
@@ -109,15 +112,17 @@ struct About {
     late: Duration,
 }
 
-/// For the screen.
+/// For the screen. Apart from `sent` it is about the lines that were given out.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counts {
     pub sent: u32,
-    /// Of which it is known whether they arrived, and how many of those did not.
-    pub known: u32,
+    /// Probes in lines of which the losses count, and how many of those did not arrive.
+    pub counted: u32,
     pub lost_there: u32,
     /// Answers that never came, of the ones that did arrive.
     pub lost_back: u32,
+    /// Lines of which the losses do not count. A line is a second.
+    pub left_out: u32,
 }
 
 pub struct Client {
@@ -139,13 +144,17 @@ pub struct Client {
     probes: Vec<Probe>,
     about: Vec<About>,
     heard: Duration,
+    /// When [`send`](Self::send) was last called.
+    ran: Duration,
     ask: Duration,
-    /// All probes before this one are known, or were not sent.
+    asked: u32,
+    /// Of all probes before this one it is known whether they arrived, or they were not sent.
     settled: u32,
-    /// All probes before this one have an answer, or are so old that it would be too late.
+    /// All probes before this one left at least [`AGE`] ago.
     old: u32,
-    /// The newest answer that had the numbers of the server, and those numbers.
-    server: Option<(u32, u16, u16)>,
+    /// What the server lost of the probes before this one is in `trouble`.
+    checked: u32,
+    trouble: Trouble,
     /// Before which probe there was a break, when the last one before it left, and how long that was ago.
     breaks: VecDeque<(u32, Duration, Duration)>,
     /// Lines that were given out.
@@ -153,8 +162,17 @@ pub struct Client {
     counts: Counts,
 }
 
+/// Whether a count that starts anew after its end went up. One that is older than what is known did not.
+fn went_up(count: u32, known: u32) -> bool {
+    (1..1 << 31).contains(&count.wrapping_sub(known))
+}
+
 fn steps(time: Duration) -> u32 {
     u32::try_from(time.as_micros() / 10).unwrap_or(NEVER - 1)
+}
+
+fn at(steps: u32) -> Duration {
+    Duration::from_micros(u64::from(steps) * 10)
 }
 
 fn ms(steps: i64) -> f64 {
@@ -180,10 +198,13 @@ impl Client {
             probes: vec![NOT_SENT; wanted as usize],
             about: vec![About::default(); wanted as usize / LINE],
             heard: now,
+            ran: now,
             ask: now,
+            asked: 0,
             settled: 0,
             old: 0,
-            server: None,
+            checked: 0,
+            trouble: Trouble::default(),
             breaks: VecDeque::new(),
             told: 0,
             counts: Counts::default(),
@@ -225,7 +246,8 @@ impl Client {
         STEP * (self.wanted - self.next)
     }
 
-    /// When to call [`send`](Self::send) again.
+    /// When to call [`send`](Self::send) again, never more than 10 ms from now. It notices by that when this program
+    /// stood still.
     pub fn wakes(&self, now: Duration) -> Duration {
         let next = match self.state {
             State::Knocking { next, .. } | State::Leaving { next, .. } => next,
@@ -233,7 +255,7 @@ impl Client {
             State::Finishing { .. } => self.ask,
             State::Over(_) => now,
         };
-        next.max(now)
+        next.clamp(now, now + STEP)
     }
 
     fn seal(&self, question: Question) -> Option<Packet> {
@@ -242,6 +264,13 @@ impl Client {
 
     /// The next packet to send now. Call it again until there is none.
     pub fn send(&mut self, now: Duration) -> Option<Packet> {
+        if now >= self.ran + STOPPED {
+            // Nobody listened, so what was under way then may be lost here and not on the line.
+            for about in self.open_lines() {
+                about.why.client_stopped = true;
+            }
+        }
+        self.ran = now;
         let measures = matches!(self.state, State::Knocking { .. } | State::Measuring);
         if now >= self.until && measures {
             self.state = State::Over(End::ServerStopped);
@@ -280,25 +309,23 @@ impl Client {
                     return self.send(now);
                 }
                 if now >= self.heard + SILENCE {
-                    if now >= self.due + STOPPED {
-                        self.stopped();
-                    }
                     self.state = Self::knocking(now);
                     return self.send(now);
                 }
                 if now >= self.due {
                     return self.probe(now);
                 }
-                self.ask(now)
+                self.settle(now);
+                self.ask(now, self.settled)
             }
             State::Finishing { since } => {
-                let is_known = self.settled >= self.wanted && self.old >= self.wanted;
-                self.grow_old(now);
-                if is_known || now >= since + FINISH {
+                self.settle(now);
+                let known = self.settled.min(self.checked);
+                if known >= self.wanted || now >= since + FINISH {
                     self.state = State::Leaving { left: 3, next: now };
                     return self.send(now);
                 }
-                self.ask(now)
+                self.ask(now, known)
             }
             State::Leaving { left, next } => {
                 if now < next {
@@ -321,63 +348,51 @@ impl Client {
     fn probe(&mut self, now: Duration) -> Option<Packet> {
         let (begun, _) = self.begun?;
         let number = self.next;
-        let late = now - self.due;
+        let late = now.saturating_sub(self.due);
         let line = number as usize / LINE;
         self.about[line].late = self.about[line].late.max(late);
         self.about[line].why.client_late |= late > LATE;
-        if late >= STOPPED {
-            self.stopped();
-        }
         self.due = STEP + if late > CATCH_UP { now } else { self.due };
-        self.probes[number as usize].sent = steps(now - begun);
+        self.probes[number as usize].sent = steps(now.saturating_sub(begun));
         self.sent = now;
         self.next += 1;
         self.counts.sent += 1;
-        self.grow_old(now);
         self.seal(Question::Probe(number))
     }
 
-    /// This program stood still. Nobody listened, so what was under way then may be lost here and not on the line.
-    fn stopped(&mut self) {
-        let line = (self.next as usize / LINE).min(self.about.len() - 1);
-        for about in &mut self.about[line.saturating_sub(1)..=line] {
-            about.why.client_stopped = true;
-        }
+    /// Of which something was sent, and which were not given out yet.
+    fn open_lines(&mut self) -> &mut [About] {
+        let end = (self.next as usize).div_ceil(LINE);
+        &mut self.about[(self.told as usize).min(end)..end]
     }
 
-    fn grow_old(&mut self, now: Duration) {
+    /// The first probe from here on that is no longer what this says. One that was not sent is passed over.
+    fn first_not(&self, from: u32, is: impl Fn(&Probe) -> bool) -> u32 {
+        let probes = &self.probes[from as usize..self.next as usize];
+        let count = probes
+            .iter()
+            .position(|probe| probe.sent != NEVER && !is(probe));
+        from + count.unwrap_or(probes.len()) as u32
+    }
+
+    fn settle(&mut self, now: Duration) {
         let Some((begun, _)) = self.begun else { return };
-        let old = steps((now - begun).saturating_sub(LONGEST));
-        while self.old < self.next {
-            let probe = &self.probes[self.old as usize];
-            if probe.sent != NEVER && probe.back == NEVER && probe.sent >= old {
-                break;
-            }
-            self.old += 1;
-        }
+        self.settled = self.first_not(self.settled, |probe| probe.there != There::Unknown);
+        let now = now.saturating_sub(begun);
+        self.old = self.first_not(self.old, |probe| at(probe.sent) + AGE <= now);
     }
 
-    /// Asks for the oldest ones that nobody told us about. An answer tells about 3.2 s, so this is only after a time
-    /// without answers.
-    fn ask(&mut self, now: Duration) -> Option<Packet> {
-        if now < self.ask {
+    /// Asks about the old probes from this one on. Most of the time only what got lost on the way there is not known.
+    fn ask(&mut self, now: Duration, from: u32) -> Option<Packet> {
+        if now < self.ask || from >= self.old {
             return None;
         }
         self.ask = now + ASK_EVERY;
-        self.settle();
-        (self.settled < self.old).then_some(())?;
-        let before = self.old.min(self.settled + HISTORY);
-        self.seal(Question::Ask(before))
-    }
-
-    fn settle(&mut self) {
-        while self.settled < self.next {
-            let probe = &self.probes[self.settled as usize];
-            if probe.sent != NEVER && probe.there == There::Unknown {
-                break;
-            }
-            self.settled += 1;
-        }
+        self.asked += 1;
+        self.seal(Question::Ask {
+            before: self.old.min(from + HISTORY),
+            count: self.asked,
+        })
     }
 
     /// Something came in, at this moment.
@@ -403,17 +418,36 @@ impl Client {
                     proof: Some(proof),
                 };
             }
-            (Answer::Begin { left, clock }, State::Knocking { .. }) => {
+            (
+                Answer::Begin {
+                    left,
+                    clock,
+                    trouble,
+                },
+                State::Knocking { .. },
+            ) => {
                 self.until = now + Duration::from_secs(left.into());
                 self.begin(now, clock);
+                self.hear_of(trouble);
             }
             (Answer::No, State::Knocking { .. }) if self.begun.is_none() => {
                 self.state = State::Over(End::No);
             }
             (Answer::Arrived(arrived), _) => self.arrived(now, &arrived),
-            (Answer::History { before, arrived }, _) => {
+            (
+                Answer::History {
+                    before,
+                    arrived,
+                    trouble,
+                },
+                _,
+            ) => {
                 self.heard = self.heard.max(now);
-                self.learn(before, &arrived);
+                self.hear_of(trouble);
+                // All of these were old when it was asked.
+                let before = before.min(self.next);
+                self.checked = self.checked.max(before);
+                self.learn(before, &arrived, true);
             }
             // Late, or twice.
             _ => {}
@@ -424,8 +458,11 @@ impl Client {
         if let Some((begun, _)) = self.begun {
             // What was sent before the break and never answered is asked for later.
             self.next = self.next.next_multiple_of(LINE as u32);
-            self.breaks
-                .push_back((self.next, self.sent - begun, now - self.sent));
+            self.breaks.push_back((
+                self.next,
+                self.sent.saturating_sub(begun),
+                now.saturating_sub(self.sent),
+            ));
         } else {
             self.begun = Some((now, clock));
         }
@@ -441,57 +478,49 @@ impl Client {
         let Some(probe) = probe.filter(|probe| probe.sent != NEVER && probe.back == NEVER) else {
             return;
         };
+        let sent = at(probe.sent);
+        let back = now.saturating_sub(begun);
+        probe.there = There::Came;
+        // One that is later than this counts as lost.
+        if back <= sent + LONGEST {
+            (probe.came, probe.back) = (arrived.at, steps(back));
+            self.about[number as usize / LINE].why.server_late |= arrived.late;
+        }
         self.heard = self.heard.max(now);
-        let back = steps(now - begun);
-        // One that is later than this counts as lost, and its line may be written already.
-        if number >= self.old {
-            (probe.came, probe.back) = (arrived.at, back);
-        }
-        self.know(number, true);
-        self.learn(number, &arrived.before);
+        self.hear_of(arrived.trouble);
+        self.checked = self.first_not(self.checked, |probe| at(probe.sent) + AGE <= sent);
+        self.learn(number, &arrived.before, false);
+    }
 
-        // What the server says can be about everything that was sent since its last answer. It looks once a second, so
-        // about the line before as well.
-        let new = (number, arrived.dropped, arrived.limited);
-        let (last, dropped, limited) = self.server.unwrap_or(new);
-        let first = (last.min(number) as usize / LINE).saturating_sub(1);
-        for about in &mut self.about[first..=(self.next as usize - 1) / LINE] {
-            about.why.server_late |= arrived.stood > SERVER_LATE;
-            // One that was overtaken only knows older counts.
-            about.why.server_dropped |= number >= last && dropped != arrived.dropped;
-            about.why.server_limited |= number >= last && limited != arrived.limited;
+    /// What the server itself lost. When and of whom is not known, so it can be about all that was not given out.
+    fn hear_of(&mut self, trouble: Trouble) {
+        let dropped = went_up(trouble.dropped, self.trouble.dropped);
+        let limited = went_up(trouble.limited, self.trouble.limited);
+        for about in self.open_lines() {
+            about.why.server_dropped |= dropped;
+            about.why.server_limited |= limited;
         }
-        if number >= last {
-            self.server = Some(new);
+        if dropped {
+            self.trouble.dropped = trouble.dropped;
+        }
+        if limited {
+            self.trouble.limited = trouble.limited;
         }
     }
 
-    /// What the server says about the ones before a number.
-    fn learn(&mut self, before: u32, history: &History) {
-        for number in before.saturating_sub(HISTORY)..before.min(self.next) {
+    /// Which of the ones before a number arrived. The others are only lost if they were old when it was asked, because
+    /// a packet can take long and be overtaken.
+    fn learn(&mut self, before: u32, history: &History, are_old: bool) {
+        for number in before.saturating_sub(HISTORY)..before {
+            let probe = &mut self.probes[number as usize];
             match has_arrived(history, before, number) {
-                Some(true) => self.know(number, true),
-                // A packet can be overtaken. A line that was asked for is old enough.
-                Some(false) if before - number > SURE || number < self.old => {
-                    self.know(number, false);
+                Some(true) => probe.there = There::Came,
+                Some(false) if are_old && probe.there == There::Unknown => {
+                    probe.there = There::Lost;
                 }
                 _ => {}
             }
         }
-    }
-
-    fn know(&mut self, number: u32, came: bool) {
-        let probe = &mut self.probes[number as usize];
-        if probe.sent == NEVER || probe.there == There::Came {
-            return;
-        }
-        let was = std::mem::replace(
-            &mut probe.there,
-            if came { There::Came } else { There::Lost },
-        );
-        self.counts.known += u32::from(was == There::Unknown);
-        self.counts.lost_there += u32::from(!came && was == There::Unknown);
-        self.counts.lost_there -= u32::from(came && was == There::Lost);
     }
 
     /// The next line for the file, if it is complete. When this is over, the rest comes as it is.
@@ -503,13 +532,9 @@ impl Client {
                 length: length.as_secs_f64(),
             });
         }
-        self.settle();
         let last = first + LINE as u32;
-        let is_over = self.end().is_some();
-        // Not before the next line is known too, because what was wrong at the server is only known a second later.
-        let known = self.settled.min(self.old);
-        let is_known = is_over || known >= (last + LINE as u32).min(self.wanted);
-        if first >= self.next || !is_known {
+        let is_known = self.settled.min(self.checked) >= last;
+        if first >= self.next || !is_known && self.end().is_none() {
             return None;
         }
         self.told += 1;
@@ -526,7 +551,10 @@ impl Client {
         };
         let mut line = Line {
             at: f64::from(probes[0].sent) / 1e5,
-            why: about.why,
+            why: Why {
+                not_checked: self.checked < last.min(self.next),
+                ..about.why
+            },
             late: about.late.as_secs_f64() * 1e3,
             base: base.map(ms),
             there: [Mark::NotSent; LINE],
@@ -535,15 +563,27 @@ impl Client {
         for (n, probe) in probes.iter().enumerate() {
             (line.there[n], line.back[n]) = match (probe.there, probe.back) {
                 _ if probe.sent == NEVER => continue,
-                (There::Came, NEVER) => {
-                    self.counts.lost_back += 1;
-                    (Mark::Came, Mark::Lost)
-                }
+                (There::Came, NEVER) => (Mark::Came, Mark::Lost),
                 (There::Came, _) => (above(there(probe), base[0]), above(back(probe), base[1])),
                 (There::Lost, _) => (Mark::Lost, Mark::NoAnswer),
                 (There::Unknown, _) => (Mark::Unknown, Mark::NoAnswer),
             };
         }
+        self.count(&line);
         Some(Entry::Line(Box::new(line)))
+    }
+
+    fn count(&mut self, line: &Line) {
+        if !line.why.losses_count() {
+            self.counts.left_out += 1;
+            return;
+        }
+        let count = |marks: &[Mark], is: fn(&Mark) -> bool| {
+            marks.iter().filter(|mark| is(mark)).count() as u32
+        };
+        let is_known = |mark: &Mark| !matches!(mark, Mark::Unknown | Mark::NotSent);
+        self.counts.counted += count(&line.there, is_known);
+        self.counts.lost_there += count(&line.there, |mark| *mark == Mark::Lost);
+        self.counts.lost_back += count(&line.back, |mark| *mark == Mark::Lost);
     }
 }

@@ -4,7 +4,9 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 
 use brmble_line::code::{Code, Secret};
-use brmble_line::packet::{Answer, Arrived, Key, Packet, Proof, Question, SIZE, open, seal};
+use brmble_line::packet::{
+    Answer, Arrived, Key, Packet, Proof, Question, SIZE, Trouble, open, seal,
+};
 use brmble_line::server::{PROBES, Server};
 use proptest::prelude::*;
 
@@ -32,6 +34,7 @@ fn address(last: u8, port: u16) -> SocketAddrV4 {
 struct Rig {
     server: Server,
     now: Duration,
+    asked: u32,
 }
 
 /// One client that does what the test says.
@@ -71,7 +74,15 @@ impl Rig {
         Self {
             server: Server::new(&codes, &[9; 32], 0, HOURS),
             now: secs(10),
+            asked: 0,
         }
+    }
+
+    /// What the client asks if it does not know which ones arrived.
+    fn history(&mut self, user: &User, before: u32) -> Option<Answer> {
+        self.asked += 1;
+        let count = self.asked;
+        self.ask(user, Question::Ask { before, count })
     }
 
     /// Sends it, and checks that the answer is for that client.
@@ -167,7 +178,7 @@ fn only_a_proved_address_can_begin() {
     let anna = user(1);
     // Without a proof there is only one to get.
     assert_eq!(rig.ask(&anna, Question::Probe(0)), None);
-    assert_eq!(rig.ask(&anna, Question::Ask(320)), None);
+    assert_eq!(rig.history(&anna, 320), None);
     assert_eq!(rig.ask(&anna, Question::End), None);
     let proof = rig.proof(&anna);
     // From another address or port, with another code, changed, or too old: a new proof and nothing more.
@@ -234,7 +245,7 @@ fn a_copied_packet_changes_nothing() {
             }
         }
     }
-    let answer = rig.ask(&moved, Question::Ask(3_300));
+    let answer = rig.history(&moved, 3_300);
     let Some(Answer::History { arrived, .. }) = answer else {
         panic!("{answer:?}");
     };
@@ -286,8 +297,8 @@ fn a_number_has_to_be_near_the_last_one() {
     assert!(rig.is_silent(&anna, &anna.hello(Some(proof), PROBES + 1)));
     rig.begin(&anna, PROBES - 1);
     assert!(rig.arrives(&anna, PROBES - 1) && !rig.arrives(&anna, PROBES));
-    assert!(rig.ask(&anna, Question::Ask(PROBES)).is_some());
-    assert!(rig.ask(&anna, Question::Ask(PROBES + 1)).is_none());
+    assert!(rig.history(&anna, PROBES).is_some());
+    assert!(rig.history(&anna, PROBES + 1).is_none());
 }
 
 #[test]
@@ -307,7 +318,9 @@ fn nobody_gets_more_than_the_limits() {
         }
         if step % 10 == 0 {
             let answer = rig.ask(&anna, Question::Probe(step / 10));
-            assert!(matches!(answer, Some(Answer::Arrived(arrived)) if arrived.limited == 0));
+            assert!(
+                matches!(answer, Some(Answer::Arrived(arrived)) if arrived.trouble.limited == 0)
+            );
         }
     }
     let most = 2 * (110 * 20 + 1_000);
@@ -315,9 +328,9 @@ fn nobody_gets_more_than_the_limits() {
     // They are told that it was their own fault.
     rig.now += secs(5);
     let answer = rig.ask(&users[0], Question::Probe(20_000));
-    assert!(matches!(answer, Some(Answer::Arrived(arrived)) if arrived.limited > 16_000));
+    assert!(matches!(answer, Some(Answer::Arrived(arrived)) if arrived.trouble.limited > 16_000));
 
-    // Hellos too.
+    // Hellos too, and those count for both.
     let hellos = (0..100).filter(|_| {
         rig.now += ms(100);
         rig.ask(
@@ -331,6 +344,79 @@ fn nobody_gets_more_than_the_limits() {
     });
     let hellos = hellos.count();
     assert!((20..=24).contains(&hellos), "{hellos}");
+    let count = |rig: &mut Rig, number: u32| {
+        let hello = Question::Hello {
+            proof: None,
+            next: 0,
+        };
+        let answer = rig.ask(&users[1], hello).is_some();
+        u32::from(answer) + u32::from(rig.arrives(&users[1], number))
+    };
+    let mut answers = 0;
+    for step in 0..60_000 {
+        rig.now += ms(1);
+        answers += count(&mut rig, 20_000 + step);
+    }
+    assert!((7_590..=7_600).contains(&answers), "{answers}");
+}
+
+/// Somebody on the line has one of each and sends them all the time.
+#[test]
+fn copies_take_nothing_from_what_is_measured() {
+    let mut rig = Rig::new();
+    let anna = user(1);
+    rig.begin(&anna, 0);
+    assert!(rig.arrives(&anna, 0));
+    let copies = [
+        anna.packet(Question::Ask {
+            before: 320,
+            count: 1,
+        }),
+        anna.packet(Question::Probe(0)),
+        anna.hello(None, 0),
+    ];
+    assert!(rig.send(&anna, &copies[0]).is_some());
+    rig.asked = 1;
+    let mut answers = [0; 3];
+    for number in 1..6_000 {
+        for _ in 0..10 {
+            rig.now += ms(1);
+            for (copy, answers) in copies.iter().zip(&mut answers) {
+                *answers += u32::from(rig.send(&anna, copy).is_some());
+            }
+        }
+        let answer = rig.ask(&anna, Question::Probe(number));
+        let Some(Answer::Arrived(arrived)) = answer else {
+            panic!("{number}: {answer:?}");
+        };
+        assert_eq!(arrived.trouble, Trouble::default());
+        if number % 20 == 0 {
+            assert!(rig.history(&anna, 320).is_some(), "{number}");
+        }
+    }
+    assert_eq!(answers[..2], [0, 0]);
+    assert!((120..=124).contains(&answers[2]), "{answers:?}");
+}
+
+/// The moments that it writes down are only right if it reads what comes in at once.
+#[test]
+fn it_says_when_it_stood_still() {
+    let mut rig = Rig::new();
+    let anna = user(1);
+    rig.begin(&anna, 0);
+    let mut number = 0;
+    let mut is_late = |rig: &mut Rig, gap: Duration| {
+        rig.now += gap;
+        rig.server.looks(rig.now);
+        let answer = rig.ask(&anna, Question::Probe(number));
+        number += 1;
+        matches!(answer, Some(Answer::Arrived(Arrived { late: true, .. })))
+    };
+    assert!((0..200).all(|_| !is_late(&mut rig, ms(20))));
+    assert!(is_late(&mut rig, ms(21)));
+    // What waited is read in the second after that.
+    assert!((0..99).all(|_| is_late(&mut rig, ms(10))));
+    assert!((0..200).all(|_| !is_late(&mut rig, ms(10))));
 }
 
 /// Also not in secret: the time of the code would go on, and the client would not know.
@@ -343,7 +429,7 @@ fn a_hello_too_many_changes_nothing() {
         rig.proof(&anna);
     }
     assert!(rig.is_silent(&anna, &anna.hello(Some(proof), 0)));
-    assert!(!rig.arrives(&anna, 0) && rig.ask(&anna, Question::Ask(0)).is_none());
+    assert!(!rig.arrives(&anna, 0) && rig.history(&anna, 0).is_none());
     assert!(!rig.news().contains("begins"));
     // The same one is good a second later, and the 75 minutes begin then.
     rig.now += secs(1);
@@ -352,7 +438,8 @@ fn a_hello_too_many_changes_nothing() {
         answer,
         Some(Answer::Begin {
             left: 4500,
-            clock: 11
+            clock: 11,
+            trouble: Trouble::default()
         })
     );
     assert!(rig.arrives(&anna, 0));
@@ -391,7 +478,8 @@ fn there_is_room_for_three() {
         answer,
         Some(Answer::Begin {
             left: 4500,
-            clock: 3011
+            clock: 3011,
+            trouble: Trouble::default()
         })
     );
     assert_eq!(
@@ -409,12 +497,35 @@ fn there_is_room_for_three() {
     rig.now += secs(400);
     rig.begin(&user(5), 0);
     rig.begin(&user(6), 0);
-    assert!(rig.arrives(&dora, 0));
+    rig.begin(&dora, 0);
     let proof = rig.proof(&user(1));
     assert_eq!(
         rig.send(&user(1), &user(1).hello(Some(proof), 0)),
         Some(Answer::No)
     );
+}
+
+/// The place of somebody who is silent for long can be taken, so just going on is not possible then.
+#[test]
+fn nobody_comes_back_as_a_fourth() {
+    let mut rig = Rig::new();
+    for n in 1..=3 {
+        rig.begin(&user(n), 0);
+    }
+    rig.now += secs(329);
+    assert!(rig.arrives(&user(1), 0) && rig.arrives(&user(2), 0));
+    rig.now += secs(1);
+    rig.begin(&user(4), 0);
+    let anna = user(3);
+    assert!(!rig.arrives(&anna, 0) && rig.history(&anna, 1).is_none());
+    let proof = rig.proof(&anna);
+    let answer = rig.send(&anna, &anna.hello(Some(proof), 0));
+    assert_eq!(answer, Some(Answer::No));
+    // With a place that is free she can go on.
+    assert!(rig.ask(&user(4), Question::End).is_none());
+    rig.now += secs(1);
+    rig.begin(&anna, 0);
+    assert!(rig.arrives(&anna, 0));
 }
 
 #[test]
@@ -423,6 +534,9 @@ fn a_code_lasts_75_minutes_and_no_longer() {
     let anna = user(1);
     rig.begin(&anna, 0);
     rig.now += secs(75 * 60) - ms(1);
+    // After such a silence she has to knock again.
+    assert!(!rig.arrives(&anna, 0));
+    rig.begin(&anna, 0);
     assert!(rig.arrives(&anna, 0));
     rig.now += ms(1);
     assert!(!rig.arrives(&anna, 1));
@@ -449,7 +563,7 @@ fn a_code_has_an_end_in_packets_too() {
     // The same question again and again, as fast as is allowed.
     while rig.now < secs(4400) {
         rig.now += ms(10);
-        answers += u32::from(rig.ask(&anna, Question::Ask(320)).is_some());
+        answers += u32::from(rig.history(&anna, 320).is_some());
     }
     assert!(answers <= 400_000 && answers > 399_990, "{answers}");
 }
@@ -464,6 +578,7 @@ fn nothing_answers_after_the_end() {
     let proof = rig.proof(&ben);
     assert_eq!(rig.send(&ben, &ben.hello(Some(proof), 0)), Some(Answer::No));
     rig.now = HOURS - ms(1);
+    rig.begin(&anna, 0);
     assert!(rig.arrives(&anna, 0));
     rig.now = HOURS;
     assert!(rig.server.is_over(rig.now) && !rig.arrives(&anna, 1));
@@ -593,7 +708,7 @@ proptest! {
                 Step::Ask { user: n, port, run, question, number } => {
                     let question = match question {
                         0 => Question::End,
-                        1..5 => Question::Ask(number),
+                        1..5 => Question::Ask { before: number, count: number },
                         _ => Question::Probe(number),
                     };
                     (n, port, User { run, ..user(n) }.packet(question))

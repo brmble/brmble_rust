@@ -75,8 +75,8 @@ pub struct Counted {
 
 fn is_suspect(record: &Record, line: &Line, suspect: &Suspect) -> bool {
     let from = f64::from(record.began) + line.at;
-    // The clock is only known to a second.
-    [from - 1.0, from + 2.0]
+    // The clock is only known to a second, and a packet that was held back for 10 s only meets the filter then.
+    [from - 1.0, from + 12.0]
         .iter()
         .any(|at| suspect.contains(&((*at as u32 / 60) % 1440)))
 }

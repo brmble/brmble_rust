@@ -1,7 +1,7 @@
 //! What a file of the line test says, and traces of it for the simulator. See the README of `brmble-line`.
 //!
 //! ```console
-//! $ cargo run --release -p brmble-line --example outcome -- line-test-3.txt --beside line-test-4.txt
+//! $ cargo run --release -p brmble-line --example outcome -- line-test-3.txt --beside line-test-4.txt --suspect none
 //! ```
 
 mod numbers;
@@ -22,10 +22,11 @@ use traces::With;
 const HELP: &str = "\
 What a file of the line test says.
 
-  outcome FILE
+  outcome FILE --suspect HH:MM|none
+      --suspect HH:MM    a minute (UTC) in which the counter of the filter at the server went up.
+                         It does not count. Once for each minute, or 'none' if there was none.
+                         There is no outcome without this, because it looks like loss of the line
       --beside FILE      the file of the cable client that ran at the same time
-      --suspect HH:MM    a minute (UTC) in which the filter of the server took packets away.
-                         It does not count. More than once if needed
       --traces FOLDER    write traces for the simulator there. They are not to be published";
 
 struct Options {
@@ -45,17 +46,14 @@ fn options() -> Result<Option<Options>, Box<dyn Error>> {
     use lexopt::prelude::*;
 
     let (mut file, mut beside, mut traces) = (None, None, None);
-    let mut suspect = Suspect::new();
+    let mut suspect = Vec::new();
     let mut arguments = lexopt::Parser::from_env();
     while let Some(argument) = arguments.next()? {
         match argument {
             Value(path) if file.is_none() => file = Some(path.into()),
             Long("beside") => beside = Some(arguments.value()?.into()),
             Long("traces") => traces = Some(arguments.value()?.into()),
-            Long("suspect") => {
-                let text = arguments.value()?.string()?;
-                suspect.insert(minute(&text).ok_or("--suspect is a time such as 19:43")?);
-            }
+            Long("suspect") => suspect.push(arguments.value()?.string()?),
             Long("help") | Short('h') => return Ok(None),
             other => return Err(other.unexpected().into()),
         }
@@ -64,9 +62,24 @@ fn options() -> Result<Option<Options>, Box<dyn Error>> {
     Ok(Some(Options {
         file,
         beside,
-        suspect,
+        suspect: suspects(&suspect)?,
         traces,
     }))
+}
+
+/// Somebody has to have looked at the counter of the filter, also if there is nothing to say about it.
+fn suspects(words: &[String]) -> Result<Suspect, &'static str> {
+    match words {
+        [] => Err(
+            "it needs --suspect for each minute in which the counter of the filter went up, or --suspect none",
+        ),
+        [none] if none == "none" => Ok(Suspect::new()),
+        times => {
+            let times = times.iter().map(|time| minute(time));
+            let times: Option<Suspect> = times.collect();
+            times.ok_or("--suspect is a time such as 19:43, or only 'none'")
+        }
+    }
 }
 
 fn read(path: &Path) -> Result<Record, Box<dyn Error>> {
