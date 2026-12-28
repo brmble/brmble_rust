@@ -829,7 +829,8 @@ impl Series {
         for (n, packet) in run.sent.iter().enumerate() {
             let from = if fades { FADE } else { 0 };
             let left = packet.sound[from..].iter().position(|s| *s != 0.0);
-            fades = packet.step < closing && packet.sound.iter().any(|s| *s != 0.0);
+            let ends = packet.last || packet.step >= closing;
+            fades = !ends && packet.sound.iter().any(|s| *s != 0.0);
             if packet.step >= closing {
                 count += 1;
                 assert_eq!(left, None, "packet {n} of step {}", packet.step);
@@ -970,7 +971,8 @@ fn suppression_mixes_nothing_from_before_unmute() {
 
 /// The suppression is switched on, and 2 s later the utterance is broken off for it. The user mutes and
 /// unmutes close to that, at each place in the frames around it. The new utterance begins one frame back, and
-/// nothing of before the unmute may be in there.
+/// nothing of before the unmute may be in there. The frame that broke it off is the difficult one: it was allowed
+/// when it came, and only the mute closed it. So it is loud too, like all that was said before the mute.
 #[test]
 fn a_break_for_the_suppression_brings_nothing_from_before_unmute() {
     for place in (0..4 * 480).step_by(13) {
@@ -987,6 +989,30 @@ fn a_break_for_the_suppression_brings_nothing_from_before_unmute() {
         let series = Series::new(config, acts, vec![block(480, 0); 240]);
         let count = series.leaves_only_silence(0);
         assert!(count > 200, "{place}: {count}");
+
+        let steps = series.steps();
+        let is_mute = |(_, step): &(usize, &Step)| matches!(step, Step::Act(Act::Mute, _));
+        let (mute, _) = steps.iter().enumerate().filter(is_mute).nth(1).unwrap();
+        // The mute itself may still end a packet with what was there.
+        let closing = mute + 1;
+        let count = series.leaves_only_silence(closing);
+        assert!(count > 15, "{place}: {count}");
+        // From one frame on, the mute comes exactly between the frame that broke it off and the next one.
+        if (480..960).contains(&place) {
+            let broke_off = 9600 + 96_000..9600 + 96_000 + 480;
+            let Model { closed, came, .. } = series.model(&steps);
+            let is_new = |n: usize| came[n] + 1 == mute && closed[n] == Some(closing);
+            assert!(
+                broke_off.clone().all(is_new),
+                "{place}: not allowed at first, or not closed"
+            );
+            let sent = series.play(&steps, &vec![0.1; series.length()]).sent;
+            let last = sent
+                .iter()
+                .find(|packet| packet.last && packet.step > 100)
+                .unwrap();
+            assert_eq!(last.step, came[broke_off.start], "{place}");
+        }
     }
 }
 
