@@ -5,7 +5,7 @@ from synth import syllable
 
 from brmble_harness import opus
 from brmble_harness.mute import BITRATE, Click, Recording
-from brmble_harness.packets import FADE_OUT, FRAME, Start, Utterance
+from brmble_harness.packets import FADE_OUT, FRAME, Start, Utterance, endings
 from brmble_harness.signals import SR
 
 PATH = 0.05  # seconds from the microphone to the loudspeaker, without the 2.5 ms of Opus
@@ -37,14 +37,10 @@ def sent(mic, pieces, silent_ms=0, cuts=None, twice=False):
     rest = rest if twice else min(rest, FRAME - FADE_OUT)
     x = Start(0, silent, cuts).samples(spoken, count + (rest > 0))
     if rest:
-        end = count * FRAME + rest
-        back = x[end - FADE_OUT : end][::-1] * (0.5 + 0.5 * np.cos(np.pi * (np.arange(FADE_OUT) + 0.5) / FADE_OUT))
-        x[end:] = 0
-        x[end : end + FADE_OUT] = back[: len(x) - end]
-        if twice:
-            x[-FADE_OUT:] *= 0.5 + 0.5 * np.cos(np.pi * (np.arange(FADE_OUT) + 0.5) / FADE_OUT)
-
-    return opus.encode(x, BITRATE, as_float=True)
+        before = np.append(np.zeros(FADE_OUT, np.float32), x[: count * FRAME])[-FADE_OUT:]
+        x[count * FRAME :] = endings(before, x[count * FRAME :], rest)[twice]
+    coder = opus.Coder(BITRATE)
+    return [coder.step(frame) for frame in x.reshape(-1, FRAME)]
 
 
 def heard(packets, made_up=0):
@@ -70,7 +66,7 @@ def recording(utterances, clicks, mic=None, seconds=8, made_up=(), **last):
         at = round((start + PATH) * SR)
         ear[at : at + len(sound)] = sound[: max(0, len(ear) - at)]
         # The clock of the second listener began at another moment.
-        found.append(Utterance(opus.decode(packets), BITRATE, start + 3.21))
+        found.append(Utterance(packets, start + 3.21))
     return Recording(mic, ear, clicks, found)
 
 

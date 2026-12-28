@@ -166,6 +166,27 @@ def mute_account(args):
     return {"good": PASS, "found": FAILED}.get(r["status"], NOTHING_PROVEN)
 
 
+def mute_check(args):
+    from . import mute_check
+
+    return mute_check.run(args.recordings, args.jobs, args.encoder)
+
+
+def mute_starts(args):
+    from . import corpus, mute_starts, report
+
+    out = Path(args.out or _stamp("mute-starts"))
+    if args.merge:
+        r = mute_starts.merged([json.loads(Path(path).read_text()) for path in args.merge])
+    else:
+        corpus.verify()
+        scenes = mute_starts.make(out / "scenes", args.count, args.seed)
+        r = mute_starts.run(out / "scenes", args.sent, scenes, args.jobs) | {"about": scenes}
+    out = report.write(out, r, mute_starts.markdown(r))
+    print(f"{r['status']}: {out / 'report.md'}")
+    return PASS if r["status"] == "all found" else FAILED
+
+
 def analyse(args):
     import soundfile as sf
 
@@ -345,6 +366,19 @@ def parser():
     s = add("mute-account", mute_account, "where is the sound of every packet of these recordings from?")
     s.add_argument("recordings", help="a folder with recordings of `mute`")
     s.add_argument("--jobs", type=int, default=1, help="recordings at the same time")
+    s.add_argument("--out")
+
+    s = add("mute-check", mute_check, "`mute --recordings` and `mute-account` in the image in which the talker ran")
+    s.add_argument("recordings", help="a folder with recordings of `mute`")
+    s.add_argument("--jobs", type=int, default=1, help="recordings at the same time")
+    s.add_argument("--encoder", help="libencoder.so of the program, if it is not next to it")
+
+    s = add("mute-starts", mute_starts, "does the search of `mute-account` find the start of every utterance?")
+    s.add_argument("--sent", help="the program examples/sent of brmble-testkit")
+    s.add_argument("--count", type=int, default=20, help="how many scenes")
+    s.add_argument("--seed", type=int, default=1, help="another number makes other scenes")
+    s.add_argument("--jobs", type=int, default=1, help="scenes at the same time")
+    s.add_argument("--merge", nargs="+", metavar="JSON", help="the reports of several of these as one")
     s.add_argument("--out")
 
     s = add("analyse", analyse, "all signal measures of one file as JSON")

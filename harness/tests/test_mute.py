@@ -16,9 +16,14 @@ def first(recording):
 
 def without_packets(recording):
     """The packets before the mute have something else in them, so that they cannot be made again."""
-    sound = recording.utterances[0].sound
-    sound[:] = 0.1 * np.random.default_rng(1).standard_normal(len(sound))
+    utterance = recording.utterances[0]
+    noise = 0.1 * np.random.default_rng(1).standard_normal(len(utterance.packets) * FRAME)
+    has(utterance, opus.encode(noise, BITRATE, as_float=True))
     return recording
+
+
+def has(utterance, packets):
+    utterance.packets, utterance.sound = packets, opus.decode(packets)
 
 
 @pytest.mark.parametrize("leak", [-8, 0, 5, 15, 40, 100])
@@ -33,7 +38,7 @@ def test_a_leak_is_measured_to_the_millisecond(leak):
 def test_the_last_sound_is_found_in_the_middle_of_a_packet(samples, twice):
     whole = made_up.mute()
     begin, end = 0.5, 2.0 + samples / SR
-    utterance = Utterance(opus.decode(made_up.sent(whole.mic, [(begin, end)], twice=twice)), BITRATE, 3.21 + begin)
+    utterance = Utterance(made_up.sent(whole.mic, [(begin, end)], twice=twice), 3.21 + begin)
     recording = Recording(whole.mic, whole.ear, whole.clicks, [utterance, whole.utterances[1]])
     values = first(recording).values
     assert values["mute_after"] == pytest.approx(1000 * (end - made_up.MUTED), abs=0.03)
@@ -47,7 +52,7 @@ def test_a_mute_right_after_somebody_began_to_speak(leak):
     cuts = {0: 400, 1: 333, 2: 96, 4: 201, 7: 150, 10: 300, 13: 120, 16: 250, 20: 177}
     begin = end - (sum(cuts.values()) + 28 * FRAME + 240) / SR
     packets = made_up.sent(whole.mic, [(begin, end)], cuts=cuts)
-    utterance = Utterance(opus.decode(packets), BITRATE, 3.21 + begin + sum(cuts.values()) / SR)
+    utterance = Utterance(packets, 3.21 + begin + sum(cuts.values()) / SR)
     event = first(Recording(whole.mic, whole.ear, whole.clicks, [utterance, whole.utterances[1]]))
     assert utterance.begin is None and event.age < YOUNG
     assert event.not_judged is None
@@ -55,11 +60,44 @@ def test_a_mute_right_after_somebody_began_to_speak(leak):
     assert event.over == (["mute_after"] if leak > 10 else [])
 
 
+@pytest.mark.parametrize(
+    ("age", "lost", "over"),
+    [
+        (0.0, 100.0, []),
+        (0.0, 100.1, ["mute_lost"]),
+        (0.299, 100.0, []),
+        (0.3, 100.0, ["mute_lost"]),
+        (0.3, 40.0, []),
+        (0.299, 11.0, []),
+        (None, 41.0, ["mute_lost"]),
+    ],
+)
+def test_who_has_only_just_begun_to_speak_can_lose_more(age, lost, over):
+    """The exception of the owner. It is about what was said before the command, and about nothing else."""
+    assert Event("mute", 1.0, {"mute_lost": lost, "mute_after": 9.0}, age=age).over == over
+    assert Event("mute", 1.0, {"mute_lost": 0.0, "mute_after": 10.1}, age=age).over == ["mute_after"]
+    counted = summary([Event("mute", 1.0, {"mute_lost": lost}, age=age)], {"mute": 1})
+    assert counted["verdict"] == ("red" if over else "green")
+    assert counted["rows"]["mute_lost"]["over"] == len(over)
+
+
+@pytest.mark.parametrize("ms", [150, 290, 310, 600])
+def test_how_long_somebody_spoke_counts_from_the_first_packet(ms):
+    """It has the last of its 10 ms when it leaves. `way` is wrong here on purpose: what the program looked back is in
+    it, so that an utterance seemed up to 100 ms older."""
+    whole, end = made_up.mute(), 2.0
+    begin = round((end - ms / 1000 - 0.01) * SR) / SR
+    young = Utterance(made_up.sent(whole.mic, [(begin, end)]), 3.21 + begin)
+    recording = Recording(whole.mic, whole.ear, whole.clicks, [young, whole.utterances[1]])
+    recording.way = 3.3
+    assert recording.age(young, end) == pytest.approx(ms / 1000, abs=0.0001)
+
+
 @pytest.mark.parametrize("seconds", [0.05, 0.5])
 def test_packets_that_nobody_plays_did_leave(seconds):
     # Official Mumble is silent, and some packets come one second into the mute.
     whole = made_up.mute()
-    more = Utterance(opus.decode(made_up.sent(whole.mic, [(3.0, 3.0 + seconds)])), BITRATE, 3.21 + 3.0)
+    more = Utterance(made_up.sent(whole.mic, [(3.0, 3.0 + seconds)]), 3.21 + 3.0)
     begin, end = whole.utterances
     event = first(Recording(whole.mic, whole.ear, whole.clicks, [begin, more, end]))
     assert event.not_judged is None and "sound_after_guard" in event.over
@@ -183,7 +221,7 @@ def test_old_sound_does_not_have_to_begin_with_a_fade():
     recording = made_up.mute()
     old, new = recording.utterances[-1], round(4.0 * SR)
     spoken = np.concatenate([recording.mic[new : new + FRAME], recording.mic[old.begin + FRAME : 7 * SR]])
-    old.sound = opus.decode(opus.encode(spoken[: 200 * FRAME], BITRATE, as_float=True))
+    has(old, opus.encode(spoken[: 200 * FRAME], BITRATE, as_float=True))
     _, unmute = judge(recording)
     assert unmute.values["unmute_before"] == pytest.approx(1000, abs=0.05)
 
@@ -295,14 +333,16 @@ def test_packets_become_utterances():
     coded = [packet.hex() for packet in made_up.sent(made_up.voices(1), [(0, 0.1)])]
     numbers = [*range(5), 6, *range(40, 44)]
     received = [
-        {"name": "A", "session": 3, "sequence": n, "last": n in (6, 43), "at_us": 1000 * n, "opus": coded[i]}
+        {"name": "A", "session": 3, "sequence": n, "last": n in (6, 43), "at_us": 10_000 * n, "opus": coded[i]}
         for i, n in enumerate(numbers)
     ]
     received[-1]["opus"] = ""
+    # A packet that the network held up says nothing about the others.
+    received[0]["at_us"] += 3000
     others = [received[0] | {"name": "B", "sequence": 5}]
     found = utterances(received[:5] + others + received[5:])
     # A lost packet is filled in, and an empty last one has no sound.
     assert [len(u.sound) // FRAME for u in found] == [7, 3]
-    assert [u.came for u in found] == [0, 0.04] and found[0].bitrate == BITRATE
+    assert [u.came for u in found] == pytest.approx([0, 0.4]) and found[0].bitrate == BITRATE
     # Whoever comes back begins anew, also without a last packet.
     assert len(utterances(received[:3] + [r | {"session": 4} for r in received[3:5]])) == 2

@@ -7,6 +7,7 @@ as in the rig image. `configured like Mumble` means the settings in docs/researc
 import ctypes
 import functools
 import glob
+import hashlib
 import os
 import sys
 from ctypes import POINTER, byref, c_char_p, c_float, c_int, c_int16, c_int32, c_ubyte, c_void_p
@@ -41,6 +42,45 @@ def lib():
     o.opus_decoder_destroy.argtypes = [c_void_p]
     o.opus_decode.argtypes = [c_void_p, c_char_p, c_int32, POINTER(c_int16), c_int, c_int]
     return o
+
+
+@functools.cache
+def own_encoder():
+    """The encoder of the program itself, if BRMBLE_ENCODER is the path of that library.
+
+    Two builds of the same Opus round differently now and then. So only this one makes every packet of the program again
+    to the last bit."""
+    path = os.environ.get("BRMBLE_ENCODER")
+    if not path:
+        return None
+    o = ctypes.CDLL(os.path.abspath(path))
+    o.brmble_encoder_create.restype = c_void_p
+    o.brmble_encoder_destroy.argtypes = [c_void_p]
+    o.brmble_encoder_set.argtypes = [c_void_p, c_int, c_int32]
+    o.brmble_encode.argtypes = [c_void_p, POINTER(c_float), c_int, POINTER(c_ubyte), c_int32]
+    o.brmble_rise.restype = c_float
+    return o
+
+
+@functools.cache
+def encoder_hash():
+    """Which encoder makes the packets here: the hash of that library, or the version of the one in PyAV."""
+    path = os.environ.get("BRMBLE_ENCODER")
+    if not path:
+        return version()
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+@functools.cache
+def rise(count):
+    """The weights with which a sound of the program fades in, in 32 bits as they are there."""
+    if own := own_encoder():
+        x = np.array([own.brmble_rise(n, count) for n in range(count)], np.float32)
+    else:
+        x = np.float32(0.5 - 0.5 * np.cos(np.pi * (np.arange(count) + 0.5) / max(count, 1)))
+    x.flags.writeable = False
+    return x
 
 
 def version():
@@ -103,6 +143,12 @@ class Decoder:
             lib().opus_decoder_destroy(self._d)
             self._d = None
 
+    def copy(self):
+        # opus.h says that the state "can be freely copied".
+        other = Decoder()
+        ctypes.memmove(other._d, self._d, lib().opus_decoder_get_size(1))
+        return other
+
     def decode(self, packet, samples=5760):
         """Decode a packet, or conceal `samples` samples when packet is None. Returns int16."""
         out = self._buf.ctypes.data_as(POINTER(c_int16))
@@ -112,36 +158,60 @@ class Decoder:
 
 
 class Coder:
-    """An encoder and a decoder in one, as in `encode` with `as_float`: frame after frame of 10 ms. A copy goes on from
-    the same moment, so that several ways to go on can be tried."""
+    """An encoder, as in `encode` with `as_float`: frame after frame of 10 ms. A copy goes on from the same moment, so
+    that several ways to go on can be tried."""
 
     def __init__(self, bitrate):
-        self.bitrate, self._decoder, err = bitrate, Decoder(), c_int()
-        self._e = lib().opus_encoder_create(SR, 1, application(bitrate), byref(err))
-        _check(err.value)
-        ctl = lib().opus_encoder_ctl
-        _check(ctl(c_void_p(self._e), c_int(_SET_BITRATE), c_int32(bitrate)))
-        _check(ctl(c_void_p(self._e), c_int(_SET_VBR), c_int32(0)))
+        self.bitrate, err = bitrate, c_int()
+        if own := own_encoder():
+            self._e = own.brmble_encoder_create(application(bitrate))
+            self._encode, self._destroy, self._size = (
+                own.brmble_encode,
+                own.brmble_encoder_destroy,
+                own.brmble_encoder_size(),
+            )
+            _check(0 if self._e else -1)
+            _check(own.brmble_encoder_set(self._e, _SET_BITRATE, bitrate))
+            _check(own.brmble_encoder_set(self._e, _SET_VBR, 0))
+        else:
+            self._e = lib().opus_encoder_create(SR, 1, application(bitrate), byref(err))
+            self._encode, self._destroy, self._size = (
+                lib().opus_encode_float,
+                lib().opus_encoder_destroy,
+                lib().opus_encoder_get_size(1),
+            )
+            _check(err.value)
+            ctl = lib().opus_encoder_ctl
+            _check(ctl(c_void_p(self._e), c_int(_SET_BITRATE), c_int32(bitrate)))
+            _check(ctl(c_void_p(self._e), c_int(_SET_VBR), c_int32(0)))
         self._packet = (c_ubyte * 1500)()
+        self._spare = None
 
     def __del__(self):
         if getattr(self, "_e", None):
-            lib().opus_encoder_destroy(self._e)
+            self._destroy(self._e)
             self._e = None
 
     def copy(self):
-        # opus.h: the state of an encoder or a decoder "is position independent and can be freely copied".
-        new = Coder(self.bitrate)
-        ctypes.memmove(new._e, self._e, lib().opus_encoder_get_size(1))
-        ctypes.memmove(new._decoder._d, self._decoder._d, lib().opus_decoder_get_size(1))
-        return new
+        return self._into(Coder(self.bitrate))
+
+    def _into(self, other):
+        # opus.h: the state of an encoder "is position independent and can be freely copied".
+        ctypes.memmove(other._e, self._e, self._size)
+        return other
+
+    def would(self, frame):
+        """The packet that `step` gives for this frame, without going on. Faster than with a copy."""
+        if self._spare is None:
+            self._spare = Coder(self.bitrate)
+        return self._into(self._spare).step(frame)
 
     def step(self, frame):
-        """What a listener gets for this frame."""
+        """The packet of this frame."""
         frame = np.ascontiguousarray(frame, np.float32)
         sound = frame.ctypes.data_as(POINTER(c_float))
-        size = _check(lib().opus_encode_float(self._e, sound, len(frame), self._packet, 1500))
-        return to_float(self._decoder.decode(bytes(self._packet[:size])))
+        size = _check(self._encode(self._e, sound, len(frame), self._packet, 1500))
+        return ctypes.string_at(self._packet, size)
 
 
 def decode(packets, frame_ms=10):

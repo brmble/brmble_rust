@@ -30,7 +30,7 @@ TITLES = {
 
 def young_plan(routes=mute_rig.ROUTES):
     """The recordings of mute_young.py that are in a session."""
-    return [(YOUNG_KIND, route, "final") for route in routes]
+    return [(YOUNG_KIND, route, mute_young.FINAL) for route in routes]
 
 
 def plan(kinds=mute_rig.KINDS, routes=mute_rig.ROUTES, recordings=None):
@@ -104,7 +104,7 @@ def report(root):
     parts = {}
     for (kind, route), events in sorted(combinations.items()):
         if kind == YOUNG_KIND:
-            planned = {"mute": sum(what == "mute" for _, what in mute_young.plans()["final"]["commands"])}
+            planned = {"mute": sum(what == "mute" for _, what in mute_young.plans()[mute_young.FINAL]["commands"])}
         else:
             planned = dict.fromkeys(NAMES[kind], mute_rig.RECORDINGS[kind] * mute_rig.EVENTS[kind])
         parts[f"{kind} {route}"] = {"kind": kind, "route": route} | summary(events, planned)

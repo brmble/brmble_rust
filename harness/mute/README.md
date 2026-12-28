@@ -2,11 +2,14 @@
 
 This lets the app talk to official Mumble, mutes it while somebody speaks, and looks in the sound and in the packets of two listeners for speech that may not be there. It does the same for the talk key.
 
-**Provisional:** a review found after the outcome that the judge does not look at some of the sound. A check of its own does that now, see [the account of all packets](#the-account-of-all-packets). Until its result is here, what follows is not a verdict.
+**No verdict yet.** There are two checks: the judge looks around every command, and [the account of all packets](#the-account-of-all-packets) looks at every packet. In the first session, for commit d9ba41d (2026-12-28), they said:
 
-**Found so far, for commit d9ba41d (2026-12-28):** in 52 recordings no command was over a limit. 684 of the 700 commands were judged. The last speech that left came at most 0.5 ms after "You are muted".
+- **The judge: green.** In 52 recordings no command was over a limit. 684 of the 700 commands were judged. The last speech that left came at most 0.5 ms after "You are muted".
+- **The account: unknown, and it stays unknown.** It found nothing that was not allowed. But 60 of the 97,392 packets were not explained, 5 of them near a time that was closed, and there not one was allowed. The cause was found afterwards: a start that the search missed, in 2 recordings.
 
-**Known to be over a limit, and hardly tested by those 52:** a mute right after somebody began to speak can lose more than 40 ms of what was said *before* the command. In a recording made to test the judge it was 67 ms. On a virtual clock it can happen until at most 0.32 s after the first packet, and costs at most 102.5 ms. That is the latest and the most that was found, and no proven maximum. Nobody hears anything from after the mute because of it. The owner made **an exception** for it on 2026-12-28, after these recordings: in the first 0.3 s it may be 100 ms. See [the outcome](#the-outcome).
+Both tools have a next version now, and it needs new recordings: [the second session](#the-second-session). It is not recorded yet.
+
+**Known to be over the limit of that session, and hardly tested by its 52 recordings:** a mute right after somebody began to speak can lose more than 40 ms of what was said *before* the command. In a recording made to test the judge it was 67 ms. On a virtual clock it can happen until at most 0.32 s after the first packet, and costs at most 102.5 ms. That is the latest and the most that was found, and no proven maximum. Nobody hears anything from after the mute because of it. The owner made **an exception** for it on 2026-12-28, after these recordings: in the first 0.3 s it may be 100 ms. A mute can still fall just outside of that, see [below](#a-mute-right-after-somebody-began-to-speak).
 
 ## Run it
 
@@ -15,11 +18,13 @@ In the folder `harness`, with docker and the speech of `harness fetch`:
 ```sh
 uv run harness mute --commit COMMIT                      # all 52 recordings, more than an hour
 uv run harness mute --commit COMMIT --trial "why" --kind mute --route udp --number 1
-uv run harness mute --recordings DIR                     # judge again what is there
-uv run harness mute-account DIR --jobs 2                 # where is the sound of every packet from?
+uv run harness mute-check DIR --jobs 2                   # the judge and the account again, on what is there
+uv run harness mute-starts --sent PROGRAM --count 60     # does their search find every start? See below
 ```
 
 With `--trial` the recordings count for nothing, and the report says so. Exit codes: 0 green, 1 red, 2 no verdict.
+
+**Only `mute-check` gives a verdict.** It runs both checks in the image in which the talker ran, with the encoder of that very program (`crates/brmble-testkit/examples/encoder.rs`). They compare every bit of a packet, and another build of the same Opus, or the cosine of another system, sometimes gives another packet.
 
 | Kind | What happens in one recording | Recordings on each route |
 |---|---|---|
@@ -47,7 +52,7 @@ The commands come where somebody speaks, at moments that follow from the number 
 
 A number in a packet only claims where its sound is from. Old sound in a packet with a good number would be the very fault that this looks for. So `packets.py` looks at the sound itself: **it makes the first 30 packets again from the microphone**. The program begins an utterance with silence up to some sample and fades the microphone in. If it looked back, it is behind, and leaves out up to 12 ms at the begin of a packet until it no longer is. With the right numbers for that, Opus gives the same packets again, bit for bit.
 
-So a search for these few numbers says to the sample where the sound starts, and that nothing else is in those 300 ms. It weighs every start in the 150 ms before the packet was sent with every piece that can be left out there and with every silence, and tries the 3000 most likely ones with Opus. It does not use how the program chooses what it leaves out. After that it looks everywhere since the last mute or release. If that packet is from before the limit, the event is red, whatever comes after it. If the first packets cannot be made again, or a later one cannot, the event is not judged. It never passes in silence.
+So a search for these few numbers says to the sample where the sound starts, and that nothing else is in those 300 ms. It weighs every start in the 150 ms before the packet was sent with every piece that can be left out there and with every silence. The packets after the first one have a vote, because they say where that one ends, and a first packet is often too soft to say much. The most likely starts are tried with Opus, up to 100,000 of them, until one gives all packets. It does not use how the program chooses what it leaves out. After that it looks everywhere since the last mute or release. If that packet is from before the limit, the event is red, whatever comes after it. If the first packets cannot be made again, or a later one cannot, the event is not judged. It never passes in silence. [Whether the search finds every start](#does-the-search-find-every-start) was tried without recordings.
 
 **The end works the same way.** After its last sound the program plays the last 2.5 ms once more, backwards and fading out, and then silence up to the end of the packet. An encoder that begins somewhere in the middle of the utterance is after a while in the same state as the one of the program. From there on the packets are the same again, and in the last one only the number of samples before the fade is unknown. How long that while is differs, so it is tried from many places. An utterance that is too short for it is made again from its first packet on. If more than one number gives the same packet, the worst one counts.
 
@@ -75,7 +80,7 @@ In ms. They are in [limits.json](limits.json).
 
 The owner decided about them on 2026-12-28, before any recording that counts. The same goes for the two rules here: no event may be over a limit, and at least 90% has to be judged. (*) This row was in the judge from the start, but the owner confirmed it by name only after the recordings, on the same day. The judge only sees pieces from 200 ms on. What tests "not even a small piece" is [the account of all packets](#the-account-of-all-packets).
 
-**One exception, made by the owner on 2026-12-28, after all recordings here:** a mute in the first 0.3 s of an utterance, counted from its first packet, may lose at most 100 ms of what was said before the command, and not 40. It is not in `limits.json` yet, because that file is a part of the frozen judge. The next version of the judge gets it. Until then the judge is stricter than the decision.
+**One exception, made by the owner on 2026-12-28, after the first session:** a mute in the first 0.3 s of an utterance, counted from its first packet, may lose at most 100 ms of what was said before the command, and not 40. The fifth version of the judge has it. The first session was judged without it, so more strictly.
 
 So one event over a limit makes a combination of kind and route red. At least 72 of its 80 mutes and 72 of its 80 unmutes have to be judged, or there is no verdict. The same goes for the 80 times down and up of the talk key. `changes` has 10 mutes and 10 unmutes on each route, and there 9 of each have to be judged.
 
@@ -84,7 +89,7 @@ Two things were **added after the first draft**, before any recording that count
 - The third row from below. "You are muted" does not appear with a talk key, so without that row nothing would test what the window says there.
 - The 9 of 10 for `changes`, and that the two commands are counted apart. A fault would sit right after an unmute, so many of those that nobody can judge may not hide behind good mutes.
 
-## The outcome
+## The outcome of the first session
 
 Recorded on 2026-12-28 with the fourth version of the judge (`ff4b8525`). All 52 recordings were valid at the first try, and all eight combinations of kind and route are green. Both routes have the same sentences and the same moments.
 
@@ -165,13 +170,14 @@ The report counts these for each command, with the cause. They are never green.
 - **The first or the last packets cannot be made again from the microphone.** That happens if the talker lost sound of its microphone right there, as on a computer that is too busy. It would also happen if the app began or ended an utterance in another way than it does now: then `packets.py` has to learn that first.
 - **Official Mumble does not play the same**, see above. It also makes up to 110 ms of sound itself if the packet that says "this was the last one" is lost. That is taken off as far as it can be told apart.
 - **Nobody speaks there, or the speech around it is not found in the loudspeaker.**
-- **An utterance of one packet stops the judge with an error**, so that recording gives no verdict and never a green one. It is a mistake of this version, and stays in it because the version is frozen. The next version repairs it.
+
 - **What official Mumble plays after the last packet.** It makes sound up when packets stop, and the judge only asks whether it plays the same to about 50 ms. So it can play up to 25 ms past the last packet without a red event (*read*). What left is known from the packets, not from this.
 
 **How small a leak can be and still be found.** The end is known to the sample (0.02 ms), so speech from more than 10 ms after "You are muted" is red. What is not known so well is when the window said it: that click is up to 2.4 ms late, and the most that it can be late is always added. So a measured 10.6 ms is really between 8.2 and 10.6 ms, and a leak of a little less than 10 ms can be red too. What the program sends last is a little older than the command, because sound needs some time from the microphone to the engine. So a mute that comes too late by 10 to 19 ms is not always over the limit, and one that comes later than that is (*inferred* from the 36 mutes of the good program below).
 
 ## Not covered
 
+- **Noise suppression, and copies against loss.** Both are off, as they are for everybody who does not turn them on. With one of them on, no packet could be made again from the microphone.
 - WASAPI. The virtual devices are those of PulseAudio, in Linux.
 - The click in the real window together with real sound. The window tests of the app cover that click without sound.
 - A talk key that another program keeps to itself.

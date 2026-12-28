@@ -10,7 +10,12 @@
     "mute_lost": {
       "what": "Mute: speech lost before the command",
       "by_design": null,
-      "limit": 40
+      "limit": 40,
+      "young": {
+        "what": "if the first packet left less than so many seconds before the command",
+        "seconds": 0.3,
+        "limit": 100
+      }
     },
     "unmute_before": {
       "what": "Unmute: speech from before the command",

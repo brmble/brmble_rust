@@ -69,6 +69,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         lead: Duration::ZERO,
                         ..KeyConfig::default()
                     }),
+                    "no lead and no tail" => capture.set_key(KeyConfig {
+                        lead: Duration::ZERO,
+                        tail: Duration::ZERO,
+                    }),
                     _ => return Err(format!("unknown command {what}").into()),
                 }
             }

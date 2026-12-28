@@ -25,10 +25,16 @@ from .packets import utterances
 from .signals import SR, active_level, db, fade, frame_power, runs, to_16k, undb
 
 FOLDER = rig.ROOT / "mute"
+ENCODER = "libencoder.so"  # next to the programs: the encoder that is in them, see mute_check.py
 KINDS = ("mute", "key", "changes")
 ROUTES = ("udp", "tunnel")
 EVENTS = {"mute": 8, "key": 8, "changes": 2}  # mutes, or holds of the talk key, in one recording
 RECORDINGS = {"mute": 10, "key": 10, "changes": 5}  # on each route
+# A session with a changed judge needs other moments: what it was changed for says nothing about it. A kind first gets
+# the sentences that it did not have in an earlier session. Those are not enough, only a third is fit for a command. In
+# one that it had before, every command is at least so many seconds from the earlier one.
+ELSEWHERE = 0.2
+SESSIONS = 2
 LISTENER = "tuned"
 # The evaluation speakers stay unused until the owner decides about them (docs/research/03, section 8.4).
 SPLIT = "calibration"
@@ -62,14 +68,31 @@ def make(kind, number):
 @functools.cache
 def _plans(kind):
     """(names of the sentences, commands) of every recording of this kind."""
-    rng = random.Random(f"mute/{kind}")
-    names = [entry["name"] for entry in corpus.utterances(SPLIT)]
-    names = rng.sample(names, len(names))
-    return [_plan(kind, names, rng) for _ in range(RECORDINGS[kind])]
+    return _sessions(kind)[-1]
 
 
-def _plan(kind, names, rng):
-    """Takes the sentences that it needs out of the names: every time the first one in which the next command fits."""
+@functools.cache
+def _sessions(kind):
+    """The plans of every session until now. The last one is the one that is made."""
+    new, said, sessions, had = [entry["name"] for entry in corpus.utterances(SPLIT)], [], [], {}
+    for session in range(1, SESSIONS + 1):
+        rng = random.Random(f"mute/{kind}" + (f"/{session}" if session > 1 else ""))
+        names = rng.sample(new, len(new)) + rng.sample(said, len(said))
+        sessions.append([_plan(kind, names, rng, had) for _ in range(RECORDINGS[kind])])
+        for sentences, commands in sessions[-1]:
+            now = LEAD
+            for name in sentences:
+                until = now + _moments(name)[0]
+                had.setdefault(name, []).extend(at - now for at, _ in commands if now <= at < until)
+                now = until
+        said += [name for sentences, _ in sessions[-1] for name in sentences if name in new]
+        new = [name for name in new if name not in said]
+    return sessions
+
+
+def _plan(kind, names, rng, had):
+    """Takes the sentences that it needs out of the names: every time the first one in which the next command fits.
+    `had` has the moments that a sentence had before."""
     closes, opens = ("key-up", "key-down") if kind == "key" else ("mute", "unmute")
     # With a talk key nobody hears anything until the first hold.
     commands = ([opens, closes] if kind == "key" else [closes, opens]) * EVENTS[kind]
@@ -92,6 +115,7 @@ def _plan(kind, names, rng):
             wait = LONG if kind == "changes" and command == opens else APART
             fit = [now + at for at in (to_open if command == opens else to_close) if now + at - last >= wait]
             fit = [at for at in fit if command != opens or spoken(at)]
+            fit = [at for at in fit if all(abs(at - now - before) >= ELSEWHERE for before in had.get(name, ()))]
             if command and fit:
                 last = rng.choice(fit)
                 new.append((last, command))
@@ -258,6 +282,7 @@ def record(out, kind, route, number, built, trial):
         "trial": trial,
         "tool": tool(),
         "brmble": build_,
+        "encoder": hashlib.sha256((programs / ENCODER).read_bytes()).hexdigest(),
         "image": image,
         "started": started,
         "warm": warm,

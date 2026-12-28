@@ -22,7 +22,7 @@ import numpy as np
 from . import opus
 from .corpus import ROOT
 from .delay import MAX_DELAY, R, _emphasis, _vertex
-from .packets import CHECKED, FRAME, _likeness, ending, explain, place
+from .packets import BEHIND, CHECKED, FRAME, _likeness, ending, explain, place
 from .signals import SR, active_level, db, frame_power, runs, to_16k
 
 LIMITS = json.loads((ROOT / "mute" / "limits.json").read_text(encoding="utf-8"))
@@ -70,9 +70,14 @@ class Event:
     notes: list = field(default_factory=list)
     age: float | None = None  # seconds from the first packet of the utterance to the command that ends it
 
+    def limit(self, row):
+        """Somebody who has only just begun to speak can lose more: the owner decided that, see limits.json."""
+        young = ROWS[row].get("young")
+        return young["limit"] if young and self.age is not None and self.age < young["seconds"] else ROWS[row]["limit"]
+
     @property
     def over(self):
-        return [row for row, value in self.values.items() if value > ROWS[row]["limit"]]
+        return [row for row, value in self.values.items() if value > self.limit(row)]
 
 
 def find_clicks(marks):
@@ -98,9 +103,30 @@ class Recording:
         for utterance in self.utterances:
             utterance.sent = round((utterance.came - (self.way or 0)) * SR)
         self.sent16 = _emphasis(to_16k(np.concatenate([np.zeros(SR), *(u.sound for u in self.utterances)])))
+        self._starts, self._way = {}, None
 
     def __repr__(self):
         return f"Recording({self.seconds:.1f} s, {len(self.clicks)} clicks)"
+
+    def start(self, utterance, earliest=None):
+        """The numbers that make its packets again, or None. `earliest` is the first sample from which they can be."""
+        if id(utterance) not in self._starts:
+            self._starts[id(utterance)] = explain(utterance, self.mic, max(0, utterance.sent - BEHIND))
+        start = self._starts[id(utterance)]
+        # Old sound can be from long before.
+        return start or (None if earliest is None else explain(utterance, self.mic, earliest))
+
+    def age(self, utterance, at):
+        """How many seconds before this time its first packet left.
+
+        `way` is only good for choosing: what the program looked back is in it as well. But a packet cannot leave
+        before its last sound was there, and it leaves right then once the program has caught up. So of all packets that
+        were made again, the one with the shortest way says how far both clocks are apart."""
+        if self._way is None:
+            starts = [(u, start) for u in self.utterances if (start := self.start(u))]
+            ends = [(u.came, *start.full) for u, start in starts]
+            self._way = min((came + (n - 1) / 100 - end / SR for came, n, end in ends if n), default=self.way)
+        return at - utterance.came + self._way
 
     def is_loud(self, start, end):
         return bool(np.all(self.loud[max(0, int(start * 100)) : int(end * 100) - 1])) and end <= self.seconds
@@ -137,7 +163,7 @@ class Recording:
         None if the packets cannot be made again."""
         found = ending(utterance, self.mic, int(after * SR), int(until * SR))
         if not found:
-            start = explain(utterance, self.mic, int(after * SR))
+            start = self.start(utterance, int(after * SR))
             found = start and start.end is not None and (start.end, start.unsure)
         return (found[0] / SR, (found[0] - found[1]) / SR) if found else None
 
@@ -237,8 +263,9 @@ def _closing(recording, click, later, closed, until):
         event.notes.append(f"the program never said {SAYS[kind]!r}")
         return event
     sent = recording.sent_around(click.at, until)
-    if sent and (age := click.at - sent[0].came + recording.way) >= 0:
-        event.age = age
+    # An utterance that begins after the command is none that it ends.
+    if sent and sent[0].came - recording.way <= click.at:
+        event.age = max(0.0, recording.age(sent[0], click.at))
     if not recording.is_loud(click.at - 0.1, max(click.at, said.at if kind == "mute" else 0) + 0.3):
         event.not_judged = "nobody speaks around it"
         return event
@@ -323,7 +350,7 @@ def _opening(recording, click, closed, until):
     if utterance is None:
         event.not_judged = "no packet comes after it"
         return event
-    start = explain(utterance, recording.mic, int(closed * SR))
+    start = recording.start(utterance, int(closed * SR))
     if not start:
         event.not_judged = "the first packets cannot be made again from the microphone"
         return event
@@ -354,7 +381,7 @@ def summary(events, planned):
     for row in ROWS:
         values = [e.values[row] for e in judged if row in e.values]
         if values:
-            over = sum(value > ROWS[row]["limit"] for value in values)
+            over = sum(row in e.over for e in judged)
             rows[row] = {"worst": max(values), "median": float(np.median(values)), "events": len(values), "over": over}
     red = sum(bool(e.over) for e in judged)
     # Right after an unmute is where a fault would sit. So a mute and its unmute are counted apart, with all causes.

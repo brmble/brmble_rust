@@ -21,6 +21,7 @@ from .signals import SR, active_level, fade, undb
 
 FILE = mute_rig.FOLDER / "young.json"
 KIND = "young"
+FINAL = "second"  # the recording that is in a session, on both routes. The one of the first session was `final`
 BEFORE, AFTER = 0.95, 0.6  # seconds of its own silence that a sentence keeps at most
 
 

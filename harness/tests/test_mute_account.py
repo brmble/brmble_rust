@@ -8,8 +8,8 @@ from made_up import PATH, UNMUTE, heard, key, mute, recording, sent, voices
 
 from brmble_harness import mute_account, mute_rig, opus
 from brmble_harness.mute import BITRATE, Click, judge
-from brmble_harness.packets import FRAME, Utterance, _error, _likeness
-from brmble_harness.signals import SR
+from brmble_harness.packets import FRAME, Utterance, _likeness
+from brmble_harness.signals import SR, db
 
 NOTHING = {"mute_after_the_command": [], "from_key_up_to_silent": []}
 
@@ -34,6 +34,27 @@ def records(r, lost=()):
             ]
         )
     return found
+
+
+def test_the_program_and_the_check_have_the_same_encoder_and_nothing_else_counts():
+    """A noise far below the last bit of the microphone is another packet now and then, and then it is not explained."""
+    r = in_the_next((5.5, 8.0))
+    mic, coder, packets, changed = r.mic, opus.Coder(BITRATE), [], 0
+    rng = np.random.default_rng(3)
+    for at in range(round(UNMUTE * SR), len(mic) - FRAME, FRAME):
+        frame = np.float32(mic[at : at + FRAME])
+        frame[:120] *= opus.rise(120) if at == round(UNMUTE * SR) else 1
+        for _ in range(0 if changed or at < 6 * SR else 40):
+            other = np.float32(frame + rng.standard_normal(FRAME) * 1e-7)
+            if coder.would(other) != coder.would(frame):
+                frame, changed = other, changed + 1
+                break
+        packets.append(coder.step(frame))
+    assert changed == 1
+    r.utterances[1] = Utterance(packets, r.utterances[1].came)
+    whole, found = account(r)
+    assert whole["status"] == "unknown" and found["how"]["unknown"] >= 1
+    assert not found["outside"] and not found["from_closed"]
 
 
 def account(r, by_key=False, lost=()):
@@ -123,14 +144,15 @@ def test_a_piece_that_does_not_begin_with_a_packet_is_never_good():
 
 def test_a_piece_that_is_like_the_sound_in_its_place_is_never_good():
     """An answer that is nearly right says nothing: speech is often like other speech."""
-    mic, coder, alike = voices(8), opus.Coder(BITRATE), []
+    mic, coder, listener, alike = voices(8), opus.Coder(BITRATE), opus.Decoder(), []
     closed = mic[round(2.1 * SR) : round(4.9 * SR)]
     for at in range(round(UNMUTE * SR), round(5.9 * SR), FRAME):
         frame = mic[at : at + FRAME]
-        right = coder.copy().step(frame)
         for place in np.argsort(_likeness(frame, closed))[-3:]:
-            alike.append((_error(right, coder.copy().step(closed[place : place + FRAME])), at / SR, 2.1 + place / SR))
-        coder.step(frame)
+            packets = [coder.would(sound) for sound in (frame, closed[place : place + FRAME])]
+            right, other = (opus.to_float(listener.copy().decode(packet)) for packet in packets)
+            alike.append((db(np.sum((other - right) ** 2) / np.sum(right**2)), at / SR, 2.1 + place / SR))
+        listener.decode(coder.step(frame))
     error, at, place = min(alike)
     assert error < -12  # so it is very like it
     clicks = in_the_next((5.5, 5.6)).clicks
@@ -146,33 +168,11 @@ def test_a_packet_that_is_not_there_is_unknown_and_never_found(encoded):
     r = in_the_next((5.5, 6.0), (6.0 if encoded else 6.01, 8.0))
     packets = sent(r.mic, [(UNMUTE, 6.0), (6.0 if encoded else 6.01, 8.0)])
     packets = [*packets[:100], None, *packets[101 if encoded else 100 :]]
-    r.utterances[1] = Utterance(opus.decode(packets), BITRATE, r.utterances[1].came)
+    r.utterances[1] = Utterance(packets, r.utterances[1].came)
     whole, found = account(r, lost=[(1, 100)])
     assert whole["status"] == "unknown"
     assert not found["outside"] and not found["from_closed"]
     assert [x["why"] for x in found["unknown"]] == ["missing"] and not found["near"]
-
-
-def test_a_packet_that_opus_rounded_another_way_is_explained():
-    r = in_the_next((5.5, 8.0))
-    mic, coder = r.mic, opus.Coder(BITRATE)
-    rng = np.random.default_rng(3)
-    sound, packets, changed = mic[round(UNMUTE * SR) :], [], 0
-    for at in range(0, len(sound) - FRAME, FRAME):
-        frame = sound[at : at + FRAME]
-        usual = coder.copy().step(frame)
-        for _ in range(0 if changed else 40):
-            other = frame + rng.standard_normal(FRAME) * 1e-7
-            if _error(usual, coder.copy().step(other)) > -60:
-                frame, changed = other, changed + 1
-                break
-        packets.append(coder.step(frame))
-    assert changed == 1
-    begin = r.utterances[1].came
-    # Opus is 2.5 ms late, and `Utterance` begins with those.
-    r.utterances[1] = Utterance(np.concatenate(packets), BITRATE, begin)
-    whole, found = account(r)
-    assert whole["status"] == "good" and found["how"]["noise"] >= 1
 
 
 def test_a_packet_that_the_listener_dropped_counts():
@@ -202,8 +202,8 @@ def test_an_utterance_without_its_last_packet_is_unknown_unless_the_talker_left(
     ("counts", "status"),
     [
         ({}, "good"),
-        ({"unknown": 20}, "good, except for the packets that are named"),
-        ({"unknown": 21}, "unknown"),
+        ({"unknown": 2}, "good, except for the packets that are named"),
+        ({"unknown": 3}, "unknown"),
         ({"near": 1}, "unknown"),
         ({"outside": 1, "unknown": 90}, "found"),
         ({"from_closed": 1}, "found"),
@@ -217,6 +217,82 @@ def test_the_outcome_of_all_recordings_together(counts, status):
     }
     account = {"recording": "made up", **empty, **lists} | ({"packets": 0} if counts.get("packets") == 0 else {})
     assert mute_account.summary([account])["status"] == status
+
+
+def test_a_mute_that_the_program_never_hears_of_is_found():
+    """The window says "muted", and speech goes on."""
+    r = in_the_next()
+    r.utterances = recording([(0.1, [(0.1, 8.0)])], r.clicks, r.mic).utterances
+    whole, found = account(r)
+    assert whole["status"] == "found"
+    # From 10 ms after "muted" to 10 ms before the unmute, and at both ends less than two packets are not counted.
+    assert len(found["outside"]) == pytest.approx(295, abs=2) and len(found["from_closed"]) >= len(found["outside"])
+
+
+def test_a_call_that_begins_open_in_a_mute_is_found():
+    """The talker leaves during a mute and comes back. The new call has another session and new numbers."""
+    r = in_the_next()
+    late = recording([(3.5, [(3.5, 4.8)])], r.clicks, r.mic).utterances
+    r.utterances = [r.utterances[0], *late, r.utterances[1]]
+    packets = records(r)
+    for packet in [*packets[1], *packets[2]]:
+        packet["session"] = 2
+    found = mute_account.look(r, packets, False)
+    assert len(found["outside"]) == 130 and len(found["from_closed"]) == 130
+
+
+@pytest.fixture
+def folder(tmp_path, monkeypatch):
+    """folder(name, **run): one recording in a folder. The one that is called `broken` cannot be read."""
+
+    def make(name, **run):
+        path = tmp_path / name / "try1"
+        path.mkdir(parents=True)
+        run = {"kind": "mute", "route": "udp", "invalid": [], "encoder": opus.encoder_hash()} | run
+        (path / "run.json").write_text(json.dumps(run))
+        return path
+
+    good = in_the_next((5.5, 8.0))
+    group = [packet | {"name": "A"} for packets in records(good) for packet in packets]
+    end = [{"dropped": 0, "lost": 0, "lost_by_server": 0}]
+    monkeypatch.setattr(mute_account, "groups", lambda received: records(good))
+    monkeypatch.setattr(mute_rig, "packets", lambda path: {"received": group, "end": end})
+    monkeypatch.setattr(mute_account, "clicks", lambda recording: NOTHING)
+
+    def read(path):
+        if "broken" in str(path):
+            raise ValueError("there is no sound in it")
+        return good
+
+    monkeypatch.setattr(mute_rig, "read", read)
+    return make
+
+
+@pytest.mark.parametrize(
+    ("name", "run", "why"),
+    [
+        ("spoilt", {"invalid": ["host CPU 98% on average"]}, "host CPU 98% on average"),
+        ("broken", {}, "ValueError: there is no sound in it"),
+        ("another", {"encoder": "f" * 64}, "its program has another encoder"),
+    ],
+)
+def test_a_recording_that_nobody_could_look_at_stays_in_the_total(folder, name, run, why):
+    accounts = [mute_account.account(folder("mute-udp-0")), mute_account.account(folder(name, **run))]
+    whole = mute_account.summary(accounts)
+    assert whole["status"] == "unknown" and whole["without_any"] == [name]
+    assert (whole["recordings"], whole["looked_at"]) == (2, 1)
+    text = mute_account.markdown(whole)
+    assert f"- {name}/try1, not looked at: {why}" in text and f"No recording that could be looked at: {name}." in text
+    # The same one was made again, as after every recording that the machine spoilt.
+    again = accounts[0] | {"recording": f"{name}/try2"}
+    whole = mute_account.summary([*accounts, again])
+    assert whole["status"] == "good" and f"{name}/try1, not looked at" in mute_account.markdown(whole)
+
+
+def test_without_the_encoder_of_the_program_there_is_no_outcome(tmp_path, monkeypatch):
+    monkeypatch.setattr(opus, "own_encoder", lambda: None)
+    with pytest.raises(ValueError, match="BRMBLE_ENCODER"):
+        mute_account.of_all(tmp_path)
 
 
 def test_what_was_closed():
