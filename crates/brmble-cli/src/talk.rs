@@ -238,6 +238,7 @@ struct Peer {
     /// The channel to go to after the login.
     channel: Option<String>,
     trusts_anybody: bool,
+    show_copies: bool,
     /// What we want to send.
     format: Format,
     allows_bluetooth: bool,
@@ -290,6 +291,7 @@ impl Peer {
             lost: 0,
             channel: options.channel.clone(),
             trusts_anybody: options.certificate.is_none(),
+            show_copies: options.show_copies,
             format: options.format,
             allows_bluetooth: options.allows_bluetooth(),
         })
@@ -395,6 +397,8 @@ impl Peer {
             Event::VoiceBlocked(None) => "others can hear you".into(),
             Event::Route(route) => format!("voice goes over {route:?}"),
             Event::BandwidthLimit(limit) => allowed(self.format, limit),
+            Event::Copies(news) if self.show_copies => news.to_string(),
+            Event::Copies(_) => return Ok(None),
             Event::User { session, user } => {
                 let new = self.users.insert(session, user.name).is_none();
                 if !new {

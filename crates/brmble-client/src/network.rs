@@ -522,6 +522,7 @@ impl State {
             SessionEvent::CertificatePinned(certificate) => Event::CertificatePinned(certificate),
             SessionEvent::Online { session } => Event::Online { session },
             SessionEvent::Route(route) => Event::Route(route),
+            SessionEvent::Copies(news) => Event::Copies(news),
             SessionEvent::BandwidthLimit(limit) => {
                 self.network.standing.set_limit(limit);
                 Event::BandwidthLimit(limit)

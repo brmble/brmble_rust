@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use brmble_proto::control::messages::{self, CryptSetup};
 use brmble_proto::control::{ControlMessage, tunnel_frame};
+use brmble_proto::copies::{CopyNews, CopySwitch};
 use brmble_proto::packet::Packet;
 use brmble_proto::*;
 
@@ -1055,6 +1056,51 @@ fn an_answer_that_leaves_a_number_out_says_nothing_about_copies() {
         assert!(answer(2900, 200, false), "{field}");
         assert!(answer(3350, 250, true), "{field}");
     }
+}
+
+/// The lines have all that the rule got. So the same rule turns copies on and off at the same lines again.
+#[test]
+fn the_news_about_copies_is_enough_to_do_it_again() {
+    let mut rig = Rig::online();
+    talk_with_loss(&mut rig, 12, 10);
+    talk_with_loss(&mut rig, 25, 0);
+    talk_with_loss(&mut rig, 12, 10);
+    rig.receive(CryptSetup::default());
+    talk_with_loss(&mut rig, 12, 10);
+    // Only pings, so after half a minute nobody knows, and that is between two answers.
+    rig.run(secs(40));
+    rig.session.on_connection_lost(rig.now);
+    rig.settle();
+
+    let (mut switch, mut on) = (CopySwitch::default(), false);
+    let (mut switched, mut anew, mut answers) = (Vec::new(), 0, 0);
+    let mut lines = rig.copies.iter().map(ToString::to_string).peekable();
+    while let Some(line) = lines.next() {
+        let at = match line.parse().unwrap() {
+            CopyNews::Reported(reported) => {
+                switch.reported(reported);
+                answers += 1;
+                reported.answered
+            }
+            CopyNews::Anew { at } => {
+                switch = CopySwitch::default();
+                anew += 1;
+                at
+            }
+            CopyNews::Switched { at, on: now } => {
+                switched.push(now);
+                on = now;
+                at
+            }
+        };
+        // If this turned them on or off, the next line says so.
+        let next = lines.peek().map(|line| line.parse());
+        if !matches!(next, Some(Ok(CopyNews::Switched { .. }))) {
+            assert_eq!(switch.is_on(at), on, "{line}");
+        }
+    }
+    assert_eq!(switched, [true, false, true, false, true, false]);
+    assert_eq!((anew, answers), (2, 20), "{:?}", rig.copies);
 }
 
 /// Over TCP nothing gets lost. The server still counts what we try over UDP.

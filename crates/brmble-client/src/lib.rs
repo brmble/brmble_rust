@@ -36,6 +36,7 @@ mod windows;
 
 pub use brmble_proto::bandwidth::AudioFormat;
 pub use brmble_proto::control::messages::{permission_denied::DenyType, reject::RejectType};
+pub use brmble_proto::copies::CopyNews;
 pub use brmble_proto::{
     Channel, Credentials, Fingerprint, JoinError, NoUserHash, OfflineReason, ROOT_CHANNEL, Route,
     Statistics, Time, TransmitMode, User, UserHash, VoiceBlocked, VoiceSettings,

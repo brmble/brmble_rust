@@ -1265,7 +1265,7 @@ fn apply(
             line.tunnel.get_or_insert(now);
         }
         Event::Route(Route::Udp) => line.tunnel = None,
-        Event::BandwidthLimit(_) => {}
+        Event::BandwidthLimit(_) | Event::Copies(_) => {}
         Event::PermissionDenied {
             kind,
             permission,
