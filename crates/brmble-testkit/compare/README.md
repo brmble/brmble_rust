@@ -241,6 +241,101 @@ What to keep in mind:
 
 The narrow line is a fixed rate with a queue of 100 ms; what would wait longer is lost. Each packet takes 32 bytes for IP, UDP and the encryption, and what Mumble puts around the sound. "Worse" means more missing speech than without copies, or a median delay more than 20 ms above that.
 
+## Copies inside the present rate, and DRED
+
+Copies pass the trial above but make every talker send more, so they do harm on a full line. This trial asked for two ways that send no more than now. **Neither passed, and nothing of it is in the program.** The rules were in a local commit before any score. That one was never pushed; the commit before this text has them as they were.
+
+| | Outcome |
+|---|---|
+| **E34:** copies inside 72 kb/s, so 33.6 kb/s twice | **No.** It passed rules 1 to 6, 8 and 9 and failed rule 11 |
+| **DRED** in 72 and in 90 kb/s (D72, D90) | **No.** Both failed rule 1: no gain on N4 against what we send now, and a small one on N5. Stopped there |
+
+All of it was measured in the simulator with commit `02ba31e11009478dfde4a0604f2e56a8cefd7548` of libopus, from after 1.6.1 and not released. The controls were made again with it. On N6 A72 went from 2.68 to 2.61 and E43 from 3.15 to 3.07; the others moved by at most 0.05. Speech, seeds, traces and calls are those of the first trial. Our side still had deep concealment. So these numbers are not those of the program today, which has libopus 1.6.1 and plain concealment.
+
+### Rules of this trial
+
+Those of the first trial, with E34, D72 or D90 in the place of E43 (rule 5 with 33.6 kb/s, or with D72, heard by the model of tuned Mumble), and:
+
+- Every rule compares cells of this trial, never with stored scores.
+- **9. On a full line** (N1, 0.8 and 1.0 times the need, one and four talkers, with pauses and nonstop) E34 and D72 lose at most 0.5 points more packets than A72.
+- **10. Time, only for DRED.** Not measured, because DRED stopped before it.
+- **11. No restored frame is more than 6 dB louder than the original,** on N4, N5 and N6. A frame has 10 ms. The original is what was said, at the loudest place within 5 ms, and at least -50 dBFS. A frame that is as much too loud without any loss is the coder's own and does not count.
+
+**E34 was thought of after the scores of the first trial were known**, so it had to pass all rules by itself.
+
+### E34
+
+| Rule | N4 | N5 | N6 |
+|---|---|---|---|
+| 1. PLCMOS against tuned Mumble | +0.27 [0.22, 0.32] | +0.48 [0.39, 0.57] | +0.53 [0.44, 0.61] |
+| 1. PLCMOS against A72 | +0.12 [0.10, 0.14] | +0.39 [0.35, 0.43] | +0.45 [0.41, 0.49] |
+| 4. Gaps and jumps per minute, tuned Mumble | 51, 250 | 72, 373 | 160, 539 |
+| **11. Restored frames that are too loud** | **8 of 2,554** | **15 of 11,126** | **67 of 15,068** |
+
+- **Without loss** (rule 6) it is as good as A72: PLCMOS +0.01 [0.00, 0.03], ViSQOL -0.02 [-0.03, -0.01]. For a listener with Mumble (rule 5) the same: +0.01 [-0.01, 0.02] and -0.02 [-0.03, -0.02].
+- **Delay:** 5.6 ms above tuned Mumble on N4 (rule 2), and nothing on N1 and N2 (rule 3).
+- **Rule 8:** worth it from 5% loss.
+- **A full line** (rule 9) gets no fuller: at most as many packets lost as with A72 in all eight cases. One talker with pauses on a line of 0.8 then misses 0.2% of the speech, and 15.6% without copies.
+- **What the scores do not hear:** PLCMOS and our ViSQOL (speech mode) work at 16 kHz, so nothing above 8 kHz counts. There 33.6 kb/s has the right loudness, within 0.2 dB in every band, but not the right detail: from 8 to 12 kHz the signal is 0.6 dB below the error, and 6.9 dB above it at 72 kb/s.
+
+### DRED
+
+A small description of the last speech in every packet, from which a neural network makes the speech again. The least that is of use repeats 80 ms and costs 24 kb/s at 10 ms packets [computed]. It was set once, for 10% expected loss, and not tuned.
+
+| PLCMOS | N4 | N5 |
+|---|---|---|
+| D72 against A72 | **-0.000 [-0.024, 0.023]** | +0.06 [0.03, 0.09] |
+| D90 against A72 | **-0.005 [-0.021, 0.012]** | +0.07 [0.05, 0.09] |
+| D72, D90 against tuned Mumble | +0.16, +0.15 | +0.15, +0.16 |
+
+- **Why it stopped before N6 and the other rules.** The rules had this text: "DRED stops early if neither D72 nor D90 is at least 0.15 above M72 on both N4 and N5." **That did not happen:** D72 was +0.156 and +0.153 above M72, and D90 +0.151 and +0.160. We stopped because rule 1 also asks for a gain over A72 on N4, with the interval above zero. Neither had one, so no later outcome could change the verdict. That was a decision during the trial, not a rule from before it.
+- It did bring speech back: 10.5 s in one N4 call of 24 minutes.
+- **3 to 5% of its restored frames are more than 6 dB too loud**, against less than 1% for E34.
+- **For who tries again:** `OPUS_RESET_STATE` also clears the setting for DRED, so it has to be set after every reset. The two faults of 1.6.1 in the [README of the engine](../../brmble-engine/README.md#left-out) are repaired in this commit [read, not tested].
+
+### Too loud after a loss
+
+Rule 11 looks at restored frames only. What somebody hears are all frames, so they were counted afterwards, for information. That does not change the outcome. Frames more than 6 dB louder than the original, per minute of speech, whatever they come from:
+
+| Libopus of this trial | N3-5 | N3-10 | N4 | N5 | N6 |
+|---|---|---|---|---|---|
+| M72 | 20.3 | 31.4 | 22.9 | 29.3 | 55.9 |
+| A72 | 11.7 | 17.1 | 19.5 | 18.4 | 40.0 |
+| E34 | 6.2 | 8.1 | 14.5 | 10.2 | 34.8 |
+
+[measured. The fade of the program from 60 to 120 ms is in A72 and E34. M72 is the coder and the concealment of Mumble, without its playout]
+
+- **Most of them are concealed frames,** in every way to send. In the 15 worst of E34 the talker had gone quiet in the gap, and the concealment before the restored frame had talked on.
+- **That led to a fault in what we had:** with libopus 1.6.1 our concealment was much louder than that of Mumble. It is [repaired](#concealment-that-is-too-loud).
+- **These counts, and that of rule 11, were rounded to 0.1 dB,** so they are slightly low. The worst restored frames are 14 to 17 dB too loud, so rule 11 fails either way.
+
+A new trial of E34 comes after the repair, with rules of its own.
+
+```bash
+bash trial.sh HARNESS WORK E34-deep M34          # after the other cells
+python pack.py WORK results
+python verdict.py results                        # all but rules 9 and 11
+cargo run --release -p brmble-testkit --example loud -- E34-deep WORK/trial-speech.wav WORK/traces/N4.json FRAMES.json
+```
+
+Rule 11 counts the rows of kind 2 in FRAMES.json, but not those that are as loud without loss. Rule 9 is the mean of `packets_lost` over the two calls:
+
+```bash
+for talkers in 1 4; do
+    for share in 80 100; do
+        for pauses in "" --voice-activity; do
+            for way in "--bitrate 72000" "--bitrate 33600 --copies 2 --copy-wait-ms 20"; do     # A72 and E34
+                brmble-sim --speech WORK/trial-speech.wav --lead-ms 5 --minutes 24 --runs 2 --receivers brmble \
+                    --coder low-delay --talkers $talkers $pauses $way --json \
+                    --line-kbps $((102 * talkers * share / 100)) WORK/traces/N1.json
+            done
+        done
+    done
+done
+```
+
+These commands use libopus 1.6.1. The later one was put in with a `patch` for `opusic-sys`, and that is not kept.
+
 ## Concealment that is too loud
 
 Counted on 2026-12-28: how many frames of 10 ms are far louder than what was said, per minute of speech. A frame counts when it is more than 6 or 12 dB above the loudest place of the original within 5 ms.

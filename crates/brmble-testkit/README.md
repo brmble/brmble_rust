@@ -686,6 +686,8 @@ The other traces do not change at all, because nothing is overtaken there. That 
 
 Which way to send helps most when packets are lost, tried before anything of it was built. **A copy of the packet from two places back wins.** The speech coder with FEC does not. The rules were fixed before any score was seen, except for one that came later and holds 43 kb/s to more. They are with everything else in [`compare/`](compare/README.md#the-trial-with-lost-packets).
 
+Copies that fit inside the present 72 kb/s, and DRED, were tried later and [did not pass](compare/README.md#copies-inside-the-present-rate-and-dred).
+
 | PLCMOS, mean difference [95% interval] | N1 | N4 | N5 | N6 |
 |---|---|---|---|---|
 | 72 kb/s with a copy, against tuned Mumble at 72. At least 0.15 is needed on N4 to N6 | +0.01 [-0.02, 0.03] | +0.24 [0.16, 0.33] | +0.45 [0.37, 0.53] | +0.56 [0.48, 0.64] |
