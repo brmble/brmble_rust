@@ -131,7 +131,7 @@ pub enum SendCopies {
     Never,
     /// While the server misses much of what we send, see [`brmble_proto::copies`].
     AgainstLoss,
-    /// Only for tests.
+    /// Only for tests. Not while voice goes over TCP, where nothing gets lost.
     Always,
 }
 

@@ -207,6 +207,8 @@ impl State {
         self.report_voice_blocked();
         let needed = self.session.needs_copies(self.now());
         self.network.standing.set_copies(needed);
+        let route = self.session.statistics().route;
+        self.network.standing.set_over_udp(route == Route::Udp);
         if busy {
             return Round::Busy;
         }
@@ -1116,6 +1118,8 @@ pub(crate) mod tests {
             let fake = FakeServer::start("").unwrap();
             fake.block_udp(route == Route::Tunnel);
             let mut anna = ByHand::by(&fake, Arc::default(), route);
+            let standing = &anna.state.network.standing;
+            assert_eq!(standing.is_over_udp(), route == Route::Udp);
             anna.voice.send(1, &alone, false).unwrap();
             anna.voice.send(2, &alone, false).unwrap();
             anna.voice.send(3, with_copy, true).unwrap();

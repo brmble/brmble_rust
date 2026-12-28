@@ -71,6 +71,7 @@ struct Mouth {
     copies: SendCopies,
     /// The server misses much.
     much_is_lost: bool,
+    over_udp: bool,
     /// When the microphone gave something last.
     newest: Time,
     /// It can give nothing for this long.
@@ -139,6 +140,7 @@ impl Sending {
             wanted,
             copies: SendCopies::Never,
             much_is_lost: false,
+            over_udp: false,
             newest: Time::ZERO,
             longest: GONE,
             is_gone: false,
@@ -201,9 +203,9 @@ impl Mouth {
         }
         self.follow();
         let standing = self.exit.voice.standing();
-        let news = (standing.limit(), standing.copies());
-        if news != (self.limit, self.much_is_lost) {
-            (self.limit, self.much_is_lost) = news;
+        let news = (standing.limit(), standing.copies(), standing.is_over_udp());
+        if news != (self.limit, self.much_is_lost, self.over_udp) {
+            (self.limit, self.much_is_lost, self.over_udp) = news;
             self.choose_format();
         }
         // The key thread hangs, or the computer was asleep.
@@ -357,7 +359,7 @@ impl Mouth {
             copies: false,
         };
         let format = match self.copies {
-            SendCopies::Always => format.against_loss(),
+            SendCopies::Always if self.over_udp => format.against_loss(),
             SendCopies::AgainstLoss if self.much_is_lost => format.against_loss(),
             _ => format,
         };
@@ -983,6 +985,7 @@ mod tests {
             let mut anna = ByHand::new(Transmit::Continuous, false);
             anna.sending = anna.sending.with_copies(choice);
             anna.standing.set_open(true);
+            anna.standing.set_over_udp(true);
             anna.run(ms(200));
             for (much_is_lost, wanted) in [(false, usual), (true, with_loss), (false, usual)] {
                 anna.standing.set_copies(much_is_lost);
@@ -1000,6 +1003,7 @@ mod tests {
         let mut anna = ByHand::new(Transmit::Continuous, false);
         anna.sending = anna.sending.with_copies(SendCopies::Always);
         anna.standing.set_open(true);
+        anna.standing.set_over_udp(true);
         anna.run(ms(200));
         let usual = Format::default();
         let other = |bitrate, frames_per_packet| Format {
@@ -1019,6 +1023,13 @@ mod tests {
         copies_of(&mut anna);
         assert_eq!(copies_of(&mut anna), 0);
         anna.standing.set_limit(558_000);
+        assert!(copies_of(&mut anna) > 5);
+        // UDP does not work for a while, so voice goes over TCP.
+        anna.standing.set_over_udp(false);
+        copies_of(&mut anna);
+        assert_eq!(anna.sending.mouth.exit.board.format(), usual);
+        assert_eq!(copies_of(&mut anna), 0);
+        anna.standing.set_over_udp(true);
         assert!(copies_of(&mut anna) > 5);
     }
 
