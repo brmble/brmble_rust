@@ -607,6 +607,9 @@ fn a_million_random_steps_never_leave_the_microphone_open() {
 
 /// A button of the mouse does not repeat itself. And while it is up, the system sometimes says that it is
 /// down.
+///
+/// The worst is both at once, for a key too: the "up" is lost, and then the system says "down" for up to a
+/// minute. Nobody can see that, so only 30 seconds without speech end it.
 fn random_steps(talk: Key) {
     const STEP: u64 = 20;
     let is_button = talk.button().is_some();
@@ -622,21 +625,30 @@ fn random_steps(talk: Key) {
     // The system says "down" for a button that is up, and how often that blocked it.
     let (mut lies, mut lied) = (false, 0_u32);
     let mut spoke = now;
-    let (mut opened, mut not_down, mut late) = (0_u32, 0_u32, 0_u32);
+    // The worst goes on until then, and the finger rests. Until then nobody speaks.
+    let (mut worst, mut quiet) = (now, now);
+    // When the system said "down" last although the key is up, and when the microphone opened.
+    let (mut fooled, mut began) = (now, now);
+    let mut longest = Time::ZERO;
+    let (mut opened, mut not_down, mut late, mut silent) = (0_u32, 0_u32, 0_u32, 0_u32);
     // When a repeat comes that waited somewhere, and how often one opened the microphone.
     let mut waits: Option<Time> = None;
     let mut mistakes = 0_u32;
     for _ in 0..1_000_000 {
         let hangs = dice.roll(5000) == 0;
         now += ms(if hangs { 400 } else { 1 + dice.roll(STEP) });
-        if dice.roll(3) == 0 {
+        if now >= quiet && dice.roll(3) == 0 {
             spoke = now;
         }
-        let says = (down || lies && !rules.is_held()) && !blind;
+        let says = (down || lies || now < worst) && !blind;
+        if says && !down {
+            fooled = now;
+        }
         if rules.next_look().is_some_and(|next| next <= now) {
             match rules.look(now, says, spoke) {
                 Some(Why::NotDown) => not_down += 1,
                 Some(Why::Late) => late += 1,
+                Some(Why::Silence) => silent += 1,
                 _ => {}
             }
         }
@@ -644,6 +656,8 @@ fn random_steps(talk: Key) {
         let mut events = [None; 3];
         events[2] = waits.take_if(|time| *time <= now).map(|_| true);
         match dice.roll(12) {
+            // Nothing else happens then, or it would be over soon.
+            _ if now < worst => {}
             0 => {
                 (down, since) = (!down, now);
                 press += u64::from(down);
@@ -652,6 +666,11 @@ fn random_steps(talk: Key) {
                 events[1] = (dice.roll(8) == 0).then_some(down);
                 if !down && dice.roll(2) == 0 {
                     waits = Some(now + ms(dice.roll(150)));
+                }
+                if !down && !blind && rules.is_held() && dice.roll(300) == 0 {
+                    events = [None; 3];
+                    worst = now + ms(dice.roll(60_000));
+                    quiet = if dice.roll(2) == 0 { worst } else { now };
                 }
             }
             // It repeats itself.
@@ -683,16 +702,24 @@ fn random_steps(talk: Key) {
                     mistakes += 1;
                     since = now;
                 }
-                rules.look(now, down, spoke);
+                began = now;
+                rules.look(now, down || lies || now < worst, spoke);
             }
         }
         if rules.is_held() && !down {
-            let open = now - since;
+            longest = longest.max(now - since);
+            // Since the system could know it.
+            let open = now - since.max(fooled);
             assert!(open <= LOOK + ms(STEP), "open for {open:?} without a key");
+            let silence = now - spoke.max(began);
+            let most = SILENCE + LOOK + ms(STEP);
+            assert!(silence <= most, "open for {silence:?} without speech");
         }
     }
     println!("{opened} holds, and {mistakes} by mistake");
     println!("Ended by looking: {not_down}, too late: {late}, blocked by a wrong \"down\": {lied}");
+    println!("Ended by silence: {silent}, the longest without a key: {longest:?}");
     assert!(opened > 5000 && mistakes > 500 && not_down > 500 && late > 10);
+    assert!(silent > 5 && longest > SILENCE);
     assert_eq!(lied > 100, is_button);
 }
