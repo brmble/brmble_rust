@@ -34,7 +34,7 @@ jobs:
   pulse:
     runs-on: ubuntu-latest
     env:
-      FEATURES: brmble-device/pulse,brmble-cli/pulse,brmble-app/pulse
+      FEATURES: brmble-device/pulse,brmble-cli/pulse
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -43,9 +43,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libpulse-dev
       - run: >
-          cargo clippy -p brmble-device -p brmble-cli -p brmble-app --features "$FEATURES" --all-targets --locked
-          -- -D warnings
-      - run: cargo test -p brmble-device -p brmble-cli --features brmble-device/pulse,brmble-cli/pulse --lib --locked
+          cargo clippy -p brmble-device -p brmble-cli -p brmble-app --features "$FEATURES,brmble-app/pulse"
+          --all-targets --locked -- -D warnings
+      - run: cargo test -p brmble-device -p brmble-cli --features "$FEATURES" --lib --locked
       - run: cargo build -p brmble-cli --features "$FEATURES" --example brmble-pulse --locked
 
   # The portable crates must keep compiling for Android (docs/PLAN.md, principle 6).
