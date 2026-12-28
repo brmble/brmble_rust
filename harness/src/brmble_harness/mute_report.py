@@ -57,8 +57,8 @@ def record_plan(root, runs, built, trial=None):
 
 
 def _runs(root):
-    """Every try that was finished, as (folder, what is in run.json)."""
-    return [(path.parent, json.loads(path.read_text())) for path in sorted(Path(root).glob("**/try*/run.json"))]
+    """Every try that was finished, as (run.json, what is in it)."""
+    return [(path, json.loads(path.read_text())) for path in sorted(Path(root).glob("**/try*/run.json"))]
 
 
 def report(root):
@@ -66,7 +66,8 @@ def report(root):
     if not found:
         raise ValueError(f"there are no recordings in {root}")
     combinations, bad, refused = defaultdict(list), [], []
-    for folder, run in found:
+    for path, run in found:
+        folder = path.parent
         name = f"{folder.parent.name}/{folder.name}"
         if run["invalid"]:
             refused.append({"recording": name, "why": run["invalid"]})
