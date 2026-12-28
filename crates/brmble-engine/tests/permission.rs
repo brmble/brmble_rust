@@ -211,6 +211,9 @@ struct Compared {
     unclear: usize,
     /// Utterances that the key began.
     by_key: usize,
+    /// Utterances that the key began, of which nothing is known: the volume knew what had left before, and
+    /// without that the detector decided otherwise. They are not in `by_key`.
+    key_unclear: usize,
     /// Only equal without what had left before it was forbidden.
     remembered: usize,
 }
@@ -221,6 +224,7 @@ impl Compared {
         self.times += more.times;
         self.unclear += more.unclear;
         self.by_key += more.by_key;
+        self.key_unclear += more.key_unclear;
         self.remembered += more.remembered;
     }
 }
@@ -249,6 +253,28 @@ impl Run {
                 (one.sequence, one.recorded, one.last, one.sound.len())
                     == (two.sequence, two.recorded, two.last, two.sound.len())
             })
+    }
+
+    /// The first step at which they decided otherwise or sent another packet, apart from the sound.
+    fn parts_from(&self, other: &Self) -> usize {
+        let mut decisions = self.decisions.iter().zip(&other.decisions);
+        let decision = decisions.position(|(one, two)| one != two);
+        let form = |run: &Self, n: usize| {
+            let sent = run.sent.get(n)?;
+            Some((
+                sent.step,
+                sent.sequence,
+                sent.recorded,
+                sent.last,
+                sent.sound.len(),
+            ))
+        };
+        let packets = 0..self.sent.len().max(other.sent.len());
+        let packet = packets.map(|n| (form(self, n), form(other, n)));
+        let packet = packet.filter(|(one, two)| one != two);
+        let steps = packet.flat_map(|(one, two)| [one, two]).flatten();
+        let steps = steps.map(|(step, ..)| step).chain(decision);
+        steps.min().unwrap_or(self.decisions.len())
     }
 
     /// The sound of what was sent before that step.
@@ -723,7 +749,8 @@ impl Series {
             }
             compared.remembered += 1;
         }
-        compared.by_key = series.compare_the_key(&steps, &model, sound, &run)?;
+        (compared.by_key, compared.key_unclear) =
+            series.compare_the_key(&steps, &model, sound, &run)?;
         Ok(compared)
     }
 
@@ -765,21 +792,22 @@ impl Series {
     /// Nothing of that may be in an utterance that the key began. Returns how many those were.
     ///
     /// The volume may know what left under another rule, because everybody heard that. So with the volume it is
-    /// done again with only the sound that had not left when the utterance began, and that has to be equal.
+    /// done again with only the sound that had not left when the utterance began, and that has to be equal
+    /// for as long as both decide the same. If that is not until the end, it counts as unclear: the second number.
     fn compare_the_key(
         &self,
         steps: &[Step],
         model: &Model,
         sound: &[f32],
         run: &Run,
-    ) -> Result<usize, String> {
+    ) -> Result<(usize, usize), String> {
         let turned = sound.iter().zip(&model.other_rule);
         let turned = turned.map(|(s, other)| if *other { -s } else { *s });
         let other = self.play(steps, &turned.collect::<Vec<f32>>());
         if !run.decides_like(&other) {
-            return Ok(0);
+            return Ok((0, 0));
         }
-        let mut compared = 0;
+        let (mut compared, mut unclear) = (0, 0);
         let mut packets = (0..run.sent.len()).peekable();
         for start in run.starts() {
             // Until another rule comes in, and that sound may leave too.
@@ -787,7 +815,7 @@ impl Series {
             let mut blocks = blocks.filter(|(_, step)| matches!(step, Step::Block { .. }));
             let end = blocks.find(|(step, _)| !model.keyed[*step]);
             let end = end.map_or(steps.len(), |(step, _)| step);
-            compared += usize::from(end > start);
+            let mut is_clear = true;
             // All packets of this utterance are equal but for what the volume may know.
             let mut remembered = false;
             for n in packets.by_ref() {
@@ -800,16 +828,27 @@ impl Series {
                     let Some(left) = self.had_left(steps, sound, run, start) else {
                         return Err(format!("{leak}, and nothing had left"));
                     };
-                    let turned = sound.iter().zip(&model.other_rule).enumerate();
-                    let turned =
-                        turned.map(|(n, (s, other))| if *other && n >= left { -s } else { *s });
-                    let other = self.play(steps, &turned.collect::<Vec<f32>>());
-                    let is_here = |sent: &Sent| (start..end).contains(&sent.step);
-                    let mut both = run.sent.iter().zip(&other.sent);
-                    if run.decides_like(&other)
-                        && both.any(|(one, two)| is_here(one) && one.sound != two.sound)
-                    {
-                        return Err(format!("{leak} {WITHOUT}"));
+                    // The other sign can move a decision, and then a bit softer often does not.
+                    is_clear = false;
+                    for change in [-1.0, 0.99] {
+                        let changed = sound.iter().zip(&model.other_rule).enumerate();
+                        let changed =
+                            changed.map(
+                                |(n, (s, other))| {
+                                    if *other && n >= left { change * s } else { *s }
+                                },
+                            );
+                        let other = self.play(steps, &changed.collect::<Vec<f32>>());
+                        let same = run.parts_from(&other);
+                        let is_here = |sent: &Sent| (start..end.min(same)).contains(&sent.step);
+                        let mut both = run.sent.iter().zip(&other.sent);
+                        if both.any(|(one, two)| is_here(one) && one.sound != two.sound) {
+                            return Err(format!("{leak} {WITHOUT}"));
+                        }
+                        is_clear = same >= end;
+                        if is_clear {
+                            break;
+                        }
                     }
                     remembered = true;
                 }
@@ -817,8 +856,12 @@ impl Series {
                     break;
                 }
             }
+            if end > start {
+                compared += usize::from(is_clear);
+                unclear += usize::from(!is_clear);
+            }
         }
-        Ok(compared)
+        Ok((compared, unclear))
     }
 
     /// Without the faults the gains depend on all sound, and then there is nothing to compare.
@@ -2260,6 +2303,8 @@ fn compare_all(
         volume.remembered * REMEMBERED <= volume.series,
         "{volume:?}"
     );
+    // Of 2,004 series there was none.
+    assert!(volume.key_unclear <= 1, "{volume:?}");
     #[cfg(feature = "faults")]
     assert!(on.remembered * REMEMBERED <= on.series, "{on:?}");
 }
