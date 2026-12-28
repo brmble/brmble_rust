@@ -173,7 +173,7 @@ def mute_check(args):
 
 
 def mute_session(args):
-    from . import corpus, mute_session
+    from . import corpus, mute_session, mute_verdict, report
 
     corpus.verify()
     if args.plan:
@@ -184,6 +184,11 @@ def mute_session(args):
         print(f"recorded. {mute_session.FILES} is {mute_session.record(args.record)}, and has to be committed now")
     elif args.open:
         mute_session.open_sealed(args.open)
+    elif args.verdict:
+        r = mute_verdict.run(args.verdict, args.jobs)
+        out = report.write(Path(args.verdict) / "verdict", r, mute_verdict.markdown(r))
+        print(f"{r['status']}: {out / 'report.md'}")
+        return {"green": PASS, "red": FAILED}.get(r["status"], NOTHING_PROVEN)
     else:
         mute_session.check_plan()
         print(f"everything here is as in the plan: {mute_session.plan_hash()}")
@@ -393,10 +398,12 @@ def parser():
     s.add_argument("--encoder", help="libencoder.so of the program, if it is not next to it")
 
     s = add("mute-session", mute_session, "a session of `mute` by a plan that was fixed before. Checks the plan, or:")
+    s.add_argument("--jobs", type=int, default=1, help="recordings that are judged at the same time")
     s = s.add_mutually_exclusive_group()
     s.add_argument("--plan", nargs=9, metavar="COMMIT", help="fix the plan: the program, and faults 1 to 8")
     s.add_argument("--record", metavar="FOLDER", help="make the recordings and seal them. Shows nothing of them")
     s.add_argument("--open", metavar="FOLDER", help="let the frozen judge and account look at them")
+    s.add_argument("--verdict", metavar="FOLDER", help="let both look at all of them, once, and say what the plan asks")
 
     s = add("mute-starts", mute_starts, "does the search of `mute-account` find the start of every utterance?")
     s.add_argument("--sent", help="the program examples/sent of brmble-testkit")

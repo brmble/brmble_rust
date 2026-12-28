@@ -7,8 +7,9 @@ import pytest
 from made_up import sent, voices
 
 from brmble_harness import mute_starts
+from brmble_harness.histories import Histories
 from brmble_harness.mute_account import Piece
-from brmble_harness.packets import FRAME
+from brmble_harness.packets import FRAME, _left_out
 from brmble_harness.signals import SR
 
 SCENE = {"scene": "calm-1-000", "kind": "calm", "other_speech": True, "udp": True, "gain_db": 0, "under": "nothing"}
@@ -70,6 +71,44 @@ def test_only_places_that_the_bytes_tell_apart_can_be_wrong():
     assert elsewhere(30_000, 29_519) == "wrong" and elsewhere(30_000, 29_520) is None
 
 
+def test_the_whole_input_of_a_packet_is_compared():
+    """The place says nothing about the fade after a cut and about what was before the packet."""
+    mic, places = voices(2), [48_000 + n * FRAME for n in range(4)]
+    places[3] += 100  # so much is left out before it
+    before, frame = np.float32(mic[places[3] - 220 : places[3] - 100]), np.float32(mic[places[3] - 100 :][:580])
+    trace = type("Trace", (), {"known": [None, None, None, (before, _left_out(frame.copy(), 100))]})
+    assert mute_starts.same_input(trace, 3, places, mic)
+    assert mute_starts.same_input(trace, 1, places, mic) is None
+    trace.known[3] = before, _left_out(np.float32(mic[places[3] - 50 :][:530]), 50)
+    assert not mute_starts.same_input(trace, 3, places, mic)
+    trace.known[3] = before + np.float32(1e-6), _left_out(frame.copy(), 100)
+    assert not mute_starts.same_input(trace, 3, places, mic)
+
+
+def test_sound_that_the_search_did_not_see_has_to_be_noticed():
+    """As if the program had sent a little more than the search found, and just that had been closed."""
+    mic, places = voices(2), [48_000 + n * FRAME for n in range(5)]
+    pieces = [Piece("same", place, place + FRAME) for place in places]
+
+    def says(found):
+        asked = []
+        trace = type("Trace", (), {"histories": lambda self, shut: asked.append(shut) or found})()
+        return mute_starts.noticed(trace, pieces, places, mic), asked
+
+    assert says(None) == (None, [])
+    pieces[2] = Piece("same", places[2] + 10, places[2] + FRAME)
+    pieces[2].first -= 10
+    pieces[2].until -= 10
+    for found, answer in (
+        (None, "unseen"),
+        (Histories(), "unseen"),
+        (Histories(closed=True), "closed"),
+        (Histories(lost="too many"), "lost"),
+    ):
+        said, (shut,) = says(found)
+        assert said == answer and shut[-1] == 10 and shut[places[2] + FRAME - 10] == 0
+
+
 def test_places_that_are_alike_are_counted_and_named(scene, monkeypatch):
     second = 2 * SR + FRAME  # the place of packet 1, with the second of silence that comes before every scene
     monkeypatch.setattr(mute_starts, "elsewhere", lambda piece, place, mic: "zeros" if place == second else None)
@@ -92,6 +131,19 @@ def test_results_of_different_versions_are_not_put_together(scene):
 
 def test_without_any_utterance_nothing_is_shown():
     assert mute_starts.summary([SCENE], [])["status"] == "NOT all found"
+
+
+def test_a_scene_without_packets_counts(scene):
+    r = scene()
+    r = mute_starts.summary([SCENE, SCENE | {"scene": "calm-1-006"}], r["rows"])
+    assert r["status"] == "NOT all found" and r["empty"] == ["calm-1-006"]
+    assert "**Scenes without any packet:** calm-1-006." in mute_starts.markdown(r)
+
+
+@pytest.mark.parametrize("what", ["gave_up", "unseen"])
+def test_what_nobody_knows_is_not_found(scene, what):
+    r = scene()
+    assert mute_starts.summary([SCENE], [r["rows"][0] | {what: 1}])["status"] == "NOT all found"
 
 
 @pytest.mark.parametrize("kind", mute_starts.KINDS)
