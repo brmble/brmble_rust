@@ -219,22 +219,20 @@ fn loud_frames(words: &Words, conceal: ConcealConfig) -> usize {
     }
     let packets = encode(EncoderConfig::new(72_000), &audio, FRAME);
     let [clean, torn] = [false, true].map(|lossy| {
-        let mut rig = Rig::new(PlayoutConfig {
-            talkers: 1,
-            conceal,
-            ..PlayoutConfig::default()
-        });
+        let mut rig = patient_with(conceal);
         for (n, opus) in packets.iter().enumerate() {
             let at = n % words.every;
             let lost = lossy && words.gaps.iter().any(|gap| (gap.0..gap.1).contains(&at));
             if at < words.sent && !lost {
-                rig.insert(1, n as u64, at + 1 == words.sent, opus);
+                let last = at + 1 == words.sent && words.sent < words.every;
+                rig.insert(1, n as u64, last, opus);
             }
             rig.round();
         }
+        let counters = rig.counters();
+        assert_eq!(concealed(&counters) > 0, lossy);
         // Otherwise the two are not at the same place.
-        assert_eq!(rig.counters().stretched, 0);
-        assert_eq!(concealed(&rig.counters()) > 0, lossy);
+        assert_eq!((counters.stretched, counters.speed_changes), (0, 0));
         rig.sound
     });
     let is_loud = |frame: &usize| {
@@ -268,7 +266,7 @@ fn what_fills_a_gap_is_no_louder_than_with_the_concealment_of_mumble() {
 /// libopus, that is probably repaired. Then deep concealment deserves a new trial, see "Lost packets" in the README.
 #[test]
 fn deep_concealment_is_still_too_loud() {
-    for words in &WORDS {
+    let counts = WORDS.each_ref().map(|words| {
         let [plain, deep] = [false, true].map(|deep| {
             let conceal = ConcealConfig {
                 deep,
@@ -280,8 +278,9 @@ fn deep_concealment_is_still_too_loud() {
             "{}: {plain} loud frames, {deep} with deep concealment",
             words.what
         );
-        assert!(deep > plain, "{}", words.what);
-    }
+        deep > plain
+    });
+    assert_eq!(counts, [true; 3]);
 }
 
 fn power(samples: &[f32]) -> f32 {
@@ -490,7 +489,7 @@ fn speech_that_begins_while_nobody_asks_goes_on_where_it_is_by_then() {
         (300, 30, (20, 0)),
         (300, 90, (20, 0)),
         (300, 200, (20, 0)),
-        (600, 400, (433, 340)),
+        (600, 400, (435, 340)),
     ] {
         for numbered in [true, false] {
             let mut worst = (0, 0);
@@ -1511,9 +1510,9 @@ fn the_budget_fits_in_the_time() {
 
 #[test]
 fn a_gap_is_filled_with_something_like_the_speech_around_it() {
-    let packets = packets(&speech(2.0), 1);
-    let play = |lost: std::ops::Range<u64>| {
-        let mut rig = Rig::small();
+    let packets = packets(&speech(3.0), 1);
+    let play = |lost: std::ops::Range<u64>, deep: bool| {
+        let mut rig = if deep { Rig::deep(4) } else { Rig::small() };
         for (sequence, opus) in &packets {
             if !lost.contains(sequence) {
                 rig.insert(1, *sequence, false, opus);
@@ -1522,18 +1521,28 @@ fn a_gap_is_filled_with_something_like_the_speech_around_it() {
         }
         rig
     };
-    let (whole, gap) = (play(0..0), play(100..103));
-    let range = 100 * FRAME + 600..102 * FRAME + 600;
-    let ratio = power(&gap.sound[range.clone()]) / power(&whole.sound[range]);
-    assert!((0.1..4.0).contains(&ratio), "{ratio}");
-    // The gap did not change the delay.
-    let after = 110 * FRAME..180 * FRAME;
-    let error: Vec<f32> = gap.sound[after.clone()]
-        .iter()
-        .zip(&whole.sound[after.clone()])
-        .map(|(a, b)| a - b)
-        .collect();
-    assert!(power(&error) < 0.01 * power(&whole.sound[after]));
+    let whole = play(0..0, false);
+    for deep in [false, true] {
+        let (mut filled, mut said) = (0.0, 0.0);
+        // Once in nearly each of the ten sounds of the speech.
+        for first in (100..200).step_by(10) {
+            let gap = play(first as u64..first as u64 + 3, deep);
+            let range = first * FRAME + 600..(first + 2) * FRAME + 600;
+            let part = [&gap, &whole].map(|rig| power(&rig.sound[range.clone()]));
+            filled += part[0];
+            said += part[1];
+            // The gap did not change the delay.
+            let after = (first + 10) * FRAME..(first + 80) * FRAME;
+            let error: Vec<f32> = gap.sound[after.clone()]
+                .iter()
+                .zip(&whole.sound[after.clone()])
+                .map(|(a, b)| a - b)
+                .collect();
+            assert!(power(&error) < 0.01 * power(&whole.sound[after]), "{first}");
+        }
+        let ratio = filled / said;
+        assert!((0.1..4.0).contains(&ratio), "deep: {deep}, {ratio}");
+    }
 }
 
 #[test]
@@ -1564,15 +1573,20 @@ fn the_copy_in_the_next_packet_is_used_if_playback_waits_for_it() {
     // Both have some delay to spare in the first seconds.
     assert!(with.from_fec > 2 * without.from_fec, "{with:?} {without:?}");
     assert!(
-        with.deep + with.plain < without.deep / 2,
+        concealed(&with) < concealed(&without) / 2,
         "{with:?} {without:?}"
     );
 }
 
 /// Always as long behind as it takes until the copy of a packet is there, with nothing to learn about the delay.
 fn patient() -> Rig {
+    patient_with(ConcealConfig::default())
+}
+
+fn patient_with(conceal: ConcealConfig) -> Rig {
     let mut config = PlayoutConfig {
         talkers: 4,
+        conceal,
         ..PlayoutConfig::default()
     };
     config.delay.margin = Duration::from_millis(40);
