@@ -42,9 +42,9 @@ The container rig runs **1.5.857**. Between 1.5.857 and 1.5.939, `AudioInput`, `
 | FEC, DTX, DRED, complexity, expected loss | Never set: a search of `mumble/` and `murmur/` finds none of these controls | grep |
 | Encoder reset | At the start of each talk spurt | `AudioInput.cpp` (`bResetEncoder`) |
 | Transmit mode | Voice activation, amplitude, thresholds 0.80/0.98, hold 20 frames (200 ms) | `Settings.h:219,260,273-274` |
-| Noise suppression | Speex by default, -30 dB; RNN optional | `Settings.h:263-264` |
+| Noise suppression | Off, Speex, RNNoise or both. Speex is the default, at -30 dB minus the gain of the AGC at that moment. RNNoise is ReNameNoise, which has the network of RNNoise v0.1 [measured: the same 87,503 numbers] | `Settings.h:263-264`, `AudioInput.cpp:898-925` |
 | AGC | Speex AGC **always on**, target 30000, maximum gain 20·log10(30000/1000) = 29.5 dB. Its windows overlap by a frame, so all sound comes out **10 ms later**, also with noise suppression off [ran, SpeexDSP 1.2.1] | `AudioInput.cpp:752-765`, `Settings.h:257` |
-| Dereverb | Speex dereverb control always set | `AudioInput.cpp:755` |
+| Dereverb | Speex dereverb control always set. It does nothing: SpeexDSP has no code left that uses it | `AudioInput.cpp:755`, `preprocess.c` of SpeexDSP 738e179 |
 | Echo cancellation | Speex, mixed channel, default on where the backend supports it. Tail is 480 × (10 + 2) = 120 ms. The microphone goes through a resynchroniser with nominal lag 2 frames | `Settings.h:336`, `AudioInput.cpp:773`, `AudioInput.h` |
 | Resampler | Speex, quality 3, capture and playback | `AudioInput.cpp:507`, `AudioOutputSpeech.cpp:121` |
 | Jitter buffer | Speex, step 10 ms, margin `iJitterBufferSize = 1` (10 ms) | `AudioOutputSpeech.cpp:133-135`, `Settings.h:261` |

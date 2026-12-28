@@ -421,7 +421,7 @@ The other tests are about the key, mute, a new limit of the server and sound tha
 
 ## Noise suppression: which one keeps the speech
 
-`src/suppression.rs` judges candidates for the noise suppression of milestone 6. The engine has `rnnoise`, in [two parts](../brmble-engine/README.md#noise-suppression) and off by default. The tool answers two questions: does speech stay whole, and is the click of a mouse gone? It does not compare with Mumble. The rows for noise of section 7.5 in `docs/research/03` need DNSMOS and the word error rate, and those for echo and level are about other parts. All of that comes later.
+`src/suppression.rs` judges candidates for the noise suppression of milestone 6. The engine has `rnnoise`, in [two parts](../brmble-engine/README.md#noise-suppression) and off by default. The tool answers two questions: does speech stay whole, and is the click of a mouse gone? It does not compare with Mumble: [that was tried](#against-the-noise-suppression-of-mumble-no-comparison) and did not work. The rows for noise of section 7.5 in `docs/research/03` need DNSMOS and the word error rate, and those for echo and level are about other parts. All of that comes later.
 
 ```bash
 P="uv run --project harness --extra metrics python crates/brmble-testkit/suppression/score.py"
@@ -512,6 +512,66 @@ They were fixed before the first result, and only the owner changes them.
 | It hears everything, and the first 36 ms after the opening are the sound itself | Cuts 1 start. But after those 36 ms the sound still depends on speech from before the opening: by up to -63 dBFS above 100 Hz, with speech at -26 dBFS, and the limit was -90. The filter against rumble in the crate keeps something of it. Without that filter the bits are equal after 34 ms |
 | Gains that may fall at once, and not by 4.4 dB per 10 ms | 41 clicks gone instead of 34 |
 | 5 s more silence before each sentence | 15 clicks gone |
+
+### Against the noise suppression of Mumble: no comparison
+
+**There is no comparison with default Mumble, and nobody may use the numbers here as one.** The question was whether ours takes away as much as that of official Mumble 1.5.939, and cuts no more. For that a model did what Mumble does to the microphone, with the C code of Speex that Mumble builds. It had to prove itself first, against recordings of the real client. It did not, so no score was made.
+
+**The rule, fixed before the first recording was opened.** The model gets the microphone of a recording that the rig made before, and Opus comes behind it. The result has to be as loud as what the other client played: in each of ten recordings, one per calibration speaker, 90% of the pieces of 10 ms are at most 1 dB off, and at most 2 dB where the microphone is below -60 dBFS. Pieces where it is at -90 dBFS or below are left out. And the same comparison with no suppression in the model, and with RNNoise, must be outside these limits. If one recording fails, there is no comparison. The limits come from the model against itself with the last bit of one in ten samples changed, which gives at most 0.5 and 1.4 dB. [measured]
+
+**The outcome: 9 of 10.** [measured, on ten recordings that were not opened before] "Loud" and "soft" say how far 90% of those pieces are off at most, here and in the text below. The other 10% are further off.
+
+| Speaker | Loud, dB | Soft, dB | Frames before the recording: found, by the log | Within the rule |
+|---|---|---|---|---|
+| p240 | 0.14 | 1.82 | 105, 100 | yes |
+| p247 | 0.18 | 1.93 | 233, 231 | yes |
+| p256 | 0.22 | 1.96 | 257, 252 | yes |
+| p308 | 0.20 | 1.56 | 49, 47 | yes |
+| p314 | 0.12 | 1.27 | 303, 298 | yes |
+| p326 | 0.23 | 1.85 | 59, 53 | yes |
+| p329 | 0.16 | 1.04 | 88, 83 | yes |
+| p339 | 0.07 | 1.50 | 223, 215 | yes |
+| p347 | 0.21 | **2.27** | 156, 151 | **no** |
+| p374 | 0.13 | 0.80 | 280, 276 | yes |
+
+- **What the model does:** of the loud pieces 90% are at most 0.23 dB off in each of these ten. For soft pieces that number is 12 to 33 dB for a model without suppression, and 20 to 30 dB for one with RNNoise.
+- **What it does not do:** give the soft pieces exactly. Three others are only just inside, at 1.85 to 1.96 dB, so p347 does not stand alone. Something small in soft sound is different in the real client, and nobody knows what. Soft sound is where the suppression does the most.
+- **The limits stay as they were.** Making them wider after this result would say nothing.
+- **Ten other recordings of the same speakers pass, all ten, but they decide nothing.** The faults in the search below were found on them. There 90% of the pieces are at most 0.29 and 1.94 dB off. [measured]
+- **It may not be only the suppression.** The same model for recordings of Mumble with its suppression off is within the limits in 16 of 20. In the worst, 90% of the soft pieces are at most 3.7 dB off. [measured] There the delay may follow the recording, because the small jitter buffer of those settings changes it during the call.
+
+**The limits never changed, but which recordings decide did, and the search was repaired three times.** First text 0 of each speaker decided. Two of the first six were outside the limits, so by the rule that was already a no. After the third repair text 1 decided, ten recordings that were not opened before. Before that run the expectation was written down that all ten would pass, and that did not come true. For text 0 nothing was written down beforehand.
+
+The search is there because a recording does not say what its delay is, where the frames of Mumble begin, and how long the client was open.
+
+1. The search lined up on the chirp at the start of each recording, and was 20 ms wrong. In the first recording 90% of the pieces were at most 16 dB off.
+2. It judged how long the client was open on the first 8 s. There, a start that is one round of Speex off looks the same. This was found on recordings that the model made itself.
+3. It looked for the place where the frames begin, and did not always find it. That was after this result on text 0. The run was stopped after six of the ten: [measured]
+
+| Speaker | Loud, dB | Soft, dB | Place found | Frames before the recording: found, by the log | Within the rule |
+|---|---|---|---|---|---|
+| p240 | 0.13 | 0.90 | 0 | 83, 80 | yes |
+| p326 | 0.15 | 1.17 | 0 | 199, 195 | yes |
+| p374 | 0.15 | 1.80 | 0 | 73, 70 | yes |
+| p256 | 0.45 | 0.96 | 3 | 20, 163 | yes |
+| p247 | 0.63 | 2.10 | 9 | 286, 279 | **no** |
+| p308 | 0.76 | 2.41 | 12 | 132, 128 | **no** |
+
+The place follows from the rig: the recorder and Mumble both begin with a block of the sound device, and default Mumble made those 10 ms, so it is 0. After that it was no longer searched, and how long the client was open only from the number in the logs to 10 frames more. With that, 30 of 30 recordings that the model made itself were judged right: ten with Speex passed, and twenty with another suppression failed. Then the ten above were opened.
+
+**The model, the files of Speex and the scripts are not here,** because nothing uses them. They are in commit 2f50ff4, with the notices. Whoever repeats it needs recordings from before 2026-12-27 (538d6c5). Since then the rig makes the blocks 0.5 ms for everybody, so the frames can begin at any of 20 places.
+
+**The rules of a comparison** were fixed before any score, and stay for another way to do it. It is ours minus the default of Mumble. Each side is measured against its own chain without suppression. The intervals are 95%, over speakers and not over sentences.
+
+| Measure | Good enough |
+|---|---|
+| Noise that is taken away, at 40 and at 15 dB below the voice, before a sentence and just after it | The lower end is at most 1 dB below that of Mumble. The 1 dB is that of the choice above |
+| Starts and ends that are cut, at the same two levels | The upper end is at most 1% of the sentences more than Mumble, and ours stays within the limit above. **This 1% is new, and a proposal: the owner has not decided about it** |
+| ViSQOL of clean speech | The lower end is above -0.10, as above |
+
+- **Every line gets its own answer.** There is no average over them.
+- How much noise is left, in dB of full scale, stands next to it without a rule. 30 dB less of something that nobody hears says little. But it cannot make up for a line that fails.
+- Noise 5 dB below the voice, clicks and 8 to 16 kHz are only reported. So are the other modes of Mumble. Its RNNoise has the network of ours: all 87,503 numbers are the same. [measured]
 
 ## brmble-sim: compare jitter buffers on the same packets
 
