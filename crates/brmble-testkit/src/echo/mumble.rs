@@ -148,6 +148,7 @@ struct After {
     near: Vec<f32>,
     echo: Vec<f32>,
     all: Vec<f32>,
+    bare: Vec<f32>,
 }
 
 impl After {
@@ -157,13 +158,14 @@ impl After {
         let st = NonNull::new(st).expect("Speex has memory");
         // SAFETY: the state is ours.
         let size = unsafe { brmble_after_size(st.as_ptr()) } as usize;
-        let [near, echo, all] = [(); 3].map(|()| vec![0.0; size]);
+        let [near, echo, all, bare] = [(); 4].map(|()| vec![0.0; size]);
         let mut after = Self {
             st,
             version,
             near,
             echo,
             all,
+            bare,
         };
         after.set(SET_DENOISE, i32::from(version != Version::FilterOnly));
         after.set(SET_VAD, 1);
@@ -187,8 +189,9 @@ impl After {
         unsafe { speex_preprocess_ctl(self.st.as_ptr(), request, (&raw mut value).cast()) };
     }
 
-    /// Gives the near part, what is left of the echo, and the power by which the parts do not fit.
-    fn run(&mut self, sound: &Block, near: &Block, power: f32) -> (Block, Block, f64) {
+    /// Gives the near part, what is left of the echo, what came out, and the power by which the gains that were
+    /// used on the parts are not those of Speex.
+    fn run(&mut self, sound: &Block, near: &Block, power: f32) -> ([Block; 3], f64) {
         if self.version == Version::Defaults {
             let mut gain: c_int = 0;
             // SAFETY: the state is ours, and this request writes an int.
@@ -199,9 +202,15 @@ impl After {
         // SAFETY: the state is ours and the block has its length.
         unsafe { speex_preprocess_run(self.st.as_ptr(), out.as_mut_ptr()) };
         let echo = std::array::from_fn(|n| sound[n] - near[n]);
-        let mut parts = [SILENCE; 3];
-        let memories = [&mut self.near, &mut self.echo, &mut self.all];
-        let sounds = [near, &echo, sound];
+        let mut parts = [SILENCE; 4];
+        // `all` is what Speex itself does. `bare` is the same as the parts get it.
+        let memories = [
+            &mut self.near,
+            &mut self.echo,
+            &mut self.all,
+            &mut self.bare,
+        ];
+        let sounds = [near, &echo, sound, sound];
         for (n, ((part, memory), sound)) in parts.iter_mut().zip(memories).zip(sounds).enumerate() {
             let (power, whole) = if n == 2 { (1.0, 1) } else { (power, 0) };
             // SAFETY: the state is ours, and all blocks and memories have the lengths that it asked for.
@@ -210,7 +219,7 @@ impl After {
                 brmble_after_part(st, memory, sound.as_ptr(), part.as_mut_ptr(), power, whole);
             }
         }
-        let [near, echo, all] = parts;
+        let [near, echo, all, bare] = parts;
         // The automatic gain of the defaults can go past 16 bits, and Speex cuts that off. The parts do without
         // that gain, so there it is no fault of theirs.
         let wrong = all
@@ -218,9 +227,12 @@ impl After {
             .zip(&out)
             .map(|(all, out)| f64::from(all.clamp(-32_768.0, 32_767.0) - f32::from(*out)).powi(2));
         let wrong = wrong.sum::<f64>() / BLOCK as f64 / 32_768f64.powi(2);
+        // The parts have to add up to the output itself. Only with the automatic gain, or with a fault in the
+        // gains, that is another sound, and then `bare` stands in for it.
+        let same = self.version != Version::Defaults && power == 1.0;
+        let heard = if same { out.map(f32::from) } else { bare };
         (
-            near.map(|x| x / 32_768.0),
-            echo.map(|x| x / 32_768.0),
+            [near, echo, heard].map(|part| part.map(|x| x / 32_768.0)),
             wrong,
         )
     }
@@ -316,7 +328,7 @@ impl Chain {
 
     fn piece(&mut self, piece: &Piece, fault: Option<Fault>) -> Parts {
         let length = piece.reference.len();
-        let [mut near, mut echo] = [(); 2].map(|()| vec![0.0; length]);
+        let mut parts = [(); 3].map(|()| vec![0.0; length]);
         let mut error = 0.0;
         let power = if fault == Some(Fault::SuppressesTwice) {
             2.0
@@ -335,21 +347,18 @@ impl Chain {
                     .filter
                     .run(&block(&piece.reference, from), &mine, &back);
                 self.learned(fault, now);
-                let (one, two, wrong) = self.after.run(&left, &part, power);
+                let (blocks, wrong) = self.after.run(&left, &part, power);
                 error += wrong * BLOCK as f64 / length as f64;
                 if let Some(start) = start.checked_sub(BLOCK) {
-                    near[start..start + BLOCK].copy_from_slice(&one);
-                    echo[start..start + BLOCK].copy_from_slice(&two);
+                    for (part, block) in parts.iter_mut().zip(&blocks) {
+                        part[start..start + BLOCK].copy_from_slice(block);
+                    }
                 }
             }
             self.queue
                 .microphone((now, block(&piece.near, now), block(&piece.echo, now)));
         }
-        let heard = near
-            .iter()
-            .zip(&echo)
-            .map(|(near, echo)| near + echo)
-            .collect();
+        let [near, echo, heard] = parts;
         Parts {
             heard,
             near,

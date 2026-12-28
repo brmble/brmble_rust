@@ -29,6 +29,9 @@ use serde::{Deserialize, Serialize};
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
+/// The rule has so many.
+const SPEAKERS: usize = 10;
+
 /// A line of the results.
 #[derive(Serialize, Deserialize)]
 struct Line {
@@ -114,25 +117,37 @@ fn run(speech: &Path, out: &Path, names: &[String]) -> Result<()> {
             .collect::<Result<Speaker>>()
     });
     let speakers = speakers.collect::<Result<Vec<_>>>()?;
-    if speakers.len() != 10 || speakers.iter().any(|sentences| sentences.len() < 60) {
+    if speakers.len() != SPEAKERS || speakers.iter().any(|sentences| sentences.len() < 60) {
         return Err("the rule needs ten speakers with sixty sentences each".into());
     }
     fs::create_dir_all(out)?;
+    // Numbers and sound of another run would be taken for those of this one.
+    if fs::read_dir(out)?.next().is_some() {
+        return Err("the folder for the results is not empty".into());
+    }
     let mut lines = fs::File::create(out.join("numbers.jsonl"))?;
     for who in who {
         for speaker in 0..speakers.len() {
             let mut kept = Vec::new();
+            let mut unfit = Vec::new();
             let numbers = CHOOSING.numbers(who, &speakers, speaker, |piece, parts| {
-                let sound = (piece.voice.clone(), piece.near.clone(), parts.heard.clone());
-                kept.push(parts.fit(piece).then_some(sound));
-            });
-            for number in numbers {
+                if parts.fit(piece) {
+                    kept.push((piece.voice.clone(), piece.near.clone(), parts.heard.clone()));
+                } else {
+                    // Without sound there is no score either.
+                    unfit.push(Number {
+                        row: Row::Quality,
+                        speaker,
+                        place: 0,
+                        value: None,
+                    });
+                }
+            })?;
+            for number in numbers.into_iter().chain(unfit) {
                 let who = who.name();
                 writeln!(lines, "{}", serde_json::to_string(&Line { who, number })?)?;
             }
-            for sound in kept {
-                let (voice, near, heard) =
-                    sound.ok_or("the parts of the run for ViSQOL do not fit")?;
+            for (voice, near, heard) in kept {
                 write(&out.join("voice"), speaker, &voice, false)?;
                 write(&out.join("heard/without"), speaker, &near, true)?;
                 write(&out.join("heard").join(who.name()), speaker, &heard, true)?;
@@ -169,17 +184,17 @@ fn table(out: &Path) -> Result<()> {
     let mumble = of(&Who::Mumble(Version::Decides).name());
     let mut text = String::new();
     for who in everybody() {
-        let mut numbers = of(&who.name());
-        // A fault is only held against its own rows, but row 2 says whether Mumble is a bar at all.
-        if let Who::Faulty(fault) = who {
-            numbers.retain(|number| fault.rows().contains(&number.row.number()));
-        }
+        let numbers = of(&who.name());
         if numbers.is_empty() {
             continue;
         }
         text += &format!("\n### {}\n\n", who.name());
         text += "| # | | This | Mumble | Held against the margin (95%) | Margin | |\n|---|---|---|---|---|---|---|\n";
-        for line in judge(&numbers, &mumble) {
+        for line in judge(&CHOOSING, SPEAKERS, &numbers, &mumble) {
+            // A fault is only measured for its own rows.
+            if matches!(who, Who::Faulty(fault) if !fault.rows().contains(&line.row.number())) {
+                continue;
+            }
             let mumble = line
                 .mumble
                 .map_or("-".to_owned(), |mumble| format!("{mumble:.2}"));

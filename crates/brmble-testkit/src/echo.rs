@@ -16,13 +16,14 @@ pub const RATE: usize = 48_000;
 
 /// What a canceller made of a piece. Everything lies on the sound that went in: the delay is taken out.
 pub struct Parts {
-    /// What the others hear, without automatic gain.
+    /// What came out: what the others hear, without automatic gain.
     pub heard: Vec<f32>,
     /// The near voice and the noise of the microphone in it.
     pub near: Vec<f32>,
     /// What is left of the echo in it. Without echo, all that comes from the reference.
     pub echo: Vec<f32>,
-    /// The mean power by which the parts together are not what came out. See [`Parts::fit`].
+    /// The mean power by which the decisions that were used on the parts are not those of the run, as far as the
+    /// canceller can tell. See [`Parts::fit`].
     pub error: f64,
 }
 
@@ -65,12 +66,23 @@ impl Parts {
         parts
     }
 
-    /// The error of the check is at least 60 dB below the microphone, or below -90 dBFS.
+    /// Whether both parts, added up, are what came out: with an error at least 60 dB below the microphone, or
+    /// below -90 dBFS.
     pub fn fit(&self, piece: &piece::Piece) -> bool {
         let microphone = piece.near.iter().zip(&piece.echo);
         let power = microphone.map(|(near, echo)| f64::from(near + echo).powi(2));
         let mean = power.sum::<f64>() / piece.near.len() as f64;
-        self.error <= (mean * 1e-6).max(1e-9)
+        let sum = self
+            .near
+            .iter()
+            .zip(&self.echo)
+            .map(|(near, echo)| near + echo);
+        let wrong = sum
+            .zip(&self.heard)
+            .map(|(sum, heard)| f64::from(sum - heard).powi(2));
+        let wrong = wrong.sum::<f64>() / piece.near.len() as f64;
+        // Also not if one of them is not a number.
+        wrong + self.error <= (mean * 1e-6).max(1e-9)
     }
 }
 
@@ -123,6 +135,10 @@ impl Fault {
     }
 }
 
+/// Never less than -300 dB. What is not a number stays so: `max` would make it the softest sound there is.
 fn db(power: f64) -> f64 {
+    if power.is_nan() {
+        return power;
+    }
     10.0 * power.max(1e-30).log10()
 }

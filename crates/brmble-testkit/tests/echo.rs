@@ -1,7 +1,8 @@
 //! The measure for echo cancellation has to refuse every planted fault, and the model of Mumble has to work.
 //!
-//! On synthetic speech and one or two rooms, so no number here says how good Mumble is. For that there is
-//! `examples/echo.rs`.
+//! On synthetic speech and one room, so no number here says how good Mumble is. For that there is
+//! `examples/echo.rs`. What the judge does when a number is missing is tested beside it, in
+//! `src/echo/measure.rs`.
 
 #[path = "../../brmble-engine/tests/common/mod.rs"]
 mod common;
@@ -11,7 +12,7 @@ use std::sync::LazyLock;
 use brmble_testkit::echo::Fault;
 use brmble_testkit::echo::measure::{Judged, Number, Outcome, Row, judge};
 use brmble_testkit::echo::mumble::Version;
-use brmble_testkit::echo::trial::{CHOOSING, Set, Speaker, VERDICT, Who};
+use brmble_testkit::echo::trial::{Set, Speaker, Who};
 
 const SMALL: Set = Set {
     rooms: &[1],
@@ -20,14 +21,15 @@ const SMALL: Set = Set {
     far_from: 0,
     near_from: 0,
 };
+const SPEAKERS: usize = 3;
 
 /// Voices that say something else at every moment.
 fn speakers() -> Vec<Speaker> {
     let speech = common::speech(75.0);
-    let sentence = |from: usize| speech[from..from + 120_000].to_vec();
-    (0..3)
+    let sentence = |from: usize| speech[from..from + 96_000].to_vec();
+    (0..SPEAKERS)
         .map(|speaker| {
-            (0..9)
+            (0..15)
                 .map(|n| sentence(24_000 * n + 480 * (700 * speaker + 13 * n)))
                 .collect()
         })
@@ -36,18 +38,27 @@ fn speakers() -> Vec<Speaker> {
 
 fn numbers(who: Who) -> Vec<Number> {
     let speakers = speakers();
-    (0..speakers.len())
-        .flat_map(|speaker| SMALL.numbers(who, &speakers, speaker, |_, _| {}))
+    (0..SPEAKERS)
+        .flat_map(|speaker| {
+            let numbers = SMALL.numbers(who, &speakers, speaker, |_, _| {});
+            numbers.expect("there is enough speech")
+        })
         .collect()
 }
 
 /// Mumble as it decides. More than one test needs it.
 static MUMBLE: LazyLock<Vec<Number>> = LazyLock::new(|| numbers(Who::Mumble(Version::Decides)));
 
+fn small(ours: &[Number]) -> Vec<Judged> {
+    judge(&SMALL, SPEAKERS, ours, &MUMBLE)
+}
+
+/// The lines of a row that decide. Without ViSQOL, which is not in Rust.
 fn of(judged: &[Judged], number: usize) -> Vec<&Judged> {
     judged
         .iter()
         .filter(|judged| judged.row.decides() && judged.row.number() == number)
+        .filter(|judged| judged.row != Row::Quality)
         .collect()
 }
 
@@ -83,26 +94,36 @@ fn the_parts_fit_in_all_versions_and_the_chain_takes_echo_away() {
 
 #[test]
 fn mumble_is_as_good_as_itself_and_each_fault_fails_its_rows() {
-    let nothing = numbers(Who::Nothing);
-    let (without, mumble) = (judge(&nothing, &MUMBLE), judge(&MUMBLE, &MUMBLE));
-    let passes = |judged: &[Judged], rows: &[usize]| {
-        let mut lines = rows.iter().flat_map(|row| of(judged, *row));
-        lines.all(|line| line.outcome == Outcome::Passes)
+    let (without, mumble) = (small(&numbers(Who::Nothing)), small(&MUMBLE));
+    let passes = |judged: &[Judged], row: usize| {
+        let lines = of(judged, row);
+        !lines.is_empty() && lines.iter().all(|line| line.outcome == Outcome::Passes)
+    };
+    let fails = |judged: &[Judged], row: usize| {
+        of(judged, row)
+            .iter()
+            .any(|line| line.outcome == Outcome::Fails)
     };
     // Not row 8: with a headset a voice gets weaker in Mumble too.
-    assert!(passes(&mumble, &[1, 2, 3, 4, 5, 6, 9]), "{mumble:#?}");
-    assert!(passes(&without, &[8, 9]), "{without:#?}");
-    assert!(!passes(&without, &[1]) && !passes(&without, &[2]) && !passes(&without, &[6]));
+    for row in [1, 2, 3, 4, 5, 6, 9] {
+        assert!(passes(&mumble, row), "row {row}: {mumble:#?}");
+    }
+    for row in [8, 9] {
+        assert!(passes(&without, row), "row {row}: {without:#?}");
+    }
+    for row in [1, 2, 6] {
+        assert!(fails(&without, row), "row {row}: {without:#?}");
+    }
     let mut wrong = Vec::new();
     for fault in Fault::ALL {
-        // A jump is only judged if Mumble is a bar at 80 ms too, which this small set does not measure.
+        // This one has a test of its own.
         if fault == Fault::KeepsOldDelay {
             continue;
         }
-        let judged = judge(&numbers(Who::Faulty(fault)), &MUMBLE);
+        let judged = small(&numbers(Who::Faulty(fault)));
         for row in fault.rows() {
-            let lines = of(&judged, *row);
-            if !lines.iter().any(|line| line.outcome == Outcome::Fails) {
+            if !fails(&judged, *row) {
+                let lines = of(&judged, *row);
                 wrong.push(format!("{fault:?} does not fail row {row}: {lines:#?}"));
             }
         }
@@ -111,36 +132,43 @@ fn mumble_is_as_good_as_itself_and_each_fault_fails_its_rows() {
 }
 
 #[test]
-fn a_filter_that_does_not_follow_takes_longer_after_a_jump() {
-    let time = |numbers: &[Number]| {
-        let mine = numbers
-            .iter()
-            .filter(|number| matches!(number.row, Row::Jump { .. }));
-        let values: Vec<f64> = mine.filter_map(|number| number.value).collect();
-        assert_eq!(values.len(), 6);
-        values.iter().sum::<f64>() / 6.0
+fn a_filter_that_does_not_follow_a_jump_fails_its_row() {
+    // The jumps are real runs. How much Mumble takes away at 80 ms is made up, because this small set has no
+    // such piece, and without that number nobody may judge a jump.
+    const BOTH: Set = Set {
+        delays: &[20, 80],
+        ..SMALL
     };
+    let mut mumble = MUMBLE.clone();
+    let judged = |ours: &[Number], mumble: &[Number]| -> Vec<Outcome> {
+        let judged = judge(&BOTH, SPEAKERS, ours, mumble);
+        let jumps = judged.iter().filter(|line| line.row.number() == 7);
+        jumps.map(|line| line.outcome).collect()
+    };
+    assert_eq!(judged(&mumble, &mumble), [Outcome::Open; 2]);
+    mumble.extend((0..SPEAKERS).map(|speaker| Number {
+        row: Row::LaterEcho { delay: 80 },
+        speaker,
+        place: 1,
+        value: Some(-10.0),
+    }));
+    assert_eq!(judged(&mumble, &mumble), [Outcome::Passes; 2]);
     let faulty = numbers(Who::Faulty(Fault::KeepsOldDelay));
-    let (follows, keeps) = (time(&MUMBLE), time(&faulty));
-    assert!(keeps > follows + 0.5, "{keeps} s and {follows} s");
+    let faulty = judged(&faulty, &mumble);
+    assert!(faulty.contains(&Outcome::Fails), "{faulty:?}");
 }
 
 #[test]
-fn the_verdict_uses_no_room_no_sentence_and_no_game_of_the_choice() {
+fn too_little_speech_is_an_error_and_never_takes_the_next_sentences() {
+    let who = Who::Mumble(Version::Decides);
+    let few = vec![vec![vec![0.1; 96_000]; 14]; SPEAKERS];
+    assert!(SMALL.numbers(who, &few, 0, |_, _| {}).is_err());
+    // Sixteen, of which the first fifteen take 15 s.
+    let mut short = vec![vec![0.1; 38_400]; 15];
+    short.push(vec![0.1; 960_000]);
     assert!(
-        CHOOSING
-            .rooms
-            .iter()
-            .all(|room| !VERDICT.rooms.contains(room))
+        SMALL
+            .numbers(who, &vec![short; SPEAKERS], 0, |_, _| {})
+            .is_err()
     );
-    assert_eq!((CHOOSING.rooms.len(), VERDICT.rooms.len()), (6, 6));
-    // Each piece takes at most 20 s, which is less than 15 sentences.
-    let starts = [
-        CHOOSING.far_from,
-        CHOOSING.near_from,
-        VERDICT.far_from,
-        VERDICT.near_from,
-    ];
-    assert_eq!(starts, [0, 15, 30, 45]);
-    const { assert!(CHOOSING.games + 10 <= VERDICT.games) };
 }

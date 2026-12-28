@@ -94,10 +94,10 @@ impl Room {
                 }
                 for (z, three, left_z) in &axes[2] {
                     let way = (x + y + z).sqrt();
-                    let place = Self::DIRECT as f64 + (way - direct) / SPEED * RATE as f64;
-                    if place >= (length - SIDE) as f64 {
+                    if way > reach {
                         continue;
                     }
+                    let place = Self::DIRECT as f64 + (way - direct) / SPEED * RATE as f64;
                     let touches = one + two + three;
                     if by_touches.len() <= touches {
                         by_touches.resize(touches + 1, vec![0.0; length]);
@@ -129,7 +129,7 @@ fn distance(one: [f64; 3], two: [f64; 3]) -> f64 {
     squares.sum::<f64>().sqrt()
 }
 
-/// Adds a click between two samples.
+/// Adds a click between two samples. What goes past the end is cut off.
 fn put(sound: &mut [f32], place: f64, loud: f64) {
     let first = place.floor() as usize + 1 - SIDE;
     for (n, x) in sound[first..].iter_mut().take(2 * SIDE).enumerate() {
@@ -155,7 +155,7 @@ mod tests {
 
     #[test]
     fn a_seed_always_gives_the_same_room_and_its_size() {
-        for seed in (1..=6).chain(101..=106) {
+        for seed in 1..=12 {
             let room = Room::new(seed);
             assert_eq!(room, Room::new(seed));
             let small = room.size[0] < 3.6;

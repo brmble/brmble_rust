@@ -1,12 +1,12 @@
 //! Which pieces a canceller gets, and the numbers of all of them.
 
 use super::measure::{
-    DELAYS, NEAR_TO_ECHO, Number, Row, after_a_jump, game_left, with_a_headset, with_a_room,
+    DELAYS, NEAR_TO_ECHO, Number, Row, TREBLE, after_a_jump, game_left, with_a_headset, with_a_room,
 };
 use super::mumble::{self, Version};
-use super::piece::{ECHO, Far, Piece, ms};
+use super::piece::{BEGIN, ECHO, Far, LENGTH, Piece, ms};
 use super::room::Room;
-use super::{Fault, Parts};
+use super::{Fault, Parts, RATE};
 
 /// Which rooms, and which sentences of each speaker.
 #[derive(Debug, Clone, Copy)]
@@ -19,22 +19,17 @@ pub struct Set {
     pub near_from: usize,
 }
 
-/// Settings are only chosen on these.
+/// How many sentences each voice of a set has. The next ones belong to another voice or another set.
+const SENTENCES: usize = 15;
+
+/// Settings are only chosen on these. The rooms for the verdict are not in this crate: they come with the program
+/// that opens them once.
 pub const CHOOSING: Set = Set {
     rooms: &[1, 2, 3, 4, 5, 6],
     delays: &DELAYS,
     games: 1,
     far_from: 0,
     near_from: 15,
-};
-
-/// Opened once, with everything fixed. Nothing in this crate runs it yet.
-pub const VERDICT: Set = Set {
-    rooms: &[101, 102, 103, 104, 105, 106],
-    delays: &DELAYS,
-    games: 101,
-    far_from: 30,
-    near_from: 45,
 };
 
 /// The sentences of one speaker, 48 kHz.
@@ -80,6 +75,44 @@ impl Who {
 }
 
 impl Set {
+    /// All lines that the rule asks for with these delays.
+    pub fn rows(&self) -> Vec<Row> {
+        let mut rows = vec![Row::Quality, Row::Level, Row::Game];
+        rows.extend(TREBLE.map(|from| Row::Treble { from }));
+        rows.extend([true, false].map(|up| Row::Jump { up }));
+        for &delay in self.delays {
+            rows.extend([Row::FirstEcho { delay }, Row::LaterEcho { delay }]);
+            for to_echo in NEAR_TO_ECHO {
+                rows.extend([
+                    Row::NearWeaker { to_echo, delay },
+                    Row::NearWeakerOverall { to_echo, delay },
+                    Row::EchoWhileBoth { to_echo, delay },
+                ]);
+            }
+        }
+        rows.sort();
+        rows
+    }
+
+    /// The pieces of each speaker for a row: one for each room, or one with a headset.
+    pub fn places(&self, row: Row) -> &'static [u64] {
+        if row.number() < 8 { self.rooms } else { &[0] }
+    }
+
+    /// The sentences of a voice, and an error if they are too few or too short for the longest piece.
+    fn sentences(speaker: &[Vec<f32>], from: usize) -> Result<&[Vec<f32>], String> {
+        let mine = speaker.get(from..from + SENTENCES);
+        let mine =
+            mine.ok_or_else(|| format!("there are no {SENTENCES} sentences from {from} on"))?;
+        let length: usize = mine.iter().map(|sentence| sentence.len() + RATE / 5).sum();
+        if length < LENGTH - BEGIN {
+            return Err(format!(
+                "the {SENTENCES} sentences from {from} on are too short"
+            ));
+        }
+        Ok(mine)
+    }
+
     /// Every number of one speaker, who is far away with a room and near with a headset. `keep` gets row 8
     /// without the noise of the microphone, for ViSQOL.
     pub fn numbers(
@@ -88,25 +121,26 @@ impl Set {
         speakers: &[Speaker],
         speaker: usize,
         mut keep: impl FnMut(&Piece, &Parts),
-    ) -> Vec<Number> {
+    ) -> Result<Vec<Number>, String> {
         let mut numbers = Vec::new();
         let mut add = |place: u64, fits: bool, found: Vec<(Row, f64)>| {
             numbers.extend(found.into_iter().map(|(row, value)| Number {
                 row,
                 speaker,
                 place,
-                value: fits.then_some(value),
+                value: (fits && value.is_finite()).then_some(value),
             }));
         };
         let other = (speaker + speakers.len() / 2) % speakers.len();
-        let near = &speakers[other][self.near_from..];
+        let near = Self::sentences(&speakers[other], self.near_from)?;
+        let voice = Self::sentences(&speakers[speaker], self.far_from)?;
         let with_near = (3..=6).any(|row| who.wants(row));
         let with_echo = with_near || who.wants(1) || who.wants(2);
         for &room in self.rooms {
             if !with_echo && !who.wants(7) {
                 break;
             }
-            let far = Far::new(&speakers[speaker][self.far_from..], &Room::new(room));
+            let far = Far::new(voice, &Room::new(room));
             let seed = 1000 * room + speaker as u64;
             for &delay in self.delays.iter().filter(|_| with_echo) {
                 for to_echo in NEAR_TO_ECHO {
@@ -136,9 +170,11 @@ impl Set {
             }
         }
         let game = self.games + speaker as u64;
-        let seed = 1000 * game + speaker as u64;
+        // The far speaker is the one whose near speaker this is.
+        let far = (speaker + speakers.len() - speakers.len() / 2) % speakers.len();
+        let seed = 1000 * game + far as u64;
         if who.wants(8) {
-            let near = &speakers[speaker][self.near_from..];
+            let near = Self::sentences(&speakers[speaker], self.near_from)?;
             let piece = Piece::headset(Some(near), game, seed);
             let parts = who.run(&piece);
             add(0, parts.fit(&piece), with_a_headset(&piece, &parts));
@@ -150,6 +186,6 @@ impl Set {
             let parts = who.run(&piece);
             add(0, parts.fit(&piece), vec![game_left(&piece, &parts)]);
         }
-        numbers
+        Ok(numbers)
     }
 }

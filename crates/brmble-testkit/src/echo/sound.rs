@@ -68,14 +68,14 @@ pub fn active(sound: &[f32]) -> Vec<bool> {
         .collect()
 }
 
-/// The mean power of the frames that `count`, in this part of the sound.
+/// The mean power of the frames that `count`, in this part of the sound. Not a number if there are none.
 pub fn power_where(sound: &[f32], count: &[bool], part: Range<usize>) -> f64 {
     let powers = frames(sound);
     let used = (part.start / FRAME)..(part.end / FRAME);
     let (sum, frames) = used
         .filter(|n| count[*n])
         .fold((0.0, 0), |(sum, frames), n| (sum + powers[n], frames + 1));
-    sum / f64::from(frames.max(1))
+    sum / f64::from(frames)
 }
 
 pub fn active_level(sound: &[f32]) -> f64 {
