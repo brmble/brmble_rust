@@ -34,16 +34,24 @@ fn config(transmit: Transmit) -> CaptureConfig {
 }
 
 /// Gives it blocks of 10 ms. `before` can change something before each of them.
-fn run(
+fn run(config: CaptureConfig, sound: &[f32], before: impl FnMut(usize, &mut Capture)) -> Vec<Sent> {
+    run_with_rest(config, sound, 0, before)
+}
+
+/// The first block is `rest` samples longer, so that so many always wait for the next frame.
+fn run_with_rest(
     config: CaptureConfig,
     sound: &[f32],
+    rest: usize,
     mut before: impl FnMut(usize, &mut Capture),
 ) -> Vec<Sent> {
     let mut capture = Capture::new(config).unwrap();
     let mut sent = Vec::new();
-    for (n, block) in sound.chunks(FRAME_SAMPLES).enumerate() {
+    let (first, others) = sound.split_at(FRAME_SAMPLES + rest);
+    let blocks = [first].into_iter().chain(others.chunks(FRAME_SAMPLES));
+    let mut from = 0;
+    for (n, block) in blocks.enumerate() {
         before(n, &mut capture);
-        let from = n * FRAME_SAMPLES;
         let input = Input {
             samples: block,
             time: at(from),
@@ -59,6 +67,7 @@ fn run(
                 sound: packet.sound.to_vec(),
             });
         });
+        from += block.len();
     }
     assert_eq!(capture.counters().failed, 0);
     sent
@@ -470,4 +479,52 @@ fn after_a_mute_nothing_goes_on() {
     );
     let place = sent.iter().position(|packet| packet.last).unwrap();
     assert!(sent[place + 1].from + FRAME_SAMPLES >= (200 + WAIT + 1) * FRAME_SAMPLES);
+}
+
+/// Two seconds of speech, and then only noise in which the microphone stays open. A mute between the old utterance
+/// and the new one ends that, also if the user unmutes at once: then it takes new speech to open it.
+#[test]
+fn after_a_short_mute_it_takes_new_speech() {
+    const BETWEEN: usize = 200 + WAIT + 1;
+    let mut noise = Noise::new(9);
+    let mut sound = in_noise(2.0, 0.005);
+    sound.extend((0..3 * 48_000).map(|_| 0.005 * noise.next()));
+    let mut config = config(Transmit::VoiceActivation);
+    config.noise_suppression = false;
+    config.voice.hold = Duration::from_secs(10);
+    for mutes in [false, true] {
+        let sent = run(config, &sound, |n, capture| {
+            if n == 200 {
+                capture.set_noise_suppression(true);
+            }
+            if mutes && n == BETWEEN {
+                capture.mute(&mut |_| ());
+                capture.unmute(at(BETWEEN * FRAME_SAMPLES));
+            }
+        });
+        let latest = sent.last().unwrap().from / FRAME_SAMPLES;
+        assert_eq!(latest < BETWEEN, mutes, "{latest}");
+        assert!(mutes || latest > 590, "{latest}");
+    }
+}
+
+/// Between two utterances the engine leaves out samples that only wait, to be faster. Here somebody can be
+/// speaking, so all sound stays.
+#[test]
+fn a_break_leaves_out_no_sound_that_waits() {
+    let mut config = config(Transmit::Continuous);
+    config.noise_suppression = false;
+    let sound = in_noise(5.0, 0.005);
+    let sent = run_with_rest(config, &sound, 220, |n, capture| {
+        if n == 200 {
+            capture.set_noise_suppression(true);
+        }
+    });
+    let place = sent.iter().position(|packet| packet.last).unwrap();
+    assert!((390..410).contains(&place), "{place}");
+    // The packet that fades out has no new sound, so the next one begins at the same moment.
+    assert_eq!(sent[place].from, sent[place + 1].from);
+    let step = |two: &[Sent]| two[1].from - two[0].from;
+    let whole = |sent: &[Sent]| sent.windows(2).all(|two| step(two) == FRAME_SAMPLES);
+    assert!(whole(&sent[..=place]) && whole(&sent[place + 1..]));
 }
