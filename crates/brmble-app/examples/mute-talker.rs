@@ -9,8 +9,8 @@
 //! ```
 //!
 //! A line of the plan is a time in seconds since the microphone gave the first sound, and what happens
-//! then: `mute`, `unmute`, `key-down`, `key-up`, `voice`, `key`, `deafen`, `undeafen` or `end`. For every
-//! click it writes a line: `click NAME AT LATE`, with the time of the command in seconds and the most
+//! then: `mute`, `unmute`, `key-down`, `key-up`, `voice`, `key`, `deafen`, `undeafen`, `leave` (the server),
+//! `again` (to it) or `end`. For every click it writes a line: `click NAME AT LATE`, with the time of the command in seconds and the most
 //! milliseconds that the click can be late.
 
 use std::process::ExitCode;
@@ -145,6 +145,7 @@ mod talker {
 
     struct Talker {
         front: Front,
+        login: Login,
         worker: worker::Worker,
         keyboard: Keys,
         clicks: Clicks,
@@ -179,8 +180,17 @@ mod talker {
                 only_here: true,
             })
             .map_err(|error| format!("the worker does not start: {error}"))?;
+            let (host, port) = server.rsplit_once(':').ok_or("--server needs a port")?;
+            let login = Login {
+                server: ServerAddress {
+                    host: host.into(),
+                    port: port.parse().map_err(|_| "--server needs a port")?,
+                },
+                name: "A".into(),
+            };
             let mut talker = Self {
                 front,
+                login: login.clone(),
                 worker,
                 keyboard,
                 clicks,
@@ -190,14 +200,6 @@ mod talker {
             };
             talker.clicks_say("ready", SOON)?;
             talker.wait("settings", |model| model.stage != Stage::Starting)?;
-            let (host, port) = server.rsplit_once(':').ok_or("--server needs a port")?;
-            let login = Login {
-                server: ServerAddress {
-                    host: host.into(),
-                    port: port.parse().map_err(|_| "--server needs a port")?,
-                },
-                name: "A".into(),
-            };
             let connect = Intent::Connect(login, Password(String::new()));
             talker.front.send(connect, Instant::now());
             talker.wait("connection", |model| model.stage == Stage::Online)?;
@@ -312,6 +314,8 @@ mod talker {
                 "undeafen" => self.front.send(Intent::Deafen(false), now),
                 "voice" => self.front.send(Intent::PushToTalk(false), now),
                 "key" => self.front.send(Intent::PushToTalk(true), now),
+                "leave" => self.front.send(Intent::Change, now),
+                "again" => self.front.send(Intent::Again(self.login.clone()), now),
                 _ => return Err(format!("the plan says {what:?}")),
             }
             match what {

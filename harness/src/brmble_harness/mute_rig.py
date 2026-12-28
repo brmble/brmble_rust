@@ -35,7 +35,7 @@ LEAD = 1.0  # seconds before the speech. The first sample is a sound, so that th
 SPOT = 0.6  # somebody speaks without a pause for this long around a command: 0.1 s before it and 0.4 s after it
 BEFORE, AFTER = 0.13, 0.45
 APART = 2.0  # seconds between two commands
-LONG = 20.0  # seconds of a mute in which everything else changes
+LONG = 24.0  # seconds of a mute in which everything else changes
 FORGOTTEN = 3.0  # seconds at the end, in which what was said before can still come
 
 
@@ -94,8 +94,8 @@ def _spots(x):
 
 
 # While somebody is muted, everything else changes that also opens or closes the microphone. In seconds after the mute.
-CHANGES = ((2.0, "key"), (4.0, "voice"), (6.0, "deafen"), (8.0, "undeafen"))
-RECONNECT = 10.0  # the network changes then, and the program needs some seconds to come back
+CHANGES = ((2.0, "key"), (4.0, "voice"), (6.0, "deafen"), (8.0, "undeafen"), (10.0, "leave"), (11.0, "again"))
+RECONNECT = 13.0  # the network changes then, and the program needs some seconds to come back
 
 
 def _changes(plan):
