@@ -2,7 +2,7 @@
 
 Plan, corrected after its review. Date: 2026-12-27. It fills in step 4 of the plan for the window (`04-app.md`, on the branch `feat/m8-app-connect`).
 
-Marks: **[read]** in source code or in the documentation of Microsoft, **[inferred]** reasoning, **[memory]** not checked again, **[proposal]** a number I chose. **Nothing in this document was measured**: no key was read on any PC for it.
+Marks: **[read]** in source code or in the documentation of Microsoft, **[inferred]** reasoning, **[memory]** not checked again, **[proposal]** a number I chose, **[measured]** on one PC, in the way that stands beside it. The keys were tried twice with a real keyboard (section 8.3). **No real mouse was read for this document**: what it measures about a mouse was done with made-up events.
 
 Agreed with the owner: the key also works while another program has the focus, Brmble sees every key press through Raw Input, it keeps nothing, and there is no default key.
 
@@ -16,7 +16,8 @@ Buttons of the mouse were added on 2026-12-28, see [section 4.1](#41-a-button-of
 - **One case is left that no program can see:** a wireless keyboard that dies while the key is down. Windows itself then believes that it is held. 30 seconds without speech end that.
 - **Other keys** get as far as one comparison in one buffer, which is then wiped. Brmble listens only while a call can use the key.
 - **While a program with administrator rights is in front, the key does not work** [seen by the owner in the real test], and a hold ends when it comes in front [measured]. Mumble solves this with a signed program and a special right; I advise against that for now.
-- **The wheel button and the side buttons of a mouse can be the talk key too.** Brmble then gets the mouse and no keys. All questions were answered, see [section 9](#9-decisions).
+- **The wheel button and the side buttons of a mouse can be the talk key too.** Brmble then gets the mouse and no keys. The questions about how it should work were answered, see [section 9](#9-decisions).
+- **The buttons are built and reviewed, but not tried with a real mouse** (section 8.4). It is not known whether a game hides the button from Brmble: then it is useless there, because each hold ends after 50 ms. And the work of a moving mouse is above the limits that this document proposes (section 7).
 
 ## 1. What others do
 
@@ -335,7 +336,9 @@ No memory was asked for. If 5,000 events wait already, each one takes 1.7-1.9 us
 | 3 | Window: choose a key, show it, say why a hold ended, call `avoid_crash_reports` | Step 2 and the app on `main` |
 | 4 | Mouse buttons 3, 4 and 5, only for who chooses one, with a measurement of the cost at up to 8,000 movements per second | The first three |
 
-The real test came after step 2, before anybody used the key. After its second run the owner agreed that the program listens to the keyboard (2026-12-27), and one PR of its own switched it on.
+Step 4 is built and reviewed. It goes into the program before its real test (section 8.4), because Brmble only gets the mouse of somebody who chooses a button.
+
+For the keys, the real test came after step 2, before anybody used the key. After its second run the owner agreed that the program listens to the keyboard (2026-12-27), and one PR of its own switched it on.
 
 ### 8.2 Automatic tests
 
