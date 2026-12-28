@@ -410,7 +410,7 @@ Samples with a gain below -1 dB in each of the 20 mixes, in percent [measured, t
 | 8 | 8.08, 4.89, 1.67, 5.13, 1.16, 4.23, 5.15, 0.26, 1.54, 5.10, 0, 6.26, 11.34, 0, 1.78, 2.43, 6.54, 5.17, 4.41, 2.15 |
 | 2, always equally loud | 19.22, 15.14, 23.85, 9.30, 4.57, 16.74, 22.35, 20.82, 9.01, 26.31, 8.17, 16.46, 29.19, 28.46, 27.64, 11.29, 0, 34.21, 10.79, 20.49 |
 
-The time of a round with ten talkers was not measured with the limiter yet.
+**The limiter costs about 10 µs per round of ten talkers.** With 2 starts per round, the rounds with a gap have a p99.9 of 1.7 to 2.1 ms with it and 1.4 to 2.2 ms without, where the limit is 5 ms. [measured: the benchmark `playout`, three times each in turns, on a GitHub machine with 4 processors of an AMD EPYC 9V45 and Linux, at normal priority]
 
 ## Cost
 
