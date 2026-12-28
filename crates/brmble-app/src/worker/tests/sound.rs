@@ -157,8 +157,11 @@ impl Speaker {
         voice(&self.server, self.session())
     }
 
+    /// Whether our voice came over UDP. Right after connecting it goes through TCP.
     pub(crate) fn is_over_udp(&self) -> bool {
-        is_over_udp(&self.server, self.session())
+        let me = self.session();
+        let is_ours = |seen: &Seen| matches!(seen, Seen::Voice { speaker, route: Route::Udp, .. } if *speaker == me);
+        self.server.count(is_ours) > 0
     }
 
     pub(crate) fn computer(&self) -> Arc<hang::Computer> {
@@ -215,14 +218,6 @@ pub(super) fn voice(server: &FakeServer, me: u32) -> Vec<bool> {
         _ => None,
     })
     .collect()
-}
-
-/// Whether voice of this user came over UDP. Right after connecting it goes through TCP. The end of an
-/// utterance that still waits there is lost when the call ends, see issue #64. So a test that ends a call
-/// and demands that end waits for this first, and leaves out TCP on purpose.
-fn is_over_udp(server: &FakeServer, me: u32) -> bool {
-    let is_ours = |seen: &Seen| matches!(seen, Seen::Voice { speaker, route: Route::Udp, .. } if *speaker == me);
-    server.count(is_ours) > 0
 }
 
 /// The voice that the server got after `start`, and how long after it each time. Also what came after the
@@ -459,6 +454,9 @@ fn nobody_is_heard_after_the_window_is_closed() {
     }
 
     let (data, server) = (Folder::new(), FakeServer::start(PASSWORD).unwrap());
+    // Then voice goes through TCP, where the end of an utterance can wait for its turn. The test with the
+    // window has UDP.
+    server.block_udp(true);
     let desk = Desk::new();
     let disk = Arc::new(Hangs(Mutex::new(())));
     let hanging = disk.0.lock().unwrap();
@@ -470,7 +468,7 @@ fn nobody_is_heard_after_the_window_is_closed() {
     desk.say(speech());
     program.send(Intent::Press);
     program.wait_for_voice(VoiceState::Sending);
-    program.wait("voice over UDP", |_| is_over_udp(&server, me));
+    program.wait("voice", |_| !voice(&server, me).is_empty());
     let Program { front, worker, .. } = program;
     let closed = Instant::now();
     drop(front);
