@@ -1,6 +1,6 @@
 """The verdict of the trial with lost packets, by the rules that were fixed before any score was seen.
 
-    python verdict.py WORK/results
+    python verdict.py results
 
 The rules are in README.md in this directory."""
 

@@ -9,18 +9,19 @@ from tables import lines, missing, table
 
 
 def main():
-    found = {(r["talkers"], r["share"], r["copies"]): r["report"] for r in lines(Path(sys.argv[1]))}
+    found = {(r["talkers"], r["share"], r["cell"]): r["report"] for r in lines(Path(sys.argv[1]))}
+    cells = ["A72", "E72", "E43"]
     rows = []
     for talkers, share in dict.fromkeys(key[:2] for key in found):
-        without, with_copies = found[talkers, share, False], found[talkers, share, True]
-        delays = [r["delay_without_codec"]["p50"] + r["codec_ms"] for r in (without, with_copies)]
-        worse = missing(with_copies) > missing(without) or delays[1] > delays[0] + 20
-        rows.append([
-            str(talkers), f"{share / 100:.1f}", str(98 * talkers * share // 100),
-            f"{missing(without):.2f}", f"{missing(with_copies):.2f}",
-            f"{delays[0]:.1f}", f"{delays[1]:.1f}", "yes" if worse else "no",
-        ])
-    table(["Talkers", "Line / need", "kb/s", "Missing, %", "with copies", "Delay p50, ms", "with copies", "Worse"], rows)
+        reports = [found[talkers, share, cell] for cell in cells]
+        lost = [missing(report) for report in reports]
+        delays = [report["delay_without_codec"]["p50"] + report["codec_ms"] for report in reports]
+        worse = [lost[n] > lost[0] or round(delays[n] - delays[0], 2) > 20 for n in (1, 2)]
+        rows.append([str(talkers), f"{share / 100:.1f}", str(98 * talkers * share // 100)]
+                    + [f"{value:.2f}" for value in lost] + [f"{value:.1f}" for value in delays]
+                    + ["yes" if value else "no" for value in worse])
+    table(["Talkers", "Line / need", "kb/s"] + [f"Missing {cell}, %" for cell in cells]
+          + [f"Delay {cell}, ms" for cell in cells] + [f"{cell} worse" for cell in cells[1:]], rows)
 
 
 if __name__ == "__main__":

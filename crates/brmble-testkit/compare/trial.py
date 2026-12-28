@@ -1,6 +1,6 @@
-"""The tables of the trial with lost packets, from what trial.sh wrote.
+"""The tables of the trial with lost packets, from what pack.py wrote.
 
-    python trial.py WORK/results
+    python trial.py results
 
 Needs only numpy. The intervals are those of tables.py."""
 
@@ -10,10 +10,10 @@ from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
+from pack import CELLS
 from tables import interval, lines, missing, table
 
 TRACES = ["N1", "N2", "N3-2", "N3-5", "N3-10", "N4", "N5", "N6"]
-CELLS = ["A72", "E72", "B72", "S72", "L72", "E72w", "M72", "MB72", "A43", "E43", "B43", "S43", "M43", "MB43"]
 PAIRS = [
     ("E72", "M72"), ("B72", "M72"), ("E43", "M43"), ("B43", "M43"), ("E43", "M72"), ("A72", "M72"), ("L72", "M72"),
     ("E72", "A72"), ("B72", "A72"), ("S72", "A72"), ("B72", "S72"), ("E43", "A43"), ("B43", "A43"), ("L72", "A72"),
@@ -21,15 +21,17 @@ PAIRS = [
 ]
 
 
-def scores(path):
-    """For each metric and trace: the score of each call of each clip."""
-    found = {"plcmos": defaultdict(dict), "visqol": defaultdict(dict)}
-    with open(path, encoding="utf-8") as file:
+def load(directory):
+    """The reports by cell and trace. And by cell, metric and trace the score of each call of each clip."""
+    reports = {(line["cell"], line["trace"]): line["report"] for line in lines(directory / "trial.jsonl")}
+    found = {}
+    with open(directory / "trial.csv", encoding="utf-8") as file:
         for row in csv.DictReader(file):
-            for metric, cells in found.items():
-                if row[metric]:
-                    cells[row["trace"]][row["clip"], row["call"]] = float(row[metric])
-    return found
+            for cell in CELLS:
+                if row.get(cell):
+                    metrics = found.setdefault(cell, {"plcmos": defaultdict(dict), "visqol": defaultdict(dict)})
+                    metrics[row["metric"]][row["trace"]][row["clip"], row["call"]] = float(row[cell])
+    return reports, found
 
 
 def difference(a, b):
@@ -39,17 +41,6 @@ def difference(a, b):
     low, high = interval(list(by_clip.values()), np.random.default_rng(1))
     return np.mean([a[key] - b[key] for key in a]), low, high
 
-
-def load(results):
-    """The reports by cell and trace, and the scores by cell."""
-    reports = {}
-    for cell in CELLS:
-        path = results / f"{cell}.jsonl"
-        if path.exists():
-            for line in lines(path):
-                if line["run"] is None:
-                    reports[cell, line["trace"]] = line["report"]
-    return reports, {cell: scores(results / f"{cell}.csv") for cell in CELLS if (results / f"{cell}.csv").exists()}
 
 
 def main():

@@ -12,13 +12,15 @@ OUT=$WORK/results/line.jsonl
 rm -f "$OUT.part"
 for talkers in 1 4; do
     for share in 80 100 120 150 200; do
-        for copies in "" "--copies 2 --copy-wait-ms 20"; do
+        for cell in A72 E72 E43; do
+            copies=
+            [ $cell = A72 ] || copies="--copies 2 --copy-wait-ms 20"
             # shellcheck disable=SC2086 # The options are separate words.
             "$BIN/brmble-sim" --speech "$WORK/speech.wav" --lead-ms 5 --threads "${THREADS:-4}" --voice-activity \
-                --minutes 24 --runs 2 --receivers brmble --coder low-delay --bitrate 72000 --talkers $talkers \
+                --minutes 24 --runs 2 --receivers brmble --coder low-delay --bitrate ${cell#?}000 --talkers $talkers \
                 --line-kbps $((98 * talkers * share / 100)) $copies --json "$WORK/traces/N1.json" |
                 grep '"run":null' |
-                sed "s/^{/{\"talkers\":$talkers,\"share\":$share,\"copies\":$([ -n "$copies" ] && echo true || echo false),/" >>"$OUT.part"
+                sed "s/^{/{\"talkers\":$talkers,\"share\":$share,\"cell\":\"$cell\",/" >>"$OUT.part"
         done
     done
 done

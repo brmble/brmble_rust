@@ -587,6 +587,37 @@ Our buffer with another `reorder_cost`: delay p50 / p95 in ms, and missing speec
 
 The other traces do not change at all, because nothing is overtaken there. That also means that no trace shows what it costs on a path with only a little reordering.
 
+### Sending more when packets are lost
+
+Which way to send helps most when packets are lost, tried before anything of it was built. **A copy of the packet from two places back wins.** The speech coder with FEC does not. The rules were fixed before any score was seen, and are with everything else in [`compare/`](compare/README.md#the-trial-with-lost-packets).
+
+| PLCMOS, mean difference [95% interval] | N1 | N4 | N5 | N6 |
+|---|---|---|---|---|
+| 72 kb/s with a copy, against tuned Mumble at 72. At least 0.15 is needed on N4 to N6 | +0.00 [-0.01, 0.02] | +0.25 [0.20, 0.29] | +0.45 [0.40, 0.51] | +0.56 [0.51, 0.62] |
+| 43 kb/s with a copy, against the same | +0.03 [0.01, 0.05] | +0.27 [0.22, 0.32] | +0.47 [0.42, 0.53] | +0.58 [0.52, 0.64] |
+| 72 with a copy, against us at 72 without it | 0.00 | +0.11 [0.09, 0.13] | +0.38 [0.33, 0.43] | +0.46 [0.41, 0.50] |
+| 43 with a copy, against 72 with a copy | +0.03 [0.02, 0.03] | +0.02 [0.01, 0.04] | +0.02 [0.01, 0.03] | +0.01 [-0.01, 0.03] |
+| Us at 72 without it, against tuned Mumble | +0.00 [-0.01, 0.02] | +0.13 [0.09, 0.18] | +0.07 [0.04, 0.11] | +0.11 [0.06, 0.15] |
+
+[measured in the simulator: 190 clips of calibration speakers, each twice]
+
+- **It costs bits and time, only while packets are lost.** For each talker, headers included: 98 kb/s as now, 170 with a copy at 72, and 113 with a copy at 43. On N4 the median delay is 15 ms longer than without it, and 5.6 ms longer than that of tuned Mumble. On N1 and N2 nothing changes.
+- **It is worth it from 5% loss on.** At 2% the gain is 0.04, at 5% 0.26 and at 10% 0.52.
+- **On a line that is full it does harm**, and much less so at 43 kb/s. The losses of a trace do not react to what we send. With the option `--line-kbps` they do. Without copies, with one at 72, and with one at 43:
+
+| Line, as a multiple of what the talkers need | 0.8 | 1.0 | 1.2 | 1.5 | 2.0 |
+|---|---|---|---|---|---|
+| One talker, missing speech | 15.6%, 42.6%, 0.4% | 0%, 27.5%, 0.1% | 0%, 0.4%, 0% | 0%, 0.1%, 0% | 0% |
+| The same, median delay in ms | 151, 181, 171 | 51, 176, 166 | 46, 171, 51 | 46, 167, 46 | 46 |
+| Four talkers, missing speech | 3.6%, 25.1%, 6.1% | 0%, 13.8%, 1.7% | 0%, 6.1%, 0% | 0%, 1.7%, 0% | 0% |
+| The same, median delay in ms | 136, 161, 156 | 41, 156, 151 | 41, 156, 41 | 41, 151, 41 | 41 |
+
+- **So a copy at 43 kb/s is the one to build.** Both were candidates before the trial. The choice between them was made after the scores were seen: they are equal within 0.03 where packets are lost, and 43 costs far less and does less harm. ViSQOL on N1 is 0.017 lower. While copies are on, listeners with official Mumble get 43 kb/s as well; for the model of it that made no difference (N1 +0.02, N4 +0.01).
+- **The copies were always sent here.** A real sender hears of loss up to 5 s late. That is not in these numbers.
+- **There is no packet with a copy yet.** The simulator lets a lost packet come in together with the one that would carry it. `tests/copies.rs` proves that this and the narrow line do what they say.
+- "Tuned Mumble" is the model described above: our own libopus on our own packets. Its listeners get nothing from a copy.
+- **FEC** reaches 0.15 as well (+0.18, +0.35, +0.57), but scores 0.10 lower on a clean network, with an interval down to -0.13 where the limit is -0.10. The speech coder itself is no help: without FEC it scores 0.14 to 0.31 lower than the low-delay coder on every trace. It would help listeners with official Mumble: +0.20 on N4, +0.21 on N5 and +0.33 on N6 against what we send now, for 0.03 less on N1 and 4 ms. That is an open possibility.
+
 ### Repeating it
 
 Everything is in [`compare/`](compare): `run.sh` does all steps, `tables.py` makes the tables above. It needs the Python environment and the corpus of the audio harness (branch `feat/m0-harness`), which checks the hashes of the corpus files and of the PLCMOS and ViSQOL models.
@@ -598,5 +629,6 @@ Everything is in [`compare/`](compare): `run.sh` does all steps, `tables.py` mak
 | `starts.jsonl` | As `calls.jsonl`, for callbacks of several sizes and 10 phases |
 | `reorder.jsonl` | As `calls.jsonl`, for several values of `reorder_cost` |
 | `speech.json` | Which sentences of the corpus the clips are, where they are, and their hashes. The sound itself is not here |
+| `trial.csv`, `trial.jsonl`, `line.jsonl` | The trial with lost packets: scores by clip, reports, and the narrow line |
 
 The simulation gives the same numbers every time.
