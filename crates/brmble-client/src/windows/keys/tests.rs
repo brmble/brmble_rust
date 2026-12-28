@@ -941,6 +941,8 @@ fn what_a_moving_mouse_costs() {
     const SECONDS: u32 = 5;
     /// No more than this for one event, in microseconds.
     const EACH: f64 = 5.0;
+    /// A thread can have 10,000 messages that wait.
+    const WAITING: u32 = 5000;
     let per_second = cycles_per_second();
     let mut too_much = Vec::new();
     // Movements per second, and the most that is allowed, in percent of one processor.
@@ -979,5 +981,17 @@ fn what_a_moving_mouse_costs() {
             too_much.push(rate);
         }
     }
+    // How much of that is waking up: here all of them wait already.
+    let mut test = listening(Listen::To(Button::Back.into()));
+    *test.0.events.lock().unwrap() = vec![mouse(0), mouse(BACK_DOWN)];
+    for _ in 0..WAITING {
+        post(test.1.window.0, WM_INPUT, BEHIND, 0);
+    }
+    post(test.1.window.0, WM_INPUT, BEHIND, 1);
+    let before = cycles();
+    assert!(test.1.next(None) == KeyEvent::Down);
+    let worked = (cycles() - before) as f64 / per_second;
+    let each = 1e6 * worked / f64::from(WAITING + 1);
+    println!("without waking up: {each:.2} us for each");
     assert!(too_much.is_empty(), "too much work at {too_much:?}");
 }

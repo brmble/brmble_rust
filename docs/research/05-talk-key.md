@@ -287,7 +287,7 @@ From the finger to the network:
 | Step | Time |
 |---|---|
 | Keyboard and USB | The same for every program. Not ours, not measured |
-| Windows to our thread: `WM_INPUT`, the thread wakes up | Under 1 ms on a quiet PC [inferred]; to be measured |
+| Windows to our thread: `WM_INPUT`, the thread wakes up | From the message to the thread: half of them within 0.03 ms, 99% within 0.47 ms, the longest 1.2 ms [measured, see below]. The step inside Windows before it is not measured |
 | Comparison, `Call::press`, order to the audio thread | Under 0.1 ms [inferred]; to be measured |
 | Waiting for the audio thread | None that can be heard: the press carries its own time, and the engine applies it to the sound of that moment [read] |
 
@@ -299,9 +299,24 @@ The sound from 20 ms before the press also leaves (`KeyConfig::lead`) [read]. So
 2. *The real thread and window, no real key:* a test posts a message to **its own** window, with imagined functions for registering and reading. It goes through the same loop, comparison and code as a key. Measured: from the post to `press`, and to the audio thread, 10,000 times, with and without load. This needs no registration, reads no keyboard and sends nothing to the desktop. It does not contain the step inside Windows that makes the event.
 3. That last step can only be seen with real presses. The real test in section 8.3 does not measure it either: it would need hardware that knows when the key went down.
 
-**A button of the mouse** goes the same way. The movements that wait before the click come first. A measurement for it exists next to that of the key, with 8,000 movements per second around the clicks.
+**A button of the mouse** goes the same way. The movements that wait before the click come first. With 8,000 movements per second around the clicks, half of the clicks reached the thread within 0.02 ms, 99% within 0.21 ms, and the longest took 0.66 ms.
 
-**What a moving mouse costs.** A good mouse says 1,000 to 8,000 times per second where it is, and every one of these wakes the key thread. This only happens while a button of the mouse is the talk key and Brmble listens. An automatic measurement with made-up events counts the work of our thread at 0 to 8,000 per second. **Limits [proposal]:** 0.5% of one processor at 1,000 per second, 3% at 8,000, 5 microseconds for each event, and no memory asked for. They are a guard against a mistake of ours. *Not in it:* the work inside Windows, and the call that really reads the event. The real test (section 8.4) shows that call too, because it prints the work of the thread with a real mouse. If it is too much, reading many events at once with `GetRawInputBuffer` is the next step, as Microsoft advises for such mice [read].
+*Both were measured* on 2026-12-28 with way 2 from above: one run each of 10,000 messages that a test makes, on one PC with Windows 11, in a process below normal priority. The way from there to the audio thread, and a busy PC, were not measured.
+
+**What a moving mouse costs.** A good mouse says 1,000 to 8,000 times per second where it is, and every one of these wakes the key thread. This only happens while a button of the mouse is the talk key and Brmble listens. An automatic measurement with made-up events counts the work of our thread at 0 to 8,000 per second. **Limits [proposal]:** 0.5% of one processor at 1,000 per second, 3% at 8,000, 5 microseconds for each event, and no memory asked for. They are a guard against a mistake of ours.
+
+**The reader does more work than these limits allow** (*measured*, 2026-12-28, five runs on the same PC, below normal priority):
+
+| Movements per second | Of one processor | For each event | Limit |
+|---|---|---|---|
+| 125 | 0.4% | 32-33 us | 5 us |
+| 1,000 | 1.6-1.8% | 16-18 us | 0.5%, 5 us |
+| 4,000 | 4.4-6.2% | 11-15 us | 3%, 5 us |
+| 8,000 | 8.7-10.4% | 11-13 us | 3%, 5 us |
+
+No memory was asked for. If 5,000 events wait already, each one takes 1.7-1.9 us (two runs). So most of the work is waking the thread up, once for each movement, and not looking at the event. What would help is to wake up less often, for example by reading what came in the last millisecond or two at once. That adds as much to the delay of a click. **Not decided yet:** whether to do that, or to accept the work. Until then this measurement fails when somebody runs it.
+
+*Not in it:* the work inside Windows, and the call that really reads the event. The real test (section 8.4) shows that call too, because it prints the work of the thread with a real mouse. Microsoft advises to read many events at once with `GetRawInputBuffer` for such mice [read]. By itself that only saves a part of the 1.7-1.9 us [inferred], because the thread would still wake up for each movement.
 
 ## 8. Building and tests
 
