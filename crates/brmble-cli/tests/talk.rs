@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use brmble_testkit::fake_server::FakeServer;
 use brmble_testkit::path::compare;
 use brmble_testkit::sim::{read_wav, write_wav};
+use brmble_testkit::suppression::clicks::Dice;
 
 /// A folder that is removed again.
 struct Folder(PathBuf);
@@ -59,6 +60,14 @@ fn finish(child: Child) -> String {
     printed
 }
 
+fn wait_for(fake: &FakeServer, name: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while fake.session_of(name).is_none() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Where the file of somebody begins in the output of the same program.
 fn begins(printed: &str) -> f64 {
     let after = printed.split("the input begins at ").nth(1).unwrap();
@@ -86,11 +95,7 @@ fn from_file_to_file() -> f64 {
     let ben = brmble(&fake, "ben", &["--to", text(&heard), "--seconds", "12"])
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while fake.session_of("ben").is_none() {
-        assert!(Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_for(&fake, "ben");
     let file = folder.file("said.wav");
     let echo = folder.file("nothing.wav");
     let mut anna = brmble(
@@ -127,6 +132,55 @@ fn from_file_to_file() -> f64 {
     let found = compare(&said, &heard[from..], 9600, 19_200);
     let alike = found.iter().filter(|piece| piece.likeness > 0.7).count();
     alike as f64 / found.len() as f64
+}
+
+/// What the suppressor does is tested in the engine. This is about the option.
+#[test]
+fn steady_noise_gets_softer_only_if_asked_for() {
+    let (as_it_is, softer) = (
+        noise_after_speech(&[]),
+        noise_after_speech(&["--suppress-noise"]),
+    );
+    assert!((as_it_is + 50.0).abs() < 3.0, "{as_it_is} dBFS");
+    assert!(
+        softer < as_it_is - 15.0,
+        "{softer} dBFS, and {as_it_is} without"
+    );
+}
+
+/// Sends speech in noise at -50 dBFS, and returns how loud the noise after it arrives, in dBFS.
+fn noise_after_speech(option: &[&str]) -> f32 {
+    let folder = Folder::new(&format!("noise-{}", option.len()));
+    let fake = FakeServer::start("secret").unwrap();
+    let mut said = sound::speech(2.0);
+    said.resize(5 * 48_000, 0.0);
+    let mut dice = Dice::new(1);
+    let most = 10f32.powf(-50.0 / 20.0) * 3f32.sqrt();
+    said.iter_mut()
+        .for_each(|sample| *sample += dice.between(-most, most));
+    let (file, heard) = (folder.file("said.wav"), folder.file("heard.wav"));
+    write_wav(&file, &[&said]).unwrap();
+    let ben = brmble(&fake, "ben", &["--to", text(&heard), "--seconds", "12"])
+        .spawn()
+        .unwrap();
+    wait_for(&fake, "ben");
+    let arguments = ["--from", text(&file), "--mode", "continuous"];
+    let anna = brmble(&fake, "anna", &[&arguments, option].concat())
+        .spawn()
+        .unwrap();
+    let anna = finish(anna);
+    assert_eq!(
+        anna.contains("noise suppression is on"),
+        !option.is_empty(),
+        "{anna}"
+    );
+    finish(ben);
+
+    let heard = read_wav(&heard).unwrap();
+    let first = heard.iter().position(|sample| sample.abs() > 0.02).unwrap();
+    let noise = &heard[first + 3 * 48_000..][..48_000];
+    let power = noise.iter().map(|sample| sample * sample).sum::<f32>() / noise.len() as f32;
+    10.0 * power.max(1e-12).log10()
 }
 
 #[test]
