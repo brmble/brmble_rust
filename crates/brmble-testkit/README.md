@@ -525,6 +525,7 @@ cargo run --release -p brmble-testkit --bin brmble-sim -- --speech speech.wav --
 |---|---|
 | `brmble` | `brmble-engine`, called as the client will call it, with packets of 10 ms |
 | `brmble-20` | The same with packets of 20 ms |
+| `brmble-deep` | `brmble` with deep concealment, as it was until 2026-12-28 |
 | `mumble-tuned` | A **model** of official Mumble 1.5.939 with packets of 10 ms |
 | `mumble-default` | The same with packets of 20 ms, which is Mumble's default |
 | `neteq` | WebRTC's jitter buffer with packets of 10 ms, as ported to Rust in the crate [`neteq`](https://crates.io/crates/neteq), with its default settings and its own concealment |
@@ -550,7 +551,7 @@ All of it is counted when a sample goes to the mixer, in the same way for every 
 
 **Exploratory: simulator and model, not the gate of [document 03](../../docs/research/03-automated-audio-testing.md).**
 
-[measured, 2026-12-26] An hour of each trace in 5 calls with different phases, one talker, 40 kb/s, callbacks of 10 ms, `--lead-ms 5`. The speech is the evaluation part of the corpus; the settings of our engine were chosen on the calibration part. "In pieces" is with voice activity: 42% of that hour is pauses. "All the time" is without, or with a push-to-talk key held down.
+[measured, 2026-12-26] An hour of each trace in 5 calls with different phases, one talker, 40 kb/s, callbacks of 10 ms, `--lead-ms 5`. The speech is the evaluation part of the corpus; the settings of our engine were chosen on the calibration part. Our engine still had deep concealment then, so `brmble` is what is `brmble-deep` now. Delay and missing speech do not depend on that, the scores on lossy traces do. "In pieces" is with voice activity: 42% of that hour is pauses. "All the time" is without, or with a push-to-talk key held down.
 
 Delay without codec, p50 / p95 in ms, and missing speech in %:
 
@@ -696,6 +697,7 @@ Which way to send helps most when packets are lost, tried before anything of it 
 
 [measured in the simulator: 190 clips of ten calibration speakers, each clip twice. The intervals draw whole speakers]
 
+- **Our side had deep concealment here, which is no longer the sound of the program.** Since 2026-12-28 it has [plain concealment](../brmble-engine/README.md#lost-packets), as Mumble has. The scores above, also those of FEC, are not measured again. They say how the ways to send compare with each other.
 - **These are the second runs.** The first had faults, among them intervals that were too narrow and a listener that knew too much. No mean score moved by more than 0.01 after the repair. Old and new are [next to each other](compare/README.md#repaired-after-a-review).
 - **It costs bits and time, only while packets are lost.** For each talker, with everything around the sound: 102 kb/s as now, 179 with a copy at 72, and 120 with a copy at 43. [computed] On N4 the median delay is 15 ms longer than without it, and 5.6 ms longer than that of tuned Mumble. On N1 and N2 the median and p95 do not change.
 - **It is worth it from 5% loss on.** With a copy at 43 the gain over 72 without one is 0.06 at 2% loss, 0.29 at 5% and 0.55 at 10%.

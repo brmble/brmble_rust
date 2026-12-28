@@ -29,8 +29,8 @@ brmble-sim --speech FILE [options] TRACE...
     --receivers LIST    Separated by commas. All of them by default:
                         brmble          our engine, packets of 10 ms
                         brmble-20       the same with packets of 20 ms
+                        brmble-deep     with deep concealment, as the program was until 2026-12-28
                         brmble-late     deep concealment from the second lost packet on
-                        brmble-plain    without deep concealment
                         mumble-default  model of official Mumble, packets of 20 ms
                         mumble-tuned    the same with packets of 10 ms
                         neteq           WebRTC, packets of 10 ms
@@ -273,8 +273,8 @@ fn milliseconds(ms: f64) -> Result<Duration> {
 const NAMES: [&str; 7] = [
     "brmble",
     "brmble-20",
+    "brmble-deep",
     "brmble-late",
-    "brmble-plain",
     "mumble-default",
     "mumble-tuned",
     "neteq",
@@ -305,8 +305,8 @@ fn receiver(name: &str, options: &Options) -> Result<Box<dyn Receiver>> {
         ..options.config
     };
     match name {
-        "brmble-plain" => {
-            config.conceal.deep = false;
+        "brmble-deep" | "brmble-late" => {
+            config.conceal.deep = true;
             brmble(config)
         }
         "mumble-default" | "mumble-tuned" => Ok(Box::new(Mumble::new(options.talkers, 1))),
