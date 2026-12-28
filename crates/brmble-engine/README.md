@@ -341,7 +341,7 @@ If that comparison is not equal, it is done again with only the sound that had n
 | After a shout of 1 s, 15 dB louder: gain too low by, 1 to 3 s later | 2.4 dB | 2.1 dB | 3.2 dB |
 | Somebody else speaks in the pauses, 12, 20 and 26 dB softer: how far below the user that stays | 12, 21, 26 dB | 11, 19, 26 dB | 5, 13, 20 dB, with its filter against noise |
 | Clicks that the guard against peaks makes, per minute | 0.01 | - | 1.1 |
-| Moments of 5 ms in which it bends the voice by more than a tenth, per minute | 0.6 | - | 0.4 |
+| Moments of 5 ms in which it bends the voice by more than a tenth, per minute | 0.5 | - | 0.4 |
 | Delay | 0 | 10 ms, of the suppression | 10 ms |
 
 [measured, by a program outside this repository: ten calibration speakers of the audio harness, means; made steady noise 30 dB below the voice; everything sent. Movement: from the 1st to the 99th percentile within speech, after 15 s. Clicks: sound above 9 kHz, louder than -60 dBFS in 5 ms, from voices without anything above 7 kHz; 70 minutes, soft voices, and voices that become 12 or 15 dB louder. Bent: what no gain that moves within 10 ms explains. Mumble is the source of its filter with its settings, not the program itself, and differs from recordings of it by up to 2.2 dB. **So this says how it works, and is no proof that it is as good as Mumble.** That takes recordings of both, which are not made yet.]
