@@ -305,9 +305,29 @@ The other 114 gates of this kind have none.
 
 What the misses are, as far as the report shows them. It keeps the first five of each gate:
 
-- **Untouched speech:** none of these ten pieces has a false event. The piece as a whole lies just outside a range: four are too soft, three too dull, two have too much energy above 20.4 kHz, and one has too many clipped peaks. The ranges come from 60 pieces of ten speakers for each variant. That is too few to hold for other voices.
+- **Untouched speech:** the piece as a whole lies outside a range. The table below has the ten that were kept, of 14.
 - **Five swapped packets:** in all five cases one of the five swaps was found, and that is too few to count.
 - **A mix of talkers:** a talker who was there gave a peak of 5.0 to 5.4 dB, where the limit is 8.1. The weakest of the calibration speakers gave 11.0. So this limit is too tight as well.
+
+**The ten pieces of untouched speech, looked at afterwards** (*measured* on the same recordings, and nothing was changed because of it). Was it in the speech that went in, or was it added on the way?
+
+| Piece | Outside | Value | Limit | Where it comes from |
+|---|---|---|---|---|
+| Tuned, p236.0, first half | Too soft | 1.6 dB | 1.9 | Added: the gain goes from -1.4 dB in the first quarter to 2.9 in the last |
+| Tuned, p264.0, first half | Too soft | 1.5 dB | 1.9 | Added: from -1.5 to 6.4 dB |
+| Default, p264.0, first half | Too soft | 0.9 dB | 1.6 | Added: from -2.0 to 6.2 dB |
+| Default, p234.1, first half | Too soft | 1.5 dB | 1.6 | Added: from -0.9 to 4.9 dB |
+| Tuned, p270.2, first half | Too dull | -4.3 dB | -3.7 | Added, but no treble is lost: 0.1 dB when the changes of the volume are taken out |
+| Tuned, p282.1, second half | Too dull | -4.4 dB | -3.7 | The same: 0.3 dB |
+| Default, p282.1, second half | Too dull | -5.4 dB | -4.9 | The same: -0.1 dB |
+| Default, p276.2, first half | Above 20.4 kHz | **-65.6 dB** | -77.6 | **Added: a real click** at 11.67 s, which the detector for clicks reports too. 87% of this energy is in 50 ms around it |
+| Default, p234.1, second half | Above 20.4 kHz | -75.1 dB | -77.6 | **Added: a real click** at 4.25 s, also reported. The loudest 50 ms hold 41% |
+| Tuned, p285.0, second half | Clipped peaks | **4.1 per minute** | 2.0 | **Added: one clipped peak** of 3 samples. A piece is 12 to 20 s long, so a single one is always above this limit |
+
+- **None of the ten is in the source.** All speech goes in at the same level, -26 dBFS. Through Opus alone the same speech has no lost treble, no clipped peak, and -80 dB above 20.4 kHz.
+- **In three of them the harness was right:** something was really added, by Mumble or by the rig. The control counts it as a false alarm, because it expects an untouched recording to be clean.
+- **In the other seven the volume control of Mumble moves during the speech.** In calibration speech it moves by about 11 dB within a piece. The measures for level and treble take one number over the whole piece, so they mistake that for speech that is too soft or too dull.
+- So this is not a matter of other voices only. The spread of the treble in calibration speech gets three times smaller for tuned Mumble when the volume is taken out (standard deviation 0.5 instead of 1.7 dB), and two times smaller for default Mumble (1.1 instead of 2.1 dB).
 
 **What it means for the proof** (computed; pieces count as independent): 17 misses in 512 are allowed. At the rate of the rehearsal each of the two failed gates would pass with a chance of about 1%, and at the rate of both series together with 13% and 29%.
 

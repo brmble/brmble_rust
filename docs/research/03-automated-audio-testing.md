@@ -672,7 +672,7 @@ There was no such rule before. The owner had said yes to the proof on the condit
 
 What the owner has to decide before there can be a proof:
 
-1. **The ranges and the limit for a missing talker** come from ten speakers, and other voices fall outside them. More speakers would make them wider. That changes limits that are frozen.
+1. **The ranges for untouched speech and the limit for a missing talker.** They come from ten speakers, and more speakers would make them wider. But of the ten cases that were looked at, three have a real fault in the recording, and in seven the volume control of Mumble moves during the speech and the measure mistakes that. So a better measure may help more than more speakers. Both change what is frozen.
 2. **Which speakers a second rehearsal uses.** If limits change because of this outcome, the 24 evaluation speakers are no longer independent of them.
 3. **Five swapped packets at 40 kb/s with 10 ms.** A swap in a voiced sound can leave the wave nearly as it was. First it has to be clear, on calibration speech, whether a better detector exists. If not, the question is what the harness has to find here.
 
