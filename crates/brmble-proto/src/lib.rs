@@ -7,6 +7,7 @@
 
 pub mod bandwidth;
 pub mod control;
+pub mod copies;
 pub mod crypt;
 pub mod packet;
 mod session;

@@ -87,6 +87,7 @@ pub fn talk(options: Options, backend: Arc<dyn Backend>) -> Result<(), Error> {
     config.capture.transmit = options.transmit;
     config.capture.format = options.format;
     config.capture.noise_suppression = options.suppress_noise;
+    config.copies = options.copies;
     if options.suppress_noise {
         println!("noise suppression is on");
     }

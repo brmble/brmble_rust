@@ -8,6 +8,7 @@ The Mumble protocol without I/O. The crate opens no socket, reads no clock and s
 | `control` | TCP frames and Mumble's protobuf messages, with an incremental decoder |
 | `packet` | UDP packets behind the trait `PacketFormat`: `Protobuf` since 1.5, `Legacy` before that |
 | `crypt` | OCB2-AES128 |
+| `copies` | When so much gets lost on the way to the server that copies of older packets help. `Session::needs_copies` says it. [Why it is done so](../brmble-testkit/compare/README.md#the-switch-in-the-client) |
 | `bandwidth` | Encoder settings that fit the limit of the server |
 
 ## Driving a session

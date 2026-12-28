@@ -18,19 +18,21 @@
 //! [`guard`]: super::guard
 
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, VecDeque};
 use std::ops::Range;
 use std::time::Duration;
 
+use brmble_engine::capture::Format;
 use brmble_engine::codec::copies::Copier;
 use brmble_engine::codec::{Encoder, EncoderConfig, Error, FRAME_SAMPLES, MAX_PACKET_BYTES};
+use brmble_proto::copies::{CopySwitch, Reported};
 use brmble_proto::crypt::CryptStats;
 
 use super::guard::Copies;
 use super::{Call, Clock, Delivery, Line, Packet, Queue, Speech, Talker, bits};
 use crate::network::Network;
 
-/// The bitrate of a packet and of its copy while copies are on.
+/// The bitrate of a packet and of its copy while copies are on, if [`When`] does not say another.
 const COPIES_BITRATE: u32 = 43_000;
 /// How the client pings: over UDP while it talks and while it is silent, and over TCP.
 const TALK_PING: Duration = Duration::from_millis(250);
@@ -53,6 +55,9 @@ pub enum When {
     News,
     /// The same without the guard, to see what that is for.
     NewsWithoutGuard,
+    /// As the client does it: with [`CopySwitch`] and [`Format::WITH_COPIES`]. This passed the second exam of
+    /// `compare/README.md`.
+    Switch,
 }
 
 /// Where the packets of all talkers share a narrow line.
@@ -98,6 +103,10 @@ pub struct Live {
     pub copies: Vec<Vec<Range<Duration>>>,
     /// What the server told each talker.
     pub reports: Vec<Vec<News>>,
+    /// How many packets of each talker the server got and missed in the whole call, pings too.
+    pub counted: Vec<(u32, u32)>,
+    /// How many packets with speech each talker made while copies were on.
+    pub made_while_on: Vec<usize>,
 }
 
 impl Live {
@@ -154,8 +163,14 @@ impl Live {
                 let begin = Clock::of_somebody(talker + 5).begin;
                 person.next_ping += begin;
                 person.next_tcp_ping += begin;
-                next.push(Reverse((person.next_ping, talker, UDP_IS_DUE)));
-                next.push(Reverse((person.next_tcp_ping, talker, TCP_IS_DUE)));
+                for (first, kind) in [
+                    (person.next_ping, UDP_IS_DUE),
+                    (person.next_tcp_ping, TCP_IS_DUE),
+                ] {
+                    if first < speech.length {
+                        next.push(Reverse((first, talker, kind)));
+                    }
+                }
             }
         }
         let mut length = Duration::ZERO;
@@ -235,9 +250,14 @@ impl Live {
             length,
             copies: Vec::new(),
             reports: Vec::new(),
+            counted: Vec::new(),
+            made_while_on: Vec::new(),
         };
         for mut person in people {
             person.note(length, false);
+            let came = person.server.count(Duration::MAX).good;
+            live.counted.push((came, person.server.sent - came));
+            live.made_while_on.push(person.made_while_on);
             live.copies.push(person.on);
             live.reports.push(person.reports);
             live.talkers.push(Talker {
@@ -397,17 +417,20 @@ struct Person {
     packets: Vec<Packet>,
     when: When,
     copies: Copies,
+    switch: CopySwitch,
     server: Server,
     next_ping: Duration,
     next_tcp_ping: Duration,
-    /// When a ping over TCP is at the server.
-    asked: Option<Duration>,
+    /// The pings over TCP that are not at the server yet: when each left, and when it is there.
+    asks: VecDeque<(Duration, Duration)>,
     /// What is on its way back: when it comes, and how long the ping took.
     trips: Vec<(Duration, Duration)>,
-    report: Option<(Duration, CryptStats)>,
+    /// The answers over TCP on their way back: when each is here, when we asked for it, and what it says.
+    answers: VecDeque<(Duration, Duration, CryptStats)>,
     last_report: CryptStats,
     on: Vec<Range<Duration>>,
     on_since: Option<Duration>,
+    made_while_on: usize,
     reports: Vec<News>,
 }
 
@@ -430,23 +453,29 @@ impl Person {
                 When::NewsWithoutGuard => Copies::without_guard(),
                 _ => Copies::default(),
             },
+            switch: CopySwitch::default(),
             server: Server::default(),
             next_ping: start,
             next_tcp_ping: start,
-            asked: None,
+            asks: VecDeque::new(),
             trips: Vec::new(),
-            report: None,
+            answers: VecDeque::new(),
             last_report: CryptStats::default(),
             on: Vec::new(),
             on_since: None,
+            made_while_on: 0,
             reports: Vec::new(),
         })
     }
 
     fn hear_from_server(&mut self, now: Duration, network: &Network) {
-        if let Some(at) = self.asked.take_if(|at| *at <= now) {
+        while let Some((asked, at)) = self.asks.front().copied().filter(|(_, at)| *at <= now) {
+            self.asks.pop_front();
             let counted = self.server.count(at);
-            self.report = Some((at + delay(network, at), counted));
+            // TCP keeps the order.
+            let before = self.answers.back().map_or(Duration::ZERO, |(at, ..)| *at);
+            let here = before.max(at + delay(network, at));
+            self.answers.push_back((here, asked, counted));
         }
         self.trips.retain(|(arrival, trip)| {
             if *arrival <= now {
@@ -455,8 +484,16 @@ impl Person {
             }
             *arrival > now
         });
-        if let Some((_, counted)) = self.report.take_if(|(at, _)| *at <= now) {
+        while let Some((_, asked, counted)) =
+            self.answers.front().copied().filter(|(at, ..)| *at <= now)
+        {
+            self.answers.pop_front();
             self.copies.reported(now, counted);
+            self.switch.reported(Reported {
+                asked,
+                answered: now,
+                counted,
+            });
             let last = std::mem::replace(&mut self.last_report, counted);
             let good = f64::from(counted.good - last.good);
             let lost = f64::from(counted.lost.saturating_sub(last.lost));
@@ -468,18 +505,19 @@ impl Person {
                 lost: lost / (good + lost).max(1.0),
                 counted: (good as u32, lost as u32),
                 trips: middle.map(|middle| (*middle, trips[0])),
-                on: self.sends_copies(),
+                on: self.sends_copies(now),
             });
         }
-        let on = self.sends_copies();
+        let on = self.sends_copies(now);
         self.note(now, on);
     }
 
-    fn sends_copies(&self) -> bool {
+    fn sends_copies(&self, now: Duration) -> bool {
         match self.when {
             When::Never => false,
             When::Always => true,
             When::News | When::NewsWithoutGuard => self.copies.are_on(),
+            When::Switch => self.switch.is_on(now),
         }
     }
 
@@ -503,18 +541,23 @@ impl Person {
         let Some(spurt) = self.spurts.get(self.spurt).filter(|s| s.contains(&unit)) else {
             return Ok(None);
         };
-        let with_copies = self.sends_copies();
+        let with_copies = self.sends_copies(now);
+        self.made_while_on += usize::from(with_copies);
         let bitrate = self.config.bitrate;
         let config = EncoderConfig {
-            bitrate: if with_copies {
-                bitrate.min(COPIES_BITRATE)
-            } else {
-                bitrate
+            bitrate: match self.when {
+                _ if !with_copies => bitrate,
+                When::Switch => bitrate.min(Format::WITH_COPIES.bitrate),
+                _ => bitrate.min(COPIES_BITRATE),
             },
             ..self.config
         };
         if config != *self.encoder.config() {
             self.encoder.configure(config)?;
+            if self.when == When::Switch {
+                // The packets of before are twice as large, so their copies would make these too large.
+                self.copier.forget();
+            }
         }
         if unit == spurt.start {
             self.encoder.reset()?;
@@ -561,6 +604,8 @@ impl Person {
             .line
             .as_ref()
             .map_or(Duration::ZERO, |line| line.wait(now));
-        self.asked = Some(now + waits + delay(way.network, now));
+        let before = self.asks.back().map_or(Duration::ZERO, |(_, at)| *at);
+        let there = before.max(now + waits + delay(way.network, now));
+        self.asks.push_back((now, there));
     }
 }

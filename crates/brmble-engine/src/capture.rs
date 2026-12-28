@@ -127,6 +127,23 @@ fn possible_bitrate(wanted: u32, frames: usize) -> u32 {
 }
 
 impl Format {
+    /// Packets with copies that are as large as those of [`Format::default`], so that more loss never means that more is
+    /// sent. This is what passed the second exam in the README of `brmble-testkit`.
+    pub const WITH_COPIES: Self = Self {
+        bitrate: 33_600,
+        frames_per_packet: 1,
+        copies: true,
+    };
+
+    /// What to send while much gets lost. Nobody measured copies against another format than the usual one, so any other
+    /// stays as it is.
+    pub fn against_loss(self) -> Self {
+        match self == Self::default() {
+            true => Self::WITH_COPIES,
+            false => self,
+        }
+    }
+
     fn frames(self) -> usize {
         let wanted = self.frames_per_packet as usize;
         let fitting = LENGTHS.into_iter().rev().find(|frames| *frames <= wanted);
@@ -998,7 +1015,12 @@ impl Capture {
     /// Uses the newest settings, for a packet of this length.
     fn configure(&mut self, frames: usize) {
         let config = self.config.format.coding(frames);
-        if config != *self.encoder.config() && self.encoder.configure(config).is_err() {
+        if config == *self.encoder.config() {
+            return;
+        }
+        // The size of a packet with a copy is right for two that were made with the same settings.
+        self.copier.forget();
+        if self.encoder.configure(config).is_err() {
             self.counters.failed += 1;
         }
     }
@@ -1045,9 +1067,11 @@ impl Capture {
     }
 
     /// Ends the utterance now, with one packet that fades out. It has nothing of the last `closed`
-    /// samples that came.
+    /// samples that came. It has no copy either: the packets before it can have sound that is not allowed any
+    /// more, or still wait and then be thrown away.
     fn stop(&mut self, closed: usize, send: &mut dyn FnMut(Outgoing<'_>)) {
         self.resumes = false;
+        self.copier.forget();
         if let Some(mut now) = self.utterance.take() {
             if now.filled == 0 {
                 now.recorded = self.start_of_tape();

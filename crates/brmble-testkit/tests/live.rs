@@ -16,12 +16,16 @@ mod common;
 
 /// 20 ms of delay, and the loss of each part: its length in seconds and the share that gets lost.
 fn network(parts: &[(u64, f64)]) -> Network {
+    network_with_delay(20.0, parts)
+}
+
+fn network_with_delay(delay_ms: f64, parts: &[(u64, f64)]) -> Network {
     let mut start_ms = 0;
     let period = |(seconds, loss): &(u64, f64)| {
         let period = Period {
             start_ms,
             duration_ms: seconds * 1000,
-            delay_ms: 20.0,
+            delay_ms,
             loss: *loss,
             ..Period::default()
         };
@@ -288,7 +292,44 @@ fn the_server_is_asked_every_five_seconds_also_in_a_pause() {
     }
 }
 
+/// An answer that takes longer than the time to the next question still belongs to its own one. The first piece of time
+/// that counts is at least 4 s long: from the first answer until the first question after it that is so much later.
+#[test]
+fn a_late_answer_keeps_the_time_of_its_question() {
+    let speech = speech(40);
+    for (delay_ms, first, on) in [(2800.0, 5.6, 15.6), (4500.0, 9.0, 24.0)] {
+        let network = network_with_delay(delay_ms, &[(40, 0.1)]);
+        let live = Live::talk(&speech, 1, &network, None, When::Switch).unwrap();
+        let reports = &live.reports[0];
+        let near = |at: Duration, wanted: f64| (at.as_secs_f64() - wanted).abs() < 0.011;
+        for (n, report) in reports.iter().enumerate() {
+            assert!(near(report.at, first + 5.0 * n as f64), "{report:?}");
+        }
+        let begins = reports.iter().find(|report| report.on).unwrap();
+        assert!(near(begins.at, on), "{delay_ms} ms: {begins:?}");
+    }
+}
+
 /// One with a bad network of their own, and nobody else hears of it.
+/// The first ping of each talker comes 1.25 s after that of the one before.
+#[test]
+fn nobody_pings_after_the_end_of_the_call() {
+    let speech = speech(2);
+    let network = network(&[(10, 0.0)]);
+    let scene = Scene {
+        networks: vec![&network; 4],
+        narrow: None,
+        when: When::Never,
+        own_clocks: true,
+        upload: false,
+    };
+    let live = Live::play_scene(&speech, &scene).unwrap();
+    for (n, (talker, (good, lost))) in live.talkers.iter().zip(&live.counted).enumerate() {
+        let pings = (good + lost) as usize - talker.packets.len();
+        assert_eq!(pings > 0, n < 2, "{pings} pings of talker {n}");
+    }
+}
+
 #[test]
 fn everybody_has_their_own_network() {
     let speech = speech(40);
@@ -330,4 +371,34 @@ fn real_copies_do_what_the_trial_assumed() {
     assert!(difference < 0.3, "{} {}", real.missing(), assumed.missing());
     let (real, assumed) = (real.delay_without_codec, assumed.delay_without_codec);
     assert!((real.p50 - assumed.p50).abs() < 1.0, "{real:?} {assumed:?}");
+}
+
+/// The way that goes to the second exam must never fill a line more than today.
+#[test]
+fn the_switch_never_sends_more_than_without_copies() {
+    let speech = speech(120);
+    let parts: Vec<(u64, f64)> = [0.0, 0.1, 0.0, 0.3, 0.0, 0.08]
+        .map(|loss| (20, loss))
+        .into();
+    let network = network(&parts);
+    let never = Live::talk(&speech, 1, &network, None, When::Never).unwrap();
+    let live = Live::talk(&speech, 1, &network, None, When::Switch).unwrap();
+    let on = &seconds(&live)[0];
+    assert!(!on.is_empty(), "{on:?}");
+    let (now, before) = (&live.talkers[0].packets, &never.talkers[0].packets);
+    assert_eq!(now.len(), before.len());
+    let (mut copies, mut largest) = (0, 0);
+    for (now, before) in now.iter().zip(before) {
+        assert_eq!((now.sequence, now.sent), (before.sequence, before.sent));
+        assert!(now.opus.len() <= before.opus.len(), "{:?}", now.sent);
+        if Opened::of(&now.opus).is_some() {
+            copies += 1;
+            largest = largest.max(now.opus.len());
+        }
+    }
+    assert!(copies > 1000, "{copies}");
+    assert_eq!(largest, 90);
+    let missing = |live: &Live| play(&live.call()).1.report().missing();
+    let (with, without) = (missing(&live), missing(&never));
+    assert!(with < 0.7 * without, "{with} {without}");
 }

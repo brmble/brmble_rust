@@ -15,12 +15,15 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use brmble_client::call::{CallConfig, Transmit};
+use brmble_client::call::{CallConfig, Format, SendCopies, Transmit};
 use brmble_client::storage::{Protector, Zeroizing};
 use brmble_client::*;
 use brmble_device::fake::Spec;
+use brmble_testkit::network::Network;
 use brmble_testkit::path::{Person, Stage, compare, line_up};
+use brmble_testkit::proxy::{Config as ProxyConfig, Proxy};
 use brmble_testkit::relay::{Passed, Relay};
+use brmble_testkit::trace::{FORMAT, Period, Trace, VERSION};
 use ring::digest;
 
 /// Time between two packets of our speakers.
@@ -617,13 +620,12 @@ pub fn call_config(transmit: Transmit) -> CallConfig {
 }
 
 pub fn enter(stage: &Stage, server: &Server, name: &str, transmit: Transmit) -> Person {
+    enter_as(stage, server, name, call_config(transmit))
+}
+
+fn enter_as(stage: &Stage, server: &Server, name: &str, call: CallConfig) -> Person {
     let (microphone, speaker) = (Spec::default(), Spec::default());
-    let person = stage.enter(
-        config(server, name),
-        call_config(transmit),
-        microphone,
-        speaker,
-    );
+    let person = stage.enter(config(server, name), call, microphone, speaker);
     let person = person.unwrap();
     wait_until("voice over UDP", || {
         let now = person.call.client().snapshot();
@@ -656,6 +658,58 @@ pub fn hear_each_other(server: &Server) -> u32 {
     assert!(report.receiving.buffered.count > 100, "{report:?}");
     assert!(report.sending.queued.p50 < 5.0, "{report:?}");
     report.sending.format.bitrate
+}
+
+/// Anna's client may send copies and Ben's may not. For 11 s the server misses some of what she sends, so at least one
+/// of its answers is only about that time.
+pub fn copies_go_along(server: &Server) {
+    let trace = Trace {
+        format: FORMAT.into(),
+        version: VERSION,
+        name: "some loss".into(),
+        description: String::new(),
+        seed: 1,
+        slot_ms: 10,
+        duration_ms: 120_000,
+        keep_order: true,
+        periods: vec![Period {
+            duration_ms: 11_000,
+            loss: 0.12,
+            ..Period::default()
+        }],
+    };
+    let proxy = Proxy::start(ProxyConfig {
+        up: Some(Network::new(&trace, 0).unwrap()),
+        ..ProxyConfig::local(server.address)
+    });
+    let proxy = proxy.unwrap();
+    let behind = Server {
+        address: proxy.listen,
+        ..server.clone()
+    };
+    let stage = Stage::new().unwrap();
+    let ben = enter(&stage, server, "ben", Transmit::Continuous);
+    let config = CallConfig {
+        copies: SendCopies::AgainstLoss,
+        ..call_config(Transmit::Continuous)
+    };
+    let anna = enter_as(&stage, &behind, "anna", config);
+    until_both_are_heard(&anna, &ben);
+    let sending = |person: &Person| person.call.report().sending;
+    assert_eq!(sending(&anna).format, Format::default());
+
+    proxy.begin(ms(100)).unwrap();
+    wait_until("copies", || sending(&anna).counters.copies > 0);
+    assert_eq!(sending(&anna).format, Format::WITH_COPIES);
+    let brought_back = || ben.call.report().receiving.counters.copies;
+    wait_until("a lost packet comes back", || brought_back() > 0);
+
+    // It takes three answers with little loss, and the first can still be about the time before.
+    thread::sleep(Duration::from_secs(15));
+    let usual = || sending(&anna).format == Format::default();
+    wait_until("the usual format again", usual);
+    let bens = sending(&ben);
+    assert_eq!((bens.format, bens.counters.copies), (Format::default(), 0));
 }
 
 /// Both say something else, and each hears what the other said. Any other sound, or none, is not
