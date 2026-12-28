@@ -17,7 +17,7 @@ def main():
         lost = [missing(report) for report in reports]
         delays = [report["delay_without_codec"]["p50"] + report["codec_ms"] for report in reports]
         worse = [lost[n] > lost[0] or round(delays[n] - delays[0], 2) > 20 for n in (1, 2)]
-        rows.append([str(talkers), f"{share / 100:.1f}", str(98 * talkers * share // 100)]
+        rows.append([str(talkers), f"{share / 100:.1f}", str(102 * talkers * share // 100)]
                     + [f"{value:.2f}" for value in lost] + [f"{value:.1f}" for value in delays]
                     + ["yes" if value else "no" for value in worse])
     table(["Talkers", "Line / need", "kb/s"] + [f"Missing {cell}, %" for cell in cells]

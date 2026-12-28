@@ -18,17 +18,22 @@ const WAIT: Duration = Duration::from_millis(20);
 
 /// 20 ms of delay, and every 500 ms nothing comes through for `burst_ms`.
 fn network(burst_ms: u64) -> Network {
+    bursts(burst_ms, 20.0, 1.0)
+}
+
+/// 20 ms of delay, but every 500 ms another delay and loss for `burst_ms`. Packets can overtake each other.
+fn bursts(burst_ms: u64, delay_ms: f64, loss: f64) -> Network {
     let mut periods = Vec::new();
     for start_ms in (0..SECONDS * 1000).step_by(500) {
-        for (start_ms, duration_ms, loss) in [
-            (start_ms, 500 - burst_ms, 0.0),
-            (start_ms + 500 - burst_ms, burst_ms, 1.0),
+        for (start_ms, duration_ms, delay_ms, loss) in [
+            (start_ms, 500 - burst_ms, 20.0, 0.0),
+            (start_ms + 500 - burst_ms, burst_ms, delay_ms, loss),
         ] {
             if duration_ms > 0 {
                 periods.push(Period {
                     start_ms,
                     duration_ms,
-                    delay_ms: 20.0,
+                    delay_ms,
                     loss,
                     ..Period::default()
                 });
@@ -43,7 +48,7 @@ fn network(burst_ms: u64) -> Network {
         seed: 1,
         slot_ms: 10,
         duration_ms: SECONDS * 1000,
-        keep_order: true,
+        keep_order: false,
         periods,
     };
     Network::new(&trace, 0).unwrap()
@@ -100,6 +105,22 @@ fn a_copy_in_time_is_as_good_as_the_packet() {
     assert!((with - 4.0).abs() < 0.3, "{with}");
 }
 
+/// A packet that is only late can be overtaken by its copy, which then takes its place.
+#[test]
+fn a_copy_can_come_before_its_packet() {
+    let talkers = talkers(1, false);
+    let network = bursts(20, 2000.0, 0.0);
+    let missing = |sending: &Sending| {
+        let call = Call::sent_as(&talkers, &network, sending);
+        assert_eq!(call.loss(), 0.0);
+        let mut receiver = brmble(CopyWait::Always(WAIT));
+        play(&mut receiver, &call).1.report().missing()
+    };
+    let (without, with) = (missing(&copies(&[])), missing(&copies(&[2])));
+    assert!(without > 3.0, "{without}");
+    assert!(with < 0.2, "{with}");
+}
+
 /// The wait makes the delay longer by just that, and only where packets are lost.
 #[test]
 fn we_wait_for_copies_only_while_packets_are_lost() {
@@ -147,7 +168,7 @@ fn a_narrow_line_makes_loss_and_delay() {
     let network = network(0);
     for count in [1, 4] {
         let talkers = talkers(count, false);
-        // Bits per second of the Opus data with 32 bytes around each packet, as the server counts them.
+        // Bits per second of the Opus data with the headers of IP, UDP and the encryption. What Mumble adds is 4%.
         let bytes = |talker: &Talker| {
             let each = talker.packets.iter().map(|packet| packet.opus.len() + 32);
             each.sum::<usize>()

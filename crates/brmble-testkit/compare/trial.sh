@@ -28,7 +28,9 @@ for name in N1 N2 N3-2 N3-5 N3-10 N4; do
     "$BIN/brmble-netproxy" generate $name --seed 7 --dir "$WORK/traces" >/dev/null
 done
 TRACES=("$WORK"/traces/{N1,N2,N3-2,N3-5,N3-10,N4,N5,N6}.json)
-[ -e "$WORK/speech.wav" ] || "$PYTHON" "$HERE/speech.py" calibration 1440 "$WORK/speech.wav"
+SPEECH=$WORK/trial-speech
+"$PYTHON" "$HERE/speech.py" calibration 1440 "$SPEECH.wav" \
+    6c681636387e3f312a401caa02f3384d1222e54545d532fe5c0748a4651a1701
 
 # What each cell sends, and who listens.
 cell() {
@@ -58,10 +60,10 @@ for name in "${@:-A72 M72 E72 B72 S72 E72w E43 A43 M43 B43 S43 MB72 MB43 L72}"; 
         sound=$WORK/sound-$name
         mkdir -p "$sound"
         # shellcheck disable=SC2086 # The options are separate words.
-        "$BIN/brmble-sim" --speech "$WORK/speech.wav" --lead-ms 5 --threads 2 --voice-activity --minutes 48 --runs 2 \
+        "$BIN/brmble-sim" --speech "$SPEECH.wav" --lead-ms 5 --threads 2 --voice-activity --minutes 48 --runs 2 \
             --receivers "$receiver" $options --json --out "$sound" "${TRACES[@]}" >"$OUT/$name.jsonl"
         if [ "$name" != E72w ]; then
-            "$PYTHON" "$HERE/score.py" "$WORK/speech.json" "$sound" "$OUT/$name.part" --workers "$THREADS" --visqol N1
+            "$PYTHON" "$HERE/score.py" "$SPEECH.json" "$sound" "$OUT/$name.part" --workers "$THREADS" --visqol N1
             mv "$OUT/$name.part" "$OUT/$name.csv"
         fi
         rm "$sound"/*.wav "$sound"/*.log

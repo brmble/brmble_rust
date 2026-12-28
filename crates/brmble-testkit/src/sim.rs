@@ -68,7 +68,8 @@ struct Delivery {
     copy: bool,
 }
 
-/// What the sender adds to its packets, and the line that they all share.
+/// What the sender adds to its packets, and the line that they all share. Several talkers share the line to a
+/// listener, and one has the line to the server.
 #[derive(Debug, Clone, Default)]
 pub struct Sending {
     /// Every packet also carries the packets that are so many before it. There is no such format yet: a lost
@@ -87,19 +88,36 @@ pub struct Line {
     pub queue: Duration,
 }
 
-/// Bytes around the Opus data, as the server counts them: IP, UDP and the encryption.
+/// Bytes around what Mumble sends: IP, UDP and the encryption.
 const HEADERS: usize = 32;
-/// Bytes around a copy: what kind it is, its length, and the length of the padding.
-const COPY_HEADERS: usize = 4;
+/// Bytes around a copy inside an Opus packet: how many frames and padding there are, what kind of padding it is,
+/// its length, whose it is and its version.
+const COPY_HEADERS: usize = 6;
+
+/// Bytes of a number in the packets of Mumble.
+fn varint(number: u64) -> usize {
+    match number {
+        0..0x80 => 1,
+        0x80..0x4000 => 2,
+        0x4000..0x20_0000 => 3,
+        0x20_0000..0x1000_0000 => 4,
+        0x1000_0000..=0xffff_ffff => 5,
+        _ => 9,
+    }
+}
 
 impl Sending {
-    /// Bits on the line for this packet.
-    fn bits(&self, sender: &Talker, packet: usize) -> f64 {
+    /// Bits on the line for this packet: the headers, its type, its number, the length of the Opus data and that
+    /// data. `to_listener` says that it also names its talker, as a server does.
+    fn bits(&self, sender: &Talker, packet: usize, to_listener: bool) -> f64 {
         let copies = self.copied(sender, packet);
         let copies: usize = copies
             .map(|n| COPY_HEADERS + sender.packets[n].opus.len())
             .sum();
-        (8 * (HEADERS + sender.packets[packet].opus.len() + copies)) as f64
+        let packet = &sender.packets[packet];
+        let opus = packet.opus.len() + copies;
+        let framing = 1 + usize::from(to_listener) + varint(packet.sequence) + varint(opus as u64);
+        (8 * (HEADERS + framing + opus)) as f64
     }
 
     /// The packets that are in this one too. Not those of an earlier piece of speech.
@@ -134,10 +152,13 @@ impl<'a> Call<'a> {
         }
         all.sort();
         let length = all.last().map_or(Duration::ZERO, |(at, ..)| *at);
-        let mut came: Vec<Vec<bool>> = talkers
+        // When each packet came, by itself or as a copy.
+        let mut came: Vec<Vec<Option<Duration>>> = talkers
             .iter()
-            .map(|sender| vec![false; sender.packets.len()])
+            .map(|sender| vec![None; sender.packets.len()])
             .collect();
+        // One talker has the line to the server. Several are what a listener gets.
+        let to_listener = talkers.len() > 1;
         let mut deliveries = Vec::new();
         let mut free = 0.0;
         for (at, talker, packet) in all {
@@ -149,7 +170,7 @@ impl<'a> Call<'a> {
                 if waited > line.queue.as_secs_f64() {
                     continue;
                 }
-                waited += sending.bits(&talkers[talker], packet) / line.rate;
+                waited += sending.bits(&talkers[talker], packet, to_listener) / line.rate;
                 free = now + waited;
             }
             if decision.lost {
@@ -163,13 +184,16 @@ impl<'a> Call<'a> {
                 packet,
                 copy: false,
             };
-            came[talker][packet] = true;
+            came[talker][packet] = Some(arrival);
             deliveries.push(delivery);
             if decision.duplicated {
                 deliveries.push(delivery);
             }
             for copied in sending.copied(&talkers[talker], packet) {
-                if !std::mem::replace(&mut came[talker][copied], true) {
+                // The packet itself can still be on its way.
+                let before = came[talker][copied].is_some_and(|came| came <= arrival);
+                if !before {
+                    came[talker][copied] = Some(arrival);
                     deliveries.push(Delivery {
                         packet: copied,
                         copy: true,

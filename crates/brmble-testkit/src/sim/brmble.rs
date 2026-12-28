@@ -15,6 +15,8 @@ const MUCH_LOSS: f32 = 0.03;
 const LITTLE_LOSS: f32 = 0.01;
 /// Units of 10 ms over which the loss is a mean: 2 s.
 const LOSS_UNITS: f32 = 200.0;
+/// More missing units than this are a pause whose last packet got lost, and not half a second of lost speech.
+const PAUSE: u64 = 50;
 
 /// How long to wait for copies of lost packets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,23 +27,32 @@ pub enum CopyWait {
     Always(Duration),
 }
 
-/// What one talker lost of late, as their packets tell it. A copy does not make up for it.
+/// What one talker lost of late, as far as a listener can know: from the numbers, the lengths and the ends of
+/// speech. What is lost at the start of speech nobody notices. A copy does not make up for a loss.
 #[derive(Debug, Clone, Copy, Default)]
 struct Loss {
+    /// The number that comes next, while somebody speaks.
     next: u64,
+    speaks: bool,
     share: f32,
 }
 
 impl Loss {
     fn came(&mut self, packet: &Packet) {
-        let units = packet.units as f32 / LOSS_UNITS;
-        for _ in self.next..packet.number {
-            self.share += (1.0 - self.share) * units;
+        // Late, or twice.
+        let Some(missing) = packet.sequence.checked_sub(self.next) else {
+            return;
+        };
+        let units = packet.units as u64;
+        let share = units as f32 / LOSS_UNITS;
+        if self.speaks && missing <= PAUSE {
+            for _ in 0..missing / units {
+                self.share += (1.0 - self.share) * share;
+            }
         }
-        if packet.number >= self.next {
-            self.share -= self.share * units;
-            self.next = packet.number + 1;
-        }
+        self.share -= self.share * share;
+        self.next = packet.sequence + units;
+        self.speaks = !packet.last;
     }
 }
 
@@ -183,5 +194,57 @@ fn note(log: &mut Log, made_to: &mut [i64], event: Event) {
         Event::Stretched { talker, samples } => {
             log.stretched(talker as usize, 0, i64::from(samples));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The share that is lost after these packets of 10 ms: number and whether it is the last of the speech.
+    fn share(packets: impl IntoIterator<Item = (u64, bool)>) -> f32 {
+        let mut loss = Loss::default();
+        for (sequence, last) in packets {
+            loss.came(&Packet {
+                number: 0,
+                sequence,
+                units: 1,
+                last,
+                opus: Vec::new(),
+                sent: Duration::ZERO,
+            });
+        }
+        loss.share
+    }
+
+    fn word(numbers: std::ops::Range<u64>) -> impl Iterator<Item = (u64, bool)> {
+        let last = numbers.end - 1;
+        numbers.map(move |sequence| (sequence, sequence == last))
+    }
+
+    #[test]
+    fn what_is_lost_inside_a_word_counts() {
+        let lost = share(word(100..200).filter(|(sequence, _)| !(110..120).contains(sequence)));
+        let expected = (1.0 - 0.995f32.powi(10)) * 0.995f32.powi(80);
+        assert!((lost - expected).abs() < 1e-3, "{lost}, {expected}");
+        // The next word came without its first packets, but the end of this one did not come either.
+        let open = share(word(100..200).take(99).chain(word(210..220)));
+        assert!(open > 0.04, "{open}");
+    }
+
+    #[test]
+    fn a_listener_cannot_know_what_else_is_lost() {
+        assert_eq!(share(word(5000..5100)), 0.0, "the first packets of all");
+        assert_eq!(share(word(100..200).chain(word(230..300))), 0.0, "a pause");
+        let without_end = word(100..200).take(99);
+        assert_eq!(
+            share(without_end.chain(word(400..450))),
+            0.0,
+            "a long pause"
+        );
+        let twice = word(100..200).take(99).flat_map(|packet| [packet; 2]);
+        assert_eq!(share(twice), 0.0, "duplicates");
+        let late = [(100, false), (101, false), (100, false), (102, false)];
+        assert_eq!(share(late), 0.0, "late");
     }
 }

@@ -2,7 +2,8 @@
 
     python trial.py results
 
-Needs only numpy. The intervals are those of tables.py."""
+Needs only numpy. The clips of one speaker are not independent, so the intervals draw whole speakers, each with all
+clips and calls."""
 
 import csv
 import sys
@@ -17,7 +18,7 @@ TRACES = ["N1", "N2", "N3-2", "N3-5", "N3-10", "N4", "N5", "N6"]
 PAIRS = [
     ("E72", "M72"), ("B72", "M72"), ("E43", "M43"), ("B43", "M43"), ("E43", "M72"), ("A72", "M72"), ("L72", "M72"),
     ("E72", "A72"), ("B72", "A72"), ("S72", "A72"), ("B72", "S72"), ("E43", "A43"), ("B43", "A43"), ("L72", "A72"),
-    ("MB72", "M72"), ("MB43", "M43"),
+    ("MB72", "M72"), ("MB43", "M43"), ("E43", "A72"), ("E43", "E72"), ("M43", "M72"),
 ]
 
 
@@ -30,15 +31,17 @@ def load(directory):
             for cell in CELLS:
                 if row.get(cell):
                     metrics = found.setdefault(cell, {"plcmos": defaultdict(dict), "visqol": defaultdict(dict)})
-                    metrics[row["metric"]][row["trace"]][row["clip"], row["call"]] = float(row[cell])
+                    key = row["speaker"], row["clip"], row["call"]
+                    metrics[row["metric"]][row["trace"]][key] = float(row[cell])
     return reports, found
 
 
 def difference(a, b):
-    by_clip = defaultdict(list)
+    """The mean, and its 95% interval."""
+    by_speaker = defaultdict(list)
     for key in a:
-        by_clip[key[0]].append(a[key] - b[key])
-    low, high = interval(list(by_clip.values()), np.random.default_rng(1))
+        by_speaker[key[0]].append(a[key] - b[key])
+    low, high = interval(list(by_speaker.values()), np.random.default_rng(1))
     return np.mean([a[key] - b[key] for key in a]), low, high
 
 

@@ -2,83 +2,110 @@
 
     python verdict.py results
 
-The rules are in README.md in this directory."""
+The rules are in README.md in this directory. It stops if the check of the simulator fails."""
 
+import json
 import sys
 from pathlib import Path
 
+from pack import LOSSY
 from tables import missing
-from trial import TRACES, difference, load
+from trial import difference, load
 
-LOSSY = ["N4", "N5", "N6"]
+STEPS = {"N3-2": 2, "N3-5": 5, "N3-10": 10}
+
+
+class Trial:
+    def __init__(self, directory):
+        self.reports, self.found = load(directory)
+
+    def score(self, a, b, trace, metric="plcmos"):
+        return difference(self.found[a][metric][trace], self.found[b][metric][trace])
+
+    def delay(self, cell, trace, name):
+        report = self.reports[cell, trace]
+        return report["delay_without_codec"][name] + report["codec_ms"]
+
+    def events(self, cell, trace):
+        report = self.reports[cell, trace]
+        return (report["gaps"] + report["jumps"]) * 60000 / report["speech_ms"]
+
+    def check(self, computed):
+        """Whether always waiting brings back as much missing speech as the losses say."""
+        print("Check of the simulator, always waiting: part of the missing speech that the copy brought back")
+        good = True
+        for trace in LOSSY:
+            back = 100 - 100 * missing(self.reports["E72w", trace]) / missing(self.reports["A72", trace])
+            good &= abs(back - computed[trace]) <= 5
+            print(f"    {trace}: {back:.1f}%, computed {computed[trace]:.1f}%, at most 5 points apart")
+        return good
+
+    def judge(self, cell, us, mumble, to_mumble=None):
+        """A candidate against us and tuned Mumble without it. `to_mumble` is what listeners with Mumble get of it, if
+        that is something else than now."""
+        print(f"\n{cell} against {mumble} and {us}")
+        passed = True
+
+        def rule(number, text, ok):
+            nonlocal passed
+            passed &= bool(ok)
+            print(f"    {number}. {'yes' if ok else 'NO '} {text}")
+
+        for trace in LOSSY:
+            other, own = self.score(cell, mumble, trace), self.score(cell, us, trace)
+            text = "{}: {:+.3f} [{:+.3f}, {:+.3f}] against {}, {:+.3f} [{:+.3f}, {:+.3f}] against {}"
+            ok = other[0] >= 0.15 and other[1] > 0 and own[1] > 0
+            rule(1, text.format(trace, *other, mumble, *own, us), ok)
+        for trace, other, limit, number in [("N4", mumble, 15, 2), ("N2", us, 1, 3), ("N1", us, 1, 3)]:
+            more = [self.delay(cell, trace, name) - self.delay(other, trace, name) for name in ("p50", "p95")]
+            text = f"{trace}: {more[0]:+.1f} and {more[1]:+.1f} ms against {other}, at most {limit}"
+            rule(number, text, max(more) <= limit)
+        for trace in LOSSY:
+            own, other = self.events(cell, trace), self.events(mumble, trace)
+            text = f"{trace}: {own:.1f} events per minute, {mumble} {other:.1f}"
+            rule(4, text, own <= other + max(0.5, 0.1 * other))
+        checks = [(6, cell, us, "N1", metric) for metric in ("plcmos", "visqol")]
+        if to_mumble:
+            others = [("N1", "plcmos"), ("N1", "visqol"), ("N4", "plcmos")]
+            checks = [(5, to_mumble, mumble, *other) for other in others] + checks
+        for number, a, b, trace, metric in checks:
+            mean, low, high = self.score(a, b, trace, metric)
+            rule(number, f"{trace}, {metric}: {a} {mean:+.3f} [{low:+.3f}, {high:+.3f}] against {b}", low >= -0.10)
+
+        on = None
+        for trace in reversed(STEPS):
+            mean, low, high = self.score(cell, us, trace)
+            enough = mean >= 0.10 and low > 0
+            print(f"    8. {trace}: {mean:+.3f} [{low:+.3f}, {high:+.3f}] against {us}, {'' if enough else 'not '}enough")
+            if not enough:
+                break
+            on = STEPS[trace]
+        print(f"    8. {f'on at {on}%, off at {on / 2:g}%' if on else 'NO  never on'}")
+        passed &= on is not None
+        print(f"    {cell} {'passes' if passed else 'does not pass'}")
+        return passed
 
 
 def main():
-    reports, found = load(Path(sys.argv[1]))
+    directory = Path(sys.argv[1])
+    trial = Trial(directory)
+    if not trial.check(json.loads((directory / "reach.json").read_text(encoding="utf-8"))):
+        sys.exit("The simulator is wrong, so nothing is judged.")
 
-    def score(a, b, trace, metric="plcmos"):
-        return difference(found[a][metric][trace], found[b][metric][trace])
-
-    def delay(cell, trace, name):
-        report = reports[cell, trace]
-        return report["delay_without_codec"][name] + report["codec_ms"]
-
-    def events(cell, trace):
-        report = reports[cell, trace]
-        return (report["gaps"] + report["jumps"]) * 60000 / report["speech_ms"]
-
-    def rule(number, text, ok):
-        print(f"    {number}. {'yes' if ok else 'NO '} {text}")
-        return ok
-
-    print("Check of the simulator, always waiting: part of the missing speech that the copy brought back")
-    for trace in TRACES:
-        without = missing(reports["A72", trace])
-        if without > 0:
-            print(f"    {trace}: {100 - 100 * missing(reports['E72w', trace]) / without:.1f}%")
-
-    won = {}
-    for name in ("E", "B"):
-        cell = f"{name}72"
-        print(f"\n{cell}")
-        ok = []
-        for trace in LOSSY:
-            mumble, own = score(cell, "M72", trace), score(cell, "A72", trace)
-            text = "{}: {:+.3f} [{:+.3f}, {:+.3f}] against M72, {:+.3f} [{:+.3f}, {:+.3f}] against A72"
-            ok.append(rule(1, text.format(trace, *mumble, *own), mumble[0] >= 0.15 and mumble[1] > 0 and own[1] > 0))
-        for trace, other, limit, number in [("N4", "M72", 15, 2), ("N2", "A72", 1, 3), ("N1", "A72", 1, 3)]:
-            more = [delay(cell, trace, name) - delay(other, trace, name) for name in ("p50", "p95")]
-            text = f"{trace}: {more[0]:+.1f} and {more[1]:+.1f} ms against {other}, at most {limit}"
-            ok.append(rule(number, text, max(more) <= limit))
-        for trace in LOSSY:
-            own, mumble = events(cell, trace), events("M72", trace)
-            text = f"{trace}: {own:.1f} events per minute, M72 {mumble:.1f}"
-            ok.append(rule(4, text, own <= mumble + max(0.5, 0.1 * mumble)))
-        if name == "B":
-            for trace, metric in [("N1", "plcmos"), ("N1", "visqol"), ("N4", "plcmos")]:
-                mean, low, high = score("MB72", "M72", trace, metric)
-                text = f"{trace}, {metric}: MB72 {mean:+.3f} [{low:+.3f}, {high:+.3f}] against M72"
-                ok.append(rule(5, text, low >= -0.10))
-        for metric in ("plcmos", "visqol"):
-            mean, low, high = score(cell, "A72", "N1", metric)
-            text = f"N1, {metric}: {mean:+.3f} [{low:+.3f}, {high:+.3f}] against A72"
-            ok.append(rule(6, text, low >= -0.10))
-        won[name] = all(ok)
-        print(f"    {cell} {'wins' if won[name] else 'does not win'}")
-
-    print("\nGain over A72 at each step of loss, for the switching")
-    for name in ("E72", "B72"):
-        steps = {trace: score(name, "A72", trace) for trace in ("N3-2", "N3-5", "N3-10")}
-        cells = [f"{trace} {mean:+.3f} [{low:+.3f}, {high:+.3f}]" for trace, (mean, low, high) in steps.items()]
-        print(f"    {name}: {', '.join(cells)}")
-
-    if won["E"] and won["B"]:
-        better = all(score("B72", "E72", trace)[0] >= 0.10 for trace in LOSSY)
-        print(f"\nBoth win, so {'B' if better else 'E'}")
-    elif any(won.values()):
-        print(f"\n{'E' if won['E'] else 'B'} wins")
+    copy = trial.judge("E72", "A72", "M72")
+    fec = trial.judge("B72", "A72", "M72", "MB72")
+    if copy and fec:
+        better = all(trial.score("B72", "E72", trace)[0] >= 0.10 for trace in LOSSY)
+        print(f"\nBoth pass, so {'B' if better else 'E'} wins")
+    elif copy or fec:
+        print(f"\n{'E' if copy else 'B'} wins")
     else:
         print("\nNobody wins")
+
+    # What would be built has to pass by itself: against what we send now, and against the same coder without copies.
+    now = trial.judge("E43", "A72", "M72", "M43")
+    alike = trial.judge("E43", "A43", "M43")
+    print(f"\nE43 {'passes both' if now and alike else 'does not pass both'}")
 
 
 if __name__ == "__main__":
