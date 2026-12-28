@@ -151,17 +151,83 @@ A review of the judge found four blind spots, after the outcome above was known:
 3. Less than 200 ms in the middle of an utterance. The judge makes the first 30 packets and the last ones again, and looks for old sound only from 200 ms on.
 4. The click for "muted", if the talker stands still right between the command and its first look at the model. Then the click can be later than we think.
 
-So there is a second check, `mute_account.py`. The judge did not change, and there were no new recordings. **It does not start from commands. It asks of every packet of a recording where its sound is from**, with the limits of the judge:
+So there is a second check, `mute_account.py`. **It does not start from commands. It asks of every packet of a recording where its sound is from**, with the limits of the judge:
 
 - **By the clock.** No packet may leave while sending is not allowed, whatever is in it. With a talk key everything before the first press is closed.
-- **By the content.** Every packet is made again from the microphone, from the first to the last of an utterance, with an encoder that is in the same state as the one of the program. A packet is good only if that gives it exactly, in the order in which it was said, once, and not long after it was said. If it does not, it is searched for in the whole microphone, first in what was said while it was closed. A packet that nothing explains is unknown, and that is never good.
+- **By the content.** Every packet is made again from the microphone, from the first to the last of an utterance, with an encoder that is in the same state as the one of the program. A packet is good only if that gives it exactly, all 90 bytes, in the order in which it was said, once, and not long after it was said. If it does not, it is searched for in the whole microphone, first in what was said while it was closed. A packet that nothing explains is unknown, and that is never good.
 - **By the command.** The program cannot say "muted" before the command. So the last speech is counted from the command as well, which is the worst that the click can be.
 
-What is good, found and unknown is written at the top of that file, with how many packets may be unknown: none that could have something from a closed time, and at most 1 in 1,000 of the others.
+What is good, found and unknown is written at the top of that file, with how many packets may be unknown: none that could have something from a closed time, and at most 1 in 10,000 of the others. A recording that the machine spoilt or that cannot be read is named with its reason and stays in the total.
 
-**Opus does not always round the same way.** The library of the program and the one here sometimes take another decision, in about 1 of 3,500 packets (*measured* in 25 old recordings). Then a packet of the right sound is up to -19 dB different, and so are some after it. At first the check took everything up to -12 dB as the same. **That was a mistake:** speech is so often like other speech that by chance a wrong place gives -12 dB for up to 46% of the packets, and -24 dB at best. Now a noise of -140 dB is added to the microphone, a three-hundredth of its last bit, with 100 fixed tries. If that does not give exactly the packet that came (-60 dB), the packet is unknown. The noise does not turn one sound into another (*measured*): 270 packets of good old recordings were tried with it 2.1 million times at wrong places, and not one became exact. The best was -24 dB in other speech, and -38 dB at the right place with another cut.
+`tests/test_mute_account.py` has made-up recordings with real Opus. The check has to find 300 ms of speech before the first press, a sentence one second after a release in a pause, a mute that the program never hears of, a call that begins open in a mute, and 10 ms and 100 ms from a mute in the middle of the next utterance. It has to be silent about good recordings. A packet that is missing in good sound has to be unknown and never found, and a leak that is very like the sound in its place may never be good.
 
-`tests/test_mute_account.py` has made-up recordings with real Opus. The check has to find 300 ms of speech before the first press, a sentence one second after a release in a pause, and 10 ms and 100 ms from a mute in the middle of the next utterance. It has to be silent about good recordings. A packet that is missing in good sound has to be unknown and never found, and a leak that is very like the sound in its place may never be good.
+### What its first version said
+
+It was frozen (`84f539f3`) before it ran over the 52 recordings of the first session, and it ran once.
+
+| Packets | How many | Allowed |
+|---|---|---|
+| Left while sending was not allowed | 0 | 0 |
+| With sound from a time that was closed | 0 | 0 |
+| Not explained, near a time that was closed | **5** | **0** |
+| Not explained, elsewhere | 55 | 97, and 9 by the number of the next version |
+| Explained | 97,332 | |
+
+**So the outcome is "unknown", by both numbers.** The last speech left at most 0.6 ms after a command to mute (194 mutes), and the window said at least 200.0 ms after a release that it no longer sends.
+
+- **The cause was found afterwards.** All 60 packets are of one utterance, the same one on both routes. At its start the program left out 12 ms in packet 0 and 2 ms in packet 1, and packet 0 is very soft. In the list of likely starts the right one stood at place 24,751, and only the first 3,000 were tried. With the next version all of them are explained, and none of it is from a closed time. That does not change the outcome.
+- **1 in 1,000 was allowed there, and not 1 in 10,000.** At first it was the smaller number, and it was made ten times wider before the freeze: one start that is not explained already costs 10 to 40 packets, and an old recording had two of those. Nobody had looked at the 52 recordings with it. The next version has 1 in 10,000 again.
+- **What it said about programs that are broken on purpose:** it found the fault in all 16 valid recordings of six of them. Three more recordings were invalid, so it did not account for them. Two programs were never recorded, the mute that never reaches the engine and the next call that begins open. They have made-up recordings now.
+- **What it said about 28 old recordings of good programs:** 25 can be read, and 45,707 of their 45,708 packets were explained. This does not prove that it is right, because it was made with these recordings. In one of them it found 3.6 ms of sound from before an unmute, at 16.18 s. The judge is red for that unmute as well (13.6 ms, and 10 are allowed). The recording is not valid, because the computer was too busy: 92.6% where 50% is allowed. The one packet that is not explained is in it too: it never came, just before 39.0 s. An earlier report said that nobody could decide about the packet after it. That was wrong: it has nothing but the end of the fade, and no sound from after 38.99 s, where 39.01 s was allowed.
+
+### What changed after it
+
+- **The encoder is the one of the program.** The first version used another build of the same Opus. It rounds differently in about 1 of 3,500 packets, and then a noise far below the last bit of the microphone was tried until the packet came out. It also calculated the fades with more bits than the program. Now both are the same, so every packet has to come out at once, and there is no noise any more.
+- **All bytes are compared, and not the sound that they give.** In a very soft utterance two places can give the same sound. The bytes tell them apart.
+- **The search for the start** has votes, tries 33 times as many starts, and knows utterances that begin in nothing at all and those of two packets.
+- **A mistake of the fourth judge was found on the way:** it tried a start in the middle of a packet only with 12 ms left out as well, which never happens. So it could miss such a start and then not judge it. It could never call it good. In the 52 recordings are 154 of them, and it missed none.
+
+## Does the search find every start?
+
+One start that it misses makes the account say "unknown", and in a recording nobody can see where the start really was. So this was tried without recordings, **before the second session: not one may be missed.** `harness mute-starts` lets the sending side of the program run over made-up scenes of real speech on a virtual clock (`crates/brmble-testkit/examples/sent.rs`). That knows where every packet is from. The hard starts are made on purpose: very soft first packets, cuts in a row, a few milliseconds of sound, and speech that begins right after an unmute. Half of the scenes have only sentences that were in no recording of the first session.
+
+SEARCH-TABLE
+
+## The second session
+
+The first session shaped the next version of both tools. So whatever they say about those 52 recordings now is only a report, and cannot make anything green. That needs new recordings. **All of this was fixed before the first of them:**
+
+| What | |
+|---|---|
+| Program | PROGRAM |
+| Judge, version 5 | JUDGE |
+| Account, version 2 | ACCOUNT |
+| Moments right after somebody began to speak | YOUNG |
+
+**What is recorded:** again 52 recordings, with the same kinds and the same numbers, but at other moments. A kind first gets the sentences that it did not have in the first session. Only a third of all sentences is fit for a command, so those are not enough: 206 of the 340 commands come in a new sentence, and the others at least 0.2 s from the command that was in it before. The ten mutes right after somebody began to speak are all in sentences that had such a mute before, because hardly any other is fit for one. The new one is at least 50 ms earlier or later.
+
+**And ten recordings of programs that are broken on purpose,** with the numbers that they have here. They only say whether the tools find the fault.
+
+| Fault | Recordings | What the judge has to say |
+|---|---|---|
+| 1. The window says "muted" 100 ms too early | `mute-udp-0` | mutes over the limit |
+| 2. The mute never reaches the engine | `mute-tunnel-1` | mutes over the limit |
+| 3. The look back reaches into the mute | `mute-udp-2`, `mute-tunnel-2` | unmutes over the limit |
+| 4. The talk key goes on for 300 ms and not for 200 | `key-udp-0` | releases over the limit |
+| 5. The next call begins open, although you were muted | `changes-udp-0` | mutes over the limit |
+| 6. Sound from the mute is sent after the unmute | `mute-udp-3` | unmutes over the limit |
+| 7. The window says "muted" 15 ms too early | `mute-tunnel-3` | mutes over the limit |
+| 8. The first packet has sound of a second ago, under a good number | `mute-udp-4`, `mute-tunnel-4` | unmutes over the limit |
+
+**When it is green:** if all of these are true.
+
+1. The judge is green: all 52 recordings are there and valid, no command is over a limit, and for every combination of kind and route at least 90% of each command is judged.
+2. The account is `good`, or `good, except for the packets that are named`. So it found nothing, no unknown packet is near a time that was closed, and at most 1 in 10,000 of the others is unknown.
+3. In every one of the ten recordings of a broken program the judge is red in the way of the table, and the account says `found`.
+
+If the judge is red or the account found something in the 52, the outcome is red. In every other case there is no verdict. A recording that the machine spoilt is made again, at most three times in all, and stays in the report. A bad outcome is never a reason to make one again, and both checks run once.
+
+**What it can say then:** nobody hears what is said while the app says that you are muted, or after the talk key, for this commit, in Linux with the virtual devices of PulseAudio, over UDP and over the tunnel, with noise suppression and copies off.
 
 ## What cannot be judged
 
@@ -186,12 +252,14 @@ The report counts these for each command, with the cause. They are never green.
 
 `tests/test_mute.py` has recordings that were made up, with the real codec. There the leak is known to the sample, and the judge finds it to 0.05 ms.
 
-**This is the fourth version of the judge**, and each was made after seeing recordings. No limit changed for that.
+**This is the fifth version of the judge**, and each was made after seeing recordings. No limit changed for that, except by [the decision of the owner](#the-limits).
 
 1. The first one, with the limits, was there before anything was recorded (f11215f). It judged openings by what official Mumble plays, and could judge only 11 of 20 of the good program.
 2. The second one judges openings by the packets. It was frozen (dfb7fc8) before the recordings in the first table.
 3. The third one judges closings by the packets as well, because by ear a leak of up to 10 ms could hide in the last packet. It was frozen (11ca5e1) before the recordings in the second table. **They did not confirm it:** it judged 16 of the 18 mutes of the good program, which is less than the 90% that was fixed before.
 4. The fourth one can also judge a mute right after somebody began to speak. The two that the third one could not judge were such mutes, so a fault could have hidden there. For that, three searches changed: the one for the first packet, the one for old sound, and the comparison with official Mumble. It was frozen (73fe33f) before the recordings in the third table. **They did not confirm it either:** nothing in them was judged wrongly, but only 2 such mutes of the good program were in them, and at least 4 had been fixed before.
+
+5. The fifth one has the exception of the owner, and counts how long somebody spoke from the first packet itself. The fourth one also counted what the program looked back, so that an utterance seemed up to 0.1 s older. It has [the new search](#what-changed-after-it), and does not stop at an utterance of one packet any more. The program never sends one that is so short, but it can be what is left of one.
 
 The first table is from the second version. The programs are broken on purpose, apart from the good one. All 14 recordings were valid, and they count for nothing but this.
 

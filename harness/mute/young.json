@@ -1,5 +1,5 @@
 {
- "about": "Ten mutes in each, 220 to 400 ms after the first packet of an utterance. Chosen by the sound and by the rule of the program for when an utterance begins, before any recording. See mute_young.py. `final` is made on both routes.",
+ "about": "Ten mutes in each, 220 to 400 ms after the first packet of an utterance. Chosen by the sound and by the rule of the program for when an utterance begins, before any recording. See mute_young.py. `final` was made on both routes in the first session, and `second` in the second. Few other sentences are fit for this, so most of its sentences had a mute before. Then it is at least 50 ms from that one.",
  "recordings": {
   "confirm-good-udp": {
    "sentences": [
@@ -439,6 +439,116 @@
     270,
     320,
     350
+   ]
+  },
+  "second": {
+   "sentences": [
+    "p347_178_mic2.flac",
+    "p347_372_mic2.flac",
+    "p240_271_mic2.flac",
+    "p247_227_mic2.flac",
+    "p326_296_mic2.flac",
+    "p314_250_mic2.flac",
+    "p329_193_mic2.flac",
+    "p308_379_mic2.flac",
+    "p329_147_mic2.flac",
+    "p314_248_mic2.flac",
+    "p314_303_mic2.flac",
+    "p326_260_mic2.flac"
+   ],
+   "commands": [
+    [
+     5.24,
+     "mute"
+    ],
+    [
+     7.359,
+     "unmute"
+    ],
+    [
+     8.12,
+     "mute"
+    ],
+    [
+     11.223,
+     "unmute"
+    ],
+    [
+     11.99,
+     "mute"
+    ],
+    [
+     15.459,
+     "unmute"
+    ],
+    [
+     16.26,
+     "mute"
+    ],
+    [
+     19.088,
+     "unmute"
+    ],
+    [
+     19.86,
+     "mute"
+    ],
+    [
+     22.098,
+     "unmute"
+    ],
+    [
+     22.83,
+     "mute"
+    ],
+    [
+     25.378,
+     "unmute"
+    ],
+    [
+     26.18,
+     "mute"
+    ],
+    [
+     29.118,
+     "unmute"
+    ],
+    [
+     29.94,
+     "mute"
+    ],
+    [
+     32.945,
+     "unmute"
+    ],
+    [
+     33.76,
+     "mute"
+    ],
+    [
+     36.505,
+     "unmute"
+    ],
+    [
+     37.33,
+     "mute"
+    ],
+    [
+     39.33,
+     "unmute"
+    ]
+   ],
+   "expected_age_ms": [
+    350,
+    230,
+    240,
+    280,
+    230,
+    230,
+    380,
+    280,
+    280,
+    340
    ]
   }
  }

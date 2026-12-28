@@ -93,7 +93,7 @@ def test_mutes_right_after_somebody_began_to_speak_have_a_line_of_their_own(repo
 
 def test_two_of_ten_that_nobody_can_judge_right_after_somebody_began_to_speak_is_no_verdict(report):
     def unclear(folder, events):
-        if folder == "young-udp-final":
+        if folder == f"young-udp-{mute_young.FINAL}":
             events[:2] = [Event("mute", 1.0, not_judged="no packet comes before it", age=0.3) for _ in range(2)]
         return events
 
@@ -107,8 +107,10 @@ def test_another_plan_for_those_mutes_is_no_verdict(report):
 
 def test_the_plan_for_those_mutes():
     plans = mute_young.plans()
-    names = [name for plan in plans.values() for name in plan["sentences"]]
-    assert len(names) == len(set(names))
+    # In the first session every sentence was new. For the second one there were too few of them.
+    first = [name for title, plan in plans.items() if title != mute_young.FINAL for name in plan["sentences"]]
+    second = plans[mute_young.FINAL]["sentences"]
+    assert len(first) == len(set(first)) and len(second) == len(set(second))
     for plan in plans.values():
         times = [at for at, _ in plan["commands"]]
         assert [what for _, what in plan["commands"]] == ["mute", "unmute"] * 10
@@ -161,7 +163,7 @@ def test_one_recording_too_many_is_no_verdict(report):
 @pytest.mark.parametrize(("over", "status"), [(0.0, "no verdict"), (11.0, "red")])
 def test_a_mute_that_is_not_young_does_not_count_as_one(report, over, status):
     def late(folder, events):
-        if folder == "young-udp-final":
+        if folder == f"young-udp-{mute_young.FINAL}":
             for event in events[:2]:
                 event.age, event.values = 0.45, {"mute_after": over}
         return events

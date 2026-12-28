@@ -150,7 +150,7 @@ def mute(args):
         runs = mute_report.plan([k for k in args.kind if k != "young"], args.route, args.number)
         runs += mute_report.young_plan(args.route) if "young" in args.kind else []
         mute_report.record_plan(root, runs, mute_rig.build(args.commit), args.trial)
-    r = mute_report.report(root)
+    r = mute_report.report(root, args.jobs)
     out = report.write(args.out or root, r, mute_report.markdown(r))
     print(f"{r['status']}: {out / 'report.md'}")
     return {"green": PASS, "red": FAILED}.get(r["status"], NOTHING_PROVEN)
@@ -360,6 +360,7 @@ def parser():
     s.add_argument("--kind", nargs="+", choices=kinds, default=kinds)
     s.add_argument("--route", nargs="+", choices=("udp", "tunnel"), default=("udp", "tunnel"))
     s.add_argument("--number", type=int, help="at most so many recordings of each kind. Too few for a verdict")
+    s.add_argument("--jobs", type=int, default=1, help="recordings that are judged at the same time")
     s.add_argument("--trial", metavar="WHY", help="these recordings count for nothing, and may be made at any time")
     s.add_argument("--out")
 

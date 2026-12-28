@@ -45,6 +45,6 @@ def run(recordings, jobs=1, encoder=None):
     for k, v in {"BRMBLE_ENCODER": f"/encoder/{encoder.name}", "OPENBLAS_NUM_THREADS": 1, "OMP_NUM_THREADS": 1}.items():
         cmd += ["-e", f"{k}={v}"]
     cmd.append(ensure_image(*images))
-    judge = ["mute", "--recordings", "/recordings"]
+    judge = ["mute", "--recordings", "/recordings", "--jobs", str(jobs)]
     account = ["mute-account", "/recordings", "--jobs", str(jobs)]
     return max(subprocess.run([*cmd, *what]).returncode for what in (judge, account))

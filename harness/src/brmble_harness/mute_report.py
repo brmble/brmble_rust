@@ -4,6 +4,8 @@ import json
 import shutil
 import sys
 from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from textwrap import shorten
@@ -79,11 +81,15 @@ def _runs(root):
     return [(path, json.loads(path.read_text())) for path in sorted(Path(root).glob("**/try*/run.json"))]
 
 
-def report(root):
+def _events(folder):
+    return judge(mute_rig.read(folder))
+
+
+def report(root, jobs=1):
     found = _runs(root)
     if not found:
         raise ValueError(f"there are no recordings in {root}")
-    combinations, bad, refused = defaultdict(list), [], []
+    combinations, bad, refused, judged = defaultdict(list), [], [], []
     for path, run in found:
         folder = path.parent
         name = f"{folder.parent.name}/{folder.name}"
@@ -92,7 +98,11 @@ def report(root):
             # In a trial it is still of use to see what the judge says about it.
             if not run["trial"] or not _readable(folder):
                 continue
-        events = judge(mute_rig.read(folder))
+        judged.append((name, run, folder))
+    folders = [folder for *_, folder in judged]
+    with ProcessPoolExecutor(jobs) if jobs > 1 else nullcontext() as pool:
+        results = list(pool.map(_events, folders) if pool else map(_events, folders))
+    for (name, run, _), events in zip(judged, results, strict=True):
         if run["kind"] == YOUNG_KIND:
             events = [_only_young(event) for event in events]
         combinations[run["kind"], run["route"]] += events
