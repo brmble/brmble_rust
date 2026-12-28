@@ -11,6 +11,14 @@ use crate::link::Intent;
 use crate::model::{Device, Strictness, Talk};
 use crate::words::clean;
 
+/// What the choice for steady noise does and costs, for people. Clicks are named because they stay, and only
+/// what was measured is in here.
+const STEADY_NOISE: &str = "This is for a steady noise, such as a fan. Clicks of keys and buttons stay. \
+    If you make it softer, others hear you 0.01 seconds later.";
+/// When a change counts. A talk key ends the sentence itself, so with one nothing is broken off.
+const COUNTS_BY_VOICE: &str = "A change counts the next time you speak, or after 2 seconds.";
+const COUNTS_BY_KEY: &str = "A change counts the next time you speak.";
+
 impl View {
     pub(super) fn settings_page(&self, low: bool, cx: &mut Context<Self>) -> Part {
         let settings = &self.model.settings;
@@ -44,6 +52,7 @@ impl View {
             ))
             // An old level would look like a microphone that works.
             .children(settings.level.filter(|_| self.known).map(level))
+            .child(self.steady_noise(by_key, cx))
             .children(self.devices(
                 "settings-loudspeaker",
                 "Loudspeaker",
@@ -71,6 +80,34 @@ impl View {
             .child(build())
     }
 
+    /// Whether steady noise gets softer for the others. It also counts with a talk key.
+    fn steady_noise(&self, by_key: bool, cx: &mut Context<Self>) -> Part {
+        let is_softer = self.model.settings.suppresses_noise;
+        let lines = [
+            ("settings-steady-keep", "Send it as it is", false),
+            ("settings-steady-soften", "Make it softer", true),
+        ];
+        let lines = lines.map(|(id, name, softer)| {
+            self.radio(id, name, softer == is_softer, cx)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.send(Intent::SuppressNoise(softer), cx);
+                }))
+        });
+        let counts = if by_key {
+            COUNTS_BY_KEY
+        } else {
+            COUNTS_BY_VOICE
+        };
+        let text = format!("{STEADY_NOISE} {counts}");
+        group("settings-steady", "Steady noise")
+            .children(lines)
+            .child(
+                part("settings-steady-note", Role::Label, text.clone())
+                    .pt(px(4.))
+                    .child(div().text_color(rgb(INK_SOFT)).child(text)),
+            )
+    }
+
     /// How much a sound must stand out to open the microphone, and how the one of now counts.
     fn strictness(&self, cx: &mut Context<Self>) -> Part {
         let settings = &self.model.settings;
@@ -83,7 +120,7 @@ impl View {
                 }))
         });
         let heard = self.model.voice.as_ref().is_some_and(|voice| !voice.silent);
-        group("settings-noise", "Background noise")
+        group("settings-noise", "What opens the microphone")
             .children(lines)
             // An old answer would look like one of now.
             .children(settings.speech.filter(|_| self.known).map(|speech| {

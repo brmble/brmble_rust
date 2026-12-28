@@ -50,6 +50,10 @@ const TRIPS: usize = 32;
 #[derive(Debug, Clone)]
 pub struct Copies {
     guarded: bool,
+    /// Copies end after this many reports in a row with little loss.
+    patience: u32,
+    /// How many there were now.
+    quiet: u32,
     on: bool,
     /// The last report that counted.
     since: Option<(Time, CryptStats)>,
@@ -86,6 +90,8 @@ impl Default for Copies {
     fn default() -> Self {
         Self {
             guarded: true,
+            patience: 1,
+            quiet: 0,
             on: false,
             since: None,
             trips: Trips::default(),
@@ -103,6 +109,15 @@ impl Copies {
         Self {
             guarded: false,
             ..Self::default()
+        }
+    }
+
+    /// As [`Self::without_guard`], and copies end only after so many reports in a row with little loss. Losses come in
+    /// bursts, so a bad network has quiet times as well.
+    pub fn patient(patience: u32) -> Self {
+        Self {
+            patience,
+            ..Self::without_guard()
         }
     }
 
@@ -143,6 +158,7 @@ impl Copies {
     fn decide(&mut self, now: Time, time: Duration, report: Report) {
         if !self.on {
             self.on = report.loss >= BEGIN && now >= self.rests_until;
+            self.quiet = 0;
             self.before = report;
             return;
         }
@@ -157,7 +173,8 @@ impl Copies {
         if self.calm >= TRUSTED {
             self.rest = FIRST_REST;
         }
-        self.on = report.loss > END;
+        self.quiet = if report.loss > END { 0 } else { self.quiet + 1 };
+        self.on = self.quiet < self.patience;
     }
 
     fn count_from(&mut self, now: Time, counted: CryptStats) {
@@ -243,6 +260,21 @@ mod tests {
         assert!(rig.report_lost(1000, 50, 40));
         assert!(rig.report_lost(1000, 26, 40));
         assert!(!rig.report_lost(1000, 25, 40));
+    }
+
+    #[test]
+    fn who_is_patient_ends_after_some_quiet_reports_in_a_row() {
+        let mut rig = Rig::new();
+        rig.copies = Copies::patient(3);
+        rig.copies.reported(rig.now, rig.counted);
+        assert!(!rig.report(4, 40));
+        assert!(rig.report(5, 40));
+        assert!(rig.report(0, 40) && rig.report(2, 40) && rig.report(3, 40));
+        assert!(rig.report(2, 40) && rig.report(2, 40) && !rig.report(2, 40));
+        // As much later as the first time.
+        assert!(!rig.report(4, 40));
+        assert!(rig.report(50, 40) && rig.report(0, 400) && rig.report(0, 400));
+        assert!(!rig.report(0, 400));
         assert!(!rig.report_lost(1000, 49, 40));
     }
 

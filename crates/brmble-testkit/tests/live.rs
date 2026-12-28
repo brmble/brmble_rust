@@ -331,3 +331,33 @@ fn real_copies_do_what_the_trial_assumed() {
     let (real, assumed) = (real.delay_without_codec, assumed.delay_without_codec);
     assert!((real.p50 - assumed.p50).abs() < 1.0, "{real:?} {assumed:?}");
 }
+
+/// The way that goes to the second exam must never fill a line more than today.
+#[test]
+fn the_switch_never_sends_more_than_without_copies() {
+    let speech = speech(120);
+    let parts: Vec<(u64, f64)> = [0.0, 0.1, 0.0, 0.3, 0.0, 0.08]
+        .map(|loss| (20, loss))
+        .into();
+    let network = network(&parts);
+    let never = Live::talk(&speech, 1, &network, None, When::Never).unwrap();
+    let live = Live::talk(&speech, 1, &network, None, When::SWITCH).unwrap();
+    let on = &seconds(&live)[0];
+    assert!(!on.is_empty(), "{on:?}");
+    let (now, before) = (&live.talkers[0].packets, &never.talkers[0].packets);
+    assert_eq!(now.len(), before.len());
+    let (mut copies, mut largest) = (0, 0);
+    for (now, before) in now.iter().zip(before) {
+        assert_eq!((now.sequence, now.sent), (before.sequence, before.sent));
+        assert!(now.opus.len() <= before.opus.len(), "{:?}", now.sent);
+        if Opened::of(&now.opus).is_some() {
+            copies += 1;
+            largest = largest.max(now.opus.len());
+        }
+    }
+    assert!(copies > 1000, "{copies}");
+    assert_eq!(largest, 90);
+    let missing = |live: &Live| play(&live.call()).1.report().missing();
+    let (with, without) = (missing(&live), missing(&never));
+    assert!(with < 0.7 * without, "{with} {without}");
+}

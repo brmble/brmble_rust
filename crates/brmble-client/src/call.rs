@@ -611,6 +611,13 @@ impl Call {
         arrived
     }
 
+    /// Makes steady noise softer in what we send, see
+    /// [`Capture::set_noise_suppression`](brmble_engine::capture::Capture::set_noise_suppression) for what it
+    /// costs and when it counts. Returns whether the thread of the microphone got it; if not, nothing changes.
+    pub fn set_noise_suppression(&self, on: bool) -> bool {
+        self.sending.give(sending::Order::Suppress(on)).is_some()
+    }
+
     pub fn set_key(&self, key: KeyConfig) {
         self.sending.give(sending::Order::Key(key));
     }
@@ -1035,6 +1042,23 @@ mod tests {
         assert_eq!(both(&mut anna), (VoiceActivation, 7.0));
         anna.call.set_muted(false);
         assert_eq!(both(&mut anna), (PushToTalk, 5.0));
+    }
+
+    #[test]
+    fn noise_suppression_changes_or_the_answer_is_no() {
+        let mut anna = ByHand::online(Transmit::VoiceActivation);
+        let is_on = |anna: &mut ByHand| {
+            anna.run(1);
+            anna.sending.config().noise_suppression
+        };
+        assert!(!is_on(&mut anna), "off unless somebody asks for it");
+        assert!(anna.call.set_noise_suppression(true));
+        assert!(is_on(&mut anna));
+        anna.fill();
+        assert!(!anna.call.set_noise_suppression(false));
+        assert!(!anna.call.is_self_muted());
+        anna.run(100);
+        assert!(is_on(&mut anna), "not later either");
     }
 
     /// Two callers at once: whoever comes last also has the later time. The engine goes by the time,

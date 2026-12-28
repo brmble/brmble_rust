@@ -19,8 +19,8 @@ CELLS = ["A72", "E72", "B72", "S72", "L72", "E72w", "M72", "MB72", "A43", "E43",
          "U43", "E34", "M34"]
 
 
-def reach(trace):
-    """In %. A slot of 20 ms is lost as a whole or not at all, and the copies of its packets are in the next one."""
+def slots(trace):
+    """Whether each slot of 20 ms is lost, as a whole or not at all."""
     slot = trace["slot_ms"]
     lost = [False] * (trace["duration_ms"] // slot)
     for period in trace["periods"]:
@@ -30,8 +30,16 @@ def reach(trace):
             continue
         first = period["start_ms"] // slot
         lost[first : first + period["duration_ms"] // slot] = [True] * (period["duration_ms"] // slot)
-    saved = sum(now and not after for now, after in zip(lost, lost[1:]))
-    return 100 * saved / sum(lost)
+    return lost
+
+
+def reach(lost):
+    """In %. The copies of the packets of a slot are in the next one."""
+    return 100 * brought_back(lost) / sum(lost)
+
+
+def brought_back(lost):
+    return sum(now and not after for now, after in zip(lost, lost[1:], strict=False))
 
 
 def written(cell):
@@ -44,7 +52,7 @@ def main():
     source = work / "results"
     clips = json.loads((work / "trial-speech.json").read_text(encoding="utf-8"))["clips"]
     computed = {
-        name: round(reach(json.loads((work / "traces" / f"{name}.json").read_text(encoding="utf-8"))), 2)
+        name: round(reach(slots(json.loads((work / "traces" / f"{name}.json").read_text(encoding="utf-8")))), 2)
         for name in LOSSY
     }
     (out / "reach.json").write_text(json.dumps(computed) + "\n", encoding="utf-8", newline="\n")
