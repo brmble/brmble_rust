@@ -16,8 +16,8 @@ use super::super::sending::Sending;
 use super::super::{Call, CallConfig};
 use super::*;
 use crate::network::tests::{self as network, MUTE, TO_LOBBY, TO_TEAM, UNMUTE};
-use crate::talk_key::{Bell, Button};
 use crate::talk_key::tests::{Imagined, key};
+use crate::talk_key::{Bell, Button};
 use crate::{ClientConfig, Credentials, Identity, ServerAddress, TransmitMode, VoiceSettings};
 
 const F8: u16 = 0x42;

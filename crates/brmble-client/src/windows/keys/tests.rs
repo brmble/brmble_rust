@@ -577,7 +577,10 @@ fn half_a_choice_is_none() {
 #[test]
 fn windows_is_asked_for_keys_only_while_somebody_listens() {
     const CALL: Registered = (KEYS, RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, true);
-    const CHOICE: [Registered; 2] = [(KEYS, RIDEV_DEVNOTIFY, true), (MOUSE, RIDEV_DEVNOTIFY, true)];
+    const CHOICE: [Registered; 2] = [
+        (KEYS, RIDEV_DEVNOTIFY, true),
+        (MOUSE, RIDEV_DEVNOTIFY, true),
+    ];
     const END: Registered = (KEYS, RIDEV_REMOVE, false);
     const MOUSE_END: Registered = (MOUSE, RIDEV_REMOVE, false);
     let reader = Reader::new(Imagined::default());

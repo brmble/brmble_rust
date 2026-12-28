@@ -720,12 +720,7 @@ mod windows {
             run_with(F8, steps, wishes, stop)
         }
 
-        fn run_with(
-            first: &'static str,
-            steps: &[Step],
-            wishes: Vec<Wish>,
-            stop: bool,
-        ) -> Test {
+        fn run_with(first: &'static str, steps: &[Step], wishes: Vec<Wish>, stop: bool) -> Test {
             let (tell, typed) = channel();
             for wish in wishes {
                 tell.send(wish).unwrap();
