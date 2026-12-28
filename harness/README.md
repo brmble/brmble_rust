@@ -637,6 +637,8 @@ It starts only when no limit is listed under `not_final`, speech, limits and pla
 | The machine spoilt too many recordings (exit code 2) | The attempt is closed with the reason, and the next one makes new recordings |
 | It was stopped, or something else is broken (exit code 2) | The attempt stays open. The next call goes on with the recordings that exist, and makes the ones that were stopped halfway again. The calculation starts anew |
 
+**The whole path was tried once, on 2026-12-28, with the ten calibration speakers** in a throw-away copy: 60 recordings and 8 of the faults. It was killed during the first three recordings, started again, made those three again, and ended with a verdict in the log. That verdict was "fail", as it has to be: ten speakers cannot prove 95%. A third start was refused. The numbers of the real plan, with 64 speakers, are only tried in a test without audio.
+
 Until there is a verdict, every other command that knows whose speech it gets refuses these speakers, also when a recording of them is given with another `--split`. `harness analyse` does not know that: it opens any file. So do not use it on `out/proof`. Every command that needs the corpus also checks the SHA-256 of all its files, these speakers included. That reads their bytes and measures nothing. After it they are a fixed regression set: a detector that is changed because of them needs new speakers for its proof. VCTK has 5 speakers left.
 
 ## Tests
