@@ -227,6 +227,7 @@ fn another_bitrate_costs_nothing() {
         Act::Format(Format {
             bitrate,
             frames_per_packet: 1,
+            copies: false,
         })
     };
     let acts = [
@@ -268,6 +269,7 @@ fn every_format_is_sent_as_it_was_calculated() {
                     format: Format {
                         bitrate: format.bitrate,
                         frames_per_packet: format.frames_per_packet,
+                        copies: false,
                     },
                     ..CaptureConfig::default()
                 };
@@ -308,6 +310,7 @@ fn the_format_follows_the_limit_of_the_server() {
             let format = Format {
                 bitrate: format.bitrate,
                 frames_per_packet: format.frames_per_packet,
+                copies: false,
             };
             (ms(at), Act::Format(format))
         })

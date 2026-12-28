@@ -1,6 +1,8 @@
 """Speech for brmble-sim from the corpus of the audio harness.
 
-    python speech.py evaluation 720 speech.wav
+    python speech.py evaluation 720 speech.wav [SHA256]
+
+With a hash, the samples must have that one, also when the file is there already. Then it is not made again.
 
 Clips of 5 to 10 s with 0.8 s of silence around them. Next to the sound it writes speech.json, which says exactly
 which clips these are: the sentences, where they are, and a hash of the samples. The corpus is VCTK 0.92 (CC BY
@@ -24,8 +26,20 @@ def digest(samples):
     return hashlib.sha256(samples.astype("<f4").tobytes()).hexdigest()
 
 
+def check(path, expected):
+    """The sound, and what speech.json says about it."""
+    samples, rate = sf.read(path, dtype="float32")
+    said = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))["sha256"]
+    if rate != SR or digest(samples) != expected or said != expected:
+        sys.exit(f"{path} is other speech")
+
+
 def main():
     split, seconds, out = sys.argv[1], float(sys.argv[2]), Path(sys.argv[3])
+    expected = sys.argv[4] if len(sys.argv) > 4 else None
+    if expected and out.exists():
+        check(out, expected)
+        return
     gap = np.zeros(int(GAP * SR))
     parts, clips, n = [gap], [], len(gap)
     for entries in material.clips(split, SEED):
@@ -56,6 +70,8 @@ def main():
     }
     out.with_suffix(".json").write_text(json.dumps(about, indent=1) + "\n", encoding="utf-8", newline="\n")
     print(len(clips), "clips", about["sha256"])
+    if expected:
+        check(out, expected)
 
 
 if __name__ == "__main__":

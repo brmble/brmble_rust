@@ -455,6 +455,7 @@ impl Series {
                     capture.set_format(Format {
                         bitrate,
                         frames_per_packet,
+                        copies: false,
                     });
                 }
                 Step::Block {
@@ -714,6 +715,7 @@ fn config(transmit: Transmit, frames_per_packet: u32) -> CaptureConfig {
         format: Format {
             bitrate: 72_000,
             frames_per_packet,
+            copies: false,
         },
         ..CaptureConfig::default()
     }

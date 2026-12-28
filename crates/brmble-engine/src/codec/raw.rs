@@ -233,3 +233,85 @@ fn check(result: c_int) -> Result<(), Error> {
 fn count(result: c_int) -> Result<usize, Error> {
     usize::try_from(result).map_err(|_| Error::Opus(result))
 }
+
+/// The extensions that libopus itself finds in a packet of one frame: their numbers and what they hold.
+#[cfg(test)]
+pub(super) fn extensions(packet: &[u8]) -> Result<Vec<(c_int, Vec<u8>)>, Error> {
+    use std::ffi::c_uchar;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Extension {
+        id: c_int,
+        frame: c_int,
+        data: *const c_uchar,
+        len: i32,
+    }
+
+    // SAFETY: these are the declarations in `opus_private.h` of the libopus that `opusic-sys` builds.
+    unsafe extern "C" {
+        fn opus_packet_parse_impl(
+            data: *const c_uchar,
+            len: i32,
+            self_delimited: c_int,
+            out_toc: *mut c_uchar,
+            frames: *mut *const c_uchar,
+            size: *mut i16,
+            payload_offset: *mut c_int,
+            packet_offset: *mut i32,
+            padding: *mut *const c_uchar,
+            padding_len: *mut i32,
+        ) -> c_int;
+        fn opus_packet_extensions_parse(
+            data: *const c_uchar,
+            len: i32,
+            extensions: *mut Extension,
+            nb_extensions: *mut i32,
+            nb_frames: c_int,
+        ) -> i32;
+    }
+
+    let mut sizes = [0i16; 48];
+    let mut padding = ptr::null();
+    let mut padding_len = 0;
+    // SAFETY: `packet` is valid for its length, `sizes` has the 48 places that libopus may write, and it accepts
+    // null for the results that are not needed.
+    let frames = count(unsafe {
+        opus_packet_parse_impl(
+            packet.as_ptr(),
+            length(packet.len())?,
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            sizes.as_mut_ptr(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut padding,
+            &mut padding_len,
+        )
+    })?;
+    assert_eq!(frames, 1);
+    let mut found = [Extension {
+        id: 0,
+        frame: 0,
+        data: ptr::null(),
+        len: 0,
+    }; 256];
+    let mut number = found.len() as i32;
+    // SAFETY: `padding` is the part of `packet` that libopus just found, with its length, and `found` has room for
+    // `number` extensions.
+    check(unsafe {
+        opus_packet_extensions_parse(padding, padding_len, found.as_mut_ptr(), &mut number, 1)
+    })?;
+    let found = &found[..number as usize];
+    Ok(found
+        .iter()
+        .map(|extension| {
+            assert_eq!(extension.frame, 0);
+            // SAFETY: libopus sets both to a part of the padding, which is a part of `packet`.
+            let content =
+                unsafe { std::slice::from_raw_parts(extension.data, extension.len as usize) };
+            (extension.id, content.to_vec())
+        })
+        .collect())
+}

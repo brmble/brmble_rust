@@ -299,8 +299,8 @@ pub(super) struct Board {
     /// When the microphone thread closed the microphone by itself, in nanoseconds. 0 when the thread of
     /// the loudspeaker knows it.
     closed: AtomicU64,
-    sent: Latest<7>,
-    format: Latest<2>,
+    sent: Latest<8>,
+    format: Latest<3>,
     /// Packets that the network thread had no room for.
     pub refused: AtomicU64,
     /// Utterances that ended because the microphone gave nothing any more.
@@ -310,7 +310,7 @@ pub(super) struct Board {
     /// From the end of a packet in the device until it is handed to the network thread.
     pub waited: Histogram,
 
-    played: Latest<20>,
+    played: Latest<21>,
     /// Session ids of who is talking, plus one. 0 is a free place.
     talking: Latest<TALKING>,
     /// From the arrival of a packet until its first sample goes to the device.
@@ -419,13 +419,14 @@ impl Board {
             frames,
             utterances,
             packets,
+            copies,
             lost,
             caught_up,
             aligned,
             failed,
         } = counters;
         let all = [
-            frames, utterances, packets, lost, caught_up, aligned, failed,
+            frames, utterances, packets, copies, lost, caught_up, aligned, failed,
         ];
         self.sent.put(all);
     }
@@ -435,6 +436,7 @@ impl Board {
             frames,
             utterances,
             packets,
+            copies,
             lost,
             caught_up,
             aligned,
@@ -444,6 +446,7 @@ impl Board {
             frames,
             utterances,
             packets,
+            copies,
             lost,
             caught_up,
             aligned,
@@ -452,21 +455,26 @@ impl Board {
     }
 
     pub fn put_format(&self, format: Format) {
-        self.format
-            .put([format.bitrate.into(), format.frames_per_packet.into()]);
+        self.format.put([
+            format.bitrate.into(),
+            format.frames_per_packet.into(),
+            format.copies.into(),
+        ]);
     }
 
     pub fn format(&self) -> Format {
-        let [bitrate, frames_per_packet] = self.format.get();
+        let [bitrate, frames_per_packet, copies] = self.format.get();
         Format {
             bitrate: bitrate as u32,
             frames_per_packet: frames_per_packet as u32,
+            copies: copies != 0,
         }
     }
 
     pub fn put_played(&self, counters: &playout::Counters) {
         let playout::Counters {
             packets,
+            copies,
             late,
             duplicates,
             strays,
@@ -489,6 +497,7 @@ impl Board {
         } = *counters;
         self.played.put([
             packets,
+            copies,
             late,
             duplicates,
             strays,
@@ -514,6 +523,7 @@ impl Board {
     pub fn played(&self) -> playout::Counters {
         let [
             packets,
+            copies,
             late,
             duplicates,
             strays,
@@ -536,6 +546,7 @@ impl Board {
         ] = self.played.get();
         playout::Counters {
             packets,
+            copies,
             late,
             duplicates,
             strays,
