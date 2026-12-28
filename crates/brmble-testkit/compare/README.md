@@ -669,6 +669,7 @@ python above_run.py HARNESS WORK verdict   # and the names of checks that were n
 - **HARNESS and WORK** are as for `exam.sh`, and the traces are those of `exam_traces.py`. N3-3 is made from N3-5 here.
 - **The first step cannot give a number of X34 or MX34.** It asks for their sound on one trace only and looks at its place in time. The function that measures refuses both until the second step, and that one refuses without the first.
 - **The second step prints nothing before it has all numbers,** so a run that breaks down has shown none.
+- **On GitHub** the workflow `Above 8 kHz` does the two steps, only by hand and only on `main`. `verdict` wants the number of the run of `checks`, the hash that it printed, and the names of the checks that were not good. It has not run yet.
 - **`test_above.py`** tries this on sound that `made_up.py` makes. However X34 sounds there, the first step prints and writes the same.
 
 ## The switch in the client
