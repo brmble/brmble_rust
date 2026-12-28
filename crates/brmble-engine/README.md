@@ -117,7 +117,7 @@ A packet is made in the call that brings its last sample. Nothing waits for a cl
 |---|---|---|
 | Frame: the first sample waits for the last one | 10 ms | 10 ms [read] |
 | Block of the device that does not end with a frame | 0 with blocks of 10 ms; mean 3, at most 6 ms with 7 ms; mean 1, at most 2 ms with 3 ms [measured] | 0 with blocks of 10 ms [read] |
-| Processing | 0 | **10 ms**, also with noise suppression off [measured] |
+| Processing | 0, or 10 ms with [noise suppression](#noise-suppression) | **10 ms**, also with noise suppression off [measured] |
 | Encoder and the rest, time to compute | 0.04 ms, 99.9% below 0.3 ms [measured, `cargo bench --bench capture`, on a busy PC] | About the same [inferred] |
 | Look-ahead of Opus from 64 kb/s | 2.5 ms | 2.5 ms [read] |
 | **Sum** | **12.5 ms** | **22.5 ms** |
@@ -263,19 +263,53 @@ The default is **72 kb/s in packets of 10 ms**, always with the low-delay coding
 - **`copies`** puts the packet from two places back into each packet of 10 ms, so the audio takes its bitrate twice. The first two packets of an utterance have none. Going from 72 kb/s to 43 kb/s with copies and back in the middle of a word makes no click and no jump: the sharpest corner near the 84 changes in 20 s of speech and of a held vowel was at most 1.03 times that without a change, and the level stayed within 0.3 dB of that of the two formats. [measured]
 - **No FEC.** The low-delay coding has none. With 5% of the packets lost and deep concealment, 43 kb/s scored 4.08 and 3.38, and the speech coder, also without FEC, 3.74 and 3.45. Milestone 5 has to find out from which loss on FEC is worth its delay and quality. `Encoder` can do it already; `capture` cannot.
 
-### Place for milestone 6
+### Noise suppression
 
-`capture/processing.rs` is where echo cancellation, noise suppression and gain control go, in that order. It is empty. What the candidates would add, measured as the shift with the best correlation over 20 s of speech:
+`CaptureConfig::noise_suppression` and `set_noise_suppression` switch it. **It is off by default**, and while it is off it costs no time and no delay. It is RNNoise, in the copy that `brmble-noise` has.
+
+- **It is for steady noise, such as that of a fan. It does not take away the clicks of keys and buttons.** What it does to speech, noise and clicks is measured in [the test kit](../brmble-testkit/README.md#noise-suppression-which-one-keeps-the-speech).
+- **It costs 10 ms**, because each frame comes out of the window over itself and the next one. The time in every packet takes that into account.
+- **Switching waits for the end of the utterance**, because the delay changes. With `Continuous` there is no end, and there the sound breaks off for one packet. After it was switched on, the network first has to learn the room.
+- The detector and the meter get the sound as it comes from the microphone, so voice activation decides the same with and without it.
+
+**It takes about 0.05 ms more per block of 10 ms at first sight, and 0.1 ms as a microphone gives them.** The slowest block in a thousand stays far below half of a period, 5 ms:
+
+| Time per block at 72 kb/s, in µs | p50 without | p50 with | p99.9 without | p99.9 with | max with |
+|---|---|---|---|---|---|
+| All blocks one after the other, `Continuous` | 35 | 85 | 84 | 166 (125 to 216) | 1922 |
+| The same, `VoiceActivation` | 34 | 74 | 80 | 254 (244 to 270) | 828 |
+| One block each 10 ms, right after the thread slept | 118 | 220 | 248 | 450 | 1236 |
+
+[measured, Ryzen 7 9850X3D, while other programs used 18 to 25% of the processor. The first two rows: `cargo bench -p brmble-engine --bench capture`, median of 14 runs of 30,000 blocks with the lowest and the highest run, and the highest value of all. The last row: 18,000 blocks each, by a program outside this repository. A real microphone thread also competes with its own program, which is not in here.]
+
+**It has two parts, one on each side of the permission.** A suppressor has to know the room before somebody speaks. One that only hears what may leave cuts 94 of 600 starts if the key goes down 20 ms before the sentence. This one cuts 1, the same as if everything may leave. [measured] But a suppressor also mixes sound of 36 ms, so one that hears everything brings sound from before a key press to after it.
+
+| Part | Gets | Gives |
+|---|---|---|
+| The network | Everything, also what may not leave | How much of each of 22 bands is speech, for each frame. No sound |
+| The filter | Only what may leave. The rest is silence | The sound for the packets |
+
+- The filter forgets all sound when an utterance begins, to the last bit.
+- Of the 11 frames that look back can still bring, the gains are kept. So the first word is filtered as if the filter had been open all the time.
+- If sound is taken back, the frame before it is taken back too, because the filter mixed the two. At a release that comes late, up to 20 ms from before it are lost with it.
+- The last window of the filter can ring for up to 10 ms after the key went up. That is made of sound that was allowed: -87 dBFS at most in the test of the test kit. [measured]
+- **What forbidden sound still changes:** the network heard it, so it has an influence on how much noise is taken out of what leaves after it. No sound of it leaves, only the gains depend on it. The network remembers, so that influence has no fixed end.
+- **What had left before it was forbidden** cannot be called back. If a restriction comes late, the engine takes back all that waits, and the filter forgets everything. Of what had left, the filter against rumble still has a trace in the last bits.
+
+`tests/permission.rs` runs all its series with the suppression too. It has a third way there: what may leave is nothing but zeros and what may not is loud, with the border at each of the 480 places in a frame. Then only zeros leave: after quick mutes, when the 100 ms before a key press may leave after all, and when sound is taken back. For the comparison to the bit the network has to hear the same in both runs, so there it gets made sound (`Faults::other_ears`). The filter gets what it always gets.
+
+If that comparison is not equal, it is done again with only the sound that had not left when it was forbidden, and that has to be equal to the last bit. What had left is measured from the packets, and in doubt it had not. In 16,000 random series this was needed 19 times with the suppression, and never without it. In 12,000 more, in which more sound waits than the line remembers, it was never needed. [measured] The test fails if it is needed more than once in 50 series, or if the comparison misses sound that the engine keeps on purpose (`Faults::keep_some`, `Faults::keep_all`).
+
+### Place for echo cancellation and gain
+
+`capture/processing.rs` is where echo cancellation and gain control go, in that order. It is empty. What the candidates would add, measured as the shift with the best correlation over 20 s of speech:
 
 | Candidate | Delay | Time per frame, median |
 |---|---|---|
 | Echo cancellation, `sonora` 0.3.0 | About 9 ms | 51 µs |
-| Noise suppression, `sonora` | About 7 ms | 19 µs |
 | Gain control, `sonora` | 0 | 22 µs |
-| All three | About 15 ms | 76 µs |
-| Noise suppression, `nnnoiseless` 0.5.2 | 10 ms [read in the source] | Not measured |
 
-The delays of echo cancellation and noise suppression are less exact, because the filters change the shape of the sound (correlation 0.58). Each part should therefore be off unless it is needed.
+The delay of echo cancellation is less exact, because the filter changes the shape of the sound. Each part should be off unless it is needed.
 
 ### How this was measured
 
@@ -484,4 +518,6 @@ Its cost cannot be spread or avoided through the documented interface of libopus
 | `tests/packets.rs` | Broken, unusual and stereo packets |
 | `tests/playout.rs` | Order, copies, wrapped and absurd numbers, ends of speech, places for talkers, volume, the budget, the output queue; and random series of packets and calls, which must never panic, grow or give invalid samples |
 | `tests/capture.rs` | Any size of block, first and last sound of a word, numbers, key, mute, lost sound, changes of format; and random series of events, after which no rule may be broken |
+| `tests/permission.rs` | Nothing leaves that was not allowed, with and without noise suppression, see [above](#what-may-leave) |
+| `tests/suppression.rs` | The same bits as RNNoise when everything may leave, the time in each packet, switching |
 | `tests/no_alloc.rs` | No allocation after construction. Only the Linux build also counts allocations inside libopus. |

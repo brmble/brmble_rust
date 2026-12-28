@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 brmble-proto = { path = "crates/brmble-proto" }
 brmble-engine = { path = "crates/brmble-engine" }
+brmble-noise = { path = "crates/brmble-noise" }
 brmble-device = { path = "crates/brmble-device" }
 brmble-client = { path = "crates/brmble-client" }
 brmble-testkit = { path = "crates/brmble-testkit" }
@@ -36,6 +37,16 @@ debug = true
 # minutes. Assertions and overflow checks stay on.
 [profile.dev.package.brmble-device]
 opt-level = 1
+
+# The network of the noise suppression has ten million sums for each second of sound.
+[profile.dev.package.brmble-noise]
+opt-level = 3
+
+[profile.dev.package.realfft]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3
 
 [profile.dev.package.rubato]
 opt-level = 3
