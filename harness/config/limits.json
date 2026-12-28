@@ -1,5 +1,7 @@
 {
- "not_final": [],
+ "not_final": [
+  "the ranges for level, treble and cut-off peaks are a proposal (docs/research/03, section 8.4, F)"
+ ],
  "run_validity": {
   "comment": "Causes outside the client. Set before the first run.",
   "start_below_cpu": 0.4,
@@ -38,8 +40,9 @@
    "stopband_max_db": -73.8,
    "treble_min_db": -2.2,
    "clips_per_minute": 2.0,
-   "gain_min_db": -1.6,
-   "gain_max_db": 0.9,
+   "cut_off_per_minute": 2.0,
+   "level_min_db": -1.2,
+   "level_max_db": 1.7,
    "noise_max_dbfs": -64.8
   },
   "codec-72k-10ms": {
@@ -50,8 +53,9 @@
    "stopband_max_db": -76.8,
    "treble_min_db": -2.2,
    "clips_per_minute": 2.0,
-   "gain_min_db": -1.2,
-   "gain_max_db": 1.0,
+   "cut_off_per_minute": 2.0,
+   "level_min_db": -1.0,
+   "level_max_db": 1.9,
    "noise_max_dbfs": -64.6
   },
   "codec-40k-20ms": {
@@ -62,21 +66,10 @@
    "stopband_max_db": -74.0,
    "treble_min_db": -2.3,
    "clips_per_minute": 2.0,
-   "gain_min_db": -1.6,
-   "gain_max_db": 1.0,
+   "cut_off_per_minute": 2.0,
+   "level_min_db": -1.2,
+   "level_max_db": 1.8,
    "noise_max_dbfs": -64.8
-  },
-  "rig-default": {
-   "runs": 60,
-   "events_may_be_real": true,
-   "delay_max_ms": 111.9,
-   "drift_ppm": 22.6,
-   "stopband_max_db": -77.6,
-   "treble_min_db": -4.9,
-   "clips_per_minute": 6.0,
-   "gain_min_db": 1.6,
-   "gain_max_db": 8.5,
-   "noise_max_dbfs": -67.1
   },
   "rig-tuned": {
    "runs": 60,
@@ -84,11 +77,25 @@
    "delay_max_ms": 72.4,
    "drift_ppm": 23.3,
    "stopband_max_db": -75.2,
-   "treble_min_db": -3.7,
+   "treble_min_db": -1.1,
    "clips_per_minute": 2.0,
-   "gain_min_db": 1.9,
-   "gain_max_db": 8.5,
+   "cut_off_per_minute": 10.8,
+   "level_min_db": 2.3,
+   "level_max_db": 8.0,
    "noise_max_dbfs": -64.3
+  },
+  "rig-default": {
+   "runs": 60,
+   "events_may_be_real": true,
+   "delay_max_ms": 111.9,
+   "drift_ppm": 22.6,
+   "stopband_max_db": -77.6,
+   "treble_min_db": -4.1,
+   "clips_per_minute": 6.0,
+   "cut_off_per_minute": 11.5,
+   "level_min_db": 2.3,
+   "level_max_db": 7.9,
+   "noise_max_dbfs": -67.1
   }
  },
  "calibration": {

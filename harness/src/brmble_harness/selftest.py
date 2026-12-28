@@ -101,7 +101,7 @@ def _rig_trials(folder, run, part, names):
 
 def clean_row(profile, m):
     """What the detectors say about audio without any fault."""
-    counts = m["counts"] | {"clip": m["clip_runs"]}
+    counts = m["counts"] | {"clip": m["clip_runs"], "cut_off": len(m["cut_off_peaks"])}
     return {
         "profile": profile,
         "hours": m["seconds_judged"] / 3600,

@@ -86,13 +86,21 @@ def run_alarms(m, kind):
     """Run measures outside the range that calibration showed. A measure without a value is an alarm too."""
     minutes = max(1e-6, m["seconds_judged"] / 60)
     delay, ppm, noise = m["delay_ms"]["speech"], m["drift_ppm"], m["noise_floor_dbfs"]
+    # A few cut-off peaks explain some energy above 20.4 kHz. With more of them than Mumble makes, nothing is explained.
+    peaks = len(m["cut_off_peaks"]) / minutes
+    few = peaks <= kind["cut_off_per_minute"]
     values = {
         "delay_ms": (delay["median"] if delay else None, None, kind["delay_max_ms"]),
         "drift_ppm": (ppm, -kind["drift_ppm"], kind["drift_ppm"]),
-        "stopband_db": (m["bands"]["20400-24000"]["output_db"], None, kind["stopband_max_db"]),
-        "treble_change_db": (m["bands"]["9000-12000"]["change_db"], kind["treble_min_db"], None),
+        "stopband_db": (
+            m["stopband_beside_peaks_db"] if few else m["bands"]["20400-24000"]["output_db"],
+            None,
+            kind["stopband_max_db"],
+        ),
+        "treble_change_db": (m["treble_change_db"], kind["treble_min_db"], None),
         "clip_runs_per_minute": (m["clip_runs"] and m["clip_runs"] / minutes, None, kind["clips_per_minute"]),
-        "gain_db": (m["gain_db"], kind["gain_min_db"], kind["gain_max_db"]),
+        "cut_off_per_minute": (peaks, None, kind["cut_off_per_minute"]),
+        "level_change_db": (m["level_change_db"], kind["level_min_db"], kind["level_max_db"]),
         "noise_floor_dbfs": (noise, None, kind["noise_max_dbfs"]),
     }
     out = {}
@@ -102,6 +110,8 @@ def run_alarms(m, kind):
     return out
 
 
+REAL = ("clip_runs_per_minute", "cut_off_per_minute")  # Mumble itself drives a voice to full scale
+
 # Which run measure must notice a fault that has no time, and on which side of its range.
 RUN_FAULTS = {
     "delay_20ms": ("delay_ms", "high"),
@@ -110,7 +120,7 @@ RUN_FAULTS = {
     "bad_resampler": ("stopband_db", "high"),
     "treble_lost": ("treble_change_db", "low"),
     "clipping": ("clip_runs_per_minute", "high"),
-    "quiet_6db": ("gain_db", "low"),
+    "quiet_6db": ("level_change_db", "low"),
     "noise_minus_50dbfs": ("noise_floor_dbfs", "high"),
 }
 
@@ -124,7 +134,9 @@ def judge(name, marks, m, kind):
         near = [e for e in m["events"] if e["kind"] == "mismatch"]
         bad += near if len(near) >= 2 and not kind["events_may_be_real"] else []
         alarms = run_alarms(m, kind)
-        return bool(bad or alarms), {"events": bad[:3], "run": alarms}
+        # Neither can its cut-off peaks. They are counted for each side, and outside recordings they are false.
+        real = {k: alarms.pop(k) for k in REAL if k in alarms} if kind["events_may_be_real"] else {}
+        return bool(bad or alarms), {"events": bad[:3], "run": alarms, "real": real}
     if name in RUN_FAULTS:
         measure, side = RUN_FAULTS[name]
         alarm = run_alarms(m, kind).get(measure)

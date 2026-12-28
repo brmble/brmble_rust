@@ -696,6 +696,60 @@ Two more gates missed one of 60 in the self-test: one word clipped by 2 dB at 72
 
 It looked at the first 200 ms of an utterance, and that window could run into the next one. After a very short sound that arrived intact (less than 20 ms), a pause of about 160 ms and a hole at the start of the next word, it called **both** starts lost. The hole was real and the first start was not. This came up in review. Now the window ends with its own utterance, and the false alarms were counted again.
 
+#### F. A volume that moves, voices at full scale, and the blind spot behind our chirps (proposal)
+
+Added on 2026-12-28, after the rehearsal. **This is a proposal, and the owner has not decided.** The code and the candidate limits are on a branch, `not_final` is filled there, and so no proof can start with them. Everything below was measured on calibration speech: 60 pieces for each variant of Mumble, and 151 pieces for each codec setting. The idea comes from looking at evaluation speech, so the 24 evaluation speakers cannot prove it.
+
+| What changes | Why | Before | Proposed |
+|---|---|---|---|
+| Treble | The volume control makes one part of the speech louder than another. Now every moment counts as loud as the input is there | -3.7 dB tuned, -4.9 default | -1.1 and -4.1 |
+| Too soft, too loud | The level of the whole piece, and not the median of the gain. In recordings the lower limit is the middle between the softest good piece and the loudest one that lost 6 dB | Gain 1.9 to 8.5 dB tuned, 1.6 to 8.5 default | Level 2.3 to 8.0 and 2.3 to 7.9 |
+| Above 20.4 kHz | A voice peak cut off at full scale is loud there too. The windows that touch one do not count, unless there are more such peaks than Mumble makes | -75.2 and -77.6 dB | The same limits |
+| Cut-off peaks | Counted and reported for each side. In a recording of Mumble they are real, as its clicks are, so they are no false alarm of the control | Only runs of 3 samples or more were seen | Every sample at full scale. A client may have 10.8 or 11.5 per minute |
+| Blind spot of `mismatch` | Behind a chirp it saw nothing in the whole stretch that Opus codes in another mode. Now it is blind only where Opus alone breaks the wave as well | 5.6% of the speech | 0.07% with 10 ms, 0.13% with 20 ms |
+
+All other limits stay as they are frozen, the two match limits too. Behind a codec the level gets limits of its own kind as well: -1.0 or -1.2 to between 1.7 and 1.9 dB, where the gain had -1.2 or -1.6 to between 0.9 and 1.0 dB. No cut-off peak was seen there, and 2 per minute are allowed.
+
+**What is found, before and after** (pieces, of 60 for each variant):
+
+| Fault | Tuned: before, after | Default: before, after |
+|---|---|---|
+| Treble 10 dB down or gone, also with a volume that moves by 8 dB | 60, 60 | 60, 60 |
+| Treble 6 dB down | 49, **60** | 45, **55** |
+| Treble 6 dB down while the volume moves | 49, **60** | 39, **55** |
+| Treble 4 dB down | 29, **60** | 25, 28 |
+| Treble 3 dB down | 17, **55** | 15, *10* |
+| Treble 2 dB down | 7, **54** | 9, *5* |
+| 6 dB too soft | 60, 60 | 60, 60 |
+| 4 dB too soft | 48, **55** | 44, **55** |
+| 3 dB too soft | 32, *24* | 30, *26* |
+| 2 dB too soft | 12, *2* | 8, *1* |
+| 4 dB too loud | 37, **59** | 33, **59** |
+| Bad resampler, and the same 10, 20 and 30 dB weaker | 60, 60 | 60, 60 |
+| The same, 40 dB weaker | 13, 13 | 25, 24 |
+| 3 dB too loud, so that peaks are cut off (any alarm) | 58, 59 | 56, **59** |
+
+In italics what is found less well: a loss of level of 3 dB or less, and with default Mumble a loss of treble of 3 dB or less. No fault of the self-test is among them. A loss of level is found in every piece from 4.7 dB. That was 5.5 with tuned and 5.8 with default Mumble.
+
+**Swaps.** Of 755 swapped pairs 207 were missed, and in 47 of those the wave did fall below a limit. 45 of the 47 lay in the blind spot, and at the other two the event came 3 and 4 ms too late to be counted. With the smaller blind spot 593 are found instead of 548, inside it 46 of 53 instead of 1, and 1 of 151 pieces has fewer than two of its five swaps found instead of 3. The price is in recordings, where nobody knows at which moment the packets begin: then `mismatch` gives 11 false alarms instead of 5 in 604 pieces with packets of 10 ms, and 10 instead of 5 with 20 ms. No gate counts those in recordings. Behind a codec the place is known, and nothing is added.
+
+**The self-test with the candidate** has the same state for all 170 gates. Five swaps at 40 kb/s with 10 ms go from 59 to 60 of 60, and no gate has more misses. Of the faults that are only reported, one swap goes from 45 to 50 and from 54 to 59 of 60 at 40 kb/s, and four others in recordings change by one. In both variants that is the same text: it has a new false alarm of `mismatch`, faults keep away from such places, and so they were put elsewhere. It ran with ranges that were all made anew. After that the limits that have no new measure were put back to the frozen ones. With exactly those, a bad resampler, lost treble, 6 dB too soft and clipping were measured again in all 120 pieces: 60 of 60 each for both variants, and no alarm on untouched speech. For delay, drift and noise it was worked out from the measured values that no verdict changes.
+
+**Leave one speaker out:** with nine speakers 1.7% of the untouched pieces fall outside for tuned Mumble before, and none after. For default Mumble it goes from none to 1.7%: one piece of 60 loses 3.6 dB of treble also with the volume taken out. Default Mumble suppresses noise as well, and that may be the cause (inferred).
+
+**A clean control is possible, and is not needed for this.** Mumble that may not make speech louder (`--explain`) gave no click, no clipped peak and no cut-off peak in 38 pieces of an older series, and two mismatches. It would let the control count events too. It costs a third variant in every series: 30 recordings for the calibration, and as many as one variant in each rehearsal and in the proof.
+
+**What a new rehearsal can look like.** Ten speakers are left: six that no list has, and four that were only used to count false alarms, so for those gates they are not new. Twelve pieces of each make 120 pieces per gate and 60 mixes of talkers, from 120 recordings. The rule to fix beforehand: no failed gate, and at most 3 misses in 120 pieces, or 2 in 60 mixes.
+
+| True share of misses | A gate gets through the rehearsal | It passes the proof (17 of 512) |
+|---|---|---|
+| 1% | 0.97 | 1.00 |
+| 2% | 0.78 | 0.98 |
+| 3.3% | 0.44 | 0.57 |
+| 5.6%, as untouched speech had | 0.09 | 0.01 |
+
+(Computed; pieces count as independent.) **Even with this proposal the chance is not good.** With the misses of both series, and the new self-test for the faults that change here, everything gets through this rehearsal with a chance of about 0.2, and all gates of the proof with about 0.55 (computed). Most of what is left is the mix of talkers with default Mumble, where three misses of the control come from one recording, and a skip of 10 ms with default Mumble (3 of 204). If all gates with two or more misses were repaired, it would be about 0.5 and 0.8.
+
 ## 9. The loop for an AI coding agent
 
 One command, three sizes. [proposal]

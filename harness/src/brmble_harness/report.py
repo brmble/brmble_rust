@@ -333,10 +333,10 @@ def compare_md(r):
             f"{x['plcmos']['mean']:.2f}", _better(x["difference"].get("plcmos")),
             _from_to(_whole(d and d["medians"], x["hidden_ms"])), _from_to(d and d["medians"]),
             c["gap"], c["discontinuity"], c["delay_jump"], c["mismatch"], c["onset_lost"],
-            x["clip_runs"], f"{len(x['client_failed'])} of {x['recorded']}",
+            x["clip_runs"], x["cut_off_peaks"], f"{len(x['client_failed'])} of {x['recorded']}",
         ))  # fmt: skip
     head = "Combination|Runs|ViSQOL|Difference|PLCMOS|Difference|Delay ms|In the recording|Gaps|Discont.|Jumps|Mismatch"
-    head += "|Onsets|Clipped|Client failed"
+    head += "|Onsets|Clipped|Cut off at full scale|Client failed"
     parts += ["## Quality, and the delay that it was bought with", _table(head.split("|"), rows)]
     parts += _in_mind(r)
     for v, x in r["variants"].items():

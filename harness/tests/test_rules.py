@@ -223,7 +223,7 @@ def test_variants_take_turns():
 
 def analysed(name, seed, repeat, delay):
     speech = delay and {"median": delay, "p95": delay}
-    zero = dict.fromkeys(("gain_db", "clip_runs", "gap_ms", "events_per_minute"), 0)
+    zero = dict.fromkeys(("gain_db", "clip_runs", "gap_ms", "events_per_minute"), 0) | {"cut_off_peaks": []}
     return zero | {
         "run": name,
         "variant": "tuned",
@@ -345,6 +345,7 @@ def test_the_budget_counts_what_the_detector_counts(monkeypatch):
     bands = calibrate._mismatches(0, "codec-40k-20ms", 20)["bands"]
     a = detect.prepare(x, opus.roundtrip(x, rate, frame), calibrate.FIXED["jump_cost"])
     a.other_mode = detect.other_mode(a, rate, frame)
+    a.alone = detect.opus_alone(a, rate, frame)
     seen = 0
     for band, limit in itertools.product(("low", "mid"), (30, 60, 80, 90, 95)):
         only = calibrate.FIXED | {"match_low": -9.0, "match_mid": -9.0, f"match_{band}": limit / 100}
@@ -397,32 +398,39 @@ def test_exit_code_follows_the_gates(monkeypatch, tmp_path, status, code):
     assert f"Self-test: {status}" in (tmp_path / "report.md").read_text()
 
 
-def test_recordings_get_less_room_to_be_quiet_or_dull():
+def test_what_recordings_may_be():
     row = {"delay_ms": 60.0, "drift_ppm": 1.0, "stopband_level_db": -90.0, "treble_db": -1.0, "clips_per_minute": 0.0,
-           "stopband_db": 10.0, "gain_db": 3.0, "noise_dbfs": -80.0}  # fmt: skip
-    codec, recording = (calibrate.ranges([row], 15.0, live) for live in (False, True))
-    assert (codec["gain_min_db"], recording["gain_min_db"]) == (2.0, 2.5)
+           "cut_off_per_minute": 0.0, "stopband_db": 10.0, "level_db": 3.0, "noise_dbfs": -80.0}  # fmt: skip
+    louder = row | {"level_db": 7.0, "cut_off_per_minute": 9.0}
+    codec, recording = (calibrate.ranges([row, louder], 15.0, live) for live in (False, True))
+    assert codec["level_min_db"] == 2.0
+    # In the middle between the softest good one, 3.0, and the loudest one that lost 6 dB, 1.0.
+    assert recording["level_min_db"] == 2.0
+    assert calibrate.ranges([row, row | {"level_db": 4.0}], 15.0, True)["level_min_db"] == 0.5
+    assert codec["cut_off_per_minute"] == recording["cut_off_per_minute"] == 11.0
     assert (codec["treble_min_db"], recording["treble_min_db"]) == (-3.0, -1.5)
-    assert codec["gain_max_db"] == recording["gain_max_db"] == 4.0
+    assert codec["level_max_db"] == recording["level_max_db"] == 8.0
 
 
 def test_one_click_does_not_widen_the_range_of_the_highest_band():
     row = {"delay_ms": 60.0, "drift_ppm": 1.0, "stopband_level_db": -83.0, "treble_db": -1.0, "clips_per_minute": 0.0,
-           "stopband_db": 10.0, "gain_db": 3.0, "noise_dbfs": -80.0}  # fmt: skip
-    click = row | {"stopband_level_db": -70.0, "stopband_db": 43.0, "gain_db": 2.0}
+           "cut_off_per_minute": 0.0, "stopband_db": 10.0, "level_db": 3.0, "noise_dbfs": -80.0}  # fmt: skip
+    click = row | {"stopband_level_db": -70.0, "stopband_db": 43.0, "level_db": 2.0}
     kind = calibrate.ranges([row, row, click], 15.0, True, 25)
     assert kind["stopband_max_db"] == -77.0
-    assert kind["gain_min_db"] == 1.5 and kind["runs"] == 3  # for everything else the piece counts
+    assert kind["level_min_db"] == -0.5 and kind["runs"] == 3  # for everything else the piece counts
     assert calibrate.ranges([click], 15.0, True, 25)["stopband_max_db"] == -64.0
 
 
 def test_nothing_is_rounded_before_it_is_compared(monkeypatch):
     """A value just past its limit is past its limit."""
-    m = {"seconds_judged": 60.0, "delay_ms": {"speech": {"median": 60.0}}, "drift_ppm": 20.0004, "gain_db": 0.0,
-         "bands": {"20400-24000": {"output_db": -99.0}, "9000-12000": {"change_db": 0.0}}, "clip_runs": 0,
+    m = {"seconds_judged": 60.0, "delay_ms": {"speech": {"median": 60.0}}, "drift_ppm": 20.0004, "level_change_db": 0.0,
+         "bands": {"20400-24000": {"output_db": -99.0}}, "stopband_beside_peaks_db": -99.0, "treble_change_db": 0.0,
+         "clip_runs": 0, "cut_off_peaks": [],
          "noise_floor_dbfs": None}  # fmt: skip
     kind = {"delay_max_ms": 80, "drift_ppm": 20.0, "stopband_max_db": -60, "treble_min_db": -3, "clips_per_minute": 2,
-            "gain_min_db": -1, "gain_max_db": 1, "noise_max_dbfs": -80, "events_may_be_real": False}  # fmt: skip
+            "cut_off_per_minute": 2, "level_min_db": -1, "level_max_db": 1, "noise_max_dbfs": -80,
+            "events_may_be_real": False}  # fmt: skip
     assert trials.judge("drift_plus_200ppm", [], m, kind)[0]
 
     load = rig.HostLoad()

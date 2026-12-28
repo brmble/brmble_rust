@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from scipy.signal import butter, firwin, oaconvolve, sosfiltfilt
 from synth import recording, speech
 
 from brmble_harness import analysis, delay, detect, faults, opus, trials
@@ -96,32 +97,55 @@ def test_click_in_the_input_is_not_a_fault_of_the_output(clean):
     assert events(both_in, both_out, "discontinuity") == []
 
 
-def test_mismatch_leaves_out_only_what_a_chirp_changed_in_the_codec(clean, monkeypatch):
+def test_mismatch_leaves_out_only_what_opus_alone_breaks(clean, monkeypatch):
+    """Behind a chirp Opus codes a stretch in another mode. A fault there is a fault, unless Opus alone gives it too."""
     x, (z, at) = clean[0], replaced(clean)
 
-    def stretch(start, end):
-        """Opus with another mode from start to end, for the input that still has its chirps."""
+    def judged(opus_breaks):
+        """What is found when the stretch around the fault has another mode, and Opus alone breaks the wave there."""
 
         def modes(audio, bitrate, frame_ms, mode):
             out = np.full(len(audio) * 1000 // SR // frame_ms, "H")
             if np.array_equal(audio, x):
-                out[int(start * 1000) // frame_ms : int(end * 1000) // frame_ms] = "C"
+                out[int((at - 0.3) * 1000) // frame_ms : int((at + 0.3) * 1000) // frame_ms] = "C"
             return out
 
+        def alone(ref, chirps, stretches, bitrate, frame_ms, mode):
+            match = np.ones(len(x) * 1000 // SR)
+            if opus_breaks:
+                match[int(at * 1000) - 60 : int(at * 1000) + 60] = 0
+            return {"low": match, "mid": match}
+
         monkeypatch.setattr(opus, "modes", modes)
+        monkeypatch.setattr(detect, "_alone", alone)
         return analysis.analyse(x, z, LIM, (40000, 10))[1]
 
     def found(m):
         return any(e["kind"] == "mismatch" and abs(e["at_s"] - at) < 0.05 for e in m["events"])
 
-    inside, elsewhere = stretch(at - 0.3, at + 0.3), stretch(at + 0.5, at + 0.8)
-    assert not found(inside) and found(elsewhere)
-    assert inside["speech_without_mismatch_ms"] > 300
-    # Every other detector keeps judging that stretch.
-    assert [e for e in inside["events"] if e["kind"] != "mismatch"] == [
-        e for e in elsewhere["events"] if e["kind"] != "mismatch"
+    fault, codec = judged(False), judged(True)
+    assert found(fault) and not found(codec)
+    assert fault["speech_without_mismatch_ms"] == 0 and codec["speech_without_mismatch_ms"] > 50
+    # Every other detector keeps judging that place.
+    assert [e for e in fault["events"] if e["kind"] != "mismatch"] == [
+        e for e in codec["events"] if e["kind"] != "mismatch"
     ]
-    assert found(analysis.analyse(x, z, LIM)[1]), "without a codec nothing is left out"
+
+
+def test_opus_alone_is_found_at_the_right_time(clean):
+    """A recording is later than its input, and what Opus does at a moment has to be looked up at that moment."""
+    x = clean[0]
+    a = detect.prepare(x, np.concatenate([np.zeros(60 * 48), clean[1][: -60 * 48]]))
+    a.other_mode = [(3.0, 5.0)]
+    late = detect.opus_alone(a, 40000, 10)
+    a = detect.prepare(x, clean[1])
+    a.other_mode = [(2.94, 4.94)]
+    soon = detect.opus_alone(a, 40000, 10)
+    for band in ("low", "mid"):
+        n = len(soon[band]) - 60
+        assert np.allclose(late[band][60:], soon[band][:n], atol=1e-9)
+        assert (late[band][:2990] == 1).all() and (late[band][5010:] == 1).all()
+        assert late[band][3000:5000].min() < 1
 
 
 def test_a_chirp_changes_nothing_in_the_mode_of_brmble(clean):
@@ -129,6 +153,7 @@ def test_a_chirp_changes_nothing_in_the_mode_of_brmble(clean):
     assert set(opus.modes(clean[0], 40000, 10, opus.RESTRICTED_LOWDELAY)) == {"C"}
     a = detect.prepare(clean[0], clean[1])
     assert a.chirps and detect.other_mode(a, 40000, 10, opus.RESTRICTED_LOWDELAY) == []
+    assert detect.opus_alone(a, 40000, 10, opus.RESTRICTED_LOWDELAY) == {}
 
 
 def test_without_chirps_nothing_is_left_out(clean):
@@ -463,3 +488,65 @@ def test_events_during_a_chirp_do_not_count(clean):
     z = y.copy()
     z[int(0.27 * SR) : int(0.28 * SR)] = 0
     assert analysis.analyse(x, z, LIM)[1]["events"] == []
+
+
+# --- a volume control that moves, and a voice at full scale ----------------------------------------------
+
+
+def _voice(seconds=16, seed=3):
+    """Noise like speech: two seconds with much treble and two with little, in turn."""
+    rng = np.random.default_rng(seed)
+    n = int(seconds * SR)
+    low, high = (rng.normal(0, 1, n) for _ in range(2))
+    low = sosfiltfilt(butter(4, [150, 3000], "bandpass", fs=SR, output="sos"), low)
+    high = sosfiltfilt(butter(4, [5000, 13000], "bandpass", fs=SR, output="sos"), high)
+    dull = np.sin(2 * np.pi * np.arange(n) / SR / 4) > 0
+    return 0.05 * (low / low.std() + np.where(dull, 0.01, 0.1) * high / high.std())
+
+
+def _volume(n):
+    """Louder where that voice has little treble."""
+    return 10 ** (6 * np.sin(2 * np.pi * np.arange(n) / SR / 4) / 20)
+
+
+def _levels(ref, deg):
+    return detect.levels(detect.prepare(ref, deg))
+
+
+def test_a_volume_that_moves_is_no_lost_treble():
+    x = _voice()
+    m = _levels(x, x * _volume(len(x)))
+    assert m["bands"]["9000-12000"]["change_db"] < -3
+    assert m["treble_change_db"] == pytest.approx(0, abs=0.7)
+
+
+@pytest.mark.parametrize("lost_db", (3, 6, 20))
+def test_lost_treble_shows_as_much_when_the_volume_moves(lost_db):
+    x = _voice()
+    low = oaconvolve(x, firwin(255, 8000, fs=SR), "same")
+    dull = low + (x - low) * 10 ** (-lost_db / 20)
+    still, moving = (_levels(x, y)["treble_change_db"] for y in (dull, dull * _volume(len(x))))
+    assert still == pytest.approx(-lost_db, abs=1)
+    assert moving == pytest.approx(still, abs=1)
+
+
+def _at_full_scale(x, peaks):
+    """One sample at full scale at each of these seconds, as in a voice that is made too loud."""
+    y = x.copy()
+    for t in peaks:
+        y[int(t * SR)] = 1.0
+    return y
+
+
+def test_a_cut_off_peak_is_counted_and_explains_the_energy_it_makes():
+    x = _voice()
+    m, clean = _levels(x, _at_full_scale(x, (5.0, 9.0))), _levels(x, x)
+    assert [p["at_s"] for p in m["cut_off_peaks"]] == [5.0, 9.0]
+    assert clean["cut_off_peaks"] == []
+    assert m["bands"]["20400-24000"]["output_db"] > clean["bands"]["20400-24000"]["output_db"] + 10
+    assert m["stopband_beside_peaks_db"] == pytest.approx(clean["stopband_beside_peaks_db"], abs=1)
+
+
+def test_an_input_at_full_scale_is_no_cut_off_peak():
+    x = _at_full_scale(_voice(), (5.0, 9.0))
+    assert _levels(x, x)["cut_off_peaks"] == []

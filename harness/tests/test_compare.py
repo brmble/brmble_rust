@@ -148,7 +148,7 @@ def row(variant, seed, parallel=6, score=4.0, delay=60.0, gain=4.0, alarms=None)
         "delay_ms": {"speech": {"median": delay, "p5": delay, "p95": delay + 1, "max": delay}, "chirps": None,
                      "chirps_unclear": 0, "chirps_sent": 5},
         "counts": dict.fromkeys(kinds, 0), "mismatch_not_followed": [], "cut_or_slide": [],
-        "events_per_minute": 0.0, "gap_ms": 0, "clip_runs": 0,
+        "events_per_minute": 0.0, "gap_ms": 0, "clip_runs": 0, "cut_off_peaks": [],
         "gain_db": gain, "level_change_db": gain, "bare": None,
     }  # fmt: skip
 
@@ -179,19 +179,19 @@ def test_differences_are_from_mumble_with_the_same_speech():
 
 def test_only_a_soft_brmble_is_expected():
     ranges = limits()["ranges"]["rig-tuned"]
-    low = {"gain_db": {"value": 0.0, "low": ranges["gain_min_db"], "high": ranges["gain_max_db"]}}
-    high = {"gain_db": {"value": 20.0, "low": ranges["gain_min_db"], "high": ranges["gain_max_db"]}}
+    low = {"level_change_db": {"value": 0.0, "low": ranges["level_min_db"], "high": ranges["level_max_db"]}}
+    high = {"level_change_db": {"value": 20.0, "low": ranges["level_min_db"], "high": ranges["level_max_db"]}}
     late = {"delay_ms": {"value": 200.0, "low": None, "high": ranges["delay_max_ms"]}}
     alarms = {v: low for v in FOUR}
     rows = [row(v, t, alarms=alarms[v]) for v in FOUR for t in TEXTS]
     r = compare.summary(rows, FOUR, "rig-tuned")["variants"]
-    assert [bool(r[v]["alarms"]["gain_db low"]["expected"]) for v in FOUR] == [False, False, True, True]
-    assert r[FOUR[2]]["alarms"]["gain_db low"] | {"expected": 0} == {
-        "runs": 6, "of": 6, "worst": 0.0, "limit": ranges["gain_min_db"], "expected": 0,
+    assert [bool(r[v]["alarms"]["level_change_db low"]["expected"]) for v in FOUR] == [False, False, True, True]
+    assert r[FOUR[2]]["alarms"]["level_change_db low"] | {"expected": 0} == {
+        "runs": 6, "of": 6, "worst": 0.0, "limit": ranges["level_min_db"], "expected": 0,
     }  # fmt: skip
     rows = [row(v, t, alarms=high | late) for v in FOUR for t in TEXTS]
     for x in compare.summary(rows, FOUR, "rig-tuned")["variants"].values():
-        assert set(x["alarms"]) == {"gain_db high", "delay_ms high"}
+        assert set(x["alarms"]) == {"level_change_db high", "delay_ms high"}
         assert not any(a["expected"] for a in x["alarms"].values())
 
 
@@ -604,7 +604,7 @@ def test_the_whole_command(tmp_path, monkeypatch):
     for v in FOUR[1:]:
         assert r["variants"][v]["difference"]["visqol"]["mean"] == 0
         assert abs(r["variants"][v]["delay_alone"]["difference"]["mean"]) < 0.5
-    alarms = {v: r["variants"][v]["alarms"]["gain_db low"] for v in FOUR}
+    alarms = {v: r["variants"][v]["alarms"]["level_change_db low"] for v in FOUR}
     assert all(a["runs"] == 3 for a in alarms.values())
     text = (out / "report.md").read_text()
     assert "no verdict" in text and "milestone 6" in text and "Not recorded" not in text

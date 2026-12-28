@@ -19,7 +19,10 @@ from .pool import run_all
 
 # Why a measure is outside its range without being a surprise. Only on that side of the range.
 EXPECTED = {
-    ("gain_db", "low"): "Brmble leaves the level alone until milestone 6, and Mumble always makes speech louder",
+    (
+        "level_change_db",
+        "low",
+    ): "Brmble leaves the level alone until milestone 6, and Mumble always makes speech louder",
 }
 
 

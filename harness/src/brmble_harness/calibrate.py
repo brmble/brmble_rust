@@ -45,10 +45,8 @@ MARGIN = {
     "stopband_level_db": 6.0,
     "treble_db": 2.0,
     "clips_per_minute": 2.0,
-    "gain_db": 1.0,
-    # Document 03, section 8.4, question B: people hear level and treble best, so recordings get less room there.
-    # Not for "too loud", because that would call good recordings bad.
-    "gain_low_rig_db": 0.5,
+    "level_db": 1.0,
+    # Document 03, section 8.4, question B: people hear treble best, so recordings get less room there.
     "treble_rig_db": 0.5,
     "noise_db": 6.0,
     "talker_spread_ms": 10.0,
@@ -58,6 +56,7 @@ MARGIN = {
 MISMATCH_PER_HOUR = 1.0
 MATCH_PIECES = 150  # per setting, of 60 s. They repeat the calibration sentences, each time between other ones
 MATCH_LIMITS = np.arange(96) / 100
+LOST_DB = 6.0  # the loss of level that has to be found: the fault quiet_6db
 NOISE_IRRELEVANT_DBFS = -80.0  # a floor below this is never an alarm
 
 
@@ -101,11 +100,12 @@ def run_values(a, lv):
     return {
         "delay_ms": heard["median"] if heard else None,
         "drift_ppm": ppm,
-        "stopband_level_db": lv["bands"]["20400-24000"]["output_db"],
-        "treble_db": lv["bands"]["9000-12000"]["change_db"],
-        "gain_db": lv["gain_db"],
+        "stopband_level_db": lv["stopband_beside_peaks_db"],
+        "treble_db": lv["treble_change_db"],
+        "level_db": lv["level_change_db"],
         "noise_dbfs": lv["noise_floor_dbfs"],
         "clips_per_minute": len(detect.clipping(a)) / (a.seconds / 60),
+        "cut_off_per_minute": len(lv["cut_off_peaks"]) / (a.seconds / 60),
     }
 
 
@@ -166,10 +166,11 @@ def talker_groups(recordings):
     return out
 
 
-def _stretches(a, score, limit):
+def _stretches(a, band, score, limit):
     """How many mismatches detect.mismatches() finds in one band with this limit."""
-    starts = [(s + detect.MATCH_MS / 2) / 1000 for s, _ in detect._merge(detect.runs(score < limit), detect.MATCH_MS)]
-    return sum(not detect._ignored(a, t) and not any(s <= t <= e for s, e in a.other_mode) for t in starts)
+    wrong = detect.runs(detect.wrong_waveform(a, {band: score}, {band: limit}))
+    starts = [(s + detect.MATCH_MS / 2) / 1000 for s, _ in detect._merge(wrong, detect.MATCH_MS)]
+    return sum(not detect._ignored(a, t) for t in starts)
 
 
 def _mismatches(seed, codec, seconds):
@@ -182,7 +183,8 @@ def _mismatches(seed, codec, seconds):
     m = material.build("calibration", seconds, seed)
     a = detect.prepare(m.audio, opus.roundtrip(m.audio, rate, frame), FIXED["jump_cost"])
     a.other_mode = detect.other_mode(a, rate, frame)
-    bands = {k: [_stretches(a, v, x) for x in MATCH_LIMITS] for k, v in detect.match_scores(a).items()}
+    a.alone = detect.opus_alone(a, rate, frame)
+    bands = {k: [_stretches(a, k, v, x) for x in MATCH_LIMITS] for k, v in detect.match_scores(a).items()}
     return {"codec": codec, "hours": a.seconds / 3600, "bands": bands}
 
 
@@ -214,7 +216,10 @@ def ranges(rows, delay_margin, events_may_be_real, click_db=math.inf):
     """
     without_a_click = [r for r in rows if r["stopband_db"] <= click_db] or rows
     v = {k: [r[k] for r in rows if r[k] is not None] for k in rows[0]}
-    quieter = MARGIN["gain_low_rig_db" if events_may_be_real else "gain_db"]
+    # In recordings the volume control decides how loud speech comes out. The limit lies in the middle between the
+    # softest good piece and the loudest one that lost half of its level, as the limit for a missing talker does.
+    softest = min(v["level_db"])
+    level_min = (softest + max(v["level_db"]) - LOST_DB) / 2 if events_may_be_real else softest - MARGIN["level_db"]
     duller = MARGIN["treble_rig_db" if events_may_be_real else "treble_db"]
     return {
         "runs": len(rows),
@@ -224,8 +229,9 @@ def ranges(rows, delay_margin, events_may_be_real, click_db=math.inf):
         "stopband_max_db": round(max(r["stopband_level_db"] for r in without_a_click) + MARGIN["stopband_level_db"], 1),
         "treble_min_db": round(min(v["treble_db"]) - duller, 1),
         "clips_per_minute": round(max(v["clips_per_minute"]) + MARGIN["clips_per_minute"], 1),
-        "gain_min_db": round(min(v["gain_db"]) - quieter, 1),
-        "gain_max_db": round(max(v["gain_db"]) + MARGIN["gain_db"], 1),
+        "cut_off_per_minute": round(max(v["cut_off_per_minute"]) + MARGIN["clips_per_minute"], 1),
+        "level_min_db": round(level_min, 1),
+        "level_max_db": round(max(v["level_db"]) + MARGIN["level_db"], 1),
         "noise_max_dbfs": round(max(max(v["noise_dbfs"]) + MARGIN["noise_db"], NOISE_IRRELEVANT_DBFS), 1),
     }
 

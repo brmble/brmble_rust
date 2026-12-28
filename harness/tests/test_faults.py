@@ -120,21 +120,21 @@ def test_fault_without_its_event_is_a_miss(case):
 def test_unmeasurable_is_an_alarm(case):
     """Silence has no delay, drift or gain. None of that may read as fine."""
     _, m = analysis.analyse(case.ref, 0 * case.deg, LIM["detectors"])
-    assert {"delay_ms", "drift_ppm", "gain_db"} <= set(trials.run_alarms(m, RANGES))
+    assert {"delay_ms", "drift_ppm", "level_change_db"} <= set(trials.run_alarms(m, RANGES))
 
 
 @pytest.mark.parametrize("name", list(trials.RUN_FAULTS))
 def test_only_a_value_on_the_right_side_finds_a_fault(case, name):
     """No measurement, or one that is wrong the other way, does not show that the fault was seen."""
     _, m = analysis.analyse(case.ref, 0 * case.deg, LIM["detectors"])
-    m["bands"]["20400-24000"]["output_db"] = m["bands"]["9000-12000"]["change_db"] = None
+    m["bands"]["20400-24000"]["output_db"] = m["stopband_beside_peaks_db"] = m["treble_change_db"] = None
     m["noise_floor_dbfs"] = m["seconds_judged"] = None
     assert not trials.judge(name, [], m | {"seconds_judged": 0, "clip_runs": None}, RANGES)[0]
     wrong = {
         "delay_20ms": {"delay_ms": m["delay_ms"] | {"speech": {"median": -50}}},
         "drift_plus_200ppm": {"drift_ppm": -200},
         "drift_minus_200ppm": {"drift_ppm": 200},
-        "quiet_6db": {"gain_db": 20},
+        "quiet_6db": {"level_change_db": 20},
     }.get(name)
     if wrong:
         assert not trials.judge(name, [], m | {"seconds_judged": 20, "clip_runs": 0} | wrong, RANGES)[0]
@@ -158,3 +158,24 @@ def test_everything_the_specification_lists_is_covered_or_named():
     assert listed <= set(faults.FAULTS)
     assert set(trials.TALKER_FAULTS) == {"talker_missing", "packets_buffered_by_count"}
     assert any("D7" in k for k in faults.NOT_COVERED) and any("D13" in k for k in faults.NOT_COVERED)
+
+
+def test_cut_off_peaks_explain_only_as_much_as_mumble_makes(case):
+    """With more of them than calibration showed, the energy above 20.4 kHz counts as it is."""
+    _, m = analysis.analyse(case.ref, case.deg, LIM["detectors"])
+    m["seconds_judged"], m["stopband_beside_peaks_db"], m["bands"]["20400-24000"]["output_db"] = 60.0, -90.0, -40.0
+    few = int(RANGES["cut_off_per_minute"])
+    m["cut_off_peaks"] = [{"at_s": 5.0, "samples": 1}] * few
+    assert not {"stopband_db", "cut_off_per_minute"} & set(trials.run_alarms(m, RANGES))
+    m["cut_off_peaks"] = [{"at_s": 5.0, "samples": 1}] * (few + 1)
+    assert {"stopband_db", "cut_off_per_minute"} <= set(trials.run_alarms(m, RANGES))
+
+
+def test_cut_off_peaks_are_real_in_recordings_and_false_behind_a_codec(case):
+    _, m = analysis.analyse(case.ref, case.deg, LIM["detectors"])
+    m["events"], m["seconds_judged"] = [], 60.0
+    m["cut_off_peaks"] = [{"at_s": 5.0, "samples": 1}] * 99
+    m["bands"]["20400-24000"]["output_db"] = -99.0
+    found, evidence = trials.judge("none", [], m, RANGES | {"events_may_be_real": True})
+    assert not found and list(evidence["real"]) == ["cut_off_per_minute"]
+    assert trials.judge("none", [], m, RANGES | {"events_may_be_real": False})[0]

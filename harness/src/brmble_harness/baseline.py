@@ -184,6 +184,7 @@ def by_variant(rows):
             ),
             "counts": {k: sum(r["counts"][k] for r in runs) for k in runs[0]["counts"]},
             "clip_runs": sum(r["clip_runs"] for r in runs),
+            "cut_off_peaks": sum(len(r["cut_off_peaks"]) for r in runs),
             "gap_ms": sum(r["gap_ms"] for r in runs),
             "clips_not_found": sum(not c["found"] for c in scored),
             "chirps_unclear": sum(r["delay_ms"]["chirps_unclear"] for r in runs),

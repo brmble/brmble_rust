@@ -15,7 +15,9 @@ def analyse(ref, deg, lim=None, codec=None):
     """
     lim = lim or limits()["detectors"]
     a = detect.prepare(ref, deg, lim["jump_cost"])
-    a.other_mode = detect.other_mode(a, *codec) if codec else []
+    if codec:
+        a.other_mode = detect.other_mode(a, *codec)
+        a.alone = detect.opus_alone(a, *codec)
     return a, measures(a, lim)
 
 
@@ -59,9 +61,13 @@ def measures(a, lim):
         else None,
         # One long dropout is one event, so its length is reported too.
         "speech_ms": int(np.count_nonzero(speech)),
-        "speech_without_mismatch_ms": sum(
-            int(np.count_nonzero(speech[max(0, int(s * 1000)) : int(e * 1000) + 1])) for s, e in a.other_mode
-        ),
+        "speech_without_mismatch_ms": int(
+            np.count_nonzero(
+                np.any([v[: len(speech)] < lim[f"match_{k}"] for k, v in a.alone.items()], axis=0) & speech
+            )
+        )
+        if a.alone
+        else 0,
         "gap_ms": sum(e["ms"] for e in events if e["kind"] == "gap"),
         "clip_runs": len(clips),
         "clip_all": clips,

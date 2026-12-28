@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.fft import irfft, next_fast_len, rfft
-from scipy.ndimage import maximum_filter1d, median_filter, minimum_filter1d
+from scipy.ndimage import maximum_filter1d, median_filter, minimum_filter1d, uniform_filter1d
 from scipy.signal import butter, firwin, oaconvolve, sosfiltfilt
 
 from . import delay, opus
@@ -43,6 +43,7 @@ class Aligned:
     level: float = -np.inf  # active speech level of the input
     ignore: list = field(default_factory=list)  # output intervals (s) taken by chirps
     other_mode: list = field(default_factory=list)  # output intervals (s) that a chirp makes Opus code otherwise
+    alone: dict = field(default_factory=dict)  # per band and ms, the match that Opus alone gives there at worst
     ref16: np.ndarray = None
     deg16: np.ndarray = None
 
@@ -331,6 +332,62 @@ def other_mode(a, bitrate, frame_ms, mode=None):
     return [(s * frame_ms / 1000 + lag - 0.02, e * frame_ms / 1000 + lag + 0.04) for s, e in runs(differs)]
 
 
+# Where the packets may begin, in ms of the 20 after which Opus repeats itself. Behind a codec that is 0. In a recording
+# nobody knows it, so there are eight more.
+PLACES = (0, 1.25, 3.75, 6.25, 8.75, 11.25, 13.75, 16.25, 18.75)
+
+
+@functools.lru_cache(maxsize=4)
+def _alone(ref, chirps, stretches, bitrate, frame_ms, mode):
+    """The worst match of the waveform that Opus alone gives, per band and per ms of the input. See opus_alone()."""
+    ref = np.frombuffer(ref)
+    look = opus.lookahead(bitrate)
+    speech = delay.chirp_free(ref, chirps)
+    near = np.concatenate([np.zeros(look), speech[:-look]])
+    level, worst = active_level(speech)[0], {}
+    end = min(len(ref), int((max(e for _, e in stretches) + 0.1) * SR))  # Opus knows nothing of what comes later
+    for k in (int(ms * MS) for ms in PLACES):
+        out = opus.roundtrip(ref[k:end], bitrate, frame_ms, mode)
+        deg = np.concatenate([np.zeros(k), out])
+        b = Aligned(ref[:end], deg, [], [], [], [], near=near[:end], far=near[:end], level=level)
+        for band, v in match_scores(b, follow=False).items():
+            v = v[look // MS :]
+            worst[band] = np.minimum(worst[band], v) if band in worst else v
+    return worst
+
+
+def opus_alone(a, bitrate, frame_ms, mode=None):
+    """The worst match that Opus alone gives in the stretches of other_mode(), per band and per ms of the output.
+
+    A stretch lasts half a second or longer, but only at a few moments in it Opus itself makes another waveform.
+    Only those are no fault. It follows from the input alone. 1 outside the stretches.
+    """
+    if not a.other_mode:
+        return {}
+    known = [d for _, d in a.chirps if d is not None]
+    lag = float(np.median(known)) if known else 0.0
+    sent = tuple((s - lag / 1000, e - lag / 1000) for s, e in a.other_mode)
+    chirps = tuple(t for t, _ in a.chirps)
+    out, n = {}, len(a.deg) // MS
+    t = np.arange(n) / 1000
+    inside = np.any([(t >= s) & (t <= e) for s, e in a.other_mode], axis=0)
+    for band, v in _alone(a.ref.tobytes(), chirps, sent, bitrate, frame_ms, mode).items():
+        at = np.arange(n) - round(lag)
+        moved = np.where((at >= 0) & (at < len(v)), v[np.clip(at, 0, len(v) - 1)], 1.0)
+        out[band] = np.where(inside, minimum_filter1d(moved, 2 * MATCH_MS + 1), 1.0)
+    return out
+
+
+def wrong_waveform(a, scores, limits):
+    """Per ms: whether a band falls below its limit where Opus alone does not. `limits` holds one per band."""
+    n = min(map(len, scores.values()))
+    low = np.any([v[:n] < limits[band] for band, v in scores.items()], axis=0)
+    for band, v in a.alone.items():
+        if band in limits:
+            low[: len(v)] &= ~(v[:n] < limits[band])
+    return low
+
+
 def mismatches(a, limits, follow=True):
     """Stretches where the output holds a different waveform: swapped, concealed, spliced or replaced.
 
@@ -339,11 +396,11 @@ def mismatches(a, limits, follow=True):
     Without `follow` all speech behind such a change is another waveform.
     """
     scores = match_scores(a, follow)
-    hit = np.any([scores[k] < limits[f"match_{k}"] for k in scores], axis=0)
+    hit = wrong_waveform(a, scores, {k: limits[f"match_{k}"] for k in scores})
     out = []
     for s, e in _merge(runs(hit), MATCH_MS):
         t = float(s + MATCH_MS / 2) / 1000  # about half of the first window is damaged
-        if _ignored(a, t) or any(s <= t <= e for s, e in a.other_mode):
+        if _ignored(a, t):
             continue
         event = {
             "kind": "mismatch",
@@ -423,6 +480,15 @@ def clipping(a, min_run=3):
     return out
 
 
+def cut_off_peaks(a):
+    """Where the output is at full scale and its input is not: a voice made so loud that its peaks are cut off.
+
+    Often that is one or two samples, too few for clipping(). Outside our chirps.
+    """
+    full, given = (np.round(np.abs(x) * 32768) >= FULL_SCALE for x in (a.deg, a.near))
+    return [{"at_s": float(s / SR), "samples": int(e - s)} for s, e in runs(full & ~given) if not _ignored(a, s / SR)]
+
+
 # One packet of default Mumble. Output that is shorter is a scrap, not speech that has begun.
 BEGUN_MS = 20
 
@@ -476,8 +542,10 @@ def levels(a):
         speech[max(0, int(s * SR)) : int(e * SR)] = 0
     out["level_change_db"] = active_level(speech)[0] - a.level if heard else None
     bands = {}
-    pr, pd = _psd(a.near, active), _psd(a.deg, active)
-    f = np.fft.rfftfreq(2048, 1 / SR)
+    starts = np.flatnonzero(active) * size
+    starts = starts[starts + WINDOW <= len(a.deg)]
+    pr, pd = _psd(a.near, starts), _psd(a.deg, starts)
+    f = np.fft.rfftfreq(WINDOW, 1 / SR)
     for lo, hi in BANDS:
         m = (f >= lo) & (f < hi)
         # Relative to all energy of the same signal, so gain does not show here.
@@ -486,20 +554,44 @@ def levels(a):
             "change_db": float(db(pd[m].sum() / pd.sum()) - db(pr[m].sum() / pr.sum())) if heard else None,
         }
     out["bands"] = bands
+    # A volume control that moves makes one part of the speech louder than another. If that part has less treble, all
+    # of it together seems duller. So here every window counts as loud as the input is there.
+    n = VOLUME_MS * MS // size
+    moved = [uniform_filter1d(frame_power(x, size, size), n) + 1e-12 for x in (a.near, a.deg)]
+    even = _psd(a.deg, starts, (moved[0] / moved[1])[(starts + WINDOW // 2) // size])
+    treble, above = ((f >= lo) & (f < hi) for lo, hi in (TREBLE, BANDS[-1]))
+    out["treble_change_db"] = (
+        float(db(even[treble].sum() / even.sum()) - db(pr[treble].sum() / pr.sum())) if heard else None
+    )
+    # A peak cut off at full scale is loud above 20.4 kHz too. It is counted by itself, see trials.run_alarms().
+    peaks = cut_off_peaks(a)
+    touched = np.zeros(len(starts), bool)
+    for p in peaks:
+        k = round(p["at_s"] * SR)
+        touched |= (starts < k + p["samples"]) & (starts + WINDOW > k)
+    clean = _psd(a.deg, starts[~touched])
+    out["stopband_beside_peaks_db"] = (
+        float(db(clean[above].sum() / clean.sum())) if heard and not touched.all() else None
+    )
+    out["cut_off_peaks"] = peaks
     out["noise_floor_dbfs"] = _noise_floor(a)
     return out
 
 
-def _psd(x, active):
-    """Mean power spectrum over the active 5 ms frames."""
-    starts = np.flatnonzero(active) * 5 * MS
-    starts = starts[starts + 2048 <= len(x)]
+WINDOW = 2048  # samples of one spectrum
+VOLUME_MS = 400  # the volume at a moment is that of the 400 ms around it. 200 and 800 give nearly the same
+TREBLE = (9000, 12000)
+
+
+def _psd(x, starts, weight=None):
+    """Mean power spectrum over the windows that begin at these samples, each times its weight."""
+    total = np.zeros(WINDOW // 2 + 1)
     if not len(starts):
-        return np.full(1025, 1e-20)
-    total = np.zeros(1025)
-    view = np.lib.stride_tricks.sliding_window_view(x, 2048)
-    for block in np.array_split(starts, max(1, len(starts) // 2000)):
-        total += np.sum(np.abs(np.fft.rfft(view[block] * np.hanning(2048))) ** 2, axis=0)
+        return total + 1e-20
+    view = np.lib.stride_tricks.sliding_window_view(x, WINDOW)
+    for i in np.array_split(np.arange(len(starts)), max(1, len(starts) // 2000)):
+        power = np.abs(np.fft.rfft(view[starts[i]] * np.hanning(WINDOW))) ** 2
+        total += np.sum(power if weight is None else power * weight[i, None], axis=0)
     return total / len(starts) + 1e-20
 
 
