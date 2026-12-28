@@ -146,7 +146,7 @@ They stay, because the scores could not be made again exactly without them.
 
 ### A guard that failed
 
-On a line that is full copies can do harm. So a sender would need a guard that stops them there. This one was tried with [`guard.sh`](guard.sh) and does not pass, so **nothing in the client switches copies on**. It is only in the simulator, in [`guard.rs`](../src/sim/guard.rs).
+On a line that is full copies can do harm. So a sender would need a guard that stops them there. This one was tried with [`guard.sh`](guard.sh) and does not pass, so **the client has no guard**. It is only in the simulator, in [`guard.rs`](../src/sim/guard.rs).
 
 A sender knows little: every 5 s the server tells how many of its packets arrived, and the pings tell how long the way is. Copies go on when 5% or more is lost and off at 2.5% or less. The guard was fixed before it was built:
 
@@ -648,3 +648,35 @@ Against M72 all these intervals are below 0, and c, e and f hold everywhere. The
 - **Behind the clips** X34 has slightly more frames that are over 6 dB too loud than A72: 35 against 29 on N3-5, and 37 against 33 on N4, in all calls together. None is over 18 dB.
 - **With the delays of N2,** the losses of N4 give X34 +0.139 [0.096, 0.188] against M72 and +0.164 [0.137, 0.197] against A72.
 - **PLCMOS and ViSQOL do not hear** what 33.6 kb/s costs above 8 kHz. Only the loudness there was measured, and it is right to 0.1 dB.
+
+## The switch in the client
+
+The client can now do what X34 did: `brmble talk --copies loss`. **It is off without that option,** and the app has no way to turn it on. The rule is in [`copies.rs`](../../brmble-proto/src/copies.rs) of `brmble-proto`, and the simulator uses the same code.
+
+**It is about time and not about a number of reports.** In the exam a report came every 5 s. A real server answers late when the network is bad, or several times within a moment. So every report has two times, when we asked and when the answer came, and between two reports only the time from the first answer to the second question counts.
+
+| Number | Where it comes from | At the edge |
+|---|---|---|
+| On at 5% loss, still on above 2.5% | The exam | Exactly 5% is on, and exactly 2.5% counts as little |
+| A piece of time counts from 100 packets | The exam. At 5% that is about five lost ones | Fewer: it is put together with the next. Pings count as packets |
+| And from 4 s | The exam. We ask every 5 s, so an answer may take up to 1 s | Shorter: the same |
+| Off after 12 s with little loss | New. The exam took three reports in a row. Three pieces of 4 to 5 s are never less than 12 s, and two always are | A server that answers every 10 s ends copies after two answers, and one that answers every 15 s after one. Two pieces that were put together count for their whole time as well, where the exam counted one report |
+| Off after 30 s without a piece that counts | The exam only began to count again then, and left copies on | No answer for so long, or somebody who is silent and only sends pings |
+
+These also mean no copies, and the count begins again: a new connection, voice over TCP, new keys or a resync of the encryption, and a count that goes back. With another format than 72 kb/s in packets of 10 ms there are none either, also if that is because the server allows less.
+
+**Is it still X34?** The program of the exam (fed8b5d) and the new one made every call of the exam again, with its speech and its losses.
+
+- **Yes.** In all 40 cases every packet has the same bytes and leaves at the same moment: the 30 series of losses and the ten lines that share their room. With four talkers on a line of 0.8 times the need the switch goes on 54 times in two calls of 14 minutes. The 23 calls whose frames were judged by loudness give the same files too. [measured: run 52308545904]
+- **The comparison can say no.** Against a program that never sends copies, all cases differ in which copies went on, and the others are the same.
+- **So without loss nothing changes:** on N1 and N2 the program with the switch sends exactly what the one without sends.
+- **A real server switches it too.** Official Mumble server 1.5.939 with 12% loss on the way to it for 11 s: copies go on, a lost packet comes back from one, and after that they go off. [measured once, in the test `copies_go_along_while_the_server_misses_much`]
+- **What the new rule does elsewhere was not in the exam,** such as late answers and long pauses. Tests hold what it does there, but nobody measured how that sounds.
+
+**One difference was a fault of the client.** When the format changes, X34 forgets the packets that it kept for copies, and the client did not. They are of 72 kb/s, so the first two packets with a copy had 138 bytes and not 90. That is repaired, and it never happened to anybody, because nothing sent copies.
+
+### Listeners who do not know copies
+
+A copy is in the padding of an Opus packet, which a decoder has to skip. [`decoders.py`](decoders.py) gives the same call to two decoders of one libopus, with the copies and without them, and looks whether every sample is the same. **None differs,** in libopus 1.3.1, which is in the first Brmble, 1.4, 1.5.2, which is in Mumble 1.5.857 for Windows, and 1.6.1, which is ours and that of Mumble in the rig. That is over 88,000 packets that were decoded and 4,500 that were concealed, as floats, as whole numbers, and with error correction from the next packet. One wrong byte in one packet is found. [measured: run 52310342467, with builds from the released source; the library of the first Brmble itself gave the same with other speech]
+
+This is about the decoder alone. Whether the program around it plays the packets as well is for the rig to show.
