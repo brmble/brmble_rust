@@ -1,0 +1,65 @@
+# Temporary: the proof of the search for the start of an utterance. This branch is removed when it is done.
+name: Mute measure
+
+on:
+  push:
+    branches: [try/mute-measure]
+
+permissions:
+  contents: read
+
+env:
+  BRMBLE_HARNESS_DATA: ${{ github.workspace }}/speech
+  OPENBLAS_NUM_THREADS: 1
+  OMP_NUM_THREADS: 1
+
+jobs:
+  speech:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - uses: actions/cache@v4
+        id: speech
+        with:
+          path: speech
+          key: speech-${{ hashFiles('harness/corpus/**') }}
+      - if: steps.speech.outputs.cache-hit != 'true'
+        working-directory: harness
+        run: uv run --locked harness fetch
+
+  starts:
+    needs: speech
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        seed: [201, 203, 205, 206]
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v7
+      - uses: actions/cache/restore@v4
+        with:
+          path: speech
+          key: speech-${{ hashFiles('harness/corpus/**') }}
+          fail-on-cache-miss: true
+      - run: cargo build --release --locked -p brmble-testkit --example sent --example encoder
+      - working-directory: harness
+        env:
+          BRMBLE_ENCODER: ${{ github.workspace }}/target/release/examples/libencoder.so
+        run: |
+          mkdir -p ../starts
+          set -o pipefail
+          uv run --locked python measure.py ../target/release/examples/sent 30 ${{ matrix.seed }} ../starts/report.json | tee ../starts/report.md
+      - if: always()
+        run: cat starts/report.md >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: starts-${{ matrix.seed }}
+          path: starts/report.*
+
