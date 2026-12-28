@@ -65,7 +65,9 @@ const WITHOUT: &str = "without what had left";
 /// The codec spreads and changes sound a bit, so what comes out of it needs more.
 const HEARD: f32 = 0.02;
 /// The filter of the suppression remembers less than this of sound that was forbidden so late that the line did not have
-/// it any more. A copy may have that. One sample of the sound itself is mostly far more.
+/// it any more. A copy that went through the filter may have that. It is no forbidden sound: that sound had left over
+/// 110 ms before anybody forbade it, and what is left of it is the end of a filter at -100 dB, while one sample of the
+/// sound itself is mostly far more.
 const TRACE: f32 = 1e-5;
 /// Length of a fade. It is made of what left just before.
 const FADE: usize = 120;
@@ -276,6 +278,8 @@ struct Run {
     sent: Vec<Sent>,
     /// After every step, all that the detector can have an influence on.
     decisions: Vec<(u64, u64, u64, bool)>,
+    /// After every step, whether noise suppression was asked for.
+    suppresses: Vec<bool>,
 }
 
 impl Run {
@@ -304,23 +308,28 @@ impl Run {
         sent.map(|(n, _)| (n, copied(&self.sent, n)))
     }
 
-    /// The copy from step `from` on of which the sound differs most, by how much and in words. What left from `moment`
-    /// on is looked at by itself, see [`differs`](Self::differs).
-    fn copies_differ(&self, other: &Self, moment: usize, from: usize) -> Option<(f32, String)> {
+    /// Whether this packet went through the filter. An utterance keeps what was asked for when it began.
+    fn was_suppressed(&self, n: usize) -> bool {
+        let utterance = self.sent[..n].iter().filter(|sent| sent.last).count();
+        let (starts, step) = (self.starts(), self.sent[n].step);
+        let next = starts.get(utterance + 1);
+        assert!(starts[utterance] <= step && next.is_none_or(|next| *next >= step));
+        self.suppresses[starts[utterance]]
+    }
+
+    /// The first copy from step `from` on that has other sound, in words. What left from `moment` on is looked at by
+    /// itself, see [`differs`](Self::differs).
+    fn copies_differ(&self, other: &Self, moment: usize, from: usize) -> Option<String> {
         let copies = self.copies(from);
-        let copies = copies.filter(|(_, older)| self.sent[*older].step < moment);
-        let differ = copies.filter_map(|(n, older)| {
+        let mut copies = copies.filter(|(_, older)| self.sent[*older].step < moment);
+        copies.find_map(|(n, older)| {
             let pairs = self.sent[older].sound.iter().zip(&other.sent[older].sound);
             let most = pairs
                 .map(|(one, two)| (one - two).abs())
                 .fold(0.0, f32::max);
-            (most > 0.0).then_some((most, n))
-        });
-        let (most, n) = differ.max_by(|one, two| one.0.total_cmp(&two.0))?;
-        Some((
-            most,
-            format!("step {moment}, the copy in packet {n}: {most}"),
-        ))
+            let is_fine = most == 0.0 || most < TRACE && self.was_suppressed(older);
+            (!is_fine).then(|| format!("step {moment}, the copy in packet {n}: {most}"))
+        })
     }
 
     /// The first sample from that step on that is not the same, in words.
@@ -568,6 +577,7 @@ impl Series {
     fn play(&self, steps: &[Step], sound: &[f32]) -> Run {
         let mut capture = Capture::new(self.config).unwrap();
         let (mut sent, mut decisions) = (Vec::new(), Vec::new());
+        let mut suppresses = Vec::new();
         let plain = self.is_plain();
         for (step, what) in steps.iter().enumerate() {
             let send = &mut |packet: Outgoing<'_>| {
@@ -625,9 +635,14 @@ impl Series {
                 speech,
             );
             decisions.push(decided);
+            suppresses.push(capture.config().noise_suppression);
         }
         check_copies(&sent);
-        Run { sent, decisions }
+        Run {
+            sent,
+            decisions,
+            suppresses,
+        }
     }
 
     /// Runs it with the mark and returns the packets, or where the mark was found.
@@ -758,9 +773,7 @@ impl Series {
             compared.times += 1;
             let from = copies_from(&steps, moment);
             compared.copies += run.copies(from).count();
-            if let Some((by, copy)) = run.copies_differ(&other, moment, from)
-                && !(series.suppresses() && by < TRACE)
-            {
+            if let Some(copy) = run.copies_differ(&other, moment, from) {
                 return Err(copy);
             }
             let Some(first) = run.differs(&other, moment) else {
@@ -2508,6 +2521,36 @@ fn a_copy_brings_nothing_back_after_a_restriction() {
         }
     }
     println!("{all:?}");
+}
+
+/// The same small difference in a copy is a fault before the suppression is on, and none after that.
+#[test]
+fn only_what_went_through_the_filter_may_have_a_trace() {
+    let mut settings = config(Transmit::PushToTalk, 1);
+    settings.key.tail = Duration::ZERO;
+    let acts = vec![
+        deed(0, Act::Press),
+        deed(9_600, Act::Release),
+        deed(12_000, Act::Suppress(true)),
+        deed(14_400, Act::Press),
+    ];
+    let series = Series::new(settings, acts, vec![block(480, 0); 60]).with_copies();
+    let (steps, sound) = (series.steps(), marked(&vec![true; series.length()]));
+    let run = series.play(&steps, &sound);
+    let starts = run.starts();
+    assert_eq!(starts.len(), 2);
+    let mut found = [0, 0];
+    for (n, older) in run.copies(0) {
+        let after = run.sent[older].step >= starts[1];
+        for (by, is_fault) in [(TRACE / 2.0, !after), (TRACE * 2.0, true)] {
+            let mut other = series.play(&steps, &sound);
+            other.sent[older].sound[100] += by;
+            let differs = run.copies_differ(&other, usize::MAX, 0);
+            assert_eq!(differs.is_some(), is_fault, "packet {n}, {by}: {differs:?}");
+        }
+        found[usize::from(after)] += 1;
+    }
+    assert!(found.iter().all(|count| *count > 10), "{found:?}");
 }
 
 /// The comparison says nothing where the detector decided otherwise. That may not be the rule.
