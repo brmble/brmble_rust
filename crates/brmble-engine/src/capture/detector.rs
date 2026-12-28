@@ -59,6 +59,7 @@ pub(super) struct Heard {
     pub clearness: f32,
 }
 
+#[derive(Clone)]
 pub(super) struct Detector {
     bands: [Band; BANDS.len()],
     /// How much a sound must stand out in each band before it opens the microphone, in dB on top of
@@ -130,6 +131,7 @@ impl Detector {
 }
 
 /// One band: a filter, and the quietest moment of its power.
+#[derive(Clone)]
 struct Band {
     /// A second-order band-pass, `b1` is zero and `b2` is `-b0`.
     b0: f32,

@@ -232,6 +232,11 @@ impl VoiceSender {
     pub(crate) fn standing(&self) -> &Arc<Standing> {
         &self.standing
     }
+
+    /// See [`Gate::left_and_made`].
+    pub(crate) fn left_and_made(&self) -> (u64, u64) {
+        self.gate.left_and_made()
+    }
 }
 
 /// A voice packet of another user. Everything in it comes from the network.

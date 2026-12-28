@@ -714,6 +714,7 @@ impl Series {
                     capture.push(&input, send);
                 }
             }
+            capture.all_left_but(0);
             let counters = capture.counters();
             // In a plain series it does not matter whether somebody speaks.
             let speech = capture.meter().speech && !plain;
@@ -2842,6 +2843,7 @@ fn with_other_sound_between(
             first: n == 0,
         };
         capture.push(&input, send);
+        capture.all_left_but(0);
         most = most.max(capture.gain());
     }
     assert_eq!(capture.counters().failed, 0);
@@ -2884,6 +2886,107 @@ fn what_was_said_while_muted_does_not_change_the_volume() {
             assert!(what_other_sound_changes(settings).is_err(), "{transmit:?}");
         }
     }
+}
+
+/// How the program tells the engine what has left.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum News {
+    Never,
+    Right,
+    /// Also of packets that were thrown away.
+    Wrong,
+}
+
+/// Four times 10 s of a voice that is always sent, with 1 s of mute after each. The user mutes 60 ms before the thread of
+/// the microphone knows it. So six more packets are made then, with a part of a shout in them, and they are thrown away.
+/// Returns the packets that leave, and the gain after each mute.
+fn with_packets_that_are_thrown_away(
+    config: CaptureConfig,
+    news: News,
+    shout: f32,
+) -> (Vec<Vec<u8>>, Vec<f32>) {
+    let voice = speech(10.0);
+    let mut capture = Capture::new(config).unwrap();
+    let (mut left, mut gains) = (Vec::new(), Vec::new());
+    for n in 0..4400 {
+        let (frame, now) = (n % 1100, Duration::from_millis(10 * n as u64));
+        // The voice, what comes after the mute but before anybody here knows of it, and the time that is muted.
+        let is_late = (994..1000).contains(&frame);
+        let mut packets = Vec::new();
+        let send = &mut |packet: Outgoing<'_>| packets.push(packet.opus.to_vec());
+        match frame {
+            0 if n > 0 => capture.unmute(now),
+            1000 => capture.mute(send),
+            _ => {}
+        }
+        let from = frame % 1000 * FRAME_SAMPLES;
+        let loud = if frame < 994 { 0.05 } else { shout };
+        let samples: Vec<f32> = voice[from..][..FRAME_SAMPLES]
+            .iter()
+            .map(|s| loud * s)
+            .collect();
+        let input = Input {
+            samples: &samples,
+            time: now,
+            arrived: now + Duration::from_millis(10),
+            lost: 0,
+            first: n == 0,
+        };
+        capture.push(&input, send);
+        // The end of the utterance is thrown away as well.
+        let is_kept = frame < 994;
+        assert!(is_kept || frame <= 1000 || packets.is_empty());
+        if is_kept {
+            left.append(&mut packets);
+        }
+        match news {
+            News::Never => {}
+            News::Right if is_late => capture.all_left_but(frame as u64 - 993),
+            News::Right | News::Wrong => capture.all_left_but(0),
+        }
+        if frame == 1000 {
+            gains.push(capture.gain());
+        }
+    }
+    assert_eq!(capture.counters().failed, 0);
+    (left, gains)
+}
+
+/// Between the mute and the moment at which the thread of the microphone knows of it, packets are made that never leave.
+/// The volume has heard them, but after the mute nothing may depend on what was in them.
+#[test]
+fn what_was_thrown_away_does_not_change_the_volume() {
+    let mut settings = config(Transmit::Continuous, 1);
+    settings.automatic_volume = true;
+    let changes = |settings, news| {
+        let [one, two] =
+            [0.05, 1.0].map(|shout| with_packets_that_are_thrown_away(settings, news, shout));
+        assert_eq!(one.0.len(), two.0.len());
+        (one != two, one.1)
+    };
+    let (differs, gains) = changes(settings, News::Right);
+    assert!(!differs);
+    // It still knows the voice from before the mute.
+    assert!(gains.iter().all(|gain| *gain > 5.0), "{gains:?}");
+    // In doubt it knows nothing at all.
+    let (differs, gains) = changes(settings, News::Never);
+    assert!(!differs && gains == [0.0; 4], "{gains:?}");
+    // If somebody says that a packet left that was thrown away, this has to find it.
+    assert!(changes(settings, News::Wrong).0);
+    #[cfg(feature = "faults")]
+    {
+        settings.faults.volume_keeps_unsent = true;
+        assert!(changes(settings, News::Right).0);
+    }
+}
+
+/// Without the volume the same packets leave, whatever anybody says about them.
+#[test]
+fn without_the_volume_the_news_about_packets_changes_nothing() {
+    let settings = config(Transmit::Continuous, 1);
+    let [never, right, wrong] = [News::Never, News::Right, News::Wrong]
+        .map(|news| with_packets_that_are_thrown_away(settings, news, 1.0));
+    assert!(never == right && right == wrong);
 }
 
 fn most_are_compared(change: impl Fn(Series) -> Series) {

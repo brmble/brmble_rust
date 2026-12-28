@@ -232,6 +232,7 @@ fn use_capture(mut capture: Capture, sound: &[f32]) {
                     first: n == 0,
                 };
                 capture.push(&input, send);
+                capture.all_left_but(n as u64 % 5);
             }
         }
     });

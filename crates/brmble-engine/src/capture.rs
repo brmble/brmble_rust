@@ -246,6 +246,8 @@ pub struct Faults {
     pub keep_all: bool,
     /// The automatic volume hears what the microphone hears, also what may not leave.
     pub volume_hears_all: bool,
+    /// After a mute the automatic volume still knows what was in packets that may not have left.
+    pub volume_keeps_unsent: bool,
     /// Every packet also has the last 10 ms that came while nothing was sent, 60 dB softer.
     pub whispers: bool,
     /// Instead of the automatic volume every 10 ms get the gain that they need by themselves, as in the first
@@ -419,7 +421,7 @@ impl Capture {
         let mut volume = Volume::new(config.automatic_volume, config.voice.above_noise);
         #[cfg(feature = "faults")]
         {
-            volume.faults = config.faults;
+            volume.set_faults(config.faults);
         }
         Ok(Self {
             config,
@@ -517,6 +519,16 @@ impl Capture {
     pub fn mute(&mut self, send: &mut dyn FnMut(Outgoing<'_>)) {
         self.permission.mute();
         self.stop(0, send);
+        self.volume.go_back();
+    }
+
+    /// All packets that it made have left, apart from the last `packets`. Nobody knows that of those: they can still be
+    /// thrown away when the user mutes. Say it before every [`Capture::push`] and [`Capture::mute`].
+    ///
+    /// Only the automatic volume needs it. With [`Capture::mute`] that goes back to before all packets that may not
+    /// have left. If nobody ever says it, no packet counts as having left, and it begins anew.
+    pub fn all_left_but(&mut self, packets: u64) {
+        self.volume.all_left_but(packets);
     }
 
     /// Allows sending again, of sound that is recorded from `now` on and comes in from here on.

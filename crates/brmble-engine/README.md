@@ -317,12 +317,16 @@ If that comparison is not equal, it is done again with only the sound that had n
 - **A peak right at the start of a packet comes too early for that,** because the packet before it has left. Then the gain goes straight down to the peak, by at most 20 dB in 1 ms, and what is still too high gets a flat top. It never makes a step, because that is a click. `tests/volume.rs` tries a peak at 40 places, evenly over the packet, for packets of 10, 20 and 60 ms.
 - **Just switched on, the first 10 ms may still be above -1 dBFS.** The limit comes down evenly in that time, because at once it would be a step in a sound at full scale.
 - **It hears only what leaves.** So no sound that may not leave has any influence on it, however long ago it was, and sound that is taken back never got there. The detector that opens the microphone hears everything and remembers it, so the volume does not ask it anything. It has a second one, which gets the packets.
+- **After a mute it goes back to before what may not have left.** It hears a packet when that is made, and after that the packet can still be thrown away: the user mutes while it waits for the network, and a part of it can be from after the mute. The program says with `Capture::all_left_but` how many packets may still wait, and `Capture::mute` forgets all of those. So after a mute the level is mostly one or two packets older. If the program never says it, the volume begins anew after every mute.
+  - The release of the talk key does not go back, because nothing is thrown away there: what was made still leaves.
+  - An allowed packet that is lost because a queue or the line is full counts as one that was lost on the way.
+  - Not of the volume, but near it: the encoder starts fresh with every utterance, so nothing in it goes over a mute. But the closing packet of a mute can still leave, and it is made with the encoder's memory of the packets just before it, also if those are thrown away.
 - **It opens and closes nothing.** Voice activation and the meter keep hearing the microphone as it is.
 - **The gain is steady while somebody speaks on.** It follows an average of the power of speech that fades with 10 s of speech: what is 10 s old counts for about a third of what is new, what is 30 s old for a twentieth, and nothing ever for exactly zero. The gain goes up by at most 12 dB per second. In a pause it stays where it is, so it does not raise the noise of the room between the words.
 - **A change that lasts has a way of its own:** half a second of speech that is 6 dB louder, or one and a half seconds that are 4 dB softer. If the loud part was only a shout, the old level comes back.
 - **What does not count as a voice:** steady sounds, sounds shorter than 0.15 s, such as clicks, and frames of which a part is silent, such as those that fade, or have a hole or a part that may not leave. Some microphones give silence between sounds, and there every click stands out. Without that rule twenty clicks of 60 ms, with nobody speaking, brought the gain to 29 dB. [measured]
 - **Somebody else in the room is a voice too.** Speech that is more than 16 dB softer than the level of the user has to go on for 6.5 s before it counts, and when the user is back, so is his level.
-- **Switching counts at once.** The gain moves to or from 0 dB by at most 0.6 dB per frame, so there is no click. Another microphone starts at 0 dB. Mute changes nothing.
+- **Switching counts at once.** The gain moves to or from 0 dB by at most 0.6 dB per frame, so there is no click. Another microphone starts at 0 dB.
 
 **It raises the noise of the room as much as the voice.** Who sends in the pauses too, with a held key or `Continuous`, should have the [noise suppression](#noise-suppression) on as well: Mumble has a filter against noise on by default.
 
@@ -352,7 +356,7 @@ If that comparison is not equal, it is done again with only the sound that had n
 
 **The first Brmble had this wrong** (brmble/brmble#457, "choppy"). It gave each 10 ms its own gain, without looking at the one before. With the same voices that gain jumped by up to 12 dB from one block to the next, and the pauses came 12 dB closer to the voice [measured]. `tests/volume.rs` has that rule as a deliberate fault (`Faults::gain_per_frame`), and it has to be found.
 
-`tests/permission.rs` runs all its series with the volume too. And for three minutes, with a held key and with `Continuous`, shouts, whispers or hiss come while nothing may leave: the packets are the same to the last bit as with silence there. With a volume that hears what the microphone hears (`Faults::volume_hears_all`) that test fails.
+`tests/permission.rs` runs all its series with the volume too. And for three minutes, with a held key and with `Continuous`, shouts, whispers or hiss come while nothing may leave: the packets are the same to the last bit as with silence there. With a volume that hears what the microphone hears (`Faults::volume_hears_all`) that test fails. Another one throws packets away, as at a mute that the thread of the microphone hears of late: whatever was in them, the packets after it are the same to the last bit. It fails if the volume does not go back (`Faults::volume_keeps_unsent`), and if the program says that they left.
 
 ### Place for echo cancellation
 

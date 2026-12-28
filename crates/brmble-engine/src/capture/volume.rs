@@ -2,7 +2,8 @@
 //!
 //! It is the last thing before the encoder and works on whole packets, when they leave. **It hears nothing
 //! else**, so what it does depends on the sent sound alone. What was said while muted cannot change it, and
-//! sound that is taken back never got here. The detector that opens the microphone hears everything and
+//! sound that is taken back never got here. A packet can still be thrown away after that, so a mute goes back
+//! to before all that may not have left. The detector that opens the microphone hears everything and
 //! remembers it for seconds, so it has no say in here: there is a second one that only hears what leaves.
 //!
 //! 1. **The level** is an average of the power of speech that fades with 10 s of speech. What is older counts less and
@@ -87,7 +88,25 @@ const LATE: f32 = 0.9532;
 /// It comes back by this one when the volume is off, as fast as the gain goes to 0 dB (60 dB per second).
 const OFF: f32 = 1.000_144;
 
+/// The volume, and what it knew when a packet had left for certain.
+///
+/// It hears a packet when that is made. After that the packet can still be thrown away, because the user mutes while it
+/// waits for the network. So after a mute the volume goes back to before all that may not have left.
 pub(super) struct Volume {
+    now: State,
+    /// As it was after a packet that has left, like all before it.
+    sure: Box<State>,
+    /// As it was after packet number `waits`. When that has left, this takes the place of `sure`.
+    next: Box<State>,
+    waits: Option<u64>,
+    /// Packets so far.
+    made: u64,
+    #[cfg(feature = "faults")]
+    faults: super::Faults,
+}
+
+#[derive(Clone)]
+struct State {
     is_on: bool,
     /// In dB, and as the factor at the end of the last frame.
     gain: f32,
@@ -108,7 +127,7 @@ pub(super) struct Volume {
     short: usize,
     voice: Voice,
     #[cfg(feature = "faults")]
-    pub(super) faults: super::Faults,
+    faults: super::Faults,
 }
 
 /// How loud somebody is.
@@ -136,6 +155,91 @@ struct Before {
 impl Volume {
     /// `above_noise` is for the gate, see [`VoiceConfig`](super::VoiceConfig).
     pub(super) fn new(is_on: bool, above_noise: f32) -> Self {
+        let now = State::new(is_on, above_noise);
+        Self {
+            sure: Box::new(now.clone()),
+            next: Box::new(now.clone()),
+            now,
+            waits: None,
+            made: 0,
+            #[cfg(feature = "faults")]
+            faults: super::Faults::default(),
+        }
+    }
+
+    #[cfg(feature = "faults")]
+    pub(super) fn set_faults(&mut self, faults: super::Faults) {
+        self.faults = faults;
+        self.now.faults = faults;
+    }
+
+    fn all(&mut self) -> [&mut State; 3] {
+        [&mut self.now, &mut self.sure, &mut self.next]
+    }
+
+    /// Counts at once. The gain moves to where it has to be, so that makes no click.
+    pub(super) fn switch(&mut self, is_on: bool) {
+        for state in self.all() {
+            state.switch(is_on);
+        }
+    }
+
+    pub(super) fn set_above_noise(&mut self, above_noise: f32) {
+        for state in self.all() {
+            state.gate.set_above_noise(above_noise);
+        }
+    }
+
+    /// Another microphone. Between two utterances.
+    pub(super) fn restart(&mut self) {
+        for state in self.all() {
+            state.restart();
+        }
+    }
+
+    /// In dB.
+    pub(super) fn gain(&self) -> f32 {
+        self.now.gain
+    }
+
+    /// Changes a packet that leaves now.
+    pub(super) fn run(&mut self, packet: &mut [f32]) {
+        self.now.run(packet);
+        self.made += 1;
+        if self.waits.is_none() {
+            *self.next = self.now.clone();
+            self.waits = Some(self.made);
+        }
+    }
+
+    /// See [`Capture::all_left_but`](super::Capture::all_left_but).
+    pub(super) fn all_left_but(&mut self, packets: u64) {
+        let left = self.made.saturating_sub(packets);
+        if self.waits.is_some_and(|number| number <= left) {
+            std::mem::swap(&mut self.sure, &mut self.next);
+            self.waits = None;
+        }
+    }
+
+    /// Forgets all packets that may not have left. Between two utterances.
+    pub(super) fn go_back(&mut self) {
+        #[cfg(feature = "faults")]
+        if self.faults.volume_keeps_unsent {
+            return;
+        }
+        self.now.clone_from(&self.sure);
+        self.waits = None;
+    }
+
+    /// For a deliberate fault: sound that does not leave.
+    #[cfg(feature = "faults")]
+    pub(super) fn hear(&mut self, frame: &[f32; FRAME_SAMPLES]) {
+        self.now.hear(frame);
+    }
+}
+
+impl State {
+    fn new(is_on: bool, above_noise: f32) -> Self {
         Self {
             is_on,
             gain: 0.0,
@@ -154,20 +258,14 @@ impl Volume {
         }
     }
 
-    /// Counts at once. The gain moves to where it has to be, so that makes no click.
-    pub(super) fn switch(&mut self, is_on: bool) {
+    fn switch(&mut self, is_on: bool) {
         if is_on && !self.is_on {
             self.forget();
         }
         self.is_on = is_on;
     }
 
-    pub(super) fn set_above_noise(&mut self, above_noise: f32) {
-        self.gate.set_above_noise(above_noise);
-    }
-
-    /// Another microphone. Between two utterances.
-    pub(super) fn restart(&mut self) {
+    fn restart(&mut self) {
         self.forget();
         (self.gain, self.factor, self.guard, self.top) = (0.0, 1.0, 1.0, TOP);
     }
@@ -181,13 +279,7 @@ impl Volume {
         self.voice = Voice::default();
     }
 
-    /// In dB.
-    pub(super) fn gain(&self) -> f32 {
-        self.gain
-    }
-
-    /// Changes a packet that leaves now.
-    pub(super) fn run(&mut self, packet: &mut [f32]) {
+    fn run(&mut self, packet: &mut [f32]) {
         let is_off = !self.is_on && self.factor == 1.0;
         for frame in packet.as_chunks_mut::<FRAME_SAMPLES>().0 {
             #[cfg(feature = "faults")]
@@ -217,7 +309,7 @@ impl Volume {
     }
 
     /// Learns from a frame how loud somebody is.
-    pub(super) fn hear(&mut self, frame: &[f32; FRAME_SAMPLES]) {
+    fn hear(&mut self, frame: &[f32; FRAME_SAMPLES]) {
         let power = power(frame);
         // The gate does not hear silence, not even as noise: after it every sound stands out.
         let speaks = power.is_some() && {
@@ -462,6 +554,7 @@ fn top(from: f32, n: usize) -> f32 {
 }
 
 /// The last `N` numbers.
+#[derive(Clone)]
 struct Ring<const N: usize> {
     numbers: [f32; N],
     /// Place of the next one, and how many there are.

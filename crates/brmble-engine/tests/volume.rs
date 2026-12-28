@@ -71,6 +71,7 @@ fn run(config: CaptureConfig, sound: &[f32], mut before: impl FnMut(usize, &mut 
                 sound: packet.sound.to_vec(),
             });
         });
+        capture.all_left_but(0);
         gains.push(capture.gain());
     }
     assert_eq!(capture.counters().failed, 0);

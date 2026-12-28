@@ -21,6 +21,11 @@ pub(crate) struct Gate {
     first: AtomicU64,
     /// Threads that are handing a packet to the system right now.
     sending: AtomicU32,
+    /// Number of the last packet that the system took.
+    left: AtomicU64,
+    /// A deliberate fault: a packet that has to stay here counts as one that left.
+    #[cfg(test)]
+    pub lies: std::sync::atomic::AtomicBool,
 }
 
 /// What a packet needs to leave. The encoder takes one for each packet.
@@ -54,6 +59,17 @@ impl Gate {
         }
     }
 
+    /// The system took this packet. Those before it left too, or were thrown away for a reason that the audio thread
+    /// hears of before this. But one that is lost because a queue or the line is full counts as lost on the way.
+    pub fn has_left(&self, ticket: Ticket) {
+        self.left.fetch_max(ticket.number, SeqCst);
+    }
+
+    /// Number of the last packet that left for certain, and of the last one that the encoder made.
+    pub fn left_and_made(&self) -> (u64, u64) {
+        (self.left.load(SeqCst), self.made.load(SeqCst))
+    }
+
     /// After this returns, nothing from an earlier period leaves any more.
     pub fn start_period(&self) {
         self.period.fetch_add(1, SeqCst);
@@ -85,6 +101,10 @@ impl Gate {
         let open = self.period.load(SeqCst) == ticket.period;
         let first = self.first.load(SeqCst);
         pass.allows_copy = ticket.number.saturating_sub(DISTANCE) >= first;
+        #[cfg(test)]
+        if self.lies.load(SeqCst) {
+            self.has_left(ticket);
+        }
         (open && ticket.number >= first).then_some(pass)
     }
 }
