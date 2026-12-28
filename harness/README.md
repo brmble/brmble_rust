@@ -29,7 +29,7 @@ uv run harness selftest --offline --split calibration
 | `harness proof` | The final proof, once. See below |
 | `harness selftest --recordings DIR` | The self-test with recordings that exist already |
 | `harness selftest --split calibration` | The self-test on calibration speakers, while developing. Ten speakers are too few to pass |
-| `harness selftest --split evaluation --recordings DIR` | The rehearsal of the proof, on 24 speakers that no limit comes from. [Document 03, section 8.4](../docs/research/03-automated-audio-testing.md), says when it is good enough |
+| `harness selftest --split evaluation --recordings DIR` | The rehearsal of the proof, on 24 speakers that no limit comes from. It wants all 144 recordings, and no other. [Document 03, section 8.4](../docs/research/03-automated-audio-testing.md), says when it is good enough |
 | `harness record --variant tuned default --seeds 10 --repeats 2` | Record official Mumble, in real time: about 85 s for each minute of audio |
 | `harness record --variant tuned default --split calibration --per-speaker 3 --parallel 8` | Three recordings of every speaker, eight side by side: the input of `calibrate` |
 | `harness report DIR` | Spread over repeated runs, Mumble against Mumble |
@@ -635,9 +635,9 @@ It starts only when no limit is listed under `not_final`, speech, limits and pla
 |---|---|
 | Pass or fail | Final. The command refuses from then on |
 | The machine spoilt too many recordings (exit code 2) | The attempt is closed with the reason, and the next one makes new recordings |
-| It was stopped, or something else is broken (exit code 2) | The attempt stays open. The next call goes on with the recordings that exist |
+| It was stopped, or something else is broken (exit code 2) | The attempt stays open. The next call goes on with the recordings that exist, and makes the ones that were stopped halfway again. The calculation starts anew |
 
-Until there is a verdict, every other command refuses these speakers, also when a recording of them is given with another `--split`. After it they are a fixed regression set: a detector that is changed because of them needs new speakers for its proof. VCTK has 5 speakers left.
+Until there is a verdict, every other command that knows whose speech it gets refuses these speakers, also when a recording of them is given with another `--split`. `harness analyse` does not know that: it opens any file. So do not use it on `out/proof`. Every command that needs the corpus also checks the SHA-256 of all its files, these speakers included. That reads their bytes and measures nothing. After it they are a fixed regression set: a detector that is changed because of them needs new speakers for its proof. VCTK has 5 speakers left.
 
 ## Tests
 

@@ -636,7 +636,7 @@ His conditions: the count is in the file, and an independent review of the chang
 - **"3.1 hours of good speech" is about half an hour of different speech:** 501 sentences of ten speakers, each used about twice in every setting. He was first told only the 3.1 hours, and was told the other number before he chose the last pair.
 - **The proof allows more false alarms than were counted,** by the rule of section 7.2. He was told this before he chose the last pair. The README has both numbers.
 
-**Found after he had agreed:** the ranges of Mumble and the 8.1 dB come from recordings that the harness as it is now refuses, because the rig refuses more strictly since. The same rule was applied to 60 new recordings. It gives nearly the same ranges, and no limit was moved because of that. The [README](../../harness/README.md#results) has both outcomes, and what cannot be shown any more.
+**Found after he had agreed:** the ranges of Mumble and the 8.1 dB come from recordings that the harness as it is now refuses, because the rig refuses more strictly since. The same rule was applied to 60 new recordings. It gives nearly the same ranges, and no limit was moved because of that. He was told about the refused recordings before he allowed the proof. The [README](../../harness/README.md#results) has both outcomes, and what cannot be shown any more.
 
 #### How much speech for the proof
 

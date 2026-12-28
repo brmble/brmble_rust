@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from brmble_harness import calibrate, cli, config, corpus, detect, metrics, proof, report, rig, selftest, trials
+from brmble_harness import calibrate, cli, config, corpus, detect, faults, metrics, proof, report, rig, selftest, trials
 
 
 def reached(*a, **k):
@@ -26,15 +26,48 @@ def recipe(mat, variant, **_):
     return {"variant": variant, "image": "m0rig:x", "netem": None, "material_sha256": mat}
 
 
-def recorded():
+def recorded(split="proof"):
     """The recordings of a session in which everything went as planned."""
     out = []
-    for v, split, source, repeat in proof.recordings():
-        clips = [{"speaker": source.split(".")[0]}] * 4
+    for v, _, source, repeat in proof.recordings(split):
+        clips = [{"speaker": source.split(".")[0], "files": [f"{source}/{n}"]} for n in range(4)]
         run = {"split": split, "seed": source, "repeat": repeat, "recording_sha256": "1", "material": {"clips": clips}}
         name = proof.OUT / "1" / "recordings" / f"{v}_{source}" / "try1"
         out.append((name, run | recipe(f"{split}/{source}", v)))
     return out
+
+
+REAL_RUN, REAL_REPORT = selftest.run, report.selftest_md
+
+
+def without_audio(missed=(), jobs_done=None):
+    """Takes the place of the parallel processes: every job of the self-test gets the answer of a good harness, without
+    any audio. So the number of answers is that of the real lists of jobs. `missed` are (label, number of the job)."""
+
+    def answer(label, n, f, job):
+        if f in (selftest._offline_trials, selftest._rig_trials):
+            offline = f is selftest._offline_trials
+            profile = job[1] if offline else f"rig-{job[1]['variant']}"
+            unit = job[2] if offline else trials.part_clips(job[1], job[2])[0]["speaker"]
+            rows = [{"profile": profile, "unit": unit, "fault": x, "key": (str(n), 0), "marks": [], "evidence": {},
+                     "found": (x in trials.CONTROLS) == ((label, n) in missed)} for x in job[-1]]  # fmt: skip
+            counts = dict.fromkeys(calibrate.KINDS, 0)
+            return rows, {"profile": profile, "hours": 0.01, "counts": counts, "events": []}
+        if f in (selftest._offline_talkers, selftest._rig_talkers):
+            profile = job[1] if f is selftest._offline_talkers else f"rig-{job[1][0]}"
+            got = {x: {"found": x not in trials.CONTROLS, "evidence": []} for x in trials.TALKERS}
+            return trials.talker_rows(got | {"key": (profile, n)}, profile)
+        profile = job[1] if f is selftest._offline_drops else f"rig-{job[1]['variant']}"
+        score = {x: {"visqol": 3.0, "plcmos": 3.0} for x in selftest.SCORED}
+        return {"profile": profile, "key": (n,), "none": {"visqol": 4.5, "plcmos": 4.5}} | score
+
+    def run_all(f, arguments, workers=None, label=""):
+        arguments = list(arguments)
+        if jobs_done is not None:
+            jobs_done[label] = len(arguments)
+        return [answer(label, n, f, job) for n, job in enumerate(arguments)]
+
+    return run_all
 
 
 def result(status="pass"):
@@ -42,10 +75,10 @@ def result(status="pass"):
              for g in selftest.expected(True)]  # fmt: skip
     if status == "fail":
         gates[3] |= {"pass": False, "state": "failed", "value": "120/128"}
-    number = {f: 64 if f in trials.TALKERS else 512 for f in (*selftest.faults.FAULTS, *trials.TALKERS)}
-    faults = [{"profile": p, "fault": f, "trials": n - 1, "skipped": 1} for p in selftest.profiles(True)
-              for f, n in number.items()]  # fmt: skip
-    return {"status": status, "gates": gates, "faults": faults, "scored": dict.fromkeys(selftest.profiles(True), 64)}
+    mixed = {p: 256 if p.startswith("rig-") else 64 for p in selftest.profiles(True)}
+    rows = [{"profile": p, "fault": f, "trials": n - 1, "skipped": 1} for p, mixes in mixed.items()
+            for f, n in (dict.fromkeys(faults.FAULTS, 512) | dict.fromkeys(trials.TALKERS, mixes)).items()]  # fmt: skip
+    return {"status": status, "gates": gates, "faults": rows, "scored": mixed}
 
 
 @pytest.fixture
@@ -265,6 +298,28 @@ def test_a_verdict_is_final(ready, capsys, status, code):
     proof.allow("proof")  # from now on a fixed set to repeat
 
 
+@pytest.mark.parametrize(("misses", "code"), [(0, cli.PASS), (200, cli.FAILED)])
+def test_the_real_self_test_of_the_whole_plan_ends_with_a_verdict(ready, monkeypatch, misses, code):
+    """Everything between the recordings and the verdict is real, except the audio. The proof can be given once, and
+    takes hours: a completeness check that asks for another number than the self-test makes would waste it."""
+    jobs, missed = {}, {("faults in recordings", n) for n in range(misses)}
+    monkeypatch.setattr(report, "selftest_md", REAL_REPORT)
+    monkeypatch.setattr(selftest, "run", REAL_RUN)
+    monkeypatch.setattr(selftest, "versions", dict)
+    monkeypatch.setattr(selftest, "run_all", without_audio(missed, jobs))
+    rates = {c: {"kinds": {k: {"upper_95_per_hour": 0.3} for k in calibrate.KINDS}} for c in trials.OFFLINE}
+    monkeypatch.setattr(selftest, "limits", lambda: {"false_alarms": {"codecs": rates}})
+    assert cli.main(["proof"]) == code
+    a = attempts()[0]
+    assert a["result"] == {cli.PASS: "pass", cli.FAILED: "fail"}[code] and a["gates"] == 170
+    assert bool(a["failed"]) == (code == cli.FAILED)
+    # 64 speakers with 8 pieces in 3 settings, in 4 jobs each. In the rig 4 recordings of 2 pieces, in 2 variants.
+    assert jobs == {"offline faults": 64 * 8 * 3 * 4, "talkers": 64 * 3, "perceptual scores": 64 * 3,
+                    "faults in recordings": 64 * 4 * 2 * 2 * 4, "talkers in recordings": 64 * 4 * 2,
+                    "perceptual scores of recordings": 64 * 4 * 2}  # fmt: skip
+    assert "17 misses" in (proof.OUT / "1" / "report.md").read_text()
+
+
 def test_the_verdict_is_written_before_anything_is_shown(ready, monkeypatch):
     monkeypatch.setattr(report, "write", reached)
     assert cli.main(["proof"]) == cli.BROKEN
@@ -351,6 +406,29 @@ def test_no_verdict_from_an_incomplete_result(ready, what):
     ready[1](test=r)
     assert cli.main(["proof"]) == cli.BROKEN
     assert attempts()[0]["result"] is None and "ProofError" in attempts()[0]["log"][-1]["what"]
+
+
+@pytest.mark.parametrize("what", ["whole", "one missing", "one speaker missing", "one variant missing",
+                                  "the proof speakers' number", "fewer speakers"])  # fmt: skip
+def test_only_a_whole_rehearsal_is_judged(ready, tmp_path, monkeypatch, capsys, what):
+    found = recorded("evaluation")
+    assert len(found) == 24 * 3 * 2
+    first = found[0][1]["seed"].split(".")[0]
+    if what == "one missing":
+        found.pop()
+    elif what == "one speaker missing":
+        found = [(f, r) for f, r in found if r["seed"].split(".")[0] != first]
+    elif what == "one variant missing":
+        found = [(f, r) for f, r in found if r["variant"] == "tuned"]
+    elif what == "the proof speakers' number":
+        found += [(f, r | {"seed": f"{first}.3"}) for f, r in found[:1]]
+    judged = []
+    monkeypatch.setattr(rig, "session", lambda *a, **k: (found, {}))
+    monkeypatch.setattr(selftest, "run", lambda *a: judged.append(a) or result() | {"seconds": 1})
+    monkeypatch.setattr(report, "write", lambda *a: None)
+    more = ["--speakers", "3"] if what == "fewer speakers" else []
+    code = cli.main(["selftest", "--split", "evaluation", "--recordings", str(tmp_path / "none"), *more])
+    assert (code, len(judged)) == ((cli.PASS, 1) if what == "whole" else (cli.BROKEN, 0))
 
 
 def test_the_declaration_fits_the_repository():

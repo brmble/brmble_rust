@@ -63,9 +63,23 @@ def plan():
     }
 
 
-def recordings():
-    """[(variant, split, source, repeat)] in the order in which they are made."""
-    return rig.interleave(*(rig.speaker_plan(v, "proof", RECORDINGS) for v in trials.VARIANTS))
+def recordings(split="proof"):
+    """[(variant, split, source, repeat)] in the order in which they are made. The rehearsal has a plan as well."""
+    number = selftest.PIECES[split] // rig.PIECES
+    return rig.interleave(*(rig.speaker_plan(v, split, number) for v in trials.VARIANTS))
+
+
+def trials_planned():
+    """{profile: (trials of every fault, mixes of talkers and scores)}.
+
+    Offline every speaker gives one mix and one score, and in the rig every recording does (selftest.run). The mixes
+    and scores of one speaker are not independent: their gates ask for a share and for a mean, and prove nothing more.
+    """
+    speakers = len(corpus.speakers("proof"))
+    out = dict.fromkeys(trials.OFFLINE, (len(selftest.cases("proof")), speakers))
+    for v, number in Counter(v for v, *_ in recordings()).items():
+        out[f"rig-{v}"] = number * rig.PIECES, number
+    return out
 
 
 def speech_sha256():
@@ -189,10 +203,10 @@ def run():
 # --- is it complete? ------------------------------------------------------------------------------------
 
 
-def check_recordings(found):
+def check_recordings(found, split="proof"):
     """Exactly the planned recordings, each once, with one speaker, and made as planned."""
     have = Counter((r["variant"], r["split"], r["seed"], r["repeat"]) for _, r in found)
-    want = Counter(recordings())
+    want = Counter(recordings(split))
     if have != want:
         raise ProofError(f"missing recordings: {sorted(want - have)}, not planned: {sorted(have - want)}")
     for folder, r in found:
@@ -209,14 +223,14 @@ def check_result(r):
     want, gates = Counter(name for name, *_ in selftest.expected(True)), Counter(g["id"] for g in r["gates"])
     if gates != want:
         raise ProofError(f"missing gates: {sorted(want - gates)}, not planned: {sorted(gates - want)}")
-    speakers = len(corpus.speakers("proof"))
-    number = dict.fromkeys(faults.FAULTS, len(selftest.cases("proof"))) | dict.fromkeys(trials.TALKERS, speakers)
-    planned = {(p, f): n for p in selftest.profiles(True) for f, n in number.items()}
+    number = trials_planned()
+    planned = {(p, f): n for p, (n, _) in number.items() for f in faults.FAULTS}
+    planned |= {(p, f): n for p, (_, n) in number.items() for f in trials.TALKERS}
     made = {(t["profile"], t["fault"]): t["trials"] + t["skipped"] for t in r["faults"]}
     if made != planned:
         wrong = sorted(k for k in made.keys() | planned.keys() if made.get(k) != planned.get(k))
         raise ProofError(f"not the planned number of trials: {wrong[:5]}")
     if r["status"] not in FINAL:
         raise ProofError(f"{r['status']!r} is no verdict")
-    if r["scored"] != dict.fromkeys(selftest.profiles(True), speakers):
+    if r["scored"] != {p: n for p, (_, n) in number.items()}:
         raise ProofError(f"not the planned number of scores: {r['scored']}")

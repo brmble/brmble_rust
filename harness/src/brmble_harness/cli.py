@@ -46,13 +46,18 @@ def selftest(args):
     proof.allow(args.split, corpus.speakers(args.split))
     corpus.verify()
     out = Path(args.out) if args.out else _stamp("selftest")
-    found = []
+    found, rehearsal = [], args.split == "evaluation" and not args.offline
+    if rehearsal and args.speakers:
+        raise proof.ProofError("the rehearsal is judged as a whole, so without --speakers")
     if args.recordings:
         found, _ = _recordings(args, args.split)
     elif not args.offline:
         plans = [rig.speaker_plan(v, args.split) for v in trials.VARIANTS]
-        rig.record_plan(out / "recordings", rig.interleave(*plans), parallel=args.parallel)
+        plan = proof.recordings(args.split) if rehearsal else rig.interleave(*plans)
+        rig.record_plan(out / "recordings", plan, parallel=args.parallel)
         found, _ = rig.session(out / "recordings", args.split, args.workers)
+    if rehearsal:
+        proof.check_recordings(found, args.split)
     r = report.rounded(test.run(found, args.split, args.speakers, args.workers))
     r |= {"limits_sha256": proof.limits_sha256(), "commit": proof.commit()}
     return _judged(r, out)
