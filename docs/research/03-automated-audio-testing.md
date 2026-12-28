@@ -767,7 +767,7 @@ In italics what is found less well: with default Mumble a loss of treble of 3 dB
 
 Whether other faults are found less well is not known yet: that check is not finished. With a price of less than half for a jump, the first false one appeared, so half it is.
 
-**In every missed skip the click detector did sound, within 1 ms of the right moment.** So nothing went by unnoticed, but it was not called a jump. In the trials on calibration speech a click or a jump was found in 635 of 637. The gate asks for the jump. Whether a click at the right moment is enough is a question for the owner, and nothing was changed for it.
+**In every missed skip the click detector did sound, within 1 ms of the right moment.** So nothing went by unnoticed, but it was not called a jump. In the trials on calibration speech a click or a jump was found in 635 of 637. The gate asks for the jump. Whether a click at the right moment is enough is a question for the owner (section G), and nothing was changed for it.
 
 **What the chances become** (computed from the misses of both series; the repairs were made with some of these very misses in view, so the real chances are lower):
 
@@ -776,10 +776,10 @@ Whether other faults are found less well is not known yet: that check is not fin
 | All 170 gates at once: this proposal, with 0.5 dB for "too soft" | 0.21 | 0.56 |
 | And the talkers repaired | 0.34 | 0.70 |
 | And the skips repaired | 0.39 | 0.73 |
-| **A short list instead** (section G), with both repairs, all five profiles | 0.51 | 0.78 |
-| The same list, only for tuned Mumble and for how Brmble sends | 0.72 | 0.90 |
 
 The rehearsal allows 3 misses in 120 pieces, or 2 in 60 mixes. The proof allows 17 in 512, or 12 in 256.
+
+Section G proposes another form, and its chances are calculated after the recordings below.
 
 What is left are single misses of twelve gates, one or two in about 200 each. There is no third weak spot among them that stands out.
 
@@ -813,40 +813,62 @@ With fewer than 5 steps of Mumble, point 3 decides nothing, and that is said. If
 
 #### G. Another form of the proof (proposal)
 
-Added on 2026-12-28. **Nothing is built and nothing is decided. The owner has to choose before the proof speakers are used, not after.**
+Added on 2026-12-28, and changed the same day after a second reader. **Nothing is built and nothing is decided.** The owner gets it as one choice, after the 150 recordings of section F are counted and before the proof speakers are used.
 
-**Now** all 170 gates must pass at once. **Proposed:** a short list must pass, with the present demand for each entry (at least 95% right, so at most 17 misses in 512). For all other faults the share that was found is published, as "what this instrument sees and does not see". The verdict about Brmble rests only on the list, and on the comparison with Mumble on the same piece.
+**Now** all 170 gates must pass at once: five profiles, with every fault in each. **Proposed: two profiles decide, with everything that is checked in them, and the other three are measured and published.** So no fault is left out, and nobody has to believe that the list was not chosen by what passed.
 
-**The list,** chosen by what a listener notices:
+| The two profiles that decide | Why |
+|---|---|
+| Tuned Mumble, recorded | The plan compares Brmble with it. That was fixed before anything was measured |
+| 40 kb/s with packets of 10 ms | This is how Brmble sends |
+
+**What has to pass in both,** each with the present demand: at least 95% right, so at most 17 misses in 512 pieces, or 12 in 256 mixes. What a listener notices was reasoned, and not tried with listeners.
 
 | Must be found | What a listener notices |
 |---|---|
-| No output at all; 2 s missing; one talker missing | Somebody is not heard |
+| No output at all; 2 s missing; one talker missing | Nobody is heard, a sentence is gone, or one person is not heard and the others do not know it |
 | The first 60 ms of a word missing | Words without their beginning |
-| A gap of 10 ms; five swapped packets | Ticks and a rough voice |
-| 20 ms more delay; delay that stays after a stall; a clock 200 ppm too fast or too slow | Answers come later, and in an hour 0.7 s later or lost |
-| Clipping; treble gone; a bad resampler | A harsh, dull or sharp voice |
-| 6 dB too soft; noise at -50 dBFS | A weak voice; hiss in every pause |
+| A gap of 10 ms; five of them; **a skip of 10 ms** | A tick each time, whether something is silent or left out |
+| Five swapped packets | A voice that stumbles |
+| **Concealment that starts again with every lost packet** | A stutter where a packet was lost, instead of a smooth bridge |
+| **Zeros at the end of an audio callback** | A voice that is chopped all the time. In the old client, with a chosen output device, 12% of the output was silence |
+| Clipping of all speech; **one word clipped by 2 dB** | A harsh voice, or a harsh edge on one loud word, which is how it happens in practice |
+| Treble gone; a bad resampler | A dull voice, or a metallic edge |
+| 6 dB too soft; noise at -50 dBFS | A weak voice, or hiss in every pause |
+| 20 ms more delay; a step of 20 ms; delay that stays after a stall; delay from a buffer that counts packets | Answers come later, and people talk at the same time |
+| A clock that is 200 ppm too fast or too slow | In an hour 0.7 s more delay, or as much speech lost |
 
-Untouched speech, a mix in which everybody is there and a delay that recovers must stay silent. That makes 18 gates for each profile. Five of these faults were missed at least once so far: a missing talker, lost beginnings, delay that stays, five swaps and 6 dB too soft. They stay on the list, because otherwise it would be chosen by what passed.
+Four controls must stay silent: untouched speech, a mix in which everybody is there, a delay that recovers, and the splice of the concealment without a loss.
 
-**The chance of a "yes"** (computed; the lower number is for misses that come together in some voices, with a correlation of 0.1):
+That is 26 for each profile. With them come 8 gates for ViSQOL and PLCMOS and 7 for the counted false alarms, because the pass criteria in [PLAN.md](../PLAN.md#pass-criteria) use both. **Together 67 gates.**
 
-| | All 170 gates | The list, five profiles | The list, two profiles |
-|---|---|---|---|
-| Good: every gate really misses 1% | 0.90 to 1.00 | 0.93 to 1.00 | 0.97 to 1.00 |
-| Middling: every gate really misses 2% | 0.00 to 0.11 | 0.01 to 0.22 | 0.15 to 0.55 |
-| Ours, as far as known, with both repairs | 0.73 | 0.78 | 0.90 |
-| Bad: one gate on the list really misses 5.6% | at most 0.04 | at most 0.04 | at most 0.04 |
-| Bad: one gate that is not on the list misses 5.6% | at most 0.04 | not stopped, only shown in the table | not stopped, only shown in the table |
+**Rules for the public table,** fixed beforehand:
 
-- **The gain is small with five profiles.** A good instrument passes in both forms. It goes wrong when many gates miss about 2%.
-- **The price is that a "yes" says less:** nothing about what is only in the table.
-- **Two profiles** are tuned Mumble, which Brmble is compared with, and 40 kb/s with 10 ms, which is how it sends. That leaves out default Mumble, where both weak spots were.
+1. It is in the same report as the verdict. It has the misses and the trials of all 170 gates, and of the faults that are only reported.
+2. What misses more than 17 of 512 gets the label "this instrument does not see this reliably". So the table has the same limit as the list. A control gets "gives false alarms here".
+3. No verdict about Brmble may rest on something with that label, in that profile.
+4. The verdict says in words: "compared with Mumble tuned for low latency. This says nothing about Mumble with its default settings". If Brmble ever sends in another way, no verdict holds for that until its own profile has passed.
 
-**A second chance for a gate** can be honest if it is fixed beforehand: at most 15 misses in 512 pass at once, and 16 to 30 get 512 new pieces and then at most 39 misses in 1024. A gate that really misses 5% still passes in 1 of 20 cases. One that misses 3% passes with 0.94 instead of 0.72. It needs as much new speech again, and that is not there now.
+**There is no second set of speech** for a gate that just fails. One limit, and a result is final.
 
-**The 24 speakers of the rehearsal could go to the calibration,** 34 instead of 10. For one measure and one side, a new voice then lies outside everything seen so far in 1 of 35 cases instead of 1 of 11, before any margin. Ranges can only become wider, so small faults are found a little less well. Those 24 can never be evidence again. How much it changes was not calculated, because the division of the speakers is a decision of the owner.
+**A skip of 10 ms counts as found with a click or a jump.** A listener hears a tick, and no "jump". The report says which of the two there was, or both.
+
+- **The click:** at most 5 ms from the skip. In all three misses of the rehearsal it was within 1 ms. With 5 ms a click at the next packet does not count, since packets are 10 ms apart. By accident it almost never happens: even with one false click every minute, 1 time in 6000 (computed). Before it is fixed, the distance is counted in all trials that exist on calibration speech.
+- **The jump:** as now, 10 ms with 2.5 ms of room, and at most 0.25 s outside the two moments between which the delay changed. It cannot be placed more exactly, because in a pause there is no delay to hear.
+- **This makes the demand easier,** and all three known misses would count as found. So it is a decision of the owner. A step of 20 ms must still be seen as a jump. Otherwise nothing on the list would prove that a change of the delay is seen at all.
+- The repair of the skip in section F is then no longer needed for this gate. It stays only if the 150 recordings show that it does no harm.
+
+**The 24 speakers of the rehearsal go to the calibration,** 34 instead of 10.
+
+- **No new recordings are needed.** All 144 were made with the present image of the rig and the frozen settings of both variants (read from every `run.json`). Each speaker has 3 for each variant, as in the calibration.
+- The ranges are made again with the unchanged rule and margins, and frozen before the rehearsal. The false alarms are counted again too, because the detectors have changed.
+- With it comes a table of what is found before and after: level and treble at every strength, the weaker resamplers, noise, and all gates.
+- **One thing can be seen already:** the softest good piece of these speakers has 2.9 dB, so with the margin of 0.5 dB the limit for "too soft" with tuned Mumble goes from 3.2 to about 2.4 dB (inferred). The first version of this proposal had 2.3, and that was called too loose. Then it was a looser margin, and now it would be more voices with the same margin. But the effect is alike: a small loss of level is found less often.
+- These 24 can never be evidence again. The rehearsal then has the last ten speakers.
+
+**The chances** are calculated again for this list when the 150 recordings are counted. Earlier numbers were for a shorter list, and they came from the cases on which the repairs were built. What does not depend on that: a gate that really misses 5.6% passes with a chance of at most 0.04 (computed).
+
+**The order:** count the 150 recordings, the choice of the owner, the new ranges, the code for these rules and a new declaration in `proof.json`, all frozen and reviewed, then the rehearsal, and then the proof.
 
 ## 9. The loop for an AI coding agent
 
