@@ -531,15 +531,25 @@ impl Watch {
 
     fn open(&mut self, now: Time) {
         let until = now + LEASE;
-        // Before the order, so that there never is a hold without a lease.
-        self.ends.board.lease.start(now, until);
-        // From before the press. If they are others by now, the thread of the microphone refuses it.
+        // From before the press. If the server changed them by now, the thread of the microphone refuses it.
         let terms = self.terms;
-        let number = self.ends.sending.give(Order::Hold {
-            at: now,
-            turns: terms.turns,
-            channel: terms.channel,
-        });
+        let number = {
+            // It stays locked until the order is given. So a change by the user is either here already, and
+            // then the press was for what he wanted before it, or its own orders come after this one.
+            let wish = lock(&self.shared.wish);
+            if wish.changes != terms.changes {
+                // The next round begins anew.
+                self.rules.block(now);
+                return;
+            }
+            // Before the order, so that there never is a hold without a lease.
+            self.ends.board.lease.start(now, until);
+            self.ends.sending.give(Order::Hold {
+                at: now,
+                turns: terms.turns,
+                channel: terms.channel,
+            })
+        };
         self.hold = Some(Hold {
             until,
             number: number.unwrap_or(u64::MAX),
