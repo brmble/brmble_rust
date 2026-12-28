@@ -471,6 +471,10 @@ impl Call {
         } else if mute || deafen {
             client.end_voice(mute, deafen);
         }
+        // The thread may still make packets of older sound. They name an older permission.
+        if (before.muted && !wishes.muted) || (before.deafened && !wishes.deafened) {
+            client.new_permission();
+        }
         // These start a new period, so what may have waited all the time is thrown away.
         if before.muted && !wishes.muted {
             client.set_self_mute(false);
@@ -480,8 +484,8 @@ impl Call {
         }
         if before.silent() && !wishes.silent() {
             wishes.shut = false;
-            // The gate is open again. Only what the thread makes after this order belongs to that.
-            let speak = sending::Order::Speak(self.backend.now(), client.period());
+            // The gate is open again, but only for what the thread makes after this order.
+            let speak = sending::Order::Speak(self.backend.now(), client.permission());
             if self.sending.give(speak).is_none() {
                 self.shut(wishes);
             }
@@ -526,6 +530,7 @@ impl Call {
     /// Closes the gate in front of the sockets, whatever the audio thread does.
     fn shut(&self, wishes: &mut Wishes) {
         wishes.shut = true;
+        self.client().new_permission();
         if wishes.deafened {
             self.client().set_self_deaf(true);
         }
@@ -1212,7 +1217,7 @@ mod tests {
         for (n, (refused, act)) in cases.enumerate() {
             for forgets in [false, true] {
                 let mut anna = ByHand::online(Transmit::Continuous);
-                anna.sending.voice().by_hand.forgets_the_period = forgets;
+                anna.sending.voice().by_hand.names_no_permission = forgets;
                 if let Some(refused) = refused {
                     anna.fill();
                     refused(&anna.call);
@@ -1230,6 +1235,34 @@ mod tests {
                     assert!(!anna.call.is_muted(), "case {n}");
                 }
             }
+        }
+    }
+
+    /// The client is public, so somebody can mute and unmute there and not in the call. The thread hears nothing of
+    /// that, and the user may not stay silent. But it does not open what the call closed.
+    #[test]
+    fn muting_and_unmuting_the_client_itself_leaves_nobody_silent() {
+        let mut anna = ByHand::online(Transmit::Continuous);
+        let acts: [fn(&Client, bool); 2] = [Client::set_self_mute, Client::set_self_deaf];
+        for act in acts {
+            act(anna.call.client(), true);
+            anna.run(100);
+            act(anna.call.client(), false);
+            anna.watch();
+            anna.run(100);
+            assert!(anna.leaving() > 5);
+        }
+        for act in acts {
+            anna.fill();
+            anna.call.set_muted(true);
+            act(anna.call.client(), false);
+            anna.watch();
+            assert!(anna.run(100) > 5, "the thread missed it");
+            assert_eq!(anna.leaving(), 0);
+            assert!(anna.call.is_muted());
+            anna.call.set_muted(false);
+            anna.run(100);
+            assert!(anna.leaving() > 5);
         }
     }
 

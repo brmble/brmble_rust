@@ -177,8 +177,8 @@ pub struct VoiceSender {
     network: Thread,
     gate: Arc<Gate>,
     standing: Arc<Standing>,
-    /// See [`VoiceSender::speak_in`]. `None` is the one of the moment.
-    period: Option<u64>,
+    /// See [`VoiceSender::speak_with`].
+    permission: Option<u64>,
     #[cfg(test)]
     pub(crate) by_hand: ByHand,
 }
@@ -191,8 +191,8 @@ pub(crate) struct ByHand {
     pub before: Option<Box<dyn FnMut() + Send>>,
     /// Gets all tickets.
     pub tickets: Option<Arc<std::sync::Mutex<Vec<crate::gate::Ticket>>>>,
-    /// A deliberate fault: every packet gets the period of the moment.
-    pub forgets_the_period: bool,
+    /// A deliberate fault: packets name no permission.
+    pub names_no_permission: bool,
 }
 
 /// Why a packet did not get to the network thread.
@@ -234,13 +234,10 @@ impl VoiceSender {
         if let Some(before) = &mut self.by_hand.before {
             before();
         }
-        let period = self.period;
+        let permission = self.permission;
         #[cfg(test)]
-        let period = period.filter(|_| !self.by_hand.forgets_the_period);
-        let ticket = match period {
-            Some(period) => self.gate.ticket_in(period),
-            None => self.gate.ticket(),
-        };
+        let permission = permission.filter(|_| !self.by_hand.names_no_permission);
+        let ticket = self.gate.ticket_with(permission);
         #[cfg(test)]
         if let Some(tickets) = &self.by_hand.tickets {
             tickets.lock().unwrap().push(ticket);
@@ -264,15 +261,15 @@ impl VoiceSender {
         &self.standing
     }
 
-    /// From now on packets belong to this period of the [`Gate`], and to no newer one until the next call. So what is
-    /// made before somebody heard that he may speak again stays here, however late that is.
-    pub(crate) fn speak_in(&mut self, period: u64) {
-        self.period = Some(period);
+    /// From now on packets name this permission of the [`Gate`]. So what is made before the thread of a call heard that
+    /// the user may speak again stays here, however late that is.
+    pub(crate) fn speak_with(&mut self, permission: u64) {
+        self.permission = Some(permission);
     }
 
-    /// See [`Gate::period`].
-    pub(crate) fn period(&self) -> u64 {
-        self.gate.period()
+    /// See [`Gate::permission`].
+    pub(crate) fn newest_permission(&self) -> u64 {
+        self.gate.permission()
     }
 
     /// See [`Gate::left_and_made`].
@@ -559,7 +556,7 @@ impl VoiceSender {
             network,
             gate,
             standing,
-            period: None,
+            permission: None,
             #[cfg(test)]
             by_hand: ByHand::default(),
         }
