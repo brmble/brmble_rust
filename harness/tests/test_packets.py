@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from made_up import recording, sent, voices
 
-from brmble_harness import mute_account, opus
+from brmble_harness import mute_account, opus, packets
 from brmble_harness.mute import BITRATE, Click, judge
 from brmble_harness.packets import (
     BEHIND,
@@ -139,6 +139,18 @@ def test_a_first_packet_that_is_too_soft_to_hear(silent, level, twice):
     assert start.same == 2
     # Some of it can be so soft that one sample more or less gives the same packets.
     assert np.abs(start.samples(mic, 1) - x).max() < 1 / 32768
+
+
+def test_a_search_that_runs_out_of_patience_says_so(monkeypatch):
+    """Two ways lead to a packet, and it may only try the first one."""
+    mic = voices(3)
+    start, utterance = found(mic, SR, 72_000)
+    for patience, gave_up in ((packets.PATIENCE, False), (10, True)):
+        monkeypatch.setattr(packets, "PATIENCE", patience)
+        make = packets.Maker(utterance, mic, start)
+        other = packets.Way(0, make.coder.copy(), make.before, SR + 7000, SR + 7000)
+        list(make._on([other, make.past[0]], 0))
+        assert utterance.gave_up == gave_up
 
 
 def test_only_zeros_count_as_zeros():

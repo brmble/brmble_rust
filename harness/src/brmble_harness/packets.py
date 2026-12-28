@@ -111,6 +111,7 @@ class Utterance:
     came: float  # seconds on the clock of the second listener: when the first packet came, if none was held up
     begin: int | None = None  # the sample of the microphone at which it would begin without silence and without cuts
     sent: int = 0  # about the sample that the microphone gave when the first packet was sent
+    gave_up: bool = False  # a search in it ran out of PATIENCE, so there can be ways that nobody tried
     sound: np.ndarray = field(init=False, repr=False)  # decoded without a buffer
 
     def __post_init__(self):
@@ -355,13 +356,11 @@ class Maker:
     packet was made from the right sound, because it is the same encoder."""
 
     def __init__(self, utterance, mic, start=None):
-        self.sound, self.mic, self.start = utterance.sound, mic, start
+        self.utterance, self.sound, self.mic, self.start = utterance, utterance.sound, mic, start
         self.packets = utterance.packets
-        # Nobody hears anything of such a packet.
-        self.silent = ~np.any(self.sound[: len(self.packets) * FRAME].reshape(-1, FRAME), 1)
         self.coder = opus.Coder(utterance.bitrate)
-        # And such a one was made from nothing but zeros, so it says next to nothing about where it is from. If the
-        # sound is only too soft to hear, its bytes still tell.
+        # Such a one was made from nothing but zeros, so it says next to nothing about where it is from. If the sound is
+        # only too soft to hear, its bytes still tell.
         nothing = self.coder.would(np.zeros(FRAME, np.float32))
         self.zeros = np.array([is_from(packet, nothing) for packet in self.packets])
         self.earlier = self.coder  # as it was one packet before
@@ -490,6 +489,9 @@ class Maker:
         for cuts in (_plain_cuts, _cuts_in_nothing, _cuts_in_sound):
             patience = PATIENCE
             for way, (tape, quiet) in zip(ways, tapes, strict=True):
+                if patience < 0:
+                    self.utterance.gave_up = True
+                    break
                 if root and found and cuts is not _plain_cuts and way.high - way.low > LONGEST:
                     self.skipped.add(root)
                     continue
@@ -500,8 +502,6 @@ class Maker:
                         on = way.low + old + cut + FRAME
                         yield after(way, frame, on, on, old, cut)
                     patience -= 1
-                if patience < 0:
-                    break
 
     def _last(self, way):
         """The same for the last packet: nothing is left out before it, and it ends somewhere."""

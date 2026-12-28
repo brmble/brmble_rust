@@ -51,10 +51,15 @@ def test_the_program_and_the_check_have_the_same_encoder_and_nothing_else_counts
                 break
         packets.append(coder.step(frame))
     assert changed == 1
-    r.utterances[1] = Utterance(packets, r.utterances[1].came)
+    r.utterances[1] = another(r, packets)
     whole, found = account(r)
     assert whole["status"] == "unknown" and found["how"]["unknown"] >= 1
     assert not found["outside"] and not found["from_closed"]
+
+
+def another(r, packets):
+    """The second utterance of a recording, with other packets."""
+    return Utterance(packets, r.utterances[1].came, sent=r.utterances[1].sent)
 
 
 def account(r, by_key=False, lost=()):
@@ -168,11 +173,12 @@ def test_a_packet_that_is_not_there_is_unknown_and_never_found(encoded):
     r = in_the_next((5.5, 6.0), (6.0 if encoded else 6.01, 8.0))
     packets = sent(r.mic, [(UNMUTE, 6.0), (6.0 if encoded else 6.01, 8.0)])
     packets = [*packets[:100], None, *packets[101 if encoded else 100 :]]
-    r.utterances[1] = Utterance(packets, r.utterances[1].came)
+    r.utterances[1] = another(r, packets)
     whole, found = account(r, lost=[(1, 100)])
     assert whole["status"] == "unknown"
     assert not found["outside"] and not found["from_closed"]
-    assert [x["why"] for x in found["unknown"]] == ["missing"] and not found["near"]
+    # The encoder goes on with known sound after it, so the packets after it are good.
+    assert [x["why"] for x in found["unknown"]] == ["missing"] and not found["near"] and not found["after"]
 
 
 def test_a_packet_that_the_listener_dropped_counts():
@@ -243,6 +249,95 @@ def test_the_account_asks_how_far_every_piece_can_reach(monkeypatch):
     assert whole["status"] == "unknown" and "another place" in found["near"][0]["why"]
 
 
+def after_unknown_ones(monkeypatch, *numbers):
+    """Speech right after an unmute. These packets of it have sound from the middle of the mute, but softer, so nothing
+    explains them. The guess about what the encoder got there happens to be right, so every later packet comes out with
+    all bytes the same. Returns the account, and why each packet of that utterance is not good."""
+    r = mute()
+    x = np.float32(r.mic[round(UNMUTE * SR) :]).copy()
+    x[:120] *= opus.rise(120)
+    for n in numbers:
+        x[n * FRAME : (n + 1) * FRAME] = 0.3 * r.mic[round((3 + n / 100) * SR) :][:FRAME]
+    coder = opus.Coder(BITRATE)
+    r.utterances[1] = another(r, [coder.step(frame) for frame in x[: 200 * FRAME].reshape(-1, FRAME)])
+    anywhere = mute_account.Trace.anywhere
+
+    def guess(trace, n, ways, sound):
+        if n not in numbers or trace.utterance is not r.utterances[1]:
+            return anywhere(trace, n, ways, sound)
+        on = round(UNMUTE * SR) + (n + 1) * FRAME
+        return mute_account.Piece("unknown"), x[n * FRAME : (n + 1) * FRAME], [on]
+
+    monkeypatch.setattr(mute_account.Trace, "anywhere", guess)
+    whole, found = account(r)
+    assert not found["from_closed"] and not found["outside"] and whole["after"] == found["after"]
+    first = min(packet["at_us"] for packet in records(r)[1]) / 1e6 - 3.21
+    why = {round(100 * (one["at"] - first)): (one["why"], name) for name in ("near", "unknown") for one in found[name]}
+    assert found["how"]["unknown"] == len(numbers)
+    return found, why
+
+
+AFTER = "after one that is not explained"
+
+
+def test_what_comes_after_an_unknown_packet_far_from_a_closed_time(monkeypatch):
+    """Three packets are unknown, and the fourth is good and counted apart. Packet 41 has the last 2.5 ms of packet 40,
+    which are from the mute, and all its bytes are the same."""
+    found, why = after_unknown_ones(monkeypatch, 40)
+    assert why == {40: ("unknown", "unknown"), **{n: (AFTER, "unknown") for n in (41, 42, 43)}}
+    assert found["after"] == 200 - 44
+
+
+def test_what_comes_after_an_unknown_packet_near_a_closed_time(monkeypatch):
+    """The same three, and then every one that leaves within 160 ms after the closed time: the fourth and more."""
+    found, why = after_unknown_ones(monkeypatch, 5)
+    last = max(why)
+    assert 12 <= last <= 15 and set(why) == set(range(5, last + 1)) and {name for _, name in why.values()} == {"near"}
+    assert why[5][0] == "unknown" and {why[n][0] for n in range(6, last + 1)} == {AFTER}
+    assert found["after"] == 200 - last - 1
+
+
+def test_after_another_unknown_packet_the_three_start_again(monkeypatch):
+    found, why = after_unknown_ones(monkeypatch, 40, 42)
+    assert set(why) == {40, 41, 42, 43, 44, 45} and why[42][0] == "unknown" and why[45][0] == AFTER
+    assert found["after"] == 200 - 46
+
+
+def test_a_search_that_was_broken_off_is_never_good(monkeypatch):
+    run = mute_account.Trace.run
+
+    def gives_up(trace):
+        trace.utterance.gave_up = True
+        return run(trace)
+
+    monkeypatch.setattr(mute_account.Trace, "run", gives_up)
+    whole, found = account(mute())
+    assert whole["status"] == "unknown" and {one["why"] for one in found["near"]} == {"a search was broken off"}
+
+
+def test_closed_sound_that_the_decoder_holds_back_is_found():
+    """A frame that is silent up to its last 2.5 ms decodes to silence, and the packet has that sound all the same."""
+    mic, end = voices(8), round((UNMUTE - 0.01) * SR)
+    # The next utterance begins with nothing but the last 100 samples of the closed time, and those are soft.
+    mic[end - 5000 : end - 100] = 0
+    mic[end - 100 : end] = np.resize([3, -3], 100) / 32768
+    r = mute(mic=mic, before_ms=20.0)
+    assert not np.any(opus.decode(r.utterances[1].packets[:1]))
+    whole, found = account(r)
+    assert whole["status"] == "found" and len(found["from_closed"]) == 1
+
+
+@pytest.mark.parametrize("offset", [0, 90, 180])
+def test_a_repeat_anywhere_in_a_packet_is_unknown(offset):
+    """300 samples, which is less than a packet, at its start, in its middle or at its end."""
+    mic = voices(8)
+    a, b = round(UNMUTE * SR) + 40 * FRAME + offset, round(4.7 * SR)
+    mic[b : b + 300] = mic[a : a + 300]
+    whole, found = account(mute(mic=mic))
+    assert whole["status"] == "unknown" and len(found["near"]) == 1
+    assert found["near"][0]["why"] == "the very same sound was there while it was closed"
+
+
 def test_sound_that_repeats_in_a_closed_time_is_unknown():
     """What was said at the end of the mute is said once more after it, sample for sample."""
     mic = voices(8)
@@ -289,7 +384,8 @@ def test_the_earliest_start_that_gives_the_same_packets():
     ],
 )
 def test_the_outcome_of_all_recordings_together(counts, status):
-    empty = {"packets": 20_000, "how": {"same": 20_000}, "clock_ms": 1.0, "oldest_ms": 100.0, "clicks": NOTHING}
+    empty = {"packets": 20_000, "how": {"same": 20_000}, "after": 0, "clock_ms": 1.0, "oldest_ms": 100.0}
+    empty["clicks"] = NOTHING
     lists = {
         name: [{"at": 1.0}] * counts.get(name, 0) for name in ("outside", "from_closed", "near", "unknown", "left")
     }
