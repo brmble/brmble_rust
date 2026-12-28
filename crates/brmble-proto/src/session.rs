@@ -1076,7 +1076,10 @@ impl Session {
 
     fn on_message(&mut self, now: Time, message: ControlMessage) {
         match message {
-            ControlMessage::Version(version) => self.on_version(&version),
+            // Once, before anything else. A later one must not change the format in the middle of a call.
+            ControlMessage::Version(version) if matches!(self.phase, Phase::LoggingIn(_)) => {
+                self.on_version(&version);
+            }
             ControlMessage::Reject(reject) => self.on_reject(now, &reject),
             ControlMessage::CryptSetup(setup) => self.on_crypt_setup(now, &setup),
             ControlMessage::CodecVersion(codec) if codec.opus != Some(true) => {

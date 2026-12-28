@@ -61,6 +61,29 @@ fn format_follows_the_version_of_the_server() {
     }
 }
 
+/// No server does this, and then both sides would no longer understand each other.
+#[test]
+fn a_version_in_the_middle_of_a_call_changes_nothing() {
+    for (version, other) in [(0x01_05_00, 0x01_04_00), (0x01_04_00, 0x01_05_00)] {
+        let mut rig = Rig::new(config());
+        rig.server.version = version;
+        rig.connect();
+        rig.run(secs(3));
+        assert_eq!(rig.route(), Route::Udp, "{version:x}");
+        for late in [None, Some(other)] {
+            rig.receive(messages::Version {
+                version_v1: late,
+                ..Default::default()
+            });
+            rig.server.understood = 0;
+            assert_eq!(talk(&mut rig, 10), 100, "{version:x} {late:?}");
+            assert_eq!(rig.server.understood, 100, "{version:x} {late:?}");
+            assert_eq!(rig.server.not_understood, 0, "{version:x} {late:?}");
+            assert_eq!(rig.session.statistics().dropped, Dropped::default());
+        }
+    }
+}
+
 #[test]
 fn item_05_pings_over_both_ways_every_five_seconds() {
     let mut rig = Rig::new(config());
