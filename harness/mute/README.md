@@ -233,7 +233,9 @@ A packet that did not come does not start this, and neither does one from elsewh
 
 What counts is another time, with other scenes.
 
-**With the version before the last one nothing was missed, and nothing was at a wrong place** (*measured*, seeds 211 to 216, 360 scenes, tried once, with account `26ffe690fe16`; none of the scenes was without packets):
+**With the version before the last one nothing was missed** (*measured*, seeds 211 to 216, 360 scenes, tried once, with account `26ffe690fe16`; none of the scenes was without packets).
+
+**An earlier text said here that nothing was at a wrong place either. That was too wide.** The place was only compared for packets with sound, and whether there is sound was decided from what comes out. A packet that decodes to nothing but zeros was left out of that comparison, and nobody had written that down: 4,063 of these utterances have such a first packet. So the "0" in that column is only about the other packets. That it is explained and has every byte does hold for all of them.
 
 | What | Utterances | Packets | Missed | Wrong place | Another place, only zeros between | Another place, the very same sound |
 |---|---|---|---|---|---|---|
