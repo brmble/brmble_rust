@@ -4,6 +4,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use brmble_engine::capture::*;
+use brmble_engine::codec::copies::{MAX_OPENED, Opened};
 use brmble_engine::codec::{Decoder, Packet};
 use brmble_engine::codec::{EncoderConfig, FRAME_SAMPLES, MAX_PACKET_SAMPLES};
 use proptest::prelude::*;
@@ -502,6 +503,7 @@ fn a_new_format_comes_with_the_next_packet_and_without_a_click() {
         rig.capture.set_format(Format {
             bitrate,
             frames_per_packet: frames,
+            copies: false,
         });
         let before = rig.sent.len();
         rig.play(part);
@@ -517,6 +519,82 @@ fn a_new_format_comes_with_the_next_packet_and_without_a_click() {
     assert!(ratio < 1.5, "{ratio}");
 }
 
+#[test]
+fn a_packet_carries_the_one_from_two_places_back() {
+    let sound = room(4500, &[(1000, 1600), (2800, 3400)]);
+    let play = |copies: bool| {
+        let mut settings = config(Transmit::VoiceActivation);
+        settings.format.copies = copies;
+        let mut rig = Rig::new(settings);
+        rig.play(&sound);
+        rig
+    };
+    let (plain, with) = (play(false), play(true));
+    assert_eq!(plain.utterances().len(), 2);
+    let mut room = [0; MAX_OPENED];
+    for (plain, with) in plain.utterances().iter().zip(with.utterances()) {
+        assert_eq!(with.len(), plain.len());
+        // The first two have nothing to carry, also when something was said before.
+        assert_eq!(with[..2], plain[..2]);
+        for (n, sent) in with.iter().enumerate().skip(2) {
+            let opened = Opened::of(&sent.opus).unwrap();
+            assert_eq!(opened.copy(), plain[n - 2].opus);
+            assert_eq!(opened.carrier(&mut room).unwrap(), plain[n].opus);
+            assert_eq!(
+                (sent.sequence, sent.last),
+                (plain[n].sequence, plain[n].last)
+            );
+        }
+        assert_eq!(listen(with), listen(plain));
+    }
+    let counters = with.capture.counters();
+    assert_eq!(counters.copies, counters.packets - 4);
+    assert_eq!(plain.capture.counters().copies, 0);
+}
+
+/// Sending copies begins and ends in the middle of a word, and takes the bitrate from 72 to 43 kb/s and back.
+#[test]
+fn copies_come_and_go_without_a_click_or_a_jump_in_level() {
+    // As long as no other number of frames, so that it happens at all places of the speech.
+    const PIECE: usize = 23 * FRAME_SAMPLES;
+    let format = |copies: bool| Format {
+        bitrate: if copies { 43_000 } else { 72_000 },
+        frames_per_packet: 1,
+        copies,
+    };
+    let play = |sound: &[f32], copies: &dyn Fn(usize) -> bool| {
+        let mut rig = Rig::new(config(Transmit::Continuous));
+        for (n, part) in sound.chunks(PIECE).enumerate() {
+            rig.capture.set_format(format(copies(n)));
+            rig.play(part);
+        }
+        listen(&rig.sent)
+    };
+    for (name, sound) in [("vowel", vowel(10.0)), ("speech", speech(10.0))] {
+        let switched = play(&sound, &|n| n % 2 == 1);
+        let (high, low) = (play(&sound, &|_| false), play(&sound, &|_| true));
+        let (mut corner, mut jump) = (0.0f32, 0.0f32);
+        for change in (PIECE..switched.len() - PIECE).step_by(PIECE) {
+            // The look-ahead of the encoder is 2.5 ms, so the change is just after this.
+            let around = change - 480..change + 960;
+            let most = edge(&high, around.clone()).max(edge(&low, around.clone()));
+            corner = corner.max(edge(&switched, around) / most);
+            for part in [change..change + 480, change + 480..change + 960] {
+                let levels = [&high, &low].map(|sound| level(&sound[part.clone()]));
+                let now = level(&switched[part]);
+                if levels[0] > -50.0 {
+                    let above = now - levels[0].max(levels[1]);
+                    let below = levels[0].min(levels[1]) - now;
+                    jump = jump.max(above).max(below);
+                }
+            }
+        }
+        println!("{name}: corners {corner:.2} times as sharp, level {jump:.2} dB outside of both");
+        assert!(corner < 1.5, "{name}: {corner}");
+        assert!(jump < 1.0, "{name}: {jump}");
+    }
+}
+
 /// A server that lowers its limit throws away what is too much from then on.
 #[test]
 fn a_smaller_format_counts_for_the_packet_that_is_being_filled() {
@@ -525,6 +603,7 @@ fn a_smaller_format_counts_for_the_packet_that_is_being_filled() {
         settings.format = Format {
             bitrate: 128_000,
             frames_per_packet: 6,
+            copies: false,
         };
         let mut rig = Rig::new(settings);
         let sound = speech(1.0);
@@ -533,6 +612,7 @@ fn a_smaller_format_counts_for_the_packet_that_is_being_filled() {
         rig.capture.set_format(Format {
             bitrate: 24_000,
             frames_per_packet: 2,
+            copies: false,
         });
         rig.play(&sound[(12 + filled) * FRAME_SAMPLES..][..5 * FRAME_SAMPLES]);
         let next = &rig.sent[2];
@@ -797,6 +877,7 @@ fn keep_the_rules(steps: Vec<Step>) -> Result<(), TestCaseError> {
                 rig.capture.set_format(Format {
                     bitrate,
                     frames_per_packet,
+                    copies: false,
                 });
             }
         }

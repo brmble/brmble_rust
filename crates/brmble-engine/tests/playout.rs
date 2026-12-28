@@ -3,8 +3,10 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use brmble_engine::codec::copies::Copier;
 use brmble_engine::codec::{
-    Application, Decoder, EncoderConfig, FRAME_SAMPLES, MAX_PACKET_SAMPLES, Packet,
+    Application, Decoder, EncoderConfig, FRAME_SAMPLES, MAX_PACKET_BYTES, MAX_PACKET_SAMPLES,
+    Packet,
 };
 use brmble_engine::output::output_queue;
 use brmble_engine::playout::{
@@ -23,6 +25,19 @@ fn packets(audio: &[f32], units: usize) -> Vec<(u64, Vec<u8>)> {
     let packets = encode(EncoderConfig::mumble(40_000), audio, units * FRAME);
     let number = |(n, packet)| ((n * units) as u64, packet);
     packets.into_iter().enumerate().map(number).collect()
+}
+
+/// The same with a copy of the packet from two places back in each.
+fn with_copies(packets: &[(u64, Vec<u8>)]) -> Vec<(u64, Vec<u8>)> {
+    let mut copier = Copier::default();
+    let mut room = [0; MAX_PACKET_BYTES];
+    let attach = |(sequence, opus): &(u64, Vec<u8>)| {
+        let with_copy = copier.attach(*sequence, opus, &mut room);
+        let sent = with_copy.unwrap_or(opus).to_vec();
+        copier.keep(*sequence, opus);
+        (*sequence, sent)
+    };
+    packets.iter().map(attach).collect()
 }
 
 /// A playout with a clock of its own, in rounds of 10 ms.
@@ -1430,6 +1445,119 @@ fn the_copy_in_the_next_packet_is_used_if_playback_waits_for_it() {
     );
 }
 
+/// Always as long behind as it takes until the copy of a packet is there, with nothing to learn about the delay.
+fn patient() -> Rig {
+    let mut config = PlayoutConfig {
+        talkers: 4,
+        ..PlayoutConfig::default()
+    };
+    config.delay.margin = Duration::from_millis(40);
+    config.delay.start = Duration::ZERO;
+    Rig::new(config)
+}
+
+#[test]
+fn what_is_lost_comes_back_from_the_copies() {
+    let packets = packets(&speech(6.0), 1);
+    let play = |packets: &[(u64, Vec<u8>)], lost: &dyn Fn(u64) -> bool| {
+        let mut rig = patient();
+        for (sequence, opus) in packets {
+            if !lost(*sequence) {
+                rig.insert(1, *sequence, false, opus);
+            }
+            rig.round();
+        }
+        rig
+    };
+    let sent = with_copies(&packets);
+    let all = play(&packets, &|_| false);
+    assert_eq!(all.counters().copies, 0);
+    // A copy that nobody needs changes nothing.
+    let with = play(&sent, &|_| false);
+    assert_eq!((&with.sound, with.counters()), (&all.sound, all.counters()));
+    // 20 ms at a time: nobody can hear that.
+    let twenty = |sequence: u64| (6..8).contains(&(sequence % 12));
+    let repaired = play(&sent, &twenty);
+    let counters = repaired.counters();
+    assert_eq!(counters.copies, 2 * (packets.len() / 12) as u64);
+    assert_eq!(counters.late + counters.duplicates, 0, "{counters:?}");
+    assert_eq!(repaired.sound, all.sound);
+    assert!(concealed(&play(&packets, &twenty).counters()) > 0);
+    // At the very start speech begins later, and is complete.
+    let counters = play(&sent, &|sequence| sequence < 2).counters();
+    assert_eq!((counters.copies, concealed(&counters)), (2, 0));
+    // Of 40 ms the first half is in packets that are lost too.
+    let counters = play(&sent, &|sequence| sequence % 25 >= 21).counters();
+    let half = 2 * (packets.len() / 25 * FRAME) as u64;
+    assert!(
+        concealed(&counters).abs_diff(half) <= 2 * FRAME as u64,
+        "{counters:?}"
+    );
+}
+
+/// A copy that comes too late for its packet, or does not belong to it, is no reason to do anything.
+#[test]
+fn only_a_missing_packet_is_taken_from_a_copy() {
+    let other = packets(&vowel(4.0), 1);
+    let packets = packets(&speech(4.0), 1);
+    let play = |sent: &dyn Fn(usize) -> Vec<u8>, twice: bool| {
+        let mut rig = patient();
+        for (n, (sequence, opus)) in packets.iter().enumerate() {
+            assert_eq!(rig.insert(1, *sequence, false, &sent(n)), Arrived::Stored);
+            if twice {
+                let again = rig.insert(1, *sequence, false, opus);
+                assert_eq!(again, Arrived::Duplicate);
+            }
+            rig.round();
+        }
+        rig
+    };
+    let plain = play(&|n| packets[n].1.clone(), false);
+    // Copies of something else that was never said.
+    let mut room = [0; MAX_PACKET_BYTES];
+    let false_copies: Vec<Vec<u8>> = (0..packets.len())
+        .map(|n| {
+            let mut copier = Copier::default();
+            let opus = &packets[n].1;
+            let Some(before) = n.checked_sub(2) else {
+                return opus.clone();
+            };
+            copier.keep(packets[before].0, &other[before].1);
+            let sent = copier.attach(packets[n].0, opus, &mut room);
+            sent.expect("both are packets of 10 ms").to_vec()
+        })
+        .collect();
+    let with = play(&|n| false_copies[n].clone(), false);
+    assert_eq!(with.counters(), plain.counters());
+    assert_eq!(with.sound, plain.sound);
+    // A packet that comes a second time without its copy is still the same one.
+    let sent = with_copies(&packets);
+    let twice = play(&|n| sent[n].1.clone(), true);
+    assert_eq!(twice.counters().duplicates, packets.len() as u64);
+    assert_eq!(twice.sound, plain.sound);
+}
+
+#[test]
+fn a_late_packet_is_the_same_as_its_copy() {
+    let packets = packets(&speech(4.0), 1);
+    let sent = with_copies(&packets);
+    let mut rig = patient();
+    for (n, (sequence, opus)) in sent.iter().enumerate() {
+        // Every tenth comes 100 ms late, when its copy was played already.
+        if n % 10 != 5 {
+            rig.insert(1, *sequence, false, opus);
+        }
+        if n % 10 == 5 && n > 10 {
+            let (sequence, opus) = &sent[n - 10];
+            assert_eq!(rig.insert(1, *sequence, false, opus), Arrived::Duplicate);
+        }
+        rig.round();
+    }
+    let counters = rig.counters();
+    assert_eq!(counters.copies, packets.len() as u64 / 10);
+    assert_eq!(concealed(&counters) + counters.late, 0, "{counters:?}");
+}
+
 #[test]
 fn the_queue_is_filled_to_its_level_and_no_further() {
     let packets = packets(&speech(0.5), 1);
@@ -1650,7 +1778,7 @@ fn is_packet(event: &Event) -> bool {
     )
 }
 
-/// Packets of every length, with and without copies of the one before.
+/// Packets of every length, with and without copies of the one before, and some with a copy of an older one.
 fn real_packets() -> Vec<Vec<u8>> {
     let mut real = Vec::new();
     for units in DURATIONS {
@@ -1665,6 +1793,8 @@ fn real_packets() -> Vec<Vec<u8>> {
         let few = encode(config, &speech(0.5), units * FRAME).into_iter();
         real.extend(few.skip(1).take(4));
     }
+    let more = with_copies(&packets(&speech(0.5), 1)).into_iter();
+    real.extend(more.skip(1).take(12).map(|(_, opus)| opus));
     real
 }
 

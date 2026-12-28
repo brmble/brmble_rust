@@ -238,20 +238,7 @@ impl Stream {
 
     /// Takes a packet whose Opus data has been checked. `length` is 0 for a packet without sound.
     pub fn insert(&mut self, packet: &Received, length: i64, clock: i64) -> Arrived {
-        let place = self.base.and_then(|base| self.place(base, packet, clock));
-        let fits = |start: &i64| {
-            let span = Span {
-                start: *start,
-                length,
-            };
-            !self.store.is_reused(span, packet.opus)
-        };
-        // If only the network was slow, this loses nothing: speech always plays from its start.
-        let counts = |start: &i64| {
-            let begins = self.state == State::Idle && self.fresh && *start >= self.decode_at;
-            !begins || clock + self.offset - start <= UNCOUNTED
-        };
-        let start = match place.filter(fits).filter(counts) {
+        let start = match self.place(packet.sequence, packet.opus, length, clock) {
             Some(start) => start,
             None => {
                 let busy = self.state != State::Idle && clock - self.heard < SECOND / 10;
@@ -282,6 +269,23 @@ impl Stream {
         if !copy {
             self.arrivals.arrived(start, length, packet.arrival);
         }
+        self.keep(span, packet.opus, clock)
+    }
+
+    /// Takes the copy of an older packet of 10 ms out of one that [`insert`](Self::insert) got just before. Nothing
+    /// if that packet came already, or if its number does not fit: only packets themselves say how the talker
+    /// counts, and how long the network takes.
+    pub fn insert_copy(&mut self, sequence: u64, opus: &[u8], clock: i64) -> Option<Arrived> {
+        let start = self.place(sequence, opus, FRAME, clock)?;
+        let span = Span {
+            start,
+            length: FRAME,
+        };
+        let new = self.store.first_time(span, opus);
+        new.then(|| self.keep(span, opus, clock))
+    }
+
+    fn keep(&mut self, span: Span, opus: &[u8], clock: i64) -> Arrived {
         let settled = match self.state {
             // Speech ended properly before this packet came.
             State::Idle if self.fresh => self.decode_at,
@@ -289,7 +293,7 @@ impl Stream {
             State::Idle => i64::MIN,
             _ => self.needed(),
         };
-        let late = start < settled;
+        let late = span.start < settled;
         if late {
             self.late_at = clock;
         }
@@ -298,7 +302,7 @@ impl Stream {
         if !useful {
             self.store.refuse();
         }
-        if useful && self.store.insert(span, packet.opus) && !late {
+        if useful && self.store.insert(span, opus) && !late {
             Arrived::Stored
         } else {
             Arrived::Late
@@ -306,11 +310,15 @@ impl Stream {
     }
 
     /// Position of a packet, if its number fits to those before it.
-    fn place(&self, base: u64, packet: &Received, clock: i64) -> Option<i64> {
-        let units = packet.sequence.wrapping_sub(base) as i64;
+    fn place(&self, sequence: u64, opus: &[u8], length: i64, clock: i64) -> Option<i64> {
+        let units = sequence.wrapping_sub(self.base?) as i64;
         let start = units.checked_mul(FRAME)?;
         let early = start.checked_sub(clock + self.offset)?;
-        (-BEHIND..AHEAD).contains(&early).then_some(start)
+        let fits = (-BEHIND..AHEAD).contains(&early)
+            && !self.store.is_reused(Span { start, length }, opus);
+        // If only the network was slow, this loses nothing: speech always plays from its start.
+        let begins = self.state == State::Idle && self.fresh && start >= self.decode_at;
+        (fits && (!begins || -early <= UNCOUNTED)).then_some(start)
     }
 
     fn confirms_stray(&self, sequence: u64, clock: i64) -> bool {
