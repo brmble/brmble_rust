@@ -779,7 +779,7 @@ Whether other faults are found less well is not known yet: that check is not fin
 
 The rehearsal allows 3 misses in 120 pieces, or 2 in 60 mixes. The proof allows 17 in 512, or 12 in 256.
 
-Section G proposes another form, and its chances are calculated after the recordings below.
+These are the high end: section G has the careful numbers too, and the chances of another form.
 
 What is left are single misses of twelve gates, one or two in about 200 each. There is no third weak spot among them that stands out.
 
@@ -812,9 +812,36 @@ With fewer than 5 steps of Mumble, point 3 decides nothing, and that is said. If
 - Most were made two at a time, and not three as planned, because the computer had less room. The session stopped once for other work, after the first round.
 - The scripts that count were finished before that: `own_steps.py` with SHA-256 `b1b9d7b85f0e6b07` and `os_eval.py` with `058015741425dd8e` (the first 16 digits). They are not in the repository. They make two things in the rule exact. A talker who was taken out counts as noticed only if both the first of the mix and the trial of the self-test show it. And the distance of the nearest click is counted for every skip.
 
+**The outcome of the 150 recordings: by the rule above both repairs are good.** None of the four points is true. (300 pieces, measured on 2026-12-28.)
+
+| | Old | New |
+|---|---|---|
+| 1. False steps in untouched pieces | 1 | 1 |
+| 2. Skips at the places of the self-test | 600 of 600 | 600 of 600 |
+| 3. Skips just after a step of Mumble | 41 of 45 | 44 of 45 |
+| 4. Somebody who is there called missing, in 313 mixes | 0 | 0 |
+| 4. The one who was taken out not noticed | 0 | 0 |
+| Untouched pieces outside the ranges | 19 (6.3%), with the frozen ranges | 5 (1.7%), with the proposed ones |
+
+- **The script counted three steps too many.** It gave 15 steps of Mumble, and there are 12, in 12 pieces. In two pieces old and new put the same step at different moments, and it counted both. In a third the windows of 2 s jumped down and up again without a step. And the one "false" step is a real one, too close to the beginning to be confirmed. This was found after the outcome was known, and the script was not changed. Counted by hand without them, point 3 is 33 of 36 and 35 of 36. No verdict changes.
+- **For the talkers this shows that the repair does no harm, and not that it helps.** The old rule made no mistake here either. The rare case, with little speech and a step in the middle, did not come up. That it helps was only seen with steps that were made on purpose.
+- **For the skips the gain is small:** two or three cases.
+- **Of the five pieces outside the ranges** three have a higher delay than default Mumble may have (112.4 to 115.9 ms, and the limit is 111.9). That limit is not part of this proposal. The other two have a treble 0.1 dB too low, and too many runs of clipped samples. With 1.7% the ranges stay just under the 2% of the rule.
+- **A click or a jump.** At the places of the self-test there was a click within 5 ms in only 533 of 600. A click or a jump was there in all 600, and in all 45 after a step. So the click cannot replace the jump, and it fills what the jump misses.
+- **The distance of the click** was counted in these 645 trials and in the 637 that existed. If there was a click near the skip, it was always within about 1 ms. None was between 1 and 12 ms away. So 5 ms is wide enough, and it matters little where exactly the limit lies.
+
 #### G. Another form of the proof (proposal)
 
-Added on 2026-12-28, and changed the same day after a second reader. **Nothing is built and nothing is decided.** The owner gets it as one choice, after the 150 recordings of section F are counted and before the proof speakers are used.
+Added on 2026-12-28, and changed the same day after a second reader and after the 150 recordings. **Nothing is built and nothing is decided.** It has to be chosen before the proof speakers are used.
+
+**In short: one choice, yes or no to these four together.** The advice is yes.
+
+1. **The limits and the two repairs of section F.** Without them our instrument gives too many false alarms on good speech: 8 of 144 pieces with tuned Mumble in the rehearsal, and 19 of 300 with default Mumble now. With them it is 5 of those 300.
+2. **67 gates decide instead of 170.** The verdict about Brmble then says "compared with Mumble tuned for low latency", and nothing about Mumble with its default settings. What is measured there is published.
+3. **A skip of 10 ms is found by a click or a jump.** That is easier than now, and it is what a listener hears.
+4. **The 24 speakers of the rehearsal help to set the limits.** They can never be evidence again. Good voices that are a little softer then raise fewer false alarms, and a loss of level of 3 dB is found in half of the pieces instead of 9 of 10. A loss of 5 dB or more is still found always.
+
+Whatever is chosen, a "yes" is not certain. The chances are at the end of this section.
 
 **Now** all 170 gates must pass at once: five profiles, with every fault in each. **Proposed: two profiles decide, with everything that is checked in them, and the other three are measured and published.** So no fault is left out, and nobody has to believe that the list was not chosen by what passed.
 
@@ -854,7 +881,7 @@ That is 26 for each profile. With them come 8 gates for ViSQOL and PLCMOS and 7 
 
 **A skip of 10 ms counts as found with a click or a jump.** A listener hears a tick, and no "jump". The report says which of the two there was, or both.
 
-- **The click:** at most 5 ms from the skip. In all three misses of the rehearsal it was within 1 ms. With 5 ms a click at the next packet does not count, since packets are 10 ms apart. By accident it almost never happens: even with one false click every minute, 1 time in 6000 (computed). Before it is fixed, the distance is counted in all trials that exist on calibration speech.
+- **The click:** at most 5 ms from the skip. In all three misses of the rehearsal it was within 1 ms. With 5 ms a click at the next packet does not count, since packets are 10 ms apart. By accident it almost never happens: even with one false click every minute, 1 time in 6000 (computed). In 1282 trials on calibration speech the click was within about 1 ms, or there was none nearby. A click alone is not enough: at normal places it was there in 533 of 600.
 - **The jump:** as now, 10 ms with 2.5 ms of room, and at most 0.25 s outside the two moments between which the delay changed. It cannot be placed more exactly, because in a pause there is no delay to hear.
 - **This makes the demand easier,** and all three known misses would count as found. So it is a decision of the owner. A step of 20 ms must still be seen as a jump. Otherwise nothing on the list would prove that a change of the delay is seen at all.
 - The repair of the skip in section F is then no longer needed for this gate. It stays only if the 150 recordings show that it does no harm.
@@ -864,12 +891,33 @@ That is 26 for each profile. With them come 8 gates for ViSQOL and PLCMOS and 7 
 - **No new recordings are needed.** All 144 were made with the present image of the rig and the frozen settings of both variants (read from every `run.json`). Each speaker has 3 for each variant, as in the calibration.
 - The ranges are made again with the unchanged rule and margins, and frozen before the rehearsal. The false alarms are counted again too, because the detectors have changed.
 - With it comes a table of what is found before and after: level and treble at every strength, the weaker resamplers, noise, and all gates.
-- **One thing can be seen already:** the softest good piece of these speakers has 2.9 dB, so with the margin of 0.5 dB the limit for "too soft" with tuned Mumble goes from 3.2 to about 2.4 dB (inferred). The first version of this proposal had 2.3, and that was called too loose. Then it was a looser margin, and now it would be more voices with the same margin. But the effect is alike: a small loss of level is found less often.
+- **What it does to "too soft"** can be seen already, because the levels of these pieces were measured. The softest good piece has 2.9 dB with tuned and 3.0 with default Mumble. With the margin of 0.5 dB the limit then goes from 3.2 to 2.4 and 2.5 dB. The first version of this proposal had 2.3, and that was called too loose. Then it was a looser margin, and now it is more voices with the same margin. But the effect is alike:
+
+| Softer by | Found without the 24 (tuned, default; of 60) | Found with them |
+|---|---|---|
+| 5 dB or more | 60, 60 | 60, 60 |
+| 4 dB | 60, 60 | 57, 59 |
+| 3.5 dB | 59, 59 | 49, 50 |
+| 3 dB | 54, 54 | 29, 32 |
+| 2.5 dB | 41, 43 | 13, 17 |
+| 2 dB | 22, 23 | 4, 4 |
+
+  Without them the limit stays 3.2, and then 3 of the 288 good pieces of these speakers are called too soft (computed from measured levels, on calibration speech).
 - These 24 can never be evidence again. The rehearsal then has the last ten speakers.
 
-**The chances** are calculated again for this list when the 150 recordings are counted. Earlier numbers were for a shorter list, and they came from the cases on which the repairs were built. What does not depend on that: a gate that really misses 5.6% passes with a chance of at most 0.04 (computed).
+**The chances of a "yes"** (computed from all misses that are known, with both repairs, a click or a jump, and the 150 recordings; without the effect of the 24 speakers):
 
-**The order:** count the 150 recordings, the choice of the owner, the new ranges, the code for these rules and a new declaration in `proof.json`, all frozen and reviewed, then the rehearsal, and then the proof.
+| | A rehearsal with ten speakers | The proof |
+|---|---|---|
+| All 170 gates | 0.01 to 0.37 | 0.14 to 0.73 |
+| **The 67 gates** | **0.19 to 0.67** | **0.48 to 0.88** |
+
+- **The high number** takes every gate as good as it was so far. The numbers in section F were made in that way, and so they are the high end. **The low number** adds half a miss to every gate, because no miss in 60 pieces does not prove that there never is one. The truth lies probably in between.
+- **The width comes from little evidence.** Of the 52 gates that count misses, 12 were tried fewer than 100 times with the new limits. 8 of those are behind the codec and need no recordings, so more trials on calibration speech can narrow this before anything is used up. The scores and the counted false alarms are taken as passed, because they never came near their limits.
+- **The rehearsal is the higher hurdle,** and it uses up the last ten speakers. It allows 3 misses in 120, which is 2.5%, and the proof 17 in 512, which is 3.3%. So what a failed rehearsal means has to be fixed beforehand too.
+- **A bad gate still does not get through:** one that really misses 5.6% passes the proof with a chance of at most 0.04, with 170 gates and with 67. But a bad gate in the other three profiles stops nothing any more. It only shows in the table.
+
+**The order:** the choice of the owner, more trials behind the codec, the new ranges, the code for these rules and a new declaration in `proof.json`, all frozen and reviewed, then the rehearsal, and then the proof.
 
 ## 9. The loop for an AI coding agent
 
