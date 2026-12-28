@@ -71,6 +71,8 @@ def the_checks_of_the_measure():
     assert not above_checks.check_5(Wrong(lambda sound: np.where(np.roll(sound, 4800) == 0, 0, sound)))
     # Does not see holes.
     assert not above_checks.check_9(Wrong(lambda sound: np.where(sound == 0, SAMPLES, sound)))
+    # Always 1.4 dB too soft is enough for L and S, and no frame is far off.
+    assert not above_checks.check_9(Wrong(lambda _: SAMPLES * 0.85))
 
 
 @test
@@ -326,6 +328,10 @@ def check_8_compares_two_noises():
     assert found(SPEECH.sound) == "LST" and found(tilted(0.4)) == "LT"
     assert found(above_checks.changed(SPEECH, 8000, 24001, 10 ** (0.2 / 20))) == "LST"
     assert found(above_checks.changed(SPEECH, 8000, 24001, 10 ** (0.3 / 20))) == "T"
+    # It is about the two noises and not about the original, from which both of these are far off.
+    with patch.object(above_checks, "other_noise", lambda *_: SPEECH.sound * 2):
+        good, next_to_original = above_checks.check_8(ORIGINAL)
+        assert all(good.values()) and (next_to_original[:, 0] > 5).all()
     # 20 ms in each 2 s: that is 0.5% of the frames or more.
     assert "T" not in found(np.where(np.arange(len(SAMPLES)) % 96000 < 960, 0, SAMPLES))
 
