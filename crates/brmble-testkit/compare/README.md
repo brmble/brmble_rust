@@ -43,7 +43,7 @@ The receivers with the same length of packets get the same calls, so they can be
 | PLCMOS v2 | `c0ad3fc64ef9682b4749c0e96636b41c73b4b30bd123b9348feea06a96895286` |
 | ViSQOL lattice | `4bd031d6c95594ae2cd1d471aa6611bff26b3bbf816528431ff1741bcd798dc6` |
 
-The interval of a difference is a bootstrap over the clips, 4000 draws with a fixed seed. A clip is drawn with both of its calls, because those are not independent.
+The interval of a difference is a bootstrap over the 24 speakers, 4000 draws with a fixed seed. A speaker is drawn with all clips and both calls of each, because what one speaker says is not independent. Until 2026-12-28 the clips were drawn. Of the 24 intervals 16 became wider, and no end moved by more than 0.01.
 
 ## The trial with lost packets
 
@@ -51,12 +51,15 @@ Which way to send helps most when packets are lost. The result is in the [README
 
 ```bash
 python teams.py LOSSY_SIGNALS WORK/traces even   # N5 and N6
-bash trial.sh HARNESS WORK                       # every cell, or those named after WORK
+bash trial.sh HARNESS WORK                       # every cell but the next two, or those named after WORK
+bash trial.sh HARNESS WORK G43 U43               # the sender that decides itself, for its part of the verdict
 bash line.sh WORK                                # the narrow line
 python pack.py WORK results                      # three small files of it
 python verdict.py results                        # the rules
 python trial.py results                          # all tables
 python line.py results/line.jsonl
+bash guard.sh WORK                               # the guard that failed, into WORK/results
+python guard.py results                          # its rules
 ```
 
 A cell takes 10 to 20 minutes with 4 threads and has 9 GB of sound, which is removed after scoring. `BIN` is a directory with the programs if they are built already.
@@ -81,6 +84,7 @@ A cell takes 10 to 20 minutes with 4 threads and has 9 GB of sound, which is rem
 | L72 | Copies from one to four places back, and a wait of 40 ms. For information |
 | M72, M43 | As A |
 | MB72, MB43 | As B |
+| G43, U43 | A sender that decides during the call by what the server tells it, with real copies: as A72, and with a copy at 43 while much gets lost. G43 has the guard that failed, U43 has none. They came later, see [below](#a-guard-that-failed) |
 
 ### Rules
 
@@ -137,6 +141,56 @@ They stay, because the scores could not be made again exactly without them.
 - **The listener waits for copies with all talkers at once**, as long as the one that lost most needs it, and somebody who fell silent keeps their loss. That makes the delay with copies longer, so it is against them. Every call of the trial has one talker, so this only counts for the narrow line with four.
 - **A copy can cross the end of an utterance** if the next one begins exactly 200 ms after the last loud sound, because their numbers then follow each other. That is for copies, but all it can bring back is the quiet end of the first one.
 - **The last packet of an utterance** is one byte short on the narrow line if its sound is less than 128 bytes, because its length also says that it is the last. That is for A72 and E43 alike, and not for E72.
+
+### A guard that failed
+
+On a line that is full copies can do harm. So a sender would need a guard that stops them there. This one was tried with [`guard.sh`](guard.sh) and does not pass, so **nothing in the client switches copies on**. It is only in the simulator, in [`guard.rs`](../src/sim/guard.rs).
+
+A sender knows little: every 5 s the server tells how many of its packets arrived, and the pings tell how long the way is. Copies go on when 5% or more is lost and off at 2.5% or less. The guard was fixed before it was built:
+
+- It stops the copies when a report has more than 1.5 times the loss of the last one before them, and at least 5 points more, or when the median ping is more than 40 ms longer.
+- They stay off for 60 s, and each next time twice as long, up to 16 minutes. After 10 minutes that went well it starts at 60 s again.
+
+**The rules to pass** were fixed as well, before any score was seen. For one and for four talkers, 2 calls of 10 minutes each, on a line with a queue of 100 ms:
+
+| Rule | One talker | Four talkers |
+|---|---|---|
+| 1. Line of 0.8 times the need: off again within 10 s, each time | **No**, 10.1 s | **No**, 45 s |
+| 2. The same line: at most 2.0 points more missing speech than without copies, and at most 10 ms more median delay | Yes, 15.62% to 14.96%, 148 to 148 ms | Yes, 3.71% to 3.66%, 133 to 133 ms |
+| 3. Line of 1.0 with the losses of N4: the same limits | Yes, 5.52% to 5.46%, 48 to 48 ms | **No**, 5.54% to 5.36%, but 33 to 58 ms |
+| 3. Line of 1.2 and of 1.5 | Yes | Yes |
+| 4. N4 without a narrow line: on for at least 80% of the time that they are without the guard | **No**, 57% | **No**, 40% |
+| 4. N5 | **No**, 25% | **No**, 31% |
+| 4. N6 | **No**, 18% | **No**, 25% |
+| 5. Without the guard, 1 and 2 fail | Yes | Only 1 fails |
+
+**`guard.py` is looser on rule 5 than this text**: it asks that rule 2 fails for one of the two, and then says yes. By the text it is a no for four talkers. It also allows 10.01 s on rule 1, and the guard compares shares that are rounded, so it could miss a rise of exactly 5 points. Neither changes anything here: the longest times are 10.1 and 45 s, and all six rises of exactly 5 points, in calls without a pause, were noticed.
+
+With people who all talk without a pause it is worse. There is no rule for that, because the case was added after the first runs were seen. Missing speech without copies, with the guard, and without the guard:
+
+| Line | One talker | Four talkers |
+|---|---|---|
+| 0.8, no other loss | 20.1%, 19.4%, 0.2% | 20.3%, **24.4%**, 24.4% |
+| 1.0 with N4 | 5.7%, 5.6%, 4.5% | 6.1%, **10.2%**, 12.5% |
+| 1.2 with N4 | 5.7%, 5.0%, 4.4% | 5.7%, 4.9%, 4.4% |
+| 1.5 with N4 | 5.7%, 4.8%, 4.4% | 5.7%, 4.9%, 4.4% |
+
+**The sound was scored too.** With news that is up to 5 s late the gain over tuned Mumble still has to be 0.15 on N4, N5 and N6 (`verdict.py`):
+
+| PLCMOS against M72 | N4 | N5 | N6 | |
+|---|---|---|---|---|
+| G43, with the guard | +0.149 [0.070, 0.227] | +0.142 [0.087, 0.199] | +0.156 [0.086, 0.222] | Fails |
+| U43, without it | +0.211 [0.133, 0.287] | +0.389 [0.325, 0.452] | +0.525 [0.440, 0.613] | Passes |
+
+What there is to learn from it:
+
+- **Late news is not the problem, the guard is.** Real losses come in bursts, so one report of 5 s often has much more loss than the one before. The guard takes that for harm.
+- **One talker on a full line of their own is better off with copies**: 0.5% is missing instead of 15.6%, for 20 ms.
+- **Four on one line cannot each guard themselves.** If one stops, the others fill the line, and nobody sees an effect of what they did.
+- **The line of a listener is something that no talker can see.** With a line of 0.8 there, copies bring one talker from 17.9% to 13.2% missing speech, and four from 8.6% to 8.7%.
+- **Do not trust the numbers of four talkers on a full line too far.** Here all four send at the same moments and in the same order, so the last one gets nearly all the loss: 0, 0, 5 and 81% on the line of 0.8 without pauses.
+
+The guard ran after the playback with real copies was in the engine. What that brings back is what the trial assumed: with copies all the time 4.33, 2.72 and 14.04% is missing on N4, N5 and N6, against 4.32, 2.72 and 14.04% for E43.
 
 ### The narrow line
 
