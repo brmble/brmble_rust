@@ -1,0 +1,12 @@
+# The container may answer, and cannot start a connection by itself.
+
+table inet line_out
+delete table inet line_out
+
+table inet line_out {
+    chain leaving {
+        type filter hook output priority filter; policy drop;
+        oif lo accept
+        ct state established accept
+    }
+}

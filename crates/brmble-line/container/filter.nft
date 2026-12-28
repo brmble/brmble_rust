@@ -1,0 +1,19 @@
+# What may come in, before the table of connections, so that made-up addresses cannot fill that table: only our port,
+# only packets of 104 bytes (112 with the header of UDP), and at most 600 a second.
+#
+# The burst is as important as the speed. Wi-Fi and phones hold packets back and then let them all go at once: 100 for
+# each second. Without a burst nft let 55 of 1,045 such packets through, and the rest looks like loss on the line.
+
+table inet line_in
+delete table inet line_in
+
+table inet line_in {
+    chain before {
+        type filter hook prerouting priority raw; policy accept;
+        iif lo accept
+        udp dport $port udp length 112 limit rate 600/second burst 1000 packets counter name taken accept
+        counter name refused drop
+    }
+    counter taken {}
+    counter refused {}
+}

@@ -1,0 +1,41 @@
+# The server of the line test for one evening. It is started by hand, with new codes each time, and ends by itself.
+#
+# The port, the commit and the place of the codes come from outside, for example from .env. They are never in the
+# repository.
+#
+# A bridge does not lock a container in, and Docker opens the port past a firewall such as ufw. So whoever runs this
+# adds two rules on the host, as in container/*.nft: only answers may leave through br-line, and only packets of the
+# right size and speed come in.
+
+services:
+  line:
+    # Built elsewhere from that commit and brought over, never built here.
+    image: "brmble-line:${LINE_COMMIT:?}"
+    # Passes SIGTERM on, so that `docker stop` works at once.
+    init: true
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    pids_limit: 16
+    restart: "no"
+    networks: [line]
+    ports: ["0.0.0.0:${LINE_PORT:?}:${LINE_PORT:?}/udp"]
+    command: ["--port", "${LINE_PORT:?}", "--codes", "/run/secrets/codes", "--hours", "6"]
+    secrets: [codes]
+    logging:
+      driver: json-file
+      options: { max-size: "1m", max-file: "3" }
+
+networks:
+  line:
+    driver_opts:
+      com.docker.network.bridge.name: br-line
+
+secrets:
+  codes:
+    # Outside the folder of the source, and readable for user 65532.
+    file: "${LINE_CODES:?}"
