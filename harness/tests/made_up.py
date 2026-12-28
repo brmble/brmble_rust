@@ -5,7 +5,7 @@ from synth import syllable
 
 from brmble_harness import opus
 from brmble_harness.mute import BITRATE, Click, Recording
-from brmble_harness.packets import FRAME, Start, Utterance
+from brmble_harness.packets import FADE_OUT, FRAME, Start, Utterance
 from brmble_harness.signals import SR
 
 PATH = 0.05  # seconds from the microphone to the loudspeaker, without the 2.5 ms of Opus
@@ -26,12 +26,25 @@ def voices(seconds, seed=0):
     return x[: int(seconds * SR)]
 
 
-def sent(mic, pieces, silent_ms=0, cuts=None):
-    """The packets of one utterance: silence, and these pieces (start, end) of the microphone after each other."""
+def sent(mic, pieces, silent_ms=0, cuts=None, twice=False):
+    """The packets of one utterance: silence, and these pieces (start, end) of the microphone after each other. If the
+    last packet is not full, it fades out as in the program. After a talk key the packet itself does that as well, so
+    that part of the fade fades `twice`."""
     spoken = np.concatenate([mic[round(a * SR) : round(b * SR)] for a, b in pieces])
     silent, cuts = round(silent_ms * SR / 1000), cuts or {}
-    count = (silent + len(spoken) - sum(cuts.values())) // FRAME
-    return opus.encode(Start(0, silent, cuts).samples(spoken, count), BITRATE, as_float=True)
+    count, rest = divmod(silent + len(spoken) - sum(cuts.values()), FRAME)
+    # A mute leaves room for the fade and throws the rest away.
+    rest = rest if twice else min(rest, FRAME - FADE_OUT)
+    x = Start(0, silent, cuts).samples(spoken, count + (rest > 0))
+    if rest:
+        end = count * FRAME + rest
+        back = x[end - FADE_OUT : end][::-1] * (0.5 + 0.5 * np.cos(np.pi * (np.arange(FADE_OUT) + 0.5) / FADE_OUT))
+        x[end:] = 0
+        x[end : end + FADE_OUT] = back[: len(x) - end]
+        if twice:
+            x[-FADE_OUT:] *= 0.5 + 0.5 * np.cos(np.pi * (np.arange(FADE_OUT) + 0.5) / FADE_OUT)
+
+    return opus.encode(x, BITRATE, as_float=True)
 
 
 def heard(packets, made_up=0):

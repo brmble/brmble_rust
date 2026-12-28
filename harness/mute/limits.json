@@ -1,5 +1,5 @@
 {
-  "status": "proposed on 2026-12-28, before anything was recorded. The owner decides",
+  "status": "proposed on 2026-12-28, before anything was recorded. The owner decided on 2026-12-28 about mute_after, unmute_before, key_down_before, key_up_after and events_over_a_limit. The others are still a proposal",
   "unit": "ms of speech at the microphone, unless a row says otherwise",
   "rows": {
     "mute_after": {

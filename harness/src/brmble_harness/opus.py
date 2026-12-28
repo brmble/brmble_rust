@@ -111,6 +111,39 @@ class Decoder:
         return self._buf[:n].copy()
 
 
+class Coder:
+    """An encoder and a decoder in one, as in `encode` with `as_float`: frame after frame of 10 ms. A copy goes on from
+    the same moment, so that several ways to go on can be tried."""
+
+    def __init__(self, bitrate):
+        self.bitrate, self._decoder, err = bitrate, Decoder(), c_int()
+        self._e = lib().opus_encoder_create(SR, 1, application(bitrate), byref(err))
+        _check(err.value)
+        ctl = lib().opus_encoder_ctl
+        _check(ctl(c_void_p(self._e), c_int(_SET_BITRATE), c_int32(bitrate)))
+        _check(ctl(c_void_p(self._e), c_int(_SET_VBR), c_int32(0)))
+        self._packet = (c_ubyte * 1500)()
+
+    def __del__(self):
+        if getattr(self, "_e", None):
+            lib().opus_encoder_destroy(self._e)
+            self._e = None
+
+    def copy(self):
+        # opus.h: the state of an encoder or a decoder "is position independent and can be freely copied".
+        new = Coder(self.bitrate)
+        ctypes.memmove(new._e, self._e, lib().opus_encoder_get_size(1))
+        ctypes.memmove(new._decoder._d, self._decoder._d, lib().opus_decoder_get_size(1))
+        return new
+
+    def step(self, frame):
+        """What a listener gets for this frame."""
+        frame = np.ascontiguousarray(frame, np.float32)
+        sound = frame.ctypes.data_as(POINTER(c_float))
+        size = _check(lib().opus_encode_float(self._e, sound, len(frame), self._packet, 1500))
+        return to_float(self._decoder.decode(bytes(self._packet[:size])))
+
+
 def decode(packets, frame_ms=10):
     """Decode packets in order; None is concealed for one frame, as Mumble does."""
     dec, n = Decoder(), SR * frame_ms // 1000

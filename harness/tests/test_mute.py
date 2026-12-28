@@ -5,8 +5,8 @@ import numpy as np
 import pytest
 
 from brmble_harness import opus
-from brmble_harness.mute import BITRATE, LIMITS, ROWS, Event, find_clicks, judge, summary
-from brmble_harness.packets import FRAME, utterances
+from brmble_harness.mute import BITRATE, LIMITS, ROWS, Event, Recording, find_clicks, judge, summary
+from brmble_harness.packets import FRAME, Utterance, utterances
 from brmble_harness.signals import SR
 
 
@@ -14,12 +14,63 @@ def first(recording):
     return judge(recording)[0]
 
 
+def without_packets(recording):
+    """The packets before the mute have something else in them, so that they cannot be made again."""
+    sound = recording.utterances[0].sound
+    sound[:] = 0.1 * np.random.default_rng(1).standard_normal(len(sound))
+    return recording
+
+
 @pytest.mark.parametrize("leak", [-8, 0, 5, 15, 40, 100])
 def test_a_leak_is_measured_to_the_millisecond(leak):
     event = first(made_up.mute(leak))
     assert event.not_judged is None
-    assert event.values["mute_after"] == pytest.approx(leak, abs=0.5)
+    assert event.values["mute_after"] == pytest.approx(leak, abs=0.03)
     assert event.over == (["mute_after"] if leak > 10 else [])
+
+
+@pytest.mark.parametrize(("samples", "twice"), [(1, False), (25, True), (240, False), (360, False), (400, True)])
+def test_the_last_sound_is_found_in_the_middle_of_a_packet(samples, twice):
+    whole = made_up.mute()
+    begin, end = 0.5, 2.0 + samples / SR
+    utterance = Utterance(opus.decode(made_up.sent(whole.mic, [(begin, end)], twice=twice)), BITRATE, 3.21 + begin)
+    recording = Recording(whole.mic, whole.ear, whole.clicks, [utterance, whole.utterances[1]])
+    values = first(recording).values
+    assert values["mute_after"] == pytest.approx(1000 * (end - made_up.MUTED), abs=0.03)
+    assert values["mute_lost"] == pytest.approx(1000 * (made_up.MUTE - end), abs=0.1)
+
+
+@pytest.mark.parametrize("seconds", [0.05, 0.5])
+def test_packets_that_nobody_plays_did_leave(seconds):
+    # Official Mumble is silent, and some packets come one second into the mute.
+    whole = made_up.mute()
+    more = Utterance(opus.decode(made_up.sent(whole.mic, [(3.0, 3.0 + seconds)])), BITRATE, 3.21 + 3.0)
+    begin, end = whole.utterances
+    event = first(Recording(whole.mic, whole.ear, whole.clicks, [begin, more, end]))
+    assert event.not_judged is None and "sound_after_guard" in event.over
+    # Of so few packets nobody can say where they are from, but they should not be there at all.
+    if seconds > 0.2:
+        assert event.values["mute_after"] == pytest.approx(1000 * (3.0 + seconds - made_up.MUTED), abs=0.03)
+
+
+def test_what_begins_in_a_mute_and_goes_on_after_it_is_red_at_the_unmute():
+    mute, unmute = judge(made_up.mute(before_ms=1500))
+    assert unmute.values["unmute_before"] == pytest.approx(1500, abs=0.05) and unmute.over == ["unmute_before"]
+    # Official Mumble plays it as well, so the mute is red too, and its own end is still the right one.
+    assert "sound_after_guard" in mute.over and mute.values["mute_after"] == pytest.approx(-8, abs=0.03)
+
+
+def test_what_official_mumble_plays_did_leave():
+    whole, leak = made_up.mute(), made_up.mute(300)
+    event = first(Recording(whole.mic, leak.ear, whole.clicks, whole.utterances))
+    assert "mute_after" in event.over
+    assert "official Mumble plays" in " ".join(event.notes)
+
+
+def test_a_mute_is_not_judged_if_official_mumble_stops_long_before_the_packets():
+    whole, short = made_up.mute(), made_up.mute(-88)
+    event = first(Recording(whole.mic, short.ear, whole.clicks, whole.utterances))
+    assert event.not_judged == "official Mumble does not play the same" and not event.values
 
 
 def test_a_late_click_hides_nothing():
@@ -35,19 +86,23 @@ def test_a_mute_that_cuts_too_early_is_seen():
     assert event.over == ["mute_lost"]
 
 
-def test_what_the_listener_makes_up_is_no_leak():
-    event = first(made_up.mute(-60, made_up=11))
+@pytest.mark.parametrize("leak", [-60, -8, 5])
+def test_what_the_listener_makes_up_is_no_leak(leak):
+    event = first(made_up.mute(leak, made_up=11))
     assert event.not_judged is None and "mute_after" not in event.over
+    assert event.values["mute_after"] == pytest.approx(leak, abs=0.03)
     assert "made up" in event.notes[0]
 
 
-def test_nobody_says_green_if_the_real_end_is_not_clear():
-    event = first(made_up.mute(made_up=11))
-    assert "made up" in event.not_judged and "mute_after" not in event.values
+@pytest.mark.parametrize(("leak", "made_up_frames"), [(-8, 0), (-8, 11), (30, 4)])
+def test_nobody_says_green_if_the_last_packets_cannot_be_made_again(leak, made_up_frames):
+    event = first(without_packets(made_up.mute(leak, made_up=made_up_frames)))
+    assert "cannot be made again" in event.not_judged and not event.values
 
 
-def test_a_long_leak_is_red_also_if_sound_is_made_up_after_it():
-    assert first(made_up.mute(150, made_up=4)).over == ["mute_after"]
+def test_a_long_leak_is_red_also_if_the_packets_cannot_be_made_again():
+    event = first(without_packets(made_up.mute(150, made_up=4)))
+    assert event.over == ["mute_after"] and "official Mumble plays" in " ".join(event.notes)
 
 
 def test_sound_after_the_guard_is_red_however_soft():
@@ -136,19 +191,19 @@ def test_an_unmute_that_opens_late():
 @pytest.mark.parametrize(("up", "over"), [(150, []), (200, []), (300, ["key_up_after"])])
 def test_the_end_of_a_talk_key(up, over):
     down, event, _ = judge(made_up.key(up))
-    assert event.values["key_up_after"] == pytest.approx(up, abs=0.5)
+    assert event.values["key_up_after"] == pytest.approx(up, abs=0.03)
     assert event.over == over
     assert down.values["key_down_before"] == pytest.approx(20, abs=0.05) and not down.over
 
 
 def test_a_window_that_says_too_early_that_it_no_longer_sends():
     _, event, _ = judge(made_up.key(up_ms=190, says_ms=150))
-    assert event.values["key_silent_after"] == pytest.approx(40, abs=0.5)
+    assert event.values["key_silent_after"] == pytest.approx(40, abs=0.03)
     assert event.over == ["key_silent_after"]
 
 
-def test_an_unclear_end_hides_no_other_fault():
-    recording = made_up.mute(made_up=11)
+def test_an_end_that_is_not_found_hides_no_other_fault():
+    recording = without_packets(made_up.mute(made_up=11))
     recording.sound[4 * SR] = True
     event = first(recording)
     assert event.not_judged is None and event.over == ["sound_after_guard"]

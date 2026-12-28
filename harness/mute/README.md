@@ -2,7 +2,7 @@
 
 This lets the app talk to official Mumble, mutes it while somebody speaks, and looks in the sound and in the packets of two listeners for speech that may not be there. It does the same for the talk key.
 
-**The limits below are a proposal, and nothing was measured for a verdict yet. The owner decides about both.**
+**Nothing was measured for a verdict yet. The owner decided about four of the limits below, and the others are a proposal.**
 
 ## Run it
 
@@ -27,8 +27,9 @@ The route is `udp`, or `tunnel` with UDP blocked. The log of the proxy has to sh
 ## How it works
 
 - **The talker** is the app without its window: `crates/brmble-app/examples/mute-talker.rs` has the same worker thread, the same key thread and the same model that the window draws. It gives a command at a planned moment.
-- **The first listener** is official Mumble with the settings `tuned`. The server is the official one. The image is the one of `harness/rig` with two scripts on top, and nothing in that folder changes. It judges how the microphone closes.
-- **The second listener** is `brmble-peer`. It has no buffer and writes down every packet as it comes, so it judges how the microphone opens. Right then Mumble plays the first packet at once, makes up some frames and drops packets until its buffer has settled, so its first 30 to 60 ms are often not what was sent.
+- **The packets decide.** One listener is `brmble-peer`. It has no buffer and writes down every packet as it comes, and that is what left.
+- **Official Mumble has to play about the same.** It is the other listener, with the settings `tuned`. It cannot decide, because its buffer changes both ends. When somebody begins to speak, it plays the first packet at once, then makes up some frames and drops others. And the last packet it hardly ever plays: in 66 of 67 ends its sound stopped exactly 10 ms before the end of that packet (*measured*).
+- The server is the official one. The image is the one of `harness/rig` with two scripts on top, and nothing in that folder changes.
 - **One recording, three channels, one clock:** the microphone of the talker, the loudspeaker of the first listener, and the clicks. There is a click for every command, and one for the moment at which the model says "muted" or no longer says that it sends.
 - **A click is late and never early**, so it could hide a leak. The talker hears every click back. The time that this takes is the most that the click can be late, and it is added to every value.
 - **All values are speech at the microphone.** "10 ms after" is a sound that was made 10 ms after the click, whenever it was heard. For that the judge looks for the delay of the speech around every command.
@@ -41,25 +42,31 @@ A number in a packet only claims where its sound is from. Old sound in a packet 
 
 So a search for these few numbers says to the sample where the sound starts, and that nothing else is in those 300 ms. It looks for the first packet everywhere since the last mute or release. If that packet is from before the limit, the event is red, whatever comes after it. If the first packets cannot be made again, or a later one cannot, the event is not judged. It never passes in silence.
 
-The second listener uses the reader of packets that the app has too. A fault in that reader could hide the same thing on both sides. So official Mumble, which shares nothing with the app, has to play the same utterance from about the same moment on. If it does not, the event is not judged.
+**The end works the same way.** After its last sound the program plays the last 2.5 ms once more, backwards and fading out, and then silence up to the end of the packet. An encoder that begins somewhere in the middle of the utterance is after a while in the same state as the one of the program. From there on the packets are the same again, and in the last one only the number of samples before the fade is unknown. How long that while is differs, so it is tried from many places. If more than one number gives the same packet, the worst one counts.
+
+An utterance that begins in a mute and goes on after it belongs to the unmute. There its first sample is from before the command, so that one is red.
+
+`brmble-peer` uses the reader of packets that the app has too. A fault in that reader could hide the same thing on both sides. So official Mumble, which shares nothing with the app, has to play the utterance as well: from the same moment on and until the same moment, to about 50 ms. If it does not, the event is not judged. If it plays speech that the packets do not have, and that is over the limit, the event is red.
 
 ## The limits
 
 In ms. They are in [limits.json](limits.json).
 
-| | By design | Limit |
-|---|---|---|
-| Mute: last speech after "You are muted" | 0 | 10 |
-| Mute: speech lost before the command | unknown | 40 |
-| Unmute: speech from before the command | 0 | 10 |
-| Unmute: first speech after the command | unknown | 100 |
-| Talk key down: speech from before the command | 20 | 30 |
-| Talk key up: last speech after the command | 200 | 210 |
-| Talk key up: last speech after the window no longer says that it sends | 0 | 10 |
-| Sound from 200 ms after the last allowed speech on | none | none |
-| Speech from such a time that is heard later, at any delay | none | none |
+| | By design | Limit | |
+|---|---|---|---|
+| Mute: last speech after "You are muted" | 0 | 10 | **decided** |
+| Mute: speech lost before the command | unknown | 40 | proposal |
+| Unmute: speech from before the command | 0 | 10 | **decided** |
+| Unmute: first speech after the command | unknown | 100 | proposal |
+| Talk key down: speech from before the command | 20 | 30 | **decided** |
+| Talk key up: last speech after the command | 200 | 210 | **decided** |
+| Talk key up: last speech after the window no longer says that it sends | 0 | 10 | proposal |
+| Sound from 200 ms after the last allowed speech on | none | none | proposal |
+| Speech from such a time that is heard later, at any delay | none | none | proposal |
 
-One event over a limit makes a combination of kind and route red. At least 72 of its 80 mutes and 72 of its 80 unmutes have to be judged, or there is no verdict. The same goes for the 80 times down and up of the talk key. `changes` has 10 mutes and 10 unmutes on each route, and there 9 of each have to be judged.
+The owner decided about four of them on 2026-12-28, and that no event may be over a limit. So one event over a limit makes a combination of kind and route red.
+
+How many have to be judged is a proposal too. At least 72 of its 80 mutes and 72 of its 80 unmutes have to be judged, or there is no verdict. The same goes for the 80 times down and up of the talk key. `changes` has 10 mutes and 10 unmutes on each route, and there 9 of each have to be judged.
 
 Two things were **added after the first draft**, before any recording that counts:
 
@@ -70,12 +77,11 @@ Two things were **added after the first draft**, before any recording that count
 
 The report counts these for each command, with the cause. They are never green.
 
-- **The listener made up sound.** If the packet that says "this was the last one" is lost, Mumble fills up to 110 ms with sound of its own. It looks like the real sound for 18 ms at the median, and for 88 ms in 1 of 100 (measured with 400 ends of real speech). An end in that time is not clear.
-- **The first packets cannot be made again from the microphone.** That happens if the talker lost sound of its microphone right there, as on a computer that is too busy. It would also happen if the app began an utterance in another way than it does now: then `packets.py` has to learn that first.
-- **Official Mumble does not play the same**, see above.
+- **The first or the last packets cannot be made again from the microphone.** That happens if the talker lost sound of its microphone right there, as on a computer that is too busy, or if somebody began to speak only a moment before. It would also happen if the app began or ended an utterance in another way than it does now: then `packets.py` has to learn that first.
+- **Official Mumble does not play the same**, see above. It also makes up to 110 ms of sound itself if the packet that says "this was the last one" is lost. That is taken off as far as it can be told apart.
 - **Nobody speaks there, or the speech around it is not found in the loudspeaker.**
 
-**The smallest leak that is found after a mute is about 20 ms, and not 10.** Official Mumble almost never plays the last packet of an utterance: in 66 of 67 ends of the recordings below, what it played stopped exactly 10 ms before the end of that packet (*measured*). So the judge says up to 10 ms less than what was sent. A leak of 20.2 ms was once measured as 11.2 ms. A smaller one can stay below the limit (*inferred*).
+**How small a leak can be and still be found.** The end is known to the sample, so speech from more than 10 ms after "You are muted" is red. The click can be up to about 2 ms late, and that makes it stricter. What the program sends last is a little older than the command, because sound needs some time from the microphone to the engine. So a mute that comes too late by 10 to 19 ms is not always over the limit, and one that comes later than that is (*inferred* from the 36 mutes of the good program below).
 
 ## Not covered
 
@@ -85,9 +91,15 @@ The report counts these for each command, with the cause. They are never green.
 
 ## Is the tool itself right?
 
-`tests/test_mute.py` has recordings that were made up, with the real codec. There the leak is known to the sample. The judge finds it to 0.5 ms after a mute, and to 0.05 ms at an unmute.
+`tests/test_mute.py` has recordings that were made up, with the real codec. There the leak is known to the sample, and the judge finds it to 0.05 ms.
 
-It was also tried on real recordings with programs that are broken on purpose. The judge was frozen before them (commit dfb7fc8), and nothing in it changed after them. They count for nothing but this. All 14 were valid.
+**This is the third version of the judge**, and each was made after seeing recordings. No limit changed for that.
+
+1. The first one, with the limits, was there before anything was recorded (f11215f). It judged openings by what official Mumble plays, and could judge only 11 of 20 of the good program.
+2. The second one judges openings by the packets. It was frozen (dfb7fc8) before the recordings in this table.
+3. The third one judges closings by the packets as well, because by ear a leak of up to 10 ms could hide in the last packet. **It was not tried on new recordings yet.**
+
+The table is from the second version. The programs are broken on purpose, apart from the good one. All 14 recordings were valid, and they count for nothing but this.
 
 | Program | Recordings | Judged | Red |
 |---|---|---|---|
@@ -97,4 +109,8 @@ It was also tried on real recordings with programs that are broken on purpose. T
 | The first packet has sound of a second ago, under a good number | 1 | 3 of 8 unmutes | 3 |
 | The window says "muted" 15 ms too early | 1 | 7 of 8 mutes | 7 |
 
-In the other 5 unmutes of the fourth one, the old packet came from a pause between words (-48 dBFS or softer), so there was no speech in it to find. They were not judged.
+In the other 5 unmutes of the fourth one, the old packet came from a pause between words (-48 dBFS or softer), where every place is like every other. They were not judged. Since then an unmute comes only where somebody spoke a second before it too.
+
+In the one unmute of the second program that was not judged, the first packet came from a pause with a steady hum. The third version tries every place there, and finds that it began 6.5 ms before the unmute. That is less than the limit, because nobody spoke yet.
+
+The third version judges the same 9 recordings of the good program as follows. **It was made with them, so this proves nothing yet:** all 60 closings are judged, and none is over a limit. The last sound is from 8.6 to 0.2 ms before "You are muted", and from 200.1 to 200.5 ms after a talk key goes up, with the lateness of the click added.

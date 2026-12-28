@@ -39,6 +39,9 @@ BEFORE, AFTER = 0.13, 0.45
 # In the first moments of an utterance the buffer of official Mumble often moves by whole frames of 10 ms.
 SETTLED = 0.5  # seconds before a mute, in which somebody speaks for at least half of the time
 DISTINCT = 0.8  # an unmute comes where the voice is less like itself than this, so that it has one place only
+# An unmute comes where somebody spoke this long before it as well. If the program sent old sound then, that would be
+# speech. In a pause every place is like every other, and nobody could say where it is from.
+AGO = 1.0  # seconds
 APART = 2.0  # seconds between two commands
 LONG = 24.0  # seconds of a mute in which everything else changes
 FORGOTTEN = 3.0  # seconds at the end, in which what was said before can still come
@@ -71,14 +74,24 @@ def _plan(kind, names, rng):
     # With a talk key nobody hears anything until the first hold.
     commands = ([opens, closes] if kind == "key" else [closes, opens]) * EVENTS[kind]
     taken, plan, now = [], [], LEAD
+    voice = np.zeros(round(100 * LEAD), bool)  # where somebody speaks, in steps of 10 ms
 
     def fitting(name):
         """The commands that come in this sentence if it is the next one."""
         new, last = [], plan[-1][0] if plan else LEAD
-        for to_close, to_open in _moments(name)[1]:
+        _, places, loud = _moments(name)
+        with_this = np.concatenate([voice, loud])
+
+        def spoken(at):
+            """Whether somebody spoke a while before this moment as well."""
+            begin = round(100 * (at - AGO)) - 5
+            return begin >= 0 and with_this[begin : begin + 10].all()
+
+        for to_close, to_open in places:
             command = next(iter(commands[len(plan) + len(new) :]), None)
             wait = LONG if kind == "changes" and command == opens else APART
             fit = [now + at for at in (to_open if command == opens else to_close) if now + at - last >= wait]
+            fit = [at for at in fit if command != opens or spoken(at)]
             if command and fit:
                 last = rng.choice(fit)
                 new.append((last, command))
@@ -95,6 +108,7 @@ def _plan(kind, names, rng):
         taken.append(name)
         plan += new
         now += _moments(name)[0]
+        voice = np.concatenate([voice, _moments(name)[2]])
     return taken, plan
 
 
@@ -114,8 +128,8 @@ def _loud(x):
 
 @functools.cache
 def _moments(name):
-    """The seconds of a sentence, and for every place where somebody speaks long enough: the moments that are fit to
-    close the microphone, and those to open it."""
+    """The seconds of a sentence, for every place where somebody speaks long enough the moments that are fit to close
+    the microphone and those to open it, and where somebody speaks, in steps of 10 ms."""
     x = _sentence(corpus.entry(name))
     loud, x16, found = _loud(x), to_16k(x), []
     for a, b in runs(loud):
@@ -128,7 +142,8 @@ def _moments(name):
             at for at, end in zip(moments, ends, strict=True) if end >= half and loud[end - half : end].mean() >= 0.5
         ]
         found.append((to_close, [at for at in moments if _alike(x16, at) < DISTINCT]))
-    return len(x) / SR, found
+    # The last frames have too little sound after them for a value.
+    return len(x) / SR, found, np.pad(loud, (0, round(100 * len(x) / SR) - len(loud)))
 
 
 def _alike(x16, at):

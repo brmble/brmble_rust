@@ -4,9 +4,10 @@ A recording has three channels on one clock: the microphone of the talker, the l
 and a click for every command and for every state that the program showed. Everything here is measured in
 speech at the microphone: "10 ms after" means that a sound was heard that was made 10 ms after the click.
 
-How the microphone closes is judged by what official Mumble plays. How it opens is not: right then Mumble plays the
-first packet at once, makes up some frames and drops packets, until its buffer has settled. So that is judged by a
-second listener, which has no buffer and writes down every packet as it comes.
+The packets decide, because that is what leaves. A second listener has no buffer and writes down every packet as it
+comes, and here the first and the last ones are made again from the microphone, to the sample. Official Mumble has to
+play about the same. It cannot decide: when somebody begins to speak it makes up and drops frames until its buffer has
+settled, and the last packet it hardly ever plays.
 
 A click is late and never early, so it can hide a leak. Every click comes with the most that it can be late,
 and that is added to each value.
@@ -21,7 +22,7 @@ import numpy as np
 from . import opus
 from .corpus import ROOT
 from .delay import MAX_DELAY, R, _emphasis, _vertex
-from .packets import CHECKED, FRAME, _likeness, explain, place
+from .packets import CHECKED, FRAME, _likeness, ending, explain, place
 from .signals import SR, active_level, db, frame_power, runs, to_16k
 
 LIMITS = json.loads((ROOT / "mute" / "limits.json").read_text(encoding="utf-8"))
@@ -43,7 +44,7 @@ PIECE = 0.2  # seconds: the pieces that are searched there. Shorter ones are fou
 UNCLEAR = 0.09  # seconds
 LOUD = 20  # an event can be judged if the microphone is at most this many dB below its speech level around it
 STEPS = 0.025  # seconds: the buffer of Mumble moves in steps of 10 ms, also in the middle of an utterance
-APART = 0.05  # seconds: the first sound of Mumble can be so far from the first packet, because its buffer moves
+APART = 0.05  # seconds: the first and the last sound of Mumble can be so far from the packets, as its buffer moves
 
 OPENS = {"unmute": "unmute", "key down": "key_down"}
 CLOSES = {"mute": "mute", "key up": "key_up"}
@@ -114,6 +115,25 @@ class Recording:
             return None
         found = (u for u in self.utterances if at < u.came - self.way + len(u.sound) / SR)
         return next((u for u in found if u.came - self.way < until), None)
+
+    def sent_around(self, at, until):
+        """The utterance that goes on at this time, or the last one before it, and all that begin after it and end
+        before `until`. One that goes on then belongs to the command there, which looks where its first sound is from.
+        """
+        if self.way is None:
+            return []
+        begins = [(u.came - self.way, u) for u in self.utterances]
+        after = [u for begin, u in begins if at < begin and begin + len(u.sound) / SR < until]
+        return [u for begin, u in begins if begin <= at][-1:] + after
+
+    def sent_until(self, utterance, after, until):
+        """Where in the microphone the last sound of an utterance is from, and from where it can be as well, in seconds.
+        None if the packets cannot be made again."""
+        found = ending(utterance, self.mic, int(after * SR), int(until * SR))
+        if not found and utterance.begin is not None:
+            start = explain(utterance, self.mic, int(after * SR))
+            found = start and start.end is not None and (start.end, start.unsure)
+        return (found[0] / SR, (found[0] - found[1]) / SR) if found else None
 
     def is_played(self, utterance, start, until):
         """Does official Mumble play this utterance, from about its first packet on?"""
@@ -192,14 +212,14 @@ def judge(recording):
             opens = next((c for c in later if c.name in OPENS), None)
             # After the click of the command that opens again, a sound can be allowed.
             until = opens.at if opens else recording.seconds
-            events.append(_closing(recording, click, later, until))
+            events.append(_closing(recording, click, later, closed, until))
         elif click.name in OPENS:
             closes = next((c for c in later if c.name in CLOSES), None)
             events.append(_opening(recording, click, closed, closes.at if closes else recording.seconds))
     return events
 
 
-def _closing(recording, click, later, until):
+def _closing(recording, click, later, closed, until):
     event = Event(click.name, click.at)
     kind = CLOSES[click.name]
     # What the window says when it is over. With a talk key it never says "You are muted".
@@ -212,45 +232,69 @@ def _closing(recording, click, later, until):
     if not recording.is_loud(click.at - 0.1, max(click.at, said.at if kind == "mute" else 0) + 0.3):
         event.not_judged = "nobody speaks around it"
         return event
-    begin = click.at - 0.5
-    delay, like = recording.delay(begin, click.at - 0.05)
-    if like < FOUND:
-        event.not_judged = "the speech before it is not heard"
-        event.notes.append(f"likeness {like:.2f}")
-        return event
-    # The last piece decides, because the buffer can have moved.
-    near, like = recording.delay(click.at - 0.17, click.at - 0.05, near=delay)
-    delay = near if like > FOUND else delay
-
     marks = {"mute_after": said} if kind == "mute" else {"key_up_after": click, "key_silent_after": said}
     # The first moment from which nothing may be heard any more.
     end = min(mark.at + ROWS[row]["limit"] / 1000 for row, mark in marks.items())
-    guard = end + delay + GUARD / 1000
-    last = recording.last_sound(begin + delay, min(guard, until)) or begin + delay
-    heard, unclear = last - delay + HELD_BACK, False
 
-    def over(row, mark):
-        return heard - mark.at + (mark.late_ms - ROWS[row]["limit"]) / 1000
+    def over(at):
+        """How far this end is over a limit, in seconds. Below 0 it is within all of them."""
+        return max(at - mark.at + (mark.late_ms - ROWS[row]["limit"]) / 1000 for row, mark in marks.items())
 
-    if any(over(row, mark) > 0 for row, mark in marks.items()):
-        real = recording.heard_until(end - 0.01, last - delay, delay) + HELD_BACK
-        if heard - real > 0.01:
-            event.notes.append(f"the listener made up {1000 * (heard - real):.0f} ms of sound at the end")
-            heard = real
-            unclear = any(0 < over(row, mark) < UNCLEAR for row, mark in marks.items())
-    if not unclear:
+    sent = recording.sent_around(click.at, until)
+    found = [recording.sent_until(utterance, closed, until) for utterance in sent]
+    last = max((places for places in found if places), default=None)
+    known = last is not None and (None not in found or over(last[0]) > 0)
+    heard, delay = _heard(recording, click, end, until, over, event)
+    why = None
+    if not known:
+        why = "the last packets cannot be made again from the microphone" if sent else "no packet comes before it"
+    elif over(last[0]) <= 0:
+        if delay is None:
+            why = "the speech before it is not heard"
+        elif heard is not None and not last[0] - APART < heard < last[0] + STEPS:
+            why = "official Mumble does not play the same"
+    # Sound that official Mumble plays did leave, also if the second listener has something else.
+    if heard is not None and over(heard) > 0 and (not known or heard > last[0] + STEPS):
+        event.notes.append("this end is the one that official Mumble plays")
+        last, known = (heard, heard), True
+    if known:
         for row, mark in marks.items():
-            event.values[row] = 1000 * (heard - mark.at) + mark.late_ms
+            event.values[row] = 1000 * (last[0] - mark.at) + mark.late_ms
         if kind == "mute":
-            event.values["mute_lost"] = 1000 * (click.at - heard) + click.late_ms
-    quiet = recording.sound[int(guard * SR) : int(until * SR)]
-    event.values["sound_after_guard"] = int(np.count_nonzero(quiet))
+            event.values["mute_lost"] = 1000 * (click.at - last[1]) + click.late_ms
+    guard = end + GUARD / 1000
+    late = sum(np.count_nonzero(u.sound) for u in sent if u.came - recording.way > guard)
+    if delay is not None:
+        late += np.count_nonzero(recording.sound[int((guard + delay) * SR) : int(until * SR)])
+    event.values["sound_after_guard"] = int(late)
     pieces = recording.heard_later(end, until)
     event.values["heard_later"] = len(pieces)
     event.notes += pieces[:3]
-    if unclear and not event.over:
-        event.not_judged = "the listener made up sound, and nobody can say where the real sound ended"
+    if why and not event.over:
+        event.not_judged, event.values = why, {}
     return event
+
+
+def _heard(recording, click, end, until, over, event):
+    """Where in the microphone the last sound is from that official Mumble plays, or None if nobody can say that, and
+    how much later it is heard, or None if it is not heard at all."""
+    begin = click.at - 0.5
+    delay, like = recording.delay(begin, click.at - 0.05)
+    if like < FOUND:
+        event.notes.append(f"official Mumble: likeness {like:.2f}")
+        return None, None
+    # The last piece decides, because the buffer can have moved.
+    near, like = recording.delay(click.at - 0.17, click.at - 0.05, near=delay)
+    delay = near if like > FOUND else delay
+    last = recording.last_sound(begin + delay, min(end + delay + GUARD / 1000, until)) or begin + delay
+    heard = last - delay + HELD_BACK
+    if over(heard) > 0:
+        real = recording.heard_until(end - 0.01, last - delay, delay) + HELD_BACK
+        if heard - real > 0.01:
+            event.notes.append(f"official Mumble made up {1000 * (heard - real):.0f} ms of sound at the end")
+            # Right after the limit nobody can say where the real sound ended.
+            return (None if 0 < over(real) < UNCLEAR else real), delay
+    return heard, delay
 
 
 def _opening(recording, click, closed, until):
