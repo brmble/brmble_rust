@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::mem;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::Thread;
 use std::time::Instant;
@@ -57,6 +57,10 @@ pub(crate) struct Standing {
     turns: AtomicU32,
     /// What the server allows in bits per second. 0 before it said so.
     limit: AtomicU32,
+    /// Much gets lost on the way to the server.
+    copies: AtomicBool,
+    /// Voice goes over UDP. Nothing gets lost in the tunnel, so copies are of no use there.
+    over_udp: AtomicBool,
     /// Number of the present connection, or of the last one, see [`VoicePacket::connection`].
     connection: AtomicU32,
     /// Another number each time that the user gets into another channel, so also after a way back.
@@ -124,6 +128,22 @@ impl Standing {
 
     pub fn limit(&self) -> Option<u32> {
         Some(self.limit.load(Ordering::Relaxed)).filter(|limit| *limit > 0)
+    }
+
+    pub fn set_copies(&self, needed: bool) {
+        self.copies.store(needed, Ordering::Relaxed);
+    }
+
+    pub fn copies(&self) -> bool {
+        self.copies.load(Ordering::Relaxed)
+    }
+
+    pub fn set_over_udp(&self, over_udp: bool) {
+        self.over_udp.store(over_udp, Ordering::Relaxed);
+    }
+
+    pub fn is_over_udp(&self) -> bool {
+        self.over_udp.load(Ordering::Relaxed)
     }
 
     pub fn set_connection(&self, connection: u32) {
