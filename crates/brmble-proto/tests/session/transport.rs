@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use brmble_proto::control::messages::{self, CryptSetup};
 use brmble_proto::control::{ControlMessage, tunnel_frame};
-use brmble_proto::packet::{Legacy, Packet, PacketFormat};
+use brmble_proto::packet::Packet;
 use brmble_proto::*;
 
 use crate::rig::*;
@@ -31,6 +31,57 @@ fn talk(rig: &mut Rig, seconds: u64) -> usize {
         rig.run(ms(100));
     }
     heard
+}
+
+/// A server from before 1.5 only knows the old format, and says so by its version. A new one takes ours for the new
+/// format, because we announce 1.5.
+#[test]
+fn format_follows_the_version_of_the_server() {
+    let mut rig = Rig::new(config());
+    for version in [0x01_03_04, 0x01_04_ff, 0x01_05_00, 0x01_06_00, 0x02_00_00] {
+        // It was replaced by another one while we were away.
+        rig.server.version = version;
+        rig.session.on_connection_lost(rig.now);
+        rig.connect();
+        rig.run(secs(3));
+        assert_eq!(rig.route(), Route::Udp, "{version:x}");
+        rig.server.understood = 0;
+        assert_eq!(talk(&mut rig, 10), 100, "{version:x}");
+        assert_eq!(rig.server.understood, 100, "{version:x}");
+
+        rig.server.uplink = false;
+        talk(&mut rig, 12);
+        assert_eq!(rig.route(), Route::Tunnel, "{version:x}");
+        assert_eq!(talk(&mut rig, 5), 50, "{version:x}");
+        rig.server.uplink = true;
+        talk(&mut rig, 10);
+        assert_eq!(rig.route(), Route::Udp, "{version:x}");
+        assert_eq!(rig.server.not_understood, 0, "{version:x}");
+        assert_eq!(rig.session.statistics().dropped, Dropped::default());
+    }
+}
+
+/// No server does this, and then both sides would no longer understand each other.
+#[test]
+fn a_version_in_the_middle_of_a_call_changes_nothing() {
+    for (version, other) in [(0x01_05_00, 0x01_04_00), (0x01_04_00, 0x01_05_00)] {
+        let mut rig = Rig::new(config());
+        rig.server.version = version;
+        rig.connect();
+        rig.run(secs(3));
+        assert_eq!(rig.route(), Route::Udp, "{version:x}");
+        for late in [None, Some(other)] {
+            rig.receive(messages::Version {
+                version_v1: late,
+                ..Default::default()
+            });
+            rig.server.understood = 0;
+            assert_eq!(talk(&mut rig, 10), 100, "{version:x} {late:?}");
+            assert_eq!(rig.server.understood, 100, "{version:x} {late:?}");
+            assert_eq!(rig.server.not_understood, 0, "{version:x} {late:?}");
+            assert_eq!(rig.session.statistics().dropped, Dropped::default());
+        }
+    }
 }
 
 #[test]
@@ -706,7 +757,8 @@ fn item_06_late_echo_does_not_bring_udp_back() {
     for (age, route) in [(3000, Route::Tunnel), (2900, Route::Udp)] {
         for _ in 0..5 {
             let timestamp = (rig.now - ms(age)).as_micros() as u64;
-            let echo = Legacy::Server.encode(&Packet::Ping { timestamp }).unwrap();
+            let ping = Packet::Ping { timestamp };
+            let echo = rig.server.format().encode(&ping).unwrap();
             rig.server_datagram(&echo);
             rig.run(ms(500));
         }
@@ -910,7 +962,7 @@ fn limits_header_of_2_gb_closes_the_connection() {
 #[test]
 fn limits_truncated_frame_does_nothing() {
     let mut rig = Rig::online();
-    let frame = tunnel_frame(&bob_voice(2));
+    let frame = tunnel_frame(&rig.server.bob_voice(2));
     rig.session.on_tcp(rig.now, &frame[..frame.len() - 1]);
     rig.settle();
     assert_eq!((rig.events.len(), rig.sent.len()), (0, 0));
@@ -924,7 +976,7 @@ fn limits_truncated_frame_does_nothing() {
 #[test]
 fn limits_bad_voice_is_dropped_and_counted() {
     let mut rig = Rig::online();
-    let good = bob_voice(2);
+    let good = rig.server.bob_voice(2);
     let truncated = &good[..good.len() - 1];
     let mut inconsistent = good.clone();
     inconsistent.push(0);

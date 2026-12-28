@@ -46,14 +46,15 @@ fn item_01_nothing_is_sent_to_another_certificate() {
 }
 
 #[test]
-fn item_02_login_starts_with_version_1_4_and_credentials() {
+fn item_02_login_starts_with_version_1_5_and_credentials() {
     let mut rig = Rig::new(config());
     rig.connect();
     let Sent::Message(ControlMessage::Version(version)) = &rig.sent[1].1 else {
         panic!("{:?}", rig.sent[1]);
     };
-    assert_eq!(version.version_v1, Some(0x01_04_00));
-    assert_eq!(version.version_v2, None, "would announce 1.5 or later");
+    // Both numbers, because servers before 1.5 only know the first.
+    assert_eq!(version.version_v1, Some(0x01_05_00));
+    assert_eq!(version.version_v2, Some(0x0001_0005_0000_0000));
 
     let Sent::Message(ControlMessage::Authenticate(login)) = &rig.sent[2].1 else {
         panic!("{:?}", rig.sent[2]);

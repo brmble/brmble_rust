@@ -5,9 +5,10 @@
 use std::time::{Duration, Instant};
 
 use accesskit::Live;
+use brmble_client::talk_key::KeyKind;
 use gpui::{
-    App, Capslock, Context, FontWeight, KeyDownEvent, Modifiers, ModifiersChangedEvent, Role,
-    SharedString, Window, div, prelude::*, px, rgb,
+    App, Capslock, Context, FontWeight, KeyDownEvent, Modifiers, ModifiersChangedEvent,
+    MouseButton, MouseDownEvent, Role, SharedString, Window, div, prelude::*, px, rgb,
 };
 
 use super::View;
@@ -105,10 +106,13 @@ impl View {
         let waits = settings.choice == Choice::Waiting;
         let (text, act) = match (&key, waits) {
             (Some(_), true) => (
-                "Press the key that you want. Esc keeps the old one".into(),
+                "Press a key or mouse button. Esc or a click here keeps the old one".into(),
                 "",
             ),
-            (None, true) => ("Press the key that you want. Esc ends this".into(), ""),
+            (None, true) => (
+                "Press a key or mouse button. Esc or a click here ends this".into(),
+                "",
+            ),
             (Some(key), false) => (format!("Talk key: {key}"), "Change"),
             (None, false) => ("Talk key: none".to_owned(), "Choose a key"),
         };
@@ -118,15 +122,17 @@ impl View {
             .stop_with(line, &self.key)
             .when(!waits, |line| line.aria_description(act))
             .flex_1()
+            .min_w_0()
             .on_click(cx.listener(|this, _, _, cx| {
                 // A second click takes the first one back.
                 let on = !this.is_choosing();
                 this.swallowed.begin();
                 this.send(Intent::ChooseKey(on), cx);
             }))
-            .child(text)
+            // A long text gets a second line, and does not push the button beside it off the page.
+            .child(div().min_w_0().child(text))
             .when(!waits, |line| {
-                line.child(div().text_color(rgb(COBALT)).child(act))
+                line.child(div().flex_none().text_color(rgb(COBALT)).child(act))
             });
         let remove = key.is_some().then(|| {
             self.page_scroll
@@ -141,7 +147,10 @@ impl View {
             Choice::Unchanged(why) => Some(why.text()),
             Choice::None | Choice::Waiting | Choice::Taken => None,
         };
-        let remark = settings.kind.filter(|_| key.is_some()).map(key::remark);
+        let kind = settings.kind.filter(|_| key.is_some());
+        // From the click on, and until the worker says that it is over: it can listen before the model says
+        // so, and after the user took his click back.
+        let [limit, privacy, mouse] = key::notes(kind, waits || self.is_choosing());
         part("settings-talk-key", Role::Group, "Talk key")
             .flex()
             .flex_col()
@@ -161,9 +170,10 @@ impl View {
                     .font_weight(FontWeight::BOLD)
                     .child(text)
             }))
-            .children(remark.map(|text| note("settings-key-remark", text)))
-            .child(note("settings-key-limit", key::LIMIT))
-            .child(note("settings-key-privacy", key::PRIVACY))
+            .children(kind.map(|kind| note("settings-key-remark", key::remark(kind))))
+            .children(limit.map(|text| note("settings-key-limit", text)))
+            .children(privacy.map(|text| note("settings-key-privacy", text)))
+            .children(mouse.map(|text| note("settings-key-mouse", text)))
     }
 
     /// The worker waits for a key, or soon will.
@@ -206,13 +216,31 @@ impl View {
         }
     }
 
+    /// Before any part of the page sees it. A button of the mouse that goes down for the choice would also
+    /// take the keyboard away from the line of the choice, wherever the mouse is, and that ends it. The
+    /// left one always works, because it can end the choice.
+    pub(super) fn mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button != MouseButton::Left && self.is_choosing() {
+            window.prevent_default();
+            cx.stop_propagation();
+        }
+    }
+
     /// The model is new, and before it the choice was `before`.
     pub(super) fn follow_choice(&mut self, before: &Choice, cx: &App) {
-        let choice = &self.model.settings.choice;
-        let by_key = matches!(
-            choice,
-            Choice::Taken | Choice::Unchanged(Unchosen::Cancelled)
-        );
+        let settings = &self.model.settings;
+        let choice = &settings.choice;
+        let by_key = match choice {
+            // The page does nothing with a button of the mouse, and the next key is for something else.
+            Choice::Taken => settings.kind != Some(KeyKind::Button),
+            Choice::Unchanged(why) => *why == Unchosen::Cancelled,
+            Choice::None | Choice::Waiting => false,
+        };
         if choice != before && by_key {
             self.swallowed
                 .ended_by_a_key(cx.background_executor().now());

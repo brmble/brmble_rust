@@ -8,7 +8,7 @@ use std::time::Duration;
 use brmble_proto::control::messages::{self, reject::RejectType};
 use brmble_proto::control::{ControlMessage, tunnel_frame};
 use brmble_proto::crypt::CryptState;
-use brmble_proto::packet::{Legacy, Packet, PacketFormat, Voice};
+use brmble_proto::packet::{Legacy, Packet, PacketFormat, Protobuf, Voice};
 use brmble_proto::*;
 use prost::Message;
 
@@ -56,6 +56,8 @@ pub struct Server {
 
     // Configuration.
     pub certificate: Fingerprint,
+    /// Version, in the notation of before 1.5: a byte for each part.
+    pub version: u32,
     pub reject: Option<RejectType>,
     /// Never answers `Authenticate`.
     pub ignores_login: bool,
@@ -89,6 +91,8 @@ pub struct Server {
     pub rate_limited: u32,
     /// Voice of ours that the server understood over UDP.
     pub understood: usize,
+    /// Datagrams of ours that it decrypted, but not in the format that it expected.
+    pub not_understood: usize,
 }
 
 impl Server {
@@ -101,6 +105,7 @@ impl Server {
             drops_ping_echoes: false,
             client_port: 0,
             certificate: CERTIFICATE,
+            version: 0x01_05_ff,
             reject: None,
             ignores_login: false,
             max_bandwidth: 558_000,
@@ -123,6 +128,7 @@ impl Server {
             logins: 0,
             rate_limited: 0,
             understood: 0,
+            not_understood: 0,
         }
     }
 
@@ -156,6 +162,38 @@ impl Server {
     }
 
     /// The messages of a login, in the order of the server.
+    /// `MumbleProto::setVersion`
+    fn announced_version(&self) -> messages::Version {
+        let [_, major, minor, patch] = self.version.to_be_bytes().map(u64::from);
+        messages::Version {
+            version_v1: Some(self.version),
+            version_v2: (self.version >= 0x01_05_00)
+                .then_some(major << 48 | minor << 32 | patch << 16),
+            ..Default::default()
+        }
+    }
+
+    /// We announce 1.5, so this depends on the server only.
+    pub fn format(&self) -> &'static dyn PacketFormat {
+        if self.version >= 0x01_05_00 {
+            &Protobuf::Server
+        } else {
+            &Legacy::Server
+        }
+    }
+
+    /// A voice packet from Bob, as the server sends it to us.
+    pub fn bob_voice(&self, sequence: u64) -> Vec<u8> {
+        let voice = Voice {
+            speaker: Some(BOB),
+            target: 0,
+            sequence,
+            last: false,
+            opus: b"opus",
+        };
+        self.format().encode(&Packet::Voice(voice)).unwrap()
+    }
+
     pub fn login_messages(&mut self) -> Vec<ControlMessage> {
         self.logins += 1;
         self.linkable = true;
@@ -164,7 +202,7 @@ impl Server {
         self.wiretap = CryptState::new(&key, ours, theirs);
 
         let mut messages: Vec<ControlMessage> = vec![
-            messages::Version::default().into(),
+            self.announced_version().into(),
             messages::CryptSetup {
                 key: Some(key.into()),
                 client_nonce: Some(theirs.into()),
@@ -363,7 +401,7 @@ impl Rig {
     /// we heard it.
     pub fn bob_speaks(&mut self) -> bool {
         self.bob_sequence += 2;
-        let packet = bob_voice(self.bob_sequence);
+        let packet = self.server.bob_voice(self.bob_sequence);
         let heard = self.voice_events();
         if self.server.self_deaf {
             return false;
@@ -469,10 +507,10 @@ impl Rig {
     }
 
     fn record_packet(&mut self, packet: &[u8], route: Route) {
-        let sent = match Legacy::Server.decode(packet).unwrap() {
+        let sent = match self.server.format().decode(packet).unwrap() {
             Packet::Ping { .. } => Sent::Ping(route),
-            Packet::Voice(voice) if voice.opus.is_empty() => {
-                assert_eq!((voice.target, route), (30, Route::Udp));
+            Packet::Voice(voice) if voice.target == 30 => {
+                assert_eq!((voice.opus, route), (&[0][..], Route::Udp));
                 Sent::Claim
             }
             Packet::Voice(voice) => {
@@ -499,7 +537,8 @@ impl Rig {
         // `Server::run` looks for public pings before it decrypts, and `UDPDecoder::decode` takes a
         // first byte of 1 for a ping in the format of 1.5. If the rest happens to be valid protobuf,
         // the datagram ends here.
-        let misread = datagram[0] == 1;
+        let new = server.version >= 0x01_05_00;
+        let misread = new && datagram[0] == 1;
         if misread && <()>::decode(&datagram[1..]).is_ok() {
             return;
         }
@@ -517,17 +556,21 @@ impl Rig {
             server.linkable = false;
             server.linked_port = Some(server.client_port);
         }
-        // The format of 1.5 is now expected inside as well.
-        if misread {
-            return;
-        }
-        match Legacy::Server.decode(&packet).unwrap() {
-            Packet::Voice(_) => {
+        // `Server::run` sets the format for an address it knows. For another one it starts with the old format, and a
+        // first byte of 1 changes that: outside, as above, or of a ping inside.
+        let format = if new && (known || misread || packet[0] == 1) {
+            &Protobuf::Server as &dyn PacketFormat
+        } else {
+            &Legacy::Server
+        };
+        match format.decode(&packet) {
+            Ok(Packet::Voice(_)) => {
                 server.use_udp = true;
                 server.understood += 1;
             }
-            Packet::Ping { .. } if server.drops_ping_echoes => {}
-            Packet::Ping { .. } => self.server_datagram(&packet),
+            Ok(Packet::Ping { .. }) if server.drops_ping_echoes => {}
+            Ok(Packet::Ping { .. }) => self.server_datagram(&packet),
+            Err(_) => server.not_understood += 1,
         }
     }
 
@@ -583,16 +626,4 @@ impl Rig {
             self.session.on_tcp(now, &answer.to_frame());
         }
     }
-}
-
-/// A voice packet from Bob, as the server sends it to us.
-pub fn bob_voice(sequence: u64) -> Vec<u8> {
-    let voice = Voice {
-        speaker: Some(BOB),
-        target: 0,
-        sequence,
-        last: false,
-        opus: b"opus",
-    };
-    Legacy::Server.encode(&Packet::Voice(voice)).unwrap()
 }

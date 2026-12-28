@@ -5,13 +5,13 @@ use std::time::Duration;
 
 use brmble_engine::codec::copies::Copier;
 use brmble_engine::codec::{
-    Application, Decoder, EncoderConfig, FRAME_SAMPLES, MAX_PACKET_BYTES, MAX_PACKET_SAMPLES,
-    Packet,
+    Application, Concealment, Decoder, EncoderConfig, FRAME_SAMPLES, MAX_PACKET_BYTES,
+    MAX_PACKET_SAMPLES, Packet,
 };
 use brmble_engine::output::output_queue;
 use brmble_engine::playout::{
-    Arrived, Budget, Costs, Counters, Event, Level, MAX_RECEIVED_BYTES, Playout, PlayoutConfig,
-    Received, Source, Stop,
+    Arrived, Budget, ConcealConfig, Costs, Counters, Event, Level, MAX_RECEIVED_BYTES, Playout,
+    PlayoutConfig, Received, Source, Stop,
 };
 use proptest::prelude::*;
 
@@ -64,6 +64,18 @@ impl Rig {
     fn small() -> Rig {
         Rig::new(PlayoutConfig {
             talkers: 4,
+            ..PlayoutConfig::default()
+        })
+    }
+
+    /// With deep concealment, which is off by default.
+    fn deep(talkers: usize) -> Rig {
+        Rig::new(PlayoutConfig {
+            talkers,
+            conceal: ConcealConfig {
+                deep: true,
+                ..ConcealConfig::default()
+            },
             ..PlayoutConfig::default()
         })
     }
@@ -156,6 +168,121 @@ impl Rig {
 
 fn concealed(counters: &Counters) -> u64 {
     counters.deep + counters.plain
+}
+
+/// Somebody who says words, and which of the packets are lost in each. Everything counts in packets of 10 ms.
+struct Words {
+    what: &'static str,
+    word: usize,
+    /// How much of the word and of the silence after it is sent.
+    sent: usize,
+    every: usize,
+    /// The first lost packet, and the first that comes again.
+    gaps: &'static [(usize, usize)],
+}
+
+/// Where the network of libopus goes wrong: the talker goes quiet in a gap, and an earlier gap left something behind.
+const WORDS: [Words; 3] = [
+    Words {
+        what: "a gap at the end of a word",
+        word: 30,
+        sent: 50,
+        every: 50,
+        gaps: &[(27, 33)],
+    },
+    Words {
+        what: "two gaps within a second",
+        word: 60,
+        sent: 80,
+        every: 80,
+        gaps: &[(20, 25), (57, 63)],
+    },
+    Words {
+        what: "a gap right after a reset",
+        word: 12,
+        sent: 25,
+        every: 140,
+        gaps: &[(9, 15)],
+    },
+];
+
+/// How many frames of 10 ms are more than 6 dB louder than the loudest place within 5 ms of the same sound without
+/// loss, which counts as at least -50 dBFS. All of it through the playout, with its fade.
+fn loud_frames(words: &Words, conceal: ConcealConfig) -> usize {
+    const TIMES: usize = 60;
+    let mut audio = speech((TIMES * words.every) as f32 / 100.0);
+    for (n, sample) in audio.iter_mut().enumerate() {
+        let at = n % (words.every * FRAME);
+        let left = (words.word * FRAME).saturating_sub(at);
+        // In 10 ms from and to the noise of a quiet room.
+        *sample *= (at.min(left) as f32 / FRAME as f32).clamp(0.001, 1.0);
+    }
+    let packets = encode(EncoderConfig::new(72_000), &audio, FRAME);
+    let [clean, torn] = [false, true].map(|lossy| {
+        let mut rig = patient_with(conceal);
+        for (n, opus) in packets.iter().enumerate() {
+            let at = n % words.every;
+            let lost = lossy && words.gaps.iter().any(|gap| (gap.0..gap.1).contains(&at));
+            if at < words.sent && !lost {
+                let last = at + 1 == words.sent && words.sent < words.every;
+                rig.insert(1, n as u64, last, opus);
+            }
+            rig.round();
+        }
+        let counters = rig.counters();
+        assert_eq!(concealed(&counters) > 0, lossy);
+        // Otherwise the two are not at the same place.
+        assert_eq!((counters.stretched, counters.speed_changes), (0, 0));
+        rig.sound
+    });
+    let is_loud = |frame: &usize| {
+        let around = (frame - FRAME / 2..=frame + FRAME / 2).step_by(24);
+        let places = around.filter_map(|at| clean.get(at..at + FRAME));
+        let loudest = places.map(power).fold(1e-5, f32::max);
+        power(&torn[*frame..][..FRAME]) > 10.0_f32.powf(0.6) * loudest
+    };
+    let frames = (FRAME..torn.len()).step_by(FRAME);
+    frames.filter(is_loud).count()
+}
+
+/// Mumble has plain concealment. Quality scores hardly hear it when a gap is filled with something far too loud, so
+/// this counts it.
+#[test]
+fn what_fills_a_gap_is_no_louder_than_with_the_concealment_of_mumble() {
+    let ours = ConcealConfig::default();
+    let plain = ConcealConfig {
+        deep: false,
+        ..ours
+    };
+    for words in &WORDS {
+        assert!(
+            loud_frames(words, ours) <= loud_frames(words, plain),
+            "{}",
+            words.what
+        );
+    }
+}
+
+/// The network of libopus 1.6.1 starts a gap with what is left of an earlier one: 191 to 228 loud frames in each of
+/// these cases, and 48 to 78 with plain concealment. If this fails after an update of libopus, that is probably
+/// repaired. Then deep concealment deserves a new trial, see "Lost packets" in the README.
+#[test]
+fn deep_concealment_is_still_too_loud() {
+    let counts = WORDS.each_ref().map(|words| {
+        let [plain, deep] = [false, true].map(|deep| {
+            let conceal = ConcealConfig {
+                deep,
+                ..ConcealConfig::default()
+            };
+            loud_frames(words, conceal)
+        });
+        println!(
+            "{}: {plain} loud frames, {deep} with deep concealment",
+            words.what
+        );
+        deep > plain
+    });
+    assert_eq!(counts, [true; 3]);
 }
 
 fn power(samples: &[f32]) -> f32 {
@@ -364,7 +491,7 @@ fn speech_that_begins_while_nobody_asks_goes_on_where_it_is_by_then() {
         (300, 30, (20, 0)),
         (300, 90, (20, 0)),
         (300, 200, (20, 0)),
-        (600, 400, (433, 340)),
+        (600, 400, (435, 340)),
     ] {
         for numbered in [true, false] {
             let mut worst = (0, 0);
@@ -977,7 +1104,7 @@ fn fast_talker(
     budget: impl Fn(u64) -> Budget,
 ) -> Vec<(usize, usize, usize)> {
     let packets = packets(&speech(4.0), 1);
-    let mut rig = Rig::small();
+    let mut rig = Rig::deep(4);
     let mut sequence = 0;
     for round in 0..rounds {
         while sequence * 996 / 1000 <= round {
@@ -1021,7 +1148,7 @@ fn every_deep_frame_is_paid_for() {
 #[test]
 fn a_packet_in_between_makes_it_a_new_gap() {
     let packets = packets(&speech(3.0), 1);
-    let mut rig = Rig::small();
+    let mut rig = Rig::deep(4);
     for (sequence, opus) in &packets[..250] {
         rig.insert(1, *sequence, false, opus);
         rig.round();
@@ -1277,10 +1404,7 @@ fn the_limiter_forgets_loud_talkers_while_nobody_asks() {
 /// Ten talkers all lose the same three packets.
 fn shared_loss(budget: Budget) -> Rig {
     let packets = packets(&speech(1.0), 1);
-    let mut rig = Rig::new(PlayoutConfig {
-        talkers: 10,
-        ..PlayoutConfig::default()
-    });
+    let mut rig = Rig::deep(10);
     rig.budget = budget;
     for (sequence, opus) in &packets {
         for talker in 0..10 {
@@ -1321,7 +1445,7 @@ fn deep_concealment_starts_a_few_at_a_time_and_goes_on() {
 #[test]
 fn nobody_spends_time_on_a_muted_talker() {
     let packets = packets(&speech(1.0), 1);
-    let mut rig = Rig::small();
+    let mut rig = Rig::deep(4);
     let muted = Level {
         muted: true,
         ..Level::default()
@@ -1390,7 +1514,7 @@ fn the_budget_fits_in_the_time() {
 fn a_gap_is_filled_with_something_like_the_speech_around_it() {
     let packets = packets(&speech(2.0), 1);
     let play = |lost: std::ops::Range<u64>| {
-        let mut rig = Rig::small();
+        let mut rig = Rig::deep(4);
         for (sequence, opus) in &packets {
             if !lost.contains(sequence) {
                 rig.insert(1, *sequence, false, opus);
@@ -1411,6 +1535,47 @@ fn a_gap_is_filled_with_something_like_the_speech_around_it() {
         .map(|(a, b)| a - b)
         .collect();
     assert!(power(&error) < 0.01 * power(&whole.sound[after]));
+}
+
+/// Plain concealment can be 13 dB softer than what was said, as in the place of the test above, and Mumble has the same.
+/// So this does not compare with the speech, but bit for bit with a decoder beside it that loses the same packets.
+#[test]
+fn a_gap_is_filled_with_all_that_plain_concealment_gives() {
+    let packets = packets(&speech(3.0), 1);
+    // Once in nearly each of the ten sounds of the speech.
+    for first in (100..200).step_by(10) {
+        let mut rig = patient_with(ConcealConfig {
+            deep: false,
+            ..ConcealConfig::default()
+        });
+        let mut decoder = Decoder::new().unwrap();
+        let mut expected = Vec::new();
+        for (sequence, opus) in &packets {
+            let mut out = [0.0; MAX_PACKET_SAMPLES];
+            // 30 ms, so it ends before the fade begins.
+            if (first..first + 3).contains(sequence) {
+                let gap = &mut out[..FRAME];
+                decoder.conceal(Concealment::Plain, gap).unwrap();
+            } else {
+                rig.insert(1, *sequence, false, opus);
+                let packet = Packet::parse(opus).unwrap();
+                decoder.decode(&packet, &mut out).unwrap();
+            }
+            expected.extend_from_slice(&out[..FRAME]);
+            rig.round();
+        }
+        assert_eq!(rig.counters().plain, 3 * FRAME as u64);
+        let heard = &rig.sound;
+        let from = first as usize * FRAME;
+        // Where the sound before the gap is, without the fade at its start.
+        let before = &expected[FRAME..from];
+        let start = (0..10 * FRAME)
+            .find(|start| heard[start + FRAME..][..before.len()] == *before)
+            .expect("the sound before the gap");
+        // The gap, and 170 ms after it.
+        let part = from..from + 20 * FRAME;
+        assert!(heard[start..][part.clone()] == expected[part], "{first}");
+    }
 }
 
 #[test]
@@ -1441,15 +1606,20 @@ fn the_copy_in_the_next_packet_is_used_if_playback_waits_for_it() {
     // Both have some delay to spare in the first seconds.
     assert!(with.from_fec > 2 * without.from_fec, "{with:?} {without:?}");
     assert!(
-        with.deep + with.plain < without.deep / 2,
+        concealed(&with) < concealed(&without) / 2,
         "{with:?} {without:?}"
     );
 }
 
 /// Always as long behind as it takes until the copy of a packet is there, with nothing to learn about the delay.
 fn patient() -> Rig {
+    patient_with(ConcealConfig::default())
+}
+
+fn patient_with(conceal: ConcealConfig) -> Rig {
     let mut config = PlayoutConfig {
         talkers: 4,
+        conceal,
         ..PlayoutConfig::default()
     };
     config.delay.margin = Duration::from_millis(40);

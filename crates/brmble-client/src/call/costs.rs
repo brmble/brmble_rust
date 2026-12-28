@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use brmble_engine::codec::{Encoder, EncoderConfig, Error, FRAME_SAMPLES, MAX_PACKET_BYTES};
-use brmble_engine::playout::{Budget, Costs, Playout, PlayoutConfig, Received};
+use brmble_engine::playout::{Budget, ConcealConfig, Costs, Playout, PlayoutConfig, Received};
 
 /// Rounds of 10 ms. In every group the last ones have no packet.
 const GROUPS: usize = 8;
@@ -16,6 +16,11 @@ pub(super) fn measure() -> Result<Costs, Error> {
     let mut encoder = Encoder::new(EncoderConfig::new(40_000))?;
     let mut playout = Playout::new(PlayoutConfig {
         talkers: 1,
+        // Also while the program does not use it: this is what it would cost.
+        conceal: ConcealConfig {
+            deep: true,
+            ..ConcealConfig::default()
+        },
         ..PlayoutConfig::default()
     })?;
     let mut buffer = [0; MAX_PACKET_BYTES];

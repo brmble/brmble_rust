@@ -1,6 +1,6 @@
 //! The talk key of the program, on an imagined keyboard. **Nothing here may ever open the real one.**
 
-use brmble_client::talk_key::{Key, Listen, Listener, Why};
+use brmble_client::talk_key::{Button, Key, KeyKind, Listen, Listener, Why};
 
 use super::hang::WORKS;
 use super::sound::{Friend, wait_until};
@@ -199,6 +199,49 @@ fn the_key_opens_the_microphone_also_after_a_new_start() {
     program.wait_for_voice(VoiceState::Muted);
     desk.wait_until_it_listens(None);
     program.close();
+}
+
+#[test]
+fn a_button_of_the_mouse_opens_the_microphone_also_after_a_new_start() {
+    let (data, (server, _ben)) = (Folder::new(), room());
+    let desk = Desk::new();
+    let mut program = Program::on(&desk, &data);
+    let me = program.talk_with(&server, F8);
+    let back = Key::from(Button::Back);
+    let ready = || VoiceState::HoldKey(Some(back.name()));
+    program.start_to_choose();
+    desk.keyboard.click(Button::Back);
+    let model = program.wait("button", |model| model.settings.choice == Choice::Taken);
+    assert_eq!(model.settings.talk, Talk::Key(Some(back.name())));
+    assert_eq!(model.settings.kind, Some(KeyKind::Button));
+    // It is still down since the choice, and that does not count.
+    program.wait_for_voice(VoiceState::LetGo(back.name()));
+    sound::assert_silent(&server, me);
+    desk.keyboard.unclick();
+    for start in 0..2 {
+        program.wait_for_voice(ready());
+        desk.wait_until_it_listens(Some(Listen::To(back)));
+        // The key from before and another button do nothing.
+        desk.keyboard.down(F8);
+        desk.keyboard.click(Button::Forward);
+        thread::sleep(Duration::from_millis(100));
+        if start == 0 {
+            sound::assert_silent(&server, me);
+        }
+        desk.keyboard.unclick();
+        desk.keyboard.click(Button::Back);
+        program.wait_for_voice(VoiceState::Sending);
+        desk.keyboard.unclick();
+        program.wait_for_voice(ready());
+        program.close();
+        assert_eq!(kept_key(&data), "mouse:4");
+        if start == 0 {
+            program = Program::on(&desk, &data);
+            program.connect(&place(server.address()), "");
+        } else {
+            return;
+        }
+    }
 }
 
 /// While the user speaks without a key, the one that he has is not read either.
@@ -563,10 +606,10 @@ fn a_keyboard_that_does_not_stop_is_told() {
     program.close();
 }
 
-/// Such as the button of a mouse, or the name of a key in the settings of an older version.
+/// Such as the left button of the mouse, or the name of a key in the settings of an older version.
 #[test]
 fn a_key_that_is_none_is_forgotten_and_told_once() {
-    for old in ["Mouse 4", "F13", "key:0001", ""] {
+    for old in ["Mouse 4", "mouse:1", "F13", "key:0001", ""] {
         let data = Folder::new();
         let settings = json!({"key": old, "push_to_talk": true}).to_string();
         fs::write(data.0.join("settings.json"), settings).unwrap();
