@@ -342,6 +342,11 @@ def compare_md(r):
     for v, x in r["variants"].items():
         if silent := x["without_output"]:
             parts.append(f"**{v}: no output at all in {len(silent)} of {x['recorded']} runs**: {', '.join(silent)}.")
+        if (c := x["cut_off"]) and c["too_many"]:
+            parts.append(
+                f"**{v}: more voice peaks cut off at full scale than Mumble has** with the same speech, {c['here']} "
+                f"against {c['first']}. More in {c['texts_more']} texts and fewer in {c['texts_fewer']}."
+            )
         for f in x["client_failed"]:
             parts.append(f"**{v}: a client failed** in {f['run']}: {'; '.join(f['why'])}. Its scores count.")
     first = next(iter(r["variants"].values()))["hidden_ms"]

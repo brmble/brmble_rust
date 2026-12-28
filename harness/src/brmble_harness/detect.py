@@ -7,6 +7,7 @@ config/limits.json, which is made from calibration material only (calibrate.py).
 Event times are seconds in the output.
 """
 
+import dataclasses
 import functools
 from dataclasses import dataclass, field
 
@@ -46,6 +47,7 @@ class Aligned:
     alone: dict = field(default_factory=dict)  # per band and ms, the match that Opus alone gives there at worst
     ref16: np.ndarray = None
     deg16: np.ndarray = None
+    speech: np.ndarray = None  # the input without chirps
 
     @property
     def inputs(self):
@@ -106,9 +108,25 @@ def prepare(ref, deg, jump_cost=6.0):
     speech = delay.chirp_free(ref, [t for t, _ in chirps])
     ref16, deg16 = delay.coarse_16k(speech, deg)
     sliding = delay.sliding_delay(ref16, deg16)
-    p = delay.path(ref16, deg16, sliding, jump_cost, also=[d for _, d in chirps])
-    segs = delay.segments(p[0], p[2]) if p else []
-    a = Aligned(ref, deg, chirps, sliding, segs, delay.jumps(segs, n / SR), ref16=ref16, deg16=deg16)
+    return _along(Aligned(ref, deg, chirps, sliding, [], [], speech=speech, ref16=ref16, deg16=deg16), jump_cost)
+
+
+def follow_clicks(a, limits):
+    """The same signals along a path that knows where the waveform breaks.
+
+    A cut of 10 ms just after Mumble moved its buffer by as much the other way leaves too little speech to see two
+    jumps in. The click tells where to look, and the delay still has to fit better there.
+    """
+    clicks = [e["at_s"] for e in discontinuities(a, limits)]
+    return _along(dataclasses.replace(a, ignore=[]), limits["jump_cost"], clicks) if clicks and a.segs else a
+
+
+def _along(a, jump_cost, clicks=()):
+    """`a` with the path of its delay, and the input as that path puts it in the output."""
+    n, chirps, speech = len(a.ref), a.chirps, a.speech
+    p = delay.path(a.ref16, a.deg16, a.sliding, jump_cost, also=[d for _, d in chirps], clicks=clicks)
+    segs = a.segs = delay.segments(*p) if p else []
+    a.jumps = delay.jumps(segs, n / SR)
     # Output that holds nothing of the input has no delay. It must still count as missing speech, so it is
     # compared at the delay of the chirps, or at none.
     known = [d for _, d in chirps if d is not None]
@@ -611,11 +629,43 @@ def _noise_floor(a):
 # --- several talkers ----------------------------------------------------------------------------------
 
 
+TALKER_BLOCK = delay.R // 4  # a step of the delay is looked for between blocks of 0.25 s
+TALKER_NEAR = 480  # 30 ms: so far a step may go, and so much around a talker belongs to him
+
+
+def _with_a_step(blocks):
+    """(score, delays) of the best match when the delay may step once. `blocks`: the match per block and delay."""
+    stay, sums = np.zeros(blocks.shape[1]), []
+    for row in blocks:
+        stay = stay + row
+        sums.append(stay)
+    rest, best = np.zeros(blocks.shape[1]), (float(stay.max()), (int(stay.argmax()),))
+    for before, row in zip(sums[-2::-1], blocks[:0:-1], strict=True):  # the step lies between the two
+        rest = rest + row
+        both = before + maximum_filter1d(rest, 2 * TALKER_NEAR + 1, mode="constant", cval=-np.inf)
+        i = int(both.argmax())
+        if both[i] > best[0]:
+            s = max(0, i - TALKER_NEAR)
+            best = float(both[i]), (i, s + int(rest[s : i + TALKER_NEAR + 1].argmax()))
+    return best
+
+
+def _step_ratio(blocks):
+    """As the peak ratio, in dB, for a delay that may step once. What it is compared with may do the same."""
+    (top, at), sign = max(((_with_a_step(s * blocks), s) for s in (1, -1)), key=lambda x: x[0][0])
+    away = np.ones(blocks.shape[1], bool)
+    for i in at:
+        away[max(0, i - TALKER_NEAR) : i + TALKER_NEAR + 1] = False
+    others = max(_with_a_step(np.where(away, s * blocks, -1e6))[0] for s in (sign, -sign))
+    return 20 * float(np.log10(max(top, 1e-12) / max(others, 1e-12)))
+
+
 def talkers(refs, deg, max_delay=delay.MAX_DELAY):
     """Presence and delay of every known talker in a mix.
 
     Each input is searched in the output by its own waveform. `peak_ratio` compares the best match with the
-    rest of the search range, in dB: a talker who is not there has no match that stands out.
+    rest of the search range, in dB: a talker who is not there has no match that stands out. When Mumble moves its
+    buffer within the clip the match falls apart in two, and then `step_ratio` sees him.
     """
     out = []
     d = delay._emphasis(delay.to_16k(deg))
@@ -625,16 +675,20 @@ def talkers(refs, deg, max_delay=delay.MAX_DELAY):
     for r in refs:
         x = delay._emphasis(delay.to_16k(r))[:n]
         # Half-whitened, so voiced speech gives one narrow peak instead of a comb.
-        s = rfft(x, size)
-        cross = np.conj(s) * spec
-        c = irfft(cross / np.sqrt(np.abs(s) * np.abs(spec) + 1e-9), size)[: int(max_delay * delay.R)]
+        weight = spec / np.sqrt(np.abs(rfft(x, size)) * np.abs(spec) + 1e-9)
+        parts = np.zeros((-(-len(x) // TALKER_BLOCK), len(x)))
+        for k, part in enumerate(parts):
+            part[k * TALKER_BLOCK : (k + 1) * TALKER_BLOCK] = x[k * TALKER_BLOCK : (k + 1) * TALKER_BLOCK]
+        blocks = irfft(np.conj(rfft(parts, size, axis=1)) * weight, size, axis=1)[:, : int(max_delay * delay.R)]
+        c = blocks.sum(axis=0)
         i = int(np.argmax(np.abs(c)))
         # Tuned Mumble steps by 10 ms, which splits the peak. Both halves belong to the talker.
-        rest = np.abs(np.delete(c, np.arange(max(0, i - 480), min(len(c), i + 481))))
+        rest = np.abs(np.delete(c, np.arange(max(0, i - TALKER_NEAR), min(len(c), i + TALKER_NEAR + 1))))
         out.append(
             {
                 "delay_ms": 1000 * i / delay.R,
                 "peak_ratio_db": 20 * float(np.log10(abs(c[i]) / (np.max(rest) + 1e-12))),
+                "step_ratio_db": _step_ratio(blocks),
             }
         )
     return out

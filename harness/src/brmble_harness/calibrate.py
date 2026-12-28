@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import analysis, corpus, delay, detect, material, opus, rig, signals, stats, trials
+from . import analysis, corpus, delay, detect, faults, material, opus, rig, signals, stats, trials
 from .pool import run_all
 from .rig import RigError
 
@@ -46,7 +46,9 @@ MARGIN = {
     "treble_db": 2.0,
     "clips_per_minute": 2.0,
     "level_db": 1.0,
-    # Document 03, section 8.4, question B: people hear treble best, so recordings get less room there.
+    # Document 03, section 8.4, question B: people hear level and treble best, so recordings get less room there.
+    # Not for "too loud", because that would call good recordings bad.
+    "level_low_rig_db": 0.5,
     "treble_rig_db": 0.5,
     "noise_db": 6.0,
     "talker_spread_ms": 10.0,
@@ -56,7 +58,6 @@ MARGIN = {
 MISMATCH_PER_HOUR = 1.0
 MATCH_PIECES = 150  # per setting, of 60 s. They repeat the calibration sentences, each time between other ones
 MATCH_LIMITS = np.arange(96) / 100
-LOST_DB = 6.0  # the loss of level that has to be found: the fault quiet_6db
 NOISE_IRRELEVANT_DBFS = -80.0  # a floor below this is never an alarm
 
 
@@ -144,12 +145,23 @@ def _talkers(number, codec):
     mixed = [
         trials.offline_case("calibration", who[(number + i) % len(who)], number // len(who), codec) for i in range(4)
     ]
-    return trials.talker_trial(trials.talker_pairs(mixed), ("calibration", codec, number), None)
+    return _mix(trials.talker_pairs(mixed), ("calibration", codec, number))
+
+
+def _mix(pairs, key):
+    """The trial of one mix, and what every talker looks like when it is him who is not there."""
+    refs, deg = faults.mix(pairs)
+    gone = [detect.talkers([r], deg - own[: len(deg)])[0] for r, (_, own) in zip(refs, pairs, strict=True)]
+    return trials.talker_trial(pairs, key, None) | {"without": gone}
+
+
+def _between(present, absent):
+    return round((min(present) + max(absent)) / 2, 1)
 
 
 def _rig_talkers(found, key):
     cases = [trials.rig_case(f, r) for f, r in found]
-    return trials.talker_trial(trials.talker_pairs(cases), key, None)
+    return _mix(trials.talker_pairs(cases), key)
 
 
 def talker_groups(recordings):
@@ -216,10 +228,7 @@ def ranges(rows, delay_margin, events_may_be_real, click_db=math.inf):
     """
     without_a_click = [r for r in rows if r["stopband_db"] <= click_db] or rows
     v = {k: [r[k] for r in rows if r[k] is not None] for k in rows[0]}
-    # In recordings the volume control decides how loud speech comes out. The limit lies in the middle between the
-    # softest good piece and the loudest one that lost half of its level, as the limit for a missing talker does.
-    softest = min(v["level_db"])
-    level_min = (softest + max(v["level_db"]) - LOST_DB) / 2 if events_may_be_real else softest - MARGIN["level_db"]
+    softer = MARGIN["level_low_rig_db" if events_may_be_real else "level_db"]
     duller = MARGIN["treble_rig_db" if events_may_be_real else "treble_db"]
     return {
         "runs": len(rows),
@@ -230,7 +239,7 @@ def ranges(rows, delay_margin, events_may_be_real, click_db=math.inf):
         "treble_min_db": round(min(v["treble_db"]) - duller, 1),
         "clips_per_minute": round(max(v["clips_per_minute"]) + MARGIN["clips_per_minute"], 1),
         "cut_off_per_minute": round(max(v["cut_off_per_minute"]) + MARGIN["clips_per_minute"], 1),
-        "level_min_db": round(level_min, 1),
+        "level_min_db": round(min(v["level_db"]) - softer, 1),
         "level_max_db": round(max(v["level_db"]) + MARGIN["level_db"], 1),
         "noise_max_dbfs": round(max(max(v["noise_dbfs"]) + MARGIN["noise_db"], NOISE_IRRELEVANT_DBFS), 1),
     }
@@ -266,15 +275,18 @@ def calibrate(found, workers=None, hours=3.0):
         for k in ("gap_db", "residual_db", "stopband_db", "onset_lost_ms", "jumps", "chirp_error_ms")
     }
     worst |= {k: min(r[k] for r in rows) for k in ("match_low", "match_mid")}
-    present = [t["peak_ratio_db"] for x in talk + talk_rig for t in x["good"]]
-    absent = [x["missing"][x["gone"]]["peak_ratio_db"] for x in talk + talk_rig]
+    present, absent = (
+        {k: [t[k] for x in talk + talk_rig for t in who(x)] for k in ("peak_ratio_db", "step_ratio_db")}
+        for who in (lambda x: x["good"], lambda x: x["without"])
+    )
     spread = [trials._spread(x["good"]) for x in talk + talk_rig]
     detectors = FIXED | {
         "residual_db": math.ceil(worst["residual_db"] + MARGIN["residual_db"]),
         "stopband_db": math.ceil(worst["stopband_db"] + MARGIN["stopband_db"]),
         **match_limits(good),
         "onset_lost_ms": worst["onset_lost_ms"] + MARGIN["onset_lost_ms"],
-        "talker_peak_db": round((min(present) + max(absent)) / 2, 1),
+        "talker_peak_db": _between(present["peak_ratio_db"], absent["peak_ratio_db"]),
+        "talker_step_db": _between(present["step_ratio_db"], absent["step_ratio_db"]),
         "talker_spread_ms": round(max(spread) + MARGIN["talker_spread_ms"], 1),
     }
     kinds = {c: ranges([r for r, k in zip(short, keys, strict=True) if k[2] == c], MARGIN["delay_offline_ms"], False)
@@ -291,7 +303,10 @@ def calibrate(found, workers=None, hours=3.0):
             "offline_hours": round(heard, 2),
             "mismatch_hours": {c: round(sum(r["hours"] for r in good if r["codec"] == c), 2) for c in trials.OFFLINE},
             "worst_scores": {k: round(float(v), 2) for k, v in worst.items()},
-            "talker_peak_db": {"lowest_present": min(present), "highest_absent": max(absent)},
+            **{
+                limit: {"lowest_present": min(present[k]), "highest_absent": max(absent[k])}
+                for limit, k in (("talker_peak_db", "peak_ratio_db"), ("talker_step_db", "step_ratio_db"))
+            },
             "talker_spread_ms_max": max(spread),
             "recordings": {v: sum(r["variant"] == v for _, r in found) for v in variants},
         },

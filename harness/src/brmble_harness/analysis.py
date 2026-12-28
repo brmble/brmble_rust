@@ -14,7 +14,7 @@ def analyse(ref, deg, lim=None, codec=None):
     because of our chirps.
     """
     lim = lim or limits()["detectors"]
-    a = detect.prepare(ref, deg, lim["jump_cost"])
+    a = detect.follow_clicks(detect.prepare(ref, deg, lim["jump_cost"]), lim)
     if codec:
         a.other_mode = detect.other_mode(a, *codec)
         a.alone = detect.opus_alone(a, *codec)
@@ -108,11 +108,13 @@ def _spread(v):
 
 
 def jump_events(a, lim):
-    """In a pause the delay cannot be followed, so a jump there has a time between two moments."""
+    """The delay cannot be followed in a pause, or where the client left soft speech out. So a jump there has a time
+    between two moments: the last with the old delay, and the first with the new one."""
     out = []
     for (t, ms), p, q in zip(a.jumps, a.segs[:-1], a.segs[1:], strict=True):
         if abs(ms) >= lim["jump_ms"]:
-            ends = sorted((p.end + p.last_ms / 1000, q.start + q.first_ms / 1000))
+            last, first = p.heard[1] if p.heard else p.end, q.heard[0] if q.heard else q.start
+            ends = sorted((last + p.last_ms / 1000, first + q.first_ms / 1000))
             between = [float(e) for e in ends]
             out.append({"kind": "delay_jump", "at_s": float(t), "ms": float(ms), "between_s": between})
     return out

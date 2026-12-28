@@ -1,7 +1,8 @@
 """Brmble in the place of official Mumble: the same speech with all four combinations of talker and listener.
 
 The rules are those of docs/research/03, section 3.4. Every combination uses the same rig, detectors and
-limits. The rules for a verdict on a client belong to a later milestone, so this gives only numbers.
+limits. The rules for a verdict on a client belong to a later milestone, so this gives only numbers. It fails when a
+client fails or gives no output, and when Brmble cuts off more voice peaks at full scale than Mumble.
 """
 
 import functools
@@ -12,6 +13,7 @@ import re
 import statistics
 
 import numpy as np
+from scipy.stats import binomtest
 
 from . import bare, baseline, rig, trials
 from .config import limits
@@ -315,6 +317,7 @@ def summary(every, variants, kind):
             "client_failed": [{"run": r["run"], "why": r["client_error"]} for r in all_mine if r["client_error"]],
             "alarms": _alarms(mine, v) if kind else None,
             "difference": _difference(judged, first, v) if v != first else {},
+            "cut_off": _cut_off(judged, first, v) if v != first else None,
             "load_alone": _load([r for r in all_mine if r["parallel"] == 1]),
             "load_beside": _load([r for r in all_mine if r["parallel"] > 1]),
             "delay_alone": _delay(alone, first, v),
@@ -322,7 +325,9 @@ def summary(every, variants, kind):
             "level_change_db": baseline._summary([x for r in mine if (x := r["level_change_db"]) is not None]),
             "own_dropouts": sum("DROPOUTS" in x for r in all_mine for w in r["own_words"].values() for x in w.values()),
         }
-    failed = any(x["without_output"] or x["client_failed"] for x in out.values())
+    failed = any(
+        x["without_output"] or x["client_failed"] or (x["cut_off"] and x["cut_off"]["too_many"]) for x in out.values()
+    )
     return {
         "status": "fail" if failed else "pass",
         "limits": kind,
@@ -361,6 +366,29 @@ def _pairs(rows, first, variant):
     if len(by) != len(rows):
         raise rig.RigError("two recordings of one text and combination in one session")
     return [(r, by[first, *key]) for (v, *key), r in by.items() if v == variant and (first, *key) in by]
+
+
+def _cut_off(rows, first, variant):
+    """Voice peaks cut off at full scale, against the first combination with the same speech.
+
+    Brmble may not have more of them than Mumble. When Brmble talks, the sum over all texts decides, because without a
+    volume control it should have none. When Mumble talks, its own volume control makes them, and not twice the same.
+    Then it counts only if more texts have more of them than fewer, beyond what chance does in 1 of 20 series.
+    """
+    peaks = [(len(r["cut_off_peaks"]), len(b["cut_off_peaks"])) for r, b in _pairs(rows, first, variant)]
+    here, there = sum(a for a, _ in peaks), sum(b for _, b in peaks)
+    more, fewer = sum(a > b for a, b in peaks), sum(a < b for a, b in peaks)
+    if rig.is_brmble(rig.clients(variant)[0]):
+        too_many = here > there
+    else:
+        too_many = more > fewer and binomtest(more, more + fewer, alternative="greater").pvalue < 0.05
+    return {
+        "here": sum(here),
+        "first": sum(there),
+        "texts_more": more,
+        "texts_fewer": fewer,
+        "too_many": bool(too_many),
+    }
 
 
 def _difference(rows, first, variant):

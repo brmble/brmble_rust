@@ -404,9 +404,7 @@ def test_what_recordings_may_be():
     louder = row | {"level_db": 7.0, "cut_off_per_minute": 9.0}
     codec, recording = (calibrate.ranges([row, louder], 15.0, live) for live in (False, True))
     assert codec["level_min_db"] == 2.0
-    # In the middle between the softest good one, 3.0, and the loudest one that lost 6 dB, 1.0.
-    assert recording["level_min_db"] == 2.0
-    assert calibrate.ranges([row, row | {"level_db": 4.0}], 15.0, True)["level_min_db"] == 0.5
+    assert recording["level_min_db"] == 2.5
     assert codec["cut_off_per_minute"] == recording["cut_off_per_minute"] == 11.0
     assert (codec["treble_min_db"], recording["treble_min_db"]) == (-3.0, -1.5)
     assert codec["level_max_db"] == recording["level_max_db"] == 8.0
@@ -418,7 +416,7 @@ def test_one_click_does_not_widen_the_range_of_the_highest_band():
     click = row | {"stopband_level_db": -70.0, "stopband_db": 43.0, "level_db": 2.0}
     kind = calibrate.ranges([row, row, click], 15.0, True, 25)
     assert kind["stopband_max_db"] == -77.0
-    assert kind["level_min_db"] == -0.5 and kind["runs"] == 3  # for everything else the piece counts
+    assert kind["level_min_db"] == 1.5 and kind["runs"] == 3  # for everything else the piece counts
     assert calibrate.ranges([click], 15.0, True, 25)["stopband_max_db"] == -64.0
 
 

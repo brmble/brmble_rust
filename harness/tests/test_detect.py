@@ -436,6 +436,20 @@ def test_missing_talker():
     assert [t["peak_ratio_db"] > LIM["talker_peak_db"] for t in less] == [True, False, True]
 
 
+def test_a_talker_whose_delay_steps_in_the_middle_is_there():
+    """Default Mumble moved its buffer by 10 ms in the middle of 1.5 s of speech, among three who talk all the time."""
+    talk = [np.concatenate([speech(4, seed=s), np.zeros(SR)]) for s in (11, 12, 13, 14)]
+    talk[3][:SR] = talk[3][int(2.5 * SR) :] = 0
+    talk[3] /= 2
+    k = int(1.75 * SR)
+    steps = np.concatenate([talk[3][:k], np.zeros(480), talk[3][k:-480]])
+    who = detect.talkers(talk, sum(talk[:3]) + steps)
+    assert all(trials.heard_in_mix(t, LIM) for t in who)
+    assert who[3]["peak_ratio_db"] < LIM["talker_peak_db"]  # so it is the step that finds him
+    less = detect.talkers(talk, sum(talk[:3]))
+    assert [trials.heard_in_mix(t, LIM) for t in less] == [True, True, True, False]
+
+
 def started_apart(*delays_ms):
     """One recording per talker, each from another start of the clients, so with another delay."""
     cases = []
@@ -481,6 +495,48 @@ def test_a_talker_who_is_late_in_the_mix_is_still_found(who):
     got = judged(pairs)
     assert got["talker_control"]["found"]
     assert trials._spread(got["good"]) == pytest.approx(12, abs=0.2)
+
+
+def after_a_pause(clean, soft=0):
+    """(input, output, sample) with 0.3 s without speech, up to that sample. `soft`: so many ms of soft sound before
+    it that are in the input only, as a client that suppresses noise leaves them out."""
+    x, y, clips = clean
+    k = loud_place(y, clips, 400)
+    x, y = x.copy(), y.copy()
+    x[k - 300 * 48 : k] *= 1e-4
+    x[k - soft * 48 : k] = 0.004 * np.random.default_rng(3).normal(0, 1, soft * 48)
+    y[k - 300 * 48 : k + 312] *= 1e-4
+    return x, y, k
+
+
+@pytest.mark.parametrize("speech_ms", [120, 200])
+def test_a_cut_just_after_the_buffer_moved_is_still_a_jump(clean, speech_ms):
+    """The delay goes up by 10 ms in a pause, and a cut takes it back after so little speech."""
+    x, y, k = after_a_pause(clean)
+    up, at = k - 150 * 48, k + (speech_ms + 10) * 48
+    z = np.concatenate([y[:up], np.zeros(480), y[up:-480]])
+    z = np.concatenate([z[:at], z[at + 480 :], np.zeros(480)])
+    got = events(x, z, "delay_jump")
+    assert [round(e["ms"]) for e in got] == [10, -10]
+    for e, true in zip(got, (up / SR, at / SR), strict=True):
+        assert e["between_s"][0] - 0.05 <= true <= e["between_s"][1] + 0.05
+
+
+def test_a_jump_where_the_client_left_soft_speech_out_lies_between_two_moments(clean):
+    """Soft speech that is not in the output has no delay, so it cannot tell on which side of it the jump was."""
+    x, y, k = after_a_pause(clean, soft=250)
+    at = k + 30 * 48
+    z = np.concatenate([y[:at], y[at + 480 :], np.zeros(480)])
+    (e,) = events(x, z, "delay_jump")
+    assert e["ms"] == pytest.approx(-10, abs=0.5)
+    assert e["between_s"][0] < k / SR - 0.2 and e["between_s"][1] > at / SR - 0.02
+
+
+def test_a_jump_costs_half_after_a_pause_and_at_a_click():
+    active = np.ones(100, bool)
+    active[20:30] = active[50:59] = False  # 100 ms is a pause, and 90 ms is none
+    cost = delay._costs(active, 6.0, [0.9], 0.1)
+    assert np.flatnonzero(cost == 3.0).tolist() == [30, *range(75, 83)] and set(cost) == {3.0, 6.0}
 
 
 def test_events_during_a_chirp_do_not_count(clean):

@@ -239,6 +239,11 @@ def talker_pairs(cases, start_after=0.05, seconds=4.0):
     return [(ref, np.concatenate([deg[k:], np.zeros(k)])) for (ref, deg), k in zip(pairs, more, strict=True)]
 
 
+def heard_in_mix(talker, lim):
+    """Whether this talker is in the mix: his delay stays the same, or steps once."""
+    return talker["peak_ratio_db"] >= lim["talker_peak_db"] or talker["step_ratio_db"] >= lim["talker_step_db"]
+
+
 def talker_trial(pairs, key, lim, heard=True):
     """Both talker faults and their control on one mix. `heard`: every talker came out of the client."""
     if not heard:
@@ -252,19 +257,20 @@ def talker_trial(pairs, key, lim, heard=True):
     spread = detect.talkers(refs, late)
     out = {"key": key, "good": good, "gone": gone, "missing": missing, "late": spread}
     if lim:
-        absent = [t["peak_ratio_db"] < lim["talker_peak_db"] for t in missing]
+        absent = [not heard_in_mix(t, lim) for t in missing]
         out["talker_missing"] = {
             "found": absent[gone] and sum(absent) == 1,
-            "evidence": [t["peak_ratio_db"] for t in missing],
+            "evidence": [[t["peak_ratio_db"], t["step_ratio_db"]] for t in missing],
         }
         out["packets_buffered_by_count"] = {
             "found": _spread(spread) > lim["talker_spread_ms"],
             "evidence": _spread(spread),
         }
-        control = (
-            any(t["peak_ratio_db"] < lim["talker_peak_db"] for t in good) or _spread(good) > lim["talker_spread_ms"]
-        )
-        out["talker_control"] = {"found": control, "evidence": [t["peak_ratio_db"] for t in good] + [_spread(good)]}
+        control = not all(heard_in_mix(t, lim) for t in good) or _spread(good) > lim["talker_spread_ms"]
+        out["talker_control"] = {
+            "found": control,
+            "evidence": [[t["peak_ratio_db"], t["step_ratio_db"]] for t in good] + [_spread(good)],
+        }
     return out
 
 

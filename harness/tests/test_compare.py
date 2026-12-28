@@ -579,6 +579,30 @@ def test_what_opus_alone_would_not_give_is_told_and_decides_nothing():
     assert text.count("no longer holds") == 1 and f"{mine[1]['run']}: most packets differ" in text
 
 
+def test_brmble_may_not_cut_off_more_peaks_than_mumble():
+    def judged(*peaks):
+        """`peaks` per combination: how many in each text."""
+        rows = [
+            row(v, t) | {"cut_off_peaks": [0.5] * n} for v, own in zip(FOUR, peaks, strict=True)
+            for t, n in zip(TEXTS, own, strict=True)
+        ]  # fmt: skip
+        r = compare.summary(rows, FOUR, None)
+        text = report.compare_md(r | {"sessions": {}})
+        many = [v for v in FOUR[1:] if r["variants"][v]["cut_off"]["too_many"]]
+        assert (r["status"] == "fail") == bool(many) == ("more voice peaks cut off" in text)
+        return many
+
+    none, some = [0] * 6, [0, 2, 0, 1, 0, 0]
+    assert judged(some, some, none, none) == []
+    assert judged(some, none, some, some) == []  # as many is not more
+    # Brmble talks: one peak more is too many, wherever it is.
+    assert judged(some, some, [3, 0, 0, 0, 1, 0], none) == [FOUR[2]]
+    assert judged(none, none, none, [0, 0, 0, 0, 0, 1]) == [FOUR[3]]
+    # Mumble talks: its volume control never does the same twice, so it takes more than chance.
+    assert judged(some, [1, 2, 1, 1, 1, 0], none, none) == []
+    assert judged(some, [1, 3, 1, 2, 1, 1], none, none) == [FOUR[1]]
+
+
 def test_the_report_says_whether_the_limits_are_frozen():
     r = compare.summary([row(v, t) for v in FOUR for t in TEXTS], FOUR, "rig-tuned") | {"sessions": {}}
     for left, says in (([], "(frozen by the owner)"), (["ranges.rig-tuned"], "(not final: ranges.rig-tuned)")):
