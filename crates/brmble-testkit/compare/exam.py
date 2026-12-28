@@ -82,9 +82,9 @@ def behind(rows, clips):
 
 def above_8_khz(rows, on, clips):
     """The power there without any loss, and that of the original, in the frames that have copies."""
-    chosen = [row for row in rows if row[0] in on and any(clip["start_s"] * 100 <= row[0] <= clip["end_s"] * 100
-                                                          for clip in clips)]
-    return [sum(10 ** (row[3][column] / 10) for row in chosen) for column in (6, 7)]
+    number, levels = np.array([row[0] for row in rows]), np.array([row[3][6:8] for row in rows])
+    inside = sum((number >= clip["start_s"] * 100) & (number <= clip["end_s"] * 100) for clip in clips) > 0
+    return (10 ** (levels[inside & np.isin(number, list(on))] / 10)).sum(axis=0).tolist()
 
 
 def switched(copies, clips):
@@ -176,13 +176,15 @@ class Exam:
     def __init__(self, directory):
         found = json.loads((directory / "exam.json").read_text(encoding="utf-8"))
         self.found, self.reports, self.line = found, found["reports"], found["line"]
-        self.scores, self.outcomes = {}, []
+        self.scores, self.outcomes, self.twice = {}, [], False
         with open(directory / "exam.csv", encoding="utf-8") as file:
             for row in csv.DictReader(file):
                 for cell in CELLS:
                     if row[cell]:
                         scores = self.scores.setdefault((cell, row["metric"], row["trace"]), {})
-                        scores[row["speaker"], int(row["clip"]), int(row["draw"])] = float(row[cell])
+                        key = row["speaker"], int(row["clip"]), int(row["draw"])
+                        self.twice |= key in scores
+                        scores[key] = float(row[cell])
         self.loud = {}
         for one in found["loud"]:
             speakers = self.loud.setdefault(one["trace"], {}).setdefault(one["cell"], {})
@@ -192,10 +194,10 @@ class Exam:
     def faults(self):
         """Everything that is not as it has to be."""
         found, clips = self.found, self.found["clips"]
-        faults = list(found["faults"])
+        faults = list(found["faults"]) + ["a score is there twice"] * self.twice
 
         def same(what, there, wanted):
-            there, wanted = Counter(there), Counter(wanted)
+            there, wanted = Counter(list(there)), Counter(wanted)
             for word, others in (("missing", wanted - there), ("too much", there - wanted)):
                 if others:
                     some = ", ".join(str(one) for one in list(others)[:3])
@@ -446,7 +448,11 @@ def main():
     elif sys.argv[1] == "losses":
         losses(Path(sys.argv[2]), int(sys.argv[3]))
     else:
-        Exam(Path(sys.argv[1])).judge()
+        try:
+            Exam(Path(sys.argv[1])).judge()
+        except Exception:
+            print("\nX34: UNDECIDED. The verdict itself broke down.")
+            raise
 
 
 if __name__ == "__main__":

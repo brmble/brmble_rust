@@ -538,7 +538,7 @@ Rule 7 chose between two ways and rule 10 was about DRED, so there are none.
 
 - **Passed:** every rule holds.
 - **Not passed:** at least one does not.
-- **Undecided:** no rule fails, but in rule 11 an upper end against A72 is above its limit while the average is not. Or a check failed, and then nothing is judged:
+- **Undecided:** no rule fails, but in rule 11 an upper end against A72 is above its limit while the average is not, or c has no frames to compare. Or a check failed, and then nothing is judged:
     - **Everything is there,** once: every cell, trace, draw, clip and case of the full line. Every number is one. Everything was made from the same commit, programs, speech and losses.
     - **The speech** has its hash.
     - **The simulator** brings back as much missing speech as follows from the losses, on N4, N5 and N6, if it always waits for copies (E72w). At most 5 points apart, as in the first trial.
