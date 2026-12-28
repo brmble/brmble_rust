@@ -9,6 +9,7 @@ and that is added to each value.
 """
 
 import json
+from collections import Counter
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -26,6 +27,7 @@ GUARD = LIMITS["guard_ms"]
 BITRATE = 72000  # of the program with this server
 # Opus holds back the last 2.5 ms of a packet. That was sent, but nobody hears it. It counts as heard.
 HELD_BACK = opus.lookahead(BITRATE) / SR
+FRAME = SR // 100  # of Mumble. It fades the first one in
 FOUND = 0.6  # correlation from which a piece of the microphone is in the loudspeaker
 # The same for a piece that is searched in the whole recording, where chance has many tries. Measured on the ten
 # calibration speakers, 400 pieces of 200 ms: chance gave at most 0.89, and 99% of the real ones had 0.98 or more.
@@ -109,6 +111,36 @@ class Recording:
         i = int(np.argmax(like))
         return (a - first - i - _vertex(like, i)) / R, float(like[i])
 
+    def _fits(self, first, delay, size):
+        """How well the first sound of an utterance fits the microphone with about this delay: (likeness, delay)."""
+        n = int(size * SR)
+        sound = self.ear[first : first + n]
+        fade = np.minimum(np.arange(n) / FRAME, 1)
+        best = (-1.0, delay)
+        for fine in range(-24, 25, 2):
+            p = first - round(delay * SR) + fine
+            if 0 <= p <= len(self.mic) - n and len(sound) == n:
+                spoken = self.mic[p : p + n] * fade
+                like = sound @ spoken / np.sqrt((sound @ sound) * (spoken @ spoken) + 1e-12)
+                best = max(best, (float(like), delay - fine / SR))
+        return best
+
+    def first_delays(self, first, usual):
+        """The delays that the first sound of an utterance can have, the most likely one first. `usual` is that of
+        the sound after it.
+
+        The buffer of Mumble can move by whole frames just then. If the first 40 ms fit the usual delay, it did not.
+        If they do not, it is one of a few steps, and a voice is too much like itself to always say which. So all steps
+        that fit about as well count. Measured with moves that were made up, at 80 moments of the plan: without a move
+        every unmute is judged rightly. With one frame of made-up sound right after the first packet, the worst case,
+        21 good ones were not judged and 4 were called too early. Of 80 leaks of 20 ms 75 were found and 1 was missed.
+        """
+        like, delay = self._fits(first, usual, 0.04)
+        if like > 0.95:
+            return [delay]
+        steps = sorted((self._fits(first, usual + 0.01 * k, 0.0125) for k in range(-3, 4)), reverse=True)
+        return [delay for like, delay in steps if like >= steps[0][0] - 0.1]
+
     def last_sound(self, start, end):
         """The end of the last sound in this time, in seconds."""
         found = np.flatnonzero(self.sound[int(start * SR) : int(end * SR)])
@@ -184,7 +216,8 @@ def _closing(recording, click, later, until):
     begin = click.at - 0.5
     delay, like = recording.delay(begin, click.at - 0.05)
     if like < FOUND:
-        event.not_judged = f"the speech before it is not heard (likeness {like:.2f})"
+        event.not_judged = "the speech before it is not heard"
+        event.notes.append(f"likeness {like:.2f}")
         return event
     # The last piece decides, because the buffer can have moved.
     near, like = recording.delay(click.at - 0.17, click.at - 0.05, near=delay)
@@ -231,21 +264,37 @@ def _opening(recording, click, until):
     if first is None:
         event.not_judged = "nothing is heard after it"
         return event
-    # Not from the very start: Mumble fades the first 10 ms in.
-    delay, like = recording.origin(first + 0.02, min(first + 0.32, recording.seconds))
+    usual, like = recording.origin(first + 0.1, min(first + 0.4, recording.seconds))
     if like < FOUND:
-        event.not_judged = f"what is heard after it is not the microphone (likeness {like:.2f})"
+        event.not_judged = "what is heard after it is not the microphone"
+        event.notes.append(f"likeness {like:.2f}")
         return event
-    heard = first - delay
-    event.values[f"{kind}_before"] = 1000 * (click.at - heard) + click.late_ms
-    if kind == "unmute":
-        event.values["unmute_lost"] = 1000 * (heard - click.at) + click.late_ms
+
+    def values(delay):
+        found = {f"{kind}_before": 1000 * (click.at - first + delay) + click.late_ms}
+        if kind == "unmute":
+            found["unmute_lost"] = 1000 * (first - delay - click.at) + click.late_ms
+        return found
+
+    delays = recording.first_delays(round(first * SR), usual)
+    if abs(delays[0] - usual) > 0.005:
+        event.notes.append("the buffer of the listener moved right after it")
+    possible = [values(delay) for delay in delays]
+    event.values = possible[0]
+    if len({tuple(value > ROWS[row]["limit"] for row, value in found.items()) for found in possible}) > 1:
+        event.not_judged = "the buffer of the listener moved, and nobody can say which sound was the first"
+        event.notes.append(
+            f"it can be {', '.join(f'{found[kind + "_before"]:.0f}' for found in possible)} ms before it"
+        )
+        event.values = {}
     return event
 
 
-def summary(events):
-    """The rows of the table for the events of one combination, and the verdict."""
+def summary(events, planned):
+    """The rows of the table for the events of one combination, and the verdict. `planned` is how many mutes and how
+    many unmutes there have to be, by name."""
     judged = [e for e in events if e.not_judged is None]
+    names = list(planned)
     rows = {}
     for row in ROWS:
         values = [e.values[row] for e in judged if row in e.values]
@@ -253,13 +302,22 @@ def summary(events):
             over = sum(value > ROWS[row]["limit"] for value in values)
             rows[row] = {"worst": max(values), "median": float(np.median(values)), "events": len(values), "over": over}
     red = sum(bool(e.over) for e in judged)
-    # A mute and its unmute each have to be judged often enough.
-    counts = {name: sum(e.name == name for e in judged) for name in dict.fromkeys(e.name for e in events)}
+    # Right after an unmute is where a fault would sit. So a mute and its unmute are counted apart, with all causes.
+    counts = {name: sum(e.name == name for e in judged) for name in names}
+    causes = {name: dict(Counter(e.not_judged for e in events if e.name == name and e.not_judged)) for name in names}
+    share = LIMITS["least_judged"] / LIMITS["events_per_combination"]
     if red > LIMITS["events_over_a_limit"]:
         verdict = "red"
-    elif min(counts.values(), default=0) < LIMITS["least_judged"]:
+    elif any(counts[name] < share * number for name, number in planned.items()):
         # Too little was seen to say that it is good.
         verdict = "none"
     else:
         verdict = "green"
-    return {"events": len(events), "judged": counts, "red": red, "verdict": verdict, "rows": rows}
+    return {
+        "events": {name: sum(e.name == name for e in events) for name in names},
+        "judged": counts,
+        "not_judged": causes,
+        "red": red,
+        "verdict": verdict,
+        "rows": rows,
+    }

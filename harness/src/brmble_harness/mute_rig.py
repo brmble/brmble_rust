@@ -4,6 +4,7 @@ What a recording is, comes from three words: its kind (mute, key or changes), it
 number. See harness/mute/README.md.
 """
 
+import functools
 import hashlib
 import json
 import os
@@ -19,14 +20,14 @@ import soundfile as sf
 from . import corpus, rig
 from .config import limits
 from .material import SPEECH_DBFS
-from .mute import LOUD, Click, Recording, find_clicks
-from .signals import SR, active_level, db, fade, frame_power, runs, undb
+from .mute import LOUD, Click, R, Recording, _likeness, find_clicks
+from .signals import SR, active_level, db, fade, frame_power, runs, to_16k, undb
 
 FOLDER = rig.ROOT / "mute"
 KINDS = ("mute", "key", "changes")
 ROUTES = ("udp", "tunnel")
-EVENTS = 8  # mutes, or holds of the talk key, in one recording
-RECORDINGS = 10  # of each kind on each route
+EVENTS = {"mute": 8, "key": 8, "changes": 2}  # mutes, or holds of the talk key, in one recording
+RECORDINGS = {"mute": 10, "key": 10, "changes": 5}  # on each route
 LISTENER = "tuned"
 # The evaluation speakers stay unused until the owner decides about them (docs/research/03, section 8.4).
 SPLIT = "calibration"
@@ -34,6 +35,9 @@ SPLIT = "calibration"
 LEAD = 1.0  # seconds before the speech. The first sample is a sound, so that the talker knows when it begins
 SPOT = 0.6  # somebody speaks without a pause for this long around a command: 0.1 s before it and 0.4 s after it
 BEFORE, AFTER = 0.13, 0.45
+# In the first moments of an utterance the buffer of the listener often moves by whole frames of 10 ms.
+SETTLED = 0.5  # seconds before a mute, in which somebody speaks for at least half of the time
+DISTINCT = 0.8  # an unmute comes where the voice is less like itself than this, so that such a step can be seen
 APART = 2.0  # seconds between two commands
 LONG = 24.0  # seconds of a mute in which everything else changes
 FORGOTTEN = 3.0  # seconds at the end, in which what was said before can still come
@@ -41,38 +45,56 @@ FORGOTTEN = 3.0  # seconds at the end, in which what was said before can still c
 
 def make(kind, number):
     """(speech, plan of the commands as [(seconds, command)]). No sentence is in two recordings of one kind."""
-    if not 0 <= number < RECORDINGS:
-        raise ValueError(f"there are {RECORDINGS} recordings of each kind")
-    sentences = corpus.utterances(SPLIT)
-    sentences = random.Random(f"mute/{kind}").sample(sentences, len(sentences))[number::RECORDINGS]
-    rng = random.Random(f"mute/{kind}/{number}")
-    closes, opens = ("key-up", "key-down") if kind == "key" else ("mute", "unmute")
-    # With a talk key nobody hears anything until the first hold.
-    commands = [opens, closes] * EVENTS if kind == "key" else [closes, opens] * (2 if kind == "changes" else EVENTS)
-    parts, plan, n, last = [], [], 0, LEAD
-    while commands and sentences:
-        x = _sentence(sentences.pop())
-        found = _spots(x)
-        wait = LONG if kind == "changes" and commands[0] == opens else APART
-        for start, end in found:
-            at = LEAD + n / SR + rng.uniform(start + BEFORE, end - AFTER)
-            if commands and at - last >= wait:
-                plan.append((at, commands.pop(0)))
-                last, wait = at, LONG if kind == "changes" and commands[:1] == [opens] else APART
-        # Without a moment for a command a sentence only makes the recording longer, but a long mute needs that.
-        if found or wait == LONG or not parts:
-            parts.append(x)
-            n += len(x)
-    while sentences and LEAD + n / SR < last + FORGOTTEN:
-        parts.append(_sentence(sentences.pop()))
-        n += len(parts[-1])
-    if commands:
-        raise corpus.CorpusError(f"there is too little speech for {kind} {number}")
-    x = np.concatenate([np.zeros(int(LEAD * SR)), *parts])
+    if not 0 <= number < RECORDINGS[kind]:
+        raise ValueError(f"there are {RECORDINGS[kind]} recordings of the kind {kind}")
+    names, plan = _plans(kind)[number]
+    x = np.concatenate([np.zeros(int(LEAD * SR)), *(_sentence(corpus.entry(name)) for name in names)])
     x[0] = 0.01
     if kind == "changes":
         plan = sorted(plan + _changes(plan))
     return x, [*plan, (len(x) / SR, "end")]
+
+
+@functools.cache
+def _plans(kind):
+    """(names of the sentences, commands) of every recording of this kind."""
+    rng = random.Random(f"mute/{kind}")
+    names = [entry["name"] for entry in corpus.utterances(SPLIT)]
+    names = rng.sample(names, len(names))
+    return [_plan(kind, names, rng) for _ in range(RECORDINGS[kind])]
+
+
+def _plan(kind, names, rng):
+    """Takes the sentences that it needs out of the names: every time the first one in which the next command fits."""
+    closes, opens = ("key-up", "key-down") if kind == "key" else ("mute", "unmute")
+    # With a talk key nobody hears anything until the first hold.
+    commands = ([opens, closes] if kind == "key" else [closes, opens]) * EVENTS[kind]
+    taken, plan, now = [], [], LEAD
+
+    def fitting(name):
+        """The commands that come in this sentence if it is the next one."""
+        new, last = [], plan[-1][0] if plan else LEAD
+        for to_close, to_open in _moments(name)[1]:
+            command = next(iter(commands[len(plan) + len(new) :]), None)
+            wait = LONG if kind == "changes" and command == opens else APART
+            fit = [now + at for at in (to_open if command == opens else to_close) if now + at - last >= wait]
+            if command and fit:
+                last = rng.choice(fit)
+                new.append((last, command))
+        return new
+
+    while len(plan) < len(commands) or now < plan[-1][0] + FORGOTTEN:
+        if not names:
+            raise corpus.CorpusError(f"there is too little speech for the recordings {kind}")
+        name, new = next(((name, new) for name in names if (new := fitting(name))), (None, []))
+        if not new:
+            # The next command is not yet due, or there is none. This needs no sentence that is fit for one.
+            name = min(names, key=lambda name: len(_moments(name)[1]))
+        names.remove(name)
+        taken.append(name)
+        plan += new
+        now += _moments(name)[0]
+    return taken, plan
 
 
 def _sentence(entry):
@@ -89,8 +111,32 @@ def _loud(x):
     return db(frame_power(x, SR // 50, SR // 100)) > active_level(x)[0] - LOUD + 1
 
 
-def _spots(x):
-    return [(a / 100, b / 100) for a, b in runs(_loud(x)) if b - a >= 100 * SPOT]
+@functools.cache
+def _moments(name):
+    """The seconds of a sentence, and for every place where somebody speaks long enough: the moments that are fit to
+    close the microphone, and those to open it."""
+    x = _sentence(corpus.entry(name))
+    loud, x16, found = _loud(x), to_16k(x), []
+    for a, b in runs(loud):
+        if b - a < 100 * SPOT:
+            continue
+        moments = np.arange(a / 100 + BEFORE, b / 100 - AFTER, 0.01)
+        ends = [round(100 * at) for at in moments]
+        half = round(100 * SETTLED)
+        to_close = [
+            at for at, end in zip(moments, ends, strict=True) if end >= half and loud[end - half : end].mean() >= 0.5
+        ]
+        found.append((to_close, [at for at in moments if _alike(x16, at) < DISTINCT]))
+    return len(x) / SR, found
+
+
+def _alike(x16, at):
+    """How much the 25 ms from here are like the sound 3 to 35 ms earlier or later. 1 is a pure repetition."""
+    a, n, near, far = (round(s * R) for s in (at, 0.025, 0.003, 0.035))
+    first = max(0, a - far)
+    like = _likeness(x16[a : a + n], x16[first : a + n + far])
+    like[max(0, a - first - near) : a - first + near] = 0
+    return like.max()
 
 
 # While somebody is muted, everything else changes that also opens or closes the microphone. In seconds after the mute.
@@ -129,6 +175,15 @@ def trace(route, plan):
         "keep_order": True,
         "periods": periods,
     }
+
+
+def tool():
+    """A hash of all that chooses the moments and judges them. Every recording of a verdict has to have the same."""
+    package = rig.ROOT / "src" / "brmble_harness"
+    files = [package / f"{name}.py" for name in ("mute", "mute_rig", "delay", "signals", "opus", "corpus", "material")]
+    # The same on every system, whatever git does with line ends there.
+    parts = [path.read_text(encoding="utf-8").encode() for path in (*files, FOLDER / "limits.json")]
+    return hashlib.sha256(b"\0".join(parts)).hexdigest()
 
 
 def ensure_image():
@@ -181,6 +236,7 @@ def record(out, kind, route, number, built, trial):
         "route": route,
         "number": number,
         "trial": trial,
+        "tool": tool(),
         "brmble": build_,
         "image": image,
         "started": started,
@@ -245,6 +301,9 @@ def invalid_reasons(run, out):
     if run["stall"] is None or run["stall"]["late_ms_max"] > lim["stall_ms"]:
         why.append(f"machine stalled: {run['stall']}, limit {lim['stall_ms']} ms")
     problems = json.loads((out / "proxy-stats.json").read_text())["problems"]
+    if run["kind"] == "changes":
+        # The talker leaves there and comes back.
+        problems = [problem for problem in problems if problem != "a client was gone for a while"]
     why += [f"proxy: {problem}" for problem in problems]
     return why + wrong_route(run, out)
 

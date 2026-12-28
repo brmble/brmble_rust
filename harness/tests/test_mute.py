@@ -4,7 +4,7 @@ import made_up
 import numpy as np
 import pytest
 
-from brmble_harness.mute import LIMITS, ROWS, Event, find_clicks, judge, summary
+from brmble_harness.mute import FRAME, LIMITS, ROWS, Event, find_clicks, judge, summary
 from brmble_harness.signals import SR
 
 
@@ -140,13 +140,39 @@ def events(good, over=0, not_judged=0):
 
 def test_the_verdict():
     least, all_of_them = LIMITS["least_judged"], LIMITS["events_per_combination"]
-    assert summary(events(all_of_them))["verdict"] == "green"
-    assert summary(events(least, not_judged=all_of_them - least))["verdict"] == "green"
-    assert summary(events(least - 1, not_judged=9))["verdict"] == "none"
-    assert summary(events(all_of_them - 1, over=1))["verdict"] == "red"
-    # Of each of the two commands.
-    half = [Event("unmute", 0, {"unmute_lost": 0.0}) for _ in range(least - 1)]
-    assert summary(events(all_of_them) + half)["verdict"] == "none"
+    planned = {"mute": all_of_them}
+    assert summary(events(all_of_them), planned)["verdict"] == "green"
+    assert summary(events(least, not_judged=all_of_them - least), planned)["verdict"] == "green"
+    assert summary(events(least - 1, not_judged=9), planned)["verdict"] == "none"
+    assert summary(events(all_of_them - 1, over=1), planned)["verdict"] == "red"
     # Also if too little could be judged.
-    assert summary(events(3, over=1))["verdict"] == "red"
-    assert summary([])["verdict"] == "none"
+    assert summary(events(3, over=1), planned)["verdict"] == "red"
+    assert summary([], planned)["verdict"] == "none"
+
+
+def test_mutes_and_unmutes_are_counted_apart():
+    least, all_of_them = LIMITS["least_judged"], LIMITS["events_per_combination"]
+    planned = {"mute": all_of_them, "unmute": all_of_them}
+    good = [Event("unmute", 0, {"unmute_lost": 0.0}) for _ in range(least - 1)]
+    unclear = [Event("unmute", 0, not_judged="the buffer moved") for _ in range(9)]
+    result = summary(events(all_of_them) + good + unclear, planned)
+    assert result["verdict"] == "none"
+    assert result["judged"] == {"mute": all_of_them, "unmute": least - 1}
+    assert result["not_judged"] == {"mute": {}, "unmute": {"the buffer moved": 9}}
+    # A recording without any unmute at all says nothing about them.
+    assert summary(events(all_of_them), planned)["verdict"] == "none"
+
+
+def test_an_unmute_is_not_judged_if_a_move_of_the_buffer_can_hide_a_leak():
+    mic, at = made_up.voices(8), round(made_up.UNMUTE * SR)
+    # Around the unmute the same 10 ms come again and again, so every step of the buffer fits.
+    mic[at - 10 * FRAME : at + 10 * FRAME] = np.tile(mic[at : at + FRAME], 20)
+    recording = made_up.mute(mic=mic)
+    _, unmute = judge(recording)
+    assert not unmute.over and not unmute.not_judged
+    # The first packet is heard, and then something else for two frames.
+    start = at + round(made_up.PATH * SR)
+    recording.ear[start + FRAME : start + 3 * FRAME] = 0.1 * np.random.default_rng(1).standard_normal(2 * FRAME)
+    _, unmute = judge(recording)
+    assert unmute.not_judged and "buffer" in unmute.not_judged
+    assert not unmute.values

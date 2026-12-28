@@ -4,10 +4,9 @@ import numpy as np
 from synth import syllable
 
 from brmble_harness import opus
-from brmble_harness.mute import BITRATE, Click, Recording
+from brmble_harness.mute import BITRATE, FRAME, Click, Recording
 from brmble_harness.signals import SR
 
-FRAME = SR // 100
 PATH = 0.05  # seconds from the microphone to the loudspeaker, without the 2.5 ms of Opus
 MUTE, MUTED, UNMUTE = 2.0, 2.008, 5.0
 
