@@ -6,7 +6,7 @@ The Mumble protocol without I/O. The crate opens no socket, reads no clock and s
 |---|---|
 | `Session` (crate root) | One client of one server, across all its connections: login, UDP or tunnel, mute state, reconnecting |
 | `control` | TCP frames and Mumble's protobuf messages, with an incremental decoder |
-| `packet` | UDP packets behind the trait `PacketFormat`; `Legacy` is the format from before 1.5 |
+| `packet` | UDP packets behind the trait `PacketFormat`: `Protobuf` since 1.5, `Legacy` before that |
 | `crypt` | OCB2-AES128 |
 | `bandwidth` | Encoder settings that fit the limit of the server |
 
@@ -79,7 +79,9 @@ The tests with the official server need Docker and run only when asked for: `car
 - **Text is bytes.** Mumble's server relays text without checking it, and `prost` refuses a message with invalid UTF-8. `build.rs` therefore turns `string` into `bytes`; otherwise one user could disconnect all others.
 - **Only the messages we use are decoded**, and without their lists. A list of empty entries takes over 100 times its size in memory; an 8 MB frame would become 1 GB. Add a message or list to `build.rs` when something needs it, with a limit.
 - **One reconnect for UDP becomes available again** after UDP worked for 10 minutes, or when the user connects. A router that drops its table once a day would otherwise leave a long session on the tunnel.
+- **We announce 1.5.0, and the server decides the format of voice.** A server of 1.5 or later then uses the protobuf format in both directions, an older one the old format. The session learns the version before anything else and again with every connection. `item_02`, `format_follows_the_version_of_the_server` and the property tests in `packet/protobuf.rs`, which compare with what `prost` makes of the official `MumbleUDP.proto`, cover this.
+- **The new format does nothing for the sound.** With packets of 10 ms and 72 kb/s, one to the server gets 4 bytes longer and one from it 5, so 3 to 4 kb/s for each talker [computed]. It has room for what Mumble adds later. We read past the position of a speaker, the volume for somebody who listens to a channel from outside, and any field we do not know.
 - **No fuzz targets.** `cargo fuzz` needs a nightly compiler. Property tests cover all decoders of network input and the session.
 - **Two differences from `CryptStateOCB2`:** its replay history starts with zeros and so refuses some late packets that were never seen, and its loss counter keeps one packet that came late. Neither changes what is sent.
 
-`proto/Mumble.proto` and the ported parts come from Mumble 1.5.939, see [LICENSE-mumble.txt](LICENSE-mumble.txt).
+`proto/Mumble.proto`, `proto/MumbleUDP.proto` and the ported parts come from Mumble 1.5.939, see [LICENSE-mumble.txt](LICENSE-mumble.txt).

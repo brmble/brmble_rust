@@ -17,7 +17,7 @@ use crate::control::messages::{
 };
 use crate::control::{ControlMessage, Frame, FrameDecoder, FrameError, tunnel_frame};
 use crate::crypt::{CRYPT_OVERHEAD, CryptState, CryptStats};
-use crate::packet::{Legacy, Packet, PacketError, PacketFormat, TARGET_NORMAL, Voice};
+use crate::packet::{Legacy, Packet, PacketError, PacketFormat, Protobuf, TARGET_NORMAL, Voice};
 use crate::{MAX_UDP_PACKET, Time};
 
 use limiter::RateLimiter;
@@ -26,9 +26,11 @@ use roster::{Roster, text};
 pub use udp::Route;
 use udp::{Fallback, PING_INTERVAL, UdpLink};
 
-/// Version 1.4.0. From 1.5 on, the server would use the protobuf format for UDP.
-const ANNOUNCED_VERSION: u32 = 1 << 16 | 4 << 8;
-const FORMAT: &dyn PacketFormat = &Legacy::Client;
+/// Version 1.5.0, which we announce. From here on Mumble has the protobuf format for voice. It is used if both sides are
+/// at least this new.
+const VERSION_1_5: u64 = 1 << 48 | 5 << 32;
+/// The same as servers before 1.5 read it.
+const VERSION_1_5_OLD_STYLE: u32 = 1 << 16 | 5 << 8;
 
 /// Time for TCP and TLS, and again for the login. Mumble uses the same for connecting.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -331,6 +333,9 @@ struct Connection {
     roster: Roster,
     own_session: u32,
     udp: Option<UdpLink>,
+    /// How voice and pings over UDP look. The server says its version before anything else.
+    format: &'static dyn PacketFormat,
+    format_is_known: bool,
     bandwidth_limit: Option<u32>,
 
     next_ping: Time,
@@ -359,6 +364,8 @@ impl Connection {
             roster: Roster::default(),
             own_session: 0,
             udp: None,
+            format: &Legacy::Client,
+            format_is_known: false,
             bandwidth_limit: None,
             next_ping: now,
             unanswered_since: None,
@@ -546,7 +553,9 @@ impl Session {
         if opus.is_empty() {
             return Err(VoiceBlocked::Invalid(PacketError::Truncated));
         }
-        let packet = FORMAT
+        let packet = self
+            .connection
+            .format
             .encode(&Packet::Voice(Voice {
                 speaker: None,
                 target: TARGET_NORMAL,
@@ -702,7 +711,8 @@ impl Session {
         // The server counts this message for its rate limit.
         self.connection.limiter.take(now);
         let version = Version {
-            version_v1: Some(ANNOUNCED_VERSION),
+            version_v1: Some(VERSION_1_5_OLD_STYLE),
+            version_v2: Some(VERSION_1_5),
             release: Some(self.release.clone().into_bytes()),
             ..Default::default()
         };
@@ -818,13 +828,14 @@ impl Session {
             self.outputs.push_back(Output::Tcp(tunnel_frame(packet)));
             return;
         };
-        // A 1.5 server takes an encrypted datagram that starts with 1 for a ping in its new format,
-        // and then no longer reads the old format inside (`UDPDecoder::decode`). The first byte is
-        // the nonce, so that costs one of 256 packets. A ping without meaning takes that place.
-        // If its noise happens to be a valid ping, the server stops there and counts it as lost, so
-        // this looks for one that is not. That happens to 1 of 13.
+        // A 1.5 server looks for public pings before it decrypts, and those start with 1
+        // (`UDPDecoder::decode`). The first byte of ours is the nonce, so that is one of 256 packets.
+        // If the rest happens to be a valid ping as well, which is 1 of 13, the server stops there
+        // and the packet is lost. A ping without meaning takes that place, one that is not valid from
+        // outside.
         if udp.crypt.encrypt_nonce()[0] == 0 {
-            let pings = (0..16).map(|n| ping_packet(u64::MAX - n));
+            let format = self.connection.format;
+            let pings = (0..16).map(|n| ping_packet(format, u64::MAX - n));
             let is_noise =
                 |datagram: &[u8]| <() as prost::Message>::decode(&datagram[1..]).is_err();
             let filler = udp.crypt.encrypt_one_of(pings, is_noise);
@@ -832,6 +843,11 @@ impl Session {
         }
         let datagram = udp.crypt.encrypt(packet);
         self.outputs.push_back(Output::Udp(datagram));
+    }
+
+    fn send_packet_ping(&mut self, now: Time, route: Route) {
+        let ping = ping_packet(self.connection.format, timestamp(now));
+        self.send_packet(&ping, route);
     }
 
     fn start_attempt(&mut self, now: Time) {
@@ -917,7 +933,7 @@ impl Session {
             && udp.next_ping() <= now
         {
             let fallback = udp.ping_sent(now);
-            self.send_packet(&ping_packet(timestamp(now)), Route::Udp);
+            self.send_packet_ping(now, Route::Udp);
             match fallback {
                 Fallback::None => {}
                 // Takes the place of the next one. TCP sends a lost packet again after a time that
@@ -926,7 +942,7 @@ impl Session {
                 Fallback::AskTunnel => self.send_ping(now),
                 Fallback::ToTunnel { was_stable } => {
                     self.udp_restore_used &= !was_stable;
-                    self.send_packet(&ping_packet(timestamp(now)), Route::Tunnel);
+                    self.send_packet_ping(now, Route::Tunnel);
                     self.event(Event::Route(Route::Tunnel));
                 }
             }
@@ -974,7 +990,7 @@ impl Session {
         // or tunnel. Any packet through the tunnel counts, so a ping does it for somebody silent.
         // It goes along every time, because a late datagram could have undone the last one.
         if self.connection.udp.is_some() && self.connection.route() == Route::Tunnel {
-            self.send_packet(&ping_packet(timestamp(now)), Route::Tunnel);
+            self.send_packet_ping(now, Route::Tunnel);
         }
     }
 
@@ -985,12 +1001,13 @@ impl Session {
         if !self.connection.udp.as_mut().is_some_and(claims) {
             return;
         }
-        let silent = FORMAT.encode(&Packet::Voice(Voice {
+        let silent = self.connection.format.encode(&Packet::Voice(Voice {
             speaker: None,
             target: TARGET_NOBODY,
             sequence: 0,
             last: true,
-            opus: &[],
+            // The protobuf format has no voice without data. This is an Opus packet with nothing in it.
+            opus: &[0],
         }));
         if let Ok(packet) = silent {
             self.send_packet(&packet, Route::Udp);
@@ -1011,7 +1028,7 @@ impl Session {
         if !matches!(self.phase, Phase::Online(_)) {
             return;
         }
-        let voice = match FORMAT.decode(packet) {
+        let voice = match self.connection.format.decode(packet) {
             Ok(Packet::Voice(voice)) => voice,
             Ok(Packet::Ping { timestamp }) => {
                 let udp = self.connection.udp.as_mut();
@@ -1061,6 +1078,7 @@ impl Session {
 
     fn on_message(&mut self, now: Time, message: ControlMessage) {
         match message {
+            ControlMessage::Version(version) => self.on_version(&version),
             ControlMessage::Reject(reject) => self.on_reject(now, &reject),
             ControlMessage::CryptSetup(setup) => self.on_crypt_setup(now, &setup),
             ControlMessage::CodecVersion(codec) if codec.opus != Some(true) => {
@@ -1085,6 +1103,25 @@ impl Session {
             // Not needed for voice.
             _ => {}
         }
+    }
+
+    /// `MumbleProto::getVersion`: servers before 1.5 only have the old number, with a byte for each part.
+    ///
+    /// Only the first one of a connection counts. A server sends no other, and a change in the middle of a call would
+    /// stop all voice.
+    fn on_version(&mut self, version: &Version) {
+        if std::mem::replace(&mut self.connection.format_is_known, true) {
+            return;
+        }
+        let version = version.version_v2.unwrap_or_else(|| {
+            let [_, major, minor, patch] = version.version_v1().to_be_bytes().map(u64::from);
+            major << 48 | minor << 32 | patch << 16
+        });
+        self.connection.format = if version >= VERSION_1_5 {
+            &Protobuf::Client
+        } else {
+            &Legacy::Client
+        };
     }
 
     fn on_reject(&mut self, now: Time, reject: &Reject) {
@@ -1349,8 +1386,8 @@ fn timestamp(now: Time) -> u64 {
     now.as_micros() as u64
 }
 
-fn ping_packet(timestamp: u64) -> Vec<u8> {
-    FORMAT
+fn ping_packet(format: &dyn PacketFormat, timestamp: u64) -> Vec<u8> {
+    format
         .encode(&Packet::Ping { timestamp })
         .expect("a ping always fits")
 }

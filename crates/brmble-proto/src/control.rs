@@ -73,10 +73,10 @@ macro_rules! control_messages {
 
 control_messages! {
     only sent {
-        Version = 0,
         Authenticate = 2,
     }
     received {
+        Version = 0,
         Ping = 3,
         Reject = 4,
         ServerSync = 5,
