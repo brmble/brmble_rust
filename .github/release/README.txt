@@ -39,11 +39,13 @@ What works
 - Make one person louder, softer or silent, only for you.
 - Choose the microphone and the loudspeaker in the settings.
 - Send while you speak, or while you hold a talk key or the button in the window. The settings have that choice.
-- The talk key also works while another program is in front. There is none at first: click "While you hold a key" in the
-  settings, then "Choose a key", and press it. The program in front gets that key too, so a letter is also typed there.
-- New, and not tried with a real mouse yet: the wheel button or a side button of your mouse can be the talk key too.
-  Click "Choose a key", and press the button beside that line. The program in front gets the click too. A game can hide
-  the button from Brmble. If it does not work in your game, please report that, with the name of the game.
+- The talk key also works while another program is in front. There is none at first: click "While you hold a key or
+  mouse button" in the settings, then "Choose a key", and press it. If you have one already, click "Change". The program
+  in front gets that key too, so a letter is also typed there.
+- New, and not tried with a real mouse yet: the wheel button or one of the two side buttons, back and forward, can be
+  the talk key too. Choose it in the same way, and press it beside that line. The program in front gets the click too.
+  A game can hide the button from Brmble. If it does not work in your game, please report that, with the name of the
+  game. Other buttons of a mouse do not work.
 - If you hold the key and say nothing for 30 seconds, Brmble stops sending. You hear a short sound, others do not.
   Let go and press again.
 - New: make steady noise softer for others, such as that of a fan. It is off at first: "Steady noise" in the settings.
@@ -55,7 +57,7 @@ What does not work yet
 
 - The talk key while a program with administrator rights is in front, for example a game that was started that way.
   Sending while you speak works there too.
-- Two keys together as talk key, or the left or right button of the mouse.
+- Two keys together as talk key.
 - Chat, screen share, and everything else of the old Brmble that is not in the list above.
 - Removing echo. Use a headset, or others can hear themselves.
 - Setting your volume by itself, as Mumble does. So others can hear you softer than in Mumble.
@@ -71,8 +73,9 @@ who can open that folder.
 To hear your talk key while another program is in front, Brmble gets every key you press during a call. It only checks
 whether it is your talk key. Other keys are never stored or sent. While you are muted or deafened it does not listen.
 With a button of the mouse as talk key, it gets every movement and click of your mouse instead, and no keys.
-While you choose a key or a button, for 10 seconds at most, it gets both in its own window, also while you are muted.
-If you choose no talk key, nothing of this happens during a call.
+If you have no talk key, Brmble gets nothing of this while another program is in front.
+While you choose a key or a button, for 10 seconds at most, it gets both the keyboard and the mouse, but only in its own
+window. That is so without a call and while you are muted too. It keeps only your choice.
 
 To remove Brmble, close it, and delete that folder and the folder with Brmble.exe. The account in it is then gone, and
 servers do not know you any more, but what a server keeps about you stays there.
