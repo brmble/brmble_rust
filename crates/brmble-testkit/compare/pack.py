@@ -14,7 +14,8 @@ from pathlib import Path
 from tables import lines
 
 LOSSY = ["N4", "N5", "N6"]
-CELLS = ["A72", "E72", "B72", "S72", "L72", "E72w", "M72", "MB72", "A43", "E43", "B43", "S43", "M43", "MB43"]
+CELLS = ["A72", "E72", "B72", "S72", "L72", "E72w", "M72", "MB72", "A43", "E43", "B43", "S43", "M43", "MB43", "G43",
+         "U43"]
 
 
 def reach(trace):
@@ -44,6 +45,9 @@ def main():
     scores, columns = {}, []
     with open(out / "trial.jsonl", "w", encoding="utf-8", newline="\n") as file:
         for cell in CELLS:
+            # These came later.
+            if cell in ("G43", "U43") and not (source / f"{cell}.jsonl").exists():
+                continue
             for line in lines(source / f"{cell}.jsonl"):
                 if line["run"] is None:
                     about = {"cell": cell, "trace": line["trace"], "report": line["report"]}

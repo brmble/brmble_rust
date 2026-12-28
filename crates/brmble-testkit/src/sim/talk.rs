@@ -62,12 +62,16 @@ impl Talker {
                 });
             }
         }
-        let look_ahead = encoder.look_ahead() as u64;
         Ok(Talker {
             packets,
             speech,
-            codec_delay: Duration::from_nanos(look_ahead * 1_000_000_000 / u64::from(SAMPLE_RATE)),
+            codec_delay: Self::codec_delay(&encoder),
         })
+    }
+
+    pub(super) fn codec_delay(encoder: &Encoder) -> Duration {
+        let look_ahead = encoder.look_ahead() as u64;
+        Duration::from_nanos(look_ahead * 1_000_000_000 / u64::from(SAMPLE_RATE))
     }
 }
 
@@ -101,6 +105,12 @@ impl Speech {
     }
 
     fn talker(&self, number: usize) -> Result<Talker, Error> {
+        let (audio, spurts) = self.said_by(number);
+        Talker::new(audio, &spurts, self.config, self.units)
+    }
+
+    /// The sound of a talker, and where they speak.
+    pub(super) fn said_by(&self, number: usize) -> (Vec<f32>, Vec<Range<usize>>) {
         let units = self.length.as_millis() as usize / 10 / self.units * self.units;
         let start = number * 73 * SAMPLE_RATE as usize / 10;
         let audio = self.audio.iter().cycle();
@@ -114,7 +124,7 @@ impl Speech {
         } else {
             std::iter::once(0..units).collect()
         };
-        Talker::new(audio, &spurts, self.config, self.units)
+        (audio, spurts)
     }
 }
 

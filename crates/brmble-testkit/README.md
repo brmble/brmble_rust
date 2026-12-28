@@ -615,8 +615,9 @@ Which way to send helps most when packets are lost, tried before anything of it 
 | The same, median delay in ms | 136, 161, 156 | 46, 156, 151 | 41, 156, 41 | 41, 151, 41 | 41 |
 
 - **So a copy at 43 kb/s is the one to build.** It passes all rules by itself. Both were candidates before the trial. The choice between them was made after the scores were seen: they are equal within 0.03 where packets are lost, and 43 costs far less and does less harm. ViSQOL on N1 is 0.017 lower. While copies are on, listeners with official Mumble get 43 kb/s as well; for the model of it that made no difference (N1 +0.02, N4 +0.01).
-- **The copies were always sent here.** A real sender hears of loss up to 5 s late. That is not in these numbers.
-- **There is no packet with a copy yet.** The simulator lets a lost packet come in together with the one that would carry it. `tests/copies.rs` proves that this and the narrow line do what they say.
+- **The copies were always sent here.** A real sender hears of loss up to 5 s late. With that the gain over tuned Mumble is +0.21, +0.39 and +0.53 on N4, N5 and N6.
+- **Nothing switches them on.** The engine can send and receive packets with a copy. A guard that should stop them on a line that is full was tried, and [it failed](compare/README.md#a-guard-that-failed): it stops them too often where they help, and not where four people share a full line.
+- **The trial had no packets with a copy yet.** The simulator lets a lost packet come in together with the one that would carry it. `tests/copies.rs` proves that this and the narrow line do what they say, and `tests/live.rs` that real packets do the same.
 - "Tuned Mumble" is the model described above: our own libopus on our own packets. Its listeners get nothing from a copy.
 - **FEC** reaches 0.15 as well (+0.19, +0.35, +0.57), but scores 0.10 lower on a clean network, with an interval down to -0.14 where the limit is -0.10. The speech coder itself is no help: without FEC it scores 0.14 to 0.31 lower than the low-delay coder on every trace. It would help listeners with official Mumble: +0.20 on N4, +0.21 on N5 and +0.33 on N6 against what we send now, for 0.03 less on N1 and 4 ms. That is an open possibility.
 
@@ -632,5 +633,6 @@ Everything is in [`compare/`](compare): `run.sh` does all steps, `tables.py` mak
 | `reorder.jsonl` | As `calls.jsonl`, for several values of `reorder_cost` |
 | `speech.json` | Which sentences of the corpus the clips are, where they are, and their hashes. The sound itself is not here |
 | `trial.csv`, `trial.jsonl`, `reach.json`, `line.jsonl` | The trial with lost packets: scores by clip, reports, what a copy can bring back, and the narrow line |
+| `guard.jsonl` | The guard that failed: reports of each call, when each talker sent copies, and what the server said that they lost |
 
-The simulation gives the same numbers every time on the same computer. With another processor a few numbers move a little: the mean delay of a call by less than 0.01 ms, and in 48 minutes with lost packets one gap of 1158 and one jump of the delay of 233.
+The simulation gives the same numbers every time on the same computer. With another processor a few numbers move a little: the mean delay of a call by less than 0.01 ms, and in 48 minutes with lost packets one gap of 1158 and one jump of the delay of 233. The most so far is 13 gaps of 2829, with four talkers on a line that is full.

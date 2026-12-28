@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::num::NonZero;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Mutex;
@@ -12,8 +13,8 @@ use brmble_engine::codec::{Application, EncoderConfig};
 use brmble_engine::playout::PlayoutConfig;
 use brmble_testkit::network::Network;
 use brmble_testkit::sim::{
-    Blocks, Brmble, Call, CopyWait, Device, Line, Log, Mumble, NetEq, Percentiles, Receiver,
-    Report, Sending, Speech, Talker, read_wav, write_wav,
+    Blocks, Brmble, Call, CopyWait, Device, Line, Live, Log, Mumble, Narrow, NetEq, Percentiles,
+    Receiver, Report, Sending, Speech, Talker, When, read_wav, write_wav,
 };
 use brmble_testkit::trace::Trace;
 use lexopt::prelude::*;
@@ -49,6 +50,11 @@ brmble-sim --speech FILE [options] TRACE...
     --copy-wait-always  It always waits so long
     --line-kbps N       All packets share a line this fast, with everything around the sound. A packet that would
                         wait longer than 100 ms is lost
+    --sender WHEN       Make the packets during the call, with real copies at 43 kb/s. The client does not do this:
+                        news (while the server says that packets get lost), no-guard (the same without the guard),
+                        always or never
+    --line-at SIDE      With --sender, who has the line: the talkers together, so that the server hears what gets
+                        lost (server, the default), or the listener
     --lead-ms N         Time that our playout thread gets for its work, 0 by default
     --set NAME=MS       Change a setting of our jitter buffer: margin, start, loss-cost, reorder-cost,
                         window, max, fade-from or fade-to
@@ -70,6 +76,8 @@ struct Options {
     voice_activity: bool,
     encoder: EncoderConfig,
     sending: Sending,
+    sender: Option<When>,
+    line_at_listener: bool,
     copy_wait: Duration,
     copy_wait_always: bool,
     lead: Duration,
@@ -102,6 +110,8 @@ fn options() -> Result<Option<Options>> {
         voice_activity: false,
         encoder: EncoderConfig::mumble(40_000),
         sending: Sending::default(),
+        sender: None,
+        line_at_listener: false,
         copy_wait: Duration::ZERO,
         copy_wait_always: false,
         lead: Duration::ZERO,
@@ -153,6 +163,22 @@ fn options() -> Result<Option<Options>> {
                     queue: Duration::from_millis(100),
                 });
             }
+            Long("sender") => {
+                o.sender = Some(match parser.value()?.string()?.as_str() {
+                    "news" => When::News,
+                    "no-guard" => When::NewsWithoutGuard,
+                    "always" => When::Always,
+                    "never" => When::Never,
+                    name => return Err(format!("no sender is called {name}").into()),
+                });
+            }
+            Long("line-at") => {
+                o.line_at_listener = match parser.value()?.string()?.as_str() {
+                    "server" => false,
+                    "listener" => true,
+                    name => return Err(format!("no side is called {name}").into()),
+                };
+            }
             Long("lead-ms") => o.lead = milliseconds(parser.value()?.parse()?)?,
             Long("set") => {
                 let setting = parser.value()?.string()?;
@@ -199,6 +225,14 @@ fn options() -> Result<Option<Options>> {
         .find(|name| !NAMES.contains(&name.as_str()))
     {
         return Err(format!("no receiver is called {name}").into());
+    }
+    if o.sender.is_some() {
+        if !o.sending.copies.is_empty() {
+            return Err("--sender makes its own copies, so not with --copies".into());
+        }
+        if o.receivers.iter().any(|name| units(name) != 1) {
+            return Err("--sender makes packets of 10 ms only".into());
+        }
     }
     Ok(Some(o))
 }
@@ -258,6 +292,32 @@ struct Cell {
     receiver: usize,
     run: usize,
     log: Log,
+    sent: Option<Seen>,
+}
+
+/// What the talkers knew and did, for each of them.
+struct Seen {
+    /// Seconds from and until which copies were on.
+    copies: Vec<Vec<[f64; 2]>>,
+    /// Mean percentage of their packets that the server missed, in its reports.
+    lost: Vec<f64>,
+}
+
+impl Seen {
+    fn of(live: &Live) -> Seen {
+        let copies = live.copies.iter().map(|on| {
+            let seconds = |on: &Range<Duration>| [on.start.as_secs_f64(), on.end.as_secs_f64()];
+            on.iter().map(seconds).collect()
+        });
+        let lost = live.reports.iter().map(|reports| {
+            let sum: f64 = reports.iter().map(|(_, lost)| lost).sum();
+            100.0 * sum / reports.len().max(1) as f64
+        });
+        Seen {
+            copies: copies.collect(),
+            lost: lost.collect(),
+        }
+    }
 }
 
 fn compare(options: &Options) -> Result<()> {
@@ -316,14 +376,14 @@ fn offset_ms(options: &Options, run: usize) -> u64 {
 
 fn play(options: &Options, audio: &[f32], traces: &[Trace], run: usize) -> Result<Vec<Cell>> {
     let length = length(options);
-    let talkers = |units: usize| -> Result<Vec<Talker>> {
+    let speech = |units: usize| {
         let mut speech = Speech::new(audio.to_vec(), length);
         speech.config = options.encoder;
         speech.units = units;
         speech.voice_activity = options.voice_activity;
-        Ok(speech.talkers(options.talkers)?)
+        speech
     };
-    let mut said = [None, None];
+    let mut said: [Option<Vec<Talker>>; 2] = [None, None];
     let mut cells = Vec::new();
     let device = Device {
         blocks: Blocks::Fixed(options.block),
@@ -335,18 +395,37 @@ fn play(options: &Options, audio: &[f32], traces: &[Trace], run: usize) -> Resul
         let network = Network::new(file, offset_ms(options, run))?;
         for (number, name) in options.receivers.iter().enumerate() {
             let units = units(name);
-            let said = &mut said[units - 1];
-            if said.is_none() {
-                *said = Some(talkers(units)?);
-            }
-            let talkers = said.as_ref().ok_or("no speech")?;
-            let call = Call::sent_as(talkers, &network, &options.sending);
+            let live;
+            let call = if let Some(when) = options.sender {
+                let line = options.sending.line;
+                let narrow = line.map(if options.line_at_listener {
+                    Narrow::ToListener
+                } else {
+                    Narrow::ToServer
+                });
+                live = Some(Live::talk(
+                    &speech(1),
+                    options.talkers,
+                    &network,
+                    narrow,
+                    when,
+                )?);
+                live.as_ref().ok_or("no call")?.call()
+            } else {
+                live = None;
+                let said = &mut said[units - 1];
+                if said.is_none() {
+                    *said = Some(speech(units).talkers(options.talkers)?);
+                }
+                let talkers = said.as_ref().ok_or("no speech")?;
+                Call::sent_as(talkers, &network, &options.sending)
+            };
             let (sound, log) = call.play(receiver(name, options)?.as_mut(), &device);
             if let Some(out) = &options.out {
                 let file = format!("{}.{name}.{run}", file.name);
                 write_wav(
                     &out.join(format!("{file}.wav")),
-                    &[&talkers[0].speech, &sound],
+                    &[&call.talkers[0].speech, &sound],
                 )?;
                 log.write(&out.join(format!("{file}.log")))?;
             }
@@ -355,6 +434,7 @@ fn play(options: &Options, audio: &[f32], traces: &[Trace], run: usize) -> Resul
                 receiver: number,
                 run,
                 log,
+                sent: live.as_ref().map(Seen::of),
             });
         }
     }
@@ -373,7 +453,10 @@ fn print(options: &Options, traces: &[Trace], mut cells: Vec<Cell>) -> Result<()
     while !cells.is_empty() {
         let (trace, receiver) = (cells[0].trace, cells[0].receiver);
         let same = cells.partition_point(|cell| (cell.trace, cell.receiver) == (trace, receiver));
-        let logs: Vec<Log> = cells.drain(..same).map(|cell| cell.log).collect();
+        let (logs, sent): (Vec<Log>, Vec<Option<Seen>>) = cells
+            .drain(..same)
+            .map(|cell| (cell.log, cell.sent))
+            .unzip();
         let report = Log::report_all(&logs);
         let mut medians: Vec<f32> = logs
             .iter()
@@ -383,7 +466,7 @@ fn print(options: &Options, traces: &[Trace], mut cells: Vec<Cell>) -> Result<()
         let (trace, receiver) = (&traces[trace].name, &options.receivers[receiver]);
         if options.json {
             let line = |run: Option<usize>, report: &Report| {
-                let line = serde_json::json!({
+                let mut line = serde_json::json!({
                     "trace": trace,
                     "receiver": receiver,
                     "voice_activity": options.voice_activity,
@@ -393,6 +476,10 @@ fn print(options: &Options, traces: &[Trace], mut cells: Vec<Cell>) -> Result<()
                     "offset_ms": run.map(|run| offset_ms(options, run)),
                     "report": report,
                 });
+                if let Some(seen) = run.and_then(|run| sent[run].as_ref()) {
+                    line["copies"] = serde_json::json!(seen.copies);
+                    line["lost"] = serde_json::json!(seen.lost);
+                }
                 println!("{line}");
             };
             for (run, log) in logs.iter().enumerate() {

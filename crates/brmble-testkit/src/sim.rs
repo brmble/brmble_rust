@@ -16,6 +16,8 @@
 
 mod brmble;
 mod device;
+mod guard;
+mod live;
 mod log;
 mod microphone;
 mod mumble;
@@ -32,6 +34,7 @@ use crate::network::Network;
 
 pub use brmble::{Brmble, CopyWait};
 pub use device::{Blocks, Device};
+pub use live::{Live, Narrow, When};
 pub use log::{Kind, Log, Percentiles, Report};
 pub use microphone::{Act, Microphone, Recording, Sent, record};
 pub use mumble::Mumble;
@@ -88,6 +91,40 @@ pub struct Line {
     pub queue: Duration,
 }
 
+/// The line with the packets that wait for it.
+#[derive(Debug, Clone, Copy)]
+struct Queue {
+    line: Line,
+    /// When it is free again, in seconds.
+    free: f64,
+}
+
+impl Queue {
+    fn new(line: Line) -> Queue {
+        Queue { line, free: 0.0 }
+    }
+
+    /// How long a packet waits before its first bit leaves.
+    fn wait(&self, now: Duration) -> Duration {
+        Duration::from_secs_f64(self.seconds(now))
+    }
+
+    fn seconds(&self, now: Duration) -> f64 {
+        f64::max(self.free - now.as_secs_f64(), 0.0)
+    }
+
+    /// How long a packet of so many `bits` takes. `None` if there is no room for it.
+    fn pass(&mut self, now: Duration, bits: f64) -> Option<Duration> {
+        let mut waited = self.seconds(now);
+        if waited > self.line.queue.as_secs_f64() {
+            return None;
+        }
+        waited += bits / self.line.rate;
+        self.free = now.as_secs_f64() + waited;
+        Some(Duration::from_secs_f64(waited))
+    }
+}
+
 /// Bytes around what Mumble sends: IP, UDP and the encryption.
 const HEADERS: usize = 32;
 /// Bytes around a copy inside an Opus packet: how many frames and padding there are, what kind of padding it is,
@@ -106,18 +143,21 @@ fn varint(number: u64) -> usize {
     }
 }
 
+/// Bits on the line for a packet: the headers, its type, its number, the length of the Opus data and that data.
+/// `to_listener` says that it also names its talker, as a server does.
+fn bits(sequence: u64, opus: usize, to_listener: bool) -> f64 {
+    let framing = 1 + usize::from(to_listener) + varint(sequence) + varint(opus as u64);
+    (8 * (HEADERS + framing + opus)) as f64
+}
+
 impl Sending {
-    /// Bits on the line for this packet: the headers, its type, its number, the length of the Opus data and that
-    /// data. `to_listener` says that it also names its talker, as a server does.
     fn bits(&self, sender: &Talker, packet: usize, to_listener: bool) -> f64 {
         let copies = self.copied(sender, packet);
         let copies: usize = copies
             .map(|n| COPY_HEADERS + sender.packets[n].opus.len())
             .sum();
         let packet = &sender.packets[packet];
-        let opus = packet.opus.len() + copies;
-        let framing = 1 + usize::from(to_listener) + varint(packet.sequence) + varint(opus as u64);
-        (8 * (HEADERS + framing + opus)) as f64
+        bits(packet.sequence, packet.opus.len() + copies, to_listener)
     }
 
     /// The packets that are in this one too. Not those of an earlier piece of speech.
@@ -160,24 +200,22 @@ impl<'a> Call<'a> {
         // One talker has the line to the server. Several are what a listener gets.
         let to_listener = talkers.len() > 1;
         let mut deliveries = Vec::new();
-        let mut free = 0.0;
+        let mut line = sending.line.map(Queue::new);
         for (at, talker, packet) in all {
             let decision = network.decide(at.as_micros() as i64);
-            let mut waited = 0.0;
-            if let Some(line) = sending.line {
-                let now = at.as_secs_f64();
-                waited = f64::max(free - now, 0.0);
-                if waited > line.queue.as_secs_f64() {
-                    continue;
+            let mut waited = Duration::ZERO;
+            if let Some(line) = &mut line {
+                let bits = sending.bits(&talkers[talker], packet, to_listener);
+                match line.pass(at, bits) {
+                    Some(time) => waited = time,
+                    None => continue,
                 }
-                waited += sending.bits(&talkers[talker], packet, to_listener) / line.rate;
-                free = now + waited;
             }
             if decision.lost {
                 continue;
             }
             let delay = Duration::from_micros(decision.delay_us.max(0) as u64);
-            let arrival = at + Duration::from_secs_f64(waited) + delay;
+            let arrival = at + waited + delay;
             let delivery = Delivery {
                 arrival,
                 talker,
