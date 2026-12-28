@@ -14,7 +14,8 @@
    "codec-72k-10ms",
    "codec-40k-20ms"
   ],
-  "gates": 170
+  "gates": 170,
+  "deciding": 67
  },
  "side_by_side": 3,
  "workers": 14,
@@ -22,8 +23,8 @@
  "speech_sha256": "630c54dce2278cabbec11bafd4ca876cc8caad241a611393d21a0f26746999db",
  "faults": "placed with numpy default_rng(crc32(\"<fault>/<key>\")), where the key is codec/speaker/piece, or recording/part",
  "not_seeded": "the 2 to 5 s before a recording starts. Tuned Mumble settles in steps of 10 ms that differ per run, and that must stay visible",
- "limits_sha256": "f9529806e4df08a438dd958b0eeda8cbc78937bd30f5b5b9fb1ff32adc5d952a",
- "pass": "every gate of selftest.expected(with_rig=True)",
+ "limits_sha256": "e889a9b3a53c670da9748426b158ae1a7db6fe1b51e87eb13aa032e035cc1636",
+ "pass": "every gate of selftest.expected(with_rig=True) with \"decides\": all those of rig-tuned and codec-40k-10ms, 67 of the 170. The others are published and decide nothing",
  "rule": "A verdict is final, good or bad. Only a session that the machine spoilt gives none and may be made again. No limit, detector, injector or gate changes because of the result. What fails is reported as failed",
  "attempts": []
 }

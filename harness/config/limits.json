@@ -1,7 +1,5 @@
 {
- "not_final": [
-  "the full self-test has not passed with the limits of 2026-12-28 yet, and the false alarms have to be counted again with the present detectors (docs/research/03, section 8.4, G)"
- ],
+ "not_final": [],
  "run_validity": {
   "comment": "Causes outside the client. Set before the first run.",
   "start_below_cpu": 0.4,
