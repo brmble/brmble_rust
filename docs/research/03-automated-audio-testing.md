@@ -805,11 +805,12 @@ What is left are single misses of twelve gates, one or two in about 200 each. Th
 
 With fewer than 5 steps of Mumble, point 3 decides nothing, and that is said. If more than 2% of the untouched pieces lie outside the proposed ranges, those are too tight even for voices they were made with. Then the proposal says so, and no limit moves without the owner. If a repair is not good, it leaves the proposal, and another version needs other recordings. If all is good, that still says nothing about voices that nobody has heard: these are the speakers of the calibration.
 
-**What happened with these recordings so far** (added after the first round, before anybody looked at a result):
+**What happened with these recordings** (written when all were made, before anybody looked at a result):
 
 - A first session does not count. 2 of its 11 runs were refused because the computer was too busy, and the rig allows 10%. The recordings began again from the start, in a new folder.
-- The first round of the new session was made one at a time, and not three as planned, for the same reason. 10 recordings are valid, one of each speaker. 1 was refused because it overlapped the start of another timing measurement.
-- It then stopped for other work on the same computer. 140 are still to be made.
+- The second session has all 150, 15 of each speaker. 12 of its 162 runs were refused (7.4%): 11 for a load just above 50%, and 1 because it only overlapped the start of another timing measurement. Each was made again.
+- Most were made two at a time, and not three as planned, because the computer had less room. The session stopped once for other work, after the first round.
+- The scripts that count were finished before that: `own_steps.py` with SHA-256 `b1b9d7b85f0e6b07` and `os_eval.py` with `058015741425dd8e` (the first 16 digits). They are not in the repository. They make two things in the rule exact. A talker who was taken out counts as noticed only if both the first of the mix and the trial of the self-test show it. And the distance of the nearest click is counted for every skip.
 
 #### G. Another form of the proof (proposal)
 
