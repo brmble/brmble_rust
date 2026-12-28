@@ -671,10 +671,11 @@ mod tests {
     #[test]
     fn closing_writes_what_waits_but_not_without_end() {
         // A server that reads and closes does not cost all of the time. If it did, this computer can have
-        // been late, and then it says nothing about the words.
+        // been late, and then the last words may be missing, but nothing else.
         let quick = (0..20).any(|_| {
             let (took, text) = close(4, true, Duration::ZERO);
             println!("closed after {took:?}: {text}");
+            assert!("onetwothree".starts_with(&text), "{text}");
             took < LAST_WORDS && {
                 assert_eq!(text, "onetwothree");
                 true

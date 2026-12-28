@@ -847,7 +847,7 @@ pub(crate) mod tests {
             (Gate::start_period, &[]),
         ];
         for (silence, left) in cases {
-            let heard = in_time(|| {
+            hears(left, || {
                 let fake = FakeServer::start("").unwrap();
                 let (mut anna, hold) = ByHand::behind_in_the_tunnel(&fake);
                 anna.say(1);
@@ -862,19 +862,21 @@ pub(crate) mod tests {
                 wait_until(|| fake.count(|seen| matches!(seen, Seen::Left(_))) == 1);
                 (start.elapsed(), heard(&fake))
             });
-            assert_eq!(heard, left);
         }
     }
 
-    /// What the server hears if `close` does not take all of the time for the last words. If it does, this
-    /// computer was late, and then it says nothing about them.
-    fn in_time(mut close: impl FnMut() -> (Duration, Vec<u64>)) -> Vec<u64> {
+    /// Demands that the server hears `left` when `close` ends the connection. If that took all of the time
+    /// for the last words, this computer was late, and it tries again: some of the end may be missing then.
+    /// But being late is no excuse for anything that may not leave.
+    fn hears(left: &[u64], mut close: impl FnMut() -> (Duration, Vec<u64>)) {
         for _ in 0..20 {
             let (took, heard) = close();
+            assert!(left.starts_with(&heard), "{heard:?} instead of {left:?}");
             if took < LAST_WORDS {
-                return heard;
+                assert_eq!(heard, left);
+                return;
             }
-            println!("too late to say anything, {took:?}: {heard:?}");
+            println!("too late for the end, {took:?}: {heard:?}");
         }
         panic!("it always takes all of the time");
     }
@@ -901,7 +903,7 @@ pub(crate) mod tests {
     /// The session looks at the time too when something comes in. It is not the server that ends it then.
     #[test]
     fn what_waits_in_the_tunnel_leaves_after_a_time_out() {
-        let heard = in_time(|| {
+        hears(&[1], || {
             let fake = FakeServer::start("").unwrap();
             let (mut anna, hold) = ByHand::behind_in_the_tunnel(&fake);
             anna.say(1);
@@ -916,7 +918,6 @@ pub(crate) mod tests {
             wait_until(|| fake.count(|seen| matches!(seen, Seen::Left(_))) == 1);
             (start.elapsed(), heard(&fake))
         });
-        assert_eq!(heard, [1]);
     }
 
     /// Sets it when it is dropped, also if a test fails.
@@ -966,7 +967,8 @@ pub(crate) mod tests {
             (took, heard(&fake))
         };
         for waits in [true, false].repeat(3) {
-            assert_eq!(in_time(|| close(waits)), [1, 2, 3], "still waits: {waits}");
+            println!("still waits: {waits}");
+            hears(&[1, 2, 3], || close(waits));
         }
     }
 
