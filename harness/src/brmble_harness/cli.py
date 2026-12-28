@@ -77,8 +77,8 @@ def _judged(r, out):
     report.write(out, r, report.selftest_md(r))
     for g in r["gates"]:
         if g["state"] == "failed":
-            print(f"FAILED {g['id']}: {g['value']}, limit {g['limit']}")
-    if few := sum(g["state"] == "unproven" for g in r["gates"]):
+            print(f"{'FAILED' if g['decides'] else 'only published:'} {g['id']}: {g['value']}, limit {g['limit']}")
+    if few := sum(g["state"] == "unproven" and g["decides"] for g in r["gates"]):
         print(f"{few} gates: enough was found, but there were too few speakers to prove it")
     print(f"{r['status']}: {out / 'report.md'}")
     return {"pass": PASS, "fail": FAILED}.get(r["status"], NOTHING_PROVEN)
@@ -173,6 +173,7 @@ def trial(args):
         proof.allow(args.split)
         speaker, piece = rest[0], int(rest[1])
         case, kind, key = trials.offline_case(args.split, speaker, piece, name), name, (name, speaker, piece)
+        beside = trials.level_once_more(case)
     else:
         if not args.recordings:
             raise ValueError(f"{name} is not a codec, so --recordings must say where it is")
@@ -182,12 +183,14 @@ def trial(args):
         folder, r = runs[name]
         key = (name, int(rest[0]))
         case, kind = trials.rig_case(folder, r, key[1]), f"rig-{r['variant']}"
+        other = trials.same_speech(runs.values())[folder, key[1]]
+        beside = trials.recorded_level(*other) if other else None
     clean = run(case.ref, case.deg, lim["detectors"])[1]
     base = clean["events"]
     if not trials.has_output(clean):
         print(f"{args.key}: {trials.NO_OUTPUT}")
         return FAILED
-    got = trials.fault_trial(case, args.fault, key, lim["detectors"], lim["ranges"][kind], base)
+    got = trials.fault_trial(case, args.fault, key, lim["detectors"], lim["ranges"][kind], base, same_speech_db=beside)
     case.rng = trials.rng_for(args.fault, *key)
     y, marks = faults.FAULTS[args.fault](case, avoid=[e["at_s"] for e in base])
     out = Path(args.out or _stamp("trial"))

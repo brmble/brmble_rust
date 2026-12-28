@@ -60,6 +60,7 @@ def plan():
         "variants": list(trials.VARIANTS),
         "codecs": list(trials.OFFLINE),
         "gates": len(selftest.expected(True)),
+        "deciding": sum(profile in selftest.DECIDING for _, _, profile, _ in selftest.expected(True)),
     }
 
 
@@ -192,7 +193,9 @@ def run():
     a |= {
         "result": r["status"],
         "gates": len(r["gates"]),
-        "failed": [{k: g[k] for k in ("id", "value", "limit")} for g in r["gates"] if not g["pass"]],
+        "failed": [{k: g[k] for k in ("id", "value", "limit")} for g in r["gates"] if g["decides"] and not g["pass"]],
+        # In the profiles that are only published. They change no verdict, and nobody may leave them out.
+        "failed_elsewhere": [g["id"] for g in r["gates"] if not g["decides"] and not g["pass"]],
         "invalid_runs": sum(s["invalid"] for s in shares.values()),
         "recordings_sha256": hashlib.sha256(json.dumps(made).encode()).hexdigest(),
     }

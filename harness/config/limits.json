@@ -1,6 +1,6 @@
 {
  "not_final": [
-  "the ranges for level, treble and cut-off peaks, and the limit talker_step_db, are a proposal (docs/research/03, section 8.4, F)"
+  "the ranges for level, treble and cut-off peaks, and the limits talker_step_db and level_beside_db, are made before the 24 evaluation speakers were added (docs/research/03, section 8.4, G)"
  ],
  "run_validity": {
   "comment": "Causes outside the client. Set before the first run.",
@@ -44,7 +44,8 @@
    "cut_off_per_minute": 2.0,
    "level_min_db": -1.2,
    "level_max_db": 1.7,
-   "noise_max_dbfs": -64.8
+   "noise_max_dbfs": -64.8,
+   "level_beside_db": 0.6
   },
   "codec-72k-10ms": {
    "runs": 151,
@@ -57,7 +58,8 @@
    "cut_off_per_minute": 2.0,
    "level_min_db": -1.0,
    "level_max_db": 1.9,
-   "noise_max_dbfs": -64.6
+   "noise_max_dbfs": -64.6,
+   "level_beside_db": 0.5
   },
   "codec-40k-20ms": {
    "runs": 151,
@@ -70,7 +72,8 @@
    "cut_off_per_minute": 2.0,
    "level_min_db": -1.2,
    "level_max_db": 1.8,
-   "noise_max_dbfs": -64.8
+   "noise_max_dbfs": -64.8,
+   "level_beside_db": 0.6
   },
   "rig-tuned": {
    "runs": 60,
@@ -83,7 +86,8 @@
    "cut_off_per_minute": 10.8,
    "level_min_db": 3.2,
    "level_max_db": 8.0,
-   "noise_max_dbfs": -64.3
+   "noise_max_dbfs": -64.3,
+   "level_beside_db": 1.1
   },
   "rig-default": {
    "runs": 60,
@@ -96,7 +100,8 @@
    "cut_off_per_minute": 11.5,
    "level_min_db": 3.2,
    "level_max_db": 7.9,
-   "noise_max_dbfs": -67.1
+   "noise_max_dbfs": -67.1,
+   "level_beside_db": 1.1
   }
  },
  "calibration": {

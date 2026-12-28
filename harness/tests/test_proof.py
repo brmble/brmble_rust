@@ -71,8 +71,8 @@ def without_audio(missed=(), jobs_done=None):
 
 
 def result(status="pass"):
-    gates = [{"id": g[0], "pass": True, "state": "passed", "value": 1, "limit": 1, "repro": []}
-             for g in selftest.expected(True)]  # fmt: skip
+    gates = [{"id": g[0], "pass": True, "state": "passed", "value": 1, "limit": 1, "repro": [],
+              "decides": g[2] in selftest.DECIDING} for g in selftest.expected(True)]  # fmt: skip
     if status == "fail":
         gates[3] |= {"pass": False, "state": "failed", "value": "120/128"}
     mixed = {p: 256 if p.startswith("rig-") else 64 for p in selftest.profiles(True)}
@@ -320,6 +320,18 @@ def test_the_real_self_test_of_the_whole_plan_ends_with_a_verdict(ready, monkeyp
                     "faults in recordings": 64 * 4 * 2 * 2 * 4, "talkers in recordings": 64 * 4 * 2,
                     "perceptual scores of recordings": 64 * 4 * 2}  # fmt: skip
     assert "17 misses" in (proof.OUT / "1" / "report.md").read_text()
+
+
+def test_what_fails_elsewhere_is_in_the_log_and_is_no_failure(ready):
+    """The profiles that do not decide are published. The log of the proof names them, and the verdict stays."""
+    _, use = ready
+    r = result()
+    other = next(g for g in r["gates"] if not g["decides"])
+    other |= {"pass": False, "state": "failed"}
+    use(test=r)
+    assert cli.main(["proof"]) == cli.PASS
+    a = attempts()[0]
+    assert (a["result"], a["failed"], a["failed_elsewhere"]) == ("pass", [], [other["id"]])
 
 
 def test_the_verdict_is_written_before_anything_is_shown(ready, monkeypatch):

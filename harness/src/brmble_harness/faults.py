@@ -206,6 +206,18 @@ def quiet_6db(case, avoid=()):
     return case.deg * 0.5, []
 
 
+def quiet_4db(case, avoid=()):
+    return case.deg * 10 ** (-4 / 20), []
+
+
+def quiet_3db(case, avoid=()):
+    return case.deg * 10 ** (-3 / 20), []
+
+
+def quiet_2db(case, avoid=()):
+    return case.deg * 10 ** (-2 / 20), []
+
+
 def noise_minus_50dbfs(case, avoid=()):
     return case.deg + case.rng.normal(0, 10 ** (-50 / 20), len(case.deg)), []
 
@@ -372,7 +384,7 @@ FAULTS = {
     for f in (
         none, gap_10ms, gap_10ms_x5, dropout_2s, dead_output, skip_10ms, delay_20ms, step_20ms,
         drift_plus_200ppm, drift_minus_200ppm,
-        bad_resampler, treble_lost, quiet_6db,
+        bad_resampler, treble_lost, quiet_6db, quiet_4db, quiet_3db, quiet_2db,
         clipping, clipping_word_2db, clipping_word_1db, clipping_word_half_db, noise_minus_50dbfs, swapped_packets_once,
         swapped_packets_x5, onset_60ms,
         stall_delay_stays, stall_delay_recovers, callback_silence, plc_restarts, plc_correct, plc_procedure_only,

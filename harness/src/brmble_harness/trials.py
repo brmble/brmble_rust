@@ -17,7 +17,14 @@ CONTROLS = {"none", "stall_delay_recovers", "plc_procedure_only", "talker_contro
 # Reported only. Whether correct concealment is audible depends on the speech, so there is no right answer.
 # One swap in voiced speech can leave the wave as it was, when the pitch period fits into the packet.
 # The two weakest clippings of one word lie around the limit of what the detector can see. They show where it is.
-INFORMATION = {"plc_correct", "swapped_packets_once", "clipping_word_1db", "clipping_word_half_db"}
+# The smaller losses of level show from where each of the two measures for it finds one.
+INFORMATION = {
+    "plc_correct", "swapped_packets_once", "clipping_word_1db", "clipping_word_half_db",
+    "quiet_4db", "quiet_3db", "quiet_2db",
+}  # fmt: skip
+# These are judged beside the same speech as well, see `level_beside_db` in run_alarms().
+LEVEL_FAULTS = ("quiet_6db", "quiet_4db", "quiet_3db", "quiet_2db")
+NEED_THE_SAME_SPEECH = {"none", *LEVEL_FAULTS}
 TALKER_FAULTS = ("talker_missing", "packets_buffered_by_count")
 TALKERS = (*TALKER_FAULTS, "talker_control")
 VARIANTS = ("tuned", "default")  # of official Mumble, in the rig
@@ -75,6 +82,46 @@ def rig_case(folder, run, part=None):
     return faults.Case(ref, deg, clips, None, rate, frame, live=True, mode=mode)
 
 
+def speech_level(ref, deg):
+    """How much louder the speech comes out than it went in, in dB. None if it does not come out."""
+    return detect.levels(detect.prepare(ref, deg))["level_change_db"]
+
+
+def level_once_more(case):
+    """The level of the same speech through Opus again, with the packets half a packet later.
+
+    A call cuts the speech into packets anywhere, so this is how far two sound calls can be apart.
+    """
+    n = case.frame_ms * SR // 2000
+    again = opus.roundtrip(np.concatenate([np.zeros(n), case.ref]), case.bitrate, case.frame_ms, case.mode)
+    return speech_level(case.ref, again[n:])
+
+
+def recorded_level(folder, run, part):
+    case = rig_case(folder, run, part)
+    return speech_level(case.ref, case.deg)
+
+
+def same_speech(recordings):
+    """{(folder, part): (folder, run, part)}: for every piece, the first one with the same speech and the other variant.
+
+    The first in the order of the session, so no result plays a part in the choice. None if there is none. Then the
+    level beside it is not measured, and that is an alarm.
+    """
+    pieces = [
+        (folder, run, k, tuple(name for c in part_clips(run, k) for name in c["files"]))
+        for folder, run in recordings
+        for k in range(parts(run))
+    ]
+    first = {}
+    for folder, run, k, text in pieces:
+        first.setdefault((run["variant"], text), (folder, run, k))
+    out = {}
+    for folder, run, k, text in pieces:
+        out[folder, k] = next((first[v, text] for v in VARIANTS if v != run["variant"] and (v, text) in first), None)
+    return out
+
+
 # --- verdicts ------------------------------------------------------------------------------------------
 
 
@@ -103,6 +150,8 @@ def run_alarms(m, kind):
         "level_change_db": (m["level_change_db"], kind["level_min_db"], kind["level_max_db"]),
         "noise_floor_dbfs": (noise, None, kind["noise_max_dbfs"]),
     }
+    if "level_beside_db" in m:  # only where the same speech is there without the fault, or with another client
+        values["level_beside_db"] = (m["level_beside_db"], -kind["level_beside_db"], kind["level_beside_db"])
     out = {}
     for name, (v, low, high) in values.items():
         if v is None or (low is not None and v < low) or (high is not None and v > high):
@@ -120,9 +169,10 @@ RUN_FAULTS = {
     "bad_resampler": ("stopband_db", "high"),
     "treble_lost": ("treble_change_db", "low"),
     "clipping": ("clip_runs_per_minute", "high"),
-    "quiet_6db": ("level_change_db", "low"),
     "noise_minus_50dbfs": ("noise_floor_dbfs", "high"),
 }
+LEVEL_WAYS = {"by itself": "level_change_db", "beside the same speech": "level_beside_db"}
+CLICK_S = 0.005  # a click this near to a skip belongs to it. The next packet is 10 ms away
 
 
 def judge(name, marks, m, kind):
@@ -143,6 +193,12 @@ def judge(name, marks, m, kind):
         if not alarm or alarm["value"] is None:
             return False, alarm  # not measured is not the same as noticed
         return alarm["value"] > alarm["high"] if side == "high" else alarm["value"] < alarm["low"], alarm
+    if name in LEVEL_FAULTS:
+        alarms = {way: run_alarms(m, kind).get(measure) for way, measure in LEVEL_WAYS.items()}
+        ways = {way: bool(a and a["value"] is not None and a["value"] < a["low"]) for way, a in alarms.items()}
+        # Either warns for a real loss. At 6 dB both have to, because that is what proves each of them.
+        found = all(ways.values()) if name == "quiet_6db" else any(ways.values())
+        return found, {"ways": ways, "run": alarms}
     if name in ("gap_10ms", "gap_10ms_x5"):
         hits = [[e for e in _near(m, ("gap",), k["at_s"], 0.012, 0.012) if 5 <= e["ms"] <= 20] for k in marks]
         return all(hits), {"found": sum(map(bool, hits)), "of": len(marks)}
@@ -156,7 +212,11 @@ def judge(name, marks, m, kind):
         at, ms = marks[0]["at_s"], marks[0]["ms"]
         jumps = [e for e in m["events"] if e["kind"] == "delay_jump" and abs(e["ms"] - ms) <= 2.5]
         hits = [e for e in jumps if e["between_s"][0] - 0.25 <= at <= e["between_s"][1] + 0.25]
-        return bool(hits), hits
+        if name == "step_20ms":
+            return bool(hits), hits  # what stays is the delay, so only a jump shows that it is seen
+        # A listener hears a tick, and no jump. So a click at the skip is enough.
+        clicks = _near(m, ("discontinuity",), at, CLICK_S, CLICK_S)
+        return bool(hits or clicks), {"ways": {"click": bool(clicks), "jump": bool(hits)}, "events": clicks + hits}
     if name.startswith("clipping_word"):
         s, e = marks[0]["at_s"], marks[0]["end_s"]
         hits = [c for c in m["clip_all"] if s - 0.001 <= c["at_s"] <= e + 0.001]
@@ -191,8 +251,11 @@ def has_output(measures):
     return measures["delay_ms"]["speech"] is not None
 
 
-def fault_trial(case, name, key, lim, ranges, base_events, heard=True):
+def fault_trial(case, name, key, lim, ranges, base_events, heard=True, same_speech_db=None):
     """Inject one fault and judge it. Trials are placed away from events the recording already had.
+
+    `same_speech_db` is the level of the same speech without the fault, from another recording. Whoever leaves it out
+    gets an alarm where it is needed, so it cannot be forgotten.
 
     A fault cannot be put into silence. Without output (`heard`) every trial is a failed measurement: a fault is
     not found, and a control is not quiet.
@@ -207,6 +270,9 @@ def fault_trial(case, name, key, lim, ranges, base_events, heard=True):
         return {"fault": name, "key": key, "skipped": str(e)}
     y = opus.to_float(opus.to_int16(y))  # recordings hold 16 bits
     _, m = analysis.analyse(case.ref, y, lim, case.codec)
+    if name in NEED_THE_SAME_SPEECH:
+        known = None not in (m["level_change_db"], same_speech_db)
+        m["level_beside_db"] = m["level_change_db"] - same_speech_db if known else None
     found, evidence = judge(name, marks, m, ranges)
     return {"fault": name, "key": key, "found": bool(found), "marks": marks[:5], "evidence": evidence}
 

@@ -136,7 +136,9 @@ def test_a_client_that_does_not_end_is_a_result_of_the_client(tmp_path):
 # --- the report ----------------------------------------------------------------------------------------------
 
 
-def row(variant, seed, parallel=6, score=4.0, delay=60.0, gain=4.0, alarms=None):
+def row(variant, seed, parallel=6, score=4.0, delay=60.0, gain=4.0, alarms=None, pieces=None):
+    """`pieces`: the level of each piece. Opus alone gives `gain`, so Brmble that talks is right with that."""
+    alone = gain if variant.startswith(OURS) else None
     clips = [
         {"clip": i, "speaker": seed.split(".")[0], "found": True, "visqol": score, "plcmos": score} for i in (0, 1)
     ]
@@ -153,6 +155,7 @@ def row(variant, seed, parallel=6, score=4.0, delay=60.0, gain=4.0, alarms=None)
         "counts": dict.fromkeys(kinds, 0), "mismatch_not_followed": [], "cut_or_slide": [],
         "events_per_minute": 0.0, "gap_ms": 0, "clip_runs": 0, "cut_off_peaks": [],
         "gain_db": gain, "level_change_db": gain, "bare": None,
+        "levels": [{"db": x, "alone_db": alone} for x in (pieces or (gain, gain))],
     }  # fmt: skip
 
 
@@ -180,22 +183,92 @@ def test_differences_are_from_mumble_with_the_same_speech():
     assert r["status"] == "pass"
 
 
-def test_only_a_soft_brmble_is_expected():
+def test_the_range_of_mumble_says_nothing_about_the_level_of_a_talking_brmble():
     ranges = limits()["ranges"]["rig-tuned"]
     low = {"level_change_db": {"value": 0.0, "low": ranges["level_min_db"], "high": ranges["level_max_db"]}}
     high = {"level_change_db": {"value": 20.0, "low": ranges["level_min_db"], "high": ranges["level_max_db"]}}
     late = {"delay_ms": {"value": 200.0, "low": None, "high": ranges["delay_max_ms"]}}
-    alarms = {v: low for v in FOUR}
-    rows = [row(v, t, alarms=alarms[v]) for v in FOUR for t in TEXTS]
+    rows = [row(v, t, alarms=low) for v in FOUR for t in TEXTS]
     r = compare.summary(rows, FOUR, "rig-tuned")["variants"]
-    assert [bool(r[v]["alarms"]["level_change_db low"]["expected"]) for v in FOUR] == [False, False, True, True]
-    assert r[FOUR[2]]["alarms"]["level_change_db low"] | {"expected": 0} == {
-        "runs": 6, "of": 6, "worst": 0.0, "limit": ranges["level_min_db"], "expected": 0,
+    assert [list(r[v]["alarms"]) for v in FOUR] == [["level_change_db low"]] * 2 + [[]] * 2
+    assert r[FOUR[1]]["alarms"]["level_change_db low"] == {
+        "runs": 6, "of": 6, "worst": 0.0, "limit": ranges["level_min_db"],
     }  # fmt: skip
     rows = [row(v, t, alarms=high | late) for v in FOUR for t in TEXTS]
-    for x in compare.summary(rows, FOUR, "rig-tuned")["variants"].values():
-        assert set(x["alarms"]) == {"level_change_db high", "delay_ms high"}
-        assert not any(a["expected"] for a in x["alarms"].values())
+    r = compare.summary(rows, FOUR, "rig-tuned")["variants"]
+    assert [set(r[v]["alarms"]) for v in FOUR] == [{"level_change_db high", "delay_ms high"}] * 2 + [
+        {"delay_ms high"}
+    ] * 2
+
+
+def leveled(change, kind="rig-tuned", texts=TEXTS):
+    """The summary and the report when these pieces are other than they should be. {combination: [(dB, dB) per text]}"""
+    rows = []
+    for v in FOUR:
+        right = 0.1 if v.startswith(OURS) else 5.4  # Mumble raises the voice
+        for i, t in enumerate(texts):
+            off = change.get(v, [(0, 0)] * len(texts))[i]
+            pieces = [None if x is None else right + x for x in off]
+            rows.append(row(v, t, gain=right, pieces=pieces))
+    r = compare.summary(rows, FOUR, kind)
+    return r, report.compare_md(r | {"sessions": {}})
+
+
+@pytest.mark.parametrize("v", FOUR[1:])
+def test_brmble_may_not_be_softer_or_louder_than_what_should_come_out(v):
+    """5.3 dB softer than Mumble is no fault, because Mumble raises the voice. A loss of our own is one."""
+    r, text = leveled({})
+    assert r["status"] == "pass" and all(r["variants"][w]["level"]["ok"] for w in FOUR[1:])
+    assert "5.3 dB softer than with Mumble.** That is no fault" in text and "than it should be" not in text
+    for loss in (-1.2, 1.2):
+        r, text = leveled({v: [(loss, loss)] * 6})
+        assert r["status"] == "fail"
+        assert [w for w in FOUR[1:] if not r["variants"][w]["level"]["ok"]] == [v]
+        assert f"**{v}: Brmble is {'softer' if loss < 0 else 'louder'} than it should be**" in text
+    assert leveled({v: [(-0.9, -0.9)] * 6})[0]["status"] == "pass"
+    # The whole interval has to be within 1 dB, and not only the mean.
+    r, _ = leveled({v: [(-2.4, -2.4)] * 2 + [(0, 0)] * 4})
+    x = r["variants"][v]["level"]
+    assert x["difference"]["mean"] == pytest.approx(-0.8) and x["difference"]["low"] < -1 and r["status"] == "fail"
+
+
+def test_a_loss_in_a_few_texts_is_not_hidden_by_the_mean():
+    many = [f"p{s}.0" for s in range(20)]
+    r, text = leveled({FOUR[1]: [(0, -3.0)] + [(0, 0)] * 19}, texts=many)
+    x = r["variants"][FOUR[1]]["level"]
+    assert x["ok"] and r["status"] == "pass"
+    assert [(p["text"], round(p["db"], 1)) for p in x["outside"]] == [("p0.0, piece 2", -3.0)]
+    assert x["worst"][0] == x["outside"][0] and len(x["worst"]) == compare.WORST
+    assert f"these pieces are more than {x['limit_of_a_piece']} dB off:** p0.0, piece 2 (-3.0 dB)" in text
+    # Brmble that talks has the limit of its own codec, and other settings of Mumble have none.
+    ranges = limits()["ranges"]
+    assert x["limit_of_a_piece"] == ranges["rig-tuned"]["level_beside_db"]
+    assert r["variants"][FOUR[2]]["level"]["limit_of_a_piece"] == ranges["codec-40k-10ms"]["level_beside_db"]
+    r, text = leveled({FOUR[1]: [(-3, -3)] * 6}, kind=None)
+    assert r["variants"][FOUR[1]]["level"]["limit_of_a_piece"] is None and r["status"] == "fail"
+    assert "no limit for these settings" in text
+
+
+def test_a_level_that_cannot_be_measured_is_not_fine():
+    r, text = leveled({FOUR[3]: [(None, 0)] + [(0, 0)] * 5})
+    assert r["status"] == "fail" and r["variants"][FOUR[3]]["level"]["silent"] == ["p0.0, piece 1"]
+    assert f"{FOUR[3]}: the level cannot be measured** in p0.0, piece 1" in text
+    # If it is Mumble that gives nothing, then nobody knows what should come out. That is told, and it is not ours.
+    r, text = leveled({FOUR[0]: [(None, 0)] + [(0, 0)] * 5})
+    assert r["status"] == "pass" and r["variants"][FOUR[1]]["level"]["nothing_beside_it"] == ["p0.0, piece 1"]
+    assert "because Mumble gave no output there:** p0.0, piece 1" in text
+
+
+def test_one_speaker_shows_nothing_about_the_level():
+    r, text = leveled({}, texts=["p0.0", "p0.1"])
+    assert r["variants"][FOUR[1]]["level"]["ok"] is None and "too few speakers to say" in text
+
+
+def test_the_report_says_which_mumble_it_is_about():
+    assert report.ONLY_TUNED in leveled({})[1]
+    four = compare.combinations("default", OURS)
+    rows = [row(v, t) for v in four for t in TEXTS]
+    assert report.ONLY_TUNED not in report.compare_md(compare.summary(rows, four, None) | {"sessions": {}})
 
 
 # (8)
@@ -322,7 +395,7 @@ def test_what_belongs_to_the_first_table_stands_below_it():
     text = report.compare_md(r | {"why": compare.why(rows, codec, [], FOUR)})
     below = text.split("## Quality")[1].split("## Delay")[0]
     assert "| The mode of Opus | +0.20 (+0.20 to +0.20, n 12) |" in below and "was not measured" in below
-    assert "5.3 dB softer" in below
+    assert "5.3 dB softer" in below and "That is no fault" in below
     assert "needs a good network" in report.compare_md(r)
 
 
@@ -397,7 +470,7 @@ def test_mismatches_are_shown_in_both_ways():
     for r in rows:
         if r["variant"] == FOUR[1]:
             r["counts"]["mismatch"], r["mismatch_not_followed"], r["cut_or_slide"] = 1, [1.0, 2.0, 3.0], [[4.0, 20]] * 2
-    text = report.compare_md(compare.summary(rows, FOUR, "tuned") | {"sessions": {}})
+    text = report.compare_md(compare.summary(rows, FOUR, "rig-tuned") | {"sessions": {}})
     part = text[text.index("counted in two ways") :]
     assert f"| {FOUR[1]} | 3 | 3 | 9 | 6 |" in part and f"| {FOUR[0]} | 3 | 0 | 0 | 0 |" in part
     assert "## Outside the limits" in part
@@ -648,8 +721,12 @@ def test_the_whole_command(tmp_path, monkeypatch):
     for v in FOUR[1:]:
         assert r["variants"][v]["difference"]["visqol"]["mean"] == 0
         assert abs(r["variants"][v]["delay_alone"]["difference"]["mean"]) < 0.5
-    alarms = {v: r["variants"][v]["alarms"]["level_change_db low"] for v in FOUR}
-    assert all(a["runs"] == 3 for a in alarms.values())
+    # It does not raise the voice either. For Mumble that is outside its range, and for Brmble it is right.
+    assert [r["variants"][v]["alarms"].get("level_change_db low", {"runs": 0})["runs"] for v in FOUR] == [3, 3, 0, 0]
+    # The speech here is noise. Opus alone makes that 0.7 dB softer, and the stand-in does not.
+    level = [r["variants"][v]["level"] for v in FOUR[1:]]
+    assert [x["ok"] for x in level] == [True] * 3 and level[0]["difference"]["mean"] == 0
+    assert all(0.5 < x["difference"]["mean"] < 0.9 for x in level[1:])
     text = (out / "report.md").read_text()
     assert "no verdict" in text and "milestone 6" in text and "Not recorded" not in text
     assert asked == [FOUR[3]] * 3 and "Of 300 packets with sound in 3 recordings, 0 (0.0%) differ" in text

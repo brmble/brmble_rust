@@ -50,6 +50,8 @@ MARGIN = {
     # Not for "too loud", because that would call good recordings bad.
     "level_low_rig_db": 0.5,
     "treble_rig_db": 0.5,
+    # Beside the same speech. In recordings that is the other variant of Mumble (document 03, section 8.4, G).
+    "level_beside_db": 0.5,
     "noise_db": 6.0,
     "talker_spread_ms": 10.0,
 }
@@ -245,6 +247,30 @@ def ranges(rows, delay_margin, events_may_be_real, click_db=math.inf):
     }
 
 
+def _once_more(speaker, piece, codec):
+    case = trials.offline_case("calibration", speaker, piece, codec)
+    return trials.speech_level(case.ref, case.deg) - trials.level_once_more(case)
+
+
+def level_beside(found, workers=None):
+    """{profile: how far the level of a good piece may be from that of the same speech}: the largest difference between
+    two good ones, and the margin. All recordings of one text count, each of tuned Mumble with each of default Mumble.
+    """
+    keys = [(s, n, codec) for codec in trials.OFFLINE for s, n in speaker_pieces("calibration")]
+    far = {codec: [] for codec in trials.OFFLINE}
+    for (_, _, codec), d in zip(keys, run_all(_once_more, keys, workers, "levels behind the codec"), strict=True):
+        far[codec].append(d)
+    pieces = [(f, r, k) for f, r in found for k in range(trials.parts(r))]
+    by = {}
+    for (_, r, k), db in zip(pieces, run_all(trials.recorded_level, pieces, workers, "levels"), strict=True):
+        text = tuple(name for c in trials.part_clips(r, k) for name in c["files"])
+        by.setdefault(text, {}).setdefault(r["variant"], []).append(db)
+    tuned, default = trials.VARIANTS
+    both = [a - b for x in by.values() for a in x.get(tuned, ()) for b in x.get(default, ())]
+    far |= {f"rig-{v}": both for v in trials.VARIANTS}
+    return {name: round(max(map(abs, d)) + MARGIN["level_beside_db"], 1) for name, d in far.items()}
+
+
 def calibrate(found, workers=None, hours=3.0):
     """Everything config/limits.json holds about detectors. `found` are calibration recordings."""
     if strange := sorted({r["variant"] for _, r in found} - set(rig.variants())):
@@ -294,6 +320,8 @@ def calibrate(found, workers=None, hours=3.0):
     for v in variants:
         mine = [x for (_, r, _), x in recorded if r["variant"] == v]
         kinds[f"rig-{v}"] = ranges(mine, MARGIN["delay_rig_ms"], True, detectors["stopband_db"])
+    for name, limit in level_beside(found, workers).items():
+        kinds[name]["level_beside_db"] = limit
     return {
         "detectors": detectors,
         "ranges": kinds,

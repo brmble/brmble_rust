@@ -29,7 +29,8 @@ NOT_ON_NOISE = {n for n in faults.FAULTS if n.startswith("clipping_word")}
 
 @pytest.mark.parametrize("name", [n for n in faults.FAULTS if n not in trials.INFORMATION | NOT_ON_NOISE])
 def test_fault(case, name):
-    r = trials.fault_trial(case, name, (0,), LIM["detectors"], RANGES, [])
+    same = trials.level_once_more(case)
+    r = trials.fault_trial(case, name, (0,), LIM["detectors"], RANGES, [], same_speech_db=same)
     assert "skipped" not in r, r
     assert r["found"] == (name not in trials.CONTROLS), r
 
@@ -111,6 +112,7 @@ def test_faults_avoid_moments_that_already_had_an_event(case):
 def test_fault_without_its_event_is_a_miss(case):
     """The judge must be able to say no: clean audio passed off as damaged."""
     _, m = analysis.analyse(case.ref, case.deg, LIM["detectors"])
+    m["level_beside_db"] = 0.0
     for name in faults.FAULTS:
         if name not in trials.CONTROLS:
             marks = [{"at_s": 5.0, "end_s": 5.1, "ms": 10, "level_db": 0.0, "speech_ms": 1000}]
@@ -134,10 +136,69 @@ def test_only_a_value_on_the_right_side_finds_a_fault(case, name):
         "delay_20ms": {"delay_ms": m["delay_ms"] | {"speech": {"median": -50}}},
         "drift_plus_200ppm": {"drift_ppm": -200},
         "drift_minus_200ppm": {"drift_ppm": 200},
-        "quiet_6db": {"level_change_db": 20},
     }.get(name)
     if wrong:
         assert not trials.judge(name, [], m | {"seconds_judged": 20, "clip_runs": 0} | wrong, RANGES)[0]
+
+
+LOSSES = {"quiet_2db": 2, "quiet_3db": 3, "quiet_4db": 4, "quiet_6db": 6.02}
+
+
+@pytest.mark.parametrize("name", LOSSES)
+def test_a_loss_of_level_is_as_large_as_its_name_says(case, name):
+    before, after = (trials.speech_level(case.ref, x) for x in (case.deg, faults.FAULTS[name](case)[0]))
+    assert before - after == pytest.approx(LOSSES[name], abs=0.05)
+
+
+def test_the_level_is_judged_by_itself_and_beside_the_same_speech(case):
+    """At 6 dB both measures must find it, so each is proven. A smaller loss is found by whichever sees it."""
+    _, m = analysis.analyse(case.ref, case.deg, LIM["detectors"])
+    low, far = RANGES["level_min_db"] - 0.1, -RANGES["level_beside_db"] - 0.1
+    for itself in (low, 9):
+        for beside in (far, 0):
+            m |= {"level_change_db": itself, "level_beside_db": beside}
+            assert trials.judge("quiet_6db", [], m, RANGES)[0] == (itself == low and beside == far)
+            found, evidence = trials.judge("quiet_3db", [], m, RANGES)
+            assert found == (itself == low or beside == far)
+            assert evidence["ways"] == {"by itself": itself == low, "beside the same speech": beside == far}
+    # Louder is not softer, and no value is no finding.
+    for value in (20, None):
+        m |= {"level_change_db": value, "level_beside_db": value}
+        assert not trials.judge("quiet_3db", [], m, RANGES)[0]
+
+
+def test_nobody_can_forget_the_same_speech(case):
+    """Without it the control is not quiet, and so the gate fails, instead of checking less in silence."""
+    context = LIM["detectors"], RANGES, []
+    r = trials.fault_trial(case, "none", (0,), *context)
+    assert r["found"] and "level_beside_db" in r["evidence"]["run"]
+    same = trials.speech_level(case.ref, case.deg)
+    assert not trials.fault_trial(case, "none", (0,), *context, same_speech_db=same)["found"]
+    # Good speech that is much softer than the same speech elsewhere is a false alarm.
+    assert trials.fault_trial(case, "none", (0,), *context, same_speech_db=same + 3)["found"]
+
+
+def test_a_skip_counts_with_a_click_or_with_a_jump(case):
+    _, m = analysis.analyse(case.ref, case.deg, LIM["detectors"])
+    mark, clean = {"at_s": 5.0, "ms": -10}, m["events"]
+    jump = {"kind": "delay_jump", "at_s": 5.1, "ms": -10.0, "between_s": [4.9, 5.1]}
+
+    def ways(*events, name="skip_10ms", **other):
+        found, evidence = trials.judge(name, [mark | other], m | {"events": clean + list(events)}, RANGES)
+        return found, evidence["ways"] if name == "skip_10ms" else None
+
+    def click(ms):
+        return {"kind": "discontinuity", "at_s": 5.0 + ms / 1000, "ms": 1}
+
+    assert ways() == (False, {"click": False, "jump": False})
+    assert ways(jump) == (True, {"click": False, "jump": True})
+    assert ways(click(4)) == ways(click(-4)) == (True, {"click": True, "jump": False})
+    assert ways(jump, click(0)) == (True, {"click": True, "jump": True})
+    # The next packet is 10 ms away, and a click there is another one. Neither does a jump of another size count.
+    assert not ways(click(6))[0] and not ways(click(-10))[0] and not ways(jump | {"ms": 10.0})[0]
+    # A step of the delay stays, so there a click says too little.
+    assert not ways(click(0), name="step_20ms", ms=20)[0]
+    assert ways(jump | {"ms": 20.0}, name="step_20ms", ms=20)[0]
 
 
 def test_event_at_another_time_is_a_miss(case):

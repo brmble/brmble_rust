@@ -386,7 +386,8 @@ def test_missing_speech_is_a_broken_harness(no_corpus, capsys):
 @pytest.mark.parametrize(("status", "code"), [("pass", 0), ("fail", 1), (selftest.FEW, 2)])
 def test_exit_code_follows_the_gates(monkeypatch, tmp_path, status, code):
     result = {"status": status, "gates": [{"id": "x", "pass": status == "pass", "value": 0, "limit": 1, "repro": [],
-                                           "state": {"pass": "passed", "fail": "failed"}.get(status, "unproven")}],
+                                           "state": {"pass": "passed", "fail": "failed"}.get(status, "unproven"),
+                                           "decides": True}],
               "seconds": 1, "recordings": [], "faults": [], "not_covered": {}, "perceptual": {}, "clean": {},
               "mode": "offline only", "split": "proof", "speakers": 64,
               "clipping_ladder": {"samples": [], "found_of": {}}}  # fmt: skip
@@ -396,6 +397,26 @@ def test_exit_code_follows_the_gates(monkeypatch, tmp_path, status, code):
     assert cli.main(["selftest", "--offline", "--out", str(tmp_path)]) == code
     assert json.loads((tmp_path / "report.json").read_text())["status"] == status
     assert f"Self-test: {status}" in (tmp_path / "report.md").read_text()
+
+
+def test_the_level_beside_the_same_speech_gets_a_limit_from_the_largest_difference(monkeypatch):
+    """Every recording of tuned Mumble with every one of default Mumble, for the same speech only."""
+    levels = {"a": (5.0, 4.0), "b": (5.4, 4.1), "c": (4.6, 4.2), "d": (9.0, 9.1)}
+
+    def run(variant, text):
+        clips = [{"speaker": "p1", "files": [f"{text}{n}"]} for n in range(4)]
+        return {"variant": variant, "material": {"clips": clips}}
+
+    found = [("a", run("tuned", "x")), ("b", run("tuned", "x")), ("c", run("default", "x")), ("d", run("default", "y"))]
+    behind = {"codec-40k-10ms": -0.2, "codec-72k-10ms": 0.04, "codec-40k-20ms": 0.1}
+    monkeypatch.setattr(calibrate, "speaker_pieces", lambda split: [("p1", 0)])
+    monkeypatch.setattr(calibrate, "_once_more", lambda speaker, piece, codec: behind[codec])
+    monkeypatch.setattr(calibrate.trials, "recorded_level", lambda folder, run, part: levels[folder][part])
+    monkeypatch.setattr(calibrate, "run_all", lambda f, jobs, *_: [f(*j) for j in jobs])
+    # 5.4 - 4.6 is the largest. The other text of "d" is far from all of them, and is beside nothing.
+    assert calibrate.level_beside(found) == {
+        "codec-40k-10ms": 0.7, "codec-72k-10ms": 0.5, "codec-40k-20ms": 0.6, "rig-tuned": 1.3, "rig-default": 1.3,
+    }  # fmt: skip
 
 
 def test_what_recordings_may_be():
