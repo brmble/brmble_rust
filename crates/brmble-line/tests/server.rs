@@ -333,6 +333,38 @@ fn nobody_gets_more_than_the_limits() {
     assert!((20..=24).contains(&hellos), "{hellos}");
 }
 
+/// Also not in secret: the time of the code would go on, and the client would not know.
+#[test]
+fn a_hello_too_many_changes_nothing() {
+    let mut rig = Rig::new();
+    let anna = user(1);
+    let proof = rig.proof(&anna);
+    for _ in 0..3 {
+        rig.proof(&anna);
+    }
+    assert!(rig.is_silent(&anna, &anna.hello(Some(proof), 0)));
+    assert!(!rig.arrives(&anna, 0) && rig.ask(&anna, Question::Ask(0)).is_none());
+    assert!(!rig.news().contains("begins"));
+    // The same one is good a second later, and the 75 minutes begin then.
+    rig.now += secs(1);
+    let answer = rig.send(&anna, &anna.hello(Some(proof), 0));
+    assert_eq!(
+        answer,
+        Some(Answer::Begin {
+            left: 4500,
+            clock: 11
+        })
+    );
+    assert!(rig.arrives(&anna, 0));
+
+    // Nor can it give the session to another run.
+    let again = User { run: 7, ..anna };
+    let proof = rig.proof(&again);
+    while rig.send(&again, &again.hello(None, 0)).is_some() {}
+    assert!(rig.is_silent(&again, &again.hello(Some(proof), 0)));
+    assert!(rig.arrives(&anna, 1));
+}
+
 #[test]
 fn there_is_room_for_three() {
     let mut rig = Rig::new();
@@ -533,7 +565,7 @@ fn step() -> impl Strategy<Value = Step> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(400))]
+    #![proptest_config(ProptestConfig::with_cases(1_000))]
 
     /// Whatever comes in: at most one answer for each good question, always as large, and only to an address that
     /// proved itself, apart from the proof.

@@ -278,35 +278,40 @@ impl Server {
             Wrong::Signature => Refused::Signature,
             Wrong::Form => Refused::Form,
         })?;
-        let is_hello = matches!(question, Question::Hello { .. });
+        // What the limits refuse gets no answer. A hello changes nothing then, and a probe did arrive.
         let answer = match question {
             Question::Hello { proof, next } => {
                 match proof.filter(|proof| self.is_proof(now, from, n, proof)) {
                     Some(proof) => self.begin(now, from, n, run, proof, next)?,
-                    None => Answer::Proof(self.prove(now, from, n)),
+                    None => {
+                        self.allow(now, n, true)?;
+                        Answer::Proof(self.prove(now, from, n))
+                    }
                 }
             }
             Question::Probe(number) => {
                 let place = &mut self.places[n];
                 let since = now.saturating_sub(place.begun_by(run, from)?);
+                let before = place.take(now, number)?;
+                self.allow(now, n, false)?;
                 Answer::Arrived(Arrived {
                     probe: number,
                     at: (since.as_micros() / 10) as u32,
                     dropped: self.dropped,
-                    limited: self.limited.wrapping_add(place.limited),
+                    limited: self.limited.wrapping_add(self.places[n].limited),
                     stood: self.stood,
-                    before: place.take(now, number)?,
+                    before,
                 })
             }
             Question::Ask(before) => {
-                let place = &self.places[n];
-                place.begun_by(run, from)?;
+                self.places[n].begun_by(run, from)?;
                 if before > PROBES {
                     return Err(Refused::Number);
                 }
+                self.allow(now, n, false)?;
                 Answer::History {
                     before,
-                    arrived: place.before(before),
+                    arrived: self.places[n].before(before),
                 }
             }
             Question::End => {
@@ -315,8 +320,14 @@ impl Server {
                 return Ok(None);
             }
         };
-        // Only what would get an answer counts here. So nobody can use the limits up with copied packets, apart from
-        // hellos without a proof.
+        let place = &mut self.places[n];
+        place.answers += 1;
+        Ok(Some(seal(&place.key, place.number, run, &answer)))
+    }
+
+    /// Whether the limits have room for one more answer. Only for what gets one otherwise, so nobody can use them up
+    /// with copied packets, apart from hellos without a proof.
+    fn allow(&mut self, now: Duration, n: usize, is_hello: bool) -> Result<(), Refused> {
         let place = &mut self.places[n];
         let speed = match is_hello {
             true => &mut place.hellos,
@@ -331,8 +342,7 @@ impl Server {
             self.limited = self.limited.wrapping_add(1);
             return Err(Refused::TooMany);
         }
-        place.answers += 1;
-        Ok(Some(seal(&place.key, place.number, run, &answer)))
+        Ok(())
     }
 
     /// Somebody proved an address and wants to begin, or to go on.
@@ -351,11 +361,13 @@ impl Server {
         let others = self.places.iter().enumerate();
         let others = others.filter(|(other, place)| *other != n && place.is_here(now));
         let others = others.count();
-        let place = &mut self.places[n];
+        let place = &self.places[n];
         let is_new = place.proved.is_none_or(|last| proof.at > last);
         if !is_new && (place.run != Some(run) || place.address != Some(from)) {
             return Err(Refused::Copied);
         }
+        self.allow(now, n, true)?;
+        let place = &mut self.places[n];
         let is_late = place.begun.is_none() && now + WHOLE > self.ends;
         if is_late || others >= PLACES {
             return Ok(Answer::No);
