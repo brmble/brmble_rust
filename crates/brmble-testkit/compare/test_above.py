@@ -340,6 +340,14 @@ def sound_that_was_played_later():
 FAULTS = {"A72": 1e-4, "M72": 2e-4, "A48": 4e-4, "E34": 8e-4, "A24": 2e-3, "X34": 2e-4, "MX34": 2e-4}
 
 
+class PretendWitness:
+    """More noise is a lower score."""
+
+    def scores(self, heard):
+        fault = np.mean((heard[: len(SAMPLES)] - SAMPLES) ** 2) ** 0.5
+        return [4.7 - 20 * float(fault) - 1e-6 * number for number in range(len(CLIPS))]
+
+
 class Pretend(above_run.Run):
     """Everything of the runner but the coder, the simulator, ViSQOL and the speech."""
 
@@ -351,7 +359,7 @@ class Pretend(above_run.Run):
             trace = {"name": f"N3-5-{seed}", "description": "Random loss of 5%.", "periods": periods}
             (work / "traces" / f"N3-5-{seed}.json").write_text(json.dumps(trace))
         with patch.object(above_run, "digest", lambda *paths: str(len(paths))), \
-                patch.object(above_run, "Witness", lambda speech, _: self):
+                patch.object(above_run, "Witness", lambda *_: PretendWitness()):
             super().__init__(Path("none"), work)
 
     def code(self):
@@ -368,13 +376,6 @@ class Pretend(above_run.Run):
             sf.write(sound, SAMPLES[:, None] + noise, 48000, subtype="FLOAT")
         copies = cell in ("X34", "MX34", "E34")
         return [[int(number), 3, 0, [-3.0] * 9, True, copies] for number in SENT]
-
-    def scores(self, *arguments):
-        """That of the runner has a cell and a sound, and that of the witness only a sound."""
-        if len(arguments) == 2:
-            self.closed(arguments[0])
-        fault = np.mean((arguments[-1][: len(SAMPLES)] - SAMPLES) ** 2) ** 0.5
-        return [4.7 - 20 * float(fault) - 1e-6 * number for number in range(len(CLIPS))]
 
 
 @contextlib.contextmanager
