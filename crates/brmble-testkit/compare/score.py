@@ -47,7 +47,7 @@ def score(job):
             scores = metrics.score_clip(reference, output)
         else:
             level = set_active_level(to_16k(output), metrics.LEVEL, 16000)
-            scores = {"plcmos": round(metrics.plcmos(level), 3), "visqol": ""}
+            scores = {"plcmos": metrics.plcmos(level), "visqol": ""}
         rows.append([trace, receiver, int(call), number, round(delay, 1), scores["plcmos"], scores["visqol"]])
     return rows
 

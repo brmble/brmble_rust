@@ -30,7 +30,7 @@ use super::guard::Copies;
 use super::{Call, Clock, Delivery, Line, Packet, Queue, Speech, Talker, bits};
 use crate::network::Network;
 
-/// The bitrate of a packet and of its copy while copies are on.
+/// The bitrate of a packet and of its copy while copies are on, if [`When`] does not say another.
 const COPIES_BITRATE: u32 = 43_000;
 /// How the client pings: over UDP while it talks and while it is silent, and over TCP.
 const TALK_PING: Duration = Duration::from_millis(250);
@@ -53,6 +53,21 @@ pub enum When {
     News,
     /// The same without the guard, to see what that is for.
     NewsWithoutGuard,
+    /// Without the guard, with this bitrate for a packet and for its copy, and until this many reports in a row have
+    /// little loss.
+    Switch {
+        bitrate: u32,
+        patience: u32,
+    },
+}
+
+impl When {
+    /// The way that goes to the second exam of `compare/README.md`. With 33.6 kb/s a packet with a copy is as large as
+    /// one of 72 kb/s without.
+    pub const SWITCH: When = When::Switch {
+        bitrate: 33_600,
+        patience: 3,
+    };
 }
 
 /// Where the packets of all talkers share a narrow line.
@@ -98,6 +113,10 @@ pub struct Live {
     pub copies: Vec<Vec<Range<Duration>>>,
     /// What the server told each talker.
     pub reports: Vec<Vec<News>>,
+    /// How many packets of each talker the server got and missed in the whole call, pings too.
+    pub counted: Vec<(u32, u32)>,
+    /// How many packets with speech each talker made while copies were on.
+    pub made_while_on: Vec<usize>,
 }
 
 impl Live {
@@ -235,9 +254,14 @@ impl Live {
             length,
             copies: Vec::new(),
             reports: Vec::new(),
+            counted: Vec::new(),
+            made_while_on: Vec::new(),
         };
         for mut person in people {
             person.note(length, false);
+            let came = person.server.count(Duration::MAX).good;
+            live.counted.push((came, person.server.sent - came));
+            live.made_while_on.push(person.made_while_on);
             live.copies.push(person.on);
             live.reports.push(person.reports);
             live.talkers.push(Talker {
@@ -408,6 +432,7 @@ struct Person {
     last_report: CryptStats,
     on: Vec<Range<Duration>>,
     on_since: Option<Duration>,
+    made_while_on: usize,
     reports: Vec<News>,
 }
 
@@ -428,6 +453,7 @@ impl Person {
             when,
             copies: match when {
                 When::NewsWithoutGuard => Copies::without_guard(),
+                When::Switch { patience, .. } => Copies::patient(patience),
                 _ => Copies::default(),
             },
             server: Server::default(),
@@ -439,6 +465,7 @@ impl Person {
             last_report: CryptStats::default(),
             on: Vec::new(),
             on_since: None,
+            made_while_on: 0,
             reports: Vec::new(),
         })
     }
@@ -479,7 +506,7 @@ impl Person {
         match self.when {
             When::Never => false,
             When::Always => true,
-            When::News | When::NewsWithoutGuard => self.copies.are_on(),
+            When::News | When::NewsWithoutGuard | When::Switch { .. } => self.copies.are_on(),
         }
     }
 
@@ -504,17 +531,22 @@ impl Person {
             return Ok(None);
         };
         let with_copies = self.sends_copies();
+        self.made_while_on += usize::from(with_copies);
         let bitrate = self.config.bitrate;
         let config = EncoderConfig {
-            bitrate: if with_copies {
-                bitrate.min(COPIES_BITRATE)
-            } else {
-                bitrate
+            bitrate: match self.when {
+                _ if !with_copies => bitrate,
+                When::Switch { bitrate: less, .. } => bitrate.min(less),
+                _ => bitrate.min(COPIES_BITRATE),
             },
             ..self.config
         };
         if config != *self.encoder.config() {
             self.encoder.configure(config)?;
+            if let When::Switch { .. } = self.when {
+                // The packets of before are twice as large, so their copies would make these too large.
+                self.copier.forget();
+            }
         }
         if unit == spurt.start {
             self.encoder.reset()?;

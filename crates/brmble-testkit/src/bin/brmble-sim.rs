@@ -52,7 +52,9 @@ brmble-sim --speech FILE [options] TRACE...
                         wait longer than 100 ms is lost
     --sender WHEN       Make the packets during the call, with real copies at 43 kb/s. The client does not do this:
                         news (while the server says that packets get lost), no-guard (the same without the guard),
-                        always or never
+                        always, never, or switch (the same as no-guard, at 33.6 kb/s, so that a packet with a
+                        copy is as large as one of 72 kb/s without, and until the server says three times in a
+                        row that little gets lost)
     --line-at SIDE      With --sender, who has the line: the talkers together, so that the server hears what gets
                         lost (server, the default), or the listener
     --own-clocks        With --sender, everybody begins at another moment, with a clock that runs up to 50 ppm faster
@@ -190,6 +192,7 @@ fn options() -> Result<Option<Options>> {
                     "no-guard" => When::NewsWithoutGuard,
                     "always" => When::Always,
                     "never" => When::Never,
+                    "switch" => When::SWITCH,
                     name => return Err(format!("no sender is called {name}").into()),
                 });
             }
@@ -333,6 +336,10 @@ struct Seen {
     /// Mean percentage of their packets that the server missed, in its reports.
     lost: Vec<f64>,
     news: Vec<Vec<Told>>,
+    /// Packets that the server got and missed in the whole call, pings too.
+    packets: Vec<(u32, u32)>,
+    /// Percentage of the packets with speech that were made while copies were on.
+    while_on: Vec<f64>,
     /// Percentage of the speech of each that is missing.
     missing: Vec<f64>,
 }
@@ -368,7 +375,12 @@ impl Seen {
             let sum: f64 = reports.iter().map(|news| news.lost).sum();
             100.0 * sum / reports.len().max(1) as f64
         });
+        let while_on = live.made_while_on.iter().zip(&live.talkers);
+        let while_on =
+            while_on.map(|(on, talker)| 100.0 * *on as f64 / talker.packets.len().max(1) as f64);
         Seen {
+            packets: live.counted.clone(),
+            while_on: while_on.collect(),
             copies: copies.collect(),
             lost: lost.collect(),
             news: news.collect(),
@@ -565,6 +577,8 @@ fn print(options: &Options, traces: &[Trace], mut cells: Vec<Cell>) -> Result<()
                     line["copies"] = serde_json::json!(seen.copies);
                     line["lost"] = serde_json::json!(seen.lost);
                     line["news"] = serde_json::json!(seen.news);
+                    line["packets"] = serde_json::json!(seen.packets);
+                    line["while_on"] = serde_json::json!(seen.while_on);
                     line["missing"] = serde_json::json!(seen.missing);
                 }
                 println!("{line}");
