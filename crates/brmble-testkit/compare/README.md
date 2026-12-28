@@ -241,6 +241,47 @@ What to keep in mind:
 
 The narrow line is a fixed rate with a queue of 100 ms; what would wait longer is lost. Each packet takes 32 bytes for IP, UDP and the encryption, and what Mumble puts around the sound. "Worse" means more missing speech than without copies, or a median delay more than 20 ms above that.
 
+## The trial with DRED and with copies inside the present rate
+
+Copies pass the trial above but make every talker send more, so they do harm on a full line. This trial asks for two ways that send no more than now. **Nothing of it is in the program.** The rules were committed before any of its scores.
+
+**It uses a libopus that is not released:** commit `02ba31e11009478dfde4a0604f2e56a8cefd7548` of 18 December 2026. A pass for DRED means "a second way as soon as there is a release", not now.
+
+- **DRED** is a small, computed description of the last speech in every packet, from which a neural network makes the speech again. The least that is of use repeats 80 ms. At 10 ms packets that costs 24 of the 72 kb/s [computed from the source]. It is set once, with an expected loss of 10%, and not tuned afterwards.
+- **It can save no more than copies do:** the last 20 ms of each gap, if the listener waits 20 ms.
+- **It works in steps of 20 ms.** If the first packet after a gap falls in the first half of a step, the last 10 ms before it are guessed [read]. The two halves are shown apart and judged together.
+
+| Cell | What is sent |
+|---|---|
+| A72, M72, E43 | Controls. They are made again, because the new libopus also conceals in another way |
+| D72, D90 | 72 and 90 kb/s with DRED inside. On the line that is 102, as now, and 120, as E43 |
+| MD72 | D72, heard by the model of tuned Mumble |
+| E34, M34 | Copies inside 72 kb/s, so 33.6 kb/s twice, and 33.6 kb/s heard by the model of tuned Mumble |
+
+**E34 was thought of after the scores of the first trial were known.** So it has to pass all rules by itself. The reviewer of the plan expected, before any score of it, that rule 6 is the danger: without loss, 35 kb/s scored 0.09 ViSQOL and 0.11 PLCMOS below 72 kb/s, and 0.10 is allowed with the whole interval.
+
+Speech, seeds, traces and calls are those of the first trial. The rules too, with these cells in the place of E43 (rule 5 with MD72 or M34), and:
+
+- **Every rule compares cells of this trial**, never with stored scores. If a control moves by more than 0.05, that is reported.
+- **"0.10 better" (rule 7)** is a mean of the pairs of at least 0.10 with the interval above zero, on N4, N5 and N6 each. Otherwise copies win. PLCMOS does not hear that DRED repairs only up to 8 kHz, so the energy above 8 kHz of the restored frames is reported for each way.
+- **9. On a full line** (N1, 0.8 and 1.0 times the need, one and four talkers, with pauses and nonstop) E34 and D72 lose at most 0.5 points more packets than A72. D90 sends as much as E43, so this rule is not for it.
+- **10. Time, only for DRED:** p99.9 of the encoder at most 1.0 ms for each packet, and of a round of the playout with ten talkers who lose the same packet at most 2.5 ms. Both on a busy computer. Plain concealment may not stay slow after DRED was used once: its median afterwards is at most twice the one before.
+- **11. No restored frame is more than 6 dB louder than the original,** on N4, N5 and N6. A frame has 10 ms. The original is what was said, at the loudest place within 5 ms, and at least -50 dBFS. A frame that is as much too loud without any loss is the coder's own and does not count.
+
+Noisy speech, music, laughter and two voices together are looked at for information, as far as there is sound with a free licence already.
+
+**DRED stops early** if neither D72 nor D90 is at least 0.15 above M72 on both N4 and N5. No second setting is tried.
+
+**Outcomes:**
+- D72 passes: a second way. If E34 passes too, D72 has to be 0.10 better than E34, otherwise copies win.
+- Only D90 passes: it has to be 0.10 better than E43, otherwise it is a no.
+- Neither passes: no.
+
+```bash
+bash dred.sh HARNESS WORK "A72 M72 E34 M34" "N4 N5"
+python dred.py WORK results
+```
+
 ## Concealment that is too loud
 
 Counted on 2026-12-28: how many frames of 10 ms are far louder than what was said, per minute of speech. A frame counts when it is more than 6 or 12 dB above the loudest place of the original within 5 ms.
