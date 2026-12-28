@@ -128,6 +128,8 @@ pub struct Kept {
     pub loudspeaker: Option<KeptDevice>,
     pub headsets: Headsets,
     pub push_to_talk: bool,
+    /// Text like the key: a name from a newer version must not cost the user all other settings.
+    pub strictness: Option<String>,
     pub key: Option<String>,
     pub people: People,
     /// Older settings are lost, and with them how the user wants to talk. So every start is muted until

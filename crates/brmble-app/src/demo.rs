@@ -15,7 +15,9 @@ use futures::channel::mpsc::Receiver;
 
 use crate::key::{Choice, KeyNow, Unchosen};
 use crate::link::{Back, Closed, Front, Intent, link};
-use crate::model::{Account, Device, Login, Model, Refusal, Settings, Stage, Talk, Voice};
+use crate::model::{
+    Account, Device, Login, Model, Refusal, Settings, Stage, Strictness, Talk, Voice,
+};
 use crate::notice::{Notice, Trouble};
 use crate::words::{Offline, PORT};
 
@@ -313,7 +315,9 @@ fn disconnected() -> Model {
                 device("2", "Headset of Rook", false),
             ],
             level: None,
+            speech: None,
             talk: Talk::Voice,
+            strictness: Strictness::Normal,
             hears_keys: true,
             choice: Choice::None,
             kind: None,
@@ -561,7 +565,11 @@ impl World {
                 let is_key = |notice: &Notice| notice.kind() == "talk-key";
                 model.other_notices.retain(|notice| !is_key(notice));
             }
-            Intent::ShowLevel(on) => model.settings.level = on.then_some(0.4),
+            Intent::Strictness(strictness) => model.settings.strictness = strictness,
+            Intent::ShowLevel(on) => {
+                model.settings.level = on.then_some(0.4);
+                model.settings.speech = on.then_some(true);
+            }
             Intent::Mute(_) | Intent::Deafen(_) | Intent::Press | Intent::Release => {
                 self.speak(&intent);
             }

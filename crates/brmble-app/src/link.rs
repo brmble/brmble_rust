@@ -14,7 +14,7 @@ use brmble_client::call::Level;
 use brmble_client::{Fingerprint, UserHash};
 use futures::channel::mpsc as wake;
 
-use crate::model::{Login, Model};
+use crate::model::{Login, Model, Strictness};
 use crate::notice::Notice;
 
 /// Without a sign of life for this long, nobody knows what our voice does.
@@ -75,6 +75,7 @@ pub enum Intent {
         level: Level,
     },
     PushToTalk(bool),
+    Strictness(Strictness),
     /// Whether the next key becomes the talk key. The worker hears it, and not the window.
     ChooseKey(bool),
     /// The user went away from this window during a choice. The next key is for something else, as after
@@ -102,6 +103,7 @@ enum Kind {
     Microphone,
     Loudspeaker,
     Mode,
+    Strictness,
     ChooseKey,
     RemoveKey,
     TryKey,
@@ -130,6 +132,7 @@ impl Intent {
             Self::Microphone(_) | Self::UseHeadset(_) => Kind::Microphone,
             Self::Loudspeaker(_) => Kind::Loudspeaker,
             Self::PushToTalk(_) => Kind::Mode,
+            Self::Strictness(_) => Kind::Strictness,
             Self::ChooseKey(_) | Self::LeaveChoice => Kind::ChooseKey,
             Self::RemoveKey => Kind::RemoveKey,
             Self::TryKey => Kind::TryKey,
