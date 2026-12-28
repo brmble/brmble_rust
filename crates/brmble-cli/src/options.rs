@@ -42,6 +42,8 @@ OPTIONS
   --bitrate N         kb/s of the voice, without overhead; default 72. The server may allow less, and
                       then it says so
   --packet N          length of a packet: 10 (default), 20, 40 or 60 ms
+  --suppress-noise    make steady noise softer in what is sent, such as that of a fan. Clicks of keys
+                      stay. It adds 10 ms of delay, and is off without this
   --mute              start muted
   --seconds N         stop after this time
   --identity FILE     PFX without password; default: a new user
@@ -104,6 +106,7 @@ pub struct Options {
     pub transmit: Transmit,
     /// The best that we send. The server can make it less.
     pub format: Format,
+    pub suppress_noise: bool,
     pub mute: bool,
     pub sound: Sound,
     pub time: Option<Duration>,
@@ -141,6 +144,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, E
     let mut format = Format::default();
     let (mut time, mut identity, mut certificate) = (None, None, None);
     let (mut mute, mut allow_bluetooth, mut audible) = (false, false, false);
+    let mut suppress_noise = false;
     while let Some(argument) = arguments.next()? {
         match argument {
             Long("server") => server = Some(parse_server(&arguments.value()?.string()?)?),
@@ -160,6 +164,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, E
             Long("packet") => {
                 format.frames_per_packet = parse_packet(&arguments.value()?.string()?)?;
             }
+            Long("suppress-noise") => suppress_noise = true,
             Long("mute") => mute = true,
             Long("audible") if check => audible = true,
             Long("seconds") => {
@@ -210,6 +215,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, E
             false => Transmit::VoiceActivation,
         }),
         format,
+        suppress_noise,
         mute,
         sound,
         time,
@@ -419,6 +425,14 @@ mod tests {
         }
         let error = read(&format!("{talk} --bitrate 200 --packet 40")).unwrap_err();
         assert_eq!(error, "packets of 40 ms have room for 192 kb/s at most");
+    }
+
+    #[test]
+    fn noise_is_only_suppressed_if_asked_for() {
+        let talk = "talk --server a --name b --from x.wav";
+        assert!(!options(talk).suppress_noise);
+        assert!(options(&format!("{talk} --suppress-noise")).suppress_noise);
+        assert!(read(&format!("{talk} --suppress-noise=yes")).is_err());
     }
 
     #[test]
