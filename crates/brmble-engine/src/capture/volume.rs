@@ -22,7 +22,7 @@ use super::detector::Detector;
 use crate::codec::{FRAME_SAMPLES, SAMPLE_RATE};
 
 /// Where the mean power of speech goes, in dB of full scale. As active speech level (ITU-T P.56) that is
-/// -18.4 dBFS, which is what Mumble 1.5.939 makes of the same voices.
+/// about -18.7 dBFS. Mumble 1.5.939 makes about -18.4 of the same voices.
 const TARGET: f32 = -17.0;
 /// Limits of the gain in dB. The highest is that of Mumble.
 const MOST: f32 = 29.0;
