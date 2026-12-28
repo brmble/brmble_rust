@@ -643,6 +643,43 @@ fn no_copy_crosses_the_end_of_an_utterance() {
     assert!(utterances.windows(2).all(|pair| follows(pair) == 1));
 }
 
+/// After a mute only the last packet may leave, and packets that still wait are thrown away. A copy would bring one
+/// of those back. So whatever is not allowed any more, at every place in a packet: the last one is alone.
+#[test]
+fn a_packet_that_a_restriction_ends_carries_no_copy() {
+    type Restriction = (Transmit, fn(&mut Rig));
+    // The program hears late of the last two, so a part of what they forbid has left by then.
+    let restrictions: [Restriction; 3] = [
+        (Transmit::Continuous, Rig::mute),
+        (Transmit::PushToTalk, |rig| rig.release(rig.now() - ms(15))),
+        (Transmit::Continuous, |rig| {
+            rig.set_transmit(Transmit::PushToTalk, rig.now() - ms(15));
+        }),
+    ];
+    let sound = speech(0.2);
+    for (n, (transmit, restrict)) in restrictions.into_iter().enumerate() {
+        for place in 0..FRAME_SAMPLES {
+            let mut settings = config(transmit);
+            settings.format.copies = true;
+            settings.key.tail = Duration::ZERO;
+            let mut rig = Rig::new(settings);
+            if transmit == Transmit::PushToTalk {
+                rig.capture.press(Duration::ZERO);
+            }
+            rig.play(&sound[..8 * FRAME_SAMPLES + place]);
+            let before = rig.sent.len();
+            assert!(Opened::of(&rig.sent[before - 1].opus).is_some());
+            restrict(&mut rig);
+            let [last] = &rig.sent[before..] else {
+                panic!("restriction {n} at {place}: {:?}", &rig.sent[before..]);
+            };
+            assert!(last.last);
+            let copy = Opened::of(&last.opus);
+            assert_eq!(copy, None, "restriction {n} at {place}");
+        }
+    }
+}
+
 /// Sending copies begins and ends in the middle of a word, and takes the bitrate from 72 to 43 kb/s and back.
 #[test]
 fn copies_come_and_go_without_a_click_or_a_jump_in_level() {

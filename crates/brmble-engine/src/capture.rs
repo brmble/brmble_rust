@@ -1027,9 +1027,11 @@ impl Capture {
     }
 
     /// Ends the utterance now, with one packet that fades out. It has nothing of the last `closed`
-    /// samples that came.
+    /// samples that came. It has no copy either: the packets before it can have sound that is not allowed any
+    /// more, or still wait and then be thrown away.
     fn stop(&mut self, closed: usize, send: &mut dyn FnMut(Outgoing<'_>)) {
         self.resumes = false;
+        self.copier.forget();
         if let Some(mut now) = self.utterance.take() {
             if now.filled == 0 {
                 now.recorded = self.start_of_tape();
