@@ -57,6 +57,12 @@ def application(bitrate):
     return RESTRICTED_LOWDELAY if bitrate >= 64000 else AUDIO if bitrate >= 32000 else VOIP
 
 
+def modes(x, bitrate, frame_ms, mode=None):
+    """How every packet is coded: S for SILK, H for hybrid, C for CELT (RFC 6716, section 3.1)."""
+    config = [bytes(p)[0] >> 3 for p in encode(x, bitrate, frame_ms, mode)]
+    return np.array(["S" if c < 12 else "H" if c < 16 else "C" for c in config])
+
+
 def encode(x, bitrate=40000, frame_ms=10, mode=None):
     """Encode mono float audio to a list of packets, configured like Mumble: CBR, no FEC, no DTX.
 

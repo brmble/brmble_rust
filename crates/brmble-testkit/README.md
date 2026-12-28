@@ -395,13 +395,13 @@ cargo test --release -p brmble-testkit --test gates -- --ignored
 | Recovery within 5 s after a stall of 200 ms and after the steps of N9: lowest and highest delay | Yes | - |
 | No dropouts on N0 and N1 | 60 s, at 3 phases | 1 h, at 3 phases |
 | Gain ±0.5 dB; response ±1 dB from 100 Hz to 12 kHz at 64 kb/s | Yes | - |
-| No clipping with one talker at -3 dBFS | Yes | - |
+| No clipping with one talker at -3 dBFS, and with eight | Yes | - |
 | No allocation | `tests/no_alloc.rs` of the engine | - |
 | Playout round with 10 talkers who lose the same packet: p99.9 below half a period | - | `cargo bench -p brmble-engine --bench playout`, by hand |
 
 A delay only counts if all speech of that time was played from its packets and is in the sound, within 3 dB per half second.
 
-Deliberate faults must make them fail: a receiver that goes silent, a buffer that never waits, no concealment, no drift correction, another resampler. Only `margin` at zero is not noticed, because the virtual threads always wake in time. Those tests are in the same file. The feature `faults` of the engine exists only for them.
+Deliberate faults must make them fail: a receiver that goes silent, a buffer that never waits, no concealment, no drift correction, another resampler, no limiter. Only `margin` at zero is not noticed, because the virtual threads always wake in time. Those tests are in the same file. The feature `faults` of the engine exists only for them.
 
 ### Both sides together
 

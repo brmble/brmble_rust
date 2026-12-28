@@ -10,7 +10,7 @@ Needs [uv](https://docs.astral.sh/uv/), and docker for the rig. Run everything i
 uv sync --extra metrics
 uv run harness fetch                  # once: 800 MB of speech, see corpus/
 uv run harness selftest --offline     # no docker, only the offline gates
-uv run harness selftest               # records official Mumble 128 times as well
+uv run harness selftest               # records official Mumble 512 times as well
 
 # As long as there is no verdict of the final proof (see below), these two refuse. Develop with:
 uv run harness selftest --offline --split calibration
@@ -29,6 +29,7 @@ uv run harness selftest --offline --split calibration
 | `harness proof` | The final proof, once. See below |
 | `harness selftest --recordings DIR` | The self-test with recordings that exist already |
 | `harness selftest --split calibration` | The self-test on calibration speakers, while developing. Ten speakers are too few to pass |
+| `harness selftest --split evaluation --recordings DIR` | The rehearsal of the proof, on 24 speakers that no limit comes from. It wants all 144 recordings, and no other. [Document 03, section 8.4](../docs/research/03-automated-audio-testing.md), says when it is good enough |
 | `harness record --variant tuned default --seeds 10 --repeats 2` | Record official Mumble, in real time: about 85 s for each minute of audio |
 | `harness record --variant tuned default --split calibration --per-speaker 3 --parallel 8` | Three recordings of every speaker, eight side by side: the input of `calibrate` |
 | `harness report DIR` | Spread over repeated runs, Mumble against Mumble |
@@ -51,7 +52,7 @@ The left channel of a recording is what went into the talker's microphone, the r
 | Delay | A 2 s sliding correlation over speech, a path through 10 ms steps that finds the time and size of each jump, and chirps between the clips as a check. Opus at 40 kb/s bends chirps, so only clear ones count |
 | Gap | The output is 30 dB below what the input predicts. Finds 6 ms or more, where the input is within 30 dB of the speech level |
 | Discontinuity | An energy step that speech cannot make: in the prediction error, or above 20.4 kHz |
-| Mismatch | The waveform itself differs from the input for 20 ms: swapped, concealed or replaced audio |
+| Mismatch | The waveform itself differs from the input for 20 ms: swapped, concealed or replaced audio. Also a few samples that were cut out or repeated |
 | Clipping | Three or more equal samples at a peak that was cut off, at full scale, 5 samples long, or with a twin of the same height within a second. Only what the input does not have counts |
 | Other | Drift, gain, noise floor, energy per band, lost speech onsets, delay that stays high after a stall, missing talkers |
 | ViSQOL, PLCMOS | Per clip, after both sides are brought to the same active speech level. ViSQOL runs with the lattice model and fails if that is missing. The model files are checked by SHA-256 |
@@ -68,19 +69,85 @@ Repeated runs are compared in pairs. The intervals draw speakers, traces and run
 
 `mismatch` is reported but does not count in `events_per_minute`: it also reacts to correct loss concealment.
 
-A lost start is speech that is missing before the output has been present for 20 ms, one packet of default Mumble. A shorter scrap of output is not a start. **Known fault:** after a very short intact sound and a pause of about 160 ms, a hole in the next word is counted for both starts (document 03, section 8.4).
+### Mismatches are counted in two ways
+
+A client that plays 0.4% faster or slower moves its delay by less than 1 ms. Nobody hears that, but compared with speech that lies 30 samples beside it, the same sound is another waveform. So the report shows two numbers. The gates of the self-test and the count of false alarms use the first. Neither decides anything about a client.
+
+- **Small changes followed** (`counts.mismatch`). `delay.small_changes` looks for the likeliest path of the delay. A slide of up to 0.5% is followed, as far as 64 samples (1.3 ms) from the known delay. A step is a cut or a repeat, and that is one event at its own moment. That holds for every step that is too small for a `delay_jump`, so up to 4 ms. The waveform itself is a mismatch only if it fits neither at the known delay nor at the followed one.
+- **Not followed** (`mismatch_not_followed`). All speech behind a small change is compared with speech beside it. One cut gives about 12 to 24 events, and so does a slide.
+
+One change was planted in each of 96 calibration pieces that played no part in building the first version, with the change cut out and repeated (*measured*, 40 and 72 kb/s, packets of 10 ms). A piece counts if it has an alarm that the untouched piece does not have at the same moment:
+
+| Planted | Pieces | Not followed | Followed |
+|---|---|---|---|
+| 11, 20 or 36 samples in speech | 576 | 576 | 575 |
+| 60, 120 or 180 samples (1.25 to 3.75 ms) in speech | 576 | 352 | 576 |
+| 480 samples (10 ms) in speech | 192 | 192, by the detector for jumps | the same |
+| 8 samples in speech | 192 | 184 | 166 |
+| 6 samples in speech | 192 | 158 | 115 |
+| 5 samples in speech | 192 | 108 | 84 |
+| 4 samples in speech | 192 | 46 | 1 |
+| 11, 20 or 36 samples in the middle of a pause | 576 | 570 | **350** |
+| 60, 120 or 180 samples in the middle of a pause | 576 | 125 | **327** |
+| **A slide at 0.4% until the delay moved by 20 or 36 samples. This must stay quiet** | 384 | 384 | 0 |
+| **Nothing. This must stay quiet** | 96 | 2 | 1 |
+
+After an independent review this way was repaired. Before that, cuts of 120 samples (2.5 ms) were found in 116 of 192 pieces and now in 192, and 2 of the 96 untouched pieces had an alarm.
+
+**What the first way gives.** It helps with clients that change their speed, and with cuts of 1 to 4 ms, which no detector counted before. For a client that does neither it changes little: see the false alarms below.
+
+**What it cannot see, or sees wrongly:**
+
+- **A cut in a pause is not told from a slide.** Without sound, a client that lost 20 samples and one that played 0.4% faster for a tenth of a second give the same recording. Nobody hears the difference there, but it can be a fault. Such moves are counted on their own as **cut or slide** (`cut_or_slide`), and they are no events. The number holds every move that both explain equally well. Nothing checks that there was a pause, but in speech one of the two nearly always fits better. Together with the events it holds 569 of the 576 cuts of 11 to 36 samples in a pause. A healthy client that changes its speed in a pause is in that number too.
+- **Cuts of 8 samples or less,** which is 0.17 ms, are found less often than without following. A short slide explains them almost as well.
+- **A cut that is undone within a moment is often missed.** Then the delay is as before, and only the piece in between is wrong. This is so in both ways of counting. Cut out and repeated together, of 192 pieces per field:
+
+| Undone after | 11 samples | 20 samples | 36 samples |
+|---|---|---|---|
+| 10 ms | 115 | 141 | 177 |
+| 20 ms | 147 | 173 | 181 |
+
+- **A long slide gives false alarms.** A slide of 1.25 ms at 0.4% gives an alarm in 0 of 192 pieces, and one of 2.5 ms in 157. Before the repair the second was 156. In a good network Brmble stayed below that: in 67 recordings with Brmble as the listener, made on 2026-12-27, 13 have a slide, of 20 to 44 samples (0.4 to 0.9 ms). After a late packet it has more to make up. **So following has to reach further before Brmble is judged with loss or jitter.**
+- **A few single swaps of packets.** Behind Opus at 40 kb/s with packets of 10 ms, a single swap is found in 45 of 60 pieces, as many as with the first version. It is reported for information and is no gate. With the limits of that version, 0.82 and 0.44, the repaired one found 43: p339 piece 5 and p329 piece 0 were lost. At the known delay they score 0.448, where the limit was 0.44, and 1.000. So they had been found only because the path lay beside the best place. The loss was accepted after seeing these numbers, and before the two limits were set again.
+
+In the recordings that exist (*measured*):
+
+| Recordings | Number | Not followed | Followed | Cut or slide |
+|---|---|---|---|---|
+| Brmble to Brmble, old rig | 40 | 5 | 5 | 0 |
+| Brmble to Mumble, old rig | 40 | 2 | 2 | 0 |
+| Mumble to Brmble, old rig | 40 | 0 | 0 | 0 |
+| Mumble to Mumble, old rig | 50 | 1 | 1 | 0 |
+| Default Mumble, calibration | 30 | 12 | 12 | 1 |
+| Tuned Mumble, calibration | 30 | 1 | 1 | 0 |
+| Brmble to Brmble, this rig | 26 | 93 | 3 | 3 |
+| Brmble to Mumble, this rig | 26 | 2 | 2 | 0 |
+| Mumble to Brmble, this rig | 26 | 151 | 0 | 4 |
+| Mumble to Mumble, this rig | 26 | 0 | 0 | 0 |
+
+Of the five that are left in the last four rows, one is a real late packet, seen as 108 samples repeated. Two are made by Opus alone too, on the same speech. One of Brmble to Brmble scores 0.848 where the limit is 0.85, and there the recording is not exactly what Opus alone gives. For one of Brmble to Mumble the cause is not known: Opus alone did not make it at any place that was tried.
+
+The four rows "old rig" come from recordings that the harness as it is now refuses, because they were made with an older image. The two rows "calibration" are the 60 new recordings.
+
+**How this was decided.** The first version compared the waveform only at the followed delay. In the first count of false alarms that gave more of them with packets of 20 ms than not following: 12 against 7 in 10.4 hours. The path of the delay can lie a sample beside the best place, and then good sound fits less well. So now a waveform counts only if it fits at neither place. **That was decided after seeing those 10.4 hours**, and the count below is on the same speech. So it is no independent check of this choice. The first one will be the untouched pieces in the final proof. The numbers of `delay.small_changes` were chosen on calibration speech and on about 100 of the recordings in the table above, so those do not prove it either.
+
+### Other notes about the detectors
+
+A lost start is speech that is missing before the output has been present for 20 ms, one packet of default Mumble. A shorter scrap of output is not a start. What is missing after the next pause belongs to the next start.
 
 ### Limits
 
 All limits are in [config/limits.json](config/limits.json). Changing one is an owner decision.
 
-1. `calibrate` uses **calibration** speakers only. A limit is the worst score that good audio reached plus a margin that is fixed in `calibrate.py`. The gap limit is the 30 dB of the specification. The waveform match has a budget of one false event per hour instead.
+1. `calibrate` uses **calibration** speakers only. A limit is the worst score that good audio reached plus a margin that is fixed in `calibrate.py`. The gap limit is the 30 dB of the specification. The waveform match has rare outliers on good audio, so it has a budget instead: at most one false event per hour, for both bands together, in the setting of Opus that has the most ([how these two limits came about](#how-the-two-limits-of-mismatch-came-about)).
 2. `false-alarms` then counts false alarms on 28 **other** speakers, 24 of them the evaluation speakers.
 3. The self-test injects faults in audio of 64 **proof** speakers that nothing else uses, offline and in recordings.
 
 A fault with a time is only "found" when the right detector reports it at that time. A fault without a time must move its own measure outside the calibrated range, in the right direction.
 
-Each codec setting and each variant of Mumble is a **profile** and is judged on its own. A row passes when at least 95% right is proven with 95% confidence. Two pieces of one speaker are not independent, so the count is per speaker: with 64 speakers and 128 trials there may be two misses. Controls, which must stay quiet, have the same rule. Mixes of talkers share their speakers, so for them the share must be 95% and no interval is given. The list of gates is fixed, and one without a result fails.
+Each codec setting and each variant of Mumble is a **profile** and is judged on its own. A row passes when at least 95% right is proven with 95% confidence. Two pieces of one speaker are not independent, so the count is per speaker: with 64 speakers and 512 trials there may be 17 misses if they are all of different speakers, and fewer if they are not. Controls, which must stay quiet, have the same rule. Mixes of talkers share their speakers, so for them the share must be 95% and no interval is given. The list of gates is fixed, and one without a result fails.
+
+The recordings of one mix come from different starts of the clients, so each has a delay of its own. That is measured in each recording and taken off before the mix. It happens only in the self-test and in `calibrate`, so no verdict about a client loses anything. But a real difference in buffering between two starts cannot be seen in such a mix.
 
 A gate has **passed**, has **failed**, or there were **not enough speakers to prove** it. The last is for development on the ten calibration speakers: the report shows the share that was found, which must be 95% as well. In the final proof it does not exist, and what is not proven has failed.
 
@@ -88,41 +155,66 @@ ViSQOL and PLCMOS must drop for a bad resampler and for noise. For clipping they
 
 ## Results
 
-**Nothing here is final yet.** The owner has not frozen the limits, and the proof on unused speakers has not been run.
+**The limits are frozen, and nothing is proven yet.** The owner froze all of `limits.json` on 2026-12-27 ([what he agreed to](../docs/research/03-automated-audio-testing.md), section 8.4). The rehearsal has not been measured, and the proof on unused speakers has not been run.
 
-The limits in [config/limits.json](config/limits.json) come from the ten calibration speakers: 3.1 hours of speech through Opus, 151 pieces per codec setting, and 30 valid recordings of each variant of Mumble, made on 2026-12-26.
+The limits in [config/limits.json](config/limits.json) come from the ten calibration speakers:
+
+- **Clicks and lost starts:** about half an hour of different speech, which is 501 sentences. They were put into 60 pieces of a minute, so each comes about twice, and the same pieces went through all three settings of Opus. Earlier texts called this "3.1 hours of speech". That is the time that was played, and not the amount of different speech.
+- **The two limits of `mismatch`:** 150 such pieces per setting, from 590 sentences. That is still about half an hour of different speech.
+- **Ranges of speech through Opus alone:** 151 pieces of one speaker per setting.
+- **Ranges of Mumble, and the limit for a missing talker:** 30 valid recordings of each variant, made on 2026-12-27 with the blocks of the virtual devices at 0.5 ms. The harness as it is now refuses them, see below.
+
+**The harness as it is now refuses the recordings that the ranges and the 8.1 dB come from.** They were made with the image of the rig before the present one. Between the two only `pulse.sh` changed, to refuse a recording more strictly. What can and cannot be shown about them:
+
+- All 60 pass the part of the new check that can be repeated: blocks of 0.5 ms on both devices, before and after the playback.
+- It cannot be shown afterwards that the two silent streams, which keep the blocks small for every client, were still there at the end.
+- The calibration that wrote these numbers was started from a script of its own that read the recordings without the check. That was noticed on 2026-12-27, when `harness selftest` refused them.
+
+So 60 new recordings were made with the present image, of the same speakers and in the same way. The same rule gives with them (*measured*):
+
+| Limit | Tuned: in the file, new recordings | Default: in the file, new recordings |
+|---|---|---|
+| Highest delay (ms) | 72.4, 72.4 | 111.9, 112.4 |
+| Lowest gain (dB) | 1.9, 1.5 | 1.6, 1.5 |
+| Highest gain (dB) | 8.5, 8.4 | 8.5, 8.4 |
+| Weakest treble (dB) | -3.7, -3.4 | -4.9, -4.7 |
+| Noise in pauses (dBFS) | -64.3, -64.7 | -67.1, -66.8 |
+| Energy above 20.4 kHz (dB) | -75.2, -76.6 | -77.6, -77.0 |
+| Clock drift (ppm) | 23.3, 22.6 | 22.6, 22.5 |
+| Clipped peaks per minute | 2.0, 2.0 | 6.0, 6.4 |
+| Missing talker (dB), one limit for all | 8.1, 7.8 | the same |
+| Difference between talkers (ms), one limit for all | 10.1, 10.1 | the same |
+
+Every difference is smaller than the margin of its limit, and none of the 120 untouched pieces of the new recordings falls outside a limit in the file. The least room is at the lowest gain of tuned Mumble: the softest new piece has 2.0 dB, and the limit is 1.9 dB. So in the proof some good pieces can fall below it.
+
+**No limit was moved because of this.** That was fixed before the new recordings were made. They are used for the self-test below.
 
 ### Self-test on calibration speech
 
-Measured on 2026-12-27 on the speakers that the limits come from. So this says that the parts work, and not how good they are. Six pieces of each of ten speakers.
+Measured on 2026-12-28 with exactly the frozen limits, on the speakers that the limits come from. So this says that the parts work, and not how good they are. Six pieces of each of ten speakers. The recordings are 60 new ones, made with the present rig, and no limit comes from them. All 60 were valid at the first try, so none was refused or made again.
 
 | Fault | 40 kb/s, 10 ms | 72 kb/s, 10 ms | 40 kb/s, 20 ms | Mumble tuned | Mumble default |
 |---|---|---|---|---|---|
 | Gap of 10 ms; five gaps; dropout of 2 s; output that dies | 60/60 each | 60/60 each | 60/60 each | 60/60 each | 60/60 each |
 | 10 ms skipped; step of 20 ms; 20 ms more delay | 60/60 each | 60/60 each | 60/60 each | 60/60 each | 60/60 each |
-| Delay that stays after a stall | 58/58 | 58/58 | 58/58 | 59/59 | 57/57 |
+| Delay that stays after a stall | 58/58 | 58/58 | 58/58 | 58/58 | 59/59 |
 | Drift of +200 and -200 ppm | 60/60 each | 60/60 each | 60/60 each | 60/60 each | 60/60 each |
 | Bad resampler; treble lost; noise at -50 dBFS | 60/60 each | 60/60 each | 60/60 each | 60/60 each | 60/60 each |
-| 6 dB too quiet | 60/60 | 60/60 | 60/60 | 59/60 | 59/60 |
+| 6 dB too quiet | 60/60 | 60/60 | 60/60 | 60/60 | 60/60 |
 | Clipping of all speech, 2% of the samples | 60/60 | 60/60 | 60/60 | 60/60 | 60/60 |
-| Clipping of one word by 2 dB | 60/60 | 59/60 | 60/60 | 60/60 | 60/60 |
+| Clipping of one word by 2 dB | 60/60 | 59/60 | 60/60 | 60/60 | 59/60 |
 | First 60 ms of speech lost | 59/59 | 59/59 | 59/59 | 58/58 | 58/58 |
-| Five swaps of two packets | 60/60 | 60/60 | 60/60 | 60/60 | 60/60 |
-| Concealment that restarts | 60/60 | 60/60 | 60/60 | 60/60 | 59/59 |
+| Five swaps of two packets | 59/60 | 60/60 | 60/60 | 59/59 | 60/60 |
+| Concealment that restarts | 60/60 | 60/60 | 60/60 | 60/60 | 60/60 |
 | Silence in place of late callbacks | 60/60 | 60/60 | 60/60 | 60/60 | 60/60 |
 | Missing talker; packets buffered by count | 10/10 each | 10/10 each | 10/10 each | 30/30 each | 30/30 each |
-| Must stay quiet: four controls | 60/60, 58/58, 60/60, 10/10 | 60/60, 58/58, 60/60, 10/10 | 60/60, 58/58, 60/60, 10/10 | 60/60, 59/59, 60/60, 30/30 | 60/60, 57/57, 60/60, 30/30 |
-| For information: one word clipped by 1 dB | 58/60 | 59/60 | 57/60 | 59/60 | 57/60 |
-| For information: one word clipped by 0.5 dB | 51/60 | 50/60 | 48/60 | 50/60 | 56/60 |
-| For information: one single swap | 48/60 | 55/60 | 59/60 | 59/60 | 59/60 |
-| For information: correct concealment that is flagged | 38/60 | 22/60 | 34/60 | 24/60 | 17/60 |
+| Must stay quiet: four controls | 60/60, 58/58, 60/60, 10/10 | 60/60, 58/58, 60/60, 10/10 | 60/60, 58/58, 60/60, 10/10 | 60/60, 58/58, 59/59, 30/30 | 60/60, 59/59, 60/60, 30/30 |
+| For information: one word clipped by 1 dB | 57/60 | 59/60 | 56/60 | 58/60 | 57/60 |
+| For information: one word clipped by 0.5 dB | 51/60 | 50/60 | 48/60 | 50/60 | 54/60 |
+| For information: one single swap | 45/60 | 53/60 | 54/60 | 60/60 | 60/60 |
+| For information: correct concealment that is flagged | 36/60 | 22/60 | 33/60 | 30/59 | 21/60 |
 
-For 130 gates ten speakers are not enough to prove what was found. 2 failed:
-
-| Gate | Result | Limit |
-|---|---|---|
-| `false_alarms.codec-40k-10ms.mismatch` | 6 | 5 |
-| `visqol.drops_for.rig-default.bad_resampler` | 0.075 | 0.1 |
+No gate failed. For 130 of the 170 gates ten speakers are not enough to prove what was found.
 
 One single swap of two packets is **not** detected reliably, and `mismatch` cannot tell correct concealment from a fault.
 
@@ -138,13 +230,53 @@ Speech of 28 speakers that no limit comes from, through Opus without loss: 10.4 
 | Delay jump | 0 (0.29) | 0 (0.29) | 0 (0.29) |
 | Delay that stays | 0 (0.29) | 0 (0.29) | 0 (0.29) |
 | Lost start of speech | 0 (0.29) | 0 (0.29) | 0 (0.29) |
-| Mismatch | 50 (6.68) | 3 (1.21) | 54 (6.95) |
+| Mismatch | 10 (1.81) | 7 (2.04) | 13 (2.31) |
 
 The clipping detector gave 1.2 per hour on such speech before it was changed. The change was made on calibration speech.
 
-`mismatch` does not count in the events per minute, but the self-test does have a gate on its false alarms. At 40 kb/s our own test signal causes most of them: Opus takes a chirp for music, and codes about 0.8 s of the speech behind it in another mode. In all 11 calibration pieces with such an alarm at 10 ms it was gone without the chirp in front, and up to 3 s more silence behind the chirp did not help. At 72 kb/s Opus did not change its mode in any of the 151 calibration pieces.
+`mismatch` does not count in the events per minute, but the self-test has a gate on its false alarms. At 40 kb/s Opus takes our chirp for music and codes a stretch of the speech behind it in another mode. That stretch is left out, as the owner decided. Before that, the first detector gave 50, 3 and 54. Without following small changes, the same limits give 10, 7 and 5.
 
-**So these alarms come per piece and not per hour.** The count above used pieces of 62 s, and the self-test uses pieces of 14 s. The limit is therefore too strict for `mismatch` at 40 kb/s: about 9 to 12 alarms are expected in the final proof, where 8 or 9 are allowed. The choices are in [document 03, section 8.4](../docs/research/03-automated-audio-testing.md), with two other decisions that the owner has to take first.
+**The proof allows more false alarms than were counted.** That is the rule of [document 03, section 7.2](../docs/research/03-automated-audio-testing.md): take the 95% upper limit of the rate, and then the number that is exceeded by chance in 1% of the cases. For `mismatch`, in 2 hours of proof speech per setting (*computed*):
+
+| | 40 kb/s, 10 ms | 72 kb/s, 10 ms | 40 kb/s, 20 ms |
+|---|---|---|---|
+| Expected, at the counted rate | 1.9 | 1.3 | 2.5 |
+| Allowed | 9 | 9 | 10 |
+
+So this gate notices a detector that became much noisier, and not one that became a little noisier.
+
+#### How the two limits of `mismatch` came about
+
+`mismatch` compares the waveform in two bands, and each has a limit. Three pairs came up, all on 2026-12-27 and all from calibration speech:
+
+| Low, middle | Where the pair comes from | False alarms in 10.4 hours: 40 kb/s 10 ms, 72 kb/s 10 ms, 40 kb/s 20 ms |
+|---|---|---|
+| 0.82, 0.44 | The old rule, with the first detector that followed small changes | First detector: 11, 3 and 12, opened. Repaired detector: judged, and never opened |
+| 0.84, 0.55 | The old rule, with the repaired detector | 25, 10 and 21, opened |
+| **0.85, 0.33** | The rule as it is now | **10, 7 and 13**, opened last |
+
+1. **The review found faults in the detector**, and they were repaired. The calibration was run again, and the same rule then gave 0.84 and 0.55.
+2. **Both pairs were counted in one run, sealed.** The program printed no outcome, and the SHA-256 of its file was written down first. The owner chose 0.84 and 0.55 before anybody saw a number. Only that pair was opened. The other one stays closed for good.
+3. **It gave 2.4, 1.0 and 2.0 per hour, and he had been told about one.** So nothing was frozen, and his choice did not count any more. The cause was the rule. It allowed one piece per hour **for each band**, and it took the three settings in one heap. At 72 kb/s there are hardly any, so the settings at 40 kb/s could have more.
+4. **Now the rule does what its name says:** at most one mismatch per hour for both bands together, in the setting that has the most. Each band gets half of it. This was fixed before the outcome was known. It uses 150 pieces per setting and no longer 60, because these outliers are rare. With 60 pieces the middle limit would have been 0.45, so this limit is uncertain: it hangs on a few moments.
+5. **The owner chose 0.85 and 0.33** on 2026-12-27, before anybody opened its count. That count was sealed in the same way. It gave 0.96, 0.67 and 1.25 per hour.
+
+Three things to keep in mind:
+
+- **The last count is less independent than the ones before it.** It is on the same speech, and an earlier count on that speech was the reason to change the rule. The limits themselves come from calibration speech only.
+- **Its outcome is in the file as it came out.** It was agreed beforehand that these two limits do not change a third time because of a count.
+- **The rule does not cover every false alarm.** In good speech the detector sometimes sees a cut of 10 or 11 samples that is undone a moment later. No limit changes that. In both counts that were opened it did so 4, 0 and 8 times. That is why 40 kb/s with 20 ms is still above one per hour.
+
+What the choice costs, in faults that are found (*measured* on calibration speech, and for Mumble on the 60 new recordings):
+
+| | 0.82, 0.44 | 0.84, 0.55 | 0.85, 0.33 |
+|---|---|---|---|
+| One single swap, 40 kb/s 10 ms / 72 kb/s 10 ms / 40 kb/s 20 ms, of 60 | 43 / 53 / 54 | 46 / 54 / 54 | 45 / 53 / 54 |
+| One single swap, Mumble tuned / default, of 60 | 60 / 60 | 60 / 60 | 60 / 60 |
+| Five swaps, in each profile, of 60 | 59 or 60 | 59 or 60 | 59 or 60 |
+| One cut of 8 / 20 / 120 samples in speech, of 192 | 166 / 192 / 192 | 166 / 192 / 192 | 166 / 192 / 192 |
+| A cut undone after 10 ms: 11 / 20 / 36 samples, of 192 | 124 / 133 / 174 | 128 / 143 / 177 | 115 / 141 / 177 |
+| A cut undone after 20 ms: 11 / 20 / 36 samples, of 192 | 148 / 172 / 182 | 148 / 176 / 182 | 147 / 173 / 181 |
 
 ### Clipping
 
@@ -208,7 +340,7 @@ uv run harness compare --commit HEAD --texts 1 --out out/compare-40k/delay
 uv run harness compare --recordings out/compare-40k
 ```
 
-- **It gives no verdict.** The limits are proposals until the owner freezes them. The report shows what is outside them, and the difference from Mumble to Mumble on the same speech with its 95% interval.
+- **It gives no verdict.** The rules for a verdict on a client belong to a later milestone. The report shows what is outside them, and the difference from Mumble to Mumble on the same speech with its 95% interval.
 - **Which Brmble** follows from the commit, never from the files in the working folder. `brmble.Dockerfile` builds it once, and every recording keeps the commit and the hash of the program. One report is about one build. The program is not in the rig image, so a new Brmble does not change the rig.
 - **The settings follow from the name.** `brmble-40k-10ms` sends continuously at 40 kb/s in packets of 10 ms, like `tuned`. For 72 kb/s, use `--mumble tuned-72k --brmble brmble-72k-10ms`. There are no limits for that, so it is only reported. What Brmble says it sent is compared with its name.
 - **Brmble plays and records through PulseAudio,** as Mumble does, with the backend of `brmble-device` that exists only for this.
@@ -226,7 +358,7 @@ uv run harness compare --recordings out/compare-40k
 
 ### First results, at 40 kb/s in a good network
 
-Measured on 2026-12-27 with commit `a9fce6138d19` of Brmble, on the ten calibration speakers: 30 texts for the scores and 10 for the delay, in each combination. None of the 160 recordings was refused and no client failed. **This is no verdict**, because the limits are not frozen. In brackets the 95% interval of the difference from Mumble to Mumble.
+Measured on 2026-12-27 with commit `a9fce6138d19` of Brmble, on the ten calibration speakers: 30 texts for the scores and 10 for the delay, in each combination. None of the 160 recordings was refused and no client failed. **This is no verdict**, and the limits were not frozen yet. In brackets the 95% interval of the difference from Mumble to Mumble.
 
 | Talker to listener | ViSQOL | Difference | PLCMOS | Difference | Delay | In the recording | Speech gets louder by |
 |---|---|---|---|---|---|---|---|
@@ -305,7 +437,7 @@ Written before it was recorded. Every client now finds virtual devices with bloc
 **What came of it so far** (*measured* with commit `a9fce6138d19` of Brmble, before the series was recorded):
 
 - **Wrong for Mumble as the listener.** In 30 new recordings tuned Mumble to itself has any delay from 57.5 to 67.0 ms, with a median of 63.5, and not 67. The default settings give 97.0 to 106.0 ms, median 101.0, where the old rig always gave 106.5. Within a recording the delay stays the same, except in 3 of the 30 with the default settings. So the old rig nearly always showed one case out of many.
-- **Brmble to Brmble** had 24.2 ms in the one recording that there is. That is 1.2 ms more than expected, and one recording decides nothing. It also had 24 mismatches, in the seconds in which its delay moved by less than 1 ms. The detector does not follow such a small change, so it compares the sound with speech that lies beside it. In a trial outside this code that does follow it, all 24 are gone (*measured*).
+- **Brmble to Brmble** had 24.2 ms in the one recording that there is. That is 1.2 ms more than expected, and one recording decides nothing. It also had 24 mismatches, in the seconds in which its delay moved by less than 1 ms. The detector does not follow such a small change, so it compares the sound with speech that lies beside it. If it follows them, all 24 are gone (*measured*, see "Mismatches are counted in two ways").
 - **The small blocks are kept:** 0.5 ms on both devices, before and after each of 60 valid recordings with three side by side. The processor load was 35 to 50%, and 2 of 62 attempts were refused.
 
 **So the delay needs many starts, and not a few texts.** How the steps of 10 ms of the two clients lie is decided when they start. The second client connects 17 to 155 ms after the first with the tuned settings, and -658 to +128 ms with the default ones (*measured*). That is much more than one step, so the starts are random enough by themselves. The median delays of the 30 recordings agree: an even spread over 10 ms cannot be ruled out (Kuiper's test, 0.35 for the tuned settings and 0.77 for the default ones). The report tests that every time. The delays come from the 30 recordings per combination of the quality series, if a check shows that recordings side by side are not slower. With 30 the mean is known to about 1 ms and a difference to about 1.5 ms (*computed*, 95%).
@@ -325,6 +457,85 @@ Starting the clients on an even grid was tried and dropped. PulseAudio started b
 | Dropouts that Brmble reports | None. In four short starts without a recording there were none at 48% processor load, some at 71 and 75%, and 41 in the first one, of which the load was not noted (*measured*) | A recording above 50% is invalid anyway |
 
 The order: five times the same text from Brmble to Brmble, alone. If a delay or a dropout is not as expected, it stops there. Mismatches are counted in two ways, as the detector does it now and with small changes of the delay followed. It also stops if those that are left in the second way fall together with the changes of speed, or are more than 12 per recording. Then six times the same text with three side by side, which may move the median by at most 1 ms. Then five texts in every combination alone, and then the 30 texts with three side by side.
+
+**The first five, and side by side** (*measured* with commit `9336e64d9ca7` of Brmble):
+
+| Brmble to Brmble, the same text, alone | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|
+| Median delay in the recording | 19.56 ms | 20.06 ms | 20.06 ms | 19.56 ms | 19.66 ms |
+| Mismatches, small changes not followed | 0 | 0 | 0 | 1 | 32 |
+| Mismatches, small changes followed | 0 | 0 | 0 | 0 | 0 |
+| "Until it is heard", mean | 4.47 ms | 4.47 ms | 4.47 ms | 4.47 ms | 4.47 ms |
+
+- **As expected:** the delay, "until it is heard", and no dropouts. Not one of the 33 mismatches is left when small changes are followed.
+- **Not as expected:** without following them, one recording has more mismatches than the 24 of before, and not at most half as many. So the shorter rounds did not take them away. None is left when small changes are followed, so they come from small moves of the delay.
+- **Three side by side did not work on this computer.** All nine attempts were refused, with a processor load of 54 to 60% where 50% is the limit. One recording alone has 26 to 34%. In five of the nine, Brmble also reported one or two dropouts. That is the rig at 54 to 60% load with rounds of 1 ms. It says nothing about Mumble, and nothing about Brmble on a real sound device.
+- **So the plan changed before the other recordings were made:** all of them were made one at a time, text by text, and the series ended at a time that was chosen beforehand.
+
+**The four combinations.** What these numbers are about: 26 recordings of each combination, with 24 different texts of 10 speakers, on one PC, at 40 kb/s, against Mumble tuned for low latency, without any loss in the network, with commit `9336e64d9ca7` of Brmble (*measured*). They are 5 texts and 21 of the 30 of the quality series, all made one at a time. **This is no verdict**, and the limits were not frozen yet. In brackets the lowest and the highest recording, and for a difference its 95% interval.
+
+| Talker to listener | Delay in the recording | Difference from Mumble to Mumble |
+|---|---|---|
+| Mumble to Mumble | 63.4 ms (57.5 to 67.0) | - |
+| Mumble to Brmble | 33.8 ms (33.6 to 34.1) | -29.5 (-30.3 to -28.7) |
+| Brmble to Mumble | 47.8 ms (43.5 to 53.0) | -15.6 (-16.6 to -14.5) |
+| Brmble to Brmble | 19.9 ms (19.6 to 20.2) | -43.5 (-44.2 to -42.6) |
+
+The device adds 0.5 ms to every delay.
+
+| Talker to listener | ViSQOL | Difference | PLCMOS | Difference | Speech gets louder by |
+|---|---|---|---|---|---|
+| Mumble to Mumble | 4.05 | - | 3.89 | - | +5.4 dB |
+| Mumble to Brmble | 4.04 | -0.01 (-0.02 to +0.01) | 3.91 | +0.02 (-0.01 to +0.04) | +5.3 dB |
+| Brmble to Mumble | 4.49 | +0.45 (+0.36 to +0.52) | 4.19 | +0.30 (+0.24 to +0.36) | +0.1 dB |
+| Brmble to Brmble | 4.49 | +0.44 (+0.35 to +0.52) | 4.14 | +0.25 (+0.21 to +0.30) | +0.1 dB |
+
+**The better scores are hardly merit of Brmble.** Where the difference of Brmble to Mumble comes from:
+
+| Part of the difference | ViSQOL | PLCMOS |
+|---|---|---|
+| What Mumble does to the voice itself, such as making it louder | +0.30 (+0.22 to +0.36) | +0.09 (+0.05 to +0.13) |
+| The mode of Opus | +0.15 (+0.11 to +0.20) | +0.17 (+0.14 to +0.21) |
+| What Brmble does, apart from Opus | 0.00 (-0.01 to +0.01) | +0.04 (+0.01 to +0.08) |
+
+**A Brmble talker is 5.3 dB softer, and that did not change these scores.** The harness brings every clip to one level before it is scored. As a check, Brmble was made 5.3 dB louder and Mumble 5.3 dB softer, in the same recordings with Mumble as the listener (*measured*, 104 clips each):
+
+| Lead of Brmble as the talker | As recorded | Brmble 5.3 dB louder | Mumble 5.3 dB softer |
+|---|---|---|---|
+| ViSQOL, as the harness scores | +0.45 | +0.45 | +0.45 |
+| PLCMOS, as the harness scores | +0.30 | +0.30 | +0.30 |
+| ViSQOL, without one level first | +0.45 | +0.45 | +0.45 |
+| PLCMOS, without one level first | **+0.25** | +0.29 | +0.30 |
+
+So ViSQOL does not see the level at all. PLCMOS does: at the loudness that people really get, the lead of Brmble is 0.05 smaller. People hear the difference too, and no score says how much that matters to them.
+
+- **As expected:** the delays of three combinations, and the scores, which are those of the first series.
+- **Not as expected:** Mumble to Brmble has 1.8 ms more than the 32 ms. The expectation was probably too low: a Mumble talker takes 13.9 ms more than a Brmble talker here, and 14.0 ms in the first series (*inferred*).
+- **It is not certain that every start of Mumble is equally likely.** An even spread over 10 ms would give a series like these 26 in 2.2% of the cases. In the 30 calibration recordings it could not be ruled out. If all of the 10 ms were against Brmble, 19.5 ms would be left of the difference from Mumble to Brmble, 33.5 ms from Brmble to Brmble, and 5.6 ms from Brmble to Mumble (*computed* from the means).
+- **One fault of Brmble**, in Brmble to Brmble: one packet came too late, Brmble filled in 10 ms, and the delay was 2.25 ms higher for about 4 s. That is 1 late packet of 183,000 in the 52 recordings in which Brmble listens. By its own count the talker sent every packet within 1 ms. Whether the server or the listener held it up is not known, because nothing recorded the packets themselves.
+- **Two clicks,** at the same place in one text, with Mumble as the talker and each of the two as the listener.
+
+| Mismatches | Mumble to Mumble | Mumble to Brmble | Brmble to Mumble | Brmble to Brmble |
+|---|---|---|---|---|
+| Small changes not followed | 0 | 151 | 2 | 93 |
+| Small changes followed | 0 | 0 | 2 | 3 |
+| Cut or slide | 0 | 4 | 0 | 3 |
+
+Judged again with the repaired detector and the limits as they are now. The five that are left when small changes are followed are explained [above](#mismatches-are-counted-in-two-ways).
+
+One of 105 recordings was refused, from Mumble to Brmble: the sound server stood still for 33 ms, and the speech that was played had 3.5 ms too much in it. Two valid recordings have one dropout each, at the loudspeaker of the talker, which is not recorded.
+
+**A newer Brmble has the same delay** (*measured* on 2026-12-27 with commit `6e86966a635e`, 25 recordings, none refused, no dropouts, one at a time):
+
+| Talker to listener | Recordings | Delay in the recording |
+|---|---|---|
+| Mumble to Mumble | 5 texts | 64.3 ms (59.0 to 66.9) |
+| Mumble to Brmble | 5 texts | 33.9 ms (33.6 to 34.1) |
+| Brmble to Mumble | 5 texts | 49.4 ms (46.5 to 51.5) |
+| Brmble to Brmble | 5 texts | 20.1 ms, all the same |
+| Brmble to Brmble | One text 5 times | 19.7 to 20.2 ms |
+
+Five recordings show that nothing broke. They are too few to call one build faster than the other. In the 20 recordings with a Brmble in them no detector found anything while small changes of the delay were followed.
 
 A Brmble as the listener on a sound device that works in steps of 10 ms, such as many real ones, is **not measured** here. Then it may have such cases as well.
 
@@ -398,7 +609,7 @@ Nothing here is in the repository. `harness fetch` downloads it to `data/` and c
 
 | Set | Used | Licence, read at the source |
 |---|---|---|
-| [VCTK 0.92](https://datashare.ed.ac.uk/handle/10283/3443), microphone 2, 48 kHz | 98 of 110 speakers, and 4 more for the false alarms. 4760 files, 557 MB, and 7925 more for the false alarms, 939 MB. Only these are fetched from the 11 GB archive | CC BY 4.0. Veaux, Yamagishi, MacDonald, University of Edinburgh |
+| [VCTK 0.92](https://datashare.ed.ac.uk/handle/10283/3443), microphone 2, 48 kHz | 98 of 110 speakers, and 4 more for the false alarms. 6040 files, 706 MB, and 7925 more for the false alarms, 939 MB. Only these are fetched from the 11 GB archive | CC BY 4.0. Veaux, Yamagishi, MacDonald, University of Edinburgh |
 | [PLC Challenge 2022](https://github.com/microsoft/PLC-Challenge) blind set references | 48 clips, 233 MB archive | The repository is MIT. Its paper calls the source a public domain podcast set (LibriVox). There is no separate statement for the audio |
 
 Every speaker has one task:
@@ -408,13 +619,13 @@ Every speaker has one task:
 | `calibration` | 10 | Limits, and all development |
 | `evaluation` | 24 | Mumble against Mumble. Also part of `false_alarms` |
 | `false_alarms` | 28 | Ten hours in which no sentence repeats: all speech of the evaluation speakers and of 4 more |
-| `proof` | 64 | The self-test, and nothing else |
+| `proof` | 64 | The self-test, and nothing else. Each has 40 sentences: 20 of the first draw and 20 of a second one, made on 2026-12-27 for 512 pieces instead of 128 ([rule](../docs/research/03-automated-audio-testing.md), section 8.4) |
 
 ## The final proof
 
-The proof speakers can prove something only once, so there is one command for them, without options: `uv run harness proof`. It makes the 128 recordings and gives the verdict. [config/proof.json](config/proof.json) declares what it does: the plan, the speech and the limits by hash, how the faults are placed, and what counts as a pass. That was written before anybody saw a result.
+The proof speakers can prove something only once, so there is one command for them, without options: `uv run harness proof`. It makes the 512 recordings and gives the verdict. [config/proof.json](config/proof.json) declares what it does: the plan, the speech and the limits by hash, how the faults are placed, and what counts as a pass. That was written before anybody saw a result.
 
-**The limits are not frozen yet**, so `limits_sha256` is empty and the command refuses.
+**The limits are frozen since 2026-12-27.** `limits_sha256` is the hash of all of `limits.json`, the counted false alarms included. If one number in it changes, the command refuses.
 
 It starts only when no limit is listed under `not_final`, speech, limits and plan are the declared ones, the false alarms were counted with the present detectors, code included, and every file of the harness is committed. Before a verdict it checks that exactly the planned recordings, speakers, trials and gates are there.
 
@@ -424,9 +635,11 @@ It starts only when no limit is listed under `not_final`, speech, limits and pla
 |---|---|
 | Pass or fail | Final. The command refuses from then on |
 | The machine spoilt too many recordings (exit code 2) | The attempt is closed with the reason, and the next one makes new recordings |
-| It was stopped, or something else is broken (exit code 2) | The attempt stays open. The next call goes on with the recordings that exist |
+| It was stopped, or something else is broken (exit code 2) | The attempt stays open. The next call goes on with the recordings that exist, and makes the ones that were stopped halfway again. The calculation starts anew |
 
-Until there is a verdict, every other command refuses these speakers, also when a recording of them is given with another `--split`. After it they are a fixed regression set: a detector that is changed because of them needs new speakers for its proof. VCTK has 5 speakers left.
+**The whole path was tried once, on 2026-12-28, with the ten calibration speakers** in a throw-away copy: 60 recordings and 8 of the faults. It was killed during the first three recordings, started again, made those three again, and ended with a verdict in the log. That verdict was "fail", as it has to be: ten speakers cannot prove 95%. A third start was refused. The numbers of the real plan, with 64 speakers, are only tried in a test without audio.
+
+Until there is a verdict, every other command that knows whose speech it gets refuses these speakers, also when a recording of them is given with another `--split`. `harness analyse` does not know that: it opens any file. So do not use it on `out/proof`. Every command that needs the corpus also checks the SHA-256 of all its files, these speakers included. That reads their bytes and measures nothing. After it they are a fixed regression set: a detector that is changed because of them needs new speakers for its proof. VCTK has 5 speakers left.
 
 ## Tests
 

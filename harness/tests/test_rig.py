@@ -122,6 +122,50 @@ def test_recording_that_changed_afterwards_is_refused(tmp_path, monkeypatch, dam
         rig.session(tmp_path)
 
 
+# --- a session that was stopped -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("left", ["no run.json", "half a run.json", "no split", "an unfinished run.json"])
+def test_a_recording_that_was_stopped_halfway_is_made_again(tmp_path, monkeypatch, left):
+    calls = fake_docker(monkeypatch)
+    folder, other = record(tmp_path)
+    whole = (folder / "run.json").read_text()
+    if left == "half a run.json":
+        (folder / "run.json").write_text(whole[: len(whole) // 2])
+    elif left == "no split":
+        run = json.loads(whole)
+        (folder / "run.json").write_text(json.dumps({k: v for k, v in run.items() if k != "split"}))
+    else:
+        (folder / "run.json").rename(folder / ("run.json.new" if "unfinished" in left else "gone"))
+    (folder / "client-error.txt").write_text("client A failed, in the try that was stopped")
+    kept, before = (other / "rec.wav").stat().st_mtime_ns, sum(c[0] == "run" for c in calls)
+    assert record(tmp_path) == [folder, other]
+    assert sum(c[0] == "run" for c in calls) == before + 1 and (other / "rec.wav").stat().st_mtime_ns == kept
+    found, _ = rig.session(tmp_path)
+    assert len(found) == 2 and all(r["split"] == "calibration" and r["client_error"] == [] for _, r in found)
+
+
+def test_run_json_is_written_once_and_whole(tmp_path, monkeypatch):
+    """Stopped at any moment, a session leaves either everything about a recording or no run.json."""
+    fake_docker(monkeypatch)
+    seen, replace = [], rig.os.replace
+
+    def stopped(source, target):
+        seen.append(json.loads(rig.Path(source).read_text()))
+        if len(seen) == 2:
+            raise KeyboardInterrupt
+        replace(source, target)
+
+    monkeypatch.setattr(rig.os, "replace", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        record(tmp_path)
+    assert all(r["split"] == "calibration" and {"repeat", "parallel", "together"} <= set(r) for r in seen)
+    assert len(list(tmp_path.rglob("run.json"))) == 1
+    monkeypatch.setattr(rig.os, "replace", replace)
+    record(tmp_path)
+    assert len(rig.session(tmp_path)[0]) == 2
+
+
 # --- the reference cannot shift (12, 13) ----------------------------------------------------------------
 
 

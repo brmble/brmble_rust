@@ -63,7 +63,7 @@ def rig_case(folder, run, part=None):
     for c in run["material"]["clips"]:
         shift = offset + detect._delay_at(a.segs, c["start"] + offset + 1) / 1000
         clips.append((c["start"] + shift, c["end"] + shift))
-    frame = rig.frame_ms(rig.clients(run["variant"])[0])
+    rate, frame, mode = rig.codec(rig.clients(run["variant"])[0])
     if part is not None:
         i, n = material.CLIPS_PER_PIECE * part, material.CLIPS_PER_PIECE
         mine = part_clips(run, part)
@@ -72,7 +72,7 @@ def rig_case(folder, run, part=None):
         cut = slice(int(first * SR), int(last * SR))
         ref, deg = ref[cut], deg[cut]
         clips = [(s - first, e - first) for s, e in clips[i : i + n]]
-    return faults.Case(ref, deg, clips, None, frame_ms=frame, live=True)
+    return faults.Case(ref, deg, clips, None, rate, frame, live=True, mode=mode)
 
 
 # --- verdicts ------------------------------------------------------------------------------------------
@@ -194,7 +194,7 @@ def fault_trial(case, name, key, lim, ranges, base_events, heard=True):
     except ValueError as e:
         return {"fault": name, "key": key, "skipped": str(e)}
     y = opus.to_float(opus.to_int16(y))  # recordings hold 16 bits
-    _, m = analysis.analyse(case.ref, y, lim)
+    _, m = analysis.analyse(case.ref, y, lim, case.codec)
     found, evidence = judge(name, marks, m, ranges)
     return {"fault": name, "key": key, "found": bool(found), "marks": marks[:5], "evidence": evidence}
 
@@ -203,7 +203,12 @@ def fault_trial(case, name, key, lim, ranges, base_events, heard=True):
 
 
 def talker_pairs(cases, start_after=0.05, seconds=4.0):
-    """The first clip of each case, cut so that no chirp is inside: every input has the same chirp."""
+    """The first clip of each case, cut so that no chirp is inside: every input has the same chirp.
+
+    Each recording is another start of the clients and has a delay of its own. The talkers in one client do not
+    differ like that. So what a recording has more than the one with the least is taken off. It is measured in each
+    recording by itself, before there is a mix. What a fault adds to a talker in the mix comes later, and stays.
+    """
     pairs = []
     for c in cases:
         lag = c.clips[0][0]
@@ -216,7 +221,10 @@ def talker_pairs(cases, start_after=0.05, seconds=4.0):
         end = n + int(detect._delay_at(a.segs, lag + 1) * SR / 1000)
         deg[end:] = 0
         pairs.append((ref, deg))
-    return pairs
+    # Measured as in the mix: a recording can step to another delay within the clip, and then the longest part counts.
+    own = [detect.talkers([ref], deg)[0]["delay_ms"] for ref, deg in pairs]
+    more = [round((ms - min(own)) * SR / 1000) for ms in own]
+    return [(ref, np.concatenate([deg[k:], np.zeros(k)])) for (ref, deg), k in zip(pairs, more, strict=True)]
 
 
 def talker_trial(pairs, key, lim, heard=True):

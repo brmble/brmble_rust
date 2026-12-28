@@ -118,6 +118,8 @@ struct Desk {
     microphone: DeviceId,
     loudspeaker: DeviceId,
     keyboard: Imagined,
+    /// See [`Options::unanswered`].
+    unanswered: Arc<AtomicBool>,
     /// The loudest sample that the microphone heard since somebody asked, how many samples, and the
     /// last moment of it in seconds.
     heard: Arc<Mutex<(f32, u64, f64)>>,
@@ -140,6 +142,7 @@ impl Desk {
             microphone,
             loudspeaker,
             keyboard: Imagined::default(),
+            unanswered: Arc::default(),
             heard: Arc::default(),
             start: Instant::now(),
         })
@@ -221,6 +224,7 @@ impl Program {
             backend: desk.computer.clone(),
             keyboard: Some(Arc::new(desk.keyboard.clone())),
             only_here,
+            unanswered: desk.unanswered.clone(),
         };
         let (front, changes, worker) = start(options).unwrap();
         let mut program = Self {

@@ -1,10 +1,5 @@
 {
- "not_final": [
-  "the owner has not frozen them",
-  "ranges.rig-tuned",
-  "ranges.rig-default",
-  "detectors.talker_peak_db"
- ],
+ "not_final": [],
  "run_validity": {
   "comment": "Causes outside the client. Set before the first run.",
   "start_below_cpu": 0.4,
@@ -28,10 +23,10 @@
   "stopband_floor_dbfs": -95.0,
   "residual_db": 19,
   "stopband_db": 25,
-  "match_low": 0.82,
-  "match_mid": 0.44,
+  "match_low": 0.85,
+  "match_mid": 0.33,
   "onset_lost_ms": 11.0,
-  "talker_peak_db": 7.5,
+  "talker_peak_db": 8.1,
   "talker_spread_ms": 10.1
  },
  "ranges": {
@@ -74,32 +69,37 @@
   "rig-default": {
    "runs": 60,
    "events_may_be_real": true,
-   "delay_max_ms": 131.4,
-   "drift_ppm": 23.0,
-   "stopband_max_db": -73.5,
-   "treble_min_db": -6.2,
-   "clips_per_minute": 9.4,
-   "gain_min_db": 0.9,
-   "gain_max_db": 8.4,
-   "noise_max_dbfs": -67.6
+   "delay_max_ms": 111.9,
+   "drift_ppm": 22.6,
+   "stopband_max_db": -77.6,
+   "treble_min_db": -4.9,
+   "clips_per_minute": 6.0,
+   "gain_min_db": 1.6,
+   "gain_max_db": 8.5,
+   "noise_max_dbfs": -67.1
   },
   "rig-tuned": {
    "runs": 60,
    "events_may_be_real": true,
-   "delay_max_ms": 71.4,
-   "drift_ppm": 26.6,
-   "stopband_max_db": -76.1,
-   "treble_min_db": -5.1,
+   "delay_max_ms": 72.4,
+   "drift_ppm": 23.3,
+   "stopband_max_db": -75.2,
+   "treble_min_db": -3.7,
    "clips_per_minute": 2.0,
-   "gain_min_db": 1.3,
-   "gain_max_db": 8.4,
-   "noise_max_dbfs": -65.2
+   "gain_min_db": 1.9,
+   "gain_max_db": 8.5,
+   "noise_max_dbfs": -64.3
   }
  },
  "calibration": {
   "date": "2026-12-27",
   "speakers": "calibration split of corpus/vctk-subset.json",
   "offline_hours": 3.12,
+  "mismatch_hours": {
+   "codec-40k-10ms": 2.6,
+   "codec-72k-10ms": 2.6,
+   "codec-40k-20ms": 2.6
+  },
   "worst_scores": {
    "gap_db": 25.74,
    "residual_db": 13.51,
@@ -111,17 +111,17 @@
    "match_mid": 0.06
   },
   "talker_peak_db": {
-   "lowest_present": 9.8504,
-   "highest_absent": 5.1255
+   "lowest_present": 11.0185,
+   "highest_absent": 5.2165
   },
-  "talker_spread_ms_max": 0.0625,
+  "talker_spread_ms_max": 0.125,
   "recordings": {
    "default": 30,
    "tuned": 30
   }
  },
  "false_alarms": {
-  "detectors_sha256": "49e3d3f8ba9a01e8420c0b003ea1f883862386a29cfe749c8295b18e810839fd",
+  "detectors_sha256": "c6dca918dea5a28d0d28a2c57e11161075bc33365e7dfeecf6cf99969d1abe36",
   "codecs": {
    "codec-40k-10ms": {
     "hours": 10.4,
@@ -152,12 +152,12 @@
       "allowed_in_one_hour": 2
      },
      "mismatch": {
-      "count": 50,
-      "per_hour": 4.807,
-      "speakers_with_one": 19,
-      "dispersion": 1.95,
-      "upper_95_per_hour": 6.684,
-      "allowed_in_one_hour": 13
+      "count": 10,
+      "per_hour": 0.961,
+      "speakers_with_one": 6,
+      "dispersion": 1.44,
+      "upper_95_per_hour": 1.812,
+      "allowed_in_one_hour": 6
      },
      "delay_stays": {
       "count": 0,
@@ -184,118 +184,51 @@
       "allowed_in_one_hour": 3
      }
     },
+    "mismatch_not_followed": {
+     "count": 10,
+     "per_hour": 0.961
+    },
+    "cut_or_slide": {
+     "count": 0,
+     "per_hour": 0.0
+    },
     "events": [
      {
       "kind": "mismatch",
       "at_s": 30.619,
       "ms": 1,
       "match": {
-       "low": 0.8019,
+       "low": 0.809,
        "mid": 0.8704
       },
       "piece": 3
      },
      {
       "kind": "mismatch",
-      "at_s": 14.005,
-      "ms": 1,
-      "match": {
-       "low": 1.0,
-       "mid": 0.3965
-      },
-      "piece": 8
+      "at_s": 18.2042,
+      "ms": 0,
+      "match": {},
+      "looks_like": "10 samples cut out",
+      "piece": 43
      },
      {
       "kind": "mismatch",
-      "at_s": 1.84,
-      "ms": 10,
-      "match": {
-       "low": 0.7693,
-       "mid": 0.8688
-      },
-      "piece": 12
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.759,
-      "ms": 1,
-      "match": {
-       "low": 1.0,
-       "mid": 0.4366
-      },
-      "piece": 21
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 16.993,
-      "ms": 1,
-      "match": {
-       "low": 0.9867,
-       "mid": 0.3959
-      },
-      "piece": 48
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.64,
-      "ms": 38,
-      "match": {
-       "low": 1.0,
-       "mid": 0.305
-      },
-      "piece": 77
+      "at_s": 18.2333,
+      "ms": 0,
+      "match": {},
+      "looks_like": "10 samples repeated",
+      "piece": 43
      },
      {
       "kind": "mismatch",
       "at_s": 61.918,
       "ms": 2,
       "match": {
-       "low": 0.9738,
-       "mid": -0.0611
+       "low": 0.981,
+       "mid": 0.0407
       },
       "looks_like": "swapped packets",
       "piece": 90
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.709,
-      "ms": 1,
-      "match": {
-       "low": 1.0,
-       "mid": 0.4326
-      },
-      "piece": 98
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.787,
-      "ms": 1,
-      "match": {
-       "low": 0.9373,
-       "mid": 0.2969
-      },
-      "piece": 102
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 47.3,
-      "ms": 1,
-      "match": {
-       "low": 0.9819,
-       "mid": 0.1879
-      },
-      "looks_like": "swapped packets",
-      "piece": 117
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 2.13,
-      "ms": 3,
-      "match": {
-       "low": 0.9918,
-       "mid": 0.4268
-      },
-      "piece": 140
      },
      {
       "kind": "gap",
@@ -311,34 +244,19 @@
      },
      {
       "kind": "mismatch",
-      "at_s": 5.605,
-      "ms": 1,
-      "match": {
-       "low": 1.0,
-       "mid": 0.4254
-      },
-      "looks_like": "swapped packets",
-      "piece": 184
+      "at_s": 59.3375,
+      "ms": 0,
+      "match": {},
+      "looks_like": "11 samples repeated",
+      "piece": 181
      },
      {
       "kind": "mismatch",
-      "at_s": 1.882,
-      "ms": 1,
-      "match": {
-       "low": 0.7594,
-       "mid": 1.0
-      },
-      "piece": 197
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 57.407,
-      "ms": 1,
-      "match": {
-       "low": 1.0,
-       "mid": 0.3226
-      },
-      "piece": 222
+      "at_s": 59.3625,
+      "ms": 0,
+      "match": {},
+      "looks_like": "11 samples cut out",
+      "piece": 181
      },
      {
       "kind": "gap",
@@ -346,87 +264,6 @@
       "ms": 6,
       "depth_db": 44.0566,
       "piece": 238
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.463,
-      "ms": 4,
-      "match": {
-       "low": 0.9949,
-       "mid": 0.4191
-      },
-      "piece": 240
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.544,
-      "ms": 1,
-      "match": {
-       "low": 0.9653,
-       "mid": 0.4181
-      },
-      "piece": 244
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.183,
-      "ms": 3,
-      "match": {
-       "low": 0.9788,
-       "mid": 0.3021
-      },
-      "piece": 296
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.535,
-      "ms": 4,
-      "match": {
-       "low": 0.9935,
-       "mid": 0.3842
-      },
-      "piece": 309
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.585,
-      "ms": 4,
-      "match": {
-       "low": 0.9907,
-       "mid": 0.4266
-      },
-      "piece": 309
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.645,
-      "ms": 1,
-      "match": {
-       "low": 0.9824,
-       "mid": 0.4254
-      },
-      "piece": 309
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.874,
-      "ms": 44,
-      "match": {
-       "low": 0.9944,
-       "mid": 0.4107
-      },
-      "looks_like": "swapped packets",
-      "piece": 327
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 2.026,
-      "ms": 1,
-      "match": {
-       "low": 0.9861,
-       "mid": 0.4182
-      },
-      "piece": 338
      },
      {
       "kind": "gap",
@@ -437,43 +274,13 @@
      },
      {
       "kind": "mismatch",
-      "at_s": 1.46,
+      "at_s": 14.817,
       "ms": 1,
       "match": {
-       "low": 0.9593,
-       "mid": 0.4361
+       "low": 0.8477,
+       "mid": 0.8508
       },
-      "piece": 351
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 2.006,
-      "ms": 6,
-      "match": {
-       "low": 0.9682,
-       "mid": 0.2957
-      },
-      "piece": 353
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.639,
-      "ms": 10,
-      "match": {
-       "low": 0.9825,
-       "mid": 0.4026
-      },
-      "piece": 354
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.927,
-      "ms": 4,
-      "match": {
-       "low": 0.929,
-       "mid": 0.1599
-      },
-      "piece": 360
+      "piece": 365
      },
      {
       "kind": "clip",
@@ -482,195 +289,34 @@
      },
      {
       "kind": "mismatch",
-      "at_s": 1.852,
-      "ms": 1,
-      "match": {
-       "low": 1.0,
-       "mid": 0.4298
-      },
-      "piece": 395
-     },
-     {
-      "kind": "mismatch",
       "at_s": 10.78,
       "ms": 1,
       "match": {
        "low": 1.0,
-       "mid": -0.1
+       "mid": -0.0944
       },
       "looks_like": "swapped packets",
       "piece": 395
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.75,
-      "ms": 32,
-      "match": {
-       "low": 0.9719,
-       "mid": 0.3816
-      },
-      "piece": 397
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.827,
-      "ms": 5,
-      "match": {
-       "low": 1.0,
-       "mid": 0.414
-      },
-      "piece": 397
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.492,
-      "ms": 11,
-      "match": {
-       "low": 0.9892,
-       "mid": 0.4241
-      },
-      "piece": 425
      },
      {
       "kind": "mismatch",
       "at_s": 43.943,
       "ms": 1,
       "match": {
-       "low": 0.9884,
-       "mid": 0.2747
+       "low": 0.9898,
+       "mid": 0.2784
       },
       "piece": 451
      },
      {
       "kind": "mismatch",
-      "at_s": 1.553,
-      "ms": 2,
-      "match": {
-       "low": 0.6985,
-       "mid": 0.7337
-      },
-      "piece": 469
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 53.772,
+      "at_s": 5.029,
       "ms": 1,
       "match": {
-       "low": 0.9926,
-       "mid": 0.4051
+       "low": 0.9819,
+       "mid": 0.3257
       },
-      "piece": 494
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 42.922,
-      "ms": 1,
-      "match": {
-       "low": 1.0,
-       "mid": 0.3075
-      },
-      "looks_like": "swapped packets",
-      "piece": 495
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.348,
-      "ms": 1,
-      "match": {
-       "low": 0.9825,
-       "mid": 0.4394
-      },
-      "piece": 517
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.387,
-      "ms": 57,
-      "match": {
-       "low": 1.0,
-       "mid": 0.3444
-      },
-      "piece": 517
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.694,
-      "ms": 2,
-      "match": {
-       "low": 0.9261,
-       "mid": 0.2484
-      },
-      "piece": 535
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.725,
-      "ms": 4,
-      "match": {
-       "low": 1.0,
-       "mid": 0.1952
-      },
-      "piece": 535
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 2.063,
-      "ms": 29,
-      "match": {
-       "low": 0.9893,
-       "mid": 0.3707
-      },
-      "piece": 539
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.187,
-      "ms": 28,
-      "match": {
-       "low": 1.0,
-       "mid": 0.3399
-      },
-      "piece": 543
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.503,
-      "ms": 55,
-      "match": {
-       "low": 0.9618,
-       "mid": 0.3295
-      },
-      "piece": 543
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.769,
-      "ms": 19,
-      "match": {
-       "low": 1.0,
-       "mid": 0.3837
-      },
-      "piece": 549
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.443,
-      "ms": 23,
-      "match": {
-       "low": 1.0,
-       "mid": 0.3303
-      },
-      "piece": 564
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.778,
-      "ms": 1,
-      "match": {
-       "low": 0.9945,
-       "mid": 0.4396
-      },
-      "piece": 564
+      "piece": 573
      }
     ]
    },
@@ -703,12 +349,12 @@
       "allowed_in_one_hour": 2
      },
      "mismatch": {
-      "count": 3,
-      "per_hour": 0.288,
-      "speakers_with_one": 1,
-      "dispersion": 2.47,
-      "upper_95_per_hour": 1.208,
-      "allowed_in_one_hour": 4
+      "count": 7,
+      "per_hour": 0.673,
+      "speakers_with_one": 2,
+      "dispersion": 3.26,
+      "upper_95_per_hour": 2.041,
+      "allowed_in_one_hour": 6
      },
      "delay_stays": {
       "count": 0,
@@ -734,6 +380,14 @@
       "upper_95_per_hour": 0.288,
       "allowed_in_one_hour": 2
      }
+    },
+    "mismatch_not_followed": {
+     "count": 7,
+     "per_hour": 0.673
+    },
+    "cut_or_slide": {
+     "count": 0,
+     "per_hour": 0.0
     },
     "events": [
      {
@@ -776,8 +430,18 @@
      },
      {
       "kind": "mismatch",
-      "at_s": 7.79,
-      "ms": 6,
+      "at_s": 27.311,
+      "ms": 1,
+      "match": {
+       "low": 0.8267,
+       "mid": 0.9709
+      },
+      "piece": 377
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 7.784,
+      "ms": 12,
       "match": {
        "low": 0.8064,
        "mid": 0.9799
@@ -786,13 +450,43 @@
      },
      {
       "kind": "mismatch",
-      "at_s": 60.602,
-      "ms": 1,
+      "at_s": 60.585,
+      "ms": 3,
+      "match": {
+       "low": 0.8348,
+       "mid": 1.0
+      },
+      "piece": 575
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 60.601,
+      "ms": 2,
       "match": {
        "low": 0.7881,
        "mid": 0.9721
       },
       "piece": 576
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 54.152,
+      "ms": 1,
+      "match": {
+       "low": 0.8218,
+       "mid": 1.0
+      },
+      "piece": 579
+     },
+     {
+      "kind": "mismatch",
+      "at_s": 20.349,
+      "ms": 7,
+      "match": {
+       "low": 0.8358,
+       "mid": 0.9807
+      },
+      "piece": 589
      }
     ]
    },
@@ -825,12 +519,12 @@
       "allowed_in_one_hour": 2
      },
      "mismatch": {
-      "count": 54,
-      "per_hour": 5.191,
-      "speakers_with_one": 21,
-      "dispersion": 1.65,
-      "upper_95_per_hour": 6.951,
-      "allowed_in_one_hour": 14
+      "count": 13,
+      "per_hour": 1.25,
+      "speakers_with_one": 8,
+      "dispersion": 1.77,
+      "upper_95_per_hour": 2.311,
+      "allowed_in_one_hour": 6
      },
      "delay_stays": {
       "count": 0,
@@ -857,107 +551,30 @@
       "allowed_in_one_hour": 3
      }
     },
+    "mismatch_not_followed": {
+     "count": 5,
+     "per_hour": 0.481
+    },
+    "cut_or_slide": {
+     "count": 0,
+     "per_hour": 0.0
+    },
     "events": [
      {
       "kind": "mismatch",
-      "at_s": 1.768,
-      "ms": 1,
-      "match": {
-       "low": 1.0,
-       "mid": 0.4365
-      },
-      "piece": 21
+      "at_s": 18.2083,
+      "ms": 0,
+      "match": {},
+      "looks_like": "10 samples cut out",
+      "piece": 43
      },
      {
       "kind": "mismatch",
-      "at_s": 1.639,
-      "ms": 4,
-      "match": {
-       "low": 1.0,
-       "mid": 0.28
-      },
-      "piece": 28
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.724,
-      "ms": 9,
-      "match": {
-       "low": 1.0,
-       "mid": 0.3578
-      },
-      "piece": 28
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.422,
-      "ms": 1,
-      "match": {
-       "low": 1.0,
-       "mid": 0.4376
-      },
-      "piece": 61
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.457,
-      "ms": 1,
-      "match": {
-       "low": 0.9828,
-       "mid": 0.4312
-      },
-      "piece": 77
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.636,
-      "ms": 50,
-      "match": {
-       "low": 1.0,
-       "mid": 0.3241
-      },
-      "piece": 77
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.587,
-      "ms": 3,
-      "match": {
-       "low": 0.9906,
-       "mid": 0.4035
-      },
-      "looks_like": "swapped packets",
-      "piece": 80
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.766,
-      "ms": 4,
-      "match": {
-       "low": 0.8033,
-       "mid": 0.6633
-      },
-      "piece": 80
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.871,
-      "ms": 5,
-      "match": {
-       "low": 0.9796,
-       "mid": 0.2857
-      },
-      "piece": 81
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.62,
-      "ms": 2,
-      "match": {
-       "low": 0.6841,
-       "mid": 1.0
-      },
-      "piece": 108
+      "at_s": 18.2333,
+      "ms": 0,
+      "match": {},
+      "looks_like": "10 samples repeated",
+      "piece": 43
      },
      {
       "kind": "gap",
@@ -972,35 +589,30 @@
       "samples": 6
      },
      {
-      "kind": "mismatch",
-      "at_s": 1.69,
-      "ms": 52,
-      "match": {
-       "low": 0.9801,
-       "mid": 0.3443
-      },
-      "looks_like": "swapped packets",
-      "piece": 155
-     },
-     {
       "kind": "clip",
       "at_s": 2.6391,
       "samples": 8
      },
      {
-      "kind": "clip",
-      "at_s": 17.6761,
-      "samples": 8
+      "kind": "mismatch",
+      "at_s": 59.3292,
+      "ms": 0,
+      "match": {},
+      "looks_like": "11 samples repeated",
+      "piece": 181
      },
      {
       "kind": "mismatch",
-      "at_s": 12.384,
-      "ms": 1,
-      "match": {
-       "low": 0.9752,
-       "mid": 0.426
-      },
-      "piece": 198
+      "at_s": 59.3583,
+      "ms": 0,
+      "match": {},
+      "looks_like": "11 samples cut out",
+      "piece": 181
+     },
+     {
+      "kind": "clip",
+      "at_s": 17.6761,
+      "samples": 8
      },
      {
       "kind": "mismatch",
@@ -1022,115 +634,29 @@
      },
      {
       "kind": "mismatch",
-      "at_s": 1.455,
-      "ms": 14,
-      "match": {
-       "low": 0.8903,
-       "mid": 0.3311
-      },
-      "piece": 240
-     },
-     {
-      "kind": "mismatch",
       "at_s": 45.28,
       "ms": 1,
       "match": {
-       "low": 0.974,
+       "low": 0.9962,
        "mid": 0.2074
       },
       "piece": 252
      },
      {
       "kind": "mismatch",
-      "at_s": 1.703,
-      "ms": 1,
-      "match": {
-       "low": 0.8153,
-       "mid": 0.9144
-      },
-      "piece": 292
+      "at_s": 43.525,
+      "ms": 0,
+      "match": {},
+      "looks_like": "11 samples repeated",
+      "piece": 268
      },
      {
       "kind": "mismatch",
-      "at_s": 1.928,
-      "ms": 11,
-      "match": {
-       "low": 0.7327,
-       "mid": 1.0
-      },
-      "piece": 299
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.322,
-      "ms": 3,
-      "match": {
-       "low": 0.6581,
-       "mid": 1.0
-      },
-      "piece": 309
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.584,
-      "ms": 5,
-      "match": {
-       "low": 0.9747,
-       "mid": 0.3642
-      },
-      "piece": 309
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.541,
-      "ms": 2,
-      "match": {
-       "low": 0.978,
-       "mid": 0.378
-      },
-      "piece": 326
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.804,
-      "ms": 1,
-      "match": {
-       "low": 0.9876,
-       "mid": 0.4384
-      },
-      "piece": 327
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.873,
-      "ms": 25,
-      "match": {
-       "low": 0.9877,
-       "mid": 0.3752
-      },
-      "looks_like": "swapped packets",
-      "piece": 327
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 24.588,
-      "ms": 1,
-      "match": {
-       "low": 0.987,
-       "mid": 0.4341
-      },
-      "piece": 340
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.539,
-      "ms": 3,
-      "match": {
-       "low": 0.9608,
-       "mid": 0.4035
-      },
-      "looks_like": "swapped packets",
-      "piece": 341
+      "at_s": 43.55,
+      "ms": 0,
+      "match": {},
+      "looks_like": "11 samples cut out",
+      "piece": 268
      },
      {
       "kind": "gap",
@@ -1141,201 +667,47 @@
      },
      {
       "kind": "mismatch",
-      "at_s": 1.458,
-      "ms": 3,
-      "match": {
-       "low": 0.9352,
-       "mid": 0.2493
-      },
-      "piece": 351
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.994,
-      "ms": 13,
-      "match": {
-       "low": 0.9082,
-       "mid": 0.3987
-      },
-      "piece": 353
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.537,
-      "ms": 1,
-      "match": {
-       "low": 0.7883,
-       "mid": 0.726
-      },
-      "piece": 369
-     },
-     {
-      "kind": "mismatch",
       "at_s": 13.844,
       "ms": 1,
       "match": {
        "low": 0.9854,
-       "mid": 0.1467
+       "mid": 0.248
       },
       "piece": 393
      },
      {
       "kind": "mismatch",
-      "at_s": 1.747,
-      "ms": 64,
+      "at_s": 39.686,
+      "ms": 1,
       "match": {
-       "low": 0.962,
-       "mid": 0.3225
+       "low": 0.8368,
+       "mid": 0.7704
       },
-      "piece": 397
+      "piece": 445
      },
      {
       "kind": "mismatch",
-      "at_s": 1.85,
-      "ms": 2,
-      "match": {
-       "low": 0.9933,
-       "mid": 0.416
-      },
-      "piece": 397
+      "at_s": 40.2,
+      "ms": 0,
+      "match": {},
+      "looks_like": "11 samples repeated",
+      "piece": 448
      },
      {
       "kind": "mismatch",
-      "at_s": 1.74,
-      "ms": 2,
-      "match": {
-       "low": 0.9546,
-       "mid": 0.4203
-      },
-      "piece": 406
+      "at_s": 40.225,
+      "ms": 0,
+      "match": {},
+      "looks_like": "11 samples cut out",
+      "piece": 448
      },
      {
       "kind": "mismatch",
-      "at_s": 1.506,
-      "ms": 2,
-      "match": {
-       "low": 0.9907,
-       "mid": 0.4174
-      },
-      "piece": 425
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.879,
-      "ms": 3,
-      "match": {
-       "low": 0.6091,
-       "mid": 1.0
-      },
-      "piece": 432
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 2.008,
-      "ms": 4,
-      "match": {
-       "low": 0.9181,
-       "mid": 0.3643
-      },
-      "piece": 436
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.782,
-      "ms": 19,
-      "match": {
-       "low": 1.0,
-       "mid": 0.4041
-      },
-      "piece": 442
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.786,
-      "ms": 3,
-      "match": {
-       "low": 1.0,
-       "mid": 0.4346
-      },
-      "piece": 461
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.458,
+      "at_s": 57.555,
       "ms": 1,
       "match": {
        "low": 1.0,
-       "mid": 0.2395
-      },
-      "piece": 464
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.347,
-      "ms": 13,
-      "match": {
-       "low": 0.9885,
-       "mid": 0.4174
-      },
-      "piece": 469
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.536,
-      "ms": 4,
-      "match": {
-       "low": 0.7866,
-       "mid": 0.6089
-      },
-      "piece": 470
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.318,
-      "ms": 3,
-      "match": {
-       "low": 0.9181,
-       "mid": 0.377
-      },
-      "piece": 483
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.894,
-      "ms": 3,
-      "match": {
-       "low": 0.9445,
-       "mid": 0.3993
-      },
-      "piece": 502
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.538,
-      "ms": 2,
-      "match": {
-       "low": 0.7749,
-       "mid": 0.522
-      },
-      "piece": 507
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.695,
-      "ms": 2,
-      "match": {
-       "low": 0.9477,
-       "mid": 0.1533
-      },
-      "piece": 535
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 1.205,
-      "ms": 18,
-      "match": {
-       "low": 1.0,
-       "mid": 0.3856
+       "mid": 0.1799
       },
       "piece": 543
      }

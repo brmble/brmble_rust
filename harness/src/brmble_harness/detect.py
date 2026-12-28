@@ -7,6 +7,7 @@ config/limits.json, which is made from calibration material only (calibrate.py).
 Event times are seconds in the output.
 """
 
+import functools
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -14,7 +15,7 @@ from scipy.fft import irfft, next_fast_len, rfft
 from scipy.ndimage import maximum_filter1d, median_filter, minimum_filter1d
 from scipy.signal import butter, firwin, oaconvolve, sosfiltfilt
 
-from . import delay
+from . import delay, opus
 from .signals import CHIRP_SECONDS, SR, active_level, db, frame_power, no_rumble, runs
 
 MS = SR // 1000
@@ -22,6 +23,9 @@ STOPBAND = 20400  # decoded Opus holds nothing above 20 kHz
 # Digital silence is not a level to compare with: below these, rounding to 16 bits decides.
 RESIDUAL_FLOOR, STOPBAND_FLOOR = -80.0, -105.0
 SILENCE = -90.0  # dBFS. Rounding to 16 bits alone gives about -101
+
+
+NEAR_JUMP = 0.06  # s, as far as delay.align() has two candidates
 
 
 @dataclass
@@ -38,6 +42,7 @@ class Aligned:
     far: np.ndarray = None  # the same with the other delay candidate near a jump
     level: float = -np.inf  # active speech level of the input
     ignore: list = field(default_factory=list)  # output intervals (s) taken by chirps
+    other_mode: list = field(default_factory=list)  # output intervals (s) that a chirp makes Opus code otherwise
     ref16: np.ndarray = None
     deg16: np.ndarray = None
 
@@ -45,6 +50,47 @@ class Aligned:
     def inputs(self):
         """The candidates for the expected input. There is only one when the delay never jumped."""
         return (self.near,) if len(self.segs) < 2 else (self.near, self.far)
+
+    @functools.cached_property
+    def small(self):
+        """How the delay moves by less than what makes a new segment: (samples per block, steps, moves that are either).
+
+        Both lists hold (second, samples). See delay.small_changes().
+
+        Around a new segment there are two candidates for the input, and small_moves() has the step. So nothing small
+        is looked for there, and the input stays as it is: what is wrong there must not be explained away.
+        """
+        lag, *moves = delay.small_changes(self.near, self.deg)
+        moves = [[(k * delay.SLOWLY / SR, samples) for k, samples in x] for x in moves]
+        for at, _ in self.jumps:
+            a, b = (int(np.clip((at + by) * SR / delay.SLOWLY, 0, len(lag) - 1)) for by in (-NEAR_JUMP, NEAR_JUMP))
+            lag[a : b + 1] = 0
+            moves = [[(t, samples) for t, samples in x if abs(t - at) > NEAR_JUMP] for x in moves]
+        return lag, *moves
+
+    @functools.cached_property
+    def followed(self):
+        """The candidates again, and each also as it follows those small changes. For comparing the waveform itself.
+
+        Those that do not follow stay, because the path can be a sample beside the best place. So following explains
+        more, and never less.
+        """
+        return *self.inputs, *(delay.moved(x, self.small[0]) for x in self.inputs)
+
+    def small_moves(self, jump_ms):
+        """(steps, moves that a cut and a slide explain equally well), of everything that is no delay jump yet.
+
+        A change of more than 1 ms makes a new segment, but a jump is an event only from `jump_ms`. What is in between
+        belongs here too. Between two segments there is a pause, or nothing. If there is time for a slide in it, nobody
+        can tell which of the two it was.
+        """
+        _, steps, either = self.small
+        steps, either = list(steps), list(either)
+        for (t, ms), before, after in zip(self.jumps, self.segs[:-1], self.segs[1:], strict=True):
+            if abs(ms) < jump_ms:
+                slid = abs(ms) / 1000 * delay.SLOWLY <= after.start - before.end
+                (either if slid else steps).append((float(t), -round(ms * SR / 1000)))
+        return sorted(steps), sorted(either)
 
     @property
     def seconds(self):
@@ -242,12 +288,12 @@ def _correlation(x, y, size):
     return _frame_sum(x * y, size) / np.sqrt(_frame_sum(x * x, size) * _frame_sum(y * y, size) + 1e-9)
 
 
-def match_scores(a):
+def match_scores(a, follow=True):
     """Correlation of output and input over 20 ms, per band and per ms. 1 where the input is too quiet."""
     size, out = MATCH_MS * MS, {}
     for name, (lo, hi, down) in MATCH_BANDS.items():
         sos = butter(4, [lo, hi], "bandpass", fs=SR, output="sos")
-        d, *inputs = (sosfiltfilt(sos, x) for x in (a.deg, *a.inputs))
+        d, *inputs = (sosfiltfilt(sos, x) for x in (a.deg, *(a.followed if follow else a.inputs)))
         match = np.max([_correlation(d, r, size) for r in inputs], axis=0)
         level = db(np.min([_frame_sum(r * r, size) for r in inputs], axis=0) / size)
         out[name] = np.where(level > a.level - down, match, 1.0)
@@ -259,21 +305,45 @@ def _looks_swapped(a, at_ms, block_ms):
     b, best = block_ms * MS, -1.0
     for t in range(max(0, at_ms - 5), at_ms + MATCH_MS + 5, 2):
         i = t * MS
-        d, r = a.deg[i : i + 2 * b], a.near[i : i + 2 * b]
+        d, r = a.deg[i : i + 2 * b], a.followed[len(a.inputs)][i : i + 2 * b]
         if len(d) == 2 * b:
             s = np.concatenate([r[b:], r[:b]])
             best = max(best, float(d @ s / np.sqrt((d @ d) * (s @ s) + 1e-9)))
     return best
 
 
-def mismatches(a, limits):
-    """Stretches where the output holds a different waveform: swapped, concealed, spliced or replaced."""
-    scores = match_scores(a)
+def other_mode(a, bitrate, frame_ms, mode=None):
+    """Output intervals (s) that Opus codes in another mode only because of a chirp, which it takes for music.
+
+    They follow from the input alone, and never from a score: the packets whose mode differs from that of the same
+    input without chirps. Document 03, section 8.4, question C.
+    """
+    if not a.chirps:
+        return []
+    quiet = a.ref.copy()
+    for t, _ in a.chirps:
+        quiet[max(0, int((t - 0.01) * SR)) : int((t + CHIRP_SECONDS + 0.02) * SR)] = 0
+    with_chirps, without = (opus.modes(x, bitrate, frame_ms, mode) for x in (a.ref, quiet))
+    differs = with_chirps != without
+    known = [d for _, d in a.chirps if d is not None]
+    lag = (float(np.median(known)) if known else 0.0) / 1000
+    # The window of the detector lies before the stretch, and behind it the decoder blends two modes.
+    return [(s * frame_ms / 1000 + lag - 0.02, e * frame_ms / 1000 + lag + 0.04) for s, e in runs(differs)]
+
+
+def mismatches(a, limits, follow=True):
+    """Stretches where the output holds a different waveform: swapped, concealed, spliced or replaced.
+
+    A small change of the delay is no other waveform, if the client slid there. A step is a fault, and an event. If the
+    waveform is wrong at the same place, the two are one event, but every other step there is one more.
+    Without `follow` all speech behind such a change is another waveform.
+    """
+    scores = match_scores(a, follow)
     hit = np.any([scores[k] < limits[f"match_{k}"] for k in scores], axis=0)
     out = []
     for s, e in _merge(runs(hit), MATCH_MS):
         t = float(s + MATCH_MS / 2) / 1000  # about half of the first window is damaged
-        if _ignored(a, t):
+        if _ignored(a, t) or any(s <= t <= e for s, e in a.other_mode):
             continue
         event = {
             "kind": "mismatch",
@@ -285,7 +355,17 @@ def mismatches(a, limits):
         if swapped > max(0.6, min(event["match"].values()) + 0.3):
             event["looks_like"] = "swapped packets"
         out.append(event)
-    return out
+    waveform = list(out)
+    for t, samples in a.small_moves(limits["jump_ms"])[0] if follow else ():
+        if _ignored(a, t) or any(s <= t <= e for s, e in a.other_mode):
+            continue
+        what = f"{abs(samples)} samples {'repeated' if samples < 0 else 'cut out'}"
+        if beside := [e for e in waveform if e["at_s"] - 0.05 <= t <= e["at_s"] + e["ms"] / 1000 + 0.05]:
+            beside[0].setdefault("looks_like", what)
+            waveform.remove(beside[0])
+        else:
+            out.append({"kind": "mismatch", "at_s": t, "ms": 0, "match": {}, "looks_like": what})
+    return sorted(out, key=lambda e: e["at_s"])
 
 
 # --- clipping, start of speech --------------------------------------------------------------------------
@@ -356,10 +436,10 @@ def onsets(a, active_db=25, quiet_ms=150, floor_db=20):
         active[max(0, int(s * 1000)) : int(e * 1000)] = False
     gain = np.median((have - want)[active]) if active.any() else 0.0
     out = []
-    for s, _ in _merge(runs(active), quiet_ms):
+    for s, e in _merge(runs(active), quiet_ms):
         if s < quiet_ms or active[s - quiet_ms : s].any() or _ignored(a, s / 1000):
             continue
-        w = slice(s, s + 200)
+        w = slice(s, min(s + 200, e))  # what is missing after the next pause belongs to the next start
         missing = active[w] & (have[w] - want[w] - gain < -floor_db)
         # Lost from the start: missing speech before the output is first present for a whole packet.
         present = runs(active[w] & ~missing)

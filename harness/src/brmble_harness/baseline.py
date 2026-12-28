@@ -8,7 +8,7 @@ import re
 
 import numpy as np
 
-from . import analysis, delay, metrics, stats, trials
+from . import analysis, delay, metrics, opus, stats, trials
 from .config import limits
 from .pool import run_all
 
@@ -24,13 +24,13 @@ def clip_row(number, clip, found, score):
 def analyse_run(folder, run, scored=True, kind=None, instead=None):
     """`kind` names the range of limits.json that the measures of a whole run are compared with.
 
-    `instead` makes the output from the input, in the place of what was recorded.
+    `instead` is a codec, as `rig.codec` gives it. Its output takes the place of what was recorded.
     """
     lim = limits()
     case = trials.rig_case(folder, run)
     if instead:
-        case.deg = instead(case.ref)
-    a, m = analysis.analyse(case.ref, case.deg, lim["detectors"])
+        case.deg = opus.roundtrip(case.ref, *instead)
+    a, m = analysis.analyse(case.ref, case.deg, lim["detectors"], instead or case.codec)
     offset = analysis.input_offset(case.ref, run["material"])
     clips = []
     for i, c in enumerate(run["material"]["clips"]):

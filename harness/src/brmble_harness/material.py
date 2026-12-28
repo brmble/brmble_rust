@@ -142,14 +142,23 @@ def pieces(split, seconds=60):
     return out
 
 
-def speaker_piece(split, speaker, number):
-    """Two clips of one speaker. Pieces with another number have other sentences."""
-    rng = random.Random(f"{split}/{speaker}")
-    sentences = rng.sample(u := corpus.utterances(split, speaker), len(u))
+def _speaker_groups(split, speaker, entries):
+    sentences = random.Random(f"{split}/{speaker}").sample(entries, len(entries))
     groups = []
     while sentences:
         groups.append(_take_group(sentences))
-    groups = [g for g in groups if g][number * CLIPS_PER_PIECE : (number + 1) * CLIPS_PER_PIECE]
+    return [g for g in groups if g]
+
+
+def pieces_in(split, speaker, entries):
+    """How many pieces these sentences give. Only their lengths count."""
+    return len(_speaker_groups(split, speaker, entries)) // CLIPS_PER_PIECE
+
+
+def speaker_piece(split, speaker, number):
+    """Two clips of one speaker. Pieces with another number have other sentences."""
+    groups = _speaker_groups(split, speaker, corpus.utterances(split, speaker))
+    groups = groups[number * CLIPS_PER_PIECE : (number + 1) * CLIPS_PER_PIECE]
     if len(groups) < CLIPS_PER_PIECE:
         raise corpus.CorpusError(f"{speaker} has no piece {number} in {split}")
     return groups

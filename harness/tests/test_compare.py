@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from test_rig import STUBS, fake_docker, mat, shell, speech  # noqa: F401
 
-from brmble_harness import cli, compare, corpus, metrics, opus, report, rig
+from brmble_harness import bare, cli, compare, corpus, metrics, opus, report, rig
 from brmble_harness.config import limits
 
 OURS = "brmble-40k-10ms"
@@ -147,8 +147,9 @@ def row(variant, seed, parallel=6, score=4.0, delay=60.0, gain=4.0, alarms=None)
         "seconds_judged": 60.0, "buffers": [], "clips": clips, "events": [], "alarms": alarms or {},
         "delay_ms": {"speech": {"median": delay, "p5": delay, "p95": delay + 1, "max": delay}, "chirps": None,
                      "chirps_unclear": 0, "chirps_sent": 5},
-        "counts": dict.fromkeys(kinds, 0), "events_per_minute": 0.0, "gap_ms": 0, "clip_runs": 0,
-        "gain_db": gain, "level_change_db": gain,
+        "counts": dict.fromkeys(kinds, 0), "mismatch_not_followed": [], "cut_or_slide": [],
+        "events_per_minute": 0.0, "gap_ms": 0, "clip_runs": 0,
+        "gain_db": gain, "level_change_db": gain, "bare": None,
     }  # fmt: skip
 
 
@@ -388,6 +389,17 @@ def test_starts_that_lie_together_are_seen():
     assert compare.starts([67.0] * 9) is None
 
 
+def test_mismatches_are_shown_in_both_ways():
+    rows = [row(v, f"p{n}.0") for n in range(3) for v in FOUR]
+    for r in rows:
+        if r["variant"] == FOUR[1]:
+            r["counts"]["mismatch"], r["mismatch_not_followed"], r["cut_or_slide"] = 1, [1.0, 2.0, 3.0], [[4.0, 20]] * 2
+    text = report.compare_md(compare.summary(rows, FOUR, "tuned") | {"sessions": {}})
+    part = text[text.index("counted in two ways") :]
+    assert f"| {FOUR[1]} | 3 | 3 | 9 | 6 |" in part and f"| {FOUR[0]} | 3 | 0 | 0 | 0 |" in part
+    assert "## Outside the limits" in part
+
+
 def test_it_does_not_matter_where_a_step_of_10_ms_begins():
     delays = [57.4, 58.9, 61.4, 63.9, 64.4, 64.9, 66.0, 66.5, 67.0, 67.0]
     seen = [compare.starts([d + move for d in delays])["chance"] for move in (0, 0.7, 3, 5, 9.99, 10)]
@@ -513,8 +525,9 @@ def test_the_step_of_opus_is_only_its_mode_if_nothing_else_differs(mumble, own, 
 )
 def test_opus_alone_is_set_as_the_client_sets_it(tmp_path, monkeypatch, mumble, own, whose, want):
     asked = []
-    monkeypatch.setattr(opus, "roundtrip", lambda ref, *a: asked.append(a))
-    monkeypatch.setattr(compare.baseline, "analyse_run", lambda folder, run, instead: instead("input") or {"seed": 1})
+    monkeypatch.setattr(
+        compare.baseline, "analyse_run", lambda folder, run, instead: asked.append(instead) or {"seed": 1}
+    )
     name = compare.CODEC[whose]
     r = compare.codec_alone(tmp_path / "session" / "run" / "try1", {"netem": None, "env": {}}, name, mumble, own)
     assert asked == [want] and r["session"] == "session" and r["variant"] == name
@@ -543,12 +556,45 @@ def test_only_settings_with_a_range_are_compared_with_it():
     assert compare.range_name(compare.combinations("tuned-72k", "brmble-72k-10ms")) is None
 
 
+def test_what_opus_alone_would_not_give_is_told_and_decides_nothing():
+    rows = [row(v, t) for v in FOUR for t in TEXTS]
+    assert "beside Opus alone" not in report.compare_md(compare.summary(rows, FOUR, None) | {"sessions": {}})
+    mine = [r for r in rows if r["variant"] == FOUR[3]]
+    for r in mine:
+        r["bare"] = {"packets": 100, "other": [], "worst_db": -46.0, "compared": [(1.0, 9.0)]}
+        r["events"] = [{"kind": "mismatch", "at_s": 3.0}]
+    mine[0]["bare"] |= {"other": [(3.01, -5.0)], "worst_db": -5.0}
+    mine[1]["bare"] |= {"other": [(i / 10, -9.0) for i in range(60)], "worst_db": -9.0}
+    mine[2]["bare"] |= {"other": [(5.0, -20.0)], "worst_db": -20.0}
+    mine[3]["bare"] |= {"compared": [(4.0, 9.0)]}
+    r = compare.summary(rows, FOUR, None)
+    text = report.compare_md(r | {"sessions": {}})
+    assert r["status"] == "pass"
+    assert "Of 600 packets with sound in 6 recordings, 62 (10.3%) differ by more than -30 dB" in text
+    assert "61 differ by more than -10 dB" in text and "The worst has -5 dB" in text
+    assert mine[2]["run"] not in text.split("## Brmble beside Opus alone")[1].split("## ")[0]
+    assert "Of 6 mismatches, 3 are at a place where nothing differs" in text
+    assert "2 are where a packet differs, and 1 where it was too quiet to compare" in text
+    assert f"{mine[0]['run']}: 1 packet differs clearly**, at 3.01 s" in text
+    assert text.count("no longer holds") == 1 and f"{mine[1]['run']}: most packets differ" in text
+
+
+def test_the_report_says_whether_the_limits_are_frozen():
+    r = compare.summary([row(v, t) for v in FOUR for t in TEXTS], FOUR, "rig-tuned") | {"sessions": {}}
+    for left, says in (([], "(frozen by the owner)"), (["ranges.rig-tuned"], "(not final: ranges.rig-tuned)")):
+        text = report.compare_md(r | {"not_final": left})
+        assert says in text and "gives no verdict" in text
+
+
 def test_the_whole_command(tmp_path, monkeypatch):
     fake_docker(monkeypatch)
     monkeypatch.setattr(rig, "build_brmble", lambda commit: (BUILD | {"commit": commit * 40}, tmp_path))
     monkeypatch.setattr(corpus, "verify", lambda *a: 0)
     monkeypatch.setattr(corpus, "speakers", lambda split, real=corpus.speakers: real(split)[:3])
     monkeypatch.setattr(metrics, "score_clip", lambda *a: {"visqol": 4.0, "plcmos": 4.0})
+    asked = []  # it takes seconds per recording, and test_bare.py tests it
+    same = {"packets": 100, "other": [], "worst_db": -90.0, "compared": [(0.0, 9.0)]}
+    monkeypatch.setattr(bare, "compare", lambda ref, deg, variant: asked.append(variant) or same)
     out = tmp_path / "out"
     assert cli.main(["compare", "--out", str(out), "--workers", "1"]) == cli.BROKEN  # which Brmble?
     assert cli.main(["compare", "--commit", "a", "--out", str(out), "--workers", "1"]) == cli.PASS
@@ -562,6 +608,7 @@ def test_the_whole_command(tmp_path, monkeypatch):
     assert all(a["runs"] == 3 for a in alarms.values())
     text = (out / "report.md").read_text()
     assert "no verdict" in text and "milestone 6" in text and "Not recorded" not in text
+    assert asked == [FOUR[3]] * 3 and "Of 300 packets with sound in 3 recordings, 0 (0.0%) differ" in text
     assert "was not measured" in text
     # The session that explains needs no build, and gets no place in the tables.
     both = tmp_path / "both"

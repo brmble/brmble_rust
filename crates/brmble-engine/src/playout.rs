@@ -19,7 +19,8 @@ pub use stream::Arrived;
 
 use crate::codec::{Error, FRAME_SAMPLES, MAX_PACKET_SAMPLES, Packet};
 use crate::dsp::Kernel;
-use crate::mixer::{Levels, Smooth, finish};
+use crate::limiter::{Limiter, Peak};
+use crate::mixer::{Levels, Smooth};
 use crate::output::OutputWriter;
 use crate::{Time, samples};
 use stream::{Deep, Round, Stream};
@@ -104,6 +105,8 @@ pub struct Faults {
     pub fixed_speed: bool,
     /// Draws straight lines between samples when the speed changes.
     pub linear_resampler: bool,
+    /// Cuts loud mixes off, as official Mumble does.
+    pub no_limiter: bool,
 }
 
 impl Default for PlayoutConfig {
@@ -297,7 +300,9 @@ pub struct Counters {
     pub speed_changes: u64,
     /// Rounds in which a talker wanted deep concealment and the budget had none left.
     pub over_budget: u64,
-    /// Samples beyond full scale that had to be cut off.
+    /// Samples that were made quieter, because all talkers together could go beyond full scale.
+    pub limited: u64,
+    /// Samples that were cut off at full scale. The limiter is there to keep this at 0.
     pub clipped: u64,
 }
 
@@ -319,6 +324,9 @@ pub struct Playout {
     streams: Box<[Stream]>,
     levels: Levels,
     gains: Box<[Smooth]>,
+    /// How loud each place was of late, with its volume.
+    peaks: Box<[Peak]>,
+    limiter: Limiter,
     master: Smooth,
     volume: f32,
     deafened: bool,
@@ -328,6 +336,8 @@ pub struct Playout {
     spread: i64,
     counters: Counters,
     voice: Box<[f32; FRAME_SAMPLES]>,
+    /// The sum of `peaks` for each sample.
+    reach: Box<[f32; FRAME_SAMPLES]>,
     scratch: Box<[f32; MAX_PACKET_SAMPLES]>,
 }
 
@@ -349,6 +359,8 @@ impl Playout {
             streams: streams?,
             levels: Levels::new(),
             gains: vec![Smooth::new(1.0); config.talkers].into(),
+            peaks: vec![Peak::default(); config.talkers].into(),
+            limiter: Limiter::default(),
             master: Smooth::new(1.0),
             volume: 1.0,
             deafened: false,
@@ -356,6 +368,7 @@ impl Playout {
             spread: samples(config.delay.start),
             counters: Counters::default(),
             voice: Box::new([0.0; FRAME_SAMPLES]),
+            reach: Box::new([0.0; FRAME_SAMPLES]),
             scratch: Box::new([0.0; MAX_PACKET_SAMPLES]),
         })
     }
@@ -472,6 +485,10 @@ impl Playout {
         // As if there had been rounds all the time.
         self.start(now, FRAME_SAMPLES);
         self.clock += count as i64;
+        self.limiter.skip(count);
+        for peak in &mut self.peaks {
+            peak.skip(count);
+        }
         self.resume(events);
     }
 
@@ -519,9 +536,13 @@ impl Playout {
         divide(&mut self.streams, &self.gains, out.len(), &mut round);
 
         let voice = &mut self.voice[..out.len()];
+        let reach = &mut self.reach[..out.len()];
+        reach.fill(0.0);
         let mut silent = true;
-        for (stream, gain) in self.streams.iter_mut().zip(&mut self.gains) {
+        let places = self.streams.iter_mut().zip(&mut self.gains);
+        for ((stream, gain), peak) in places.zip(&mut self.peaks) {
             let Some(talker) = stream.talker else {
+                peak.fade(reach);
                 continue;
             };
             // Who is leaving keeps the last gain: the levels may be those of somebody else by now.
@@ -532,8 +553,14 @@ impl Playout {
             if stream.produce(voice, &mut round) {
                 // It also waits for the first packet to be complete, and an encoder begins with nothing.
                 heard = voice.iter().any(|sample| *sample != 0.0);
-                gain.add(voice, out);
+                gain.scale(voice);
+                peak.add(voice, reach);
+                for (sum, voice) in out.iter_mut().zip(&*voice) {
+                    *sum += voice;
+                }
                 self.spread = stream.spread();
+            } else {
+                peak.fade(reach);
             }
             silent &= !heard;
             gain.hear(heard);
@@ -541,7 +568,13 @@ impl Playout {
         self.counters.over_budget += u64::from(round.refused);
         self.master
             .aim(if self.deafened { 0.0 } else { self.volume });
-        self.counters.clipped += finish(out, &mut self.master);
+        #[cfg(feature = "faults")]
+        if self.config.faults.no_limiter {
+            reach.fill(0.0);
+        }
+        let changed = self.limiter.finish(out, reach, &mut self.master);
+        self.counters.limited += changed.limited;
+        self.counters.clipped += changed.clipped;
         self.master.hear(!silent);
         self.clock += out.len() as i64;
     }

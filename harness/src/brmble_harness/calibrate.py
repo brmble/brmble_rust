@@ -46,11 +46,18 @@ MARGIN = {
     "treble_db": 2.0,
     "clips_per_minute": 2.0,
     "gain_db": 1.0,
+    # Document 03, section 8.4, question B: people hear level and treble best, so recordings get less room there.
+    # Not for "too loud", because that would call good recordings bad.
+    "gain_low_rig_db": 0.5,
+    "treble_rig_db": 0.5,
     "noise_db": 6.0,
     "talker_spread_ms": 10.0,
 }
-# The waveform match has rare low outliers on good audio, so it gets a budget instead of a margin.
+# The waveform match has rare low outliers on good audio, so it gets a budget instead of a margin: this many mismatches
+# per hour, both bands together, in the setting of Opus that has the most.
 MISMATCH_PER_HOUR = 1.0
+MATCH_PIECES = 150  # per setting, of 60 s. They repeat the calibration sentences, each time between other ones
+MATCH_LIMITS = np.arange(96) / 100
 NOISE_IRRELEVANT_DBFS = -80.0  # a floor below this is never an alarm
 
 
@@ -90,9 +97,9 @@ def _chirp_errors(a):
 
 def run_values(a, lv):
     ppm, _ = delay.drift_ppm(a.ref16, a.deg16, a.segs)
-    path = analysis._path_delays(a.segs)
+    heard = analysis.speech_delay(a)
     return {
-        "delay_ms": float(np.median(path)) if len(path) else None,
+        "delay_ms": heard["median"] if heard else None,
         "drift_ppm": ppm,
         "stopband_level_db": lv["bands"]["20400-24000"]["output_db"],
         "treble_db": lv["bands"]["9000-12000"]["change_db"],
@@ -159,24 +166,65 @@ def talker_groups(recordings):
     return out
 
 
-def _budget(lowest, hours):
-    """The limit below which good audio fell in no more pieces than the budget allows."""
-    v = sorted(lowest)
-    return math.floor(v[min(len(v) - 1, int(MISMATCH_PER_HOUR * hours))] * 100) / 100
+def _stretches(a, score, limit):
+    """How many mismatches detect.mismatches() finds in one band with this limit."""
+    starts = [(s + detect.MATCH_MS / 2) / 1000 for s, _ in detect._merge(detect.runs(score < limit), detect.MATCH_MS)]
+    return sum(not detect._ignored(a, t) and not any(s <= t <= e for s, e in a.other_mode) for t in starts)
 
 
-def ranges(rows, delay_margin, events_may_be_real):
-    """What runs of one sort may look like: the range calibration showed, widened by the fixed margins."""
+def _mismatches(seed, codec, seconds):
+    """How many mismatches good audio has at each of MATCH_LIMITS, for each band apart.
+
+    As when judging: small changes of the delay are followed, and what our chirp disturbs is left out. The steps that
+    the detector finds as well do not depend on these limits, so they are not in the budget.
+    """
+    rate, frame = trials.OFFLINE[codec]
+    m = material.build("calibration", seconds, seed)
+    a = detect.prepare(m.audio, opus.roundtrip(m.audio, rate, frame), FIXED["jump_cost"])
+    a.other_mode = detect.other_mode(a, rate, frame)
+    bands = {k: [_stretches(a, v, x) for x in MATCH_LIMITS] for k, v in detect.match_scores(a).items()}
+    return {"codec": codec, "hours": a.seconds / 3600, "bands": bands}
+
+
+def match_limits(rows):
+    """{"match_<band>": the highest limit that keeps good audio within the budget in every setting}.
+
+    Every band gets the same share of the budget, so together they stay within it.
+    """
+    out = {}
+    for band in rows[0]["bands"]:
+        too_many = np.zeros(len(MATCH_LIMITS), bool)
+        for codec in {r["codec"] for r in rows}:
+            mine = [r for r in rows if r["codec"] == codec]
+            per_hour = np.sum([r["bands"][band] for r in mine], axis=0) / sum(r["hours"] for r in mine)
+            too_many |= per_hour > MISMATCH_PER_HOUR / len(rows[0]["bands"])
+        # The first limit with too many ends it: above that, stretches grow together and are fewer again.
+        within = int(np.argmax(too_many)) if too_many.any() else len(MATCH_LIMITS)
+        if within == 0:
+            raise RigError(f"no limit for the {band} band keeps good audio within the budget")
+        out[f"match_{band}"] = float(MATCH_LIMITS[within - 1])
+    return out
+
+
+def ranges(rows, delay_margin, events_may_be_real, click_db=math.inf):
+    """What runs of one sort may look like: the range calibration showed, widened by the fixed margins.
+
+    A click is loud in the band above 20.4 kHz too, and the detector for clicks finds it. So a piece with one, above
+    `click_db`, does not say what that band looks like. Otherwise one click would hide a bad resampler everywhere.
+    """
+    without_a_click = [r for r in rows if r["stopband_db"] <= click_db] or rows
     v = {k: [r[k] for r in rows if r[k] is not None] for k in rows[0]}
+    quieter = MARGIN["gain_low_rig_db" if events_may_be_real else "gain_db"]
+    duller = MARGIN["treble_rig_db" if events_may_be_real else "treble_db"]
     return {
         "runs": len(rows),
         "events_may_be_real": events_may_be_real,
         "delay_max_ms": round((min if events_may_be_real else max)(v["delay_ms"]) + delay_margin, 1),
         "drift_ppm": round(max(map(abs, v["drift_ppm"])) + MARGIN["drift_ppm"], 1),
-        "stopband_max_db": round(max(v["stopband_level_db"]) + MARGIN["stopband_level_db"], 1),
-        "treble_min_db": round(min(v["treble_db"]) - MARGIN["treble_db"], 1),
+        "stopband_max_db": round(max(r["stopband_level_db"] for r in without_a_click) + MARGIN["stopband_level_db"], 1),
+        "treble_min_db": round(min(v["treble_db"]) - duller, 1),
         "clips_per_minute": round(max(v["clips_per_minute"]) + MARGIN["clips_per_minute"], 1),
-        "gain_min_db": round(min(v["gain_db"]) - MARGIN["gain_db"], 1),
+        "gain_min_db": round(min(v["gain_db"]) - quieter, 1),
         "gain_max_db": round(max(v["gain_db"]) + MARGIN["gain_db"], 1),
         "noise_max_dbfs": round(max(max(v["noise_dbfs"]) + MARGIN["noise_db"], NOISE_IRRELEVANT_DBFS), 1),
     }
@@ -193,6 +241,8 @@ def calibrate(found, workers=None, hours=3.0):
     count = math.ceil(hours * 3600 / per / len(trials.OFFLINE))
     keys = [(seed, codec, per) for codec in trials.OFFLINE for seed in range(count)]
     rows = run_all(_offline, keys, workers, "offline calibration")
+    keys = [(seed, codec, per) for codec in trials.OFFLINE for seed in range(MATCH_PIECES)]
+    good = run_all(_mismatches, keys, workers, "limits for mismatches")
     # Ranges come from pieces like those of the self-test: a short piece of one voice varies more.
     keys = [(s, n, codec) for codec in trials.OFFLINE for s, n in speaker_pieces("calibration")]
     short = run_all(_piece, keys, workers, "pieces of one speaker")
@@ -216,8 +266,7 @@ def calibrate(found, workers=None, hours=3.0):
     detectors = FIXED | {
         "residual_db": math.ceil(worst["residual_db"] + MARGIN["residual_db"]),
         "stopband_db": math.ceil(worst["stopband_db"] + MARGIN["stopband_db"]),
-        "match_low": _budget([r["match_low"] for r in rows], heard),
-        "match_mid": _budget([r["match_mid"] for r in rows], heard),
+        **match_limits(good),
         "onset_lost_ms": worst["onset_lost_ms"] + MARGIN["onset_lost_ms"],
         "talker_peak_db": round((min(present) + max(absent)) / 2, 1),
         "talker_spread_ms": round(max(spread) + MARGIN["talker_spread_ms"], 1),
@@ -225,7 +274,8 @@ def calibrate(found, workers=None, hours=3.0):
     kinds = {c: ranges([r for r, k in zip(short, keys, strict=True) if k[2] == c], MARGIN["delay_offline_ms"], False)
              for c in trials.OFFLINE}  # fmt: skip
     for v in variants:
-        kinds[f"rig-{v}"] = ranges([x for (_, r, _), x in recorded if r["variant"] == v], MARGIN["delay_rig_ms"], True)
+        mine = [x for (_, r, _), x in recorded if r["variant"] == v]
+        kinds[f"rig-{v}"] = ranges(mine, MARGIN["delay_rig_ms"], True, detectors["stopband_db"])
     return {
         "detectors": detectors,
         "ranges": kinds,
@@ -233,6 +283,7 @@ def calibrate(found, workers=None, hours=3.0):
             "date": time.strftime("%Y-%m-%d"),
             "speakers": "calibration split of corpus/vctk-subset.json",
             "offline_hours": round(heard, 2),
+            "mismatch_hours": {c: round(sum(r["hours"] for r in good if r["codec"] == c), 2) for c in trials.OFFLINE},
             "worst_scores": {k: round(float(v), 2) for k, v in worst.items()},
             "talker_peak_db": {"lowest_present": min(present), "highest_absent": max(absent)},
             "talker_spread_ms_max": max(spread),
@@ -250,7 +301,7 @@ def good_audio(number, codec, lim):
     """Every event found here is false. Counted per speaker."""
     rate, frame = trials.OFFLINE[codec]
     m = material.assemble(material.pieces("false_alarms")[number])
-    _, got = analysis.analyse(m.audio, opus.roundtrip(m.audio, rate, frame), lim)
+    _, got = analysis.analyse(m.audio, opus.roundtrip(m.audio, rate, frame), lim, (rate, frame))
     events = [e | {"piece": number} for e in got["events"]] + got["clip_all"]
     share = got["seconds_judged"] / sum(c.end - c.start for c in m.clips)
     speakers = {}
@@ -260,7 +311,8 @@ def good_audio(number, codec, lim):
     for e in events:
         near = min(m.clips, key=lambda c: max(c.start - e["at_s"], e["at_s"] - c.end))
         speakers[near.speaker]["counts"][e["kind"]] += 1
-    return {"codec": codec, "speakers": speakers, "events": events}
+    unsure = {k: len(got[k]) for k in ("mismatch_not_followed", "cut_or_slide")}
+    return {"codec": codec, "speakers": speakers, "events": events, **unsure}
 
 
 def detectors_sha256(detectors):
@@ -269,7 +321,7 @@ def detectors_sha256(detectors):
     The settings about several talkers are not used in that count.
     """
     used = {k: v for k, v in detectors.items() if not k.startswith("talker_")}
-    code = [Path(m.__file__).read_text(encoding="utf-8") for m in (analysis, delay, detect, signals)]
+    code = [Path(m.__file__).read_text(encoding="utf-8") for m in (analysis, delay, detect, opus, signals)]
     what = [json.dumps(used, sort_keys=True), *(ast.dump(ast.parse(c)) for c in code)]
     return hashlib.sha256("\n".join(what).encode()).hexdigest()
 
@@ -302,5 +354,9 @@ def rates(rows):
             "upper_95_per_hour": round(upper, 3),
             "allowed_in_one_hour": stats.allowance(0, 1, upper),
         }
+    # For comparison only: no gate looks at these.
+    for k in ("mismatch_not_followed", "cut_or_slide"):
+        count = sum(r[k] for r in rows)
+        out[k] = {"count": count, "per_hour": round(count / sum(hours), 3)}
     out["events"] = [e for r in rows for e in r["events"]][:50]
     return out

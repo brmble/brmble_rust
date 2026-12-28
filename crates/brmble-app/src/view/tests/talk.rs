@@ -485,6 +485,7 @@ fn a_window_that_stands_still_ends_the_talking(cx: &mut TestAppContext) {
 fn a_window_that_closes_ends_the_talking(cx: &mut TestAppContext) {
     let mut program = Program::new(cx);
     program.hold(Input::MouseButton);
+    program.wait("voice over UDP", |_, speaker| speaker.is_over_udp());
     let Program {
         view, speaker, cx, ..
     } = program;

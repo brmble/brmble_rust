@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 use std::io;
 use std::mem;
 use std::net::IpAddr;
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -69,6 +71,9 @@ pub struct Options {
     pub keyboard: Option<Arc<dyn Keyboard>>,
     /// Refuses every server that is not on this computer.
     pub only_here: bool,
+    /// What the last call says in [`Call::closed_without_answer`](brmble_client::call::Call::closed_without_answer).
+    #[cfg(test)]
+    pub unanswered: Arc<AtomicBool>,
 }
 
 /// The thread of the worker. Its side of the window has to be gone before [`finish`](Self::finish).
@@ -90,6 +95,10 @@ pub fn start(options: Options) -> io::Result<(Front, Receiver<()>, Worker)> {
     let lister = Lister::start(move || Devices::list(&*backend))?;
     let mut state = State::new(files, options.backend, lister, options.only_here);
     state.keys.keyboard = options.keyboard;
+    #[cfg(test)]
+    {
+        state.unanswered = options.unanswered;
+    }
     let (front, back, changes) = link(state.model.clone(), Instant::now());
     let thread = thread::Builder::new().name("brmble-app".into());
     let thread = thread.spawn(move || state.run(back))?;
@@ -97,6 +106,8 @@ pub fn start(options: Options) -> io::Result<(Front, Receiver<()>, Worker)> {
 }
 
 struct State {
+    #[cfg(test)]
+    unanswered: Arc<AtomicBool>,
     model: Model,
     kept: Kept,
     files: Files,
@@ -245,6 +256,8 @@ enum Follow {
 impl State {
     fn new(files: Files, backend: Arc<dyn Backend>, lister: Lister, only_here: bool) -> Self {
         Self {
+            #[cfg(test)]
+            unanswered: Arc::default(),
             model: Model {
                 stage: Stage::Starting,
                 ..Model::default()
@@ -285,6 +298,8 @@ impl State {
             back.publish(&self.model, handled, at);
             #[cfg(test)]
             if let Some(call) = &self.call {
+                let unanswered = call.voice.closed_without_answer();
+                self.unanswered.store(unanswered, Relaxed);
                 back.report(format!(
                     "{:?} {:?}",
                     call.voice.meter(),
@@ -745,6 +760,9 @@ impl State {
             return;
         };
         call.voice.disconnect();
+        #[cfg(test)]
+        self.unanswered
+            .store(call.voice.closed_without_answer(), Relaxed);
         let thread = thread::Builder::new().name("brmble-leave".into());
         // Without a thread the call ends right here, and that takes a moment.
         self.leaving.extend(thread.spawn(move || drop(call)));
