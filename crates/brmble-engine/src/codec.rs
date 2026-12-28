@@ -7,6 +7,7 @@
 //! After construction nothing here allocates, locks or logs, except on ARM with Linux or Android (see
 //! the README). Every value owns its state and may move to another thread.
 
+pub mod copies;
 mod decoder;
 mod encoder;
 mod raw;
