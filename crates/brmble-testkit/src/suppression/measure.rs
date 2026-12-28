@@ -125,11 +125,20 @@ fn pieces(sound: &[f32]) -> Vec<f32> {
 
 /// The loudest 5 ms in this part, wherever they begin.
 fn loudest(sound: &[f32], part: Range<usize>) -> f32 {
-    let part = part.start.min(sound.len())..part.end.min(sound.len());
-    let windows = sound[part].windows(PIECE).step_by(PIECE / 5);
-    windows
-        .map(|window| mean(window.iter().map(|sample| sample * sample)))
-        .fold(0.0, f32::max)
+    let sound = &sound[part.start.min(sound.len())..part.end.min(sound.len())];
+    let square = |sample: &f32| f64::from(*sample) * f64::from(*sample);
+    let mut sum = 0.0;
+    let mut most = 0.0f64;
+    for (n, sample) in sound.iter().enumerate() {
+        sum += square(sample);
+        if n >= PIECE {
+            sum -= square(&sound[n - PIECE]);
+        }
+        if n + 1 >= PIECE {
+            most = most.max(sum);
+        }
+    }
+    (most / PIECE as f64) as f32
 }
 
 /// Whether a suppressor hears everything, or only what may leave.
@@ -280,10 +289,12 @@ impl Trial {
         (&self.speech, self.sentences.iter().map(samples).collect())
     }
 
-    fn in_noise(&self, below: f32) -> Vec<f32> {
+    /// `sign` is 1, or -1 for the same speech upside down.
+    fn in_noise(&self, below: f32, sign: f32) -> Vec<f32> {
         let gain = power(-below).sqrt();
         let both = self.speech.iter().zip(&self.noise);
-        both.map(|(speech, noise)| speech + gain * noise).collect()
+        both.map(|(speech, noise)| sign * speech + gain * noise)
+            .collect()
     }
 
     fn with_clicks(&self, sound: &[f32], clicks: &[(usize, Click)], sign: f32) -> Vec<f32> {
@@ -325,12 +336,19 @@ impl Trial {
         let mut quieter = [0.0; NOISES.len()];
         let mut quieter_after = [0.0; NOISES.len()];
         let mut quiet_room = None;
+        let speech = pieces(&Filter::audible().run(&self.speech));
         for (n, below) in NOISES.into_iter().enumerate() {
-            let given = self.in_noise(below);
+            let given = self.in_noise(below, 1.0);
             let got = pass(&given);
+            // Without the noise: a piece of speech just above it could go completely, and the noise that
+            // stays would hide that.
+            let other = pass(&self.in_noise(below, -1.0));
+            let both = got.iter().zip(&other);
+            let left: Vec<f32> = both.map(|(got, other)| (got - other) / 2.0).collect();
+            let left = pieces(&Filter::audible().run(&left));
+            lost[n] = self.lost(&self.active[n], &speech, &left);
             let before = pieces(&Filter::audible().run(&given));
             let after = pieces(&Filter::audible().run(&got));
-            lost[n] = self.lost(&self.active[n], &before, &after);
             let less = |place| self.noise(&before, place) - self.noise(&after, place);
             if clicks_leave {
                 quieter[n] = less(Place::Before);
@@ -435,7 +453,8 @@ impl Trial {
         found
     }
 
-    /// Half the sum of the runs with a click and with its mirror is the speech without the click.
+    /// Half the sum of the runs with a click and with its mirror is the speech without the click. The noise
+    /// is still in it, but in the quiet room it is 10 dB below the softest speech that counts.
     fn hurt(
         &self,
         given: &[f32],
