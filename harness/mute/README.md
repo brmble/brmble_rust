@@ -203,7 +203,7 @@ One start that it misses makes the account say "unknown", and in a recording nob
 
 - Only zeros are between the places: it does not matter, because nothing was said there.
 - Other cuts, or another start or end, give the same packets, because the sound there is too soft to be sent: if one of those has sound from a time that was closed, the packet is unknown.
-- The very same sound is in a time that was closed as well: the packet is unknown. The account looks for this in every recording. No microphone gives the same samples twice, so in the recordings of the plan it should never happen.
+- The very same sound is in a time that was closed as well: the packet is unknown. The account looks for this in every recording. No microphone gives the same samples twice, so in the recordings of the plan it should never happen. **What this does not see:** a repeat that is shorter than half a packet (5 ms), or one in which more than half of the samples are 0, or one from more than 5 s before.
 
 One such unknown packet is enough for "unknown" as the outcome.
 

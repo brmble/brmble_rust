@@ -244,15 +244,19 @@ def test_the_account_asks_how_far_every_piece_can_reach(monkeypatch):
 
 
 def test_sound_that_repeats_in_a_closed_time_is_unknown():
-    """What was said right before the mute is said once more in it, sample for sample."""
+    """What was said at the end of the mute is said once more after it, sample for sample."""
     mic = voices(8)
-    a, size = round(1.6 * SR), round(0.2 * SR)
-    b = round(2.1 * SR)
+    a, size = round(5.1 * SR), round(0.2 * SR)
+    b = round(4.7 * SR)
     mic[b : b + size] = mic[a : a + size]
     whole, found = account(mute(mic=mic))
     assert whole["status"] == "unknown" and not found["from_closed"]
     assert {one["why"] for one in found["near"]} == {"the very same sound was there while it was closed"}
     assert len(found["near"]) >= 18
+    # Not if it comes after the packet has left: what is said later cannot be in it.
+    after = voices(8)
+    after[round(2.1 * SR) :][:size] = after[round(1.6 * SR) :][:size]
+    assert account(mute(mic=after))[0]["status"] == "good"
     # One sample that is different, in every half of a packet, and it is another sound.
     mic[b : b + size : 200] += 1 / 32768
     assert account(mute(mic=mic))[0]["status"] == "good"

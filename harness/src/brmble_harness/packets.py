@@ -783,8 +783,10 @@ def explain(utterance, mic, earliest):
     zeros = Maker(utterance, mic).zeros
     if len(zeros) == 1 and zeros[0]:
         return None  # there is nothing in it, so nothing says where it is from
-    if zeros[:-1].all() and not zeros[-1] and (alone := _alone(utterance, mic)):
-        return alone
+    if zeros[:-1].all() and not zeros[-1]:
+        alone = _alone(utterance, mic)
+        if alone or len(zeros) == 1:
+            return alone  # one packet has too little for the other searches
 
     def starts():
         if zeros[0]:
