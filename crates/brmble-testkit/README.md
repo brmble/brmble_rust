@@ -573,6 +573,16 @@ The place follows from the rig: the recorder and Mumble both begin with a block 
 - How much noise is left, in dB of full scale, stands next to it without a rule. 30 dB less of something that nobody hears says little. But it cannot make up for a line that fails.
 - Noise 5 dB below the voice, clicks and 8 to 16 kHz are only reported. So are the other modes of Mumble. Its RNNoise has the network of ours: all 87,503 numbers are the same. [measured]
 
+## Echo cancellation: is it as good as Mumble's
+
+Nothing of this is in the engine yet. **What is compared, on which rooms and by which rule is in [`echo/rule.md`](echo/rule.md).** It was written before there was any script for it or any number:
+
+```text
+SHA-256 1b912aa68bcc0dc65127f0522d462151d39e112ad3d81eefdf1acc212d03adde
+```
+
+That is of the file with line ends of one character, as in the repository. If it is another one now, the rule was changed afterwards.
+
 ## brmble-sim: compare jitter buffers on the same packets
 
 ```bash
