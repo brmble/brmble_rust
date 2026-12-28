@@ -325,8 +325,8 @@ What the misses are, as far as the report shows them. It keeps the first five of
 | Tuned, p285.0, second half | Clipped peaks | **4.1 per minute** | 2.0 | **Added: a voice peak cut off at full scale**, 3 samples. A piece is 12 to 20 s long, so a single one is always above this limit |
 
 - **None of the ten is in the source.** All speech goes in at the same level, -26 dBFS. Through Opus alone the same speech has no lost treble, no clipped peak, and about -80 dB above 20.4 kHz.
-- **The volume control of Mumble is behind all ten** (inferred from the gain over time and from the samples). It starts low and rises during the speech: in calibration speech by 5.5 dB from the first quarter of a piece to the last (median).
-- **Cut-off peaks, three pieces: the harness was right.** The voice was made so loud that it hit full scale. The control counts it as a false alarm, because it expects an untouched recording to be clean. Whether it can be heard was not measured.
+- **The volume control of Mumble is behind all ten** (inferred from the gain over time and from the samples). It starts low and rises during the speech: in calibration speech by 5.6 dB from the first quarter of a piece to the last (median of 120).
+- **Cut-off peaks: four pieces have one, and three fell outside because of it.** The fourth is default p264.0, 5 samples at 4.10 s, which is in the table as too soft. The harness was right about the three: the voice was made so loud that it hit full scale. The control counts it as a false alarm, because it expects an untouched recording to be clean. Whether it can be heard was not measured.
 - **Too soft, four pieces: three really are softer.** Their level rises by 2.9 to 3.2 dB, and by at least 3.7 dB in every calibration piece. Only p234.1 has a normal level (5.1 dB).
 - **Too dull, three pieces: the measure is wrong.** It takes one number over the whole piece, so it mistakes a moving volume for lost treble.
 - The spread of the treble in calibration speech gets three times smaller for tuned Mumble when the volume is taken out (standard deviation 0.5 instead of 1.7 dB), and two times smaller for default Mumble (1.1 instead of 2.1 dB).
