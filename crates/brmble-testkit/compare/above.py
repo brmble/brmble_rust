@@ -3,6 +3,8 @@ That page has the rule and the reasons. above_checks.py has its checks and above
 
 Needs only numpy. Nothing here prints."""
 
+import copy
+
 import numpy as np
 
 SR, FRAME, WINDOW = 48000, 480, 960
@@ -20,11 +22,19 @@ ENOUGH_NOISE = 100
 # So many exact zeros in a row were added by us, and have no noise. It is 1 ms.
 ZEROS = 48
 FAR_OFF = 6
-# What is added up for each band, kind of frame and speaker.
-MEASURES = ["L", "S", "T", "fine", "frames"]
+# So many frames that count make a block, in which too loud and too soft cancel out.
+BLOCK = 40
+# What is added up for each band and speaker. "fine" is S in pieces of 500 Hz, and the two after it are L and S of
+# single frames, as the page first had them. Those three have no say.
+MEASURES = ["L", "S", "T", "fine", "L of frames", "S of frames", "frames"]
+SCALE = [1, 1, 100, 1, 1, 1]
+# The same for each kind of frame. Blocks have more than one kind, so there it is only about single frames.
+BY_KIND = ["L of frames", "S of frames", "T", "frames"]
 KINDS = ["72", "33.6", "restored", "concealed", "first after a gap"]
 # In dB, and T in percentage points.
 MARGINS = {"L": 0.5, "S": 0.5, "T": 1.0}
+# The checks that only take S out of the decision: number 4 in its own band, and this one everywhere.
+ONLY_S = [*(f"4 {band}" for band in BANDS), "8 S"]
 # A band is judged if so many speakers have so many frames in it that count.
 SPEAKERS, ENOUGH = 8, 1000
 
@@ -111,52 +121,88 @@ class Original:
             means[~self.has_noise] = np.median(means[self.has_noise], axis=0)
         return means
 
+    def instead(self, sound):
+        """The same frames and the same noise, with other sound to compare with."""
+        other = copy.copy(self)
+        other.speech = copy.copy(self.speech)
+        other.speech.sound, other.speech.powers = np.asarray(sound, float), powers(sound, all_borders())
+        return other
+
     def frames(self):
         """How many frames count, for each band and speaker."""
         who = self.speech.who
         return np.array([np.bincount(who[counts], minlength=len(self.has_noise)) for counts in self.counting])
 
-    def compare(self, heard, kinds=None, starts=None):
-        """The sums of MEASURES for each band, kind of frame and speaker. `kinds` has the place in KINDS of each frame,
-        and `starts` is for sound that is not in its place, see `powers`."""
+    def off(self, heard, starts=None):
+        """For each band, in the frames that count: how far the level is off in dB, the same in the pieces of S and in
+        those of 500 Hz, and whose frame it is. `starts` is for sound that is not in its place, see `powers`."""
         who = self.speech.who
         heard = np.pad(heard, (0, max(0, len(self.speech.sound) - len(heard))))
         if starts is None:
             heard = heard[: len(self.speech.sound)]
-        kinds = np.zeros(len(who), int) if kinds is None else np.asarray(kinds)
-        both = [off(new, old, noise[who]) for new, old, noise in
-                zip(powers(heard, all_borders(), starts), self.speech.powers, self.noise, strict=True)]
-        sums = np.zeros((len(BANDS), len(KINDS), len(self.has_noise), len(MEASURES)))
+        new = powers(heard, all_borders(), starts)
         for band, counts in enumerate(self.counting):
-            level, shape = both[band]
-            detail = both[band + len(BANDS)][1]
-            each = np.stack([level, shape, level > FAR_OFF, detail, np.ones(len(level))], axis=1)
-            np.add.at(sums[band], (kinds[counts], who[counts]), each[counts])
+            wide, fine = (
+                (new[place][counts], self.speech.powers[place][counts], self.noise[place][who[counts]])
+                for place in (band, band + len(BANDS))
+            )
+            yield decibels(*(part.sum(axis=1) for part in wide)), decibels(*wide), decibels(*fine), who[counts]
+
+    def compare(self, heard, starts=None):
+        """The sums of MEASURES for each band and speaker, for one draw of the losses."""
+        sums = np.zeros((len(BANDS), len(self.has_noise), len(MEASURES)))
+        for band, (level, pieces, fine, who) in enumerate(self.off(heard, starts)):
+            for speaker in range(len(self.has_noise)):
+                own = who == speaker
+                single = np.abs(level[own])
+                sums[band, speaker] = [
+                    in_blocks(level[own, None]), in_blocks(pieces[own]), (single > FAR_OFF).sum(),
+                    in_blocks(fine[own]), single.sum(), shape(pieces[own]).sum(), len(single)]
+        return sums
+
+    def by_kind(self, heard, kinds):
+        """The sums of BY_KIND for each band, kind of frame and speaker. `kinds` has the place in KINDS of each."""
+        sums = np.zeros((len(BANDS), len(KINDS), len(self.has_noise), len(BY_KIND)))
+        for band, (level, pieces, _, who) in enumerate(self.off(heard)):
+            single = np.abs(level)
+            each = np.stack([single, shape(pieces), single > FAR_OFF, np.ones(len(level))], axis=1)
+            np.add.at(sums[band], (np.asarray(kinds)[self.counting[band]], who), each)
         return sums
 
 
-def off(heard, original, noise):
-    """In dB for each frame: how far the level is off, and the root of the mean square over the pieces."""
-    with np.errstate(invalid="ignore"):
-        level = 10 * np.log10((heard + noise).sum(axis=1) / (original + noise).sum(axis=1))
-        pieces = 10 * np.log10((heard + noise) / (original + noise))
-    return np.abs(level), np.sqrt((pieces**2).mean(axis=1))
+def decibels(heard, original, noise):
+    return 10 * np.log10((heard + noise) / (original + noise))
+
+
+def shape(pieces):
+    """The root of the mean square over the pieces."""
+    return np.sqrt((pieces**2).mean(axis=1))
+
+
+def in_blocks(pieces):
+    """`shape` of the mean of each block, times its frames, added up. `pieces` has a row for each frame that counts of
+    one speaker, in order of time. What is left at the end belongs to the last block, so it has up to 79."""
+    count = len(pieces)
+    starts = np.arange(max(1, count // BLOCK)) * BLOCK
+    if not count:
+        return 0.0
+    sizes = np.diff([*starts, count])
+    return float((shape(np.add.reduceat(pieces, starts) / sizes[:, None]) * sizes).sum())
 
 
 def average(sums):
     """The mean over all frames, for each band and all of MEASURES but the last. T is in percent."""
-    sums = sums.sum(axis=(1, 2))
+    sums = sums.sum(axis=1)
     with np.errstate(invalid="ignore", divide="ignore"):
-        return sums[:, :-1] / sums[:, -1:] * [1, 1, 100, 1]
+        return sums[:, :-1] / sums[:, -1:] * SCALE
 
 
 def difference(a, b):
     """A minus B for each band and measure as in `average`: the mean, and the two ends of the interval of 95% over 4,000
     draws of whole speakers. Every frame counts the same."""
-    a, b = a.sum(axis=1), b.sum(axis=1)
     if not np.array_equal(a[..., -1], b[..., -1]):
         raise ValueError("not the same frames")
-    more = np.concatenate([(a - b)[..., :-1] * [1, 1, 100, 1], a[..., -1:]], axis=-1)
+    more = np.concatenate([(a - b)[..., :-1] * SCALE, a[..., -1:]], axis=-1)
     count = more.shape[1]
     drawn = more[:, np.random.default_rng(1).integers(0, count, (4000, count))].sum(axis=2)
     whole = more.sum(axis=1)
@@ -170,12 +216,16 @@ def judged(frames):
     return [name for name, counts in zip(BANDS, frames, strict=True) if (counts >= ENOUGH).sum() >= SPEAKERS]
 
 
+def decides(band, not_good):
+    """The measures that have a say in a band."""
+    return [name for name in MARGINS if name != "S" or not {f"4 {band}", "8 S"} & set(not_good)]
+
+
 def decide(sides, mumble, bands, not_good, worse):
     """The outcome, why, and every comparison as (listener, loss, band, measure, mean, low, high).
 
     `sides` has the sums of each listener for each loss, and `mumble` those of M72. `bands` are those that are judged,
     `not_good` the checks that were not, and `worse` where the second witness was against it."""
-    measures = [name for name in MARGINS if name != "S" or not {"4", "8 S"} & set(not_good)]
     rows = []
     for listener, losses in sides.items():
         if list(losses) != list(mumble):
@@ -183,12 +233,12 @@ def decide(sides, mumble, bands, not_good, worse):
         for loss, sums in losses.items():
             found = difference(sums, mumble[loss])
             for band in bands:
-                for measure in measures:
+                for measure in decides(band, not_good):
                     of = found[:, list(BANDS).index(band), MEASURES.index(measure)]
                     if not np.isfinite(of).all():
                         raise ValueError("a comparison is no number")
                     rows.append((listener, loss, band, measure, *of.tolist()))
-    broken = [name for name in not_good if name not in ("4", "8 S")]
+    broken = [name for name in not_good if name not in ONLY_S]
     if broken:
         return "undecided", f"not good: {', '.join(broken)}", rows
     if not bands:

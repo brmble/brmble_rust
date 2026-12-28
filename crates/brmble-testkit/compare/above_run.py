@@ -21,13 +21,28 @@ import json
 import os
 import subprocess
 import sys
+from itertools import product
 from pathlib import Path
 
 import above_checks
 import exam
 import numpy as np
 import soundfile as sf
-from above import BANDS, KINDS, MARGINS, SR, Original, Speech, average, decide, difference, judged
+from above import (
+    BANDS,
+    BY_KIND,
+    KINDS,
+    MARGINS,
+    MEASURES,
+    SR,
+    Original,
+    Speech,
+    average,
+    decide,
+    decides,
+    difference,
+    judged,
+)
 from above_visqol import Witness, against, may_speak, more
 from score import read_log
 from tables import table
@@ -42,7 +57,7 @@ LOSSES = {"N3-3": 5, "N3-4": 5, "N3-5": 5, "N4": 5, "N5": 5, "N6": 3}
 FIRST = "N4-101"
 # The speech of the exam: its hash, its length and what to leave out. Only a test takes other speech.
 SPEECH = "9fd9179cba0322720a633038787fbdaa5d1e65cbdf52b9305320c46e9a55fc32", "840", "190"
-CHECKS = ["1", "2", "3", "4", "5", "6", "7", "8 L", "8 S", "9", "10", "11"]
+CHECKS = ["1", "2", "3", *(f"4 {band}" for band in BANDS), "5", "6", "7", "8 L", "8 S", "8 T", "9", "10", "11"]
 
 
 def places(loss):
@@ -130,24 +145,27 @@ class Run:
             raise PermissionError(f"the numbers of {cell} are closed until the checks are done")
 
     def sums(self, cell, heard, rows):
+        """Those of all frames, and those by kind of frame."""
         self.closed(cell)
-        return self.original(rows).compare(heard, kinds(rows, len(self.speech.who)))
+        original = self.original(rows)
+        return original.compare(heard), original.by_kind(heard, kinds(rows, len(self.speech.who)))
 
     def scores(self, cell, heard):
         self.closed(cell)
         return self.witness.scores(heard)
 
     def losses(self, cell):
-        """The sums and the scores for each loss, all draws together."""
-        sums, scores = {}, {}
+        """For each loss the sums, all draws together, the same by kind of frame, and the scores."""
+        sums, apart, scores = {}, {}, {}
         for loss in LOSSES:
             for trace, call in places(loss):
                 heard, _, rows = self.play(cell, trace, call)
-                sums[loss] = sums.get(loss, 0) + self.sums(cell, heard, rows)
+                whole, each = self.sums(cell, heard, rows)
+                sums[loss], apart[loss] = sums.get(loss, 0) + whole, apart.get(loss, 0) + each
                 # A72 is only in the report, and not for ViSQOL.
                 if cell != "A72":
                     scores.setdefault(loss, []).append(self.scores(cell, heard))
-        return sums, scores
+        return sums, apart, scores
 
 
 def kinds(rows, count):
@@ -196,14 +214,15 @@ def checks(run):
     good = {"1": above_checks.check_1(original), "2": above_checks.check_2(original),
             "3": above_checks.check_3(original), "5": above_checks.check_5(original),
             "9": above_checks.check_9(original)}
-    good["8 L"], good["8 S"] = above_checks.check_8(original)
+    noise, next_to_original = above_checks.check_8(original)
+    good |= {f"8 {name}": each for name, each in noise.items()}
 
     # Then speech without losses, which is the second channel of any trace.
     clean = {}
     for name, cell in {"72": "A72", "48": "A48", "33.6": "E34", "24": "A24"}.items():
         _, clean[name], _ = run.play(cell, FIRST)
     steps = [original.compare(sound) for sound in clean.values()]
-    good["4"] = above_checks.check_4(steps)
+    good |= {f"4 {band}": each for band, each in above_checks.check_4(steps).items()}
     # The place in time. This is all that is looked at of X34 and MX34.
     good["6"] = all(above_checks.check_6(run.speech, clean[name]) for name in ("72", "33.6"))
     for cell in [*OPEN, *CLOSED]:
@@ -225,14 +244,16 @@ def checks(run):
         widths[loss] = (high - low) / 2
     good["11"] = all(np.isfinite(width).all() for width in widths.values())
 
-    kept = {cell: {"sums": {loss: each.tolist() for loss, each in sums.items()}, "scores": scores}
-            for cell, (sums, scores) in numbers.items()}
+    kept = {cell: as_lists(*found) for cell, found in numbers.items()}
     kept["without loss"] = [each.tolist() for each in steps]
     (run.work / "numbers" / "open.json").write_text(json.dumps(kept), encoding="utf-8")
 
     for name in CHECKS:
         print(f"Check {name}: {'good' if good[name] else 'not good'}")
     print("ViSQOL", "may speak" if speaks else "may not speak")
+    print("\nCheck 8, noise in the place of everything above 8 kHz next to the original. It has no say:")
+    table(["Band", *MEASURES[:-1]], [[band, *(f"{value:.3f}" for value in each)]
+                                     for band, each in zip(BANDS, next_to_original, strict=True)])
     print("\nCheck 10, frames that count:")
     table(["Speaker", *BANDS], [[speaker, *map(str, each)] for speaker, each in
                                 zip(run.speech.speakers, original.frames().T.tolist(), strict=True)])
@@ -245,6 +266,12 @@ def checks(run):
     not_good = [name for name in CHECKS if not good[name]]
     found = {"made with": run.made_with, "judged": bands, "not good": not_good, "speaks": bool(speaks)}
     path.write_text(json.dumps(found, indent=1) + "\n", encoding="utf-8", newline="\n")
+
+
+def as_lists(sums, apart, scores):
+    """For a file."""
+    sums, apart = ({loss: each.tolist() for loss, each in found.items()} for found in (sums, apart))
+    return {"sums": sums, "by kind": apart, "scores": scores}
 
 
 def verdict(run, accepted):
@@ -267,40 +294,43 @@ def verdict(run, accepted):
     run.open = True
     known = {cell: {loss: np.array(each) for loss, each in kept[cell]["sums"].items()} for cell in OPEN}
     numbers = {cell: run.losses(cell) for cell in CLOSED}
-    sides = {cell: sums for cell, (sums, _) in numbers.items()}
-    scores = {cell: each for cell, (_, each) in numbers.items()}
+    sides = {cell: sums for cell, (sums, _, _) in numbers.items()}
+    apart = {cell: {loss: np.array(each) for loss, each in kept[cell]["by kind"].items()} for cell in OPEN}
+    apart |= {cell: each for cell, (_, each, _) in numbers.items()}
+    scores = {cell: each for cell, (_, _, each) in numbers.items()}
     worse = against(scores, kept["M72"]["scores"], run.clips) if found["speaks"] else []
     outcome, why, rows = decide(sides, known["M72"], found["judged"], found["not good"], worse)
 
     text = {"made with": run.made_with, "attempt": attempt, "outcome": outcome, "why": why, "rows": rows,
-            "sums": {cell: {loss: each.tolist() for loss, each in sums.items()} for cell, sums in sides.items()},
-            "scores": scores}
+            "numbers": {cell: as_lists(*found) for cell, found in numbers.items()}}
     path.write_text(json.dumps(text) + "\n", encoding="utf-8", newline="\n")
     print(f"Outcome: {outcome}. {why}.")
     not_judged = [name for name in BANDS if name not in found["judged"]]
     print(f"Not judged: {', '.join(not_judged) or 'nothing'}. Attempt {attempt}.")
-    if {"4", "8 S"} & set(found["not good"]):
-        print("S did not decide anywhere.")
+    without_s = [band for band in found["judged"] if "S" not in decides(band, found["not good"])]
+    if without_s:
+        print(f"S did not decide in {', '.join(without_s)}.")
     if not found["speaks"]:
         print("ViSQOL could not speak.")
-    report(run, sides, known, kept, scores, rows)
+    report(run, sides, apart, known, kept, scores, rows)
 
 
 def with_interval(mean, low, high):
     return f"{mean:+.3f} [{low:+.3f}, {high:+.3f}]"
 
 
-def report(run, sides, known, kept, scores, rows):
+def report(run, sides, apart, known, kept, scores, rows):
     print("\nMinus M72, with the interval. L and S in dB, T in percentage points:")
     table(["", "Loss", "Band", "", "Difference"], [[*row[:4], with_interval(*row[4:])] for row in rows])
-    head = ["", "Loss", "Band", "L", "S", "T", "S of 500 Hz"]
+    head = ["", "Loss", "Band", "L", "S", "T", "S of 500 Hz", *MEASURES[4:-1]]
 
     def differences(title, pairs):
         print(f"\n{title}:")
-        table(head, [[name, loss, band, *(with_interval(*difference(a, b)[:, row, place]) for place in range(4))]
-                     for name, loss, a, b in pairs for row, band in enumerate(BANDS)])
+        found = ((name, loss, difference(a, b)) for name, loss, a, b in pairs)
+        table(head, [[name, loss, band, *(with_interval(*each) for each in more[:, row].T)]
+                     for name, loss, more in found for row, band in enumerate(BANDS)])
 
-    differences("Without a say: the same with S in pieces of 500 Hz, for all bands", [
+    differences("Without a say: the same for all bands, also with pieces of 500 Hz and with single frames", [
         (cell, loss, sums[loss], known["M72"][loss]) for cell, sums in sides.items() for loss in LOSSES])
     differences("Without a say: minus A72", [
         (cell, loss, sums[loss], known["A72"][loss]) for cell, sums in sides.items() for loss in LOSSES])
@@ -312,10 +342,16 @@ def report(run, sides, known, kept, scores, rows):
 
     without = zip(["72", "48", "33.6", "24"], kept["without loss"], strict=True)
     averages("Without a say: no losses", [(name, "none", np.array(sums)) for name, sums in without])
-    everything = known | sides
-    averages("Without a say: by kind of frame", [
-        (f"{cell}, {kind}", loss, sums[loss][:, place : place + 1]) for cell, sums in everything.items()
-        for loss in LOSSES for place, kind in enumerate(KINDS) if sums[loss][:, place, :, -1].any()])
+    print("\nWithout a say: by kind of frame:")
+    rows = []
+    for cell, losses in apart.items():
+        for loss, sums in losses.items():
+            for (row, band), (place, kind) in product(enumerate(BANDS), enumerate(KINDS)):
+                *whole, count = sums[row, place].sum(axis=0)
+                if count:
+                    shares = np.array(whole) / count * [1, 1, 100]
+                    rows.append([cell, loss, band, kind, *(f"{share:.3f}" for share in shares), f"{count:.0f}"])
+    table(["", "Loss", "Band", "Kind", *BY_KIND], rows)
     print("\nViSQOL for 48 kHz, minus M72:")
     table(["", *LOSSES], [[cell, *(with_interval(*more(each[loss], kept["M72"]["scores"][loss], run.clips))
                                    for loss in LOSSES)] for cell, each in scores.items()])

@@ -51,27 +51,32 @@ def check_2(original):
 
 
 def check_3(original):
-    """Everything above the lower end of a band taken away."""
+    """Everything above the lower end of a band taken away. The sound just below the cut leaks into the band next to it,
+    so that one may have more frames that are not far off."""
     good = True
     for place, edges in enumerate(BANDS.values()):
         # The highest step of the spectrum belongs to it.
         found = average(original.compare(changed(original.speech, edges[0], TOP + 1, 0)))[place:]
-        good &= (found[:, L] >= 10).all() and (found[:, S] >= 6).all() and (found[:, T] >= 99).all()
+        far = np.where(np.arange(len(found)) == 0, 95, 99)
+        good &= (found[:, L] >= 10).all() and (found[:, S] >= 6).all() and (found[:, T] >= far).all()
     return bool(good)
 
 
 def check_4(steps):
-    """`steps` are the sums without loss, from the highest bitrate to the lowest."""
-    lows = [difference(lower, higher)[1, :, S] for higher, lower in zip(steps, steps[1:], strict=False)]
-    return bool((np.array(lows) > 0).all())
+    """For each band. `steps` are the sums without loss, from the highest bitrate to the lowest."""
+    whole = difference(steps[-1], steps[0])[1, :, S] > 0
+    for higher, lower in zip(steps, steps[1:], strict=False):
+        whole &= ~(difference(lower, higher)[2, :, S] < 0)
+    return dict(zip(BANDS, whole.tolist(), strict=True))
 
 
 def check_5(original):
-    """Each twentieth piece of 100 ms silent, next to silence everywhere."""
+    """100 ms of each 2 s silent, at each of the 20 places, next to silence everywhere."""
     sound = original.speech.sound
-    some = np.where(np.arange(len(sound)) // (10 * FRAME) % 20 == 19, 0, sound)
-    share = average(original.compare(some))[:, [L, S]] / average(original.compare(np.zeros(len(sound))))[:, [L, S]]
-    return bool((np.abs(share * 20 - 1) <= 0.1).all())
+    piece = np.arange(len(sound)) // (10 * FRAME) % 20
+    some = np.mean([average(original.compare(np.where(piece == place, 0, sound))) for place in range(20)], axis=0)
+    share = (some / average(original.compare(np.zeros(len(sound)))) * 20)[:, [L, S]]
+    return bool(((share >= 0.80) & (share <= 1.01)).all())
 
 
 def best_shift(said, heard):
@@ -97,11 +102,11 @@ def check_6(speech, heard):
     return True
 
 
-def other_noise(speech):
+def other_noise(speech, seed):
     """The speech with white noise in the place of everything above 8 kHz, as loud as that in each piece of S. How loud
     is measured in windows whose middles are at the borders of the frames that are judged."""
     pieces = sorted({edge for edges in BANDS.values() for edge in edges} | {TOP})
-    white = np.random.default_rng(1).standard_normal(len(speech.sound))
+    white = np.random.default_rng(seed).standard_normal(len(speech.sound))
     sound = changed(speech, pieces[0], TOP + 1, 0)
     for clip in whole_clips(speech):
         said, length = speech.sound[clip], clip.stop - clip.start
@@ -121,13 +126,18 @@ def other_noise(speech):
 
 
 def check_8(original):
-    """L and S of noise that sounds the same. They have their own consequences."""
-    found = average(original.compare(other_noise(original.speech)))
-    return bool((found[:, L] <= 0.25).all()), bool((found[:, S] <= 0.25).all())
+    """L, S and T of one noise next to another that sounds the same, each good or not. And the numbers of one of them
+    next to the original, which have no say."""
+    one, other = (other_noise(original.speech, seed) for seed in (1, 2))
+    found = average(original.instead(one).compare(other))
+    limits = {"L": 0.25, "S": 0.25, "T": 0.1}
+    good = {name: bool((found[:, MEASURES.index(name)] <= most).all()) for name, most in limits.items()}
+    return good, average(original.compare(one))
 
 
 def check_9(original):
-    """One frame later."""
+    """20 ms of each 200 ms silent, from 5 ms after the border of a frame."""
     sound = original.speech.sound
-    found = average(original.compare(np.concatenate([np.zeros(FRAME), sound[:-FRAME]])))
-    return bool((found[:, L] >= 0.5).all() and (found[:, S] >= 1.0).all())
+    hole = (np.arange(len(sound)) - FRAME // 2) % (20 * FRAME) < 2 * FRAME
+    found = average(original.compare(np.where(hole, 0, sound)))
+    return bool((found[:, T] >= 4).all() and (found[:, [L, S]] >= 0.5).all())

@@ -66,11 +66,55 @@ def the_checks_of_the_measure():
     assert not above_checks.check_2(Wrong(lambda sound: sound + noise))
     assert not above_checks.check_2(Wrong(lambda sound: sound * 1.05))
     assert not above_checks.check_3(Wrong(lambda sound: sound + 3 * noise))
-    # Hears only every other frame, so nothing or everything of a piece.
-    odd = np.arange(len(SAMPLES)) // 4800 % 2 == 0
-    assert not above_checks.check_5(Wrong(lambda sound: np.where(odd, SAMPLES, sound)))
-    # Does not see that something is late.
-    assert not above_checks.check_9(Wrong(lambda sound: np.concatenate([sound[480:], np.zeros(480)])))
+    # Does not see a short silence, or sees it twice as long.
+    assert not above_checks.check_5(Wrong(lambda sound: SAMPLES if sound.any() else sound))
+    assert not above_checks.check_5(Wrong(lambda sound: np.where(np.roll(sound, 4800) == 0, 0, sound)))
+    # Does not see holes.
+    assert not above_checks.check_9(Wrong(lambda sound: np.where(sound == 0, SAMPLES, sound)))
+
+
+@test
+def check_3_forgives_a_little_only_next_to_the_cut():
+    for place, value, expected in ((0, 95, True), (0, 94.9, False), (1, 99, True), (1, 98.9, False), (2, 98.9, False)):
+        found = np.array([[20.0, 20, 100, 20, 20, 20]] * 3)
+        found[place, 2] = value
+        with patch.object(above_checks, "average", lambda _, found=found: found), \
+                patch.object(above_checks, "BANDS", {"8-12": above.BANDS["8-12"]}):
+            assert above_checks.check_3(ORIGINAL) == expected, (place, value)
+
+
+@test
+def blocks_of_40():
+    for count, sizes in ((1, [1]), (39, [39]), (40, [40]), (79, [79]), (80, [40, 40]), (125, [40, 40, 45])):
+        rows = np.random.default_rng(count).normal(0.3, 2, (count, 3))
+        starts = np.cumsum([0, *sizes])
+        expected = sum(size * np.sqrt((rows[a : a + size].mean(axis=0) ** 2).mean())
+                       for a, size in zip(starts, sizes, strict=False))
+        assert np.isclose(above.in_blocks(rows), expected), count
+    assert above.in_blocks(np.empty((0, 3))) == 0
+    # Too loud and too soft cancel out within a block, and not between two.
+    assert above.in_blocks(np.repeat([[2.0], [-2.0]], 20, axis=0)) == 0
+    assert above.in_blocks(np.repeat([[2.0], [-2.0]], 40, axis=0)) == 160
+
+
+@test
+def what_the_second_rule_changes():
+    """The numbers behind it are in the page. L and S of single frames are the first rule."""
+    def of(sound):
+        return above.average(ORIGINAL.compare(sound))
+
+    noise = of(above_checks.other_noise(SPEECH, 1))
+    assert (noise[:, 4] > 0.5).all() and (noise[:, 5] > 0.8).all() and (noise[:, :2] < 0.25).all(), noise
+    # It no longer sees 2 dB up and down each 50 ms.
+    swings = of(SAMPLES * 10 ** (np.where(np.arange(len(SAMPLES)) // 2400 % 2, 2, -2) / 20))
+    assert (swings[:, 4:] > 1.5).all() and (swings[:, :2] < 0.25).all(), swings
+    # What is always too soft counts as before.
+    softer = of(SAMPLES * 10 ** (-1 / 20))
+    assert np.allclose(softer[:, 0], softer[:, 4]) and (softer[:, 0] > 0.8).all(), softer
+    # An error of -15 dB, as from a coder with enough bits, next to noise in the place of the sound.
+    filled = above_checks.other_noise(SPEECH, 7) - above_checks.changed(SPEECH, 8000, 24001, 0)
+    more = noise - of(SPEECH.sound + 10 ** (-15 / 20) * filled)
+    assert (more[:, 4] > 0.3).all() and (more[:, 5] > 0.5).all() and (np.abs(more[:, :2]) < 0.15).all(), more
 
 
 @test
@@ -95,11 +139,11 @@ def the_page_by_hand():
         if n not in sent and "1" * 48 not in zeros:
             quiet.append(n)
     assert len(quiet) >= 100
-    sums = ORIGINAL.compare(heard).sum(axis=1)[:, speaker]
+    sums = ORIGINAL.compare(heard)[:, speaker]
     pieces = [8000, 9000, 10000, 11000, 12000], [12000, 13350, 14650, 16000], [16000, 18000, 20000]
     for band, edges in enumerate(pieces):
         fine = list(range(edges[0], edges[-1] + 500, 500))
-        expected = np.zeros(5)
+        levels, shapes, fines = [], [], []
         noise = {pair: np.mean([between(was[n], *pair) for n in quiet])
                  for each in (edges, fine, [edges[0], edges[-1]]) for pair in zip(each, each[1:], strict=False)}
 
@@ -110,11 +154,20 @@ def the_page_by_hand():
         for n in inside:
             if n not in sent or 10 * np.log10(between(was[n], *whole) / noise[whole]) < 10:
                 continue
-            level = abs(far(n, *whole))
-            shapes = [np.sqrt(np.mean([far(n, *pair) ** 2 for pair in zip(each, each[1:], strict=False)]))
-                      for each in (edges, fine)]
-            expected += [level, shapes[0], level > 6, shapes[1], 1]
-        assert np.allclose(sums[band], expected) and expected[2] > 10, (sums[band], expected)
+            levels.append([far(n, *whole)])
+            shapes.append([far(n, *pair) for pair in zip(edges, edges[1:], strict=False)])
+            fines.append([far(n, *pair) for pair in zip(fine, fine[1:], strict=False)])
+        count = len(levels)
+        ends = [40 * number for number in range(count // 40)] + [count]
+
+        def blocks(rows, ends=ends):
+            each = (rows[a:b] for a, b in zip(ends, ends[1:], strict=False))
+            return sum(len(rows) * np.sqrt(np.mean(np.mean(rows, axis=0) ** 2)) for rows in each)
+
+        expected = [blocks(levels), blocks(shapes), sum(abs(level) > 6 for [level] in levels), blocks(fines),
+                    sum(abs(level) for [level] in levels), sum(np.sqrt(np.mean(np.square(row))) for row in shapes),
+                    count]
+        assert np.allclose(sums[band], expected) and expected[2] > 10 and count > 80, (sums[band], expected)
 
 
 @test
@@ -170,8 +223,8 @@ def eight_speakers_fill_a_band():
 def kinds_of_frames_add_up():
     kinds = np.random.default_rng(1).integers(0, 5, len(SPEECH.who))
     heard = SAMPLES * 1.5
-    apart, together = ORIGINAL.compare(heard, kinds), ORIGINAL.compare(heard)
-    assert np.allclose(apart.sum(axis=1), together.sum(axis=1)) and (apart[..., -1].sum(axis=2) > 0).all()
+    apart, together = ORIGINAL.by_kind(heard, kinds), ORIGINAL.compare(heard)
+    assert np.allclose(apart.sum(axis=1), together[..., [4, 5, 2, 6]]) and (apart[..., -1].sum(axis=2) > 0).all()
     rows = [[0, 0, 1, [], True, False], [1, 1, 0, [], True, True], [2, 2, 0, [], True, True],
             [3, 3, 0, [], True, False], [4, 3, 0, [], True, True]]
     assert above_run.kinds(rows, 5).tolist() == [3, 4, 2, 0, 1]
@@ -179,13 +232,13 @@ def kinds_of_frames_add_up():
 
 def numbers(value, spread=0.0, seed=1):
     """Sums in which the average of every measure is `value`, and each speaker is off by chance."""
-    sums = np.zeros((3, 5, 10, 5))
-    sums[:, 0, :, -1] = np.arange(1000, 2000, 100)
-    off = np.random.default_rng(seed).standard_normal((3, 10, 4))
+    sums = np.zeros((3, 10, 7))
+    sums[..., -1] = np.arange(1000, 2000, 100)
+    off = np.random.default_rng(seed).standard_normal((3, 10, 6))
     off -= np.average(off, axis=1, weights=np.arange(1000, 2000, 100))[:, None]
     each = value + spread * off / off.std(axis=1, keepdims=True)
     # T is in percentage points.
-    sums[:, 0, :, :-1] = each * [1, 1, 0.01, 1] * sums[:, 0, :, -1:]
+    sums[..., :-1] = each * [1, 1, 0.01, 1, 1, 1] * sums[..., -1:]
     return sums
 
 
@@ -193,24 +246,31 @@ def numbers(value, spread=0.0, seed=1):
 def the_interval_is_that_of_the_exam():
     a, b = numbers(2, 0.5), numbers(1, 0.3, 2)
     mean, low, high = above.difference(a, b)[:, 1, 1]
-    lists = [{str(who): [sums[1, 0, who, 1], sums[1, 0, who, -1]] for who in range(10)} for sums in (a, b)]
+    lists = [{str(who): [sums[1, who, 1], sums[1, who, -1]] for who in range(10)} for sums in (a, b)]
     with patch.object(loud, "LIMITS", [6]):
         expected = np.array(loud.difference(*lists, 6)) / loud.MINUTE
     assert np.allclose([mean, low, high], expected)
-    b[0, 0, 0, -1] += 1
+    b[0, 0, -1] += 1
     fails(ValueError, above.difference, a, b)
 
 
 @test
-def check_4_wants_every_step():
+def check_4_for_each_band():
+    def good(*steps):
+        return list(above_checks.check_4(steps).values())
+
     steps = [numbers(value, 0.1, seed) for seed, value in enumerate((1, 2, 3, 4))]
-    assert above_checks.check_4(steps)
-    assert not above_checks.check_4([steps[0], steps[2], steps[1], steps[3]])
-    # More on average, but not for certain.
-    assert not above_checks.check_4([numbers(1), numbers(1.05, 0.5), numbers(3), numbers(4)])
-    one_band = [steps[0], steps[1].copy(), steps[2], steps[3]]
-    one_band[1][2] = steps[0][2]
-    assert not above_checks.check_4(one_band)
+    assert good(*steps) == [True] * 3
+    # A step that surely goes down.
+    assert good(steps[0], steps[2], steps[1], steps[3]) == [False] * 3
+    # One that goes down by chance, or stays the same, is no fault.
+    assert good(numbers(1), numbers(3), numbers(2.95, 0.5), numbers(4)) == [True] * 3
+    assert good(numbers(1), numbers(1), numbers(1), numbers(2)) == [True] * 3
+    # The lowest is above the highest on average, but not for certain.
+    assert good(numbers(1), numbers(1), numbers(1), numbers(1.05, 0.5)) == [False] * 3
+    one_band = [each.copy() for each in steps]
+    one_band[3][1] = steps[0][1]
+    assert not good(*one_band)[1] and good(*one_band)[0] and good(*one_band)[2]
 
 
 @test
@@ -228,7 +288,7 @@ def check_6_sees_one_sample():
 
 @test
 def check_8_puts_noise_as_loud_as_the_original():
-    noise = above_checks.other_noise(SPEECH)
+    noise = above_checks.other_noise(SPEECH, 1)
     [low, *_], [low_was, *_] = (above.powers(sound, [[100, 7000]]) for sound in (noise, SPEECH.sound))
     counts = ORIGINAL.counting[0]
     assert np.allclose(low[counts], low_was[counts], rtol=1e-3)
@@ -238,18 +298,36 @@ def check_8_puts_noise_as_loud_as_the_original():
         [new], [was] = (above.powers(sound, [edges], between) for sound in (noise, SPEECH.sound))
         ratio = 10 * np.log10(new[counts].mean(axis=0) / was[counts].mean(axis=0))
         assert (np.abs(ratio) < 0.5).all(), ratio
-    loud_only = above_checks.changed(SPEECH, 8000, 24001, 10 ** (0.2 / 20))
-    cases = (SPEECH.sound, (True, True)), (loud_only, (True, True)), (SPEECH.sound * 2, (False, False))
-    for sound, expected in cases:
-        with patch.object(above_checks, "other_noise", lambda _, sound=sound: sound):
-            assert above_checks.check_8(ORIGINAL) == expected
-    # Pieces that are off against each other: the level of the band is right and its shape is not.
-    tilted = above_checks.changed(SPEECH, 8000, 10000, 10 ** (0.4 / 20))
-    for low, high, decibels in ((10000, 12000, -0.4), (12000, 14650, 0.0), (16000, 18000, 0.0)):
-        tilted += above_checks.changed(SPEECH, low, high, 10 ** (decibels / 20)) - SPEECH.sound
-    with patch.object(above_checks, "other_noise", lambda _: tilted):
-        assert above_checks.check_8(ORIGINAL) == (True, False)
 
+
+@test
+def check_8_compares_two_noises():
+    good, next_to_original = above_checks.check_8(ORIGINAL)
+    assert good == {"L": True, "S": True, "T": True} and next_to_original.shape == (3, 6)
+    one = above_checks.other_noise(SPEECH, 1)
+    assert not np.allclose(one, above_checks.other_noise(SPEECH, 2))
+    # The frames and the noise of the original stay, and only what is compared with is another.
+    other = ORIGINAL.instead(one)
+    assert not other.compare(one)[..., :-1].any() and ORIGINAL.compare(one)[..., 0].all()
+    assert np.array_equal(other.frames(), ORIGINAL.frames()) and ORIGINAL.speech is SPEECH
+
+    def found(second):
+        with patch.object(above_checks, "other_noise", lambda _, seed: SPEECH.sound if seed == 1 else second):
+            return "".join(name for name, each in above_checks.check_8(ORIGINAL)[0].items() if each)
+
+    def tilted(decibels):
+        """Pieces that are off against each other: the level of the band is about right and its shape is not."""
+        sound = SPEECH.sound.copy()
+        for low, high, sign in ((8000, 10000, 1), (10000, 12000, -1), (12000, 14000, 1), (14000, 16000, -1),
+                                (16000, 18000, 1), (18000, 20000, -1)):
+            sound += above_checks.changed(SPEECH, low, high, 10 ** (sign * decibels / 20)) - SPEECH.sound
+        return sound
+
+    assert found(SPEECH.sound) == "LST" and found(tilted(0.4)) == "LT"
+    assert found(above_checks.changed(SPEECH, 8000, 24001, 10 ** (0.2 / 20))) == "LST"
+    assert found(above_checks.changed(SPEECH, 8000, 24001, 10 ** (0.3 / 20))) == "T"
+    # 20 ms in each 2 s: that is 0.5% of the frames or more.
+    assert "T" not in found(np.where(np.arange(len(SAMPLES)) % 96000 < 960, 0, SAMPLES))
 
 
 NAMES = ["N3-3", "N4"]
@@ -261,7 +339,7 @@ def decided(value=0.0, listener="X34", band=None, measure=None, spread=0.0, band
     mumble = {loss: numbers(5) for loss in NAMES}
     sides = {name: {loss: numbers(5) for loss in NAMES} for name in ("X34", "MX34")}
     other = numbers(5 + value, spread)
-    place = slice(None) if band is None else band, 0, slice(None), slice(None) if measure is None else measure
+    place = slice(None) if band is None else band, slice(None), slice(None) if measure is None else measure
     sides[listener]["N4"][place] = other[place]
     return above.decide(sides, mumble, list(bands), list(not_good), list(worse))[0]
 
@@ -276,15 +354,19 @@ def the_rule():
                 assert decided(margin + 0.01, listener, band, measure) == "not passed", (listener, band, measure)
                 # The average is right and the end of the interval is not.
                 assert decided(margin - 0.2, listener, band, measure, 0.6) == "undecided", (listener, band, measure)
-    # S in pieces of 500 Hz has no say.
-    assert decided(9, measure=3) == "passed"
+    # S in pieces of 500 Hz has no say, and neither have single frames.
+    assert decided(9, measure=3) == decided(9, measure=4) == decided(9, measure=5) == "passed"
     assert decided(9, band=1, bands=("8-12", "16-20")) == "passed"
     assert decided(9, bands=()) == "undecided"
     for check in above_run.CHECKS:
-        about_s = check in ("4", "8 S")
+        about_s = check in ("4 8-12", "4 12-16", "4 16-20", "8 S")
         assert decided(not_good=[check]) == ("passed" if about_s else "undecided"), check
-        assert decided(9, measure=1, not_good=[check]) == ("passed" if about_s else "undecided"), check
         assert decided(9, measure=0, not_good=[check]) == ("not passed" if about_s else "undecided"), check
+    assert decided(9, measure=1, not_good=["8 S"]) == "passed"
+    # Check 4 takes S out in its own band only.
+    assert decided(9, band=0, measure=1, not_good=["4 8-12"]) == "passed"
+    assert decided(9, band=1, measure=1, not_good=["4 8-12"]) == "not passed"
+    assert decided(9, measure=1, not_good=["4 8-12", "4 12-16", "4 16-20"]) == "passed"
     assert decided(worse=["X34 on N4"]) == "undecided"
     assert decided(9, worse=["X34 on N4"]) == "not passed"
     assert len(above.decide({"X34": {"N4": numbers(1)}}, {"N4": numbers(1)}, ["8-12"], [], [])[2]) == 3
@@ -295,9 +377,9 @@ def what_is_missing_gives_no_outcome():
     whole = {loss: numbers(5) for loss in NAMES}
     fails(ValueError, above.decide, {"X34": {"N4": numbers(5)}}, whole, ["8-12"], [], [])
     broken = {loss: numbers(5) for loss in NAMES}
-    broken["N4"][0, 0, 0, 0] = np.nan
+    broken["N4"][0, 0, 0] = np.nan
     fails(ValueError, above.decide, {"X34": broken}, whole, ["8-12"], [], [])
-    broken["N4"][0, 0, 0] = [1, 1, 1, 1, 7]
+    broken["N4"][0, 0] = [1, 1, 1, 1, 1, 1, 7]
     fails(ValueError, above.decide, {"X34": broken}, whole, ["8-12"], [], [])
 
 
@@ -314,6 +396,11 @@ def the_second_witness():
     assert above_visqol.may_speak(steps, [4.7] * 20, [4.59] * 20, clips)
     assert not above_visqol.may_speak(steps, [4.7] * 20, [4.61] * 20, clips)
     assert not above_visqol.may_speak([steps[0], steps[2], steps[1], steps[3]], [4.7] * 20, [4.0] * 20, clips)
+    # A step that stays the same or goes up by chance is no fault, if the last is below the first for certain.
+    by_chance = [3.9 + (0.3 if number % 10 == 0 else -0.01) for number in range(20)]
+    assert above_visqol.may_speak([steps[0], steps[1], by_chance, steps[3]], [4.7] * 20, [4.0] * 20, clips)
+    lower = [4.0 - (0.3 if number % 10 == 0 else -0.01) for number in range(20)]
+    assert not above_visqol.may_speak([steps[0], steps[0], steps[0], lower], [4.7] * 20, [4.0] * 20, clips)
     fails(ValueError, above_visqol.more, flat * 2, flat, clips)
 
 
@@ -389,10 +476,8 @@ def smaller(work):
                                "finite": True}],
              "aside": [about | {"behind": exam.behind(rows, CLIPS), "above 8 kHz": exam.above_8_khz(rows, on, CLIPS)}]}
     (work / "results" / "exam.json").write_text(json.dumps(known))
-    # Noise in the place of sound is never right, see check 8, so the runs below leave that check out.
     with patch.object(above_run, "LOSSES", {"N3-3": 1, "N5": 2}), patch.object(above, "ENOUGH", 300), \
             patch.object(above_run, "SEEDS", range(101, 102)), patch.object(above_run, "HERE", work), \
-            patch.object(above_checks, "check_8", lambda _: (True, True)), \
             patch.object(above_run, "with_playout", lambda *_: numbers(1)):
         yield
 
@@ -428,7 +513,7 @@ def nothing_of_x34_leaves_the_first_step():
                 assert fails(PermissionError, run.losses, "X34")
                 assert not (work / "sound.wav").exists()
     first = found[0]
-    assert "Check 4: good" in first[0] and "not good" not in first[0], first[0]
+    assert "Check 4 8-12: good" in first[0] and "not good" not in first[0], first[0]
     assert all(each[:3] == first[:3] for each in found)
     assert all(each[3] == first[3] for each in found[:3]) and found[3][3] != first[3]
     assert "X34" not in first[0] and "33.6" not in first[0] and set(first[2]) == {"M72", "A72"}
@@ -470,7 +555,7 @@ def the_second_step_wants_the_first():
 
 @test
 def the_outcome_of_a_run():
-    for faults, wrong, outcome in (({"X34": 5e-3}, [], "not passed"), ({"MX34": 5e-3}, [], "not passed"),
+    for faults, wrong, outcome in (({"X34": 2e-2}, [], "not passed"), ({"MX34": 2e-2}, [], "not passed"),
                                    ({}, ["check_9"], "undecided")):
         with tempfile.TemporaryDirectory() as folder:
             work = Path(folder)

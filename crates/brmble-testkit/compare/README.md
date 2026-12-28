@@ -651,13 +651,14 @@ Against M72 all these intervals are below 0, and c, e and f hold everywhere. The
 
 ## Above 8 kHz
 
-The exam could not say whether somebody hears the difference above 8 kHz while copies are on, and copies stay off until that is known. **What is compared for that, and by which rule, is in [`above-8-khz.md`](above-8-khz.md).** It was written before there was any script for it or any number:
+The exam could not say whether somebody hears the difference above 8 kHz while copies are on, and copies stay off until that is known. **What is compared for that, and by which rule, is in [`above-8-khz.md`](above-8-khz.md).** There are two versions, both from before any real number:
 
 ```text
-SHA-256 24a577fe1dacb5562a4ada8029ca868390e0ca4380139aa6a782dad336c819ed
+SHA-256 37be8dba5aa1ec8e06e2a95213d7a69c5b39fe23690be52577be00b1df67322f  the rule, since 2026-12-28
+SHA-256 24a577fe1dacb5562a4ada8029ca868390e0ca4380139aa6a782dad336c819ed  the first version, commit 67c69e7
 ```
 
-That is of the file with line ends of one character, as in the repository. If it is another one now, the rule was changed afterwards.
+The first version was written before there was any script. It could never give an answer, and the page says why, what changed and what that costs. The owner agreed to the change on 2026-12-28, before any real number. The hashes are of the file with line ends of one character, as in the repository. If it is another one now, the rule was changed afterwards.
 
 **The scripts came after the rule, and nothing of the exam's speech was measured with them yet.** `above.py` measures and decides, `above_checks.py` has the checks, `above_visqol.py` the second witness, and `above_run.py` runs all of it in two steps:
 

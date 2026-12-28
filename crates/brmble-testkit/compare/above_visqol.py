@@ -79,8 +79,9 @@ def more(a, b, clips):
 def may_speak(steps, original, cut, clips):
     """`steps` are the scores without loss from the highest bitrate to the lowest, `original` those of the original next
     to itself, and `cut` those of the original that stops at 8 kHz."""
-    in_order = all(more([higher], [lower], clips)[1] > 0 for higher, lower in zip(steps, steps[1:], strict=False))
-    return in_order and more([original], [cut], clips)[0] >= ENOUGH
+    lowest_is_worse = more([steps[0]], [steps[-1]], clips)[1] > 0
+    wrong_way = any(more([higher], [lower], clips)[2] < 0 for higher, lower in zip(steps, steps[1:], strict=False))
+    return lowest_is_worse and not wrong_way and more([original], [cut], clips)[0] >= ENOUGH
 
 
 def against(sides, mumble, clips):
