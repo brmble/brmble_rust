@@ -165,8 +165,7 @@ def trial(args):
     """Repeat one case of the self-test and keep its audio. The key is the one in the report."""
     import soundfile as sf
 
-    from . import faults, proof, report, rig, trials
-    from .analysis import analyse as run
+    from . import proof, report, rig, trials
     from .config import limits
 
     lim = limits()
@@ -187,19 +186,20 @@ def trial(args):
         case, kind = trials.rig_case(folder, r, key[1]), f"rig-{r['variant']}"
         other = trials.same_speech(runs.values())[folder, key[1]]
         beside = trials.recorded_level(*other) if other else None
-    clean = run(case.ref, case.deg, lim["detectors"])[1]
+    clean = trials.clean(case, lim["detectors"])
     base = clean["events"]
     if not trials.has_output(clean):
         print(f"{args.key}: {trials.NO_OUTPUT}")
         return FAILED
     got = trials.fault_trial(case, args.fault, key, lim["detectors"], lim["ranges"][kind], base, same_speech_db=beside)
-    case.rng = trials.rng_for(args.fault, *key)
-    y, marks = faults.FAULTS[args.fault](case, avoid=[e["at_s"] for e in base])
+    if "skipped" in got:
+        print(f"{args.key}: no place for {args.fault}: {got['skipped']}")
+        return NOTHING_PROVEN
+    y, marks, measured = trials.inject(case, args.fault, key, base, lim["detectors"])
     out = Path(args.out or _stamp("trial"))
     out.mkdir(parents=True, exist_ok=True)
     for name, x in (("input", case.ref), ("clean", case.deg), ("fault", y)):
         sf.write(out / f"{name}.wav", x, 48000, subtype="PCM_16")
-    measured = run(case.ref, y, lim["detectors"])[1]
     full = got | {"marks": marks, "events_before": base, "measures": measured}
     (out / "trial.json").write_text(json.dumps(report.rounded(full), indent=1))
     print(json.dumps(report.rounded(got), indent=1))

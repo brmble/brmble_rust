@@ -261,6 +261,19 @@ def has_output(measures):
     return measures["delay_ms"]["speech"] is not None
 
 
+def clean(case, lim):
+    """The measures of a case without a fault. Faults are placed away from the events in here."""
+    return analysis.analyse(case.ref, case.deg, lim, case.codec, case.places)[1]
+
+
+def inject(case, name, key, base_events, lim):
+    """(output with the fault, where it is, its measures)"""
+    case.rng = rng_for(name, *key)
+    y, marks = faults.FAULTS[name](case, avoid=[e["at_s"] for e in base_events])
+    y = opus.to_float(opus.to_int16(y))  # recordings hold 16 bits
+    return y, marks, analysis.analyse(case.ref, y, lim, case.codec, case.places)[1]
+
+
 def fault_trial(case, name, key, lim, ranges, base_events, heard=True, same_speech_db=None):
     """Inject one fault and judge it. Trials are placed away from events the recording already had.
 
@@ -272,14 +285,10 @@ def fault_trial(case, name, key, lim, ranges, base_events, heard=True, same_spee
     """
     if not heard:
         return {"fault": name, "key": key, "found": name in CONTROLS, "marks": [], "evidence": NO_OUTPUT}
-    case.rng = rng_for(name, *key)
-    avoid = [e["at_s"] for e in base_events]
     try:
-        y, marks = faults.FAULTS[name](case, avoid=avoid)
+        _, marks, m = inject(case, name, key, base_events, lim)
     except ValueError as e:
         return {"fault": name, "key": key, "skipped": str(e)}
-    y = opus.to_float(opus.to_int16(y))  # recordings hold 16 bits
-    _, m = analysis.analyse(case.ref, y, lim, case.codec, case.places)
     if name in NEED_THE_SAME_SPEECH:
         known = has_output(m) and None not in (m["level_change_db"], same_speech_db)
         m["level_beside_db"] = m["level_change_db"] - same_speech_db if known else None

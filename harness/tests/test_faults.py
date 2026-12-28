@@ -4,11 +4,15 @@ This proves the wiring on every change. How often faults are found in real speec
 self-test, not here.
 """
 
+import json
+from dataclasses import replace
+
 import numpy as np
 import pytest
+import soundfile
 from synth import recording
 
-from brmble_harness import analysis, detect, faults, opus, trials
+from brmble_harness import analysis, cli, detect, faults, opus, report, trials
 from brmble_harness.config import limits
 
 SR = 48000
@@ -255,3 +259,27 @@ def test_cut_off_peaks_are_real_in_recordings_and_false_behind_a_codec(case):
     found, evidence = trials.judge("none", [], m, RANGES | {"events_may_be_real": True})
     assert not found and list(evidence["real"]) == ["cut_off_per_minute"]
     assert trials.judge("none", [], m, RANGES | {"events_may_be_real": False})[0]
+
+
+def test_one_case_by_itself_is_judged_as_in_the_self_test(case, monkeypatch, tmp_path, capsys):
+    """`harness trial` is there to look at a case of the self-test, so it has to be the same case and the same judge."""
+    key, asked, real = ("codec-40k-10ms", "p240", 0), [], analysis.analyse
+    lim = limits()
+
+    def analyse(ref, deg, lim, codec=None, places=None):
+        asked.append((codec, places))
+        return real(ref, deg, lim, codec, places)
+
+    monkeypatch.setattr(analysis, "analyse", analyse)
+    monkeypatch.setattr(trials, "offline_case", lambda *a: replace(case))
+    monkeypatch.setattr(trials, "level_once_more", lambda c: None)
+    assert cli.main(["trial", "gap_10ms", "/".join(map(str, key)), "--out", str(tmp_path)]) == cli.PASS
+    assert len(asked) == 3 and set(asked) == {(case.codec, case.places)}
+    got = json.loads((tmp_path / "trial.json").read_text())
+    base = trials.clean(case, lim["detectors"])["events"]
+    want = trials.fault_trial(replace(case), "gap_10ms", key, lim["detectors"], lim["ranges"][key[0]], base)
+    assert got["found"] == want["found"] and got["marks"] == report.rounded(json.loads(json.dumps(want["marks"])))
+    # What is measured is what a recording can hold, so the sound in the folder gives the same.
+    held = soundfile.read(tmp_path / "fault.wav")[0]
+    again = real(soundfile.read(tmp_path / "input.wav")[0], held, lim["detectors"], case.codec, case.places)[1]
+    assert again["counts"] == got["measures"]["counts"]
