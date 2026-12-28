@@ -8,6 +8,7 @@
 //! After construction nothing here allocates, locks, logs or waits. No packet can make it panic or
 //! grow, whatever it contains.
 
+mod copies;
 mod delay;
 mod store;
 mod stream;
@@ -389,20 +390,20 @@ impl Playout {
     /// did not come, that one is taken too.
     pub fn insert(&mut self, packet: &Received) -> Arrived {
         let Some(opened) = Opened::of(packet.opus) else {
-            return self.insert_one(packet);
+            return self.insert_one(packet, false);
         };
         let mut room = [0; MAX_OPENED];
         // Without the copy it is the same as when it comes as a copy itself.
         let opus = opened.carrier(&mut room).unwrap_or(packet.opus);
-        let arrived = self.insert_one(&Received { opus, ..*packet });
+        let arrived = self.insert_one(&Received { opus, ..*packet }, true);
         if matches!(arrived, Arrived::Stored | Arrived::Late) {
             self.insert_copy(packet, opened.copy());
         }
         arrived
     }
 
-    fn insert_one(&mut self, packet: &Received) -> Arrived {
-        let arrived = self.sort(packet);
+    fn insert_one(&mut self, packet: &Received, has_copy: bool) -> Arrived {
+        let arrived = self.sort(packet, has_copy);
         *match arrived {
             Arrived::Stored => &mut self.counters.packets,
             Arrived::Late => &mut self.counters.late,
@@ -432,7 +433,7 @@ impl Playout {
         self.counters.discarded += stream.unplayed();
     }
 
-    fn sort(&mut self, packet: &Received) -> Arrived {
+    fn sort(&mut self, packet: &Received, has_copy: bool) -> Arrived {
         let length = match packet.opus {
             [] => 0,
             opus if opus.len() > MAX_RECEIVED_BYTES => return Arrived::Invalid,
@@ -455,7 +456,7 @@ impl Playout {
             },
         };
         let stream = &mut self.streams[place];
-        let arrived = stream.insert(packet, length, self.clock);
+        let arrived = stream.insert(packet, length, has_copy, self.clock);
         self.counters.discarded += stream.unplayed();
         arrived
     }

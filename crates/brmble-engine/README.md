@@ -370,7 +370,9 @@ All delays are in one type, `DelayConfig`.
 
 In this order: the copy in the next packet, if that packet is there and has one; deep concealment, if the budget allows; plain concealment. Between 60 and 120 ms the concealment fades out. A packet that comes while its concealment still plays takes over from there.
 
-A copy of a packet that came in a [later one](#a-copy-of-an-older-packet) takes the place of that packet if it did not come. It counts in `packets` and in `copies`, or in `late`. It has no say in anything else: a copy never replaces what came by itself, never changes how a talker counts, and says nothing about how long the network takes. Playback does not wait longer for copies yet.
+A copy of a packet that came in a [later one](#a-copy-of-an-older-packet) takes the place of that packet if it did not come. It counts in `packets` and in `copies`, or in `late`. It has no say in anything else: a copy never replaces what came by itself, never changes how a talker counts, and says nothing about how long the network takes. It never crosses the end of an utterance that playback knows of.
+
+**Playback waits 20 ms longer for copies while they are worth it:** the talker sends copies, and more than 3% of what they say gets lost, until it is less than 1% (over about 2 s). Every talker has a wait of their own, so nobody else is delayed by it. After 10 s of silence it starts anew.
 
 With `wait_for_fec`, playback waits one packet longer while packets are being lost, so that the copy is there in time. It is off until milestone 5 turns on FEC in our encoder. Mumble never sends copies.
 

@@ -1475,13 +1475,13 @@ fn what_is_lost_comes_back_from_the_copies() {
     // A copy that nobody needs changes nothing.
     let with = play(&sent, &|_| false);
     assert_eq!((&with.sound, with.counters()), (&all.sound, all.counters()));
-    // 20 ms at a time: nobody can hear that.
-    let twenty = |sequence: u64| (6..8).contains(&(sequence % 12));
+    // 20 ms at a time: nobody can hear that. So seldom that playback does not wait longer for it.
+    let twenty = |sequence: u64| (6..8).contains(&(sequence % 100));
     let repaired = play(&sent, &twenty);
     let counters = repaired.counters();
-    assert_eq!(counters.copies, 2 * (packets.len() / 12) as u64);
+    assert_eq!(counters.copies, 2 * (packets.len() / 100) as u64);
     assert_eq!(counters.late + counters.duplicates, 0, "{counters:?}");
-    assert_eq!(repaired.sound, all.sound);
+    assert!(repaired.sound == all.sound);
     assert!(concealed(&play(&packets, &twenty).counters()) > 0);
     // At the very start speech begins later, and is complete.
     let counters = play(&sent, &|sequence| sequence < 2).counters();
@@ -1535,6 +1535,108 @@ fn only_a_missing_packet_is_taken_from_a_copy() {
     let twice = play(&|n| sent[n].1.clone(), true);
     assert_eq!(twice.counters().duplicates, packets.len() as u64);
     assert_eq!(twice.sound, plain.sound);
+}
+
+/// When each piece of this talker plays, as its number with the round.
+fn times(rig: &Rig, who: u32) -> Vec<(u64, u64)> {
+    let time = |(round, event): &(u64, Event)| match event {
+        Event::Frame {
+            talker, sequence, ..
+        } if *talker == who => Some((*sequence, *round)),
+        _ => None,
+    };
+    rig.events.iter().filter_map(time).collect()
+}
+
+/// Somebody who loses much makes nobody else wait, not while they talk and not when they fell silent.
+#[test]
+fn the_wait_for_copies_belongs_to_one_talker() {
+    let said = packets(&speech(12.0), 1);
+    let sent = with_copies(&said);
+    // Their words end after 3 s. The other goes on for 9 s.
+    let play = |unlucky: bool, lucky: bool| {
+        let mut rig = Rig::small();
+        for (n, (sequence, opus)) in sent.iter().enumerate() {
+            if unlucky && n < 300 && n % 8 < 6 {
+                rig.insert(1, *sequence, n == 299, opus);
+            }
+            if lucky {
+                rig.insert(2, *sequence, false, opus);
+            }
+            rig.round();
+        }
+        rig
+    };
+    let (both, alone) = (play(true, true), play(false, true));
+    assert!(both.counters().copies > 50, "{:?}", both.counters());
+    assert_eq!(times(&both, 2), times(&alone, 2));
+    // And the other way round.
+    assert_eq!(times(&both, 1), times(&play(true, false), 1));
+    // Nobody else is there to be mixed with after the first talker is done, so there every sample is the same.
+    let after = both.sound.len() / 2;
+    assert!(both.sound[after..] == alone.sound[after..]);
+}
+
+/// Playback goes 20 ms further behind while packets with copies get lost, and comes back.
+#[test]
+fn playback_waits_for_copies_while_packets_get_lost() {
+    let said = packets(&speech(24.0), 1);
+    let sent = with_copies(&said);
+    // From 4 to 12 s two of every 20 packets are lost.
+    let lost = |n: usize| (400..1200).contains(&n) && n % 20 < 2;
+    let play = |packets: &[(u64, Vec<u8>)]| {
+        let mut rig = Rig::small();
+        for (n, (sequence, opus)) in packets.iter().enumerate() {
+            if !lost(n) {
+                rig.insert(1, *sequence, false, opus);
+            }
+            rig.round();
+        }
+        rig
+    };
+    let (with, without) = (play(&sent), play(&said));
+    let behind = |rig: &Rig, number: u64| {
+        let time = times(rig, 1).into_iter().find(|(n, _)| *n == number);
+        time.map(|(_, round)| round as i64 - number as i64)
+    };
+    let later = |number| behind(&with, number).unwrap() - behind(&without, number).unwrap();
+    assert_eq!([later(390), later(1190), later(2390)], [0, 2, 0]);
+    assert_eq!(without.counters().copies, 0);
+    // The first few get lost before playback knows that it has to wait.
+    let count = with.counters().copies;
+    assert!((70..=80).contains(&count), "{:?}", with.counters());
+    assert!(concealed(&with.counters()) < concealed(&without.counters()) / 5);
+}
+
+/// Our sender never puts a copy of the last speech into the next. Whoever does it gets nothing for it.
+#[test]
+fn a_copy_never_crosses_the_end_of_speech() {
+    let said = packets(&speech(4.0), 1);
+    let sent = with_copies(&said);
+    // One piece ends with number 199, the next begins at once with 200. Number 198 got lost.
+    let play = |packets: &[(u64, Vec<u8>)]| {
+        let mut rig = patient();
+        for (n, (sequence, opus)) in packets.iter().enumerate() {
+            if n != 198 {
+                rig.insert(1, *sequence, n == 199, opus);
+            }
+            rig.round();
+        }
+        rig
+    };
+    let (with, without) = (play(&sent), play(&said));
+    assert_eq!(with.counters(), without.counters());
+    assert!(with.sound == without.sound);
+    assert_eq!(with.counters().copies, 0);
+    // Without the end it comes back.
+    let mut rig = patient();
+    for (n, (sequence, opus)) in sent.iter().enumerate() {
+        if n != 198 {
+            rig.insert(1, *sequence, false, opus);
+        }
+        rig.round();
+    }
+    assert_eq!(rig.counters().copies, 1);
 }
 
 #[test]

@@ -552,6 +552,32 @@ fn a_packet_carries_the_one_from_two_places_back() {
     assert_eq!(plain.capture.counters().copies, 0);
 }
 
+/// Also when the next utterance begins at once, so that the numbers go on without a gap.
+#[test]
+fn no_copy_crosses_the_end_of_an_utterance() {
+    let mut settings = config(Transmit::Continuous);
+    settings.format.copies = true;
+    let mut rig = Rig::new(settings);
+    let sound = speech(3.0);
+    for second in sound.chunks(48_000) {
+        rig.play(second);
+        rig.mute();
+        let now = rig.now();
+        rig.capture.unmute(now);
+    }
+    let utterances = rig.utterances();
+    assert_eq!(utterances.len(), 3);
+    for (n, utterance) in utterances.iter().enumerate() {
+        let has_copy: Vec<bool> = utterance
+            .iter()
+            .map(|sent| Opened::of(&sent.opus).is_some())
+            .collect();
+        assert_eq!(has_copy[..3], [false, false, true], "{n}");
+    }
+    let follows = |pair: &[&[Sent]]| pair[1][0].sequence - pair[0].last().unwrap().sequence;
+    assert!(utterances.windows(2).all(|pair| follows(pair) == 1));
+}
+
 /// Sending copies begins and ends in the middle of a word, and takes the bitrate from 72 to 43 kb/s and back.
 #[test]
 fn copies_come_and_go_without_a_click_or_a_jump_in_level() {

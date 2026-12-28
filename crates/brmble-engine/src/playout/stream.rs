@@ -4,9 +4,11 @@
 //! the packets. The *clock* counts the samples that were played. Playback keeps some offset between
 //! them, and changing the delay means changing that offset.
 
+use super::copies::Losses;
 use super::delay::Arrivals;
 use super::store::{Ends, Span, Store};
 use super::{Budget, Counters, Event, Playhead, PlayoutConfig, Received, Source, Stop};
+use crate::codec::copies::DISTANCE;
 use crate::codec::{Concealment, Decoder, Error, FRAME_SAMPLES, MAX_PACKET_SAMPLES, Packet};
 use crate::dsp::{Cut, Fifo, HALF, Kernel, MAX_PERIOD, MIN_PERIOD, rise};
 use crate::{Time, samples};
@@ -130,6 +132,8 @@ pub(super) struct Stream {
     loss: f32,
     /// Samples of the previous audio that packets carry a copy of.
     fec: i64,
+    /// Whether to wait for copies of older packets.
+    losses: Losses,
 }
 
 /// What happened to a packet.
@@ -186,6 +190,7 @@ impl Stream {
             late_at: -RECENT,
             loss: 0.0,
             fec: 0,
+            losses: Losses::new(),
         })
     }
 
@@ -207,6 +212,7 @@ impl Stream {
         self.fresh = true;
         self.loss = 0.0;
         self.fec = 0;
+        self.losses = Losses::new();
         self.late_at = clock - RECENT;
     }
 
@@ -236,8 +242,15 @@ impl Stream {
         })
     }
 
-    /// Takes a packet whose Opus data has been checked. `length` is 0 for a packet without sound.
-    pub fn insert(&mut self, packet: &Received, length: i64, clock: i64) -> Arrived {
+    /// Takes a packet whose Opus data has been checked. `length` is 0 for a packet without sound. `has_copy` says
+    /// that it came with a copy of an older one.
+    pub fn insert(
+        &mut self,
+        packet: &Received,
+        length: i64,
+        has_copy: bool,
+        clock: i64,
+    ) -> Arrived {
         let start = match self.place(packet.sequence, packet.opus, length, clock) {
             Some(start) => start,
             None => {
@@ -261,7 +274,11 @@ impl Stream {
         if !self.store.first_time(span, packet.opus) {
             return Arrived::Duplicate;
         }
+        let silence = clock - self.heard;
         self.heard = clock;
+        let units = (length / FRAME) as u64;
+        self.losses
+            .came(packet.sequence, units, packet.last, has_copy, silence);
         #[cfg(feature = "faults")]
         let copy = packet.arrival == super::COPY;
         #[cfg(not(feature = "faults"))]
@@ -274,9 +291,15 @@ impl Stream {
 
     /// Takes the copy of an older packet of 10 ms out of one that [`insert`](Self::insert) got just before. Nothing
     /// if that packet came already, or if its number does not fit: only packets themselves say how the talker
-    /// counts, and how long the network takes.
+    /// counts, and how long the network takes. Nothing either if speech ended between the two. The sender never
+    /// does that.
     pub fn insert_copy(&mut self, sequence: u64, opus: &[u8], clock: i64) -> Option<Arrived> {
         let start = self.place(sequence, opus, FRAME, clock)?;
+        let carrier = start + DISTANCE as i64 * FRAME;
+        let end = self.ends.last_until(carrier).unwrap_or(i64::MIN);
+        if end.max(self.passed) > start {
+            return None;
+        }
         let span = Span {
             start,
             length: FRAME,
@@ -340,6 +363,7 @@ impl Stream {
         self.offset = due * FRAME - clock;
         self.store.clear();
         self.arrivals.restart();
+        self.losses.jump();
         self.passed = i64::MIN;
         self.ends.clear();
         self.fresh = true;
@@ -563,7 +587,8 @@ impl Stream {
         let target = self.arrivals.target(config)? - longer;
         // The copy of a lost packet is in the next one, so that has to be there as well.
         let wait = config.wait_for_fec && self.loss > 0.01;
-        Some(target - CLOSE - if wait { self.fec } else { 0 })
+        let wait = if wait { self.fec } else { 0 };
+        Some(target - CLOSE - wait.max(self.losses.wait()))
     }
 
     /// Decodes packets that have come before they are needed.
