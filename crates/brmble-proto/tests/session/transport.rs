@@ -973,6 +973,81 @@ fn limits_truncated_frame_does_nothing() {
     assert_eq!(rig.voice_events(), 0);
 }
 
+/// We talk alone, fifty times per second, and the server misses this share. Returns whether copies are needed then.
+fn talk_with_loss(rig: &mut Rig, seconds: u64, percent: u64) -> bool {
+    for n in 0..seconds * 50 {
+        rig.server.uplink = n * percent / 100 == (n + 1) * percent / 100;
+        rig.speak().ok();
+        rig.server.uplink = true;
+        rig.run(ms(20));
+    }
+    rig.session.needs_copies(rig.now)
+}
+
+#[test]
+fn copies_are_needed_while_the_server_misses_much() {
+    let mut rig = Rig::online();
+    assert!(!talk_with_loss(&mut rig, 20, 0));
+    assert!(!talk_with_loss(&mut rig, 20, 4));
+    assert!(talk_with_loss(&mut rig, 11, 8));
+    assert_eq!(rig.route(), Route::Udp);
+    // Three answers, of which the first is still about the time before.
+    assert!(talk_with_loss(&mut rig, 11, 0));
+    assert!(!talk_with_loss(&mut rig, 10, 0));
+}
+
+#[test]
+fn no_copies_without_a_count_that_goes_on() {
+    let needed = || {
+        let mut rig = Rig::online();
+        assert!(talk_with_loss(&mut rig, 12, 10));
+        rig
+    };
+    // The server asks for our nonce, or gives us its own.
+    for nonce in [None, Some(vec![7; 16])] {
+        let mut rig = needed();
+        rig.receive(CryptSetup {
+            server_nonce: nonce,
+            ..Default::default()
+        });
+        assert!(!rig.session.needs_copies(rig.now));
+        assert!(talk_with_loss(&mut rig, 12, 10));
+    }
+    let mut rig = needed();
+    rig.session.on_connection_lost(rig.now);
+    assert!(!rig.session.needs_copies(rig.now));
+}
+
+/// Over TCP nothing gets lost. The server still counts what we try over UDP.
+#[test]
+fn no_copies_over_the_tunnel() {
+    let mut rig = Rig::online();
+    assert!(talk_with_loss(&mut rig, 12, 10));
+    rig.server.client_port += 100;
+    while rig.route() == Route::Udp {
+        talk_with_loss(&mut rig, 1, 10);
+    }
+    for _ in 0..20 {
+        assert_eq!(rig.route(), Route::Tunnel);
+        assert!(!talk_with_loss(&mut rig, 1, 10));
+    }
+
+    // Now only the echoes of our pings do not reach us. The server gets most pings and misses some.
+    let mut rig = Rig::online();
+    rig.server.downlink = false;
+    let mut over_the_tunnel = 0;
+    for n in 0..300 {
+        rig.server.uplink = n % 5 != 0;
+        rig.speak().ok();
+        rig.run(ms(100));
+        if rig.route() == Route::Tunnel {
+            over_the_tunnel += 1;
+            assert!(!rig.session.needs_copies(rig.now), "{n}");
+        }
+    }
+    assert!(over_the_tunnel > 250, "{over_the_tunnel}");
+}
+
 #[test]
 fn limits_bad_voice_is_dropped_and_counted() {
     let mut rig = Rig::online();

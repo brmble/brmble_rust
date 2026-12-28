@@ -75,6 +75,8 @@ pub struct Server {
     wiretap: CryptState,
     last_good: Time,
     last_resync: Time,
+    /// How often it asked for our nonce.
+    resyncs: u32,
     /// `qhHostUsers` still holds us, so an unknown address may be linked to us.
     linkable: bool,
     linked_port: Option<u32>,
@@ -117,6 +119,7 @@ impl Server {
             wiretap: CryptState::new(&[0; 16], [0; 16], [0; 16]),
             last_good: Time::ZERO,
             last_resync: Time::ZERO,
+            resyncs: 0,
             linkable: false,
             linked_port: None,
             use_udp: true,
@@ -546,6 +549,7 @@ impl Rig {
             // `Server::checkDecrypt`, only for an address it knows
             if known && self.now > server.last_good.max(server.last_resync) + secs(5) {
                 server.last_resync = self.now;
+                server.resyncs += 1;
                 let request = ControlMessage::from(messages::CryptSetup::default());
                 self.session.on_tcp(self.now, &request.to_frame());
             }
@@ -597,6 +601,9 @@ impl Rig {
                 let pong = messages::Ping {
                     timestamp: ping.timestamp,
                     good: Some(stats.good),
+                    late: Some(stats.late),
+                    lost: Some(stats.lost),
+                    resync: Some(self.server.resyncs),
                     ..Default::default()
                 };
                 vec![pong.into()]

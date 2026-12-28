@@ -16,6 +16,7 @@ use crate::control::messages::{
     Version, permission_denied::DenyType, reject::RejectType,
 };
 use crate::control::{ControlMessage, Frame, FrameDecoder, FrameError, tunnel_frame};
+use crate::copies::{CopySwitch, Reported};
 use crate::crypt::{CRYPT_OVERHEAD, CryptState, CryptStats};
 use crate::packet::{Legacy, Packet, PacketError, PacketFormat, Protobuf, TARGET_NORMAL, Voice};
 use crate::{MAX_UDP_PACKET, Time};
@@ -343,6 +344,7 @@ struct Connection {
     unanswered_since: Option<Time>,
     round_trip: Option<Duration>,
     received_by_server: CryptStats,
+    copies: CopySwitch,
 
     /// Sent and not yet confirmed, with the time to send it again.
     silence_sent: Option<(Silence, Time)>,
@@ -371,6 +373,7 @@ impl Connection {
             unanswered_since: None,
             round_trip: None,
             received_by_server: CryptStats::default(),
+            copies: CopySwitch::default(),
             silence_sent: None,
             join_queued: None,
             join_sent: None,
@@ -639,6 +642,12 @@ impl Session {
     /// Channels by id.
     pub fn channels(&self) -> &BTreeMap<u32, Channel> {
         &self.connection.roster.channels
+    }
+
+    /// Whether so much of what we send gets lost on the way to the server that [`copies`](crate::copies) help.
+    /// Never while voice goes over TCP.
+    pub fn needs_copies(&self, now: Time) -> bool {
+        self.connection.copies.is_on(now)
     }
 
     pub fn statistics(&self) -> Statistics {
@@ -944,6 +953,8 @@ impl Session {
                     self.udp_restore_used &= !was_stable;
                     self.send_packet_ping(now, Route::Tunnel);
                     self.event(Event::Route(Route::Tunnel));
+                    // TCP loses nothing. What the server counts from now on are only pings.
+                    self.connection.copies = CopySwitch::default();
                 }
             }
         }
@@ -1137,6 +1148,8 @@ impl Session {
             bytes.try_into().ok()
         }
         let connection = &mut self.connection;
+        // One of both sides did not understand the other, so the numbers say nothing about the network.
+        connection.copies = CopySwitch::default();
         match setup {
             CryptSetup {
                 key: Some(key),
@@ -1209,12 +1222,20 @@ impl Session {
         connection.unanswered_since = None;
         let sent = Duration::from_micros(ping.timestamp());
         connection.round_trip = now.checked_sub(sent);
-        connection.received_by_server = CryptStats {
+        let counted = CryptStats {
             good: ping.good(),
             late: ping.late(),
             lost: ping.lost(),
             resync: ping.resync(),
         };
+        connection.received_by_server = counted;
+        if connection.route() == Route::Udp {
+            connection.copies.reported(Reported {
+                asked: sent,
+                answered: now,
+                counted,
+            });
+        }
         if let Some(udp) = &mut connection.udp {
             udp.tunnel_answered(now, ping.timestamp());
         }
