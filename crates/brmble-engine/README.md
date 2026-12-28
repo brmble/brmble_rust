@@ -450,7 +450,7 @@ The playout adds the talkers with their volume in `f32`, which has unlimited hea
 | 8 | 1.72 | 0, 18 (113 events) | -4.9 dB, -4.7 dB | -34.5 dB, -35.0 dB |
 
 - **It does not hold a conversation down.** The gain is below -1 dB for at most 2.1% of the samples in a mix with four talkers. The limit for that was 5%, fixed beforehand. With eight talkers who all talk all the time it is at most 11.3%, and 3.9% on average. The table below has every mix.
-- **Two measures were fixed beforehand and are not met. They are proposed for withdrawal**, because they say little about what is heard:
+- **Two measures were fixed beforehand and are not met. They were withdrawn by the owner on 2026-12-28**, because they say little about what is heard. The numbers stay here:
   - *A smaller error than cutting off, in every mix with four and eight talkers.* It is smaller in none of the 40, although each 20 ms first gets the gain that fits best. That error counts every changed sample. Voices have their peaks together so seldom that cutting off changes only 0 to 209 samples in 10 s, and a gain that moves changes thousands a little. What the limiter takes away is the flat tops, which is what the gate counts.
   - *No larger step of the gain from one sample to the next.* The largest is 1.2 dB for both, but in 20 of the 40 mixes that of the limiter is larger. On a rising peak a step of the gain is no step in the sound. Steps next to a sample below 0.01 are not counted.
 - Whether anybody hears the limiter or the cutting off is not measured.
