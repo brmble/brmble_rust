@@ -235,6 +235,15 @@ def test_all_code_that_has_a_part_in_the_verdict_is_frozen(monkeypatch, name):
     assert [what for what in before if before[what] != after[what]] == ["harness"]
 
 
+def test_the_code_has_the_same_hash_on_every_system(monkeypatch):
+    """In a rehearsal the container refused what was opened outside: Windows puts Dockerfile after check.Dockerfile."""
+    seen = []
+    monkeypatch.setattr(mute_session, "_hash", lambda data: seen.append(data.decode()) or "hash")
+    mute_session.instrument()
+    names = seen[0].split("\0")[::2]
+    assert names == sorted(names) and "mute/Dockerfile" in names and "mute/check.Dockerfile" in names
+
+
 def test_a_file_that_changed_is_noticed(session):
     mute_session.record(session.root)
     freeze()

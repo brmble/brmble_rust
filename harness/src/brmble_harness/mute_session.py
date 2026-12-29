@@ -233,9 +233,10 @@ def instrument():
     files += sorted(path for path in mute_rig.FOLDER.iterdir() if path.suffix not in (".md", ".json"))
     files += [mute_rig.FOLDER / name for name in ("limits.json", "young.json")]
     parts = []
-    for path in files:
-        # The same on every system, whatever git does with line ends there.
-        parts += [path.relative_to(root).as_posix(), path.read_text(encoding="utf-8")]
+    # The same on every system, whatever git does with line ends there. Paths themselves have another order on Windows,
+    # where capitals do not count, and the judge runs in a container.
+    for name, path in sorted((path.relative_to(root).as_posix(), path) for path in files):
+        parts += [name, path.read_text(encoding="utf-8")]
     return _hash("\0".join(parts).encode())
 
 
