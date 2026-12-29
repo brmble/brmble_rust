@@ -3,14 +3,19 @@
 //!
 //! ```text
 //! cargo run --release -p brmble-testkit --example echo_verdict -- open SPEECH OUT
-//! uv run --project harness --extra metrics python crates/brmble-testkit/echo/score.py OUT
+//! uv run --project harness --extra metrics python crates/brmble-testkit/echo/score.py OUT/results
 //! cargo run --release -p brmble-testkit --example echo_verdict -- close OUT
 //! ```
 //!
-//! In the root of the repository. `open` first writes `crates/brmble-testkit/echo/verdict.md`, with the commit
-//! and the settings, and only then makes a sound. If that file is there, it does nothing: the rooms were opened,
-//! also if the run stopped halfway. `close` puts the table under it. The file goes into the repository, whatever
-//! it says.
+//! In the root of the repository, on a commit that is in `origin/main`. `open` first writes
+//! `crates/brmble-testkit/echo/verdict.md`, with the commit, the settings, the speech and the machine, and only
+//! then makes a sound. If that file is anywhere, it does nothing: in this folder or another worktree, or in the
+//! history of any branch here or of `origin`. Then the rooms were opened, also if the run stopped halfway.
+//!
+//! `close` puts the table under it, if the results are of this opening and the code is still the same. The file
+//! goes into the repository right after `open`, and once more after `close`, whatever it says.
+//!
+//! All of it runs on one machine. Opus gives other bytes on an AMD than on an Intel processor.
 
 mod echo_shared;
 
@@ -22,8 +27,10 @@ use std::process::Command;
 use brmble_testkit::echo::measure::DELAYS;
 use brmble_testkit::echo::mumble::Version;
 use brmble_testkit::echo::ours;
-use brmble_testkit::echo::trial::{Set, Who};
+use brmble_testkit::echo::trial::{Set, Speaker, Who};
 use echo_shared::{Result, run, speech, table};
+use ring::digest::{Context, SHA256, digest};
+use ring::rand::{SecureRandom, SystemRandom};
 
 /// Nowhere else, so that nothing else can open these rooms.
 const VERDICT: Set = Set {
@@ -35,6 +42,8 @@ const VERDICT: Set = Set {
 };
 const TRACE: &str = "crates/brmble-testkit/echo/verdict.md";
 const RULE: &str = "crates/brmble-testkit/echo/rule.md";
+/// In the folder of the results: which opening they are of.
+const OPENING: &str = "opening.txt";
 const TABLE: &str = "\n## The table\n";
 
 /// Ours is judged. The other two versions of Mumble are shown.
@@ -55,6 +64,55 @@ fn git(arguments: &[&str]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Of every sample of every sentence, in order, with how long each is.
+fn hash_of(speakers: &[Speaker]) -> String {
+    let mut all = Context::new(&SHA256);
+    for speaker in speakers {
+        all.update(&(speaker.len() as u64).to_le_bytes());
+        for sentence in speaker {
+            all.update(&(sentence.len() as u64).to_le_bytes());
+            sentence.iter().for_each(|x| all.update(&x.to_le_bytes()));
+        }
+    }
+    hex(all.finish().as_ref())
+}
+
+fn processor() -> String {
+    // Windows says it in its environment, and Linux in a file.
+    std::env::var("PROCESSOR_IDENTIFIER")
+        .ok()
+        .or_else(|| {
+            let all = fs::read_to_string("/proc/cpuinfo").ok()?;
+            let line = all.lines().find(|line| line.starts_with("model name"))?;
+            Some(line.split_once(':')?.1.trim().to_owned())
+        })
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+/// Stops if the rooms were opened before, as far as anybody can know here.
+fn never_opened() -> Result<()> {
+    git(&["fetch", "--quiet", "--prune", "origin"])?;
+    let mut places = vec![git(&["log", "--all", "--format=%H", "--", TRACE])?];
+    let worktrees = git(&["worktree", "list", "--porcelain"])?;
+    let folders = worktrees
+        .lines()
+        .filter_map(|line| line.strip_prefix("worktree "));
+    places.extend(
+        folders
+            .filter(|folder| Path::new(folder).join(TRACE).exists())
+            .map(str::to_owned),
+    );
+    places.retain(|place| !place.is_empty());
+    if !places.is_empty() {
+        return Err(format!("the rooms were opened before: {places:?}").into());
+    }
+    Ok(())
+}
+
 fn open(folder: &Path, out: &Path) -> Result<()> {
     if !Path::new(RULE).exists() {
         return Err("run this in the root of the repository".into());
@@ -62,35 +120,75 @@ fn open(folder: &Path, out: &Path) -> Result<()> {
     if !git(&["status", "--porcelain"])?.is_empty() {
         return Err("something is not committed, so the commit would not say what ran".into());
     }
-    // Everything that can go wrong before the rooms are open.
+    never_opened()?;
+    git(&["merge-base", "--is-ancestor", "HEAD", "origin/main"])
+        .map_err(|_| "this commit is not in origin/main")?;
+    // Everything else that can go wrong before the rooms are open.
     let speakers = speech(folder)?;
+    let (commit, rule) = (git(&["rev-parse", "HEAD"])?, git(&["hash-object", RULE])?);
+    let compiler = Command::new("rustc").arg("--version").output()?;
+    let program = digest(&SHA256, &fs::read(std::env::current_exe()?)?);
+    let mut number = [0; 16];
+    SystemRandom::new()
+        .fill(&mut number)
+        .map_err(|_| "no random number")?;
+    let opening = format!("{commit} {}", hex(&number));
     if out.exists() {
         return Err("the folder for the results is there already".into());
     }
-    let (commit, rule) = (git(&["rev-parse", "HEAD"])?, git(&["hash-object", RULE])?);
+    fs::create_dir_all(out)?;
+    fs::write(out.join(OPENING), &opening)?;
     let mut trace = fs::File::create_new(TRACE).map_err(|error| {
         format!("the rooms were opened before, or the trace cannot be written: {error}")
     })?;
     writeln!(
         trace,
-        "# Echo cancellation: the verdict\n\nWritten by `examples/echo_verdict.rs`, before it made its first sound.\n\n\
-         - Commit: `{commit}`\n- The rule, as git names that file: `{rule}`\n- Rooms: {:?}\n\n\
+        "# Echo cancellation: the verdict\n\n\
+         Written by `examples/echo_verdict.rs`, before it made its first sound.\n\n\
+         - Commit, and the number of this opening: `{opening}`\n\
+         - The rule, as git names that file: `{rule}`\n\
+         - Rooms: {:?}\n\
+         - Speech, SHA-256 of all samples: `{}`\n\
+         - Compiler: {}\n\
+         - Program, SHA-256: `{}`\n\
+         - Processor: {}, {}\n\n\
          ## The settings\n\n```text\n{:#?}\n```",
         VERDICT.rooms,
+        hash_of(&speakers),
+        String::from_utf8(compiler.stdout)?.trim(),
+        hex(program.as_ref()),
+        processor(),
+        std::env::consts::OS,
         ours::settings(),
     )?;
     trace.sync_all()?;
-    run(&VERDICT, &everybody(), &speakers, out)
+    run(&VERDICT, &everybody(), &speakers, &out.join("results"))
 }
 
 fn close(out: &Path) -> Result<()> {
-    if fs::read_to_string(TRACE)?.contains(TABLE) {
+    let trace = fs::read_to_string(TRACE)?;
+    if trace.contains(TABLE) {
         return Err("the table is there already".into());
     }
-    if !out.join("visqol.jsonl").exists() {
+    let opening = fs::read_to_string(out.join(OPENING))?;
+    if !trace.contains(&format!("`{opening}`")) {
+        return Err("these results are not of the opening in the trace".into());
+    }
+    // Only the trace may have changed since then, in a commit or not.
+    let commit = opening
+        .split(' ')
+        .next()
+        .ok_or("the opening has no commit")?;
+    let changed = git(&["diff", "--name-only", commit])?;
+    let new = git(&["ls-files", "--others", "--exclude-standard"])?;
+    if changed.lines().chain(new.lines()).any(|file| file != TRACE) {
+        return Err("the code is not the same as at the opening".into());
+    }
+    let results = out.join("results");
+    if !results.join("visqol.jsonl").exists() {
         return Err("ViSQOL is missing: run echo/score.py first".into());
     }
-    let text = table(&VERDICT, &everybody(), out)?;
+    let text = table(&VERDICT, &everybody(), &results)?;
     print!("{text}");
     let mut trace = fs::OpenOptions::new().append(true).open(TRACE)?;
     Ok(write!(trace, "{TABLE}{text}")?)

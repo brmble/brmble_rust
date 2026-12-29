@@ -667,6 +667,8 @@ cargo run --release -p brmble-testkit --example echo -- table OUT
 
 It takes one thread, about half an hour for the runs and ten minutes for ViSQOL. `OUT` has to be empty. `shown` and `cost` give what does not decide. The rooms for the verdict are only in `examples/echo_verdict.rs`, which opens them once and leaves a trace.
 
+**All sides have to come from one machine**, also ours and Mumble's. The sound for ViSQOL goes through Opus, and libopus gives other bytes on an AMD than on an Intel processor: it uses `RCPPS` and `RSQRTPS`, which are not the same on both.
+
 ## brmble-sim: compare jitter buffers on the same packets
 
 ```bash
