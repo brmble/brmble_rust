@@ -20,7 +20,7 @@ use super::look::{BACKGROUND, COBALT, COBALT_SOFT, FOCUS, INK, INK_SOFT};
 use super::part::part;
 
 /// In bytes. Names of servers and of people are shorter.
-const LONGEST: usize = 256;
+const SHORT: usize = 256;
 
 const CONTEXT: &str = "Field";
 
@@ -72,6 +72,10 @@ pub struct Field {
     name: &'static str,
     /// Shows dots, and gives its text neither to the clipboard nor to a screen reader.
     secret: bool,
+    /// In bytes.
+    longest: usize,
+    /// The end of a line becomes a space, so that words of a text stay apart.
+    is_prose: bool,
     focus: FocusHandle,
     content: String,
     /// Bytes of `content`, always between two characters.
@@ -92,6 +96,8 @@ impl Field {
             id,
             name,
             secret,
+            longest: SHORT,
+            is_prose: false,
             focus: cx.focus_handle().tab_index(0).tab_stop(true),
             content: String::new(),
             selected: 0..0,
@@ -101,6 +107,12 @@ impl Field {
             scrolled: px(0.),
             selecting: false,
         }
+    }
+
+    /// For whole sentences.
+    pub fn prose(mut self, longest: usize) -> Self {
+        (self.longest, self.is_prose) = (longest, true);
+        self
     }
 
     pub fn text(&self) -> &str {
@@ -122,9 +134,14 @@ impl Field {
 
     /// Replaces a part, as far as the length allows, and returns the new part.
     fn put(&mut self, range: Range<usize>, text: &str) -> Range<usize> {
-        let mut room = LONGEST - (self.content.len() - range.len()).min(LONGEST);
+        let mut room = self.longest - (self.content.len() - range.len()).min(self.longest);
         let mut new = String::new();
-        for letter in text.chars().filter(|letter| !letter.is_control()) {
+        let text = text.replace("\r\n", "\n");
+        let letters = text.chars().map(|letter| match letter {
+            '\n' | '\t' if self.is_prose => ' ',
+            letter => letter,
+        });
+        for letter in letters.filter(|letter| !letter.is_control()) {
             let Some(left) = room.checked_sub(letter.len_utf8()) else {
                 break;
             };

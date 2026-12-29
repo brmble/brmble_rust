@@ -1,11 +1,13 @@
 //! All that the window shows, and what it says about it. No clock, no threads, no input or output.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use brmble_client::call::Level;
 use brmble_client::talk_key::{KeyKind, Why};
 use brmble_client::{Channel, Fingerprint, ROOT_CHANNEL, ServerAddress, User, VoiceBlocked};
 
+use crate::chat::Chat;
 use crate::key::{self, Choice, KeyNow};
 use crate::notice::Notice;
 use crate::words::{Offline, clean, shown};
@@ -30,6 +32,8 @@ pub struct Model {
     pub levels: BTreeMap<u32, Level>,
     /// `None` without a call.
     pub voice: Option<Voice>,
+    /// Shared, because every round of the worker copies the model.
+    pub chat: Arc<Chat>,
     /// Name of the microphone that is open now. That can be before we are connected.
     pub microphone: Option<String>,
 }
@@ -380,6 +384,12 @@ pub enum Item {
 impl Model {
     pub fn own_channel(&self) -> Option<u32> {
         self.users.get(&self.me).map(|user| user.channel)
+    }
+
+    /// How many messages in our channel the user did not see.
+    pub fn new_messages(&self) -> usize {
+        let channel = self.own_channel();
+        channel.map_or(0, |channel| self.chat.new_in(channel))
     }
 
     pub fn server_name(&self) -> String {

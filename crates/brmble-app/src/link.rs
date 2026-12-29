@@ -36,9 +36,34 @@ impl fmt::Debug for Password {
     }
 }
 
+/// What somebody writes, on its way to the worker. It does not show up in messages for developers either.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Words(pub String);
+
+impl fmt::Debug for Words {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Words(..)")
+    }
+}
+
 /// What the user wants.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Intent {
+    /// A message for a channel. Each one has another `number`, so that none takes the place of another.
+    Say {
+        number: u64,
+        channel: u32,
+        words: Words,
+    },
+    /// Sends a message again that was not sent, by the number of its line.
+    SayAgain(u64),
+    /// Takes it away.
+    TakeBack(u64),
+    /// The user saw the chat of a channel up to this line.
+    Read {
+        channel: u32,
+        number: u64,
+    },
     /// Whether the account of the old client comes along.
     OldAccount(bool),
     Connect(Login, Password),
@@ -96,6 +121,9 @@ pub enum Intent {
 /// that comes back finds the last wish and not the whole way to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
+    Say(u64),
+    Line(u64),
+    Read(u32),
     Mute,
     Deafen,
     Talk,
@@ -118,6 +146,9 @@ enum Kind {
 impl Intent {
     fn kind(&self) -> Kind {
         match self {
+            Self::Say { number, .. } => Kind::Say(*number),
+            Self::SayAgain(number) | Self::TakeBack(number) => Kind::Line(*number),
+            Self::Read { channel, .. } => Kind::Read(*channel),
             Self::Mute(_) => Kind::Mute,
             Self::Deafen(_) => Kind::Deafen,
             Self::Press | Self::Release => Kind::Talk,

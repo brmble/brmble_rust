@@ -138,7 +138,7 @@ impl Texts {
             .relative()
             .min_w_0()
             .child(contents)
-            .child(position(scroll.clone()))
+            .child(position(of(scroll)))
             .children(page.map(|page| page.eye(&known.focus)))
     }
 
@@ -189,20 +189,27 @@ pub fn scrolls(handle: &ScrollHandle, contents: impl IntoElement) -> Div {
         .flex_1()
         .min_h_0()
         .child(contents)
-        .child(position(handle.clone()))
+        .child(position(of(handle)))
+}
+
+fn of(scroll: &ScrollHandle) -> impl Fn() -> (Pixels, Pixels) + 'static {
+    let scroll = scroll.clone();
+    move || (scroll.max_offset().y, scroll.offset().y)
 }
 
 /// A thin bar that shows which part is visible. It comes behind the list, because only then the
 /// numbers belong to this frame.
-fn position(scroll: ScrollHandle) -> impl IntoElement {
+///
+/// `place` tells how much does not fit, and how far it is moved, which is never above zero.
+pub fn position(place: impl Fn() -> (Pixels, Pixels) + 'static) -> impl IntoElement {
     let paint = move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
-        let hidden = scroll.max_offset().y;
+        let (hidden, offset) = place();
         if hidden < px(1.) {
             return;
         }
         let all = bounds.size.height + hidden;
         let length = (bounds.size.height * (bounds.size.height / all)).max(px(24.));
-        let top = (bounds.size.height - length) * (-scroll.offset().y / hidden).clamp(0., 1.);
+        let top = (bounds.size.height - length) * (-offset / hidden).clamp(0., 1.);
         let place = bounds.origin + point(bounds.size.width - px(6.), top);
         let bar = Bounds::new(place, size(px(4.), length));
         window.paint_quad(fill(bar, rgb(INK_SOFT)).corner_radii(px(2.)));
