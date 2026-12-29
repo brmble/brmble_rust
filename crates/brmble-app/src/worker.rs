@@ -821,6 +821,7 @@ impl State {
                     call: voice,
                     events,
                     devices,
+                    ..
                 } = started;
                 voice.connect();
                 self.call = Some(Call {
@@ -1265,7 +1266,11 @@ fn apply(
             line.tunnel.get_or_insert(now);
         }
         Event::Route(Route::Udp) => line.tunnel = None,
-        Event::BandwidthLimit(_) | Event::Copies(_) => {}
+        Event::BandwidthLimit(_)
+        | Event::Copies(_)
+        | Event::Welcome(_)
+        | Event::TextSent(_)
+        | Event::TextNotSent { .. } => {}
         Event::PermissionDenied {
             kind,
             permission,

@@ -57,6 +57,7 @@ impl Stage {
             call,
             events,
             devices,
+            ..
         } = Call::start(self.fake.clone(), client, config)?;
         call.connect();
         Ok(Person {

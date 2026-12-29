@@ -12,7 +12,7 @@ use brmble_engine::codec::copies::{MAX_OPENED, without_copy};
 use brmble_engine::playout::Level;
 use brmble_proto::{
     Changes, Config, Credentials, Event as SessionEvent, Fingerprint, OfflineReason, Output, Route,
-    Session, Time, TransmitMode, VoiceBlocked,
+    Session, TextId, TextTarget, Time, TransmitMode, VoiceBlocked,
 };
 use rtrb::Consumer;
 use tokio::runtime::Runtime;
@@ -20,6 +20,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::gate::{Gate, Ticket};
+use crate::texts::TextSender;
 use crate::tls::{Target, TcpEvent, TcpLink};
 use crate::udp::UdpLink;
 use crate::voice::{Incoming, IncomingSender, OutgoingPacket, Standing, VoicePacket};
@@ -59,6 +60,11 @@ pub(crate) enum Command {
     SetTransmitMode(TransmitMode),
     SetPushToTalk(bool),
     JoinChannel(u32),
+    SendText {
+        id: TextId,
+        target: TextTarget,
+        text: String,
+    },
     /// See [`Incoming::Level`].
     SetLevel {
         connection: u32,
@@ -86,6 +92,7 @@ pub(crate) struct Network {
     pub outgoing: Consumer<OutgoingPacket>,
     pub incoming: IncomingSender,
     pub events: mpsc::Sender<Event>,
+    pub texts: TextSender,
     pub runtime: Runtime,
 }
 
@@ -378,6 +385,9 @@ impl State {
                 Command::SetTransmitMode(mode) => self.session.set_transmit_mode(mode),
                 Command::SetPushToTalk(down) => self.session.set_push_to_talk(down),
                 Command::JoinChannel(channel) => self.session.join_channel(now, channel),
+                Command::SendText { id, target, text } => {
+                    self.session.send_text(now, id, target, &text);
+                }
                 Command::SetLevel {
                     connection,
                     session,
@@ -522,6 +532,11 @@ impl State {
                     retry_at,
                 }
             }
+            SessionEvent::Text(text) => return self.network.texts.give(text),
+            SessionEvent::TextMissed => return self.network.texts.miss(),
+            SessionEvent::TextSent(id) => Event::TextSent(id),
+            SessionEvent::TextNotSent { id, error } => Event::TextNotSent { id, error },
+            SessionEvent::Welcome(html) => Event::Welcome(html),
             SessionEvent::CertificatePinned(certificate) => Event::CertificatePinned(certificate),
             SessionEvent::Online { session } => Event::Online { session },
             SessionEvent::Route(route) => Event::Route(route),
@@ -600,6 +615,7 @@ pub(crate) mod tests {
     use brmble_testkit::fake_server::{FakeServer, LOBBY, Seen, TEAM};
 
     use super::*;
+    use crate::texts::text_queue;
     use crate::tls::LAST_WORDS;
     use crate::voice::{VoiceReceiver, VoiceSender, incoming_queue, outgoing_queue};
 
@@ -727,6 +743,7 @@ pub(crate) mod tests {
             outgoing,
             incoming,
             events,
+            texts: text_queue().0,
             runtime: tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(1)
                 .enable_all()

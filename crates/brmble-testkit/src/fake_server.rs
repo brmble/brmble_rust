@@ -44,6 +44,9 @@ const CROWD: u32 = 1_000_000;
 /// We are a server of version 1.5.0, so voice has the protobuf format.
 const VERSION: u64 = 1 << 48 | 5 << 32;
 
+/// What it says to everybody who logs in.
+pub const WELCOME: &str = "<b>Welcome</b> &amp; have fun";
+
 /// A certificate of the server with its key.
 #[derive(Clone, Debug)]
 pub struct ServerCertificate(Arc<CertifiedKey>);
@@ -102,6 +105,10 @@ pub enum Seen {
     Linked { name: String, address: SocketAddr },
     /// A user went to another channel.
     Moved { session: u32, channel: u32 },
+    /// A text that was passed on, as HTML.
+    Text { from: u32, html: String },
+    /// A message that was dropped without a word, because this session sent too many.
+    Dropped(u32),
     /// The client asked for our nonce because it could not decrypt.
     ResyncRequest(u32),
     /// The TCP connection of a session ended.
@@ -133,6 +140,36 @@ struct Client {
     channel: u32,
     self_mute: bool,
     self_deaf: bool,
+    bucket: Bucket,
+}
+
+/// `LeakyBucket` of the server, with its usual size.
+struct Bucket {
+    used: u128,
+    since: Instant,
+}
+
+impl Bucket {
+    /// The `Version` of the client is already in it.
+    fn after_login() -> Self {
+        Self {
+            used: 1,
+            since: Instant::now(),
+        }
+    }
+
+    fn is_full(&mut self) -> bool {
+        let drained = self.since.elapsed().as_millis() / 1000;
+        if drained > 0 {
+            self.since = Instant::now();
+        }
+        self.used = self.used.saturating_sub(drained);
+        if self.used > 4 {
+            return true;
+        }
+        self.used += 1;
+        false
+    }
 }
 
 /// A user who left. Datagrams can still be on their way.
@@ -585,6 +622,7 @@ fn log_in(
             channel: 0,
             self_mute: false,
             self_deaf: false,
+            bucket: Bucket::after_login(),
         },
     );
 
@@ -641,6 +679,7 @@ fn log_in(
     let sync = messages::ServerSync {
         session: Some(session),
         max_bandwidth: Some(558_000),
+        welcome_text: Some(WELCOME.into()),
         ..Default::default()
     };
     send(sync.into());
@@ -652,7 +691,37 @@ fn on_message(state: &mut State, session: u32, message: ControlMessage) {
     let Some(client) = state.clients.get_mut(&session) else {
         return;
     };
+    let counts = matches!(
+        message,
+        ControlMessage::UserState(_) | ControlMessage::TextMessage(_)
+    );
+    if counts && client.bucket.is_full() {
+        return state.note(Seen::Dropped(session));
+    }
     match message {
+        ControlMessage::TextMessage(mut text) => {
+            text.actor = Some(session);
+            let reached: Vec<u32> = match text.channel_id {
+                Some(channel) => {
+                    let mut clients = state.clients.iter();
+                    let there = clients
+                        .by_ref()
+                        .filter(|(_, client)| client.channel == channel);
+                    there
+                        .map(|(id, _)| *id)
+                        .filter(|id| *id != session)
+                        .collect()
+                }
+                None => text.session.into_iter().collect(),
+            };
+            state.note(Seen::Text {
+                from: session,
+                html: String::from_utf8_lossy(&text.message).into_owned(),
+            });
+            for id in reached {
+                state.send_to(id, text.clone());
+            }
+        }
         ControlMessage::Ping(ping) => {
             let stats = client.crypt.stats();
             let answer = messages::Ping {

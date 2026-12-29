@@ -136,6 +136,7 @@ pub fn run(
         events,
         voice_sender,
         mut voice_receiver,
+        ..
     } = Client::start(config.client)?;
     let mut room = Room {
         events,
