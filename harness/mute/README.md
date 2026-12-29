@@ -7,7 +7,7 @@ This lets the app talk to official Mumble, mutes it while somebody speaks, and l
 - **The judge: green.** In 52 recordings no command was over a limit. 684 of the 700 commands were judged. The last speech that left came at most 0.5 ms after "You are muted".
 - **The account: unknown, and it stays unknown.** It found nothing that was not allowed. But 60 of the 97,392 packets were not explained, 5 of them near a time that was closed, and there not one was allowed. The cause was found afterwards: a start that the search missed, in 2 recordings.
 
-Both tools get a next version, and that needs new recordings: [the second session](#the-second-session). It is recorded, and nobody has opened it. The tools are not final yet: in the last proof of their search [nothing was missed, but nine packets were at a wrong place](#does-the-search-find-every-start), so it failed, and stays failed. After that [the owner decided](#the-rule-about-a-wrong-place) that a wrong place only counts if somebody hears it, and by that rule a proof with new scenes passed.
+Both tools get a next version, and that needs new recordings: [the second session](#the-second-session). It is recorded, and nobody has opened it. [The tools are final now.](#the-second-session) One proof of their search failed: [nothing was missed, but nine packets were at a wrong place](#does-the-search-find-every-start), so it failed, and stays failed. After that [the owner decided](#the-rule-about-a-wrong-place) that a wrong place only counts if somebody hears it, and by that rule a proof with new scenes passed.
 
 **Known to be over the limit of that session, and hardly tested by its 52 recordings:** a mute right after somebody began to speak can lose more than 40 ms of what was said *before* the command. In a recording made to test the judge it was 67 ms. On a virtual clock it can happen until at most 0.32 s after the first packet, and costs at most 102.5 ms. That is the latest and the most that was found, and no proven maximum. Nobody hears anything from after the mute because of it. The owner made **an exception** for it on 2026-12-28, after these recordings: in the first 0.3 s it may be 100 ms. A mute can still fall just outside of that, see [below](#a-mute-right-after-somebody-began-to-speak).
 
@@ -333,7 +333,11 @@ That the files were fixed before the tools can be seen in the history of this re
 | Plan | `6b791dee2b1b` |
 | Program | be3db93, of which the engine, the client and the protocol are those of `main` at 86eb26a |
 | Recordings | 62 of 62 valid at the first try, on 2026-12-29 with the recorder of 64e4ed8. [Their hashes](session2-files.json) were committed right after the last one. Nobody has opened them |
-| Judge, version 5, and account, version 2 | not final yet |
+| Judge, version 5 | `c065ab13713d`, final since 2026-12-29 |
+| Account, version 2 | `eb624b304d92`, final since 2026-12-29 |
+| All code of the harness, with its limits and the versions of what it uses | `edf61757f716`, final since 2026-12-29 |
+
+These versions are in [session2-frozen.json](session2-frozen.json), and the session opens for no others. Before that they ran once more over the 52 recordings of the first session, only as a report: all 97,392 packets are explained, none is unknown, nothing was found, and no command is over a limit (*measured*).
 
 Before the first of them one recording outside the plan was made, only to see that the recorder works. It was valid, nobody judged it, and it was thrown away.
 
@@ -344,6 +348,7 @@ Before the first of them one recording outside the plan was made, only to see th
 - After that everything went through, from the opening to the verdict. All three rules were true for these copies, and the report about the 52 is the same as before.
 - **It refuses what it has to refuse:** the plan of the rehearsal for the real session (tried with a copy of its list of files, not with the recordings), the real plan for the rehearsal, a verdict before the opening, one changed byte in a recording and a changed file of the harness (both before and after the opening), a second opening, a report that was changed, and a report of another version.
 - **The verdict took 4.7 hours** with two processors, of which 4.4 for the two recordings of fault 8. Many packets there have no explanation, and for those the search tries every start. Faults 2 and 5 were not in it, because there are no recordings of them that fit.
+- **Once more with the final versions,** with only five copies, because the opening and the verdict had changed after it: every step went as it must. It ended without a verdict, as it has to with 3 of the 52 recordings.
 
 **The verdict will be about that program and not about the one of today.** After it, the sending side got an automatic volume, which is off by default, and muting itself changed: the thread of the microphone hears of a mute that it missed (b1bb946), a packet belongs to the last order to speak (f478834), permissions have their own numbers (08db067), and a call only passes on what has nothing to do with sound (57323a8). The second session says nothing about any of these.
 
