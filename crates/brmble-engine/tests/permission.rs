@@ -905,7 +905,8 @@ impl Series {
     /// Without the filter that place is in the packet itself, and so is all before it.
     ///
     /// The other sign can move a decision, and then this says nothing about that place. A bit softer mostly moves
-    /// none, so then it is asked again with that. Only if that does not help either, it had not left.
+    /// none, so then it is asked again with that. If that does not help either, nobody can tell, and see
+    /// [`last_place`] for what that means.
     fn had_left(&self, steps: &[Step], sound: &[f32], run: &Run, moment: usize) -> Option<usize> {
         let changes = |from: usize| {
             for change in [-1.0, 0.99, 0.999] {
@@ -914,29 +915,18 @@ impl Series {
                 let other = self.play(steps, &changed.collect::<Vec<f32>>());
                 // With another decision a packet can also change by that.
                 if run.decisions[..moment] == other.decisions[..moment] {
-                    return run.before(moment).eq(other.before(moment)).not();
+                    return Some(run.before(moment).eq(other.before(moment)).not());
                 }
             }
-            false
+            None
         };
-        if !changes(0) {
-            return None;
-        }
-        let (mut yes, mut no) = (0, sound.len());
-        while yes + 1 < no {
-            let middle = usize::midpoint(yes, no);
-            if changes(middle) {
-                yes = middle;
-            } else {
-                no = middle;
-            }
-        }
+        let last = last_place(sound.len(), changes)?;
         let mixed = if self.suppresses() {
             2 * FRAME_SAMPLES
         } else {
             0
         };
-        Some((yes + 1).saturating_sub(mixed))
+        Some((last + 1).saturating_sub(mixed))
     }
 
     /// Runs it again with the opposite sign in what was recorded under another rule than push-to-talk.
@@ -1133,6 +1123,26 @@ impl Series {
         }
         count
     }
+}
+
+/// The last place before `length` from which on a change is still seen in what had left, if there is one. `changes`
+/// says that of a place, or nothing if nobody can tell. Then it counts as not seen: so sound that left may be taken for
+/// sound that did not, and the test can fail for nothing. But sound that did not leave is never taken for sound that did.
+fn last_place(length: usize, changes: impl Fn(usize) -> Option<bool>) -> Option<usize> {
+    let is_seen = |place| changes(place) == Some(true);
+    if !is_seen(0) {
+        return None;
+    }
+    let (mut yes, mut no) = (0, length);
+    while yes + 1 < no {
+        let middle = usize::midpoint(yes, no);
+        if is_seen(middle) {
+            yes = middle;
+        } else {
+            no = middle;
+        }
+    }
+    Some(yes)
 }
 
 /// Words of a deep voice in a quiet room, all below 3 kHz, with the mark in what is not `allowed`.
@@ -2545,6 +2555,26 @@ fn a_sample_at_the_moment_that_opens_is_not_let_out_by_rounding() {
         let sent = Series::new(settings, acts, blocks.to_vec()).check();
         assert!(!sent.is_empty());
     }
+}
+
+/// Wherever nobody can tell, no more counts as sound that left than what really did.
+#[test]
+fn a_place_of_which_nobody_can_tell_never_counts_as_sound_that_left() {
+    let (length, left) = (1000, 640);
+    for from in 0..length {
+        for count in [1, 7, 100, length] {
+            let unknown = from..from + count;
+            let changes = |place: usize| (!unknown.contains(&place)).then_some(place < left);
+            let found = last_place(length, changes);
+            assert!(found.is_none_or(|last| last < left && !unknown.contains(&last)));
+            // What lies after all that left does no harm.
+            assert!(
+                from < left || found == Some(left - 1),
+                "{unknown:?}: {found:?}"
+            );
+        }
+    }
+    assert_eq!(last_place(length, |_| None), None);
 }
 
 /// Found by random input, and it was this test that was wrong. The volume knows what left before a mute, so that has to
