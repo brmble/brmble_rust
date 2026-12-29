@@ -8,13 +8,15 @@ use super::pages::{choice, heading, other_button, page};
 use super::part::{Part, part};
 use crate::key::Choice;
 use crate::link::Intent;
-use crate::model::{Device, Strictness, Talk};
+use crate::model::{Device, Looks, Strictness, Talk};
 use crate::words::clean;
 
 /// What the choice for steady noise does and costs, for people. Clicks are named because they stay, and only
 /// what was measured is in here.
 const STEADY_NOISE: &str = "This is for a steady noise, such as a fan. Clicks of keys and buttons stay. \
     If you make it softer, others hear you 0.01 seconds later.";
+const UPDATES: &str = "Brmble asks GitHub at its start and every 3 hours. GitHub then sees your network \
+    address, and nothing else about you.";
 /// When a change counts. A talk key ends the sentence itself, so with one nothing is broken off.
 const COUNTS_BY_VOICE: &str = "A change counts the next time you speak, or after 2 seconds.";
 const COUNTS_BY_KEY: &str = "A change counts the next time you speak.";
@@ -77,7 +79,36 @@ impl View {
             .when(by_key && settings.hears_keys, |page| {
                 page.child(self.talk_key(cx))
             })
+            .children(settings.updates.map(|looks| self.updates(looks, cx)))
             .child(build())
+    }
+
+    /// Whether the program looks for new versions, and what that means.
+    fn updates(&self, looks: Looks, cx: &mut Context<Self>) -> Part {
+        let lines = [
+            ("settings-updates-look", "Look for them", true),
+            ("settings-updates-not", "Do not look", false),
+        ];
+        let lines = lines.map(|(id, name, on)| {
+            self.radio(id, name, on == looks.on, cx)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.send(Intent::LookForUpdates(on), cx);
+                }))
+        });
+        let last = match looks.answered {
+            _ if !looks.on => String::new(),
+            None => " It has no answer yet.".into(),
+            Some(0) => " The last answer came just now.".into(),
+            Some(minutes) => format!(" The last answer came {} ago.", ago(minutes)),
+        };
+        let text = format!("{UPDATES}{last}");
+        group("settings-updates", "New versions of Brmble")
+            .children(lines)
+            .child(
+                part("settings-updates-note", Role::Label, text.clone())
+                    .pt(px(4.))
+                    .child(div().text_color(rgb(INK_SOFT)).child(text)),
+            )
     }
 
     /// Whether steady noise gets softer for the others. It also counts with a talk key.
@@ -231,6 +262,15 @@ impl View {
                     }),
             )
             .child(div().min_w_0().truncate().child(name))
+    }
+}
+
+fn ago(minutes: u64) -> String {
+    match (minutes / 60, minutes) {
+        (0, 1) => "1 minute".into(),
+        (0, minutes) => format!("{minutes} minutes"),
+        (1, _) => "1 hour".into(),
+        (hours, _) => format!("{hours} hours"),
     }
 }
 

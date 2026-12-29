@@ -122,6 +122,19 @@ pub fn tidy(program: &Path) -> bool {
     Place::claim_for(program, Duration::ZERO).is_ok_and(|place| place.leave())
 }
 
+/// Whether we may write in the folder of the program. Another copy that updates right now says nothing about
+/// that.
+pub fn is_possible(program: &Path) -> bool {
+    match Place::claim(program) {
+        Ok(place) => {
+            place.leave();
+            true
+        }
+        Err(Obstacle::OtherCopy) => true,
+        Err(Obstacle::Folder(_)) => false,
+    }
+}
+
 fn folder_of(program: &Path) -> PathBuf {
     program.with_file_name(FOLDER)
 }

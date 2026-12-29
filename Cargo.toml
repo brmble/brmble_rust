@@ -17,6 +17,7 @@ brmble-noise = { path = "crates/brmble-noise" }
 brmble-device = { path = "crates/brmble-device" }
 brmble-client = { path = "crates/brmble-client" }
 brmble-testkit = { path = "crates/brmble-testkit" }
+brmble-update = { path = "crates/brmble-update" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

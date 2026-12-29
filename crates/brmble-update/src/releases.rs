@@ -11,6 +11,9 @@ use crate::Version;
 /// The newest ten. They are not in the order of their versions.
 pub const LIST: &str = "https://api.github.com/repos/brmble/brmble_rust/releases?per_page=10";
 
+/// For people, if the program cannot do it by itself.
+pub const PAGE: &str = "https://github.com/brmble/brmble_rust/releases";
+
 /// In bytes. Ten releases are about 40 KB.
 pub const LARGEST: usize = 1024 * 1024;
 

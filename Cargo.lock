@@ -669,6 +669,7 @@ dependencies = [
  "brmble-client",
  "brmble-device",
  "brmble-testkit",
+ "brmble-update",
  "embed-resource",
  "futures",
  "gpui",

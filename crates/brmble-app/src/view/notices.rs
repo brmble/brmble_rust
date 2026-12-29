@@ -1,6 +1,7 @@
 //! The messages above the page.
 
 use accesskit::Live;
+use brmble_update::releases::PAGE;
 use gpui::{Context, Div, FontWeight, Pixels, Role, div, prelude::*, px, rgb};
 
 use super::View;
@@ -73,7 +74,12 @@ impl View {
                                     this.show_settings(true, window, cx);
                                 }
                                 Act::TryKey => this.send(Intent::TryKey, cx),
-                                Act::Close => this.send(Intent::Close(seen.clone()), cx),
+                                Act::Close | Act::Later => {
+                                    this.send(Intent::Close(seen.clone()), cx);
+                                }
+                                Act::Update | Act::UpdateAgain => this.send(Intent::Update, cx),
+                                Act::Restart => this.send(Intent::Restart, cx),
+                                Act::OpenPage => cx.open_url(PAGE),
                             }))
                     }),
             )

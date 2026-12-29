@@ -12,6 +12,7 @@
 //! | [`key`] | What the talk key does, why the microphone closed, how a choice ended |
 //! | `keyboard` | An imagined keyboard, for tests and the feature `driver` only |
 //! | [`demo`] | A made-up server, to look at every state |
+//! | [`update`] | A new version: when to look for it, and what may happen now |
 //! | `view` | The window itself, on Windows only |
 //!
 //! The window says about our own voice only what the engine confirmed. A click changes nothing by
@@ -33,6 +34,7 @@ pub mod link;
 pub mod model;
 pub mod notice;
 pub mod sound;
+pub mod update;
 #[cfg(windows)]
 pub mod view;
 pub mod words;

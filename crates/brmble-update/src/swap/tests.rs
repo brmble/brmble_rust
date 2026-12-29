@@ -425,6 +425,9 @@ fn nothing_is_made_where_nothing_is_to_do() {
     let folder = Folder::new("nothing");
     assert!(tidy(&folder.program()));
     assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1);
+    // A look whether it is possible leaves nothing either.
+    assert!(is_possible(&folder.program()));
+    assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1);
 }
 
 #[test]
@@ -432,6 +435,7 @@ fn only_one_copy_updates() {
     let folder = Folder::new("one");
     let unpacked = folder.unpack();
     assert!(matches!(folder.claim(), Err(Obstacle::OtherCopy)));
+    assert!(is_possible(&folder.program()));
     // A copy that starts now takes nothing away from the one that updates.
     assert!(!tidy(&folder.program()));
     assert!(unpacked.is_whole());
@@ -451,6 +455,7 @@ fn a_folder_that_is_not_ours_to_write_is_said() {
     assert!(matches!(folder.claim(), Err(Obstacle::Folder(_))));
     // Without an update there is nothing to tidy, whatever we may do in this folder.
     assert!(tidy(&folder.program()));
+    assert!(!is_possible(&folder.program()));
     assert_eq!(folder.text(FOLDER).as_deref(), Some("in the way"));
 }
 

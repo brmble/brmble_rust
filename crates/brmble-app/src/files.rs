@@ -134,6 +134,11 @@ pub struct Kept {
     pub suppress_noise: bool,
     pub key: Option<String>,
     pub people: People,
+    /// The user does not want to know about new versions. This way round, so that older settings mean that
+    /// he does.
+    pub no_update_check: bool,
+    /// The version that did not start here.
+    pub failed_update: Option<String>,
     /// Older settings are lost, and with them how the user wants to talk. So every start is muted until
     /// the user unmutes once.
     pub lost: bool,

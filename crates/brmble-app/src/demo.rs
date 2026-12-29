@@ -18,9 +18,9 @@ use crate::chat::{Chat, Person, Sending};
 use crate::key::{Choice, KeyNow, Unchosen};
 use crate::link::{Back, Closed, Front, Intent, Words, link};
 use crate::model::{
-    Account, Device, Login, Model, Refusal, Settings, Stage, Strictness, Talk, Voice,
+    Account, Device, Login, Looks, Model, Refusal, Settings, Stage, Strictness, Talk, Voice,
 };
-use crate::notice::{Notice, Trouble};
+use crate::notice::{Can, News, Notice, Trouble};
 use crate::words::{Offline, PORT};
 
 /// How long a round of the worker waits for an intent.
@@ -30,6 +30,8 @@ const ATTEMPT: Duration = Duration::from_secs(1);
 /// How long somebody can choose a key. Here nobody hears one.
 const CHOICE: Duration = Duration::from_secs(10);
 const ROOK: u32 = 2;
+const OURS: &str = "0.1.0-test.15";
+const NEW: &str = "0.1.0-test.16";
 
 /// What the window can be asked to show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,10 +74,16 @@ pub enum Scene {
     Notices,
     /// People wrote something, and two messages are new.
     Chat,
+    /// There is a new version of Brmble, and nobody is connected.
+    Update,
+    /// It is on the disk.
+    UpdateReady,
+    /// It did not start, so this is the old one again.
+    UpdateFailed,
 }
 
 impl Scene {
-    pub const ALL: [(&str, Self); 23] = [
+    pub const ALL: [(&str, Self); 26] = [
         ("ready", Self::Ready),
         ("sending", Self::Sending),
         ("muted", Self::Muted),
@@ -99,6 +107,9 @@ impl Scene {
         ("kicked", Self::Kicked),
         ("notices", Self::Notices),
         ("chat", Self::Chat),
+        ("update", Self::Update),
+        ("update-ready", Self::UpdateReady),
+        ("update-failed", Self::UpdateFailed),
     ];
 
     pub fn named(name: &str) -> Option<Self> {
@@ -160,6 +171,21 @@ impl Scene {
                     reason,
                     error: None,
                 }));
+            }
+            Self::Update | Self::UpdateReady | Self::UpdateFailed => {
+                let (new, ours) = (NEW.into(), OURS.into());
+                let news = match self {
+                    Self::Update => News::There {
+                        new,
+                        ours,
+                        can: Can::Now,
+                    },
+                    Self::UpdateReady => News::Ready { new },
+                    _ => News::CameBack { new, ours },
+                };
+                let mut model = offline(Stage::Connect);
+                model.other_notices.push(Notice::Update(news));
+                return model;
             }
             _ => {}
         }
@@ -336,6 +362,10 @@ fn disconnected() -> Model {
             hears_keys: true,
             choice: Choice::None,
             kind: None,
+            updates: Some(Looks {
+                on: true,
+                answered: Some(12),
+            }),
         },
         ..Model::default()
     }
@@ -641,6 +671,18 @@ impl World {
             }
             Intent::Strictness(strictness) => model.settings.strictness = strictness,
             Intent::SuppressNoise(on) => model.settings.suppresses_noise = on,
+            Intent::Update => {
+                let is_update = |notice: &Notice| notice.kind() == "update";
+                model.other_notices.retain(|notice| !is_update(notice));
+                let news = News::Ready { new: NEW.into() };
+                model.other_notices.push(Notice::Update(news));
+            }
+            Intent::Restart => model.restarts = true,
+            Intent::LookForUpdates(on) => {
+                if let Some(looks) = &mut model.settings.updates {
+                    looks.on = on;
+                }
+            }
             Intent::ShowLevel(on) => {
                 model.settings.level = on.then_some(0.4);
                 model.settings.speech = on.then_some(true);
