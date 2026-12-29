@@ -815,6 +815,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "brmble-update"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "ring",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "built"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
