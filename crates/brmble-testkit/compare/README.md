@@ -770,7 +770,7 @@ It ran once, on 2026-12-29 with commit 75ea721 (run 52509717691, attempt 1), aft
 - **MX34 is better in nothing.** It is worse in L and S on all six losses and in T on five. In L and T that is far within the margin.
 - **Why, probably:** fewer bits cost detail all the time, and a copy only helps where a packet was lost. With few losses the first weighs more, and with many the second. Who listens with Mumble has the cost and does not use the copies. [inferred] Without any loss S from 8 to 12 kHz is 1.156 dB at 33.6 kb/s and 0.123 at 72.
 
-**12 to 16 and 16 to 20 kHz were not judged,** so the outcome says nothing about them. Only six and none of the ten speakers have the 10 s of sound that a band needs, and eight have to. Without a say: the average of S was more than 0.5 dB above that of M72 there too, in both bands, on N3-3, N3-4, N3-5 and N4 for both listeners.
+**12 to 16 and 16 to 20 kHz were not judged,** so the outcome says nothing about them. Only six and none of the ten speakers have the 10 s of sound that a band needs, and eight have to [measured, run 52488669334]. Without a say: the average of S was more than 0.5 dB above that of M72 there too, in both bands, on N3-3, N3-4, N3-5 and N4 for both listeners.
 
 **The second witness does not speak against the outcome.** It could only take a pass away, so it decided nothing. ViSQOL for 48 kHz, which hears the whole sound, minus M72:
 
