@@ -21,6 +21,11 @@ const SMALL: Set = Set {
     far_from: 0,
     near_from: 0,
 };
+/// For what cannot be seen at 20 ms alone. A row fails if it fails at one of its delays.
+const BOTH: Set = Set {
+    delays: &[20, 80],
+    ..SMALL
+};
 const SPEAKERS: usize = 3;
 
 /// Voices that say something else at every moment.
@@ -36,18 +41,19 @@ fn speakers() -> Vec<Speaker> {
         .collect()
 }
 
-fn numbers(who: Who) -> Vec<Number> {
+fn numbers(set: &Set, who: Who) -> Vec<Number> {
     let speakers = speakers();
     (0..SPEAKERS)
         .flat_map(|speaker| {
-            let numbers = SMALL.numbers(who, &speakers, speaker, |_, _| {});
+            let numbers = set.numbers(who, &speakers, speaker, |_, _| {});
             numbers.expect("there is enough speech")
         })
         .collect()
 }
 
-/// Mumble as it decides. More than one test needs it.
-static MUMBLE: LazyLock<Vec<Number>> = LazyLock::new(|| numbers(Who::Mumble(Version::Decides)));
+/// Mumble as it decides, at both delays. More than one test needs it.
+static MUMBLE: LazyLock<Vec<Number>> =
+    LazyLock::new(|| numbers(&BOTH, Who::Mumble(Version::Decides)));
 
 fn small(ours: &[Number]) -> Vec<Judged> {
     judge(&SMALL, SPEAKERS, ours, &MUMBLE)
@@ -65,15 +71,15 @@ fn of(judged: &[Judged], number: usize) -> Vec<&Judged> {
 #[test]
 fn the_parts_fit_in_all_versions_and_the_chain_takes_echo_away() {
     let decides = &*MUMBLE;
-    let [defaults, filter] =
-        [Version::Defaults, Version::FilterOnly].map(|version| numbers(Who::Mumble(version)));
+    let [defaults, filter] = [Version::Defaults, Version::FilterOnly]
+        .map(|version| numbers(&SMALL, Who::Mumble(version)));
     for number in decides.iter().chain(&defaults).chain(&filter) {
         assert!(number.value.is_some(), "the parts do not fit: {number:?}");
     }
     let later = |numbers: &[Number]| {
         let mine = numbers
             .iter()
-            .filter(|number| matches!(number.row, Row::LaterEcho { .. }));
+            .filter(|number| number.row == Row::LaterEcho { delay: 20 });
         let values: Vec<f64> = mine.filter_map(|number| number.value).collect();
         values.iter().sum::<f64>() / values.len() as f64
     };
@@ -94,7 +100,7 @@ fn the_parts_fit_in_all_versions_and_the_chain_takes_echo_away() {
 
 #[test]
 fn mumble_is_as_good_as_itself_and_each_fault_fails_its_rows() {
-    let (without, mumble) = (small(&numbers(Who::Nothing)), small(&MUMBLE));
+    let (without, mumble) = (small(&numbers(&SMALL, Who::Nothing)), small(&MUMBLE));
     let passes = |judged: &[Judged], row: usize| {
         let lines = of(judged, row);
         !lines.is_empty() && lines.iter().all(|line| line.outcome == Outcome::Passes)
@@ -120,7 +126,14 @@ fn mumble_is_as_good_as_itself_and_each_fault_fails_its_rows() {
         if fault == Fault::KeepsOldDelay {
             continue;
         }
-        let judged = small(&numbers(Who::Faulty(fault)));
+        // At 20 ms the suppression of Mumble has so little left to do that twice as much of it stays within the
+        // margin, here (+0.8 and +0.9 dB) and on real speech.
+        let set = if fault == Fault::SuppressesTwice {
+            &BOTH
+        } else {
+            &SMALL
+        };
+        let judged = judge(set, SPEAKERS, &numbers(set, Who::Faulty(fault)), &MUMBLE);
         for row in fault.rows() {
             if !fails(&judged, *row) {
                 let lines = of(&judged, *row);
@@ -133,29 +146,19 @@ fn mumble_is_as_good_as_itself_and_each_fault_fails_its_rows() {
 
 #[test]
 fn a_filter_that_does_not_follow_a_jump_fails_its_row() {
-    // The jumps are real runs. How much Mumble takes away at 80 ms is made up, because this small set has no
-    // such piece, and without that number nobody may judge a jump.
-    const BOTH: Set = Set {
-        delays: &[20, 80],
-        ..SMALL
-    };
-    let mut mumble = MUMBLE.clone();
     let judged = |ours: &[Number], mumble: &[Number]| -> Vec<Outcome> {
         let judged = judge(&BOTH, SPEAKERS, ours, mumble);
         let jumps = judged.iter().filter(|line| line.row.number() == 7);
         jumps.map(|line| line.outcome).collect()
     };
-    assert_eq!(judged(&mumble, &mumble), [Outcome::Open; 2]);
-    mumble.extend((0..SPEAKERS).map(|speaker| Number {
-        row: Row::LaterEcho { delay: 80 },
-        speaker,
-        place: 1,
-        value: Some(-10.0),
-    }));
-    assert_eq!(judged(&mumble, &mumble), [Outcome::Passes; 2]);
-    let faulty = numbers(Who::Faulty(Fault::KeepsOldDelay));
-    let faulty = judged(&faulty, &mumble);
-    assert!(faulty.contains(&Outcome::Fails), "{faulty:?}");
+    assert_eq!(judged(&MUMBLE, &MUMBLE), [Outcome::Passes; 2]);
+    let faulty = numbers(&BOTH, Who::Faulty(Fault::KeepsOldDelay));
+    let outcomes = judged(&faulty, &MUMBLE);
+    assert!(outcomes.contains(&Outcome::Fails), "{outcomes:?}");
+    // Without knowing how much Mumble takes away before the jump, nobody may judge it.
+    let mut less = MUMBLE.clone();
+    less.retain(|number| number.row != Row::LaterEcho { delay: 80 });
+    assert_eq!(judged(&faulty, &less), [Outcome::Open; 2]);
 }
 
 #[test]
