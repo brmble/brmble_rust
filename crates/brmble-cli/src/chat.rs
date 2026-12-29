@@ -5,8 +5,10 @@ use std::io;
 use std::time::Duration;
 
 use brmble_client::call::Call;
-use brmble_client::chat::{Api, Certificate, Chat, ChatConfig, Conversation, Line, Sending, State};
-use brmble_client::{Identity, TextTarget};
+use brmble_client::chat::{
+    Api, Certificate, Chat, ChatConfig, Conversation, Line, NotSent, Number, Sending, State,
+};
+use brmble_client::{Identity, ROOT_CHANNEL, ReceivedText, TextFrom, TextPlace, TextTarget};
 
 use crate::show::clean;
 
@@ -19,6 +21,8 @@ pub struct Written {
     shown: BTreeSet<String>,
     /// New messages in the other channels, as told last.
     new: BTreeMap<u32, usize>,
+    /// Messages that did not leave, and that can go again.
+    failed: BTreeSet<Number>,
     state: State,
     is_live: bool,
 }
@@ -44,19 +48,46 @@ impl Written {
             here: None,
             shown: BTreeSet::new(),
             new: BTreeMap::new(),
+            failed: BTreeSet::new(),
             state: State::Starts,
             is_live: false,
         }))
     }
 
-    /// The server puts what plain Mumble users write into the chat too, so it does not have to be shown twice.
-    pub fn has_channel_texts(&self) -> bool {
-        self.is_live && self.state == State::Works
+    /// The server has a chat for all channels but the root channel.
+    pub fn is_for(channel: u32) -> bool {
+        channel != ROOT_CHANNEL
     }
 
-    pub fn say(&self, text: &str) -> Result<(), &'static str> {
-        let here = self.here.ok_or("not connected")?;
-        self.chat.send(Conversation::Channel(here), text.to_owned());
+    /// The server puts what plain Mumble users write into the chat too, so it does not have to be shown twice.
+    pub fn shows(&self, text: &ReceivedText) -> bool {
+        let TextPlace::Channel(channel) = text.place else {
+            return false;
+        };
+        matches!(text.from, TextFrom::User(_))
+            && Self::is_for(channel)
+            && self.is_live
+            && self.state == State::Works
+            && self.chat.view(&Conversation::Channel(channel)).is_some()
+    }
+
+    /// What did not leave before is over then.
+    pub fn say(&mut self, channel: u32, text: &str) {
+        for number in std::mem::take(&mut self.failed) {
+            self.chat.take_back(number);
+        }
+        self.chat
+            .send(Conversation::Channel(channel), text.to_owned());
+    }
+
+    /// The server takes each of them for the message that it was, so none comes twice.
+    pub fn say_again(&mut self) -> Result<(), &'static str> {
+        if self.failed.is_empty() {
+            return Err("there is no message that did not leave");
+        }
+        for number in std::mem::take(&mut self.failed) {
+            self.chat.send_again(number);
+        }
         Ok(())
     }
 
@@ -118,6 +149,18 @@ impl Written {
                 self.new.remove(&channel);
                 continue;
             };
+            for unsent in &view.unsent {
+                let Sending::Failed(why) = unsent.sending else {
+                    continue;
+                };
+                let can_go_again = can_go_again(why);
+                if !can_go_again {
+                    self.chat.take_back(unsent.number);
+                }
+                if !can_go_again || self.failed.insert(unsent.number) {
+                    told.push(not_sent(why).into());
+                }
+            }
             if Some(channel) != self.here {
                 let count = view.unread.count;
                 if self.new.insert(channel, count).unwrap_or(0) < count {
@@ -139,19 +182,58 @@ impl Written {
             if let Some(last) = view.lines.last().filter(|_| view.unread.count > 0) {
                 self.chat.read(conversation, last.id.clone());
             }
-            for unsent in &view.unsent {
-                if let Sending::Failed(why) = unsent.sending {
-                    told.push(format!("your message did not leave: {why:?}"));
-                    self.chat.take_back(unsent.number);
-                }
-            }
         }
+        told
+    }
+
+    /// The connection to Mumble is lost, and with it this chat: the next one can be of another server. Returns what to
+    /// tell.
+    pub fn lose(self) -> Vec<&'static str> {
+        let views = self.chat.conversations().into_iter();
+        let views = views.filter_map(|conversation| self.chat.view(&conversation));
+        let waits = views.flat_map(|view| view.unsent.clone());
+        let waits = waits.filter(|unsent| unsent.sending == Sending::Waits);
+        let told = waits
+            .map(
+                |_| "your message was on its way when the connection was lost. It can have arrived",
+            )
+            .collect();
+        self.chat.close();
         told
     }
 
     /// Tells the server what was read.
     pub fn close(self) {
         self.chat.close();
+    }
+}
+
+/// The others are wrong in themselves, or belong to another place.
+fn can_go_again(why: NotSent) -> bool {
+    !matches!(why, NotSent::Empty | NotSent::TooLong | NotSent::Moved)
+}
+
+fn not_sent(why: NotSent) -> &'static str {
+    match why {
+        NotSent::Empty => "your message did not leave: there is nothing in it",
+        NotSent::TooLong => "your message did not leave: it is too long",
+        NotSent::TooMany => {
+            "your message did not leave: too many others wait. `again` sends it once more"
+        }
+        NotSent::NoRoom => {
+            "your message did not leave: this channel has no chat for you. `again` sends it once more"
+        }
+        NotSent::Refused => {
+            "your message did not leave: the server refused it. `again` sends it once more"
+        }
+        NotSent::Moved => {
+            "your message was for another account or another room, so it does not go to this one. If it was on its way, \
+             it can have arrived there"
+        }
+        NotSent::TooLate => {
+            "the server did not answer, so your message can have arrived. `again` sends it once more, and it stays one \
+             message"
+        }
     }
 }
 
@@ -164,5 +246,22 @@ fn written(line: &Line) -> String {
     match &line.text {
         Some(text) => format!("chat of {who}: {}", clean(text)),
         None => format!("chat of {who}, deleted"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whoever reads "did not leave" writes it again, and then it is there twice.
+    #[test]
+    fn a_message_that_can_have_arrived_is_not_called_lost() {
+        for why in [NotSent::TooLate, NotSent::Moved] {
+            let said = not_sent(why);
+            assert!(said.contains("can have arrived"), "{said}");
+            assert!(!said.contains("did not leave"), "{said}");
+        }
+        assert!(can_go_again(NotSent::TooLate) && !can_go_again(NotSent::Moved));
+        assert!(not_sent(NotSent::TooLate).contains("`again`"));
     }
 }

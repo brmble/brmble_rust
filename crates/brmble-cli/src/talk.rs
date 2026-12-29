@@ -43,6 +43,7 @@ const COMMANDS: &str = "\
   join CHANNEL   goes to a channel
   say TEXT       writes to everybody in our channel
   older          shows older messages of the chat, if the server has one
+  again          sends what did not leave once more
   volume N       of everybody, 1 is unchanged
   level NAME N   volume of one user
   who            who is here
@@ -350,8 +351,8 @@ impl Peer {
             }
         }
         while let Some(text) = self.texts.try_recv() {
-            let is_twice = self.chat.as_ref().is_some_and(Written::has_channel_texts)
-                && text.place != TextPlace::Private;
+            let chat = self.chat.as_ref();
+            let is_twice = chat.is_some_and(|chat| chat.shows(&text));
             if aloud && !is_twice {
                 println!("{}", written(&text));
             }
@@ -418,6 +419,10 @@ impl Peer {
                     (reason, _) => format!("{reason:?}"),
                 };
                 let why = clean(&why);
+                // Whoever answers next says again where the chat is. Nothing of this one goes there.
+                for text in self.chat.take().map(Written::lose).unwrap_or_default() {
+                    println!("{text}");
+                }
                 if retry_at.is_none() {
                     return Err(format!("the connection ended: {why}").into());
                 }
@@ -472,14 +477,15 @@ impl Peer {
     }
 
     /// To everybody in our channel. The chat of the server tells it to plain Mumble users too.
-    fn say(&self, text: &str) -> Result<(), Error> {
-        if let Some(chat) = &self.chat {
-            return Ok(chat.say(text)?);
-        }
+    fn say(&mut self, text: &str) -> Result<(), Error> {
         let snapshot = self.call.snapshot();
         let own = snapshot.own_session;
         let user = own.and_then(|session| snapshot.users.get(&session));
         let channel = user.ok_or("not connected")?.channel;
+        if let Some(chat) = self.chat.as_mut().filter(|_| Written::is_for(channel)) {
+            chat.say(channel, text);
+            return Ok(());
+        }
         self.call
             .send_text(TextTarget::Channel(channel), text.into());
         Ok(())
@@ -771,7 +777,7 @@ fn commands() -> Receiver<String> {
     lines
 }
 
-fn obey(line: &str, me: &Peer, keys: &mut Keys) -> Result<Then, Error> {
+fn obey(line: &str, me: &mut Peer, keys: &mut Keys) -> Result<Then, Error> {
     let line = line.trim();
     let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
     let rest = rest.trim();
@@ -810,6 +816,11 @@ fn obey(line: &str, me: &Peer, keys: &mut Keys) -> Result<Then, Error> {
         "older" => {
             let chat = me.chat.as_ref();
             chat.ok_or("this server has no chat of its own")?.older();
+        }
+        "again" => {
+            let chat = me.chat.as_mut();
+            chat.ok_or("this server has no chat of its own")?
+                .say_again()?;
         }
         "volume" => arrived(call.set_volume(rest.parse()?))?,
         "level" => {

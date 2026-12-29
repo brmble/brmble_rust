@@ -233,6 +233,8 @@ pub struct Chat {
     /// Ours in Mumble.
     name: String,
     login: Option<Login>,
+    /// `None` before the first login, and while a [new one](Chat::log_in_again) has to come first.
+    token: Option<String>,
     needs_token: bool,
     /// A strange room came while the token was asked. The answer can be from before that room.
     needs_another: bool,
@@ -287,6 +289,7 @@ impl Chat {
         Self {
             name,
             login: None,
+            token: None,
             needs_token: true,
             needs_another: false,
             is_doubtful: false,
@@ -368,6 +371,18 @@ impl Chat {
             self.asked_token = None;
             self.is_doubtful = false;
         }
+    }
+
+    /// Another server can answer from now on. It gets a question for a token first, and nothing that the one before gave
+    /// or was asked. If we have the same account there, everything goes on.
+    pub fn log_in_again(&mut self) {
+        self.token = None;
+        self.needs_token = true;
+        self.asked_token = None;
+        self.is_doubtful = false;
+        self.stop = None;
+        self.asked.clear();
+        self.waits.clear();
     }
 
     /// What the user looks at.
@@ -486,7 +501,12 @@ impl Chat {
 
     /// For the header of a request to Matrix. Never write it down.
     pub fn token(&self) -> Option<&str> {
-        self.login.as_ref().map(|login| login.token.as_str())
+        self.token.as_deref()
+    }
+
+    /// Who we are on this server. With another account everything that was asked before is over.
+    pub fn account(&self) -> Option<&str> {
+        self.login.as_ref().map(|login| login.user.as_str())
     }
 
     pub fn conversations(&self) -> impl Iterator<Item = &Conversation> {
@@ -600,7 +620,7 @@ impl Chat {
 
     fn wanted(&mut self, now: Time) -> Option<Request> {
         let is_soon = self.asked_token.is_some_and(|asked| now < asked + TOKEN);
-        let needs_now = self.login.is_none() || self.needs_token && self.is_doubtful;
+        let needs_now = self.token.is_none() || self.needs_token && self.is_doubtful;
         if self.needs_token
             && !self.closes
             && (needs_now || !is_soon)
@@ -862,11 +882,12 @@ impl Chat {
     }
 
     fn on_token(&mut self, body: &[u8]) -> Result<(), Shape> {
-        let login = Login::parse(body)?;
-        let is_same = self
-            .login
-            .as_ref()
-            .is_some_and(|old| old.user == login.user);
+        let mut login = Login::parse(body)?;
+        let is_same = self.account() == Some(&login.user);
+        // Also those that go now.
+        let before = self.places.values();
+        self.changed
+            .extend(before.map(|place| place.conversation.clone()));
         if !is_same {
             self.places.clear();
             self.names.clear();
@@ -901,13 +922,13 @@ impl Chat {
             });
             places.insert(id.clone(), place);
         }
-        let gone = mem::replace(&mut self.places, places).into_values();
-        self.changed.extend(gone.map(|place| place.conversation));
+        self.places = places;
         self.changed
             .extend(self.places.values().map(|place| place.conversation.clone()));
         let places = &self.places;
         self.synced.retain(|room| places.contains_key(room));
         self.add_names(login.names.clone());
+        self.token = Some(mem::take(&mut login.token));
         self.login = Some(login);
         self.needs_token = mem::take(&mut self.needs_another);
         // If one of them goes, it is strange once more.

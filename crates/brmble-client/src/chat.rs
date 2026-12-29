@@ -421,7 +421,13 @@ impl Worker {
     fn on_answer(&mut self, ticket: Ticket, answer: Result<Answer, Failure>) {
         let now = self.clock.now();
         match answer {
-            Ok(Answer { status, body }) => self.core.on_answer(now, ticket, status, &body),
+            Ok(Answer { status, body }) => {
+                let before = self.core.account().map(str::to_owned);
+                self.core.on_answer(now, ticket, status, &body);
+                if before.is_some() && before.as_deref() != self.core.account() {
+                    self.leave_account();
+                }
+            }
             Err(failure) => {
                 self.core.on_failure(now, ticket);
                 if let Failure::OtherCertificate(certificate) = failure {
@@ -435,6 +441,21 @@ impl Worker {
             self.has_certificate = true;
             self.show_certificate(Certificate::First(certificate));
         }
+    }
+
+    /// Nothing that was asked for the account before goes on, and nothing that was written there goes to the new one.
+    fn leave_account(&mut self) {
+        self.end_requests();
+        for (conversation, unsent) in &mut self.refused {
+            unsent.sending = Sending::Failed(NotSent::Moved);
+            self.changed.insert(conversation.clone());
+        }
+    }
+
+    /// Each of them ends its connection.
+    fn end_requests(&mut self) {
+        self.asked = JoinSet::new();
+        self.sync = None;
     }
 
     fn on_socket(&mut self, news: SocketNews) {
@@ -455,6 +476,7 @@ impl Worker {
 
     fn stop(&mut self, certificate: Fingerprint) {
         self.is_stopped = true;
+        self.end_requests();
         self.end_socket();
         self.show_certificate(Certificate::Other(certificate));
     }
@@ -505,7 +527,9 @@ impl Worker {
             Note::Trust(certificate) => {
                 self.host.trust(certificate);
                 self.is_stopped = false;
-                self.core.retry();
+                self.end_requests();
+                self.end_socket();
+                self.core.log_in_again();
             }
             Note::Close => {
                 self.core.close();
@@ -562,6 +586,12 @@ impl Worker {
     }
 
     fn send_refused_again(&mut self, number: Number) {
+        let is_moved = |(_, it): &(_, Unsent)| {
+            it.number == number && it.sending == Sending::Failed(NotSent::Moved)
+        };
+        if self.refused.iter().any(is_moved) {
+            return;
+        }
         if let Some((conversation, unsent)) = self.take_refused(number) {
             self.send(number, conversation, unsent.text);
         }

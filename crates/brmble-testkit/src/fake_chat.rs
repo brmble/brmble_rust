@@ -110,6 +110,13 @@ struct State {
     tokens: BTreeMap<String, String>,
     given: u64,
     fault: Option<Fault>,
+    /// Everybody is this user.
+    account: Option<String>,
+    /// By user, and then by the other one: the number of their room.
+    direct: BTreeMap<String, BTreeMap<String, u32>>,
+    /// Requests with this in the path get no answer.
+    hold: Option<&'static str>,
+    held: usize,
     asked: Vec<Asked>,
     /// Connections, also those without a handshake.
     knocks: usize,
@@ -152,6 +159,10 @@ impl FakeChat {
             tokens: BTreeMap::new(),
             given: 0,
             fault: None,
+            account: None,
+            direct: BTreeMap::new(),
+            hold: None,
+            held: 0,
             asked: Vec::new(),
             knocks: 0,
             handshakes: Vec::new(),
@@ -202,6 +213,33 @@ impl FakeChat {
         let mut state = self.shared.lock();
         state.rooms.insert(channel, Room::default());
         state.add(channel, "m.room.create", FRIEND, json!({}), None);
+    }
+
+    /// A room for these two, for who asks for a token from now on. Its number works like that of a channel.
+    pub fn add_direct(&self, user: &str, other: &str) -> u32 {
+        let mut state = self.shared.lock();
+        let room = state.rooms.len() as u32 + 1000;
+        let rooms = state.direct.entry(user.to_owned()).or_default();
+        rooms.insert(other.to_owned(), room);
+        drop(state);
+        self.add_channel(room);
+        room
+    }
+
+    /// From now on everybody is this user, whatever his certificate is. The tokens from before are worth nothing.
+    pub fn set_account(&self, user: &str) {
+        self.shared.lock().account = Some(user.to_owned());
+        self.revoke();
+    }
+
+    /// Requests with this in the path get no answer from now on.
+    pub fn hold(&self, part: Option<&'static str>) {
+        self.shared.lock().hold = part;
+    }
+
+    /// How many of those still wait.
+    pub fn held(&self) -> usize {
+        self.shared.lock().held
     }
 
     /// Whether the users may read a channel. They hear that something changed.
@@ -359,10 +397,18 @@ impl State {
         shown
     }
 
+    fn is_of_others(&self, room: u32, user: &str) -> bool {
+        let mut direct = self.direct.iter();
+        direct.any(|(of, rooms)| of != user && rooms.values().any(|it| *it == room))
+    }
+
     /// `None` if there is nothing new.
     fn sync(&self, user: &str, since: u64) -> Option<Value> {
         let mut join = serde_json::Map::new();
         for (channel, room) in &self.rooms {
+            if self.is_of_others(*channel, user) {
+                continue;
+            }
             let end = room.events.len();
             let is_new = |event: &Event| event.at > since;
             let new = room.events.iter().position(is_new).unwrap_or(end);
@@ -507,6 +553,11 @@ async fn answer(
         });
         state.fault.clone().filter(|_| path != "/ws")
     };
+    let is_held = shared.lock().hold.is_some_and(|part| path.contains(part));
+    if is_held {
+        let _held = Held::new(&shared);
+        std::future::pending::<()>().await;
+    }
     match fault {
         Some(Fault::Silent) => std::future::pending().await,
         Some(Fault::Slow(time)) => sleep(time).await,
@@ -527,7 +578,8 @@ async fn answer(
     let Some(identity) = identity else {
         return Ok(reply(401, "{}"));
     };
-    let user = FakeChat::user(identity);
+    let account = shared.lock().account.clone();
+    let user = account.unwrap_or_else(|| FakeChat::user(identity));
     if path == "/ws" {
         return Ok(open_socket(request, shared));
     }
@@ -645,21 +697,46 @@ impl Drop for Waits<'_> {
     }
 }
 
+/// Also goes when the client ends the connection.
+struct Held<'a>(&'a Shared);
+
+impl<'a> Held<'a> {
+    fn new(shared: &'a Shared) -> Self {
+        shared.lock().held += 1;
+        Self(shared)
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.lock().held -= 1;
+    }
+}
+
 fn give_token(state: &mut State, user: &str) -> Value {
     if !state.tokens.contains_key(user) {
         state.given += 1;
         let token = format!("secret-{}", state.given);
         state.tokens.insert(user.to_owned(), token);
     }
+    let is_direct = |room: &&u32| {
+        let mut direct = state.direct.values();
+        direct.any(|rooms| rooms.values().any(|it| it == *room))
+    };
+    let direct = state.direct.get(user).into_iter().flatten();
+    let direct: BTreeMap<&String, String> = direct
+        .map(|(other, room)| (other, room_id(*room)))
+        .collect();
     let rooms: BTreeMap<String, String> = state
         .rooms
         .keys()
+        .filter(|room| !is_direct(room))
         .map(|channel| (channel.to_string(), room_id(*channel)))
         .collect();
     json!({
         "matrix": {
             "homeserverUrl": "https://matrix.fake.test", "accessToken": state.tokens[user], "userId": user,
-            "botUserId": "@bot:fake.test", "roomMap": rooms, "dmRoomMap": {},
+            "botUserId": "@bot:fake.test", "roomMap": rooms, "dmRoomMap": direct,
         },
         "userMappings": { "Friend": FRIEND },
     })

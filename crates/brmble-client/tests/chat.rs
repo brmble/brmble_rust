@@ -15,6 +15,9 @@ const HERE: Conversation = Conversation::Channel(1);
 /// Far longer than anything takes on a busy machine.
 const LONG: Duration = Duration::from_secs(30);
 
+/// Far shorter than a request lasts by itself.
+const SOON: Duration = Duration::from_secs(10);
+
 struct Bench {
     server: FakeChat,
     identity: Identity,
@@ -417,6 +420,87 @@ fn another_certificate_stops_the_chat_until_the_user_says_yes() {
     bench.until("it goes on", |bench| {
         bench.texts() == ["it is me"] && bench.is_live()
     });
+}
+
+/// Another server can stand behind it, and that one gave us nothing yet.
+#[test]
+fn another_certificate_is_another_login() {
+    let mut bench = Bench::ready();
+    bench.server.hold(Some("/send/"));
+    bench.chat.send(HERE, "to whom?".into());
+    bench.until("it is on its way", |bench| bench.server.held() == 1);
+    let other = ServerCertificate::create();
+    bench.server.set_certificate(other.clone());
+    let start = Instant::now();
+    bench.until("it sees that", |bench| bench.certificates().len() > 1);
+    bench.until("nothing runs", |bench| bench.server.held() == 0);
+    assert!(start.elapsed() < SOON, "{:?}", start.elapsed());
+
+    bench.server.hold(None);
+    let (before, tokens) = (bench.server.asked().len(), bench.asked("/auth/token"));
+    bench.chat.trust(other.fingerprint());
+    bench.until("it goes on", |bench| {
+        bench.texts() == ["to whom?"] && bench.is_live()
+    });
+    let asked = bench.server.asked();
+    assert_eq!(asked[before].path, "/auth/token");
+    assert_eq!(bench.asked("/auth/token"), tokens + 1);
+    assert_eq!(bench.server.texts(1), ["to whom?"]);
+}
+
+/// Somebody else has the PC now, or he took another account along.
+#[test]
+fn nothing_of_another_account_stays() {
+    let server = FakeChat::start().unwrap();
+    let identity = Identity::create().unwrap();
+    let room = server.add_direct(&FakeChat::user(identity.hash()), FRIEND);
+    server.write(room, FRIEND, "only for you");
+    let chat = start(&server, &identity, None);
+    let private = Conversation::Direct(FRIEND.into());
+    chat.open(Some(private.clone()));
+    let mut bench = Bench {
+        server,
+        identity,
+        chat,
+        news: Vec::new(),
+    };
+    let view = |bench: &Bench| bench.chat.view(&private);
+    bench.until("it is there", |bench| {
+        view(bench).is_some_and(|view| view.lines.len() == 1)
+    });
+    // One that never left, and one that is on its way.
+    bench.server.allow(2, false);
+    let hidden = Conversation::Channel(2);
+    bench.until("it is gone", |bench| bench.chat.view(&hidden).is_none());
+    let refused = bench.chat.send(hidden.clone(), "mine".into());
+    bench.server.hold(Some("/send/"));
+    bench.chat.send(HERE, "mine too".into());
+    bench.until("it is on its way", |bench| bench.server.held() == 1);
+
+    bench.news.clear();
+    bench.server.allow(2, true);
+    bench.server.set_account("@other:fake.test");
+    let start = Instant::now();
+    bench.until("nothing runs", |bench| bench.server.held() == 0);
+    assert!(start.elapsed() < SOON, "{:?}", start.elapsed());
+    bench.until("it is another one", |bench| view(bench).is_none());
+    assert!(!bench.chat.conversations().contains(&private));
+    let is_told = |news: &News| news.changed.contains(&private);
+    assert!(bench.news.iter().any(is_told));
+
+    bench.server.hold(None);
+    bench.chat.open(Some(HERE));
+    bench.server.write(1, FRIEND, "for all");
+    bench.until("it works", |bench| bench.texts() == ["for all"]);
+    bench.chat.send_again(refused);
+    bench.chat.send(HERE, "from the other".into());
+    bench.until("it left", |bench| bench.server.texts(1).len() == 2);
+    for (place, text) in [(&HERE, "mine too"), (&hidden, "mine")] {
+        let unsent = bench.chat.view(place).unwrap().unsent.clone();
+        let it = unsent.iter().find(|it| it.text == text).unwrap();
+        assert_eq!(it.sending, Sending::Failed(NotSent::Moved), "{text}");
+    }
+    assert!(bench.server.texts(2).is_empty());
 }
 
 /// From the first request on, and also if it has the right certificate without its key.

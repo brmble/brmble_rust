@@ -4,13 +4,15 @@
 mod sound;
 
 use std::io::Write;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use brmble_testkit::fake_chat::{FRIEND, FakeChat};
 use brmble_testkit::fake_server::{FakeServer, Seen};
 use brmble_testkit::path::compare;
+use brmble_testkit::relay::Relay;
 use brmble_testkit::sim::{Replay, read_wav, write_wav};
 use brmble_testkit::suppression::clicks::Dice;
 
@@ -36,9 +38,13 @@ impl Drop for Folder {
 }
 
 fn brmble(fake: &FakeServer, name: &str, arguments: &[&str]) -> Command {
+    brmble_at(fake.address(), name, arguments)
+}
+
+fn brmble_at(server: SocketAddr, name: &str, arguments: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_brmble"));
     command
-        .args(["talk", "--server", &fake.address().to_string()])
+        .args(["talk", "--server", &server.to_string()])
         .args(["--name", name])
         .args(arguments)
         .env("BRMBLE_PASSWORD", "secret")
@@ -250,4 +256,122 @@ fn a_brmble_server_has_a_chat() {
     assert_eq!(fake.count(is_copy), 1);
     let ben = run("ben", "");
     assert!(ben.contains(": hello from anna"), "{ben}");
+}
+
+/// Somebody who types.
+struct Typist {
+    program: Child,
+    input: ChildStdin,
+}
+
+impl Typist {
+    /// Without a channel he stays in the root channel.
+    fn start(server: SocketAddr, name: &str, channel: Option<&str>) -> Self {
+        let mut arguments = vec!["--microphone", "none", "--loudspeaker", "none"];
+        arguments.extend(
+            channel
+                .into_iter()
+                .flat_map(|channel| ["--channel", channel]),
+        );
+        let mut program = brmble_at(server, name, &arguments).spawn().unwrap();
+        let input = program.stdin.take().unwrap();
+        Self { program, input }
+    }
+
+    fn types(&mut self, command: &str) {
+        writeln!(self.input, "{command}").unwrap();
+    }
+
+    /// Everything that he saw.
+    fn ends(mut self) -> String {
+        self.types("quit");
+        drop(self.input);
+        finish(self.program)
+    }
+}
+
+#[track_caller]
+fn until(what: &str, is_true: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(30);
+    while !is_true() {
+        assert!(Instant::now() < end, "never: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The chat of the server knows nothing about it, so it is as if there was none.
+#[test]
+fn the_root_channel_has_no_chat() {
+    let fake = FakeServer::start("secret").unwrap();
+    let chat = FakeChat::start().unwrap();
+    fake.set_welcome(&format!("Welcome{}", chat.marker()));
+    let mut anna = Typist::start(fake.address(), "anna", None);
+    let mut ben = Typist::start(fake.address(), "ben", None);
+    until("both have a chat", || chat.sockets() == 2);
+    // Both know that by now.
+    std::thread::sleep(Duration::from_millis(500));
+    anna.types("say hello from anna");
+    ben.types("say hello from ben");
+    let texts = |seen: &Seen| matches!(seen, Seen::Text { .. });
+    until("both texts are on the server", || fake.count(texts) == 2);
+    std::thread::sleep(Duration::from_millis(500));
+    let (anna, ben) = (anna.ends(), ben.ends());
+    assert!(anna.contains("hello from ben"), "{anna}");
+    assert!(ben.contains("hello from anna"), "{ben}");
+}
+
+/// Who answers after that can be another server, and says so in its welcome text.
+#[test]
+fn a_new_connection_has_a_new_chat() {
+    let fake = FakeServer::start("secret").unwrap();
+    let relay = Relay::start(fake.address()).unwrap();
+    let (old, new) = (FakeChat::start().unwrap(), FakeChat::start().unwrap());
+    fake.set_welcome(&format!("Welcome{}", old.marker()));
+    let mut anna = Typist::start(relay.address(), "anna", Some("Lobby"));
+    until("the chat knows her", || old.sockets() == 1);
+    std::thread::sleep(Duration::from_millis(500));
+    anna.types("say one");
+    until("it is in the chat", || old.texts(1) == ["one"]);
+    old.hold(Some("/send/"));
+    anna.types("say two");
+    until("it is on its way", || old.held() == 1);
+
+    fake.set_welcome(&format!("Welcome{}", new.marker()));
+    relay.cut();
+    until("the old chat ends", || {
+        old.sockets() == 0 && old.held() == 0
+    });
+    until("the new one knows her", || new.sockets() == 1);
+    std::thread::sleep(Duration::from_millis(500));
+    anna.types("say three");
+    until("it is in the new one", || !new.texts(1).is_empty());
+    let anna = anna.ends();
+    assert!(anna.contains("chat of you: three"), "{anna}");
+    assert!(anna.contains("It can have arrived"), "{anna}");
+    assert_eq!(
+        (old.texts(1), new.texts(1)),
+        (vec!["one".into()], vec!["three".into()])
+    );
+    let is_two = |seen: &Seen| matches!(seen, Seen::Text { html, .. } if html == "two");
+    assert_eq!(fake.count(is_two), 0);
+}
+
+#[test]
+fn a_message_that_did_not_leave_can_go_again() {
+    let fake = FakeServer::start("secret").unwrap();
+    let chat = FakeChat::start().unwrap();
+    fake.set_welcome(&format!("Welcome{}", chat.marker()));
+    let mut anna = Typist::start(fake.address(), "anna", Some("Lobby"));
+    until("the chat knows her", || chat.sockets() == 1);
+    chat.allow(1, false);
+    std::thread::sleep(Duration::from_millis(500));
+    anna.types("say hello");
+    std::thread::sleep(Duration::from_millis(500));
+    chat.allow(1, true);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(chat.texts(1).is_empty());
+    anna.types("again");
+    until("it is in the chat", || chat.texts(1) == ["hello"]);
+    let anna = anna.ends();
+    assert!(anna.contains("your message did not leave"), "{anna}");
 }
