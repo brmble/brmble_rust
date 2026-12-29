@@ -1382,9 +1382,13 @@ fn what_belongs_to_a_channel_goes_with_it() {
     let second = owner(&told);
     told.channel(5, "Baking");
     assert_eq!(owner(&told), second, "a new name while we are there");
-    told.tell(Event::ChannelRemoved(5));
-    told.channel(5, "Baking");
-    assert_ne!(owner(&told), second);
+    let mut owners = vec![first, second];
+    for _ in 0..2 {
+        told.tell(Event::ChannelRemoved(5));
+        told.channel(5, "Baking");
+        assert!(!owners.contains(&owner(&told)), "it was somebody else's");
+        owners.push(owner(&told));
+    }
 }
 
 #[test]
