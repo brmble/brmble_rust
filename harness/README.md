@@ -374,7 +374,7 @@ The other gates of this kind have none, and neither has any mix of talkers. The 
 | This rehearsal only | 0.22 to 0.41 |
 | This rehearsal and the speech before it, with the formula of document 03 | 0.87 to 0.91 |
 
-- **The low one asks too much of ten speakers.** No miss in 120 pieces does not show that a gate is good enough for 512, and there are 47 such gates. Each takes a little of the chance.
+- **The low one asks too much of ten speakers.** No miss in 120 pieces does not show that a gate is good enough for 512. There are 47 gates that decide and have no miss: 41 of them with 115 to 120 pieces, and 6 with 60 mixes of talkers. Each takes a little of the chance.
 - **The high one flatters.** For the swaps it knew only the ten calibration speakers, with 1 miss in 151 pieces. The detector was repaired on exactly that speech.
 - **The 24 evaluation speakers were missing in it.** Measured afterwards with the same frozen instrument, they have 5 misses in 144 pieces. So on the 34 speakers that the repair did not use, 9 of 263 pieces are missed, or 3.4%. The proof allows 17 of 512, or 3.3%.
 - **So this one gate passes with a chance of about 0.5,** as document 03 said beforehand for 4 misses. Worked out from the single swaps of each speaker it is 0.75 to 0.80. The whole proof cannot have a better chance than its weakest gate.
