@@ -48,7 +48,7 @@ mod sending;
 pub(crate) mod whole;
 
 use std::io;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -107,6 +107,10 @@ pub struct CallConfig {
     /// Where the talk key comes from: [`talk_key::keyboard`](crate::talk_key::keyboard). `None` if this
     /// program does not need one. No key is read before [`Call::set_talk_key`].
     pub keyboard: Option<Arc<dyn Keyboard>>,
+    /// The program sets this while the user writes in one of its windows. As long as such a window is in
+    /// front, a talk key that [types](crate::talk_key::KeyKind::Types) then only does that. Otherwise the
+    /// first letter would open the microphone. A hold from before goes on.
+    pub writes: Arc<AtomicBool>,
 }
 
 impl Default for CallConfig {
@@ -124,6 +128,7 @@ impl Default for CallConfig {
             volume: 1.0,
             bluetooth: Vec::new(),
             keyboard: None,
+            writes: Arc::default(),
         }
     }
 }
@@ -351,7 +356,7 @@ impl Call {
             playing: to_playing.clone(),
         };
         let call = Self {
-            talk_key: TalkKey::new(config.keyboard, ends, mode, wishes.silent()),
+            talk_key: TalkKey::new(config.keyboard, config.writes, ends, mode, wishes.silent()),
             client: Some(client),
             backend,
             board,
@@ -842,7 +847,6 @@ impl Drop for Call {
 /// The thread of the microphone by hand, so that it can stand still.
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
     use brmble_device::fake::{Fake, Spec};
