@@ -3,7 +3,8 @@
     python speech.py evaluation 720 speech.wav [SHA256|- [SKIP]]
 
 With a hash, the samples must have that one, also when the file is there already. Then it is not made again. SKIP is
-how many clips to leave out at the start, for speech that no trial has heard yet.
+how many clips to leave out at the start, for speech that no trial has heard yet. Speech that the harness keeps for its
+proof, its rehearsal or its count of false alarms cannot be opened with this.
 
 Clips of 5 to 10 s with 0.8 s of silence around them. Next to the sound it writes speech.json, which says exactly
 which clips these are: the sentences, where they are, and a hash of the samples. The corpus is VCTK 0.92 (CC BY

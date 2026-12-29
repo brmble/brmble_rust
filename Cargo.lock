@@ -796,6 +796,7 @@ dependencies = [
  "opusic-sys",
  "prost",
  "rcgen",
+ "realfft",
  "ring",
  "serde",
  "serde_json",

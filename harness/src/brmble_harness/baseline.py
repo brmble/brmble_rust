@@ -8,7 +8,7 @@ import re
 
 import numpy as np
 
-from . import analysis, delay, metrics, opus, stats, trials
+from . import analysis, delay, detect, metrics, opus, stats, trials
 from .config import limits
 from .pool import run_all
 
@@ -30,7 +30,8 @@ def analyse_run(folder, run, scored=True, kind=None, instead=None):
     case = trials.rig_case(folder, run)
     if instead:
         case.deg = opus.roundtrip(case.ref, *instead)
-    a, m = analysis.analyse(case.ref, case.deg, lim["detectors"], instead or case.codec)
+    places = detect.KNOWN_PLACE if instead else case.places
+    a, m = analysis.analyse(case.ref, case.deg, lim["detectors"], instead or case.codec, places)
     offset = analysis.input_offset(case.ref, run["material"])
     clips = []
     for i, c in enumerate(run["material"]["clips"]):
@@ -184,6 +185,7 @@ def by_variant(rows):
             ),
             "counts": {k: sum(r["counts"][k] for r in runs) for k in runs[0]["counts"]},
             "clip_runs": sum(r["clip_runs"] for r in runs),
+            "cut_off_peaks": sum(len(r["cut_off_peaks"]) for r in runs),
             "gap_ms": sum(r["gap_ms"] for r in runs),
             "clips_not_found": sum(not c["found"] for c in scored),
             "chirps_unclear": sum(r["delay_ms"]["chirps_unclear"] for r in runs),

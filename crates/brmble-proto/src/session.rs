@@ -16,7 +16,7 @@ use crate::control::messages::{
     Version, permission_denied::DenyType, reject::RejectType,
 };
 use crate::control::{ControlMessage, Frame, FrameDecoder, FrameError, tunnel_frame};
-use crate::copies::{CopySwitch, Reported};
+use crate::copies::{CopyNews, CopySwitch, Reported};
 use crate::crypt::{CRYPT_OVERHEAD, CryptState, CryptStats};
 use crate::packet::{Legacy, Packet, PacketError, PacketFormat, Protobuf, TARGET_NORMAL, Voice};
 use crate::{MAX_UDP_PACKET, Time};
@@ -183,6 +183,8 @@ pub enum Event {
         /// Untrusted text.
         reason: Option<String>,
     },
+    /// What the server tells about our packets, about every five seconds, and whether copies help.
+    Copies(CopyNews),
 }
 
 /// A voice packet from another user. An empty `opus` carries no sound.
@@ -426,6 +428,8 @@ pub struct Session {
     changes: Changes,
     /// Whether voice was possible at the last count, and in which channel.
     counted: (bool, Option<u32>),
+    /// What the last [`Event::Copies`] about it said.
+    told_copies: bool,
 }
 
 /// How often something changed so far. The server can mute a user and take that back in one breath. Who
@@ -458,6 +462,7 @@ impl Session {
             udp_restore_used: false,
             changes: Changes::default(),
             counted: (false, None),
+            told_copies: false,
         }
     }
 
@@ -815,6 +820,7 @@ impl Session {
             Phase::Online(_) => self.on_timeout_online(now),
             _ => {}
         }
+        self.tell_copies(now);
     }
 }
 
@@ -825,6 +831,23 @@ impl Session {
 
     fn event(&mut self, event: Event) {
         self.outputs.push_back(Output::Event(event));
+    }
+
+    /// Whether copies help is not only up to an answer of the server, but also to how long ago that was.
+    fn tell_copies(&mut self, now: Time) {
+        let on = self.needs_copies(now);
+        if std::mem::replace(&mut self.told_copies, on) != on {
+            self.event(Event::Copies(CopyNews::Switched { at: now, on }));
+        }
+    }
+
+    /// What the server counted until now says nothing about the network any more.
+    fn count_copies_anew(&mut self, now: Time) {
+        if !self.connection.copies.is_new() {
+            self.connection.copies = CopySwitch::default();
+            self.event(Event::Copies(CopyNews::Anew { at: now }));
+            self.tell_copies(now);
+        }
     }
 
     fn send(&mut self, message: impl Into<ControlMessage>) {
@@ -892,6 +915,7 @@ impl Session {
 
         self.automatic = retry_at.is_some();
         self.phase = retry_at.map_or(Phase::Offline, Phase::Waiting);
+        self.count_copies_anew(now);
         // Forgets the keys and everybody on the server.
         self.connection = Connection::new(now);
         self.outputs.push_back(Output::Close);
@@ -954,7 +978,7 @@ impl Session {
                     self.send_packet_ping(now, Route::Tunnel);
                     self.event(Event::Route(Route::Tunnel));
                     // TCP loses nothing. What the server counts from now on are only pings.
-                    self.connection.copies = CopySwitch::default();
+                    self.count_copies_anew(now);
                 }
             }
         }
@@ -1147,9 +1171,9 @@ impl Session {
         fn block(bytes: &[u8]) -> Option<[u8; 16]> {
             bytes.try_into().ok()
         }
-        let connection = &mut self.connection;
         // One of both sides did not understand the other, so the numbers say nothing about the network.
-        connection.copies = CopySwitch::default();
+        self.count_copies_anew(now);
+        let connection = &mut self.connection;
         match setup {
             CryptSetup {
                 key: Some(key),
@@ -1232,15 +1256,21 @@ impl Session {
         // A number that is left out would count as 0, and the next one as a jump.
         let numbers = [ping.good, ping.late, ping.lost, ping.resync];
         let is_whole = ping.timestamp.is_some() && numbers.iter().all(Option::is_some);
-        if is_whole && connection.route() == Route::Udp {
-            connection.copies.reported(Reported {
-                asked: sent,
-                answered: now,
-                counted,
-            });
+        let counts = is_whole && connection.route() == Route::Udp;
+        let reported = counts.then_some(Reported {
+            asked: sent,
+            answered: now,
+            counted,
+        });
+        if let Some(reported) = reported {
+            connection.copies.reported(reported);
         }
         if let Some(udp) = &mut connection.udp {
             udp.tunnel_answered(now, ping.timestamp());
+        }
+        if let Some(reported) = reported {
+            self.event(Event::Copies(CopyNews::Reported(reported)));
+            self.tell_copies(now);
         }
     }
 

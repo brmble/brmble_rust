@@ -1,13 +1,9 @@
-//! The place for echo cancellation and gain control. Milestone 6 fills it; until then the sound passes
-//! unchanged. Noise suppression is not here but behind the permission, see `suppression.rs`.
+//! The place for echo cancellation. Milestone 6 fills it; until then the sound passes unchanged. The other
+//! two are not here but behind the permission: noise suppression in `suppression.rs` and the automatic volume
+//! in `volume.rs`.
 //!
-//! In this order:
-//!
-//! 1. **Echo cancellation** first, because it has to see what the loudspeaker did to the microphone
-//!    before anything changes it. It also needs what the loudspeaker plays, which comes from the
-//!    mixer through a queue.
-//! 2. **Gain control** last. It is the only one that may cost no delay at all: it can look at the
-//!    level of the past.
+//! Echo cancellation comes first, because it has to see what the loudspeaker did to the microphone before
+//! anything changes it. It also needs what the loudspeaker plays, which comes from the mixer through a queue.
 //!
 //! It works on whole frames before the detector, which then judges the cleaned sound. Delay in here
 //! counts for every word, so each part has to earn it. The README has what the candidates cost.

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use brmble_testkit::fake_server::FakeServer;
 use brmble_testkit::path::compare;
-use brmble_testkit::sim::{read_wav, write_wav};
+use brmble_testkit::sim::{Replay, read_wav, write_wav};
 use brmble_testkit::suppression::clicks::Dice;
 
 /// A folder that is removed again.
@@ -85,6 +85,9 @@ fn a_file_goes_to_the_file_of_somebody_else() {
     }
 }
 
+/// She would like her name to be read as news about copies.
+const ANNA: &str = "copies: on 1.000000000";
+
 /// Returns how much of the speech in one file is in the other.
 fn from_file_to_file() -> f64 {
     let folder = Folder::new("files");
@@ -92,15 +95,14 @@ fn from_file_to_file() -> f64 {
     let said = sound::speech(4.0);
     write_wav(&folder.file("said.wav"), &[&said]).unwrap();
     let heard = folder.file("heard.wav");
-    let ben = brmble(&fake, "ben", &["--to", text(&heard), "--seconds", "12"])
-        .spawn()
-        .unwrap();
+    let to = ["--to", text(&heard), "--seconds", "12", "--show-copies"];
+    let ben = brmble(&fake, "ben", &to).spawn().unwrap();
     wait_for(&fake, "ben");
     let file = folder.file("said.wav");
     let echo = folder.file("nothing.wav");
     let mut anna = brmble(
         &fake,
-        "anna",
+        ANNA,
         &["--from", text(&file), "--to", text(&echo), "--mode", "key"],
     )
     .spawn()
@@ -112,14 +114,24 @@ fn from_file_to_file() -> f64 {
     let ben = finish(ben);
 
     for expected in [
-        "connected as anna",
+        &format!("connected as {ANNA}"),
         ">>> SENDING",
         "nobody with that name",
         "Sending: ",
     ] {
         assert!(anna.contains(expected), "{expected}: {anna}");
     }
-    assert!(ben.contains("anna speaks"), "{ben}");
+    assert!(ben.contains(&format!("{ANNA} speaks")), "{ben}");
+    assert!(ben.contains(&format!("\non the server: {ANNA}")), "{ben}");
+    // Only who asked for them gets the lines about copies, and nobody can be found by them.
+    let is_ours = |line: &&str| line.starts_with("copies:");
+    assert_eq!(anna.lines().filter(is_ours).count(), 0, "{anna}");
+    assert!(Replay::of_log(&ben).unwrap().answers > 0, "{ben}");
+    for line in ben.lines().filter(is_ours) {
+        for other in [ANNA, "ben", "127.0.0.1"] {
+            assert!(!line.contains(other), "{line}");
+        }
+    }
     // Anna hears nobody, and knows where her own file was in that silence.
     assert!(begins(&anna) > 0.0);
     let echo = read_wav(&echo).unwrap();

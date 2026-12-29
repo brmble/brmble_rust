@@ -27,6 +27,8 @@ A Windows client that connects to the existing Mumble server and sends and recei
 | Limits of the harness, frozen | All of `harness/config/limits.json`: every limit, the rules for refusing a recording, and the counted false alarms. Agreed on 2026-12-27, on two conditions: the count is in the file, and the change was reviewed ([03, section 8.4](research/03-automated-audio-testing.md)) |
 | Limits for a mismatch | 0.85 for the low band and 0.33 for the middle band. He first chose 0.84 and 0.55, having been told that they give about one false alarm per hour. The count gave up to 2.4, so that choice did not count any more. Agreed on 2026-12-27, before the new count was opened ([03, section 8.4](research/03-automated-audio-testing.md)) |
 | Brmble beside Opus alone | The harness may also compare Brmble with Opus alone, without a change to the limit of the detector. Agreed on 2026-12-27 with "ja dat mag" ("yes, that is allowed") ([03, section 8.4](research/03-automated-audio-testing.md), question D) |
+| The measuring tool and its proof | Two situations decide: Mumble tuned for low latency, and the way in which Brmble sends. Everything else is measured and published, and decides nothing. The tool allows for the volume control of Mumble and for the moments when it moves its buffer. "Too soft" is judged beside the same speech as well. A skip of 10 ms counts with a click or a jump. The 24 speakers of the rehearsal help to set the limits, and can never be proof again. He was told that this makes passing easier, that the chance to pass was computed as 78 to 95% for the proof and 42 to 78% for a rehearsal before it, with the low numbers as the safer guess, and that a failed rehearsal uses up the last ten new voices. Agreed on 2026-12-28. The same day he saw the new limits beside the old ones and agreed to exactly those numbers. They replace the ones that were frozen on 2026-12-27 ([03, section 8.4, G](research/03-automated-audio-testing.md)) |
+| The level of Brmble | Over all texts together at most 1 dB softer or louder than it should be. That it has no volume control yet is no fault, and is reported. Agreed on 2026-12-28. The 1 dB was set when it was known that Brmble passes it, so it guards against a loss that comes later ([03, section 8.4, G](research/03-automated-audio-testing.md)) |
 | Installing packages | `apt-get` inside Docker for test images, and `sudo apt-get install libpulse-dev` in the job on GitHub. Nothing else with `sudo` or `apt` (2026-12-27) |
 | Windows test PC | The owner's Windows PC may be used for testing, including the official Mumble client and the virtual audio devices already on it (2026-12-26) |
 | Platform code outside its crates | One exception: the client of the line test, `crates/brmble-line`, may keep Windows awake while it measures. That is one marked file with one call, and it is off again as soon as the measurement ends, stops or fails. The rest of that crate stays free of platform code (2026-12-28) |
@@ -100,7 +102,7 @@ Six crates: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-client`, `
 | 9 | Chat, direct messages, screen share and the other existing features | Planned separately | 8 |
 | 10 | Android and iPhone | Planned separately. Build libopus for ARM without its runtime CPU detection first: that reads a file on the audio thread (see `crates/brmble-engine/README.md`) | 7 |
 
-**State of milestone 0** (2026-12-28): the harness is built, and tested on calibration speech and 60 recordings of Mumble. It is **not proven yet**: the proof on 64 unused speakers has not been run. The limits are frozen ([03, section 8.4](research/03-automated-audio-testing.md)). The rehearsal on 24 other speakers was **not good enough**: two of 170 gates failed, because untouched recordings fall outside some ranges, and because five swapped packets are not always found. So the proof waits for a decision of the owner.
+**State of milestone 0** (2026-12-28): the harness is built, and tested on calibration speech and 60 recordings of Mumble. It is **not proven yet**: the proof on 64 unused speakers has not been run. The limits are frozen ([03, section 8.4](research/03-automated-audio-testing.md)). The rehearsal on 24 other speakers was **not good enough**: two of 170 gates failed, because untouched recordings fall outside some ranges, and because five swapped packets are not always found. The owner then agreed to another form of the proof, and to new limits. Those are frozen. After that comes a new rehearsal, with the last ten speakers, and then the proof.
 
 **In parallel:** 0 with 2, and 3 with 4. UI work can start after milestone 2, because the UI only uses the public API of `brmble-client`.
 
@@ -114,6 +116,18 @@ Six crates: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-client`, `
 - The loss at the start of a call: repair it in the product, and show on the real loudspeaker that it is gone. In the client of the harness it was gone in one run.
 - Sound that is lost during a call, for all three clients: none was found in one run of each on a calm PC. That looked at 20% of the time only, so it does not replace the gate for dropouts.
 - A busy PC, and another microphone and loudspeaker.
+
+**An idea for milestone 6, not planned:** when the microphone loses sound, give the network of the noise suppression something better than silence, because now the noise comes back for a moment ([numbers](../crates/brmble-engine/README.md#noise-suppression)).
+
+**Another idea for milestone 6, not planned:** make the first moment after the press of a talk key softer, because the click of that key falls in it ([the first real ones](../crates/brmble-testkit/README.md)). Not now: how long that moment has to be depends on the delay of each microphone, somebody who speaks at once would lose the start of a word, and all we have is one person with 14 or 15 presses. If it comes, then as a choice of the user ("start sending so many ms after the press"), off by default, and after recordings of more people.
+
+**And one for voice activation, not planned:** on a microphone that is silent between sounds, let the detector wait for eight frames instead of four. Then clicks of up to 60 ms do not open it, but every start leaves 40 ms later and about 5 of 100 more lose something. Only if somebody with voice activation and such a microphone complains, because a lost start of a word is worse than a click.
+
+**Three places where the automatic volume is worse than Mumble, with an idea for each, not planned** ([numbers](../crates/brmble-engine/README.md#automatic-volume)):
+
+- *A loud cough as the very first sound, before a soft voice.* Let the first level be a guess until there are 3 s of speech, so that softer speech replaces it after half a second instead of 1.5. The risk: the soft end of a first sentence then counts too soon.
+- *The first 2 s after somebody really becomes softer.* Go half of the way after half a second of softer speech, and the rest after 1.5 s. The risk: the gain moves at every soft end of a sentence.
+- *Whispering after a normal voice.* It counts as somebody further away, because only the level is compared. A whisper has no pitch and a voice in the room has, so 1.5 s of speech without any pitch could count at once. The risk: hiss that passes as speech.
 
 **DRED in milestone 5 is decided:** tried on 2026-12-28 with libopus 02ba31e, no. On N4 it gave no gain over what we send now, and on N5 a small one, with deep concealment on our side. Look again only if there is a reason ([numbers](../crates/brmble-testkit/compare/README.md#copies-inside-the-present-rate-and-dred)).
 
@@ -132,6 +146,7 @@ Proposed, frozen in milestone 1. The full list, the statistics, **which profiles
 | Latency in the container | Reported, not decisive |
 | ViSQOL and PLCMOS per blocking profile, equal bandwidth | Not worse by more than 0.10 (95% interval) |
 | Gaps, discontinuities and delay jumps per blocking profile | At most 0.5 per minute more, or 10% if that is more (95% interval) |
+| Level of the voice, over all texts | At most 1 dB softer or louder than what should come out (95% interval). When Mumble talks that is Mumble to Mumble with the same speech, and when Brmble talks it is the microphone through Opus alone. The texts that differ most are shown beside it. Agreed on 2026-12-28 |
 | PLCMOS with burst loss, Brmble to Brmble | Mean at least 0.15 better, and the 95% interval above zero |
 | Word error rate (reported, not blocking) | At most 1 percentage point higher |
 | Dropouts in one hour on a good network | Our own counters 0; the detector within its frozen allowance |

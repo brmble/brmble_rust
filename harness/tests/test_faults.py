@@ -4,11 +4,15 @@ This proves the wiring on every change. How often faults are found in real speec
 self-test, not here.
 """
 
+import json
+from dataclasses import replace
+
 import numpy as np
 import pytest
+import soundfile
 from synth import recording
 
-from brmble_harness import analysis, faults, opus, trials
+from brmble_harness import analysis, cli, detect, faults, opus, report, trials
 from brmble_harness.config import limits
 
 SR = 48000
@@ -29,7 +33,8 @@ NOT_ON_NOISE = {n for n in faults.FAULTS if n.startswith("clipping_word")}
 
 @pytest.mark.parametrize("name", [n for n in faults.FAULTS if n not in trials.INFORMATION | NOT_ON_NOISE])
 def test_fault(case, name):
-    r = trials.fault_trial(case, name, (0,), LIM["detectors"], RANGES, [])
+    same = trials.level_once_more(case)
+    r = trials.fault_trial(case, name, (0,), LIM["detectors"], RANGES, [], same_speech_db=same)
     assert "skipped" not in r, r
     assert r["found"] == (name not in trials.CONTROLS), r
 
@@ -111,6 +116,7 @@ def test_faults_avoid_moments_that_already_had_an_event(case):
 def test_fault_without_its_event_is_a_miss(case):
     """The judge must be able to say no: clean audio passed off as damaged."""
     _, m = analysis.analyse(case.ref, case.deg, LIM["detectors"])
+    m["level_beside_db"] = 0.0
     for name in faults.FAULTS:
         if name not in trials.CONTROLS:
             marks = [{"at_s": 5.0, "end_s": 5.1, "ms": 10, "level_db": 0.0, "speech_ms": 1000}]
@@ -120,24 +126,98 @@ def test_fault_without_its_event_is_a_miss(case):
 def test_unmeasurable_is_an_alarm(case):
     """Silence has no delay, drift or gain. None of that may read as fine."""
     _, m = analysis.analyse(case.ref, 0 * case.deg, LIM["detectors"])
-    assert {"delay_ms", "drift_ppm", "gain_db"} <= set(trials.run_alarms(m, RANGES))
+    assert {"delay_ms", "drift_ppm", "level_change_db"} <= set(trials.run_alarms(m, RANGES))
 
 
 @pytest.mark.parametrize("name", list(trials.RUN_FAULTS))
 def test_only_a_value_on_the_right_side_finds_a_fault(case, name):
     """No measurement, or one that is wrong the other way, does not show that the fault was seen."""
     _, m = analysis.analyse(case.ref, 0 * case.deg, LIM["detectors"])
-    m["bands"]["20400-24000"]["output_db"] = m["bands"]["9000-12000"]["change_db"] = None
+    m["bands"]["20400-24000"]["output_db"] = m["stopband_beside_peaks_db"] = m["treble_change_db"] = None
     m["noise_floor_dbfs"] = m["seconds_judged"] = None
     assert not trials.judge(name, [], m | {"seconds_judged": 0, "clip_runs": None}, RANGES)[0]
     wrong = {
         "delay_20ms": {"delay_ms": m["delay_ms"] | {"speech": {"median": -50}}},
         "drift_plus_200ppm": {"drift_ppm": -200},
         "drift_minus_200ppm": {"drift_ppm": 200},
-        "quiet_6db": {"gain_db": 20},
     }.get(name)
     if wrong:
         assert not trials.judge(name, [], m | {"seconds_judged": 20, "clip_runs": 0} | wrong, RANGES)[0]
+
+
+LOSSES = {"quiet_2db": 2, "quiet_3db": 3, "quiet_4db": 4, "quiet_6db": 6.02, "loud_2db": -2, "loud_1db": -1}
+
+
+@pytest.mark.parametrize("name", LOSSES)
+def test_a_loss_of_level_is_as_large_as_its_name_says(case, name):
+    before, after = (trials.speech_level(case.ref, x) for x in (case.deg, faults.FAULTS[name](case)[0]))
+    assert before - after == pytest.approx(LOSSES[name], abs=0.05)
+
+
+def test_the_level_is_judged_by_itself_and_beside_the_same_speech(case):
+    """At 6 dB both measures must find it, so each is proven. A smaller loss is found by whichever sees it."""
+    _, m = analysis.analyse(case.ref, case.deg, LIM["detectors"])
+    low, far = RANGES["level_min_db"] - 0.1, -RANGES["level_beside_db"] - 0.1
+    for itself in (low, 9):
+        for beside in (far, 0):
+            m |= {"level_change_db": itself, "level_beside_db": beside}
+            assert trials.judge("quiet_6db", [], m, RANGES)[0] == (itself == low and beside == far)
+            found, evidence = trials.judge("quiet_3db", [], m, RANGES)
+            assert found == (itself == low or beside == far)
+            assert evidence["ways"] == {"by itself": itself == low, "beside the same speech": beside == far}
+    # Too loud is the other side of the same two measures.
+    for itself in (RANGES["level_max_db"] + 0.1, 0):
+        for beside in (RANGES["level_beside_db"] + 0.1, 0):
+            m |= {"level_change_db": itself, "level_beside_db": beside}
+            found, evidence = trials.judge("loud_2db", [], m, RANGES)
+            assert evidence["ways"] == {"by itself": itself > 0, "beside the same speech": beside > 0}
+            assert found == (itself > 0 or beside > 0)
+    # Louder is not softer, and no value is no finding.
+    for value in (20, None):
+        m |= {"level_change_db": value, "level_beside_db": value}
+        assert not trials.judge("quiet_3db", [], m, RANGES)[0]
+
+
+def test_nobody_can_forget_the_same_speech(case):
+    """Without it the control is not quiet, and so the gate fails, instead of checking less in silence."""
+    context = LIM["detectors"], RANGES, []
+    r = trials.fault_trial(case, "none", (0,), *context)
+    assert r["found"] and "level_beside_db" in r["evidence"]["run"]
+    same = trials.speech_level(case.ref, case.deg)
+    assert not trials.fault_trial(case, "none", (0,), *context, same_speech_db=same)["found"]
+    # Good speech that is much softer than the same speech elsewhere is a false alarm.
+    assert trials.fault_trial(case, "none", (0,), *context, same_speech_db=same + 3)["found"]
+
+
+def test_other_speech_has_no_level_beside_this_speech(case):
+    """Backwards it is exactly as loud, and it is other speech."""
+    other = case.deg[::-1].copy()
+    a = detect.prepare(case.ref, other)
+    assert abs(detect.levels(a)["level_change_db"] - trials.speech_level(case.ref, case.deg)) < 0.1
+    assert trials.speech_level(case.ref, other) is None
+
+
+def test_a_skip_counts_with_a_click_or_with_a_jump(case):
+    _, m = analysis.analyse(case.ref, case.deg, LIM["detectors"])
+    mark, clean = {"at_s": 5.0, "ms": -10}, m["events"]
+    jump = {"kind": "delay_jump", "at_s": 5.1, "ms": -10.0, "between_s": [4.9, 5.1]}
+
+    def ways(*events, name="skip_10ms", **other):
+        found, evidence = trials.judge(name, [mark | other], m | {"events": clean + list(events)}, RANGES)
+        return found, evidence["ways"] if name == "skip_10ms" else None
+
+    def click(ms):
+        return {"kind": "discontinuity", "at_s": 5.0 + ms / 1000, "ms": 1}
+
+    assert ways() == (False, {"click": False, "jump": False})
+    assert ways(jump) == (True, {"click": False, "jump": True})
+    assert ways(click(4)) == ways(click(-4)) == (True, {"click": True, "jump": False})
+    assert ways(jump, click(0)) == (True, {"click": True, "jump": True})
+    # The next packet is 10 ms away, and a click there is another one. Neither does a jump of another size count.
+    assert not ways(click(6))[0] and not ways(click(-10))[0] and not ways(jump | {"ms": 10.0})[0]
+    # A step of the delay stays, so there a click says too little.
+    assert not ways(click(0), name="step_20ms", ms=20)[0]
+    assert ways(jump | {"ms": 20.0}, name="step_20ms", ms=20)[0]
 
 
 def test_event_at_another_time_is_a_miss(case):
@@ -158,3 +238,48 @@ def test_everything_the_specification_lists_is_covered_or_named():
     assert listed <= set(faults.FAULTS)
     assert set(trials.TALKER_FAULTS) == {"talker_missing", "packets_buffered_by_count"}
     assert any("D7" in k for k in faults.NOT_COVERED) and any("D13" in k for k in faults.NOT_COVERED)
+
+
+def test_cut_off_peaks_explain_only_as_much_as_mumble_makes(case):
+    """With more of them than calibration showed, the energy above 20.4 kHz counts as it is."""
+    _, m = analysis.analyse(case.ref, case.deg, LIM["detectors"])
+    m["seconds_judged"], m["stopband_beside_peaks_db"], m["bands"]["20400-24000"]["output_db"] = 60.0, -90.0, -40.0
+    few = int(RANGES["cut_off_per_minute"])
+    m["cut_off_peaks"] = [{"at_s": 5.0, "samples": 1}] * few
+    assert not {"stopband_db", "cut_off_per_minute"} & set(trials.run_alarms(m, RANGES))
+    m["cut_off_peaks"] = [{"at_s": 5.0, "samples": 1}] * (few + 1)
+    assert {"stopband_db", "cut_off_per_minute"} <= set(trials.run_alarms(m, RANGES))
+
+
+def test_cut_off_peaks_are_real_in_recordings_and_false_behind_a_codec(case):
+    _, m = analysis.analyse(case.ref, case.deg, LIM["detectors"])
+    m["events"], m["seconds_judged"] = [], 60.0
+    m["cut_off_peaks"] = [{"at_s": 5.0, "samples": 1}] * 99
+    m["bands"]["20400-24000"]["output_db"] = -99.0
+    found, evidence = trials.judge("none", [], m, RANGES | {"events_may_be_real": True})
+    assert not found and list(evidence["real"]) == ["cut_off_per_minute"]
+    assert trials.judge("none", [], m, RANGES | {"events_may_be_real": False})[0]
+
+
+def test_one_case_by_itself_is_judged_as_in_the_self_test(case, monkeypatch, tmp_path, capsys):
+    """`harness trial` is there to look at a case of the self-test, so it has to be the same case and the same judge."""
+    key, asked, real = ("codec-40k-10ms", "p240", 0), [], analysis.analyse
+    lim = limits()
+
+    def analyse(ref, deg, lim, codec=None, places=None):
+        asked.append((codec, places))
+        return real(ref, deg, lim, codec, places)
+
+    monkeypatch.setattr(analysis, "analyse", analyse)
+    monkeypatch.setattr(trials, "offline_case", lambda *a: replace(case))
+    monkeypatch.setattr(trials, "level_once_more", lambda c: None)
+    assert cli.main(["trial", "gap_10ms", "/".join(map(str, key)), "--out", str(tmp_path)]) == cli.PASS
+    assert len(asked) == 3 and set(asked) == {(case.codec, case.places)}
+    got = json.loads((tmp_path / "trial.json").read_text())
+    base = trials.clean(case, lim["detectors"])["events"]
+    want = trials.fault_trial(replace(case), "gap_10ms", key, lim["detectors"], lim["ranges"][key[0]], base)
+    assert got["found"] == want["found"] and got["marks"] == report.rounded(json.loads(json.dumps(want["marks"])))
+    # What is measured is what a recording can hold, so the sound in the folder gives the same.
+    held = soundfile.read(tmp_path / "fault.wav")[0]
+    again = real(soundfile.read(tmp_path / "input.wav")[0], held, lim["detectors"], case.codec, case.places)[1]
+    assert again["counts"] == got["measures"]["counts"]

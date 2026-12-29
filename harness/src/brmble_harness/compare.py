@@ -1,7 +1,9 @@
 """Brmble in the place of official Mumble: the same speech with all four combinations of talker and listener.
 
 The rules are those of docs/research/03, section 3.4. Every combination uses the same rig, detectors and
-limits. The rules for a verdict on a client belong to a later milestone, so this gives only numbers.
+limits. The rules for a verdict on a client belong to a later milestone, so this gives only numbers. It fails when a
+client fails or gives no output, when Brmble cuts off more voice peaks at full scale than Mumble, and when Brmble is
+softer or louder than it should be.
 """
 
 import functools
@@ -12,15 +14,17 @@ import re
 import statistics
 
 import numpy as np
+from scipy.stats import binomtest
 
-from . import bare, baseline, rig, trials
+from . import bare, baseline, opus, rig, trials
 from .config import limits
 from .pool import run_all
 
-# Why a measure is outside its range without being a surprise. Only on that side of the range.
-EXPECTED = {
-    ("gain_db", "low"): "Brmble leaves the level alone until milestone 6, and Mumble always makes speech louder",
-}
+# Over all texts together Brmble may be this much softer or louder than what should come out, with the whole 95%
+# interval (docs/research/03, section 8.4, G). It was set when it was known that Brmble passes, so it guards against a
+# loss that comes later.
+LEVEL_DB = 1.0
+WORST = 5  # texts to show beside it, because a mean can hide a loss in a few of them
 
 
 def combinations(mumble, brmble):
@@ -65,6 +69,23 @@ def own_words(folder):
     return out
 
 
+def levels(folder, run):
+    """[{"db", "alone_db"}] of each piece of a recording: how much louder the speech came out than it went in, and what
+    Opus alone makes of the same input. The last only if Brmble talks, because then nothing else may change the level.
+    """
+    talker, out = rig.clients(run["variant"])[0], []
+    for k in range(trials.parts(run)):
+        case = trials.rig_case(folder, run, k)
+        alone = opus.roundtrip(case.ref, *rig.codec(talker)) if rig.is_brmble(talker) else None
+        out.append(
+            {
+                "db": trials.speech_level(case.ref, case.deg),
+                "alone_db": None if alone is None else trials.speech_level(case.ref, alone),
+            }
+        )
+    return out
+
+
 def analyse_run(folder, run, kind):
     row = baseline.analyse_run(folder, run, kind=kind)
     cpu, stall = run["host_cpu"], run["stall"]
@@ -85,6 +106,7 @@ def analyse_run(folder, run, kind):
         "load": {"cpu": cpu["mean"], "cpu_1s": cpu["max_1s"], "stall_ms": stall["late_ms_max"]},
         "refused": refused(folder),
         "bare": beside,
+        "levels": levels(folder, run),
     }
 
 
@@ -312,16 +334,29 @@ def summary(every, variants, kind):
             "client_failed": [{"run": r["run"], "why": r["client_error"]} for r in all_mine if r["client_error"]],
             "alarms": _alarms(mine, v) if kind else None,
             "difference": _difference(judged, first, v) if v != first else {},
+            "cut_off": _cut_off(judged, first, v) if v != first else None,
+            "level": _level(judged, first, v, kind) if v != first else None,
             "load_alone": _load([r for r in all_mine if r["parallel"] == 1]),
             "load_beside": _load([r for r in all_mine if r["parallel"] > 1]),
             "delay_alone": _delay(alone, first, v),
             "delay_beside": _delay(beside, first, v),
-            "level_change_db": baseline._summary([x for r in mine if (x := r["level_change_db"]) is not None]),
+            "level_change_db": baseline._summary(known := _levels(mine)),
+            "level_unknown": len(mine) - len(known),
             "own_dropouts": sum("DROPOUTS" in x for r in all_mine for w in r["own_words"].values() for x in w.values()),
         }
-    failed = any(x["without_output"] or x["client_failed"] for x in out.values())
+    failed = any(
+        x["without_output"]
+        or x["client_failed"]
+        or (x["cut_off"] and x["cut_off"]["too_many"])
+        or (x["level"] and x["level"]["ok"] is False)
+        for x in out.values()
+    )
+    # Not enough speakers, or nothing to hold the level of a text against. The demand is about all texts, so then
+    # nobody knows, and that is no pass.
+    against = [x["level"] for x in out.values() if x["level"]]
+    unknown = any(x["ok"] is None for x in against)
     return {
-        "status": "fail" if failed else "pass",
+        "status": "fail" if failed else "unknown" if unknown else "pass",
         "limits": kind,
         "block_measured": all(r.get("block_ms") for r in every),
         "not_final": limits()["not_final"],
@@ -335,11 +370,17 @@ def summary(every, variants, kind):
 
 
 def _alarms(rows, variant):
-    """How many runs were outside the range of each measure, and why that was to be expected."""
-    talker = rig.clients(variant)[0]
+    """How many runs were outside the range of each measure.
+
+    The ranges are those of Mumble, and its volume control always makes speech louder. So they say nothing about the
+    level when Brmble talks: _level() judges that.
+    """
+    own = {"level_change_db"} if rig.is_brmble(rig.clients(variant)[0]) else set()
     out = {}
     for r in rows:
         for measure, a in r["alarms"].items():
+            if measure in own:
+                continue
             side = "none" if a["value"] is None else "low" if a["low"] is not None and a["value"] < a["low"] else "high"
             x = out.setdefault(f"{measure} {side}", {"runs": 0, "of": len(rows), "worst": None, "limit": None})
             x["runs"] += 1
@@ -347,8 +388,6 @@ def _alarms(rows, variant):
                 x["limit"] = a[side]
                 worse = min if side == "low" else max
                 x["worst"] = a["value"] if x["worst"] is None else worse(x["worst"], a["value"])
-            why = EXPECTED.get((measure, side)) if rig.is_brmble(talker) else None
-            x["expected"] = why
     return dict(sorted(out.items()))
 
 
@@ -358,6 +397,72 @@ def _pairs(rows, first, variant):
     if len(by) != len(rows):
         raise rig.RigError("two recordings of one text and combination in one session")
     return [(r, by[first, *key]) for (v, *key), r in by.items() if v == variant and (first, *key) in by]
+
+
+def _cut_off(rows, first, variant):
+    """Voice peaks cut off at full scale, against the first combination with the same speech.
+
+    Brmble may not have more of them than Mumble. When Brmble talks, the sum over all texts decides, because without a
+    volume control it should have none. When Mumble talks, its own volume control makes them, and not twice the same.
+    Then it counts only if more texts have more of them than fewer, beyond what chance does in 1 of 20 series.
+    """
+    peaks = [(len(r["cut_off_peaks"]), len(b["cut_off_peaks"])) for r, b in _pairs(rows, first, variant)]
+    here, there = sum(a for a, _ in peaks), sum(b for _, b in peaks)
+    more, fewer = sum(a > b for a, b in peaks), sum(a < b for a, b in peaks)
+    if rig.is_brmble(rig.clients(variant)[0]):
+        too_many = here > there
+    else:
+        too_many = more > fewer and binomtest(more, more + fewer, alternative="greater").pvalue < 0.05
+    return {
+        "here": here,
+        "first": there,
+        "texts_more": more,
+        "texts_fewer": fewer,
+        "too_many": bool(too_many),
+    }
+
+
+def _levels(rows):
+    """The level of every recording in which the speech was recognised. Another voice has a level too."""
+    return [x for r in rows if r["delay_ms"]["speech"] and (x := r["level_change_db"]) is not None]
+
+
+def _level(rows, first, variant, kind):
+    """How much softer or louder Brmble is than what should come out, over all pieces of speech.
+
+    When Mumble talks, that is what Mumble makes of the same speech for itself: its volume control works before the
+    packets are sent. When Brmble talks, it is what Opus alone makes of the microphone. `ok` is None when nobody can
+    say it: too few speakers for an interval, or speech with nothing to hold it against.
+    """
+    talker = rig.clients(variant)[0]
+    own, ranges = rig.is_brmble(talker), limits()["ranges"]
+    name = next((n for n, c in trials.OFFLINE.items() if c == rig.codec(talker)[:2]), None) if own else kind
+    limit = ranges[name]["level_beside_db"] if name else None
+    pieces, silent, alone, factors = [], [], [], {"speaker": [], "trace": [], "run": []}
+    for i, (r, b) in enumerate(_pairs(rows, first, variant)):
+        for k, (x, y) in enumerate(zip(r["levels"], b["levels"], strict=True)):
+            should, text = x["alone_db"] if own else y["db"], f"{r['seed']}, piece {k + 1}"
+            if None in (x["db"], should):
+                (silent if x["db"] is None else alone).append(text)
+                continue
+            pieces.append({"text": text, "db": x["db"] - should})
+            for f, value in (("speaker", r["seed"].split(".")[0]), ("trace", r["trace"]), ("run", i)):
+                factors[f].append(value)
+    all_of_them = baseline._interval([p["db"] for p in pieces], factors)
+    ok = None if all_of_them is None else -LEVEL_DB <= all_of_them["low"] and all_of_them["high"] <= LEVEL_DB
+    if ok and alone:
+        ok = None  # Mumble gave no output there, so nobody knows what should come out
+    worst = sorted(pieces, key=lambda p: -abs(p["db"]))
+    return {
+        "against": "Opus alone" if own else first,
+        "difference": all_of_them,
+        "ok": False if silent else ok,  # what cannot be measured is not fine
+        "silent": silent,
+        "nothing_beside_it": alone,
+        "limit_of_a_piece": limit,
+        "outside": [p for p in worst if limit is not None and abs(p["db"]) > limit],
+        "worst": worst[:WORST],
+    }
 
 
 def _difference(rows, first, variant):

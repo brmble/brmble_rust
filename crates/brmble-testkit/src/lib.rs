@@ -3,6 +3,7 @@
 //! The network impairment proxy, the headless peer and the simulator: see the README of this crate.
 //! The rest is for tests of the client: a small server and a router.
 
+pub mod echo;
 pub mod fake_server;
 pub mod network;
 pub mod path;

@@ -424,7 +424,7 @@ impl State {
         if let Stage::Reconnecting(_, seconds) = &mut self.model.stage {
             *seconds = line
                 .retry_at
-                .map_or(0, |time| seconds_until(time, &call.voice.client().clock()));
+                .map_or(0, |time| seconds_until(time, &call.voice.clock()));
         }
         let online = self.model.stage == Stage::Online;
         let tunnel = online
@@ -967,7 +967,7 @@ impl State {
             Intent::Join(channel) => {
                 if let Some(call) = &self.call {
                     forget(&mut self.model, "channel");
-                    call.voice.client().join_channel(channel);
+                    call.voice.join_channel(channel);
                 }
             }
             Intent::PushToTalk(on) => {
@@ -1265,7 +1265,7 @@ fn apply(
             line.tunnel.get_or_insert(now);
         }
         Event::Route(Route::Udp) => line.tunnel = None,
-        Event::BandwidthLimit(_) => {}
+        Event::BandwidthLimit(_) | Event::Copies(_) => {}
         Event::PermissionDenied {
             kind,
             permission,
