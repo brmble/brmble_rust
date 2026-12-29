@@ -518,6 +518,15 @@ impl Stream {
         };
         // Above 0 there is too little delay.
         let mut error = self.needed() - round.clock - target;
+        let delay = &round.config.delay;
+        // A correction goes on until nothing is left, and never turns round for what would not start one.
+        let done = (1.0 - self.speed) * error as f64 <= 0.0;
+        if done && -samples(delay.down) < error && error < samples(delay.up) {
+            // Close enough, and what a hold-up cost is made up for.
+            self.speed = 1.0;
+            (self.cutting, self.wanting, self.behind) = (false, 0, None);
+            return;
+        }
         if self.rest <= 0 {
             error += self.stretch(error, round);
         } else if self.behind.is_some() && error < -NEAR {
