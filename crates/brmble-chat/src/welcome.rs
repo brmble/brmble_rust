@@ -43,7 +43,7 @@ impl Api {
         let (host, port) = if let Some(rest) = server.strip_prefix('[') {
             let (host, port) = rest.split_once(']')?;
             let is_address = host.parse::<std::net::Ipv6Addr>().is_ok();
-            (Some(host).filter(|_| is_address)?, port)
+            (is_address.then_some(host)?, port)
         } else {
             let (host, port) = server.split_at(server.find(':').unwrap_or(server.len()));
             let is_name = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.');
