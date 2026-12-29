@@ -300,17 +300,18 @@ def picture():
 
 
 def wait_for_server():
-    end = time.monotonic() + 240
+    end, seen = time.monotonic() + 240, None
     while time.monotonic() < end:
         try:
             line = http.client.HTTPSConnection(HOST, PORT, context=insecure(), timeout=5)
             line.request("GET", "/health")
-            if line.getresponse().status == 200:
+            seen = line.getresponse().status
+            if seen == 200:
                 return
-        except (OSError, http.client.HTTPException):
-            pass
+        except (OSError, http.client.HTTPException) as error:
+            seen = repr(error)
         time.sleep(1)
-    raise RuntimeError("the Brmble server does not start")
+    raise RuntimeError(f"the Brmble server does not start: {seen}")
 
 
 def probe(answers, administrator, folder):
@@ -469,6 +470,8 @@ def main():
         for name in (f"{RUN}-mumble", f"{RUN}-brmble"):
             state = docker("inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", name, check=False)
             print(f"     {name}: {answers.clean(state).strip()}")
+            # Everything in here was made for this run and is gone after it.
+            print(docker("logs", "--tail", "60", name, check=False))
     finally:
         stop_servers()
         shutil.rmtree(folder, ignore_errors=True)
