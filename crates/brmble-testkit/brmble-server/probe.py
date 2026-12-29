@@ -4,6 +4,7 @@
 
 It starts a Mumble server and the Brmble server in Docker, both only for this machine, with secrets and
 users that exist only for this run. `ANSWERS` gets one file per question, for the tests of our client.
+The folder `answers` beside this file holds those of 2026-12-29.
 Tokens and hashes in them are replaced. Exits with an error if something is not as we read it in the source.
 """
 

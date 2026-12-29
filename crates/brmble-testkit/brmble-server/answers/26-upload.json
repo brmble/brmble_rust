@@ -1,0 +1,16 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/_matrix/media/v3/upload?filename=a.png",
+    "body": {
+      "bytes": 73
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "content_uri": "mxc://probe.test/dk40gqlaQ4BT2U0RO1WSHw9gg8XN25Hn"
+  }
+}
