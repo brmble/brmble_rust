@@ -125,4 +125,4 @@ fn is_device(name: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -385,6 +385,8 @@ impl Disk {
         let mut problems: Vec<_> = problem.into_iter().collect();
         let lose = |kept: &mut Kept, problems: &mut Vec<String>| {
             kept.lost = true;
+            // Maybe he had switched it off, so nobody is asked before he says that he wants it.
+            kept.no_update_check = true;
             problems.push("You are muted until you unmute yourself".into());
         };
         if !problems.is_empty() {

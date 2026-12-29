@@ -153,6 +153,32 @@ fn the_choice_and_a_version_that_failed_are_remembered() {
     program.close();
 }
 
+/// Maybe the user had switched it off. Nobody knows, so GitHub hears nothing before he says that he wants it.
+#[test]
+fn without_the_settings_nobody_is_asked() {
+    let data = Folder::new();
+    fs::write(data.0.join("settings.json"), "{\"no_update_check\": tr").unwrap();
+    let source = Imagined::with("0.2.0");
+    let mut program = start_with(source.options(), &data);
+    let model = program.wait("message", |model| storage(model).is_some());
+    let text = storage(&model).unwrap();
+    assert!(text.contains("does not look for new versions"), "{text}");
+    program.wait("choice", |model| {
+        model.settings.updates.is_some_and(|updates| !updates.on)
+    });
+    program.send(Intent::Mute(true));
+    program.settle();
+    assert!(source.state().looks.is_empty());
+    program.send(Intent::LookForUpdates(true));
+    program.wait("offer", |model| can(model) == Some(Can::Now));
+    program.close();
+    // It is a choice like every other one.
+    let mut program = start_with(source.options(), &data);
+    program.wait("offer", |model| can(model) == Some(Can::Now));
+    assert_eq!(storage(&program.model()), None);
+    program.close();
+}
+
 #[test]
 fn a_build_that_is_no_release_does_not_speak_of_it() {
     let data = Folder::new();

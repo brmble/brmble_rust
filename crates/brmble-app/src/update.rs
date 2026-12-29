@@ -17,8 +17,7 @@ use std::time::{Duration, Instant};
 
 use brmble_update::Version;
 use brmble_update::signed::{Key, Zip};
-use brmble_update::swap::{self, Obstacle, Place, TO_START};
-use brmble_update::unpack::unpack;
+use brmble_update::swap::{self, Obstacle, TO_START};
 use brmble_update::web::Web;
 
 use crate::notice::{Can, News};
@@ -166,13 +165,13 @@ impl Source for GitHub {
         let bytes = Web::new()
             .download(&zip, go_on)
             .map_err(|trouble| other(&trouble))?;
-        let files = unpack(&bytes).map_err(|wrong| other(&wrong))?;
-        let unpacked = Place::claim(&self.program)
-            .and_then(|place| place.unpack(&files))
-            .map_err(|obstacle| match obstacle {
-                Obstacle::OtherCopy => Problem::OtherCopy,
-                obstacle => other(&obstacle),
-            })?;
+        // Somebody can connect after the last byte too, and then the disk has to be quiet.
+        let go_on = || go_on(zip.size());
+        let unpacked = swap::prepare(&self.program, &bytes, &go_on);
+        let unpacked = unpacked.map_err(|obstacle| match obstacle {
+            Obstacle::OtherCopy => Problem::OtherCopy,
+            obstacle => other(&obstacle),
+        })?;
         let (arguments, ours) = (self.arguments.clone(), self.ours);
         Ok(Box::new(move || {
             // Nobody is left to hear how it went. The version that runs after it says so.
@@ -352,7 +351,13 @@ impl Updates {
     pub fn close(&mut self, news: &News) {
         match news {
             News::CameBack { .. } => self.seen = true,
-            _ => self.later = self.found.map(|found| found.version),
+            _ => {
+                self.later = self.found.map(|found| found.version);
+                // Its files go with the next start. Until then there can be a newer one.
+                if matches!(self.phase, Phase::Ready(_)) {
+                    self.phase = Phase::Waits;
+                }
+            }
         }
     }
 

@@ -253,6 +253,20 @@ fn later_is_until_there_is_another_one() {
     bench.wait_for(None);
 }
 
+/// Also after the download. Otherwise nobody would hear of a newer one before the next start.
+#[test]
+fn later_lets_a_version_on_the_disk_go() {
+    let source = Imagined::with("0.2.0");
+    let mut bench = Bench::ready(&source);
+    let seen = bench.pass().unwrap();
+    bench.updates.close(&seen);
+    assert!(matches!(bench.updates.phase, Phase::Waits));
+    assert_eq!(bench.pass(), None);
+    source.state().answer = Ok(Some(found("0.3.0")));
+    bench.now += EVERY;
+    bench.wait_for(there("0.3.0", Can::Now));
+}
+
 #[test]
 fn a_download_says_how_far_it_is() {
     let source = Imagined::with("0.2.0");

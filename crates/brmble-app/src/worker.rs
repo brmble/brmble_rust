@@ -62,6 +62,9 @@ const TEXTS: usize = 64;
 const TUNNEL: Duration = Duration::from_secs(10);
 /// A server can send names of megabytes. Nobody can read more than this.
 const LONGEST_NAME: usize = 1000;
+/// After the settings were lost.
+const NO_UPDATES: &str =
+    "Brmble does not look for new versions until you choose that in the settings";
 /// `ChanACL::Enter` of Mumble.
 const ENTER: u32 = 4;
 /// How long the program waits at its end for the connection and the files.
@@ -662,6 +665,7 @@ impl State {
                 question,
                 problem,
             } => {
+                let silent = kept.lost && kept.no_update_check && self.updates.is_some();
                 self.take(kept);
                 self.remember_failed();
                 if self.model.stage == Stage::Starting {
@@ -671,7 +675,10 @@ impl State {
                         Stage::Connect
                     };
                 }
-                self.complain(problem);
+                self.complain(problem.map(|problem| match silent {
+                    true => format!("{problem}. {NO_UPDATES}"),
+                    false => problem,
+                }));
             }
             Done::Opened { attempt, access } if attempt == self.attempt => match access {
                 Ok(Opened::Ready(access)) => self.dial(*access),
