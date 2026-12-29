@@ -11,7 +11,8 @@
 //!    between the words go up and down.
 //! 2. **A change that lasts** cannot wait for that. If somebody is much louder for half a second, or softer for
 //!    one and a half, the level starts anew from there. If it was only a shout, or somebody else in the room,
-//!    the level from before comes back. Speech that is very much softer takes longer to count.
+//!    the level from before comes back. Speech that is very much softer takes longer to count, but
+//!    not if it is near that level.
 //! 3. **The gain** goes to where the level wants it, with a limited speed, and up only while somebody speaks.
 //! 4. **A guard against peaks** has the whole packet in hand, so it can turn down before a peak comes. That
 //!    costs no delay. A peak right at the start of a packet leaves little time for it: then the guard goes
@@ -56,11 +57,12 @@ const AROUND: f32 = 6.3;
 const SOFTER: usize = 150;
 const SOFT: f32 = 2.5;
 /// Speech that is as soft as a pause between words is often of somebody else in the room. So if the level is known
-/// from this many frames, it takes so many more before that counts.
+/// from this many frames, it takes so many more before that counts. Not if it is near the level from before: that
+/// comes back after [`LOUDER`] frames.
 const KNOWN: u32 = 300;
 const FAR: u32 = 500;
 /// A new level is the usual one after this many frames of speech. Until then the one before it can come back.
-const USUAL: u32 = 500;
+const USUAL: u32 = 1500;
 
 /// Frames of which the level is compared, to know a steady sound, and by how many dB speech varies in them.
 const LATELY: usize = 40;

@@ -323,9 +323,9 @@ If that comparison is not equal, it is done again with only the sound that had n
   - Not of the volume, but near it: the encoder starts fresh with every utterance, so nothing in it goes over a mute. But the closing packet of a mute can still leave, and it is made with the encoder's memory of the packets just before it, also if those are thrown away.
 - **It opens and closes nothing.** Voice activation and the meter keep hearing the microphone as it is.
 - **The gain is steady while somebody speaks on.** It follows an average of the power of speech that fades with 10 s of speech: what is 10 s old counts for about a third of what is new, what is 30 s old for a twentieth, and nothing ever for exactly zero. The gain goes up by at most 12 dB per second. In a pause it stays where it is, so it does not raise the noise of the room between the words.
-- **A change that lasts has a way of its own:** half a second of speech that is 6 dB louder, or one and a half seconds that are 4 dB softer. If the loud part was only a shout, the old level comes back.
+- **A change that lasts has a way of its own:** half a second of speech that is 6 dB louder, or one and a half seconds that are 4 dB softer. If the loud part was only a shout, the old level comes back: half a second of speech is enough that is at most 3 dB louder and 8 dB softer than it, for as long as it is remembered. That is 15 s of speech after the change.
 - **What does not count as a voice:** steady sounds, sounds shorter than 0.15 s, such as clicks, and frames of which a part is silent, such as those that fade, or have a hole or a part that may not leave. Some microphones give silence between sounds, and there every click stands out. Without that rule twenty clicks of 60 ms, with nobody speaking, brought the gain to 29 dB. [measured]
-- **Somebody else in the room is a voice too.** Speech that is more than 16 dB softer than the level of the user has to go on for 6.5 s before it counts, and when the user is back, so is his level.
+- **Somebody else in the room is a voice too.** Speech that is more than 16 dB softer than the level of the user has to go on for 6.5 s before it counts, and when the user is back, so is his level. **The exception is a level that is still remembered:** if the user became louder less than 15 s of speech ago, somebody else who is about as loud as the user was before counts after half a second. That is the price in the table below.
 - **Switching counts at once.** The gain moves to or from 0 dB by at most 0.6 dB per frame, so there is no click. Another microphone starts at 0 dB.
 
 **It raises the noise of the room as much as the voice.** Who sends in the pauses too, with a held key or `Continuous`, should have the [noise suppression](#noise-suppression) on as well: Mumble has a filter against noise on by default.
@@ -357,7 +357,7 @@ If that comparison is not equal, it is done again with only the sound that had n
 | | Ours | Mumble |
 |---|---|---|
 | Shout of 1.3 s, the next sentence | -4.4 dB (-15) | -7.1 to -7.5 dB (-21) |
-| Shout of 6 s, the next sentence | -8.4 dB (-20) | -7.6 to -9.1 dB (-16) |
+| Shout of 6 s, the next sentence | -4.9 dB (-17) | -7.6 to -9.1 dB (-16) |
 | Laughter, the first 2 s after it | -1.3 dB (-6) | -2.0 to -2.7 dB (-9) |
 | Loud cough between sentences, soft voice, the first 2 s after it | -3.4 dB (-14) | -13.8 dB (-22) |
 | **Loud cough as the very first sound, soft voice, the first 3 s** | -11.6 dB (-20) | -5.4 dB (-13) |
@@ -367,9 +367,22 @@ If that comparison is not equal, it is done again with only the sound that had n
 | Samples at full scale that it adds | 0 | up to 70 |
 | Share of the shout, laughter or cough that is bent by more than a tenth | 0.0 to 0.8% (1.9%) | 0.0 to 0.6% (2.4%), without its filter against noise |
 
-In the bold rows it is worse than Mumble. The whispering is as loud as in Mumble after about 10 s. And there is a weakness: **after more than 5 s of very loud speech a normal voice can stay about 20 dB too soft for more than 12 s,** because the level from before is forgotten by then. That was one of ten talkers; Mumble had it back after 5 s.
+In the bold rows it is worse than Mumble. The whispering is as loud as in Mumble after about 10 s.
 
 [measured on 2026-12-29 by a program outside this repository, with the source of Mumble's filter and its defaults, noise 30 dB below the voice, and ours without noise suppression. Bent: moments of 5 ms with something that no gain explains that moves within 10 ms. Sounds: AVID version 4 (Zenodo 10524873, CC BY 4.0), ten talkers; VocalSound (Zenodo 14722710, CC BY-SA 4.0), 25 times laughter and 29 coughs, 16 kHz; Thorsten-Voice emotional version 02 (OpenSLR 110, CC0), one talker who whispers.]
+
+**It remembers the level from before for 15 s of speech, and that has a price.** The owner chose this on 2026-12-29 instead of 5 s, knowing that it does not pass the rule that was written down before the measurement. That rule asked that nobody else in the room becomes louder sooner than with 5 s (rule B), and that fails in 20 of 25 cases. By the level alone it cannot tell the user who calms down from somebody else who is as loud as the user was before.
+
+| | 5 s of memory | 15 s, as it is now | Mumble |
+|---|---|---|---|
+| The user was 17 dB louder for 11 s and calms down: his voice is within 3 dB again after | 9.3 s (worst 15.2) | 0.9 s (worst 2.8) | - |
+| **The price:** the user became 17 dB louder and stays so, and 8 to 20 s later somebody else speaks as loud as the user was before. That person is 6 dB louder after | 3.5 s, or not within the 8 s that he speaks | 0.6 to 0.9 s | 1.2 to 1.3 s |
+
+- That person then becomes 12 to 22 dB louder, about as loud as the user was. When the user speaks again he is too loud for about 1.4 s, and for up to 9 s in the worst case.
+- In the first 5 s of speech after the change it is like that with 5 s of memory too, and in Mumble always.
+- Somebody 17 dB softer than the user, who stays as loud as he was, changes nothing: the gain is the same in every frame.
+
+[measured on 2026-12-29 by a program outside this repository, simulated: ten calibration speakers, middle of the ten. All cases are in #107]
 
 **Not measured yet:** the time that it takes on a calm PC. On one in use that was lost in the spread: -2 to 13 µs more per frame in three runs.
 
