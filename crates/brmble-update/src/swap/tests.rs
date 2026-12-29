@@ -1,5 +1,7 @@
 //! With files that are no programs. The ones with real processes are in `tests/swap.rs`.
 
+use std::sync::atomic::Ordering::SeqCst;
+
 use super::*;
 
 struct Folder(PathBuf);
@@ -75,6 +77,10 @@ fn both_ways_exchange_the_two_and_put_them_back() {
         let old = unpacked.place.old_version();
         assert_eq!(fs::read_to_string(&old).unwrap(), "old");
         assert!(is_left_behind(&old) && !is_left_behind(&folder.program()));
+        assert_eq!(
+            folder.text("Brmble update/texts/LICENSE").as_deref(),
+            Some("text")
+        );
         unpacked.place.put_back().unwrap();
         assert_eq!(unpacked.place.old_version(), folder.program());
         assert_eq!(folder.text(PROGRAM).as_deref(), Some("old"));
@@ -244,8 +250,12 @@ fn whatever_an_update_left_is_tidied() {
     folder.write(old, "old");
     folder.write("LICENSE", "text of the old one");
     folder.write("mine", "of the user");
-    folder.write(&format!("{new}/LICENSE"), "text of the new one");
-    folder.write(&format!("{new}/licences/a"), "a");
+    folder.write("Brmble update/texts/LICENSE", "text of the new one");
+    folder.write("Brmble update/texts/licences/a", "a");
+    // Nobody signed these.
+    folder.write("Brmble update/texts/mine", "of somebody else");
+    folder.write("Brmble update/texts/Brmble.exe", "of somebody else");
+    folder.write("Brmble update/texts/licences/a b", "of somebody else");
     assert!(tidy(&folder.program()));
     assert_eq!(folder.text(PROGRAM).as_deref(), Some("new"));
     assert_eq!(
@@ -253,8 +263,146 @@ fn whatever_an_update_left_is_tidied() {
         Some("text of the new one")
     );
     assert_eq!(folder.text("licences/a").as_deref(), Some("a"));
+    assert_eq!(folder.text("licences/a b"), None);
     assert_eq!(folder.text("mine").as_deref(), Some("of the user"));
     assert!(!folder.0.join(FOLDER).exists());
+}
+
+/// A virus scanner took the new program away before it came into place.
+#[test]
+fn texts_without_their_program_are_not_taken() {
+    let folder = Folder::new("scanner");
+    folder.write("LICENSE", "text of the old one");
+    let unpacked = folder.unpack();
+    fs::remove_file(folder.0.join("Brmble update/new").join(PROGRAM)).unwrap();
+    drop(unpacked);
+    assert!(tidy(&folder.program()));
+    let text = folder.text("LICENSE");
+    assert_eq!(text.as_deref(), Some("text of the old one"));
+    assert_eq!(folder.text("licences/a"), None);
+}
+
+/// And the power fails before they are gone.
+#[test]
+fn the_old_version_never_takes_the_texts_of_the_one_that_failed() {
+    let folder = Folder::new("failed-texts");
+    folder.write("LICENSE", "text of the old one");
+    let unpacked = folder.unpack();
+    unpacked.place.exchange(WAYS[0].1).unwrap();
+    unpacked.place.put_back().unwrap();
+    assert_eq!(folder.text("Brmble update/texts/LICENSE"), None);
+    drop(unpacked);
+    assert!(tidy(&folder.program()));
+    let text = folder.text("LICENSE");
+    assert_eq!(text.as_deref(), Some("text of the old one"));
+}
+
+/// Makes a link to a folder. On Windows that is a junction, for which nobody needs a right.
+fn link_to(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        // `cmd` reads a `/` as the start of an option.
+        let plain = |path: &Path| path.to_str().unwrap().replace('/', "\\");
+        let mut command = Command::new("cmd");
+        command.args(["/c", "mklink", "/j", &plain(link), &plain(target)]);
+        assert!(command.stdout(Stdio::null()).status().unwrap().success());
+    }
+}
+
+#[test]
+fn nothing_is_removed_behind_a_link() {
+    let (folder, other) = (Folder::new("link"), Folder::new("link-target"));
+    for name in ["new/mine", "texts/LICENSE", "old.exe", "failed.exe"] {
+        other.write(name, "of somebody else");
+    }
+    link_to(&other.0, &folder.0.join(FOLDER));
+    assert!(matches!(folder.claim(), Err(Obstacle::Folder(_))));
+    // Nothing of this is ours, so there is nothing to tidy.
+    assert!(tidy(&folder.program()));
+    for name in ["new/mine", "texts/LICENSE", "old.exe", "failed.exe"] {
+        assert_eq!(other.text(name).as_deref(), Some("of somebody else"));
+    }
+    assert_eq!(other.text(LOCK), None);
+    assert_eq!(folder.text("LICENSE"), None);
+}
+
+/// One level deeper it is only the link that goes.
+#[test]
+fn nothing_is_taken_from_behind_a_link() {
+    for name in ["texts", "texts/licences", "new"] {
+        let (folder, other) = (Folder::new("inner"), Folder::new("inner-target"));
+        for name in ["LICENSE", "a"] {
+            other.write(name, "of somebody else");
+        }
+        let link = folder.0.join(FOLDER).join(name);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        link_to(&other.0, &link);
+        tidy(&folder.program());
+        for name in ["LICENSE", "a"] {
+            let text = other.text(name);
+            assert_eq!(text.as_deref(), Some("of somebody else"), "{link:?}");
+        }
+        assert_eq!(folder.text("LICENSE"), None);
+        assert_eq!(folder.text("licences/a"), None);
+    }
+}
+
+#[test]
+fn a_folder_in_the_place_of_a_file_is_not_removed() {
+    for name in ["old.exe", "failed.exe"] {
+        let folder = Folder::new(&format!("folder-{name}"));
+        let mine = format!("{FOLDER}/{name}/mine");
+        folder.write(&mine, "of the user");
+        assert!(folder.claim().is_err());
+        assert!(!tidy(&folder.program()));
+        assert_eq!(folder.text(&mine).as_deref(), Some("of the user"));
+    }
+}
+
+/// Three copies: the first is done, the second had opened the file before that, and the third makes a new one.
+#[test]
+fn a_lock_that_was_removed_is_no_lock() {
+    let folder = Folder::new("lock");
+    let first = folder.claim().unwrap();
+    let path = folder.0.join(FOLDER).join(LOCK);
+    let second = File::options().write(true).open(&path).unwrap();
+    let is_other = |taken| matches!(taken, Err(Obstacle::OtherCopy));
+    assert!(is_other(take_lock(&second, &path)));
+    assert!(first.leave() || !path.exists());
+    assert!(is_other(take_lock(&second, &path)), "nobody has one");
+    let third = folder.claim().unwrap();
+    second.unlock().unwrap();
+    assert!(is_other(take_lock(&second, &path)), "the third has one");
+    assert!(is_still_there(&third._lock, &path).unwrap());
+}
+
+/// At every moment at most one of many copies thinks that it is alone.
+#[test]
+fn copies_that_come_and_go_never_meet() {
+    let folder = Folder::new("many");
+    let inside = std::sync::atomic::AtomicU32::new(0);
+    let end = Instant::now() + Duration::from_secs(2);
+    let copy = || {
+        let mut count = 0;
+        while Instant::now() < end {
+            let Ok(place) = Place::claim_for(&folder.program(), Duration::ZERO) else {
+                continue;
+            };
+            assert_eq!(inside.fetch_add(1, SeqCst), 0, "two at once");
+            thread::yield_now();
+            inside.fetch_sub(1, SeqCst);
+            place.leave();
+            count += 1;
+        }
+        count
+    };
+    let counts = thread::scope(|scope| {
+        let copies = [(); 4].map(|()| scope.spawn(copy));
+        copies.map(|copy| copy.join().unwrap())
+    });
+    assert!(counts.iter().sum::<u32>() > 20, "{counts:?}");
 }
 
 #[test]

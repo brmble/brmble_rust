@@ -6,6 +6,7 @@
 //! Brmble.exe
 //! Brmble update\lock        held by the copy that updates, until its end
 //! Brmble update\new\...     what was unpacked
+//! Brmble update\texts\...   the rest of it, once the program is in place
 //! Brmble update\old.exe     the version from before, until the new one runs
 //! Brmble update\failed.exe  a version that did not start, if somebody still held it
 //! ```
@@ -19,12 +20,13 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File, TryLockError};
+use std::hash::{BuildHasher, RandomState};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use ring::digest::{Digest, SHA256, digest};
 
@@ -34,6 +36,7 @@ use crate::unpack::{self, PROGRAM};
 const FOLDER: &str = "Brmble update";
 const LOCK: &str = "lock";
 const NEW: &str = "new";
+const TEXTS: &str = "texts";
 const OLD: &str = "old.exe";
 const FAILED: &str = "failed.exe";
 
@@ -109,8 +112,11 @@ pub fn is_left_behind(program: &Path) -> bool {
 
 /// Removes what an earlier update left, and takes the texts of a new version that is in place. Says
 /// whether nothing is left. For the start of the program: does nothing while another copy updates.
+///
+/// **Only for a program that has shown its window.** This removes `old.exe`, and without that there is no
+/// way back from a version that does not start.
 pub fn tidy(program: &Path) -> bool {
-    if !folder_of(program).is_dir() {
+    if !is_real_folder(&folder_of(program)) {
         return true;
     }
     Place::claim_for(program, Duration::ZERO).is_ok_and(|place| place.leave())
@@ -130,14 +136,14 @@ impl Place {
     fn claim_for(program: &Path, patience: Duration) -> Result<Self, Obstacle> {
         let folder = folder_of(program);
         fs::create_dir_all(&folder)?;
+        // Behind a link are files of somebody else, and maybe another disk.
+        if !is_real_folder(&folder) {
+            return Err(io::Error::from(ErrorKind::NotADirectory).into());
+        }
         let mut options = File::options();
         options.write(true).create(true).truncate(false);
         let lock = patiently(patience, || options.open(folder.join(LOCK)))?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Err(Obstacle::OtherCopy),
-            Err(TryLockError::Error(error)) => return Err(error.into()),
-        }
+        take_lock(&lock, &folder.join(LOCK))?;
         let place = Self {
             program: program.into(),
             folder,
@@ -145,22 +151,21 @@ impl Place {
             _lock: lock,
         };
         place.take_texts();
-        let gone = |name| patiently(patience, || remove(&place.folder.join(name)));
-        gone(NEW)?;
-        gone(FAILED)?;
+        let path = |name| place.folder.join(name);
+        patiently(patience, || remove_folder(&path(NEW)))?;
+        patiently(patience, || remove_folder(&path(TEXTS)))?;
+        patiently(patience, || remove_file(&path(FAILED)))?;
         // The only reason for this that lasts is a program that runs from it.
-        gone(OLD).map_err(|_| Obstacle::OtherCopy)?;
+        patiently(patience, || remove_file(&path(OLD))).map_err(|_| Obstacle::OtherCopy)?;
         Ok(place)
     }
 
     /// Writes the files of a new version next to the present one.
     pub fn unpack(self, files: &[unpack::File]) -> Result<Unpacked, Obstacle> {
         let new = self.folder.join(NEW);
-        let is_program = |file: &&unpack::File| file.name == PROGRAM;
-        let program = files.iter().find(is_program);
+        let program = files.iter().find(|file| file.name == PROGRAM);
         let program = program.ok_or(io::Error::from(ErrorKind::NotFound))?;
-        // The program is the first one: texts without it are those of a version in place, see `take_texts`.
-        for file in std::iter::once(program).chain(files.iter().filter(|file| !is_program(file))) {
+        for file in files {
             let path = new.join(&file.name);
             fs::create_dir_all(path.parent().unwrap_or(&new))?;
             patiently(self.patience, || {
@@ -175,22 +180,21 @@ impl Place {
         })
     }
 
-    /// The texts and licences belong to the program that is in place now, if that one is not in the
-    /// folder any more. A failure here is no reason for anything: they come again with the next version.
+    /// The texts and licences in this folder belong to the program that is in place now, see `exchange`.
+    /// A failure here is no reason for anything: they come again with the next version.
     fn take_texts(&self) {
-        let (new, to) = (self.folder.join(NEW), self.program.with_file_name(""));
-        if new.join(PROGRAM).exists() {
-            return;
-        }
-        for folder in ["", "licences"] {
-            let Ok(entries) = fs::read_dir(new.join(folder)) else {
+        let (texts, to) = (self.folder.join(TEXTS), self.program.with_file_name(""));
+        for folder in ["", "licences/"] {
+            let from = texts.join(folder);
+            if !is_real_folder(&from) {
                 continue;
-            };
-            let to = to.join(folder);
-            let _ = fs::create_dir_all(&to);
-            for entry in entries.flatten() {
-                if entry.file_type().is_ok_and(|kind| kind.is_file()) {
-                    let _ = fs::rename(entry.path(), to.join(entry.file_name()));
+            }
+            let _ = fs::create_dir_all(to.join(folder));
+            for entry in fs::read_dir(&from).into_iter().flatten().flatten() {
+                let name = format!("{folder}{}", entry.file_name().display());
+                let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
+                if is_file && name != PROGRAM && unpack::is_ours(&name) {
+                    let _ = fs::rename(entry.path(), to.join(name));
                 }
             }
         }
@@ -199,8 +203,10 @@ impl Place {
     /// Whether nothing is left.
     fn leave(self) -> bool {
         let Self { folder, _lock, .. } = self;
+        // While we hold it. After that the file can be the one that another copy holds.
+        let removed = remove_file(&folder.join(LOCK));
         drop(_lock);
-        remove(&folder.join(LOCK)).is_ok() && fs::remove_dir(&folder).is_ok()
+        removed.is_ok() && fs::remove_dir(&folder).is_ok()
     }
 }
 
@@ -253,8 +259,16 @@ type Link = fn(&Path, &Path) -> io::Result<()>;
 
 impl Place {
     /// `new\Brmble.exe` becomes the program, and the program becomes `old.exe`. After an error everything
-    /// is as before.
+    /// is as before. Then the rest of `new` becomes `texts`, which says that it belongs to the program: a
+    /// scanner can take `new\Brmble.exe` away too.
     fn exchange(&self, link: Link) -> io::Result<()> {
+        self.exchange_programs(link)?;
+        // Without this they come with the next version.
+        let _ = self.rename(&self.folder.join(NEW), &self.folder.join(TEXTS));
+        Ok(())
+    }
+
+    fn exchange_programs(&self, link: Link) -> io::Result<()> {
         let (new, old) = (self.folder.join(NEW).join(PROGRAM), self.folder.join(OLD));
         // With a second name for the old file there is a program at every moment, and Windows lets us
         // replace it while it runs. Not every disk has such names.
@@ -262,7 +276,7 @@ impl Place {
             if self.rename(&new, &self.program).is_ok() {
                 return Ok(());
             }
-            patiently(self.patience, || remove(&old))?;
+            patiently(self.patience, || remove_file(&old))?;
         }
         self.rename(&self.program, &old)?;
         let moved = self.rename(&new, &self.program);
@@ -274,15 +288,14 @@ impl Place {
 
     /// `old.exe` becomes the program again.
     fn put_back(&self) -> io::Result<()> {
-        let old = self.folder.join(OLD);
+        let (old, texts) = (self.folder.join(OLD), self.folder.join(TEXTS));
+        // These are of the version that failed. They go first, so that the old one never takes them.
+        let _ = self.rename(&texts, &self.folder.join(NEW));
         self.rename(&old, &self.program).or_else(|_| {
             // Somebody started the new version by hand, for example.
             self.rename(&self.program, &self.folder.join(FAILED))?;
             self.rename(&old, &self.program)
-        })?;
-        // These texts are of the version that failed.
-        let _ = patiently(self.patience, || remove(&self.folder.join(NEW)));
-        Ok(())
+        })
     }
 
     /// Where the old version is after something went wrong.
@@ -342,17 +355,51 @@ fn without_ours(arguments: impl IntoIterator<Item = OsString>) -> Vec<OsString> 
     kept
 }
 
-/// A file or a folder with all that is in it. It may be gone already.
-fn remove(path: &Path) -> io::Result<()> {
-    let removed = match fs::symlink_metadata(path) {
-        Ok(found) if found.is_dir() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
-        Err(error) => Err(error),
-    };
-    match removed {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        removed => removed,
+/// A folder, and no link or junction to one.
+fn is_real_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|found| found.is_dir())
+}
+
+/// Locks this file, which was opened with this name.
+fn take_lock(lock: &File, path: &Path) -> Result<(), Obstacle> {
+    match lock.try_lock() {
+        Ok(()) if is_still_there(lock, path)? => Ok(()),
+        Ok(()) | Err(TryLockError::WouldBlock) => Err(Obstacle::OtherCopy),
+        Err(TryLockError::Error(error)) => Err(error.into()),
     }
+}
+
+/// Whether the file that we locked is the one with this name. The copy that had it before can have removed
+/// it while we waited, and then another one can hold a new file with this name.
+///
+/// Rust has no way to ask Windows whether two files are the same one. So it gets a time that no other file
+/// has, and that is there under the name too.
+fn is_still_there(lock: &File, path: &Path) -> io::Result<bool> {
+    let random = RandomState::new().hash_one(());
+    // Between 1980 and 2100, which every disk can write down, some only in steps of two seconds.
+    let seconds = 315_600_000 + random % 3_780_000_000;
+    lock.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))?;
+    let ours = lock.metadata()?.modified()?;
+    Ok(fs::metadata(path)
+        .and_then(|found| found.modified())
+        .is_ok_and(|named| named == ours))
+}
+
+/// It may be gone already.
+fn remove_folder(path: &Path) -> io::Result<()> {
+    or_gone(fs::remove_dir_all(path))
+}
+
+/// Never a folder, so that this cannot take more than one file with it. It may be gone already.
+fn remove_file(path: &Path) -> io::Result<()> {
+    or_gone(fs::remove_file(path))
+}
+
+fn or_gone(removed: io::Result<()>) -> io::Result<()> {
+    removed.or_else(|error| match error.kind() {
+        ErrorKind::NotFound => Ok(()),
+        _ => Err(error),
+    })
 }
 
 fn patiently<T>(patience: Duration, mut action: impl FnMut() -> io::Result<T>) -> io::Result<T> {
