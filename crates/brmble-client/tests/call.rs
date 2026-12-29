@@ -137,6 +137,9 @@ fn a_flood_of_chat_disturbs_no_voice() {
                 anna.call.set_muted(false);
                 wait_until("open again", || !anna.call.is_muted());
             }
+            // Otherwise there is hardly an utterance yet that could have an end.
+            anna.say(sound::speech(1.0), true);
+            wait_until("anna is heard", || anna.call.meter().sending);
             anna.call.set_muted(true);
             is_silent(&fake);
         });
