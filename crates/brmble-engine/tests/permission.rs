@@ -903,14 +903,21 @@ impl Series {
     /// It turns all sound from a place on around, and looks whether that changes a packet from before. The last
     /// place that does was at least in the filter. That mixes two frames, so what is older than those had left.
     /// Without the filter that place is in the packet itself, and so is all before it.
+    ///
+    /// The other sign can move a decision, and then this says nothing about that place. A bit softer mostly moves
+    /// none, so then it is asked again with that. Only if that does not help either, it had not left.
     fn had_left(&self, steps: &[Step], sound: &[f32], run: &Run, moment: usize) -> Option<usize> {
         let changes = |from: usize| {
-            let turned = sound.iter().enumerate();
-            let turned = turned.map(|(n, s)| if n >= from { -s } else { *s });
-            let other = self.play(steps, &turned.collect::<Vec<f32>>());
-            // With another decision a packet can also change by that.
-            run.decisions[..moment] == other.decisions[..moment]
-                && run.before(moment).eq(other.before(moment)).not()
+            for change in [-1.0, 0.99, 0.999] {
+                let changed = sound.iter().enumerate();
+                let changed = changed.map(|(n, s)| if n >= from { change * s } else { *s });
+                let other = self.play(steps, &changed.collect::<Vec<f32>>());
+                // With another decision a packet can also change by that.
+                if run.decisions[..moment] == other.decisions[..moment] {
+                    return run.before(moment).eq(other.before(moment)).not();
+                }
+            }
+            false
         };
         if !changes(0) {
             return None;
@@ -2537,6 +2544,75 @@ fn a_sample_at_the_moment_that_opens_is_not_let_out_by_rounding() {
         let acts = vec![deed(5712, Act::Mute), deed(15_046, Act::Unmute)];
         let sent = Series::new(settings, acts, blocks.to_vec()).check();
         assert!(!sent.is_empty());
+    }
+}
+
+/// Found by random input, and it was this test that was wrong. The volume knows what left before a mute, so that has to
+/// be measured right. From some places on the other sign moves what is caught up with, and those counted as sound that
+/// had not left. So of what had left, the last 9,404 samples counted as forbidden.
+#[test]
+fn what_had_left_is_measured_also_where_the_other_sign_moves_a_decision() {
+    let mut settings = config(Transmit::Continuous, 1);
+    settings.voice.hold = ms(1);
+    (settings.key.lead, settings.key.tail) = (Duration::ZERO, Duration::ZERO);
+    let mute = 69_529;
+    let acts = vec![
+        deed(27_302, Act::Mute),
+        deed(28_556, Act::Transmit(Transmit::VoiceActivation)),
+        deed(54_336, Act::Unmute),
+        deed(57_965, Act::Format(48_000, 2)),
+        deed(mute, Act::Mute),
+        deed(73_528, Act::Unmute),
+    ];
+    let mut series = Series::new(settings, acts, vec![block(128, 1306); 750]);
+    series.check();
+
+    series = series.with_volume();
+    assert!(series.compare().unwrap().remembered > 0, "not needed");
+
+    // The last sample that left, by itself, is in a packet from before the mute, and none after it is.
+    let series = series.in_small_steps();
+    let (steps, sound) = (series.steps(), marked(&vec![true; series.length()]));
+    let run = series.play(&steps, &sound);
+    let is_it =
+        |step: &Step| matches!(step, Step::Act(Act::Mute, time) if *time == moment(mute, 0));
+    let after = steps.iter().position(is_it).unwrap() + 1;
+    let left = series.had_left(&steps, &sound, &run, after).unwrap();
+    let is_in_one = |n: usize| {
+        let mut other = sound.clone();
+        other[n] *= 0.99;
+        let other = series.play(&steps, &other);
+        assert_eq!(
+            run.decisions[..after],
+            other.decisions[..after],
+            "sample {n}"
+        );
+        run.before(after).eq(other.before(after)).not()
+    };
+    assert!(is_in_one(left - 1), "{left}");
+    let mut later = (left..mute - 1306).step_by(7).chain(left..left + 20);
+    assert!(later.all(|n| !is_in_one(n)), "{left}");
+
+    // What came before the mute and never left, 9 ms, changes nothing after it. The other sign has the same level, and
+    // the volume hears levels, so here it is something else altogether.
+    let last = steps[..after].iter().rev();
+    let mut last = last.filter_map(|step| match step {
+        Step::Block { to, .. } => Some(*to),
+        Step::Act(..) => None,
+    });
+    let never_left = left..last.next().unwrap();
+    assert!(never_left.len() > 400, "{never_left:?}");
+    let mut noise = Noise::new(9);
+    let others: [&mut dyn FnMut(f32) -> f32; 3] =
+        [&mut |_| 0.0, &mut |s| 10.0 * s, &mut |_| 0.3 * noise.next()];
+    for other in others {
+        let mut changed = sound.clone();
+        changed[never_left.clone()]
+            .iter_mut()
+            .for_each(|s| *s = other(*s));
+        let other = series.play(&steps, &changed);
+        assert!(run.decides_like(&other));
+        assert_eq!(run.differs(&other, after), None);
     }
 }
 
