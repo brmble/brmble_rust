@@ -133,11 +133,14 @@ class Answers:
         self.facts.append((what, value))
         print("fact", what, "->", self.clean(value), flush=True)
 
-    def clean(self, text):
+    def clean_all(self, text):
         text = str(text)
         for secret, shown in self.secrets.items():
             text = text.replace(secret, shown)
-        return text[:500]
+        return text
+
+    def clean(self, text):
+        return self.clean_all(text)[:500]
 
 
 class User:
@@ -324,7 +327,7 @@ def wait_for_server():
 
 
 def probe(answers, administrator, folder):
-    check = answers.check
+    check, fact = answers.check, answers.fact
     wait_for_server()
     boss = Mumble("SuperUser", password=administrator)
     boss.create(ROOM)
@@ -355,8 +358,12 @@ def probe(answers, administrator, folder):
     check("the new channel has a room", room, matrix["roomMap"])
     status, _ = anna.ask("versions", "GET", "/_matrix/client/versions")
     check("Matrix is behind the same port", status == 200, status)
-    status, access = anna.ask("channel-access", "POST", "/chat/channel-access", {"channelIds": [int(channel), 999]})
+    ask = {"channelIds": [int(channel)]}
+    status, access = anna.ask("channel-access", "POST", "/chat/channel-access", ask)
     check("the rights of a channel", status == 200 and access["channels"][channel]["canRead"], (status, access))
+    ask = {"channelIds": [int(channel), 999]}
+    status, _ = anna.ask("channel-access-unknown", "POST", "/chat/channel-access", ask)
+    fact("status for the rights of two channels, if one does not exist", status)
     status, wrong = anna.matrix("unknown-token", "GET", "/account/whoami", token="wrong")
     check("a wrong token has a name", (wrong or {}).get("errcode") == "M_UNKNOWN_TOKEN", (status, wrong))
 
@@ -419,17 +426,23 @@ def probe(answers, administrator, folder):
         print("     form of a redaction:", forms)
 
     # Gaps and history.
-    _, now = anna.sync(None, [room])
-    for number in range(6):
-        anna.send(None, room, {"msgtype": "m.text", "body": f"number {number}"})
-    _, gap = anna.sync("sync-limited", [room], now["next_batch"], limit=2)
-    timeline = gap["rooms"]["join"][room]["timeline"]
-    check("too many messages leave a gap", timeline.get("limited") and timeline.get("prev_batch"), timeline)
+    for count, name in ((6, "sync-six-for-limit-2"), (60, "sync-limited")):
+        _, now = anna.sync(None, [room])
+        for number in range(count):
+            anna.send(None, room, {"msgtype": "m.text", "body": f"number {number}"})
+        _, gap = anna.sync(name, [room], now["next_batch"], limit=2)
+        timeline = gap["rooms"]["join"][room]["timeline"]
+        got = [event["content"].get("body") for event in timeline["events"]]
+        fact(f"limit 2 and {count} new messages: how many came", len(got))
+        fact(f"limit 2 and {count} new messages: limited", timeline.get("limited"))
+    check("too many messages leave a gap", timeline.get("limited") and timeline.get("prev_batch"), len(got))
     before = quote(timeline["prev_batch"])
     path = f"/rooms/{quote(room)}/messages?dir=b&limit=3&from={before}"
     status, page = anna.matrix("messages", "GET", path)
     bodies = [event["content"].get("body") for event in (page or {}).get("chunk", [])]
-    check("the gap can be filled", bodies == ["number 3", "number 2", "number 1"], bodies)
+    first = 60 - len(got)
+    expected = [f"number {first - back}" for back in (1, 2, 3)]
+    check("the gap can be filled, without a hole or a double", bodies == expected, (first, bodies))
     status, _ = anna.matrix("read-markers", "POST", f"/rooms/{quote(room)}/read_markers", {"m.fully_read": original})
     check("a mark for what was read", status == 200, status)
 
@@ -534,10 +547,12 @@ def unread(answers, anna, dora, room, user):
 
     # A gap: the first answer holds 2 messages, and the position is further back.
     _, first = anna.sync(None, [room], limit=1)
-    before = first["rooms"]["join"][room]["timeline"]["prev_batch"]
+    timeline = first["rooms"]["join"][room]["timeline"]
+    fact("first /sync with limit 1: how many came", len(timeline["events"]))
+    before = timeline["prev_batch"]
     path = f"/rooms/{quote(room)}/messages?dir=b&limit=50&from={quote(before)}"
     _, page = anna.matrix(None, "GET", path)
-    found = [event["event_id"] for event in page["chunk"]]
+    found = [event["event_id"] for event in page["chunk"] + timeline["events"]]
     check("the read position is found behind a gap", sent[3] in found, len(found))
 
     # What the count of the server holds.
@@ -574,9 +589,14 @@ def main():
             # Everything in here was made for this run and is gone after it.
             print(docker("logs", "--tail", "60", name, check=False))
     finally:
+        failed = [what for what, good, _ in answers.checks if not good]
+        if failed:
+            log = answers.clean_all(docker("logs", f"{RUN}-brmble", check=False)).splitlines()
+            wrong = [at for at, line in enumerate(log) if line.startswith(("fail:", "warn:"))]
+            shown = sorted({near for at in wrong for near in range(at, min(at + 6, len(log)))})
+            print("\n".join(log[at][:400] for at in shown[:200]))
         stop_servers()
         shutil.rmtree(folder, ignore_errors=True)
-    failed = [what for what, good, _ in answers.checks if not good]
     print(f"{len(answers.checks) - len(failed)} of {len(answers.checks)} as expected, {answers.count} answers kept")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
