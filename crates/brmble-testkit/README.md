@@ -628,7 +628,7 @@ These numbers are the bar, and they show whether the measure works. Measured wit
 
 ### Ours on the rooms for choosing
 
-**Every row passes there. That is no verdict:** the settings were chosen on these rooms, and the rooms for the verdict are still closed. The same 680 pieces, commit f694b96. "Bad end" is the worse end of the 95% interval, and that is what counts. Where Mumble takes less than 6 dB away it is no bar, and then the rule asks something of ours alone. [measured]
+**Every row passes there. That is no verdict:** the settings were chosen on these rooms, and the rooms for the verdict are still closed. The same 680 pieces, commit f694b96. After the repairs of a review, commit 385c94c, every number and every sound for ViSQOL was the same to the last bit. "Bad end" is the worse end of the 95% interval, and that is what counts. Where Mumble takes less than 6 dB away it is no bar, and then the rule asks something of ours alone. [measured]
 
 | # | | Ours | Mumble | Held against the limit | Bad end | Limit |
 |---|---|---|---|---|---|---|
