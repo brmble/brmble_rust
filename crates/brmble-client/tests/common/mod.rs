@@ -324,7 +324,9 @@ pub fn text_goes_both_ways(server: &Server) {
     let text = ben.reads();
     assert_eq!(text.text, "1 < 2 & \"é\"\nhttps://a.example/?b=1&c=2");
     assert_eq!(text.place, TextPlace::Channel(ROOT_CHANNEL));
-    let author = text.from.unwrap();
+    let TextFrom::User(author) = text.from else {
+        panic!("{text:?}");
+    };
     assert_eq!(
         (author.name.as_str(), author.hash),
         ("anna", Some(anna.hash))

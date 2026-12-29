@@ -59,6 +59,17 @@ pub struct Author {
     pub hash: Option<UserHash>,
 }
 
+/// Where a text comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextFrom {
+    /// The server says that nobody wrote it. That is how it speaks itself.
+    Server,
+    User(Author),
+    /// Somebody whom the server does not show us, for example because he left just before. **Not the
+    /// server**, which people would believe more.
+    Unknown,
+}
+
 /// Whom a text was for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TextPlace {
@@ -71,8 +82,7 @@ pub enum TextPlace {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct ReceivedText {
-    /// `None` for the server itself.
-    pub from: Option<Author>,
+    pub from: TextFrom,
     pub place: TextPlace,
     /// Untrusted plain text, see [`from_html`].
     pub text: String,
@@ -178,6 +188,9 @@ fn check(target: TextTarget, roster: &Roster) -> Result<(), TextError> {
 impl Session {
     /// Sends plain text as soon as that does not get in the way of a mute or a change of channel.
     /// [`Event::TextSent`] or [`Event::TextNotSent`] tells what came of it.
+    ///
+    /// This is for what a person types. Each call gives an event, also for a text that has no place, so a
+    /// program that calls it without end fills the queue of events.
     pub fn send_text(&mut self, now: Time, id: TextId, target: TextTarget, text: &str) {
         if let Err(error) = self.queue_text(now, id, target, text) {
             self.event(Event::TextNotSent { id, error });
@@ -269,18 +282,24 @@ impl Session {
         }
     }
 
-    /// Somebody else can get this session id.
-    pub(super) fn drop_texts_for(&mut self, session: u32) {
-        let waiting = std::mem::take(&mut self.connection.texts.waiting);
-        for text in waiting {
-            match text.target {
-                TextTarget::User { session: id, .. } if id == session => {
-                    self.event(Event::TextNotSent {
-                        id: text.id,
-                        error: TextError::UserGone,
-                    });
-                }
-                _ => self.connection.texts.waiting.push_back(text),
+    /// Somebody left. The server can give this session id to somebody else.
+    pub(super) fn drop_texts_for_user(&mut self, left: u32) {
+        let is_for = |target| matches!(target, TextTarget::User { session, .. } if session == left);
+        self.drop_texts_for(is_for, TextError::UserGone);
+    }
+
+    /// A channel is gone. The server can give its id to another one.
+    pub(super) fn drop_texts_for_channel(&mut self, gone: u32) {
+        let is_for = |target| target == TextTarget::Channel(gone);
+        self.drop_texts_for(is_for, TextError::UnknownChannel);
+    }
+
+    fn drop_texts_for(&mut self, is_for: impl Fn(TextTarget) -> bool, error: TextError) {
+        for text in std::mem::take(&mut self.connection.texts.waiting) {
+            if is_for(text.target) {
+                self.event(Event::TextNotSent { id: text.id, error });
+            } else {
+                self.connection.texts.waiting.push_back(text);
             }
         }
     }
@@ -303,14 +322,19 @@ impl Session {
         if plain.text.is_empty() && plain.pictures == 0 {
             return;
         }
-        let from = message.actor.and_then(|session| {
-            let user = self.connection.roster.users.get(&session)?;
-            Some(Author {
+        let users = &self.connection.roster.users;
+        let user = message
+            .actor
+            .and_then(|session| Some((session, users.get(&session)?)));
+        let from = match user {
+            Some((session, user)) => TextFrom::User(Author {
                 session,
                 name: user.name.clone(),
                 hash: user.hash,
-            })
-        });
+            }),
+            None if message.actor.is_some() => TextFrom::Unknown,
+            None => TextFrom::Server,
+        };
         self.event(Event::Text(ReceivedText {
             from,
             place,

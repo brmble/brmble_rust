@@ -11,7 +11,7 @@ use brmble_client::call::{Call, CallConfig, Format, Level, StartedCall, Transmit
 use brmble_client::process::{avoid_crash_reports, end_now};
 use brmble_client::{
     AudioFormat, ClientConfig, Credentials, Event, Events, Fingerprint, Identity, OfflineReason,
-    ReceivedText, TextPlace, TextTarget, Texts, TransmitMode, VoiceSettings, text,
+    ReceivedText, TextFrom, TextPlace, TextTarget, Texts, TransmitMode, VoiceSettings, text,
 };
 use brmble_device::{
     Backend, Connection, DeviceId, Direction, Selection, Stats, Status, StreamConfig,
@@ -462,8 +462,9 @@ impl Peer {
 
 fn written(text: &ReceivedText) -> String {
     let who = match &text.from {
-        Some(author) => clean(&author.name),
-        None => "the server".into(),
+        TextFrom::User(author) => clean(&author.name),
+        TextFrom::Server => "the server".into(),
+        TextFrom::Unknown => "somebody who is not here".into(),
     };
     let to = match text.place {
         TextPlace::Private => " to you",

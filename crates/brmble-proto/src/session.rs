@@ -27,8 +27,8 @@ pub use roster::{Channel, NoUserHash, ROOT_CHANNEL, User, UserHash};
 use roster::{Roster, text};
 use texts::Texts;
 pub use texts::{
-    Author, MAX_SENT_TEXT, MAX_WAITING_TEXTS, ReceivedText, TEXT_PATIENCE, TextError, TextId,
-    TextPlace, TextTarget,
+    Author, MAX_SENT_TEXT, MAX_WAITING_TEXTS, ReceivedText, TEXT_PATIENCE, TextError, TextFrom,
+    TextId, TextPlace, TextTarget,
 };
 pub use udp::Route;
 use udp::{Fallback, PING_INTERVAL, UdpLink};
@@ -1164,6 +1164,7 @@ impl Session {
             }
             ControlMessage::ChannelRemove(remove) => {
                 if self.connection.roster.remove_channel(remove.channel_id) {
+                    self.drop_texts_for_channel(remove.channel_id);
                     self.event(Event::ChannelRemoved(remove.channel_id));
                 }
             }
@@ -1341,7 +1342,7 @@ impl Session {
                 .remove(&remove.session)
                 .is_some()
             {
-                self.drop_texts_for(remove.session);
+                self.drop_texts_for_user(remove.session);
                 self.event(Event::UserLeft(remove.session));
             }
             return;
