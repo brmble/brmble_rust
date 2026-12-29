@@ -18,6 +18,8 @@ pub const NEAR_TO_ECHO: [i32; 3] = [10, 0, -10];
 
 /// Less than this, and Mumble is no bar for the echo.
 const NO_BAR: f64 = 6.0;
+/// So many windows in a row have to be back after a jump.
+const WINDOWS: usize = 10;
 /// The longest time after a jump, in seconds.
 const NEVER: f64 = 10.0;
 
@@ -246,8 +248,12 @@ pub fn after_a_jump(piece: &Piece, parts: &Parts, row: Row) -> (Row, f64) {
         .step_by(step)
         .filter_map(|start| Some((start, gone(start)?)))
         .collect();
+    // Too few to be back in: then nobody knows, and that is not the same as never.
+    if after.len() < WINDOWS {
+        return (row, f64::NAN);
+    }
     let back = after
-        .windows(10)
+        .windows(WINDOWS)
         .find(|windows| windows.iter().all(|(_, gone)| *gone >= before - 3.0));
     let time = back.map_or(NEVER, |windows| {
         (windows[0].0 + window - MIDDLE) as f64 / RATE as f64
@@ -647,6 +653,36 @@ mod tests {
         let weak = with(far, -1.0);
         assert_eq!(outcome(&with(far, -7.1), &weak, far), Outcome::Passes);
         assert_eq!(outcome(&with(far, -6.9), &weak, far), Outcome::Fails);
+    }
+
+    #[test]
+    fn a_jump_with_nobody_before_or_after_it_gives_no_number() {
+        let sound = |talks: Range<usize>| -> Vec<f32> {
+            let at = |n: usize| if n % 2 == 0 { 0.1 } else { -0.1 };
+            let sound = (0..LENGTH).map(|n| if talks.contains(&n) { at(n) } else { 0.0 });
+            sound.collect()
+        };
+        let time = |talks: Range<usize>| {
+            let echo = sound(talks);
+            let left: Vec<f32> = echo.iter().map(|x| 0.1 * x).collect();
+            let silence = vec![0.0; LENGTH];
+            let parts = Parts {
+                heard: left.clone(),
+                near: silence.clone(),
+                echo: left,
+                error: 0.0,
+            };
+            let piece = Piece {
+                reference: silence.clone(),
+                voice: silence.clone(),
+                near: silence,
+                echo,
+            };
+            after_a_jump(&piece, &parts, Row::Move).1
+        };
+        assert_eq!(time(BEGIN..LENGTH), 0.5);
+        assert!(time(BEGIN..MIDDLE).is_nan());
+        assert!(time(MIDDLE..LENGTH).is_nan());
     }
 
     #[test]
