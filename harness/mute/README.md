@@ -297,6 +297,8 @@ What a listener hears of a packet is its own 10 ms and the first 2.5 ms of the n
 
 **What it gives up:** the proof does not say any more that the account finds where the program took every sound from. It says that every packet is explained, and that nobody hears more than -60 dB of one that is explained by another place. So the claim is smaller as well: nobody hears what is said while muted.
 
+**The account of a recording does not get this rule, and is stricter.** If the place that it finds is in a closed time, the packet counts as "found" however soft it is, and that makes the session red. So the second session can turn red on a packet with one to three faint samples although the program did nothing wrong: in the made-up scenes the place that was found was in a closed time, and the true one was not, in 7 of the 22. In the first session it happened 0 times in 97,392 packets (*measured*). If it happens in the second session, that stays red, and the report names the packet. This was written before anything of that session was opened.
+
 **The outcome with seeds 223 to 228:** *not done yet.* The rule and the test for it were committed before.
 
 ## The second session
