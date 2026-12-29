@@ -1,8 +1,10 @@
 """Set the detector limits, and count false alarms. Two steps on two separate groups of speakers.
 
-calibrate      "calibration" speakers only. A limit is the worst score that good audio reached, plus a
-               margin that is fixed in this file. Rig ranges come from calibration recordings.
-false_alarms   "false_alarms" speakers only, with the limits already fixed.
+calibrate      A limit is the worst score that good audio reached, plus a margin that is fixed in this file. The
+               limits for single moments come from the "calibration" speakers only. What a whole piece may look
+               like comes from the "evaluation" speakers as well.
+false_alarms   "false_alarms" speakers only, with the limits already fixed. It counts single moments, and those
+               limits never saw these speakers.
 
 Good by construction means: the test material through libopus without loss, with Mumble's encoder settings.
 """
@@ -17,9 +19,13 @@ from pathlib import Path
 
 import numpy as np
 
-from . import analysis, corpus, delay, detect, material, opus, rig, signals, stats, trials
+from . import analysis, corpus, delay, detect, faults, material, opus, rig, signals, stats, trials
 from .pool import run_all
 from .rig import RigError
+
+# Whose pieces and recordings say what a good piece looks like. The "evaluation" speakers were used up by a rehearsal
+# that failed, and came to this on 2026-12-28 (docs/research/03, section 8.4, G). They can never prove anything again.
+WHOLE_PIECES = ("calibration", "evaluation")
 
 # Fixed by the specification or chosen before any evaluation. Not derived from data.
 FIXED = {
@@ -33,6 +39,12 @@ FIXED = {
     "residual_floor_dbfs": -75.0,
     "stopband_floor_dbfs": -95.0,
 }
+# Frozen on 2026-12-27 and kept when the "evaluation" speakers came in, because the rule breaks down on their mixes.
+# Default Mumble changes its delay by 10 ms within some clips there. Such a talker is there, but his peak is lower than
+# that of a talker who is not, so nothing lies between them: talker_step_db finds him instead. The same step would
+# double the allowed difference between talkers, for every profile.
+KEPT = {"talker_peak_db": 8.1, "talker_spread_ms": 10.1}
+
 MARGIN = {
     "residual_db": 5.0,
     "stopband_db": 5.0,
@@ -45,13 +57,14 @@ MARGIN = {
     "stopband_level_db": 6.0,
     "treble_db": 2.0,
     "clips_per_minute": 2.0,
-    "gain_db": 1.0,
+    "level_db": 1.0,
     # Document 03, section 8.4, question B: people hear level and treble best, so recordings get less room there.
     # Not for "too loud", because that would call good recordings bad.
-    "gain_low_rig_db": 0.5,
+    "level_low_rig_db": 0.5,
     "treble_rig_db": 0.5,
+    # Beside the same speech. In recordings that is the other variant of Mumble (document 03, section 8.4, G).
+    "level_beside_db": 0.5,
     "noise_db": 6.0,
-    "talker_spread_ms": 10.0,
 }
 # The waveform match has rare low outliers on good audio, so it gets a budget instead of a margin: this many mismatches
 # per hour, both bands together, in the setting of Opus that has the most.
@@ -101,11 +114,12 @@ def run_values(a, lv):
     return {
         "delay_ms": heard["median"] if heard else None,
         "drift_ppm": ppm,
-        "stopband_level_db": lv["bands"]["20400-24000"]["output_db"],
-        "treble_db": lv["bands"]["9000-12000"]["change_db"],
-        "gain_db": lv["gain_db"],
+        "stopband_level_db": lv["stopband_beside_peaks_db"],
+        "treble_db": lv["treble_change_db"],
+        "level_db": lv["level_change_db"],
         "noise_dbfs": lv["noise_floor_dbfs"],
         "clips_per_minute": len(detect.clipping(a)) / (a.seconds / 60),
+        "cut_off_per_minute": len(lv["cut_off_peaks"]) / (a.seconds / 60),
     }
 
 
@@ -115,8 +129,8 @@ def _offline(seed, codec, seconds):
     return scores(m.audio, opus.roundtrip(m.audio, rate, frame))
 
 
-def _piece(speaker, piece, codec):
-    case = trials.offline_case("calibration", speaker, piece, codec)
+def _piece(split, speaker, piece, codec):
+    case = trials.offline_case(split, speaker, piece, codec)
     return scores(case.ref, case.deg)
 
 
@@ -133,6 +147,13 @@ def speaker_pieces(split):
     return out
 
 
+def _whole_pieces():
+    """[(split, speaker, piece, codec)]: every piece behind every codec, for the ranges."""
+    return [
+        (split, s, n, codec) for codec in trials.OFFLINE for split in WHOLE_PIECES for s, n in speaker_pieces(split)
+    ]
+
+
 def _recording(folder, run, part):
     case = trials.rig_case(folder, run, part)
     return scores(case.ref, case.deg)
@@ -144,12 +165,23 @@ def _talkers(number, codec):
     mixed = [
         trials.offline_case("calibration", who[(number + i) % len(who)], number // len(who), codec) for i in range(4)
     ]
-    return trials.talker_trial(trials.talker_pairs(mixed), ("calibration", codec, number), None)
+    return _mix(trials.talker_pairs(mixed), ("calibration", codec, number))
+
+
+def _mix(pairs, key):
+    """The trial of one mix, and what every talker looks like when it is him who is not there."""
+    refs, deg = faults.mix(pairs)
+    gone = [detect.talkers([r], deg - own[: len(deg)])[0] for r, (_, own) in zip(refs, pairs, strict=True)]
+    return trials.talker_trial(pairs, key, None) | {"without": gone}
+
+
+def _between(present, absent):
+    return round((min(present) + max(absent)) / 2, 1)
 
 
 def _rig_talkers(found, key):
     cases = [trials.rig_case(f, r) for f, r in found]
-    return trials.talker_trial(trials.talker_pairs(cases), key, None)
+    return _mix(trials.talker_pairs(cases), key)
 
 
 def talker_groups(recordings):
@@ -166,10 +198,11 @@ def talker_groups(recordings):
     return out
 
 
-def _stretches(a, score, limit):
+def _stretches(a, band, score, limit):
     """How many mismatches detect.mismatches() finds in one band with this limit."""
-    starts = [(s + detect.MATCH_MS / 2) / 1000 for s, _ in detect._merge(detect.runs(score < limit), detect.MATCH_MS)]
-    return sum(not detect._ignored(a, t) and not any(s <= t <= e for s, e in a.other_mode) for t in starts)
+    wrong = detect.runs(detect.wrong_waveform(a, {band: score}, {band: limit}))
+    starts = [(s + detect.MATCH_MS / 2) / 1000 for s, _ in detect._merge(wrong, detect.MATCH_MS)]
+    return sum(not detect._ignored(a, t) for t in starts)
 
 
 def _mismatches(seed, codec, seconds):
@@ -182,7 +215,8 @@ def _mismatches(seed, codec, seconds):
     m = material.build("calibration", seconds, seed)
     a = detect.prepare(m.audio, opus.roundtrip(m.audio, rate, frame), FIXED["jump_cost"])
     a.other_mode = detect.other_mode(a, rate, frame)
-    bands = {k: [_stretches(a, v, x) for x in MATCH_LIMITS] for k, v in detect.match_scores(a).items()}
+    a.alone = detect.opus_alone(a, rate, frame, places=detect.KNOWN_PLACE)
+    bands = {k: [_stretches(a, k, v, x) for x in MATCH_LIMITS] for k, v in detect.match_scores(a).items()}
     return {"codec": codec, "hours": a.seconds / 3600, "bands": bands}
 
 
@@ -214,7 +248,7 @@ def ranges(rows, delay_margin, events_may_be_real, click_db=math.inf):
     """
     without_a_click = [r for r in rows if r["stopband_db"] <= click_db] or rows
     v = {k: [r[k] for r in rows if r[k] is not None] for k in rows[0]}
-    quieter = MARGIN["gain_low_rig_db" if events_may_be_real else "gain_db"]
+    softer = MARGIN["level_low_rig_db" if events_may_be_real else "level_db"]
     duller = MARGIN["treble_rig_db" if events_may_be_real else "treble_db"]
     return {
         "runs": len(rows),
@@ -224,10 +258,35 @@ def ranges(rows, delay_margin, events_may_be_real, click_db=math.inf):
         "stopband_max_db": round(max(r["stopband_level_db"] for r in without_a_click) + MARGIN["stopband_level_db"], 1),
         "treble_min_db": round(min(v["treble_db"]) - duller, 1),
         "clips_per_minute": round(max(v["clips_per_minute"]) + MARGIN["clips_per_minute"], 1),
-        "gain_min_db": round(min(v["gain_db"]) - quieter, 1),
-        "gain_max_db": round(max(v["gain_db"]) + MARGIN["gain_db"], 1),
+        "cut_off_per_minute": round(max(v["cut_off_per_minute"]) + MARGIN["clips_per_minute"], 1),
+        "level_min_db": round(min(v["level_db"]) - softer, 1),
+        "level_max_db": round(max(v["level_db"]) + MARGIN["level_db"], 1),
         "noise_max_dbfs": round(max(max(v["noise_dbfs"]) + MARGIN["noise_db"], NOISE_IRRELEVANT_DBFS), 1),
     }
+
+
+def _once_more(split, speaker, piece, codec):
+    case = trials.offline_case(split, speaker, piece, codec)
+    return trials.speech_level(case.ref, case.deg) - trials.level_once_more(case)
+
+
+def level_beside(found, workers=None):
+    """{profile: how far the level of a good piece may be from that of the same speech}: the largest difference between
+    two good ones, and the margin. All recordings of one text count, each of tuned Mumble with each of default Mumble.
+    """
+    keys = _whole_pieces()
+    far = {codec: [] for codec in trials.OFFLINE}
+    for (*_, codec), d in zip(keys, run_all(_once_more, keys, workers, "levels behind the codec"), strict=True):
+        far[codec].append(d)
+    pieces = [(f, r, k) for f, r in found for k in range(trials.parts(r))]
+    by = {}
+    for (_, r, k), db in zip(pieces, run_all(trials.recorded_level, pieces, workers, "levels"), strict=True):
+        text = tuple(name for c in trials.part_clips(r, k) for name in c["files"])
+        by.setdefault(text, {}).setdefault(r["variant"], []).append(db)
+    tuned, default = trials.VARIANTS
+    both = [a - b for x in by.values() for a in x.get(tuned, ()) for b in x.get(default, ())]
+    far |= {f"rig-{v}": both for v in trials.VARIANTS}
+    return {name: round(max(map(abs, d)) + MARGIN["level_beside_db"], 1) for name, d in far.items()}
 
 
 def calibrate(found, workers=None, hours=3.0):
@@ -244,7 +303,7 @@ def calibrate(found, workers=None, hours=3.0):
     keys = [(seed, codec, per) for codec in trials.OFFLINE for seed in range(MATCH_PIECES)]
     good = run_all(_mismatches, keys, workers, "limits for mismatches")
     # Ranges come from pieces like those of the self-test: a short piece of one voice varies more.
-    keys = [(s, n, codec) for codec in trials.OFFLINE for s, n in speaker_pieces("calibration")]
+    keys = _whole_pieces()
     short = run_all(_piece, keys, workers, "pieces of one speaker")
     talk = run_all(_talkers, [(n, c) for n in range(30) for c in trials.OFFLINE], workers, "talkers")
     variants = sorted({r["variant"] for _, r in found})
@@ -260,32 +319,43 @@ def calibrate(found, workers=None, hours=3.0):
         for k in ("gap_db", "residual_db", "stopband_db", "onset_lost_ms", "jumps", "chirp_error_ms")
     }
     worst |= {k: min(r[k] for r in rows) for k in ("match_low", "match_mid")}
-    present = [t["peak_ratio_db"] for x in talk + talk_rig for t in x["good"]]
-    absent = [x["missing"][x["gone"]]["peak_ratio_db"] for x in talk + talk_rig]
+    present, absent = (
+        {k: [t[k] for x in talk + talk_rig for t in who(x)] for k in ("peak_ratio_db", "step_ratio_db")}
+        for who in (lambda x: x["good"], lambda x: x["without"])
+    )
     spread = [trials._spread(x["good"]) for x in talk + talk_rig]
-    detectors = FIXED | {
-        "residual_db": math.ceil(worst["residual_db"] + MARGIN["residual_db"]),
-        "stopband_db": math.ceil(worst["stopband_db"] + MARGIN["stopband_db"]),
-        **match_limits(good),
-        "onset_lost_ms": worst["onset_lost_ms"] + MARGIN["onset_lost_ms"],
-        "talker_peak_db": round((min(present) + max(absent)) / 2, 1),
-        "talker_spread_ms": round(max(spread) + MARGIN["talker_spread_ms"], 1),
-    }
-    kinds = {c: ranges([r for r, k in zip(short, keys, strict=True) if k[2] == c], MARGIN["delay_offline_ms"], False)
+    detectors = (
+        FIXED
+        | {
+            "residual_db": math.ceil(worst["residual_db"] + MARGIN["residual_db"]),
+            "stopband_db": math.ceil(worst["stopband_db"] + MARGIN["stopband_db"]),
+            **match_limits(good),
+            "onset_lost_ms": worst["onset_lost_ms"] + MARGIN["onset_lost_ms"],
+            "talker_step_db": _between(present["step_ratio_db"], absent["step_ratio_db"]),
+        }
+        | KEPT
+    )
+    kinds = {c: ranges([r for r, k in zip(short, keys, strict=True) if k[-1] == c], MARGIN["delay_offline_ms"], False)
              for c in trials.OFFLINE}  # fmt: skip
     for v in variants:
         mine = [x for (_, r, _), x in recorded if r["variant"] == v]
         kinds[f"rig-{v}"] = ranges(mine, MARGIN["delay_rig_ms"], True, detectors["stopband_db"])
+    for name, limit in level_beside(found, workers).items():
+        kinds[name]["level_beside_db"] = limit
     return {
         "detectors": detectors,
         "ranges": kinds,
         "calibration": {
             "date": time.strftime("%Y-%m-%d"),
-            "speakers": "calibration split of corpus/vctk-subset.json",
+            "speakers": f"corpus/vctk-subset.json: {' and '.join(WHOLE_PIECES)} for whole pieces and talkers in "
+            "recordings, calibration for everything else",
             "offline_hours": round(heard, 2),
             "mismatch_hours": {c: round(sum(r["hours"] for r in good if r["codec"] == c), 2) for c in trials.OFFLINE},
             "worst_scores": {k: round(float(v), 2) for k, v in worst.items()},
-            "talker_peak_db": {"lowest_present": min(present), "highest_absent": max(absent)},
+            **{
+                limit: {"lowest_present": min(present[k]), "highest_absent": max(absent[k])}
+                for limit, k in (("talker_peak_db", "peak_ratio_db"), ("talker_step_db", "step_ratio_db"))
+            },
             "talker_spread_ms_max": max(spread),
             "recordings": {v: sum(r["variant"] == v for _, r in found) for v in variants},
         },
@@ -298,11 +368,15 @@ KINDS = ("gap", "discontinuity", "delay_jump", "mismatch", "delay_stays", "onset
 
 
 def good_audio(number, codec, lim):
-    """Every event found here is false. Counted per speaker."""
+    """Every event found here is false. Counted per speaker, for the spread.
+
+    Only counts leave this function, and no event with its place or its sound: four of these speakers are in no other
+    list, and are kept for a rehearsal (docs/research/03, section 8.4, G).
+    """
     rate, frame = trials.OFFLINE[codec]
     m = material.assemble(material.pieces("false_alarms")[number])
-    _, got = analysis.analyse(m.audio, opus.roundtrip(m.audio, rate, frame), lim, (rate, frame))
-    events = [e | {"piece": number} for e in got["events"]] + got["clip_all"]
+    _, got = analysis.analyse(m.audio, opus.roundtrip(m.audio, rate, frame), lim, (rate, frame), detect.KNOWN_PLACE)
+    events = got["events"] + got["clip_all"]
     share = got["seconds_judged"] / sum(c.end - c.start for c in m.clips)
     speakers = {}
     for c in m.clips:
@@ -312,7 +386,7 @@ def good_audio(number, codec, lim):
         near = min(m.clips, key=lambda c: max(c.start - e["at_s"], e["at_s"] - c.end))
         speakers[near.speaker]["counts"][e["kind"]] += 1
     unsure = {k: len(got[k]) for k in ("mismatch_not_followed", "cut_or_slide")}
-    return {"codec": codec, "speakers": speakers, "events": events, **unsure}
+    return {"codec": codec, "speakers": speakers, **unsure}
 
 
 def detectors_sha256(detectors):
@@ -332,10 +406,13 @@ def false_alarms(lim, workers=None, pieces=None):
     All speech of the "false_alarms" split goes once through each codec, and no sentence comes twice. The codecs carry
     the same speech, so their counts are never added up.
     """
+    before = detectors_sha256(lim)
     count = len(material.pieces("false_alarms")[:pieces])
     rows = run_all(good_audio, [(n, c, lim) for n in range(count) for c in trials.OFFLINE], workers, "false alarms")
     codecs = {c: rates([r for r in rows if r["codec"] == c]) for c in trials.OFFLINE}
-    return {"detectors_sha256": detectors_sha256(lim), "codecs": codecs}
+    if detectors_sha256(lim) != before:
+        raise RigError("the detectors were changed while they were counted, so nobody knows whose count this is")
+    return {"detectors_sha256": before, "codecs": codecs}
 
 
 def rates(rows):
@@ -358,5 +435,4 @@ def rates(rows):
     for k in ("mismatch_not_followed", "cut_or_slide"):
         count = sum(r[k] for r in rows)
         out[k] = {"count": count, "per_hour": round(count / sum(hours), 3)}
-    out["events"] = [e for r in rows for e in r["events"]][:50]
     return out

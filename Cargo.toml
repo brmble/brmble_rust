@@ -51,6 +51,10 @@ opt-level = 3
 [profile.dev.package.rubato]
 opt-level = 3
 
+# The tests for echo cancellation make rooms and minutes of sound.
+[profile.dev.package.brmble-testkit]
+opt-level = 1
+
 # Its tests look for forbidden sound in thousands of packets.
 [profile.dev.package.brmble-engine]
 opt-level = 1

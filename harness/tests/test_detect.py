@@ -1,5 +1,9 @@
+from dataclasses import replace
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
+from scipy.signal import butter, firwin, oaconvolve, sosfiltfilt
 from synth import recording, speech
 
 from brmble_harness import analysis, delay, detect, faults, opus, trials
@@ -96,32 +100,69 @@ def test_click_in_the_input_is_not_a_fault_of_the_output(clean):
     assert events(both_in, both_out, "discontinuity") == []
 
 
-def test_mismatch_leaves_out_only_what_a_chirp_changed_in_the_codec(clean, monkeypatch):
+def test_mismatch_leaves_out_only_what_opus_alone_breaks(clean, monkeypatch):
+    """Behind a chirp Opus codes a stretch in another mode. A fault there is a fault, unless Opus alone gives it too, in
+    the same band."""
     x, (z, at) = clean[0], replaced(clean)
 
-    def stretch(start, end):
-        """Opus with another mode from start to end, for the input that still has its chirps."""
+    def judged(*opus_breaks):
+        """What is found when the stretch around the fault has another mode, and Opus alone breaks the wave there."""
 
         def modes(audio, bitrate, frame_ms, mode):
             out = np.full(len(audio) * 1000 // SR // frame_ms, "H")
             if np.array_equal(audio, x):
-                out[int(start * 1000) // frame_ms : int(end * 1000) // frame_ms] = "C"
+                out[int((at - 0.3) * 1000) // frame_ms : int((at + 0.3) * 1000) // frame_ms] = "C"
             return out
 
+        def alone(ref, chirps, stretches, bitrate, frame_ms, mode, places):
+            match = {band: np.ones(len(x) * 1000 // SR) for band in ("low", "mid")}
+            for band in opus_breaks:
+                match[band][int(at * 1000) - 60 : int(at * 1000) + 60] = 0
+            return match
+
         monkeypatch.setattr(opus, "modes", modes)
+        monkeypatch.setattr(detect, "_alone", alone)
         return analysis.analyse(x, z, LIM, (40000, 10))[1]
 
     def found(m):
         return any(e["kind"] == "mismatch" and abs(e["at_s"] - at) < 0.05 for e in m["events"])
 
-    inside, elsewhere = stretch(at - 0.3, at + 0.3), stretch(at + 0.5, at + 0.8)
-    assert not found(inside) and found(elsewhere)
-    assert inside["speech_without_mismatch_ms"] > 300
-    # Every other detector keeps judging that stretch.
-    assert [e for e in inside["events"] if e["kind"] != "mismatch"] == [
-        e for e in elsewhere["events"] if e["kind"] != "mismatch"
+    fault, codec = judged(), judged("low", "mid")
+    assert found(fault) and not found(codec)
+    # What Opus breaks in one band is no excuse for the other.
+    assert found(judged("low")) and found(judged("mid"))
+    assert fault["speech_without_mismatch_ms"] == 0 and codec["speech_without_mismatch_ms"] > 50
+    # Every other detector keeps judging that place.
+    assert [e for e in fault["events"] if e["kind"] != "mismatch"] == [
+        e for e in codec["events"] if e["kind"] != "mismatch"
     ]
-    assert found(analysis.analyse(x, z, LIM)[1]), "without a codec nothing is left out"
+
+
+def test_behind_our_own_codec_only_the_known_place_of_the_packets_counts(clean):
+    """A recording can have them anywhere, so more is left out there."""
+    a = detect.prepare(clean[0], clean[1])
+    a.other_mode = [(2.0, 6.0)]
+    one, nine = (detect.opus_alone(a, 40000, 10, places=p) for p in (detect.KNOWN_PLACE, detect.PLACES))
+    for band in ("low", "mid"):
+        assert (nine[band] <= one[band] + 1e-9).all() and (nine[band] < one[band] - 0.01).any()
+    ours = faults.Case(clean[0], clean[1], [], None)
+    assert ours.places == (0,) and len(replace(ours, live=True).places) == 9
+
+
+def test_opus_alone_is_found_at_the_right_time(clean):
+    """A recording is later than its input, and what Opus does at a moment has to be looked up at that moment."""
+    x = clean[0]
+    a = detect.prepare(x, np.concatenate([np.zeros(60 * 48), clean[1][: -60 * 48]]))
+    a.other_mode = [(3.0, 5.0)]
+    late = detect.opus_alone(a, 40000, 10)
+    a = detect.prepare(x, clean[1])
+    a.other_mode = [(2.94, 4.94)]
+    soon = detect.opus_alone(a, 40000, 10)
+    for band in ("low", "mid"):
+        n = len(soon[band]) - 60
+        assert np.allclose(late[band][60:], soon[band][:n], atol=1e-9)
+        assert (late[band][:2990] == 1).all() and (late[band][5010:] == 1).all()
+        assert late[band][3000:5000].min() < 1
 
 
 def test_a_chirp_changes_nothing_in_the_mode_of_brmble(clean):
@@ -129,6 +170,7 @@ def test_a_chirp_changes_nothing_in_the_mode_of_brmble(clean):
     assert set(opus.modes(clean[0], 40000, 10, opus.RESTRICTED_LOWDELAY)) == {"C"}
     a = detect.prepare(clean[0], clean[1])
     assert a.chirps and detect.other_mode(a, 40000, 10, opus.RESTRICTED_LOWDELAY) == []
+    assert detect.opus_alone(a, 40000, 10, opus.RESTRICTED_LOWDELAY) == {}
 
 
 def test_without_chirps_nothing_is_left_out(clean):
@@ -411,6 +453,20 @@ def test_missing_talker():
     assert [t["peak_ratio_db"] > LIM["talker_peak_db"] for t in less] == [True, False, True]
 
 
+def test_a_talker_whose_delay_steps_in_the_middle_is_there():
+    """Default Mumble moved its buffer by 10 ms in the middle of 1.5 s of speech, among three who talk all the time."""
+    talk = [np.concatenate([speech(4, seed=s), np.zeros(SR)]) for s in (11, 12, 13, 16)]
+    talk[3][:SR] = talk[3][int(2.5 * SR) :] = 0
+    talk[3] /= 4
+    k = int(1.75 * SR)
+    steps = np.concatenate([talk[3][:k], np.zeros(480), talk[3][k:-480]])
+    who = detect.talkers(talk, sum(talk[:3]) + steps)
+    assert all(trials.heard_in_mix(t, LIM) for t in who)
+    assert who[3]["peak_ratio_db"] < LIM["talker_peak_db"]  # so it is the step that finds him
+    less = detect.talkers(talk, sum(talk[:3]))
+    assert [trials.heard_in_mix(t, LIM) for t in less] == [True, True, True, False]
+
+
 def started_apart(*delays_ms):
     """One recording per talker, each from another start of the clients, so with another delay."""
     cases = []
@@ -458,8 +514,123 @@ def test_a_talker_who_is_late_in_the_mix_is_still_found(who):
     assert trials._spread(got["good"]) == pytest.approx(12, abs=0.2)
 
 
+def after_a_pause(clean, soft=0):
+    """(input, output, sample) with 0.3 s without speech, up to that sample. `soft`: so many ms of soft sound before
+    it that are in the input only, as a client that suppresses noise leaves them out."""
+    x, y, clips = clean
+    k = loud_place(y, clips, 400)
+    x, y = x.copy(), y.copy()
+    x[k - 300 * 48 : k] *= 1e-4
+    x[k - soft * 48 : k] = 0.004 * np.random.default_rng(3).normal(0, 1, soft * 48)
+    y[k - 300 * 48 : k + 312] *= 1e-4
+    return x, y, k
+
+
+@pytest.mark.parametrize("speech_ms", [120, 200])
+def test_a_cut_just_after_the_buffer_moved_is_still_a_jump(clean, speech_ms):
+    """The delay goes up by 10 ms in a pause, and a cut takes it back after so little speech."""
+    x, y, k = after_a_pause(clean)
+    up, at = k - 150 * 48, k + (speech_ms + 10) * 48
+    z = np.concatenate([y[:up], np.zeros(480), y[up:-480]])
+    z = np.concatenate([z[:at], z[at + 480 :], np.zeros(480)])
+    got = events(x, z, "delay_jump")
+    assert [round(e["ms"]) for e in got] == [10, -10]
+    for e, true in zip(got, (up / SR, at / SR), strict=True):
+        assert e["between_s"][0] - 0.05 <= true <= e["between_s"][1] + 0.05
+
+
+def test_a_jump_where_the_client_left_soft_speech_out_lies_between_two_moments(clean):
+    """Soft speech that is not in the output has no delay, so it cannot tell on which side of it the jump was."""
+    x, y, k = after_a_pause(clean, soft=250)
+    at = k + 5 * 48  # with more speech in front of it the old delay would be heard there
+    z = np.concatenate([y[:at], y[at + 480 :], np.zeros(480)])
+    (e,) = events(x, z, "delay_jump")
+    assert e["ms"] == pytest.approx(-10, abs=0.5)
+    assert e["between_s"][0] < k / SR - 0.2 and e["between_s"][1] > at / SR - 0.05  # heard over 40 ms
+
+
+def test_the_time_of_a_jump_comes_from_where_the_delay_was_heard():
+    """In soft speech that the client left out the path may change anywhere, because nothing speaks against it."""
+    lag = np.repeat([100, 90], 50) * delay.R // 1000
+    corr = np.full(100, 0.9)
+    corr[45:90] = 0.1
+    p, q = segs = delay.segments(lag, corr, np.ones(100, bool))
+    (e,) = analysis.jump_events(SimpleNamespace(segs=segs, jumps=delay.jumps(segs, 99)), LIM)
+    last, first = (44 * delay.HOP + delay.WIN) / delay.R + 0.1, 90 * delay.HOP / delay.R + 0.09
+    assert (p.last_ms, q.first_ms) == (100, 90) and e["between_s"] == pytest.approx([last, first])
+
+
+def test_a_jump_costs_half_after_a_pause_and_at_a_click():
+    active = np.ones(100, bool)
+    active[20:30] = active[50:59] = False  # 100 ms is a pause, and 90 ms is none
+    cost = delay._costs(active, 6.0, [0.9], 0.1)
+    assert np.flatnonzero(cost == 3.0).tolist() == [30, *range(75, 83)] and set(cost) == {3.0, 6.0}
+
+
 def test_events_during_a_chirp_do_not_count(clean):
     x, y, _ = clean
     z = y.copy()
     z[int(0.27 * SR) : int(0.28 * SR)] = 0
     assert analysis.analyse(x, z, LIM)[1]["events"] == []
+
+
+# --- a volume control that moves, and a voice at full scale ----------------------------------------------
+
+
+def _voice(seconds=16, seed=3):
+    """Noise like speech: two seconds with much treble and two with little, in turn."""
+    rng = np.random.default_rng(seed)
+    n = int(seconds * SR)
+    low, high = (rng.normal(0, 1, n) for _ in range(2))
+    low = sosfiltfilt(butter(4, [150, 3000], "bandpass", fs=SR, output="sos"), low)
+    high = sosfiltfilt(butter(4, [5000, 13000], "bandpass", fs=SR, output="sos"), high)
+    dull = np.sin(2 * np.pi * np.arange(n) / SR / 4) > 0
+    return 0.05 * (low / low.std() + np.where(dull, 0.01, 0.1) * high / high.std())
+
+
+def _volume(n):
+    """Louder where that voice has little treble."""
+    return 10 ** (6 * np.sin(2 * np.pi * np.arange(n) / SR / 4) / 20)
+
+
+def _levels(ref, deg):
+    return detect.levels(detect.prepare(ref, deg))
+
+
+def test_a_volume_that_moves_is_no_lost_treble():
+    x = _voice()
+    m = _levels(x, x * _volume(len(x)))
+    assert m["bands"]["9000-12000"]["change_db"] < -3
+    assert m["treble_change_db"] == pytest.approx(0, abs=0.7)
+
+
+@pytest.mark.parametrize("lost_db", (3, 6, 20))
+def test_lost_treble_shows_as_much_when_the_volume_moves(lost_db):
+    x = _voice()
+    low = oaconvolve(x, firwin(255, 8000, fs=SR), "same")
+    dull = low + (x - low) * 10 ** (-lost_db / 20)
+    still, moving = (_levels(x, y)["treble_change_db"] for y in (dull, dull * _volume(len(x))))
+    assert still == pytest.approx(-lost_db, abs=1)
+    assert moving == pytest.approx(still, abs=1)
+
+
+def _at_full_scale(x, peaks):
+    """One sample at full scale at each of these seconds, as in a voice that is made too loud."""
+    y = x.copy()
+    for t in peaks:
+        y[int(t * SR)] = 1.0
+    return y
+
+
+def test_a_cut_off_peak_is_counted_and_explains_the_energy_it_makes():
+    x = _voice()
+    m, clean = _levels(x, _at_full_scale(x, (5.0, 9.0))), _levels(x, x)
+    assert [p["at_s"] for p in m["cut_off_peaks"]] == [5.0, 9.0]
+    assert clean["cut_off_peaks"] == []
+    assert m["bands"]["20400-24000"]["output_db"] > clean["bands"]["20400-24000"]["output_db"] + 10
+    assert m["stopband_beside_peaks_db"] == pytest.approx(clean["stopband_beside_peaks_db"], abs=1)
+
+
+def test_an_input_at_full_scale_is_no_cut_off_peak():
+    x = _at_full_scale(_voice(), (5.0, 9.0))
+    assert _levels(x, x)["cut_off_peaks"] == []

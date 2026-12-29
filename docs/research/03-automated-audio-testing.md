@@ -310,6 +310,7 @@ Compared with **tuned** Mumble, unless stated. "Blocking" gates decide; the othe
 | Drift, N11 up to ±200 ppm, one hour (blocking) | Delay stays within ±10 ms, no dropouts | [proposal] |
 | Clipping (blocking) | 0 clipped samples added, for one talker at -3 dBFS peak and, once the limiter exists, for 8 such talkers at once. Only our own detector decides. ViSQOL and PLCMOS do not have to drop for clipping, and are reported as information (owner decision, 2026-12-26, confirmed after the injector was corrected: it had cut 0.1% of the samples, against 2.1% in the first trial, and at the right strength ViSQOL does drop, by at least 0.47 behind the codecs and 0.34 in recordings of Mumble) | [proposal] |
 | Gain, processing off, Brmble alone (blocking) | ±0.5 dB | [proposal] |
+| **Level over all texts** (blocking) | At most 1 dB softer or louder than what should come out, with the whole 95% interval. When Mumble talks that is Mumble to Mumble with the same speech, when Brmble talks the microphone through Opus alone. The five texts that differ most are shown (section 8.4, G) | Decided by the owner, 2026-12-28, when it was known that Brmble passes it |
 | Response at 48 kHz, processing off, 64 kb/s, Brmble alone (blocking) | ±1 dB, 100 Hz to 12 kHz | [proposal] |
 | Allocations in audio threads (blocking) | 0 | [proposal] |
 | Render callback and playout round, 10 talkers losing the same packet (blocking) | p99.9 below 50% of the period | [proposal] |
@@ -697,6 +698,433 @@ Two more gates missed one of 60 in the self-test: one word clipped by 2 dB at 72
 #### A fault in the detector for lost starts, repaired
 
 It looked at the first 200 ms of an utterance, and that window could run into the next one. After a very short sound that arrived intact (less than 20 ms), a pause of about 160 ms and a hole at the start of the next word, it called **both** starts lost. The hole was real and the first start was not. This came up in review. Now the window ends with its own utterance, and the false alarms were counted again.
+
+#### F. A volume that moves, voices at full scale, and the blind spot behind our chirps
+
+Added on 2026-12-28, after the rehearsal. **This was a proposal. The owner agreed to it on 2026-12-28, together with part G.** What follows is the text from before that. The code and the candidate limits are on a branch, `not_final` is filled there, and so no proof can start with them. Everything below was measured on calibration speech: 60 pieces for each variant of Mumble, and 151 pieces for each codec setting. The idea comes from looking at evaluation speech, so the 24 evaluation speakers cannot prove it.
+
+| What changes | Why | Before | Proposed |
+|---|---|---|---|
+| Treble | The volume control makes one part of the speech louder than another. Now every moment counts as loud as the input is there | -3.7 dB tuned, -4.9 default | -1.1 and -4.1 |
+| Too soft, too loud | The level of the whole piece, and not the median of the gain. The margin for "too soft" stays the 0.5 dB of question B | Gain 1.9 to 8.5 dB tuned, 1.6 to 8.5 default | Level 3.2 to 8.0 and 3.2 to 7.9 |
+| Above 20.4 kHz | A voice peak cut off at full scale is loud there too. The windows that touch one do not count, unless there are more such peaks than Mumble makes | -75.2 and -77.6 dB | The same limits |
+| Cut-off peaks | Counted and reported for each side. In a recording of Mumble they are real, as its clicks are, so they are no false alarm of the control | Only runs of 3 samples or more were seen | Every sample at full scale. A client may have 10.8 or 11.5 per minute, and Brmble may not have more than Mumble with the same speech |
+| Blind spot of `mismatch` | Behind a chirp it saw nothing in the whole stretch that Opus codes in another mode. Now it is blind only where Opus alone breaks the wave as well. Later narrowed again, see "A review of the frozen state" in section G | 5.6% of the speech | 0.07% with 10 ms, 0.13% with 20 ms |
+
+All other limits stay as they are frozen, the two match limits too. Behind a codec the level gets limits of its own kind as well: -1.0 or -1.2 to between 1.7 and 1.9 dB, where the gain had -1.2 or -1.6 to between 0.9 and 1.0 dB. No cut-off peak was seen there, and 2 per minute are allowed.
+
+**What is found, before and after** (pieces, of 60 for each variant):
+
+| Fault | Tuned: before, after | Default: before, after |
+|---|---|---|
+| Treble 10 dB down or gone, also with a volume that moves by 8 dB | 60, 60 | 60, 60 |
+| Treble 6 dB down | 49, **60** | 45, **55** |
+| Treble 6 dB down while the volume moves | 49, **60** | 39, **55** |
+| Treble 4 dB down | 29, **60** | 25, 28 |
+| Treble 3 dB down | 17, **55** | 15, *10* |
+| Treble 2 dB down | 7, **54** | 9, *5* |
+| 6 dB too soft | 60, 60 | 60, 60 |
+| 4 dB too soft | 48, **60** | 44, **60** |
+| 3 dB too soft | 32, **54** | 30, **54** |
+| 2 dB too soft | 12, **22** | 8, **23** |
+| 4 dB too loud | 37, **59** | 33, **59** |
+| Bad resampler, and the same 10, 20 and 30 dB weaker | 60, 60 | 60, 60 |
+| The same, 40 dB weaker | 13, 13 | 25, 24 |
+| 3 dB too loud, so that peaks are cut off (any alarm) | 58, 59 | 56, **59** |
+
+In italics what is found less well: with default Mumble a loss of treble of 3 dB or less. It is no fault of the self-test. A loss of level is found in every piece from 3.8 dB with tuned and 3.7 with default Mumble. That was 5.5 and 5.8.
+
+**The first version of this proposal had a looser limit for "too soft"**: the middle between good speech and speech that lost 6 dB, so 2.3 dB. That gave away the margin that the owner had chosen at question B, and the text did not say so. A second reader found it. With the margin back, **3 of the 288 good pieces of the rehearsal are too soft**: two with tuned Mumble (2.9 and 3.2 dB) and one with default (3.0), from two speakers. None is too loud. Only the level was measured for this count, and no limit moves because of it.
+
+**The rule about cut-off peaks in the comparison.** When Brmble talks, all its peaks together may not be more than those of Mumble with the same speech. Without a volume control it should have none. When Mumble talks to Brmble, Mumble's own volume control makes them, and never twice the same. Then it counts only if more texts have more of them than fewer, beyond what chance does in 1 of 20 series. If the rule is broken the comparison fails.
+
+**Swaps.** Of 755 swapped pairs 207 were missed, and in 47 of those the wave did fall below a limit. 45 of the 47 lay in the blind spot, and at the other two the event came 3 and 4 ms too late to be counted. With the smaller blind spot 593 are found instead of 548, inside it 46 of 53 instead of 1, and 1 of 151 pieces has fewer than two of its five swaps found instead of 3. The price is in recordings, where nobody knows at which moment the packets begin: then `mismatch` gives 11 false alarms instead of 5 in 604 pieces with packets of 10 ms, and 10 instead of 5 with 20 ms. No gate counts those in recordings. Behind a codec the place is known, and nothing is added.
+
+**The self-test with the candidate** has the same state for all 170 gates. Five swaps at 40 kb/s with 10 ms go from 59 to 60 of 60, and no gate has more misses. Of the faults that are only reported, one swap goes from 45 to 50 and from 54 to 59 of 60 at 40 kb/s, and four others in recordings change by one. In both variants that is the same text: it has a new false alarm of `mismatch`, faults keep away from such places, and so they were put elsewhere. It ran with ranges that were all made anew. After that the limits that have no new measure were put back to the frozen ones. With exactly those, a bad resampler, lost treble, 6 dB too soft and clipping were measured again in all 120 pieces: 60 of 60 each for both variants, and no alarm on untouched speech. For delay, drift and noise it was worked out from the measured values that no verdict changes.
+
+**Leave one speaker out:** with nine speakers 1.7% of the untouched pieces fall outside for tuned Mumble before, and none after. For default Mumble it goes from none to 3.3%, so two pieces of 60: one is 0.1 dB below the limit that the other nine speakers give, and one loses 3.6 dB of treble also with the volume taken out. Default Mumble suppresses noise as well, and that may be the cause of the second (inferred).
+
+**A clean control is possible, and is not needed for this.** Mumble that may not make speech louder (`--explain`) gave no click, no clipped peak and no cut-off peak in 38 pieces of an older series, and two mismatches. It would let the control count events too. It costs a third variant in every series: 30 recordings for the calibration, and as many as one variant in each rehearsal and in the proof.
+
+**What a new rehearsal can look like.** Ten speakers are left: six that no list has, and four that were only used to count false alarms, so for those gates they are not new. Twelve pieces of each make 120 pieces per gate and 60 mixes of talkers, from 120 recordings. The rule to fix beforehand: no failed gate, and at most 3 misses in 120 pieces, or 2 in 60 mixes.
+
+| True share of misses | A gate gets through the rehearsal | It passes the proof (17 of 512) |
+|---|---|---|
+| 1% | 0.97 | 1.00 |
+| 2% | 0.78 | 0.98 |
+| 3.3% | 0.44 | 0.57 |
+| 5.6%, as untouched speech had | 0.09 | 0.01 |
+
+(Computed; pieces count as independent.)
+
+**Two weak spots of default Mumble, looked at on calibration speech.** Together they were 8 misses in the rehearsal. In both, Mumble moves its own buffer by 10 ms at an unlucky moment. That is healthy behaviour of Mumble, and our detectors did not expect it.
+
+| | A talker who is there is called missing | A skip of 10 ms is not called a jump |
+|---|---|---|
+| Missed in the rehearsal | 3 controls and 2 missing talkers of 72, all from one recording | 3 of 144 |
+| Cause | That recording has 1.5 s of speech in the 4 s of the mix, and the step falls in the middle. The match with his voice falls apart in two halves | In two, Mumble went up by 10 ms in the pause before, and the skip took it back after 0.15 and 0.5 s of speech. That is too little to pay for two jumps. In the third the client had left out soft speech, and there the detector put the jump 0.95 s too early |
+| Repair | A talker is also there if his voice matches with one step of at most 30 ms. What it is compared with may step as well | A jump costs half after a pause of 100 ms, and half where the click detector sees a break. Its time lies between the last and the first moment at which the output really had that delay |
+| On calibration speech, one step made on purpose | Talkers missed: 32 of 1830 before, 0 after. Seen although not there: 0 of 1680, before and after | Skips found after such a step: 209 of 277 before, 268 after. Skips at the places of the self-test: 357 of 360 before, 359 after |
+| False alarms on untouched recordings | 0 of 210 mixes, as before | No new jump in 120 pieces |
+| The known misses | All repaired | Two of three. The last has 0.15 s of speech between the two jumps |
+
+**The repair for the talkers is a loosening.** `talker_peak_db` stays 8.1. `talker_step_db`, 7.1, is a second way to be recognised, for when Mumble steps: who reaches one of the two counts as heard. So somebody who is not there has two chances to be taken for heard. On calibration speech nobody who was left out reached it: the highest was 6.2, in 600 trials.
+
+**No other fault is found less well:** in 1196 trials on calibration speech with 14 kinds of fault and control, in all five profiles, every one that a gate counts was right. One swapped pair, which is only reported, was missed in 3 of 50; two of those were missed before as well, and of the third that is not known. The calibration code itself gives 7.1 dB for the limit of a talker with a step. The proposal first had 7.2, from a separate script with other mixes. With 7.1 the 257 extra mixes behind the codec are all right as well, and in the 150 recordings nobody who was taken out came above 4.3. With a price of less than half for a jump, the first false one appeared, so half it is.
+
+**In every missed skip the click detector did sound, within 1 ms of the right moment.** So nothing went by unnoticed, but it was not called a jump. In the trials on calibration speech a click or a jump was found in 635 of 637. The gate asks for the jump. Whether a click at the right moment is enough is a question for the owner (section G), and nothing was changed for it.
+
+**What the chances become** (computed from the misses of both series; the repairs were made with some of these very misses in view, so the real chances are lower):
+
+| | A rehearsal with ten speakers | The proof |
+|---|---|---|
+| All 170 gates at once: this proposal, with 0.5 dB for "too soft" | 0.21 | 0.56 |
+| And the talkers repaired | 0.34 | 0.70 |
+| And the skips repaired | 0.39 | 0.73 |
+
+The rehearsal allows 3 misses in 120 pieces, or 2 in 60 mixes. The proof allows 17 in 512, or 12 in 256.
+
+These are the high end: section G has the careful numbers too, and the chances of another form.
+
+What is left are single misses of twelve gates, one or two in about 200 each. There is no third weak spot among them that stands out.
+
+**150 more recordings, to see the repairs on steps that Mumble makes itself. This was written before the first one was made** (2026-12-28). Until now the steps were made by us, because Mumble's own are rare: 2 in 60 pieces.
+
+- **What:** default Mumble, calibration speech only, the frozen image and settings, three at a time. No limit comes from them.
+- **Order:** 15 rounds, and in each round every one of the ten speakers has one recording. The first four rounds have texts that were not recorded before. So what is there can be counted at any moment. It stops for other work on the same computer, never because of a result: nobody looks at one before the last recording is made.
+- **Compared:** the detectors of `main` (old) and those of this proposal as they are in the commit with this text (new).
+
+| What is counted | How |
+|---|---|
+| Steps of Mumble itself, in untouched pieces | A step is confirmed if the delay over windows of 2 s, which knows nothing of the price of a jump, changes by the same amount within 1 ms. Otherwise it is a false one |
+| Skips of 10 ms | Two in every piece, at places as the self-test takes them. And up to three just after every step of Mumble, within 0.1 to 0.6 s of speech |
+| Talkers | Mixes of four, with the first clip of every piece once as the first of a mix. And for every step of Mumble one more mix, with the 4 s around that step. Each time: is somebody called missing who is there, and is the one who was taken out noticed |
+| False alarms | Untouched pieces outside the proposed ranges, per measure |
+
+**The repair is not good if one of these is true:**
+
+1. The new path has at least 2 false steps more than the old one.
+2. At the places of the self-test it finds fewer skips than the old one, or less than 95%.
+3. Just after a step of Mumble it finds fewer skips than the old one, or less than 85%.
+4. In more than 1% of the mixes a talker who is there is called missing, or one who was taken out is not noticed. Or one of the two is worse than with the old rule.
+
+With fewer than 5 steps of Mumble, point 3 decides nothing, and that is said. If more than 2% of the untouched pieces lie outside the proposed ranges, those are too tight even for voices they were made with. Then the proposal says so, and no limit moves without the owner. If a repair is not good, it leaves the proposal, and another version needs other recordings. If all is good, that still says nothing about voices that nobody has heard: these are the speakers of the calibration.
+
+**What happened with these recordings** (written when all were made, before anybody looked at a result):
+
+- A first session does not count. 2 of its 11 runs were refused because the computer was too busy, and the rig allows 10%. The recordings began again from the start, in a new folder.
+- The second session has all 150, 15 of each speaker. 12 of its 162 runs were refused (7.4%): 11 for a load just above 50%, and 1 because it only overlapped the start of another timing measurement. Each was made again.
+- Most were made two at a time, and not three as planned, because the computer had less room. The session stopped once for other work, after the first round.
+- The scripts that count were finished before that: `own_steps.py` with SHA-256 `b1b9d7b85f0e6b07` and `os_eval.py` with `058015741425dd8e` (the first 16 digits). They are not in the repository. They make two things in the rule exact. A talker who was taken out counts as noticed only if both the first of the mix and the trial of the self-test show it. And the distance of the nearest click is counted for every skip.
+
+**The outcome of the 150 recordings: by the rule above both repairs are good.** None of the four points is true. (300 pieces, measured on 2026-12-28.)
+
+| | Old | New |
+|---|---|---|
+| 1. False steps in untouched pieces | 1 | 1 |
+| 2. Skips at the places of the self-test | 600 of 600 | 600 of 600 |
+| 3. Skips just after a step of Mumble | 41 of 45 | 44 of 45 |
+| 4. Somebody who is there called missing, in 313 mixes | 0 | 0 |
+| 4. The one who was taken out not noticed | 0 | 0 |
+| Untouched pieces outside the ranges | 19 (6.3%), with the frozen ranges | 5 (1.7%), with the proposed ones |
+
+- **The script counted three steps too many.** It gave 15 steps of Mumble, and there are 12, in 12 pieces. In two pieces old and new put the same step at different moments, and it counted both. In a third the windows of 2 s jumped down and up again without a step. And the one "false" step is a real one, too close to the beginning to be confirmed. This was found after the outcome was known, and the script was not changed. Counted by hand without them, point 3 is 33 of 36 and 35 of 36. No verdict changes.
+- **For the talkers this shows that the repair does no harm, and not that it helps.** The old rule made no mistake here either. The rare case, with little speech and a step in the middle, did not come up. That it helps was only seen with steps that were made on purpose.
+- **For the skips the gain is small:** two or three cases.
+- **Of the five pieces outside the ranges** three have a higher delay than default Mumble may have (112.4 to 115.9 ms, and the limit is 111.9). That limit is not part of this proposal. The other two have a treble 0.1 dB too low, and too many runs of clipped samples. With 1.7% the ranges stay just under the 2% of the rule.
+- **A click or a jump.** At the places of the self-test there was a click within 5 ms in only 533 of 600. A click or a jump was there in all 600, and in all 45 after a step. So the click cannot replace the jump, and it fills what the jump misses.
+- **The distance of the click** was counted in these 645 trials and in the 637 that existed. If there was a click near the skip, it was always within about 1 ms. None was between 1 and 12 ms away. So 5 ms is wide enough, and it matters little where exactly the limit lies.
+
+#### G. Another form of the proof (agreed on 2026-12-28)
+
+Added on 2026-12-28, and changed the same day after a second reader and after the 150 recordings.
+
+**The owner said yes to both questions below on 2026-12-28, and the code is built.** He was also told that a failed rehearsal uses up the last ten new voices. **The same day he saw the new limits beside the old ones and agreed to them,** see below. They are frozen since then. Nothing of the last ten speakers or of the proof speakers has been used for them.
+
+**The two questions, as they were asked.** Before our measuring tool may judge Brmble, it must prove that it hears faults.
+
+**A. May the tool and its proof change like this?** The advice is yes.
+
+| What changes | What it gives | What you give up |
+|---|---|---|
+| 1. The tool allows for Mumble's own volume control and timing | Good speech is called bad less often: 5 of 300 pieces instead of 19 | Somebody in a group also counts as heard in a second way, for when Mumble shifts. That is easier than before |
+| 2. "Too soft" is judged beside a second recording of the same speech | A loss of 2 dB should then be heard (computed, not yet tried with a real loss) | For one recording by itself it gets worse: a loss of 3 dB is found in 29 of 60 pieces, where it was 54 |
+| 3. Two situations decide: Mumble set for low delay, and the way Brmble sends | The proof is about what the verdict needs | A proof for ordinary Mumble and for two other settings. They are only measured and published |
+| 4. 10 ms that are missing count as found if the tool hears the tick **or** sees the shift | It fits what a listener hears | The demand that it sees the shift |
+| 5. The 24 voices we already used help to set the limits, by the same rule as before | Fewer false alarms with new voices | They can never be proof again, and limits only get wider |
+
+**Points 3, 4 and 5 each make it easier to pass, and so does the second way in point 1.** With a yes you approve the rule for the new limits, and not yet the limits. Before they are frozen you see a table with the old and the new ones, treble included.
+
+The chance to pass the proof is then 78 to 95%, and 42 to 78% for the rehearsal before it. The low numbers are the safer guess. The rehearsal uses the last ten new voices. If it fails, there are two ways on: speech from another source, or ten of the 64 voices of the proof.
+
+**B. May Brmble get a new demand?** Over all texts together it may be at most 1 dB softer or louder than it should be. The advice is yes.
+
+- It was set after it was known that Brmble passes it. So it guards against a loss that comes later, and it proves nothing about today.
+- A mean can hide a loss in a few texts. So the worst texts stand next to it.
+- Mumble makes voices louder by itself, about 5 dB with our test speech, and Brmble does not yet. That is no fault, and the report says it next to the verdict.
+
+**What was found while building it:**
+
+- **Real losses confirm the computed ones.** Losses of 2, 3 and 4 dB were made in the audio of 60 pieces for each of the five profiles, all calibration speech. Beside the same speech every one was found, everywhere. By itself, tuned Mumble gave 22, 54 and 60 of 60, as computed. No untouched piece was called wrong (measured, with the limits from before the 24 speakers).
+- **Two limits for a mix of talkers stay as they were frozen,** because the rule does not work on the mixes of the 24. In three of the 72 mixes of default Mumble one talker changes his delay by 10 ms within the clip. He is there, but his peak (5.0 to 5.4 dB) is lower than the highest one of somebody who is not (6.4 dB). So nothing lies between them, and `talker_peak_db` stays 8.1. The new `talker_step_db` finds him. The same step would widen the allowed difference between talkers from 10.1 to 19.9 ms, for tuned Mumble as well. It stays 10.1, and all mixes are within it.
+- **The limits for single moments,** such as a gap or a click, still come from the ten calibration speakers only. Their false alarms are counted on the 24, so they may not learn from them.
+
+**A review of the frozen state** found two more things in `mismatch`, on 2026-12-28. Both excused too much, so both repairs make the detector stricter. No limit changed with them.
+
+- **One band excused the other.** `mismatch` compares the wave in a low and a middle band. At a moment where Opus alone breaks the wave in one of them, a fault in the other did not count either. Now each band is excused by itself.
+- **Nine places of the packets were tried behind our own codec too.** In a recording nobody knows where the packets begin, so what Opus breaks at any of nine places is no fault there. Behind our own codec the place is known, and this text said so, but the code tried all nine. Now it takes the one that is known.
+
+What it changes (measured, calibration speech):
+
+- In 60 pieces at 40 kb/s with 10 ms, 62 seconds lie in stretches that Opus codes in another mode. The old code excused 0.175 s of that. With the known place it is 0.092 s. All of it is in the low band.
+- **Each excused moment is 20 ms wider on both sides than what Opus breaks.** The detector compares windows of 20 ms, and in a recording the delay is only known as the median of the chirps, while it can move in between. Without that room, a moment that Opus broke could count as a fault because it came a little earlier or later. Behind our own codec the delay is known to within 1 ms, so there it is more than needed, and a real fault that close to such a moment is not seen. It stays as it is, because the 0.092 s above already include it: that is all that is excused in 60 pieces. How much of it is this widening was not measured apart.
+- **In the self-test nothing changes.** Untouched speech, one swap and five swaps give the same answer in all 300 pieces of the five profiles, down to the number of mismatches. No other fault is judged by this detector.
+- **The faults were real all the same.** At three such moments the middle band was turned upside down. The old code found two of the three. With either repair it is three.
+- **The two limits hold.** On 2.6 hours of calibration speech for each setting, the speech that the limits were made with, the rule gives 0.85 and 0.33 again. At most 0.38 false alarms an hour are left in each band, where 0.50 are allowed. The counts are the same with and without the repairs.
+
+The same review led to four changes outside the detectors: `proof.json` names every gate that decides, and not only how many there are; nobody can look at single results of the speech for the false alarms; speech that is not recognised has no level; and the table about the level says "unknown" where the verdict does.
+
+**The count of false alarms was started once before that review, and stopped after five minutes,** because these two repairs change what is counted. No total was made, printed or seen. So the count is still made once. The stopped one is the first line in `config/false-alarms.json`.
+
+**A second part of the review** looked at everything around the detectors, also on 2026-12-28. No detector and no limit changed with it:
+
+- **The proof needs the rehearsal.** The command did not ask for it. Now it wants "passed", or "not passed" with the written decision of the owner. After "failed" it never starts.
+- **The instrument of the proof is that of the rehearsal.** The hash of the detectors left out the code that makes the faults, judges and adds up. Now one hash covers all code, the rig, the versions and the limits.
+- **A count leaves a trace.** It could be seen and repeated without one. Now the start is written first, the totals before they are shown, and another count needs a reason. The detectors have to be the same before and after it, and as committed.
+- **Two of these commands cannot run at the same time.**
+- **Speech that is kept is closed where it is read,** and no longer only in the commands. One script for the simulator went past the old check. It was never used with these speakers, as far as its results in the repository say.
+- **`harness trial` judges as the self-test does.** It did not know the codec, so it could show another outcome for the same case.
+- **The table "Change of the speech level"** leaves out recordings in which the speech was not recognised, and says how many.
+
+**Frozen again.** After both parts of the review the full self-test was run once more (measured, 2026-12-28 to 29, commit `d70660d`, calibration speech, 60 pieces for each profile, the same 60 recordings). All 170 gates, every number of every fault and the scores are the same as before the repairs: none failed, and of the 67 that decide 15 are proven, while for 52 ten speakers are too few to prove what was found. So the detectors as they are in that commit are the frozen ones (`detectors_sha256` starts with `65deea1421ca`), with the unchanged `limits.json`. The count of false alarms is made with these.
+
+**One shared file came in before the count.** The harness for muting changes `opus.py`, which is part of that hash, so that file went to `main` first. The hash is now `c681b7f0832f`. The old and the new file gave the same 3,211,260 packets on the 60 calibration pieces, byte for byte. The part of the self-test that encodes was run again on commit `493536d`: 2967 trials, untouched speech and scores, and every number is the same (measured, 2026-12-29).
+
+**The count of false alarms** was made once, on 2026-12-29, with commit `493536d`: 10.4 hours for each setting. **No detector is over its number.** The rule for that was written down before the stopped count: a detector is over when the count makes it allow more in one hour than in the limits of 2026-12-27.
+
+- All 21 totals are the same as on 2026-12-27.
+- `mismatch` has 10, 7 and 13, which is 0.96, 0.67 and 1.25 an hour for both bands together. The budget was one an hour, on calibration speech. So 40 kb/s with 20 ms is still above it on other speech, as it was when the owner chose these limits. That setting decides nothing.
+- The totals are in `limits.json`, so `proof.json` and `rehearsal.json` have the new hash of that file.
+
+**The new limits.** The owner saw them on 2026-12-28 next to the ones that were frozen on 2026-12-27, and agreed to exactly these numbers. "Found" counts pieces in which the fault was made: 204 of Mumble and 136 for the way Brmble sends. "Wrong" is good speech outside a limit: for the old limits in the 144 pieces of the 24 speakers, for the new ones in all 204.
+
+| What it guards | Frozen on 2026-12-27 | New | Found, old and new | Wrong, old and new |
+|---|---|---|---|---|
+| Tuned: too soft, one piece by itself | 1.9 dB above the input | 2.4 dB, another measure | 3 dB softer: 98, 109. 4 dB: 166, 196. 6 dB: all | 2, 0 |
+| Tuned: too soft, beside the same speech | none | 1.4 dB | 2 dB softer: 202 with the new one. 3 dB: all | 0 with the new one |
+| Tuned: too loud | 8.5 dB | 8.0 dB | 3 dB too loud: 66, 141. 6 dB: 196, all | 0, 0 |
+| Tuned: treble | -3.7 dB | -1.1 dB | 3 dB less: 50, 196. 6 dB: 173, all | 4, 0 |
+| Tuned: bad resampler | -75.2 dB | -76.3 dB | as injected: all. 40 dB weaker: 44, 61 | 0, 0 |
+| Tuned: speech at full scale | 2.0 per minute | 6.1 per minute | all speech clipped: all. 3 dB too loud: 183, 174 | 2, no longer counted: Mumble does this itself |
+| Tuned: noise in pauses | -64.3 dBFS | -63.7 dBFS | noise of -62 dBFS: all | 0, 0 |
+| Tuned: delay and clock | 72.4 ms, 23.3 ppm | 72.4 ms, 23.4 ppm | 20 ms and 200 ppm more: all | 0, 0 |
+| 40 kb/s, 10 ms: level | -1.6 to 0.9 dB | -2.0 to 2.4 dB, and 0.6 dB beside the same speech | 2 dB softer by itself: 136, 104. Beside the same speech: all. 3 dB softer or louder: all | 0, 0 |
+| 40 kb/s, 10 ms: treble, resampler, noise, full scale | -2.2 dB, -73.8 dB, -64.8 dBFS, 2.0 per minute | -2.2 dB, -72.4 dB, -63.7 dBFS, 6.7 per minute | treble 3 dB less: 135, 130. Resampler 30 dB weaker: 136, 131. As injected: all | 0, 0 |
+| Somebody missing in a mix | peak of 8.1 dB | the same, or a step of 7.1 dB | somebody missing: all | default: 3 of 288 talkers, 0. Tuned: 0, 0 |
+| Default (decides nothing): treble | -4.9 dB | -4.6 dB, another measure | 3 dB less: 41, 12. 6 dB: 144, 191 | 2, 0 |
+
+- **The zeros flatter,** because the new limits come from the same recordings. With each speaker left out of the limits that judge him, 0 of 204 good pieces of tuned Mumble fall outside, 1 of 204 of default Mumble, and 0 of 856 for the way Brmble sends.
+- **Beside the same speech the limit is 1.4 dB. It was 1.1 dB** when only the ten calibration speakers set it. The rule and its margin of 0.5 dB are the same, but with the 24 speakers the two variants of Mumble differ by up to 0.90 dB with one text, where it was 0.62. A loss of 2 dB is still found in 202 of 204 pieces.
+- **The full self-test passed with these limits before they were frozen** (measured on 2026-12-28, calibration speech, 60 pieces for each profile). In the 67 gates that decide nothing was missed: 15 are proven, and for 52 ten speakers are too few to prove what was found. None of the other 103 failed. One control gave one alarm there: default Mumble moved its delay by 10 ms itself, just before the stall that we add.
+- **Speech that is 1 to 2 dB too loud, in the way Brmble sends,** had not been tried when he agreed. The self-test then did it, in 60 pieces: beside the same speech 1 dB and 2 dB are found every time. By itself, 1 dB is never found and 2 dB in 1 piece. In recordings of Mumble 2 dB is found every time, and 1 dB in 1 of 60, because the limit there is 1.4 dB.
+
+**Before,** all 170 gates had to pass at once: five profiles, with every fault in each. **Now two profiles decide, with everything that is checked in them, and the other three are measured and published.** So no fault is left out, and nobody has to believe that the list was not chosen by what passed.
+
+| The two profiles that decide | Why |
+|---|---|
+| Tuned Mumble, recorded | The plan compares Brmble with it. That was fixed before anything was measured |
+| 40 kb/s with packets of 10 ms | This is how Brmble sends |
+
+**What has to pass in both,** each with the present demand: at least 95% right, so at most 17 misses in 512 pieces, or 12 in 256 mixes. What a listener notices was reasoned, and not tried with listeners.
+
+| Must be found | What a listener notices |
+|---|---|
+| No output at all; 2 s missing; one talker missing | Nobody is heard, a sentence is gone, or one person is not heard and the others do not know it |
+| The first 60 ms of a word missing | Words without their beginning |
+| A gap of 10 ms; five of them; **a skip of 10 ms** | A tick each time, whether something is silent or left out |
+| Five swapped packets | A voice that stumbles |
+| **Concealment that starts again with every lost packet** | A stutter where a packet was lost, instead of a smooth bridge |
+| **Zeros at the end of an audio callback** | A voice that is chopped all the time. In the old client, with a chosen output device, 12% of the output was silence |
+| Clipping of all speech; **one word clipped by 2 dB** | A harsh voice, or a harsh edge on one loud word, which is how it happens in practice |
+| Treble gone; a bad resampler | A dull voice, or a metallic edge |
+| 6 dB too soft; noise at -50 dBFS | A weak voice, or hiss in every pause |
+| 20 ms more delay; a step of 20 ms; delay that stays after a stall; delay from a buffer that counts packets | Answers come later, and people talk at the same time |
+| A clock that is 200 ppm too fast or too slow | In an hour 0.7 s more delay, or as much speech lost |
+
+Four controls must stay silent: untouched speech, a mix in which everybody is there, a delay that recovers, and the splice of the concealment without a loss.
+
+That is 26 for each profile. With them come 8 gates for ViSQOL and PLCMOS and 7 for the counted false alarms, because the pass criteria in [PLAN.md](../PLAN.md#pass-criteria) use both. **Together 67 gates.**
+
+**Rules for the public table,** fixed beforehand:
+
+1. It is in the same report as the verdict. It has the misses and the trials of all 170 gates, and of the faults that are only reported.
+2. What misses more than 17 of 512 gets the label "this instrument does not see this reliably". So the table has the same limit as the list. A control gets "gives false alarms here".
+3. No verdict about Brmble may rest on something with that label, in that profile.
+4. The verdict says in words: "compared with Mumble tuned for low latency. This says nothing about Mumble with its default settings". If Brmble ever sends in another way, no verdict holds for that until its own profile has passed.
+
+**There is no second set of speech** for a gate that just fails. One limit, and a result is final.
+
+**A skip of 10 ms counts as found with a click or a jump.** A listener hears a tick, and no "jump". The report says which of the two there was, or both.
+
+- **The click:** at most 5 ms from the skip. In all three misses of the rehearsal it was within 1 ms. With 5 ms a click at the next packet does not count, since packets are 10 ms apart. By accident it almost never happens: even with one false click every minute, 1 time in 6000 (computed). In 1282 trials on calibration speech the click was within about 1 ms, or there was none nearby. A click alone is not enough: at normal places it was there in 533 of 600.
+- **The jump:** as now, 10 ms with 2.5 ms of room, and at most 0.25 s outside the two moments between which the delay changed. It cannot be placed more exactly, because in a pause there is no delay to hear.
+- **This makes the demand easier,** and all three known misses would count as found. So it is a decision of the owner. A step of 20 ms must still be seen as a jump. Otherwise nothing on the list would prove that a change of the delay is seen at all.
+- The repair of the skip in section F is then no longer needed for this gate. It stays, because the 150 recordings show no harm, and because the report then has the right moment and size of the step.
+
+**The 24 speakers of the rehearsal go to the calibration,** 34 instead of 10.
+
+- **No new recordings are needed.** All 144 were made with the present image of the rig and the frozen settings of both variants (read from every `run.json`). Each speaker has 3 for each variant, as in the calibration.
+- The ranges are made again with the unchanged rule and margins, and frozen before the rehearsal.
+- **The false alarms are counted again too,** because the detectors have changed. That happens once, after the limits are frozen, on the same 10.34 hours as before. Only totals come out. **Four of the last ten speakers are in that speech,** with 1458 of its 10805 sentences, so they are used for this count a second time. Without them it would be 8.84 hours, and section 7.2 demands ten. So for seven of the 67 gates, the counted false alarms behind the codec (gap, click, jump of the delay, wrong waveform, delay that stays, lost start, clipping), only six of the ten rehearsal speakers are new. For the other 60 all ten are new. If a detector is wrong more often than allowed, nothing is tuned on these speakers.
+- With it comes a table of what is found before and after: level and treble at every strength, the weaker resamplers, noise, and all gates.
+- **"Too soft" for one piece by itself** then gets a wider limit, 2.4 dB with tuned and 2.5 with default Mumble instead of 3.2 (inferred from the measured levels). That would lose half of the losses of 3 dB. The next part takes that away.
+- These 24 can never be evidence again. The rehearsal then has the last ten speakers.
+
+**How the speech of the second rehearsal is drawn.** Written before one sentence was drawn, and before anybody heard or measured one. `corpus/make_manifest.py --rehearsal` does it:
+
+1. **The speakers are all that are left:** everybody with recordings of microphone 2 in VCTK 0.92 who is not in `calibration`, `evaluation` or `proof`. That is ten, so there is nothing to choose. Six of them are in no list. Four are also in `false_alarms`, and there they only count.
+2. **Two of the six were left out of the earlier draws, and not because of their sound:** p362 has 112 usable sentences where the draws asked for 200, and s5 has a name with another letter. Two speakers of VCTK, p280 and p315, have no recordings of microphone 2. They stay out, because another microphone is another sound.
+3. **Sentences 1 to 24 are skipped,** as always: every speaker reads the same text there.
+4. The other sentences of a speaker are sorted by name and shuffled with `random.Random(20261229)`, the speakers in the order of their names. The first 40 are taken, and then one at a time until there are 12 pieces.
+5. The length of a sentence is read from the first bytes of its file. Nothing else about the sound takes part. The four have all their usable sentences in `false_alarms`, so theirs are the same sentences as there.
+6. Only the chosen files are fetched, from the same archive as the rest, with their SHA-256 in the list. With more than 80 MB nothing is fetched.
+7. The list, its hash and the number of pieces are committed before the rehearsal starts. **No result of the rehearsal changes the sentences, the speakers or the number.**
+
+**The draw** (2026-12-28, after the rule was committed): 43 to 49 sentences of each speaker, 461 together, 25 minutes and 56 MB. 181 of them are also in the count of false alarms. Names, lengths and checksums were checked. Nobody listened to a sentence, and nothing about its sound was measured, not even how loud it is.
+
+**The plan of the second rehearsal.** `harness rehearsal` does it, and `harness/config/rehearsal.json` declares it.
+
+| | |
+|---|---|
+| Speakers | The last ten. **None of the 24,** because limits come from them now: that they pass would prove nothing. The 204 recordings that exist cannot be used for the same reason |
+| Recordings | 120: every speaker says 12 pieces, two in a recording, with tuned and with default Mumble. Default Mumble is needed too, because "too soft" is judged beside it |
+| Trials | 120 pieces for every fault in every profile, and 60 mixes of four talkers. Behind a codec each speaker takes part in more mixes for that, each with other sentences |
+| Quiet PC | About 32 minutes (inferred: 144 recordings took 38 minutes, three at a time), and more if some have to be made again |
+| Calculating | 2 to 4 hours with 6 threads (inferred from two earlier runs on a busy PC) |
+| Good enough | The table under "What the rehearsal decides", at the end of this part. Only the 67 gates count |
+| Chance to pass | 42 to 78% (computed before the last repairs) |
+
+What is opened, and when:
+
+1. The list, its hash and the plan are committed first. No result changes them.
+2. During the recordings only their validity is checked, and no score.
+3. The self-test runs once. The verdict is written down before it is shown, and all 170 gates are published.
+4. If it passes, the proof uses exactly the same code and limits.
+
+**If this rehearsal does not pass, there are no unused speakers left outside the 64 of the proof.** Then this happens:
+
+- **Just not passed** (one or two gates with 4 or 5 misses, or 3 in the mixes): the owner chooses between the proof without any change, knowing the chance, and no proof.
+- **Failed:** no proof with this instrument. What was missed is looked at, and repaired with calibration speech. A repaired instrument needs another rehearsal with new voices. They can come from another free source of speech, at 48 kHz and just as clean, which has to be found and agreed on first. Or they are ten of the 64, and then the proof has 54 speakers and passes a good instrument less often. The owner chooses.
+- **Until there is a proof** the comparison of Brmble with Mumble can be published only with the words "the instrument is not proven".
+
+**Too soft: beside Mumble, with the same speech.** A listener notices a loss of 3 dB, and it is a likely fault. With a limit for one piece by itself it is found in 9 of 10 pieces, and with the wider limit that the 24 speakers bring in half of them. The softness of a good piece comes from the speech: the text with 2.9 dB is the softest with both variants of Mumble (2.9 and 3.0). It is not the start of a call: the first clip of a recording is only 0.1 to 0.2 dB softer than the second. How loud the voice is at its loudest does not explain it either (correlation -0.1 to -0.3), so what does is not known.
+
+But Mumble does nearly the same with the same speech every time. Between two recordings of one text the level differs by at most 0.62 dB (480 pairs, SD 0.17), while the texts run from 3.7 to 7.0 dB. So a piece is held against another recording of Mumble with the same speech. The limit follows from calibration speech with the same margin of 0.5 dB: 1.1 dB. (With the 24 speakers it became 1.4 dB, see above. The table here is from before that.)
+
+| Way (tuned Mumble; default is alike) | Found at 2 dB | 3 dB | 4 dB | Good pieces called too soft |
+|---|---|---|---|---|
+| One piece, limit 3.2, as in section F | 22 of 60 | 54 of 60 | 60 of 60 | 2 of the 144 of the 24 speakers |
+| One piece, limit 2.4, with the 24 speakers | 4 of 60 | 29 of 60 | 57 of 60 | 0 by construction |
+| The mean of 6 pieces of a speaker | 9 of 10 | 10 of 10 | 10 of 10 | 1 of the 24 speakers |
+| **Beside Mumble, limit 1.1 dB** | **60 of 60** | **60 of 60** | **60 of 60** | **0 of 144** (at most 0.8 softer) |
+
+At 1.5 dB it still finds 59 of 60. No new recordings are needed: both variants record the same texts, in the rehearsal and in the proof. (Measured levels; the loss is computed from them. Losses made in the audio gave the same numbers, see above.)
+
+**What it cannot see, and who the partner is:**
+
+- **A fault that is in both recordings cancels.** Only the wide limit for one piece is left for that. With the 24 speakers it finds a loss of 4 dB in 57 of 60 pieces, and every one only from 4.6 dB.
+- **In the proof the partner of tuned Mumble is default Mumble.** So default Mumble does take part in a gate that decides, although the verdict says nothing about it. It is only the ruler there: a second recording of tuned Mumble with the same speech is not in the plan. On calibration speech it makes no difference that can be seen: tuned beside tuned differs by at most 0.53 dB (144 pairs, SD 0.16, some with an older image of the rig), and tuned beside default by at most 0.62 dB (486 pairs, SD 0.17). The other way is to record tuned Mumble twice. That costs 60 more recordings in the rehearsal and 256 in the proof.
+- **In the comparison with Brmble this does not come up.** There the partner is tuned Mumble to tuned Mumble, with the same speech.
+
+**What the level says about Brmble.** Mumble has an automatic volume control on the side of the talker, and it cannot be switched off. Brmble has none until milestone 6. So with the same voice Brmble can be several dB softer without a fault: Mumble made the calibration speech 3.7 to 7.0 dB louder, and a softer voice gets more, up to 29.5 dB (read in the source, [02](02-audio-stack.md)).
+
+*What the plan said until 2026-12-28:* the level is not in the pass criteria of [PLAN.md](../PLAN.md#pass-criteria). It is made equal before ViSQOL and PLCMOS, and the difference is reported. Only in milestone 6 it decides, with the spread over three input levels (section 7.5).
+
+*What was wrong with that:* nothing warned for a real loss. The level is a number in the report, but the scores do not see it, because the level is made equal first. And the report called **every** low level "expected" when Brmble talks, a loss of 6 dB as well. Only the comparison with Opus alone would have noticed it, and that is for Brmble to Brmble in a good network and decides nothing.
+
+**Agreed and built: the level is compared with what should come out, and that depends on who talks.**
+
+| Who talks | What should come out | Compared with |
+|---|---|---|
+| Mumble, to Brmble | What Mumble makes of this voice. The volume control works before the packets are sent, so a Brmble that listens must not change it | Mumble to Mumble, the same speech |
+| Brmble, to Mumble or to Brmble | What the microphone got. Without a volume control Brmble must not change it | The input of the same speech, sent through Opus alone |
+
+- **This is a new pass criterion for Brmble, and part of the verdict.** Over all texts together Brmble may not be more than 1 dB softer or louder than what should come out (95% interval). That is about the smallest difference that a listener notices (general knowledge, not measured here). A mean can hide a loss in a few texts. So the five texts that differ most stand next to it, and every text outside the limit for one piece is shown with its place.
+- **The missing volume control is no fault in it.** It is a number in the report, in plain words next to the verdict: "with this speech Brmble is so many dB softer than Mumble, because Mumble raises the voice and Brmble does not". A listener does notice that, so it may not be left out. But it says nothing about a loss.
+- **Both rules are proven by the two profiles that decide.** Recorded tuned Mumble proves the first one, with a loss made on purpose beside the same speech without it. The profile behind the codec proves the second one, because there the input is what it is compared with.
+- **The word "expected" is gone** for a low level.
+- **Tried on real recordings of Brmble** with calibration speech, 51 of each combination in two series (measured). When Brmble talks its level is 0.1 dB above that of Opus alone, and between -0.1 and 0.2 dB in every piece. When it listens to Mumble it is 0.0 dB beside Mumble to Mumble, and between -0.6 and 0.5 dB. So today Brmble passes both. Beside a talking Mumble it is 5.3 dB softer, between 3.5 and 7.0 dB.
+- **The worst texts of those recordings,** in dB: when it listens to Mumble -0.63, 0.50, -0.47, -0.42 and -0.42. When it talks to Mumble 0.24, 0.22, 0.21, 0.20 and 0.18, and to Brmble 0.24, 0.23, 0.22, 0.22 and 0.20.
+- **The 1 dB was set after it was known that Brmble passes it.** It was written down on 2026-12-28 from general knowledge, and about an hour and a half later the recordings above were measured for it. But a report of 2026-12-27 already had the level of Brmble: 0.1 dB louder than the microphone when it talks, and as loud as Mumble when it listens. That it was not looked up is something nobody can check, and no commit shows the order. So this guards against a loss that comes later. It is no proof that Brmble was good at a demand it did not know.
+- **A loss of 3 dB is found by both.** The limit for one piece is 1.4 dB beside Mumble (it was 1.1 dB before the 24 speakers), and 0.6 dB beside Opus alone.
+- **When Brmble has a volume control,** the second rule is checked with that control off, and with it on section 7.5 decides.
+
+**For the owner, in one sentence:** milestone 6 already plans an automatic volume for Brmble, and whether it is then on by default, so that a soft talker is as loud as in Mumble, stays his choice (open question 5 in PLAN.md).
+
+**The chances of a "yes"** (computed from all misses that are known, after every check in this section and in section F):
+
+| | | A rehearsal with ten speakers | The proof |
+|---|---|---|---|
+| All 170 gates | without the 24 speakers | 0.03 to 0.41 | 0.24 to 0.78 |
+| | with them | 0.04 to 0.45 | 0.25 to 0.79 |
+| **The 67 gates** | without the 24 speakers | 0.38 to 0.73 | 0.76 to 0.93 |
+| | **with them** | **0.42 to 0.78** | **0.78 to 0.95** |
+
+- **The high number** takes every gate as good as it was so far. The numbers in section F were made in that way, and so they are the high end. **The low number** adds half a miss to every gate, because no miss in 60 pieces does not prove that there never is one. The truth probably lies in between. The repairs were made with some of these misses in view, so nearer to the low number is the safer guess.
+- **More trials made the low number better.** Eight gates behind the codec were tried fewer than 100 times, and now 151 pieces and 291 mixes: one miss, in five swaps. Untouched speech was judged there with ranges from the nine other speakers, and gave no alarm in 151 pieces. In the 67 three gates are left with only 60 trials, all with tuned Mumble: a bad resampler, lost treble and five swaps.
+- **The 24 speakers change little in this table,** because it only counts what was missed so far. What they are for is a new voice: that it lies outside everything seen so far goes from 1 in 11 to 1 in 35, for one measure and one side. What the wider ranges do to the treble is not calculated yet.
+- **The scores and the counted false alarms** are taken as passed, because they never came near their limits.
+- **Split over the three outcomes of the rehearsal** (computed on 2026-12-29, for the 67 gates with the 24 speakers; the outcomes are in the next table):
+
+  | | Low | High |
+  |---|---|---|
+  | Passed | 0.42 | 0.78 |
+  | Not passed | 0.38 | 0.17 |
+  | Failed | 0.20 | 0.05 |
+  | The proof, once the rehearsal has passed | 0.91 | 0.98 |
+  | Both pass | 0.38 | 0.76 |
+
+  The calculation has the same misses and the same formula as the table above. 52 of the 67 gates are about faults, 6 of them in mixes. The other 15 are the scores and the counted false alarms, and count as passed. For each of the 52, the misses so far give a beta distribution for its true rate. Without a miss, the high number takes a tenth of one. From that follow the chances of at most 3, of 4 or 5, and of more misses in 120 pieces, and for mixes of at most 2, of 3, and of more in 60. "Passed" is the first for all gates. "Not passed" is the second for one or two gates and the first for the rest. "Failed" is what remains. For the proof after a pass, the pieces of the rehearsal are added to what is known of each gate. Gates and pieces count as independent. How much voices differ is not in it, and can only make these chances worse.
+- **A bad gate still does not get through:** one that really misses 5.6% passes the proof with a chance of at most 0.04, with 170 gates and with 67. But a bad gate in the other three profiles stops nothing any more. It only shows in the table.
+
+**What the rehearsal decides,** written before there is one. It proves nothing, good or bad. It only keeps us from using up the 64 proof speakers on an instrument that would fail anyway. The demand of the proof is the same after every outcome. So no outcome makes a wrong "yes" more likely, as long as nothing changes afterwards.
+
+| Outcome over the 67 gates | What follows |
+|---|---|
+| Every gate has at most 3 misses in 120 pieces or 2 in 60 mixes, and the scores and the counted false alarms are within their limits | **Passed.** The proof starts with exactly this code and these limits |
+| One or two gates have 4 or 5 misses, or 3 in the mixes, and nothing is worse | **Not passed, and the report says so.** The owner chooses: the proof without any change, knowing the chance, or no proof. After 4 misses the proof passes that gate with a chance of about 0.5, after 5 with 0.3 to 0.4 (computed) |
+| Anything worse | **Failed.** No proof with this instrument |
+
+In every case:
+
+1. It is judged once. All 170 gates are published with their misses.
+2. Nothing changes between the rehearsal and the proof: no limit, detector, injector, speech or list. If something has to change, it is another instrument. That needs a new rehearsal, with speakers that nobody has looked at.
+3. The ten speakers are used up. They can help to set limits afterwards, and never prove anything.
+4. Then no speakers are left for another rehearsal. The owner chooses between speech from another source and ten of the 64 proof speakers. With the 54 that remain the proof has 432 pieces and may have at most 13 misses for the same demand (computed), so a good instrument passes less often.
+5. Without a proof there is no "yes" about Brmble. The comparison with Mumble may still be published, with the words "the instrument is not proven". A fault that it finds in Brmble is repaired all the same.
+
+**The order:** the choice of the owner (2026-12-28), the code for these rules, the new ranges, his look at them, the freeze with the count of false alarms and a new declaration in `proof.json`, a review, then the rehearsal, and then the proof.
+
+**One fixed instrument** (chosen on 2026-12-29). The rehearsal and the proof run with the harness as it is in the merge commit of #92, each in its own worktree, and `main` goes on. The other way was to finish all other work on the harness first, such as the measurement of muting. Any repair in it afterwards would have closed the way to the proof.
+
+What it means:
+
+- **The proof holds for that instrument,** and not for the harness as it is on `main` later. The hash that every attempt records says which one it is. It covers the code in `harness/src/brmble_harness`, `harness/rig`, `uv.lock` and `limits.json`.
+- **The log may be committed on top.** The proof wants to see the committed result of the rehearsal. So its worktree gets that one commit too. The log is not in the hash, so the instrument stays the same.
+- **Brmble is compared with Mumble by that same instrument,** with a newer Brmble. A comparison made with a later harness may not say that its instrument is proven, as long as that one has no proof of its own.
+
+**How a newer Brmble gets into the old instrument** (read in the code, and not tried yet). In the worktree of the proof, `uv run harness compare --commit COMMIT` takes any commit that this repository knows. It builds the program in Docker from `Cargo.toml`, `Cargo.lock` and `crates` of that commit, puts it in `harness/out/brmble`, and mounts it in the rig. So no file in the hash changes. The report names the commit and the hash of the program. It does not name the hash of the instrument, so that has to be written beside the result.
+
+It works as long as the newer Brmble keeps to what the instrument expects. On 2026-12-29 `main` still does, as far as the code says:
+
+| The instrument expects | If that changes |
+|---|---|
+| The example `brmble-pulse` of `brmble-cli`, with the feature `pulse`, that builds with Rust 1.100 from those three paths | It does not build, and there is no result. `brmble.Dockerfile` is not in the hash, so the Rust version can be raised there |
+| `talk` with `--server`, `--name`, `--microphone`, `--loudspeaker`, `--bitrate`, `--packet` and `--mode continuous`, and the command `quit` | The client fails. That counts as a failure of Brmble, so it has to be looked at first |
+| The line "Sending: ..." at the end, with packets, their length and kb/s | The comparison stops with an error. It also stops if copies of packets are sent, because then the line is longer |
+| Opus with the least look-ahead, without a mode for speech | **Nothing stops.** Some comparisons with Opus alone would then be wrong. Whoever changes this in Brmble needs another instrument |
+
+**It compares Brmble with its default choices.** Noise suppression and copies are off unless they are asked for, and the instrument cannot ask for them. Another bit rate or packet length can be chosen with `--brmble`, but only 40 kb/s in packets of 10 ms is what the proof is about.
 
 ## 9. The loop for an AI coding agent
 

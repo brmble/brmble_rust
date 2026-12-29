@@ -5,7 +5,7 @@ import copy
 import numpy as np
 import pytest
 
-from brmble_harness import calibrate, cli, corpus, faults, material, rig, selftest, stats, trials
+from brmble_harness import calibrate, cli, corpus, faults, material, report, rig, selftest, stats, trials
 
 PROFILES = selftest.profiles(with_rig=True)
 SPEAKERS = [f"p{i}" for i in range(64)]
@@ -69,6 +69,76 @@ def test_one_weak_profile_is_not_hidden_by_the_others(perfect, profile):
     assert failed(miss(perfect, profile, "none", *SPEAKERS[:5])) == [f"quiet.{profile}.none"]
 
 
+def test_two_profiles_decide_with_everything_in_them():
+    """docs/research/03, section 8.4, G. Nobody can take a fault out of the list, or put another profile in, unseen."""
+    assert selftest.DECIDING == ("rig-tuned", "codec-40k-10ms")
+    sorts = [sort for _, sort, profile, _ in selftest.expected(with_rig=True) if profile in selftest.DECIDING]
+    assert {s: sorts.count(s) for s in ("fault", "drop", "alarms")} == {"fault": 52, "drop": 8, "alarms": 7}
+    for p in PROFILES:
+        named = {what for _, sort, profile, what in selftest.expected(with_rig=True) if (sort, profile) == ("fault", p)}
+        assert named == (set(faults.FAULTS) | set(trials.TALKERS)) - trials.INFORMATION and len(named) == 26
+
+
+def whole(data, judged):
+    """As selftest.run() gives it, as far as the report for people needs it."""
+    rows = [{"profile": p, "fault": f, **t} for (p, f), t in selftest.tabulate(data["results"]).items()]
+    return {
+        "status": selftest.status(judged), "gates": judged, "faults": rows, "seconds": 1, "mode": "x", "speakers": 64,
+        "split": "calibration", "recordings": [], "clipping_ladder": {"samples": selftest.CUT, "found_of": {}},
+        "not_covered": {}, "clean": {}, "perceptual": {},
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_the_other_profiles_are_published_and_change_no_verdict(perfect, profile):
+    weak = miss(perfect, profile, "skip_10ms", *SPEAKERS[:5])
+    judged = selftest.gates(weak["results"], weak["clean"], weak["drops"], True)
+    (gate,) = [g for g in judged if not g["pass"]]
+    decides = profile in selftest.DECIDING
+    assert gate["id"] == f"found.{profile}.skip_10ms" and gate["decides"] == decides
+    assert selftest.status(judged) == ("fail" if decides else "pass")
+    text = report.selftest_md(whole(weak, judged))
+    assert f"**{profile}: {selftest.BLIND}:** skip_10ms (123/128)" in text and "Of 170 gates 67 decide" in text
+    assert ("## Failed gates" in text) == decides and ("## Failed, and only published" in text) != decides
+    assert report.ONLY_TUNED in text
+
+
+def test_the_label_has_the_limit_of_the_gates_and_also_holds_for_what_is_only_reported(perfect):
+    def label(fault, misses, data=perfect):
+        t = selftest.tabulate(miss(data, "rig-default", fault, *SPEAKERS[:misses])["results"])
+        return t["rig-default", fault]["label"], t["rig-default", fault]["state"]
+
+    assert label("skip_10ms", 2) == label("quiet_2db", 2) == (None, "passed")
+    assert label("skip_10ms", 3) == label("quiet_2db", 3) == (selftest.BLIND, "failed")
+    assert label("none", 3) == (selftest.LOUD, "failed")
+    # With ten speakers nothing can be proven. That is no label, unless the share is bad too.
+    ten = of_ten_speakers(perfect)
+    assert label("quiet_2db", 3, ten) == (None, "unproven") and label("quiet_2db", 4, ten)[0] == selftest.BLIND
+
+
+def test_the_table_says_which_way_found_a_fault(perfect):
+    ways = iter([{"click": True, "jump": i % 2 == 0} for i in range(128)])
+    rows = [
+        r | {"evidence": {"ways": next(ways)}} if (r["profile"], r["fault"]) == ("rig-tuned", "skip_10ms") else r
+        for r in perfect["results"]
+    ]
+    t = selftest.tabulate(rows)["rig-tuned", "skip_10ms"]
+    assert t["ways"] == {"click": 128, "jump": 64}
+    assert report._rate(t) == "128/128 (click 128, jump 64)"
+
+
+def test_every_piece_is_put_beside_the_same_speech_of_the_other_variant():
+    def run(variant, *texts):
+        clips = [{"speaker": "p1", "files": [f"{t}{n}"]} for t in texts for n in range(material.CLIPS_PER_PIECE)]
+        return {"variant": variant, "material": {"clips": clips}}
+
+    a, b, again, c = run("tuned", "x", "y"), run("default", "x", "y"), run("default", "x", "y"), run("tuned", "z")
+    got = trials.same_speech([("a", a), ("b", b), ("again", again)])
+    assert got["a", 0] == ("b", b, 0) and got["a", 1] == ("b", b, 1)  # the first one, whatever it sounds like
+    assert got["b", 1] == got["again", 1] == ("a", a, 1)
+    assert trials.same_speech([("a", a), ("b", b), ("c", c)])["c", 0] is None  # and not measured is an alarm
+
+
 def test_too_few_trials_prove_nothing(perfect):
     few = perfect | {"results": [r for r in perfect["results"] if r["unit"] in SPEAKERS[:20]]}
     ids = failed(few)
@@ -113,9 +183,11 @@ def test_the_proof_knows_only_passed_and_failed(perfect):
 
 
 def test_state_of_the_whole_selftest():
-    assert selftest.status([{"state": "passed"}] * 2) == "pass"
-    assert selftest.status([{"state": "passed"}, {"state": "unproven"}]) == selftest.FEW
-    assert selftest.status([{"state": "failed"}, {"state": "unproven"}]) == "fail"
+    passed, failed, few = ({"state": s, "decides": True} for s in ("passed", "failed", "unproven"))
+    assert selftest.status([passed] * 2) == "pass"
+    assert selftest.status([passed, few]) == selftest.FEW
+    assert selftest.status([failed, few]) == "fail"
+    assert selftest.status([passed, failed | {"decides": False}, few | {"decides": False}]) == "pass"
 
 
 @pytest.mark.parametrize("fault", ["gap_10ms", "plc_procedure_only", "talker_missing", "talker_control"])

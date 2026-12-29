@@ -795,6 +795,7 @@ dependencies = [
  "nnnoiseless",
  "prost",
  "rcgen",
+ "realfft",
  "ring",
  "serde",
  "serde_json",

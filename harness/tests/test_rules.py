@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -121,7 +122,8 @@ def test_a_variant_that_explains_is_no_reference():
 
 def test_limits_keep_the_fixed_values():
     lim = limits()["detectors"]
-    assert {k: lim[k] for k in calibrate.FIXED} == calibrate.FIXED
+    fixed = calibrate.FIXED | calibrate.KEPT
+    assert {k: lim[k] for k in fixed} == fixed
 
 
 def test_splits_share_no_speaker():
@@ -141,6 +143,46 @@ def test_the_proof_has_enough_speakers_with_separate_speech():
             e["name"] for k in range(selftest.PIECES["proof"]) for g in material.speaker_piece("proof", s, k) for e in g
         ]
         assert len(set(names)) == len(names) and {n.split("_")[0] for n in names} == {s}
+
+
+def test_only_totals_come_out_of_the_false_alarm_count():
+    """Four of these speakers are kept for a rehearsal, so nothing may show which of them had what, or where."""
+    kinds = dict.fromkeys(calibrate.KINDS, 0)
+    rows = [
+        {"codec": "x", "speakers": {who: {"hours": 1.0, "counts": kinds | {"gap": n}}}, "mismatch_not_followed": 1,
+         "cut_or_slide": 0}
+        for who, n in (("p1", 0), ("p2", 3))
+    ]  # fmt: skip
+    got = calibrate.rates(rows)
+    assert set(got) == {"hours", "speakers", "kinds", "mismatch_not_followed", "cut_or_slide"}
+    assert got["speakers"] == 2 and got["kinds"]["gap"]["count"] == 3 and got["kinds"]["gap"]["speakers_with_one"] == 1
+    assert "p1" not in json.dumps(got) and "p2" not in json.dumps(got)
+
+
+def test_whole_pieces_get_their_limits_from_the_used_speakers_and_moments_do_not(monkeypatch):
+    """The false alarms are counted on the "evaluation" speakers too, so no limit for a moment may come from them."""
+    assert calibrate.WHOLE_PIECES == ("calibration", "evaluation")
+    asked = {split for split, *_ in calibrate._whole_pieces()}
+    assert asked == set(calibrate.WHOLE_PIECES)
+    assert not {s for split in calibrate.WHOLE_PIECES for s in corpus.speakers(split)} & set(corpus.speakers("proof"))
+    seen = set()
+    monkeypatch.setattr(material, "build", lambda split, *_: seen.add(split) or (_ for _ in ()).throw(KeyError))
+    for f in (calibrate._offline, calibrate._mismatches):
+        with pytest.raises(KeyError):
+            f(0, "codec-40k-10ms", 60)
+    assert seen == {"calibration"}
+
+
+@pytest.mark.parametrize("splits", [["calibration"], ["evaluation"], ["calibration", "evaluation", "other"]])
+def test_a_calibration_needs_the_recordings_of_both_groups_and_of_nobody_else(tmp_path, monkeypatch, splits, capsys):
+    folders = [tmp_path / s for s in splits]
+    runs = {f: [(f, {"split": f.name, "variant": v}) for v in trials.VARIANTS] for f in folders}
+    monkeypatch.setattr(corpus, "verify", lambda *a: 0)
+    monkeypatch.setattr(rig, "find_runs", lambda folder: [])
+    monkeypatch.setattr(rig, "session", lambda folder, *a, **k: (runs[Path(folder)], {}))
+    monkeypatch.setattr(calibrate, "calibrate", lambda *a: pytest.fail("the work was started"))
+    assert cli.main(["calibrate", *map(str, folders)]) == cli.BROKEN
+    assert "calibration needs recordings" in (e := capsys.readouterr().err) or "no limit may come from that" in e
 
 
 def test_false_alarm_speech_is_ten_hours_without_repetition():
@@ -223,7 +265,7 @@ def test_variants_take_turns():
 
 def analysed(name, seed, repeat, delay):
     speech = delay and {"median": delay, "p95": delay}
-    zero = dict.fromkeys(("gain_db", "clip_runs", "gap_ms", "events_per_minute"), 0)
+    zero = dict.fromkeys(("gain_db", "clip_runs", "gap_ms", "events_per_minute"), 0) | {"cut_off_peaks": []}
     return zero | {
         "run": name,
         "variant": "tuned",
@@ -345,6 +387,7 @@ def test_the_budget_counts_what_the_detector_counts(monkeypatch):
     bands = calibrate._mismatches(0, "codec-40k-20ms", 20)["bands"]
     a = detect.prepare(x, opus.roundtrip(x, rate, frame), calibrate.FIXED["jump_cost"])
     a.other_mode = detect.other_mode(a, rate, frame)
+    a.alone = detect.opus_alone(a, rate, frame, places=detect.KNOWN_PLACE)
     seen = 0
     for band, limit in itertools.product(("low", "mid"), (30, 60, 80, 90, 95)):
         only = calibrate.FIXED | {"match_low": -9.0, "match_mid": -9.0, f"match_{band}": limit / 100}
@@ -385,7 +428,8 @@ def test_missing_speech_is_a_broken_harness(no_corpus, capsys):
 @pytest.mark.parametrize(("status", "code"), [("pass", 0), ("fail", 1), (selftest.FEW, 2)])
 def test_exit_code_follows_the_gates(monkeypatch, tmp_path, status, code):
     result = {"status": status, "gates": [{"id": "x", "pass": status == "pass", "value": 0, "limit": 1, "repro": [],
-                                           "state": {"pass": "passed", "fail": "failed"}.get(status, "unproven")}],
+                                           "state": {"pass": "passed", "fail": "failed"}.get(status, "unproven"),
+                                           "decides": True}],
               "seconds": 1, "recordings": [], "faults": [], "not_covered": {}, "perceptual": {}, "clean": {},
               "mode": "offline only", "split": "proof", "speakers": 64,
               "clipping_ladder": {"samples": [], "found_of": {}}}  # fmt: skip
@@ -397,32 +441,57 @@ def test_exit_code_follows_the_gates(monkeypatch, tmp_path, status, code):
     assert f"Self-test: {status}" in (tmp_path / "report.md").read_text()
 
 
-def test_recordings_get_less_room_to_be_quiet_or_dull():
+def test_the_level_beside_the_same_speech_gets_a_limit_from_the_largest_difference(monkeypatch):
+    """Every recording of tuned Mumble with every one of default Mumble, for the same speech only."""
+    levels = {"a": (5.0, 4.0), "b": (5.4, 4.1), "c": (4.6, 4.2), "d": (9.0, 9.1)}
+
+    def run(variant, text):
+        clips = [{"speaker": "p1", "files": [f"{text}{n}"]} for n in range(4)]
+        return {"variant": variant, "material": {"clips": clips}}
+
+    found = [("a", run("tuned", "x")), ("b", run("tuned", "x")), ("c", run("default", "x")), ("d", run("default", "y"))]
+    behind = {"codec-40k-10ms": -0.2, "codec-72k-10ms": 0.04, "codec-40k-20ms": 0.1}
+    monkeypatch.setattr(calibrate, "speaker_pieces", lambda split: [("p1", 0)])
+    monkeypatch.setattr(calibrate, "_once_more", lambda split, speaker, piece, codec: behind[codec])
+    monkeypatch.setattr(calibrate.trials, "recorded_level", lambda folder, run, part: levels[folder][part])
+    monkeypatch.setattr(calibrate, "run_all", lambda f, jobs, *_: [f(*j) for j in jobs])
+    # 5.4 - 4.6 is the largest. The other text of "d" is far from all of them, and is beside nothing.
+    assert calibrate.level_beside(found) == {
+        "codec-40k-10ms": 0.7, "codec-72k-10ms": 0.5, "codec-40k-20ms": 0.6, "rig-tuned": 1.3, "rig-default": 1.3,
+    }  # fmt: skip
+
+
+def test_what_recordings_may_be():
     row = {"delay_ms": 60.0, "drift_ppm": 1.0, "stopband_level_db": -90.0, "treble_db": -1.0, "clips_per_minute": 0.0,
-           "stopband_db": 10.0, "gain_db": 3.0, "noise_dbfs": -80.0}  # fmt: skip
-    codec, recording = (calibrate.ranges([row], 15.0, live) for live in (False, True))
-    assert (codec["gain_min_db"], recording["gain_min_db"]) == (2.0, 2.5)
+           "cut_off_per_minute": 0.0, "stopband_db": 10.0, "level_db": 3.0, "noise_dbfs": -80.0}  # fmt: skip
+    louder = row | {"level_db": 7.0, "cut_off_per_minute": 9.0}
+    codec, recording = (calibrate.ranges([row, louder], 15.0, live) for live in (False, True))
+    assert codec["level_min_db"] == 2.0
+    assert recording["level_min_db"] == 2.5
+    assert codec["cut_off_per_minute"] == recording["cut_off_per_minute"] == 11.0
     assert (codec["treble_min_db"], recording["treble_min_db"]) == (-3.0, -1.5)
-    assert codec["gain_max_db"] == recording["gain_max_db"] == 4.0
+    assert codec["level_max_db"] == recording["level_max_db"] == 8.0
 
 
 def test_one_click_does_not_widen_the_range_of_the_highest_band():
     row = {"delay_ms": 60.0, "drift_ppm": 1.0, "stopband_level_db": -83.0, "treble_db": -1.0, "clips_per_minute": 0.0,
-           "stopband_db": 10.0, "gain_db": 3.0, "noise_dbfs": -80.0}  # fmt: skip
-    click = row | {"stopband_level_db": -70.0, "stopband_db": 43.0, "gain_db": 2.0}
+           "cut_off_per_minute": 0.0, "stopband_db": 10.0, "level_db": 3.0, "noise_dbfs": -80.0}  # fmt: skip
+    click = row | {"stopband_level_db": -70.0, "stopband_db": 43.0, "level_db": 2.0}
     kind = calibrate.ranges([row, row, click], 15.0, True, 25)
     assert kind["stopband_max_db"] == -77.0
-    assert kind["gain_min_db"] == 1.5 and kind["runs"] == 3  # for everything else the piece counts
+    assert kind["level_min_db"] == 1.5 and kind["runs"] == 3  # for everything else the piece counts
     assert calibrate.ranges([click], 15.0, True, 25)["stopband_max_db"] == -64.0
 
 
 def test_nothing_is_rounded_before_it_is_compared(monkeypatch):
     """A value just past its limit is past its limit."""
-    m = {"seconds_judged": 60.0, "delay_ms": {"speech": {"median": 60.0}}, "drift_ppm": 20.0004, "gain_db": 0.0,
-         "bands": {"20400-24000": {"output_db": -99.0}, "9000-12000": {"change_db": 0.0}}, "clip_runs": 0,
+    m = {"seconds_judged": 60.0, "delay_ms": {"speech": {"median": 60.0}}, "drift_ppm": 20.0004, "level_change_db": 0.0,
+         "bands": {"20400-24000": {"output_db": -99.0}}, "stopband_beside_peaks_db": -99.0, "treble_change_db": 0.0,
+         "clip_runs": 0, "cut_off_peaks": [],
          "noise_floor_dbfs": None}  # fmt: skip
     kind = {"delay_max_ms": 80, "drift_ppm": 20.0, "stopband_max_db": -60, "treble_min_db": -3, "clips_per_minute": 2,
-            "gain_min_db": -1, "gain_max_db": 1, "noise_max_dbfs": -80, "events_may_be_real": False}  # fmt: skip
+            "cut_off_per_minute": 2, "level_min_db": -1, "level_max_db": 1, "noise_max_dbfs": -80,
+            "events_may_be_real": False}  # fmt: skip
     assert trials.judge("drift_plus_200ppm", [], m, kind)[0]
 
     load = rig.HostLoad()

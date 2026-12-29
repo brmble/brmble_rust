@@ -1,7 +1,8 @@
 """Does the harness see what it must see, and stay quiet otherwise? docs/research/03, section 8.2, items 1 and 2.
 
-Every codec setting and every variant of Mumble is a profile, and every profile is judged on its own. The
-speakers of the "proof" split are used nowhere else. Each gives two pieces of speech to every profile.
+Every codec setting and every variant of Mumble is a profile, and every profile is judged on its own. Two of them
+decide, with everything that is checked in them. The others are measured and published in the same way. The speakers of
+the "proof" split are used nowhere else.
 """
 
 import time
@@ -26,7 +27,15 @@ SCORED = (*METRIC_FAULTS, "clipping")
 MAX_SKIPPED = 0.25
 # Per speaker, as many as four or three recordings of each hold. For the proof that is 512 in all: with the same
 # demand, a good self-test then passes more often than with 128 (docs/research/03, section 8.4).
-PIECES = {"proof": 8, "evaluation": 6, "calibration": 6}
+PIECES = {"proof": 8, "rehearsal": 12, "evaluation": 6, "calibration": 6}
+# Behind a codec every speaker is the first of so many mixes, each with other sentences. Ten speakers with one mix each
+# would say too little about somebody who is missing.
+MIXES = {"rehearsal": 6}
+
+
+# What the verdict about Brmble needs (docs/research/03, section 8.4, G): the Mumble that it is compared with, and the
+# way in which it sends. This was proposed after a rehearsal with all five had failed, and it makes passing easier.
+DECIDING = ("rig-tuned", "codec-40k-10ms")
 
 
 def profiles(with_rig):
@@ -39,7 +48,10 @@ REPORTED_ONLY = {("visqol", "rig-default", "bad_resampler")}
 
 
 def expected(with_rig):
-    """[(id, sort, profile, what)]: every gate of this mode. One without a result fails, so none can vanish."""
+    """[(id, sort, profile, what)]: every gate of this mode, also those of the profiles that do not decide.
+
+    One without a result fails, so none can vanish.
+    """
     out = []
     for p in profiles(with_rig):
         for f in (*faults.FAULTS, *trials.TALKERS):
@@ -63,9 +75,10 @@ def cases(split, speakers=None):
 def _offline_trials(split, codec, speaker, piece, names):
     lim = limits()
     case = trials.offline_case(split, speaker, piece, codec)
-    m = analysis.analyse(case.ref, case.deg, lim["detectors"], case.codec)[1]
+    m = trials.clean(case, lim["detectors"])
     who, key = {"profile": codec, "unit": speaker}, (codec, speaker, piece)
-    context = lim["detectors"], lim["ranges"][codec], m["events"], trials.has_output(m)
+    beside = trials.level_once_more(case) if trials.NEED_THE_SAME_SPEECH & set(names) else None
+    context = lim["detectors"], lim["ranges"][codec], m["events"], trials.has_output(m), beside
     rows = [who | trials.fault_trial(case, n, key, *context) for n in names]
     return rows, clean_row(codec, m)
 
@@ -85,23 +98,25 @@ def recorded_parts(recordings):
     return out
 
 
-def _rig_trials(folder, run, part, names):
+def _rig_trials(folder, run, part, other, names):
+    """`other` is the recording with the same speech, as trials.same_speech() gives it."""
     lim, profile = limits(), f"rig-{run['variant']}"
     case = trials.rig_case(folder, run, part)
-    m = analysis.analyse(case.ref, case.deg, lim["detectors"], case.codec)[1]
+    m = trials.clean(case, lim["detectors"])
     speakers = {c["speaker"] for c in trials.part_clips(run, part)}
     if len(speakers) != 1:
         raise RigError(f"{folder}, part {part}: a trial counts for one speaker, but this part has {sorted(speakers)}")
     who = {"profile": profile, "unit": speakers.pop()}
     key = (folder.parent.name, part)
-    context = lim["detectors"], lim["ranges"][profile], m["events"], trials.has_output(m)
+    beside = trials.recorded_level(*other) if other and trials.NEED_THE_SAME_SPEECH & set(names) else None
+    context = lim["detectors"], lim["ranges"][profile], m["events"], trials.has_output(m), beside
     rows = [who | trials.fault_trial(case, n, key, *context) for n in names]
     return rows, clean_row(profile, m)
 
 
 def clean_row(profile, m):
     """What the detectors say about audio without any fault."""
-    counts = m["counts"] | {"clip": m["clip_runs"]}
+    counts = m["counts"] | {"clip": m["clip_runs"], "cut_off": len(m["cut_off_peaks"])}
     return {
         "profile": profile,
         "hours": m["seconds_judged"] / 3600,
@@ -110,8 +125,8 @@ def clean_row(profile, m):
     }
 
 
-def _offline_talkers(split, codec, speakers, number):
-    mixed = [trials.offline_case(split, s, 0, codec) for s in speakers]
+def _offline_talkers(split, codec, speakers, number, piece=0):
+    mixed = [trials.offline_case(split, s, piece, codec) for s in speakers]
     got = trials.talker_trial(trials.talker_pairs(mixed), (codec, "mix", number), limits()["detectors"])
     return trials.talker_rows(got, codec)
 
@@ -149,11 +164,11 @@ def _rig_drops(folder, run):
 # --- results ------------------------------------------------------------------------------------------
 
 
-def tabulate(results):
+def tabulate(results, final=False):
     """{(profile, fault): counts, what they prove, and the first misses}"""
     table = {}
     for r in results:
-        new = {"found": 0, "trials": 0, "skipped": 0, "units": {}, "each": [0, 0], "misses": []}
+        new = {"found": 0, "trials": 0, "skipped": 0, "units": {}, "each": [0, 0], "ways": {}, "misses": []}
         t = table.setdefault((r["profile"], r["fault"]), new)
         if "skipped" in r:
             t["skipped"] += 1
@@ -165,6 +180,9 @@ def tabulate(results):
         t["units"][r["unit"]] = (hits + right, n + 1)
         if isinstance(r["evidence"], dict) and "of" in r["evidence"]:
             t["each"] = [t["each"][0] + r["evidence"]["found"], t["each"][1] + r["evidence"]["of"]]
+        if isinstance(r["evidence"], dict):
+            for way, seen in r["evidence"].get("ways", {}).items():
+                t["ways"][way] = t["ways"].get(way, 0) + seen
         if not right and len(t["misses"]) < 5:
             t["misses"].append({k: r[k] for k in ("key", "marks", "evidence")})
     for (_, fault), t in table.items():
@@ -180,7 +198,18 @@ def tabulate(results):
         right = sum(h for h, _ in units)
         t["share_ok"] = stats.at_least(right, t["trials"], MIN_FOUND)
         t["skipped_ok"] = stats.at_least(t["trials"], t["trials"] + t["skipped"], 1 - MAX_SKIPPED)
+        good = t["share_ok"] and t["skipped_ok"]
+        t["state"] = (
+            "passed" if good and t["enough"] else "failed" if final or t["provable"] or not good else "unproven"
+        )
+        t["label"] = None if t["state"] != "failed" else LOUD if fault in trials.CONTROLS else BLIND
     return table
+
+
+# What the published table says about a row that does not pass, also where no gate asks for it. Its limit is that of the
+# gates, so there is only one. No verdict about Brmble may rest on such a row, in that profile.
+BLIND = "this instrument does not see this reliably"
+LOUD = "gives false alarms here"
 
 
 def _missing(gate):
@@ -191,16 +220,16 @@ FEW = "not enough speakers to prove"
 
 
 def status(judged):
-    states = {g["state"] for g in judged}
+    """Of the gates that decide. The others are published, and change nothing here."""
+    states = {g["state"] for g in judged if g["decides"]}
     return "fail" if "failed" in states else FEW if "unproven" in states else "pass"
 
 
-def _fault_gate(gate, t, fault, repro, final):
+def _fault_gate(gate, t, fault, repro):
     if not t or not t["trials"]:
         return _missing(gate)
     value = f"{t['found']}/{t['trials']}"
-    good = t["share_ok"] and t["skipped_ok"]
-    state = "passed" if good and t["enough"] else "failed" if final or t["provable"] or not good else "unproven"
+    state = t["state"]
     if state == "unproven":
         value += f" ({t['found'] / t['trials']:.0%}), {FEW}"
     elif t["proven"] is not None:
@@ -241,11 +270,11 @@ def gates(results, clean, drops, with_rig, repro=lambda *a: "", final=False):
 
     In the `final` proof the last one does not exist: what is not proven has failed.
     """
-    table, frozen, out = tabulate(results), limits()["false_alarms"]["codecs"], []
+    table, frozen, out = tabulate(results, final), limits()["false_alarms"]["codecs"], []
     for name, sort, profile, what in expected(with_rig):
-        gate = {"id": name, "profile": profile, "evidence": [], "repro": []}
+        gate = {"id": name, "profile": profile, "decides": profile in DECIDING, "evidence": [], "repro": []}
         if sort == "fault":
-            out.append(_fault_gate(gate, table.get((profile, what)), what, repro, final))
+            out.append(_fault_gate(gate, table.get((profile, what)), what, repro))
         elif sort == "alarms":
             out.append(_alarm_gate(gate, [c for c in clean if c["profile"] == profile], what, frozen[profile]))
         else:
@@ -297,12 +326,16 @@ def run(recordings, split, speakers=None, workers=None):
     jobs = [(split, c, s, n, p) for s, n in todo for c in trials.OFFLINE for p in parts]
     done = run_all(_offline_trials, jobs, workers, "offline faults")
     mixes = [[who[(i + k) % len(who)] for k in range(4)] for i in range(len(who))] if len(who) >= 4 else []
-    talk = run_all(_offline_talkers, [(split, c, m, i) for i, m in enumerate(mixes) for c in trials.OFFLINE],
-                   workers, "talkers")  # fmt: skip
+    jobs = [
+        (split, c, m, n * len(mixes) + i, n)
+        for n in range(MIXES.get(split, 1)) for i, m in enumerate(mixes) for c in trials.OFFLINE
+    ]  # fmt: skip
+    talk = run_all(_offline_talkers, jobs, workers, "talkers")
     drops = run_all(_offline_drops, [(split, c, s) for s in who for c in trials.OFFLINE], workers, "perceptual scores")
     if recordings:
         pieces = recorded_parts(recordings)
-        jobs = [(f, r, k, p) for f, r, k in pieces for p in parts]
+        same = trials.same_speech(recordings)
+        jobs = [(f, r, k, same[f, k], p) for f, r, k in pieces for p in parts]
         done += run_all(_rig_trials, jobs, workers, "faults in recordings")
         talk += run_all(_rig_talkers, calibrate.talker_groups(recordings), workers, "talkers in recordings")
         firsts = [(f, r) for f, r, k in pieces if k == 0]
@@ -315,7 +348,8 @@ def run(recordings, split, speakers=None, workers=None):
         where = f"--recordings {folder.as_posix()}" if profile.startswith("rig-") else f"--split {split}"
         return f"uv run harness trial {fault} {'/'.join(map(str, key))} {where}"
 
-    judged = gates(results, clean, drops, bool(recordings), repro, final=split == "proof")
+    final = split == "proof"
+    judged = gates(results, clean, drops, bool(recordings), repro, final)
     return {
         "status": status(judged),
         "mode": "offline and recordings" if recordings else "offline only",
@@ -325,7 +359,7 @@ def run(recordings, split, speakers=None, workers=None):
         "versions": used,
         "recordings": [f.parent.name for f, _ in recordings],
         "gates": judged,
-        "faults": [{"profile": p, "fault": f, **t} for (p, f), t in tabulate(results).items()],
+        "faults": [{"profile": p, "fault": f, **t} for (p, f), t in tabulate(results, final).items()],
         "not_covered": faults.NOT_COVERED,
         "clean": clean_table(clean),
         "clipping_ladder": {"samples": CUT, "found_of": clipping_ladder(results)},

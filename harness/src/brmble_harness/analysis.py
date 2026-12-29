@@ -7,15 +7,17 @@ from .config import limits
 from .signals import SR
 
 
-def analyse(ref, deg, lim=None, codec=None):
+def analyse(ref, deg, lim=None, codec=None, places=detect.PLACES):
     """All signal measures of one output against its input, both 48 kHz and on one clock.
 
     With `codec`, (bitrate, frame_ms) and maybe the mode of Opus, `mismatch` leaves out what Opus codes otherwise
-    because of our chirps.
+    because of our chirps. `places` is where its packets may begin: known behind our own codec, and not in a recording.
     """
     lim = lim or limits()["detectors"]
-    a = detect.prepare(ref, deg, lim["jump_cost"])
-    a.other_mode = detect.other_mode(a, *codec) if codec else []
+    a = detect.follow_clicks(detect.prepare(ref, deg, lim["jump_cost"]), lim)
+    if codec:
+        a.other_mode = detect.other_mode(a, *codec)
+        a.alone = detect.opus_alone(a, *codec, places=places)
     return a, measures(a, lim)
 
 
@@ -59,9 +61,13 @@ def measures(a, lim):
         else None,
         # One long dropout is one event, so its length is reported too.
         "speech_ms": int(np.count_nonzero(speech)),
-        "speech_without_mismatch_ms": sum(
-            int(np.count_nonzero(speech[max(0, int(s * 1000)) : int(e * 1000) + 1])) for s, e in a.other_mode
-        ),
+        "speech_without_mismatch_ms": int(
+            np.count_nonzero(
+                np.any([v[: len(speech)] < lim[f"match_{k}"] for k, v in a.alone.items()], axis=0) & speech
+            )
+        )
+        if a.alone
+        else 0,
         "gap_ms": sum(e["ms"] for e in events if e["kind"] == "gap"),
         "clip_runs": len(clips),
         "clip_all": clips,
@@ -102,11 +108,13 @@ def _spread(v):
 
 
 def jump_events(a, lim):
-    """In a pause the delay cannot be followed, so a jump there has a time between two moments."""
+    """The delay cannot be followed in a pause, or where the client left soft speech out. So a jump there has a time
+    between two moments: the last with the old delay, and the first with the new one."""
     out = []
     for (t, ms), p, q in zip(a.jumps, a.segs[:-1], a.segs[1:], strict=True):
         if abs(ms) >= lim["jump_ms"]:
-            ends = sorted((p.end + p.last_ms / 1000, q.start + q.first_ms / 1000))
+            last, first = p.heard[1] if p.heard else p.end, q.heard[0] if q.heard else q.start
+            ends = sorted((last + p.last_ms / 1000, first + q.first_ms / 1000))
             between = [float(e) for e in ends]
             out.append({"kind": "delay_jump", "at_s": float(t), "ms": float(ms), "between_s": between})
     return out

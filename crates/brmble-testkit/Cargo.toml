@@ -23,6 +23,8 @@ neteq = { version = "1.0.4", default-features = false, features = ["parity"] }
 # Candidates for noise suppression, see src/suppression.rs. Without the default features the first has
 # no command line and no file formats.
 nnnoiseless = { version = "0.5.2", default-features = false }
+# For the rooms and sounds of src/echo.rs. Already part of the noise suppression.
+realfft = "3.5.1"
 prost = "0.14.6"
 rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring"] }
 ring = "0.17.14"

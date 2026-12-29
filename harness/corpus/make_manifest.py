@@ -3,17 +3,21 @@
 usage: uv run python corpus/make_manifest.py [PLC_CHALLENGE_ARCHIVE]
        uv run python corpus/make_manifest.py --extend     only the second part, from the lists that exist
        uv run python corpus/make_manifest.py --more-proof only the third part, more sentences of the proof speakers
+       uv run python corpus/make_manifest.py --rehearsal  only the fourth part, all speakers that are left
 
-No two splits share a speaker, except that "false_alarms" starts with the other sentences of "evaluation".
+No two splits share a speaker, except that "false_alarms" starts with the other sentences of "evaluation", and that its
+four other speakers are in "rehearsal" too.
 
 calibration    detector limits are made from these speakers, and detectors are repaired with them
 evaluation     recordings of Mumble against Mumble, and part of the false-alarm count
 false_alarms   the rest of that count, so that 10 hours do not repeat a sentence: the other sentences of those
                speakers and all of four more. A list of its own, 900 MB
 proof          one group of speakers per independent trial of the self-test. Never used for repairs
+rehearsal      the second rehearsal of the proof. All speakers that calibration, evaluation and proof do not have. A
+               list of its own
 
-VCTK sentences 1-24 are skipped, because every speaker reads the same text there. Speakers in no list stay
-unused.
+VCTK sentences 1-24 are skipped, because every speaker reads the same text there. After "rehearsal" no speaker with
+microphone 2 is left.
 """
 
 import hashlib
@@ -46,6 +50,8 @@ MORE_FALSE_ALARMS = 4  # speakers
 MORE_PROOF = 20  # sentences per speaker, and then as many as it takes to have this number of pieces
 PROOF_PIECES = 8
 MOST_MB = 250  # what the owner agreed to download for that
+REHEARSAL = (10, 40, 12)  # speakers, sentences of each, and then as many as it takes for this number of pieces
+REHEARSAL_MB = 80
 
 
 def zip64_fields(extra, *fields):
@@ -190,6 +196,49 @@ def more_proof():
     write("vctk-subset.json", lists[0] | {"splits": lists[0]["splits"] | {"proof": both}})
 
 
+def rehearsal():
+    """The speech of the second rehearsal, by the rule in docs/research/03, section 8.4, G. Only names, sizes and
+    lengths take part in the choice."""
+    if (MANIFESTS / "vctk-rehearsal.json").exists():
+        sys.exit("There is a list for the rehearsal already. A second draw is an owner decision.")
+    manifest = json.loads((MANIFESTS / "vctk-subset.json").read_text())
+    taken = {e["name"].split("_")[0] for split in manifest["splits"].values() for e in split}
+    files, left = directory(), {}
+    for name in files:
+        # One speaker is called s5. The first three parts asked for a p, and for 200 sentences of each.
+        m = re.fullmatch(r"wav48_silence_trimmed/([ps]\d+)/\1_(\d+)_mic2\.flac", name)
+        if m and int(m[2]) > 24 and m[1] not in taken:
+            left.setdefault(m[1], []).append(name)
+    number, first, pieces = REHEARSAL
+    if len(left) != number:
+        sys.exit(f"{len(left)} speakers are left, and not {number}: {sorted(left)}. Nothing is changed.")
+
+    rng = random.Random(SEED + 3)
+    chosen = []
+    with ThreadPoolExecutor(8) as pool:
+        for s in sorted(left):
+            names = sorted(left[s])
+            rng.shuffle(names)
+            known = [
+                {"name": n.split("/")[-1], "samples": k}
+                for n, k in zip(names, pool.map(lambda n: length(files, n), names[:first]), strict=False)
+            ]
+            for n in names[first:]:
+                if material.pieces_in("rehearsal", s, known) >= pieces:
+                    break
+                known.append({"name": n.split("/")[-1], "samples": length(files, n)})
+            if material.pieces_in("rehearsal", s, known) < pieces:
+                sys.exit(f"{s} has too few sentences. Nothing is changed.")
+            print(f"{s}: {len(known)} of {len(names)} sentences")
+            chosen += names[: len(known)]
+    mb = sum(files[n][1] for n in chosen) / 1e6
+    print(f"{len(chosen)} sentences, {mb:.0f} MB")
+    if mb > REHEARSAL_MB:
+        sys.exit(f"More than {REHEARSAL_MB} MB. Nothing is downloaded or changed.")
+    title = "CSTR VCTK Corpus 0.92, microphone 2, sentences for the second rehearsal"
+    write("vctk-rehearsal.json", manifest | {"title": title, "splits": {"rehearsal": entries(files, chosen)}})
+
+
 def main():
     rng = random.Random(SEED)
     files, by_speaker, usable = by_speaker_and_gender()
@@ -246,4 +295,5 @@ def write(name, value):
 
 
 if __name__ == "__main__":
-    {("--extend",): extend, ("--more-proof",): more_proof}.get(tuple(sys.argv[1:]), main)()
+    parts = {("--extend",): extend, ("--more-proof",): more_proof, ("--rehearsal",): rehearsal}
+    parts.get(tuple(sys.argv[1:]), main)()

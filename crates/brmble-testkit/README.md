@@ -587,6 +587,85 @@ The place follows from the rig: the recorder and Mumble both begin with a block 
 - How much noise is left, in dB of full scale, stands next to it without a rule. 30 dB less of something that nobody hears says little. But it cannot make up for a line that fails.
 - Noise 5 dB below the voice, clicks and 8 to 16 kHz are only reported. So are the other modes of Mumble. Its RNNoise has the network of ours: all 87,503 numbers are the same. [measured]
 
+## Echo cancellation: is it as good as Mumble's
+
+Nothing of this is in the engine yet. **What is compared, on which rooms and by which rule is in [`echo/rule.md`](echo/rule.md).** It was written before there was any script for it or any number, and changed once, on 2026-12-29: after the first numbers of Mumble, and before any of ours. It says what changed and why.
+
+| SHA-256 | |
+|---|---|
+| `2f481603f5ec3b87f76a32f058a4864b1f6f0052fd648b8c50bac26a8bf3996a` | until 2026-12-29 |
+| `089c79cf70a5d4329f787a6113a4c8f4f9f31ed85600ec7724253c9122bc46a9` | with the two rows that changed |
+| `343a6d7d4620c1be1c8b50ba70c010a4846ea4a740f2ecc3a3be6a57cb32ba1e` | now, only said more exactly |
+
+That is of the file with line ends of one character, as in the repository. If it is another one now, the rule was changed again.
+
+### What Mumble does, on the rooms for choosing
+
+There is no canceller of ours in this yet. These numbers are the bar, and they show whether the measure works. Measured with the model of Mumble that decides, on 10 speakers and 6 rooms. Echo in dB of the echo at the microphone, so lower is better.
+
+| # | First sound of the echo after | 20 ms | 80 ms | 200 ms |
+|---|---|---|---|---|
+| 1 | Echo left in the first 2 s | -5.76 | -3.30 | -0.79 |
+| 2 | Echo left after 5 s | -18.06 | -10.96 | -0.85 |
+| 3 | Near voice weaker above 150 Hz, 10 dB louder than the echo | 1.42 | 1.51 | 1.65 |
+| 4 | The same, equally loud | 1.04 | 1.49 | 1.77 |
+| 5 | The same, 10 dB softer | 0.99 | 1.78 | 1.88 |
+| 3 to 5 | *Shown:* over all frequencies | 3.84, 3.38, 3.24 | 3.99, 3.96, 4.19 | 4.17, 4.33, 4.44 |
+| 6 | Echo left while both talk, the worst of the three | -15.85 | -9.09 | -0.56 |
+
+| # | | |
+|---|---|---|
+| 7 | Time after a jump from 80 to 20 ms, and from 20 to 80 ms | 3.27 s, 8.74 s |
+| 8 | Headset: ViSQOL, without noise at the microphone | -1.06 (-1.16 to -0.96) |
+| 8 | Headset: level, 8-16 kHz, 16-20 kHz | -1.37 dB, -0.55 dB, -1.74 dB |
+| 9 | Headset: game sound against the noise of the microphone | -28.29 dB |
+
+- **Its filter reaches 120 ms, 20 ms of which go to its own queue.** So with 200 ms, as a slow output or Bluetooth has, it takes nothing away that counts, and still makes the near voice weaker.
+- **With a headset it does harm**, although there is no echo: the voice gets 1.4 dB weaker and loses a point of ViSQOL. By itself it would not pass row 8.
+- **In echo it makes little difference which of its versions decides.** The defaults leave at most 0.5 dB less echo, and make the near voice 0.6 to 0.9 dB weaker still. The filter alone leaves 5.4 dB more after 5 s.
+
+### What moved since the first measurement
+
+Everything was measured again on 2026-12-29, after two rows had changed and some mistakes in the script were gone: the seed of the noise with a headset, images in the last 32 samples of a room, and a median of an even number that took the upper one of the middle two. Before and after, for the version that decides:
+
+| | Before | Now |
+|---|---|---|
+| Rows 1 to 6 and 9, all delays | | nothing moved by more than 0.01 |
+| 7, from 20 to 80 ms | 8.67 s | 8.74 s, because of the median |
+| 7, from 80 to 20 ms | 3.28 s | 3.27 s |
+| 8, level, 8-16 kHz, 16-20 kHz | -1.38, -0.55, -1.75 dB | -1.37, -0.55, -1.74 dB |
+| 8, ViSQOL | +0.05 (-0.10 to +0.21), with noise | -1.06 (-1.16 to -0.96), without noise |
+
+Only ViSQOL moved by more than its interval, also in the other versions. That is another measure now: with noise, a canceller got points for taking noise away. The defaults of Mumble went from +0.49 to -1.14 and the filter alone from -0.02 to -0.89.
+
+### Does the measure see a fault
+
+Each fault fails its rows, on real speech and in `tests/echo.rs` on speech that is made. In every run the parts add up to what came out, within the limit of the rule. What to know about it:
+
+- **Row 1 is weak on real speech.** Mumble takes 5.8 dB away in the first 2 s at 20 ms. That is less than the 6 dB that make it a bar, so there it fails with and without the fault. Only on made-up speech does the fault alone make the difference.
+- **Rows 3 to 5 see "twice as strong" only just**, above 150 Hz as well as over all frequencies. Twice the suppression costs what Mumble's suppression costs by itself, and that is about as much as the margin of 1 dB:
+
+  | More than Mumble, in dB (95%) | 20 ms | 80 ms | 200 ms |
+  |---|---|---|---|
+  | Row 3 | +0.83 (+0.67 to +1.00) | **+0.93 (+0.78 to +1.09)** | **+0.98 (+0.83 to +1.15)** |
+  | Row 4 | +0.58 (+0.41 to +0.76) | **+0.90 (+0.73 to +1.10)** | **+1.02 (+0.86 to +1.19)** |
+  | Row 5 | +0.53 (+0.40 to +0.67) | **+1.06 (+0.89 to +1.23)** | **+1.07 (+0.90 to +1.25)** |
+
+  Bold fails. At 20 ms it passes all three. On speech that is made, row 4 only fails at 200 ms.
+- **Row 7 is easy one way.** From 20 to 80 ms Mumble often is not back within the 10 s at which the clock stops.
+- **ViSQOL can be judged now.** For a canceller that is nearly the same as none its interval is ±0.02 wide, for the filter of Mumble alone ±0.14, and the margin is 0.10. It does not see that everything above 16 kHz is gone (+0.01). The row for the treble does. Small things that nobody hears cost no points: 16-bit steps, the high-pass of Speex, or noise at -94 and -84 dBFS, each by itself on five voices without Opus.
+
+### Repeating it
+
+```text
+uv run --project harness --extra metrics python crates/brmble-testkit/suppression/score.py prepare SPEECH
+cargo run --release -p brmble-testkit --example echo -- run SPEECH OUT
+uv run --project harness --extra metrics python crates/brmble-testkit/echo/score.py OUT
+cargo run --release -p brmble-testkit --example echo -- table OUT
+```
+
+It takes one thread, about half an hour for the runs and ten minutes for ViSQOL. `OUT` has to be empty. The rooms for the verdict cannot be run with it: they come with the program for our own canceller.
+
 ## brmble-sim: compare jitter buffers on the same packets
 
 ```bash
