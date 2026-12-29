@@ -282,6 +282,8 @@ By seed, 217 to 222: 0, 0, 4, 1, 1 and 3.
 - In seven of them the place that the search found is in a closed time, by the limits of the judge, and the true one is not. That could give a false alarm. Whether the other rules of the account change that was not tried.
 - **The other way round, which would hide a leak, did not happen, and that proves nothing.** The program in these scenes has no fault, so its true place is never in a closed time. A program that does take such samples from a closed time could give the same bytes as a place that was open, and the account could call that good.
 
+**This version over the 52 recordings of the first session,** again only as a report, says the same as the one before (*measured*): all 97,392 packets are explained and none is unknown, so the stricter rule after an unknown packet was never used there. The judge finds no command over a limit.
+
 *Not decided yet:* what a proof has to show about the place. Until then there is no new proof, and neither tool is final.
 
 ## The second session
