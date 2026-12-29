@@ -15,7 +15,7 @@ use crate::{FRAME, Frame};
 
 const WINDOW: usize = 2 * FRAME;
 const BINS: usize = FRAME + 1;
-const PRE_EMPHASIS: f32 = 0.9;
+pub const PRE_EMPHASIS: f32 = 0.9;
 /// `spec_average`, `beta0` and `beta_max` for 10 ms.
 const SPECTRUM_AVERAGE: f32 = 0.01;
 const BETA: f32 = 0.02;
@@ -34,6 +34,10 @@ pub struct Filter {
     /// `X`: a spectrum per block, `blocks` + 1 of them. The newest is at `newest`, and older ones follow.
     spectra: Vec<Vec<Bin>>,
     newest: usize,
+    /// The same of a reference that does not wait for the echo, see [`Filter::imagine`].
+    early: Vec<f32>,
+    early_spectra: Vec<Vec<Bin>>,
+    earliest: usize,
     /// `W`.
     background: Vec<Vec<Bin>>,
     foreground: Vec<Vec<Bin>>,
@@ -58,8 +62,8 @@ pub struct Filter {
     adapted: bool,
     saturated: u32,
     strange: u32,
-    /// The emphasis of the reference and the microphone, and what takes it off the estimate.
-    memory: [f32; 3],
+    /// The emphasis of the reference and the microphone, what takes it off the estimate, and that of `early`.
+    memory: [f32; 4],
     /// How much of what it learns counts. Only for a planted fault.
     pub learning: f32,
     // Room for the sums of one block.
@@ -99,6 +103,9 @@ impl Filter {
             reference: vec![0.0; WINDOW],
             spectra: vec![vec![ZERO; BINS]; blocks + 1],
             newest: 0,
+            early: vec![0.0; WINDOW],
+            early_spectra: vec![vec![ZERO; BINS]; blocks + 1],
+            earliest: 0,
             background: vec![vec![ZERO; BINS]; blocks],
             foreground: vec![vec![ZERO; BINS]; blocks],
             share: vec![0.0; blocks],
@@ -116,7 +123,7 @@ impl Filter {
             adapted: false,
             saturated: 0,
             strange: 0,
-            memory: [0.0; 3],
+            memory: [0.0; 4],
             learning: 1.0,
             spectrum: vec![ZERO; BINS],
             sound: vec![0.0; WINDOW],
@@ -137,7 +144,7 @@ impl Filter {
     }
 
     /// `speex_echo_state_reset`: forgets everything, but not how fast each block learns.
-    fn reset(&mut self) {
+    pub fn reset(&mut self) {
         for spectrum in self.spectra.iter_mut().chain(&mut self.background) {
             spectrum.fill(ZERO);
         }
@@ -156,7 +163,7 @@ impl Filter {
         self.rate.fill(1.0);
         (self.both, self.own) = (1.0, 1.0);
         (self.better, self.spread) = ([0.0; 2], [0.0; 2]);
-        self.memory = [0.0; 3];
+        self.memory[..3].fill(0.0);
         (self.count, self.learned, self.adapted) = (0, 0.0, false);
         (self.saturated, self.strange) = (0, 0);
     }
@@ -183,6 +190,11 @@ impl Filter {
         self.memory[0] = past[past.len() - 1];
     }
 
+    /// The sample of the microphone before the next block, when that is not the last one it heard.
+    pub fn replace_microphone(&mut self, last: f32) {
+        self.memory[1] = last;
+    }
+
     /// `mdf_adjust_prop`: blocks that have learned more also learn faster.
     fn adjust_share(&mut self) {
         let mut most = 1.0f32;
@@ -198,28 +210,19 @@ impl Filter {
         self.share.iter_mut().for_each(|x| *x = 0.99 * *x / sum);
     }
 
-    /// Learns from a block, and gives its estimate of the echo in `microphone`. Both have samples as 16 bits do. It only
-    /// learns from it if `learns` says so.
-    pub fn run(&mut self, reference: &Frame, microphone: &Frame, learns: bool) -> Frame {
-        let count = self.blocks + 1;
-        self.count += 1;
-        let mut sound = [0.0; FRAME];
-        for (x, now) in sound.iter_mut().zip(microphone) {
-            *x = now - PRE_EMPHASIS * self.memory[1];
-            self.memory[1] = *now;
-        }
+    fn hear(&mut self, reference: &[f32]) {
         self.reference.copy_within(FRAME.., 0);
         for (x, now) in self.reference[FRAME..].iter_mut().zip(reference) {
             *x = now - PRE_EMPHASIS * self.memory[0];
             self.memory[0] = *now;
         }
-        self.newest = (self.newest + count - 1) % count;
+        self.newest = (self.newest + self.blocks) % (self.blocks + 1);
         self.fft
             .forward(&self.reference, &mut self.spectra[self.newest]);
-        let new = &self.reference[FRAME..];
-        let loud = dot(new, new);
+    }
 
-        // What the filter in use makes of it. `shown` is the end of `e` in Speex, `left` its beginning.
+    /// What the filter in use makes of the reference. `shown` is the end of `e` in Speex, `left` its beginning.
+    fn show(&mut self) {
         apply(
             &self.foreground,
             &self.spectra,
@@ -228,6 +231,42 @@ impl Filter {
         );
         self.fft.back(&self.spectrum, &mut self.sound);
         self.shown.copy_from_slice(&self.sound[FRAME..]);
+    }
+
+    /// What the filter in use makes of a reference that does not wait for the echo, still with the emphasis. It is what
+    /// the echo looks like, wherever it is. Learns nothing.
+    pub fn imagine(&mut self, reference: &Frame) -> &[f32] {
+        self.early.copy_within(FRAME.., 0);
+        for (x, now) in self.early[FRAME..].iter_mut().zip(reference) {
+            *x = now - PRE_EMPHASIS * self.memory[3];
+            self.memory[3] = *now;
+        }
+        self.earliest = (self.earliest + self.blocks) % (self.blocks + 1);
+        self.fft
+            .forward(&self.early, &mut self.early_spectra[self.earliest]);
+        apply(
+            &self.foreground,
+            &self.early_spectra,
+            self.earliest,
+            &mut self.spectrum,
+        );
+        self.fft.back(&self.spectrum, &mut self.sound);
+        &self.sound[FRAME..]
+    }
+
+    /// Learns from a block, and gives its estimate of the echo in `microphone`. Both have samples as 16 bits do. It only
+    /// learns from it if `learns` says so.
+    pub fn run(&mut self, reference: &Frame, microphone: &Frame, learns: bool) -> Frame {
+        self.count += 1;
+        let mut sound = [0.0; FRAME];
+        for (x, now) in sound.iter_mut().zip(microphone) {
+            *x = now - PRE_EMPHASIS * self.memory[1];
+            self.memory[1] = *now;
+        }
+        self.hear(reference);
+        let new = &self.reference[FRAME..];
+        let loud = dot(new, new);
+        self.show();
         for ((left, x), y) in self.left.iter_mut().zip(&sound).zip(&self.shown) {
             *left = x - y;
         }

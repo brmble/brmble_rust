@@ -81,6 +81,50 @@ fn an_echo_goes_and_the_voice_stays_and_both_add_up() {
     assert!(gone < -10.0, "{gone:.1} dB");
 }
 
+/// Where it says that the echo is, for each frame.
+fn delays(reference: &[f32], microphone: &[f32]) -> Vec<Option<usize>> {
+    let mut canceller = Canceller::default();
+    let starts = (0..reference.len()).step_by(FRAME);
+    starts
+        .map(|start| {
+            canceller.run(&frame(reference, start), &frame(microphone, start));
+            canceller.delay()
+        })
+        .collect()
+}
+
+#[test]
+fn an_echo_that_jumps_is_found_again_soon_and_to_the_sample() {
+    let reference = sound(1, 8 * RATE);
+    for (before, after) in [(4_000, 1_000), (1_000, 4_000)] {
+        let mut microphone = echo(&reference, before);
+        microphone[4 * RATE..].copy_from_slice(&echo(&reference, after)[4 * RATE..]);
+        let found = delays(&reference, &microphone);
+        let right = |delay: &Option<usize>| delay.is_some_and(|delay| delay.abs_diff(after) <= 24);
+        let again = found[400..].iter().position(right);
+        assert!(again.is_some_and(|frames| frames < 50), "{again:?}");
+        assert!(found[450..].iter().all(right), "it stays there");
+    }
+}
+
+#[test]
+fn when_the_echo_is_gone_for_good_the_microphone_is_left_alone() {
+    let reference = sound(1, 12 * RATE);
+    let mut near = sound(2, 12 * RATE);
+    near[..4 * RATE].fill(0.0);
+    let mut echo = echo(&reference, 4_000);
+    // As when somebody puts on a headset.
+    echo[4 * RATE..].fill(0.0);
+    let both: Vec<f32> = near.iter().zip(&echo).map(|(a, b)| a + b).collect();
+    let found = delays(&reference, &both);
+    assert!(found[399].is_some());
+    assert_eq!(found[1_199], None);
+    let [heard, ..] = run(&reference, &near, &echo);
+    for n in 10 * RATE..11 * RATE {
+        assert!((heard[n] - near[n]).abs() < 1e-6, "{n}");
+    }
+}
+
 #[test]
 fn nothing_that_comes_in_makes_it_panic_or_stay_silent() {
     let mut canceller = Canceller::default();

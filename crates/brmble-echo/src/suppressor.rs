@@ -200,6 +200,12 @@ impl Suppressor {
         }
     }
 
+    /// There is no echo any more.
+    pub fn forget_delay(&mut self) {
+        self.delay = None;
+        self.gains = [1.0; BANDS];
+    }
+
     /// A first guess of what gets through: what the softer moments of the last half second show.
     fn look_back(&mut self, echoes: &[Bands; LOOK_BACK]) {
         for band in 0..BANDS {
@@ -239,8 +245,8 @@ impl Suppressor {
     }
 
     /// Turns down a frame of what the filter left. Gives that and the gains, which are all 1 as long as nobody said
-    /// that there is an echo.
-    pub fn run(&mut self, reference: &Frame, left: &Frame) -> (Frame, [Gains; 2]) {
+    /// that there is an echo, and if it may not act.
+    pub fn run(&mut self, reference: &Frame, left: &Frame, acts: bool) -> (Frame, [Gains; 2]) {
         let mut out = [0.0; FRAME];
         let mut gains = [[1.0; BINS]; 2];
         for (((reference, left), out), gains) in halves(reference)
@@ -253,8 +259,12 @@ impl Suppressor {
             self.references[self.now] = self.reference.hear(&mut self.tools, reference);
             self.lefts[self.now] = self.out.hear(&mut self.tools, left);
             if let Some(delay) = self.delay {
-                self.follow(delay, 0, true);
-                self.decide();
+                self.follow(delay, 0, acts);
+                if acts {
+                    self.decide();
+                } else {
+                    self.gains = [1.0; BANDS];
+                }
                 spread(&self.gains, gains);
             }
             *out = self.out.give(&mut self.tools, gains);

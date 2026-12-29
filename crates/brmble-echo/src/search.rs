@@ -15,9 +15,9 @@ use crate::fft::dot;
 use crate::{FRAME, Frame};
 
 /// The search works at 4 kHz.
-const DOWN: usize = 12;
+pub const DOWN: usize = 12;
 /// 10 ms and 5 ms at that rate.
-const SLOW_FRAME: usize = FRAME / DOWN;
+pub const SLOW_FRAME: usize = FRAME / DOWN;
 const STEP: usize = SLOW_FRAME / 2;
 /// The low-pass and high-pass before that: 4 ms.
 const BAND: usize = 193;
@@ -34,8 +34,11 @@ const LEFT: f32 = 0.2;
 const SOFTEST: f32 = 150.0;
 /// The votes of the last 0.6 s in which the reference was loud enough.
 const VOTES: usize = 120;
-/// So many for a first answer, and so many for one that is sure. As in AEC3.
-const FIRST: u16 = 5;
+/// More than so many for a first answer, and for one that is sure. AEC3 has 5 and 20. With 5, a loud game in a headset
+/// got them in 5 of 400 pieces, and with 7 in none. It costs 20 ms.
+const FIRST: u16 = 7;
+/// More than so many for a guess, which the filter then has to prove.
+const GUESS: u16 = 3;
 const SURE: u16 = 20;
 /// A step in which no filter succeeded, and one in which none could.
 const NONE: u16 = u16::MAX;
@@ -46,18 +49,18 @@ pub const LONGEST: usize = REACH * DOWN;
 
 /// Sound at 4 kHz, from 0.8 to 1.7 kHz.
 #[derive(Debug)]
-struct Slow {
+pub struct Slow {
     past: Vec<f32>,
 }
 
 impl Slow {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             past: vec![0.0; BAND - 1 + FRAME],
         }
     }
 
-    fn run(&mut self, band: &[f32], frame: &Frame) -> [f32; SLOW_FRAME] {
+    pub fn run(&mut self, band: &[f32], frame: &Frame) -> [f32; SLOW_FRAME] {
         self.past.copy_within(FRAME.., 0);
         self.past[BAND - 1..].copy_from_slice(frame);
         std::array::from_fn(|n| {
@@ -68,7 +71,7 @@ impl Slow {
 }
 
 /// A windowed sinc, the same for both sounds.
-fn band() -> Vec<f32> {
+pub fn band() -> Vec<f32> {
     let low_pass = |rate: f32, n: f32| {
         let x = 2.0 * rate / 48_000.0;
         if n == 0.0 {
@@ -103,6 +106,8 @@ pub struct Search {
     found: Option<usize>,
     is_sure: bool,
     same: usize,
+    /// What it would say if it had to say something now.
+    guess: Option<usize>,
 }
 
 const ROOM: usize = REACH + SLOW_FRAME;
@@ -121,6 +126,7 @@ impl Search {
             found: None,
             is_sure: false,
             same: 0,
+            guess: None,
         }
     }
 
@@ -132,9 +138,29 @@ impl Search {
         (self.is_sure, self.same) = (false, 0);
     }
 
+    /// Its guess was right.
+    pub fn believe(&mut self, samples: usize) {
+        self.found = Some(samples / DOWN);
+        self.same = 0;
+    }
+
+    /// The echo is here now, as somebody else found out. Only a sure answer is better.
+    pub fn suppose(&mut self, samples: usize) {
+        self.restart();
+        self.found = Some(samples / DOWN);
+        self.is_sure = true;
+    }
+
+    /// There was no echo after all.
+    pub fn forget(&mut self) {
+        self.restart();
+        self.found = None;
+    }
+
     /// Hears 10 ms of both. Gives by how many samples the echo comes later, if there is one. The samples are as 16
     /// bits have them.
     pub fn run(&mut self, reference: &Frame, microphone: &Frame) -> Option<usize> {
+        self.guess = None;
         let reference = self.slow[0].run(&self.band, reference);
         let microphone_slow = self.slow[1].run(&self.band, microphone);
         let cut_off = microphone.iter().any(|x| x.abs() >= 32_000.0);
@@ -148,6 +174,11 @@ impl Search {
             self.vote(winner);
         }
         self.found.map(|found| found * DOWN)
+    }
+
+    /// Where the echo may be, of the last 10 ms, with too few votes to be believed. Whoever asks has to find out.
+    pub fn guess(&self) -> Option<usize> {
+        self.guess.map(|guess| guess * DOWN)
     }
 
     /// Lets all filters learn from 5 ms. Gives the delay of the one that leaves the least, if that is little.
@@ -216,6 +247,9 @@ impl Search {
         self.votes[winner] += 1;
         // Only what just got a vote can have become the first.
         let votes = self.votes_for(winner);
+        if votes > GUESS {
+            self.guess = Some(winner);
+        }
         let needed = if self.is_sure { SURE } else { FIRST };
         let is_first = match self.found {
             Some(found) => winner.abs_diff(found) > 1 && votes > self.votes_for(found),
