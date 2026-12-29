@@ -162,7 +162,7 @@ ViSQOL and PLCMOS must drop for a bad resampler and for noise. For clipping they
 
 ## Results
 
-**Nothing is proven yet.** The owner froze all of `limits.json` on 2026-12-27 ([what he agreed to](../docs/research/03-automated-audio-testing.md), section 8.4). **The rehearsal on 2026-12-28 was not good enough** ([see below](#rehearsal-on-evaluation-speech)), so the proof on unused speakers has not been run. **A second one on 2026-12-29 did not pass either,** by one miss ([see there](#second-rehearsal-on-the-last-ten-speakers)). On 2026-12-28 he agreed to another form of the proof, saw the new limits next to the old ones, and agreed to those as well ([the table he saw](../docs/research/03-automated-audio-testing.md), section 8.4, G). They are frozen, and they are in the file now. Three things he was told with it:
+**Nothing is proven yet.** The owner froze all of `limits.json` on 2026-12-27 ([what he agreed to](../docs/research/03-automated-audio-testing.md), section 8.4). **The rehearsal on 2026-12-28 was not good enough** ([see below](#rehearsal-on-evaluation-speech)), so the proof on unused speakers has not been run. **A second one on 2026-12-29 did not pass either,** by one miss ([see there](#second-rehearsal-on-the-last-ten-speakers)). The owner then chose to repair the instrument first. On 2026-12-28 he agreed to another form of the proof, saw the new limits next to the old ones, and agreed to those as well ([the table he saw](../docs/research/03-automated-audio-testing.md), section 8.4, G). They are frozen, and they are in the file now. Three things he was told with it:
 
 - **The numbers in that table flatter.** They come from the recordings that set the limits. With each speaker left out of the limits that judge him, 0 of 204 good pieces of tuned Mumble fall outside, 1 of 204 of default Mumble, and 0 of 856 for the way Brmble sends.
 - **Beside the same speech the limit is 1.4 dB.** It was 1.1 dB with the ten calibration speakers only.
@@ -365,7 +365,7 @@ Judged once, on 2026-12-29, with the frozen limits and the instrument of commit 
 
 The other gates of this kind have none, and neither has any mix of talkers. The scores and the counted false alarms are within their limits. The four missed pieces are of four speakers, and in each of them one of the five swaps was seen, where two are needed. One piece had no place for five swaps.
 
-**What follows is a choice of the owner:** the proof without any change, or no proof. The 64 proof speakers are still unused. [config/rehearsal.json](config/rehearsal.json) has the log.
+**The owner chose on 2026-12-29: no proof now.** First the detector for swapped packets is repaired. A repaired instrument needs another rehearsal with new voices before a proof. He also agreed that Brmble is compared with tuned Mumble already, with the words that the instrument is not proven ([the outcome](#brmble-of-2026-12-29-with-the-frozen-instrument)). The 64 proof speakers are still unused. [config/rehearsal.json](config/rehearsal.json) has the log.
 
 **The chance to pass the proof was given in two ways, and they are far apart** (*computed*; gates and pieces count as independent):
 
@@ -460,6 +460,86 @@ uv run harness compare --recordings out/compare-40k
 
   Older recordings do not have that number. There the client that listens decided how long a block was, because microphone and loudspeaker share one device: 0.5 ms with tuned Mumble, and 10 ms with Brmble and with default Mumble. That follows from the latency of the device after each of 160 recordings, which was at most 0.48 and 9.98 ms (*inferred*). For those the report needs 40 recordings of each listener. With 10 of these 80, the largest latency is 1 ms or more too small in 38% of the draws (*computed*). With fewer, the report shows only the delay in the recording and says that the block is unknown. One check fits: from Brmble to Brmble the recordings show 13.1 ms, so 23.1 ms with the block, and Brmble itself counts 23.1 ms. That is 10 ms for the packet, 2.5 ms look-ahead of Opus, 0.1 ms of work, 5.5 ms of waiting for the next round and 5.0 ms until it is heard (medians). Without the correction a Brmble that listens looks 9.5 ms faster than it is. The next rig gives every client the same block.
 - **`Devices of Brmble that reported a dropout`** counts what Brmble itself noticed at PulseAudio. Mumble has no such count.
+
+### Brmble of 2026-12-29, with the frozen instrument
+
+**The plan, written and committed before the first recording:**
+
+- **What is compared:** Brmble of commit `f3ff779` with tuned Mumble, in the four combinations of talker and listener. Brmble sends 40 kb/s in packets of 10 ms, as tuned Mumble does. All its other options are the default: no noise suppression, no automatic volume and no copies of packets. Two things differ from what a user gets without choosing: the default is 72 kb/s, and voice activation. The frozen instrument has limits for 40 kb/s only, and always lets Brmble send continuously.
+- **With what:** the instrument of commit `38dc912`, with its limits unchanged. That is the one of the second rehearsal, which did not pass. So it is **not proven**.
+- **On which speech:** only the ten calibration speakers. The limits come from them too.
+- **How many recordings:** 120 for quality and level, which are 3 texts of each speaker in each combination, three at a time. Then 40 for the delay, which are 1 text of each speaker in each combination, one at a time.
+- **What is reported, whatever it is:** ViSQOL, PLCMOS, delay and level of each combination, with the difference from Mumble to Mumble and its 95% interval. Also all events, failed clients, refused recordings and the outcome of the command, and in plain words everything in which Brmble is worse.
+- **Once.** It is not repeated because of a result. A recording that the machine spoilt is repeated by the rule that all recordings have, at most three tries, and a session with more than 10% of them says nothing.
+- **What it can say at most:** how far Brmble and tuned Mumble differ in this simulator, on this speech. Not that Brmble is as good as Mumble, and nothing about the delay on Windows.
+
+**The outcome** (*measured* on 2026-12-29, once): 160 valid recordings, no client failed. One recording from Brmble to Brmble was refused and made again, because the computer was 50.4% busy where 50% is the limit. The command ended with "pass". That only means that Brmble does not change the level by more than 1 dB. **It is no verdict about the quality.**
+
+What may be said with it: in our simulator, without real sound devices, on 30 texts of ten speakers that also set the limits, Brmble differs from tuned Mumble as in this table. **The instrument is not proven,** and in the way Brmble sends it misses about 3% of the pieces with five swapped packets. In brackets the 95% interval of the difference from Mumble to Mumble.
+
+| Talker to listener | ViSQOL | Difference | PLCMOS | Difference | Speech gets louder by | Difference |
+|---|---|---|---|---|---|---|
+| Mumble to Mumble | 4.03 | - | 3.89 | - | +5.4 dB | - |
+| Mumble to Brmble | 4.03 | -0.00 (-0.02 to +0.02) | 3.90 | +0.00 (-0.03 to +0.04) | +5.4 dB | -0.0 dB (-0.1 to +0.1) |
+| Brmble to Mumble | 4.50 | +0.46 (+0.36 to +0.56) | 4.22 | +0.33 (+0.28 to +0.40) | +0.1 dB | -5.3 dB (-5.7 to -5.0) |
+| Brmble to Brmble | 4.49 | +0.46 (+0.36 to +0.54) | 4.17 | +0.27 (+0.23 to +0.33) | +0.1 dB | -5.3 dB (-5.7 to -5.0) |
+
+The delay, from the ten recordings of each combination that were made one at a time, with the lowest and the highest recording. The difference is that of the means, with its 95% interval. In the other 30 of each, three at a time, the differences of the means are the same to within 1 ms. The medians themselves differ more: Brmble to Mumble has 48.0 ms there.
+
+| Talker to listener | Median delay | Difference from Mumble to Mumble |
+|---|---|---|
+| Mumble to Mumble | 63.0 ms (59.0 to 67.0) | - |
+| Mumble to Brmble | 34.6 ms (34.1 to 34.6) | -28.3 ms (-29.9 to -26.7) |
+| Brmble to Mumble | 50.0 ms (44.0 to 53.0) | -13.4 ms (-16.0 to -10.9) |
+| Brmble to Brmble | 20.6 ms (20.1 to 21.5) | -42.2 ms (-43.9 to -40.5) |
+
+**Where Brmble is better:**
+
+- **The delay,** in all three combinations. This is PulseAudio in a container, and says nothing about Windows.
+- **The scores when Brmble talks.** That is hardly its merit. Of the +0.46 ViSQOL, 0.29 is what Mumble does to the voice itself and 0.16 the mode of Opus. What Brmble adds is 0.01 (-0.01 to +0.02). For PLCMOS that is 0.08, 0.20 and 0.06 (+0.03 to +0.09) of 0.33.
+- **Peaks cut off at full scale:** Mumble to Mumble has 4, and the others have none.
+
+**Where there is no clear difference:** the scores when Brmble listens to Mumble.
+
+**Where Brmble is worse:**
+
+- **A Brmble talker is 5.3 dB softer.** Its automatic volume is off by default. The scores do not show this, because every clip is brought to one level first.
+- **A listening Brmble is less steady when three recordings run at a time.** It holds only a few milliseconds of sound, so it has to change its delay when packets or its own thread come late. Mumble holds more, and hardly shows this (the reason is *inferred*).
+
+| What was found | Listener is Mumble, one at a time | Listener is Brmble, one at a time | Listener is Mumble, three at a time | Listener is Brmble, three at a time |
+|---|---|---|---|---|
+| Recordings | 20 | 20 | 60 | 60 |
+| Mismatches, small changes followed | 0 | 2 | 3 | **138**, in 30 recordings |
+| Mismatches, small changes not followed | 0 | 56 | 15 | **2138** |
+| Clicks (discontinuities) | 0 | 0 | 4 | **15** |
+| Jumps of the delay | 0 | 0 | 0 | **6** |
+| Gaps | 0 | 0 | 0 | 0 |
+| Loudspeaker of the listener reports a dropout | not counted by Mumble | 1 recording | not counted by Mumble | **14 recordings** |
+| Loudspeaker of a talking Brmble reports a dropout | 0 of 10 recordings | 0 of 10 | 4 of 30 | 4 of 30 |
+| Frames of 10 ms that the listener filled in | not counted by Mumble | 0 | not counted by Mumble | 12, in 11 recordings |
+
+- **It comes with several recordings at a time, not with the text** (*measured*). That the load of the computer causes it is *inferred*. The ten texts that were recorded both ways have 2 mismatches one at a time and 41 three at a time, with a listening Brmble. The computer was 23 to 28% busy with one recording and 40 to 50% with three. The log of Brmble shows it too: 0 to 3 changes of speed in a call when it was alone, and up to 11 with three at a time.
+- **Devices of Brmble that reported a dropout themselves, by combination:** 3 from Mumble to Brmble, all at the listener. 4 from Brmble to Mumble, all at the talker. 16 from Brmble to Brmble: 12 at the listener and 4 at the talker. The loudspeaker of the talker is not recorded. No microphone reported one.
+- **The scores do not show it.** For those ten texts they are the same both ways to within 0.02. Whether people hear it is not known.
+- **It is not known if this got worse in newer versions.** The series of 26 recordings below, with the same small blocks, was made one at a time only. The first results, with several at a time, had blocks of 10 ms and a less busy computer.
+- **Nor is it known on a real sound device.** Here Brmble plays in rounds of 1 ms, because the virtual device asks for small blocks.
+- **Outside the ranges of Mumble:** the drift in 7 of 30 recordings from Mumble to Brmble and in 13 of 30 from Brmble to Brmble, at most 210 millionths. The changes of the delay probably cause this (*inferred*). Sound above the voice band in 2, 1 and 4 of 30, in the order of the table. The cause of that was not looked for.
+
+**Brmble beside Opus alone looks much worse than before.** In a good network, Brmble to Brmble should give exactly what Opus alone makes of the same speech. Now 48,213 of 82,801 packets with sound (58.2%) differ from it by more than -30 dB. In the first 40 recordings that was 0.9%. More than -10 dB, as a lost or changed packet does, is 31,964 now and was 3 then. (The report itself says 31,895. It counts a text only once if both sessions have it.)
+
+Most of that comes from the way of measuring. `bare.py` lays the whole recording beside Opus with one delay, so after a change of delay everything counts as different. So it was measured once more with a delay that follows. Each packet got its delay only from the packets beside it, so a damaged packet cannot hide itself (*measured* afterwards on the same recordings; not a part of the harness):
+
+| Brmble to Brmble | Over -30 dB, one delay | Over -10 dB, one delay | Over -30 dB, delay follows | Over -10 dB, delay follows |
+|---|---|---|---|---|
+| One at a time, 10 recordings | 13.9% (0.4 to 51.5% per recording) | 0.3% | 1.2% | 5 packets (0.02%) |
+| Three at a time, 30 recordings | 73.8% (28 to 99%) | 52% (464 to 2,020 packets per recording) | **19.9%** | **1,106 packets (1.8%)** |
+
+- **What it says:** most of the speech is what Opus makes of it, only a little earlier or later. But with three at a time not everything is explained.
+- **Where the rest is:** in four of those recordings 362 of the 363 packets over -10 dB lie within about 60 ms of a place where the delay moves. That is where Brmble plays faster or slower, or cuts or repeats sound. So the sound itself is changed there (*inferred*). A part can also be the measure, because a packet in which the delay moves has no single delay.
+- **What it does not say:** whether anybody hears that. A small shift in time already gives a large difference in this measure. The scores are the same.
+- **The first 40 recordings are no fair comparison:** the sound device had blocks of 10 ms for a listening Brmble then, and 0.5 ms now, and the computer was less busy.
+
+**What follows from it:** the steadiness of a listening Brmble with several recordings at a time has to be looked at in the engine and its sound backend. The harness only shows that it is there.
 
 ### First results, at 40 kb/s in a good network
 
