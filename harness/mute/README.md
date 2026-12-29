@@ -7,7 +7,7 @@ This lets the app talk to official Mumble, mutes it while somebody speaks, and l
 - **The judge: green.** In 52 recordings no command was over a limit. 684 of the 700 commands were judged. The last speech that left came at most 0.5 ms after "You are muted".
 - **The account: unknown, and it stays unknown.** It found nothing that was not allowed. But 60 of the 97,392 packets were not explained, 5 of them near a time that was closed, and there not one was allowed. The cause was found afterwards: a start that the search missed, in 2 recordings.
 
-Both tools get a next version, and that needs new recordings: [the second session](#the-second-session). Its plan is fixed. It is not recorded yet. The search of the tools is repaired and [missed nothing](#does-the-search-find-every-start) in new scenes, and somebody else still has to read both tools before they are final.
+Both tools get a next version, and that needs new recordings: [the second session](#the-second-session). It is recorded, and nobody has opened it. The tools are not final yet: in the last proof of their search [nothing was missed, but nine packets were at a wrong place](#does-the-search-find-every-start), so it failed. What a proof has to show about the place is not decided yet.
 
 **Known to be over the limit of that session, and hardly tested by its 52 recordings:** a mute right after somebody began to speak can lose more than 40 ms of what was said *before* the command. In a recording made to test the judge it was 67 ms. On a virtual clock it can happen until at most 0.32 s after the first packet, and costs at most 102.5 ms. That is the latest and the most that was found, and no proven maximum. Nobody hears anything from after the mute because of it. The owner made **an exception** for it on 2026-12-28, after these recordings: in the first 0.3 s it may be 100 ms. A mute can still fall just outside of that, see [below](#a-mute-right-after-somebody-began-to-speak).
 
@@ -302,7 +302,10 @@ That the files were fixed before the tools can be seen in the history of this re
 |---|---|
 | Plan | `6b791dee2b1b` |
 | Program | be3db93, of which the engine, the client and the protocol are those of `main` at 86eb26a |
+| Recordings | 62 of 62 valid at the first try, on 2026-12-29 with the recorder of 64e4ed8. [Their hashes](session2-files.json) were committed right after the last one. Nobody has opened them |
 | Judge, version 5, and account, version 2 | not final yet |
+
+Before the first of them one recording outside the plan was made, only to see that the recorder works. It was valid, nobody judged it, and it was thrown away.
 
 **What is recorded:** again 52 recordings, with the same kinds and the same numbers, but at other moments. A kind first gets the sentences that it did not have in the first session. Only a third of all sentences is fit for a command, so those are not enough: 206 of the 340 commands come in a new sentence, and the others at least 0.2 s from the command that was in it before. The ten mutes right after somebody began to speak are all in sentences that had such a mute before, because hardly any other is fit for one. The new one is at least 50 ms earlier or later.
 
