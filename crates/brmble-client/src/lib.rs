@@ -40,8 +40,8 @@ pub use brmble_proto::control::messages::{permission_denied::DenyType, reject::R
 pub use brmble_proto::copies::CopyNews;
 pub use brmble_proto::{
     Author, Channel, Credentials, Fingerprint, JoinError, MAX_SENT_TEXT, NoUserHash, OfflineReason,
-    ROOT_CHANNEL, ReceivedText, Route, Statistics, TextError, TextId, TextPlace, TextTarget, Time,
-    TransmitMode, User, UserHash, VoiceBlocked, VoiceSettings, text,
+    ROOT_CHANNEL, ReceivedText, Route, Statistics, TextError, TextFrom, TextId, TextPlace,
+    TextTarget, Time, TransmitMode, User, UserHash, VoiceBlocked, VoiceSettings, text,
 };
 pub use client::{Client, ClientConfig, Event, Events, ServerAddress, Snapshot, Started};
 pub use clock::Clock;

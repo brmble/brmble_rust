@@ -34,6 +34,8 @@ All calls take the same clock, a `Duration` since any start. What the caller mus
 
 - **Text never gets in the way of a mute.** The server allows about one message a second after a burst of five, silently drops the rest, and counts text, mute and change of channel together. A text only leaves when all our places are free. A change that waits has none, so it goes first, and three more fit right after the text. `text_never_delays_a_mute`, `mute_leaves_at_once_among_texts` and `limiter::server_never_limits_us` check this against the method of the server.
 - **Few can wait:** 8 texts, each at most 15 seconds and 8 KB. Then `Event::TextNotSent` says why. `Event::TextSent` means that a text left; the server confirms nothing.
+- **It reaches only whom it was for.** When the user leaves or the channel is removed, a text that waits for it is dropped at once: the server can give the same number to somebody else.
+- **Somebody unknown is not the server.** `TextFrom::Unknown` is an author whom the server does not show us, for example because he left just before.
 - **What comes in is limited before it is decoded.** A `TextMessage` above 256 KB is skipped and gives `Event::TextMissed`. At most 16 KB of plain text comes out, without control characters and without characters that turn the direction of text. Pictures are only counted.
 - **A line break is `<br/>` and a line break.** Mumble needs the tag; the Brmble server takes tags out and keeps the other one.
 - **`Debug` shows no text**, so it does not get into a log by accident.

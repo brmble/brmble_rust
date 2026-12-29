@@ -199,6 +199,47 @@ fn a_text_for_somebody_who_left_reaches_nobody_else() {
 }
 
 #[test]
+fn a_text_for_a_channel_that_is_gone_reaches_no_other_channel() {
+    let mut rig = Rig::online();
+    rig.run(secs(10));
+    let team = TextTarget::Channel(TEAM);
+    say(&mut rig, 1, HERE, "takes the place");
+    say(&mut rig, 2, team, "secret");
+    say(&mut rig, 3, HERE, "for all");
+    rig.receive(messages::ChannelRemove { channel_id: TEAM });
+    let gone = Some(TextError::UnknownChannel);
+    assert_eq!(outcomes(&rig), [(1, None), (2, gone)], "at once");
+    // The server gives the number to another channel while the text could still wait.
+    rig.receive(messages::ChannelState {
+        channel_id: Some(TEAM),
+        parent: Some(ROOT),
+        name: Some("strangers".into()),
+        ..Default::default()
+    });
+    rig.run(secs(20));
+    assert_eq!(outcomes(&rig), [(1, None), (2, gone), (3, None)]);
+    let sent: Vec<_> = texts(&rig).into_iter().map(|(_, text)| text).collect();
+    assert_eq!(sent, ["takes the place", "for all"]);
+}
+
+/// People believe the server more than somebody whom they do not know.
+#[test]
+fn a_text_of_somebody_unknown_is_not_from_the_server() {
+    let mut rig = Rig::online();
+    rig.receive(messages::UserRemove {
+        session: BOB,
+        ..Default::default()
+    });
+    rig.receive(text("bye"));
+    rig.receive(TextMessage {
+        actor: Some(4_000_000),
+        ..text("give me your password")
+    });
+    let from: Vec<_> = received(&rig).into_iter().map(|text| text.from).collect();
+    assert_eq!(from, [TextFrom::Unknown, TextFrom::Unknown]);
+}
+
+#[test]
 fn texts_that_cannot_leave_say_why() {
     let mut rig = Rig::online();
     rig.run(secs(10));
@@ -276,21 +317,21 @@ fn text_from_others_arrives_as_plain_text() {
     };
     let expected = [
         ReceivedText {
-            from: Some(bob.clone()),
+            from: TextFrom::User(bob.clone()),
             place: TextPlace::Channel(ROOT),
             text: "hi <you>".into(),
             pictures: 1,
             cut: false,
         },
         ReceivedText {
-            from: Some(bob),
+            from: TextFrom::User(bob),
             place: TextPlace::Private,
             text: "psst".into(),
             pictures: 0,
             cut: false,
         },
         ReceivedText {
-            from: None,
+            from: TextFrom::Server,
             place: TextPlace::Tree(ROOT),
             text: "restart at noon".into(),
             pictures: 0,

@@ -314,7 +314,7 @@ impl Client {
 
     /// Sends plain text, about one a second at most, and never in the way of a mute or a change of
     /// channel. [`Event::TextSent`] or [`Event::TextNotSent`] tells what came of it. The server does not
-    /// send it back.
+    /// send it back. This is for what a person types, and not for a program that writes without end.
     pub fn send_text(&self, target: TextTarget, text: String) -> TextId {
         let id = TextId(self.next_text.fetch_add(1, Relaxed));
         self.command(Command::SendText { id, target, text });
