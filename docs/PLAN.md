@@ -91,6 +91,8 @@ Six crates: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-client`, `
 
 `brmble-line` stands apart: a client and a small server that measure which packets a real line loses. Nothing depends on it ([README](../crates/brmble-line/README.md)).
 
+`brmble-update` is for a new version of Brmble itself: it finds one, and checks that it is ours. It knows nothing of sound, calls or the UI.
+
 ## Milestones
 
 | # | Deliverable | Done when | Needs |

@@ -433,6 +433,7 @@ Two scales of time meet in `playout/stream.rs`. The *position* of a sample comes
 
 - **Target delay** (`playout/delay.rs`). For every packet of the last seconds the buffer knows with which offset it would have been in time. It takes the offset with the best balance: one percent of late packets counts as much as `loss_cost` of delay. Lost packets do not count, because waiting would not bring them back.
 - **A longer delay** is followed as soon as nothing came in time for 30 ms. Playback goes back to the late packets, over the concealment that took their place.
+- **A bit more delay after a late packet** comes from playing a pitch period again, if one was late in the last half second. That may add up to 7 ms more than is needed (`BEYOND`), [see below](#how-much-a-repeat-may-add).
 - **A shorter delay** is followed when the old packets leave the window. Up to 15 ms goes by playing 0.4% faster, which also corrects clocks that drift. More than that goes by taking out whole pitch periods, in silence if possible.
 - **Small differences are left alone** on a device that takes less than 10 ms at a time (`DelayConfig::for_rounds`, set by the client). How long a packet waits moves in steps of a round there, and following every step changed the speed over and over for nothing. Playback goes on at its own speed while it has less than 1 ms too little delay or less than 2 ms too much, and beyond that all of it is corrected. A correction that runs does not turn round for less than that either. So up to 2 ms too much delay can stay for good, and up to 1 ms of the margin can be gone for good. With rounds of 10 ms or more nothing is left alone.
 - **A stall** is not followed. Its packets come too late and are dropped, and playback goes on where it would have been.
@@ -484,6 +485,26 @@ Measured with packets of 10 ms on a steady network. Up to 200 ms the new distanc
 A talker keeps the place for 60 s of silence. If all places are taken, the one who has been silent longest makes room; if everybody is talking, the new packets are refused and counted.
 
 All delays are in one type, `DelayConfig`.
+
+### How much a repeat may add
+
+After a late packet there is too little delay, and a pitch period of 2 to 12 ms is played again. It could be the longest one, whatever was needed. Now it adds at most 7 ms more than that. The packet times of recorded and simulated calls were replayed with devices of several lengths, each at 8 phases. [Replayed]
+
+| Calls | Round of the device | Repeated sound | Late packets: before, now | With 5 ms and not 7 |
+|---|---|---|---|---|
+| 30, recorded on a quiet PC | 10 ms | the same | 63, 63 | 63 |
+| | 7 ms | 29% less | 87, 87 | 87 |
+| | 2.67 ms | 29% less | 147, 147 | 147 |
+| | 1 ms | 24% less | 204, 204 | 204 |
+| 12, recorded on a very busy PC, and 24 simulated | 10 ms | 1% less | 1678, 1679 | 1682 |
+| | 7 ms | 16% less | 1879, 1878 | 1765 |
+| | 2.67 ms | 16% less | 2070, 2080 | 1921 |
+| | 1 ms | 15% less | 1987, 2015 | 1874 |
+
+- **Delay, concealed sound and samples at another speed stay the same** to within about 1%.
+- **With rounds of 10 ms it does next to nothing,** because a whole round is missing there.
+- **5 ms was the first choice,** with 39 to 45% less repeated sound below 10 ms. But when somebody begins and his first packets come early, it made 80 packets late in 72 calls and not 74, and one of those calls went over the limit of an existing test. It also cost 12 to 28% more samples at another speed. From 7 ms on it is 74 again.
+- **With no room at all** most voices have no period that fits, playback can only slow down by 0.4%, and 13 to 19% more packets are late than before.
 
 ### Lost packets
 
