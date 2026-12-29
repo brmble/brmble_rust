@@ -183,8 +183,8 @@ struct Silence {
     frames: u64,
     /// After sound, and not so soon after the last new one that it has the same reason.
     new: bool,
-    /// Our buffer never was empty. Only the system noticed.
-    unseen: bool,
+    /// Our buffer never was empty. Only the system noticed, this many rounds ago.
+    told: Option<u32>,
 }
 
 /// Finds silence by what the device took from its buffer.
@@ -372,41 +372,46 @@ impl Starvation {
             frames += more.round();
             self.rest = 0;
         }
-        if lack.dry {
-            self.dry.get_or_insert((0, f64::INFINITY));
-        }
-        let mut unseen = false;
-        if frames > 0.0 {
+        // Without a position a late thread looks like silence too. So what the system said is measured for
+        // some rounds, and the round counts in which this thread was the least late.
+        let measured = if frames > 0.0 {
             // That is the silence that the system meant.
             self.dry = None;
-        } else if let Some((rounds, behind)) = self.dry {
-            // Without a position a late thread looks like silence too. So this waits for the round in which
-            // it was the least late.
-            let behind = behind.min(more);
-            self.dry = Some((rounds + 1, behind));
-            if rounds >= Self::ROUNDS {
-                self.dry = None;
-                // It can also be one that was counted just before the system said it.
-                let counted = self.silent <= 2 * Self::ROUNDS;
-                if !counted || behind >= least {
-                    // There was silence, also if it was too short for the clock.
-                    frames = behind.round().max(1.0);
-                    self.behind += frames;
-                    new &= !counted;
-                    unseen = true;
-                }
+            None
+        } else if lack.dry {
+            // The next one ends the measurement of the one before. Otherwise one of them would be lost.
+            let before = self.dry.replace((0, more));
+            before.map(|(rounds, behind)| (rounds + 1, behind))
+        } else {
+            self.dry = self.dry.map(|(n, behind)| (n + 1, behind.min(more)));
+            self.dry.take_if(|(rounds, _)| *rounds >= Self::ROUNDS)
+        };
+        let mut told = None;
+        if let Some((rounds, behind)) = measured {
+            // It began when the system said it, and not now.
+            let before = |since: u32| since.saturating_sub(rounds) > Self::ROUNDS;
+            // It can also be one that was counted just before the system said it. Then no time is missing.
+            let counted = !before(self.silent);
+            if !counted || behind >= least {
+                new = self.played && before(self.new) && !counted;
+                // There was silence, also if it was too short for the clock.
+                frames = behind.round().max(1.0);
+                self.behind += frames;
+                self.dry = self.dry.map(|(n, behind)| (n, behind - frames));
+                told = Some(rounds);
             }
         }
         if frames > 0.0 {
-            self.silent = 0;
+            let since = told.unwrap_or(0);
+            self.silent = since;
             self.played = false;
             if new {
-                self.new = 0;
+                self.new = since;
             }
             return Some(Silence {
                 frames: frames as u64,
                 new,
-                unseen,
+                told,
             });
         }
         // A device never gets ahead by itself. If it seems so, an earlier time stamp was wrong, so
@@ -661,12 +666,7 @@ impl PlaybackOut {
         let found = self.starvation.note(at, playing.is_some(), lack, least);
         self.rounds_taken.rotate_right(1);
         self.rounds_taken[0] = took;
-        let Some(Silence {
-            frames,
-            new,
-            unseen,
-        }) = found.filter(|_| self.begun)
-        else {
+        let Some(Silence { frames, new, told }) = found.filter(|_| self.begun) else {
             let close = self.fill.is_close(queued + self.waiting);
             let close = std::mem::take(&mut self.close) || close;
             if self.caution.round(now, close, self.fill.is_raised()) {
@@ -677,11 +677,10 @@ impl PlaybackOut {
         };
         if new {
             // If there still was sound of the engine in the buffer, that was not late.
-            self.by_engine = self.since_late > Starvation::ROUNDS && !unseen;
+            self.by_engine = self.since_late > Starvation::ROUNDS && told.is_none();
         }
         // The first long round found what short ones need. Nobody was late.
-        let since = if unseen { Starvation::ROUNDS + 1 } else { 0 };
-        let expected = self.since_longer <= Starvation::ROUNDS + since;
+        let expected = self.since_longer.saturating_sub(told.unwrap_or(0)) <= Starvation::ROUNDS;
         let counters = &self.counters;
         let (times, amount) = if self.by_engine {
             (&counters.underruns, &counters.missed)
@@ -1386,7 +1385,7 @@ mod tests {
                     let [one] = found[..] else {
                         panic!("{silent}, {told}, {late:?}: {found:?}");
                     };
-                    assert!(one.new && one.unseen);
+                    assert!(one.new && one.told.is_some());
                     // Until it is told, a little of it counts as drift.
                     let error = one.frames.abs_diff(silent);
                     assert!(error <= 1, "{silent}, {told}, {late:?}: {found:?}");
@@ -1397,6 +1396,61 @@ mod tests {
         assert_eq!(unseen(0, Some(0), None).len(), 1);
         // Nobody says that there was silence, so this thread was late.
         assert_eq!(unseen(480, None, None), []);
+    }
+
+    /// Rounds of 1 ms without a position. The device is silent for that many frames in each of these rounds,
+    /// and the system says so.
+    fn holes(holes: &[(u64, u64)]) -> Vec<Silence> {
+        let mut starvation = Starvation::new(48_000);
+        let round = |n: u64| {
+            let silent = holes.iter().filter(|(at, _)| *at <= n);
+            let frames = n * 48 + silent.map(|(_, frames)| frames).sum::<u64>();
+            let at = Playing {
+                frame: n * 48,
+                time: Duration::from_secs(1) + frames_to_time(frames, 48_000),
+            };
+            let lack = Lack {
+                dry: holes.iter().any(|(at, _)| *at == n),
+                ..Lack::default()
+            };
+            starvation.note(at, false, lack, 24)
+        };
+        (0..2_000).filter_map(round).collect()
+    }
+
+    /// The first one is still being measured. They are too close to be two, but all of it was silent.
+    #[test]
+    fn a_second_hole_during_the_first_is_not_forgotten() {
+        for (first, second) in [(100, 150), (30, 480), (480, 30)] {
+            for apart in 1..4 {
+                let found = holes(&[(500, first), (500 + apart, second)]);
+                let new = found.iter().filter(|silence| silence.new).count();
+                let frames: u64 = found.iter().map(|silence| silence.frames).sum();
+                assert_eq!(new, 1, "{first}, {second}, {apart}: {found:?}");
+                let error = frames.abs_diff(first + second);
+                assert!(error <= 2, "{first}, {second}, {apart}: {found:?}");
+            }
+        }
+        // It goes on and on, and is told while it does.
+        let storm: Vec<_> = (0..100).map(|n| (500 + 2 * n, 48)).collect();
+        let found = holes(&storm);
+        let frames: u64 = found.iter().map(|silence| silence.frames).sum();
+        assert!(found.len() > 90 && frames.abs_diff(4_800) < 50, "{found:?}");
+    }
+
+    /// As for every other silence, more than three rounds apart are two. The first one was measured only just
+    /// before the second.
+    #[test]
+    fn a_second_hole_soon_after_the_first_is_another_one() {
+        for apart in 4..12 {
+            let found = holes(&[(500, 100), (500 + apart, 150)]);
+            let [one, two] = found[..] else {
+                panic!("{apart}: {found:?}");
+            };
+            assert!(one.new && two.new, "{apart}: {found:?}");
+            let errors = [one.frames.abs_diff(100), two.frames.abs_diff(150)];
+            assert!(errors.iter().all(|error| *error <= 1), "{apart}: {found:?}");
+        }
     }
 
     /// The first long round after short ones finds too little, and that is no reason to keep more ready. A
@@ -1462,7 +1516,7 @@ mod tests {
                 let [one] = found[..] else {
                     panic!("{told}, {shown}: {found:?}");
                 };
-                assert_eq!((one.frames, one.unseen), (48, false), "{told}, {shown}");
+                assert_eq!((one.frames, one.told), (48, None), "{told}, {shown}");
             }
         }
     }

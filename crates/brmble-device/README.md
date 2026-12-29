@@ -574,8 +574,8 @@ not contain it, and only the example `brmble-pulse` of `brmble-cli` uses it.
   of 4.5 to 5.5 ms were missed (*measured*, PulseAudio 16.1). Now the notice of the server counts. It says that there was
   a hole and not how long it was, so the length comes from the clock, from the round in which our thread was the least
   late. That takes 4 rounds. In the same test 75 of 75 holes were counted, and the silence of every five of them was right
-  to within 6 samples (*measured*). Such a hole counts as `late`, and like every other one it makes the buffer a step
-  longer for a while.
+  to within 9 samples (*measured*). Holes that begin at most 3 rounds after the last one count as one, with the silence
+  of all of them. Such a hole counts as `late`, and like every other one it makes the buffer a step longer for a while.
 - **After an empty buffer `heard_at` is an estimate**, because nobody knows when the device looks into it again.
   *Measured* by comparing the first delivery at a start or after a hole with the ten after it, 160 for each row:
 
