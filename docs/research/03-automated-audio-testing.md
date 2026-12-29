@@ -1014,7 +1014,7 @@ What is opened, and when:
 **If this rehearsal does not pass, there are no unused speakers left outside the 64 of the proof.** Then this happens:
 
 - **Just not passed** (one or two gates with 4 or 5 misses, or 3 in the mixes): the owner chooses between the proof without any change, knowing the chance, and no proof.
-- **Failed:** no proof with this instrument. What was missed is looked at, and repaired with calibration speech. A repaired instrument needs another rehearsal with new voices. They can come from another free source of speech, at 48 kHz and just as clean, which has to be found and agreed on first. Or they are ten of the 64, and then the proof has 54 speakers and passes a good instrument less often. The owner chooses.
+- **Failed:** no proof with this instrument. What was missed is looked at, and repaired with calibration speech. A repaired instrument needs another rehearsal with new voices. They can come from another free source of speech, at 48 kHz and just as clean, which has to be found and agreed on first. Or they are ten of the 64, and then the proof has 54 speakers and passes a good instrument less often. The owner chooses. (Ten is too many, see the correction under "In every case" below.)
 - **Until there is a proof** the comparison of Brmble with Mumble can be published only with the words "the instrument is not proven".
 
 **Too soft: beside Mumble, with the same speech.** A listener notices a loss of 3 dB, and it is a likely fault. With a limit for one piece by itself it is found in 9 of 10 pieces, and with the wider limit that the 24 speakers bring in half of them. The softness of a good piece comes from the speech: the text with 2.9 dB is the softest with both variants of Mumble (2.9 and 3.0). It is not the start of a call: the first clip of a recording is only 0.1 to 0.2 dB softer than the second. How loud the voice is at its loudest does not explain it either (correlation -0.1 to -0.3), so what does is not known.
@@ -1100,8 +1100,10 @@ In every case:
 1. It is judged once. All 170 gates are published with their misses.
 2. Nothing changes between the rehearsal and the proof: no limit, detector, injector, speech or list. If something has to change, it is another instrument. That needs a new rehearsal, with speakers that nobody has looked at.
 3. The ten speakers are used up. They can help to set limits afterwards, and never prove anything.
-4. Then no speakers are left for another rehearsal. The owner chooses between speech from another source and ten of the 64 proof speakers. With the 54 that remain the proof has 432 pieces and may have at most 13 misses for the same demand (computed), so a good instrument passes less often.
+4. Then no speakers are left for another rehearsal. The owner chooses between speech from another source and ten of the 64 proof speakers. With the 54 that remain the proof has 432 pieces and may have at most 13 misses for the same demand (computed), so a good instrument passes less often. **Corrected on 2026-12-29: 54 speakers cannot pass at all.** The proof counts per speaker, and without one miss 54 speakers prove 94.6%, where 95% is demanded. It takes at least 59 (computed with the harness's own rule). So at most five of the 64 can be taken away, not ten.
 5. Without a proof there is no "yes" about Brmble. The comparison with Mumble may still be published, with the words "the instrument is not proven". A fault that it finds in Brmble is repaired all the same.
+
+**The outcome, on 2026-12-29: not passed.** One gate has 4 misses where 3 are allowed: five swapped packets at 40 kb/s with 10 ms, in 119 pieces. Nothing is worse. The owner chooses, and until then no proof starts. The [README](../../harness/README.md#second-rehearsal-on-the-last-ten-speakers) has all misses, the chance of the proof and the times.
 
 **The order:** the choice of the owner (2026-12-28), the code for these rules, the new ranges, his look at them, the freeze with the count of false alarms and a new declaration in `proof.json`, a review, then the rehearsal, and then the proof.
 
