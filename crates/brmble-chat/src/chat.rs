@@ -431,9 +431,13 @@ impl Chat {
 /// What there is to see.
 impl Chat {
     pub fn state(&self) -> State {
+        // A message of ours says for itself how it goes, and what is here is not older because of it.
+        let fails = |(kind, wait): (&Kind, &Wait)| {
+            wait.failures > 0 && matches!(kind, Kind::Token | Kind::Access | Kind::Sync)
+        };
         match self.stop {
             Some(stop) => State::Stopped(stop),
-            None if self.waits.values().any(|wait| wait.failures > 0) => State::Fails,
+            None if self.waits.iter().any(fails) => State::Fails,
             None if self.is_working => State::Works,
             None => State::Starts,
         }
@@ -972,6 +976,7 @@ impl Chat {
         };
         if let Some(place) = self.outgoing.iter().position(is_it) {
             let message = self.outgoing.remove(place);
+            self.waits.remove(&Kind::Send);
             // It can be here before the answer that says that the server has it.
             if message.sending != Sending::Stored {
                 self.stored.push(Stored {

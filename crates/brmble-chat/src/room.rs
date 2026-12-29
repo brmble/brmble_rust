@@ -56,6 +56,8 @@ pub(crate) struct Room {
     /// He read up to here before the server named a position that we do not have. So a number never goes up because
     /// of a position.
     known: Option<String>,
+    /// The last one that we sent.
+    told: Option<String>,
     /// It is settled what is from before the first start.
     has_begun: bool,
     /// How many events came while we looked for the position.
@@ -120,6 +122,16 @@ impl Room {
 
     /// The server took this position.
     pub fn told(&mut self, id: &str) {
+        self.told = Some(id.to_owned());
+        // It named one that is too new for us, and nobody knows which of the two came last. The next answer tells.
+        let ahead = self.server.as_ref().filter(|server| !server.is_settled);
+        if ahead.is_none_or(|server| self.has(&server.id)) {
+            self.went_back(id);
+        }
+    }
+
+    /// The server has this position now, and perhaps we know a newer one.
+    fn went_back(&mut self, id: &str) {
         self.remember();
         self.server = Some(Position {
             id: id.to_owned(),
@@ -206,7 +218,10 @@ impl Room {
             let (old, new) = (self.read_until(), self.place(&id));
             // The newest counts. A step back is one that somebody else did not mean, or an answer that is late.
             let is_back = new.is_some() && new < old;
-            if !is_back {
+            if is_back && self.told.as_ref() == Some(&id) {
+                // It was us: ours was still on its way when another client went further.
+                self.went_back(&id);
+            } else if !is_back {
                 self.remember();
                 self.server = Some(Position {
                     id,

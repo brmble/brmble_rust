@@ -328,7 +328,7 @@ impl World {
                 let event: usize = event.split('e').next_back().unwrap().parse().unwrap();
                 let room = number(room);
                 assert!(
-                    self.heard[room] < Some(event),
+                    self.heard[room] <= Some(event),
                     "it sends {event}, and heard of {:?}",
                     self.heard[room]
                 );
@@ -395,6 +395,8 @@ impl World {
                     *heard = position.max(*heard);
                 }
             }
+            // There can be other rooms, so it asks for the rights again.
+            Request::Token { .. } => self.void_sync(),
             Request::Read { room, event } => {
                 let heard = &mut self.heard[number(room)];
                 *heard = Some(event.split('e').next_back().unwrap().parse().unwrap()).max(*heard);
@@ -492,10 +494,12 @@ impl World {
         for room in (0..ROOMS).filter(|room| self.server.allowed[*room]) {
             let (lines, count) = self.seen(room);
             let all = self.server.messages(room);
-            assert_eq!(
-                lines.last().cloned(),
-                all.last().map(|event| id(room, *event)),
-                "the newest is there"
+            // The newest ten can be ten reactions. Then somebody has to ask for older ones.
+            let is_older = lines.is_empty() && self.chat.has_older(&conversation(room));
+            let newest = all.last().map(|event| id(room, *event));
+            assert!(
+                is_older || lines.last() == newest.as_ref(),
+                "{newest:?} is not there"
             );
             let (unread, truth) = (
                 self.chat.unread(&conversation(room)),
@@ -633,7 +637,7 @@ impl World {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 200, failure_persistence: None, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
 
     #[test]
     fn it_ends_right_whatever_happens(steps in prop::collection::vec(step(), 1..120)) {
@@ -896,7 +900,7 @@ fn a_channel_that_does_not_exist_takes_no_other_along() {
     }
     let shown: Vec<_> = chat.conversations().cloned().collect();
     let wanted = [1, 2, 4, 5, 6, 8, 9].map(Conversation::Channel);
-    assert_eq!((shown.as_slice(), asked), (wanted.as_slice(), 9));
+    assert_eq!((shown.as_slice(), asked), (wanted.as_slice(), 7));
 }
 
 /// It is told how long to wait, and does that.

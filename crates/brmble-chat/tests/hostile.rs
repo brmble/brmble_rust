@@ -104,7 +104,7 @@ fn answer() -> impl Strategy<Value = Answer> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 200, failure_persistence: None, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
 
     #[test]
     fn any_answer_is_survived(answers in prop::collection::vec(answer(), 1..40)) {
@@ -119,7 +119,8 @@ proptest! {
             let Some((ticket, request)) = chat.next(now) else { continue };
             let mut answer = other.map_or_else(|| fitting(&request), |other| body(other.get(&FILES)));
             for (place, new) in changes {
-                change(&mut answer, &mut place.index(count(&answer)), &new);
+                let mut place = place.index(count(&answer));
+                change(&mut answer, &mut place, &new);
             }
             let mut answer = answer.to_string().into_bytes();
             if let Some(cut) = cut {
@@ -168,12 +169,7 @@ fn logged_in() -> (Chat, Time) {
 fn a_hundred_thousand_rooms_are_not_kept() {
     let (mut chat, now) = logged_in();
     let rooms: serde_json::Map<_, _> = (0..100_000)
-        .map(|n| {
-            (
-                format!("!{n}:a.test"),
-                json!({ "timeline": { "events": [] } }),
-            )
-        })
+        .map(|n| (format!("!{n}:a"), json!({})))
         .collect();
     let (ticket, _) = chat.next(now).unwrap();
     let body = json!({ "next_batch": "1", "rooms": { "join": rooms } }).to_string();
@@ -185,16 +181,22 @@ fn a_hundred_thousand_rooms_are_not_kept() {
 }
 
 #[test]
-fn a_very_deep_answer_is_no_answer() {
+fn a_very_deep_answer_overflows_nothing() {
     let (mut chat, now) = logged_in();
-    let (ticket, _) = chat.next(now).unwrap();
-    let deep = format!(
-        r#"{{"next_batch":"1","rooms":{}{}}}"#,
-        "[".repeat(200_000),
-        "]".repeat(200_000)
-    );
-    chat.on_answer(now, ticket, 200, deep.as_bytes());
-    assert_eq!(chat.state(), State::Fails);
+    let (open, close) = ("[".repeat(200_000), "]".repeat(200_000));
+    // In a part that has another shape than we read, that part does not count.
+    for (body, state) in [
+        (format!("{open}{close}"), State::Fails),
+        (
+            format!(r#"{{"next_batch":"1","rooms":{open}{close}}}"#),
+            State::Works,
+        ),
+    ] {
+        let (ticket, _) = chat.next(now + Duration::from_secs(5)).unwrap();
+        chat.on_answer(now, ticket, 200, body.as_bytes());
+        assert_eq!(chat.state(), state);
+    }
+    assert!(chat.lines(&Conversation::Channel(1)).is_empty());
 }
 
 /// Each of them is as long as a message can be. The oldest texts go, and all of them still count.
