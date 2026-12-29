@@ -576,6 +576,24 @@ not contain it, and only the example `brmble-pulse` of `brmble-cli` uses it.
   late. That takes 4 rounds. In the same test 75 of 75 holes were counted, and the silence of every five of them was right
   to within 9 samples (*measured*). Holes that begin at most 3 rounds after the last one count as one, with the silence
   of all of them. Such a hole counts as `late`, and like every other one it makes the buffer a step longer for a while.
+- **Who makes the holes in the test rig is mostly not known.** In 30 calls in the rig, three at a time on a quiet PC,
+  Brmble counted 43 holes in the loudspeaker, 87 ms together, in 27 of the calls. Beside each call a small program read
+  every 5 ms how long each thread had been ready and got no processor (*measured*). In the 25 ms before a hole, 1 ms or
+  more of that was found for:
+
+  | Who had to wait | Holes | Together |
+  |---|---|---|
+  | Our audio thread or our playout thread | 3 | 5.2 ms |
+  | PulseAudio | 2 | 2.6 ms |
+  | Both | 2 | 7.0 ms |
+  | None of them, but that small program was itself more than 2 ms late | 6 | 34.3 ms |
+  | Nobody | 30 | 38.0 ms |
+
+  At moments without a hole, one of the first four was found in 0.4% of the cases. For the last 30 no cause can be named.
+  Around the 43 holes the longest time between two rounds of the audio thread was 4.3 ms (median), and it should be 1 ms.
+  So it was woken late, and Linux saw nobody waiting. That is what it looks like if the virtual machine in which Docker
+  runs gets no processor (*inferred*). In 8 of the 30, our playout thread also answered the audio thread more than 1 ms
+  late, so a part of ours is not excluded. Nothing was changed because of this.
 - **After an empty buffer `heard_at` is an estimate**, because nobody knows when the device looks into it again.
   *Measured* by comparing the first delivery at a start or after a hole with the ten after it, 160 for each row:
 
