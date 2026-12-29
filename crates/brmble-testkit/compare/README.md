@@ -597,6 +597,12 @@ python exam.py results
 
 The exam ran once, on 2026-12-28 with commit 6fce28d, on eight machines of GitHub (run 52291693143). No job had to run again. The losses had the hashes that were published before, and the check of the simulator was at most 1.02 points off. `python exam.py results` prints the verdict with its numbers; the table of missing speech comes from the same files. All of it is measured.
 
+**The exam compared X34 from machines of AMD with A72 from machines of Intel,** and M72 from both. Nobody knew that then, and it came out with check 7 of [above 8 kHz](#above-8-khz). The encoder of libopus uses two approximations that the makes round in different ways, so the same program makes slightly different packets. [`exam-makes.json`](results/exam-makes.json) says which file is from which make.
+
+- **It is small in what rule 11 counts.** With A72 and M72 made on AMD as well, no count of a loss moves by more than 2 loud frames or moments, or by more than 4 silent frames. The largest are 94 to 92 frames above 12 dB and 9,691 to 9,687 silent ones, both of A72 on N6. [measured: runs 52422447479 and 52425259656]
+- **Single frames can differ a lot.** On AMD 0.8% of all frames that were sent are more than 0.1 dB off and 0.06% more than 1 dB. A few concealed ones are silent on one make and not on the other. [measured, same runs]
+- **Rule 11 would have the same outcome** [inferred from those counts, the rule was not computed again]. The scores of PLCMOS were not made again on one make, so nothing is known about those.
+
 **It helps** (rule 1, PLCMOS of X34 minus that of the other):
 
 | | Against M72 | Against A72 | Each draw against M72 | Without the best draw | Spread of the draws |
@@ -651,27 +657,34 @@ Against M72 all these intervals are below 0, and c, e and f hold everywhere. The
 
 ## Above 8 kHz
 
-The exam could not say whether somebody hears the difference above 8 kHz while copies are on, and copies stay off until that is known. **What is compared for that, and by which rule, is in [`above-8-khz.md`](above-8-khz.md).** All versions are from before any real number:
+The exam could not say whether somebody hears the difference above 8 kHz while copies are on, and copies stay off until that is known. **What is compared for that, and by which rule, is in [`above-8-khz.md`](above-8-khz.md).** All versions are from before any L, S or T of X34 or MX34:
 
 ```text
-SHA-256 894ebf8badbba3983665644e64952b34f33f35b0eb5a933a28595e6822979ae0  the rule, since 2026-12-28
+SHA-256 2a9b390ec43ab9b9aa0458b284d445bea833510f56dbd00230a7c0f08b8411b3  the rule, with check 7 for each make of processor
+SHA-256 894ebf8badbba3983665644e64952b34f33f35b0eb5a933a28595e6822979ae0  the rule from 2026-12-28 on, commit 6607457
 SHA-256 37be8dba5aa1ec8e06e2a95213d7a69c5b39fe23690be52577be00b1df67322f  the same rule, commit 7fdb50e
 SHA-256 24a577fe1dacb5562a4ada8029ca868390e0ca4380139aa6a782dad336c819ed  the first version, commit 67c69e7
 ```
 
-The first version was written before there was any script. It could never give an answer, and the page says why, what changed and what that costs. The owner agreed to the change on 2026-12-28, before any real number. **Between the last two only two sentences differ, and nothing that decides.** The page said that speech is sent "above -45 dBFS", and now has the number that the program uses. And it says that a verdict only counts from the workflow. The hashes are of the file with line ends of one character, as in the repository. If it is another one now, the rule was changed afterwards.
+The first version was written before there was any script. It could never give an answer, and the page says why, what changed and what that costs. The owner agreed to the change on 2026-12-28, before any real number. **Between 7fdb50e and 6607457 only two sentences differ, and nothing that decides.** The page said that speech is sent "above -45 dBFS", and now has the number that the program uses. And it says that a verdict only counts from the workflow.
 
-**The scripts came after the rule, and nothing of the exam's speech was measured with them yet.** `above.py` measures and decides, `above_checks.py` has the checks, `above_visqol.py` the second witness, and `above_run.py` runs all of it in two steps:
+**The newest version changes check 7, after that check was not good.** The page says why and what had been seen by then. **The owner has not agreed to this version yet, and until then nothing of it runs.**
+
+The hashes are of the file with line ends of one character, as in the repository. If it is another one now, the rule was changed afterwards.
+
+**The scripts came after the first version, and had only heard made-up sound when the second was written.** `above.py` measures and decides, `above_checks.py` has the checks, `above_visqol.py` the second witness, and `above_run.py` runs all of it in two steps:
 
 ```sh
-python above_run.py HARNESS WORK checks
+python above_run.py HARNESS WORK seven     # on Intel, for check 7
+python above_run.py HARNESS WORK checks    # this and the next one on AMD
 python above_run.py HARNESS WORK verdict   # and the names of checks that were not good
 ```
 
 - **HARNESS and WORK** are as for `exam.sh`, and the traces are those of `exam_traces.py`. N3-3 is made from N3-5 here.
 - **The first step cannot give a number of X34 or MX34.** It asks for their sound on one trace only and looks at its place in time. The function that measures refuses both until the second step, and that one refuses without the first.
 - **The second step prints nothing before it has all numbers,** so a run that breaks down has shown none.
-- **On GitHub** the workflow `Above 8 kHz` does the two steps, only by hand and only on `main`. `verdict` wants the number of the run of `checks`, the hash that it printed, and the names of the checks that were not good. It has not run yet.
+- **On GitHub** the workflow `Above 8 kHz` does the two steps, only by hand and only on `main`. `verdict` wants the number of the run of `checks`, the hash that it printed, and the names of the checks that were not good. For check 7 it first asks for a machine with a processor of Intel, and everything else runs on AMD.
+- **The checks ran once,** and `verdict` never did. Run 52394362641, with the rule of commit 6607457: check 7 was not good and all others were, only 8-12 kHz is judged, and ViSQOL may speak. [measured]
 - **A verdict only counts from that workflow;** one that was made by hand does not. It keeps the outcome as an artifact before it prints it, and it runs no second time. The outcome goes to `results/above-8-khz.json`, because artifacts are deleted after 90 days. With that file there both the workflow and the script refuse another one.
 - **What is no number is no pass.** If a score, a difference or an end of an interval is not finite the outcome is undecided, unless an average is above its margin somewhere else.
 - **In the part with playout,** which has no say, frames are left out in which one of the two skipped or repeated something, and the report says how many. Many of those are where packets were lost, so both look better there than they sounded.

@@ -1,5 +1,6 @@
 """Runs what the page above-8-khz.md says, in two steps.
 
+    python above_run.py HARNESS WORK seven    # on Intel, before the checks
     python above_run.py HARNESS WORK checks
     python above_run.py HARNESS WORK verdict [CHECK...]
 
@@ -13,6 +14,10 @@ too, unless exactly those checks are named: that is for after somebody has looke
 says. It prints nothing before all of its numbers are there, so if it breaks down nobody has seen one. After that it
 never runs again in this folder, and nowhere once the outcome is in the repository. A verdict only counts from the
 workflow "Above 8 kHz".
+
+**The make of the processor matters,** see examples/make.rs and results/exam-makes.json. Everything that is compared is
+made on AMD, so the two steps refuse any other before they compute anything. Check 7 also needs the files of the exam
+that were made on Intel. `seven` makes those there, and writes WORK/seven.Intel.json for `checks`.
 
 The sound is large and is deleted as soon as it was measured. WORK/numbers gets the
 sums of A72 and M72 and of speech without losses, for the second step."""
@@ -64,6 +69,8 @@ OUTCOME = "above-8-khz.json"
 # Whose playout is in the report. brmble-sim asks for sound each 10 ms, and its log rounds times to 0.1 ms.
 PLAYED = ["X34", "M72"]
 CALLBACK, ROUNDING = 0.01, 0.0002
+# What all sides are made on, and the makes that the exam was made on.
+MAKE, MAKES = "AMD", ["AMD", "Intel"]
 CHECKS = ["1", "2", "3", *(f"4 {band}" for band in BANDS), "5", "6", "7", "8 L", "8 S", "8 T", "9", "10", "11"]
 
 
@@ -81,16 +88,26 @@ def digest(*paths):
     return hashed.hexdigest()
 
 
+def program(*names):
+    ending = ".exe" if os.name == "nt" else ""
+    return str(Path(os.environ.get("BIN", ROOT / "target" / "release"), *names)) + ending
+
+
+def the_make(wanted):
+    """That of this processor. It stops if that is not one of these, before anything is computed."""
+    make = subprocess.check_output([program("examples", "make")], text=True).strip()
+    if make not in wanted:
+        sys.exit(f"this has to run on {' or '.join(wanted)} and not on {make}, and nothing was computed")
+    return make
+
+
 class Run:
-    def __init__(self, harness, work):
-        self.work, self.open = work, False
-        self.bin = Path(os.environ.get("BIN", ROOT / "target" / "release"))
-        ending = ".exe" if os.name == "nt" else ""
-        self.loud = [str(self.bin / "examples" / f"loud{ending}")]
-        self.sim = [str(self.bin / f"brmble-sim{ending}")]
+    def __init__(self, harness, work, make):
+        self.work, self.open, self.make = work, False, make
+        self.loud, self.sim = [program("examples", "loud")], [program("brmble-sim")]
         for name in ("numbers", "frames"):
             (work / name).mkdir(exist_ok=True)
-        self.made_with = {"code": self.code(), "programs": digest(self.loud[0], self.sim[0])}
+        self.made_with = {"code": self.code(), "programs": digest(self.loud[0], self.sim[0]), "make": make}
         self.speech_file = work / "above-speech.wav"
         self.get_speech(harness)
         self.more_losses()
@@ -185,15 +202,31 @@ def kinds(rows, count):
     return found
 
 
-def as_in_the_exam(run):
-    """Check 7, on every file of the exam that was made with `loud`. The exam wrote what it counted in each, and a hash
-    of which frames there are."""
-    known = json.loads((HERE / "results" / "exam.json").read_text(encoding="utf-8"))
+def files_of_the_exam():
+    """For each make which files were made on it, and for each file what the exam said about it. Every file has to be in
+    the list of exactly one make."""
+    known, table = (json.loads((HERE / "results" / name).read_text(encoding="utf-8"))
+                    for name in ("exam.json", "exam-makes.json"))
     aside = {(about["cell"], about["trace"], about["draw"]): about for about in known["aside"]}
-    good = bool(known["loud"])
+    files = {}
     for about in known["loud"]:
         cell, loss, draw = about["cell"], about["trace"], about["draw"]
         trace, call = (loss, draw) if loss in ("N5", "N6") else (f"{loss}-{101 + draw}", 0)
+        files[f"{cell}.{trace}.{call}"] = (cell, trace, call), about, aside[cell, loss, draw]
+    of_make = {make: table["files"][make] for make in MAKES}
+    if not files or sorted(sum(of_make.values(), [])) != sorted(files):
+        sys.exit("exam-makes.json does not have every file of the exam once")
+    return of_make, files
+
+
+def as_in_the_exam(run):
+    """Check 7, on the files of the exam that `loud` made on this make: whether each is the same. The exam wrote what it
+    counted in each, and a hash of which frames there are."""
+    of_make, files = files_of_the_exam()
+    same = {}
+    for name in of_make[run.make]:
+        (cell, trace, call), about, aside = files[name]
+        loss, draw = about["trace"], about["draw"]
         rows = run.rows(cell, trace, call)
         new = {"cell": cell, "trace": loss, "draw": draw, "speakers": exam.counted(rows, run.clips),
                "frames": exam.frames_of(rows, run.clips),
@@ -202,8 +235,37 @@ def as_in_the_exam(run):
         if cell in ("A72", "X34"):
             on = {row[0] for row in run.rows("X34", trace, call) if row[5]}
             also["above 8 kHz"] = exam.above_8_khz(rows, on, run.clips)
-        good &= json.dumps([new, also]) == json.dumps([about, aside[cell, loss, draw]])
-    return good
+        same[name] = json.dumps([new, also]) == json.dumps([about, aside])
+        if not same[name]:
+            print(f"{name} is another one than in the exam", flush=True)
+    return same
+
+
+def seven(run):
+    """Check 7 on this make alone, for `checks` on the other."""
+    found = {"made with": run.made_with, "same": as_in_the_exam(run)}
+    path = run.work / f"seven.{run.make}.json"
+    path.write_text(json.dumps(found, indent=1) + "\n", encoding="utf-8", newline="\n")
+    print(f"Check 7 on {run.make}: {sum(found['same'].values())} of {len(found['same'])} files are the same")
+
+
+def from_other_makes(run):
+    """What `seven` found on the others. If that is not there check 7 was not run, and that is never good."""
+    of_make, _ = files_of_the_exam()
+    same = {}
+    for make in MAKES:
+        if make == run.make:
+            continue
+        try:
+            found = json.loads((run.work / f"seven.{make}.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            sys.exit(f"check 7 was not run on {make}, so the checks are not run")
+        if found["made with"] != run.made_with | {"make": make}:
+            sys.exit(f"check 7 was run on {make} with something else")
+        if sorted(found["same"]) != sorted(of_make[make]):
+            sys.exit(f"check 7 was run on {make} with other files")
+        same |= found["same"]
+    return same
 
 
 def stop_if_decided(run):
@@ -213,6 +275,7 @@ def stop_if_decided(run):
 
 def checks(run):
     stop_if_decided(run)
+    same = from_other_makes(run)
     path = run.work / "checks.json"
     path.unlink(missing_ok=True)
     # `rows` takes what is there, and that may be from another program.
@@ -255,7 +318,7 @@ def checks(run):
                                             original.frames().tolist(), strict=True)
               for speaker, new, count in zip(run.speech.speakers, found, known, strict=True) if new != count]
     good["10"] = not others
-    good["7"] = as_in_the_exam(run)
+    good["7"] = all((same | as_in_the_exam(run)).values())
 
     numbers = {cell: run.losses(cell) for cell in OPEN}
     widths = {}
@@ -479,16 +542,15 @@ def out_of_place(codec, delays, sent, count):
 
 
 def main():
-    if len(sys.argv) < 4 or sys.argv[3] not in ("checks", "verdict"):
+    steps = {"seven": seven, "checks": checks, "verdict": lambda run: verdict(run, sys.argv[4:])}
+    if len(sys.argv) < 4 or sys.argv[3] not in steps:
         sys.exit(__doc__)
+    make = the_make(MAKES if sys.argv[3] == "seven" else [MAKE])
     harness = Path(sys.argv[1])
     # For what scores the sound, also in its own processes.
     sys.path.append(os.environ.get("HARNESS_SOURCE", str(harness / "src")))
-    run = Run(harness, Path(sys.argv[2]))
-    if sys.argv[3] == "checks":
-        checks(run)
-    else:
-        verdict(run, sys.argv[4:])
+    run = Run(harness, Path(sys.argv[2]), make)
+    steps[sys.argv[3]](run)
     run.witness.close()
 
 
