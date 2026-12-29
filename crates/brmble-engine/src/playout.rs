@@ -545,8 +545,8 @@ impl Playout {
         }
     }
 
-    /// Says how much the device takes at a time, see [`DelayConfig::for_rounds`]. Call it together with
-    /// [`new_rounds`](Self::new_rounds).
+    /// Says how much the device takes at a time, see [`DelayConfig::for_rounds`]. It costs nothing, so call
+    /// it in every round: another device can take over at any moment.
     pub fn fit(&mut self, length: Duration) {
         self.config.delay = self.usual.for_rounds(length);
     }

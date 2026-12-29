@@ -658,6 +658,40 @@ fn clocks_that_drift_apart_change_the_speed_now_and_then() {
     assert_eq!(flaws(&path), (0, 0));
 }
 
+/// The same when another loudspeaker takes over between two rounds of the thread for the playout, which then never
+/// sees that there was none.
+#[test]
+fn a_new_loudspeaker_brings_its_own_rounds() {
+    let (microphone, quick) = devices();
+    let mut slow = quick.clone();
+    slow.periods.shortest = 480;
+    let voice = sound::speech(20.0);
+    let mut path = Path::new(Transmit::Continuous, microphone, slow, repeated(voice));
+    let slow = path.speaker.clone();
+    let quick = path.fake.add(Direction::Playback, "quick", quick);
+    let mut changes = [0; 4];
+    for (changes, device) in changes.iter_mut().zip([&slow, &quick, &slow, &quick]) {
+        path.streams[1].select(Selection::Fixed(device.clone()));
+        path.ben = Ben::IsHeldUp;
+        while !path.fake.is_open(device) {
+            path.run(us(100), |_| Some(ms(1)));
+        }
+        path.ben = Ben::Hears;
+        path.run(ms(20_000), |_| Some(ms(1)));
+        let before = path.played.played().speed_changes;
+        let wait = waited(&mut path, |path| path.run(ms(100_000), |_| Some(ms(1))));
+        *changes = path.played.played().speed_changes - before;
+        println!("a packet waits {wait:.2} ms");
+    }
+    println!("{changes:?} changes of speed in 100 s with 10, 7, 10 and 7 ms");
+    let [slow, quick, slow_again, quick_again] = changes;
+    assert!(slow <= 3 && slow_again <= 3, "{changes:?}");
+    assert!(
+        (2..=7).contains(&quick) && (2..=7).contains(&quick_again),
+        "{changes:?}"
+    );
+}
+
 /// Every word begins at once and whole. When nobody spoke for more than 30 s, it is forgotten when his
 /// packets come, and only how much that varies is still known. The first packet can then be one that waits
 /// less than most, and a later one comes too late. That is because of the network, but more because of a

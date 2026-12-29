@@ -332,15 +332,16 @@ impl Playing {
         let (rhythm, starting) = (&mut self.rhythm, self.regular.is_some());
         let info = self.writer.info();
         let period = info.map(|info| info.time(info.period as usize));
+        if let Some(period) = period {
+            // In every round: a new device can take over without a round in which there was none.
+            playout.fit(period);
+        }
         let count = self.writer.fill(|out| {
             if away {
                 playout.resume(&mut |event| note(board, event));
             }
             if other_rounds {
                 playout.new_rounds();
-                if let Some(period) = period {
-                    playout.fit(period);
-                }
             }
             let budget = budget(out.len());
             let (late, later) = if starting {
