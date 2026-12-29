@@ -121,6 +121,8 @@ impl View {
         if self.chat.channel != channel {
             self.chat.channel = channel;
             self.chat.new_after = None;
+            // Another connection counts its lines from the start again.
+            self.chat.reading = None;
             self.chat.rows = Vec::new();
             self.chat.list.reset(0);
             self.chat.go_to_the_end();

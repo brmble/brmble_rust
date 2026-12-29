@@ -230,6 +230,26 @@ fn another_channel_has_its_own_chat(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn after_another_login_the_first_message_is_read_too(cx: &mut TestAppContext) {
+    let mut bench = bench(cx);
+    let online = bench.model.clone();
+    for _ in 0..2 {
+        bench.click("show-chat");
+        bench.hears("hello");
+        assert_eq!(bench.order(), ["message-1"]);
+        assert_eq!(bench.says("show-chat"), "Chat");
+
+        bench.model = Model {
+            stage: Stage::Connect,
+            ..Model::default()
+        };
+        bench.publish();
+        bench.model = online.clone();
+        bench.goes_on();
+    }
+}
+
+#[gpui::test]
 fn enter_sends_what_is_in_the_field(cx: &mut TestAppContext) {
     let mut bench = bench(cx);
     bench.click("show-chat");
