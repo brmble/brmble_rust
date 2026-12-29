@@ -38,7 +38,8 @@ fn everybody() -> Vec<Who> {
         .into_iter()
         .chain(versions)
         .chain(Fault::ALL.map(Who::Faulty))
-        .chain([Who::Ours, Who::OursFaulty(Fault::LearnsSlower)])
+        .chain([Who::Ours])
+        .chain([Fault::LearnsNothing, Fault::LearnsSlower].map(Who::OursFaulty))
         .collect()
 }
 

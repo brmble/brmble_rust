@@ -17,6 +17,15 @@ On the same day some places were said more exactly, after somebody else had read
 
 **Changed a second time on 2026-12-29: pieces that are louder than a microphone can record are turned down.** The owner agreed to that. Until then one echo went up to 1.18 times full scale. Mumble's chain cuts that off where it comes in and another canceller may do it where it goes out, so they did not get the same sound. How it is done is under *The material*. It was written before Mumble was measured again with it, and before the canceller that is now held against Mumble had made any sound. The numbers of an earlier one, AEC3, were known by then: it is no candidate any more. No row, no margin and no room changed.
 
+**Changed a third time on 2026-12-29: the planted fault of row 1.** The owner agreed to that. No row, no limit, no margin and no room changed.
+
+- **Until then** it was "learns four times slower". **Now** it is "the filter learns nothing in those 2 s".
+- **Why:** ours passes row 1 with the old fault too. At 20 ms it leaves -8.51 dB with a bad end of -7.27, where -6 is asked, and without the fault -9.45 with a bad end of -7.92. The suppressor makes up for what the filter does not learn. A fault that passes does not show that the row can fail.
+- **This was seen on the rooms for choosing**, after ours had passed every row there. The rooms for the verdict were closed. The new fault had not been run when this was written.
+- **What it means for row 1:** the row shows whether enough echo is gone, and not how well the filter learns. The old fault is still measured and its number is shown, but it decides nothing.
+
+*Learns nothing* is this: from the start of the piece until 3 s, no block changes the filter, so it stays as empty as it began. Row 1 looks at 1 to 3 s, and before 1 s the far end is silent. The block of 10 ms that begins at 3 s is the first that counts, and from there on the filter learns as always. The search for the delay, the suppressor and all settings are as always the whole time. But the suppressor waits until the filter confirms the echo, so an empty filter keeps it waiting too [read].
+
 The owner agreed to the table on 2026-12-28. **A number in it changes only by the owner.** The rest of this file says how each number is made.
 
 ## The question
@@ -29,7 +38,7 @@ This is a stop rule and no pass for milestone 6. For that the rows of section 7.
 
 | # | What is measured | It fails if | Where the margin comes from | The planted fault that has to fail it |
 |---|---|---|---|---|
-| 1 | Echo left in the first 2 s, only the far end talks | more than 3 dB louder than with Mumble | Mumble; 3 dB is **our judgement** of an audible step | learns four times slower |
+| 1 | Echo left in the first 2 s, only the far end talks | more than 3 dB louder than with Mumble | Mumble; 3 dB is **our judgement** of an audible step | the filter learns nothing in those 2 s |
 | 2 | Echo left after 5 s | more than 1 dB louder than with Mumble | Mumble; 1 dB as "noise in pauses" in section 7.5 | the filter is fixed, and then the reference comes 10 ms late |
 | 3 | Both talk, near voice 10 dB louder than the echo: how much weaker the near voice gets above 150 Hz | more than 1 dB worse than with Mumble, or more than 3 dB | Mumble; 3 dB is **our judgement** | suppressor twice as strong, in dB |
 | 4 | The same, equally loud | more than 1 dB worse than with Mumble | Mumble | the same |

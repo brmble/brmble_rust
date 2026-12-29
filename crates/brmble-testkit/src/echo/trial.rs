@@ -41,7 +41,7 @@ pub enum Who {
     Nothing,
     Mumble(Version),
     Ours,
-    /// Ours, with a fault that has to fail its row.
+    /// Ours, with a fault of row 1.
     OursFaulty(Fault),
     /// The version that decides, with a fault. It has to fail the row of that fault. In row 8 it is no
     /// canceller, with a fault.
@@ -68,6 +68,7 @@ impl Who {
             Self::Faulty(fault @ (Fault::Leaks | Fault::CutsTreble)) => {
                 Parts::spoiled(piece, fault)
             }
+            Self::Faulty(Fault::LearnsNothing) => unreachable!("only planted in ours"),
             Self::Faulty(fault) => mumble::run(piece, Version::Decides, Some(fault)),
         }
     }

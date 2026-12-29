@@ -144,6 +144,17 @@ fn mumble_is_as_good_as_itself_and_each_fault_fails_its_rows() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// In Mumble that fault proves nothing, by the rule.
+#[test]
+fn ours_passes_the_first_row_and_fails_it_if_it_learns_nothing_there() {
+    let row = |who: Who| -> Vec<Outcome> {
+        let judged = small(&numbers(&SMALL, who));
+        of(&judged, 1).iter().map(|line| line.outcome).collect()
+    };
+    assert_eq!(row(Who::Ours), [Outcome::Passes]);
+    assert_eq!(row(Who::OursFaulty(Fault::LearnsNothing)), [Outcome::Fails]);
+}
+
 #[test]
 fn a_filter_that_does_not_follow_a_jump_fails_its_row() {
     let judged = |ours: &[Number], mumble: &[Number]| -> Vec<Outcome> {

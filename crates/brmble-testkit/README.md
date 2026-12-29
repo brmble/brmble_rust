@@ -589,7 +589,7 @@ The place follows from the rig: the recorder and Mumble both begin with a block 
 
 ## Echo cancellation: is it as good as Mumble's
 
-Nothing of this is in the engine yet. **What is compared, on which rooms and by which rule is in [`echo/rule.md`](echo/rule.md).** It was written before there was any script for it or any number, and changed twice, on 2026-12-29: after the first numbers of Mumble and before any of ours, and once more before the canceller that is now held against Mumble made any sound. It says what changed and why.
+Nothing of this is in the engine yet. **What is compared, on which rooms and by which rule is in [`echo/rule.md`](echo/rule.md).** It was written before there was any script for it or any number, and changed three times, on 2026-12-29: after the first numbers of Mumble and before any of ours; once more before the canceller that is now held against Mumble made any sound; and after ours had passed on the rooms for choosing, when only the planted fault of row 1 changed. It says what changed and why.
 
 | SHA-256 | |
 |---|---|
@@ -597,7 +597,8 @@ Nothing of this is in the engine yet. **What is compared, on which rooms and by 
 | `089c79cf70a5d4329f787a6113a4c8f4f9f31ed85600ec7724253c9122bc46a9` | with the two rows that changed |
 | `343a6d7d4620c1be1c8b50ba70c010a4846ea4a740f2ecc3a3be6a57cb32ba1e` | only said more exactly |
 | `6f93d84e69e8650069f047ff431e461e1301296d3f4ba79a187f9a0822522fbd` | with pieces turned down that are louder than a microphone can record |
-| `96d15bcc0413e3f711e46c2b3732494d79fe249b92d761c26c2d1f06fa643b7b` | now, with how the things are made that are only shown |
+| `96d15bcc0413e3f711e46c2b3732494d79fe249b92d761c26c2d1f06fa643b7b` | with how the things are made that are only shown |
+| `e9b0decc36db0c3532ac382db5e5b2a49249a8f4eeae5c4532629dbcb0349056` | now, with another planted fault for row 1 |
 
 That is of the file with line ends of one character, as in the repository. If it is another one now, the rule was changed again.
 
