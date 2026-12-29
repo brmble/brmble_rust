@@ -1128,6 +1128,76 @@ It works as long as the newer Brmble keeps to what the instrument expects. On 20
 
 **It compares Brmble with its default choices.** Noise suppression and copies are off unless they are asked for, and the instrument cannot ask for them. Another bit rate or packet length can be chosen with `--brmble`, but only 40 kb/s in packets of 10 ms is what the proof is about.
 
+#### H. A repair for swapped packets, and three more rehearsals (agreed on 2026-12-29)
+
+The second rehearsal missed one gate by one piece, and the owner chose to repair the detector first (part G). A search on used speech gave one candidate. **On 2026-12-29 the owner said yes to the three questions below.** These rules were committed before any sound of the new speakers was heard or measured.
+
+**1. An exception for the new detector.** The rule that was written before the search said: no more false events than today's detector. The candidate did not meet it. In plain words: it finds swapped packets much better, and it also calls more good sound wrong.
+
+| Measured on used speech, 44 speakers | Today's detector | The candidate |
+|---|---|---|
+| Five swaps missed, 40 kb/s with 10 ms, 34 speakers that no limit of today's detector comes from | 9 of 263 pieces | **1 of 263** |
+| False events, 40 kb/s with 10 ms, packets where the self-test has them, 415 pieces | 0 | 0 |
+| The same with the packets at three other places, 1245 pieces | 15 | **19** |
+| 40 kb/s with 20 ms, false events | 1 | **3** |
+| Recordings of default Mumble, false events | 50 | **351** |
+| Recordings of tuned Mumble, false events | 10 | 12 |
+
+The limit of the candidate was chosen on one half of the speakers and tried on the other half, in both directions. So these numbers are blind for that limit. They are not blind for one other choice: that the 2.5 s after a chirp are left to today's detector. That came after looking at false events of both halves.
+
+What was agreed:
+
+- **It is used in one situation only:** 40 kb/s with packets of 10 ms, sent with our own settings of Opus. That is the profile `codec-40k-10ms`, and recordings in which Brmble talks. In every other profile, and whenever Mumble talks, only today's detector counts.
+- **It counts beside today's detector, and never replaces it.** What only the new one saw is shown apart. The numbers of `mismatch` in different profiles may not be compared with each other, and the table says so.
+- **One new limit, by a fixed rule:** the lowest limit with which it adds no event to those of today's detector on the 415 untouched pieces of the 44 used speakers, with the packets at 0, 2.5, 5 and 7.5 ms, and 1 dB on top. In the search that is 4.9 dB. If the finished code gives another number, that is explained first.
+- **One new count of false alarms** on the ten hours that are kept for it. The demand is the old one: the count may not lead to more than 6 events that are allowed in one hour, as the code works it out from the number of events and their spread between speakers. **If the count is over, this detector is dropped.** There is no second limit and no second count. The chance that it stays within is between 1 in 6 and 3 in 4 (computed).
+- **The old counts stay the limit of the gates,** and the new count is written beside them. Otherwise a detector with more false alarms would give itself more room.
+- **It cannot make Brmble pass or fail.** `mismatch` decides nothing about a client (part D). The repair is there so that the instrument may say that it sees swapped packets.
+
+**A known weakness: 46 false events after a change of delay.** On the control `stall_delay_recovers` the speech comes 160 ms late for 3 seconds, and then on time again. In 410 pieces the candidate added 46 events in those 3 seconds, where today's detector has 8 in all. In 7 pieces there were two or more, and in none with today's detector. It compares with Opus alone at one delay for the whole piece, and allows 10 ms around it, so with 160 ms it probably compares with the wrong moment (inferred from the code). No gate looks at `mismatch` there. But **in a report about Brmble, what only the new detector saw after a change of delay of more than 10 ms is not to be trusted,** and the report says so. On the other control, `plc_procedure_only`, it added nothing.
+
+**2. New voices from another collection.** VCTK has no unused speakers outside the 64 of the proof. The new ones come from [SLR83](https://www.openslr.org/83/): English of Britain and Ireland, 120 speakers, one microphone for all, stored at 48 kHz with 16 bits, CC BY-SA 4.0 (Demirsahin and others, LREC 2020; read in the paper).
+
+- **A rehearsal is now 30 speakers with 4 pieces each, and 2 mixes that start with each.** It was 10 speakers with 12 pieces and 6 mixes. The number of pieces (120) and of mixes (60) stays, and so do the misses that are allowed. More speakers say more about new voices, and less about a single one. **This is a change of the form after a failure.** The owner was told that, and agreed.
+- **The recordings stay the same in number:** 120, of which 60 with tuned and 60 with default Mumble.
+
+**3. At most three rehearsals, with strict rules.**
+
+1. Three lists of 30 speakers are drawn at once, before anybody hears or measures them. Their order is fixed, and they are used in that order.
+2. The next list opens only for an instrument that is another one than the one that failed. It was repaired on used speech, reviewed and frozen first.
+3. Every rehearsal is logged and published with all its gates, also a failed one.
+4. **After two that did not pass everything stops, and the owner is asked.** The third list does not open by itself.
+5. A list that was used is used speech. It may help with repairs, and never judges again.
+6. The outcomes and what follows from them are those of part G: passed, not passed, failed. The 64 stay closed until one has passed and the owner gives a new go.
+
+**The cause of a failure never changes the outcome.** Failed is failed, and the list is spent, whatever the reason. The other recordings may be named as the cause only at gates on untouched speech, and where the range of the level, the treble or the noise was left. **A planted fault that was missed always counts against the instrument,** however the voice sounds.
+
+**The chance** (computed): that this road ends in a passed rehearsal is about one in two (0.5 to 0.65), and much lower at worst. The count of false alarms weighs most in it. Two other gates had 2 misses in 120 the last time, and this repair does nothing about them. After a pass the proof has a good chance: about 0.99 when each gate stays as it was, and 0.44 in the worst case. The owner was told both.
+
+**How the lists are drawn.** Written before the index with the names was fetched, so with knowledge of the web page and the paper only. `corpus/make_slr83.py` does it, with the names, the texts and the sizes of the files. Nothing about the sound takes part.
+
+1. **Who takes part:** everybody who is not in one of the two Welsh archives. By the paper 101 speakers were recorded in one sound-insulated room in London and 19 in quiet rooms in Cardiff. That those 19 are the 19 Welsh speakers is inferred from the numbers. If there are not 120 speakers in all, or not 101 outside the Welsh archives, nothing is drawn.
+2. **A speaker is left out** when all lines together do not give 12 pieces. If fewer than 96 speakers remain, nothing is drawn.
+3. **The order:** the archives of women by name, then those of men by name. In each archive the speakers are sorted and then shuffled with `random.Random(20261230)`.
+4. **Who is for checks:** all but 90, evenly over that order: with n speakers and c = n - 90, speaker i (from 0) is one when floor((i + 1) c / n) is larger than floor(i c / n).
+5. **The lists:** the 90 that remain are dealt in turn over three lists. So every list has as many of each archive as the others, give or take one. Then the same random numbers decide which list is the first, the second and the third.
+6. **Who is checked:** of the speakers for checks, the women and the men are shuffled apart. The first three women and the first three men are the 6 of the check. If there are fewer than three women, men take their places. The others are not used.
+7. **The lines:** those of a speaker are sorted and shuffled, and taken one at a time until there are 4 pieces, or 12 for the 6 of the check. A line is passed over when somebody earlier in the same list has the same text, without capitals and punctuation. Otherwise two talkers in one mix could say the same. If a speaker then has too few lines, nothing is drawn.
+8. **The lists are committed before one file with sound is fetched,** with the size and the CRC-32 that the archive gives for every file. The SHA-256 is added when the files are there.
+
+**What is checked before the first rehearsal, on the 6 speakers only.** They get 12 pieces each, so 72. Nobody listens to the three lists, and nothing about their sound is measured.
+
+| Checked | Demand |
+|---|---|
+| Real sound at 48 kHz | Energy between 8 and 20 kHz that follows the voice, and no edge at 8, 11 or 16 kHz |
+| Noise in the pauses, with the speech at -26 dBFS | Under -63.7 dBFS |
+| Hum, clipping, holes above 16 kHz as mp3 makes them | None |
+| **The frozen ranges for a whole piece,** in every profile, with 72 recordings of Mumble | **At most 2 of the 72 pieces outside, in each profile** |
+
+If the last one fails, no limit is changed. Then another collection gets the same check, and the owner hears it. When really 1% of the pieces falls outside, this passes with a chance of 0.96, at 3% with 0.63 and at 5% with 0.30 (computed, pieces independent).
+
+**The order:** these rules, the lists, the files, the code with its limit, a review, the freeze, the one count, the check of the 6 speakers, the first rehearsal. Every step that fails its demand stops the rest.
+
 ## 9. The loop for an AI coding agent
 
 One command, three sizes. [proposal]

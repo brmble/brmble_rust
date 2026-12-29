@@ -365,7 +365,7 @@ Judged once, on 2026-12-29, with the frozen limits and the instrument of commit 
 
 The other gates of this kind have none, and neither has any mix of talkers. The scores and the counted false alarms are within their limits. The four missed pieces are of four speakers, and in each of them one of the five swaps was seen, where two are needed. One piece had no place for five swaps.
 
-**The owner chose on 2026-12-29: no proof now.** First the detector for swapped packets is repaired. A repaired instrument needs another rehearsal with new voices before a proof. He also agreed that Brmble is compared with tuned Mumble already, with the words that the instrument is not proven ([the outcome](#brmble-of-2026-12-29-with-the-frozen-instrument)). The 64 proof speakers are still unused. [config/rehearsal.json](config/rehearsal.json) has the log.
+**The owner chose on 2026-12-29: no proof now.** First the detector for swapped packets is repaired. A repaired instrument needs another rehearsal with new voices before a proof. The same day he agreed to the repair, to those voices and to the rules ([document 03](../docs/research/03-automated-audio-testing.md), section 8.4, H). He also agreed that Brmble is compared with tuned Mumble already, with the words that the instrument is not proven ([the outcome](#brmble-of-2026-12-29-with-the-frozen-instrument)). The 64 proof speakers are still unused. [config/rehearsal.json](config/rehearsal.json) has the log.
 
 **The chance to pass the proof was given in two ways, and they are far apart** (*computed*; gates and pieces count as independent):
 
@@ -814,6 +814,8 @@ The proof speakers can prove something only once, so there is one command for th
 **The limits are frozen since 2026-12-28,** in place of those of the day before. `limits_sha256` is the hash of all of `limits.json`, the counted false alarms included. If one number in it changes, the command refuses.
 
 **`uv run harness rehearsal` comes first,** once, on the ten speakers that are in no other list. It has the same lock, with its own declaration in [config/rehearsal.json](config/rehearsal.json): 120 recordings, 120 pieces for each profile, and 60 mixes of talkers. It proves nothing. It says whether the proof has a fair chance, by a rule that was fixed before it: [document 03, section 8.4, G](../docs/research/03-automated-audio-testing.md). Its three outcomes are "pass", "not passed" (the owner chooses) and "fail". What follows here holds for both.
+
+**That rehearsal did not pass, and those ten speakers are used up.** On 2026-12-29 the owner agreed to how it goes on ([document 03](../docs/research/03-automated-audio-testing.md), section 8.4, H): the detector for swapped packets gets a second one beside it, for the way Brmble sends only. Then come at most three rehearsals with new voices from another collection, each with 30 speakers and 4 pieces of each. A list only opens for a repaired and frozen instrument, and after two that did not pass the owner is asked again. A failure stays a failure, whatever its cause was. **This is not built yet:** what is described here is the instrument as it is.
 
 **The proof starts only after a rehearsal that passed.** After "not passed" it needs what the owner decided, written as `owner_decision` in `proof.json`. After "fail" it never starts.
 
