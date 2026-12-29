@@ -18,17 +18,18 @@ The crate itself cannot do two things that are needed:
 
 | File | |
 |---|---|
-| `block_processor.rs`, `echo_remover.rs`, `subtractor.rs`, `fft_data.rs` | Changed. Each change is marked with `Brmble` |
+| `block_processor.rs`, `comfort_noise_generator.rs`, `echo_remover.rs`, `subtractor.rs`, `fft_data.rs` | Changed. Each change is marked with `Brmble` |
 | `three_band_filter_bank.rs` | Unchanged, from `sonora` 0.3.0 |
 | `lib.rs`, `canceller.rs`, `decisions.rs` | Ours. The loop in `canceller.rs` does what `echo_canceller3.rs` of `sonora` does |
 | All others | Unchanged. `api_call_jitter_metrics.rs` and `multi_channel_content_detector.rs` are left out, because nothing here calls them |
 
-The changes are three:
+The changes are four:
 
 1. Comfort noise can be switched off. `Canceller` does that. What it knows about the noise still counts for the gains.
 2. The estimate and the gains of the last block are kept.
 3. What the filters learn can count for less. That is only for the planted faults of the measurement.
+4. After four seconds it frees the memory of its first estimate of the noise. That is now kept, because an audio thread may not do that. It was the only call to the allocator after construction (`tests/no_alloc.rs`). [measured]
 
-As long as nobody asks for one of these, every sample is that of the crate, to the last bit (`tests/copy.rs`).
+As long as nobody asks for one of the first three, every sample is that of the crate, to the last bit (`tests/copy.rs`).
 
 It has no high-pass: `sonora` puts one before its canceller, and this copy leaves that out.

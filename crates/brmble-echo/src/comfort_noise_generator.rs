@@ -116,6 +116,7 @@ pub(crate) struct ComfortNoiseGenerator {
     y2_smoothed: Vec<[f32; FFT_LENGTH_BY_2_PLUS_1]>,
     n2: Vec<[f32; FFT_LENGTH_BY_2_PLUS_1]>,
     n2_counter: i32,
+    spent: Option<Vec<[f32; FFT_LENGTH_BY_2_PLUS_1]>>, // Brmble
 }
 
 impl ComfortNoiseGenerator {
@@ -130,6 +131,7 @@ impl ComfortNoiseGenerator {
             y2_smoothed: vec![[0.0; FFT_LENGTH_BY_2_PLUS_1]; num_capture_channels],
             n2: vec![[1.0e6; FFT_LENGTH_BY_2_PLUS_1]; num_capture_channels],
             n2_counter: 0,
+            spent: None, // Brmble
         }
     }
 
@@ -169,7 +171,7 @@ impl ComfortNoiseGenerator {
             if let Some(ref mut n2_initial) = self.n2_initial {
                 self.n2_counter += 1;
                 if self.n2_counter == 1000 {
-                    self.n2_initial = None;
+                    self.spent = self.n2_initial.take(); // Brmble: it was freed here, on the audio thread
                 } else {
                     // Compute the N2_initial from N2.
                     for (n2i_ch, n2_ch) in n2_initial.iter_mut().zip(self.n2.iter()) {
