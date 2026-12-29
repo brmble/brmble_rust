@@ -667,7 +667,8 @@ These numbers are the bar, and they show whether the measure works. Measured wit
 
 - **The near voice loses less than in Mumble:** at most 0.8 dB, against 1.0 to 1.9. With a headset nothing at all happened to it in these ten pieces.
 - **In 400 other pieces with a headset** an echo was found twice that is not there, for 2 and 3 s. The voice got at most 0.05 dB weaker in its worst second.
-- **The planted fault does not fail row 1.** With a quarter of the learning it still takes 8.51 dB away in the first 2 s at 20 ms (bad end -7.27), instead of 9.45, and passes. The suppressor makes up for it: without it the fault costs 2.5 dB (5.54 and 3.02). So row 1 shows that enough echo is gone, but not that the filter learns as it should. What to do with that is open.
+- **The planted fault of row 1 fails it:** if the filter learns nothing in the first 2 s, 0.00 dB is taken away at 20 ms, and the row asks for 6. At 80 and 200 ms it passes, because there ours is only held against itself at 20 ms. This is a coarse fault: the suppressor waits for the filter, so in those 2 s the canceller does nothing at all.
+- **The fault that was planted before does not fail it**, and is only shown now. With a quarter of the learning ours still takes 8.51 dB away at 20 ms (bad end -7.27), instead of 9.45. The suppressor makes up for it: without it the fault costs 2.5 dB (5.54 and 3.02). So row 1 shows that enough echo is gone, but not that the filter learns as it should.
 
 **Shown, and not deciding.** At 80 ms, with voice and echo equally loud. Ours, and Mumble in brackets:
 
@@ -700,9 +701,9 @@ Then the rule for pieces that are louder than a microphone can record came, and 
 
 ### Does the measure see a fault
 
-Each fault fails its rows, on real speech and in `tests/echo.rs` on speech that is made. In every run the parts add up to what came out, within the limit of the rule. What to know about it:
+Each fault that the rule names fails its rows, on real speech and in `tests/echo.rs` on speech that is made. That of row 1 is planted in ours and the others in Mumble or in no canceller. In every run the parts add up to what came out, within the limit of the rule. What to know about it:
 
-- **Row 1 is weak on real speech.** Mumble takes 5.8 dB away in the first 2 s at 20 ms. That is less than the 6 dB that make it a bar, so there it fails with and without the fault. Only on made-up speech does the fault alone make the difference.
+- **Row 1 is weak on real speech.** Mumble takes 5.8 dB away in the first 2 s at 20 ms. That is less than the 6 dB that make it a bar, so there it fails with and without a fault. That is why the fault of row 1 is planted in ours. Of the one from before, "learns four times slower", Mumble fails the row on made-up speech.
 - **Rows 3 to 5 see "twice as strong" only just**, above 150 Hz as well as over all frequencies. Twice the suppression costs what Mumble's suppression costs by itself, and that is about as much as the margin of 1 dB:
 
   | More than Mumble, in dB (95%) | 20 ms | 80 ms | 200 ms |
