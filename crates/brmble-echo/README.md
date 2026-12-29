@@ -34,4 +34,6 @@ The changes are six:
 
 As long as nobody asks for one of the first three, every sample of the canceller is that of the crate, to the last bit (`tests/copy.rs`).
 
+Left as it is in the original: a counter of 32 bits runs over after 99 days without any sound in the reference. [read] Release builds do not check for that, and debug builds stop.
+
 It has no high-pass: `sonora` puts one before its canceller, and this copy leaves that out.
