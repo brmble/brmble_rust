@@ -1,22 +1,27 @@
 //! The chat with an imagined server that does what the probe saw the real one do: it gives at most ten messages, speaks
-//! of rooms that nobody asked for, and takes any read position, also an older one.
+//! of rooms that nobody asked for. A read position that goes back really goes back here, so a test sees each one.
+//!
+//! Rooms are numbers here, and conversations are too. At first conversation 0 is in room 0, and so on, but a
+//! conversation can get another room.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
 use brmble_chat::*;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
-const US: &str = "@1:a.test";
+/// The first one is ours at the start.
+const ACCOUNTS: [&str; 2] = ["@1:a.test", "@3:a.test"];
+const US: &str = ACCOUNTS[0];
 const THEM: &str = "@2:a.test";
-const ROOMS: usize = 3;
+const TALKS: usize = 3;
 
 /// Two channels, and a room for two people.
-fn conversation(room: usize) -> Conversation {
-    match room {
+fn conversation(talk: usize) -> Conversation {
+    match talk {
         2 => Conversation::Direct(THEM.into()),
-        _ => Conversation::Channel(room as u32 + 1),
+        _ => Conversation::Channel(talk as u32 + 1),
     }
 }
 
@@ -33,6 +38,16 @@ fn number(name: &str) -> usize {
         .unwrap()
 }
 
+fn id(room: usize, event: usize) -> String {
+    format!("$r{room}e{event}")
+}
+
+/// The numbers of the room and of the event.
+fn numbers(id: &str) -> (usize, usize) {
+    let (room, event) = id[2..].split_once('e').unwrap();
+    (room.parse().unwrap(), event.parse().unwrap())
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Event {
     kind: &'static str,
@@ -46,38 +61,61 @@ struct Event {
 #[derive(Default)]
 struct Room {
     events: Vec<Event>,
-    /// Number of an event, and when it became this.
-    read: Option<(usize, u64)>,
+    /// For each account the number of an event, and when it became this.
+    read: [Option<(usize, u64)>; 2],
 }
 
-fn id(room: usize, event: usize) -> String {
-    format!("$r{room}e{event}")
+#[derive(Debug, Clone, Copy)]
+enum Odd {
+    /// Nothing in it, but there is more.
+    Empty,
+    /// It goes on where it began.
+    Again,
 }
 
 struct Server {
-    rooms: [Room; ROOMS],
+    rooms: Vec<Room>,
+    /// The room of each conversation.
+    room_of: [usize; TALKS],
+    /// Whose token each one is. Only the last one is good.
+    tokens: Vec<usize>,
     now: u64,
-    allowed: [bool; ROOMS],
+    allowed: [bool; TALKS],
     /// While it makes an answer, somebody writes and the old client reads it. The answer has the position, but not
     /// the message.
     races: bool,
-    /// Most messages of a room in one answer.
-    limit: usize,
+    odd: VecDeque<Odd>,
+    /// It gave a page after which nobody can go on.
+    is_stuck: bool,
 }
 
 impl Server {
     fn new() -> Self {
         let mut server = Self {
-            rooms: Default::default(),
+            rooms: Vec::new(),
+            room_of: [0, 1, 2],
+            tokens: vec![0],
             now: 1,
-            allowed: [true; ROOMS],
+            allowed: [true; TALKS],
             races: false,
-            limit: 10,
+            odd: VecDeque::new(),
+            is_stuck: false,
         };
-        for room in 0..ROOMS {
-            server.add(room, "m.room.create", THEM, json!({}), None);
+        for _ in 0..TALKS {
+            server.new_room();
         }
         server
+    }
+
+    fn new_room(&mut self) -> usize {
+        self.rooms.push(Room::default());
+        let room = self.rooms.len() - 1;
+        self.add(room, "m.room.create", THEM, json!({}), None);
+        room
+    }
+
+    fn account(&self) -> usize {
+        *self.tokens.last().unwrap()
     }
 
     fn add(
@@ -101,23 +139,23 @@ impl Server {
 
     fn writes(&mut self, room: usize, sender: &'static str) -> usize {
         let text = format!("text {}", self.now);
-        self.add(
-            room,
-            "m.room.message",
-            sender,
-            json!({ "msgtype": "m.text", "body": text }),
-            None,
-        )
+        let content = json!({ "msgtype": "m.text", "body": text });
+        self.add(room, "m.room.message", sender, content, None)
+    }
+
+    fn position(&self, room: usize) -> Option<usize> {
+        self.rooms[room].read[self.account()].map(|(event, _)| event)
     }
 
     fn read(&mut self, room: usize, event: usize) {
         self.now += 1;
-        self.rooms[room].read = Some((event, self.now));
+        let account = self.account();
+        self.rooms[room].read[account] = Some((event, self.now));
     }
 
     /// The old client only goes forward.
     fn old_client_reads(&mut self, room: usize, event: usize) {
-        if self.rooms[room].read.is_none_or(|(old, _)| old < event) {
+        if self.position(room) < Some(event) {
             self.read(room, event);
         }
     }
@@ -134,12 +172,16 @@ impl Server {
             .collect()
     }
 
-    /// How many messages of others come after the position.
-    fn unread(&self, room: usize) -> usize {
-        let read = self.rooms[room].read.map(|(event, _)| event);
+    /// The messages of others after the position.
+    fn new_in(&self, room: usize) -> Vec<usize> {
+        let (read, us) = (self.position(room), ACCOUNTS[self.account()]);
         let new =
-            |event: &usize| Some(*event) > read && self.rooms[room].events[*event].sender != US;
-        self.messages(room).into_iter().filter(new).count()
+            |event: &usize| Some(*event) > read && self.rooms[room].events[*event].sender != us;
+        self.messages(room).into_iter().filter(new).collect()
+    }
+
+    fn unread(&self, room: usize) -> usize {
+        self.new_in(room).len()
     }
 
     fn shown(&self, room: usize, number: usize) -> Value {
@@ -159,14 +201,14 @@ impl Server {
         let since: u64 = since.map_or(0, |since| since[1..].parse().unwrap());
         let next = format!("s{}", self.now);
         let mut join = serde_json::Map::new();
-        for room in 0..ROOMS {
+        for room in 0..self.rooms.len() {
             let events = &self.rooms[room].events;
             let end = events.len();
             let new = events
                 .iter()
                 .position(|event| event.at > since)
                 .unwrap_or(end);
-            let start = new.max(end.saturating_sub(self.limit));
+            let start = new.max(end.saturating_sub(10));
             let timeline: Vec<Value> = (start..end).map(|event| self.shown(room, event)).collect();
             if self.races && room == 0 {
                 let event = self.writes(room, THEM);
@@ -176,8 +218,9 @@ impl Server {
             if !timeline.is_empty() {
                 answer["timeline"] = json!({ "events": timeline, "limited": start > new, "prev_batch": format!("p{start}") });
             }
-            if let Some((event, at)) = self.rooms[room].read.filter(|(_, at)| *at > since) {
-                let _ = at;
+            if let Some((event, _)) =
+                self.rooms[room].read[self.account()].filter(|(_, at)| *at > since)
+            {
                 answer["account_data"] = json!({ "events": [
                     { "type": "m.fully_read", "content": { "event_id": id(room, event) } },
                 ] });
@@ -196,15 +239,45 @@ impl Server {
         json!({ "next_batch": next, "rooms": { "join": join } })
     }
 
-    fn answer(&mut self, request: &Request) -> (u16, Value) {
+    fn page(&mut self, room: usize, from: &str) -> Value {
+        match self.odd.pop_front() {
+            Some(Odd::Empty) => {
+                return json!({ "start": from, "chunk": [], "end": format!("{from}.") });
+            }
+            Some(Odd::Again) => {
+                self.is_stuck = true;
+                return json!({ "start": from, "chunk": [], "end": from });
+            }
+            None => {}
+        }
+        let end = from[1..].trim_end_matches('.').parse::<usize>().unwrap();
+        let start = end.saturating_sub(50);
+        let chunk: Vec<Value> = (start..end)
+            .rev()
+            .map(|event| self.shown(room, event))
+            .collect();
+        let mut answer = json!({ "start": from, "chunk": chunk });
+        if start > 0 {
+            answer["end"] = json!(format!("p{start}"));
+        }
+        answer
+    }
+
+    /// `token` is the one that the chat had when it asked.
+    fn answer(&mut self, request: &Request, token: Option<usize>) -> (u16, Value) {
+        let last = self.tokens.len() - 1;
         let answer = match request {
-            Request::Token { .. } => json!({
-                "matrix": {
-                    "homeserverUrl": "https://a.test", "accessToken": "token", "userId": US, "botUserId": "@bot:a.test",
-                    "roomMap": { "0": "!root:a.test", "1": name(0), "2": name(1) }, "dmRoomMap": { THEM: name(2) },
-                },
-                "userMappings": { "them": THEM },
-            }),
+            Request::Token { .. } => {
+                let [one, two, direct] = self.room_of.map(name);
+                json!({
+                    "matrix": {
+                        "homeserverUrl": "https://a.test", "accessToken": format!("token{last}"),
+                        "userId": ACCOUNTS[self.account()], "botUserId": "@bot:a.test",
+                        "roomMap": { "0": "!root:a.test", "1": one, "2": two }, "dmRoomMap": { THEM: direct },
+                    },
+                    "userMappings": { "them": THEM },
+                })
+            }
             Request::Access { channels } => {
                 if channels.iter().any(|channel| !(1..=2).contains(channel)) {
                     return (500, Value::Null);
@@ -217,33 +290,24 @@ impl Server {
                 };
                 json!({ "channels": channels.iter().map(rights).collect::<BTreeMap<_, _>>() })
             }
+            _ if token != Some(last) => return (401, json!({ "errcode": "M_UNKNOWN_TOKEN" })),
             Request::Sync { since, .. } => self.sync(since.as_deref()),
-            Request::Page { room, from } => {
-                let (room, end) = (number(room), from[1..].parse::<usize>().unwrap());
-                let start = end.saturating_sub(50);
-                let chunk: Vec<Value> = (start..end)
-                    .rev()
-                    .map(|event| self.shown(room, event))
-                    .collect();
-                let mut answer = json!({ "start": from, "chunk": chunk });
-                if start > 0 {
-                    answer["end"] = json!(format!("p{start}"));
-                }
-                answer
-            }
-            Request::Read { room, event } => {
-                let event = event.split('e').next_back().unwrap().parse().unwrap();
-                self.read(number(room), event);
+            Request::Page { room, from } => self.page(number(room), from),
+            Request::Read { event, .. } => {
+                let (room, event) = numbers(event);
+                self.read(room, event);
                 json!({})
             }
             Request::Send { room, text, .. } => {
                 let transaction = request.http().path.rsplit('/').next().unwrap().to_owned();
-                let room = number(room);
-                let mut events = self.rooms[room].events.iter();
-                let old = events.position(|event| event.transaction.as_ref() == Some(&transaction));
+                let (room, us) = (number(room), ACCOUNTS[self.account()]);
+                let is_old = |event: &Event| {
+                    event.sender == us && event.transaction.as_ref() == Some(&transaction)
+                };
+                let old = self.rooms[room].events.iter().position(is_old);
                 let event = old.unwrap_or_else(|| {
                     let content = json!({ "msgtype": "m.text", "body": text });
-                    self.add(room, "m.room.message", US, content, Some(transaction))
+                    self.add(room, "m.room.message", us, content, Some(transaction))
                 });
                 json!({ "event_id": id(room, event) })
             }
@@ -256,9 +320,18 @@ impl Server {
 struct Asked {
     ticket: Ticket,
     request: Request,
+    token: Option<usize>,
     answer: Option<(u16, Value)>,
     /// The chat does not wait for it any more.
     is_void: bool,
+}
+
+/// Where somebody wrote something, as the chat knew it then.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Origin {
+    account: usize,
+    room: usize,
+    talk: usize,
 }
 
 struct World {
@@ -266,9 +339,17 @@ struct World {
     chat: Chat,
     now: Time,
     asked: Vec<Asked>,
+    /// The chat gave up on them, and they get to the server later.
+    late: Vec<Asked>,
+    /// The account and the rooms, as the chat heard them the last time.
+    known: Option<(usize, [usize; TALKS])>,
     /// The newest position of each room that the chat heard of.
-    heard: [Option<usize>; ROOMS],
-    sent: Vec<SendId>,
+    heard: BTreeMap<usize, usize>,
+    /// Every room that a conversation ever had.
+    rooms_of: [BTreeSet<usize>; TALKS],
+    /// By the text of each of our messages.
+    written: BTreeMap<String, Origin>,
+    sent: BTreeMap<SendId, Origin>,
     stored: Vec<SendId>,
     said: u8,
 }
@@ -286,65 +367,109 @@ impl World {
             chat: new_chat(),
             now: Duration::from_secs(1000),
             asked: Vec::new(),
-            heard: [None; ROOMS],
-            sent: Vec::new(),
+            late: Vec::new(),
+            known: None,
+            heard: BTreeMap::new(),
+            rooms_of: [0, 1, 2].map(|room| BTreeSet::from([room])),
+            written: BTreeMap::new(),
+            sent: BTreeMap::new(),
             stored: Vec::new(),
             said: 0,
         }
     }
 
+    /// What was on its way gets there before the new start has a token, or never.
     fn restart(&mut self) {
+        self.late_ones_arrive();
         self.chat = new_chat();
         self.asked.clear();
-        self.heard = [None; ROOMS];
+        self.known = None;
+        self.heard.clear();
         self.sent.clear();
         self.stored.clear();
+        self.server.is_stuck = false;
+    }
+
+    fn new_room(&mut self, talk: usize) {
+        let room = self.server.new_room();
+        self.server.room_of[talk] = room;
+        self.rooms_of[talk].insert(room);
     }
 
     fn ask_access(&mut self) {
         self.chat.on_push(r#"{"type":"acl.changed","channelId":1}"#);
-        self.void_sync();
+        self.void_reading();
     }
 
-    fn void_sync(&mut self) {
+    fn void_reading(&mut self) {
         for asked in &mut self.asked {
-            asked.is_void |= matches!(asked.request, Request::Sync { .. } | Request::Access { .. });
+            asked.is_void |= matches!(
+                asked.request,
+                Request::Sync { .. } | Request::Access { .. } | Request::Page { .. }
+            );
         }
     }
 
-    fn is_shown(&self, room: usize) -> bool {
+    fn is_shown(&self, talk: usize) -> bool {
         self.chat
             .conversations()
-            .any(|shown| *shown == conversation(room))
+            .any(|shown| *shown == conversation(talk))
     }
 
     fn ask(&mut self) -> bool {
         let Some((ticket, request)) = self.chat.next(self.now) else {
             return false;
         };
+        let rooms = self.known.map(|(_, rooms)| rooms);
         match &request {
-            Request::Access { .. } => self.void_sync(),
-            Request::Read { room, event } => {
-                let event: usize = event.split('e').next_back().unwrap().parse().unwrap();
-                let room = number(room);
+            Request::Access { .. } => self.void_reading(),
+            Request::Read { event, .. } => {
+                let (room, event) = numbers(event);
+                let heard = self.heard.get(&room);
                 assert!(
-                    self.heard[room] <= Some(event),
-                    "it sends {event}, and heard of {:?}",
-                    self.heard[room]
+                    heard <= Some(&event),
+                    "it sends {event}, and heard of {heard:?}"
                 );
             }
-            Request::Sync { rooms, .. } => {
-                let shown = (0..ROOMS).filter(|room| self.is_shown(*room)).map(name);
+            Request::Sync { rooms: asked, .. } => {
+                let shown = (0..TALKS)
+                    .filter(|talk| self.is_shown(*talk))
+                    .map(|talk| name(rooms.unwrap()[talk]));
                 assert_eq!(
-                    rooms.iter().cloned().collect::<BTreeSet<_>>(),
+                    asked.iter().cloned().collect::<BTreeSet<_>>(),
                     shown.collect()
                 );
             }
-            _ => {}
+            Request::Page { .. } => {
+                let asks = |asked: &Asked| {
+                    matches!(asked.request, Request::Access { .. }) && !asked.is_void
+                };
+                assert!(
+                    !self.asked.iter().any(asks),
+                    "a page while the rights are asked"
+                );
+            }
+            Request::Send { room, text, .. } => {
+                let origin = self.written[text];
+                let (account, rooms) = self.known.unwrap();
+                let here = Origin {
+                    account,
+                    room: number(room),
+                    talk: origin.talk,
+                };
+                assert_eq!(origin, here, "{text} goes to another place");
+                assert_eq!(rooms[origin.talk], here.room, "{text} goes to others");
+            }
+            Request::Token { .. } => {}
         }
+        let token = self
+            .chat
+            .token()
+            .map(|token| token["token".len()..].parse().unwrap());
         self.asked.push(Asked {
             ticket,
             request,
+            token,
             answer: None,
             is_void: false,
         });
@@ -353,7 +478,7 @@ impl World {
 
     fn reaches_the_server(&mut self, which: usize) {
         if let Some(asked) = self.asked.get_mut(which) {
-            asked.answer = Some(self.server.answer(&asked.request));
+            asked.answer = Some(self.server.answer(&asked.request, asked.token));
         }
     }
 
@@ -366,14 +491,16 @@ impl World {
         }
         let asked = self.asked.remove(which);
         let (status, answer) = asked.answer.unwrap();
-        self.hears(&asked.request, &answer, asked.is_void);
-        let before: Vec<_> = (0..ROOMS).map(|room| self.seen(room)).collect();
+        if !asked.is_void {
+            self.hears(&asked.request, status, &answer);
+        }
+        let before: Vec<_> = (0..TALKS).map(|talk| self.seen(talk)).collect();
         let body = answer.to_string();
         self.chat
             .on_answer(self.now, asked.ticket, status, body.as_bytes());
         self.after();
-        for (room, (lines, count)) in before.into_iter().enumerate() {
-            let now = self.seen(room);
+        for (talk, (lines, count)) in before.into_iter().enumerate() {
+            let now = self.seen(talk);
             assert!(
                 lines != now.0 || now.1 <= count,
                 "{} are new without a new message, and not {count}",
@@ -382,31 +509,71 @@ impl World {
         }
     }
 
-    fn hears(&mut self, request: &Request, answer: &Value, is_void: bool) {
+    fn hears(&mut self, request: &Request, status: u16, answer: &Value) {
+        if status == 401 {
+            for asked in &mut self.asked {
+                asked.is_void = true;
+            }
+            return;
+        }
+        let mut hear = |event: &str| {
+            let (room, event) = numbers(event);
+            let heard = self.heard.entry(room).or_default();
+            *heard = event.max(*heard);
+        };
         match request {
-            Request::Sync { rooms, .. } if !is_void => {
+            // There can be other rooms, so it asks for the rights again.
+            Request::Token { .. } => {
+                let user = answer["matrix"]["userId"].as_str().unwrap();
+                let account = ACCOUNTS
+                    .iter()
+                    .position(|account| *account == user)
+                    .unwrap();
+                let room = |place: &Value| number(place.as_str().unwrap());
+                let (channels, direct) =
+                    (&answer["matrix"]["roomMap"], &answer["matrix"]["dmRoomMap"]);
+                let rooms = [
+                    room(&channels["1"]),
+                    room(&channels["2"]),
+                    room(&direct[THEM]),
+                ];
+                if self.known.is_some_and(|(old, _)| old != account) {
+                    self.heard.clear();
+                    for asked in &mut self.asked {
+                        asked.is_void = true;
+                    }
+                }
+                // A room of another conversation begins anew.
+                let old = self.known.map(|(_, rooms)| rooms);
+                self.heard.retain(|room, _| {
+                    let talk = rooms.iter().position(|new| new == room);
+                    talk.is_some_and(|talk| old.is_none_or(|old| old[talk] == *room))
+                });
+                self.known = Some((account, rooms));
+                self.void_reading();
+            }
+            Request::Sync { rooms, .. } => {
                 for room in rooms {
-                    let position = &answer["rooms"]["join"][room]["account_data"]["events"][0]["content"]
-                        ["event_id"];
-                    let position = position
-                        .as_str()
-                        .map(|id| id.split('e').next_back().unwrap().parse().unwrap());
-                    let heard = &mut self.heard[number(room)];
-                    *heard = position.max(*heard);
+                    let data =
+                        &answer["rooms"]["join"][room]["account_data"]["events"][0]["content"];
+                    if let Some(event) = data["event_id"].as_str() {
+                        hear(event);
+                    }
                 }
             }
-            // There can be other rooms, so it asks for the rights again.
-            Request::Token { .. } => self.void_sync(),
-            Request::Read { room, event } => {
-                let heard = &mut self.heard[number(room)];
-                *heard = Some(event.split('e').next_back().unwrap().parse().unwrap()).max(*heard);
+            Request::Read { event, .. }
+                if self
+                    .known
+                    .is_some_and(|(_, rooms)| rooms.contains(&numbers(event).0)) =>
+            {
+                hear(event);
             }
             _ => {}
         }
     }
 
-    fn seen(&self, room: usize) -> (Vec<String>, usize) {
-        let conversation = conversation(room);
+    fn seen(&self, talk: usize) -> (Vec<String>, usize) {
+        let conversation = conversation(talk);
         let lines = self.chat.lines(&conversation).into_iter();
         (
             lines.map(|line| line.id).collect(),
@@ -415,22 +582,41 @@ impl World {
     }
 
     fn after(&mut self) {
-        self.stored
-            .extend(self.chat.take_stored().into_iter().map(|stored| stored.id));
-        for room in 0..ROOMS {
-            if !self.is_shown(room) {
+        for stored in self.chat.take_stored() {
+            let (account, rooms) = self.known.unwrap();
+            let talk = (0..TALKS)
+                .find(|talk| conversation(*talk) == stored.conversation)
+                .unwrap();
+            let here = Origin {
+                account,
+                room: rooms[talk],
+                talk,
+            };
+            assert_eq!(
+                self.sent[&stored.id], here,
+                "others would get it in another place"
+            );
+            self.stored.push(stored.id);
+        }
+        for talk in 0..TALKS {
+            if !self.is_shown(talk) {
                 // What it knew is gone too.
-                self.heard[room] = None;
-                assert_eq!(self.seen(room), (Vec::new(), 0));
+                if let Some((_, rooms)) = self.known {
+                    self.heard.remove(&rooms[talk]);
+                }
+                assert_eq!(self.seen(talk), (Vec::new(), 0));
             }
+            let shown = self.seen(talk).0;
+            let Some(first) = shown.first() else { continue };
+            let room = numbers(first).0;
+            assert!(self.rooms_of[talk].contains(&room));
             let all: Vec<String> = self
                 .server
                 .messages(room)
                 .into_iter()
                 .map(|event| id(room, event))
                 .collect();
-            let shown = self.seen(room).0;
-            let is_piece = shown.is_empty() || all.windows(shown.len()).any(|piece| piece == shown);
+            let is_piece = all.windows(shown.len()).any(|piece| piece == shown);
             assert!(
                 is_piece,
                 "a hole, a double one, or another order: {shown:?} of {all:?}"
@@ -438,21 +624,54 @@ impl World {
         }
     }
 
-    fn reads(&mut self, room: usize, back: usize) {
-        let conversation = conversation(room);
+    fn reads(&mut self, talk: usize, back: usize) {
+        let conversation = conversation(talk);
         if let Some(line) = self.chat.lines(&conversation).iter().rev().nth(back) {
             self.chat.read(&conversation, &line.id);
         }
     }
 
-    fn says(&mut self, room: usize) {
+    fn says(&mut self, talk: usize) {
         self.said += 1;
         let transaction = Transaction::new([self.said; 16]);
         let text = format!("ours {}", self.said);
-        self.sent.extend(
-            self.chat
-                .send(self.now, conversation(room), &text, transaction),
-        );
+        if let Ok(id) = self
+            .chat
+            .send(self.now, conversation(talk), &text, transaction)
+        {
+            let (account, rooms) = self.known.unwrap();
+            let origin = Origin {
+                account,
+                room: rooms[talk],
+                talk,
+            };
+            self.written.insert(text, origin);
+            self.sent.insert(id, origin);
+        }
+    }
+
+    fn moved(&self) -> Vec<SendId> {
+        let moved = self.chat.outgoing().iter();
+        moved
+            .filter(|it| it.sending == Sending::Failed(NotSent::Moved))
+            .map(|it| it.id)
+            .collect()
+    }
+
+    fn loses(&mut self, which: usize, is_late: bool) {
+        if which < self.asked.len() {
+            let asked = self.asked.remove(which);
+            self.chat.on_failure(self.now, asked.ticket);
+            if is_late && asked.answer.is_none() {
+                self.late.push(asked);
+            }
+        }
+    }
+
+    fn late_ones_arrive(&mut self) {
+        for asked in std::mem::take(&mut self.late) {
+            self.server.answer(&asked.request, asked.token);
+        }
     }
 
     /// Everything arrives, and some minutes go by.
@@ -460,7 +679,13 @@ impl World {
         while !self.asked.is_empty() {
             self.comes_back(0);
         }
-        for _ in 0..150 {
+        for round in 0..150 {
+            if matches!(self.chat.state(), State::Stopped(_)) {
+                self.chat.retry();
+            }
+            if round == 5 {
+                self.late_ones_arrive();
+            }
             let failed = self
                 .chat
                 .outgoing()
@@ -474,10 +699,11 @@ impl World {
                 asks += 1;
                 assert!(asks < 60, "it asks without end");
                 // The server waits with this one.
-                if !matches!(self.asked[0].request, Request::Sync { since: Some(_), .. })
-                    || self.asked.len() > 1
-                {
-                    let last = self.asked.len() - 1;
+                let last = self.asked.len() - 1;
+                if !matches!(
+                    self.asked[last].request,
+                    Request::Sync { since: Some(_), .. }
+                ) {
                     self.comes_back(last);
                 }
             }
@@ -491,47 +717,68 @@ impl World {
     /// What is true when all is quiet.
     fn is_right(&self) {
         assert_eq!(self.chat.state(), State::Works);
-        for room in (0..ROOMS).filter(|room| self.server.allowed[*room]) {
-            let (lines, count) = self.seen(room);
+        assert_eq!(
+            self.known,
+            Some((self.server.account(), self.server.room_of))
+        );
+        for talk in (0..TALKS).filter(|talk| self.server.allowed[*talk]) {
+            let room = self.server.room_of[talk];
+            let (lines, count) = self.seen(talk);
             let all = self.server.messages(room);
             // The newest ten can be ten reactions. Then somebody has to ask for older ones.
-            let is_older = lines.is_empty() && self.chat.has_older(&conversation(room));
+            let is_older = lines.is_empty() && self.chat.has_older(&conversation(talk));
             let newest = all.last().map(|event| id(room, *event));
             assert!(
-                is_older || lines.last() == newest.as_ref(),
+                is_older || self.server.is_stuck || lines.last() == newest.as_ref(),
                 "{newest:?} is not there"
             );
-            let (unread, truth) = (
-                self.chat.unread(&conversation(room)),
-                self.server.unread(room),
+            let (unread, new) = (
+                self.chat.unread(&conversation(talk)),
+                self.server.new_in(room),
             );
-            assert!(
-                !unread.more && count == truth,
-                "{unread:?} in {room}, and it is {truth}"
-            );
-            let new = all.iter().find(|event| {
-                let read = self.server.rooms[room].read.map(|(read, _)| read);
-                Some(**event) > read && self.server.rooms[room].events[**event].sender != US
-            });
-            assert_eq!(unread.first, new.map(|event| id(room, *event)));
+            if unread.more {
+                // Without a way back nobody can know more.
+                assert!(
+                    self.server.is_stuck && count <= new.len().max(1),
+                    "{unread:?}, and it is {}",
+                    new.len()
+                );
+                continue;
+            }
+            assert_eq!(count, new.len(), "{unread:?} in {talk}");
+            assert_eq!(unread.first, new.first().map(|event| id(room, *event)));
         }
-        assert_eq!(self.chat.outgoing(), []);
-        let mut stored = self.stored.clone();
-        stored.sort();
-        assert_eq!(stored, self.sent, "each one once");
-        let texts: Vec<_> = (0..ROOMS)
-            .flat_map(|room| &self.server.rooms[room].events)
-            .collect();
-        let ours: Vec<_> = texts
-            .iter()
-            .filter_map(|event| event.content["body"].as_str())
-            .filter(|text| text.starts_with("ours"))
-            .collect();
+        let moved = self.moved();
+        assert_eq!(self.chat.outgoing().len(), moved.len());
+        let mut ended = [self.stored.clone(), moved].concat();
+        ended.sort();
         assert_eq!(
-            ours.len(),
-            ours.iter().collect::<BTreeSet<_>>().len(),
-            "one of ours came twice"
+            ended,
+            self.sent.keys().copied().collect::<Vec<_>>(),
+            "each one once"
         );
+        let mut ours = BTreeSet::new();
+        for (room, event) in self
+            .server
+            .rooms
+            .iter()
+            .enumerate()
+            .flat_map(|(room, it)| it.events.iter().map(move |event| (room, event)))
+        {
+            let Some(text) = event.content["body"]
+                .as_str()
+                .filter(|text| text.starts_with("ours"))
+            else {
+                continue;
+            };
+            let origin = self.written[text];
+            assert_eq!(
+                (room, event.sender),
+                (origin.room, ACCOUNTS[origin.account]),
+                "{text} is in another place"
+            );
+            assert!(ours.insert(text), "{text} came twice");
+        }
     }
 }
 
@@ -549,45 +796,59 @@ enum Step {
     Ask,
     Arrive(usize),
     Answer(usize),
-    Lose(usize),
+    Lose(usize, bool),
+    LateOnesArrive,
     Refuse(usize, u16),
     Tick(u64),
     Allow(usize, bool),
+    /// The old token is worth nothing from now on, and the new one can be of the other account.
+    NewToken(usize),
+    NewRoom(usize),
+    /// The two channels change places. No strange room tells the chat, so the next token has to.
+    SwapRooms,
+    OddPage(Odd),
     Restart,
 }
 
 fn step() -> impl Strategy<Value = Step> {
-    let room = 0..ROOMS;
+    let talk = 0..TALKS;
     prop_oneof![
-        3 => (room.clone(), 1..15usize).prop_map(|(room, count)| Step::TheyWrite(room, count)),
-        1 => room.clone().prop_map(Step::TheyDoSomethingElse),
-        1 => room.clone().prop_map(Step::OldClientWrites),
-        2 => (room.clone(), 0..5usize).prop_map(|(room, back)| Step::OldClientReads(room, back)),
+        3 => (talk.clone(), 1..15usize).prop_map(|(talk, count)| Step::TheyWrite(talk, count)),
+        1 => talk.clone().prop_map(Step::TheyDoSomethingElse),
+        1 => talk.clone().prop_map(Step::OldClientWrites),
+        2 => (talk.clone(), 0..5usize).prop_map(|(talk, back)| Step::OldClientReads(talk, back)),
         1 => Just(Step::Race),
-        3 => (room.clone(), 0..8usize).prop_map(|(room, back)| Step::Read(room, back)),
-        2 => room.clone().prop_map(Step::Say),
-        1 => room.clone().prop_map(Step::Open),
-        1 => room.clone().prop_map(Step::Older),
+        3 => (talk.clone(), 0..8usize).prop_map(|(talk, back)| Step::Read(talk, back)),
+        2 => talk.clone().prop_map(Step::Say),
+        1 => talk.clone().prop_map(Step::Open),
+        1 => talk.clone().prop_map(Step::Older),
         12 => Just(Step::Ask),
         4 => (0..3usize).prop_map(Step::Arrive),
         12 => (0..3usize).prop_map(Step::Answer),
-        2 => (0..3usize).prop_map(Step::Lose),
+        3 => (0..3usize, any::<bool>()).prop_map(|(which, late)| Step::Lose(which, late)),
+        2 => Just(Step::LateOnesArrive),
         1 => (0..3usize, prop_oneof![Just(429u16), Just(500), Just(502)]).prop_map(|(which, status)| Step::Refuse(which, status)),
         4 => (0..70u64).prop_map(Step::Tick),
-        1 => (0..2usize, any::<bool>()).prop_map(|(room, allowed)| Step::Allow(room, allowed)),
+        1 => (0..2usize, any::<bool>()).prop_map(|(talk, allowed)| Step::Allow(talk, allowed)),
+        1 => (0..2usize).prop_map(Step::NewToken),
+        1 => talk.prop_map(Step::NewRoom),
+        1 => Just(Step::SwapRooms),
+        1 => prop_oneof![3 => Just(Odd::Empty), 1 => Just(Odd::Again)].prop_map(Step::OddPage),
         1 => Just(Step::Restart),
     ]
 }
 
 impl World {
     fn does(&mut self, step: Step) {
+        let room_of = self.server.room_of;
         match step {
-            Step::TheyWrite(room, count) => {
+            Step::TheyWrite(talk, count) => {
                 for _ in 0..count {
-                    self.server.writes(room, THEM);
+                    self.server.writes(room_of[talk], THEM);
                 }
             }
-            Step::TheyDoSomethingElse(room) => {
+            Step::TheyDoSomethingElse(talk) => {
+                let room = room_of[talk];
                 self.server.add(room, "m.reaction", THEM, json!({}), None);
                 if let Some(of) = self.server.messages(room).last() {
                     let relation = json!({ "rel_type": "m.replace", "event_id": id(room, *of) });
@@ -596,40 +857,52 @@ impl World {
                 }
             }
             // Who writes has read what was there. The old client says so itself.
-            Step::OldClientWrites(room) => {
-                let event = self.server.writes(room, US);
-                self.server.old_client_reads(room, event);
+            Step::OldClientWrites(talk) => {
+                let us = ACCOUNTS[self.server.account()];
+                let event = self.server.writes(room_of[talk], us);
+                self.server.old_client_reads(room_of[talk], event);
             }
-            Step::OldClientReads(room, back) => {
-                let last = self.server.rooms[room].events.len() - 1;
+            Step::OldClientReads(talk, back) => {
+                let last = self.server.rooms[room_of[talk]].events.len() - 1;
                 self.server
-                    .old_client_reads(room, last.saturating_sub(back));
+                    .old_client_reads(room_of[talk], last.saturating_sub(back));
             }
             Step::Race => self.server.races = true,
-            Step::Read(room, back) => self.reads(room, back),
-            Step::Say(room) => self.says(room),
-            Step::Open(room) => self.chat.open(Some(conversation(room))),
-            Step::Older(room) => self.chat.older(&conversation(room)),
+            Step::Read(talk, back) => self.reads(talk, back),
+            Step::Say(talk) => self.says(talk),
+            Step::Open(talk) => self.chat.open(Some(conversation(talk))),
+            Step::Older(talk) => self.chat.older(&conversation(talk)),
             Step::Ask => {
+                if matches!(self.chat.state(), State::Stopped(_)) {
+                    self.chat.retry();
+                }
                 self.ask();
             }
             Step::Arrive(which) => self.reaches_the_server(which),
             Step::Answer(which) => self.comes_back(which),
-            Step::Lose(which) if which < self.asked.len() => {
-                let ticket = self.asked.remove(which).ticket;
-                self.chat.on_failure(self.now, ticket);
-            }
+            Step::Lose(which, is_late) => self.loses(which, is_late),
+            Step::LateOnesArrive => self.late_ones_arrive(),
             Step::Refuse(which, status) if which < self.asked.len() => {
                 let ticket = self.asked.remove(which).ticket;
                 self.chat
                     .on_answer(self.now, ticket, status, b"{\"retry_after_ms\":3000}");
             }
-            Step::Lose(_) | Step::Refuse(..) => {}
+            Step::Refuse(..) => {}
             Step::Tick(seconds) => self.now += Duration::from_secs(seconds),
-            Step::Allow(room, allowed) => {
-                self.server.allowed[room] = allowed;
+            Step::Allow(talk, allowed) => {
+                self.server.allowed[talk] = allowed;
                 self.ask_access();
             }
+            Step::NewToken(account) => self.server.tokens.push(account),
+            Step::NewRoom(talk) => self.new_room(talk),
+            Step::SwapRooms => {
+                self.server.room_of.swap(0, 1);
+                self.server.tokens.push(self.server.account());
+                for talk in 0..2 {
+                    self.rooms_of[talk].insert(self.server.room_of[talk]);
+                }
+            }
+            Step::OddPage(odd) => self.server.odd.push_back(odd),
             Step::Restart => self.restart(),
         }
         self.after();
@@ -645,7 +918,7 @@ proptest! {
         for step in steps {
             world.does(step);
         }
-        world.server.allowed = [true; ROOMS];
+        world.server.allowed = [true; TALKS];
         world.ask_access();
         world.rests();
         world.is_right();
@@ -666,6 +939,253 @@ fn quiet() -> World {
 }
 
 const ROOM: usize = 0;
+
+/// Everything that can be asked now is on its way.
+fn all_asked(world: &mut World) {
+    while world.ask() {}
+}
+
+fn find(world: &World, is_it: impl Fn(&Request) -> bool) -> Option<usize> {
+    world.asked.iter().position(|asked| is_it(&asked.request))
+}
+
+/// Somebody else has the PC now, or he took another account along.
+#[test]
+fn a_waiting_message_goes_to_no_other_account() {
+    let mut world = quiet();
+    world.says(ROOM);
+    world.server.tokens.push(1);
+    world.rests();
+    world.is_right();
+    assert_eq!(
+        (world.moved().len(), world.server.messages(ROOM).len()),
+        (1, 0)
+    );
+    // Only the user can do something with it.
+    let id = world.moved()[0];
+    world.chat.send_again(world.now, id);
+    world.rests();
+    assert_eq!(world.server.messages(ROOM).len(), 0);
+    assert_eq!(world.chat.take_back(id).unwrap().text, "ours 1");
+}
+
+#[test]
+fn a_waiting_message_goes_to_no_other_room() {
+    let mut world = quiet();
+    all_asked(&mut world);
+    world.says(ROOM);
+    all_asked(&mut world);
+    // It never gets there, and meanwhile the channel gets another room.
+    let send = find(&world, |request| matches!(request, Request::Send { .. })).unwrap();
+    world.loses(send, false);
+    world.new_room(ROOM);
+    let sync = find(&world, |request| matches!(request, Request::Sync { .. })).unwrap();
+    world.comes_back(sync);
+    all_asked(&mut world);
+    let token = find(&world, |request| matches!(request, Request::Token { .. })).unwrap();
+    world.comes_back(token);
+    world.rests();
+    world.is_right();
+    let new = world.server.room_of[ROOM];
+    assert_eq!(
+        (world.moved().len(), world.server.messages(new).len()),
+        (1, 0)
+    );
+}
+
+/// What was there has to come again, because each room belongs to another channel now.
+#[test]
+fn two_channels_can_change_places() {
+    let mut world = quiet();
+    world.server.writes(0, THEM);
+    world.rests();
+    world.says(ROOM);
+    world.does(Step::SwapRooms);
+    world.rests();
+    world.is_right();
+    assert_eq!(world.seen(1).0, [id(0, 1)]);
+    assert_eq!(world.moved().len(), 1);
+}
+
+#[test]
+fn no_page_is_asked_or_read_while_the_rights_are_open() {
+    let mut world = quiet();
+    for _ in 0..30 {
+        world.server.writes(ROOM, THEM);
+    }
+    world.restart();
+    world.rests();
+    world.server.rooms[ROOM].read = [None; 2];
+    world.restart();
+    // Up to the first messages. There are more.
+    for _ in 0..3 {
+        assert!(world.ask());
+        world.comes_back(0);
+    }
+    let before = world.seen(ROOM).0;
+    world.chat.older(&conversation(ROOM));
+    all_asked(&mut world);
+    let page = find(&world, |request| matches!(request, Request::Page { .. })).unwrap();
+    world.ask_access();
+    let page = world.asked.remove(page);
+    let (status, answer) = world.server.answer(&page.request, page.token);
+    world.chat.on_answer(
+        world.now,
+        page.ticket,
+        status,
+        answer.to_string().as_bytes(),
+    );
+    assert_eq!(world.seen(ROOM).0, before, "it came with the old rights");
+    world.asked.clear();
+    // `ask` looks that no page goes before the answer about the rights.
+    world.chat.older(&conversation(ROOM));
+    all_asked(&mut world);
+    assert!(find(&world, |request| matches!(request, Request::Page { .. })).is_none());
+}
+
+/// Another device has an older one, and ours is behind the gap.
+#[test]
+fn the_newer_position_counts_after_a_gap() {
+    let mut world = quiet();
+    let events: Vec<_> = (0..9).map(|_| world.server.writes(ROOM, THEM)).collect();
+    world.rests();
+    world.server.old_client_reads(ROOM, events[8]);
+    world.rests();
+    assert_eq!(world.seen(ROOM).1, 0);
+    world.server.read(ROOM, events[1]);
+    for _ in 0..20 {
+        world.server.writes(ROOM, THEM);
+    }
+    world.rests();
+    let unread = world.chat.unread(&conversation(ROOM));
+    assert_eq!((unread.count, unread.more), (20, false));
+}
+
+/// We gave up on it, and it gets there after the old client went further.
+#[test]
+fn a_position_that_arrives_late_is_put_right() {
+    let mut world = quiet();
+    let events: Vec<_> = (0..4).map(|_| world.server.writes(ROOM, THEM)).collect();
+    world.rests();
+    world.reads(ROOM, 3);
+    all_asked(&mut world);
+    let read = find(&world, |request| matches!(request, Request::Read { .. })).unwrap();
+    world.loses(read, true);
+    world.server.old_client_reads(ROOM, events[3]);
+    while !world.asked.is_empty() {
+        world.comes_back(0);
+    }
+    all_asked(&mut world);
+    while !world.asked.is_empty() {
+        world.comes_back(0);
+    }
+    assert_eq!(world.seen(ROOM).1, 0);
+    world.late_ones_arrive();
+    assert_eq!(world.server.position(ROOM), Some(events[0]));
+    world.rests();
+    assert_eq!(world.server.position(ROOM), Some(events[3]));
+    world.is_right();
+}
+
+fn far_behind(world: &mut World) {
+    world.server.writes(ROOM, THEM);
+    world.rests();
+    world.reads(ROOM, 0);
+    world.rests();
+    world.restart();
+    for _ in 0..30 {
+        world.server.writes(ROOM, THEM);
+    }
+}
+
+#[test]
+fn an_empty_page_is_not_the_start_of_the_room() {
+    let mut world = quiet();
+    far_behind(&mut world);
+    world.server.odd.extend([Odd::Empty, Odd::Empty]);
+    world.rests();
+    world.is_right();
+    assert_eq!(world.seen(ROOM).1, 30);
+
+    let mut world = quiet();
+    far_behind(&mut world);
+    world.server.odd.push_back(Odd::Again);
+    world.rests();
+    let unread = world.chat.unread(&conversation(ROOM));
+    assert_eq!(
+        (unread.count, unread.more),
+        (10, true),
+        "nobody can know more"
+    );
+    assert!(
+        !world.chat.has_older(&conversation(ROOM)),
+        "and there is no way to it"
+    );
+}
+
+/// Meanwhile the room begins somewhere else.
+#[test]
+fn a_refusal_for_an_old_place_takes_no_new_one_away() {
+    let mut world = quiet();
+    for _ in 0..12 {
+        world.server.writes(ROOM, THEM);
+    }
+    world.restart();
+    for _ in 0..3 {
+        assert!(world.ask());
+        world.comes_back(0);
+    }
+    world.chat.older(&conversation(ROOM));
+    all_asked(&mut world);
+    let page = find(&world, |request| matches!(request, Request::Page { .. })).unwrap();
+    let page = world.asked.remove(page);
+    for _ in 0..20 {
+        world.server.writes(ROOM, THEM);
+    }
+    let sync = find(&world, |request| matches!(request, Request::Sync { .. })).unwrap();
+    world.comes_back(sync);
+    world.chat.on_answer(world.now, page.ticket, 400, b"{}");
+    world.chat.older(&conversation(ROOM));
+    all_asked(&mut world);
+    let page = find(&world, |request| matches!(request, Request::Page { .. }));
+    assert!(page.is_some());
+}
+
+/// He scrolls back for hours. What he looks at stays, and so does the newest.
+#[test]
+fn scrolling_back_has_an_end() {
+    let mut world = quiet();
+    for _ in 0..5000 {
+        world.server.writes(ROOM, THEM);
+    }
+    world.chat.open(Some(conversation(ROOM)));
+    world.rests();
+    let mut before = world.seen(ROOM).0;
+    for _ in 0..200 {
+        world.chat.older(&conversation(ROOM));
+        world.now += Duration::from_secs(2);
+        while world.ask() {
+            let last = world.asked.len() - 1;
+            if matches!(world.asked[last].request, Request::Sync { .. }) {
+                world.asked.clear();
+                world.ask_access();
+                break;
+            }
+            world.comes_back(last);
+        }
+        let now = world.seen(ROOM).0;
+        assert!(now.ends_with(&before));
+        before = now;
+    }
+    assert!((2000..2200).contains(&before.len()), "{}", before.len());
+    assert!(!world.chat.has_older(&conversation(ROOM)));
+    // Nobody looks at it any more.
+    world.chat.open(None);
+    // It ends where a page began, or nobody could ask for what was before it.
+    let kept = world.seen(ROOM).0.len();
+    assert!((250..=300).contains(&kept), "{kept}");
+    assert!(world.chat.has_older(&conversation(ROOM)));
+}
 
 #[test]
 fn what_was_written_while_we_were_away_is_new_until_it_is_read() {
@@ -719,7 +1239,7 @@ fn a_position_that_goes_back_changes_nothing() {
     world.reads(ROOM, 2);
     world.rests();
     assert_eq!(
-        world.server.rooms[ROOM].read.map(|(event, _)| event),
+        world.server.position(ROOM),
         Some(events[0]),
         "nothing was sent"
     );
@@ -763,20 +1283,20 @@ fn two_people_who_write_for_the_first_time_have_new_messages() {
 #[test]
 fn at_the_end_the_positions_leave_at_once() {
     let mut world = quiet();
-    for room in 0..ROOMS {
+    for room in 0..TALKS {
         world.server.writes(room, THEM);
     }
     world.rests();
-    for room in 0..ROOMS {
+    for room in 0..TALKS {
         world.reads(room, 0);
     }
     world.chat.close();
-    for _ in 0..ROOMS {
+    for _ in 0..TALKS {
         assert!(world.ask());
         world.comes_back(0);
     }
     assert!(!world.ask());
-    assert!((0..ROOMS).all(|room| world.server.unread(room) == 0));
+    assert!((0..TALKS).all(|room| world.server.unread(room) == 0));
 }
 
 /// The server got it and the answer was lost. That is still one message.
@@ -786,26 +1306,15 @@ fn a_message_without_an_answer_is_sent_again_as_the_same_one() {
     world.says(ROOM);
     // The other question waits for something new.
     while world.ask() {}
-    let send = world
-        .asked
-        .iter()
-        .position(|asked| matches!(asked.request, Request::Send { .. }))
-        .unwrap();
+    let send = find(&world, |request| matches!(request, Request::Send { .. })).unwrap();
     world.reaches_the_server(send);
     let ticket = world.asked.remove(send).ticket;
     world.chat.on_failure(world.now, ticket);
     world.asked.clear();
-    world.restart_sync();
+    world.ask_access();
     world.rests();
     world.is_right();
     assert_eq!(world.server.messages(ROOM).len(), 1);
-}
-
-impl World {
-    /// The question of which the answer is lost.
-    fn restart_sync(&mut self) {
-        self.ask_access();
-    }
 }
 
 #[test]

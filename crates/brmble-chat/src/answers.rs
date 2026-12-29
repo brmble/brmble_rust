@@ -200,11 +200,17 @@ pub(crate) fn stored(body: &[u8]) -> Result<String, Shape> {
 }
 
 /// Who wrote something. The user is known for sure, and the name is only for people.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, PartialEq, Eq, Default)]
 pub(crate) struct Author {
     pub user: Option<String>,
     /// What the bridge says. Otherwise the names of the users have it.
     pub name: Option<String>,
+}
+
+impl fmt::Debug for Author {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Author(..)")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -228,7 +234,7 @@ pub(crate) enum What {
     Other,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Event {
     pub id: String,
     pub author: Author,
@@ -239,6 +245,12 @@ pub(crate) struct Event {
     pub transaction: Option<String>,
     /// Somebody has another name now.
     pub renames: Option<(String, String)>,
+}
+
+impl fmt::Debug for Event {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Event").field(&self.what).finish()
+    }
 }
 
 #[derive(Deserialize)]
@@ -411,7 +423,7 @@ fn events(raw: Option<Vec<&RawValue>>, bot: &str) -> Vec<Event> {
 }
 
 /// What is new in one room.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct RoomNews {
     /// The oldest first.
     pub events: Vec<Event>,
@@ -528,8 +540,10 @@ fn fully_read(raw: &RawValue) -> Option<String> {
 pub(crate) struct Page {
     /// The oldest first, unlike in the answer.
     pub events: Vec<Event>,
-    /// The place before them. `None` if there is nothing older.
+    /// The place before them.
     pub before: Option<String>,
+    /// The server says that there is nothing before them. An answer without events does not say that.
+    pub is_start: bool,
     pub names: Vec<(String, String)>,
 }
 
@@ -539,19 +553,19 @@ impl Page {
         struct Answer<'a> {
             #[serde(borrow)]
             chunk: Vec<&'a RawValue>,
-            #[serde(default)]
-            end: Loose<String>,
+            /// One that nobody can read is not the same as none.
+            end: Option<Loose<String>>,
             #[serde(default, borrow)]
             state: Loose<Vec<&'a RawValue>>,
         }
         let answer: Answer = parse(body)?;
-        let is_empty = answer.chunk.is_empty();
         let mut found = events(Some(answer.chunk), bot);
         found.reverse();
         let members = events(answer.state.0, bot);
         Ok(Self {
             events: found,
-            before: answer.end.0.filter(|end| is_token(end) && !is_empty),
+            is_start: answer.end.is_none(),
+            before: answer.end.and_then(|end| end.0).filter(|end| is_token(end)),
             names: members
                 .into_iter()
                 .filter_map(|event| event.renames)

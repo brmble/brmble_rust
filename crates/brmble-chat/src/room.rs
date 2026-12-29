@@ -4,6 +4,7 @@
 //! nothing to us have their place, because the read position can be at any of them.
 
 use std::collections::VecDeque;
+use std::fmt;
 
 use crate::answers::{Author, Event, Page, RoomNews, What};
 use crate::text::Plain;
@@ -12,10 +13,16 @@ use crate::text::Plain;
 const MAX_KEPT: usize = 300;
 /// The same while the user looks at the room, so that he can scroll back.
 const MAX_OPEN: usize = 2000;
+/// New ones do not push away what he looks at, until it is this many.
+const MOST: usize = 2 * MAX_OPEN;
 /// So many older events are fetched to find the read position.
 const SEARCH: usize = 100;
+/// A page counts as so many at least, or empty ones would go on without end.
+const PAGE: usize = 10;
+/// Positions of ours that stay after they left.
+const MAX_TOLD: usize = 8;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
     pub id: String,
     pub author: Author,
@@ -44,7 +51,14 @@ struct Position {
     is_settled: bool,
 }
 
-#[derive(Debug, Default)]
+/// Without what somebody wrote, and who he is.
+impl fmt::Debug for Entry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Entry").field(&self.what).finish()
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct Room {
     entries: VecDeque<Entry>,
     /// The first entry is the first event of the room.
@@ -56,8 +70,8 @@ pub(crate) struct Room {
     /// He read up to here before the server named a position that we do not have. So a number never goes up because
     /// of a position.
     known: Option<String>,
-    /// The last one that we sent.
-    told: Option<String>,
+    /// The last ones that left here. One without an answer can still arrive, and take the server back.
+    told: VecDeque<String>,
     /// It is settled what is from before the first start.
     has_begun: bool,
     /// How many events came while we looked for the position.
@@ -66,6 +80,14 @@ pub(crate) struct Room {
     pub is_new: bool,
     /// The server does not want to know this position. It only counts here.
     refused: Option<String>,
+}
+
+impl fmt::Debug for Room {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Room")
+            .field("entries", &self.entries.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Room {
@@ -105,8 +127,8 @@ impl Room {
         }
     }
 
-    /// What to tell the server. **Never an older position than it has**: it would take that without a word, and
-    /// everything after it would be new again, also in the old client.
+    /// What to tell the server. **Never an older position than it has**: everything after it would be new again,
+    /// also in the old client.
     pub fn to_tell(&self) -> Option<&str> {
         let ours = self.ours.as_deref()?;
         let place = self.place(ours)?;
@@ -120,9 +142,18 @@ impl Room {
         (is_newer && self.refused.as_deref() != Some(ours)).then_some(ours)
     }
 
+    /// This one leaves now.
+    pub fn tells(&mut self, id: &str) {
+        if !self.told.iter().any(|told| told == id) {
+            self.told.push_back(id.to_owned());
+        }
+        if self.told.len() > MAX_TOLD {
+            self.told.pop_front();
+        }
+    }
+
     /// The server took this position.
     pub fn told(&mut self, id: &str) {
-        self.told = Some(id.to_owned());
         // It named one that is too new for us, and nobody knows which of the two came last. The next answer tells.
         let ahead = self.server.as_ref().filter(|server| !server.is_settled);
         if ahead.is_none_or(|server| self.has(&server.id)) {
@@ -143,6 +174,20 @@ impl Room {
             .read_until()
             .filter(|read| Some(*read) > self.place(id));
         self.ours = newer.map(|read| self.entries[read].id.clone());
+    }
+
+    /// The server is behind what we know, and it was us. So it has to hear the newer one again.
+    fn compare(&mut self) {
+        let Some(server) = &self.server else { return };
+        let place = self.place(&server.id);
+        let is_known = place.is_some() || server.is_settled;
+        let read = self.read_until().filter(|read| Some(*read) > place);
+        if is_known
+            && self.told.contains(&server.id)
+            && let Some(read) = read
+        {
+            self.ours = Some(self.entries[read].id.clone());
+        }
     }
 
     fn remember(&mut self) {
@@ -181,21 +226,27 @@ impl Room {
         self.searched >= SEARCH || self.older().is_none()
     }
 
-    /// Where older messages begin. `None` if there are none, or if nobody knows.
+    /// Where older messages begin. `None` if there are none, if nobody knows, or if this is all that has a place: then
+    /// what the user looks at stays, and what is older does not come.
     pub fn older(&self) -> Option<&str> {
-        let first = self.entries.front().filter(|_| !self.is_whole)?;
+        let has_place = !self.is_whole && self.entries.len() < MAX_OPEN;
+        let first = self.entries.front().filter(|_| has_place)?;
         first.before.as_deref()
     }
 
-    /// The server does not give what is older.
-    pub fn lose_older(&mut self) {
-        if let Some(first) = self.entries.front_mut() {
+    /// The server does not give what is older than this place. The room can begin somewhere else by now.
+    pub fn lose_older(&mut self, from: &str) {
+        if let Some(first) = self
+            .entries
+            .front_mut()
+            .filter(|it| it.before.as_deref() == Some(from))
+        {
             first.before = None;
         }
     }
 
     pub fn has_older(&self) -> bool {
-        !self.is_whole && !self.entries.is_empty()
+        self.older().is_some()
     }
 
     /// Where to look for the read position, if it is not here.
@@ -209,6 +260,7 @@ impl Room {
         if let Some(server) = &mut self.server {
             server.is_settled = true;
         }
+        self.compare();
     }
 
     /// `is_first` is whether we asked from the start, and not for what came after something.
@@ -218,22 +270,21 @@ impl Room {
             let (old, new) = (self.read_until(), self.place(&id));
             // The newest counts. A step back is one that somebody else did not mean, or an answer that is late.
             let is_back = new.is_some() && new < old;
-            if is_back && self.told.as_ref() == Some(&id) {
-                // It was us: ours was still on its way when another client went further.
-                self.went_back(&id);
-            } else if !is_back {
+            // If it was us, the server really is there: ours was still on its way when another client went further.
+            if !is_back || self.told.contains(&id) {
                 self.remember();
                 self.server = Some(Position {
                     id,
                     is_settled: false,
                 });
-                if new.is_some() {
+                if new.is_some() && !is_back {
                     self.ours = None;
                 }
             }
         } else if is_first {
             self.begin();
         }
+        self.compare();
         self.trim(is_open);
     }
 
@@ -262,6 +313,7 @@ impl Room {
         if may_have_gap && !overlaps && !events.is_empty() {
             // Between what we have and this there are messages that we do not have. A number that ignores those
             // would be too low, so the search for the position starts anew.
+            self.remember();
             self.entries.clear();
             self.is_whole = false;
             self.searched = 0;
@@ -324,7 +376,7 @@ impl Room {
         if self.older() != Some(from) {
             return;
         }
-        self.searched += page.events.len().max(1);
+        self.searched += page.events.len().max(PAGE);
         // One that gives the same place again would go on without end.
         let before = page.before.filter(|before| before != from);
         let mut own = None;
@@ -339,18 +391,19 @@ impl Room {
             self.is_whole |= entry.what == What::Start;
             self.entries.push_front(entry);
         }
+        self.is_whole |= page.is_start;
         if let Some(first) = self.entries.front_mut() {
-            self.is_whole |= before.is_none();
             first.before = before;
         }
         if let Some(own) = own {
             self.seen(&own);
         }
         self.begin();
+        self.compare();
     }
 
-    fn trim(&mut self, is_open: bool) {
-        let most = if is_open { MAX_OPEN } else { MAX_KEPT };
+    pub fn trim(&mut self, is_open: bool) {
+        let most = if is_open { MOST } else { MAX_KEPT };
         let Some(over) = self
             .entries
             .len()
@@ -419,4 +472,44 @@ fn text_of(entry: &Entry) -> Option<&Plain> {
 
 fn is_own(entry: &Entry, us: &str) -> bool {
     matches!(entry.what, What::Message { .. }) && entry.author.user.as_deref() == Some(us)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A log or a panic can show any of these.
+    #[test]
+    fn nobody_can_read_a_message_in_a_debug_line() {
+        let author = Author {
+            user: Some("@juniper:a.test".into()),
+            name: Some("Juniper".into()),
+        };
+        let text = Plain {
+            text: "the secret".into(),
+            cut: false,
+        };
+        let event = Event {
+            id: "$1".into(),
+            author: author.clone(),
+            at: 1,
+            what: What::Message {
+                text: text.clone(),
+                reply_to: None,
+            },
+            transaction: None,
+            renames: Some(("@juniper:a.test".into(), "Juniper".into())),
+        };
+        let news = || RoomNews {
+            events: vec![event.clone()],
+            ..RoomNews::default()
+        };
+        let mut room = Room::default();
+        room.on_news(news(), true, "@1:a.test", false);
+        let entry = room.entries().next().unwrap();
+        let shown = format!("{author:?} {text:?} {event:?} {entry:?} {room:?}");
+        for secret in ["uniper", "secret"] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
+    }
 }

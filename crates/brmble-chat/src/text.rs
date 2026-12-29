@@ -1,5 +1,7 @@
 //! What of a text from the network gets further than this crate.
 
+use std::fmt;
+
 /// Longest text of one message, in bytes.
 pub(crate) const MAX_SHOWN: usize = 16 * 1024;
 /// Longest name, in characters.
@@ -9,11 +11,18 @@ const MAX_ID: usize = 255;
 
 /// Text without control characters, except line breaks, and without anything that turns the direction of the text
 /// around it.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, PartialEq, Eq, Default)]
 pub(crate) struct Plain {
     pub text: String,
     /// There was more than [`MAX_SHOWN`].
     pub cut: bool,
+}
+
+/// Only how long it is.
+impl fmt::Debug for Plain {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Plain").field(&self.text.len()).finish()
+    }
 }
 
 impl Plain {

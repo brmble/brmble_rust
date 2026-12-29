@@ -91,6 +91,9 @@ pub enum NotSent {
     NoRoom,
     /// The server said no.
     Refused,
+    /// It was written for another account, or for another room of this channel. It never goes to the one of now. If it
+    /// was on its way at that moment, it can have arrived in the old one.
+    Moved,
     /// The server did not answer in time. **It can have the message all the same.** To send it again is safe: it
     /// stays one message.
     TooLate,
@@ -111,6 +114,9 @@ pub struct Outgoing {
     pub conversation: Conversation,
     pub text: String,
     pub sending: Sending,
+    /// The account and the room for which it was written. **It goes nowhere else.**
+    account: String,
+    room: String,
     transaction: Transaction,
     give_up: Time,
     /// The server gave it this id.
@@ -323,7 +329,19 @@ impl Chat {
         self.access.is_old = true;
         self.access.questions.clear();
         self.asked.remove(&Kind::Access);
+        self.stop_reading();
+    }
+
+    /// What comes in while we do not know what we may read is not for us.
+    fn stop_reading(&mut self) {
         self.asked.remove(&Kind::Sync);
+        self.asked.remove(&Kind::Page);
+    }
+
+    fn asks_access(&self) -> bool {
+        self.access.is_old
+            || !self.access.questions.is_empty()
+            || self.asked.contains_key(&Kind::Access)
     }
 
     /// A message that came through the WebSocket of the server.
@@ -345,7 +363,13 @@ impl Chat {
 
     /// What the user looks at.
     pub fn open(&mut self, conversation: Option<Conversation>) {
-        self.open = conversation;
+        let old = mem::replace(&mut self.open, conversation);
+        if let Some(old) = old.filter(|old| self.open.as_ref() != Some(old))
+            && let Some(place) = self.place_mut(&old)
+        {
+            place.room.trim(false);
+            self.changed.insert(old);
+        }
     }
 
     /// The user scrolled to the start of what is there.
@@ -388,9 +412,13 @@ impl Chat {
         if self.outgoing.len() >= MAX_OUTGOING {
             return Err(NotSent::TooMany);
         }
-        if self.place_mut(&conversation).is_none() {
+        let mut allowed = self.allowed();
+        let place = allowed.find(|(_, place)| place.conversation == conversation);
+        let (Some((room, _)), Some(login)) = (place, &self.login) else {
             return Err(NotSent::NoRoom);
-        }
+        };
+        let (room, account) = (room.clone(), login.user.clone());
+        drop(allowed);
         self.sent += 1;
         let id = SendId(self.sent);
         self.changed.insert(conversation.clone());
@@ -399,6 +427,8 @@ impl Chat {
             conversation,
             text: text.to_owned(),
             sending: Sending::Waits,
+            account,
+            room,
             transaction,
             give_up: now + PATIENCE,
             event: None,
@@ -408,6 +438,7 @@ impl Chat {
     }
 
     /// Once more, after [`Sending::Failed`]. It is the same message for the server, so it never gets there twice.
+    /// After [`NotSent::Moved`] it only goes if its own account and room are back.
     pub fn send_again(&mut self, now: Time, id: SendId) {
         let mut failed = self.outgoing.iter_mut();
         let failed = failed.find(|it| it.id == id && matches!(it.sending, Sending::Failed(_)));
@@ -415,6 +446,7 @@ impl Chat {
             message.sending = Sending::Waits;
             message.give_up = now + PATIENCE;
             self.changed.insert(message.conversation.clone());
+            self.keep_from_others();
         }
     }
 
@@ -582,6 +614,9 @@ impl Chat {
             drop(places);
             if let Some((room, event)) = news {
                 self.told = Some(now);
+                if let Some(place) = self.places.get_mut(&room) {
+                    place.room.tells(&event);
+                }
                 return Some(Request::Read { room, event });
             }
         }
@@ -615,8 +650,7 @@ impl Chat {
                 asked: now,
                 questions: channels.chunks(CHANNELS).map(<[u32]>::to_vec).collect(),
             };
-            // What comes in while we do not know is not for us.
-            self.asked.remove(&Kind::Sync);
+            self.stop_reading();
         }
         if !self.can_ask(Kind::Access, now) {
             return None;
@@ -626,7 +660,7 @@ impl Chat {
     }
 
     fn page(&mut self, now: Time) -> Option<Request> {
-        if !self.can_ask(Kind::Page, now) {
+        if self.asks_access() || !self.can_ask(Kind::Page, now) {
             return None;
         }
         // First what somebody waits for.
@@ -643,8 +677,7 @@ impl Chat {
     }
 
     fn sync(&mut self, now: Time) -> Option<Request> {
-        let asks = !self.access.questions.is_empty() || self.asked.contains_key(&Kind::Access);
-        if asks || !self.can_ask(Kind::Sync, now) {
+        if self.asks_access() || !self.can_ask(Kind::Sync, now) {
             return None;
         }
         let rooms: Vec<String> = self.allowed().map(|(id, _)| id.clone()).collect();
@@ -675,10 +708,9 @@ impl Chat {
             .iter()
             .filter(|it| it.sending == Sending::Waits);
         let mut waiting = waiting.filter_map(|it| {
-            let mut allowed = self.allowed();
-            let (room, _) = allowed.find(|(_, place)| place.conversation == it.conversation)?;
+            self.places.get(&it.room).filter(|place| place.is_allowed)?;
             Some(Request::Send {
-                room: room.clone(),
+                room: it.room.clone(),
                 text: it.text.clone(),
                 transaction: it.transaction.clone(),
             })
@@ -803,10 +835,12 @@ impl Chat {
                     self.changed.insert(message.conversation.clone());
                 }
             }
-            Request::Page { room, .. } if (400..500).contains(&status) => {
-                if let Some(place) = self.places.get_mut(room) {
+            Request::Page { room, from } if (400..500).contains(&status) => {
+                if let Some(place) = self.places.get_mut(room)
+                    && place.room.older() == Some(from)
+                {
                     place.wants_older = false;
-                    place.room.lose_older();
+                    place.room.lose_older(from);
                 }
             }
             _ => return self.again(now, &request, None),
@@ -828,6 +862,7 @@ impl Chat {
             self.names.clear();
             self.since = None;
             self.synced.clear();
+            self.asked.clear();
         }
         let channels = login
             .channels
@@ -842,6 +877,10 @@ impl Chat {
                 .places
                 .remove(id)
                 .filter(|old| old.conversation == conversation);
+            if old.is_none() {
+                // It is empty, so the next answer has to begin at the start.
+                self.synced.remove(id);
+            }
             let place = old.unwrap_or_else(|| Place {
                 room: Room::new(is_same),
                 // Only the two of them are in there, so nobody has to ask.
@@ -860,9 +899,28 @@ impl Chat {
         self.add_names(login.names.clone());
         self.login = Some(login);
         self.needs_token = false;
+        self.keep_from_others();
         self.look_for_rooms();
         self.ask_access();
         Ok(())
+    }
+
+    /// What was written for another account or another room stays here, until the user does something with it.
+    fn keep_from_others(&mut self) {
+        let Some(login) = &self.login else { return };
+        let places = &self.places;
+        let is_moved = |it: &Outgoing| is_moved(it, login, places);
+        // The server has these. Nobody waits for them in the other place.
+        self.outgoing
+            .retain(|it| it.sending != Sending::Stored || !is_moved(it));
+        for message in self.outgoing.iter_mut().filter(|it| is_moved(it)) {
+            message.sending = Sending::Failed(NotSent::Moved);
+            self.changed.insert(message.conversation.clone());
+            // Its answer would speak of a place that we left.
+            self.asked.retain(|_, (_, request)| {
+                !matches!(request, Request::Send { transaction, .. } if *transaction == message.transaction)
+            });
+        }
     }
 
     /// A channel that is new in Mumble gets its room a moment later.
@@ -970,9 +1028,12 @@ impl Chat {
 
     /// A message is among the others now. If it is ours, it does not wait any more.
     fn arrives(&mut self, id: &str, transaction: Option<&str>) {
+        let Some(login) = &self.login else { return };
+        // One that was for somebody else stays, or the users of plain Mumble who are here now would get it.
         let is_it = |it: &Outgoing| {
-            it.event.as_deref() == Some(id)
-                || transaction.is_some_and(|name| it.transaction.is(name))
+            let is_same = it.event.as_deref() == Some(id)
+                || transaction.is_some_and(|name| it.transaction.is(name));
+            is_same && !is_moved(it, login, &self.places)
         };
         if let Some(place) = self.outgoing.iter().position(is_it) {
             let message = self.outgoing.remove(place);
@@ -1027,6 +1088,9 @@ impl Chat {
         if let Some(place) = self.places.get_mut(id).filter(|place| place.is_allowed) {
             place.wants_older = false;
             place.room.on_page(page, from, &us);
+            place
+                .room
+                .trim(self.open.as_ref() == Some(&place.conversation));
             self.changed.insert(place.conversation.clone());
         }
         self.forget();
@@ -1043,14 +1107,16 @@ impl Chat {
 
     /// Lets go of the oldest texts of the largest rooms, until all of it fits.
     fn forget(&mut self) {
-        let mut sizes: Vec<(usize, &String)> = self
+        // What the user looks at goes last.
+        let is_hidden = |place: &Place| self.open.as_ref() != Some(&place.conversation);
+        let mut sizes: Vec<(bool, usize, &String)> = self
             .places
             .iter()
-            .map(|(id, place)| (place.room.bytes(), id))
+            .map(|(id, place)| (is_hidden(place), place.room.bytes(), id))
             .collect();
         let mut over = sizes
             .iter()
-            .map(|(bytes, _)| bytes)
+            .map(|(_, bytes, _)| bytes)
             .sum::<usize>()
             .saturating_sub(MAX_BYTES);
         if over == 0 {
@@ -1060,7 +1126,7 @@ impl Chat {
         let largest: Vec<_> = sizes
             .into_iter()
             .rev()
-            .map(|(bytes, id)| (bytes, id.clone()))
+            .map(|(_, bytes, id)| (bytes, id.clone()))
             .collect();
         for (bytes, id) in largest {
             if let Some(place) = self.places.get_mut(&id).filter(|_| over > 0) {
@@ -1070,6 +1136,13 @@ impl Chat {
             }
         }
     }
+}
+
+/// It was written for another account, or its room does not belong to its conversation any more.
+fn is_moved(message: &Outgoing, login: &Login, places: &BTreeMap<String, Place>) -> bool {
+    let place = places.get(&message.room);
+    message.account != login.user
+        || place.is_none_or(|place| place.conversation != message.conversation)
 }
 
 fn channel(conversation: &Conversation) -> Option<u32> {
