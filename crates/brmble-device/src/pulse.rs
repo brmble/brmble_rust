@@ -467,6 +467,12 @@ extern "C" fn note_latency(
     unsafe { (*answer.cast::<Cell<Option<u64>>>()).set(Some((*info).configured_latency)) };
 }
 
+/// The server says this once for each time that it runs out.
+extern "C" fn note_dry(_: *mut pa_stream, dry: *mut c_void) {
+    // SAFETY: `Stream::open` gave it, and it still lives. Both run on the same thread.
+    unsafe { (*dry.cast::<Cell<bool>>()).set(true) };
+}
+
 extern "C" fn note_behind(
     _: *mut pa_context,
     info: *const pa_sink_info,
@@ -743,6 +749,8 @@ struct Stream<'a> {
     /// The device that takes its sound, see [`Server::behind`]. Only for a loudspeaker.
     behind: CString,
     frame_bytes: usize,
+    /// The server had no sound of ours when the device wanted some. Only for a loudspeaker.
+    dry: Box<Cell<bool>>,
 }
 
 impl<'a> Stream<'a> {
@@ -779,7 +787,13 @@ impl<'a> Stream<'a> {
             server,
             behind,
             frame_bytes: layout.frame_bytes(),
+            dry: Box::default(),
         };
+        // SAFETY: a plain call. `dry` lives longer than the callback, because `drop` ends that.
+        unsafe {
+            let dry = (&raw const *stream.dry).cast_mut().cast();
+            pa_stream_set_underflow_callback(stream.stream, Some(note_dry), dry);
+        }
         let wanted = attributes(found.rate, layout.frame_bytes() as u32);
         // It never moves to another device: whoever uses this crate chose this one.
         let flags = PA_STREAM_START_CORKED | PA_STREAM_ADJUST_LATENCY | PA_STREAM_DONT_MOVE;
@@ -954,6 +968,7 @@ impl Drop for Stream<'_> {
         // SAFETY: the stream is ours, and this is its last use. The first call fails if the server is
         // gone.
         unsafe {
+            pa_stream_set_underflow_callback(self.stream, None, null_mut());
             let _ = pa_stream_disconnect(self.stream);
             pa_stream_unref(self.stream);
         }
@@ -1103,6 +1118,9 @@ impl End for PlaybackOut {
                 period = info.time(frames as usize);
                 told.store(frames, Ordering::Relaxed);
                 self.set_rounds(frames, latency);
+            }
+            if stream.dry.take() {
+                self.ran_dry();
             }
             // Before the look at the buffer. What comes later wakes this thread again.
             let is_filled = filled.swap(false, Ordering::Acquire);
