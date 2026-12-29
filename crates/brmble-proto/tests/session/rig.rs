@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use brmble_proto::control::messages::{self, reject::RejectType};
 use brmble_proto::control::{ControlMessage, tunnel_frame};
+use brmble_proto::copies::CopyNews;
 use brmble_proto::crypt::CryptState;
 use brmble_proto::packet::{Legacy, Packet, PacketFormat, Protobuf, Voice};
 use brmble_proto::*;
@@ -304,6 +305,8 @@ pub struct Rig {
     pub server: Server,
     pub sent: Vec<(Time, Sent)>,
     pub events: Vec<Event>,
+    /// Those events are here and not with the others, because they come with every answer to a ping.
+    pub copies: Vec<CopyNews>,
     sequence: u64,
     bob_sequence: u64,
 }
@@ -335,6 +338,7 @@ impl Rig {
             server: Server::new(),
             sent: vec![],
             events: vec![],
+            copies: vec![],
             sequence: 0,
             bob_sequence: 0,
         }
@@ -452,6 +456,7 @@ impl Rig {
     pub fn settle(&mut self) {
         while let Some(output) = self.session.poll_output() {
             match output {
+                Output::Event(Event::Copies(news)) => self.copies.push(news),
                 Output::Event(event) => self.events.push(event),
                 Output::Connect => {
                     self.record(Sent::Connect);

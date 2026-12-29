@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use brmble_engine::playout::Level;
 use brmble_proto::control::messages::permission_denied::DenyType;
+use brmble_proto::copies::CopyNews;
 use brmble_proto::{
     Channel, Config, Credentials, Fingerprint, JoinError, OfflineReason, Route, Statistics, Time,
     TransmitMode, User, VoiceBlocked, VoiceSettings,
@@ -111,6 +112,10 @@ pub enum Event {
         /// Untrusted text.
         reason: Option<String>,
     },
+    /// What the server tells about our packets, about every five seconds, and whether
+    /// [copies](brmble_engine::codec::copies) help. They are only sent if
+    /// [`CallConfig::copies`](crate::call::CallConfig::copies) allows it.
+    Copies(CopyNews),
 }
 
 /// The state of a client at one moment.
