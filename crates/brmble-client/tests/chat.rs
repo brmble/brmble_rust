@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use brmble_client::chat::{
-    Certificate, Chat, ChatConfig, Conversation, News, NotSent, Sending, State, Stop, View,
+    Certificate, Chat, ChatConfig, Conversation, End, News, NotSent, Sending, State, Stop, View,
 };
 use brmble_client::{Fingerprint, Identity};
 use brmble_testkit::fake_chat::{FRIEND, FakeChat, Fault, Handshake};
@@ -415,7 +415,8 @@ fn another_certificate_stops_the_chat_until_the_user_says_yes() {
     // Whoever that is does not even get to know who we are.
     let is_other = |it: &Handshake| it.shown == other.fingerprint();
     assert!(!bench.server.handshakes().iter().any(is_other));
-    bench.chat.trust(other.fingerprint());
+    // He says yes, so the next one knows it.
+    bench.starts_again();
     bench.server.write(1, FRIEND, "it is me");
     bench.until("it goes on", |bench| {
         bench.texts() == ["it is me"] && bench.is_live()
@@ -424,7 +425,7 @@ fn another_certificate_stops_the_chat_until_the_user_says_yes() {
 
 /// Another server can stand behind it, and that one gave us nothing yet.
 #[test]
-fn another_certificate_is_another_login() {
+fn another_certificate_is_another_chat() {
     let mut bench = Bench::ready();
     bench.server.hold(Some("/send/"));
     bench.chat.send(HERE, "to whom?".into());
@@ -437,20 +438,17 @@ fn another_certificate_is_another_login() {
     assert!(start.elapsed() < SOON, "{:?}", start.elapsed());
 
     bench.server.hold(None);
-    let (before, tokens) = (bench.server.asked().len(), bench.asked("/auth/token"));
-    bench.chat.trust(other.fingerprint());
+    let before = bench.server.asked().len();
+    bench.starts_again();
     bench.until("it goes on", |bench| {
-        bench.texts() == ["to whom?"] && bench.is_live()
+        bench.view().is_some() && bench.is_live()
     });
-    let asked = bench.server.asked();
-    assert_eq!(asked[before].path, "/auth/token");
-    assert_eq!(bench.asked("/auth/token"), tokens + 1);
-    assert_eq!(bench.server.texts(1), ["to whom?"]);
+    assert_eq!(bench.server.asked()[before].path, "/auth/token");
+    assert_eq!(bench.server.texts(1), [""; 0]);
 }
 
-/// Somebody else has the PC now, or he took another account along.
-#[test]
-fn nothing_of_another_account_stays() {
+/// With a private room, and all of it is there.
+fn with_a_friend() -> (Bench, Conversation) {
     let server = FakeChat::start().unwrap();
     let identity = Identity::create().unwrap();
     let room = server.add_direct(&FakeChat::user(identity.hash()), FRIEND);
@@ -464,43 +462,79 @@ fn nothing_of_another_account_stays() {
         chat,
         news: Vec::new(),
     };
-    let view = |bench: &Bench| bench.chat.view(&private);
     bench.until("it is there", |bench| {
-        view(bench).is_some_and(|view| view.lines.len() == 1)
+        let view = bench.chat.view(&private);
+        view.is_some_and(|view| view.lines.len() == 1) && bench.is_live()
     });
-    // One that never left, and one that is on its way.
-    bench.server.allow(2, false);
-    let hidden = Conversation::Channel(2);
-    bench.until("it is gone", |bench| bench.chat.view(&hidden).is_none());
-    let refused = bench.chat.send(hidden.clone(), "mine".into());
+    (bench, private)
+}
+
+/// Somebody else has the PC now, or the server gave him another account.
+#[test]
+fn with_another_account_it_is_over_and_nothing_stays() {
+    let (mut bench, private) = with_a_friend();
+    // One that arrived, and nobody looked at the news of that yet. One that never left, and one that is on its way.
+    bench.chat.send(HERE, "one".into());
+    let wait = |what: &str, is_true: &dyn Fn(&Bench) -> bool| {
+        let end = Instant::now() + SOON;
+        while !is_true(&bench) {
+            assert!(Instant::now() < end, "never: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let unsent = |bench: &Bench| bench.view().map_or(0, |view| view.unsent.len());
+    wait("it arrived", &|bench| {
+        bench.server.texts(1) == ["one"] && unsent(bench) == 0
+    });
     bench.server.hold(Some("/send/"));
-    bench.chat.send(HERE, "mine too".into());
-    bench.until("it is on its way", |bench| bench.server.held() == 1);
-
-    bench.news.clear();
-    bench.server.allow(2, true);
-    bench.server.set_account("@other:fake.test");
+    bench.chat.send(HERE, " ".into());
+    bench.chat.send(HERE, "two".into());
+    wait("two wait", &|bench| {
+        unsent(bench) == 2 && bench.server.held() == 1
+    });
     let start = Instant::now();
-    bench.until("nothing runs", |bench| bench.server.held() == 0);
+    bench.server.set_account("@other:fake.test");
+    wait("it is over", &|bench| bench.chat.conversations().is_empty());
+    wait("nothing runs", &|bench| {
+        (bench.server.held(), bench.server.sockets()) == (0, 0)
+    });
     assert!(start.elapsed() < SOON, "{:?}", start.elapsed());
-    bench.until("it is another one", |bench| view(bench).is_none());
-    assert!(!bench.chat.conversations().contains(&private));
-    let is_told = |news: &News| news.changed.contains(&private);
-    assert!(bench.news.iter().any(is_told));
+    assert!(bench.view().is_none() && bench.chat.view(&private).is_none());
 
+    let news = bench.chat.news(LONG).unwrap();
+    assert_eq!((news.end, news.stored), (Some(End::OtherAccount), vec![]));
+    assert!(news.changed.contains(&private) && news.changed.contains(&HERE));
+    // The next one starts with nothing.
     bench.server.hold(None);
-    bench.chat.open(Some(HERE));
-    bench.server.write(1, FRIEND, "for all");
-    bench.until("it works", |bench| bench.texts() == ["for all"]);
-    bench.chat.send_again(refused);
-    bench.chat.send(HERE, "from the other".into());
-    bench.until("it left", |bench| bench.server.texts(1).len() == 2);
-    for (place, text) in [(&HERE, "mine too"), (&hidden, "mine")] {
-        let unsent = bench.chat.view(place).unwrap().unsent.clone();
-        let it = unsent.iter().find(|it| it.text == text).unwrap();
-        assert_eq!(it.sending, Sending::Failed(NotSent::Moved), "{text}");
+    bench.starts_again();
+    bench.until("it works", |bench| bench.texts() == ["one"]);
+    assert!(bench.chat.view(&private).is_none());
+    assert_eq!(bench.server.texts(1), ["one"]);
+}
+
+/// Whoever types does not know that he is somebody else by now.
+#[test]
+fn what_was_typed_for_the_account_before_goes_nowhere() {
+    for _ in 0..5 {
+        let mut bench = Bench::ready();
+        bench.chat.send(HERE, "one".into());
+        bench.until("it arrived", |bench| bench.server.texts(1) == ["one"]);
+        // Nothing leaves with the old token any more, so whatever arrives now is from the other account.
+        bench.server.set_account("@other:fake.test");
+        let end = Instant::now() + SOON;
+        let mut typed = 0;
+        while !bench.news.iter().any(|news| news.end.is_some()) {
+            assert!(Instant::now() < end, "it goes on");
+            bench.chat.send(HERE, format!("typed {typed}"));
+            typed += 1;
+            bench.news.extend(bench.chat.news(Duration::ZERO));
+        }
+        bench.chat.send(HERE, "and more".into());
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(typed > 0 && bench.chat.conversations().is_empty());
+        assert_eq!(bench.chat.news(Duration::ZERO), None);
+        assert_eq!(bench.server.texts(1), ["one"]);
     }
-    assert!(bench.server.texts(2).is_empty());
 }
 
 /// From the first request on, and also if it has the right certificate without its key.

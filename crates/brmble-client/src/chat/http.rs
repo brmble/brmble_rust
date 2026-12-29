@@ -64,11 +64,6 @@ impl Host {
         *lock(&self.certificate)
     }
 
-    pub fn trust(&self, certificate: Fingerprint) {
-        *lock(&self.certificate) = Some(certificate);
-        lock(&self.idle).clear();
-    }
-
     /// For the header `Host`.
     pub fn name(&self) -> String {
         let address = ServerAddress {

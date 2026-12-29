@@ -1052,42 +1052,6 @@ fn a_conversation_of_another_account_is_gone_and_that_is_told() {
     assert_eq!(chat.conversations().count(), 0);
 }
 
-/// The next one can be another server, so it gets nothing that this one gave.
-#[test]
-fn a_new_login_comes_before_everything_else() {
-    let mut world = quiet();
-    world.server.writes(ROOM, THEM);
-    world.rests();
-    let before = world.seen(ROOM);
-    world.says(ROOM);
-    all_asked(&mut world);
-    world.chat.log_in_again();
-    assert_eq!(world.chat.token(), None);
-    let (ticket, request) = world.chat.next(world.now).unwrap();
-    assert!(matches!(request, Request::Token { .. }), "{request:?}");
-    assert!(world.chat.next(world.now).is_none());
-    // Trying again does not bring the old token back.
-    world.chat.on_answer(world.now, ticket, 409, b"");
-    assert_eq!(world.chat.state(), State::Stopped(Stop::NameTaken));
-    world.chat.retry();
-    let (ticket, request) = world.chat.next(world.now).unwrap();
-    assert!(matches!(request, Request::Token { .. }), "{request:?}");
-    assert!(world.chat.next(world.now).is_none());
-    // What was asked before counts for nothing, and the account is the same.
-    for asked in std::mem::take(&mut world.asked) {
-        world.chat.on_answer(world.now, asked.ticket, 200, b"{}");
-    }
-    assert_eq!(world.seen(ROOM), before);
-    let (status, answer) = world.server.answer(&request, None);
-    let answer = answer.to_string();
-    world
-        .chat
-        .on_answer(world.now, ticket, status, answer.as_bytes());
-    world.rests();
-    world.is_right();
-    assert_eq!(world.server.messages(ROOM).len(), 2);
-}
-
 #[test]
 fn a_waiting_message_goes_to_no_other_room() {
     let mut world = quiet();

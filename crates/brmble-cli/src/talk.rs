@@ -350,6 +350,12 @@ impl Peer {
                 println!("{text}");
             }
         }
+        if self.chat.as_ref().is_some_and(Written::is_over) {
+            self.chat = self.chat.take().and_then(Written::again).transpose()?;
+            if self.chat.is_none() {
+                println!("the chat stops until the next connection");
+            }
+        }
         while let Some(text) = self.texts.try_recv() {
             let chat = self.chat.as_ref();
             let is_twice = chat.is_some_and(|chat| chat.shows(&text));

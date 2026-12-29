@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use brmble_client::call::Call;
 use brmble_client::chat::{
-    Api, Certificate, Chat, ChatConfig, Conversation, Line, NotSent, Number, Sending, State,
+    Api, Certificate, Chat, ChatConfig, Conversation, End, Line, NotSent, Number, Sending, State,
 };
 use brmble_client::{Identity, ROOT_CHANNEL, ReceivedText, TextFrom, TextPlace, TextTarget};
 
@@ -14,6 +14,12 @@ use crate::show::clean;
 
 pub struct Written {
     chat: Chat,
+    /// For a new one.
+    config: ChatConfig,
+    /// The server gave us another account, so this one is over.
+    is_over: bool,
+    /// That happened before on this connection.
+    has_moved: bool,
     channels: BTreeSet<u32>,
     /// Where we are.
     here: Option<u32>,
@@ -36,14 +42,20 @@ impl Written {
         name: &str,
     ) -> Option<io::Result<Self>> {
         let api = Api::from_welcome(welcome, host)?;
-        let chat = Chat::start(ChatConfig {
+        Some(Self::with(ChatConfig {
             api,
             identity: identity.clone(),
             name: name.to_owned(),
             certificate: None,
-        });
-        Some(chat.map(|chat| Self {
-            chat,
+        }))
+    }
+
+    fn with(config: ChatConfig) -> io::Result<Self> {
+        Ok(Self {
+            chat: Chat::start(config.clone())?,
+            config,
+            is_over: false,
+            has_moved: false,
             channels: BTreeSet::new(),
             here: None,
             shown: BTreeSet::new(),
@@ -51,6 +63,24 @@ impl Written {
             failed: BTreeSet::new(),
             state: State::Starts,
             is_live: false,
+        })
+    }
+
+    /// Whether [`Written::again`] has to take its place.
+    pub fn is_over(&self) -> bool {
+        self.is_over
+    }
+
+    /// A new one for the account that we have now. If the server changes its mind once more, there is none until the next
+    /// connection: it could go on like that for ever.
+    pub fn again(self) -> Option<io::Result<Self>> {
+        if self.has_moved {
+            return None;
+        }
+        let new = Self::with(self.config);
+        Some(new.map(|new| Self {
+            has_moved: true,
+            ..new
         }))
     }
 
@@ -125,6 +155,7 @@ impl Written {
         (self.state, self.is_live) = (news.state, news.is_live);
         match news.certificate {
             Some(Certificate::First(certificate)) => {
+                self.config.certificate = Some(certificate);
                 let hex = certificate.0.map(|byte| format!("{byte:02x}")).concat();
                 told.push(format!("the certificate of the chat: {hex}"));
             }
@@ -132,6 +163,13 @@ impl Written {
                 told.push("the chat has ANOTHER certificate now, so it stands still".into());
             }
             None => {}
+        }
+        if news.end == Some(End::OtherAccount) {
+            self.is_over = true;
+            told.push(
+                "the server gave you another account in the chat. What you wrote and did not arrive is not sent".into(),
+            );
+            return told;
         }
         for stored in news.stored {
             // Those with plain Mumble get it from us.

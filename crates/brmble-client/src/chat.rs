@@ -3,6 +3,9 @@
 //! One thread does all of it, `brmble-chat`, at normal priority. It shares no lock with voice. The calls of [`Chat`]
 //! only leave a note for that thread, so whoever makes one never waits for the network or for a long answer.
 //!
+//! **A [`Chat`] has one account and one certificate, its whole life.** If the server gives us another account, or if it
+//! has another certificate and the user says that it is right, the next one starts with nothing.
+//!
 //! **Nothing goes to the disk and nothing to a log.** The token of the server never leaves this module, and `Debug`
 //! shows no text.
 
@@ -101,8 +104,19 @@ impl fmt::Debug for Stored {
 pub enum Certificate {
     /// The first one that we saw. Keep it, and give it along the next time.
     First(Fingerprint),
-    /// Another one than we know. **The chat stands still** until [`Chat::trust`]. Voice does not notice.
+    /// Another one than we know. **The chat stands still.** If the user says that it is right, a new [`Chat`] can start
+    /// with it. Voice does not notice.
     Other(Fingerprint),
+}
+
+/// Why nothing more comes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    /// We wanted that.
+    Closed,
+    /// The server says that we are somebody else now. What the one before saw is not here any more, and what he wrote
+    /// and did not arrive goes nowhere.
+    OtherAccount,
 }
 
 /// What happened since the last time.
@@ -116,8 +130,8 @@ pub struct News {
     pub changed: BTreeSet<Conversation>,
     pub stored: Vec<Stored>,
     pub certificate: Option<Certificate>,
-    /// Nothing more comes.
-    pub has_ended: bool,
+    /// With this, nothing more comes.
+    pub end: Option<End>,
 }
 
 /// The chat of one server. Dropping it ends it at once, see also [`Chat::close`].
@@ -137,7 +151,6 @@ enum Note {
     SendAgain(Number),
     TakeBack(Number),
     Retry,
-    Trust(Fingerprint),
     Close,
 }
 
@@ -151,6 +164,17 @@ struct Shown {
     views: BTreeMap<Conversation, Arc<View>>,
     news: News,
     is_new: bool,
+}
+
+impl Shown {
+    /// Only the certificate stays, which is no secret of an account.
+    fn move_out(&mut self) {
+        let gone = std::mem::take(&mut self.views).into_keys();
+        self.news.changed.extend(gone);
+        self.news.stored.clear();
+        self.news.is_live = false;
+        self.news.end = Some(End::OtherAccount);
+    }
 }
 
 impl Board {
@@ -181,7 +205,7 @@ impl Chat {
                     changed: BTreeSet::new(),
                     stored: Vec::new(),
                     certificate: None,
-                    has_ended: false,
+                    end: None,
                 },
                 is_new: false,
             }),
@@ -278,23 +302,18 @@ impl Chat {
         self.note(Note::Retry);
     }
 
-    /// The user accepts the other certificate.
-    pub fn trust(&self, certificate: Fingerprint) {
-        self.note(Note::Trust(certificate));
-    }
-
     /// Tells the server what was read, and ends. It takes two seconds at most.
     pub fn close(self) {
         self.note(Note::Close);
         let shown = self.board.lock();
-        let is_there = |shown: &mut Shown| !shown.news.has_ended;
+        let is_there = |shown: &mut Shown| shown.news.end.is_none();
         let _ = self
             .board
             .changed
             .wait_timeout_while(shown, LAST_WORDS, is_there);
     }
 
-    /// If the thread is gone, [`News::has_ended`] says so.
+    /// If the thread is gone, [`News::end`] says so.
     fn note(&self, note: Note) {
         let _ = self.notes.send(note);
     }
@@ -331,6 +350,8 @@ struct Worker {
     has_certificate: bool,
     /// Another certificate. Nothing is asked until the user says that it is right.
     is_stopped: bool,
+    /// We are somebody else now.
+    has_moved: bool,
     closes: Option<Instant>,
 }
 
@@ -355,6 +376,7 @@ impl Worker {
             refused: Vec::new(),
             changed: BTreeSet::new(),
             is_stopped: false,
+            has_moved: false,
             closes: None,
         }
     }
@@ -389,8 +411,13 @@ impl Worker {
                 Some(news) = self.socket_news.recv() => self.on_socket(news),
                 () = &mut rest => {}
             }
+            // Before anything of the new account is asked or shown. What still waits in `notes` is for the old one.
+            if self.has_moved {
+                return self.board.change(Shown::move_out);
+            }
         }
-        self.board.change(|shown| shown.news.has_ended = true);
+        self.board
+            .change(|shown| shown.news.end = Some(End::Closed));
     }
 
     fn ask(&mut self) {
@@ -425,7 +452,7 @@ impl Worker {
                 let before = self.core.account().map(str::to_owned);
                 self.core.on_answer(now, ticket, status, &body);
                 if before.is_some() && before.as_deref() != self.core.account() {
-                    self.leave_account();
+                    self.has_moved = true;
                 }
             }
             Err(failure) => {
@@ -441,21 +468,6 @@ impl Worker {
             self.has_certificate = true;
             self.show_certificate(Certificate::First(certificate));
         }
-    }
-
-    /// Nothing that was asked for the account before goes on, and nothing that was written there goes to the new one.
-    fn leave_account(&mut self) {
-        self.end_requests();
-        for (conversation, unsent) in &mut self.refused {
-            unsent.sending = Sending::Failed(NotSent::Moved);
-            self.changed.insert(conversation.clone());
-        }
-    }
-
-    /// Each of them ends its connection.
-    fn end_requests(&mut self) {
-        self.asked = JoinSet::new();
-        self.sync = None;
     }
 
     fn on_socket(&mut self, news: SocketNews) {
@@ -476,7 +488,9 @@ impl Worker {
 
     fn stop(&mut self, certificate: Fingerprint) {
         self.is_stopped = true;
-        self.end_requests();
+        // Each of them ends its connection.
+        self.asked = JoinSet::new();
+        self.sync = None;
         self.end_socket();
         self.show_certificate(Certificate::Other(certificate));
     }
@@ -524,13 +538,6 @@ impl Worker {
                 self.take_refused(number);
             }
             Note::Retry => self.core.retry(),
-            Note::Trust(certificate) => {
-                self.host.trust(certificate);
-                self.is_stopped = false;
-                self.end_requests();
-                self.end_socket();
-                self.core.log_in_again();
-            }
             Note::Close => {
                 self.core.close();
                 self.end_socket();
@@ -586,12 +593,6 @@ impl Worker {
     }
 
     fn send_refused_again(&mut self, number: Number) {
-        let is_moved = |(_, it): &(_, Unsent)| {
-            it.number == number && it.sending == Sending::Failed(NotSent::Moved)
-        };
-        if self.refused.iter().any(is_moved) {
-            return;
-        }
         if let Some((conversation, unsent)) = self.take_refused(number) {
             self.send(number, conversation, unsent.text);
         }

@@ -375,3 +375,46 @@ fn a_message_that_did_not_leave_can_go_again() {
     let anna = anna.ends();
     assert!(anna.contains("your message did not leave"), "{anna}");
 }
+
+#[test]
+fn another_account_has_another_chat() {
+    let fake = FakeServer::start("secret").unwrap();
+    let chat = FakeChat::start().unwrap();
+    fake.set_welcome(&format!("Welcome{}", chat.marker()));
+    let mut anna = Typist::start(fake.address(), "anna", Some("Lobby"));
+    until("the chat knows her", || chat.sockets() == 1);
+    std::thread::sleep(Duration::from_millis(500));
+    chat.hold(Some("/send/"));
+    anna.types("say one");
+    until("it is on its way", || chat.held() == 1);
+    let logins = || {
+        let asked = chat.asked().into_iter();
+        asked.filter(|asked| asked.path == "/auth/token").count()
+    };
+    let before = logins();
+    chat.set_account("@other:fake.test");
+    // One for the old chat, and one for the new.
+    until("a new chat", || {
+        logins() == before + 2 && chat.sockets() == 1
+    });
+    chat.hold(None);
+    std::thread::sleep(Duration::from_millis(500));
+    anna.types("say two");
+    until("it is in the chat", || chat.texts(1) == ["two"]);
+
+    chat.set_account("@third:fake.test");
+    until("no chat", || chat.sockets() == 0);
+    let before = logins();
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(logins(), before, "it could go on for ever");
+    anna.types("say three");
+    let is_three = |seen: &Seen| matches!(seen, Seen::Text { html, .. } if html == "three");
+    until("it goes over Mumble", || fake.count(is_three) == 1);
+    let anna = anna.ends();
+    assert!(
+        anna.contains("What you wrote and did not arrive is not sent"),
+        "{anna}"
+    );
+    assert!(anna.contains("the chat stops"), "{anna}");
+    assert_eq!(chat.texts(1), ["two"]);
+}
