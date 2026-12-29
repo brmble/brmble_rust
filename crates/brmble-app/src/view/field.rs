@@ -11,8 +11,8 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, GlobalElementId, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Role, ShapedLine,
-    SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, actions, fill,
-    point, prelude::*, px, relative, rgb, size,
+    SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div,
+    fill, point, prelude::*, px, relative, rgb, size,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -69,7 +69,8 @@ pub fn keys() -> [KeyBinding; 14] {
 
 pub struct Field {
     id: &'static str,
-    name: &'static str,
+    /// While a field for sentences is empty, it also shows this.
+    name: SharedString,
     /// Shows dots, and gives its text neither to the clipboard nor to a screen reader.
     secret: bool,
     /// In bytes.
@@ -94,7 +95,7 @@ impl Field {
     pub fn new(id: &'static str, name: &'static str, secret: bool, cx: &mut Context<Self>) -> Self {
         Self {
             id,
-            name,
+            name: name.into(),
             secret,
             longest: SHORT,
             is_prose: false,
@@ -113,6 +114,13 @@ impl Field {
     pub fn prose(mut self, longest: usize) -> Self {
         (self.longest, self.is_prose) = (longest, true);
         self
+    }
+
+    pub fn rename(&mut self, name: String, cx: &mut Context<Self>) {
+        if *self.name != *name {
+            self.name = name.into();
+            cx.notify();
+        }
     }
 
     pub fn text(&self) -> &str {
@@ -511,7 +519,9 @@ impl Render for Field {
         } else {
             Role::TextInput
         };
-        part(self.id, role, self.name)
+        let hint = (self.is_prose && self.content.is_empty()).then(|| self.name.clone());
+        part(self.id, role, self.name.clone())
+            .relative()
             .when(!self.secret, |field| field.aria_value(self.content.clone()))
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -547,6 +557,16 @@ impl Render for Field {
             .line_height(px(24.))
             // In a field the cursor alone is easy to miss, so this also shows after a click.
             .focus(|style| style.border_2().border_color(rgb(FOCUS)))
+            .children(hint.map(|hint| {
+                // Beside the cursor. It takes no place from the text.
+                div()
+                    .absolute()
+                    .left(px(16.))
+                    .right(px(12.))
+                    .truncate()
+                    .text_color(rgb(INK_SOFT))
+                    .child(hint)
+            }))
             .child(Text { field: cx.entity() })
     }
 }

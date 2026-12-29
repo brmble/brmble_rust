@@ -218,6 +218,9 @@ struct Shared {
     /// Goes up as long as somebody holds the talk button. 0 means that nobody does. It is a number and
     /// not a time, so that both sides need only their own clock.
     held: AtomicU64,
+    /// The user writes a message. The call looks at this itself, so it also counts while the worker stands
+    /// still.
+    writes: Arc<AtomicBool>,
     /// The number of the intent for the choice of a key that the user still wants, or 0, or [`TAKEN`].
     chooses: AtomicU64,
     /// What the call did until now, for a test that has to explain why it failed.
@@ -254,6 +257,7 @@ pub fn link(model: Model, now: Instant) -> (Front, Back, wake::Receiver<()>) {
         inbox: Mutex::new(Inbox::new()),
         closed: AtomicBool::new(false),
         held: AtomicU64::new(0),
+        writes: Arc::default(),
         chooses: AtomicU64::new(0),
         #[cfg(test)]
         report: Mutex::default(),
@@ -389,6 +393,11 @@ impl Front {
         }
         // Full means that it will look anyway. Without a worker the intent stays open, and that shows.
         let _ = self.bell.try_send(());
+    }
+
+    /// Whether the user writes a message now, see [`CallConfig::writes`](brmble_client::call::CallConfig::writes).
+    pub fn writes(&self, writes: bool) {
+        self.shared.writes.store(writes, Ordering::Release);
     }
 
     /// The talk button is still down. `false` if it is not down for the worker any more, because it did
@@ -546,6 +555,11 @@ impl Back {
             shared: self.shared.clone(),
             number,
         }
+    }
+
+    /// For the call: see [`Front::writes`].
+    pub fn writes(&self) -> Arc<AtomicBool> {
+        self.shared.writes.clone()
     }
 
     /// Whether somebody holds the talk button, as far as the window says. Ask this in every round.

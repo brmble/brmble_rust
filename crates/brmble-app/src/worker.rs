@@ -11,8 +11,9 @@ use std::collections::BTreeMap;
 use std::io;
 use std::mem;
 use std::net::IpAddr;
+use std::sync::atomic::AtomicBool;
 #[cfg(test)]
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -103,6 +104,7 @@ pub fn start(options: Options) -> io::Result<(Front, Receiver<()>, Worker)> {
         state.unanswered = options.unanswered;
     }
     let (front, back, changes) = link(state.model.clone(), Instant::now());
+    state.keys.writes = back.writes();
     let thread = thread::Builder::new().name("brmble-app".into());
     let thread = thread.spawn(move || state.run(back))?;
     Ok((front, changes, Worker(thread)))
@@ -140,6 +142,8 @@ struct State {
 #[derive(Default)]
 struct Keys {
     keyboard: Option<Arc<dyn Keyboard>>,
+    /// The user writes a message.
+    writes: Arc<AtomicBool>,
     key: Option<Key>,
     /// Comes with the intent to choose a key.
     asked: Option<Asked>,
@@ -906,6 +910,7 @@ impl State {
             },
             bluetooth: self.kept.headsets.ids(),
             keyboard: self.keys.keyboard.clone(),
+            writes: self.keys.writes.clone(),
             ..usual
         }
     }

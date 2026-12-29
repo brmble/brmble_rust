@@ -1,17 +1,21 @@
 //! The chat: what is new, what counts as read, and what leaves when somebody writes.
 
-use brmble_client::{Author, ReceivedText, TextError, TextId, TextPlace};
+use brmble_client::talk_key::KeyKind;
+use brmble_client::{Author, ReceivedText, TextError, TextFrom, TextId, TextPlace};
+use std::sync::atomic::Ordering;
 
 use super::*;
 use crate::chat::{Chat, Sending};
+use crate::key::KeyNow;
 use crate::link::Words;
 
 /// The channel of the made-up server that we are in.
 const HERE: u32 = 2;
+const LOBBY: u32 = 1;
 
 fn text(place: TextPlace, text: &str) -> ReceivedText {
     ReceivedText {
-        from: Some(Author {
+        from: TextFrom::User(Author {
             session: 1,
             name: "Fennel".into(),
             hash: None,
@@ -45,6 +49,40 @@ impl Bench<'_> {
             self.publish();
             self.wait(LOOK);
         }
+    }
+
+    fn message_to(&self, channel: u32) -> String {
+        format!("Message to {}", self.model.channel_name(channel))
+    }
+
+    /// What is in the field.
+    fn written(&mut self) -> String {
+        let field = self.node("chat-text");
+        field["value"].as_str().unwrap_or_default().to_owned()
+    }
+
+    /// What the window wants to send since the last time.
+    fn said(&mut self) -> Vec<(u32, String)> {
+        let said = self
+            .intents()
+            .into_iter()
+            .filter_map(|intent| match intent {
+                Intent::Say { channel, words, .. } => Some((channel, words.0)),
+                _ => None,
+            });
+        said.collect()
+    }
+
+    /// The window does not know it yet.
+    fn model_moves_to(&mut self, channel: u32) {
+        let me = self.model.me;
+        self.model.users.get_mut(&me).unwrap().channel = channel;
+        self.chat().enter(channel);
+    }
+
+    fn moves_to(&mut self, channel: u32) {
+        self.model_moves_to(channel);
+        self.goes_on();
     }
 
     fn parts(&mut self) -> Vec<String> {
@@ -95,6 +133,124 @@ fn an_empty_chat_says_what_it_does_not_have(cx: &mut TestAppContext) {
         "chat-text",
         "nobody has to click before he types"
     );
+}
+
+/// Somebody else can move us, also in the middle of a word.
+#[gpui::test]
+fn a_text_stays_in_the_channel_in_which_it_was_written(cx: &mut TestAppContext) {
+    let mut bench = bench(cx);
+    let (here, lobby) = (bench.message_to(HERE), bench.message_to(LOBBY));
+    bench.click("show-chat");
+    assert_eq!(bench.says("chat-text"), here);
+    bench.cx.simulate_input("only for here");
+
+    bench.moves_to(LOBBY);
+    assert_eq!(
+        (bench.says("chat-text"), bench.written()),
+        (lobby, "".into())
+    );
+    bench.cx.simulate_keystrokes("enter");
+    assert_eq!(bench.said(), []);
+    bench.cx.simulate_input("for the lobby");
+    // Enter comes before the window hears of the move.
+    bench.model_moves_to(HERE);
+    bench.cx.simulate_keystrokes("enter");
+    assert_eq!(bench.said(), [(LOBBY, "for the lobby".to_owned())]);
+
+    bench.goes_on();
+    assert_eq!(bench.written(), "only for here");
+    bench.cx.simulate_keystrokes("enter");
+    assert_eq!(bench.said(), [(HERE, "only for here".to_owned())]);
+    bench.moves_to(LOBBY);
+    assert_eq!(bench.written(), "");
+    bench.moves_to(HERE);
+    assert_eq!(bench.written(), "");
+}
+
+#[gpui::test]
+fn a_text_that_comes_back_stays_in_its_channel(cx: &mut TestAppContext) {
+    let mut bench = bench(cx);
+    bench.click("show-chat");
+    // Without a connection it is not sent.
+    bench.chat().say(HERE, "again".into(), None);
+    bench.goes_on();
+    bench.click("message-1-change");
+    assert_eq!(bench.written(), "again");
+    bench.moves_to(LOBBY);
+    assert_eq!(bench.written(), "");
+    bench.moves_to(HERE);
+    assert_eq!(bench.written(), "again");
+}
+
+/// The server can give the number of a channel to another one later.
+#[gpui::test]
+fn a_channel_that_is_gone_takes_what_was_written_along(cx: &mut TestAppContext) {
+    let mut bench = bench(cx);
+    bench.click("show-chat");
+    bench.cx.simulate_input("only for here");
+    bench.moves_to(LOBBY);
+    let gone = bench.model.channels.remove(&HERE).unwrap();
+    bench.goes_on();
+    bench.model.channels.insert(HERE, gone);
+    bench.moves_to(HERE);
+    assert_eq!(bench.written(), "");
+}
+
+/// A letter as a talk key, and he writes.
+#[gpui::test]
+fn it_says_that_a_key_that_types_does_not_talk_now(cx: &mut TestAppContext) {
+    let mut bench = bench(cx);
+    bench.model.settings.talk = Talk::Key(Some("F".into()));
+    bench.model.settings.kind = Some(KeyKind::Types);
+    bench.voice().key = KeyNow::Works;
+    bench.goes_on();
+    let writes = bench.worker.writes();
+    let now = |bench: &mut Bench| (bench.says("voice-state"), writes.load(Ordering::Acquire));
+    let talks = || ("Hold F to talk".to_owned(), false);
+    let types = || {
+        (
+            "F only types now. Click outside the text to talk".to_owned(),
+            true,
+        )
+    };
+    assert_eq!(now(&mut bench), talks());
+    bench.click("show-chat");
+    bench.goes_on();
+    assert_eq!(now(&mut bench), types());
+    // The key that he types with has to go up first, and nobody has to know.
+    bench.voice().key = KeyNow::LetGo;
+    bench.goes_on();
+    assert_eq!(now(&mut bench), types());
+    bench.voice().key = KeyNow::Works;
+    bench.click("chat");
+    bench.goes_on();
+    assert_eq!(now(&mut bench), talks());
+    bench.click("chat-text");
+    bench.goes_on();
+    assert_eq!(now(&mut bench), types());
+
+    // Another program is in front. The call looks at that itself.
+    bench.cx.deactivate_window();
+    bench.goes_on();
+    assert_eq!(bench.says("voice-state"), "Hold F to talk");
+    bench.cx.update(|window, _| window.activate_window());
+    bench.goes_on();
+    assert_eq!(now(&mut bench), types());
+    // The field is not there any more.
+    bench.click("show-people");
+    bench.goes_on();
+    assert_eq!(now(&mut bench), talks());
+    bench.click("show-chat");
+    bench.click("open-settings");
+    bench.goes_on();
+    assert_eq!(now(&mut bench), talks());
+    bench.click("settings-close");
+
+    // This one types nothing.
+    bench.model.settings.kind = Some(KeyKind::Other);
+    bench.click("chat-text");
+    bench.goes_on();
+    assert_eq!(bench.says("voice-state"), "Hold F to talk");
 }
 
 #[gpui::test]

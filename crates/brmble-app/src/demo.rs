@@ -9,7 +9,8 @@ use brmble_client::call::{Backend, Connection, Direction, Level};
 use brmble_client::talk_key::{KeyKind, Why};
 use brmble_client::{
     Author, Channel, ConnectionError, Fingerprint, OfflineReason, ROOT_CHANNEL, ReceivedText,
-    RejectType, ServerAddress, TextError, TextId, TextPlace, User, UserHash, VoiceBlocked,
+    RejectType, ServerAddress, TextError, TextFrom, TextId, TextPlace, User, UserHash,
+    VoiceBlocked,
 };
 use futures::channel::mpsc::Receiver;
 
@@ -345,7 +346,7 @@ fn conversation() -> Chat {
     let mut chat = Chat::default();
     chat.enter(2);
     let theirs = |name: &str, text: &str| ReceivedText {
-        from: Some(Author {
+        from: TextFrom::User(Author {
             session: 1,
             name: name.into(),
             hash: None,

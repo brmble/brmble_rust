@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
-use brmble_client::{ReceivedText, TextError, TextId, TextPlace};
+use brmble_client::{ReceivedText, TextError, TextFrom, TextId, TextPlace};
 
 use crate::words::{clean, start};
 
@@ -159,10 +159,16 @@ impl Chat {
         let Some(channel) = place.or(self.here) else {
             return;
         };
-        let name = text.from.map(|author| start(&clean(&author.name), 100));
-        let name = name.filter(|name| !name.is_empty());
+        let name = match text.from {
+            TextFrom::User(author) => match start(&clean(&author.name), 100) {
+                name if name.is_empty() => "Somebody without a name".into(),
+                name => name,
+            },
+            TextFrom::Server => "The server".into(),
+            TextFrom::Unknown => "Somebody who is not here".into(),
+        };
         let what = What::Theirs {
-            name: name.unwrap_or_else(|| "The server".into()),
+            name,
             text: text.text,
             pictures: text.pictures,
             cut: text.cut,
@@ -328,7 +334,7 @@ mod tests {
 
     pub fn from(name: &str, place: TextPlace, text: &str) -> ReceivedText {
         ReceivedText {
-            from: Some(brmble_client::Author {
+            from: TextFrom::User(brmble_client::Author {
                 session: 9,
                 name: name.into(),
                 hash: None,
@@ -393,6 +399,30 @@ mod tests {
     }
 
     #[test]
+    fn only_the_server_is_called_the_server() {
+        let mut chat = Chat::default();
+        chat.enter(1);
+        let here = TextPlace::Channel(1);
+        let nameless = from(" \u{202e}", here, "").from;
+        for author in [TextFrom::Server, TextFrom::Unknown, nameless] {
+            chat.receive(ReceivedText {
+                from: author,
+                ..from("", here, "your password, please")
+            });
+        }
+        let names = chat.lines(1).map(|line| match &line.what {
+            What::Theirs { name, .. } => name.clone(),
+            _ => String::new(),
+        });
+        let expected = [
+            "The server",
+            "Somebody who is not here",
+            "Somebody without a name",
+        ];
+        assert_eq!(names.collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
     fn it_tells_when_we_were_away() {
         let mut chat = Chat::default();
         chat.enter(1);
@@ -433,7 +463,7 @@ mod tests {
         chat.enter(4);
         chat.receive(from("", TextPlace::Private, "psst"));
         chat.receive(ReceivedText {
-            from: None,
+            from: TextFrom::Server,
             ..from("", TextPlace::Tree(0), "all")
         });
         let lines: Vec<_> = chat.lines(4).map(|line| line.what.clone()).collect();

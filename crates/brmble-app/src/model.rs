@@ -269,6 +269,8 @@ pub enum VoiceState {
     InVain(String),
     /// This key is down, and counts again when it was up.
     LetGo(String),
+    /// The user writes a message, and this key is a part of that.
+    Types(String),
     Ready,
 }
 
@@ -307,6 +309,14 @@ impl Voice {
 }
 
 impl VoiceState {
+    /// The same while the user writes with a key that types.
+    pub fn while_writing(self) -> Self {
+        match self {
+            Self::HoldKey(Some(key)) | Self::LetGo(key) => Self::Types(key),
+            other => other,
+        }
+    }
+
     pub fn text(&self) -> String {
         match self {
             Self::Unknown => "State unknown. Others may hear you".into(),
@@ -329,6 +339,10 @@ impl VoiceState {
             Self::Starts(key) => format!("{} is not ready yet", clean(key)),
             Self::InVain(key) => format!("{} is down, but nothing is sent", clean(key)),
             Self::LetGo(key) => format!("Let go of {} first", clean(key)),
+            Self::Types(key) => format!(
+                "{} only types now. Click outside the text to talk",
+                clean(key)
+            ),
             Self::Ready => "Speak to send".into(),
         }
     }

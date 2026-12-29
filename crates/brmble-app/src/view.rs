@@ -197,7 +197,7 @@ struct View {
     /// The button that chooses the talk key.
     key: FocusHandle,
     swallowed: Swallowed,
-    _subscriptions: [Subscription; 8],
+    _subscriptions: [Subscription; 10],
 }
 
 impl View {
@@ -215,10 +215,15 @@ impl View {
         };
         let address = field("connect-address", "Address of the server", false, cx);
         let password = field("connect-password", "Password of the server", true, cx);
-        let words = cx.new(|cx| {
-            Field::new("chat-text", "Message to this channel", false, cx).prose(chat::LONGEST)
-        });
+        let words = cx.new(|cx| Field::new("chat-text", "Message", false, cx).prose(chat::LONGEST));
+        let writing = words.read(cx).focus_handle().clone();
         let subscriptions = [
+            cx.on_focus(&writing, window, |this, window, cx| {
+                this.tell_writes(window, cx);
+            }),
+            cx.on_blur(&writing, window, |this, window, cx| {
+                this.tell_writes(window, cx);
+            }),
             // The button to send is only there with a text.
             cx.observe(&words, |_, _, cx| cx.notify()),
             cx.observe(&address, |this, _, cx| this.address_changed(cx)),
@@ -367,8 +372,7 @@ impl View {
             self.adjusted = None;
             self.people_scroll.reset();
             if Page::from(&self.model.stage) != Page::Main {
-                // Another server, or another day: what was not sent does not belong there.
-                self.chat.open = false;
+                self.chat.close();
                 self.words.update(cx, |field, cx| field.set("", cx));
             }
             self.fill_in(cx);
@@ -533,7 +537,7 @@ impl Render for View {
                     .child(column)
                     .when(main, |row| row.child(self.side(narrow, window, cx))),
             )
-            .children(voice.map(|voice| self.bar(&voice, narrow, low, cx)))
+            .children(voice.map(|voice| self.bar(&voice, narrow, low, window, cx)))
     }
 }
 

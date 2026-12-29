@@ -3,6 +3,7 @@
 //! A message counts as read when it was on the screen, in an active window, with the end of the chat in
 //! view. Until then the button above the column and the title of the window say how many are new.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use gpui::{
@@ -20,6 +21,7 @@ use super::{Page, View};
 use crate::chat::{self, Line, Sending, What};
 use crate::link::{Intent, Words};
 use brmble_client::TextError;
+use brmble_client::talk_key::KeyKind;
 
 /// What fits in the field, in bytes. The server allows about as much.
 pub(super) const LONGEST: usize = 4000;
@@ -47,6 +49,9 @@ pub(super) struct ChatView {
     /// What is in the list, for this channel.
     rows: Vec<Row>,
     channel: Option<u32>,
+    /// What the user wrote in other channels and did not send. It comes back with the channel, so that
+    /// nobody else reads it.
+    drafts: BTreeMap<u32, String>,
     /// The line "new" comes after this one. It stays until the user went away from what he read.
     new_after: Option<u64>,
     /// The last thing that we said about what is read. The worker needs a moment to hear it.
@@ -65,6 +70,7 @@ impl Default for ChatView {
             list,
             rows: Vec::new(),
             channel: None,
+            drafts: BTreeMap::new(),
             new_after: None,
             reading: None,
             said: 0,
@@ -100,6 +106,12 @@ impl ChatView {
         self.rows = rows;
     }
 
+    /// Another server, or another day: what was not sent does not belong there.
+    pub fn close(&mut self) {
+        self.open = false;
+        self.drafts.clear();
+    }
+
     fn go_to_the_end(&self) {
         self.list.set_follow_mode(FollowMode::Tail);
     }
@@ -114,11 +126,34 @@ impl View {
             && window.is_window_active()
     }
 
+    /// Whether a key goes into a message, once this window is in front.
+    fn writes(&self, window: &Window, cx: &Context<Self>) -> bool {
+        self.chat.open
+            && !self.settings
+            && Page::from(&self.model.stage) == Page::Main
+            && self.words.read(cx).focus_handle().is_focused(window)
+    }
+
+    /// The call has to know it before the first key.
+    pub(super) fn tell_writes(&self, window: &Window, cx: &mut Context<Self>) {
+        self.front.writes(self.writes(window, cx));
+        cx.notify();
+    }
+
+    /// The talk key only types now.
+    pub(super) fn types_with_key(&self, window: &Window, cx: &Context<Self>) -> bool {
+        self.model.settings.kind == Some(KeyKind::Types)
+            && window.is_window_active()
+            && self.writes(window, cx)
+    }
+
     /// Keeps up what is new and what is read. Many times a second, because only a frame that was drawn
     /// tells what is on the screen.
     pub(super) fn follow_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.front.writes(self.writes(window, cx));
         let channel = self.model.own_channel();
         if self.chat.channel != channel {
+            self.change_draft(channel, cx);
             self.chat.channel = channel;
             self.chat.new_after = None;
             // Another connection counts its lines from the start again.
@@ -126,6 +161,12 @@ impl View {
             self.chat.rows = Vec::new();
             self.chat.list.reset(0);
             self.chat.go_to_the_end();
+        }
+        if let Some(channel) = channel {
+            let channels = &self.model.channels;
+            self.chat.drafts.retain(|id, _| channels.contains_key(id));
+            let name = format!("Message to {}", self.model.channel_name(channel));
+            self.words.update(cx, |field, cx| field.rename(name, cx));
         }
         let new = self.model.new_messages();
         let sees = self.sees_chat(window);
@@ -160,6 +201,17 @@ impl View {
             window.set_window_title(&title);
             self.chat.title = title;
         }
+    }
+
+    /// Puts away what is in the field, and takes out what was written in the new channel.
+    fn change_draft(&mut self, new: Option<u32>, cx: &mut Context<Self>) {
+        let written = self.words.read(cx).text().to_owned();
+        if let Some(old) = self.chat.channel.filter(|_| !written.is_empty()) {
+            self.chat.drafts.insert(old, written);
+        }
+        let draft = new.and_then(|new| self.chat.drafts.remove(&new));
+        let draft = draft.unwrap_or_default();
+        self.words.update(cx, |field, cx| field.set(&draft, cx));
     }
 
     pub(super) fn show_chat(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -321,8 +373,12 @@ impl View {
             .px(side)
             .py(px(if low { 8. } else { 12. }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "enter" && !event.is_held {
-                    this.write(window, cx);
+                if event.keystroke.key == "enter" {
+                    // Otherwise it also leaves a space in the field.
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        this.write(window, cx);
+                    }
                 }
             }))
             .children(full.then(|| {
@@ -363,7 +419,8 @@ impl View {
 
     fn write(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let words = self.words.read(cx).text().trim().to_owned();
-        let Some(channel) = self.model.own_channel().filter(|_| !words.is_empty()) else {
+        // The channel in which it was written, also if we are in another one since a moment.
+        let Some(channel) = self.chat.channel.filter(|_| !words.is_empty()) else {
             return;
         };
         self.chat.said += 1;
