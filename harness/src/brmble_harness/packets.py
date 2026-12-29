@@ -34,8 +34,11 @@ MOST = None  # The tests of other things stop after so many, see tests/conftest.
 VOTES = 12  # so many packets after the first one say where that one ends
 
 BLOCK = 15  # bytes that are zero in a block of 16 that the encryption changes
-# Bytes before a packet of Opus: the type, perhaps who speaks, its number (1 or 2) and its size (1 or 2).
-HEADERS = range(3, 7)
+# Bytes before a packet of Opus. In the format of before Mumble 1.5 those are 3 to 6: the type, perhaps who speaks, its
+# number and its size. In that of 1.5 they are 7 to 12: the type, for whom, perhaps who speaks, its number and its size,
+# all but the type with their key. crates/brmble-testkit/tests/headers.rs compares this with what the program writes.
+HEADERS = range(3, 13)
+ENDS = (0, 3)  # bytes after it. The format of 1.5 says there that a packet is the last one
 
 LOUDER = 100  # times the power, which is 20 dB: such a sound is no candidate for a packet
 A_CUT = 10  # so much better a start with one more cut has to fit. One packet of speech is worth hundreds
@@ -75,9 +78,10 @@ def comes_as(packet):
     Mumble does the same. So this is for a packet of digital silence, and nobody can hear it."""
     forms = [packet]
     if BLOCK * b"\0" in packet:
-        for header in HEADERS:
-            at = ((header + len(packet) - 1) // 16 - 1) * 16 - header
-            if at >= 0 and not any(packet[at : at + BLOCK]):
+        # The block has to be of this packet alone: what is after it is never zero.
+        places = {((header + len(packet) + end - 1) // 16 - 1) * 16 - header for header in HEADERS for end in ENDS}
+        for at in sorted(places):
+            if 0 <= at <= len(packet) - BLOCK and not any(packet[at : at + BLOCK]):
                 forms.append(packet[:at] + b"\1" + packet[at + 1 :])
     return forms
 

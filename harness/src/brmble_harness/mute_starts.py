@@ -114,7 +114,7 @@ def make(folder, count, seed):
         x.astype("<f4").tofile(folder / f"{name}.f32")
         plan = "".join(f"{at:.6f} {what}\n" for at, what in _commands(kind, rng, begins))
         (folder / f"{name}.plan").write_text(plan, newline="\n")
-        udp = k // (2 * len(KINDS)) % 2 == 0
+        udp = ROUTES[k // (2 * len(KINDS)) % len(ROUTES)]
         scenes.append({"scene": name, "kind": kind, "other_speech": new, "udp": udp, **about})
     return scenes
 
@@ -235,9 +235,9 @@ def search(base):
 def run(folder, program, scenes, jobs=1):
     """Lets the program send the scenes, and searches all packets."""
     bases = [str(Path(folder) / scene["scene"]) for scene in scenes]
-    for by_udp in (False, True):
-        if some := [base for base, scene in zip(bases, scenes, strict=True) if scene["udp"] == by_udp]:
-            subprocess.run([str(program), *(["--udp"] if by_udp else []), *some], check=True)
+    for udp in ROUTES:
+        if some := [base for base, scene in zip(bases, scenes, strict=True) if scene["udp"] == udp]:
+            subprocess.run([str(program), *(["--udp", udp] if udp else []), *some], check=True)
     with ProcessPoolExecutor(jobs) as pool:
         rows = [row for part in pool.map(search, bases) for row in part]
     return summary(scenes, rows)
@@ -246,6 +246,11 @@ def run(folder, program, scenes, jobs=1):
 # Any of these in one utterance, and the proof failed.
 BAD = ("missed", "loud", "gave_up")
 ALIKE = ("zeros", "repeats", "changed")
+
+
+# The format of a scene that goes through the encryption of UDP, which can change a bit of a silent packet, and None for
+# the tunnel. Both formats, always: the place of that bit depends on them, and once only the old one was tried.
+ROUTES = ("new", "old", None)
 
 
 def summary(scenes, rows, empty=()):
@@ -267,7 +272,8 @@ def summary(scenes, rows, empty=()):
     groups = {kind: [r for r in rows if about[r["scene"]]["kind"] == kind] for kind in dict.fromkeys(KINDS)}
     groups |= {
         "speech that was in no recording": [r for r in rows if about[r["scene"]]["other_speech"]],
-        "through the encryption of UDP": [r for r in rows if about[r["scene"]]["udp"]],
+        "by UDP, in the format of Mumble 1.5": [r for r in rows if about[r["scene"]]["udp"] == "new"],
+        "by UDP, in the format of before": [r for r in rows if about[r["scene"]]["udp"] == "old"],
         "one packet": [r for r in rows if r["packets"] == 1],
         "two to four packets": [r for r in rows if 1 < r["packets"] < 5],
         "a first packet without any sound": [r for r in rows if r["level_db"] <= -115],

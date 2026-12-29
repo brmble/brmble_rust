@@ -3,15 +3,16 @@
 //! microphone at which it left, its number, whether it is the last, the sample of the microphone that comes first in
 //! it, and the packet itself in hex. Opens no device and no network. For harness/src/brmble_harness/mute_starts.py.
 //!
-//! With `--udp` before the names, every packet is written as it comes out of the encryption of UDP, once from the
-//! talker to the server and once from there to the listener. That can change a bit of a silent packet.
+//! With `--udp new` or `--udp old` before the names, every packet is written as it comes out of the encryption of UDP,
+//! once from the talker to the server and once from there to the listener. That can change a bit of a silent packet.
+//! Which one depends on what is before the sound in a packet: the format of Mumble 1.5, or the one of before.
 
 use std::fmt::Write;
 use std::time::Duration;
 
 use brmble_engine::capture::{Capture, CaptureConfig, Input, KeyConfig, Outgoing, Transmit};
 use brmble_proto::crypt::CryptState;
-use brmble_proto::packet::{Legacy, Packet, PacketFormat, TARGET_NORMAL, Voice};
+use brmble_proto::packet::{Legacy, Packet, PacketFormat, Protobuf, TARGET_NORMAL, Voice};
 
 const WARM: usize = 300; // blocks of silence before the sound, as the talker waits for it
 
@@ -19,14 +20,17 @@ const WARM: usize = 300; // blocks of silence before the sound, as the talker wa
 struct Udp {
     talker: CryptState,
     server: CryptState,
+    /// How the talker and the server write.
+    formats: [&'static dyn PacketFormat; 2],
 }
 
 impl Udp {
-    fn new() -> Self {
+    fn new(formats: [&'static dyn PacketFormat; 2]) -> Self {
         let state = || CryptState::new(&[7; 16], [1; 16], [1; 16]);
         Self {
             talker: state(),
             server: state(),
+            formats,
         }
     }
 
@@ -38,23 +42,20 @@ impl Udp {
             last: packet.last,
             opus: packet.opus,
         };
+        let [client, server] = self.formats;
         // Both ends have the same key and nonce here, so that one state can do both.
-        let sent = self
-            .talker
-            .encrypt(&Legacy::Client.encode(&Packet::Voice(voice))?);
+        let sent = self.talker.encrypt(&client.encode(&Packet::Voice(voice))?);
         let came = self.talker.decrypt(&sent).map_err(|_| "not decrypted")?;
-        let Packet::Voice(at_server) = Legacy::Server.decode(&came)? else {
+        let Packet::Voice(at_server) = server.decode(&came)? else {
             return Err("no voice".into());
         };
         voice = Voice {
             speaker: Some(1),
             ..at_server
         };
-        let sent = self
-            .server
-            .encrypt(&Legacy::Server.encode(&Packet::Voice(voice))?);
+        let sent = self.server.encrypt(&server.encode(&Packet::Voice(voice))?);
         let came = self.server.decrypt(&sent).map_err(|_| "not decrypted")?;
-        let Packet::Voice(at_listener) = Legacy::Client.decode(&came)? else {
+        let Packet::Voice(at_listener) = client.decode(&came)? else {
             return Err("no voice".into());
         };
         Ok(at_listener.opus.to_vec())
@@ -64,8 +65,14 @@ impl Udp {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut bases: Vec<_> = std::env::args().skip(1).collect();
     let by_udp = bases.first().is_some_and(|first| first == "--udp");
-    for base in bases.drain(usize::from(by_udp)..) {
-        let mut udp = by_udp.then(Udp::new);
+    let formats: Option<[&'static dyn PacketFormat; 2]> = match bases.get(1).map(String::as_str) {
+        _ if !by_udp => None,
+        Some("new") => Some([&Protobuf::Client, &Protobuf::Server]),
+        Some("old") => Some([&Legacy::Client, &Legacy::Server]),
+        _ => return Err("--udp new or --udp old".into()),
+    };
+    for base in bases.drain(2 * usize::from(by_udp)..) {
+        let mut udp = formats.map(Udp::new);
         let bytes = std::fs::read(format!("{base}.f32"))?;
         let mut speech: Vec<f32> = bytes
             .as_chunks::<4>()

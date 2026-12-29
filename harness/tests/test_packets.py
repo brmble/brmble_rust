@@ -9,8 +9,11 @@ from brmble_harness import mute_account, opus, packets
 from brmble_harness.mute import BITRATE, Click, judge
 from brmble_harness.packets import (
     BEHIND,
+    BLOCK,
+    ENDS,
     FADE_OUT,
     FRAME,
+    HEADERS,
     LONGEST,
     Start,
     Utterance,
@@ -163,14 +166,20 @@ def test_only_zeros_count_as_zeros():
     assert not np.any(opus.decode(packets))
 
 
-@pytest.mark.parametrize("header", [3, 4, 5, 6])
-def test_the_bit_that_the_encryption_changes(header):
+def place(header, size, end=0):
+    """The byte that the encryption changes: the first one of the second to last block of 16 bytes."""
+    blocks = [range(at, min(at + 16, header + size + end)) for at in range(0, header + size + end, 16)]
+    return blocks[-2][0] - header
+
+
+@pytest.mark.parametrize(("header", "end"), [*((header, 0) for header in HEADERS), (7, 3), (8, 3), (9, 3)])
+def test_the_bit_that_the_encryption_changes(header, end):
     """Every silent packet in the recordings by UDP had it, and none by TCP. It says nothing about the sound."""
     mic = voices(3)
     mic[: round(1.045 * SR) + 7] = 0
     packets, nothing = sent(mic, [(1.0, 1.5)]), opus.Coder(BITRATE).step(np.zeros(FRAME, np.float32))
     changed = bytearray(nothing)
-    changed[64 - header] ^= 1
+    changed[place(header, len(nothing), end)] ^= 1
     assert packets[:4] == [nothing] * 4 and is_from(bytes(changed), nothing)
     utterance = Utterance([bytes(changed) if packet == nothing else packet for packet in packets], 1.0)
     utterance.sent = SR + FRAME
@@ -181,8 +190,11 @@ def test_the_bit_that_the_encryption_changes(header):
 def test_no_other_change_is_forgiven():
     coder = opus.Coder(BITRATE)
     nothing, sound = coder.step(np.zeros(FRAME, np.float32)), coder.step(np.float32(voices(1)[FRAME : 2 * FRAME]))
-    assert len(comes_as(nothing)) == 5 and comes_as(sound) == [sound]
-    right = {64 - header for header in range(3, 7)}
+    right = {place(header, len(nothing), end) for header in HEADERS for end in ENDS}
+    right = {at for at in right if at + BLOCK <= len(nothing)}
+    assert len(comes_as(nothing)) == 1 + len(right) and comes_as(sound) == [sound]
+    # Those of the old format, and with a number of one and of two bytes those of the new one.
+    assert {61, 60, 59, 58} | {73, 72} <= right and len(nothing) == 90
     for packet, places in ((nothing, right), (sound, set())):
         for at in range(len(packet)):
             for bit in range(8):
