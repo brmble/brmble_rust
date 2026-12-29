@@ -15,6 +15,8 @@ By then rows 1 to 9 of all three versions of Mumble had been measured on the roo
 
 On the same day some places were said more exactly, after somebody else had read the script: what happens when a number is missing, what the check of the parts holds against each other, what the last 0.1 s still counts for, where the fault of row 8 is planted, and what comes later. That changed no row and no margin.
 
+**Changed a second time on 2026-12-29: pieces that are louder than a microphone can record are turned down.** The owner agreed to that. Until then one echo went up to 1.18 times full scale. Mumble's chain cuts that off where it comes in and another canceller may do it where it goes out, so they did not get the same sound. How it is done is under *The material*. It was written before Mumble was measured again with it, and before the canceller that is now held against Mumble had made any sound. The numbers of an earlier one, AEC3, were known by then: it is no candidate any more. No row, no margin and no room changed.
+
 The owner agreed to the table on 2026-12-28. **A number in it changes only by the owner.** The rest of this file says how each number is made.
 
 ## The question
@@ -84,6 +86,8 @@ The automatic gain is left out of all numbers, because it makes echo and voice l
 | Near voice | -30 dBFS |
 | Echo in rows 3, 4 and 5 | -40, -30 and -20 dBFS |
 | Noise of the microphone, steady, -3 dB per octave from 100 Hz on | -70 dBFS, mean |
+
+**Nothing is louder than a microphone can record.** If the largest sample at the microphone, of voice, noise and echo together, is above 0.98 of full scale, then all three are made softer by the same factor, so that it is 0.98. The reference stays as it is. That is done for each piece by itself, after its levels are set and before anybody hears it, by the same formula for every row, room and delay and for every canceller. So the levels of the table do not hold for such a piece, but voice, noise and echo still are as far from each other as the table says. The run for ViSQOL without noise keeps the factor of the run with noise.
 
 **The path from the reference to the microphone.** `tanh(0.7 x) / 0.7`, a little of what a small loudspeaker does; a high-pass of second order at 150 Hz; the room; and a delay to the first sound of 20, 80 or 200 ms. Then the level is set.
 

@@ -589,13 +589,14 @@ The place follows from the rig: the recorder and Mumble both begin with a block 
 
 ## Echo cancellation: is it as good as Mumble's
 
-Nothing of this is in the engine yet. **What is compared, on which rooms and by which rule is in [`echo/rule.md`](echo/rule.md).** It was written before there was any script for it or any number, and changed once, on 2026-12-29: after the first numbers of Mumble, and before any of ours. It says what changed and why.
+Nothing of this is in the engine yet. **What is compared, on which rooms and by which rule is in [`echo/rule.md`](echo/rule.md).** It was written before there was any script for it or any number, and changed twice, on 2026-12-29: after the first numbers of Mumble and before any of ours, and once more before the canceller that is now held against Mumble made any sound. It says what changed and why.
 
 | SHA-256 | |
 |---|---|
 | `2f481603f5ec3b87f76a32f058a4864b1f6f0052fd648b8c50bac26a8bf3996a` | until 2026-12-29 |
 | `089c79cf70a5d4329f787a6113a4c8f4f9f31ed85600ec7724253c9122bc46a9` | with the two rows that changed |
-| `343a6d7d4620c1be1c8b50ba70c010a4846ea4a740f2ecc3a3be6a57cb32ba1e` | now, only said more exactly |
+| `343a6d7d4620c1be1c8b50ba70c010a4846ea4a740f2ecc3a3be6a57cb32ba1e` | only said more exactly |
+| `6f93d84e69e8650069f047ff431e461e1301296d3f4ba79a187f9a0822522fbd` | now, with pieces turned down that are louder than a microphone can record |
 
 That is of the file with line ends of one character, as in the repository. If it is another one now, the rule was changed again.
 
