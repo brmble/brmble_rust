@@ -142,7 +142,7 @@ def compare(args):
 
 
 def mute(args):
-    from . import corpus, mute_report, mute_rig, report
+    from . import corpus, mute_check, mute_report, mute_rig, report
 
     root = args.recordings or args.out or _stamp("mute")
     if not args.recordings:
@@ -155,23 +155,23 @@ def mute(args):
     r = mute_report.report(root, args.jobs)
     out = report.write(args.out or root, r, mute_report.markdown(r))
     print(f"{r['status']}: {out / 'report.md'}")
-    return {"green": PASS, "red": FAILED}.get(r["status"], NOTHING_PROVEN)
+    return mute_check.exit_code("judge", r["status"])
 
 
 def mute_account(args):
-    from . import mute_account, report
+    from . import mute_account, mute_check, report
 
     r = mute_account.of_all(args.recordings, args.jobs)
     # Not next to the report of the judge, which has the same name.
     out = report.write(args.out or Path(args.recordings) / "account", r, mute_account.markdown(r))
     print(f"{r['status']}: {out / 'report.md'}")
-    return {"good": PASS, "found": FAILED}.get(r["status"], NOTHING_PROVEN)
+    return mute_check.exit_code("account", r["status"])
 
 
 def mute_check(args):
     from . import mute_check
 
-    return mute_check.run(args.recordings, args.jobs, args.encoder)
+    return max(mute_check.run(args.recordings, args.jobs, args.encoder).values())
 
 
 def mute_session(args):

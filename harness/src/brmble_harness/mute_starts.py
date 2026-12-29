@@ -248,10 +248,11 @@ BAD = ("missed", "loud", "gave_up")
 ALIKE = ("zeros", "repeats", "changed")
 
 
-def summary(scenes, rows):
+def summary(scenes, rows, empty=()):
+    """`empty` are scenes that are known to be without packets, also if there are rows with the same name."""
     about = {scene["scene"]: scene for scene in scenes}
     # A scene of which nothing is known would be missed without a word.
-    empty = sorted(set(about) - {row["scene"] for row in rows})
+    empty = sorted(set(empty) | set(about) - {row["scene"] for row in rows})
 
     def counts(rows):
         return {
@@ -295,7 +296,9 @@ def merged(results):
     rows, scenes = [row for r in results for row in r["rows"]], [scene for r in results for scene in r["about"]]
     if len({(r["tool"], r["encoder"]) for r in results}) != 1:
         raise ValueError("these are of more than one version")
-    return summary(scenes, rows) | {k: results[0][k] for k in ("tool", "encoder")} | {"about": scenes}
+    # What was empty in one of them stays empty, whatever another one has under that name.
+    empty = [scene for r in results for scene in r["empty"]]
+    return summary(scenes, rows, empty) | {k: results[0][k] for k in ("tool", "encoder")} | {"about": scenes}
 
 
 def _wrong(rows):

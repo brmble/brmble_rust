@@ -30,24 +30,37 @@ def run(root, jobs=1):
             # Of a try to judge that was stopped, if there is anything.
             for path in reports.values():
                 path.unlink(missing_ok=True)
-            mute_check.run(root / name, jobs)
+            codes = mute_check.run(root / name, jobs)
             if lost := [what for what, path in reports.items() if not path.exists()]:
                 raise rig.RigError(f"{name}: no report of the {' and the '.join(lost)}")
-            judged[name] = {what: mute_session._hash(path.read_bytes()) for what, path in reports.items()}
+            written = {what: path.read_bytes() for what, path in reports.items()}
+            for what, data in written.items():
+                status = json.loads(data)["status"]
+                if codes[what] != mute_check.exit_code(what, status):
+                    raise rig.RigError(f"{name}: the {what} says {status}, and its command ended with {codes[what]}")
+            judged[name] = {what: mute_session._hash(data) for what, data in written.items()}
             mute_session._write(note, judged)
-        elif judged[name] != {what: mute_session._hash(path.read_bytes()) for what, path in reports.items()}:
-            raise rig.RigError(f"a report of {name} is not as it was written")
+        else:
+            _reports(root, name, judged[name])
     mute_session.refuse_sealed(root)
     return outcome(root, judged)
 
 
+def _reports(root, name, hashes):
+    """The reports about one program. What is read here is what is checked, and nothing is read a second time."""
+    paths = {what: root / name / path for what, path in REPORTS.items()}
+    data = {what: path.read_bytes() for what, path in paths.items() if path.exists()}
+    if {what: mute_session._hash(one) for what, one in data.items()} != hashes:
+        raise rig.RigError(f"a report of {name} is not as it was written")
+    return {what: json.loads(one) for what, one in data.items()}
+
+
 def outcome(root, judged):
     plan, sealed = mute_session.plan(), json.loads((root / mute_session.SEALED).read_text(encoding="utf-8"))
+    if mute_session.list_hash(root / mute_session.SEALED) != mute_session.list_hash(mute_session.FILES):
+        raise rig.RigError(f"{root} is not the session of {mute_session.FILES.name}")
     tools = mute_session.tools()
-    reports = {
-        name: {what: json.loads((root / name / path).read_text(encoding="utf-8")) for what, path in REPORTS.items()}
-        for name in judged
-    }
+    reports = {name: _reports(root, name, hashes) for name, hashes in judged.items()}
     for name, report in reports.items():
         if (report["judge"]["judge"], report["account"]["tool"]) != (tools["judge"], tools["account"]):
             raise rig.RigError(f"the reports of {name} are of another version of the tools")
@@ -83,7 +96,7 @@ def outcome(root, judged):
         "tries": len(sealed["tries"]),
         "invalid": [f"{t['folder']}/{t['try']}" for t in sealed["tries"] if not t["valid"]],
         "tools": tools,
-        "files": mute_session._hash(mute_session.FILES.read_text(encoding="utf-8").encode()),
+        "files": mute_session.list_hash(mute_session.FILES),
         "reports": judged,
     }
 

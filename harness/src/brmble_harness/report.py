@@ -17,10 +17,13 @@ def rounded(v):
 
 
 def write(out, result, text):
+    """report.json comes last and all at once, so if it is there, the report is finished."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "report.json").write_text(json.dumps(rounded(result), indent=1, default=str), encoding="utf-8", newline="\n")
     (out / "report.md").write_text(text, encoding="utf-8", newline="\n")
+    new = out / "report.json.new"
+    new.write_text(json.dumps(rounded(result), indent=1, default=str), encoding="utf-8", newline="\n")
+    new.replace(out / "report.json")
     return out
 
 

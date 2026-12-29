@@ -204,6 +204,58 @@ def test_a_file_that_changes_after_the_opening_is_noticed(session):
     mute_session.refuse_sealed(session.root / "fault-1")
 
 
+def test_another_list_of_files_after_the_opening_is_noticed(session):
+    """Also if it fits the files that are there now."""
+    mute_session.record(session.root)
+    freeze()
+    mute_session.open_sealed(session.root)
+    path = session.root / "good/mute-udp-0/try1/rec.wav"
+    path.chmod(stat.S_IREAD | stat.S_IWRITE)
+    path.write_bytes(b"something else")
+    note = session.root / mute_session.SEALED
+    sealed = json.loads(note.read_text())
+    sealed["tries"][0]["files"] = mute_session._hashes(path.parent)
+    note.write_text(json.dumps(sealed))
+    with pytest.raises(rig.RigError, match="not the list of files with which it was opened"):
+        mute_session.refuse_sealed(session.root / "good")
+
+
+def test_only_one_of_two_openings_at_the_same_time_succeeds(session, monkeypatch):
+    mute_session.record(session.root)
+    freeze()
+    hashes, other = mute_session._hashes, []
+
+    def while_another_one_opens(out):
+        if not other:
+            other.append("busy")
+            mute_session.open_sealed(session.root)
+            other.append("opened")
+        return hashes(out)
+
+    monkeypatch.setattr(mute_session, "_hashes", while_another_one_opens)
+    with pytest.raises(rig.RigError, match="opens only once"):
+        mute_session.open_sealed(session.root)
+    assert other == ["busy", "opened"]
+    assert [path.name for path in session.root.glob("opened*")] == [mute_session.OPENED]
+
+
+def test_an_opening_that_breaks_off_opens_nothing(session, monkeypatch):
+    mute_session.record(session.root)
+    freeze()
+    with monkeypatch.context() as patch:
+
+        def breaks(path, what):
+            path.write_text('{"plan": ')
+            raise KeyboardInterrupt
+
+        patch.setattr(mute_session, "_write", breaks)
+        with pytest.raises(KeyboardInterrupt):
+            mute_session.open_sealed(session.root)
+    assert not list(session.root.glob("opened*"))
+    mute_session.open_sealed(session.root)
+    mute_session.refuse_sealed(session.root)
+
+
 def test_a_recording_of_the_plan_outside_of_its_folder_is_refused(session, tmp_path):
     mute_session.record(session.root)
     copy = tmp_path / "elsewhere" / "mute-udp-0" / "try1"

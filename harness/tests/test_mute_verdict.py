@@ -1,10 +1,11 @@
 """The verdict over the whole second session: only the three rules of the README. Nothing that is missing is good."""
 
 import json
+from pathlib import Path
 
 import pytest
 
-from brmble_harness import mute_check, mute_rig, mute_session, mute_verdict, rig
+from brmble_harness import mute_check, mute_rig, mute_session, mute_verdict, report, rig
 
 
 @pytest.fixture
@@ -15,7 +16,7 @@ def session(tmp_path, monkeypatch):
     recordings = json.loads((mute_rig.FOLDER / "session2.json").read_text(encoding="utf-8"))["recordings"]
     tries = [{"folder": one["folder"], "try": "try1", "valid": True, "files": {}} for one in recordings]
     root.mkdir()
-    looked, changes, sealed = [], [], {"plan": "p", "tries": tries}
+    looked, changes, codes, sealed = [], [], {}, {"plan": "p", "tries": tries}
 
     def check(folder, jobs):
         name = folder.name
@@ -30,23 +31,27 @@ def session(tmp_path, monkeypatch):
         account = {"tool": "a", "status": "good" if good else "found", "accounts": accounts}
         for change in changes:
             change(name, judge, account)
-        for path, report in (("report.json", judge), ("account/report.json", account)):
+        for path, says in (("report.json", judge), ("account/report.json", account)):
             (folder / path).parent.mkdir(parents=True, exist_ok=True)
-            if report:
-                (folder / path).write_text(json.dumps(report))
-        return 2
-
-    def run():
-        (root / mute_session.SEALED).write_text(json.dumps(sealed))
-        return mute_verdict.run(root)
+            if says:
+                (folder / path).write_text(json.dumps(says))
+        ends = {"judge": judge.get("status"), "account": account.get("status")}
+        ends = {what: mute_check.exit_code(what, status) for what, status in ends.items()}
+        return ends | codes.get(name, {})
 
     files = tmp_path / "files.json"
-    files.write_text("{}")
+
+    def run():
+        for path in (root / mute_session.SEALED, files):
+            path.write_text(json.dumps(sealed))
+        return mute_verdict.run(root)
+
     monkeypatch.setattr(mute_session, "FILES", files)
     monkeypatch.setattr(mute_session, "tools", lambda: tools)
     monkeypatch.setattr(mute_session, "refuse_sealed", lambda folder: None)
     monkeypatch.setattr(mute_check, "run", check)
-    return type("Session", (), {"run": run, "changes": changes, "looked": looked, "sealed": sealed, "root": root})
+    known = {"run": run, "changes": changes, "codes": codes, "looked": looked, "sealed": sealed, "root": root}
+    return type("Session", (), known | {"files": files})
 
 
 def test_green_if_all_three_rules_are_true(session):
@@ -166,6 +171,68 @@ def test_a_report_that_did_not_come_or_is_of_another_version_stops_it(session):
     session.changes[:] = [lambda name, judge, account: name == "fault-7" and account.update(tool="older")]
     with pytest.raises(rig.RigError, match="another version"):
         session.run()
+
+
+def test_what_is_counted_is_what_was_checked(session, monkeypatch):
+    """A report that changes after the first look at its hash."""
+    session.changes.append(judge_red)
+    path = session.root / "good/report.json"
+
+    def changes_it(folder):
+        path.write_text(path.read_text().replace('"red"', '"green"'))
+
+    monkeypatch.setattr(mute_session, "refuse_sealed", changes_it)
+    with pytest.raises(rig.RigError, match="a report of good is not as it was written"):
+        session.run()
+
+
+def test_the_list_of_files_has_to_be_the_one_in_the_repository(session, monkeypatch):
+    monkeypatch.setattr(mute_session, "refuse_sealed", lambda folder: session.files.write_text('{"plan": "p"}'))
+    with pytest.raises(rig.RigError, match="is not the session of files.json"):
+        session.run()
+
+
+@pytest.mark.parametrize(
+    ("name", "what", "code"),
+    [
+        ("good", "judge", 1),  # green, and then a Python that crashed
+        ("good", "account", 2),  # good, and then a harness that is broken
+        ("good", "judge", 137),  # a container that was stopped
+        ("fault-2", "judge", 0),
+        ("fault-2", "account", 125),
+    ],
+)
+def test_a_command_that_ends_in_another_way_than_its_report_says_stops_it(session, name, what, code):
+    session.codes[name] = {what: code}
+    with pytest.raises(rig.RigError, match=f"{name}: the {what} says .* ended with {code}"):
+        session.run()
+    assert name not in json.loads((session.root / mute_verdict.JUDGED).read_text() if name != "good" else "{}")
+
+
+def test_the_exit_codes_of_both_are_as_they_were():
+    judge = {status: mute_check.exit_code("judge", status) for status in ("green", "red", "no verdict")}
+    assert judge == {"green": 0, "red": 1, "no verdict": 2}
+    statuses = ("good", "found", "unknown", "good, except for the packets that are named")
+    assert [mute_check.exit_code("account", status) for status in statuses] == [0, 1, 2, 2]
+
+
+def test_a_report_that_breaks_off_is_not_there(tmp_path, monkeypatch):
+    """report.json comes last and all at once."""
+    write = Path.write_text
+
+    def breaks(path, text, **how):
+        write(path, text[:5] if "json" in path.name else text, **how)
+        if "json" in path.name:
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", breaks)
+        with pytest.raises(KeyboardInterrupt):
+            report.write(tmp_path, {"status": "green"}, "text")
+    assert not (tmp_path / "report.json").exists() and (tmp_path / "report.md").read_text() == "text"
+    report.write(tmp_path, {"status": "green"}, "text")
+    assert json.loads((tmp_path / "report.json").read_text()) == {"status": "green"}
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["report.json", "report.md"]
 
 
 def test_only_a_session_by_a_plan_has_a_verdict(tmp_path):

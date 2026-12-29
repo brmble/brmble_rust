@@ -14,6 +14,13 @@ from pathlib import Path
 from . import mute_rig, mute_session, rig
 
 FILE = mute_rig.FOLDER / "check.Dockerfile"
+# How the command of each one ends for what its report says. Anything else ends with 2, and so does a harness that is
+# broken. A Python that crashes ends with 1. So the code only says something together with the report.
+CODES = {"judge": {"green": 0, "red": 1}, "account": {"good": 0, "found": 1}}
+
+
+def exit_code(what, status):
+    return CODES[what].get(status, 2)
 
 
 def ensure_image(talker):
@@ -29,8 +36,8 @@ def ensure_image(talker):
 
 
 def run(recordings, jobs=1, encoder=None):
-    """`encoder` is only for recordings of a program that was built without its encoder next to it. Returns the worst
-    exit code of the two."""
+    """`encoder` is only for recordings of a program that was built without its encoder next to it. Returns the exit
+    code of each of the two."""
     root = Path(recordings).resolve()
     # Here as well, so that it stops before anything is built.
     mute_session.refuse_sealed(root)
@@ -50,6 +57,8 @@ def run(recordings, jobs=1, encoder=None):
     for k, v in {"BRMBLE_ENCODER": f"/encoder/{encoder.name}", "OPENBLAS_NUM_THREADS": 1, "OMP_NUM_THREADS": 1}.items():
         cmd += ["-e", f"{k}={v}"]
     cmd.append(ensure_image(*images))
-    judge = ["mute", "--recordings", inside, "--jobs", str(jobs)]
-    account = ["mute-account", inside, "--jobs", str(jobs)]
-    return max(subprocess.run([*cmd, *what]).returncode for what in (judge, account))
+    both = {
+        "judge": ["mute", "--recordings", inside, "--jobs", str(jobs)],
+        "account": ["mute-account", inside, "--jobs", str(jobs)],
+    }
+    return {what: subprocess.run([*cmd, *args]).returncode for what, args in both.items()}

@@ -345,6 +345,16 @@ Before the first of them one recording outside the plan was made, only to see th
 - **It refuses what it has to refuse:** the plan of the rehearsal for the real session (tried with a copy of its list of files, not with the recordings), the real plan for the rehearsal, a verdict before the opening, one changed byte in a recording and a changed file of the harness (both before and after the opening), a second opening, a report that was changed, and a report of another version.
 - **The verdict took 4.7 hours** with two processors, of which 4.4 for the two recordings of fault 8. Many packets there have no explanation, and for those the search tries every start. Faults 2 and 5 were not in it, because there are no recordings of them that fit.
 
+**The verdict will be about that program and not about the one of today.** After it, the sending side got an automatic volume, which is off by default, and muting itself changed: the thread of the microphone hears of a mute that it missed (b1bb946), a packet belongs to the last order to speak (f478834), permissions have their own numbers (08db067), and a call only passes on what has nothing to do with sound (57323a8). The second session says nothing about any of these.
+
+**Somebody else read the tools a second time,** after the proof with seeds 223 to 228 and before anything was opened. That gave five repairs, each with a test. None changes a limit, the rule about a wrong place, the judge or the account:
+
+- The verdict counts the very bytes of a report of which it checked the hash. It read them a second time before.
+- The opening writes down the hash of the list of files, and every look compares it. The verdict also compares that list with the one in this repository.
+- A report is only there if it is finished, and the exit code of the judge and of the account has to be the one that belongs to what the report says. Before, the verdict did not look at that code.
+- Of two openings at the same time only one succeeds, and one that breaks off opens nothing.
+- A scene without packets stays one when the reports of several seeds are put together. The six reports of seeds 223 to 228 were put together once more after that, and say the same.
+
 **What is recorded:** again 52 recordings, with the same kinds and the same numbers, but at other moments. A kind first gets the sentences that it did not have in the first session. Only a third of all sentences is fit for a command, so those are not enough: 206 of the 340 commands come in a new sentence, and the others at least 0.2 s from the command that was in it before. The ten mutes right after somebody began to speak are all in sentences that had such a mute before, because hardly any other is fit for one. The new one is at least 50 ms earlier or later.
 
 **And ten recordings of programs that are broken on purpose,** with the numbers that they have here. They only say whether the tools find the fault.

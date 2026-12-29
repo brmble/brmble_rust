@@ -7,11 +7,13 @@ judge and the account refuse the folder until it is opened, and that needs their
 
 import hashlib
 import json
+import os
 import random
 import stat
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 from . import mute_account, mute_report, mute_rig, mute_young, rig
@@ -249,21 +251,40 @@ def tools():
     }
 
 
+def list_hash(path):
+    """Of a list of files, the same on every system, whatever git does with line ends there."""
+    return _hash(path.read_text(encoding="utf-8").encode())
+
+
+def as_opened(root):
+    """What an opening writes down: the versions of the tools, and the list of files that was checked."""
+    return tools() | {"files": list_hash(root / SEALED)}
+
+
 def open_sealed(root):
     """From here on the judge and the account may look at the recordings, with the versions in FROZEN and no other. This
     can be done once."""
     root = Path(root).resolve()
+    twice = f"{root} was opened already, and it opens only once"
     if (root / OPENED).exists():
-        raise rig.RigError(f"{root} was opened already, and it opens only once")
+        raise rig.RigError(twice)
     if not FROZEN.exists() or json.loads(FROZEN.read_text(encoding="utf-8")) != tools():
         raise rig.RigError(f"the judge, the account and the plan have to be those of {FROZEN.name}")
-    sealed = json.loads((root / SEALED).read_text())
-    if sealed != json.loads(FILES.read_text(encoding="utf-8")) or sealed["plan"] != plan_hash():
+    opened, sealed = as_opened(root), json.loads((root / SEALED).read_text(encoding="utf-8"))
+    if opened["files"] != list_hash(FILES) or sealed["plan"] != plan_hash():
         raise rig.RigError(f"{root} is not the session of {FILES.name}")
     for one in sealed["tries"]:
         if _hashes(root / one["folder"] / one["try"]) != one["files"]:
             raise rig.RigError(f"{one['folder']}/{one['try']} is not as it was recorded")
-    _write(root / OPENED, tools())
+    # Whole or not at all, and only one of two that come at the same time: a link fails if the name is there already.
+    new = root / f"{OPENED}.{uuid.uuid4().hex}"
+    try:
+        _write(new, opened)
+        os.link(new, root / OPENED)
+    except FileExistsError:
+        raise rig.RigError(twice) from None
+    finally:
+        new.unlink(missing_ok=True)
 
 
 def session_of(folder):
@@ -278,10 +299,13 @@ def refuse_sealed(folder):
     folder, known = Path(folder).resolve(), set()
     notes = [session_of(folder), *(note.parent for note in folder.glob(f"**/{SEALED}"))]
     for root in dict.fromkeys(filter(None, notes)):
-        opened = root / OPENED
-        if not opened.exists() or json.loads(opened.read_text()) != tools():
+        opened = json.loads((root / OPENED).read_text(encoding="utf-8")) if (root / OPENED).exists() else {}
+        files = opened.pop("files", None)
+        if opened != tools():
             raise rig.RigError(f"{root} is sealed. It opens only for the frozen versions of the tools")
-        for one in json.loads((root / SEALED).read_text())["tries"]:
+        if files != list_hash(root / SEALED):
+            raise rig.RigError(f"{root / SEALED} is not the list of files with which it was opened")
+        for one in json.loads((root / SEALED).read_text(encoding="utf-8"))["tries"]:
             path = root / one["folder"] / one["try"]
             if folder in (path, *path.parents) or path in folder.parents:
                 known.add(path)

@@ -139,6 +139,14 @@ def test_a_scene_without_packets_counts(scene):
     assert "**Scenes without any packet:** calm-1-006." in mute_starts.markdown(r)
 
 
+def test_a_scene_that_was_empty_once_stays_empty_in_all_of_them_together(scene):
+    good = scene() | {"about": [SCENE]}
+    empty = mute_starts.summary([SCENE], []) | {"about": [SCENE]}
+    for results in ([good, empty], [empty, good]):
+        r = mute_starts.merged(results)
+        assert r["status"] == "NOT all found" and r["empty"] == [SCENE["scene"]] and r["all"]["utterances"] == 1
+
+
 def test_a_search_that_was_broken_off_is_not_found(scene):
     r = scene()
     assert mute_starts.summary([SCENE], [r["rows"][0] | {"gave_up": 1}])["status"] == "NOT all found"

@@ -37,7 +37,7 @@ def opened(root):
     ]
     sealed = {"plan": mute_session.plan_hash(), "tries": tries}
     (root / mute_session.SEALED).write_text(json.dumps(sealed))
-    (root / mute_session.OPENED).write_text(json.dumps(mute_session.tools()))
+    (root / mute_session.OPENED).write_text(json.dumps(mute_session.as_opened(root)))
 
 
 @pytest.fixture
