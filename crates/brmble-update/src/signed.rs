@@ -32,6 +32,11 @@ const SIGNATURE: &str = "signature ";
 /// A public key of Ed25519.
 pub type Key = [u8; 32];
 
+/// Reads a key as the script writes it that makes one: 64 small hex digits.
+pub fn key(text: &str) -> Option<Key> {
+    from_hex(text)
+}
+
 /// The zip of a release, as somebody with the secret key described it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Zip {

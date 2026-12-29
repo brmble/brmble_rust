@@ -6,18 +6,19 @@
 //! Every question to GitHub and every file is on a thread of its own, see [`Source`]. The worker asks
 //! [`Updates`] in every round and never waits for it.
 
-use std::env;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
+use std::{env, fs};
 
 use brmble_update::Version;
-use brmble_update::signed::{Key, Zip};
+use brmble_update::signed::{self, Key, Zip};
 use brmble_update::swap::{self, Obstacle, TO_START};
+use brmble_update::unpack::check_release;
 use brmble_update::web::Web;
 
 use crate::notice::{Can, News};
@@ -25,8 +26,9 @@ use crate::notice::{Can, News};
 /// Only the workflow for releases gives a name, such as `v0.1.0-test.15`. A build without one never looks
 /// for another version and never replaces itself.
 const RELEASE: Option<&str> = option_env!("BRMBLE_RELEASE");
-/// Who may sign a release. As long as there is none, no build looks for another version.
-const KEY: Option<Key> = None;
+/// Who may sign a release: the public half, as `.github/release/make-key.sh` shows it. As long as there is none, no build
+/// looks for another version.
+const KEY: Option<&str> = None;
 
 const EVERY: Duration = Duration::from_secs(3 * 60 * 60);
 /// How long the program before this one gets to end, so that its file can go.
@@ -86,7 +88,7 @@ pub struct Options {
 
 /// Our own version, if this is a build of the workflow for releases that knows who may sign the next one.
 fn release() -> Option<(Version, Key)> {
-    Some((Version::from_tag(RELEASE?)?, KEY?))
+    Some((Version::from_tag(RELEASE?)?, signed::key(KEY?)?))
 }
 
 /// The real source, or `None` in a build that is no release.
@@ -129,6 +131,13 @@ pub fn is_shown(told: Told) {
             thread::sleep(Duration::from_millis(500));
         }
     });
+}
+
+/// Whether this zip is the version that runs here, signed for us. For a release that is not published yet.
+pub fn check(file: &Path, zip: &Path) -> Result<(), String> {
+    let (ours, key) = release().ok_or("this build is no release, or knows no key")?;
+    let read = |path: &Path| fs::read(path).map_err(|error| format!("{}: {error}", path.display()));
+    check_release(&read(file)?, &read(zip)?, &key, ours)
 }
 
 struct GitHub {
