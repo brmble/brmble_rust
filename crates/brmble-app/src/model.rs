@@ -7,7 +7,7 @@ use brmble_client::call::Level;
 use brmble_client::talk_key::{KeyKind, Why};
 use brmble_client::{Channel, Fingerprint, ROOT_CHANNEL, ServerAddress, User, VoiceBlocked};
 
-use crate::chat::Chat;
+use crate::chat::{Chat, Person};
 use crate::key::{self, Choice, KeyNow};
 use crate::notice::Notice;
 use crate::words::{Offline, clean, shown};
@@ -398,6 +398,16 @@ pub enum Item {
 impl Model {
     pub fn own_channel(&self) -> Option<u32> {
         self.users.get(&self.me).map(|user| user.channel)
+    }
+
+    /// The session of this person now. Somebody else with his old session is not him.
+    pub fn session_of(&self, person: &Person) -> Option<u32> {
+        let is_he = |session: &u32| {
+            let user = self.users.get(session);
+            *session != self.me && user.is_some_and(|user| user.hash == Some(person.hash))
+        };
+        let others = || self.users.keys().copied().find(is_he);
+        Some(person.session).filter(is_he).or_else(others)
     }
 
     /// How many messages in our channel the user did not see.
