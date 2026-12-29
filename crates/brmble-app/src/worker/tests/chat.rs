@@ -194,7 +194,14 @@ fn an_answer_reaches_one_person() {
         Sending::Failed(TextError::UserGone)
     );
     let wanted = [asked, "Sent to Fennel: yes", &failed];
-    rook.wait("a failure", |model| lines(model) == wanted);
+    let model = rook.wait("a failure", |model| lines(model) == wanted);
+    // Once more is still for him alone.
+    let number = |model: &Model| model.chat.lines(channel).next_back().unwrap().number;
+    let first = number(&model);
+    rook.send(Intent::SayAgain(first));
+    rook.wait("the same failure", |model| {
+        lines(model) == wanted && number(model) > first
+    });
     say_to_all(&mut rook);
     tilde.wait("only what is for all", |model| {
         lines(model) == ["Rook: for all"]
