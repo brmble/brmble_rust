@@ -189,12 +189,20 @@ impl View {
             self.chat.list.reset(0);
             self.chat.go_to_the_end();
         }
+        // If he leaves, this is the name that the user saw last.
+        if let Some(person) = &mut self.chat.person
+            && let Some(session) = self.model.session_of(person)
+        {
+            person.name = self.model.user_name(session);
+        }
         if let Some(channel) = channel {
             self.drop_drafts();
             let name = match &self.chat.person {
                 None => format!("Message to {}", self.model.channel_name(channel)),
-                Some(person) if self.is_here(person) => format!("Message only to {}", person.name),
-                Some(person) => format!("{} is gone", person.name),
+                Some(person) => match self.model.name_of(person) {
+                    Some(name) => format!("Message only to {name}"),
+                    None => format!("{} is gone", person.name),
+                },
             };
             self.words.update(cx, |field, cx| field.rename(name, cx));
         }
@@ -235,6 +243,15 @@ impl View {
 
     fn is_here(&self, person: &Person) -> bool {
         self.model.session_of(person).is_some()
+    }
+
+    fn is_gone(&self, person: &Person) -> String {
+        let name = &person.name;
+        if self.model.is_name_taken(person) {
+            format!("This {name} is not here any more, and the {name} who is here is somebody else")
+        } else {
+            format!("{name} is not here any more")
+        }
     }
 
     /// Who gets what is in the field, with the owner of a number.
@@ -451,19 +468,14 @@ impl View {
         let text = self.words.read(cx).text();
         let (some, full) = (!text.trim().is_empty(), text.len() + 4 > LONGEST);
         let person = self.chat.person.as_ref();
-        let is_gone = person.is_some_and(|person| !self.is_here(person));
-        let only = person.map(|person| {
-            if is_gone {
-                format!(
-                    "{} is not here any more, so this cannot be sent",
-                    person.name
-                )
-            } else {
-                format!("Only {} gets this", person.name)
-            }
+        let called = person.and_then(|person| self.model.name_of(person));
+        let is_gone = person.is_some() && called.is_none();
+        let only = person.map(|person| match &called {
+            Some(name) => format!("Only {name} gets this"),
+            None => format!("{}, so this cannot be sent", self.is_gone(person)),
         });
-        let to = match person {
-            Some(person) => format!("Send only to {}", person.name),
+        let to = match &called {
+            Some(called) => format!("Send only to {called}"),
             None => format!("Send to {name}"),
         };
         div()
@@ -612,14 +624,19 @@ impl View {
                 from,
             } => {
                 let mut remarks = Vec::new();
-                let answers = from.clone().filter(|person| self.is_here(person));
+                let answers = from
+                    .clone()
+                    .and_then(|person| Some((self.model.name_of(&person)?, person)));
                 if *private {
                     let more = match (from, &answers) {
                         (_, Some(_)) => String::new(),
-                        (Some(person), None) => format!(". {} is not here any more", person.name),
-                        (None, None) => ". You cannot answer, because it has no certificate".into(),
+                        (Some(person), None) => format!(". {}", self.is_gone(person)),
+                        (None, None) => ". You cannot answer: who wrote this has no certificate, so Brmble cannot be sure who \
+                             would get it"
+                            .into(),
                     };
-                    remarks.push(format!("Only for you{more}"));
+                    // The one who wrote it can have sent it to others too, and nobody tells us that.
+                    remarks.push(format!("Private message{more}"));
                 }
                 match pictures {
                     0 => {}
@@ -634,9 +651,9 @@ impl View {
                 let text = chat::shown(text);
                 let message = message(&id, name, COBALT, text, &remarks, INK_SOFT);
                 let links = chat::links(text).into_iter().enumerate();
-                let answer = answers.map(|person| {
+                let answer = answers.map(|(name, person)| {
                     other_button(format!("{id}-answer"), "Answer")
-                        .aria_description(format!("Only {} gets it", person.name))
+                        .aria_description(format!("Only {name} gets it"))
                         .h(px(32.))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.write_to(Some(person.clone()), window, cx);
@@ -662,7 +679,10 @@ impl View {
                 };
                 let colour = if failed.is_some() { RED } else { INK_SOFT };
                 let name = match to {
-                    Some(person) => format!("You, only to {}", person.name),
+                    Some(person) => {
+                        let name = self.model.name_of(person);
+                        format!("You, only to {}", name.as_ref().unwrap_or(&person.name))
+                    }
                     None => "You".into(),
                 };
                 let message = message(&id, &name, INK, text, &remarks, colour);

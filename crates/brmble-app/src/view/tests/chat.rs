@@ -320,14 +320,21 @@ fn nobody_gets_an_answer_to_somebody_who_left(cx: &mut TestAppContext) {
     bench.cx.simulate_keystrokes("enter");
     assert_eq!(
         (bench.said_to(), bench.says("chat-to")),
-        (vec![], gone.into())
+        (
+            vec![],
+            "This Fennel is not here any more, and the Fennel who is here is somebody else, so this cannot be sent".into()
+        )
     );
 
     // It is him again, with another session.
     bench.model.users.insert(40, fennel);
     bench.goes_on();
     bench.cx.simulate_keystrokes("enter");
-    assert_eq!(bench.says("chat-to"), "Only Fennel gets this");
+    let only = bench.says("chat-to");
+    assert!(
+        only.starts_with("Only Fennel in ") && only.contains("certificate"),
+        "{only}"
+    );
     assert_eq!(bench.said_to().len(), 1);
     bench.cx.simulate_input("private");
     bench.model.users.remove(&40);
@@ -335,6 +342,52 @@ fn nobody_gets_an_answer_to_somebody_who_left(cx: &mut TestAppContext) {
     bench.click("chat-to-channel");
     bench.goes_on();
     assert_eq!(bench.written(), "", "the channel does not get it either");
+}
+
+/// He has another name now, and somebody else took the old one.
+#[gpui::test]
+fn the_field_names_who_gets_it_now(cx: &mut TestAppContext) {
+    let mut bench = bench(cx);
+    let hash = bench.model.users[&FENNEL].hash;
+    bench.whispers("are you there?", hash);
+    bench.click("show-chat");
+    bench.click("message-1-answer");
+    bench.goes_on();
+    let mut other = bench.model.users[&FENNEL].clone();
+    other.hash = Some(UserHash([99; 20]));
+    bench.model.users.get_mut(&FENNEL).unwrap().name = "Basil".into();
+    bench.model.users.insert(40, other);
+    bench.goes_on();
+    bench.cx.simulate_input("only for you");
+    bench.goes_on();
+    let shown = |bench: &mut Bench| ["chat-text", "chat-to", "chat-send"].map(|id| bench.says(id));
+    let with = |name: &str| {
+        [
+            format!("Message only to {name}"),
+            format!("Only {name} gets this"),
+            format!("Send only to {name}"),
+        ]
+    };
+    assert_eq!(shown(&mut bench), with("Basil"));
+
+    // Two of them, in two channels, and then in the same one.
+    let other = bench.model.users.get_mut(&40).unwrap();
+    (other.name, other.channel) = ("basil".into(), LOBBY);
+    let place = bench.model.users[&FENNEL].channel;
+    assert_ne!(place, LOBBY);
+    let place = bench.model.channel_name(place);
+    bench.goes_on();
+    assert_eq!(shown(&mut bench), with(&format!("Basil in {place}")));
+    bench.model.users.get_mut(&40).unwrap().channel = bench.model.users[&FENNEL].channel;
+    bench.goes_on();
+    let digits: String = hash.unwrap().0[..4]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let name = format!("Basil in {place}, with certificate {digits}");
+    assert_eq!(shown(&mut bench), with(&name));
+    bench.cx.simulate_keystrokes("enter");
+    assert_eq!(bench.said_to(), [(Some(FENNEL), "only for you".to_owned())]);
 }
 
 #[gpui::test]
@@ -345,7 +398,7 @@ fn who_cannot_be_told_apart_gets_no_answer(cx: &mut TestAppContext) {
     bench.goes_on();
     let says = bench.says("message-1");
     assert!(
-        says.ends_with("Only for you. You cannot answer, because it has no certificate"),
+        says.ends_with("Private message. You cannot answer: who wrote this has no certificate, so Brmble cannot be sure who would get it"),
         "{says}"
     );
     assert!(!bench.has("message-1-answer"));

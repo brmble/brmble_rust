@@ -401,6 +401,9 @@ impl Model {
     }
 
     /// The session of this person now. Somebody else with his old session is not him.
+    ///
+    /// One certificate is one person, for us and for Mumble. If he is here twice, either of the two is him, and two
+    /// people who share a certificate cannot be told apart by anybody.
     pub fn session_of(&self, person: &Person) -> Option<u32> {
         let is_he = |session: &u32| {
             let user = self.users.get(session);
@@ -408,6 +411,45 @@ impl Model {
         };
         let others = || self.users.keys().copied().find(is_he);
         Some(person.session).filter(is_he).or_else(others)
+    }
+
+    /// What he is called now, or `None` if he is not here. The name of a message says who wrote it then, and somebody
+    /// else can have it by now. So if others show the same name, this says which of them he is.
+    pub fn name_of(&self, person: &Person) -> Option<String> {
+        let session = self.session_of(person)?;
+        let name = self.user_name(session);
+        let others = self.same_name(person, &name);
+        if others.is_empty() {
+            return Some(name);
+        }
+        let place = |session| {
+            let channel = self.users.get(&session).map(|user| user.channel);
+            channel.map(|channel| self.channel_name(channel))
+        };
+        let here = place(session);
+        let mut clear = format!("{name} in {}", here.as_deref().unwrap_or("no channel"));
+        if others.into_iter().any(|other| place(other) == here) {
+            let [a, b, c, d, ..] = person.hash.0;
+            clear = format!("{clear}, with certificate {a:02x}{b:02x}{c:02x}{d:02x}");
+        }
+        Some(clear)
+    }
+
+    /// Whether somebody else here shows this name of his.
+    pub fn is_name_taken(&self, person: &Person) -> bool {
+        !self.same_name(person, &person.name).is_empty()
+    }
+
+    fn same_name(&self, person: &Person, name: &str) -> Vec<u32> {
+        let name = name.to_lowercase();
+        let others = self
+            .users
+            .iter()
+            .filter(|(_, user)| user.hash != Some(person.hash));
+        let others = others.map(|(session, _)| *session);
+        others
+            .filter(|session| self.plain_name(*session).to_lowercase() == name)
+            .collect()
     }
 
     /// How many messages in our channel the user did not see.
@@ -427,11 +469,14 @@ impl Model {
             .unwrap_or_else(|| format!("Channel {id}"))
     }
 
-    pub fn user_name(&self, session: u32) -> String {
+    fn plain_name(&self, session: u32) -> String {
         let name = self.users.get(&session).map(|user| clean(&user.name));
-        let name = name
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| format!("User {session}"));
+        name.filter(|name| !name.is_empty())
+            .unwrap_or_else(|| format!("User {session}"))
+    }
+
+    pub fn user_name(&self, session: u32) -> String {
+        let name = self.plain_name(session);
         if session == self.me {
             format!("{name} (you)")
         } else {
