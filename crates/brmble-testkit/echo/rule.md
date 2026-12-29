@@ -21,7 +21,7 @@ The owner agreed to the table on 2026-12-28. **A number in it changes only by th
 
 ## The question
 
-A user with loudspeakers sends everybody their own voice back. Official Mumble has echo cancellation for that, on by default. Is the canceller of WebRTC (AEC3, in Rust: `sonora-aec3`) at least as good as Mumble's, and does it leave a voice alone when there is no echo? If not, it does not go into the engine.
+A user with loudspeakers sends everybody their own voice back. Official Mumble has echo cancellation for that, on by default. Is our canceller (`crates/brmble-echo`: the filter of Speex, our own search for the delay and a light suppressor; before 2026-12-29 this asked it of AEC3 of WebRTC) at least as good as Mumble's, and does it leave a voice alone when there is no echo? If not, it does not go into the engine.
 
 This is a stop rule and no pass for milestone 6. For that the rows of section 7.5 in `docs/research/03` count, with the real clients.
 
@@ -131,7 +131,7 @@ What comes out is near voice and echo in one. But a canceller does two things on
 - **the near part:** the near voice with the noise of the microphone, through those gains;
 - **the echo part:** the echo less the estimate, through the same gains.
 
-For Speex a file of ours includes the unchanged source and adds this. For AEC3 our copy does it.
+For Speex a file of ours includes the unchanged source and adds this. For ours the crate does it.
 
 **The check:** the near part and the echo part, added up, have to be what came out, with an error at least 60 dB below the microphone or below -90 dBFS, whichever is louder, in every run. The second is there because Mumble's chain counts in 16 bits, whose steps alone are at about -101 dBFS. If not, the run gives no number, and the row is open. This holds for the run for ViSQOL as well. Mumble's automatic gain is left out of what came out; that the gains are the right ones is then checked with it. The first plan ran each piece twice with the near voice turned around. That is not exact, because the second run decides otherwise.
 
@@ -163,7 +163,14 @@ The last 0.1 s of a piece is in no number, because the delay of a canceller eats
 - a room that changes at 11 s to the next room of the same list;
 - delay and cost of both.
 
-Only the first two are there now. Two clocks, one of eight channels, the room that changes, and delay and cost come together with our own canceller, and so does the program that opens the rooms for the verdict. That one runs once and leaves a trace in the repository.
+How the last four are made was written down before a number of our canceller. They are on the rooms for choosing, with the first sound after 80 ms, and ours is held against the version of Mumble that decides:
+
+- **Two clocks:** the reference that the canceller gets runs faster by so many millionths, by the same windowed sinc of 32 samples to each side. So the echo comes later and later, by 6 ms at the end with 300 ppm. Rows 1, 2, 4 and 6 are measured, with voice and echo equally loud. Real devices also give their blocks at other moments. That is not in it.
+- **One of eight channels:** both get the mean of the eight, so the reference is 18 dB softer. The same rows.
+- **The room that changes:** the far voice alone, and at 11 s the echo comes from the next room, each at -30 dBFS. After the sixth room comes the first. The number is that of row 7: the time until the echo is within 3 dB of before.
+- **Delay and cost:** what each adds to the way of the microphone, and the time that 10 ms of sound take, on one processor that does nothing else.
+
+The rooms for the verdict are only named in `examples/echo_verdict.rs`. It writes `echo/verdict.md` with the commit and the settings before it makes its first sound, and does nothing if that file is there.
 
 ## What this cannot show
 

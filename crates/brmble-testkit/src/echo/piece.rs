@@ -1,7 +1,7 @@
 //! What the canceller gets: the reference and the microphone, whose parts are known.
 
 use super::RATE;
-use super::room::Room;
+use super::room::{Room, between};
 use super::sound::{convolve, game, loudspeaker, noise, set_level, talk};
 
 pub const LENGTH: usize = 21 * RATE;
@@ -74,6 +74,13 @@ impl Far {
         let echo = self.echo(delay, ECHO);
         Piece::new(self.reference.clone(), vec![0.0; LENGTH], echo, seed)
     }
+
+    /// Shown: the far voice alone, and in the middle the echo comes from another room.
+    pub fn moves(&self, other: &Self, delay: usize, seed: u64) -> Piece {
+        let mut echo = self.echo(|_| delay, ECHO);
+        echo[MIDDLE..].copy_from_slice(&other.echo(|_| delay, ECHO)[MIDDLE..]);
+        Piece::new(self.reference.clone(), vec![0.0; LENGTH], echo, seed)
+    }
 }
 
 impl Piece {
@@ -133,6 +140,23 @@ impl Piece {
             set_level(&mut voice, VOICE);
         }
         Self::new(game(game_seed, LENGTH), voice, vec![0.0; LENGTH], seed)
+    }
+
+    /// Shown: the clock of the reference is faster by so many millionths, so the echo comes later and later.
+    pub fn with_a_fast_reference(self, millionths: u32) -> Self {
+        let step = 1.0 + f64::from(millionths) * 1e-6;
+        let reference =
+            (0..self.reference.len()).map(|n| between(&self.reference, n as f64 * step));
+        Self {
+            reference: reference.collect(),
+            ..self
+        }
+    }
+
+    /// Shown: only one of eight channels has the sound, and both cancellers get the mean of all eight.
+    pub fn with_one_of_eight_channels(mut self) -> Self {
+        self.reference.iter_mut().for_each(|x| *x /= 8.0);
+        self
     }
 
     /// The same without the noise of the microphone, for ViSQOL in row 8.
