@@ -321,10 +321,6 @@ impl Room {
             }
         }
         let mut before = before;
-        if !events.is_empty() && self.entries.is_empty() {
-            // Nothing that we know of is between the gap and these.
-            before = before.or(self.gap.take().flatten());
-        }
         // Those before the first one that we have go in front of it.
         let first = events.iter().find_map(|event| self.place(&event.id));
         let mut next = first.unwrap_or(self.entries.len());

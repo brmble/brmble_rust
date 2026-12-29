@@ -578,6 +578,14 @@ impl World {
                 }
                 self.known = Some((account, rooms));
                 self.void_reading();
+                // Nobody waits any more for what was written for another place.
+                for asked in &mut self.asked {
+                    if let Request::Send { text, .. } = &asked.request {
+                        let origin = self.written[text];
+                        asked.is_void |=
+                            (origin.account, origin.room) != (account, rooms[origin.talk]);
+                    }
+                }
             }
             Request::Sync { rooms, .. } => {
                 for room in rooms {
