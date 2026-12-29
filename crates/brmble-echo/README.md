@@ -23,13 +23,14 @@ The crate itself cannot do two things that are needed:
 | `lib.rs`, `canceller.rs`, `decisions.rs` | Ours. The loop in `canceller.rs` does what `echo_canceller3.rs` of `sonora` does |
 | All others | Unchanged. `api_call_jitter_metrics.rs` and `multi_channel_content_detector.rs` are left out, because nothing here calls them |
 
-The changes are five:
+The changes are six:
 
 1. Comfort noise can be switched off. `Canceller` does that. What it knows about the noise still counts for the gains.
 2. The estimate and the gains of the last block are kept.
 3. What the filters learn can count for less. That is only for the planted faults of the measurement.
 4. After four seconds it frees the memory of its first estimate of the noise. That is now kept, because an audio thread may not do that. It was the only call to the allocator after construction (`tests/no_alloc.rs`). [measured]
 5. The replay on the parts does not cut off what is louder than 16 bits. The canceller itself does, as before.
+6. `with_backend` is not public any more. It took instructions that a processor may not have, and it is not `unsafe`.
 
 As long as nobody asks for one of the first three, every sample of the canceller is that of the crate, to the last bit (`tests/copy.rs`).
 

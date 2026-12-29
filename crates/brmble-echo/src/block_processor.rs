@@ -62,7 +62,8 @@ impl BlockProcessor {
     }
 
     /// Creates a new block processor with an explicit SIMD backend.
-    pub fn with_backend(
+    // Brmble: was `pub`. It takes AVX2 on a processor that has none, and that is not safe.
+    pub(crate) fn with_backend(
         backend: SimdBackend,
         config: &EchoCanceller3Config,
         sample_rate_hz: usize,
