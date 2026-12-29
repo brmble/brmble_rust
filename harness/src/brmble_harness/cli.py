@@ -6,6 +6,7 @@ After a 2 there is no verdict about the audio at all.
 """
 
 import argparse
+import itertools
 import json
 import sys
 import time
@@ -64,10 +65,10 @@ def selftest(args):
 
 
 def the_proof(args):
-    """No options: config/proof.json says what happens. The verdict is in there before it is shown here."""
+    """No options: config/proof.json or rehearsal.json says what happens. The verdict is in there before it is shown."""
     from . import proof, report
 
-    r, out = proof.run()
+    r, out = proof.run(args.once)
     return _judged(report.rounded(r), out)
 
 
@@ -77,11 +78,12 @@ def _judged(r, out):
     report.write(out, r, report.selftest_md(r))
     for g in r["gates"]:
         if g["state"] == "failed":
-            print(f"FAILED {g['id']}: {g['value']}, limit {g['limit']}")
-    if few := sum(g["state"] == "unproven" for g in r["gates"]):
+            print(f"{'FAILED' if g['decides'] else 'only published:'} {g['id']}: {g['value']}, limit {g['limit']}")
+    if few := sum(g["state"] == "unproven" and g["decides"] for g in r["gates"]):
         print(f"{few} gates: enough was found, but there were too few speakers to prove it")
-    print(f"{r['status']}: {out / 'report.md'}")
-    return {"pass": PASS, "fail": FAILED}.get(r["status"], NOTHING_PROVEN)
+    result = r.get("rehearsal", {"result": r["status"], "why": []})
+    print(*result["why"], f"{result['result']}: {out / 'report.md'}", sep="\n")
+    return {"pass": PASS, "fail": FAILED}.get(result["result"], NOTHING_PROVEN)
 
 
 def record(args):
@@ -135,8 +137,8 @@ def compare(args):
     r = report.rounded(four.report(found, args.workers))
     r["sessions"] = shares
     out = report.write(args.out or root, r, report.compare_md(r))
-    print(out / "report.md")
-    return PASS if r["status"] == "pass" else FAILED
+    print(f"{r['status']}: {out / 'report.md'}")
+    return {"pass": PASS, "fail": FAILED}.get(r["status"], NOTHING_PROVEN)
 
 
 def analyse(args):
@@ -163,8 +165,7 @@ def trial(args):
     """Repeat one case of the self-test and keep its audio. The key is the one in the report."""
     import soundfile as sf
 
-    from . import faults, proof, report, rig, trials
-    from .analysis import analyse as run
+    from . import proof, report, rig, trials
     from .config import limits
 
     lim = limits()
@@ -173,6 +174,7 @@ def trial(args):
         proof.allow(args.split)
         speaker, piece = rest[0], int(rest[1])
         case, kind, key = trials.offline_case(args.split, speaker, piece, name), name, (name, speaker, piece)
+        beside = trials.level_once_more(case)
     else:
         if not args.recordings:
             raise ValueError(f"{name} is not a codec, so --recordings must say where it is")
@@ -182,19 +184,22 @@ def trial(args):
         folder, r = runs[name]
         key = (name, int(rest[0]))
         case, kind = trials.rig_case(folder, r, key[1]), f"rig-{r['variant']}"
-    clean = run(case.ref, case.deg, lim["detectors"])[1]
+        other = trials.same_speech(runs.values())[folder, key[1]]
+        beside = trials.recorded_level(*other) if other else None
+    clean = trials.clean(case, lim["detectors"])
     base = clean["events"]
     if not trials.has_output(clean):
         print(f"{args.key}: {trials.NO_OUTPUT}")
         return FAILED
-    got = trials.fault_trial(case, args.fault, key, lim["detectors"], lim["ranges"][kind], base)
-    case.rng = trials.rng_for(args.fault, *key)
-    y, marks = faults.FAULTS[args.fault](case, avoid=[e["at_s"] for e in base])
+    got = trials.fault_trial(case, args.fault, key, lim["detectors"], lim["ranges"][kind], base, same_speech_db=beside)
+    if "skipped" in got:
+        print(f"{args.key}: no place for {args.fault}: {got['skipped']}")
+        return NOTHING_PROVEN
+    y, marks, measured = trials.inject(case, args.fault, key, base, lim["detectors"])
     out = Path(args.out or _stamp("trial"))
     out.mkdir(parents=True, exist_ok=True)
     for name, x in (("input", case.ref), ("clean", case.deg), ("fault", y)):
         sf.write(out / f"{name}.wav", x, 48000, subtype="PCM_16")
-    measured = run(case.ref, y, lim["detectors"])[1]
     full = got | {"marks": marks, "events_before": base, "measures": measured}
     (out / "trial.json").write_text(json.dumps(report.rounded(full), indent=1))
     print(json.dumps(report.rounded(got), indent=1))
@@ -207,9 +212,14 @@ def calibrate(args):
     from . import config, corpus, rig, trials
 
     corpus.verify()
-    found, _ = _recordings(args, "calibration")
-    if {r["variant"] for _, r in found} != set(trials.VARIANTS):
-        raise rig.RigError(f"calibration needs recordings of {trials.VARIANTS}")
+    found = []
+    for folder in args.recordings:
+        for _, r in (more := _recordings(argparse.Namespace(recordings=folder, workers=args.workers), None)[0]):
+            if r["split"] not in cal.WHOLE_PIECES:
+                raise rig.RigError(f"{folder} has speech of {r['split']}, and no limit may come from that")
+        found += more
+    if {(r["split"], r["variant"]) for _, r in found} != set(itertools.product(cal.WHOLE_PIECES, trials.VARIANTS)):
+        raise rig.RigError(f"calibration needs recordings of {trials.VARIANTS} with the speech of {cal.WHOLE_PIECES}")
     new = json.loads(config.PATH.read_text()) | cal.calibrate(found, args.workers)
     print(json.dumps({k: new[k] for k in ("detectors", "calibration")}, indent=1))
     return _write_limits(args, new)
@@ -217,14 +227,12 @@ def calibrate(args):
 
 def false_alarms(args):
     """Limits come first and are then judged on other speakers: never the other way round."""
-    from . import calibrate as cal
-    from . import config, corpus
+    from . import proof
 
-    corpus.verify(false_alarms=True)
-    new = json.loads(config.PATH.read_text())
-    new["false_alarms"] = cal.false_alarms(new["detectors"], args.workers)
-    print(json.dumps({c: v["kinds"] for c, v in new["false_alarms"]["codecs"].items()}, indent=1))
-    return _write_limits(args, new)
+    got = proof.count(args.reason, args.workers)
+    print(json.dumps({c: v["kinds"] for c, v in got["codecs"].items()}, indent=1))
+    print("written: limits.json and false-alarms.json. The hash of the limits is another one now")
+    return PASS
 
 
 def _write_limits(args, new):
@@ -266,7 +274,10 @@ def parser():
     s.add_argument("--out")
 
     s = sub.add_parser("proof", help="the one self-test on unused speakers, as config/proof.json declares it")
-    s.set_defaults(run=the_proof)
+    s.set_defaults(run=the_proof, once="proof")
+
+    s = sub.add_parser("rehearsal", help="the proof once before, on ten other speakers, as config/rehearsal.json says")
+    s.set_defaults(run=the_proof, once="rehearsal")
 
     s = add("record", record, "record official Mumble in the rig, in real time")
     s.add_argument("--variant", nargs="+", default=["tuned"])
@@ -311,16 +322,19 @@ def parser():
     s = add("trial", trial, "repeat one case of the self-test and keep its audio")
     s.add_argument("fault")
     s.add_argument("key", help="codec/speaker/piece, or recording/part")
-    s.add_argument("--split", default="calibration", help="of the speaker, for a codec")
+    s.add_argument(
+        "--split", choices=("calibration", "evaluation", "rehearsal", "proof"), default="calibration",
+        help="of the speaker, for a codec",
+    )  # fmt: skip
     s.add_argument("--recordings", help="where the recording is, for one of the rig")
     s.add_argument("--out")
 
     s = add("calibrate", calibrate, "make new detector limits from calibration speakers")
-    s.add_argument("recordings", help="folder with calibration recordings")
+    s.add_argument("recordings", nargs="+", help="folders with recordings of the calibration and evaluation speakers")
     s.add_argument("--write", action="store_true")
 
     s = add("false-alarms", false_alarms, "count false alarms of the present limits in ten hours of unused speech")
-    s.add_argument("--write", action="store_true")
+    s.add_argument("--reason", help="why it is counted again. It stays in config/false-alarms.json")
     return p
 
 

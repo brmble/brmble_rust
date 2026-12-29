@@ -34,6 +34,9 @@ class Segment:
     end: float
     first_ms: float  # delay at the start and at the end
     last_ms: float
+    # The first and the last moment at which the output really had this delay. Around it there can be soft speech that
+    # the client left out, and there nobody can tell the delay. None if there was no such moment.
+    heard: tuple | None = None
 
 
 def _chirp_likeness(x):
@@ -112,17 +115,37 @@ def _vertex(row, i):
     return 0.0 if a - 2 * b + c >= 0 else float(0.5 * (a - c) / (a - 2 * b + c))
 
 
-def path(ref16, deg16, coarse, jump_cost, active_db=25.0, margin=0.1, also=()):
+HEARD = 0.5  # correlation of a 40 ms step above which its delay is certain
+PAUSE = 10  # steps, so 100 ms without speech
+
+
+def _costs(active, jump_cost, clicks, delay_s):
+    """What a jump costs at every step: half in the first step after a pause, and half at a click.
+
+    A buffer changes its length in pauses, and a cut in speech clicks. With less than half, false jumps appeared on
+    calibration speech.
+    """
+    n, quiet = np.arange(len(active)), np.r_[0, np.cumsum(~active)]
+    cheap = active & (n >= PAUSE) & (quiet[n] - quiet[np.maximum(0, n - PAUSE)] == PAUSE)
+    for t in clicks:
+        i = int(round((t - delay_s) * R / HOP))
+        cheap[max(0, i - 5) : max(0, i + 3)] = True
+    return np.where(cheap, jump_cost / 2, jump_cost)
+
+
+def path(ref16, deg16, coarse, jump_cost, active_db=25.0, margin=0.1, also=(), clicks=()):
     """Follow the delay in 10 ms steps with dynamic programming.
 
     Staying costs nothing, creeping by one sample (1/16 ms) costs little, and any other change costs
     `jump_cost`, so a jump is only taken when it explains the audio better for a while. `also` holds other
-    delays that were seen, so that a short stretch with its own delay lies inside the search range.
+    delays that were seen, so that a short stretch with its own delay lies inside the search range. `clicks` are
+    moments in the output where the waveform breaks: a jump costs less there, see _costs().
     Returns (delay per step in samples at R, correlation per step, active per step).
     """
     found = [d for _, d, c in coarse if c > SPEECH_FOUND]
     if not found:
         return None  # chirps can come through while all speech is gone, so they are no evidence of speech
+    middle = float(np.median(found)) / 1000
     found += [d for d in also if d is not None]
     lo = int(max(min(found) / 1000 - margin, EARLIEST) * R)
     hi = int((max(found) / 1000 + margin) * R)
@@ -146,6 +169,7 @@ def path(ref16, deg16, coarse, jump_cost, active_db=25.0, margin=0.1, also=()):
     back = np.zeros(corr.shape, np.int16)
     here = np.arange(corr.shape[1])
     creep = 0.05
+    cost = _costs(active, jump_cost, clicks, middle).astype(np.float32)
     for t in range(len(starts)):
         if active[t]:
             best = int(np.argmax(score))
@@ -155,8 +179,8 @@ def path(ref16, deg16, coarse, jump_cost, active_db=25.0, margin=0.1, also=()):
             for cand, idx in ((left, here - 1), (right, here + 1)):
                 better = cand > prev
                 prev[better], move[better] = cand[better], idx[better]
-            better = score[best] - jump_cost > prev
-            prev[better], move[better] = score[best] - jump_cost, best
+            better = score[best] - cost[t] > prev
+            prev[better], move[better] = score[best] - cost[t], best
             score, back[t] = prev + gain[t], move
         else:
             back[t] = here
@@ -168,7 +192,7 @@ def path(ref16, deg16, coarse, jump_cost, active_db=25.0, margin=0.1, also=()):
     return lag + lo, corr[np.arange(len(starts)), lag], active
 
 
-def segments(lag, active, tolerance_ms=1.0):
+def segments(lag, corr, active, tolerance_ms=1.0):
     """Split the path where it jumps by more than creep can explain."""
     tol = tolerance_ms * R / 1000
     at = np.flatnonzero(np.abs(np.diff(lag)) > tol) + 1
@@ -177,7 +201,9 @@ def segments(lag, active, tolerance_ms=1.0):
         inside = np.flatnonzero(active[s:e])
         if len(inside):
             i, j = s + inside[0], s + inside[-1]
-            out.append(Segment(i * HOP / R, (j * HOP + WIN) / R, 1000 * lag[i] / R, 1000 * lag[j] / R))
+            sure = s + np.flatnonzero(active[s:e] & (corr[s:e] > HEARD))
+            heard = (sure[0] * HOP / R, (sure[-1] * HOP + WIN) / R) if len(sure) else None
+            out.append(Segment(i * HOP / R, (j * HOP + WIN) / R, 1000 * lag[i] / R, 1000 * lag[j] / R, heard))
     return out
 
 

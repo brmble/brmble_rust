@@ -32,14 +32,20 @@ def _table(head, rows):
 def _rate(t):
     if not t or not t["trials"]:
         return "-"
-    return f"{t['found']}/{t['trials']}" + (f" ({t['each'][0]}/{t['each'][1]} events)" if t["each"][1] else "")
+    more = [f"{t['each'][0]}/{t['each'][1]} events"] if t["each"][1] else []
+    more += [f"{way} {n}" for way, n in t["ways"].items()]
+    return f"{t['found']}/{t['trials']}" + (f" ({', '.join(more)})" if more else "")
 
 
 ROLES = ("must be found", "must stay quiet", "reported only")
 
 
-def fault_table(rows, failed=(), unproven=()):
-    """One column per profile. A result that fails its gate is bold, one that proves nothing is in italics."""
+MARK = {"passed": "", "failed": "**", "unproven": "_"}
+
+
+def fault_table(rows):
+    """One column per profile. A row that does not pass is bold, one that proves nothing is in italics."""
+    from .selftest import DECIDING
     from .trials import CONTROLS, INFORMATION
 
     profiles, by = list(dict.fromkeys(t["profile"] for t in rows)), {}
@@ -48,33 +54,71 @@ def fault_table(rows, failed=(), unproven=()):
     out = []
     for name, w in by.items():
         role = ROLES[1] if name in CONTROLS else ROLES[2] if name in INFORMATION else ROLES[0]
-        mark = {}
-        for p in profiles:
-            ids = {f"found.{p}.{name}", f"quiet.{p}.{name}"}
-            mark[p] = "**" if ids & set(failed) else "_" if ids & set(unproven) else ""
+        mark = {p: MARK[w[p]["state"]] if p in w else "" for p in profiles}
         out.append((name, role, *(mark[p] + _rate(w.get(p)) + mark[p] for p in profiles)))
-    return _table(("Fault", "Role", *profiles), sorted(out, key=lambda r: ROLES.index(r[1])))
+    head = ("Fault", "Role", *(f"{p} (decides)" if p in DECIDING else p for p in profiles))
+    return _table(head, sorted(out, key=lambda r: ROLES.index(r[1])))
+
+
+def _labels(rows):
+    """The rows of every profile that nobody may lean on, in words."""
+    found = {}
+    for t in rows:
+        if t["label"]:
+            found.setdefault((t["profile"], t["label"]), []).append(f"{t['fault']} ({_rate(t)})")
+    told = [f"- **{p}: {label}:** {', '.join(names)}." for (p, label), names in sorted(found.items())]
+    return "\n".join(told) or "Nothing, as far as there were enough speakers to say it."
+
+
+# Whoever says something about Brmble with this instrument says this too.
+ONLY_TUNED = "Compared with Mumble tuned for low latency. This says nothing about Mumble with its default settings."
+
+
+def _rehearsal(x):
+    if not x:
+        return []
+    return [
+        f"**As a rehearsal of the proof: {x['result']}.** It proves nothing. Good enough is at most 3 misses in 120 "
+        "pieces or 2 in 60 mixes for every gate that decides, with the scores and the counted false alarms within "
+        "their limits. With one or two gates at 4 or 5 misses, or 3 in the mixes, it has not passed, and the owner "
+        "chooses. Anything worse has failed.",
+        *(["\n".join(f"- {w}" for w in x["why"])] if x["why"] else []),
+    ]
 
 
 def selftest_md(r):
-    failed, few = ([g for g in r["gates"] if g["state"] == s] for s in ("failed", "unproven"))
+    from .selftest import DECIDING
+
+    decide = [g for g in r["gates"] if g["decides"]]
+    failed, few = ([g for g in decide if g["state"] == s] for s in ("failed", "unproven"))
+    elsewhere = [g for g in r["gates"] if not g["decides"] and g["state"] == "failed"]
     parts = [
         f"# Self-test: {r['status']}",
-        f"{len(r['gates']) - len(failed) - len(few)} of {len(r['gates'])} gates passed, {len(failed)} failed, and for "
+        *_rehearsal(r.get("rehearsal")),
+        f"Of {len(r['gates'])} gates {len(decide)} decide: everything in {' and '.join(DECIDING)}. "
+        f"{len(decide) - len(failed) - len(few)} of those passed, {len(failed)} failed, and for "
         f"{len(few)} there were not enough speakers to prove what was found. It took {r['seconds']:.0f} s. "
         f"Mode: {r['mode']}. Speech: {r['speakers']} speakers of the {r['split']} split. "
         f"Recordings: {len(r['recordings'])}.",
+        f"What it proves holds for a verdict that says: *{ONLY_TUNED}*",
     ]
-    if failed:
-        rows = [(g["id"], g["value"], g["limit"], f"`{g['repro'][0]}`" if g["repro"] else "") for g in failed]
-        parts += ["## Failed gates", _table(("Gate", "Value", "Limit", "Repeat one case"), rows)]
+    for title, these in (("## Failed gates", failed), ("## Failed, and only published", elsewhere)):
+        if these:
+            rows = [(g["id"], g["value"], g["limit"], f"`{g['repro'][0]}`" if g["repro"] else "") for g in these]
+            parts += [title, _table(("Gate", "Value", "Limit", "Repeat one case"), rows)]
     parts += [
         "## Faults found, per profile",
-        fault_table(r["faults"], {g["id"] for g in failed}, {g["id"] for g in few}),
-        "Bold failed. In italics: at least 95% was right, but so few speakers cannot prove it.",
+        fault_table(r["faults"]),
+        "Bold does not pass. In italics: at least 95% was right, but so few speakers cannot prove it. A skip of 10 ms "
+        "counts with a click at the skip or with a jump, and the table says how often there was each. The level is "
+        "judged by itself and beside the same speech: at 6 dB both have to find it, and at less one of them.",
         "A profile passes a row when at least 95% right is proven with 95% confidence, counted per speaker: with 64 "
         "speakers and 512 trials that allows 17 misses if all are of different speakers, and can be fewer if not. "
         "Mixes of talkers share speakers, so for them only the share is judged.",
+        "## What nobody may lean on",
+        "By the same limit, also for the profiles that do not decide and for the faults that are only reported. No "
+        "verdict about Brmble may rest on these, in that profile.",
+        _labels(r["faults"]),
     ]
     ladder = r["clipping_ladder"]
     if ladder["found_of"]:
@@ -264,10 +308,53 @@ def _in_mind(r):
     if all(levels):
         softer = levels[0]["mean"] - levels[1]["mean"]
         parts.append(
-            f"3. **With Brmble as the talker, speech is {softer:.1f} dB softer than with Mumble.** The scores do not "
-            "show it, because every clip is brought to one level first."
+            f"3. **With Brmble as the talker, speech is {softer:.1f} dB softer than with Mumble.** That is no fault: "
+            "Mumble raises the voice, and Brmble has no volume control until milestone 6. But a listener notices it, "
+            "and the scores do not show it, because every clip is brought to one level first. Whether Brmble loses "
+            "any level by itself is judged below, against what should come out."
         )
     return parts
+
+
+def _level_words(v, x):
+    d, limit = x["difference"], x["limit_of_a_piece"]
+    if x["silent"]:
+        return f"**{v}: the level cannot be measured** in {', '.join(x['silent'])}, so it does not pass."
+    if x["ok"] is None:
+        return f"**{v}: nobody can say whether Brmble changes the level**, so this is unknown and not good."
+    if x["ok"] is False:
+        return (
+            f"**{v}: Brmble is {'softer' if d['mean'] < 0 else 'louder'} than it should be**, by {_better(d)} dB "
+            f"against {x['against']}. At most 1 dB is allowed, with the whole interval."
+        )
+    if limit is not None and x["outside"]:
+        told = ", ".join(f"{p['text']} ({p['db']:+.1f} dB)" for p in x["outside"])
+        return f"**{v}: the mean is within 1 dB, but these pieces are more than {limit} dB off:** {told}."
+    return None
+
+
+WITHIN = {True: "yes", False: "**no**", None: "**unknown**: too few speakers, or nothing to hold it against"}
+
+
+def _against_what_should_come_out(r):
+    rows = [
+        (v, x["against"], _better(x["difference"]), WITHIN[x["ok"]],
+         ", ".join(f"{p['db']:+.2f} ({p['text']})" for p in x["worst"]) or "-",
+         "no limit for these settings" if x["limit_of_a_piece"] is None
+         else f"{len(x['outside'])} beyond {x['limit_of_a_piece']} dB")
+        for v, y in r["variants"].items() if (x := y["level"])
+    ]  # fmt: skip
+    head = ("Combination", "Against", "Difference dB", "Within 1 dB", "The pieces that differ most", "Single pieces")
+    lonely = {t for y in r["variants"].values() if y["level"] for t in y["level"]["nothing_beside_it"]}
+    return [
+        "## Does Brmble change the level?",
+        _table(head, rows),
+        *([f"**Not compared, because Mumble gave no output there:** {', '.join(sorted(lonely))}."] if lonely else []),
+        "Below 0 is softer. When Mumble talks, Brmble has to give what Mumble gives with the same speech. When Brmble "
+        "talks, it has to give what Opus alone makes of the microphone. Over all texts it may be at most 1 dB softer "
+        "or louder, with the whole 95% interval. A mean can hide a loss in a few texts, so the worst stand next to "
+        "it. The 1 dB was set when it was known that Brmble passes it.",
+    ]
 
 
 def _beside_opus(runs):
@@ -314,6 +401,7 @@ def compare_md(r):
         f"Brmble: commit {r['brmble']['commit'][:12]}, program {r['brmble']['sha256'][:12]}. "
         f"Limits: {r['limits'] or 'none for these settings, so this only reports'} ({state}). "
         "**This compares, and gives no verdict.**",
+        *([f"**{ONLY_TUNED}**"] if next(iter(r["variants"])).startswith("tuned") else []),
         *(
             "Session {0}: {invalid} of {runs} runs were invalid because of the machine ({share:.0%}, a session with a "
             "verdict may have {allowed:.0%}).".format(name, **s)
@@ -333,15 +421,22 @@ def compare_md(r):
             f"{x['plcmos']['mean']:.2f}", _better(x["difference"].get("plcmos")),
             _from_to(_whole(d and d["medians"], x["hidden_ms"])), _from_to(d and d["medians"]),
             c["gap"], c["discontinuity"], c["delay_jump"], c["mismatch"], c["onset_lost"],
-            x["clip_runs"], f"{len(x['client_failed'])} of {x['recorded']}",
+            x["clip_runs"], x["cut_off_peaks"], f"{len(x['client_failed'])} of {x['recorded']}",
         ))  # fmt: skip
     head = "Combination|Runs|ViSQOL|Difference|PLCMOS|Difference|Delay ms|In the recording|Gaps|Discont.|Jumps|Mismatch"
-    head += "|Onsets|Clipped|Client failed"
+    head += "|Onsets|Clipped|Cut off at full scale|Client failed"
     parts += ["## Quality, and the delay that it was bought with", _table(head.split("|"), rows)]
     parts += _in_mind(r)
     for v, x in r["variants"].items():
         if silent := x["without_output"]:
             parts.append(f"**{v}: no output at all in {len(silent)} of {x['recorded']} runs**: {', '.join(silent)}.")
+        if (c := x["cut_off"]) and c["too_many"]:
+            parts.append(
+                f"**{v}: more voice peaks cut off at full scale than Mumble has** with the same speech, {c['here']} "
+                f"against {c['first']}. More in {c['texts_more']} texts and fewer in {c['texts_fewer']}."
+            )
+        if x["level"] and (words := _level_words(v, x["level"])):
+            parts.append(words)
         for f in x["client_failed"]:
             parts.append(f"**{v}: a client failed** in {f['run']}: {'; '.join(f['why'])}. Its scores count.")
     first = next(iter(r["variants"].values()))["hidden_ms"]
@@ -374,11 +469,15 @@ def compare_md(r):
         "cannot tell which. A delay that changes during a run is not looked at in this test.",
         "In a container, through PulseAudio. Windows decides about delay.",
     ]
-    rows = [(v, _from_to(x["gain_db"]), _from_to(x["level_change_db"])) for v, x in r["variants"].items()]
+    rows = [
+        (v, _from_to(x["gain_db"]), _from_to(x["level_change_db"]), x["level_unknown"] or "-")
+        for v, x in r["variants"].items()
+    ]
     parts += [
         "## Level, as people would hear it",
-        _table(("Combination", "Gain dB", "Change of the speech level dB"), rows),
+        _table(("Combination", "Gain dB", "Change of the speech level dB", "Left out: speech not recognised"), rows),
         "The scores do not show this: every clip is brought to one level first.",
+        *_against_what_should_come_out(r),
     ]
     rows = [(v, x["runs"], *x["mismatch_ways"].values()) for v, x in r["variants"].items()]
     head = ("Combination", "Runs", "Small changes followed", "Not followed", "Cut or slide")
@@ -392,13 +491,14 @@ def compare_md(r):
     ]
     rows = [
         (v, name, f"{a['runs']} of {a['of']}", "-" if a["limit"] is None else a["limit"],
-         "-" if a["worst"] is None else f"{a['worst']:.1f}", a["expected"] or "**no**")
+         "-" if a["worst"] is None else f"{a['worst']:.1f}")
         for v, x in r["variants"].items() for name, a in (x["alarms"] or {}).items()
     ]  # fmt: skip
     if r["limits"]:
         parts.append("## Outside the limits")
-        head = ("Combination", "Measure", "Runs", "Limit", "Worst", "Expected")
+        head = ("Combination", "Measure", "Runs", "Limit", "Worst")
         parts.append(_table(head, rows) if rows else "Nothing.")
+        parts.append("The ranges are those of Mumble. For the level of a Brmble that talks they say nothing.")
     parts += _beside_opus(r["runs"])
     rows = [
         (v, " or ".join(m["at_once"]), m["recorded"], m["refused"],
