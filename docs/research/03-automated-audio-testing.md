@@ -1151,6 +1151,17 @@ What was agreed:
 
 - **It is used in one situation only:** 40 kb/s with packets of 10 ms, sent with our own settings of Opus. That is the profile `codec-40k-10ms`, and recordings in which Brmble talks. In every other profile, and whenever Mumble talks, only today's detector counts.
   **Correction of 2026-12-29, after the owner's yes:** for recordings in which Brmble talks this was never tested. Brmble uses another mode of Opus than Mumble, with a look-ahead of 2.5 ms and not 6.5 ms. The search took 6.5 ms for both, so there it compared with the wrong moment and could not report anything. That it added no false events there meant nothing. In the profile `codec-40k-10ms` Opus runs in the mode that Mumble picks, and there 6.5 ms is right, so the table above stands. The new detector is used in that profile only, until it was measured with Brmble's mode as well. What is good enough was written down before that.
+
+  **That measurement was done the same day, and all four demands hold** (*measured*, used speech):
+
+  | Demand, written down before the first number | Own mode of Opus, 415 pieces | Recordings of 2026-12-27, 120 halves |
+  |---|---|---|
+  | By itself it finds at least half of the planted swaps | 1219 of 2070 | 348 of 600 |
+  | Untouched, it adds no more events than today's detector has | 8 against 18, and 11 against 23 with the packets elsewhere | 3 against 11 |
+  | Pieces with two or more events: at most one more | 1 against 1, and 4 against 4 | 0 against 0 |
+  | Pieces with five swaps that both together miss: no more than today | 0 against 4 | 0 against 0 |
+
+  In the 120 halves of the comparison with Mumble it adds 22 events to the 76 of today's detector. An event there can be real, so those decide nothing. A part of the first column was seen before the run was complete, and nothing was changed. **It stays off there all the same:** it does not count where Mumble talks, so Brmble would be judged with two detectors and Mumble with one.
 - **It counts beside today's detector, and never replaces it.** What only the new one saw is shown apart. The numbers of `mismatch` in different profiles may not be compared with each other, and the table says so.
 - **One new limit, by a fixed rule:** the lowest limit with which it adds no event to those of today's detector on the 415 untouched pieces of the 44 used speakers, with the packets at 0, 2.5, 5 and 7.5 ms, and 1 dB on top. In the search that is 4.9 dB. If the finished code gives another number, that is explained first.
 - **One new count of false alarms** on the ten hours that are kept for it. The demand is the old one: the count may not lead to more than 6 events that are allowed in one hour, as the code works it out from the number of events and their spread between speakers. **If the count is over, this detector is dropped.** There is no second limit and no second count. The chance that it stays within is between 1 in 6 and 3 in 4 (computed).
@@ -1199,18 +1210,33 @@ What was agreed:
 
 If the last one fails, no limit is changed. Then another collection gets the same check, and the owner hears it. When really 1% of the pieces falls outside, this passes with a chance of 0.96, at 3% with 0.63 and at 5% with 0.30 (computed, pieces independent).
 
-**Proposed, not agreed: the numbers that the first three demands do not have.** Written before any sound of SLR83 was heard or measured. Each limit is the worst of the 60 pieces of the ten calibration speakers of VCTK, plus a margin. These speakers are used up, and the frozen ranges come partly from them, so this asks whether SLR83 is as clean as what the harness was made with. Every one of the 72 pieces has to be within every limit, as the table above says "none". The code is `collection.py`, the command `harness collection`.
+**Proposed, not agreed: the numbers that the first three demands do not have.** Written before any sound of SLR83 was heard or measured. Every limit comes by a rule from the 60 pieces of the ten calibration speakers of VCTK, who are used up. So this asks whether SLR83 is as clean as what the harness was made with. There are two sorts. **Of each piece:** hum, holes, clipping and noise. The limit is the worst of the 60 plus a margin, and all 72 pieces have to be within it. **Of the median of the 72:** how the collection was stored. The limit lies halfway between the median of the 60 pieces and that of the same pieces with the damage planted in them. A limit on every piece was tried first, on VCTK only, and it was empty: speakers differ so much there that speech stored at 16 kHz would have passed. The code is `collection.py`, the command `harness collection`.
 
-| Demand | Measure, per piece, on the files as they are stored | Margin | Reason, and where it comes from |
+| Demand | Measure, on the files as they are stored | Limit | Reason, and where it comes from |
 |---|---|---|---|
-| Energy that follows the voice | Level of 8 to 20 kHz in the 10% loudest windows of 20 ms, minus that in the 10% quietest (medians) | 3 dB less | Speech that was stored at 16 kHz has only noise there, and that does not move with the voice. 3 dB is half or double the power: judgement |
-| No edge at 8, 11 or 16 kHz | Mean level in the 1 kHz below, minus that in the 1 kHz above, in the loud windows | 3 dB more | These are half of 16, 22.05 and 32 kHz, and 16 kHz is also where many mp3 files stop (general knowledge, not looked up). The margin is judgement |
-| No hum | Strongest line at a multiple of 50 or 60 Hz up to 400 Hz above what lies around it, in the tenth of the time that has the least | 3 dB more | The mains have 50 Hz in Europe and 60 Hz in America. The margin is judgement |
-| No holes above 16 kHz | Share of the loud windows in which 17 to 20 kHz is more than 20 dB under its own median | 2 points more | An mp3 encoder leaves the band above 16 kHz out in some windows and not in others (general knowledge, not looked up). It is measured from 17 kHz, because what a filter leaves at its edge would fill the hole: a planted hole was missed with 16. 20 dB and 2 points are judgement |
-| No clipping | Events of the clipping detector, with silence as its input | None: 0 | Speech has three equal samples by chance about once in two minutes, so counting those would fail good files. The detector's own rule leaves them out (`detect.clipping`) |
-| Noise | As in the self-test | None: -63.7 dBFS | The number of the rule above, from `limits.json` |
+| Energy that follows the voice | Level of 8 to 20 kHz in the 10% loudest windows of 20 ms, minus that in the 10% quietest (medians) | Median: halfway to the damage: stored at 16 kHz, with noise at -80 dBFS | Speech that was stored at 16 kHz has only noise there, and that does not move with the voice. Halfway is judgement, and so is the noise |
+| No edge at 8, 11 or 16 kHz | Mean level in the 1 kHz below, minus that in the 1 kHz above, in the loud windows | Median: halfway to the damage: stored at 16 kHz, stopped at 10.8 kHz, stopped at 15.8 kHz | These are half of 16, 22.05 and 32 kHz, and 16 kHz is also where many mp3 files stop (general knowledge, not looked up). Halfway is judgement |
+| No hum | Strongest line at a multiple of 50 or 60 Hz up to 400 Hz above what lies around it, in the tenth of the time that has the least | Each piece: worst and 3 dB | The mains have 50 Hz in Europe and 60 Hz in America. The margin is judgement |
+| No holes above 16 kHz | Share of the loud windows in which 17 to 20 kHz is more than 20 dB under its own median | Each piece: worst and 2 percentage points | An mp3 encoder leaves the band above 16 kHz out in some windows and not in others (general knowledge, not looked up). It is measured from 17 kHz, because what a filter leaves at its edge would fill the hole: a planted hole was missed with 16. 20 dB and 2 points are judgement |
+| No clipping | Events of the clipping detector, with silence as its input | Each piece: 0 | Speech has three equal samples by chance about once in two minutes, so counting those would fail good files. The detector's own rule leaves them out (`detect.clipping`) |
+| Noise | Level that 5% of the windows of 20 ms stay under, without what is below 80 Hz | Each piece: -63.7 dBFS | The number of the rule above, from `limits.json`. Not measured as in the self-test: the harness puts digital silence between sentences, so there it could never fail |
 
-**What is weak in it:** the margins are judgement. VCTK has another microphone and another room, so a limit can fail without anything being wrong. Then the collection is still not used without the owner, as for the ranges.
+What the rule gives (*measured*, 60 pieces of VCTK, with the speech at -26 dBFS):
+
+| Measure | Good speech | With the damage | Proposed limit |
+|---|---|---|---|
+| Follows the voice, median | 11.6 dB | 1.6 dB | at least 6.6 dB |
+| Edge at 8 kHz, median | 2.6 dB | 11.2 dB | at most 6.8 dB |
+| Edge at 11 kHz, median | 3.1 dB | 15.9 dB | at most 9.5 dB |
+| Edge at 16 kHz, median | -0.2 dB | 14.5 dB | at most 7.1 dB |
+| Hum, worst piece | 6.6 dB | 19.4 dB or more with a tone of 100 Hz at -70 dBFS | at most 9.6 dB |
+| Holes, worst piece | 0% | 14% or more with holes of 30 ms | at most 2% |
+| Clipping, worst piece | 0 | median 4.5 per piece at 1 dB, and none in some pieces | 0 |
+| Noise, worst piece | -64.8 dBFS | over the limit in all 60 with noise at -60 dBFS | at most -63.7 dBFS |
+
+With 6 of these 10 speakers in place of all, in all 210 choices: good speech fails "follows the voice" in 7% and the edges never, and damaged speech never passes. The limits come from the same speakers, so on others it can be worse.
+
+**What is weak in it:** the margins are judgement. One speaker with a bad recording does not move a median, so that is seen only if he has hum, holes, clipping or noise. VCTK has another microphone and another room, so a limit can fail without anything being wrong. Then the collection is still not used without the owner, as for the ranges.
 
 **The order:** these rules, the lists, the files, the code with its limit, a review, the freeze, the one count, the check of the 6 speakers, the first rehearsal. Every step that fails its demand stops the rest.
 

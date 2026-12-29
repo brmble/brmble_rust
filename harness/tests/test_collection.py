@@ -38,16 +38,34 @@ DAMAGE = {
     "edge_16000_db": lambda x: low_pass(x, 16000),
     "hum_db": lambda x: x + 0.002 * np.sin(2 * np.pi * 50 * np.arange(len(x)) / SR),
     "holes_percent": cut_holes,
+    "noise_dbfs": lambda x: x + 0.001 * np.abs(x).max() * np.random.default_rng(2).normal(0, 1, len(x)) * 8,
     "clips": lambda x: np.clip(x, -0.5 * np.abs(x).max(), 0.5 * np.abs(x).max()),
 }
 
 
+def limits_of(sound):
+    x = collection.equal(sound)
+    damaged = {k: collection.sound(damage(x))[k] for k, damage in collection.STORED.items()}
+    return collection.limits_from([collection.sound(sound)], [damaged]) | {"noise_dbfs": -63.7}
+
+
+def not_good(x, lim):
+    row = collection.sound(x)
+    return collection.beyond(row, lim) + collection.stored_otherwise([row], lim)[0]
+
+
 @pytest.mark.parametrize("what", DAMAGE)
 def test_each_measure_sees_its_own_damage(sound, what):
-    good = collection.sound(sound)
-    lim = collection.limits_from([good])
-    assert collection.beyond(good, lim) == []
-    assert what in collection.beyond(collection.sound(DAMAGE[what](sound)), lim)
+    lim = limits_of(sound)
+    assert not_good(sound, lim) == []
+    assert what in not_good(DAMAGE[what](sound), lim)
+
+
+def test_one_odd_speaker_does_not_say_how_a_collection_was_stored(sound):
+    lim, good = limits_of(sound), collection.sound(sound)
+    odd = collection.sound(low_pass(sound, 15000))
+    assert collection.stored_otherwise([good, good, odd], lim)[0] == []
+    assert collection.stored_otherwise([good, odd, odd], lim)[0] == ["edge_16000_db"]
 
 
 def test_the_volume_of_a_file_does_not_matter(sound):
@@ -56,16 +74,22 @@ def test_the_volume_of_a_file_does_not_matter(sound):
 
 
 def test_every_measure_has_a_damage_and_no_value_is_no_pass(sound):
-    assert set(DAMAGE) == set(collection.MARGIN)
-    lim = collection.limits_from([collection.sound(sound)])
+    assert set(DAMAGE) == {*collection.MARGIN, *collection.STORED, "noise_dbfs"}
+    lim = limits_of(sound)
     for nothing in (None, float("nan")):
-        assert collection.beyond(dict.fromkeys(lim, nothing), lim) == list(lim)
+        assert collection.beyond(dict.fromkeys(lim, nothing), lim) == [*collection.MARGIN, "noise_dbfs"]
+    assert collection.stored_otherwise([dict.fromkeys(lim, float("nan"))], lim)[0] == list(collection.STORED)
 
 
-def test_a_limit_is_the_worst_piece_and_the_margin():
-    rows = [dict.fromkeys(collection.MARGIN, v) for v in (10.0, 20.0)]
-    lim = collection.limits_from(rows)
-    assert lim["follows_db"] == 7 and lim["hum_db"] == 23 and lim["holes_percent"] == 22 and lim["clips"] == 0
+def test_the_limits_follow_the_rule():
+    names = (*collection.MARGIN, *collection.STORED)
+    rows = [dict.fromkeys(names, v) for v in (10.0, 20.0, 90.0)]
+    damaged = [dict.fromkeys(names, 40.0) | {"follows_db": 4.0}]
+    lim = collection.limits_from(rows, damaged)
+    assert lim["hum_db"] == 93 and lim["holes_percent"] == 92 and lim["clips"] == 0
+    assert lim["follows_db"] == 12 and lim["edge_8000_db"] == lim["edge_16000_db"] == 30
+    with pytest.raises(ValueError, match="follows_db does not tell"):
+        collection.limits_from(rows, [dict.fromkeys(names, 40.0)])
 
 
 def frozen(monkeypatch, tmp_path, hashed):
@@ -108,6 +132,45 @@ def test_the_check_needs_limits_and_all_recordings(monkeypatch, tmp_path):
     path.write_text(json.dumps({"limits": None}))
     with pytest.raises(closed.ProofError, match="no limits yet"):
         collection.check([])
-    path.write_text(json.dumps({"limits": dict.fromkeys([*collection.MARGIN, "noise_dbfs"], 0)}))
+    path.write_text(json.dumps({"limits": dict.fromkeys([*collection.MARGIN, *collection.STORED, "noise_dbfs"], 0)}))
     with pytest.raises(closed.ProofError, match="0 recorded pieces"):
         collection.check([])
+
+
+def test_every_job_can_be_done(monkeypatch, tmp_path, sound):
+    """All of it, with made-up sound: 60 pieces to be held against, and the check of 72 pieces in every profile."""
+    monkeypatch.setattr(corpus, "load_vctk", lambda e: sound[: e["samples"]])
+    monkeypatch.setattr(collection, "run_all", lambda f, jobs, *a: [f(*job) for job in jobs[:1]])
+    lim, rows = collection.calibration()
+    assert (
+        set(lim) == {*collection.MARGIN, *collection.STORED}
+        and set(rows[0]) == {"piece", *lim, "noise_dbfs"}
+        and rows[0]["noise_dbfs"] > -150
+    )
+
+    frozen(monkeypatch, tmp_path, True)
+    path = tmp_path / "collection.json"
+    path.write_text(json.dumps({"limits": lim | {"noise_dbfs": 0.0}}))
+    monkeypatch.setattr(collection, "PATH", path)
+    asked = []
+
+    def outside(profile, name, case):
+        asked.append(profile)
+        return {"profile": profile, "piece": name, "outside": ["noise_floor_dbfs"] if profile == "rig-tuned" else []}
+
+    monkeypatch.setattr(collection, "_outside", outside)
+    monkeypatch.setattr(collection.trials, "offline_case", lambda *a: None)
+    monkeypatch.setattr(collection.trials, "rig_case", lambda *a: None)
+    monkeypatch.setattr(collection, "run_all", lambda f, jobs, *a: [f(*job) for job in jobs])
+    monkeypatch.setattr(collection, "_sound", lambda split, s, n: rows[0] | {"piece": f"{s}/{n}", "noise_dbfs": -1.0})
+    clips = {"clips": [{}] * 4}
+    made = [
+        (tmp_path / f"{v}{n}" / "try1", {"variant": v, "material": clips})
+        for v in ("tuned", "default")
+        for n in range(36)
+    ]
+    r = collection.check(made)
+    assert len(r["sound"]) == 72 and {p: asked.count(p) for p in asked} == dict.fromkeys(r["outside"], 72)
+    assert r["beyond"] == {} and r["outside"]["rig-tuned"] == 72 and r["result"] == "fail"
+    monkeypatch.setattr(collection, "_outside", lambda p, name, case: {"profile": p, "piece": name, "outside": []})
+    assert collection.check(made)["result"] == "pass"

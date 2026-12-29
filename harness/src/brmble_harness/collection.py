@@ -3,17 +3,19 @@
 The ranges for a whole piece come from VCTK, with one microphone. Before a rehearsal uses SLR83, six of its speakers
 that are in no other list are looked at (docs/research/03, section 8.4, H). It says nothing about any client.
 
-The limits are in config/collection.json. They come from the calibration speakers of VCTK with fixed margins, and are
-written there before one file of SLR83 is measured. Every piece has to be within them.
+The limits are in config/collection.json. They come from the calibration speakers of VCTK by a fixed rule, and are
+written there before one file of SLR83 is measured. Hum, holes, clipping and noise are looked at in every piece. How a
+collection was stored shows in the median of all pieces only: speakers differ too much for a limit on one piece.
 """
 
 import json
 
 import numpy as np
+from scipy.signal import butter, resample_poly, sosfiltfilt
 
 from . import closed, config, corpus, detect, material, selftest, trials
 from .pool import run_all
-from .signals import SR, active_level, db, frame_power, undb
+from .signals import SR, active_level, db, frame_power, no_rumble, undb
 
 PATH = config.PATH.with_name("collection.json")
 SPLIT = "check"
@@ -26,13 +28,25 @@ HOLE_DB = 20.0
 HOLES = (17000, 20000)  # not from 16 kHz: what a filter leaves at its edge would fill the hole
 HUM_WINDOW = SR // 2
 
-# measure: how much further than the worst calibration piece a piece may be. The sign says which side is bad.
-MARGIN = {
-    "follows_db": -3.0,
-    **{f"edge_{f}_db": 3.0 for f in EDGES},
-    "hum_db": 3.0,
-    "holes_percent": 2.0,
-    "clips": 0,
+# measure: how much more than the worst calibration piece a piece may have
+MARGIN = {"hum_db": 3.0, "holes_percent": 2.0, "clips": 0}
+
+
+def _below(x, hz):
+    return sosfiltfilt(butter(12, hz, fs=SR, output="sos"), x)
+
+
+def _was_16k(x):
+    faint = 1e-4 * np.random.default_rng(16).normal(0, 1, len(x))  # -80 dBFS: something is always there
+    return resample_poly(resample_poly(x, 1, 3), 3, 1)[: len(x)] + faint
+
+
+# measure: the damage it is for. The limit for the median of all pieces lies halfway between good and damaged speech.
+STORED = {
+    "follows_db": _was_16k,
+    "edge_8000_db": _was_16k,
+    "edge_11000_db": lambda x: _below(x, 10800),
+    "edge_16000_db": lambda x: _below(x, 15800),
 }
 
 
@@ -41,9 +55,13 @@ def _spectra(x, size, hop):
     return np.abs(np.fft.rfft(x[start[:, None] + np.arange(size)] * np.hanning(size), axis=1)) ** 2
 
 
+def equal(x):
+    return x * undb(material.SPEECH_DBFS - active_level(x)[0])
+
+
 def sound(x):
     """The measures of one piece of speech as it is stored. Only the volume is made equal."""
-    stored, x = x, x * undb(material.SPEECH_DBFS - active_level(x)[0])
+    stored, x = x, equal(x)
     level = frame_power(x, WINDOW, WINDOW)
     p, f = _spectra(x, WINDOW, WINDOW), np.fft.rfftfreq(WINDOW, 1 / SR)
     loud, quiet = level >= np.quantile(level, 1 - LOUD), level <= np.quantile(level, QUIET)
@@ -58,6 +76,8 @@ def sound(x):
         below, above = (db(mean[(f >= lo) & (f < lo + 1000)].mean()) for lo in (e - 1000, e))
         out[f"edge_{e}_db"] = float(below - above)
     out["hum_db"] = _hum(x)
+    # Not as in the self-test: there the pauses are digital silence, whatever the files have. Rumble does not count.
+    out["noise_dbfs"] = float(np.percentile(db(frame_power(no_rumble(x), WINDOW, WINDOW)), 5))
     out["holes_percent"] = float(100 * np.mean(top < np.median(top) - HOLE_DB))
     # Speech has three equal samples by chance, so this is the rule of the detector, with silence as the input.
     given = detect.Aligned(np.zeros(len(x)), stored, [], [], [], [], near=np.zeros(len(x)))
@@ -76,12 +96,17 @@ def _hum(x):
     return float(max(near))
 
 
+def _damaged(speaker, piece):
+    """The four measures of STORED on a calibration piece, each with the damage that it is for."""
+    groups = material.speaker_piece("calibration", speaker, piece)
+    x = equal(np.concatenate([corpus.load_vctk(e) for group in groups for e in group]))
+    return {k: sound(damage(x))[k] for k, damage in STORED.items()}
+
+
 def _sound(split, speaker, piece):
     groups = material.speaker_piece(split, speaker, piece)
     x = np.concatenate([corpus.load_vctk(e) for group in groups for e in group])
-    whole = material.assemble(groups).audio
-    a = detect.prepare(whole, whole)
-    return {"piece": f"{speaker}/{piece}", **sound(x), "noise_dbfs": detect.levels(a)["noise_floor_dbfs"]}
+    return {"piece": f"{speaker}/{piece}", **sound(x)}
 
 
 def _outside(profile, name, case):
@@ -98,36 +123,42 @@ def _recorded(folder, run, part):
     return _outside(f"rig-{run['variant']}", f"{folder.parent.name}/{part}", trials.rig_case(folder, run, part))
 
 
-def limits_from(rows):
-    """The limits by the rule: the worst calibration piece and the margin."""
-    out = {}
-    for k, margin in MARGIN.items():
-        worst = (min if margin < 0 else max)(r[k] for r in rows)
-        out[k] = 0 if k == "clips" else round(float(worst) + margin, 1)
+def limits_from(rows, damaged):
+    """The limits by the rule. Without a damage that a measure can tell from good speech there is no limit."""
+    out = {k: 0 if k == "clips" else round(float(max(r[k] for r in rows)) + m, 1) for k, m in MARGIN.items()}
+    for k in STORED:
+        good, bad = (float(np.median([r[k] for r in x])) for x in (rows, damaged))
+        if (good > bad) != (k == "follows_db"):
+            raise ValueError(f"{k} does not tell damaged speech from good speech: {good:.1f} and {bad:.1f} dB")
+        out[k] = round((good + bad) / 2, 1)
     return out
 
 
 def beyond(row, lim):
     """The measures of one piece that are not within the limits. A measure without a value is not."""
-    out = []
-    for k, most in lim.items():
-        value = row[k]
-        good = value is not None and np.isfinite(value) and (value >= most if MARGIN.get(k, 0) < 0 else value <= most)
-        out += [] if good else [k]
-    return out
+    values = {k: row[k] for k in (*MARGIN, "noise_dbfs")}
+    return [k for k, v in values.items() if v is None or not v <= lim[k]]
+
+
+def stored_otherwise(rows, lim):
+    """The measures whose median says that this was once stored with less than 48 kHz, or as an mp3."""
+    middle = {k: float(np.median([r[k] for r in rows])) for k in STORED}
+    return [k for k, v in middle.items() if not (v >= lim[k] if k == "follows_db" else v <= lim[k])], middle
 
 
 def calibration(workers=None):
     """What the six speakers are held against, from speech that is used up. (limits, rows)"""
-    rows = run_all(_sound, selftest.cases("calibration"), workers, "sound of the calibration speakers")
-    return limits_from(rows), rows
+    jobs = [("calibration", *who) for who in selftest.cases("calibration")]
+    rows = run_all(_sound, jobs, workers, "sound of the calibration speakers")
+    damaged = run_all(_damaged, selftest.cases("calibration"), workers, "the same with damage")
+    return limits_from(rows, damaged), rows
 
 
 def check(recordings, workers=None):
     """`recordings` are [(folder, run.json)] of every speaker with both variants of Mumble."""
     closed.allow(SPLIT)
     lim = json.loads(PATH.read_text(encoding="utf-8"))["limits"]
-    if not lim or set(lim) != {*MARGIN, "noise_dbfs"}:
+    if not lim or set(lim) != {*MARGIN, *STORED, "noise_dbfs"}:
         raise closed.ProofError(f"{PATH.name} has no limits yet. They come before the first measurement")
     who = [(s, n) for n in range(PIECES) for s in corpus.speakers(SPLIT)]
     halves = [(f, r, part) for f, r in recordings for part in range(trials.parts(r))]
@@ -139,6 +170,8 @@ def check(recordings, workers=None):
     ranges += run_all(_recorded, halves, workers, "ranges in recordings")
     bad = {r["piece"]: b for r in sounds if (b := beyond(r, lim))}
     outside = {p: sum(bool(r["outside"]) for r in ranges if r["profile"] == p) for p in config.limits()["ranges"]}
-    good = not bad and max(outside.values()) <= OUTSIDE
+    stored, middle = stored_otherwise(sounds, lim)
+    good = not bad and not stored and max(outside.values()) <= OUTSIDE
     return {"result": "pass" if good else "fail", "limits": lim, "beyond": bad, "outside": outside,
+            "stored_otherwise": stored, "medians": middle,
             "sound": sounds, "ranges": ranges}  # fmt: skip

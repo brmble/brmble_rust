@@ -77,7 +77,7 @@ Repeated runs are compared in pairs. The intervals draw speakers, traces and run
 `detect.mismatches` missed too many swapped packets in the second rehearsal. Beside it stands `swaps.py`. It takes from the output what the input explains and compares the rest with the worst that Opus alone leaves of the same speech, with its packets at eight other places. More than that plus `left_over_db` is a `mismatch` too. `harness second-limit` makes that limit again by its rule, from speech that is used up.
 
 - **It runs in `codec-40k-10ms` only.** Mismatches of that profile may not be compared with those of another. The report says so beside the number, and how many only the second one saw (`mismatch_second_only`).
-- **It does not run on recordings,** so also not where Brmble talks. It was once tried there with the look-ahead of the wrong mode of Opus, and then it sees nothing at all. Now that is an error: of sound speech Opus alone must explain most.
+- **It does not run on recordings,** so also not where Brmble talks. It was once tried there with the look-ahead of the wrong mode of Opus, and then it sees nothing at all. Now that is an error: of sound speech Opus alone must explain most. With the right look-ahead it did what was asked of it there, and it stays off all the same: Mumble would be judged with one detector and Brmble with two.
 - **It is not to be trusted after a change of delay of more than 10 ms,** because it lays Opus alone beside the output with one delay. On used speech it added 46 events after such changes (*measured*).
 - **It was allowed as an exception.** It gives more false events than the rule allowed that was written before the search ([document 03](../docs/research/03-automated-audio-testing.md), section 8.4, H).
 

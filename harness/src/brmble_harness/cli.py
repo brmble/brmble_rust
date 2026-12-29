@@ -261,7 +261,11 @@ def collection(args):
     out = Path(args.out) if args.out else _stamp("collection")
     out.mkdir(parents=True, exist_ok=True)
     (out / "collection.json").write_text(json.dumps(r, indent=1) + "\n", encoding="utf-8", newline="\n")
-    print(json.dumps({k: r[k] for k in ("beyond", "outside")}, indent=1), f"{r['result']}: {out}", sep="\n")
+    print(
+        json.dumps({k: r[k] for k in ("beyond", "stored_otherwise", "medians", "outside")}, indent=1),
+        f"{r['result']}: {out}",
+        sep="\n",
+    )
     return PASS if r["result"] == "pass" else FAILED
 
 
@@ -269,7 +273,7 @@ def second_limit(args):
     from . import calibrate, swaps
     from .config import limits
 
-    limit, added, pieces = calibrate.second_limit()
+    limit, added, pieces = calibrate.second_limit(args.workers)
     print(f"{pieces} pieces. Events that it adds, by limit in dB:")
     print(", ".join(f"{x:.1f}: {n}" for x, n in zip(calibrate.SECOND_LIMITS, added, strict=True) if n))
     now = limits()["detectors"][swaps.LIMIT]
