@@ -14,6 +14,8 @@ pub const MIDDLE: usize = 11 * RATE;
 pub const ECHO: f64 = -30.0;
 const REFERENCE: f64 = -20.0;
 const VOICE: f64 = -30.0;
+/// The loudest that a microphone records, of full scale. What is louder is turned down to this.
+const LOUDEST: f32 = 0.98;
 
 pub struct Piece {
     pub reference: Vec<f32>,
@@ -82,11 +84,27 @@ impl Piece {
             .zip(&noise)
             .map(|(voice, noise)| voice + noise)
             .collect();
-        Self {
+        let mut piece = Self {
             reference,
             voice,
             near,
             echo,
+        };
+        piece.turn_down();
+        piece
+    }
+
+    /// Makes everything at the microphone softer by the same factor, if it is louder than that can record.
+    fn turn_down(&mut self) {
+        let microphone = self.near.iter().zip(&self.echo);
+        let peak = microphone
+            .map(|(near, echo)| (near + echo).abs())
+            .fold(0.0, f32::max);
+        if peak > LOUDEST {
+            let factor = LOUDEST / peak;
+            for sound in [&mut self.voice, &mut self.near, &mut self.echo] {
+                sound.iter_mut().for_each(|x| *x *= factor);
+            }
         }
     }
 
@@ -97,12 +115,14 @@ impl Piece {
             echo: convolve(&loudspeaker(&self.reference), &Room::new(1).answer()),
         };
         let echo = far.echo(|_| ms(20), ECHO);
-        Self {
+        let mut piece = Self {
             echo,
             reference: far.reference,
             voice: self.voice.clone(),
             near: self.near.clone(),
-        }
+        };
+        piece.turn_down();
+        piece
     }
 
     /// Rows 8 and 9: a game in the headset, and no echo. Without `near` nobody talks.
@@ -121,5 +141,49 @@ impl Piece {
             near: self.voice.clone(),
             ..self
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A piece whose microphone goes up to `peak`, with voice and echo of the same sign there.
+    fn piece(peak: f32) -> Piece {
+        let sound = |loud: f32| {
+            let mut sound = vec![0.01; LENGTH];
+            sound[MIDDLE] = loud;
+            sound
+        };
+        Piece::new(sound(3.0), sound(peak * 0.25), sound(peak * 0.75), 1)
+    }
+
+    fn peak(piece: &Piece) -> f32 {
+        let microphone = piece.near.iter().zip(&piece.echo);
+        microphone
+            .map(|(near, echo)| (near + echo).abs())
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn what_is_too_loud_for_a_microphone_is_turned_down_all_alike() {
+        let (loud, soft) = (piece(1.9), piece(0.95));
+        assert!((peak(&loud) - LOUDEST).abs() < 1e-6, "{}", peak(&loud));
+        // Half of it is not too loud, and stays as it is.
+        assert_eq!(soft.voice[MIDDLE], 0.95 * 0.25);
+        assert_eq!(soft.echo[0], 0.01);
+        // The three are as far from each other as they were, and the reference is not touched.
+        let factor = loud.echo[0] / 0.01;
+        assert!(factor < 0.6 && factor > 0.4, "{factor}");
+        assert!((loud.voice[0] / 0.01 - factor).abs() < 1e-6);
+        assert!((loud.voice[MIDDLE] / loud.echo[MIDDLE] - 1.0 / 3.0).abs() < 1e-6);
+        let noise = |piece: &Piece| piece.near[5] - piece.voice[5];
+        assert!((noise(&loud) / noise(&soft) - factor).abs() < 1e-3);
+        assert_eq!(loud.reference, soft.reference);
+        // Without the noise the factor stays, though the peak is another one.
+        let voice = loud.voice.clone();
+        let quiet = loud.without_noise();
+        assert_eq!((&quiet.near, &quiet.voice), (&voice, &voice));
+        assert_eq!(quiet.echo[0] / 0.01, factor);
     }
 }
