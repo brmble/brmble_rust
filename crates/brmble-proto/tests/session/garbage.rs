@@ -28,6 +28,7 @@ enum Step {
     Mute(bool),
     Deaf(bool),
     Join(u32),
+    Write(bool, u32, String),
     Speak(bool),
     Network {
         uplink: bool,
@@ -55,6 +56,9 @@ fn step() -> impl Strategy<Value = Step> {
         2 => any::<bool>().prop_map(Step::Mute),
         2 => any::<bool>().prop_map(Step::Deaf),
         2 => (0..5u32).prop_map(Step::Join),
+        4 => (any::<bool>(), 0..12u32, ".{0,20}").prop_map(
+            |(private, id, text)| Step::Write(private, id, text)
+        ),
         6 => any::<bool>().prop_map(Step::Speak),
         2 => any::<[bool; 3]>().prop_map(|[uplink, downlink, reachable]| Step::Network {
             uplink, downlink, reachable
@@ -97,6 +101,16 @@ fn play(rig: &mut Rig, step: Step) {
         Step::Mute(on) => session.set_self_mute(now, on),
         Step::Deaf(on) => session.set_self_deaf(now, on),
         Step::Join(channel) => session.join_channel(now, channel),
+        Step::Write(private, id, text) => {
+            let target = match private {
+                true => TextTarget::User {
+                    session: id,
+                    hash: None,
+                },
+                false => TextTarget::Channel(id),
+            };
+            session.send_text(now, TextId(0), target, &text);
+        }
         Step::Speak(last) => {
             rig.speak_packet(last).ok();
         }

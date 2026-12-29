@@ -1,0 +1,14 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/_matrix/client/v3/account/whoami"
+  },
+  "status": 401,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "errcode": "M_UNKNOWN_TOKEN",
+    "error": "M_UNKNOWN_TOKEN: Unknown access token."
+  }
+}

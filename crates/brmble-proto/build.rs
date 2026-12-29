@@ -7,7 +7,7 @@ use prost_types::{
 };
 
 /// The messages that `control.rs` uses.
-const MESSAGES: [&str; 13] = [
+const MESSAGES: [&str; 14] = [
     "Authenticate",
     "ChannelRemove",
     "ChannelState",
@@ -18,6 +18,7 @@ const MESSAGES: [&str; 13] = [
     "Reject",
     "ServerConfig",
     "ServerSync",
+    "TextMessage",
     "UserRemove",
     "UserState",
     "Version",
@@ -35,16 +36,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .retain(|message| MESSAGES.contains(&message.name()));
         for message in &mut file.message_type {
             strings_to_bytes(message);
-            // We only send this one.
-            if message.name() != "Authenticate" {
-                remove_lists(message);
+            match message.name() {
+                // We only send this one.
+                "Authenticate" => {}
+                "TextMessage" => lists_to_fields(message),
+                _ => remove_lists(message),
             }
         }
     }
 
     prost_build::Config::new()
-        // These carry passwords, tokens or keys. `control.rs` gives them a `Debug` that hides them.
-        .skip_debug([".MumbleProto.Authenticate", ".MumbleProto.CryptSetup"])
+        // These carry passwords, tokens, keys or what people write to each other. `control.rs` gives
+        // them a `Debug` that hides it.
+        .skip_debug([
+            ".MumbleProto.Authenticate",
+            ".MumbleProto.CryptSetup",
+            ".MumbleProto.TextMessage",
+        ])
         .compile_fds(files)?;
 
     // Only the tests use it, see `packet/protobuf.rs`.
@@ -65,6 +73,16 @@ fn strings_to_bytes(message: &mut DescriptorProto) {
     for field in &mut message.field {
         if field.r#type() == Type::String {
             field.set_type(Type::Bytes);
+        }
+    }
+}
+
+/// Keeps only the last entry of each list. A text is for one user, one channel or one tree of channels;
+/// we need no more than that to know what kind it is.
+fn lists_to_fields(message: &mut DescriptorProto) {
+    for field in &mut message.field {
+        if field.label() == Label::Repeated {
+            field.set_label(Label::Optional);
         }
     }
 }

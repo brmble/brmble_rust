@@ -1,5 +1,7 @@
 //! These open no window: GPUI draws for its test platform. The test itself plays the worker.
 
+#[path = "tests/chat.rs"]
+mod chat;
 #[path = "tests/key.rs"]
 mod key;
 #[path = "tests/talk.rs"]
@@ -285,6 +287,8 @@ fn expected(model: &Model, settings: bool) -> BTreeMap<String, (Role, String)> {
             let own = model.users[&model.me].channel;
             add("people-title", Role::Heading, &model.channels[&own].name);
             add("people", Role::List, &model.channels[&own].name);
+            add("show-people", Role::Tab, "People");
+            add("show-chat", Role::Tab, "Chat");
             for (session, user) in &model.users {
                 if user.channel == own {
                     let id = format!("person-{session}");
@@ -445,6 +449,8 @@ fn tab_goes_to_every_control_and_around(cx: &mut TestAppContext) {
     let mut bench = Bench::new(Scene::Key, cx);
     let order = [
         "open-settings",
+        "show-people",
+        "show-chat",
         "person-1-sound",
         "person-4-sound",
         "person-5-sound",
@@ -742,7 +748,8 @@ fn the_arrow_keys_walk_through_the_channels(cx: &mut TestAppContext) {
     let mut bench = Bench::new(Scene::Ready, cx);
     let at = |bench: &mut Bench| {
         let nodes = bench.nodes();
-        let mut marked = nodes.iter().filter(|(_, node)| node["selected"] == true);
+        let line = |node: &Value| node["selected"] == true && node["role"] == "TreeItem";
+        let mut marked = nodes.iter().filter(|(_, node)| line(node));
         let id = marked.next().unwrap().0.clone();
         assert_eq!(marked.next().map(|(id, _)| id), None, "two marked lines");
         id

@@ -8,13 +8,15 @@ use brmble_client::call::fake::{Fake, RealTime, Spec};
 use brmble_client::call::{Backend, Connection, Direction, Level};
 use brmble_client::talk_key::{KeyKind, Why};
 use brmble_client::{
-    Channel, ConnectionError, Fingerprint, OfflineReason, ROOT_CHANNEL, RejectType, ServerAddress,
-    User, UserHash, VoiceBlocked,
+    Author, Channel, ConnectionError, Fingerprint, OfflineReason, ROOT_CHANNEL, ReceivedText,
+    RejectType, ServerAddress, TextError, TextFrom, TextId, TextPlace, User, UserHash,
+    VoiceBlocked,
 };
 use futures::channel::mpsc::Receiver;
 
+use crate::chat::{Chat, Sending};
 use crate::key::{Choice, KeyNow, Unchosen};
-use crate::link::{Back, Closed, Front, Intent, link};
+use crate::link::{Back, Closed, Front, Intent, Words, link};
 use crate::model::{
     Account, Device, Login, Model, Refusal, Settings, Stage, Strictness, Talk, Voice,
 };
@@ -68,10 +70,12 @@ pub enum Scene {
     Kicked,
     /// Messages that can be there together.
     Notices,
+    /// People wrote something, and two messages are new.
+    Chat,
 }
 
 impl Scene {
-    pub const ALL: [(&str, Self); 22] = [
+    pub const ALL: [(&str, Self); 23] = [
         ("ready", Self::Ready),
         ("sending", Self::Sending),
         ("muted", Self::Muted),
@@ -94,6 +98,7 @@ impl Scene {
         ("full", Self::Full),
         ("kicked", Self::Kicked),
         ("notices", Self::Notices),
+        ("chat", Self::Chat),
     ];
 
     pub fn named(name: &str) -> Option<Self> {
@@ -216,6 +221,7 @@ impl Scene {
                     Notice::Channel(text.into()),
                 ];
             }
+            Self::Chat => model.chat = Arc::new(conversation()),
             _ => {}
         }
         if let Some(rook) = model.users.get_mut(&ROOK) {
@@ -333,6 +339,42 @@ fn disconnected() -> Model {
         },
         ..Model::default()
     }
+}
+
+/// Something of everything that can be in a chat.
+fn conversation() -> Chat {
+    let mut chat = Chat::default();
+    chat.enter(2);
+    let theirs = |name: &str, text: &str| ReceivedText {
+        from: TextFrom::User(Author {
+            session: 1,
+            name: name.into(),
+            hash: None,
+        }),
+        place: TextPlace::Channel(2),
+        text: text.into(),
+        pictures: 0,
+        cut: false,
+    };
+    chat.receive(theirs("Fennel", "Is everybody here?"));
+    chat.say(2, "Nearly. Moss is getting tea".into(), Some(TextId(1)));
+    chat.answer(TextId(1), Sending::Sent);
+    chat.miss(3);
+    chat.receive(ReceivedText {
+        pictures: 1,
+        ..theirs("Tilde", "This is the map")
+    });
+    chat.say(2, "Which way first?".into(), Some(TextId(2)));
+    chat.answer(TextId(2), Sending::Failed(TextError::TooLate));
+    chat.read(2, u64::MAX);
+    let long = "North, along the river, and wait at the bridge until all of us are there. ";
+    let long = long.repeat(3) + "\nThe rest is on https://map.example/north?from=river";
+    chat.receive(theirs("Juno", &long));
+    chat.receive(ReceivedText {
+        place: TextPlace::Private,
+        ..theirs("Pike", "Can I come along?")
+    });
+    chat
 }
 
 /// The server of the design mockups.
@@ -500,6 +542,23 @@ impl World {
     fn handle(&mut self, intent: Intent, now: Instant) {
         let model = &mut self.model;
         match intent {
+            Intent::Say {
+                channel,
+                words: Words(words),
+                ..
+            } => say(model, channel, words),
+            Intent::SayAgain(number) => {
+                let back = Arc::make_mut(&mut model.chat).take_back(number);
+                if let Some((channel, words)) = back {
+                    say(model, channel, words);
+                }
+            }
+            Intent::TakeBack(number) => {
+                Arc::make_mut(&mut model.chat).take_back(number);
+            }
+            Intent::Read { channel, number } => {
+                Arc::make_mut(&mut model.chat).read(channel, number);
+            }
             Intent::OldAccount(_) => self.disconnect(),
             Intent::Connect(login, _) | Intent::Again(login) => self.connect(login, now),
             Intent::Retry | Intent::UseAccount(_) => self.connect(self.login.clone(), now),
@@ -605,6 +664,13 @@ impl World {
             user.self_deaf = voice.deafened;
         }
     }
+}
+
+/// The server takes everything.
+fn say(model: &mut Model, channel: u32, words: String) {
+    let chat = Arc::make_mut(&mut model.chat);
+    chat.say(channel, words, Some(TextId(0)));
+    chat.answer(TextId(0), Sending::Sent);
 }
 
 fn choose(devices: &mut [Device], id: &str) {

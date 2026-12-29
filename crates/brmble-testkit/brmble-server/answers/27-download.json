@@ -1,0 +1,13 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/_matrix/client/v1/media/download/probe.test/dk40gqlaQ4BT2U0RO1WSHw9gg8XN25Hn"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "image/png"
+  },
+  "body": {
+    "bytes": 73
+  }
+}

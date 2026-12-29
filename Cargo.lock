@@ -677,6 +677,7 @@ dependencies = [
  "image",
  "object",
  "p12-keystore",
+ "proptest",
  "rcgen",
  "resvg",
  "ring",

@@ -21,6 +21,8 @@ use crate::talk_key::{Bell, Button};
 use crate::{ClientConfig, Credentials, Identity, ServerAddress, TransmitMode, VoiceSettings};
 
 const F8: u16 = 0x42;
+/// The letter.
+const F: u16 = 0x21;
 /// How long a word may go on after the key, see `KeyConfig::tail`.
 const TAIL: u64 = 200;
 /// The one packet that is being made, and one that waited.
@@ -49,6 +51,8 @@ struct Desk {
     /// The system gives keys, and it goes on with that when it should stop.
     is_open: bool,
     goes_on: bool,
+    /// A window of this program is in front.
+    in_front: bool,
     /// The next wait is a panic.
     breaks: bool,
     /// How often the system was asked about the key.
@@ -91,7 +95,7 @@ impl Listener for Keyboard {
     }
 
     fn is_in_front(&self) -> bool {
-        false
+        self.0.borrow().in_front
     }
 
     fn is_down(&mut self) -> bool {
@@ -125,6 +129,7 @@ struct Anna {
     keyboard: Keyboard,
     /// What she talks with.
     talk: Key,
+    writes: Arc<AtomicBool>,
     server: FakeServer,
     /// The network thread that is connected to it.
     network: Option<network::ByHand>,
@@ -171,6 +176,7 @@ fn assemble(keyboard: Option<Arc<dyn crate::talk_key::Keyboard>>) -> Anna {
         ..CallConfig::default()
     };
     config.capture.transmit = Transmit::PushToTalk;
+    let writes = config.writes.clone();
     let assembled = Call::assemble(fake.clone(), client, config).unwrap();
     let call = assembled.started.call;
     let desk = Desk {
@@ -181,6 +187,7 @@ fn assemble(keyboard: Option<Arc<dyn crate::talk_key::Keyboard>>) -> Anna {
         listening: None,
         is_open: false,
         goes_on: false,
+        in_front: false,
         breaks: false,
         asked: 0,
         due: None,
@@ -194,6 +201,7 @@ fn assemble(keyboard: Option<Arc<dyn crate::talk_key::Keyboard>>) -> Anna {
         call,
         keyboard,
         talk: key(F8),
+        writes,
         server: FakeServer::start("").unwrap(),
         network: None,
         sending: assembled.sending,
@@ -941,6 +949,80 @@ fn the_end_of_the_hold_does_not_end_the_next_press_of_the_button() {
 }
 
 /// It cannot say anything any more, so its end does that.
+impl Anna {
+    fn writes(&self, writes: bool, in_front: bool) {
+        self.writes.store(writes, Ordering::Release);
+        self.keyboard.0.borrow_mut().in_front = in_front;
+    }
+
+    /// Whether a press opens the microphone. The key is up again after it.
+    fn can_talk(&mut self) -> bool {
+        self.press();
+        let packets = self.repeat(300);
+        self.let_go();
+        self.run(TAIL + LAST);
+        assert_eq!((self.state(), self.run(100)), (KeyState::Up, 0));
+        packets > 0
+    }
+}
+
+/// `F` as a talk key is also a letter.
+#[test]
+fn a_key_that_types_does_not_open_while_the_user_writes() {
+    let mut anna = Anna::online_with(key(F));
+    assert!(anna.can_talk());
+    anna.writes(true, true);
+    assert!(!anna.can_talk());
+    anna.writes(false, true);
+    assert!(anna.can_talk(), "he looks at something else in our window");
+    anna.writes(true, false);
+    assert!(anna.can_talk(), "another program is in front");
+    let status = anna.call.talk_key();
+    assert_eq!((status.ended, status.why), (0, None));
+    assert_eq!(anna.heard(), 0, "nothing has to be told");
+}
+
+#[test]
+fn other_keys_and_buttons_open_while_the_user_writes() {
+    // F8, Caps Lock, the right Shift and Ctrl.
+    let keys = [F8, 0x3A, 0x36, 0xE01D].map(key);
+    for talk in keys.into_iter().chain(Button::ALL.map(Key::from)) {
+        let mut anna = Anna::online_with(talk);
+        anna.writes(true, true);
+        assert!(anna.can_talk(), "{}", talk.name());
+    }
+}
+
+#[test]
+fn a_key_that_types_never_gets_stuck() {
+    let mut anna = Anna::online_with(key(F));
+    // He holds it already and goes to the text. That is the end of nothing.
+    anna.press();
+    assert!(anna.repeat(300) > 0);
+    anna.writes(true, true);
+    anna.event(KeyEvent::Look);
+    assert!(anna.repeat(300) >= 28);
+    assert_eq!(anna.state(), KeyState::Held);
+    anna.let_go();
+    anna.run(TAIL + LAST);
+    assert_eq!((anna.state(), anna.run(100)), (KeyState::Up, 0));
+
+    // It goes down in the text, and he leaves that before he lets go. It counts from the next press on.
+    for (writes, in_front) in [(false, true), (true, false)] {
+        anna.writes(true, true);
+        anna.press();
+        anna.repeat(300);
+        anna.writes(writes, in_front);
+        anna.event(KeyEvent::Look);
+        assert_eq!(anna.repeat(600), 0);
+        assert_eq!(anna.state(), KeyState::Blocked);
+        anna.let_go();
+        anna.run(1);
+        assert!(anna.can_talk());
+    }
+    assert_eq!(anna.call.talk_key().ended, 0);
+}
+
 #[test]
 fn a_panic_of_the_key_thread_closes_the_microphone() {
     let mut anna = Anna::online();

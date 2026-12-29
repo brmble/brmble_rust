@@ -202,6 +202,25 @@ fn the_key_opens_the_microphone_also_after_a_new_start() {
 }
 
 #[test]
+fn a_letter_does_not_open_the_microphone_while_the_user_writes() {
+    let (data, (server, _ben)) = (Folder::new(), room());
+    let desk = Desk::new();
+    let mut program = Program::on(&desk, &data);
+    let me = program.talk_with(&server, SPACE);
+    program.front.writes(true);
+    for _ in 0..5 {
+        desk.keyboard.down(SPACE);
+        thread::sleep(Duration::from_millis(50));
+        desk.keyboard.up(SPACE);
+    }
+    sound::assert_silent(&server, me);
+    assert_eq!(sound::voice(&server, me).len(), 0, "not one packet");
+    program.front.writes(false);
+    program.talk(SPACE);
+    program.close();
+}
+
+#[test]
 fn a_button_of_the_mouse_opens_the_microphone_also_after_a_new_start() {
     let (data, (server, _ben)) = (Folder::new(), room());
     let desk = Desk::new();

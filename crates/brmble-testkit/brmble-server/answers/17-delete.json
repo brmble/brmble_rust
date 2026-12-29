@@ -1,0 +1,17 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/messages/delete",
+    "body": {
+      "roomId": "!Hz90oR8GVBbKqolh80:probe.test",
+      "eventId": "$zVzNCjKi6BVTS6Cda0dYWiPWAdcqIFQqLlcnKmvyZQE"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": {
+    "status": "deleted"
+  }
+}

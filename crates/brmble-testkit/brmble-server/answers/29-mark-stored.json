@@ -1,0 +1,13 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/_matrix/client/v3/user/%401%3Aprobe.test/rooms/%21Hz90oR8GVBbKqolh80%3Aprobe.test/account_data/m.fully_read"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "event_id": "$Z29npPD97dVhBlqC50tlYwgsnA4m_FS9GWpxJRD8W1k"
+  }
+}

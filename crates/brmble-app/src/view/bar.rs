@@ -4,7 +4,7 @@ use accesskit::Live;
 use brmble_client::input::Input;
 use gpui::{
     Context, DispatchPhase, Div, FontWeight, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton,
-    MouseUpEvent, Role, Toggled, canvas, div, prelude::*, px, rgb,
+    MouseUpEvent, Role, Toggled, Window, canvas, div, prelude::*, px, rgb,
 };
 
 use super::View;
@@ -29,9 +29,15 @@ impl View {
         voice: &Voice,
         narrow: bool,
         low: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let state = voice.state(&self.model.settings.talk, self.known);
+        let state = if self.types_with_key(window, cx) {
+            state.while_writing()
+        } else {
+            state
+        };
         let text = state.text();
         let ground = match state {
             VoiceState::Sending => Ground {
@@ -56,7 +62,8 @@ impl View {
             | VoiceState::NoMicrophone
             | VoiceState::Starts(_)
             | VoiceState::InVain(_)
-            | VoiceState::LetGo(_) => "mic-off",
+            | VoiceState::LetGo(_)
+            | VoiceState::Types(_) => "mic-off",
         };
         let live = if state == VoiceState::Unknown {
             Live::Assertive
