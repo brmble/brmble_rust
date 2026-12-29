@@ -1072,6 +1072,17 @@ At 1.5 dB it still finds 59 of 60. No new recordings are needed: both variants r
 - **More trials made the low number better.** Eight gates behind the codec were tried fewer than 100 times, and now 151 pieces and 291 mixes: one miss, in five swaps. Untouched speech was judged there with ranges from the nine other speakers, and gave no alarm in 151 pieces. In the 67 three gates are left with only 60 trials, all with tuned Mumble: a bad resampler, lost treble and five swaps.
 - **The 24 speakers change little in this table,** because it only counts what was missed so far. What they are for is a new voice: that it lies outside everything seen so far goes from 1 in 11 to 1 in 35, for one measure and one side. What the wider ranges do to the treble is not calculated yet.
 - **The scores and the counted false alarms** are taken as passed, because they never came near their limits.
+- **Split over the three outcomes of the rehearsal** (computed on 2026-12-29, for the 67 gates with the 24 speakers; the outcomes are in the next table):
+
+  | | Low | High |
+  |---|---|---|
+  | Passed | 0.42 | 0.78 |
+  | Not passed | 0.38 | 0.17 |
+  | Failed | 0.20 | 0.05 |
+  | The proof, once the rehearsal has passed | 0.91 | 0.98 |
+  | Both pass | 0.38 | 0.76 |
+
+  The calculation has the same misses and the same formula as the table above. 52 of the 67 gates are about faults, 6 of them in mixes. The other 15 are the scores and the counted false alarms, and count as passed. For each of the 52, the misses so far give a beta distribution for its true rate. Without a miss, the high number takes a tenth of one. From that follow the chances of at most 3, of 4 or 5, and of more misses in 120 pieces, and for mixes of at most 2, of 3, and of more in 60. "Passed" is the first for all gates. "Not passed" is the second for one or two gates and the first for the rest. "Failed" is what remains. For the proof after a pass, the pieces of the rehearsal are added to what is known of each gate. Gates and pieces count as independent. How much voices differ is not in it, and can only make these chances worse.
 - **A bad gate still does not get through:** one that really misses 5.6% passes the proof with a chance of at most 0.04, with 170 gates and with 67. But a bad gate in the other three profiles stops nothing any more. It only shows in the table.
 
 **What the rehearsal decides,** written before there is one. It proves nothing, good or bad. It only keeps us from using up the 64 proof speakers on an instrument that would fail anyway. The demand of the proof is the same after every outcome. So no outcome makes a wrong "yes" more likely, as long as nothing changes afterwards.
@@ -1091,6 +1102,27 @@ In every case:
 5. Without a proof there is no "yes" about Brmble. The comparison with Mumble may still be published, with the words "the instrument is not proven". A fault that it finds in Brmble is repaired all the same.
 
 **The order:** the choice of the owner (2026-12-28), the code for these rules, the new ranges, his look at them, the freeze with the count of false alarms and a new declaration in `proof.json`, a review, then the rehearsal, and then the proof.
+
+**One fixed instrument** (chosen on 2026-12-29). The rehearsal and the proof run with the harness as it is in the merge commit of #92, each in its own worktree, and `main` goes on. The other way was to finish all other work on the harness first, such as the measurement of muting. Any repair in it afterwards would have closed the way to the proof.
+
+What it means:
+
+- **The proof holds for that instrument,** and not for the harness as it is on `main` later. The hash that every attempt records says which one it is. It covers the code in `harness/src/brmble_harness`, `harness/rig`, `uv.lock` and `limits.json`.
+- **The log may be committed on top.** The proof wants to see the committed result of the rehearsal. So its worktree gets that one commit too. The log is not in the hash, so the instrument stays the same.
+- **Brmble is compared with Mumble by that same instrument,** with a newer Brmble. A comparison made with a later harness may not say that its instrument is proven, as long as that one has no proof of its own.
+
+**How a newer Brmble gets into the old instrument** (read in the code, and not tried yet). In the worktree of the proof, `uv run harness compare --commit COMMIT` takes any commit that this repository knows. It builds the program in Docker from `Cargo.toml`, `Cargo.lock` and `crates` of that commit, puts it in `harness/out/brmble`, and mounts it in the rig. So no file in the hash changes. The report names the commit and the hash of the program. It does not name the hash of the instrument, so that has to be written beside the result.
+
+It works as long as the newer Brmble keeps to what the instrument expects. On 2026-12-29 `main` still does, as far as the code says:
+
+| The instrument expects | If that changes |
+|---|---|
+| The example `brmble-pulse` of `brmble-cli`, with the feature `pulse`, that builds with Rust 1.100 from those three paths | It does not build, and there is no result. `brmble.Dockerfile` is not in the hash, so the Rust version can be raised there |
+| `talk` with `--server`, `--name`, `--microphone`, `--loudspeaker`, `--bitrate`, `--packet` and `--mode continuous`, and the command `quit` | The client fails. That counts as a failure of Brmble, so it has to be looked at first |
+| The line "Sending: ..." at the end, with packets, their length and kb/s | The comparison stops with an error. It also stops if copies of packets are sent, because then the line is longer |
+| Opus with the least look-ahead, without a mode for speech | **Nothing stops.** Some comparisons with Opus alone would then be wrong. Whoever changes this in Brmble needs another instrument |
+
+**It compares Brmble with its default choices.** Noise suppression and copies are off unless they are asked for, and the instrument cannot ask for them. Another bit rate or packet length can be chosen with `--brmble`, but only 40 kb/s in packets of 10 ms is what the proof is about.
 
 ## 9. The loop for an AI coding agent
 
