@@ -11,13 +11,15 @@ use crate::Version;
 /// The newest ten. They are not in the order of their versions.
 pub const LIST: &str = "https://api.github.com/repos/brmble/brmble_rust/releases?per_page=10";
 
+/// In bytes. Ten releases are about 40 KB.
+pub const LARGEST: usize = 1024 * 1024;
+
 const FILES: &str = "https://github.com/brmble/brmble_rust/releases/download";
 
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
     /// Only its makers see it.
-    #[serde(default)]
     draft: bool,
 }
 
@@ -32,6 +34,9 @@ pub fn newest(
     ours: Version,
     failed: Option<Version>,
 ) -> Result<Option<Version>, NoList> {
+    if list.len() > LARGEST {
+        return Err(NoList);
+    }
     let releases: Vec<Release> = serde_json::from_slice(list).map_err(|_| NoList)?;
     let newest = releases
         .iter()
@@ -156,8 +161,11 @@ mod tests {
             b"null",
             b"<html>",
             br#"{"message": "API rate limit exceeded"}"#,
-            br#"[{"tag_name": 7}]"#,
-            br#"[{"tag_name": "v0.2.0"}"#,
+            br#"[{"tag_name": 7, "draft": false}]"#,
+            br#"[{"tag_name": "v0.2.0", "draft": false}"#,
+            // Without a word about it, this could be a draft.
+            br#"[{"tag_name": "v0.2.0"}]"#,
+            br#"[{"tag_name": "v0.2.0", "draft": null}]"#,
             b"\xff\xfe",
         ] {
             assert_eq!(newest(answer, ours, None), Err(NoList));
@@ -165,6 +173,16 @@ mod tests {
         let deep = "[".repeat(100_000);
         assert_eq!(newest(deep.as_bytes(), ours, None), Err(NoList));
         assert_eq!(newest(b"[]", ours, None), Ok(None));
+    }
+
+    #[test]
+    fn a_list_has_a_largest_size() {
+        let ours = version("0.1.0");
+        let mut list = list(&[("v0.2.0", false)]);
+        list.resize(LARGEST, b' ');
+        assert_eq!(newest(&list, ours, None), Ok(Some(version("0.2.0"))));
+        list.push(b' ');
+        assert_eq!(newest(&list, ours, None), Err(NoList));
     }
 
     #[test]
