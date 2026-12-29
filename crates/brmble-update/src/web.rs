@@ -180,6 +180,8 @@ impl Web {
         Ok(bytes)
     }
 
+    /// The body of an answer that sends us on has no largest size, only this limit of time: `ureq` reads it in
+    /// small pieces and throws them away.
     fn ask(&self, address: &str, limit: Duration) -> Result<impl Read + use<>, Trouble> {
         let question = self.agent.get(address);
         let question = question.config().timeout_global(Some(limit)).build();

@@ -109,7 +109,25 @@ fn a_link_is_no_file() {
 #[test]
 fn a_name_that_is_the_same_for_windows_is_there_once() {
     let zip = zip_of(&[(PROGRAM, b"p"), ("licences/a", b"1"), ("licences/A", b"2")]);
-    assert_eq!(wrong(unpack(&zip)), Some(Wrong::Twice("licences/A".into())));
+    assert_eq!(wrong(unpack(&zip)), Some(Wrong::Twice));
+}
+
+/// No program that makes zips writes one like this, so the second name is changed afterwards.
+#[test]
+fn the_very_same_name_is_there_once() {
+    for (first, second) in [("licences/a", "licences/b"), (PROGRAM, "Brmble.exf")] {
+        let mut zip = zip_of(&[("LICENSE", b""), (first, b"1"), (second, b"2")]);
+        // Once before its contents, and once in the list at the end.
+        let length = second.len();
+        let places: Vec<_> = (0..zip.len() - length)
+            .filter(|&at| zip[at..at + length] == *second.as_bytes())
+            .collect();
+        assert_eq!(places.len(), 2);
+        for at in places {
+            zip[at..at + length].copy_from_slice(first.as_bytes());
+        }
+        assert_eq!(wrong(unpack(&zip)), Some(Wrong::Twice), "{first}");
+    }
 }
 
 #[test]

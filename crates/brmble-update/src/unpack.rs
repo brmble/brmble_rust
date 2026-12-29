@@ -30,7 +30,7 @@ pub enum Wrong {
     NoZip,
     Name(String),
     /// Two names that are the same one for Windows.
-    Twice(String),
+    Twice,
     TooMany,
     TooLarge,
     NoProgram,
@@ -41,7 +41,7 @@ impl fmt::Display for Wrong {
         match self {
             Self::NoZip => f.write_str("it cannot be unpacked"),
             Self::Name(name) => write!(f, "it has a file {name:?}, which does not belong there"),
-            Self::Twice(name) => write!(f, "it has the file {name:?} twice"),
+            Self::Twice => f.write_str("it has two files with the same name"),
             Self::TooMany => f.write_str("it has too many files"),
             Self::TooLarge => f.write_str("its files are too large"),
             Self::NoProgram => write!(f, "it has no {PROGRAM}"),
@@ -58,6 +58,10 @@ pub fn unpack(zip: &[u8]) -> Result<Vec<File>, Wrong> {
 
 fn unpack_up_to(zip: &[u8], largest: usize) -> Result<Vec<File>, Wrong> {
     let mut zip = ZipArchive::new(Cursor::new(zip)).map_err(|_| Wrong::NoZip)?;
+    // Of two names that are the very same one, `zip` only gives the last.
+    if zip.has_duplicate_names() {
+        return Err(Wrong::Twice);
+    }
     if zip.len() > MOST_FILES {
         return Err(Wrong::TooMany);
     }
@@ -74,7 +78,7 @@ fn unpack_up_to(zip: &[u8], largest: usize) -> Result<Vec<File>, Wrong> {
             .iter()
             .any(|file| file.name.eq_ignore_ascii_case(&name))
         {
-            return Err(Wrong::Twice(name));
+            return Err(Wrong::Twice);
         }
         // What the zip says about its sizes does not count. The end is where the check of the bytes is.
         let mut contents = Vec::new();
