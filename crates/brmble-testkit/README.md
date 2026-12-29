@@ -670,7 +670,7 @@ Rows 2 to 6 are ours less Mumble; the margins are 1 dB for rows 2 to 5 and 3 dB 
 
 **The planted fault of row 1 is not seen in ours.** With filters that learn at a quarter of the speed it leaves -11.14 dB in the first 2 s, and passes: the suppression alone is enough for the 6 dB that are asked. So this row proves nothing about how fast ours learns.
 
-**One of the pieces is too loud.** The echo of one speaker, 10 dB above the voice, has peaks of 1.18 times full scale. A canceller that suppresses little lets those through and cuts them off, and then rows 5 and 6 are open by the rule. That is the "open" in the table above.
+**Some of the pieces are too loud.** One echo, 10 dB above the voice, was looked at and has peaks of 1.18 times full scale. A canceller that suppresses little lets such peaks through and cuts them off, and then rows 5 and 6 are open by the rule. With only the filter that happens in three of the 60 pieces, and with only the split in eight, from four speakers. That is the "open" in the table above.
 
 What does not decide, at 80 ms, both equally loud:
 
