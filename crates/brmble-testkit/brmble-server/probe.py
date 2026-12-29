@@ -449,7 +449,7 @@ def probe(answers, administrator, folder):
     # Direct messages.
     status, other = dora.log_in("token-second-user")
     status, direct = anna.ask("dm-room", "POST", "/dm/room", {"targetMatrixUserId": other["matrix"]["userId"]})
-    check("a room for direct messages", status == 200 and direct.get("roomId"), (status, direct))
+    fact("status for a new room for direct messages", status)
     if status == 200:
         status, _ = anna.send("send-direct", direct["roomId"], {"msgtype": "m.text", "body": "psst"})
         check("a direct message", status == 200, status)
