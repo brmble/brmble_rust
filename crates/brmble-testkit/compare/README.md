@@ -768,7 +768,7 @@ It ran once, on 2026-12-29 with commit 75ea721 (run 52509717691, attempt 1), aft
 
 - **X34 is better than tuned Mumble in L and T on all six losses,** and on N6 in S too, each time with the whole interval. On N5 no difference in S was found.
 - **MX34 is better in nothing.** It is worse in L and S on all six losses and in T on five. In L and T that is far within the margin.
-- **Why, probably:** fewer bits cost detail all the time, and a copy only helps where a packet was lost. With few losses the first weighs more, and with many the second. Who listens with Mumble has the cost and does not use the copies. [inferred] Without any loss S from 8 to 12 kHz is 1.156 dB at 33.6 kb/s and 0.123 at 72.
+- **Why, probably:** fewer bits cost detail all the time, and a copy only helps where a packet was lost. With few losses the first weighs more, and with many the second. Who listens with Mumble has the cost and does not use the copies. [inferred] Without any loss, which was measured too but had no say, S from 8 to 12 kHz is 1.156 dB at 33.6 kb/s and 0.123 at 72.
 
 **12 to 16 and 16 to 20 kHz were not judged,** so the outcome says nothing about them. Only six and none of the ten speakers have the 10 s of sound that a band needs, and eight have to [measured, run 52488669334]. Without a say: the average of S was more than 0.5 dB above that of M72 there too, in both bands, on N3-3, N3-4, N3-5 and N4 for both listeners.
 
