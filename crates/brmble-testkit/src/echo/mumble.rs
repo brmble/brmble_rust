@@ -403,27 +403,34 @@ pub fn run(piece: &Piece, version: Version, fault: Option<Fault>) -> Parts {
     chain.piece(piece, fault)
 }
 
-/// Hands out the work of every block by itself, so that somebody can see how long it takes.
+/// Hands out the work of every block by itself, so that somebody can see how long it takes: from floats to floats,
+/// with the queue, as in the run that decides.
 pub fn blocks(piece: &Piece, mut each: impl FnMut(&mut dyn FnMut())) {
     let filter = Filter::new();
     let after = After::new(&filter, Version::Decides);
+    let mut queue = Queue::default();
     for start in (0..piece.reference.len()).step_by(BLOCK) {
-        let far = whole_numbers(&std::array::from_fn(|n| piece.reference[start + n]));
-        let microphone = |n: usize| piece.near[start + n] + piece.echo[start + n];
-        let microphone = whole_numbers(&std::array::from_fn(microphone));
-        let mut out = [0i16; BLOCK];
+        let reference: Block = std::array::from_fn(|n| piece.reference[start + n]);
+        let sound: Block = std::array::from_fn(|n| piece.near[start + n] + piece.echo[start + n]);
+        let mut out = SILENCE;
         each(&mut || {
-            // SAFETY: both states are ours, and all blocks have the length that they were made with.
-            unsafe {
-                let filter = filter.st.as_ptr();
-                speex_echo_cancellation(
-                    filter,
-                    microphone.as_ptr(),
-                    far.as_ptr(),
-                    out.as_mut_ptr(),
-                );
-                speex_preprocess_run(after.st.as_ptr(), out.as_mut_ptr());
+            if let Some(microphone) = queue.loudspeaker() {
+                let microphone: [i16; BLOCK] = microphone;
+                let (far, mut left) = (whole_numbers(&reference), [0i16; BLOCK]);
+                // SAFETY: both states are ours, and all blocks have the length that they were made with.
+                unsafe {
+                    let filter = filter.st.as_ptr();
+                    speex_echo_cancellation(
+                        filter,
+                        microphone.as_ptr(),
+                        far.as_ptr(),
+                        left.as_mut_ptr(),
+                    );
+                    speex_preprocess_run(after.st.as_ptr(), left.as_mut_ptr());
+                }
+                out = left.map(|x| f32::from(x) / 32_768.0);
             }
+            queue.microphone(whole_numbers(&sound));
         });
         std::hint::black_box(out);
     }
