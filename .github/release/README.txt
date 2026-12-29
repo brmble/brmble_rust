@@ -51,6 +51,11 @@ What works
 - New: make steady noise softer for others, such as that of a fan. It is off at first: "Steady noise" in the settings.
   Clicks of keys and buttons stay.
 - Connect again by itself after the connection was lost.
+- New: chat in the channel where you are. Click "Chat" above the list of people. People with the old Brmble or with
+  Mumble in that channel can read it, and you read what they write.
+  "Chat" and the title of the window say how many messages are new. The first new one is under a line "New".
+  A message that was not sent says why, and you can send it again or change it.
+  If your talk key is a letter or another key that types, it does not send your voice while you write in Brmble.
 
 What does not work yet
 ----------------------
@@ -58,7 +63,11 @@ What does not work yet
 - The talk key while a program with administrator rights is in front, for example a game that was started that way.
   Sending while you speak works there too.
 - Two keys together as talk key.
-- Chat, screen share, and everything else of the old Brmble that is not in the list above.
+- Older messages. The chat shows only what is written while you are connected and in that channel. After you leave the
+  server or close Brmble it is empty, and Brmble cannot tell what you missed.
+- Private messages. One from Mumble is shown, but you cannot answer it. One from the old Brmble does not arrive.
+- Pictures, answers to one message, and changing or deleting what you sent. A message has one line.
+- Screen share, and everything else of the old Brmble that is not in the list above.
 - Removing echo. Use a headset, or others can hear themselves.
 - Setting your volume by itself, as Mumble does. So others can hear you softer than in Mumble.
 - It was tested with few devices. A Bluetooth headset sounds worse while its microphone is in use.
@@ -69,6 +78,7 @@ Your data
 Brmble keeps your settings, your account and your passwords in this folder: %LocalAppData%\Brmble Voice
 Windows encrypts the account and the passwords there. The list of servers and names can be read by everybody on your PC
 who can open that folder.
+Brmble does not write messages of the chat to your disk. The server can keep them.
 
 To hear your talk key while another program is in front, Brmble gets every key you press during a call. It only checks
 whether it is your talk key. Other keys are never stored or sent. While you are muted or deafened it does not listen.
@@ -90,8 +100,8 @@ Everybody can read it. Write in it:
 - your version of Windows, and which microphone and loudspeaker or headset you use
 - what you did, what happened, and what you expected
 
-Leave out addresses of servers, passwords, names of other people, and recordings.
-Look at a picture of the window before you post it, because it shows the server and everybody on it.
+Leave out addresses of servers, passwords, names of other people, messages of the chat, and recordings.
+Look at a picture of the window before you post it, because it shows the server, everybody on it, and the chat.
 
 Licence
 -------
