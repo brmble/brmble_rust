@@ -1364,6 +1364,33 @@ fn the_old_picture_stays_until_the_new_one_is_whole() {
     assert_eq!(told.model.users.keys().collect::<Vec<_>>(), [&8]);
 }
 
+/// The server can use a number again, and we do not see that while we are away.
+#[test]
+fn what_belongs_to_a_channel_goes_with_it() {
+    let mut told = Told::online();
+    let owner = |told: &Told| told.model.chat.owner(5);
+    let first = owner(&told);
+    for (name, stays) in [("Raid Planning", true), ("Cooking", false)] {
+        told.offline(OfflineReason::TimedOut, true);
+        told.tell(Event::Connecting);
+        told.channel(ROOT_CHANNEL, "Night Shift");
+        told.channel(5, name);
+        told.user(1, "Rook");
+        told.tell(Event::Online { session: 1 });
+        assert_eq!(owner(&told) == first, stays, "{name}");
+    }
+    let second = owner(&told);
+    told.channel(5, "Baking");
+    assert_eq!(owner(&told), second, "a new name while we are there");
+    let mut owners = vec![first, second];
+    for _ in 0..2 {
+        told.tell(Event::ChannelRemoved(5));
+        told.channel(5, "Baking");
+        assert!(!owners.contains(&owner(&told)), "it was somebody else's");
+        owners.push(owner(&told));
+    }
+}
+
 #[test]
 fn a_refusal_is_told_once_and_with_the_reason() {
     let mut told = Told::online();

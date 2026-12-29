@@ -242,6 +242,57 @@ fn drift_for_an_hour() {
     }
 }
 
+/// The same with a device that takes less than a packet at a time, and the settings of the client for it. Then
+/// a drift is made up for all at once, now and then, and in between the speed is right.
+fn short_rounds_gate(length: Duration, ppm: f64, block: usize) -> Result<(), String> {
+    let device = Device {
+        blocks: Blocks::Fixed(block),
+        drift_ppm: ppm,
+        ..Device::default()
+    };
+    let round = Duration::from_secs_f64(block as f64 / 48e3);
+    let config = faulty(|config| config.delay = config.delay.for_rounds(round));
+    let talkers = talkers(length);
+    let mut receiver = Brmble::new(config).unwrap();
+    let mut played = play_with(&talkers, &network(Vec::new()), &device, &mut receiver);
+    let counters = *receiver.playout.counters();
+    played.concealed = counters.deep + counters.plain;
+    let what = format!("{ppm} ppm, rounds of {block}");
+    if !played.is_whole() {
+        return Err(format!("{what}: {:?}", played.log.report()));
+    }
+    let delays = played.log.delays_without_codec(0).iter();
+    let mut delays: Vec<f32> = delays.filter(|d| d.0 > 10.0).map(|d| d.1 * 1e3).collect();
+    delays.sort_by(f32::total_cmp);
+    let at = |part: usize| delays[delays.len() * part / 100];
+    let spread = at(95) - at(5);
+    if spread > 3.5 {
+        return Err(format!(
+            "{what}: {spread} ms between the shortest and the longest delay"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn drift_with_short_rounds() {
+    for block in [48, 336] {
+        for ppm in [100.0, -100.0, 200.0, -200.0] {
+            short_rounds_gate(Duration::from_secs(300), ppm, block).unwrap();
+        }
+    }
+}
+
+#[test]
+#[ignore = "an hour of audio, four times"]
+fn drift_with_short_rounds_for_an_hour() {
+    for block in [48, 336] {
+        for ppm in [100.0, -100.0] {
+            short_rounds_gate(HOUR, ppm, block).unwrap();
+        }
+    }
+}
+
 // Recovery: within 10 ms of the normal delay in 5 s.
 
 /// A stall of 200 ms, `start_ms` after the start.

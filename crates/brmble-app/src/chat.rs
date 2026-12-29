@@ -3,11 +3,11 @@
 //!
 //! The server keeps no text either. So "new" means: came in while we were connected, and not seen yet.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
-use brmble_client::{ReceivedText, TextError, TextFrom, TextId, TextPlace};
+use brmble_client::{Channel, ReceivedText, TextError, TextFrom, TextId, TextPlace, UserHash};
 
 use crate::words::{clean, start};
 
@@ -30,6 +30,25 @@ pub struct Chat {
     read: BTreeMap<u32, u64>,
     /// The channel that we are in, or `None` without a connection.
     here: Option<u32>,
+    /// The server can give the number of a channel to another one. Then the number here goes up.
+    owners: BTreeMap<u32, u64>,
+    replaced: u64,
+}
+
+/// Somebody who gets a message that nobody else gets. The server gives a session to somebody else later, so the hash
+/// says who was meant.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Person {
+    pub session: u32,
+    pub hash: UserHash,
+    /// Fit to be shown.
+    pub name: String,
+}
+
+impl fmt::Debug for Person {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Person").field(&self.session).finish()
+    }
 }
 
 /// One line. A change makes another one of it, so whoever has it can compare it quickly.
@@ -55,8 +74,12 @@ pub enum What {
         cut: bool,
         /// Not for the channel, only for us.
         private: bool,
+        /// Who gets an answer to a private one. `None` if nobody can tell who he is.
+        from: Option<Person>,
     },
     Ours {
+        /// `None` is the channel.
+        to: Option<Person>,
         text: String,
         id: Option<TextId>,
         state: Sending,
@@ -144,10 +167,24 @@ impl Chat {
         self.here == channel
     }
 
+    /// These numbers belong to other channels than before, so nothing of the old ones may show up there.
+    pub fn replace(&mut self, channels: &BTreeSet<u32>) {
+        self.retain(|channel| !channels.contains(&channel));
+        self.replaced += 1;
+        let owners = channels.iter().map(|channel| (*channel, self.replaced));
+        self.owners.extend(owners);
+    }
+
+    /// Whatever is kept for a channel is only for it while this stays the same.
+    pub fn owner(&self, channel: u32) -> u64 {
+        self.owners.get(&channel).copied().unwrap_or(0)
+    }
+
     /// Only these channels are left.
     pub fn retain(&mut self, exists: impl Fn(u32) -> bool) {
         self.lines.retain(|line| exists(line.channel));
         self.read.retain(|channel, _| exists(*channel));
+        self.owners.retain(|channel, _| exists(*channel));
         self.bytes = self.lines.iter().map(|line| line.bytes()).sum();
     }
 
@@ -159,6 +196,11 @@ impl Chat {
         let Some(channel) = place.or(self.here) else {
             return;
         };
+        let private = text.place == TextPlace::Private;
+        let author = match &text.from {
+            TextFrom::User(author) if private => author.hash.map(|hash| (author.session, hash)),
+            _ => None,
+        };
         let name = match text.from {
             TextFrom::User(author) => match start(&clean(&author.name), 100) {
                 name if name.is_empty() => "Somebody without a name".into(),
@@ -167,12 +209,18 @@ impl Chat {
             TextFrom::Server => "The server".into(),
             TextFrom::Unknown => "Somebody who is not here".into(),
         };
+        let from = author.map(|(session, hash)| Person {
+            session,
+            hash,
+            name: name.clone(),
+        });
         let what = What::Theirs {
             name,
+            from,
             text: text.text,
             pictures: text.pictures,
             cut: text.cut,
-            private: text.place == TextPlace::Private,
+            private,
         };
         self.add(channel, what);
     }
@@ -196,11 +244,24 @@ impl Chat {
 
     /// We wrote this, and the client gave it this id.
     pub fn say(&mut self, channel: u32, text: String, id: Option<TextId>) {
+        self.say_to(channel, None, text, id);
+    }
+
+    /// The same for one person. It is shown in the channel where we are.
+    pub fn say_to(&mut self, channel: u32, to: Option<Person>, text: String, id: Option<TextId>) {
         let state = match id {
             Some(_) => Sending::Waits,
             None => Sending::Failed(TextError::Offline),
         };
-        self.add(channel, What::Ours { text, id, state });
+        self.add(
+            channel,
+            What::Ours {
+                to,
+                text,
+                id,
+                state,
+            },
+        );
     }
 
     pub fn answer(&mut self, wanted: TextId, state: Sending) {
@@ -212,10 +273,11 @@ impl Chat {
         }
     }
 
-    /// Takes a message away that was not sent, and gives its channel and text.
-    pub fn take_back(&mut self, number: u64) -> Option<(u32, String)> {
+    /// Takes a message away that was not sent, and gives its channel, who gets it, and its text.
+    pub fn take_back(&mut self, number: u64) -> Option<(u32, Option<Person>, String)> {
         let line = self.lines.iter().find(|line| line.number == number)?;
         let What::Ours {
+            to,
             text,
             state: Sending::Failed(_),
             ..
@@ -223,7 +285,7 @@ impl Chat {
         else {
             return None;
         };
-        let back = (line.channel, text.clone());
+        let back = (line.channel, to.clone(), text.clone());
         self.remove(number);
         Some(back)
     }
@@ -274,6 +336,31 @@ impl Chat {
             self.bytes -= self.lines.remove(place).map_or(0, |line| line.bytes());
         }
     }
+}
+
+/// The channels that were not there before. Without a connection nobody tells what happens to a number, so one with
+/// another name or in another place counts as another channel, and so does all that is in it.
+pub fn others(before: &BTreeMap<u32, Channel>, now: &BTreeMap<u32, Channel>) -> BTreeSet<u32> {
+    let mut others = BTreeSet::new();
+    let mut inside: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let mut left = Vec::new();
+    for (id, channel) in now {
+        let Some(parent) = channel.parent else {
+            // There is only one root, and it can have a new name.
+            continue;
+        };
+        inside.entry(parent).or_default().push(*id);
+        let is_same = |old: &Channel| old.name == channel.name && old.parent == channel.parent;
+        if !before.get(id).is_some_and(is_same) {
+            left.push(*id);
+        }
+    }
+    while let Some(id) = left.pop() {
+        if others.insert(id) {
+            left.extend(inside.get(&id).into_iter().flatten());
+        }
+    }
+    others
 }
 
 /// How many are new, for people.
@@ -423,6 +510,42 @@ mod tests {
     }
 
     #[test]
+    fn a_number_can_belong_to_another_channel_later() {
+        let channel = |name: &str, parent| Channel {
+            name: name.into(),
+            parent,
+            position: 0,
+        };
+        let before = BTreeMap::from([
+            (0, channel("Root", None)),
+            (1, channel("Games", Some(0))),
+            (2, channel("Chess", Some(1))),
+            (3, channel("Music", Some(0))),
+            (4, channel("Quiet", Some(0))),
+        ]);
+        assert_eq!(others(&before, &before), BTreeSet::new());
+        let mut now = before.clone();
+        now.insert(0, channel("Another name", None));
+        now.insert(1, channel("Films", Some(0)));
+        now.insert(3, channel("Music", Some(4)));
+        now.insert(5, channel("New", Some(0)));
+        // The channel in "Games" is in "Films" now.
+        assert_eq!(others(&before, &now), BTreeSet::from([1, 2, 3, 5]));
+
+        let mut chat = Chat::default();
+        hello(&mut chat, 1);
+        hello(&mut chat, 4);
+        let owners = (chat.owner(1), chat.owner(4));
+        chat.replace(&others(&before, &now));
+        assert_eq!(
+            (kinds(&chat, 1), kinds(&chat, 4)),
+            (String::new(), "t".into())
+        );
+        assert!(chat.owner(1) != owners.0 && chat.owner(4) == owners.1);
+        assert_eq!(chat.new_in(1), 0);
+    }
+
+    #[test]
     fn it_tells_when_we_were_away() {
         let mut chat = Chat::default();
         chat.enter(1);
@@ -487,7 +610,7 @@ mod tests {
         let mut chat = Chat::default();
         chat.say(1, "first".into(), None);
         let number = chat.lines(1).next().unwrap().number;
-        assert_eq!(chat.take_back(number), Some((1, "first".into())));
+        assert_eq!(chat.take_back(number), Some((1, None, "first".into())));
         assert_eq!(chat.take_back(number), None);
         hello(&mut chat, 1);
         let number = chat.lines(1).next().unwrap().number;

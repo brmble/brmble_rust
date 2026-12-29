@@ -38,6 +38,11 @@ pub struct DelayConfig {
     /// A packet has to be there this long before it is needed. Covers small differences in when
     /// threads and devices wake up.
     pub margin: Duration,
+    /// Playback goes on as it is while it has less than `up` too little delay, or less than `down` too
+    /// much. Beyond that all of it is corrected. So one packet that is a little later than the others does
+    /// not change the speed twice. What stays of `up` comes out of `margin`, so keep it smaller.
+    pub up: Duration,
+    pub down: Duration,
     /// The network of a talker nobody was heard on before is taken to vary by this much.
     pub start: Duration,
     /// Extra delay that is worth it to save one percent of the packets from being late.
@@ -58,12 +63,31 @@ impl Default for DelayConfig {
     fn default() -> Self {
         Self {
             margin: Duration::from_millis(2),
+            up: Duration::ZERO,
+            down: Duration::ZERO,
             start: Duration::from_millis(10),
             loss_cost: Duration::from_millis(10),
             reorder_cost: Duration::from_millis(10),
             window: Duration::from_secs(4),
             max: Duration::from_millis(200),
             wait_for_fec: false,
+        }
+    }
+}
+
+impl DelayConfig {
+    /// The same for a device that takes this much at a time.
+    ///
+    /// How long a packet has to wait moves in steps of a round. With rounds as long as a packet every step
+    /// matters. With shorter ones most steps are smaller than what is worth a change of the speed.
+    pub fn for_rounds(self, length: Duration) -> Self {
+        if length >= Duration::from_millis(10) {
+            return self;
+        }
+        Self {
+            up: Duration::from_millis(1),
+            down: Duration::from_millis(2),
+            ..self
         }
     }
 }
@@ -337,6 +361,8 @@ impl Counters {
 /// Everything between the network and the device callback, for all talkers.
 pub struct Playout {
     config: PlayoutConfig,
+    /// What was asked for, before [`fit`](Self::fit).
+    usual: DelayConfig,
     kernel: Kernel,
     streams: Box<[Stream]>,
     levels: Levels,
@@ -372,6 +398,7 @@ impl Playout {
         };
         Ok(Self {
             config,
+            usual: config.delay,
             kernel,
             streams: streams?,
             levels: Levels::new(),
@@ -516,6 +543,12 @@ impl Playout {
         for stream in self.streams.iter_mut().filter(|s| s.talker.is_some()) {
             stream.new_rounds();
         }
+    }
+
+    /// Says how much the device takes at a time, see [`DelayConfig::for_rounds`]. It costs nothing, so call
+    /// it in every round: another device can take over at any moment.
+    pub fn fit(&mut self, length: Duration) {
+        self.config.delay = self.usual.for_rounds(length);
     }
 
     /// Says that all rounds from now on come `count` samples later than before, because this thread was held up
