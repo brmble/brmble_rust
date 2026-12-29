@@ -123,6 +123,8 @@ What is needed to start without any dialog, from `src/mumble/main.cpp` and my ru
 
 `mumble rpc` can mute, deafen and start or stop talking. Linux also has D-Bus. `--dump-input-streams` writes the raw and processed microphone signal to files.
 
+**Official Mumble does not play the last packet of an utterance.** It decodes one packet ahead. When it has decoded the one that says "this was the last one", it drops the speaker with that packet still in its buffer (`AudioOutputSpeech.cpp`, 1.5.857 and 1.5.939). [read] With Brmble as the talker and packets of 10 ms, its sound stopped exactly 10.0 ms before the end of the last packet in 66 of 67 ends. [ran] So every talker seems to end one packet early there, and that is no fault of the talker. No measure of the rig is affected today, because both clients send all the time. It does matter for D7, D13 and every other test in which somebody stops sending.
+
 ### 3.3 Results so far
 
 One English speaker, about 40 s per run, ViSQOL speech mode with lattice. All on client 1.5.857, some while other work used the CPU. "Tuned" is `settings/tuned.json`.

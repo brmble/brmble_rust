@@ -1,4 +1,4 @@
-"""harness: fetch, selftest, proof, record, report, compare, analyse, trial, calibrate, false-alarms.
+"""harness: fetch, selftest, proof, record, report, compare, mute, analyse, trial, calibrate, false-alarms.
 
 Exit codes: 0 pass, 1 a gate failed, 2 the harness itself is broken, its input is invalid, or no gate failed but
 there were not enough speakers to prove anything.
@@ -139,6 +139,77 @@ def compare(args):
     out = report.write(args.out or root, r, report.compare_md(r))
     print(f"{r['status']}: {out / 'report.md'}")
     return {"pass": PASS, "fail": FAILED}.get(r["status"], NOTHING_PROVEN)
+
+
+def mute(args):
+    from . import corpus, mute_check, mute_report, mute_rig, report
+
+    root = args.recordings or args.out or _stamp("mute")
+    if not args.recordings:
+        if not args.commit:
+            raise ValueError("--commit says which Brmble to record")
+        corpus.verify()
+        runs = mute_report.plan([k for k in args.kind if k != "young"], args.route, args.number)
+        runs += mute_report.young_plan(args.route) if "young" in args.kind else []
+        mute_report.record_plan(root, runs, mute_rig.build(args.commit), args.trial)
+    r = mute_report.report(root, args.jobs)
+    out = report.write(args.out or root, r, mute_report.markdown(r))
+    print(f"{r['status']}: {out / 'report.md'}")
+    return mute_check.exit_code("judge", r["status"])
+
+
+def mute_account(args):
+    from . import mute_account, mute_check, report
+
+    r = mute_account.of_all(args.recordings, args.jobs)
+    # Not next to the report of the judge, which has the same name.
+    out = report.write(args.out or Path(args.recordings) / "account", r, mute_account.markdown(r))
+    print(f"{r['status']}: {out / 'report.md'}")
+    return mute_check.exit_code("account", r["status"])
+
+
+def mute_check(args):
+    from . import mute_check
+
+    return max(mute_check.run(args.recordings, args.jobs, args.encoder).values())
+
+
+def mute_session(args):
+    from . import corpus, mute_session, mute_verdict, report
+
+    corpus.verify()
+    if args.plan:
+        good, *faults = args.plan
+        print(f"the plan is fixed: {mute_session.write_plan(good, faults)}")
+    elif args.record:
+        print(f"the plan is {mute_session.plan_hash()}")
+        print(f"recorded. {mute_session.FILES} is {mute_session.record(args.record)}, and has to be committed now")
+    elif args.open:
+        mute_session.open_sealed(args.open)
+    elif args.verdict:
+        r = mute_verdict.run(args.verdict, args.jobs)
+        out = report.write(Path(args.verdict) / "verdict", r, mute_verdict.markdown(r))
+        print(f"{r['status']}: {out / 'report.md'}")
+        return {"green": PASS, "red": FAILED}.get(r["status"], NOTHING_PROVEN)
+    else:
+        mute_session.check_plan()
+        print(f"everything here is as in the plan: {mute_session.plan_hash()}")
+    return PASS
+
+
+def mute_starts(args):
+    from . import corpus, mute_starts, report
+
+    out = Path(args.out or _stamp("mute-starts"))
+    if args.merge:
+        r = mute_starts.merged([json.loads(Path(path).read_text()) for path in args.merge])
+    else:
+        corpus.verify()
+        scenes = mute_starts.make(out / "scenes", args.count, args.seed)
+        r = mute_starts.run(out / "scenes", args.sent, scenes, args.jobs) | {"about": scenes}
+    out = report.write(out, r, mute_starts.markdown(r))
+    print(f"{r['status']}: {out / 'report.md'}")
+    return PASS if r["status"] == "all found" else FAILED
 
 
 def analyse(args):
@@ -313,6 +384,44 @@ def parser():
     s.add_argument("--order", type=int, default=1, help="another number gives another random order")
     s.add_argument("--netem", help="tc netem arguments, applied per hop")
     s.add_argument("--env", nargs="*", default=[], metavar="NAME=VALUE", help="passed to rig/run.sh: the proxy hook")
+    s.add_argument("--out")
+
+    s = sub.add_parser("mute", help="does anybody hear what is said while the app says that you are muted?")
+    s.set_defaults(run=mute)
+    s.add_argument("--recordings", help="judge a folder that exists")
+    s.add_argument("--commit", help="of Brmble. It is built once")
+    kinds = ("mute", "key", "changes", "young")
+    s.add_argument("--kind", nargs="+", choices=kinds, default=kinds)
+    s.add_argument("--route", nargs="+", choices=("udp", "tunnel"), default=("udp", "tunnel"))
+    s.add_argument("--number", type=int, help="at most so many recordings of each kind. Too few for a verdict")
+    s.add_argument("--jobs", type=int, default=1, help="recordings that are judged at the same time")
+    s.add_argument("--trial", metavar="WHY", help="these recordings count for nothing, and may be made at any time")
+    s.add_argument("--out")
+
+    s = add("mute-account", mute_account, "where is the sound of every packet of these recordings from?")
+    s.add_argument("recordings", help="a folder with recordings of `mute`")
+    s.add_argument("--jobs", type=int, default=1, help="recordings at the same time")
+    s.add_argument("--out")
+
+    s = add("mute-check", mute_check, "`mute --recordings` and `mute-account` in the image in which the talker ran")
+    s.add_argument("recordings", help="a folder with recordings of `mute`")
+    s.add_argument("--jobs", type=int, default=1, help="recordings at the same time")
+    s.add_argument("--encoder", help="libencoder.so of the program, if it is not next to it")
+
+    s = add("mute-session", mute_session, "a session of `mute` by a plan that was fixed before. Checks the plan, or:")
+    s.add_argument("--jobs", type=int, default=1, help="recordings that are judged at the same time")
+    s = s.add_mutually_exclusive_group()
+    s.add_argument("--plan", nargs=9, metavar="COMMIT", help="fix the plan: the program, and faults 1 to 8")
+    s.add_argument("--record", metavar="FOLDER", help="make the recordings and seal them. Shows nothing of them")
+    s.add_argument("--open", metavar="FOLDER", help="let the frozen judge and account look at them")
+    s.add_argument("--verdict", metavar="FOLDER", help="let both look at all of them, once, and say what the plan asks")
+
+    s = add("mute-starts", mute_starts, "does the search of `mute-account` find the start of every utterance?")
+    s.add_argument("--sent", help="the program examples/sent of brmble-testkit")
+    s.add_argument("--count", type=int, default=20, help="how many scenes")
+    s.add_argument("--seed", type=int, default=1, help="another number makes other scenes")
+    s.add_argument("--jobs", type=int, default=1, help="scenes at the same time")
+    s.add_argument("--merge", nargs="+", metavar="JSON", help="the reports of several of these as one")
     s.add_argument("--out")
 
     s = add("analyse", analyse, "all signal measures of one file as JSON")
