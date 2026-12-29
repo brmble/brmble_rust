@@ -842,7 +842,12 @@ impl Capture {
             _ if self.resumes && self.wanted() => 2 * FRAME_SAMPLES,
             Transmit::Continuous => FRAME_SAMPLES,
             Transmit::VoiceActivation => {
-                let frames = began?;
+                // Who spoke on while muted does not begin again after it, so the bar for that says nothing. If this
+                // very frame still has speech, it begins with what may leave of it.
+                let frames = match began {
+                    None if self.quiet == 0 => 0,
+                    began => began?,
+                };
                 #[cfg(feature = "faults")]
                 let frames = if self.config.faults.no_look_back {
                     0
