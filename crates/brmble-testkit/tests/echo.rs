@@ -10,7 +10,7 @@ mod common;
 use std::sync::LazyLock;
 
 use brmble_testkit::echo::Fault;
-use brmble_testkit::echo::measure::{Judged, Number, Outcome, Row, judge};
+use brmble_testkit::echo::measure::{DELAYS, Judged, Number, Outcome, Row, judge};
 use brmble_testkit::echo::mumble::Version;
 use brmble_testkit::echo::trial::{Set, Speaker, Who};
 
@@ -21,9 +21,9 @@ const SMALL: Set = Set {
     far_from: 0,
     near_from: 0,
 };
-/// For what cannot be seen at 20 ms alone. A row fails if it fails at one of its delays.
-const BOTH: Set = Set {
-    delays: &[20, 80],
+/// For what cannot be seen at 20 ms alone. A row fails if it fails at one of the delays of the rule.
+const ALL: Set = Set {
+    delays: &DELAYS,
     ..SMALL
 };
 const SPEAKERS: usize = 3;
@@ -51,9 +51,9 @@ fn numbers(set: &Set, who: Who) -> Vec<Number> {
         .collect()
 }
 
-/// Mumble as it decides, at both delays. More than one test needs it.
+/// Mumble as it decides, at all delays. More than one test needs it.
 static MUMBLE: LazyLock<Vec<Number>> =
-    LazyLock::new(|| numbers(&BOTH, Who::Mumble(Version::Decides)));
+    LazyLock::new(|| numbers(&ALL, Who::Mumble(Version::Decides)));
 
 fn small(ours: &[Number]) -> Vec<Judged> {
     judge(&SMALL, SPEAKERS, ours, &MUMBLE)
@@ -126,10 +126,10 @@ fn mumble_is_as_good_as_itself_and_each_fault_fails_its_rows() {
         if fault == Fault::KeepsOldDelay {
             continue;
         }
-        // At 20 ms the suppression of Mumble has so little left to do that twice as much of it stays within the
-        // margin, here (+0.8 and +0.9 dB) and on real speech.
+        // Twice as much suppression costs what the suppression of Mumble costs by itself, and that is less than
+        // the margin at the short delays: +0.8 and +0.7 dB in row 4.
         let set = if fault == Fault::SuppressesTwice {
-            &BOTH
+            &ALL
         } else {
             &SMALL
         };
@@ -147,12 +147,12 @@ fn mumble_is_as_good_as_itself_and_each_fault_fails_its_rows() {
 #[test]
 fn a_filter_that_does_not_follow_a_jump_fails_its_row() {
     let judged = |ours: &[Number], mumble: &[Number]| -> Vec<Outcome> {
-        let judged = judge(&BOTH, SPEAKERS, ours, mumble);
+        let judged = judge(&ALL, SPEAKERS, ours, mumble);
         let jumps = judged.iter().filter(|line| line.row.number() == 7);
         jumps.map(|line| line.outcome).collect()
     };
     assert_eq!(judged(&MUMBLE, &MUMBLE), [Outcome::Passes; 2]);
-    let faulty = numbers(&BOTH, Who::Faulty(Fault::KeepsOldDelay));
+    let faulty = numbers(&ALL, Who::Faulty(Fault::KeepsOldDelay));
     let outcomes = judged(&faulty, &MUMBLE);
     assert!(outcomes.contains(&Outcome::Fails), "{outcomes:?}");
     // Without knowing how much Mumble takes away before the jump, nobody may judge it.
