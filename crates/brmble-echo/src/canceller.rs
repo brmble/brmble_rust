@@ -91,7 +91,14 @@ pub struct Canceller {
 }
 
 impl Canceller {
+    /// # Panics
+    ///
+    /// If the delay has to come from outside. Nobody can give it here, and then nothing would be taken away.
     pub fn new(config: &EchoCanceller3Config) -> Self {
+        assert!(
+            !config.delay.use_external_delay_estimator,
+            "this canceller finds the delay itself"
+        );
         let mut processor = BlockProcessor::new(config, RATE, 1, 1);
         processor.set_comfort_noise(false);
         Self {

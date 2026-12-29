@@ -193,3 +193,11 @@ fn nothing_is_learned_when_nothing_of_it_counts() {
         assert_eq!(without, out, "frame {n}");
     }
 }
+
+#[test]
+#[should_panic(expected = "finds the delay itself")]
+fn a_delay_from_outside_is_refused() {
+    let mut config = EchoCanceller3Config::default();
+    config.delay.use_external_delay_estimator = true;
+    Canceller::new(&config);
+}
