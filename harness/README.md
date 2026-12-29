@@ -233,7 +233,7 @@ One single swap of two packets is **not** detected reliably, and `mismatch` cann
 
 ### False alarms
 
-Speech of 28 speakers that no limit comes from, through Opus without loss: 10.4 hours per codec setting. In brackets the 95% upper limit per hour. The same speech goes through each codec, so the columns may not be added up.
+Speech of 28 speakers that no limit comes from, through Opus without loss: 10.4 hours per codec setting. In brackets the 95% upper limit per hour. The same speech goes through each codec, so the columns may not be added up. Counted on 2026-12-29 with the frozen detectors, commit `493536d` (*measured*). Every number in this table is the same as in the count of 2026-12-27, with the detectors of then.
 
 | Detector | 40 kb/s, 10 ms | 72 kb/s, 10 ms | 40 kb/s, 20 ms |
 |---|---|---|---|
@@ -247,7 +247,7 @@ Speech of 28 speakers that no limit comes from, through Opus without loss: 10.4 
 
 The clipping detector gave 1.2 per hour on such speech before it was changed. The change was made on calibration speech.
 
-`mismatch` does not count in the events per minute, but the self-test has a gate on its false alarms. At 40 kb/s Opus takes our chirp for music and codes a stretch of the speech behind it in another mode. That stretch is left out, as the owner decided. Before that, the first detector gave 50, 3 and 54. Without following small changes, the same limits give 10, 7 and 5.
+`mismatch` does not count in the events per minute, but the self-test has a gate on its false alarms. At 40 kb/s Opus takes our chirp for music and codes a stretch of the speech behind it in another mode. At first that whole stretch was left out, as the owner decided. Before that, the first detector gave 50, 3 and 54. Now only the moments in it are left out where Opus alone breaks the wave. Without following small changes, the same limits give 17, 7 and 15. In the count of 2026-12-27 that was 10, 7 and 5. No verdict uses those numbers, and why they are higher was not looked into: this speech is only for totals.
 
 **The proof allows more false alarms than were counted.** That is the rule of [document 03, section 7.2](../docs/research/03-automated-audio-testing.md): take the 95% upper limit of the rate, and then the number that is exceeded by chance in 1% of the cases. For `mismatch`, in 2 hours of proof speech per setting (*computed*):
 

@@ -136,7 +136,7 @@
   }
  },
  "false_alarms": {
-  "detectors_sha256": "c6dca918dea5a28d0d28a2c57e11161075bc33365e7dfeecf6cf99969d1abe36",
+  "detectors_sha256": "c681b7f0832f09da69f7cdb6530d49215c6a95130b2982e9f2036382199fccb3",
   "codecs": {
    "codec-40k-10ms": {
     "hours": 10.4,
@@ -200,140 +200,13 @@
      }
     },
     "mismatch_not_followed": {
-     "count": 10,
-     "per_hour": 0.961
+     "count": 17,
+     "per_hour": 1.634
     },
     "cut_or_slide": {
      "count": 0,
      "per_hour": 0.0
-    },
-    "events": [
-     {
-      "kind": "mismatch",
-      "at_s": 30.619,
-      "ms": 1,
-      "match": {
-       "low": 0.809,
-       "mid": 0.8704
-      },
-      "piece": 3
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 18.2042,
-      "ms": 0,
-      "match": {},
-      "looks_like": "10 samples cut out",
-      "piece": 43
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 18.2333,
-      "ms": 0,
-      "match": {},
-      "looks_like": "10 samples repeated",
-      "piece": 43
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 61.918,
-      "ms": 2,
-      "match": {
-       "low": 0.981,
-       "mid": 0.0407
-      },
-      "looks_like": "swapped packets",
-      "piece": 90
-     },
-     {
-      "kind": "gap",
-      "at_s": 57.034,
-      "ms": 7,
-      "depth_db": 38.658,
-      "piece": 149
-     },
-     {
-      "kind": "clip",
-      "at_s": 44.4132,
-      "samples": 8
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 59.3375,
-      "ms": 0,
-      "match": {},
-      "looks_like": "11 samples repeated",
-      "piece": 181
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 59.3625,
-      "ms": 0,
-      "match": {},
-      "looks_like": "11 samples cut out",
-      "piece": 181
-     },
-     {
-      "kind": "gap",
-      "at_s": 12.485,
-      "ms": 6,
-      "depth_db": 44.0566,
-      "piece": 238
-     },
-     {
-      "kind": "gap",
-      "at_s": 0.541,
-      "ms": 6,
-      "depth_db": 42.6694,
-      "piece": 345
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 14.817,
-      "ms": 1,
-      "match": {
-       "low": 0.8477,
-       "mid": 0.8508
-      },
-      "piece": 365
-     },
-     {
-      "kind": "clip",
-      "at_s": 46.003,
-      "samples": 7
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 10.78,
-      "ms": 1,
-      "match": {
-       "low": 1.0,
-       "mid": -0.0944
-      },
-      "looks_like": "swapped packets",
-      "piece": 395
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 43.943,
-      "ms": 1,
-      "match": {
-       "low": 0.9898,
-       "mid": 0.2784
-      },
-      "piece": 451
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 5.029,
-      "ms": 1,
-      "match": {
-       "low": 0.9819,
-       "mid": 0.3257
-      },
-      "piece": 573
-     }
-    ]
+    }
    },
    "codec-72k-10ms": {
     "hours": 10.4,
@@ -403,107 +276,7 @@
     "cut_or_slide": {
      "count": 0,
      "per_hour": 0.0
-    },
-    "events": [
-     {
-      "kind": "mismatch",
-      "at_s": 1.76,
-      "ms": 7,
-      "match": {
-       "low": 0.5967,
-       "mid": 0.976
-      },
-      "piece": 80
-     },
-     {
-      "kind": "gap",
-      "at_s": 57.03,
-      "ms": 7,
-      "depth_db": 58.1671,
-      "piece": 149
-     },
-     {
-      "kind": "gap",
-      "at_s": 12.481,
-      "ms": 6,
-      "depth_db": 47.4199,
-      "piece": 238
-     },
-     {
-      "kind": "gap",
-      "at_s": 29.607,
-      "ms": 6,
-      "depth_db": 37.9521,
-      "piece": 286
-     },
-     {
-      "kind": "gap",
-      "at_s": 0.537,
-      "ms": 6,
-      "depth_db": 57.3979,
-      "piece": 345
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 27.311,
-      "ms": 1,
-      "match": {
-       "low": 0.8267,
-       "mid": 0.9709
-      },
-      "piece": 377
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 7.784,
-      "ms": 12,
-      "match": {
-       "low": 0.8064,
-       "mid": 0.9799
-      },
-      "piece": 407
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 60.585,
-      "ms": 3,
-      "match": {
-       "low": 0.8348,
-       "mid": 1.0
-      },
-      "piece": 575
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 60.601,
-      "ms": 2,
-      "match": {
-       "low": 0.7881,
-       "mid": 0.9721
-      },
-      "piece": 576
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 54.152,
-      "ms": 1,
-      "match": {
-       "low": 0.8218,
-       "mid": 1.0
-      },
-      "piece": 579
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 20.349,
-      "ms": 7,
-      "match": {
-       "low": 0.8358,
-       "mid": 0.9807
-      },
-      "piece": 589
-     }
-    ]
+    }
    },
    "codec-40k-20ms": {
     "hours": 10.4,
@@ -567,166 +340,13 @@
      }
     },
     "mismatch_not_followed": {
-     "count": 5,
-     "per_hour": 0.481
+     "count": 15,
+     "per_hour": 1.442
     },
     "cut_or_slide": {
      "count": 0,
      "per_hour": 0.0
-    },
-    "events": [
-     {
-      "kind": "mismatch",
-      "at_s": 18.2083,
-      "ms": 0,
-      "match": {},
-      "looks_like": "10 samples cut out",
-      "piece": 43
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 18.2333,
-      "ms": 0,
-      "match": {},
-      "looks_like": "10 samples repeated",
-      "piece": 43
-     },
-     {
-      "kind": "gap",
-      "at_s": 57.034,
-      "ms": 7,
-      "depth_db": 37.3212,
-      "piece": 149
-     },
-     {
-      "kind": "clip",
-      "at_s": 48.3571,
-      "samples": 6
-     },
-     {
-      "kind": "clip",
-      "at_s": 2.6391,
-      "samples": 8
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 59.3292,
-      "ms": 0,
-      "match": {},
-      "looks_like": "11 samples repeated",
-      "piece": 181
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 59.3583,
-      "ms": 0,
-      "match": {},
-      "looks_like": "11 samples cut out",
-      "piece": 181
-     },
-     {
-      "kind": "clip",
-      "at_s": 17.6761,
-      "samples": 8
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 36.464,
-      "ms": 1,
-      "match": {
-       "low": 0.986,
-       "mid": -0.0385
-      },
-      "looks_like": "swapped packets",
-      "piece": 223
-     },
-     {
-      "kind": "gap",
-      "at_s": 12.485,
-      "ms": 6,
-      "depth_db": 34.7251,
-      "piece": 238
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 45.28,
-      "ms": 1,
-      "match": {
-       "low": 0.9962,
-       "mid": 0.2074
-      },
-      "piece": 252
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 43.525,
-      "ms": 0,
-      "match": {},
-      "looks_like": "11 samples repeated",
-      "piece": 268
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 43.55,
-      "ms": 0,
-      "match": {},
-      "looks_like": "11 samples cut out",
-      "piece": 268
-     },
-     {
-      "kind": "gap",
-      "at_s": 0.541,
-      "ms": 6,
-      "depth_db": 46.5387,
-      "piece": 345
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 13.844,
-      "ms": 1,
-      "match": {
-       "low": 0.9854,
-       "mid": 0.248
-      },
-      "piece": 393
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 39.686,
-      "ms": 1,
-      "match": {
-       "low": 0.8368,
-       "mid": 0.7704
-      },
-      "piece": 445
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 40.2,
-      "ms": 0,
-      "match": {},
-      "looks_like": "11 samples repeated",
-      "piece": 448
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 40.225,
-      "ms": 0,
-      "match": {},
-      "looks_like": "11 samples cut out",
-      "piece": 448
-     },
-     {
-      "kind": "mismatch",
-      "at_s": 57.555,
-      "ms": 1,
-      "match": {
-       "low": 1.0,
-       "mid": 0.1799
-      },
-      "piece": 543
-     }
-    ]
+    }
    }
   }
  }

@@ -896,6 +896,14 @@ The same review led to four changes outside the detectors: `proof.json` names ev
 
 **Frozen again.** After both parts of the review the full self-test was run once more (measured, 2026-12-28 to 29, commit `d70660d`, calibration speech, 60 pieces for each profile, the same 60 recordings). All 170 gates, every number of every fault and the scores are the same as before the repairs: none failed, and of the 67 that decide 15 are proven, while for 52 ten speakers are too few to prove what was found. So the detectors as they are in that commit are the frozen ones (`detectors_sha256` starts with `65deea1421ca`), with the unchanged `limits.json`. The count of false alarms is made with these.
 
+**One shared file came in before the count.** The harness for muting changes `opus.py`, which is part of that hash, so that file went to `main` first. The hash is now `c681b7f0832f`. The old and the new file gave the same 3,211,260 packets on the 60 calibration pieces, byte for byte. The part of the self-test that encodes was run again on commit `493536d`: 2967 trials, untouched speech and scores, and every number is the same (measured, 2026-12-29).
+
+**The count of false alarms** was made once, on 2026-12-29, with commit `493536d`: 10.4 hours for each setting. **No detector is over its number.** The rule for that was written down before the stopped count: a detector is over when the count makes it allow more in one hour than in the limits of 2026-12-27.
+
+- All 21 totals are the same as on 2026-12-27.
+- `mismatch` has 10, 7 and 13, which is 0.96, 0.67 and 1.25 an hour for both bands together. The budget was one an hour, on calibration speech. So 40 kb/s with 20 ms is still above it on other speech, as it was when the owner chose these limits. That setting decides nothing.
+- The totals are in `limits.json`, so `proof.json` and `rehearsal.json` have the new hash of that file.
+
 **The new limits.** The owner saw them on 2026-12-28 next to the ones that were frozen on 2026-12-27, and agreed to exactly these numbers. "Found" counts pieces in which the fault was made: 204 of Mumble and 136 for the way Brmble sends. "Wrong" is good speech outside a limit: for the old limits in the 144 pieces of the 24 speakers, for the new ones in all 204.
 
 | What it guards | Frozen on 2026-12-27 | New | Found, old and new | Wrong, old and new |

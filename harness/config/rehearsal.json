@@ -197,7 +197,7 @@
  "speech_sha256": "76216e1e72252141e5a9f30bd054540fd1f156c3301d2579a96d204f3f60fc9f",
  "faults": "placed with numpy default_rng(crc32(\"<fault>/<key>\")), where the key is codec/speaker/piece, or recording/part",
  "not_seeded": "the 2 to 5 s before a recording starts. Tuned Mumble settles in steps of 10 ms that differ per run, and that must stay visible",
- "limits_sha256": "e889a9b3a53c670da9748426b158ae1a7db6fe1b51e87eb13aa032e035cc1636",
+ "limits_sha256": "ac2ce6d4b454474707106f32ee37ca46526eb257dd7c16ec827d17b54db2d5b8",
  "pass": "every gate that plan.deciding names has at most 3 misses in its 120 pieces, or 2 in its 60 mixes of talkers, and the scores and the counted false alarms are within their limits",
  "not passed": "one or two of those gates have 4 or 5 misses, or 3 in the mixes, and nothing is worse. The owner chooses: the proof without any change, or no proof",
  "fail": "anything worse. No proof with this instrument",

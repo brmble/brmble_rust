@@ -197,7 +197,7 @@
  "speech_sha256": "630c54dce2278cabbec11bafd4ca876cc8caad241a611393d21a0f26746999db",
  "faults": "placed with numpy default_rng(crc32(\"<fault>/<key>\")), where the key is codec/speaker/piece, or recording/part",
  "not_seeded": "the 2 to 5 s before a recording starts. Tuned Mumble settles in steps of 10 ms that differ per run, and that must stay visible",
- "limits_sha256": "e889a9b3a53c670da9748426b158ae1a7db6fe1b51e87eb13aa032e035cc1636",
+ "limits_sha256": "ac2ce6d4b454474707106f32ee37ca46526eb257dd7c16ec827d17b54db2d5b8",
  "pass": "every gate that plan.deciding names: all those of rig-tuned and codec-40k-10ms, 67 of the 170. Those of plan.only_published are measured and published, and decide nothing",
  "rule": "A verdict is final, good or bad. Only a session that the machine spoilt gives none and may be made again. No limit, detector, injector or gate changes because of the result. What fails is reported as failed",
  "before": "`harness rehearsal` has passed, with the same instrument: code, rig, versions and limits. Or it ended with \"not passed\", and owner_decision says what the owner chose, with the date. After \"fail\" there is no proof",
