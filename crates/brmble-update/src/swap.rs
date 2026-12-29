@@ -183,19 +183,18 @@ impl Place {
     /// The texts and licences in this folder belong to the program that is in place now, see `exchange`.
     /// A failure here is no reason for anything: they come again with the next version.
     fn take_texts(&self) {
-        let (texts, to) = (self.folder.join(TEXTS), self.program.with_file_name(""));
-        for folder in ["", "licences/"] {
-            let from = texts.join(folder);
-            if !is_real_folder(&from) {
-                continue;
-            }
-            let _ = fs::create_dir_all(to.join(folder));
-            for entry in fs::read_dir(&from).into_iter().flatten().flatten() {
-                let name = format!("{folder}{}", entry.file_name().display());
-                let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
-                if is_file && name != PROGRAM && unpack::is_ours(&name) {
-                    let _ = fs::rename(entry.path(), to.join(name));
-                }
+        // Unix looks behind a link if the path ends in a separator, so none of these does.
+        let texts = self.folder.join(TEXTS);
+        if !is_real_folder(&texts) {
+            return;
+        }
+        let to = self.program.with_file_name("");
+        take_files(&texts, &to, "");
+        let (texts, to) = (texts.join("licences"), to.join("licences"));
+        if is_real_folder(&texts) {
+            let _ = fs::create_dir(&to);
+            if is_real_folder(&to) {
+                take_files(&texts, &to, "licences/");
             }
         }
     }
@@ -366,6 +365,17 @@ fn take_lock(lock: &File, path: &Path) -> Result<(), Obstacle> {
         Ok(()) if is_still_there(lock, path)? => Ok(()),
         Ok(()) | Err(TryLockError::WouldBlock) => Err(Obstacle::OtherCopy),
         Err(TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+/// Moves what a new version may bring, except the program. `folder` is what a zip writes before the name.
+fn take_files(from: &Path, to: &Path, folder: &str) {
+    for entry in fs::read_dir(from).into_iter().flatten().flatten() {
+        let name = format!("{folder}{}", entry.file_name().display());
+        let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
+        if is_file && name != PROGRAM && unpack::is_ours(&name) {
+            let _ = fs::rename(entry.path(), to.join(entry.file_name()));
+        }
     }
 }
 

@@ -350,6 +350,21 @@ fn nothing_is_taken_from_behind_a_link() {
 }
 
 #[test]
+fn nothing_is_put_behind_a_link() {
+    let (folder, other) = (Folder::new("to-link"), Folder::new("to-link-target"));
+    other.write("a", "of somebody else");
+    link_to(&other.0, &folder.0.join("licences"));
+    folder.write("Brmble update/texts/LICENSE", "text of the new one");
+    folder.write("Brmble update/texts/licences/a", "new");
+    folder.write("Brmble update/texts/licences/b", "new");
+    assert!(tidy(&folder.program()));
+    assert_eq!(other.text("a").as_deref(), Some("of somebody else"));
+    assert_eq!(other.text("b"), None);
+    let text = folder.text("LICENSE");
+    assert_eq!(text.as_deref(), Some("text of the new one"));
+}
+
+#[test]
 fn a_folder_in_the_place_of_a_file_is_not_removed() {
     for name in ["old.exe", "failed.exe"] {
         let folder = Folder::new(&format!("folder-{name}"));
