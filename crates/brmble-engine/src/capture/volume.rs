@@ -60,7 +60,7 @@ const SOFT: f32 = 2.5;
 const KNOWN: u32 = 300;
 const FAR: u32 = 500;
 /// A new level is the usual one after this many frames of speech. Until then the one before it can come back.
-const USUAL: u32 = 500;
+const USUAL: u32 = 1500;
 
 /// Frames of which the level is compared, to know a steady sound, and by how many dB speech varies in them.
 const LATELY: usize = 40;
