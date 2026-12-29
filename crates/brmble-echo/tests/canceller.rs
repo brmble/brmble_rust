@@ -190,7 +190,7 @@ fn minutes_of_anything_do_not_make_it_panic() {
     let mut state = 7u32;
     let mut draw = |most: usize| {
         state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        (u64::from(state) * most as u64 >> 32) as usize
+        ((u64::from(state) * most as u64) >> 32) as usize
     };
     let odd = [
         f32::NAN,
