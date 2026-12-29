@@ -196,6 +196,7 @@ enum ToClient {
 struct State {
     certificate: ServerCertificate,
     password: String,
+    welcome: String,
     /// Ignores all datagrams.
     udp_blocked: bool,
     tcp_delay: Duration,
@@ -233,6 +234,7 @@ impl FakeServer {
             state: Mutex::new(State {
                 certificate: ServerCertificate::create(),
                 password: password.into(),
+                welcome: WELCOME.into(),
                 udp_blocked: false,
                 tcp_delay: Duration::ZERO,
                 crowd: Vec::new(),
@@ -263,6 +265,11 @@ impl FakeServer {
     /// For connections from now on.
     pub fn set_certificate(&self, certificate: ServerCertificate) {
         self.shared.lock().certificate = certificate;
+    }
+
+    /// Instead of [`WELCOME`], for logins from now on.
+    pub fn set_welcome(&self, html: &str) {
+        self.shared.lock().welcome = html.to_owned();
     }
 
     pub fn block_udp(&self, blocked: bool) {
@@ -679,7 +686,7 @@ fn log_in(
     let sync = messages::ServerSync {
         session: Some(session),
         max_bandwidth: Some(558_000),
-        welcome_text: Some(WELCOME.into()),
+        welcome_text: Some(state.welcome.clone().into()),
         ..Default::default()
     };
     send(sync.into());
@@ -911,7 +918,7 @@ fn crypto_provider() -> CryptoProvider {
     rustls::crypto::ring::default_provider()
 }
 
-fn tls_config(certificate: ServerCertificate) -> Arc<rustls::ServerConfig> {
+pub(crate) fn tls_config(certificate: ServerCertificate) -> Arc<rustls::ServerConfig> {
     #[derive(Debug)]
     struct Always(ServerCertificate);
     impl ResolvesServerCert for Always {

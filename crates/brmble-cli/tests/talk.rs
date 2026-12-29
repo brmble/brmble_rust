@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use brmble_testkit::fake_server::FakeServer;
+use brmble_testkit::fake_chat::{FRIEND, FakeChat};
+use brmble_testkit::fake_server::{FakeServer, Seen};
 use brmble_testkit::path::compare;
 use brmble_testkit::sim::{Replay, read_wav, write_wav};
 use brmble_testkit::suppression::clicks::Dice;
@@ -213,4 +214,40 @@ fn it_ends_by_itself_and_says_what_is_wrong() {
     finish({ child }.spawn().unwrap());
     let took = start.elapsed();
     assert!((1.0..5.0).contains(&took.as_secs_f64()), "{took:?}");
+}
+
+/// Two programs on a server with a chat. One of them comes back later and gets what it missed.
+#[test]
+fn a_brmble_server_has_a_chat() {
+    let fake = FakeServer::start("secret").unwrap();
+    let chat = FakeChat::start().unwrap();
+    fake.set_welcome(&format!("Welcome{}", chat.marker()));
+    chat.write(1, FRIEND, "from before");
+    let run = |name: &str, commands: &str| {
+        let arguments = [
+            "--microphone",
+            "none",
+            "--loudspeaker",
+            "none",
+            "--channel",
+            "Lobby",
+        ];
+        let mut program = brmble(&fake, name, &arguments).spawn().unwrap();
+        writeln!(
+            program.stdin.take().unwrap(),
+            "wait 4\n{commands}\nwait 3\nquit"
+        )
+        .unwrap();
+        finish(program)
+    };
+    let anna = run("anna", "say hello from anna");
+    assert!(anna.contains("chat of Friend: from before"), "{anna}");
+    assert!(anna.contains("chat of you: hello from anna"), "{anna}");
+    assert_eq!(chat.texts(1), ["from before", "hello from anna"]);
+    // Those with plain Mumble get it too, and only once.
+    let is_copy =
+        |seen: &Seen| matches!(seen, Seen::Text { html, .. } if html == "hello from anna");
+    assert_eq!(fake.count(is_copy), 1);
+    let ben = run("ben", "");
+    assert!(ben.contains(": hello from anna"), "{ben}");
 }
