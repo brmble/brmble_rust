@@ -502,7 +502,7 @@ After a late packet there is too little delay, and a pitch period of 2 to 12 ms 
 | | 1 ms | 15% less | 1987, 2015 | 1874 |
 
 - **Delay, concealed sound and samples at another speed stay the same** to within about 1%.
-- **With rounds of 10 ms it does nothing,** because a whole round is missing there.
+- **With rounds of 10 ms it does next to nothing,** because a whole round is missing there.
 - **5 ms was the first choice,** with 39 to 45% less repeated sound below 10 ms. But when somebody begins and his first packets come early, it made 80 packets late in 72 calls and not 74, and one of those calls went over the limit of an existing test. It also cost 12 to 28% more samples at another speed. From 7 ms on it is 74 again.
 - **With no room at all** most voices have no period that fits, playback can only slow down by 0.4%, and 13 to 19% more packets are late than before.
 

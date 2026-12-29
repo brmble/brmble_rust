@@ -156,8 +156,13 @@ impl Fill {
 
     /// Whether the device would have run out of sound with one period less. It took a round, and
     /// `left` frames are still in its buffer, or were waiting for room in it.
+    ///
+    /// With exactly one period left, a period less would have left nothing. For a long period that is how
+    /// every round ends. With short ones there is always more, unless the device took nothing in a round and
+    /// then two at once. Some do that all the time, and then have silence soon after an empty buffer (measured).
     fn is_close(&self, left: usize) -> bool {
-        self.target > self.least && left < self.period
+        let nothing_less = left == self.period && self.least > self.period;
+        self.target > self.least && (left < self.period || nothing_less)
     }
 }
 
@@ -1203,6 +1208,102 @@ mod tests {
             }
         }
         counters.read()
+    }
+
+    /// A device that takes `period` frames in a round, but nothing in the rounds that `skips` names, and then two
+    /// at once. In every tenth time that this leaves nothing in its buffer, half a round of silence is heard. The
+    /// engine is always in time. Begins with `steps` more than needed. Returns the seconds in which silence was
+    /// found, and for each second how many periods are kept ready at its end.
+    fn uneven(
+        period: u32,
+        steps: usize,
+        seconds: usize,
+        skips: impl Fn(usize) -> bool,
+    ) -> (Vec<usize>, Vec<usize>) {
+        let counters = Arc::new(Counters::default());
+        let (mut outbox, mut inbox) = crate::link::mailbox();
+        let wake = || Arc::new(Wake::new());
+        // The buffer of the device in that measurement was 4.4 ms.
+        let info = info(period, 1056.min(period * 35 / 16));
+        let mut half = connect(&info, counters.clone(), wake(), wake(), &mut outbox).unwrap();
+        for _ in 0..steps {
+            half.fill.step_up();
+        }
+        assert!(inbox.advance());
+        let link = inbox.current.as_mut().unwrap();
+        let period = period as usize;
+        let mut queue = half.before_start();
+        let (mut owed, mut silence, mut empty) = (0, 0, 0);
+        let (mut found, mut kept) = (Vec::new(), Vec::new());
+        let rounds = 48_000 / period;
+        for round in 0..rounds * seconds {
+            let time = Duration::from_secs(1) + info.time(round * period);
+            if skips(round) {
+                owed = period;
+            } else {
+                queue -= queue.min(period + std::mem::take(&mut owed));
+                if queue == 0 && half.fill.least > period {
+                    empty += 1;
+                    silence += if empty % 10 == 0 { period / 2 } else { 0 };
+                }
+            }
+            let playing = Some(Playing {
+                frame: (round * period - silence) as u64,
+                time,
+            });
+            let before = counters.read();
+            for call in [Call::Round, Call::Filled] {
+                let count = half.plan(call, queue, playing, time);
+                half.write(&mut vec![0; count * 8], queue, playing, time);
+                half.done(time);
+                queue += count;
+                while queue + link.samples.buffer().capacity() - link.samples.slots()
+                    < half.fill.target
+                {
+                    link.samples.push(0.5).unwrap();
+                }
+            }
+            let after = counters.read();
+            if after.underruns + after.late > before.underruns + before.late {
+                found.push(round / rounds);
+            }
+            if (round + 1) % rounds == 0 {
+                kept.push(half.fill.target / period);
+            }
+        }
+        (found, kept)
+    }
+
+    /// Recorded on a Windows PC during a game: rounds of 2 ms, and 5 to 6 times in a second one of nothing and then
+    /// 4 ms at once. Each try with less was heard.
+    #[test]
+    fn a_device_that_takes_two_rounds_at_once_keeps_what_it_needs() {
+        let (found, kept) = uneven(96, 0, 1_000, |round| round % 90 == 50);
+        println!("silence in second {found:?}");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(kept[found[0]..], vec![3; 1_000 - found[0]]);
+    }
+
+    /// The step more is not for good. The wait is the one of every other device.
+    #[test]
+    fn a_device_that_becomes_even_again_goes_back() {
+        let (found, kept) = uneven(96, 0, 400, |round| round % 90 == 50 && round < 500 * 300);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let back = kept.iter().rposition(|kept| *kept == 3).unwrap() + 1;
+        println!("goes back in second {back}");
+        assert!((359..=361).contains(&back), "{back}");
+        assert_eq!(kept[399], 2);
+    }
+
+    /// Long periods end every round with exactly one left after a step up, and short ones with more.
+    #[test]
+    fn an_even_device_goes_back_after_a_minute() {
+        for (period, least) in [(96, 2), (128, 2), (336, 1), (480, 1)] {
+            let (found, kept) = uneven(period, 1, 100, |_| false);
+            let back = kept.iter().position(|kept| *kept == least).unwrap();
+            assert!((59..=61).contains(&back), "{period}: {back}");
+            assert_eq!((found, kept[0]), (vec![], least + 1), "{period}");
+        }
     }
 
     #[test]
