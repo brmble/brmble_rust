@@ -8,6 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use brmble_client::*;
+use brmble_proto::control::messages::UserState;
 use brmble_testkit::fake_server::{FakeServer, Seen};
 use brmble_testkit::relay::Relay;
 use common::call::{self, Case};
@@ -415,14 +416,69 @@ fn limits_a_server_that_stops_reading_is_left() {
 #[test]
 fn events_that_are_not_read_slow_the_server_down() {
     const CHANGES: usize = 40_000;
+    /// The last of so many changes has a number, as the name. The others are as small as they can be.
+    const NUMBERED: usize = 1000;
+    /// The client stops after about 12,000 events that nobody read. More than this never fits.
+    const STOPS: usize = 12_000;
+    const ROOM: usize = 16 * 1024;
+    let number = |user: &User| match user.name.as_str() {
+        "anna" => 0,
+        name => name.parse::<usize>().unwrap(),
+    };
     let (fake, server) = start();
     let mut anna = TestUser::online(&server, "anna");
     anna.catch_up();
     let session = fake.session_of("anna").unwrap();
-    fake.repeat_user(session, CHANGES);
-    thread::sleep(Duration::from_millis(500));
-    for _ in 0..CHANGES {
-        let event = anna.events.recv_timeout(SOON);
-        assert!(matches!(event, Some(Event::User { .. })), "{event:?}");
+    for number in 1..=CHANGES / NUMBERED {
+        fake.repeat_user(session, NUMBERED - 1);
+        let change = UserState {
+            session: Some(session),
+            name: Some(number.to_string().into()),
+            ..Default::default()
+        };
+        fake.tell(session, vec![change.into()]);
     }
+
+    // Until it handles nothing more, although it still runs and answers.
+    let deadline = Instant::now() + SOON;
+    let (mut handled, mut since) = (0, Instant::now());
+    while handled * NUMBERED < STOPS || since.elapsed() < Duration::from_secs(1) {
+        assert!(Instant::now() < deadline, "still busy after {handled}");
+        thread::sleep(Duration::from_millis(50));
+        let now = number(&anna.client.snapshot().users[&session]);
+        if now != handled {
+            (handled, since) = (now, Instant::now());
+        }
+    }
+    assert!(
+        handled * NUMBERED <= ROOM,
+        "the server did not have to wait"
+    );
+
+    let (mut changes, mut newest, mut asked) = (0, 0, None);
+    // For the next change. Reports keep coming, also if a change got lost.
+    let mut deadline = Instant::now() + SOON;
+    while changes < CHANGES {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match anna.events.recv_timeout(left) {
+            Some(Event::User { session: who, user }) if who == session => {
+                deadline = Instant::now() + SOON;
+                changes += 1;
+                let number = number(&user);
+                // The user is as after all that arrived together, so the number can be ahead.
+                assert!(
+                    number >= newest.max(changes / NUMBERED),
+                    "{number} at {changes}"
+                );
+                newest = number;
+            }
+            // The answer to a ping of ours can be anywhere in between, but only once.
+            Some(Event::Copies(CopyNews::Reported(answer))) => {
+                assert!(asked < Some(answer.asked), "{answer:?} after {asked:?}");
+                asked = Some(answer.asked);
+            }
+            event => panic!("{event:?} after {changes} changes"),
+        }
+    }
+    assert_eq!(newest, CHANGES / NUMBERED);
 }
