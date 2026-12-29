@@ -134,12 +134,12 @@ pub fn run(set: &Set, who: &[Who], speakers: &[Speaker], out: &Path) -> Result<(
     Ok(())
 }
 
-/// The numbers, and those of ViSQOL if `score.py` was there.
+/// The numbers, and those of ViSQOL if `score.py` was there. Without it row 8 is open.
 fn lines(out: &Path) -> Result<Vec<Line>> {
     let mut lines = Vec::new();
     for name in ["numbers.jsonl", "visqol.jsonl"] {
         let path = out.join(name);
-        if path.exists() {
+        if name == "numbers.jsonl" || path.exists() {
             for line in BufReader::new(fs::File::open(path)?).lines() {
                 lines.push(serde_json::from_str(&line?)?);
             }
@@ -148,7 +148,13 @@ fn lines(out: &Path) -> Result<Vec<Line>> {
     Ok(lines)
 }
 
-/// The table of the rule for all of these.
+/// The names of everybody who has a number at all.
+#[allow(dead_code)] // The program for the verdict expects everybody.
+pub fn names(out: &Path) -> Result<Vec<String>> {
+    Ok(lines(out)?.into_iter().map(|line| line.who).collect())
+}
+
+/// The table of the rule for all of these. Whoever has no number gets every row, open.
 pub fn table(set: &Set, everybody: &[Who], out: &Path) -> Result<String> {
     let lines = lines(out)?;
     let of = |name: &str| -> Vec<Number> {
@@ -162,9 +168,6 @@ pub fn table(set: &Set, everybody: &[Who], out: &Path) -> Result<String> {
     let mut text = String::new();
     for &who in everybody {
         let numbers = of(&who.name());
-        if numbers.is_empty() {
-            continue;
-        }
         text += &format!("\n### {}\n\n", who.name());
         text += "| # | | This | Mumble | Held against the margin (95%) | Margin | |\n|---|---|---|---|---|---|---|\n";
         for line in judge(set, SPEAKERS, &numbers, &mumble) {

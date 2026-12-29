@@ -12,7 +12,7 @@
 //! then makes a sound. If that file is anywhere, it does nothing: in this folder or another worktree, or in the
 //! history of any branch here or of `origin`. Then the rooms were opened, also if the run stopped halfway.
 //!
-//! `close` puts the table under it, if the results are of this opening and the code is still the same. The file
+//! `close` puts the table under it, or that the run broke off, which is no outcome. It only does so if the results are of this opening and the code is still the same. The file
 //! goes into the repository right after `open`, and once more after `close`, whatever it says.
 //!
 //! All of it runs on one machine. Opus gives other bytes on an AMD than on an Intel processor.
@@ -44,6 +44,8 @@ const TRACE: &str = "crates/brmble-testkit/echo/verdict.md";
 const RULE: &str = "crates/brmble-testkit/echo/rule.md";
 /// In the folder of the results: which opening they are of.
 const OPENING: &str = "opening.txt";
+/// And whether every run came to its end.
+const COMPLETE: &str = "complete.txt";
 const TABLE: &str = "\n## The table\n";
 
 /// Ours is judged. The other two versions of Mumble are shown.
@@ -63,6 +65,8 @@ fn git(arguments: &[&str]) -> Result<String> {
     }
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
+
+const BROKE_OFF: &str = "\n**The run broke off.** The rooms were open, and this is no outcome.\n";
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -162,7 +166,11 @@ fn open(folder: &Path, out: &Path) -> Result<()> {
         ours::settings(),
     )?;
     trace.sync_all()?;
-    run(&VERDICT, &everybody(), &speakers, &out.join("results"))
+    if let Err(error) = run(&VERDICT, &everybody(), &speakers, &out.join("results")) {
+        write!(trace, "{TABLE}{BROKE_OFF}")?;
+        return Err(error);
+    }
+    Ok(fs::write(out.join(COMPLETE), &opening)?)
 }
 
 fn close(out: &Path) -> Result<()> {
@@ -185,6 +193,12 @@ fn close(out: &Path) -> Result<()> {
         return Err("the code is not the same as at the opening".into());
     }
     let results = out.join("results");
+    let complete = fs::read_to_string(out.join(COMPLETE)).is_ok_and(|text| text == opening);
+    if !complete {
+        let mut trace = fs::OpenOptions::new().append(true).open(TRACE)?;
+        write!(trace, "{TABLE}{BROKE_OFF}")?;
+        return Err("the run broke off, and that is what the trace says now".into());
+    }
     if !results.join("visqol.jsonl").exists() {
         return Err("ViSQOL is missing: run echo/score.py first".into());
     }

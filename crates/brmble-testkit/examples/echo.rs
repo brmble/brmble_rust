@@ -30,7 +30,7 @@ use brmble_testkit::echo::ours;
 use brmble_testkit::echo::piece::{ECHO, Far, ms};
 use brmble_testkit::echo::room::Room;
 use brmble_testkit::echo::trial::{CHOOSING, Shown, Who};
-use echo_shared::{Result, run, speech, table};
+use echo_shared::{Result, names, run, speech, table};
 
 fn everybody() -> Vec<Who> {
     let versions = [Version::Decides, Version::Defaults, Version::FilterOnly].map(Who::Mumble);
@@ -135,7 +135,11 @@ fn main() -> Result<()> {
             run(&CHOOSING, &who, &speech(Path::new(folder))?, Path::new(out))
         }
         ["table", out] => {
-            let text = table(&CHOOSING, &everybody(), Path::new(out))?;
+            // A run can be of some of them only.
+            let there = names(Path::new(out))?;
+            let mut who = everybody();
+            who.retain(|who| there.contains(&who.name()));
+            let text = table(&CHOOSING, &who, Path::new(out))?;
             print!("{text}");
             Ok(fs::write(Path::new(out).join("table.md"), text)?)
         }
