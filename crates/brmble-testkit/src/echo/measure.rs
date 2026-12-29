@@ -489,7 +489,7 @@ fn judge_row(ours: &[Number], mumble: &[Number], row: Row) -> Judged {
         Row::Level => within(0.5, "against no canceller"),
         Row::Treble { .. } => within(1.0, "against no canceller"),
         Row::Game => below(&own(), -10.0, "against the noise"),
-        Row::Jump { .. } => {
+        Row::Jump { .. } | Row::Move => {
             let mut judged = below(&differences(ours, row, mumble, row), 0.5, "against Mumble");
             // Mumble takes too little away before the jump at one of the two delays.
             let bar = |delay| mean(mumble, Row::LaterEcho { delay }) <= -NO_BAR;
@@ -545,7 +545,7 @@ mod tests {
         let value = |row: Row| match row {
             Row::FirstEcho { .. } | Row::LaterEcho { .. } | Row::EchoWhileBoth { .. } => -10.0,
             Row::NearWeaker { .. } | Row::NearWeakerOverall { .. } => 1.0,
-            Row::Jump { .. } => 3.0,
+            Row::Jump { .. } | Row::Move => 3.0,
             Row::Quality | Row::Level | Row::Treble { .. } => 0.0,
             Row::Game => -30.0,
         };
