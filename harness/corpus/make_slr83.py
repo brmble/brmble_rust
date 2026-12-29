@@ -17,6 +17,7 @@ import random
 import re
 import struct
 import sys
+import time
 import zipfile
 import zlib
 from collections import Counter
@@ -193,6 +194,18 @@ def draw(folder):
     write(splits)
 
 
+def politely(*what):
+    """One file after the other. The server says 503 when it is asked too much, and then it gets a rest."""
+    for rest in (5, 20, 60, 180, None):
+        try:
+            return fetch_zip_member(*what)
+        except OSError as e:
+            if rest is None:
+                raise
+            print(f"{e}: waiting {rest} s", flush=True)
+            time.sleep(rest)
+
+
 def fetch(folder):
     """The files of all lists. They are held against the draw and get their SHA-256. Nobody measures or hears them."""
     manifest = json.loads(MANIFEST.read_text())
@@ -201,7 +214,7 @@ def fetch(folder):
         path = folder / "wav" / entry["name"]
         if not path.exists():
             member = entry["name"][:3] + "_" + entry["name"][3:]
-            data = fetch_zip_member(f"{URL}/{entry['archive']}.zip", member, entry["offset"], entry["size"])
+            data = politely(f"{URL}/{entry['archive']}.zip", member, entry["offset"], entry["size"])
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
         data = path.read_bytes()
@@ -218,8 +231,7 @@ def fetch(folder):
             sys.exit(f"{entry['name']} has changed")
         return entry | {"sha256": digest}
 
-    with ThreadPoolExecutor(4) as pool:
-        splits = {k: list(pool.map(one, those)) for k, those in manifest["splits"].items()}
+    splits = {k: [one(e) for e in those] for k, those in manifest["splits"].items()}
     write(splits)
     print({k: len(v) for k, v in splits.items()})
 
