@@ -354,7 +354,7 @@ pub enum Outcome {
 pub struct Judged {
     pub row: Row,
     pub ours: f64,
-    /// Not for rows without a comparison.
+    /// Not if a number is missing.
     pub mumble: Option<f64>,
     /// What the margin is held against.
     pub found: Found,
@@ -412,9 +412,8 @@ fn judge_one(set: &Set, speakers: usize, ours: &[Number], mumble: &[Number], row
         found.sort_unstable();
         speakers > 0 && mine.clone().all(|number| number.get().is_finite()) && wanted.eq(found)
     };
-    let compared = row.number() < 8;
-    let mut there = whole(ours, row) && whole(ours, row.at_20_ms());
-    there &= !compared || whole(mumble, row);
+    // Of Mumble too in rows 8 and 9, which are not held against it: the rule says so for every row.
+    let mut there = whole(ours, row) && whole(ours, row.at_20_ms()) && whole(mumble, row);
     if let Row::Jump { .. } = row {
         there &= [20, 80]
             .into_iter()
@@ -437,9 +436,6 @@ fn judge_one(set: &Set, speakers: usize, ours: &[Number], mumble: &[Number], row
         };
     }
     let mut judged = judge_row(ours, mumble, row);
-    if !whole(mumble, row) {
-        judged.mumble = None;
-    }
     let ends = [judged.found.mean, judged.found.low, judged.found.high];
     if !ends.into_iter().all(f64::is_finite) {
         (judged.outcome, judged.why) = (Outcome::Open, "not finite");
@@ -609,14 +605,11 @@ mod tests {
                 let mut broken = whole.clone();
                 change(&mut broken, last);
                 assert_eq!(outcome(&broken, &whole, row), Outcome::Open, "ours, {row}");
-                // Rows 8 and 9 are not held against Mumble.
-                if row.number() < 8 {
-                    assert_eq!(
-                        outcome(&whole, &broken, row),
-                        Outcome::Open,
-                        "Mumble, {row}"
-                    );
-                }
+                assert_eq!(
+                    outcome(&whole, &broken, row),
+                    Outcome::Open,
+                    "Mumble, {row}"
+                );
             }
         }
         assert!(
