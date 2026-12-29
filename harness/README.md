@@ -461,6 +461,18 @@ uv run harness compare --recordings out/compare-40k
   Older recordings do not have that number. There the client that listens decided how long a block was, because microphone and loudspeaker share one device: 0.5 ms with tuned Mumble, and 10 ms with Brmble and with default Mumble. That follows from the latency of the device after each of 160 recordings, which was at most 0.48 and 9.98 ms (*inferred*). For those the report needs 40 recordings of each listener. With 10 of these 80, the largest latency is 1 ms or more too small in 38% of the draws (*computed*). With fewer, the report shows only the delay in the recording and says that the block is unknown. One check fits: from Brmble to Brmble the recordings show 13.1 ms, so 23.1 ms with the block, and Brmble itself counts 23.1 ms. That is 10 ms for the packet, 2.5 ms look-ahead of Opus, 0.1 ms of work, 5.5 ms of waiting for the next round and 5.0 ms until it is heard (medians). Without the correction a Brmble that listens looks 9.5 ms faster than it is. The next rig gives every client the same block.
 - **`Devices of Brmble that reported a dropout`** counts what Brmble itself noticed at PulseAudio. Mumble has no such count.
 
+### Brmble of 2026-12-29, with the frozen instrument
+
+**The plan, written and committed before the first recording:**
+
+- **What is compared:** Brmble of commit `f3ff779` with tuned Mumble, in the four combinations of talker and listener. Brmble sends 40 kb/s in packets of 10 ms, as tuned Mumble does. All its other options are the default: no noise suppression, no automatic volume and no copies of packets. Two things differ from what a user gets without choosing: the default is 72 kb/s, and voice activation. The frozen instrument has limits for 40 kb/s only, and always lets Brmble send continuously.
+- **With what:** the instrument of commit `38dc912`, with its limits unchanged. That is the one of the second rehearsal, which did not pass. So it is **not proven**.
+- **On which speech:** only the ten calibration speakers. The limits come from them too.
+- **How many recordings:** 120 for quality and level, which are 3 texts of each speaker in each combination, three at a time. Then 40 for the delay, which are 1 text of each speaker in each combination, one at a time.
+- **What is reported, whatever it is:** ViSQOL, PLCMOS, delay and level of each combination, with the difference from Mumble to Mumble and its 95% interval. Also all events, failed clients, refused recordings and the outcome of the command, and in plain words everything in which Brmble is worse.
+- **Once.** It is not repeated because of a result. A recording that the machine spoilt is repeated by the rule that all recordings have, at most three tries, and a session with more than 10% of them says nothing.
+- **What it can say at most:** how far Brmble and tuned Mumble differ in this simulator, on this speech. Not that Brmble is as good as Mumble, and nothing about the delay on Windows.
+
 ### First results, at 40 kb/s in a good network
 
 Measured on 2026-12-27 with commit `a9fce6138d19` of Brmble, on the ten calibration speakers: 30 texts for the scores and 10 for the delay, in each combination. None of the 160 recordings was refused and no client failed. **This is no verdict**, and the limits were not frozen yet. In brackets the 95% interval of the difference from Mumble to Mumble.
