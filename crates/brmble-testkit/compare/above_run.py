@@ -1,26 +1,29 @@
 """Runs what the page above-8-khz.md says, in two steps.
 
+    python above_run.py HARNESS WORK speech   # once, on any make
     python above_run.py HARNESS WORK seven    # on Intel, before the checks
     python above_run.py HARNESS WORK checks
     python above_run.py HARNESS WORK verdict [CHECK...]
 
 HARNESS is as for trial.sh, and WORK/traces has the losses from exam_traces.py. Python is that of the harness.
 
-**The numbers of X34 and MX34 stay closed until the checks are done.** The first step makes sound of those two on one
+**The numbers of X34 and MX34 stay closed until the checks are done.** `checks` makes sound of those two on one
 trace only, and looks at nothing of it but its place in time. `Run.sums` and `Run.scores` refuse them. The step prints
 "good" or "not good" for each check, and the numbers that the page allows. It writes checks.json, with what it was made
-with. The second step refuses without that file, or if anything is different now. If a check was not good it refuses
+with. `verdict` refuses without that file, or if anything is different now. If a check was not good it refuses
 too, unless exactly those checks are named: that is for after somebody has looked whether the script does what the page
 says. It prints nothing before all of its numbers are there, so if it breaks down nobody has seen one. After that it
 never runs again in this folder, and nowhere once the outcome is in the repository. A verdict only counts from the
 workflow "Above 8 kHz".
 
 **The make of the processor matters,** see examples/make.rs and results/exam-makes.json. Everything that is compared is
-made on AMD, so the two steps refuse any other before they compute anything. Check 7 also needs the files of the exam
-that were made on Intel. `seven` makes those there, and writes WORK/seven.Intel.json for `checks`.
+made on AMD, so `checks` and `verdict` refuse any other before they compute anything. Check 7 also needs the files of
+the exam that were made on Intel. `seven` makes those there, and writes WORK/seven.Intel.json for `checks`. All steps
+take the speech that `speech` made. A sound file has the time in it at which it was made, so one that is made again is
+another file, also with the same samples.
 
 The sound is large and is deleted as soon as it was measured. WORK/numbers gets the
-sums of A72 and M72 and of speech without losses, for the second step."""
+sums of A72 and M72 and of speech without losses, for `verdict`."""
 
 import hashlib
 import json
@@ -101,6 +104,15 @@ def the_make(wanted):
     return make
 
 
+def get_speech(harness, work):
+    """Makes the speech if it is not there, and stops if it is other speech."""
+    expected, seconds, skip = SPEECH
+    source = os.environ.get("HARNESS_SOURCE", str(harness / "src"))
+    options = ["calibration", seconds, str(work / "above-speech.wav"), expected, skip]
+    subprocess.run([sys.executable, str(HERE / "speech.py"), *options], check=True,
+                   env=os.environ | {"PYTHONPATH": source})
+
+
 class Run:
     def __init__(self, harness, work, make):
         self.work, self.open, self.make = work, False, make
@@ -109,7 +121,10 @@ class Run:
             (work / name).mkdir(exist_ok=True)
         self.made_with = {"code": self.code(), "programs": digest(self.loud[0], self.sim[0]), "make": make}
         self.speech_file = work / "above-speech.wav"
-        self.get_speech(harness)
+        # Only `speech` makes it. This stops if it is other speech.
+        if not self.speech_file.exists():
+            sys.exit("there is no speech, and `speech` makes it once for every machine")
+        get_speech(harness, work)
         self.more_losses()
         traces = sorted((work / "traces").glob("*.json"))
         # Next to the sound is which speaker is where.
@@ -130,14 +145,6 @@ class Run:
         trees = [*git, "rev-parse", "HEAD:crates", "HEAD:harness", "HEAD:Cargo.lock"]
         return hashlib.sha256(subprocess.check_output(trees)).hexdigest()
 
-    def get_speech(self, harness):
-        """Makes the speech if it is not there, and stops if it is other speech."""
-        expected, seconds, skip = SPEECH
-        source = os.environ.get("HARNESS_SOURCE", str(harness / "src"))
-        options = ["calibration", seconds, str(self.speech_file), expected, skip]
-        subprocess.run([sys.executable, str(HERE / "speech.py"), *options], check=True,
-                       env=os.environ | {"PYTHONPATH": source})
-
     def more_losses(self):
         """N3-3 is N3-5 with less loss, as N3-4 in exam_traces.py."""
         for seed in SEEDS:
@@ -146,6 +153,11 @@ class Run:
             trace |= {"name": f"N3-3-{seed}", "description": "Random loss of 3%.", "periods": [period | {"loss": 0.03}]}
             path = self.work / "traces" / f"N3-3-{seed}.json"
             path.write_text(json.dumps(trace) + "\n", encoding="utf-8", newline="\n")
+
+    def no_frames(self):
+        """`rows` takes what is there, and that may be from another program."""
+        for old in (self.work / "frames").iterdir():
+            old.unlink()
 
     def rows(self, cell, trace, call=0, sound=None):
         """What `loud` says of each frame. It has levels, which the exam knew already, and none of the measures."""
@@ -220,8 +232,8 @@ def files_of_the_exam():
 
 
 def as_in_the_exam(run):
-    """Check 7, on the files of the exam that `loud` made on this make: whether each is the same. The exam wrote what it
-    counted in each, and a hash of which frames there are."""
+    """Check 7, on the files of the exam that `loud` made on this make: whether what the exam wrote down of each is the
+    same. That is what it counted in the file and a hash of which frames there are, and not the file itself."""
     of_make, files = files_of_the_exam()
     same = {}
     for name in of_make[run.make]:
@@ -236,17 +248,16 @@ def as_in_the_exam(run):
             on = {row[0] for row in run.rows("X34", trace, call) if row[5]}
             also["above 8 kHz"] = exam.above_8_khz(rows, on, run.clips)
         same[name] = json.dumps([new, also]) == json.dumps([about, aside])
-        if not same[name]:
-            print(f"{name} is another one than in the exam", flush=True)
     return same
 
 
 def seven(run):
-    """Check 7 on this make alone, for `checks` on the other."""
+    """Check 7 on this make alone, for `checks` on the other. Which files are not the same is only in what it writes."""
+    run.no_frames()
     found = {"made with": run.made_with, "same": as_in_the_exam(run)}
     path = run.work / f"seven.{run.make}.json"
     path.write_text(json.dumps(found, indent=1) + "\n", encoding="utf-8", newline="\n")
-    print(f"Check 7 on {run.make}: {sum(found['same'].values())} of {len(found['same'])} files are the same")
+    print(f"Check 7 on {run.make}:", "good" if all(found["same"].values()) else "not good")
 
 
 def from_other_makes(run):
@@ -278,9 +289,7 @@ def checks(run):
     same = from_other_makes(run)
     path = run.work / "checks.json"
     path.unlink(missing_ok=True)
-    # `rows` takes what is there, and that may be from another program.
-    for old in (run.work / "frames").iterdir():
-        old.unlink()
+    run.no_frames()
 
     # First what does not depend on any loss.
     rows = run.rows("A72", FIRST)
@@ -318,7 +327,8 @@ def checks(run):
                                             original.frames().tolist(), strict=True)
               for speaker, new, count in zip(run.speech.speakers, found, known, strict=True) if new != count]
     good["10"] = not others
-    good["7"] = all((same | as_in_the_exam(run)).values())
+    same |= as_in_the_exam(run)
+    good["7"] = all(same.values())
 
     numbers = {cell: run.losses(cell) for cell in OPEN}
     widths = {}
@@ -350,7 +360,8 @@ def checks(run):
                        for place, name in enumerate(names))]
         for loss, width in widths.items() for row, band in enumerate(BANDS)])
     not_good = [name for name in CHECKS if not good[name]]
-    found = {"made with": run.made_with, "judged": bands, "not good": not_good, "speaks": bool(speaks)}
+    found = {"made with": run.made_with, "judged": bands, "not good": not_good, "speaks": bool(speaks),
+             "other files in 7": sorted(name for name, is_same in same.items() if not is_same)}
     path.write_text(json.dumps(found, indent=1) + "\n", encoding="utf-8", newline="\n")
 
 
@@ -543,10 +554,13 @@ def out_of_place(codec, delays, sent, count):
 
 def main():
     steps = {"seven": seven, "checks": checks, "verdict": lambda run: verdict(run, sys.argv[4:])}
-    if len(sys.argv) < 4 or sys.argv[3] not in steps:
+    if len(sys.argv) < 4 or sys.argv[3] not in ["speech", *steps]:
         sys.exit(__doc__)
-    make = the_make(MAKES if sys.argv[3] == "seven" else [MAKE])
     harness = Path(sys.argv[1])
+    if sys.argv[3] == "speech":
+        get_speech(harness, Path(sys.argv[2]))
+        return
+    make = the_make(MAKES if sys.argv[3] == "seven" else [MAKE])
     # For what scores the sound, also in its own processes.
     sys.path.append(os.environ.get("HARNESS_SOURCE", str(harness / "src")))
     run = Run(harness, Path(sys.argv[2]), make)

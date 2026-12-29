@@ -44,6 +44,10 @@ def fails(kind, function, *arguments):
     raise AssertionError("it was accepted")
 
 
+def never(*_):
+    raise AssertionError("it began")
+
+
 class Wrong:
     """The original with another measure: `change` gets the sound and returns other sound."""
 
@@ -589,15 +593,14 @@ class Pretend(above_run.Run):
         real = above_run.digest
         # There are no programs.
         with patch.object(above_run, "digest", lambda *paths: real(*filter(Path.exists, map(Path, paths)))), \
-                patch.object(above_run, "Witness", lambda *_: PretendWitness()):
+                patch.object(above_run, "Witness", lambda *_: PretendWitness()), \
+                patch.object(above_run, "get_speech", lambda *_: None):
+            (work / "above-speech.wav").write_bytes(speech_file())
+            (work / "above-speech.json").write_text(json.dumps({"clips": self.given}))
             super().__init__(Path("none"), work, make)
 
     def code(self):
         return "code"
-
-    def get_speech(self, _):
-        self.speech_file.write_bytes(speech_file())
-        self.speech_file.with_suffix(".json").write_text(json.dumps({"clips": self.given}))
 
     def rows(self, cell, trace, call=0, sound=None):
         if sound:
@@ -738,6 +741,9 @@ def the_first_step_makes_all_frames_again():
             (work / "frames" / "X34.N5.1.json").write_text("[]")
             said(above_run.checks, run)
             assert not list((work / "frames").iterdir())
+            (work / "frames" / "A72.N4-101.0.json").write_text("[]")
+            said(above_run.seven, Pretend(work, make="Intel"))
+            assert not list((work / "frames").iterdir())
 
 
 @test
@@ -776,8 +782,9 @@ def check_7_sees_another_number():
                 known = json.loads(was)
                 change(known)
                 path.write_text(json.dumps(known))
-                text = said(lambda: above_run.as_in_the_exam(run))
-                assert text == "X34.N4-101.0 is another one than in the exam\n", text
+                # The log says no more than that it is not good.
+                assert said(above_run.seven, run) == "Check 7 on AMD: not good\n"
+                assert json.loads((work / "seven.AMD.json").read_text())["same"] == {"X34.N4-101.0": False}
                 assert above_run.as_in_the_exam(Pretend(work, make="Intel")) == {"A72.N4-101.0": True}
                 path.write_text(was)
 
@@ -808,7 +815,9 @@ def check_7_needs_both_makes():
             path.write_text(json.dumps(found | {"same": {"A72.N4-101.0": False}}))
             text = said(above_run.checks, run)
             assert "Check 7: not good" in text and "Check 6: good" in text, text
-            assert json.loads((work / "checks.json").read_text())["not good"] == ["7"]
+            assert "A72.N4-101.0" not in text, text
+            written_down = json.loads((work / "checks.json").read_text())
+            assert written_down["not good"] == ["7"] and written_down["other files in 7"] == ["A72.N4-101.0"]
             assert "not named: 7" in fails(SystemExit, above_run.verdict, run, [])
 
 
@@ -830,11 +839,8 @@ def each_file_of_the_exam_has_one_make():
 
 @test
 def another_make_computes_nothing():
-    def begins(*arguments):
-        raise AssertionError("it began")
-
     def tries(step, make):
-        with patch.object(above_run, "Run", begins), patch.object(sys, "argv", ["", "HARNESS", "WORK", step]), \
+        with patch.object(above_run, "Run", never), patch.object(sys, "argv", ["", "HARNESS", "WORK", step]), \
                 patch.object(above_run.subprocess, "check_output", lambda command, text: f"{make}\n"):
             return fails((SystemExit, AssertionError), above_run.main)
 
@@ -844,6 +850,33 @@ def another_make_computes_nothing():
             assert "nothing was computed" in tries(step, make)
     assert tries("seven", "AMD") == tries("seven", "Intel") == "it began"
     assert "nothing was computed" in tries("seven", "other")
+
+
+@test
+def the_speech_is_made_once():
+    """A sound file has its time in it, so two of the same samples are two files."""
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder)
+        with patch.object(above_run, "digest", lambda *_: ""), patch.object(above_run.Run, "code", lambda _: ""), \
+                patch.object(above_run, "get_speech", never):
+            assert "there is no speech" in fails(SystemExit, above_run.Run, Path("none"), work, "Intel")
+        path = work / "above-speech.wav"
+        path.write_bytes(speech_file())
+        expected = above_run.hashlib.sha256(SAMPLES.astype("<f4").tobytes()).hexdigest()
+        path.with_suffix(".json").write_text(json.dumps({"clips": CLIPS, "sha256": expected}))
+        was = above_run.digest(path, path.with_suffix(".json"))
+        # On the other machines there is no corpus. `speech` asks for no make.
+        harness, nothing = above_run.ROOT / "harness", {"BRMBLE_HARNESS_DATA": str(work / "none")}
+        with patch.dict(above_run.os.environ, nothing), \
+                patch.object(sys, "argv", ["", str(harness), str(work), "speech"]), \
+                patch.object(above_run, "the_make", never):
+            for hashed in (expected, "0" * 64):
+                with patch.object(above_run, "SPEECH", (hashed, "840", "190")):
+                    if hashed == expected:
+                        above_run.main()
+                    else:
+                        fails(above_run.subprocess.CalledProcessError, above_run.main)
+                assert above_run.digest(path, path.with_suffix(".json")) == was
 
 
 @test

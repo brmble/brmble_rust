@@ -660,7 +660,7 @@ Against M72 all these intervals are below 0, and c, e and f hold everywhere. The
 The exam could not say whether somebody hears the difference above 8 kHz while copies are on, and copies stay off until that is known. **What is compared for that, and by which rule, is in [`above-8-khz.md`](above-8-khz.md).** All versions are from before any L, S or T of X34 or MX34:
 
 ```text
-SHA-256 2a9b390ec43ab9b9aa0458b284d445bea833510f56dbd00230a7c0f08b8411b3  the rule, with check 7 for each make of processor
+SHA-256 db0567341100b9dfd95c228ae640a880ce480d8e2ef7da314ac316514e5a346b  the rule, with check 7 for each make of processor
 SHA-256 894ebf8badbba3983665644e64952b34f33f35b0eb5a933a28595e6822979ae0  the rule from 2026-12-28 on, commit 6607457
 SHA-256 37be8dba5aa1ec8e06e2a95213d7a69c5b39fe23690be52577be00b1df67322f  the same rule, commit 7fdb50e
 SHA-256 24a577fe1dacb5562a4ada8029ca868390e0ca4380139aa6a782dad336c819ed  the first version, commit 67c69e7
@@ -675,20 +675,23 @@ The hashes are of the file with line ends of one character, as in the repository
 **The scripts came after the first version, and had only heard made-up sound when the second was written.** `above.py` measures and decides, `above_checks.py` has the checks, `above_visqol.py` the second witness, and `above_run.py` runs all of it in two steps:
 
 ```sh
+python above_run.py HARNESS WORK speech    # once, for all steps
 python above_run.py HARNESS WORK seven     # on Intel, for check 7
 python above_run.py HARNESS WORK checks    # this and the next one on AMD
 python above_run.py HARNESS WORK verdict   # and the names of checks that were not good
 ```
 
 - **HARNESS and WORK** are as for `exam.sh`, and the traces are those of `exam_traces.py`. N3-3 is made from N3-5 here.
-- **The first step cannot give a number of X34 or MX34.** It asks for their sound on one trace only and looks at its place in time. The function that measures refuses both until the second step, and that one refuses without the first.
-- **The second step prints nothing before it has all numbers,** so a run that breaks down has shown none.
+- **`checks` cannot give a number of X34 or MX34.** It asks for their sound on one trace only and looks at its place in time. The function that measures refuses both until `verdict`, and that one refuses without `checks`.
+- **`verdict` prints nothing before it has all numbers,** so a run that breaks down has shown none.
+- **The speech is made once,** and every machine gets that file. Its hash is that of the samples.
+- **Check 7 compares what the exam wrote down of each file,** and not the file: what it counted, and a hash of which frames there are. The log only says good or not good. Which files were not the same is in `checks.json`.
 - **On GitHub** the workflow `Above 8 kHz` does the two steps, only by hand and only on `main`. `verdict` wants the number of the run of `checks`, the hash that it printed, and the names of the checks that were not good. For check 7 it first asks for a machine with a processor of Intel, and everything else runs on AMD.
 - **The checks ran once,** and `verdict` never did. Run 52394362641, with the rule of commit 6607457: check 7 was not good and all others were, only 8-12 kHz is judged, and ViSQOL may speak. [measured]
 - **A verdict only counts from that workflow;** one that was made by hand does not. It keeps the outcome as an artifact before it prints it, and it runs no second time. The outcome goes to `results/above-8-khz.json`, because artifacts are deleted after 90 days. With that file there both the workflow and the script refuse another one.
 - **What is no number is no pass.** If a score, a difference or an end of an interval is not finite the outcome is undecided, unless an average is above its margin somewhere else.
 - **In the part with playout,** which has no say, frames are left out in which one of the two skipped or repeated something, and the report says how many. Many of those are where packets were lost, so both look better there than they sounded.
-- **`test_above.py`** tries this on sound that `made_up.py` makes. However X34 sounds there, the first step prints and writes the same.
+- **`test_above.py`** tries this on sound that `made_up.py` makes. However X34 sounds there, `checks` prints and writes the same.
 
 ## The switch in the client
 
