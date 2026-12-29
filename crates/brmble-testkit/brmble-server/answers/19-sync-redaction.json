@@ -1,0 +1,167 @@
+{
+  "body": {
+    "next_batch": "356",
+    "rooms": {
+      "join": {
+        "!Hz90oR8GVBbKqolh80:probe.test": {
+          "unread_notifications": {
+            "highlight_count": 0,
+            "notification_count": 0
+          },
+          "timeline": {
+            "prev_batch": "321",
+            "events": [
+              {
+                "content": {
+                  "body": "hello <b> & é",
+                  "msgtype": "m.text"
+                },
+                "event_id": "$kpXgwT6gBBdu1_OrBx0F9W797q05jBWR8hnYIBN_1uQ",
+                "origin_server_ts": 1798566225673,
+                "sender": "@1:probe.test",
+                "type": "m.room.message",
+                "unsigned": {
+                  "age": 3320,
+                  "transaction_id": "7c894fd387762e42"
+                }
+              },
+              {
+                "content": {
+                  "body": "[ben]: one < two\nhttps://a.example/?b=1&c=2",
+                  "msgtype": "m.text"
+                },
+                "event_id": "$pzB7nuHffyZj4fmTamKTGU75vET-pKlvUaROuaU_Goo",
+                "origin_server_ts": 1798566225690,
+                "sender": "@brmble:probe.test",
+                "type": "m.room.message",
+                "unsigned": {
+                  "age": 3303
+                }
+              },
+              {
+                "content": {
+                  "body": "[ben]: after it",
+                  "msgtype": "m.text"
+                },
+                "event_id": "$NOy4IgDsIZyhp-T8sOtYNxpa2iIfCMqbUpwo4IEmQP8",
+                "origin_server_ts": 1798566226885,
+                "sender": "@brmble:probe.test",
+                "type": "m.room.message",
+                "unsigned": {
+                  "age": 2108
+                }
+              },
+              {
+                "content": {
+                  "body": "* better",
+                  "m.new_content": {
+                    "body": "better",
+                    "msgtype": "m.text"
+                  },
+                  "m.relates_to": {
+                    "event_id": "$kpXgwT6gBBdu1_OrBx0F9W797q05jBWR8hnYIBN_1uQ",
+                    "rel_type": "m.replace"
+                  },
+                  "msgtype": "m.text"
+                },
+                "event_id": "$wBGvUI7PMy_aMXpx9DOon3qYK47Zf5baDvT4vkJkVjw",
+                "origin_server_ts": 1798566228954,
+                "sender": "@1:probe.test",
+                "type": "m.room.message",
+                "unsigned": {
+                  "age": 39,
+                  "transaction_id": "3b6ffc747bb75762"
+                }
+              },
+              {
+                "content": {
+                  "body": "> hello\n\nyes",
+                  "m.relates_to": {
+                    "m.in_reply_to": {
+                      "event_id": "$kpXgwT6gBBdu1_OrBx0F9W797q05jBWR8hnYIBN_1uQ"
+                    }
+                  },
+                  "msgtype": "m.text"
+                },
+                "event_id": "$a69bnHDWlw91RzWY94a3DrXBMi68mX7gW9PA0W4FLds",
+                "origin_server_ts": 1798566228959,
+                "sender": "@1:probe.test",
+                "type": "m.room.message",
+                "unsigned": {
+                  "age": 34,
+                  "transaction_id": "7d2de254eea29a87"
+                }
+              },
+              {
+                "content": {
+                  "m.relates_to": {
+                    "event_id": "$kpXgwT6gBBdu1_OrBx0F9W797q05jBWR8hnYIBN_1uQ",
+                    "key": "👍",
+                    "rel_type": "m.annotation"
+                  }
+                },
+                "event_id": "$JoQURmineIRgThb_TH7nVFvO2XlQ-txWh7edNsKJH-w",
+                "origin_server_ts": 1798566228963,
+                "sender": "@1:probe.test",
+                "type": "m.reaction",
+                "unsigned": {
+                  "age": 30,
+                  "transaction_id": "f2374a944019a484"
+                }
+              },
+              {
+                "content": {},
+                "event_id": "$zVzNCjKi6BVTS6Cda0dYWiPWAdcqIFQqLlcnKmvyZQE",
+                "origin_server_ts": 1798566228971,
+                "sender": "@1:probe.test",
+                "type": "m.room.message",
+                "unsigned": {
+                  "age": 22,
+                  "redacted_because": {
+                    "auth_events": [
+                      "$FWX8XGKP3VKCNB6Q1ihLy5p01H8BLoN_kNg2xi3V6CE",
+                      "$ZN9nROl39xhg5emXfIL1endCkUJA0S4ZxWvhQthsm7g",
+                      "$FigbDFvkaqa4rLVbvfYIedBy2Q37smE_HmFKBrMduiw"
+                    ],
+                    "content": {
+                      "reason": "Deleted through Brmble",
+                      "redacts": "$zVzNCjKi6BVTS6Cda0dYWiPWAdcqIFQqLlcnKmvyZQE"
+                    },
+                    "depth": 17,
+                    "event_id": "$5bO4tE8XQ58o18m40E2Rznt2jJvcETua6QwnbA1LrvI",
+                    "hashes": {
+                      "sha256": "aaa"
+                    },
+                    "origin_server_ts": 1798566228982,
+                    "prev_events": [
+                      "$zVzNCjKi6BVTS6Cda0dYWiPWAdcqIFQqLlcnKmvyZQE"
+                    ],
+                    "redacts": "$zVzNCjKi6BVTS6Cda0dYWiPWAdcqIFQqLlcnKmvyZQE",
+                    "room_id": "!Hz90oR8GVBbKqolh80:probe.test",
+                    "sender": "@brmble:probe.test",
+                    "type": "m.room.redaction"
+                  }
+                }
+              },
+              {
+                "content": {
+                  "reason": "Deleted through Brmble",
+                  "redacts": "$zVzNCjKi6BVTS6Cda0dYWiPWAdcqIFQqLlcnKmvyZQE"
+                },
+                "event_id": "$5bO4tE8XQ58o18m40E2Rznt2jJvcETua6QwnbA1LrvI",
+                "origin_server_ts": 1798566228982,
+                "redacts": "$zVzNCjKi6BVTS6Cda0dYWiPWAdcqIFQqLlcnKmvyZQE",
+                "sender": "@brmble:probe.test",
+                "type": "m.room.redaction",
+                "unsigned": {
+                  "age": 11
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "device_unused_fallback_key_types": null
+  }
+}

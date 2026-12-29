@@ -1,0 +1,14 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/dm/room",
+    "body": {
+      "targetMatrixUserId": "@2:probe.test"
+    }
+  },
+  "status": 502,
+  "headers": {},
+  "body": {
+    "bytes": 0
+  }
+}

@@ -5,6 +5,7 @@
 
 mod limiter;
 mod roster;
+mod texts;
 mod udp;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -24,6 +25,11 @@ use crate::{MAX_UDP_PACKET, Time};
 use limiter::RateLimiter;
 pub use roster::{Channel, NoUserHash, ROOT_CHANNEL, User, UserHash};
 use roster::{Roster, text};
+use texts::Texts;
+pub use texts::{
+    Author, MAX_SENT_TEXT, MAX_WAITING_TEXTS, ReceivedText, TEXT_PATIENCE, TextError, TextFrom,
+    TextId, TextPlace, TextTarget,
+};
 pub use udp::Route;
 use udp::{Fallback, PING_INTERVAL, UdpLink};
 
@@ -61,6 +67,9 @@ const MAX_REFUSALS: u32 = 5;
 const TARGET_NOBODY: u8 = 30;
 /// What the server says when the same user logs in again (`murmur/Messages.cpp`, "Kick ghost").
 const LOGGED_IN_ELSEWHERE: &[u8] = b"You connected to the server from another device";
+
+/// Longest welcome text that is passed on, in bytes.
+const MAX_WELCOME: usize = 64 * 1024;
 
 /// SHA-256 of the server certificate in DER form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -182,6 +191,19 @@ pub enum Event {
         channel: Option<u32>,
         /// Untrusted text.
         reason: Option<String>,
+    },
+    /// The welcome text of the server, right after [`Event::Online`]. Untrusted HTML, which
+    /// [`from_html`](crate::text::from_html) makes readable.
+    Welcome(String),
+    Text(ReceivedText),
+    /// Somebody sent a text above [`MAX_TEXT_FRAME`](crate::control::MAX_TEXT_FRAME). Nobody knows who.
+    TextMissed,
+    /// The text is on its way to the server, which does not confirm it. A refusal comes as
+    /// [`Event::PermissionDenied`].
+    TextSent(TextId),
+    TextNotSent {
+        id: TextId,
+        error: TextError,
     },
     /// What the server tells about our packets, about every five seconds, and whether copies help.
     Copies(CopyNews),
@@ -333,6 +355,7 @@ struct Silence {
 struct Connection {
     decoder: FrameDecoder,
     limiter: RateLimiter,
+    texts: Texts,
     roster: Roster,
     own_session: u32,
     udp: Option<UdpLink>,
@@ -365,6 +388,7 @@ impl Connection {
         Self {
             decoder: FrameDecoder::default(),
             limiter: RateLimiter::new(now),
+            texts: Texts::default(),
             roster: Roster::default(),
             own_session: 0,
             udp: None,
@@ -691,6 +715,8 @@ impl Session {
                     connection.silence_sent.map(|(_, time)| time),
                     connection.join_sent.map(|(_, time)| time),
                     waits_for_limiter.then(|| connection.limiter.free_at()),
+                    connection.texts.give_up_at(),
+                    self.text_at(),
                 ]
                 .into_iter()
                 .flatten()
@@ -772,6 +798,7 @@ impl Session {
             match self.connection.decoder.next(&mut input) {
                 Ok(Some(Frame::Tunnel(packet))) => self.on_packet(now, &packet, Route::Tunnel),
                 Ok(Some(Frame::OversizedTunnel)) => self.dropped.oversized += 1,
+                Ok(Some(Frame::OversizedText)) => self.event(Event::TextMissed),
                 Ok(Some(Frame::Control(message))) => {
                     self.on_message(now, message);
                     self.count_changes();
@@ -916,6 +943,7 @@ impl Session {
         self.automatic = retry_at.is_some();
         self.phase = retry_at.map_or(Phase::Offline, Phase::Waiting);
         self.count_copies_anew(now);
+        self.drop_texts();
         // Forgets the keys and everybody on the server.
         self.connection = Connection::new(now);
         self.outputs.push_back(Output::Close);
@@ -1000,6 +1028,7 @@ impl Session {
         }
         self.send_silence(now);
         self.send_join(now);
+        self.send_waiting_text(now);
     }
 
     /// The ping over TCP keeps the session alive: the server closes it after 30 s without a control
@@ -1120,7 +1149,11 @@ impl Session {
                 self.close(now, OfflineReason::OpusUnsupported);
             }
             ControlMessage::ServerSync(sync) => self.on_server_sync(now, &sync),
-            ControlMessage::ServerConfig(config) => self.on_bandwidth_limit(config.max_bandwidth),
+            ControlMessage::ServerConfig(config) => {
+                self.connection.texts.rules.update(&config);
+                self.on_bandwidth_limit(config.max_bandwidth);
+            }
+            ControlMessage::TextMessage(message) => self.on_text(&message),
             ControlMessage::Ping(ping) => self.on_pong(now, &ping),
             ControlMessage::UserState(state) => self.on_user_state(&state),
             ControlMessage::UserRemove(remove) => self.on_user_remove(now, &remove),
@@ -1131,6 +1164,7 @@ impl Session {
             }
             ControlMessage::ChannelRemove(remove) => {
                 if self.connection.roster.remove_channel(remove.channel_id) {
+                    self.drop_texts_for_channel(remove.channel_id);
                     self.event(Event::ChannelRemoved(remove.channel_id));
                 }
             }
@@ -1222,6 +1256,14 @@ impl Session {
         self.event(Event::Online {
             session: sync.session(),
         });
+        if let Some(welcome) = &sync.welcome_text
+            && !welcome.is_empty()
+        {
+            let welcome = &welcome[..welcome.len().min(MAX_WELCOME)];
+            self.event(Event::Welcome(
+                String::from_utf8_lossy(welcome).into_owned(),
+            ));
+        }
         self.on_bandwidth_limit(sync.max_bandwidth);
         // Pings start now, and voice waits until we are back in our channel. `on_tcp` ends by doing
         // what is due.
@@ -1300,6 +1342,7 @@ impl Session {
                 .remove(&remove.session)
                 .is_some()
             {
+                self.drop_texts_for_user(remove.session);
                 self.event(Event::UserLeft(remove.session));
             }
             return;

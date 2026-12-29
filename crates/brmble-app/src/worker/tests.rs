@@ -1,6 +1,8 @@
 //! With the real client and a server in this process. All folders are made up and disappear again, and
 //! all devices are imagined.
 
+#[path = "tests/chat.rs"]
+mod chat;
 #[path = "tests/hang.rs"]
 mod hang;
 #[path = "tests/key.rs"]

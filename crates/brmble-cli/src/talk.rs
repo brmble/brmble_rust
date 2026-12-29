@@ -11,7 +11,7 @@ use brmble_client::call::{Call, CallConfig, Format, Level, StartedCall, Transmit
 use brmble_client::process::{avoid_crash_reports, end_now};
 use brmble_client::{
     AudioFormat, ClientConfig, Credentials, Event, Events, Fingerprint, Identity, OfflineReason,
-    TransmitMode, VoiceSettings,
+    ReceivedText, TextFrom, TextPlace, TextTarget, Texts, TransmitMode, VoiceSettings, text,
 };
 use brmble_device::{
     Backend, Connection, DeviceId, Direction, Selection, Stats, Status, StreamConfig,
@@ -40,6 +40,7 @@ const COMMANDS: &str = "\
   deafen, hear   all voices
   mode MODE      voice, key or continuous
   join CHANNEL   goes to a channel
+  say TEXT       writes to everybody in our channel
   volume N       of everybody, 1 is unchanged
   level NAME N   volume of one user
   who            who is here
@@ -225,6 +226,7 @@ struct Peer {
     name: String,
     call: Call,
     events: Events,
+    texts: Texts,
     devices: Receiver<(Direction, brmble_device::Event)>,
     /// Names by session and by number.
     users: BTreeMap<u32, String>,
@@ -275,12 +277,14 @@ impl Peer {
         let StartedCall {
             call,
             events,
+            texts,
             devices,
         } = Call::start(backend, client, config)?;
         Ok(Self {
             name,
             call,
             events,
+            texts,
             devices,
             users: BTreeMap::new(),
             channels: BTreeMap::new(),
@@ -323,6 +327,11 @@ impl Peer {
             let text = self.follow(event)?;
             if let Some(text) = text.filter(|_| aloud) {
                 println!("{text}");
+            }
+        }
+        while let Some(text) = self.texts.try_recv() {
+            if aloud {
+                println!("{}", written(&text));
             }
         }
         while let Ok((direction, event)) = self.devices.try_recv() {
@@ -418,12 +427,28 @@ impl Peer {
                 self.channels.remove(&id);
                 return Ok(None);
             }
+            Event::Welcome(html) => {
+                format!("the server says: {}", clean(&text::from_html(&html).text))
+            }
+            Event::TextSent(_) => "your text left".into(),
+            Event::TextNotSent { error, .. } => format!("your text did not leave: {error:?}"),
             Event::JoinFailed { error, .. } => format!("could not enter the channel: {error:?}"),
             Event::PermissionDenied { kind, reason, .. } => {
                 let reason = clean(&reason.unwrap_or_default());
                 format!("the server refused: {kind:?} {reason}")
             }
         }))
+    }
+
+    /// To everybody in our channel.
+    fn say(&self, text: &str) -> Result<(), Error> {
+        let snapshot = self.call.snapshot();
+        let own = snapshot.own_session;
+        let user = own.and_then(|session| snapshot.users.get(&session));
+        let channel = user.ok_or("not connected")?.channel;
+        self.call
+            .send_text(TextTarget::Channel(channel), text.into());
+        Ok(())
     }
 
     fn join(&self, wanted: &str) -> Result<(), Error> {
@@ -433,6 +458,23 @@ impl Peer {
         self.call.join_channel(*id);
         Ok(())
     }
+}
+
+fn written(text: &ReceivedText) -> String {
+    let who = match &text.from {
+        TextFrom::User(author) => clean(&author.name),
+        TextFrom::Server => "the server".into(),
+        TextFrom::Unknown => "somebody who is not here".into(),
+    };
+    let to = match text.place {
+        TextPlace::Private => " to you",
+        TextPlace::Channel(_) | TextPlace::Tree(_) => "",
+    };
+    let pictures = match text.pictures {
+        0 => String::new(),
+        count => format!(" ({count} pictures)"),
+    };
+    format!("text of {who}{to}: {}{pictures}", clean(&text.text))
 }
 
 /// What the limit of the server means for us.
@@ -730,6 +772,7 @@ fn obey(line: &str, me: &Peer, keys: &mut Keys) -> Result<Then, Error> {
             arrived(call.set_transmit(transmit))?;
         }
         "join" => me.join(rest)?,
+        "say" => me.say(rest)?,
         "volume" => arrived(call.set_volume(rest.parse()?))?,
         "level" => {
             let (name, volume) = rest.rsplit_once(' ').ok_or("level NAME N")?;

@@ -7,7 +7,7 @@
 //! the microphone ends the hold by itself, so a key thread that hangs cannot keep the microphone open.
 
 use std::io;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -19,7 +19,7 @@ use super::report::Board;
 use super::sending::Order;
 use super::{Transmit, lock, playing};
 use crate::Time;
-use crate::talk_key::{Key, KeyEvent, Keyboard, LEASE, Listen, Listener, Rules, Why};
+use crate::talk_key::{Key, KeyEvent, KeyKind, Keyboard, LEASE, Listen, Listener, Rules, Why};
 use crate::voice::Standing;
 
 /// How long to wait after the keyboard refused.
@@ -195,6 +195,8 @@ impl Wish {
 struct Shared {
     wish: Mutex<Wish>,
     status: Mutex<TalkKeyStatus>,
+    /// See [`CallConfig::writes`](super::CallConfig::writes).
+    writes: Arc<AtomicBool>,
 }
 
 /// The side of the call.
@@ -219,6 +221,7 @@ pub(super) struct Ends {
 impl TalkKey {
     pub fn new(
         keyboard: Option<Arc<dyn Keyboard>>,
+        writes: Arc<AtomicBool>,
         ends: Ends,
         transmit: Transmit,
         silent: bool,
@@ -236,6 +239,7 @@ impl TalkKey {
             shared: Arc::new(Shared {
                 wish: Mutex::new(wish),
                 status: Mutex::default(),
+                writes,
             }),
             thread: Mutex::new(None),
             ends,
@@ -426,6 +430,8 @@ impl Watch {
             self.tell(now, Why::NotDown);
         }
         match event {
+            // It has to go up before it counts, also if the user stops writing with the key down.
+            KeyEvent::Down if self.is_letter() => self.rules.block(now),
             KeyEvent::Down if self.rules.down(now) => {
                 self.open(now);
                 self.look(now);
@@ -447,6 +453,17 @@ impl Watch {
         }
         self.show();
         true
+    }
+
+    /// The key is part of a text that the user writes in our own window.
+    fn is_letter(&self) -> bool {
+        let types = self
+            .listening
+            .is_some_and(|key| key.kind() == KeyKind::Types);
+        types
+            && !self.rules.is_held()
+            && self.shared.writes.load(Ordering::Acquire)
+            && self.listener.is_in_front()
     }
 
     /// Does what the call wants now. `false` if it wants to end.

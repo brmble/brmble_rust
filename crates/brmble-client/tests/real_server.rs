@@ -192,6 +192,12 @@ fn voice_goes_both_ways_without_udp() {
     voice_both_ways(&server, Route::Tunnel, ["anna", "ben"]);
 }
 
+#[test]
+#[ignore = "needs Docker"]
+fn text_goes_both_ways() {
+    common::text_goes_both_ways(&Container::start().server);
+}
+
 /// Whole calls, with the engine and imagined devices. The limit of the server includes what goes
 /// around the sound: 28.8 kb/s with packets of 10 ms.
 #[test]

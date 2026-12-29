@@ -1,0 +1,15 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/_matrix/client/v3/rooms/%21Hz90oR8GVBbKqolh80%3Aprobe.test/read_markers",
+    "body": {
+      "m.fully_read": "$Z29npPD97dVhBlqC50tlYwgsnA4m_FS9GWpxJRD8W1k",
+      "m.read.private": "$Z29npPD97dVhBlqC50tlYwgsnA4m_FS9GWpxJRD8W1k"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {}
+}

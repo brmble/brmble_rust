@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/messages/delete",
+    "body": {
+      "roomId": "!Hz90oR8GVBbKqolh80:probe.test",
+      "eventId": "$zVzNCjKi6BVTS6Cda0dYWiPWAdcqIFQqLlcnKmvyZQE"
+    }
+  },
+  "status": 409,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": {
+    "code": "already_deleted",
+    "error": "This message has already been deleted."
+  }
+}
