@@ -124,7 +124,7 @@ They use the original, speech without losses, and M72 and A72. A check prints "g
 4. **S goes up with fewer bits.** In each band S at 24 kb/s is above S at 72, with the whole interval above 0. And at none of the steps 72, 48, 33.6 and 24 does it go down with the whole interval below 0.
 5. **100 ms made silent in each 2 s,** at each of the 20 places in turn. The mean of the 20, divided by a twentieth of what silence everywhere gives, is 0.80 to 1.01 in L and S. A cut leaves some sound in the first and last frame of a piece, so it is below 1.
 6. **The place in time.** Within 480 samples to both sides each clip fits its original best at a shift of 0. For 72 and 33.6 kb/s without loss, and for M72 and A72 with the losses of N4, seed 101. For X34 and MX34 the same is looked at before their numbers.
-7. **`loud` still gives the same numbers as in the exam,** to the byte.
+7. **`loud` still gives the same numbers as in the exam,** to the byte, each file on the make of processor that it was made on. See "The make of the processor" below.
 8. **Other noise that sounds the same:** L and S are at most 0.25 dB in each band, and T at most 0.1%. That is half of the margin in L and S, so what nobody hears uses up at most half of it. Everything above 8 kHz is replaced by white noise, once with seed 1 and once with seed 2. In each piece of S it gets the power of the original, measured each 10 ms with the same window, but 5 ms away from the frames that are judged. Then the one of seed 2 is measured with that of seed 1 in the place of the original. The frames that count and n stay those of the real original. How far the one of seed 1 is from the real original is printed, without a say.
 9. **Holes.** 20 ms made silent in each 200 ms, from 5 ms after the border of a frame, gives in each band at least 4 percentage points in T and 0.5 dB in L and S. If not, the measure does not see what happens in time.
 10. **The number of frames,** for each band and speaker, is the same for X34, MX34, M72 and A72. Printed.
@@ -137,6 +137,18 @@ They use the original, speech without losses, and M72 and A72. A check prints "g
 - **8 for L or T, or any other:** the outcome is undecided.
 - S stays in the report in all of these.
 - **What may be repaired is a script that does not do what this page says,** and nothing else. No band, window, margin, number of a check, speech or loss changes. Each repair is a commit that says which check was not good, and then all checks run again. Once an L, S or T of X34 or MX34 was printed there are no repairs any more.
+
+## The make of the processor
+
+**This was decided after check 7 was not good, and before any L, S or T of X34 or MX34 was seen.** It is no repair of a script but a change of this page. The first run of the checks, which ended on 2026-12-29, made all files of the exam on one machine. That can never be good.
+
+- **Why.** The encoder of libopus uses two approximations of the processor, and AMD and Intel round them in different ways. The exam ran on machines of both makes: all of X34 and a part of M72 on AMD, all of A72 and the rest of M72 on Intel. So no single machine makes all 69 files again, not even with the program of the exam [measured, ten machines].
+- **Check 7 makes each file on its own make.** [`results/exam-makes.json`](results/exam-makes.json) says which that is, and how it was found. It is only good if for all 69 the numbers are the same as in the exam, to the byte. Those are what the exam counted in each file and a hash of which frames are in it. The files themselves are not compared.
+- **All that is compared is made on AMD:** X34, MX34, M72 and A72, in the checks and in the verdict. The reason is that GitHub gave AMD for seven of those ten machines, so it is the easiest to get. The verdict refuses another make before it computes anything, and a refusal does not count as a run.
+- **GitHub picks the machine.** For each make at most twelve are asked for, one after the other. Without the right one the step was not run. That is never "good" and it is no outcome, so the step may be started again.
+- **What had been seen by then** is what the first run printed: which checks were good, that only 8-12 kHz is judged, that ViSQOL may speak, the frames that count, noise next to the original, and the widths of check 11.
+
+Everything else is as it was: no band, window, margin, number of a check, speech or loss changed.
 
 ## The second witness
 
