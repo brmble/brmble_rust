@@ -416,6 +416,9 @@ impl Write<'_> {
                 if result.await.is_err() {
                     break;
                 }
+                if let Some(ticket) = ticket {
+                    self.gate.has_left(ticket);
+                }
             }
             self.written.fetch_sub(bytes.len(), Ordering::Relaxed);
         }

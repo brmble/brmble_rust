@@ -115,6 +115,18 @@ Six crates: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-client`, `
 - Sound that is lost during a call, for all three clients: none was found in one run of each on a calm PC. That looked at 20% of the time only, so it does not replace the gate for dropouts.
 - A busy PC, and another microphone and loudspeaker.
 
+**An idea for milestone 6, not planned:** when the microphone loses sound, give the network of the noise suppression something better than silence, because now the noise comes back for a moment ([numbers](../crates/brmble-engine/README.md#noise-suppression)).
+
+**Another idea for milestone 6, not planned:** make the first moment after the press of a talk key softer, because the click of that key falls in it ([the first real ones](../crates/brmble-testkit/README.md)). Not now: how long that moment has to be depends on the delay of each microphone, somebody who speaks at once would lose the start of a word, and all we have is one person with 14 or 15 presses. If it comes, then as a choice of the user ("start sending so many ms after the press"), off by default, and after recordings of more people.
+
+**And one for voice activation, not planned:** on a microphone that is silent between sounds, let the detector wait for eight frames instead of four. Then clicks of up to 60 ms do not open it, but every start leaves 40 ms later and about 5 of 100 more lose something. Only if somebody with voice activation and such a microphone complains, because a lost start of a word is worse than a click.
+
+**Three places where the automatic volume is worse than Mumble, with an idea for each, not planned** ([numbers](../crates/brmble-engine/README.md#automatic-volume)):
+
+- *A loud cough as the very first sound, before a soft voice.* Let the first level be a guess until there are 3 s of speech, so that softer speech replaces it after half a second instead of 1.5. The risk: the soft end of a first sentence then counts too soon.
+- *The first 2 s after somebody really becomes softer.* Go half of the way after half a second of softer speech, and the rest after 1.5 s. The risk: the gain moves at every soft end of a sentence.
+- *Whispering after a normal voice.* It counts as somebody further away, because only the level is compared. A whisper has no pitch and a voice in the room has, so 1.5 s of speech without any pitch could count at once. The risk: hiss that passes as speech.
+
 **DRED in milestone 5 is decided:** tried on 2026-12-28 with libopus 02ba31e, no. On N4 it gave no gain over what we send now, and on N5 a small one, with deep concealment on our side. Look again only if there is a reason ([numbers](../crates/brmble-testkit/compare/README.md#copies-inside-the-present-rate-and-dred)).
 
 **Copies of packets inside 72 kb/s:** the first way (E34) failed, and X34, with the repaired concealment and a switch, passed a second exam with new speech and losses on 2026-12-28, in the simulator only. The client has the switch (`brmble talk --copies loss`), and it is off without that option. Copies stay off for people until a real Mumble client, the sound above 8 kHz and real lines were looked at ([numbers, and what they do not say](../crates/brmble-testkit/compare/README.md#outcome-of-the-second-exam)).

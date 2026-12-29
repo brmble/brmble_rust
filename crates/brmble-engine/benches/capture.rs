@@ -29,11 +29,17 @@ fn main() {
     println!("| Transmission | Bitrate | Blocks | p50 | p99 | p99.9 | max, µs |");
     println!("|---|---|---|---|---|---|---|");
     for transmit in [Transmit::Continuous, Transmit::VoiceActivation] {
-        for (bitrate, noise_suppression) in [(72_000, false), (40_000, false), (72_000, true)] {
+        for (bitrate, noise_suppression, automatic_volume) in [
+            (72_000, false, false),
+            (40_000, false, false),
+            (72_000, true, false),
+            (72_000, false, true),
+        ] {
             let sound = if noise_suppression { &noisy } else { &sound };
             let mut config = CaptureConfig {
                 transmit,
                 noise_suppression,
+                automatic_volume,
                 ..CaptureConfig::default()
             };
             config.format.bitrate = bitrate;
@@ -56,9 +62,14 @@ fn main() {
             all.sort_unstable_by(f64::total_cmp);
             let at = |share: f64| all[((all.len() - 1) as f64 * share) as usize];
             println!(
-                "| {transmit:?}{} | {} kb/s | {} | {:.0} | {:.0} | {:.0} | {:.0} |",
+                "| {transmit:?}{}{} | {} kb/s | {} | {:.0} | {:.0} | {:.0} | {:.0} |",
                 if noise_suppression {
                     ", noise suppression"
+                } else {
+                    ""
+                },
+                if automatic_volume {
+                    ", automatic volume"
                 } else {
                     ""
                 },

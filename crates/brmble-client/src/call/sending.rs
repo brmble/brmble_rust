@@ -28,8 +28,8 @@ const REST: Duration = Duration::from_secs(1);
 pub(super) enum Order {
     /// The user may not be heard from now on.
     Silence,
-    /// The user may be heard again, from this moment on.
-    Speak(Time),
+    /// The user may be heard again, from this moment on, with this permission of the [`Gate`](crate::gate::Gate).
+    Speak(Time, u64),
     Press(Time),
     Release(Time),
     /// The talk key went down. It counts as long as its [`Lease`](super::key::Lease) is renewed, and only
@@ -113,16 +113,23 @@ impl Sending {
         *self.mouth.capture.config()
     }
 
+    #[cfg(test)]
+    pub fn voice(&mut self) -> &mut VoiceSender {
+        &mut self.mouth.exit.voice
+    }
+
     /// `silent` is what the user wants at the start.
     pub fn new(
         backend: Arc<dyn Backend>,
         reader: CaptureReader,
         capture: Capture,
-        voice: VoiceSender,
+        mut voice: VoiceSender,
         orders: Received<Order>,
         board: Arc<Board>,
         silent: bool,
     ) -> Self {
+        // Until the first order to speak.
+        voice.speak_with(voice.newest_permission());
         let wanted = capture.config().format;
         let mut mouth = Mouth {
             capture,
@@ -192,6 +199,14 @@ impl Sending {
 impl Mouth {
     /// What changed since the last time.
     fn look(&mut self) {
+        // Before the orders. If a packet left after one that was thrown away, what threw that away is among them.
+        let (left, _) = self.exit.voice.left_and_made();
+        self.look_at_orders();
+        let (_, made) = self.exit.voice.left_and_made();
+        self.capture.all_left_but(made.saturating_sub(left));
+    }
+
+    fn look_at_orders(&mut self) {
         if self.orders.stopped() {
             self.stopped = true;
             self.silent = true;
@@ -276,7 +291,8 @@ impl Mouth {
                 self.silent = true;
                 self.decide(Time::ZERO);
             }
-            Order::Speak(at) => {
+            Order::Speak(at, permission) => {
+                self.exit.voice.speak_with(permission);
                 self.silent = false;
                 self.decide(at.min(latest));
             }
@@ -453,6 +469,7 @@ mod tests {
         sending: Sending,
         orders: Orders<Order>,
         standing: Arc<Standing>,
+        gate: Arc<Gate>,
         network: Consumer<OutgoingPacket>,
         /// When the thread wakes up by itself, see [`ByHand::step`].
         due: Time,
@@ -483,11 +500,11 @@ mod tests {
             let (driver, reader) = capture(fake.clone(), config, |_| {});
             let (orders, received) = orders(reader.waker());
             let (outgoing, network) = outgoing_queue();
-            let standing = Arc::new(Standing::default());
+            let (standing, gate) = (Arc::new(Standing::default()), Arc::new(Gate::default()));
             let voice = VoiceSender::new(
                 outgoing,
                 std::thread::current(),
-                Arc::new(Gate::default()),
+                gate.clone(),
                 standing.clone(),
             );
             let config = CaptureConfig {
@@ -510,6 +527,7 @@ mod tests {
                 sending,
                 orders,
                 standing,
+                gate,
                 network,
                 due: Time::ZERO,
                 sent: Vec::new(),
@@ -608,6 +626,146 @@ mod tests {
         assert!(waited.most <= 4.0, "{waited}");
     }
 
+    /// The gate is closed 100 ms before the thread of the microphone hears of the mute. So nothing of what it makes in
+    /// that time leaves. She speaks again a second later. Returns what left in all, and the gain after the mute.
+    fn what_leaves(loud: f32, volume: bool, lies: bool) -> (Vec<Vec<u8>>, f32) {
+        let mut anna = ByHand::new(Transmit::Continuous, false);
+        anna.gate.lies.store(lies, Relaxed);
+        anna.sending.mouth.capture.set_automatic_volume(volume);
+        anna.standing.set_open(true);
+        // Words, and in the time that never leaves something else.
+        anna.fake.set_room(&anna.device, move |time| {
+            let word = (time * 9.0).sin().max(0.0) as f32;
+            let loud = if (3.0..3.1).contains(&time) {
+                loud
+            } else {
+                0.1
+            };
+            loud * word * voice(time)
+        });
+        let mut left = Vec::new();
+        let mut run = |anna: &mut ByHand, until: u64, is_closed: bool| {
+            while anna.fake.now() < ms(until) {
+                anna.driver.step(anna.fake.now());
+                anna.fake.advance(anna.fake.now() + STEP);
+                anna.sending.round();
+                if is_closed {
+                    anna.gate.start_period();
+                }
+                while let Ok(packet) = anna.network.pop() {
+                    if anna.gate.pass(packet.ticket).is_some() {
+                        anna.gate.has_left(packet.ticket);
+                        left.push(packet.opus().to_vec());
+                    }
+                }
+            }
+        };
+        run(&mut anna, 3000, false);
+        run(&mut anna, 3100, true);
+        anna.give(Order::Silence);
+        anna.sending.round();
+        // The end of the utterance stays here too.
+        while anna.network.pop().is_ok() {}
+        let gain = anna.sending.mouth.capture.gain();
+        run(&mut anna, 4000, false);
+        anna.give(Order::Speak(anna.fake.now(), anna.gate.permission()));
+        run(&mut anna, 6000, false);
+        // The clock begins at 1 s, so she was heard for 2 s before it and for 2 s after it.
+        assert!((390..400).contains(&left.len()), "{}", left.len());
+        (left, gain)
+    }
+
+    #[test]
+    fn what_never_left_does_not_change_the_volume() {
+        let all = |volume, lies| [0.1, 1.0].map(|loud| what_leaves(loud, volume, lies));
+        let [one, two] = all(true, false);
+        assert!(one == two, "gain {} and {}", one.1, two.1);
+        // What had left still counts.
+        assert!(one.1 > 5.0, "{}", one.1);
+        // A gate that says that all of it left has to be found, but only the volume listens to it.
+        let [one, two] = all(true, true);
+        assert!(one != two, "gain {} and {}", one.1, two.1);
+        let [one, two] = all(false, true);
+        assert!(one == two && one == what_leaves(0.1, false, false));
+    }
+
+    /// The thread did not take an order, so the user is muted, but the thread hears nothing of that. 205 ms later the
+    /// user speaks again, before the network thread looked at either of the two. Returns what left in all, and the
+    /// gain at the end.
+    ///
+    /// Two faults: the thread never hears of the mute, or its packets name no permission.
+    fn what_leaves_after_a_missed_mute(
+        loud: f32,
+        volume: bool,
+        [never_hears, forgets]: [bool; 2],
+    ) -> (Vec<Vec<u8>>, f32) {
+        let mut anna = ByHand::new(Transmit::Continuous, false);
+        anna.sending.mouth.capture.set_automatic_volume(volume);
+        anna.sending.voice().by_hand.names_no_permission = forgets;
+        anna.standing.set_open(true);
+        // Words, and something else while muted. Both moments are in the middle of a word.
+        anna.fake.set_room(&anna.device, move |time| {
+            let word = (time * 9.0).sin().max(0.0) as f32;
+            let loud = if (3.5..3.705).contains(&time) {
+                loud
+            } else {
+                0.1
+            };
+            loud * word * voice(time)
+        });
+        let mut left = Vec::new();
+        let mut run = |anna: &mut ByHand, until: u64, network_runs: bool| {
+            while anna.fake.now() < ms(until) {
+                anna.driver.step(anna.fake.now());
+                anna.fake.advance(anna.fake.now() + STEP);
+                anna.sending.round();
+                if !network_runs {
+                    continue;
+                }
+                while let Ok(packet) = anna.network.pop() {
+                    if anna.gate.pass(packet.ticket).is_some() {
+                        anna.gate.has_left(packet.ticket);
+                        left.push(packet.opus().to_vec());
+                    }
+                }
+            }
+        };
+        run(&mut anna, 3500, true);
+        // As the call does, both times.
+        anna.gate.new_permission();
+        anna.gate.start_period();
+        run(&mut anna, 3705, false);
+        let now = anna.fake.now();
+        if !never_hears {
+            anna.give(Order::Silence);
+        }
+        let refused = Order::Transmit(Transmit::Continuous, VoiceConfig::default(), ms(3500));
+        anna.give(refused);
+        anna.gate.new_permission();
+        anna.gate.start_period();
+        anna.give(Order::Speak(now, anna.gate.permission()));
+        run(&mut anna, 6000, true);
+        (left, anna.sending.mouth.capture.gain())
+    }
+
+    #[test]
+    fn what_was_said_during_a_missed_mute_changes_nothing() {
+        let both = |volume, faults| {
+            [0.1, 1.0].map(|loud| what_leaves_after_a_missed_mute(loud, volume, faults))
+        };
+        for volume in [false, true] {
+            let [one, two] = both(volume, [false, false]);
+            assert!(one == two, "volume {volume}, gain {} and {}", one.1, two.1);
+            // For 2.5 s before it and for 2.3 s after it.
+            assert!((470..480).contains(&one.0.len()), "{}", one.0.len());
+            // The old utterance goes on, or its end leaves.
+            for faults in [[true, false], [false, true]] {
+                let [one, two] = both(volume, faults);
+                assert!(one.0 != two.0, "volume {volume}, {faults:?}");
+            }
+        }
+    }
+
     /// An utterance ends in the middle of a packet, and the rest of that was not recorded yet.
     #[test]
     fn no_time_is_below_zero_with_a_good_device() {
@@ -615,7 +773,7 @@ mod tests {
         for _ in 0..20 {
             anna.give(Order::Silence);
             anna.round();
-            anna.give(Order::Speak(anna.fake.now()));
+            anna.give(Order::Speak(anna.fake.now(), anna.gate.permission()));
             anna.run(ms(33));
         }
         anna.fake.unplug(&anna.device);
@@ -669,7 +827,7 @@ mod tests {
             anna.run(ms(100));
             assert_eq!(anna.take(), []);
         }
-        anna.give(Order::Speak(anna.fake.now()));
+        anna.give(Order::Speak(anna.fake.now(), anna.gate.permission()));
         anna.run(ms(50));
         assert!(!anna.take().is_empty());
     }
@@ -680,7 +838,7 @@ mod tests {
         anna.standing.set_open(true);
         anna.run(ms(300));
         assert_eq!(anna.take(), []);
-        anna.give(Order::Speak(anna.fake.now()));
+        anna.give(Order::Speak(anna.fake.now(), anna.gate.permission()));
         anna.run(ms(50));
         assert!(!anna.take().is_empty());
     }
@@ -728,7 +886,7 @@ mod tests {
         anna.give(Order::Suppress(true));
         anna.run(ms(2500));
         assert_eq!(anna.take(), []);
-        anna.give(Order::Speak(anna.fake.now()));
+        anna.give(Order::Speak(anna.fake.now(), anna.gate.permission()));
         anna.run(ms(100));
         assert!(!anna.take().is_empty());
     }
@@ -756,7 +914,7 @@ mod tests {
                 let now = anna.fake.now();
                 if by_unmute {
                     anna.give(Order::Voice(above_noise(0.0)));
-                    anna.give(Order::Speak(now));
+                    anna.give(Order::Speak(now, anna.gate.permission()));
                 } else {
                     anna.give(by_voice(0.0, now));
                 }
@@ -923,7 +1081,7 @@ mod tests {
         anna.run(ms(300));
         anna.take();
         anna.give(Order::Silence);
-        anna.give(Order::Speak(wrong(&anna)));
+        anna.give(Order::Speak(wrong(&anna), anna.gate.permission()));
         anna.give(Order::Press(anna.fake.now()));
         anna.run(ms(100));
         assert!(!anna.take().is_empty());
@@ -945,7 +1103,9 @@ mod tests {
             after(&mut |anna| anna.standing.set_open(false)),
             (false, false)
         );
-        let speak = &mut |anna: &mut ByHand| anna.give(Order::Speak(anna.fake.now()));
+        let speak = &mut |anna: &mut ByHand| {
+            anna.give(Order::Speak(anna.fake.now(), anna.gate.permission()))
+        };
         assert_eq!(after(speak), (false, false));
         assert_eq!(
             after(&mut |anna| anna.standing.set_open(true)),

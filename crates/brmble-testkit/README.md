@@ -464,7 +464,21 @@ They were fixed before the first result, and only the owner changes them.
 - The 200 clicks far from speech are 100 presses, each with its release after it, and all 200 count by themselves. The history that the press leaves for the release hardly matters: measured one by one also 33 are gone, and for 95% of the clicks the difference is at most about 0.2 dB. [measured, `rnnoise`]
 - In a word there are also 100 presses with their release, but there both count as one: what they take from the speech together may not be more than what one click may take. That is stricter.
 - **What this cannot show:** 1% of 600 starts is 6, and 10 speakers only show gross faults. 20 dB weaker is much quieter, not inaudible, so the level above the noise that is left is reported too. ViSQOL hears nothing above 8 kHz, and both sounds get the same level first; so the change of level, and that of 8 to 16 kHz, are reported.
-- **The clicks are made, not recorded**, and so is the noise. How loud a real click is, and how long before the event of the button it sounds, is not known. So this says nothing about the click of the talk button itself.
+- **The clicks are made, not recorded**, and so is the noise. So this says nothing about the click of the talk button itself. Real ones have been recorded once, see below.
+
+**Real clicks, one recording:** one person, one mouse, one keyboard, 14 or 15 presses of each, and one microphone with something behind it that makes it silent between sounds. [measured, by a program outside this repository; medians, with the lowest and the highest]
+
+| | Mouse, down | Mouse, up | Key, down | Key, up |
+|---|---|---|---|---|
+| Peak, against the mean level of the voice, dB | -8.5 (-72 to -6) | -6.3 (-67 to -5) | 8.7 (-11 to 19) | -12.9 (-23 to 0) |
+| Begins after the event of the button, ms | 34 (-11 to 35) | 36 (-100 to 50) | 13 (-69 to 36) | 44 (-94 to 51) |
+| Length, ms | 25 (21 to 26) | 24 (10 to 111) | 32 (10 to 89) | 16 (9 to 125) |
+| `rnnoise` makes it weaker by, dB | 18.5 (-4 to 31) | 25.2 (-5 to 32) | 7.2 (0 to 31) | 2.0 (-10 to 23) |
+| `webrtc-veryhigh`, dB | 0.8 | 1.1 | 0.6 | 0.7 |
+
+- So a click falls in what a talk key sends. The voice began 360 ms after the press (180 to 600).
+- The times have the delay of that microphone in them, so with another one they are different.
+- `rnnoise` makes the clicks of this mouse a lot weaker, but not every one, and those of the keys much less. A room that is silent is also not like the rooms of this test. So this is no reason to promise anything about clicks.
 
 **The choice:** of those that pass everything, the one that leaves the least noise; within 1 dB the one with less delay. The way behind the gate is good enough if it passes every limit that the same suppressor passes when it hears everything, and leaves at most 1 dB more noise at 40 and at 15 dB, before and just after a sentence.
 
