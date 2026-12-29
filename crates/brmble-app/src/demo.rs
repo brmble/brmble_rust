@@ -14,7 +14,7 @@ use brmble_client::{
 };
 use futures::channel::mpsc::Receiver;
 
-use crate::chat::{Chat, Sending};
+use crate::chat::{Chat, Person, Sending};
 use crate::key::{Choice, KeyNow, Unchosen};
 use crate::link::{Back, Closed, Front, Intent, Words, link};
 use crate::model::{
@@ -372,6 +372,11 @@ fn conversation() -> Chat {
     chat.receive(theirs("Juno", &long));
     chat.receive(ReceivedText {
         place: TextPlace::Private,
+        from: TextFrom::User(Author {
+            session: 6,
+            name: "Pike".into(),
+            hash: Some(UserHash([6; 20])),
+        }),
         ..theirs("Pike", "Can I come along?")
     });
     chat
@@ -544,13 +549,14 @@ impl World {
         match intent {
             Intent::Say {
                 channel,
+                to,
                 words: Words(words),
                 ..
-            } => say(model, channel, words),
+            } => say(model, channel, to, words),
             Intent::SayAgain(number) => {
                 let back = Arc::make_mut(&mut model.chat).take_back(number);
-                if let Some((channel, words)) = back {
-                    say(model, channel, words);
+                if let Some((channel, to, words)) = back {
+                    say(model, channel, to, words);
                 }
             }
             Intent::TakeBack(number) => {
@@ -667,9 +673,9 @@ impl World {
 }
 
 /// The server takes everything.
-fn say(model: &mut Model, channel: u32, words: String) {
+fn say(model: &mut Model, channel: u32, to: Option<Person>, words: String) {
     let chat = Arc::make_mut(&mut model.chat);
-    chat.say(channel, words, Some(TextId(0)));
+    chat.say_to(channel, to, words, Some(TextId(0)));
     chat.answer(TextId(0), Sending::Sent);
 }
 

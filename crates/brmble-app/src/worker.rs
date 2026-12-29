@@ -7,7 +7,7 @@
 //! **What the window says about sound comes from the engine**, asked again in every round. An intent
 //! changes only what we want, and never the model.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::mem;
 use std::net::IpAddr;
@@ -31,7 +31,7 @@ use brmble_client::{
 };
 use futures::channel::mpsc::Receiver;
 
-use crate::chat::Sending;
+use crate::chat::{self, Person, Sending};
 use crate::files::{Access, Done, Files, Job, Kept, Opened, Place};
 use crate::key::{Choice, KeyWatch, Unchosen};
 use crate::link::{Asked, Back, Closed, Front, Intent, Password, Words, link};
@@ -409,12 +409,19 @@ impl State {
         }
     }
 
-    fn say(&mut self, channel: u32, words: String) {
+    fn say(&mut self, channel: u32, to: Option<Person>, words: String) {
         let online = self.model.stage == Stage::Online;
         let call = self.call.as_ref().filter(|_| online);
-        let target = TextTarget::Channel(channel);
+        let target = match &to {
+            None => TextTarget::Channel(channel),
+            // If he is gone, the client says so. The channel is never the second choice.
+            Some(person) => TextTarget::User {
+                session: self.model.session_of(person).unwrap_or(person.session),
+                hash: Some(person.hash),
+            },
+        };
         let id = call.map(|call| call.voice.send_text(target, words.clone()));
-        Arc::make_mut(&mut self.model.chat).say(channel, words, id);
+        Arc::make_mut(&mut self.model.chat).say_to(channel, to, words, id);
     }
 
     /// Somebody is there. Whoever we know has the volume of the last time.
@@ -975,13 +982,14 @@ impl State {
         match intent {
             Intent::Say {
                 channel,
+                to,
                 words: Words(words),
                 ..
-            } => self.say(channel, words),
+            } => self.say(channel, to, words),
             Intent::SayAgain(number) => {
                 let back = Arc::make_mut(&mut self.model.chat).take_back(number);
-                if let Some((channel, words)) = back {
-                    self.say(channel, words);
+                if let Some((channel, to, words)) = back {
+                    self.say(channel, to, words);
                 }
             }
             Intent::TakeBack(number) => {
@@ -1295,7 +1303,10 @@ fn apply(
             } else {
                 &mut line.channels
             };
-            channels.insert(id, channel);
+            let is_new = channels.insert(id, channel).is_none();
+            if online && is_new {
+                Arc::make_mut(&mut model.chat).replace(&BTreeSet::from([id]));
+            }
         }
         Event::ChannelRemoved(id) => {
             let channels = if online {
@@ -1310,9 +1321,11 @@ fn apply(
         }
         Event::Online { session } => {
             model.users = mem::take(&mut line.users);
-            model.channels = mem::take(&mut line.channels);
+            let before = mem::replace(&mut model.channels, mem::take(&mut line.channels));
             let channels = &model.channels;
-            Arc::make_mut(&mut model.chat).retain(|channel| channels.contains_key(&channel));
+            let chat = Arc::make_mut(&mut model.chat);
+            chat.retain(|channel| channels.contains_key(&channel));
+            chat.replace(&chat::others(&before, channels));
             line.forget_levels();
             model.me = session;
             model.server = server_name(model, server);

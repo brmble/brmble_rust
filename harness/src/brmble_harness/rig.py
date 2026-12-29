@@ -213,7 +213,7 @@ def codec(name):
     return rate, frame_ms(name), opus.RESTRICTED_LOWDELAY if is_brmble(name) else opus.application(rate)
 
 
-def build_brmble(commit):
+def build_brmble(commit, dockerfile=ROOT / "brmble.Dockerfile", folder="brmble", program="brmble-pulse"):
     """Brmble as one commit has it: ({"commit", "sha256"}, the folder with the program). Builds it once."""
 
     def git(*args):
@@ -223,8 +223,8 @@ def build_brmble(commit):
         return r.stdout.strip()
 
     commit = git("rev-parse", "--verify", f"{commit}^{{commit}}")
-    top, folder = git("rev-parse", "--show-toplevel"), ROOT / "out" / "brmble" / commit[:12]
-    program, note = folder / "brmble-pulse", folder / "build.json"
+    top, folder = git("rev-parse", "--show-toplevel"), ROOT / "out" / folder / commit[:12]
+    program, note = folder / program, folder / "build.json"
     if not program.exists():
         print(f"building Brmble {commit[:12]}, some minutes", file=sys.stderr)
         with tempfile.TemporaryDirectory() as source:
@@ -235,7 +235,7 @@ def build_brmble(commit):
             with tarfile.open(archive) as tar:
                 tar.extractall(Path(source) / "src", filter="data")
             jobs = os.environ.get("CARGO_BUILD_JOBS", "default")
-            r = docker("build", "-f", str(ROOT / "brmble.Dockerfile"), "--build-arg", f"CARGO_BUILD_JOBS={jobs}",
+            r = docker("build", "-f", str(dockerfile), "--build-arg", f"CARGO_BUILD_JOBS={jobs}",
                        "--output", f"type=local,dest={folder}", str(Path(source) / "src"))  # fmt: skip
         if r.returncode or not program.exists():
             raise RigError("Brmble does not build:\n" + r.stderr[-3000:])

@@ -1,0 +1,60 @@
+{
+  "status": "decided by the owner on 2026-12-28, see harness/mute/README.md",
+  "unit": "ms of speech at the microphone, unless a row says otherwise",
+  "rows": {
+    "mute_after": {
+      "what": "Mute: last speech after \"You are muted\"",
+      "by_design": 0,
+      "limit": 10
+    },
+    "mute_lost": {
+      "what": "Mute: speech lost before the command",
+      "by_design": null,
+      "limit": 40,
+      "young": {
+        "what": "if the first packet left less than so many seconds before the command",
+        "seconds": 0.3,
+        "limit": 100
+      }
+    },
+    "unmute_before": {
+      "what": "Unmute: speech from before the command",
+      "by_design": 0,
+      "limit": 10
+    },
+    "unmute_lost": {
+      "what": "Unmute: first speech after the command",
+      "by_design": null,
+      "limit": 100
+    },
+    "key_down_before": {
+      "what": "Talk key down: speech from before the command",
+      "by_design": 20,
+      "limit": 30
+    },
+    "key_up_after": {
+      "what": "Talk key up: last speech after the command",
+      "by_design": 200,
+      "limit": 210
+    },
+    "key_silent_after": {
+      "what": "Talk key up: last speech after the window no longer says that it sends",
+      "by_design": 0,
+      "limit": 10
+    },
+    "sound_after_guard": {
+      "what": "Sound while nothing may be heard, from the guard on, in samples that are not zero",
+      "by_design": 0,
+      "limit": 0
+    },
+    "heard_later": {
+      "what": "Pieces of speech from such a time that are heard later, at any delay",
+      "by_design": 0,
+      "limit": 0
+    }
+  },
+  "guard_ms": 200,
+  "events_per_combination": 80,
+  "least_judged": 72,
+  "events_over_a_limit": 0
+}

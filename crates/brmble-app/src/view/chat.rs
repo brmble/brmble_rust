@@ -18,10 +18,10 @@ use super::pages::other_button;
 use super::part::{Part, button, part};
 use super::scroll::position;
 use super::{Page, View};
-use crate::chat::{self, Line, Sending, What};
+use crate::chat::{self, Line, Person, Sending, What};
 use crate::link::{Intent, Words};
-use brmble_client::TextError;
 use brmble_client::talk_key::KeyKind;
+use brmble_client::{TextError, UserHash};
 
 /// What fits in the field, in bytes. The server allows about as much.
 pub(super) const LONGEST: usize = 4000;
@@ -41,6 +41,16 @@ enum Row {
     Line(Arc<Line>),
 }
 
+/// Who a text is for that is not sent yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum For {
+    Channel(u32),
+    Person(UserHash),
+}
+
+/// Drafts for so many people stay.
+const PEOPLE: usize = 20;
+
 /// What the window knows about the chat besides the model.
 pub(super) struct ChatView {
     /// It is there instead of the people.
@@ -49,9 +59,14 @@ pub(super) struct ChatView {
     /// What is in the list, for this channel.
     rows: Vec<Row>,
     channel: Option<u32>,
-    /// What the user wrote in other channels and did not send. It comes back with the channel, so that
-    /// nobody else reads it.
-    drafts: BTreeMap<u32, String>,
+    /// Tells whether that number still means the same channel.
+    owner: u64,
+    /// The field is for this person, and not for the channel. **Only the user ends that**: if he left and the field
+    /// was for the channel at once, the rest of a private text would go there.
+    person: Option<Person>,
+    /// What the user wrote for others and did not send, with the owner of the number of a channel. It comes
+    /// back with them, so that nobody else reads it.
+    drafts: BTreeMap<For, (u64, String)>,
     /// The line "new" comes after this one. It stays until the user went away from what he read.
     new_after: Option<u64>,
     /// The last thing that we said about what is read. The worker needs a moment to hear it.
@@ -70,6 +85,8 @@ impl Default for ChatView {
             list,
             rows: Vec::new(),
             channel: None,
+            owner: 0,
+            person: None,
             drafts: BTreeMap::new(),
             new_after: None,
             reading: None,
@@ -109,6 +126,7 @@ impl ChatView {
     /// Another server, or another day: what was not sent does not belong there.
     pub fn close(&mut self) {
         self.open = false;
+        self.person = None;
         self.drafts.clear();
     }
 
@@ -152,9 +170,18 @@ impl View {
     pub(super) fn follow_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.front.writes(self.writes(window, cx));
         let channel = self.model.own_channel();
-        if self.chat.channel != channel {
-            self.change_draft(channel, cx);
+        let owner = channel.map_or(0, |channel| self.model.chat.owner(channel));
+        if (self.chat.channel, self.chat.owner) != (channel, owner) {
+            // A text for a person has nothing to do with it.
+            let for_channel = self.chat.person.is_none();
+            if for_channel {
+                self.put_away(cx);
+            }
             self.chat.channel = channel;
+            self.chat.owner = owner;
+            if for_channel {
+                self.take_out(cx);
+            }
             self.chat.new_after = None;
             // Another connection counts its lines from the start again.
             self.chat.reading = None;
@@ -162,10 +189,21 @@ impl View {
             self.chat.list.reset(0);
             self.chat.go_to_the_end();
         }
+        // If he leaves, this is the name that the user saw last.
+        if let Some(person) = &mut self.chat.person
+            && let Some(session) = self.model.session_of(person)
+        {
+            person.name = self.model.user_name(session);
+        }
         if let Some(channel) = channel {
-            let channels = &self.model.channels;
-            self.chat.drafts.retain(|id, _| channels.contains_key(id));
-            let name = format!("Message to {}", self.model.channel_name(channel));
+            self.drop_drafts();
+            let name = match &self.chat.person {
+                None => format!("Message to {}", self.model.channel_name(channel)),
+                Some(person) => match self.model.name_of(person) {
+                    Some(name) => format!("Message only to {name}"),
+                    None => format!("{} is gone", person.name),
+                },
+            };
             self.words.update(cx, |field, cx| field.rename(name, cx));
         }
         let new = self.model.new_messages();
@@ -203,15 +241,76 @@ impl View {
         }
     }
 
-    /// Puts away what is in the field, and takes out what was written in the new channel.
-    fn change_draft(&mut self, new: Option<u32>, cx: &mut Context<Self>) {
-        let written = self.words.read(cx).text().to_owned();
-        if let Some(old) = self.chat.channel.filter(|_| !written.is_empty()) {
-            self.chat.drafts.insert(old, written);
+    fn is_here(&self, person: &Person) -> bool {
+        self.model.session_of(person).is_some()
+    }
+
+    fn is_gone(&self, person: &Person) -> String {
+        let name = &person.name;
+        if self.model.is_name_taken(person) {
+            format!("This {name} is not here any more, and the {name} who is here is somebody else")
+        } else {
+            format!("{name} is not here any more")
         }
-        let draft = new.and_then(|new| self.chat.drafts.remove(&new));
-        let draft = draft.unwrap_or_default();
+    }
+
+    /// Who gets what is in the field, with the owner of a number.
+    fn receiver(&self) -> Option<(For, u64)> {
+        match &self.chat.person {
+            Some(person) => Some((For::Person(person.hash), 0)),
+            None => Some((For::Channel(self.chat.channel?), self.chat.owner)),
+        }
+    }
+
+    /// From now on the field is for this person, or for the channel again.
+    fn write_to(&mut self, person: Option<Person>, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_away(cx);
+        self.chat.person = person;
+        self.take_out(cx);
+        self.follow_chat(window, cx);
+        self.write_on(window, cx);
+        cx.notify();
+    }
+
+    fn put_away(&mut self, cx: &mut Context<Self>) {
+        let written = self.words.read(cx).text().to_owned();
+        if let Some((receiver, owner)) = self.receiver().filter(|_| !written.is_empty()) {
+            self.chat.drafts.insert(receiver, (owner, written));
+        }
+        let people = self
+            .chat
+            .drafts
+            .keys()
+            .filter(|key| matches!(key, For::Person(_)));
+        if people.clone().count() > PEOPLE
+            && let Some(first) = people
+                .copied()
+                .find(|key| Some(*key) != self.receiver().map(|it| it.0))
+        {
+            self.chat.drafts.remove(&first);
+        }
+    }
+
+    fn take_out(&mut self, cx: &mut Context<Self>) {
+        self.drop_drafts();
+        let draft = self
+            .receiver()
+            .and_then(|(new, _)| self.chat.drafts.remove(&new));
+        let draft = draft.map(|(_, text)| text).unwrap_or_default();
         self.words.update(cx, |field, cx| field.set(&draft, cx));
+    }
+
+    /// Those of a channel that is gone, also if its number belongs to another one by now.
+    fn drop_drafts(&mut self) {
+        let model = &self.model;
+        self.chat
+            .drafts
+            .retain(|receiver, (owner, _)| match receiver {
+                For::Person(_) => true,
+                For::Channel(id) => {
+                    model.channels.contains_key(id) && model.chat.owner(*id) == *owner
+                }
+            });
     }
 
     pub(super) fn show_chat(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -368,6 +467,17 @@ impl View {
     fn writing(&self, name: &str, side: gpui::Pixels, low: bool, cx: &mut Context<Self>) -> Div {
         let text = self.words.read(cx).text();
         let (some, full) = (!text.trim().is_empty(), text.len() + 4 > LONGEST);
+        let person = self.chat.person.as_ref();
+        let called = person.and_then(|person| self.model.name_of(person));
+        let is_gone = person.is_some() && called.is_none();
+        let only = person.map(|person| match &called {
+            Some(name) => format!("Only {name} gets this"),
+            None => format!("{}, so this cannot be sent", self.is_gone(person)),
+        });
+        let to = match &called {
+            Some(called) => format!("Send only to {called}"),
+            None => format!("Send to {name}"),
+        };
         div()
             .flex_none()
             .px(side)
@@ -380,6 +490,29 @@ impl View {
                         this.write(window, cx);
                     }
                 }
+            }))
+            .children(only.map(|only| {
+                div()
+                    .pb(px(4.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        part("chat-to", Role::Status, only.clone())
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(if is_gone { RED } else { COBALT }))
+                            .child(only),
+                    )
+                    .child(
+                        other_button("chat-to-channel", format!("Write to {name}"))
+                            .flex_none()
+                            .h(px(32.))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.write_to(None, window, cx);
+                            })),
+                    )
             }))
             .children(full.then(|| {
                 let text = "A message cannot be longer than this";
@@ -395,19 +528,13 @@ impl View {
                     .gap(px(8.))
                     .child(div().flex_1().min_w_0().child(self.words.clone()))
                     // Without a text it would do nothing.
-                    .children(some.then(|| {
-                        button(
-                            "chat-send",
-                            format!("Send to {name}"),
-                            COBALT,
-                            BACKGROUND,
-                            COBALT_LIGHT,
-                        )
-                        .h(px(44.))
-                        .bg(rgb(COBALT))
-                        .text_color(rgb(PALE))
-                        .on_click(cx.listener(|this, _, window, cx| this.write(window, cx)))
-                        .child("Send")
+                    .children((some && !is_gone).then(|| {
+                        button("chat-send", to, COBALT, BACKGROUND, COBALT_LIGHT)
+                            .h(px(44.))
+                            .bg(rgb(COBALT))
+                            .text_color(rgb(PALE))
+                            .on_click(cx.listener(|this, _, window, cx| this.write(window, cx)))
+                            .child("Send")
                     })),
             )
     }
@@ -423,6 +550,11 @@ impl View {
         let Some(channel) = self.chat.channel.filter(|_| !words.is_empty()) else {
             return;
         };
+        let to = self.chat.person.clone();
+        // It says above the field that he is gone, and the text stays.
+        if to.as_ref().is_some_and(|person| !self.is_here(person)) {
+            return;
+        }
         self.chat.said += 1;
         let number = self.chat.said;
         let words = Words(words);
@@ -437,6 +569,7 @@ impl View {
             Intent::Say {
                 number,
                 channel,
+                to,
                 words,
             },
             cx,
@@ -488,10 +621,22 @@ impl View {
                 pictures,
                 cut,
                 private,
+                from,
             } => {
                 let mut remarks = Vec::new();
+                let answers = from
+                    .clone()
+                    .and_then(|person| Some((self.model.name_of(&person)?, person)));
                 if *private {
-                    remarks.push("Only for you. This version cannot answer it".to_owned());
+                    let more = match (from, &answers) {
+                        (_, Some(_)) => String::new(),
+                        (Some(person), None) => format!(". {}", self.is_gone(person)),
+                        (None, None) => ". You cannot answer: who wrote this has no certificate, so Brmble cannot be sure who \
+                             would get it"
+                            .into(),
+                    };
+                    // The one who wrote it can have sent it to others too, and nobody tells us that.
+                    remarks.push(format!("Private message{more}"));
                 }
                 match pictures {
                     0 => {}
@@ -506,25 +651,41 @@ impl View {
                 let text = chat::shown(text);
                 let message = message(&id, name, COBALT, text, &remarks, INK_SOFT);
                 let links = chat::links(text).into_iter().enumerate();
-                let links: Vec<_> = links
-                    .map(|(place, (link, server))| {
-                        let (id, link) = (format!("{id}-link-{place}"), link.to_owned());
-                        other_button(id, format!("Open {server}"))
-                            .aria_description(link.clone())
-                            .h(px(32.))
-                            .on_click(move |_, _, cx| cx.open_url(&link))
-                    })
-                    .collect();
+                let answer = answers.map(|(name, person)| {
+                    other_button(format!("{id}-answer"), "Answer")
+                        .aria_description(format!("Only {name} gets it"))
+                        .h(px(32.))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.write_to(Some(person.clone()), window, cx);
+                        }))
+                });
+                let links = links.map(|(place, (link, server))| {
+                    let (id, link) = (format!("{id}-link-{place}"), link.to_owned());
+                    other_button(id, format!("Open {server}"))
+                        .aria_description(link.clone())
+                        .h(px(32.))
+                        .on_click(move |_, _, cx| cx.open_url(&link))
+                });
+                let links: Vec<_> = answer.into_iter().chain(links).collect();
                 buttons(message, links)
             }
-            What::Ours { text, state, .. } => {
+            What::Ours {
+                to, text, state, ..
+            } => {
                 let remarks: Vec<_> = state.text().into_iter().map(str::to_owned).collect();
                 let failed = match state {
                     Sending::Failed(error) => Some(*error),
                     Sending::Waits | Sending::Sent => None,
                 };
                 let colour = if failed.is_some() { RED } else { INK_SOFT };
-                let message = message(&id, "You", INK, text, &remarks, colour);
+                let name = match to {
+                    Some(person) => {
+                        let name = self.model.name_of(person);
+                        format!("You, only to {}", name.as_ref().unwrap_or(&person.name))
+                    }
+                    None => "You".into(),
+                };
+                let message = message(&id, &name, INK, text, &remarks, colour);
                 let number = line.number;
                 let again = failed
                     .filter(|error| *error != TextError::TooLong)
@@ -535,11 +696,14 @@ impl View {
                                 this.send(Intent::SayAgain(number), cx);
                             }))
                     });
-                let text = text.clone();
+                let (to, text) = (to.clone(), text.clone());
                 let change = failed.map(|_| {
                     other_button(format!("{id}-change"), "Change")
                         .h(px(32.))
                         .on_click(cx.listener(move |this, _, window, cx| {
+                            if this.chat.person != to {
+                                this.write_to(to.clone(), window, cx);
+                            }
                             this.words.update(cx, |field, cx| field.set(&text, cx));
                             this.send(Intent::TakeBack(number), cx);
                             this.write_on(window, cx);

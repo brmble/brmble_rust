@@ -308,8 +308,12 @@ silence too: a computer that stops for a moment often leaves two or three holes.
 **Then it goes back**, one step at a time (`src/caution.rs`):
 
 - **After a quiet minute.** Quiet means that no round would have gone wrong with that step less. The buffer tells that:
-  if there was always a period left, a period less would have been enough. What lies in the ring only counts if it was
-  there because the buffer was full. If it came later, the device could not have it for its round. For the first step it
+  if there was always a period left, a period less would have been enough. A device that always has more than one
+  ready needs more than exactly one left, because there an empty buffer is no normal end of a round. A USB device with
+  rounds of 2 ms took nothing in 1% of them and 4 ms soon after, and each time that a period less was tried, there was
+  silence within 7 s (*measured*, in a call of 15 minutes). It keeps that period now, 2 ms. What lies in the ring only
+  counts if it was there because the buffer was full. If it came later, the device could not have it for its round.
+  For the first step it
   is the time: both threads were done within 5 ms. So a computer that stays too busy keeps what it needs, and no hole is
   made to find out.
 - **Later each time.** If the shortage comes back after a step down, the next wait is twice as long: 1, 2, 4, ... up to
