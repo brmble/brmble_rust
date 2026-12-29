@@ -592,35 +592,55 @@ There is no canceller of ours in this yet. These numbers are the bar, and they s
 
 | # | First sound of the echo after | 20 ms | 80 ms | 200 ms |
 |---|---|---|---|---|
-| 1 | Echo left in the first 2 s | -5.8 | -3.3 | -0.8 |
-| 2 | Echo left after 5 s | -18.1 | -11.0 | -0.8 |
-| 3 | Near voice weaker, 10 dB louder than the echo | 3.8 | 4.0 | 4.2 |
-| 4 | The same, equally loud | 3.4 | 4.0 | 4.3 |
-| 5 | The same, 10 dB softer | 3.2 | 4.2 | 4.4 |
-| 6 | Echo left while both talk, the worst of the three | -15.9 | -9.1 | -0.6 |
+| 1 | Echo left in the first 2 s | -5.76 | -3.30 | -0.79 |
+| 2 | Echo left after 5 s | -18.06 | -10.96 | -0.85 |
+| 3 | Near voice weaker above 150 Hz, 10 dB louder than the echo | 1.42 | 1.51 | 1.65 |
+| 4 | The same, equally loud | 1.04 | 1.49 | 1.77 |
+| 5 | The same, 10 dB softer | 0.99 | 1.78 | 1.88 |
+| 3 to 5 | *Shown:* over all frequencies | 3.84, 3.38, 3.24 | 3.99, 3.96, 4.19 | 4.17, 4.33, 4.44 |
+| 6 | Echo left while both talk, the worst of the three | -15.85 | -9.09 | -0.56 |
 
 | # | | |
 |---|---|---|
-| 7 | Time after a jump from 80 to 20 ms, and from 20 to 80 ms | 3.3 s, 8.7 s |
-| 8 | Headset: ViSQOL, level, 8-16 kHz, 16-20 kHz | +0.05 (-0.10 to +0.21), -1.4 dB, -0.6 dB, -1.8 dB |
-| 9 | Headset: game sound against the noise of the microphone | -28.3 dB |
+| 7 | Time after a jump from 80 to 20 ms, and from 20 to 80 ms | 3.27 s, 8.74 s |
+| 8 | Headset: ViSQOL, without noise at the microphone | -1.06 (-1.16 to -0.96) |
+| 8 | Headset: level, 8-16 kHz, 16-20 kHz | -1.37 dB, -0.55 dB, -1.74 dB |
+| 9 | Headset: game sound against the noise of the microphone | -28.29 dB |
 
 - **Its filter reaches 120 ms, 20 ms of which go to its own queue.** So with 200 ms, as a slow output or Bluetooth has, it takes nothing away that counts, and still makes the near voice weaker.
-- **With a headset it makes a voice 1.4 dB weaker**, although there is no echo. By itself it would not pass row 8, and not the 3 dB of row 3.
-- **Which of its versions decides makes little difference.** The defaults leave at most 0.5 dB less echo. The filter alone leaves 5.4 dB more after 5 s.
+- **With a headset it does harm**, although there is no echo: the voice gets 1.4 dB weaker and loses a point of ViSQOL. By itself it would not pass row 8.
+- **In echo it makes little difference which of its versions decides.** The defaults leave at most 0.5 dB less echo, and make the near voice 0.6 to 0.9 dB weaker still. The filter alone leaves 5.4 dB more after 5 s.
+
+### What moved since the first measurement
+
+Everything was measured again on 2026-12-29, after two rows had changed and some mistakes in the script were gone: the seed of the noise with a headset, images in the last 32 samples of a room, and a median of an even number that took the upper one of the middle two. Before and after, for the version that decides:
+
+| | Before | Now |
+|---|---|---|
+| Rows 1 to 6 and 9, all delays | | nothing moved by more than 0.01 |
+| 7, from 20 to 80 ms | 8.67 s | 8.74 s, because of the median |
+| 7, from 80 to 20 ms | 3.28 s | 3.27 s |
+| 8, level, 8-16 kHz, 16-20 kHz | -1.38, -0.55, -1.75 dB | -1.37, -0.55, -1.74 dB |
+| 8, ViSQOL | +0.05 (-0.10 to +0.21), with noise | -1.06 (-1.16 to -0.96), without noise |
+
+Only ViSQOL moved by more than its interval, also in the other versions. That is another measure now: with noise, a canceller got points for taking noise away. The defaults of Mumble went from +0.49 to -1.14 and the filter alone from -0.02 to -0.89.
 
 ### Does the measure see a fault
 
-Each fault fails its rows, on real speech and in `tests/echo.rs` on speech that is made. In every run the parts add up to what came out, within the limit of the rule. Three things to know:
+Each fault fails its rows, on real speech and in `tests/echo.rs` on speech that is made. In every run the parts add up to what came out, within the limit of the rule. What to know about it:
 
 - **Row 1 is weak on real speech.** Mumble takes 5.8 dB away in the first 2 s at 20 ms. That is less than the 6 dB that make it a bar, so there it fails with and without the fault. Only on made-up speech does the fault alone make the difference.
-- **Rows 3 to 5 see "twice as strong" only just:** +0.5 to +1.1 dB, for a margin of 1 dB. At 20 ms it passes rows 4 and 5.
+- **Rows 3 to 5 see "twice as strong" only just**, above 150 Hz as well as over all frequencies. Twice the suppression costs what Mumble's suppression costs by itself, and that is about as much as the margin of 1 dB:
+
+  | More than Mumble, in dB (95%) | 20 ms | 80 ms | 200 ms |
+  |---|---|---|---|
+  | Row 3 | +0.83 (+0.67 to +1.00) | **+0.93 (+0.78 to +1.09)** | **+0.98 (+0.83 to +1.15)** |
+  | Row 4 | +0.58 (+0.41 to +0.76) | **+0.90 (+0.73 to +1.10)** | **+1.02 (+0.86 to +1.19)** |
+  | Row 5 | +0.53 (+0.40 to +0.67) | **+1.06 (+0.89 to +1.23)** | **+1.07 (+0.90 to +1.25)** |
+
+  Bold fails. At 20 ms it passes all three. On speech that is made, row 4 only fails at 200 ms.
 - **Row 7 is easy one way.** From 20 to 80 ms Mumble often is not back within the 10 s at which the clock stops.
-
-Two lines are shown beside the rule, because the first numbers raised a question about it. They do not decide:
-
-- **Near voice above 150 Hz** (rows 3 to 5). The filter of Mumble has a high-pass, and the filter alone already makes a voice 2.4 dB "weaker" in this measure. Nearly all of that is below 150 Hz, where there is more rumble than speech. A canceller without a high-pass gets that for nothing. Above 150 Hz Mumble makes the near voice 1.0 to 1.9 dB weaker.
-- **ViSQOL with the microphone as the example** (row 8). Against the clean voice the noise of the microphone alone costs more than a point: no canceller scores 3.00. So one that takes noise away scores higher than none, as the defaults of Mumble do (+0.49), and the speakers scatter by 0.3 where the margin is 0.10. With the microphone as the example no canceller scores 4.61, but there the filter of Mumble alone loses 0.82, for a change of 0.15 dB above 150 Hz. **So neither is good at a margin of 0.10.** That margin comes from the noise suppression, where ViSQOL is held against clean speech *without* noise at the microphone.
+- **ViSQOL can be judged now.** For a canceller that is nearly the same as none its interval is ±0.02 wide, for the filter of Mumble alone ±0.14, and the margin is 0.10. It does not see that everything above 16 kHz is gone (+0.01). The row for the treble does. Small things that nobody hears cost no points: 16-bit steps, the high-pass of Speex, or noise at -94 and -84 dBFS, each by itself on five voices without Opus.
 
 ### Repeating it
 
@@ -631,7 +651,7 @@ uv run --project harness --extra metrics python crates/brmble-testkit/echo/score
 cargo run --release -p brmble-testkit --example echo -- table OUT
 ```
 
-It takes one thread, about half an hour for the runs and twenty minutes for ViSQOL. `shown` and `cost` give what does not decide. The rooms for the verdict are only in `examples/echo_verdict.rs`, which opens them once and leaves a trace.
+It takes one thread, about half an hour for the runs and ten minutes for ViSQOL. `OUT` has to be empty. `shown` and `cost` give what does not decide. The rooms for the verdict are only in `examples/echo_verdict.rs`, which opens them once and leaves a trace.
 
 ## brmble-sim: compare jitter buffers on the same packets
 
