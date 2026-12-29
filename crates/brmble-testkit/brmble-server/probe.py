@@ -69,6 +69,8 @@ def start_servers():
         "Ice__Host": "mumble",
         "Ice__Port": "6502",
         "Ice__Secret": ice,
+        # The server does not start without it.
+        "Games__RealtimePublicWebSocketUrl": f"wss://{HOST}:{PORT}/games/realtime",
     }
     run(f"{RUN}-brmble", ["--publish", f"{HOST}:{PORT}:8080"], settings, BRMBLE)
     return administrator
@@ -100,7 +102,7 @@ class Answers:
     def __init__(self, folder):
         self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True)
-        self.count, self.checks, self.secrets = 0, [], {}
+        self.count, self.checks, self.facts, self.secrets = 0, [], [], {}
 
     def hide(self, value, key=None):
         if isinstance(value, dict):
@@ -123,6 +125,11 @@ class Answers:
     def check(self, what, good, seen=""):
         self.checks.append((what, bool(good), str(seen)))
         print("ok  " if good else "FAIL", what, "" if good else self.clean(seen), flush=True)
+
+    def fact(self, what, value):
+        """Something that we want to know, and that can go either way."""
+        self.facts.append((what, value))
+        print("fact", what, "->", self.clean(value), flush=True)
 
     def clean(self, text):
         text = str(text)
@@ -439,6 +446,8 @@ def probe(answers, administrator, folder):
         status, _ = anna.ask("download", "GET", f"/_matrix/client/v1/media/download/{place}", matrix=True)
         check("and down with our token", status == 200, status)
 
+    unread(answers, anna, dora, room, matrix["userId"])
+
     # The mark ends with the WebSocket.
     line.close()
     time.sleep(2)
@@ -457,6 +466,92 @@ def probe(answers, administrator, folder):
     print("     messages at once before a refusal:", limited if limited is not None else "over 100")
     for person in (*in_mumble.values(), boss):
         person.close()
+
+
+def unread(answers, anna, dora, room, user):
+    """Where the read position is, and which way back it has. The old client writes both marks at once."""
+    check, fact = answers.check, answers.fact
+    kinds = {
+        "presence": {"types": []},
+        "room": {
+            "rooms": [room],
+            "timeline": {"limit": 2, "types": ["m.room.message"]},
+            "account_data": {"types": ["m.fully_read"]},
+            "ephemeral": {"types": ["m.receipt"]},
+        },
+    }
+    rules = quote(json.dumps(kinds, separators=(",", ":")))
+
+    def state(name, since=None):
+        path = f"/sync?timeout=0&filter={rules}" + (f"&since={quote(since)}" if since else "")
+        _, answer = anna.matrix(name, "GET", path)
+        joined = (((answer or {}).get("rooms") or {}).get("join") or {}).get(room) or {}
+        marks = (joined.get("account_data") or {}).get("events") or []
+        fully = [mark["content"].get("event_id") for mark in marks if mark["type"] == "m.fully_read"]
+        receipts = [
+            (event, kind)
+            for item in (joined.get("ephemeral") or {}).get("events") or []
+            for event, by_kind in item["content"].items()
+            for kind, users in by_kind.items()
+            if user in users
+        ]
+        count = (joined.get("unread_notifications") or {}).get("notification_count")
+        return answer["next_batch"], fully, receipts, count
+
+    def mark(name, event):
+        body = {"m.fully_read": event, "m.read.private": event}
+        return anna.matrix(name, "POST", f"/rooms/{quote(room)}/read_markers", body)[0]
+
+    def stored(name=None):
+        path = f"/user/{quote(user)}/rooms/{quote(room)}/account_data/m.fully_read"
+        status, answer = anna.matrix(name, "GET", path)
+        return (answer or {}).get("event_id") if status == 200 else status
+
+    sent = [dora.send(None, room, {"msgtype": "m.text", "body": f"unread {n}"})[1]["event_id"] for n in range(6)]
+    names = {event: f"unread {n}" for n, event in enumerate(sent)}
+    status = mark("mark-read", sent[1])
+    check("the marks of the old client are taken", status == 200, status)
+    answer = stored("mark-stored")
+    check("the server gives the read position back when asked", answer == sent[1], answer)
+    since, fully, receipts, count = state("sync-first-with-marks")
+    fact("first /sync has m.fully_read", [names.get(event, "another") for event in fully])
+    fact("first /sync has our receipt", [(names.get(event, "another"), kind) for event, kind in receipts])
+    fact("first /sync counts, with 4 not read", count)
+
+    # The old client reads on while we listen.
+    mark(None, sent[3])
+    time.sleep(1)
+    since, fully, receipts, count = state("sync-later-with-marks", since)
+    fact("later /sync has m.fully_read", [names.get(event, "another") for event in fully])
+    fact("later /sync has our receipt", [(names.get(event, "another"), kind) for event, kind in receipts])
+    fact("later /sync counts, with 2 not read", count)
+    check("asking again gives the new position", stored() == sent[3], stored())
+
+    # A gap: the first answer holds 2 messages, and the position is further back.
+    _, first = anna.sync(None, [room], limit=1)
+    before = first["rooms"]["join"][room]["timeline"]["prev_batch"]
+    path = f"/rooms/{quote(room)}/messages?dir=b&limit=50&from={quote(before)}"
+    _, page = anna.matrix(None, "GET", path)
+    found = [event["event_id"] for event in page["chunk"]]
+    check("the read position is found behind a gap", sent[3] in found, len(found))
+
+    # What the count of the server holds.
+    mark(None, sent[5])
+    fact("count after reading everything", state(None)[3])
+    _, own = anna.send(None, room, {"msgtype": "m.text", "body": "my own"})
+    fact("count after a message of our own", state(None)[3])
+    edit = {
+        "msgtype": "m.text",
+        "body": "* changed",
+        "m.new_content": {"msgtype": "m.text", "body": "changed"},
+        "m.relates_to": {"rel_type": "m.replace", "event_id": sent[5]},
+    }
+    dora.send(None, room, edit)
+    fact("count after an edit by somebody else", state(None)[3])
+    mark(None, sent[2])
+    answer = stored()
+    fact("a position that goes back is", names.get(answer, answer))
+    mark(None, own["event_id"])
 
 
 def main():
@@ -481,7 +576,9 @@ def main():
     if summary:
         rows = [f"| {'yes' if good else '**no**'} | {what} |" for what, good, _ in answers.checks]
         with open(summary, "a", encoding="utf-8") as file:
-            file.write("\n".join(["| As expected | What |", "|---|---|", *rows]) + "\n")
+            file.write("\n".join(["| As expected | What |", "|---|---|", *rows]) + "\n\n")
+            facts = [f"| {what} | `{answers.clean(value)}` |" for what, value in answers.facts]
+            file.write("\n".join(["| Fact | Value |", "|---|---|", *facts]) + "\n")
     sys.exit(bool(failed))
 
 
