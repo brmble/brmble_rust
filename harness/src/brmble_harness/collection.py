@@ -1,7 +1,7 @@
 """`harness collection`: whether speech of another collection has something that would disturb a measure.
 
-The ranges for a whole piece come from VCTK, with one microphone. Before a rehearsal uses SLR83, six of its speakers that
-are in no other list are looked at (docs/research/03, section 8.4, H). It says nothing about any client.
+The ranges for a whole piece come from VCTK, with one microphone. Before a rehearsal uses SLR83, six of its speakers
+that are in no other list are looked at (docs/research/03, section 8.4, H). It says nothing about any client.
 
 The limits are in config/collection.json. They come from the calibration speakers of VCTK with fixed margins, and are
 written there before one file of SLR83 is measured. Every piece has to be within them.
@@ -23,6 +23,7 @@ WINDOW = SR // 50  # 20 ms
 LOUD = QUIET = 0.1  # the share of the windows that counts as voice, and as pause
 EDGES = (8000, 11000, 16000)  # of speech that was stored at 16, 22.05 or 32 kHz, or as a small mp3
 HOLE_DB = 20.0
+HOLES = (17000, 20000)  # not from 16 kHz: what a filter leaves at its edge would fill the hole
 HUM_WINDOW = SR // 2
 
 # measure: how much further than the worst calibration piece a piece may be. The sign says which side is bad.
@@ -50,7 +51,7 @@ def sound(x):
     def band(lo, hi):
         return db(p[:, (f >= lo) & (f < hi)].mean(1))
 
-    high, top = band(8000, 20000), band(16000, 20000)[loud]
+    high, top = band(8000, 20000), band(*HOLES)[loud]
     out = {"follows_db": float(np.median(high[loud]) - np.median(high[quiet]))}
     mean = p[loud].mean(0)
     for e in EDGES:

@@ -424,10 +424,10 @@ def test_the_real_self_test_of_the_whole_rehearsal_ends_with_a_verdict(unrehears
     rates = {c: {"kinds": {k: {"upper_95_per_hour": 0.3} for k in calibrate.KINDS}} for c in trials.OFFLINE}
     monkeypatch.setattr(selftest, "limits", lambda: {"false_alarms": {"codecs": rates}})
     assert cli.main(["rehearsal"]) == {"pass": cli.PASS, "fail": cli.FAILED}[want]
-    # Ten speakers with 12 pieces, and 6 mixes of each behind a codec. In the rig 6 recordings of 2 pieces.
-    assert jobs == {"offline faults": 10 * 12 * 3 * 4, "talkers": 10 * 6 * 3, "perceptual scores": 10 * 3,
-                    "faults in recordings": 10 * 6 * 2 * 2 * 4, "talkers in recordings": 10 * 6 * 2,
-                    "perceptual scores of recordings": 10 * 6 * 2}  # fmt: skip
+    # 30 speakers with 4 pieces, and 2 mixes of each behind a codec. In the rig 2 recordings of 2 pieces.
+    assert jobs == {"offline faults": 30 * 4 * 3 * 4, "talkers": 30 * 2 * 3, "perceptual scores": 30 * 3,
+                    "faults in recordings": 30 * 2 * 2 * 2 * 4, "talkers in recordings": 30 * 2 * 2,
+                    "perceptual scores of recordings": 30 * 2 * 2}  # fmt: skip
     text = (proof.recorded_in(FIRST) / "1" / "report.md").read_text()
     assert f"**As a rehearsal of the proof: {want}.**" in text and not (proof.OUT / "1").exists()
 
@@ -618,7 +618,7 @@ def test_what_a_rehearsal_says(unrehearsed, capsys, missed, failed, want):
 def test_the_speakers_of_the_rehearsal_are_closed_until_then(unrehearsed, capsys, split):
     key = f"codec-40k-10ms/{corpus.speakers(split)[0]}/0"
     assert cli.main(["trial", "gap_10ms", key, "--split", split]) == cli.BROKEN
-    assert "rehearsal speakers are still unused" in capsys.readouterr().err
+    assert f"the {split} speakers are still unused" in capsys.readouterr().err
 
 
 def test_the_rehearsal_must_be_the_declared_one(unrehearsed, monkeypatch, capsys):
@@ -707,7 +707,7 @@ def test_the_last_rehearsal_opens_the_proof_and_not_an_earlier_one(ready, capsys
 
 def test_a_later_failure_closes_the_proof(ready, capsys):
     after("not passed", "fail", instrument=closed.instrument())
-    change(proof.path(), owner_decision="2026-12-29: go on")
+    change(proof.path("proof"), owner_decision="2026-12-29: go on")
     refused(ready, capsys, "ended with 'fail'")
 
 
@@ -726,7 +726,7 @@ def test_a_new_count_is_held_against_the_frozen_one(ready, capsys):
         new |= {proof.COUNT: rates(allowed) | {"detectors_sha256": now}}
         assert bool(proof.noisier(lim | new)) == stops
     config.PATH.write_text(json.dumps(lim | new))
-    change(proof.path(), limits_sha256=proof.limits_sha256())
+    change(proof.path("proof"), limits_sha256=proof.limits_sha256())
     refused(ready, capsys, "more false alarms than the frozen count allows: codec-40k-10ms mismatch: 7, not 6")
 
 

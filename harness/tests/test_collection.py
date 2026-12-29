@@ -74,7 +74,9 @@ def frozen(monkeypatch, tmp_path, hashed):
     path = tmp_path / "limits.json"
     path.write_text(json.dumps(json.loads(config.PATH.read_text()) | {closed.COUNT: {"codecs": {}}}))
     for split in closed.ONCE:
-        (tmp_path / closed.path(split).name).write_text(closed.path(split).read_text(encoding="utf-8"), encoding="utf-8")
+        (tmp_path / closed.path(split).name).write_text(
+            closed.path(split).read_text(encoding="utf-8"), encoding="utf-8"
+        )
     monkeypatch.setattr(config, "PATH", path)
     if hashed is True:
         d["limits_sha256"] = closed.limits_sha256()

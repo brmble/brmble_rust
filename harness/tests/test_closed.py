@@ -147,8 +147,8 @@ def test_the_proof_needs_the_instrument_that_was_rehearsed(ready, monkeypatch, c
     refused(ready, capsys, "changed after the rehearsal")
 
 
-@pytest.mark.parametrize("split", closed.ONCE)
-def test_an_attempt_ends_with_the_instrument_that_it_began_with(unrehearsed, monkeypatch, capsys, split):  # noqa: F811
+@pytest.mark.parametrize(("command", "split"), [("proof", "proof"), ("rehearsal", closed.NEXT[0])])
+def test_an_attempt_ends_with_the_instrument_that_it_began_with(unrehearsed, monkeypatch, command, split):  # noqa: F811
     if split == "proof":
         rehearsed()
     now, real = [], closed.instrument
@@ -161,12 +161,12 @@ def test_an_attempt_ends_with_the_instrument_that_it_began_with(unrehearsed, mon
     monkeypatch.setattr(proof, "check_recordings", lambda *a: None)
     monkeypatch.setattr(proof, "check_result", lambda *a: None)
     monkeypatch.setattr(selftest, "run", changed_halfway)
-    assert cli.main([split]) == cli.BROKEN and now
+    assert cli.main([command]) == cli.BROKEN and now
     a = closed.declared(split)["attempts"][-1]
     assert (
         a["result"] is None and a["instrument"] == real() and "changed since this attempt began" in a["log"][-1]["what"]
     )
-    assert cli.main([split]) == cli.BROKEN and len(now) == 1  # and it does not go on with the other one
+    assert cli.main([command]) == cli.BROKEN and len(now) == 1  # and it does not go on with the other one
 
 
 def test_the_instrument_is_everything_that_injects_judges_and_adds_up(tmp_path, monkeypatch):
