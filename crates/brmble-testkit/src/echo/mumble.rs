@@ -35,6 +35,8 @@ unsafe extern "C" {
     fn speex_echo_cancellation(st: *mut c_void, mic: *const i16, far: *const i16, out: *mut i16);
     fn speex_echo_ctl(st: *mut c_void, request: c_int, value: *mut c_void) -> c_int;
     fn brmble_echo_notch(st: *const c_void, memory: *mut f32, input: *const f32, out: *mut f32);
+    #[cfg(test)]
+    fn brmble_echo_no_notch(st: *mut c_void);
     fn brmble_echo_size(st: *const c_void) -> c_int;
     fn brmble_echo_keep(st: *const c_void, kept: *mut f32);
     fn brmble_echo_learn_less(st: *mut c_void, kept: *const f32, part: f32);
@@ -403,9 +405,105 @@ pub fn run(piece: &Piece, version: Version, fault: Option<Fault>) -> Parts {
     chain.piece(piece, fault)
 }
 
+/// Hands out the work of every block by itself, so that somebody can see how long it takes: from floats to floats,
+/// with the queue, as in the run that decides.
+pub fn blocks(piece: &Piece, mut each: impl FnMut(&mut dyn FnMut())) {
+    let filter = Filter::new();
+    let after = After::new(&filter, Version::Decides);
+    let mut queue = Queue::default();
+    for start in (0..piece.reference.len()).step_by(BLOCK) {
+        let reference: Block = std::array::from_fn(|n| piece.reference[start + n]);
+        let sound: Block = std::array::from_fn(|n| piece.near[start + n] + piece.echo[start + n]);
+        let mut out = SILENCE;
+        each(&mut || {
+            if let Some(microphone) = queue.loudspeaker() {
+                let microphone: [i16; BLOCK] = microphone;
+                let (far, mut left) = (whole_numbers(&reference), [0i16; BLOCK]);
+                // SAFETY: both states are ours, and all blocks have the length that they were made with.
+                unsafe {
+                    let filter = filter.st.as_ptr();
+                    speex_echo_cancellation(
+                        filter,
+                        microphone.as_ptr(),
+                        far.as_ptr(),
+                        left.as_mut_ptr(),
+                    );
+                    speex_preprocess_run(after.st.as_ptr(), left.as_mut_ptr());
+                }
+                out = left.map(|x| f32::from(x) / 32_768.0);
+            }
+            queue.microphone(whole_numbers(&sound));
+        });
+        std::hint::black_box(out);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Speech-like sound: noise that is loud and soft by turns, in whole numbers.
+    fn sound(seed: u32, length: usize) -> Vec<f32> {
+        let mut state = seed;
+        let mut soft = 0.0;
+        (0..length)
+            .map(|n| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                soft = 0.7 * soft + 0.3 * (state as f32 / u32::MAX as f32 - 0.5);
+                let loud = [12_000.0, 3_000.0, 200.0, 8_000.0][n / 9_600 % 4];
+                (loud * soft).round() / 32_768.0
+            })
+            .collect()
+    }
+
+    #[test]
+    fn our_port_of_the_filter_does_what_the_c_code_does() {
+        const LENGTH: usize = 12 * RATE;
+        let (reference, voice) = (sound(1, LENGTH), sound(2, LENGTH));
+        // A room of a few reflections, and a near voice from 6 s on. At 9 s the room changes.
+        let echo = |n: usize| {
+            let paths = if n < 9 * RATE {
+                [(300, 0.3), (900, -0.15), (4_000, 0.05)]
+            } else {
+                [(700, 0.25), (1_500, 0.1), (3_000, -0.05)]
+            };
+            let part = |(late, much): (usize, f32)| {
+                n.checked_sub(late).map_or(0.0, |n| much * reference[n])
+            };
+            let voice = if n < 6 * RATE { 0.0 } else { 0.2 * voice[n] };
+            (32_768.0 * (paths.map(part).iter().sum::<f32>() + voice)).round() / 32_768.0
+        };
+        let microphone: Vec<f32> = (0..LENGTH).map(echo).collect();
+        let mut theirs = Filter::new();
+        // SAFETY: the state is ours.
+        unsafe { brmble_echo_no_notch(theirs.st.as_ptr()) };
+        let mut ours = brmble_echo::filter::Filter::new(12);
+        let (mut wrong, mut left, mut whole) = (0.0f64, 0.0f64, 0.0f64);
+        for start in (0..LENGTH).step_by(BLOCK) {
+            let block = |sound: &[f32]| -> Block { std::array::from_fn(|n| sound[start + n]) };
+            let (far, near) = (block(&reference), block(&microphone));
+            let (out, _) = theirs.run(&far, &near, &SILENCE);
+            let estimate = ours.run(
+                &far.map(|x| x * 32_768.0),
+                &near.map(|x| x * 32_768.0),
+                true,
+            );
+            for n in 0..BLOCK {
+                let mine = near[n] * 32_768.0 - estimate[n];
+                wrong += f64::from(mine - out[n]).powi(2);
+                // Before the near voice comes, all of it is echo.
+                if (3 * RATE..6 * RATE).contains(&(start + n)) {
+                    left += f64::from(mine).powi(2);
+                    whole += f64::from(near[n] * 32_768.0).powi(2);
+                }
+            }
+        }
+        // Theirs is rounded to whole numbers, which alone makes 0.29.
+        let wrong = (wrong / LENGTH as f64).sqrt();
+        assert!(wrong < 0.5, "ours is {wrong:.3} of a step of 16 bits off");
+        let left = 10.0 * (left / whole).log10();
+        assert!(left < -20.0, "it takes the echo away: {left:.1} dB");
+    }
 
     #[test]
     fn the_queue_holds_two_blocks_and_never_more_than_five() {

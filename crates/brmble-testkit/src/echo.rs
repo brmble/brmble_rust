@@ -5,6 +5,7 @@
 
 pub mod measure;
 pub mod mumble;
+pub mod ours;
 pub mod piece;
 pub mod room;
 pub mod sound;
@@ -86,10 +87,12 @@ impl Parts {
     }
 }
 
-/// Deliberate faults of a canceller. Each has to fail its row.
+/// Deliberate faults of a canceller. Each has to fail its row, but for what is said at the second one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
-    /// Row 1: only a quarter of what it learns counts.
+    /// Row 1, only in our own canceller: the filter learns nothing before the end of the 2 s that this row looks at.
+    LearnsNothing,
+    /// Row 1 as well: only a quarter of what it learns counts. Ours passes the row with it, so there it is only shown.
     LearnsSlower,
     /// Row 2: the filter is fixed 5 s after the far voice began, and from then on the reference comes 10 ms late.
     LateReference,
@@ -108,6 +111,7 @@ pub enum Fault {
 }
 
 impl Fault {
+    /// All but the one that is only planted in ours.
     pub const ALL: [Self; 8] = [
         Self::LearnsSlower,
         Self::LateReference,
@@ -124,7 +128,7 @@ impl Fault {
     /// The rows that it has to fail.
     pub fn rows(self) -> &'static [usize] {
         match self {
-            Self::LearnsSlower => &[1],
+            Self::LearnsNothing | Self::LearnsSlower => &[1],
             Self::LateReference => &[2],
             Self::SuppressesTwice => &[3, 4, 5],
             Self::LearnsFromNear => &[6],

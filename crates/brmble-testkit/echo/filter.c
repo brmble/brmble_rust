@@ -16,6 +16,13 @@ void brmble_echo_notch(const SpeexEchoState *st, float *memory, const float *in,
    }
 }
 
+/* Takes the high-pass off the microphone: with this radius it lets everything pass. For the test of our port,
+   which has none. */
+void brmble_echo_no_notch(SpeexEchoState *st)
+{
+   st->notch_radius = 1;
+}
+
 /* How many numbers brmble_echo_keep writes. */
 int brmble_echo_size(const SpeexEchoState *st)
 {
