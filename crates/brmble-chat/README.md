@@ -13,12 +13,10 @@ The chat of a Brmble server, without I/O. `Chat` says which request to send now,
 - **A number is only exact when nothing is missing.** An empty page, or one that leads nowhere, is not the start of the room.
 - **A message is sent again as the same message.** The server recognises it by its transaction, so a lost answer does not make two of it.
 
-## What the real server does
+## What it is ready for
 
-Seen with the [probe](../brmble-testkit/brmble-server/probe.py), and this crate counts on none of the opposite:
-
-- `/sync` gives at most ten messages of a room, whatever the request says. The rest comes from `/messages`.
-- It ignores the filter for rooms and for types, so an answer also has rooms that nobody asked for.
+- An answer has fewer messages of a room than were asked. The rest comes from `/messages`.
+- An answer has rooms or events that nobody asked for. They are left out before anything of them is kept.
 - One channel that does not exist spoils the answer about the rights in all others. The chat then asks for each half apart.
 
 ## Tests

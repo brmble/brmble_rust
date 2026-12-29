@@ -167,7 +167,7 @@ impl Request {
     }
 }
 
-/// Only what we show. The server that we know ignores much of this, and that is no reason not to ask.
+/// Only what we show. What comes all the same is left out, see `Sync::parse`.
 fn filter(rooms: &[String]) -> serde_json::Value {
     let nothing = || json!({ "types": [] });
     json!({
