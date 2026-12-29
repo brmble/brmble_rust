@@ -166,7 +166,8 @@ fn an_answer_reaches_one_person() {
         to: Some(to),
         words: Words(words.into()),
     };
-    fennel.send(say(person(&fennel.model(), "Rook"), 1, "are you there?"));
+    let to_rook = person(&fennel.model(), "Rook");
+    fennel.send(say(to_rook, 1, "are you there?"));
     let asked = "Fennel, private: are you there?";
     let model = rook.wait("a private message", |model| lines(model) == [asked]);
     let line = model.chat.lines(channel).next_back().unwrap().clone();
