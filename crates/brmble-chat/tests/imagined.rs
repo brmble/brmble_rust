@@ -343,6 +343,8 @@ struct World {
     late: Vec<Asked>,
     /// The account and the rooms, as the chat heard them the last time.
     known: Option<(usize, [usize; TALKS])>,
+    /// The conversations for which the chat heard a yes.
+    yes: [bool; TALKS],
     /// The newest position of each room that the chat heard of.
     heard: BTreeMap<usize, usize>,
     /// Every room that a conversation ever had.
@@ -369,6 +371,7 @@ impl World {
             asked: Vec::new(),
             late: Vec::new(),
             known: None,
+            yes: [false; TALKS],
             heard: BTreeMap::new(),
             rooms_of: [0, 1, 2].map(|room| BTreeSet::from([room])),
             written: BTreeMap::new(),
@@ -384,6 +387,7 @@ impl World {
         self.chat = new_chat();
         self.asked.clear();
         self.known = None;
+        self.yes = [false; TALKS];
         self.heard.clear();
         self.sent.clear();
         self.stored.clear();
@@ -549,6 +553,13 @@ impl World {
                     let talk = rooms.iter().position(|new| new == room);
                     talk.is_some_and(|talk| old.is_none_or(|old| old[talk] == *room))
                 });
+                for (talk, yes) in self.yes.iter_mut().enumerate() {
+                    let is_same = self
+                        .known
+                        .is_some_and(|(old, its)| old == account && its[talk] == rooms[talk]);
+                    // The room for two people needs none.
+                    *yes = talk == 2 || *yes && is_same;
+                }
                 self.known = Some((account, rooms));
                 self.void_reading();
             }
@@ -567,6 +578,12 @@ impl World {
                     .is_some_and(|(_, rooms)| rooms.contains(&numbers(event).0)) =>
             {
                 hear(event);
+            }
+            Request::Access { channels } if status == 200 => {
+                for channel in channels {
+                    let can = &answer["channels"][channel.to_string()]["canRead"];
+                    self.yes[*channel as usize - 1] = *can == json!(true);
+                }
             }
             _ => {}
         }
@@ -599,6 +616,7 @@ impl World {
             self.stored.push(stored.id);
         }
         for talk in 0..TALKS {
+            assert!(self.yes[talk] || !self.is_shown(talk), "nobody said yes");
             if !self.is_shown(talk) {
                 // What it knew is gone too.
                 if let Some((_, rooms)) = self.known {
