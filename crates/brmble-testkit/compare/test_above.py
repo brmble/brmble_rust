@@ -44,6 +44,10 @@ def fails(kind, function, *arguments):
     raise AssertionError("it was accepted")
 
 
+def never(*_):
+    raise AssertionError("it began")
+
+
 class Wrong:
     """The original with another measure: `change` gets the sound and returns other sound."""
 
@@ -579,7 +583,7 @@ class PretendWitness:
 class Pretend(above_run.Run):
     """Everything of the runner but the coder, the simulator, ViSQOL and the speech."""
 
-    def __init__(self, work, faults=None, clips=CLIPS):
+    def __init__(self, work, faults=None, clips=CLIPS, make="AMD"):
         self.faults, self.given = FAULTS | (faults or {}), clips
         (work / "traces").mkdir(exist_ok=True)
         for seed in above_run.SEEDS:
@@ -589,15 +593,14 @@ class Pretend(above_run.Run):
         real = above_run.digest
         # There are no programs.
         with patch.object(above_run, "digest", lambda *paths: real(*filter(Path.exists, map(Path, paths)))), \
-                patch.object(above_run, "Witness", lambda *_: PretendWitness()):
-            super().__init__(Path("none"), work)
+                patch.object(above_run, "Witness", lambda *_: PretendWitness()), \
+                patch.object(above_run, "get_speech", lambda *_: None):
+            (work / "above-speech.wav").write_bytes(speech_file())
+            (work / "above-speech.json").write_text(json.dumps({"clips": self.given}))
+            super().__init__(Path("none"), work, make)
 
     def code(self):
         return "code"
-
-    def get_speech(self, _):
-        self.speech_file.write_bytes(speech_file())
-        self.speech_file.with_suffix(".json").write_text(json.dumps({"clips": self.given}))
 
     def rows(self, cell, trace, call=0, sound=None):
         if sound:
@@ -610,19 +613,25 @@ class Pretend(above_run.Run):
 
 @contextlib.contextmanager
 def smaller(work):
-    """Fewer draws, less speech in each band, and an exam that these rows are from."""
+    """Fewer draws, less speech in each band, and an exam that these rows are from, on two makes."""
     (work / "results").mkdir(exist_ok=True)
-    rows = Pretend.rows(None, "A72", "N4-101")
-    about = {"cell": "A72", "trace": "N4", "draw": 0}
-    on = {row[0] for row in rows}
-    known = {"loud": [about | {"speakers": exam.counted(rows, CLIPS), "frames": exam.frames_of(rows, CLIPS),
-                               "finite": True}],
-             "aside": [about | {"behind": exam.behind(rows, CLIPS), "above 8 kHz": exam.above_8_khz(rows, on, CLIPS)}]}
+    known = {"loud": [], "aside": []}
+    for cell in ("A72", "X34"):
+        rows = Pretend.rows(None, cell, "N4-101")
+        about = {"cell": cell, "trace": "N4", "draw": 0}
+        on = {row[0] for row in rows}
+        known["loud"].append(about | {"speakers": exam.counted(rows, CLIPS), "frames": exam.frames_of(rows, CLIPS),
+                                      "finite": True})
+        known["aside"].append(about | {"behind": exam.behind(rows, CLIPS),
+                                       "above 8 kHz": exam.above_8_khz(rows, on, CLIPS)})
     (work / "results" / "exam.json").write_text(json.dumps(known))
+    makes = {"files": {"AMD": ["X34.N4-101.0"], "Intel": ["A72.N4-101.0"]}}
+    (work / "results" / "exam-makes.json").write_text(json.dumps(makes))
     with patch.object(above_run, "LOSSES", {"N3-3": 1, "N5": 2}), patch.object(above, "ENOUGH", 300), \
             patch.object(above_run, "SEEDS", range(101, 102)), patch.object(above_run, "HERE", work), \
             patch.object(above_run, "with_playout",
                          lambda *_: (dict.fromkeys(above_run.PLAYED, numbers(1)), [9, 1, 2, 3, 4, 8])):
+        said(above_run.seven, Pretend(work, make="Intel"))
         yield
 
 
@@ -675,6 +684,7 @@ def the_second_step_wants_the_first():
             run.made_with = run.made_with | {"code": "other"}
             assert "something else" in fails(SystemExit, above_run.verdict, run, [])
             assert not run.open
+            assert "something else" in fails(SystemExit, above_run.verdict, Pretend(work, make="Intel"), [])
             # Another speaker for the first clip, with the same sound.
             other = Pretend(work, clips=[CLIPS[0] | {"speaker": CLIPS[1]["speaker"]}, *CLIPS[1:]])
             assert "something else" in fails(SystemExit, above_run.verdict, other, [])
@@ -731,6 +741,9 @@ def the_first_step_makes_all_frames_again():
             (work / "frames" / "X34.N5.1.json").write_text("[]")
             said(above_run.checks, run)
             assert not list((work / "frames").iterdir())
+            (work / "frames" / "A72.N4-101.0.json").write_text("[]")
+            said(above_run.seven, Pretend(work, make="Intel"))
+            assert not list((work / "frames").iterdir())
 
 
 @test
@@ -761,14 +774,109 @@ def check_7_sees_another_number():
         work = Path(folder)
         with smaller(work):
             run = Pretend(work)
-            assert above_run.as_in_the_exam(run)
+            assert above_run.as_in_the_exam(run) == {"X34.N4-101.0": True}
             path = work / "results" / "exam.json"
-            for change in (lambda known: known["loud"][0]["speakers"]["made-up-3"].__setitem__(5, 1),
-                           lambda known: known["aside"][0]["above 8 kHz"].__setitem__(0, 1.0)):
-                known = json.loads(path.read_text())
+            for change in (lambda known: known["loud"][1]["speakers"]["made-up-3"].__setitem__(5, 1),
+                           lambda known: known["aside"][1]["above 8 kHz"].__setitem__(0, 1.0)):
+                was = path.read_text()
+                known = json.loads(was)
                 change(known)
-                with patch.object(above_run.json, "loads", lambda _, known=known: known):
-                    assert not above_run.as_in_the_exam(run)
+                path.write_text(json.dumps(known))
+                # The log says no more than that it is not good.
+                assert said(above_run.seven, run) == "Check 7 on AMD: not good\n"
+                assert json.loads((work / "seven.AMD.json").read_text())["same"] == {"X34.N4-101.0": False}
+                assert above_run.as_in_the_exam(Pretend(work, make="Intel")) == {"A72.N4-101.0": True}
+                path.write_text(was)
+
+
+@test
+def check_7_needs_both_makes():
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder)
+        with smaller(work):
+            run, path = Pretend(work), work / "seven.Intel.json"
+            found = json.loads(path.read_text())
+            assert found["same"] == {"A72.N4-101.0": True} and above_run.from_other_makes(run) == found["same"]
+            # Then nothing begins, and an older result stays as it is.
+            (work / "checks.json").write_text("older")
+            for change, why in ((None, "not run on Intel"),
+                                ({"made with": found["made with"] | {"programs": "others"}}, "something else"),
+                                ({"made with": found["made with"] | {"make": "AMD"}}, "something else"),
+                                ({"same": {}}, "other files"),
+                                ({"same": found["same"] | {"X34.N4-101.0": True}}, "other files")):
+                path.unlink(missing_ok=True)
+                if change is not None:
+                    path.write_text(json.dumps(found | change))
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    assert why in fails(SystemExit, above_run.checks, run), why
+                assert not out.getvalue() and (work / "checks.json").read_text() == "older", why
+            # One file that is another one there is enough.
+            path.write_text(json.dumps(found | {"same": {"A72.N4-101.0": False}}))
+            text = said(above_run.checks, run)
+            assert "Check 7: not good" in text and "Check 6: good" in text, text
+            assert "A72.N4-101.0" not in text, text
+            written_down = json.loads((work / "checks.json").read_text())
+            assert written_down["not good"] == ["7"] and written_down["other files in 7"] == ["A72.N4-101.0"]
+            assert "not named: 7" in fails(SystemExit, above_run.verdict, run, [])
+
+
+@test
+def each_file_of_the_exam_has_one_make():
+    of_make, files = above_run.files_of_the_exam()
+    assert {make: len(each) for make, each in of_make.items()} == {"AMD": 36, "Intel": 33} and len(files) == 69
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder)
+        with smaller(work):
+            run, path = Pretend(work), work / "results" / "exam-makes.json"
+            ours, theirs = "X34.N4-101.0", "A72.N4-101.0"
+            for amd, intel in (([], [theirs]), ([ours], []), ([ours, theirs], [theirs]), ([ours, ours], [theirs]),
+                               ([ours, "M72.N4-101.0"], [theirs]), ([], [])):
+                path.write_text(json.dumps({"files": {"AMD": amd, "Intel": intel}}))
+                for step in (above_run.checks, above_run.seven):
+                    assert "every file of the exam once" in fails(SystemExit, step, run), (amd, intel)
+
+
+@test
+def another_make_computes_nothing():
+    def tries(step, make):
+        with patch.object(above_run, "Run", never), patch.object(sys, "argv", ["", "HARNESS", "WORK", step]), \
+                patch.object(above_run.subprocess, "check_output", lambda command, text: f"{make}\n"):
+            return fails((SystemExit, AssertionError), above_run.main)
+
+    for step in ("checks", "verdict"):
+        assert tries(step, "AMD") == "it began"
+        for make in ("Intel", "other"):
+            assert "nothing was computed" in tries(step, make)
+    assert tries("seven", "AMD") == tries("seven", "Intel") == "it began"
+    assert "nothing was computed" in tries("seven", "other")
+
+
+@test
+def the_speech_is_made_once():
+    """A sound file has its time in it, so two of the same samples are two files."""
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder)
+        with patch.object(above_run, "digest", lambda *_: ""), patch.object(above_run.Run, "code", lambda _: ""), \
+                patch.object(above_run, "get_speech", never):
+            assert "there is no speech" in fails(SystemExit, above_run.Run, Path("none"), work, "Intel")
+        path = work / "above-speech.wav"
+        path.write_bytes(speech_file())
+        expected = above_run.hashlib.sha256(SAMPLES.astype("<f4").tobytes()).hexdigest()
+        path.with_suffix(".json").write_text(json.dumps({"clips": CLIPS, "sha256": expected}))
+        was = above_run.digest(path, path.with_suffix(".json"))
+        # On the other machines there is no corpus. `speech` asks for no make.
+        harness, nothing = above_run.ROOT / "harness", {"BRMBLE_HARNESS_DATA": str(work / "none")}
+        with patch.dict(above_run.os.environ, nothing), \
+                patch.object(sys, "argv", ["", str(harness), str(work), "speech"]), \
+                patch.object(above_run, "the_make", never):
+            for hashed in (expected, "0" * 64):
+                with patch.object(above_run, "SPEECH", (hashed, "840", "190")):
+                    if hashed == expected:
+                        above_run.main()
+                    else:
+                        fails(above_run.subprocess.CalledProcessError, above_run.main)
+                assert above_run.digest(path, path.with_suffix(".json")) == was
 
 
 @test
