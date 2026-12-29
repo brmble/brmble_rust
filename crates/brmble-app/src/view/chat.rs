@@ -49,9 +49,11 @@ pub(super) struct ChatView {
     /// What is in the list, for this channel.
     rows: Vec<Row>,
     channel: Option<u32>,
-    /// What the user wrote in other channels and did not send. It comes back with the channel, so that
-    /// nobody else reads it.
-    drafts: BTreeMap<u32, String>,
+    /// Tells whether that number still means the same channel.
+    owner: u64,
+    /// What the user wrote in other channels and did not send, with the owner of the number. It comes back
+    /// with the channel, so that nobody else reads it.
+    drafts: BTreeMap<u32, (u64, String)>,
     /// The line "new" comes after this one. It stays until the user went away from what he read.
     new_after: Option<u64>,
     /// The last thing that we said about what is read. The worker needs a moment to hear it.
@@ -70,6 +72,7 @@ impl Default for ChatView {
             list,
             rows: Vec::new(),
             channel: None,
+            owner: 0,
             drafts: BTreeMap::new(),
             new_after: None,
             reading: None,
@@ -152,9 +155,11 @@ impl View {
     pub(super) fn follow_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.front.writes(self.writes(window, cx));
         let channel = self.model.own_channel();
-        if self.chat.channel != channel {
+        let owner = channel.map_or(0, |channel| self.model.chat.owner(channel));
+        if (self.chat.channel, self.chat.owner) != (channel, owner) {
             self.change_draft(channel, cx);
             self.chat.channel = channel;
+            self.chat.owner = owner;
             self.chat.new_after = None;
             // Another connection counts its lines from the start again.
             self.chat.reading = None;
@@ -163,8 +168,7 @@ impl View {
             self.chat.go_to_the_end();
         }
         if let Some(channel) = channel {
-            let channels = &self.model.channels;
-            self.chat.drafts.retain(|id, _| channels.contains_key(id));
+            self.drop_drafts();
             let name = format!("Message to {}", self.model.channel_name(channel));
             self.words.update(cx, |field, cx| field.rename(name, cx));
         }
@@ -207,11 +211,20 @@ impl View {
     fn change_draft(&mut self, new: Option<u32>, cx: &mut Context<Self>) {
         let written = self.words.read(cx).text().to_owned();
         if let Some(old) = self.chat.channel.filter(|_| !written.is_empty()) {
-            self.chat.drafts.insert(old, written);
+            self.chat.drafts.insert(old, (self.chat.owner, written));
         }
+        self.drop_drafts();
         let draft = new.and_then(|new| self.chat.drafts.remove(&new));
-        let draft = draft.unwrap_or_default();
+        let draft = draft.map(|(_, text)| text).unwrap_or_default();
         self.words.update(cx, |field, cx| field.set(&draft, cx));
+    }
+
+    /// Those of a channel that is gone, also if its number belongs to another one by now.
+    fn drop_drafts(&mut self) {
+        let model = &self.model;
+        self.chat.drafts.retain(|id, (owner, _)| {
+            model.channels.contains_key(id) && model.chat.owner(*id) == *owner
+        });
     }
 
     pub(super) fn show_chat(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {

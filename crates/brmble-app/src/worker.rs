@@ -7,7 +7,7 @@
 //! **What the window says about sound comes from the engine**, asked again in every round. An intent
 //! changes only what we want, and never the model.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::mem;
 use std::net::IpAddr;
@@ -31,7 +31,7 @@ use brmble_client::{
 };
 use futures::channel::mpsc::Receiver;
 
-use crate::chat::Sending;
+use crate::chat::{self, Sending};
 use crate::files::{Access, Done, Files, Job, Kept, Opened, Place};
 use crate::key::{Choice, KeyWatch, Unchosen};
 use crate::link::{Asked, Back, Closed, Front, Intent, Password, Words, link};
@@ -1295,7 +1295,10 @@ fn apply(
             } else {
                 &mut line.channels
             };
-            channels.insert(id, channel);
+            let is_new = channels.insert(id, channel).is_none();
+            if online && is_new {
+                Arc::make_mut(&mut model.chat).replace(&BTreeSet::from([id]));
+            }
         }
         Event::ChannelRemoved(id) => {
             let channels = if online {
@@ -1310,9 +1313,11 @@ fn apply(
         }
         Event::Online { session } => {
             model.users = mem::take(&mut line.users);
-            model.channels = mem::take(&mut line.channels);
+            let before = mem::replace(&mut model.channels, mem::take(&mut line.channels));
             let channels = &model.channels;
-            Arc::make_mut(&mut model.chat).retain(|channel| channels.contains_key(&channel));
+            let chat = Arc::make_mut(&mut model.chat);
+            chat.retain(|channel| channels.contains_key(&channel));
+            chat.replace(&chat::others(&before, channels));
             line.forget_levels();
             model.me = session;
             model.server = server_name(model, server);

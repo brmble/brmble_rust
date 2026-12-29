@@ -196,6 +196,24 @@ fn a_channel_that_is_gone_takes_what_was_written_along(cx: &mut TestAppContext) 
     assert_eq!(bench.written(), "");
 }
 
+/// The window sees only that the number is there, before and after.
+#[gpui::test]
+fn another_channel_with_the_same_number_gets_no_draft(cx: &mut TestAppContext) {
+    let mut bench = bench(cx);
+    bench.click("show-chat");
+    bench.cx.simulate_input("only for here");
+    bench.moves_to(LOBBY);
+    bench.cx.simulate_input("for the lobby");
+    // One draft is put away, and the other one is in the field.
+    bench.chat().replace(&[HERE, LOBBY].into());
+    bench.goes_on();
+    assert_eq!(bench.written(), "");
+    bench.moves_to(HERE);
+    assert_eq!(bench.written(), "");
+    bench.cx.simulate_keystrokes("enter");
+    assert_eq!(bench.said(), []);
+}
+
 /// A letter as a talk key, and he writes.
 #[gpui::test]
 fn it_says_that_a_key_that_types_does_not_talk_now(cx: &mut TestAppContext) {
