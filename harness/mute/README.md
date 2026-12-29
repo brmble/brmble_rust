@@ -7,7 +7,7 @@ This lets the app talk to official Mumble, mutes it while somebody speaks, and l
 - **The judge: green.** In 52 recordings no command was over a limit. 684 of the 700 commands were judged. The last speech that left came at most 0.5 ms after "You are muted".
 - **The account: unknown, and it stays unknown.** It found nothing that was not allowed. But 60 of the 97,392 packets were not explained, 5 of them near a time that was closed, and there not one was allowed. The cause was found afterwards: a start that the search missed, in 2 recordings.
 
-Both tools get a next version, and that needs new recordings: [the second session](#the-second-session). It is recorded, and nobody has opened it. The tools are not final yet: in the last proof of their search [nothing was missed, but nine packets were at a wrong place](#does-the-search-find-every-start), so it failed, and stays failed. After that [the owner decided](#the-rule-about-a-wrong-place) what a proof has to show about the place, and it is tried once more with new scenes.
+Both tools get a next version, and that needs new recordings: [the second session](#the-second-session). It is recorded, and nobody has opened it. The tools are not final yet: in the last proof of their search [nothing was missed, but nine packets were at a wrong place](#does-the-search-find-every-start), so it failed, and stays failed. After that [the owner decided](#the-rule-about-a-wrong-place) that a wrong place only counts if somebody hears it, and by that rule a proof with new scenes passed.
 
 **Known to be over the limit of that session, and hardly tested by its 52 recordings:** a mute right after somebody began to speak can lose more than 40 ms of what was said *before* the command. In a recording made to test the judge it was 67 ms. On a virtual clock it can happen until at most 0.32 s after the first packet, and costs at most 102.5 ms. That is the latest and the most that was found, and no proven maximum. Nobody hears anything from after the mute because of it. The owner made **an exception** for it on 2026-12-28, after these recordings: in the first 0.3 s it may be 100 ms. A mute can still fall just outside of that, see [below](#a-mute-right-after-somebody-began-to-speak).
 
@@ -299,7 +299,20 @@ What a listener hears of a packet is its own 10 ms and the first 2.5 ms of the n
 
 **The account of a recording does not get this rule, and is stricter.** If the place that it finds is in a closed time, the packet counts as "found" however soft it is, and that makes the session red. So the second session can turn red on a packet with one to three faint samples although the program did nothing wrong: in the made-up scenes the place that was found was in a closed time, and the true one was not, in 7 of the 22. In the first session it happened 0 times in 97,392 packets (*measured*). If it happens in the second session, that stays red, and the report names the packet. This was written before anything of that session was opened.
 
-**The outcome with seeds 223 to 228:** *not done yet.* The rule and the test for it were committed before.
+**It passed with seeds 223 to 228** (*measured*, 360 scenes, tried once, with account `eb624b304d92`). The rule and the test for it were committed before, in c27353b. No scene was without packets.
+
+| What | Utterances | Packets | Missed | Broken off | Wrong place | Of those, louder than -60 dB | Another place, only zeros between | Another place, the very same sound | Other samples, the same bytes |
+|---|---|---|---|---|---|---|---|---|---|
+| **All** | 16,306 | 400,913 | **0** | **0** | 21 | **0** | 4 | 571 | 2 |
+| Voice activation, only speech and pauses | 688 | 168,020 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+| An unmute close to the start of a sentence, and a mute soon after it | 2,266 | 91,523 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Talk key, also short and in pauses | 2,039 | 111,385 | 0 | 0 | 0 | 0 | 4 | 37 | 1 |
+| Less than 35 ms of sound | 6,492 | 19,925 | 0 | 0 | 3 | 0 | 0 | 331 | 0 |
+| Less than 12 ms of sound | 4,821 | 10,060 | 0 | 0 | 18 | 0 | 0 | 203 | 0 |
+
+- **The 21:** all in utterances of two packets, and always the first one. By seed: 3, 3, 1, 6, 6 and 2. Of 16 a listener hears only zeros, of four the highest sample is 1 of 32,768, and of `one-224-029:48` it is 22, which is -63.5 dB.
+- **By the old rule this proof would have failed as well.** It has more of them than the last one, which had nine.
+- None of 16,306 missed still leaves room for 1 in about 5,400 (95%, *calculated*).
 
 ## The second session
 
