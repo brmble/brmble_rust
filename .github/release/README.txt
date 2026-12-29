@@ -65,7 +65,9 @@ What does not work yet
 - Two keys together as talk key.
 - Older messages. The chat shows only what is written while you are connected and in that channel. After you leave the
   server or close Brmble it is empty, and Brmble cannot tell what you missed.
-- Private messages. One from Mumble is shown, but you cannot answer it. One from the old Brmble does not arrive.
+- Starting a private message. You can answer one: click "Answer" below it. Only that person gets what you write, until
+  you click "Write to" with the name of the channel. You cannot answer somebody who left or has no certificate.
+  Private messages from people with the old Brmble can be missing, above all if you took your old account along.
 - Pictures, answers to one message, and changing or deleting what you sent. A message has one line.
 - Screen share, and everything else of the old Brmble that is not in the list above.
 - Removing echo. Use a headset, or others can hear themselves.

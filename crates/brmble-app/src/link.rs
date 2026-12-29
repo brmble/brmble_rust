@@ -14,6 +14,7 @@ use brmble_client::call::Level;
 use brmble_client::{Fingerprint, UserHash};
 use futures::channel::mpsc as wake;
 
+use crate::chat::Person;
 use crate::model::{Login, Model, Strictness};
 use crate::notice::Notice;
 
@@ -49,10 +50,13 @@ impl fmt::Debug for Words {
 /// What the user wants.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Intent {
-    /// A message for a channel. Each one has another `number`, so that none takes the place of another.
+    /// A message for a channel, or for one person only. Each one has another `number`, so that none takes the
+    /// place of another.
     Say {
         number: u64,
+        /// Where it is shown, also if it is for a person.
         channel: u32,
+        to: Option<Person>,
         words: Words,
     },
     /// Sends a message again that was not sent, by the number of its line.
