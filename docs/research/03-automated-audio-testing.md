@@ -1197,6 +1197,19 @@ What was agreed:
 
 If the last one fails, no limit is changed. Then another collection gets the same check, and the owner hears it. When really 1% of the pieces falls outside, this passes with a chance of 0.96, at 3% with 0.63 and at 5% with 0.30 (computed, pieces independent).
 
+**Proposed, not agreed: the numbers that the first three demands do not have.** Written before any sound of SLR83 was heard or measured. Each limit is the worst of the 60 pieces of the ten calibration speakers of VCTK, plus a margin. These speakers are used up, and the frozen ranges come partly from them, so this asks whether SLR83 is as clean as what the harness was made with. Every one of the 72 pieces has to be within every limit, as the table above says "none". The code is `collection.py`, the command `harness collection`.
+
+| Demand | Measure, per piece, on the files as they are stored | Margin | Reason, and where it comes from |
+|---|---|---|---|
+| Energy that follows the voice | Level of 8 to 20 kHz in the 10% loudest windows of 20 ms, minus that in the 10% quietest (medians) | 3 dB less | Speech that was stored at 16 kHz has only noise there, and that does not move with the voice. 3 dB is half or double the power: judgement |
+| No edge at 8, 11 or 16 kHz | Mean level in the 1 kHz below, minus that in the 1 kHz above, in the loud windows | 3 dB more | These are half of 16, 22.05 and 32 kHz, and 16 kHz is also where many mp3 files stop (general knowledge, not looked up). The margin is judgement |
+| No hum | Strongest line at a multiple of 50 or 60 Hz up to 400 Hz above what lies around it, in the tenth of the time that has the least | 3 dB more | The mains have 50 Hz in Europe and 60 Hz in America. The margin is judgement |
+| No holes above 16 kHz | Share of the loud windows in which 16 to 20 kHz is more than 20 dB under its own median | 2 points more | An mp3 encoder leaves that band out in some windows and not in others. 20 dB and 2 points are judgement |
+| No clipping | Events of the clipping detector, with silence as its input | None: 0 | Speech has three equal samples by chance about once in two minutes, so counting those would fail good files. The detector's own rule leaves them out (`detect.clipping`) |
+| Noise | As in the self-test | None: -63.7 dBFS | The number of the rule above, from `limits.json` |
+
+**What is weak in it:** the margins are judgement. VCTK has another microphone and another room, so a limit can fail without anything being wrong. Then the collection is still not used without the owner, as for the ranges.
+
 **The order:** these rules, the lists, the files, the code with its limit, a review, the freeze, the one count, the check of the 6 speakers, the first rehearsal. Every step that fails its demand stops the rest.
 
 ## 9. The loop for an AI coding agent

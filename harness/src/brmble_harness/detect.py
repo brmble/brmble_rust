@@ -360,7 +360,7 @@ PLACES = (0, 1.25, 3.75, 6.25, 8.75, 11.25, 13.75, 16.25, 18.75)
 def _alone(ref, chirps, stretches, bitrate, frame_ms, mode, places):
     """The worst match of the waveform that Opus alone gives, per band and per ms of the input. See opus_alone()."""
     ref = np.frombuffer(ref)
-    look = opus.lookahead(bitrate)
+    look = opus.lookahead(bitrate, mode)
     speech = delay.chirp_free(ref, chirps)
     near = np.concatenate([np.zeros(look), speech[:-look]])
     level, worst = active_level(speech)[0], {}

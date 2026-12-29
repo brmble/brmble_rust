@@ -25,9 +25,10 @@ def _stamp(name):
 def fetch(args):
     from . import corpus
 
-    print("VCTK subset:", corpus.fetch_vctk(args.false_alarms))
+    print("speech of the lists:", corpus.fetch_vctk(args.false_alarms, args.slr83))
     print("PLC Challenge references:", corpus.fetch_plc_challenge(args.plc_archive))
-    print("verified files:", corpus.verify(args.false_alarms))
+    also = tuple(corpus.vctk(corpus.SLR83)["splits"]) if args.slr83 else ()
+    print("verified files:", corpus.verify(args.false_alarms, also))
     return PASS
 
 
@@ -65,10 +66,10 @@ def selftest(args):
 
 
 def the_proof(args):
-    """No options: config/proof.json or rehearsal.json says what happens. The verdict is in there before it is shown."""
+    """No options: a file in config/ says what happens. The verdict is in there before it is shown."""
     from . import proof, report
 
-    r, out = proof.run(args.once)
+    r, out = proof.run("proof" if args.once == "proof" else proof.next_rehearsal())
     return _judged(report.rounded(r), out)
 
 
@@ -90,7 +91,7 @@ def record(args):
     from . import corpus, proof, rig
 
     proof.allow(args.split)
-    corpus.verify()
+    corpus.verify(False, (args.split,))
     env = dict(e.partition("=")[::2] for e in args.env)
     if args.per_speaker:
         plans = [rig.speaker_plan(v, args.split, args.per_speaker) for v in args.variant]
@@ -245,7 +246,40 @@ def _write_limits(args, new):
     return PASS
 
 
+def collection(args):
+    from . import collection as other
+    from . import corpus, proof, report
+
+    if args.calibration:
+        corpus.verify()
+        lim, rows = other.calibration(args.workers)
+        print(json.dumps(report.rounded({"limits": lim, "pieces": rows}), indent=1))
+        return PASS
+    proof.allow(other.SPLIT)
+    corpus.verify(False, (other.SPLIT,))
+    r = report.rounded(other.check(_recordings(args, other.SPLIT)[0], args.workers)) | {"commit": proof.commit()}
+    out = Path(args.out) if args.out else _stamp("collection")
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "collection.json").write_text(json.dumps(r, indent=1) + "\n", encoding="utf-8", newline="\n")
+    print(json.dumps({k: r[k] for k in ("beyond", "outside")}, indent=1), f"{r['result']}: {out}", sep="\n")
+    return PASS if r["result"] == "pass" else FAILED
+
+
+def second_limit(args):
+    from . import calibrate, swaps
+    from .config import limits
+
+    limit, added, pieces = calibrate.second_limit()
+    print(f"{pieces} pieces. Events that it adds, by limit in dB:")
+    print(", ".join(f"{x:.1f}: {n}" for x, n in zip(calibrate.SECOND_LIMITS, added, strict=True) if n))
+    now = limits()["detectors"][swaps.LIMIT]
+    print(f"the rule gives {limit} dB, and limits.json has {now} dB")
+    return PASS if limit == now else FAILED
+
+
 def parser():
+    from . import closed
+
     p = argparse.ArgumentParser(
         prog="harness", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -259,6 +293,7 @@ def parser():
 
     s = add("fetch", fetch, "download the speech material, 950 MB once")
     s.add_argument("--false-alarms", action="store_true", help="900 MB more, only needed for `false-alarms`")
+    s.add_argument("--slr83", action="store_true", help="445 MB more, slowly, only needed for `rehearsal`")
     s.add_argument("--plc-archive", help="use a downloaded blind_set_reference.tar.gz")
 
     s = add("selftest", selftest, "prove that the harness finds every fault")
@@ -276,12 +311,12 @@ def parser():
     s = sub.add_parser("proof", help="the one self-test on unused speakers, as config/proof.json declares it")
     s.set_defaults(run=the_proof, once="proof")
 
-    s = sub.add_parser("rehearsal", help="the proof once before, on ten other speakers, as config/rehearsal.json says")
+    s = sub.add_parser("rehearsal", help="the proof once before, on other speakers. The rules say which list is next")
     s.set_defaults(run=the_proof, once="rehearsal")
 
     s = add("record", record, "record official Mumble in the rig, in real time")
     s.add_argument("--variant", nargs="+", default=["tuned"])
-    s.add_argument("--split", choices=("calibration", "evaluation", "proof"), default="evaluation")
+    s.add_argument("--split", choices=("calibration", "evaluation", "check", "proof"), default="evaluation")
     s.add_argument("--per-speaker", type=int, metavar="N", help="N recordings of every speaker, not mixed speech")
     s.add_argument("--seeds", type=int, default=10, help="different inputs per variant")
     s.add_argument("--repeats", type=int, default=2, help="runs per input")
@@ -323,7 +358,7 @@ def parser():
     s.add_argument("fault")
     s.add_argument("key", help="codec/speaker/piece, or recording/part")
     s.add_argument(
-        "--split", choices=("calibration", "evaluation", "rehearsal", "proof"), default="calibration",
+        "--split", choices=("calibration", "evaluation", *closed.REHEARSALS, "proof"), default="calibration",
         help="of the speaker, for a codec",
     )  # fmt: skip
     s.add_argument("--recordings", help="where the recording is, for one of the rig")
@@ -332,6 +367,14 @@ def parser():
     s = add("calibrate", calibrate, "make new detector limits from calibration speakers")
     s.add_argument("recordings", nargs="+", help="folders with recordings of the calibration and evaluation speakers")
     s.add_argument("--write", action="store_true")
+
+    s = add("collection", collection, "whether SLR83 has something that disturbs a measure, on its speakers of `check`")
+    how = s.add_mutually_exclusive_group(required=True)
+    how.add_argument("--recordings", help="six recordings of each of these speakers with every variant of Mumble")
+    how.add_argument("--calibration", action="store_true", help="what they are held against, from used speech of VCTK")
+    s.add_argument("--out")
+
+    add("second-limit", second_limit, "make the limit of the second detector again, by its rule. It changes nothing")
 
     s = add("false-alarms", false_alarms, "count false alarms of the present limits in ten hours of unused speech")
     s.add_argument("--reason", help="why it is counted again. It stays in config/false-alarms.json")

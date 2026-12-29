@@ -52,7 +52,7 @@ def test_the_other_speech_is_open(unused, split):
 
 @pytest.mark.parametrize("split", DECLARATIONS)
 def test_a_command_opens_its_own_speech_only_after_it_wrote_down_its_start(unused, split):
-    other = {"proof": "rehearsal", "rehearsal": "proof", "false_alarms": "proof"}[split]
+    other = "rehearsal-3" if split == "proof" else "proof"
     with closed.opened(split), pytest.raises(closed.ProofError):
         corpus.load_vctk(of(split))  # no attempt is in the log
     begin(split)
@@ -114,7 +114,7 @@ def test_a_recording_of_kept_speech_is_closed_too(unused, monkeypatch, tmp_path)
 
 def rehearsed(**values):
     a = {"attempt": 1, "result": "pass", "made_up": True, "log": [], "instrument": closed.instrument()}
-    change(closed.path("rehearsal"), attempts=[a | values])
+    change(closed.path(closed.NEXT[0]), attempts=[a | values])
 
 
 def test_there_is_no_proof_before_a_rehearsal(unrehearsed, capsys):  # noqa: F811
@@ -215,13 +215,16 @@ def counts():
 
 
 def test_a_count_is_written_down_before_it_starts_and_before_it_is_shown(counting, monkeypatch, capsys):
+    before = json.loads(config.PATH.read_text())["false_alarms"]
     monkeypatch.setattr(cli, "print", reached, raising=False)
     with pytest.raises(AssertionError, match="the work was started"):  # nobody saw a number, and still it is in the log
         cli.main(["false-alarms"])
     assert [a["result"] for a in counting] == [None] and "started" in counting[0]["log"][0]["what"]
     a = counts()[0]
     assert a["result"] == "counted" and a["codecs"]["codec-40k-10ms"]["kinds"]["gap"]["count"] == 3
-    assert json.loads(config.PATH.read_text())["false_alarms"] == {k: a[k] for k in ("detectors_sha256", "codecs")}
+    lim = json.loads(config.PATH.read_text())
+    assert lim[proof.COUNT] == {k: a[k] for k in ("detectors_sha256", "codecs")}
+    assert lim["false_alarms"] == before  # the limit of the gates stays
 
 
 def test_another_count_needs_a_reason_that_stays(counting, capsys):
@@ -293,9 +296,9 @@ def test_only_what_is_committed_is_counted(counting, monkeypatch, capsys, when):
 
 @pytest.mark.parametrize("command", ["proof", "rehearsal", "false-alarms"])
 def test_two_at_the_same_time_cannot_be(counting, capsys, command):
-    split = command.replace("-", "_")
+    split = closed.NEXT[0] if command == "rehearsal" else command.replace("-", "_")
     if command == "rehearsal":
-        change(closed.path("rehearsal"), attempts=[])
+        change(closed.path(split), attempts=[])
     before = closed.path(split).read_text()
     with closed.locked(split):
         assert cli.main([command]) == cli.BROKEN

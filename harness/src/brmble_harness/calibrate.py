@@ -19,7 +19,22 @@ from pathlib import Path
 
 import numpy as np
 
-from . import analysis, corpus, delay, detect, faults, material, opus, rig, signals, stats, trials
+from . import (
+    analysis,
+    closed,
+    config,
+    corpus,
+    delay,
+    detect,
+    faults,
+    material,
+    opus,
+    rig,
+    signals,
+    stats,
+    swaps,
+    trials,
+)
 from .pool import run_all
 from .rig import RigError
 
@@ -43,7 +58,8 @@ FIXED = {
 # Default Mumble changes its delay by 10 ms within some clips there. Such a talker is there, but his peak is lower than
 # that of a talker who is not, so nothing lies between them: talker_step_db finds him instead. The same step would
 # double the allowed difference between talkers, for every profile.
-KEPT = {"talker_peak_db": 8.1, "talker_spread_ms": 10.1}
+# The limit of the second detector for swapped packets comes from `second_limit` below, with other speech than the rest.
+KEPT = {"talker_peak_db": 8.1, "talker_spread_ms": 10.1, swaps.LIMIT: 4.9}
 
 MARGIN = {
     "residual_db": 5.0,
@@ -289,6 +305,45 @@ def level_beside(found, workers=None):
     return {name: round(max(map(abs, d)) + MARGIN["level_beside_db"], 1) for name, d in far.items()}
 
 
+# The rule for the limit of the second detector, agreed on 2026-12-29 (docs/research/03, section 8.4, H): the lowest
+# one with which it adds no event to those of the first, on untouched pieces of all speakers that are used up, and 1 dB
+# on top.
+SECOND_SPLITS = ("calibration", "evaluation", "rehearsal")
+SECOND_PLACES_MS = (0, 2.5, 5, 7.5)  # where the packets begin
+SECOND_LIMITS = np.arange(200) / 10
+SECOND_MARGIN_DB = 1.0
+
+
+def second_pieces():
+    from .selftest import cases
+
+    return [(s, *c) for s in SECOND_SPLITS for c in (speaker_pieces(s) if s == "calibration" else cases(s))]
+
+
+def _added(split, speaker, piece):
+    """How many events the second detector adds to one untouched piece, at each of SECOND_LIMITS."""
+    rate, frame, mode = swaps.USED_FOR
+    case = trials.offline_case(split, speaker, piece, next(c for c, v in trials.OFFLINE.items() if v == (rate, frame)))
+    lim, out = config.limits()["detectors"], np.zeros(len(SECOND_LIMITS), int)
+    for ms in SECOND_PLACES_MS:
+        k = round(ms * detect.MS)
+        y = np.concatenate([np.zeros(k), opus.roundtrip(case.ref[k:], rate, frame, mode)])
+        a, m = analysis.analyse(case.ref, y, lim, case.codec, case.places)
+        known = [e for e in m["events"] if e["kind"] == "mismatch"]
+        over = swaps.excess(a, case.codec)
+        out += [len(swaps.events(over, x, known)) for x in SECOND_LIMITS]
+    return out
+
+
+def second_limit(workers=None):
+    """(the limit by that rule, how many events are added at each of SECOND_LIMITS, pieces)"""
+    pieces = second_pieces()
+    for split in SECOND_SPLITS:
+        closed.allow(split)
+    added = np.sum(run_all(_added, pieces, workers, "limit of the second detector"), axis=0)
+    return round(float(SECOND_LIMITS[int(np.argmax(added == 0))]) + SECOND_MARGIN_DB, 1), added.tolist(), len(pieces)
+
+
 def calibrate(found, workers=None, hours=3.0):
     """Everything config/limits.json holds about detectors. `found` are calibration recordings."""
     if strange := sorted({r["variant"] for _, r in found} - set(rig.variants())):
@@ -375,7 +430,9 @@ def good_audio(number, codec, lim):
     """
     rate, frame = trials.OFFLINE[codec]
     m = material.assemble(material.pieces("false_alarms")[number])
-    _, got = analysis.analyse(m.audio, opus.roundtrip(m.audio, rate, frame), lim, (rate, frame), detect.KNOWN_PLACE)
+    second = swaps.used((rate, frame), live=False)
+    out = opus.roundtrip(m.audio, rate, frame)
+    _, got = analysis.analyse(m.audio, out, lim, (rate, frame), detect.KNOWN_PLACE, second)
     events = got["events"] + got["clip_all"]
     share = got["seconds_judged"] / sum(c.end - c.start for c in m.clips)
     speakers = {}
@@ -386,6 +443,7 @@ def good_audio(number, codec, lim):
         near = min(m.clips, key=lambda c: max(c.start - e["at_s"], e["at_s"] - c.end))
         speakers[near.speaker]["counts"][e["kind"]] += 1
     unsure = {k: len(got[k]) for k in ("mismatch_not_followed", "cut_or_slide")}
+    unsure |= {k: got[k] for k in ("mismatch_second_only",) if k in got}
     return {"codec": codec, "speakers": speakers, **unsure}
 
 
@@ -395,7 +453,7 @@ def detectors_sha256(detectors):
     The settings about several talkers are not used in that count.
     """
     used = {k: v for k, v in detectors.items() if not k.startswith("talker_")}
-    code = [Path(m.__file__).read_text(encoding="utf-8") for m in (analysis, delay, detect, opus, signals)]
+    code = [Path(m.__file__).read_text(encoding="utf-8") for m in (analysis, delay, detect, opus, signals, swaps)]
     what = [json.dumps(used, sort_keys=True), *(ast.dump(ast.parse(c)) for c in code)]
     return hashlib.sha256("\n".join(what).encode()).hexdigest()
 
@@ -431,8 +489,10 @@ def rates(rows):
             "upper_95_per_hour": round(upper, 3),
             "allowed_in_one_hour": stats.allowance(0, 1, upper),
         }
-    # For comparison only: no gate looks at these.
-    for k in ("mismatch_not_followed", "cut_or_slide"):
+    # For comparison only: no gate looks at these. The last one is a part of the mismatches above.
+    for k in ("mismatch_not_followed", "cut_or_slide", "mismatch_second_only"):
+        if k not in rows[0]:
+            continue
         count = sum(r[k] for r in rows)
         out[k] = {"count": count, "per_hour": round(count / sum(hours), 3)}
     return out

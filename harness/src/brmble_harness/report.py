@@ -131,6 +131,14 @@ def selftest_md(r):
         rows = [(p, round(x["hours"], 2), *(x["counts"][k] for k in kinds)) for p, x in r["clean"].items()]
         parts += ["## Events in audio without a fault", _table(("Profile", "Hours", *kinds), rows)]
         parts += ["Those of a codec are false alarms. Those in recordings of Mumble may be real."]
+        for p, x in r["clean"].items():
+            if "mismatch_second_only" in x:
+                own, every = x["mismatch_second_only"], x["counts"]["mismatch"]
+                parts.append(
+                    f"**Mismatches in {p} may not be compared with those in another profile.** Only there two "
+                    f"detectors for swapped packets count, and {own} of these {every} were seen by the second one "
+                    "only. That one is not to be trusted after a change of delay of more than 10 ms."
+                )
     if r["perceptual"]:
         faults = list(next(iter(r["perceptual"].values())))
         rows = [(p, *(f"{v[f]['visqol']} / {v[f]['plcmos']}" for f in faults)) for p, v in r["perceptual"].items()]
@@ -363,7 +371,8 @@ def _beside_opus(runs):
     if not mine:
         return []
     packets, other = sum(r["bare"]["packets"] for r in mine), sum(len(r["bare"]["other"]) for r in mine)
-    clear = {r["run"]: [s for s, db in r["bare"]["other"] if db > bare.CLEARLY_DB] for r in mine}
+    # Two sessions can have a run with the same name, so the name is no key.
+    clear = [[s for s, db in r["bare"]["other"] if db > bare.CLEARLY_DB] for r in mine]
     worst = max(r["bare"]["worst_db"] for r in mine)
     found = [(r, e) for r in mine for e in r["events"] if e["kind"] == "mismatch"]
     whose = [bare.from_opus(e["at_s"], r["bare"]) for r, e in found]
@@ -373,19 +382,19 @@ def _beside_opus(runs):
         f"leaves the voice alone. Of {packets} packets with sound in {len(mine)} recordings, {other} "
         f"({other / max(1, packets):.1%}) differ by more than {bare.SAME_DB:.0f} dB against their own sound. In the "
         "first 40 recordings it was 0.9%, mostly at the same places when a text was recorded again. "
-        f"{sum(map(len, clear.values()))} differ by more than {bare.CLEARLY_DB:.0f} dB, as a lost or changed packet "
+        f"{sum(map(len, clear))} differ by more than {bare.CLEARLY_DB:.0f} dB, as a lost or changed packet "
         f"does. The worst has {worst:.0f} dB. "
         f"Of {len(found)} mismatches, {whose.count(True)} are at a place where nothing differs, so they come from "
         f"Opus. {whose.count(False)} are where a packet differs, and {whose.count(None)} where it was too quiet to "
         "compare, so nothing is known about those. This decides nothing and changes no limit.",
     ]
-    for r in mine:
+    for r, at in zip(mine, clear, strict=True):
         if len(r["bare"]["other"]) > bare.TOO_MANY * r["bare"]["packets"]:
             parts.append(
                 f"**{r['run']}: most packets differ.** Either Brmble works on the voice now (from milestone 6), and "
                 "then this comparison no longer holds, or its delay changed during the call."
             )
-        elif at := clear[r["run"]]:
+        elif at:
             what = "packets differ" if at[1:] else "packet differs"
             parts.append(f"**{r['run']}: {len(at)} {what} clearly**, at {', '.join(f'{s:.2f}' for s in at[:9])} s.")
     return parts

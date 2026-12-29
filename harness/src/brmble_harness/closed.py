@@ -1,7 +1,7 @@
 """Speech that is kept for one command, and what is written down before it is used.
 
-Three splits are kept: "proof" and "rehearsal" are used once, and "false_alarms" gives totals only. Each has a file in
-config/ with the log of every attempt. `corpus.load_vctk` asks `may_be_heard` for every sentence that it opens, and
+These splits are kept: "proof" and every rehearsal are used once, and "false_alarms" gives totals only. Each has a file
+in config/ with the log of every attempt. `corpus.load_vctk` asks `may_be_heard` for every sentence that it opens, and
 `trials.rig_case` for every sentence in a recording. So it does not matter which program asks, or what it calls its
 split: without an attempt that was written down first, this speech stays closed.
 """
@@ -17,9 +17,15 @@ from pathlib import Path
 
 from . import config, corpus
 
-ONCE = ("proof", "rehearsal")  # splits that are used once, each by the command with that name
+# The second rehearsal, and the three lists for after it. They are used in this order (docs/research/03, section 8.4,
+# H).
+NEXT = ("rehearsal-3", "rehearsal-4", "rehearsal-5")
+REHEARSALS = ("rehearsal", *NEXT)
+ONCE = ("proof", *REHEARSALS)  # splits that are used once, each by one command
 COUNTED = "false_alarms"  # the split of that count. It starts with other sentences of the evaluation speakers
-COMMANDS = {"proof": "harness proof", "rehearsal": "harness rehearsal", COUNTED: "harness false-alarms"}
+COMMANDS = {"proof": "harness proof", COUNTED: "harness false-alarms"} | dict.fromkeys(REHEARSALS, "harness rehearsal")
+CHECK = "check"  # speakers of SLR83 to look at that collection with. They open after the freeze and the count
+COUNT = "false_alarms_now"  # in limits.json: the count that is held against the frozen `false_alarms`
 NOT_PASSED = "not passed"  # only a rehearsal can end like this: the owner chooses
 VERDICTS = ("pass", "fail", NOT_PASSED)
 OPENED = "BRMBLE_HARNESS_OPENED"  # the processes that a command starts have it too
@@ -56,6 +62,12 @@ def judged(d):
 
 def verdict(d):
     return (judged(d) or {}).get("result")
+
+
+def rehearsed():
+    """The last rehearsal with a verdict: (its split, that attempt), or None."""
+    done = [(s, a) for s in REHEARSALS if (a := judged(declared(s)))]
+    return done[-1] if done else None
 
 
 # --- the lock ------------------------------------------------------------------------------------------
@@ -99,6 +111,18 @@ def _lists():
     return {s: {e["name"] for e in corpus.only_in(s)} for s in (*ONCE, COUNTED)}
 
 
+def limits_sha256():
+    """Hash of the content, so line endings and spaces do not matter."""
+    return hashlib.sha256(json.dumps(json.loads(config.PATH.read_text()), sort_keys=True).encode()).hexdigest()
+
+
+def _need_the_freeze():
+    """The order of docs/research/03, section 8.4, H: review, freeze, count, this check, rehearsal."""
+    counted = COUNT in json.loads(config.PATH.read_text())
+    if not counted or declared(NEXT[0])["limits_sha256"] != limits_sha256():
+        raise ProofError(f"the speakers of `{CHECK}` are looked at after the freeze and the count, not before")
+
+
 def _open_now(split):
     attempts = declared(split)["attempts"] if os.environ.get(OPENED) == split else []
     return bool(attempts) and attempts[-1]["result"] is None
@@ -109,6 +133,8 @@ def may_be_heard(names):
     for name in names:
         lists = [s for s, those in _lists().items() if name in those]
         speaker = name.split("_")[0]
+        if speaker in corpus.speakers(CHECK):
+            _need_the_freeze()
         # A sentence that no list has is closed as well when its speaker is kept.
         lists = lists or [s for s in ONCE if speaker in corpus.speakers(s)]
         if lists and not any(_open_now(s) or (s in ONCE and verdict(declared(s))) for s in lists):
@@ -124,6 +150,8 @@ def allow(split, speakers=()):
     """
     if split == COUNTED:
         raise ProofError(f"this speech is only for the count of false alarms: by `{COMMANDS[COUNTED]}`")
+    if split == CHECK or set(speakers) & set(corpus.speakers(CHECK)):
+        _need_the_freeze()
     for kept in ONCE:
         if (split == kept or set(speakers) & set(corpus.speakers(kept))) and not verdict(declared(kept)):
             raise ProofError(

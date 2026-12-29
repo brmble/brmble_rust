@@ -10,7 +10,7 @@ from collections import Counter
 
 import numpy as np
 
-from . import analysis, calibrate, corpus, faults, metrics, opus, stats, trials
+from . import analysis, calibrate, closed, corpus, faults, metrics, opus, stats, trials
 from .config import limits
 from .pool import run_all
 from .rig import RigError
@@ -27,10 +27,12 @@ SCORED = (*METRIC_FAULTS, "clipping")
 MAX_SKIPPED = 0.25
 # Per speaker, as many as four or three recordings of each hold. For the proof that is 512 in all: with the same
 # demand, a good self-test then passes more often than with 128 (docs/research/03, section 8.4).
-PIECES = {"proof": 8, "rehearsal": 12, "evaluation": 6, "calibration": 6}
+# A rehearsal has 120 pieces and 60 mixes: of ten speakers, and of 30 since 2026-12-29. That changed the form after a
+# failure, and the owner agreed to it (section 8.4, H).
+PIECES = {"proof": 8, "rehearsal": 12, "evaluation": 6, "calibration": 6} | dict.fromkeys(closed.NEXT, 4)
 # Behind a codec every speaker is the first of so many mixes, each with other sentences. Ten speakers with one mix each
 # would say too little about somebody who is missing.
-MIXES = {"rehearsal": 6}
+MIXES = {"rehearsal": 6} | dict.fromkeys(closed.NEXT, 2)
 
 
 # What the verdict about Brmble needs (docs/research/03, section 8.4, G): the Mumble that it is compared with, and the
@@ -122,6 +124,7 @@ def clean_row(profile, m):
         "hours": m["seconds_judged"] / 3600,
         "counts": counts,
         "events": m["events"] + m["clip_all"],
+        **{k: m[k] for k in ("mismatch_second_only",) if k in m},
     }
 
 
@@ -290,6 +293,8 @@ def clean_table(rows):
         t["hours"] += r["hours"]
         for k in t["counts"]:
             t["counts"][k] += r["counts"][k]
+        if "mismatch_second_only" in r:
+            t["mismatch_second_only"] = t.get("mismatch_second_only", 0) + r["mismatch_second_only"]
     return out
 
 

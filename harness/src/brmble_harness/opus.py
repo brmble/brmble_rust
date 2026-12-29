@@ -228,9 +228,9 @@ def roundtrip(x, bitrate=40000, frame_ms=10, mode=None):
     return decode(encode(x, bitrate, frame_ms, mode), frame_ms)[: len(x)]
 
 
-def lookahead(bitrate):
-    """Codec delay in samples: 6.5 ms, or 2.5 ms in low-delay mode."""
-    return 120 if application(bitrate) == RESTRICTED_LOWDELAY else 312
+def lookahead(bitrate, mode=None):
+    """Codec delay in samples: 6.5 ms, or 2.5 ms in low-delay mode, which Brmble always has. `mode` as in `encode`."""
+    return 120 if (mode or application(bitrate)) == RESTRICTED_LOWDELAY else 312
 
 
 def to_int16(x):

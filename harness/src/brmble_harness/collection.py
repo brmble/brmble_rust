@@ -1,0 +1,143 @@
+"""`harness collection`: whether speech of another collection has something that would disturb a measure.
+
+The ranges for a whole piece come from VCTK, with one microphone. Before a rehearsal uses SLR83, six of its speakers that
+are in no other list are looked at (docs/research/03, section 8.4, H). It says nothing about any client.
+
+The limits are in config/collection.json. They come from the calibration speakers of VCTK with fixed margins, and are
+written there before one file of SLR83 is measured. Every piece has to be within them.
+"""
+
+import json
+
+import numpy as np
+
+from . import closed, config, corpus, detect, material, selftest, trials
+from .pool import run_all
+from .signals import SR, active_level, db, frame_power, undb
+
+PATH = config.PATH.with_name("collection.json")
+SPLIT = "check"
+PIECES = 12  # of every speaker, 72 in all
+OUTSIDE = 2  # so many of the 72 may be outside the frozen ranges, in each profile
+WINDOW = SR // 50  # 20 ms
+LOUD = QUIET = 0.1  # the share of the windows that counts as voice, and as pause
+EDGES = (8000, 11000, 16000)  # of speech that was stored at 16, 22.05 or 32 kHz, or as a small mp3
+HOLE_DB = 20.0
+HUM_WINDOW = SR // 2
+
+# measure: how much further than the worst calibration piece a piece may be. The sign says which side is bad.
+MARGIN = {
+    "follows_db": -3.0,
+    **{f"edge_{f}_db": 3.0 for f in EDGES},
+    "hum_db": 3.0,
+    "holes_percent": 2.0,
+    "clips": 0,
+}
+
+
+def _spectra(x, size, hop):
+    start = np.arange(0, len(x) - size + 1, hop)
+    return np.abs(np.fft.rfft(x[start[:, None] + np.arange(size)] * np.hanning(size), axis=1)) ** 2
+
+
+def sound(x):
+    """The measures of one piece of speech as it is stored. Only the volume is made equal."""
+    stored, x = x, x * undb(material.SPEECH_DBFS - active_level(x)[0])
+    level = frame_power(x, WINDOW, WINDOW)
+    p, f = _spectra(x, WINDOW, WINDOW), np.fft.rfftfreq(WINDOW, 1 / SR)
+    loud, quiet = level >= np.quantile(level, 1 - LOUD), level <= np.quantile(level, QUIET)
+
+    def band(lo, hi):
+        return db(p[:, (f >= lo) & (f < hi)].mean(1))
+
+    high, top = band(8000, 20000), band(16000, 20000)[loud]
+    out = {"follows_db": float(np.median(high[loud]) - np.median(high[quiet]))}
+    mean = p[loud].mean(0)
+    for e in EDGES:
+        below, above = (db(mean[(f >= lo) & (f < lo + 1000)].mean()) for lo in (e - 1000, e))
+        out[f"edge_{e}_db"] = float(below - above)
+    out["hum_db"] = _hum(x)
+    out["holes_percent"] = float(100 * np.mean(top < np.median(top) - HOLE_DB))
+    # Speech has three equal samples by chance, so this is the rule of the detector, with silence as the input.
+    given = detect.Aligned(np.zeros(len(x)), stored, [], [], [], [], near=np.zeros(len(x)))
+    out["clips"] = len(detect.clipping(given))
+    return out
+
+
+def _hum(x):
+    """dB of the strongest line of the mains above what lies around it. The voice comes and goes, and hum stays: so for
+    every frequency the tenth part of the windows that has the least of it.
+    """
+    f = np.fft.rfftfreq(HUM_WINDOW, 1 / SR)
+    low = db(np.quantile(_spectra(x, HUM_WINDOW, SR // 10)[:, f < 500], 0.1, axis=0))
+    f, lines = f[f < 500], sorted({n * mains for mains in (50, 60) for n in range(1, 9) if n * mains <= 400})
+    near = [low[abs(f - at) <= 2].max() - np.median(low[(abs(f - at) > 4) & (abs(f - at) <= 20)]) for at in lines]
+    return float(max(near))
+
+
+def _sound(split, speaker, piece):
+    groups = material.speaker_piece(split, speaker, piece)
+    x = np.concatenate([corpus.load_vctk(e) for group in groups for e in group])
+    whole = material.assemble(groups).audio
+    a = detect.prepare(whole, whole)
+    return {"piece": f"{speaker}/{piece}", **sound(x), "noise_dbfs": detect.levels(a)["noise_floor_dbfs"]}
+
+
+def _outside(profile, name, case):
+    lim = config.limits()
+    alarms = trials.run_alarms(trials.clean(case, lim["detectors"]), lim["ranges"][profile])
+    return {"profile": profile, "piece": name, "outside": sorted(alarms)}
+
+
+def _offline(speaker, piece, codec):
+    return _outside(codec, f"{speaker}/{piece}", trials.offline_case(SPLIT, speaker, piece, codec))
+
+
+def _recorded(folder, run, part):
+    return _outside(f"rig-{run['variant']}", f"{folder.parent.name}/{part}", trials.rig_case(folder, run, part))
+
+
+def limits_from(rows):
+    """The limits by the rule: the worst calibration piece and the margin."""
+    out = {}
+    for k, margin in MARGIN.items():
+        worst = (min if margin < 0 else max)(r[k] for r in rows)
+        out[k] = 0 if k == "clips" else round(float(worst) + margin, 1)
+    return out
+
+
+def beyond(row, lim):
+    """The measures of one piece that are not within the limits. A measure without a value is not."""
+    out = []
+    for k, most in lim.items():
+        value = row[k]
+        good = value is not None and np.isfinite(value) and (value >= most if MARGIN.get(k, 0) < 0 else value <= most)
+        out += [] if good else [k]
+    return out
+
+
+def calibration(workers=None):
+    """What the six speakers are held against, from speech that is used up. (limits, rows)"""
+    rows = run_all(_sound, selftest.cases("calibration"), workers, "sound of the calibration speakers")
+    return limits_from(rows), rows
+
+
+def check(recordings, workers=None):
+    """`recordings` are [(folder, run.json)] of every speaker with both variants of Mumble."""
+    closed.allow(SPLIT)
+    lim = json.loads(PATH.read_text(encoding="utf-8"))["limits"]
+    if not lim or set(lim) != {*MARGIN, "noise_dbfs"}:
+        raise closed.ProofError(f"{PATH.name} has no limits yet. They come before the first measurement")
+    who = [(s, n) for n in range(PIECES) for s in corpus.speakers(SPLIT)]
+    halves = [(f, r, part) for f, r in recordings for part in range(trials.parts(r))]
+    for v in trials.VARIANTS:
+        if (n := sum(r["variant"] == v for _, r, _ in halves)) != len(who):
+            raise closed.ProofError(f"{n} recorded pieces of {v} Mumble, not {len(who)}")
+    sounds = run_all(_sound, [(SPLIT, *w) for w in who], workers, "sound of the new speakers")
+    ranges = run_all(_offline, [(*w, c) for c in trials.OFFLINE for w in who], workers, "ranges behind Opus")
+    ranges += run_all(_recorded, halves, workers, "ranges in recordings")
+    bad = {r["piece"]: b for r in sounds if (b := beyond(r, lim))}
+    outside = {p: sum(bool(r["outside"]) for r in ranges if r["profile"] == p) for p in config.limits()["ranges"]}
+    good = not bad and max(outside.values()) <= OUTSIDE
+    return {"result": "pass" if good else "fail", "limits": lim, "beyond": bad, "outside": outside,
+            "sound": sounds, "ranges": ranges}  # fmt: skip
