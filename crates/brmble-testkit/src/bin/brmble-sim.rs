@@ -63,8 +63,8 @@ brmble-sim --speech FILE [options] TRACE...
     --good TRACE        That of the others
     --apart SECONDS     With --sender, every next talker is so much further in the trace, 0 by default
     --lead-ms N         Time that our playout thread gets for its work, 0 by default
-    --set NAME=MS       Change a setting of our jitter buffer: margin, start, loss-cost, reorder-cost,
-                        window, max, fade-from or fade-to
+    --set NAME=MS       Change a setting of our jitter buffer: margin, up, down, start, loss-cost,
+                        reorder-cost, window, max, fade-from or fade-to
     --drift-ppm N       How much faster the clock of the listener runs
     --block N           Samples for each callback of the device, 480 by default
     --threads N         4 by default
@@ -209,6 +209,8 @@ fn options() -> Result<Option<Options>> {
                 let (delay, conceal) = (&mut o.config.delay, &mut o.config.conceal);
                 let value = match name {
                     "margin" => &mut delay.margin,
+                    "up" => &mut delay.up,
+                    "down" => &mut delay.down,
                     "start" => &mut delay.start,
                     "loss-cost" => &mut delay.loss_cost,
                     "reorder-cost" => &mut delay.reorder_cost,
