@@ -589,7 +589,7 @@ The place follows from the rig: the recorder and Mumble both begin with a block 
 
 ## Echo cancellation: is it as good as Mumble's
 
-Nothing of this is in the engine yet. **What is compared, on which rooms and by which rule is in [`echo/rule.md`](echo/rule.md).** It was written before there was any script for it or any number, and changed three times, on 2026-12-29: after the first numbers of Mumble and before any of ours; once more before the canceller that is now held against Mumble made any sound; and after ours had passed on the rooms for choosing, when only the planted fault of row 1 changed. It says what changed and why.
+**[Ours did not pass](#the-verdict-not-passed), so nothing of this is in the engine.** **What is compared, on which rooms and by which rule is in [`echo/rule.md`](echo/rule.md).** It was written before there was any script for it or any number, and changed three times, on 2026-12-29: after the first numbers of Mumble and before any of ours; once more before the canceller that is now held against Mumble made any sound; and after ours had passed on the rooms for choosing, when only the planted fault of row 1 changed. It says what changed and why.
 
 | SHA-256 | |
 |---|---|
@@ -627,9 +627,66 @@ These numbers are the bar, and they show whether the measure works. Measured wit
 - **With a headset it does harm**, although there is no echo: the voice gets 1.4 dB weaker and loses a point of ViSQOL. By itself it would not pass row 8.
 - **In echo it makes little difference which of its versions decides.** The defaults leave at most 0.5 dB less echo, and make the near voice 0.6 to 0.9 dB weaker still. The filter alone leaves 5.4 dB more after 5 s.
 
+### The verdict: not passed
+
+**Our canceller fails two rows, so it does not go into the engine.** The rooms for the verdict were opened once, on 2026-12-29, with commit bf6c125. The rule allows no second try on them, and no setting is changed to pass them. [`echo/verdict.md`](echo/verdict.md) has the settings, and the same table for all versions of Mumble. [measured]
+
+- **Row 1 fails at 20 ms: too much echo is left in the first 2 s.** Ours takes 6.42 dB away in the mean, but the bad end of the interval is 5.25 and the rule asks for 6. At 80 and 200 ms the row passes.
+- **Row 7 fails from 80 to 20 ms: after that jump it may take too long until the echo is gone again.** In the mean ours is as fast as Mumble (2.62 and 2.57 s), but the bad end is 0.83 s slower and the rule allows 0.5. The other way around it passes, 5.33 s faster.
+- Rows 2 to 6, 8 and 9 pass.
+
+| # | | Ours | Mumble | Held against the limit (95%) | Limit | |
+|---|---|---|---|---|---|---|
+| 1 | echo left in the first 2 s, 20 ms | -6.42 | -5.06 | -6.42 (-7.63 to -5.25), ours alone | -6.00 | **fails** |
+| 1 | echo left in the first 2 s, 80 ms | -6.40 | -3.29 | +0.02 (-0.48 to +0.49), ours at 20 ms | 3.00 | passes |
+| 1 | echo left in the first 2 s, 200 ms | -6.87 | -0.83 | -0.46 (-0.91 to +0.07), ours at 20 ms | 3.00 | passes |
+| 2 | echo left after 5 s, 20 ms | -16.90 | -15.87 | -1.03 (-1.59 to -0.46), Mumble | 1.00 | passes |
+| 2 | echo left after 5 s, 80 ms | -16.65 | -9.68 | -6.98 (-7.45 to -6.44), Mumble | 1.00 | passes |
+| 2 | echo left after 5 s, 200 ms | -16.69 | -0.93 | +0.22 (+0.01 to +0.47), ours at 20 ms | 3.00 | passes |
+| 3 | near voice weaker above 150 Hz, +10 dB to the echo, 20 ms | 0.38 | 1.86 | -1.48 (-1.70 to -1.21), Mumble | 1.00 | passes |
+| 3 | near voice weaker above 150 Hz, +10 dB to the echo, 80 ms | 0.36 | 2.16 | -1.81 (-2.12 to -1.50), Mumble | 1.00 | passes |
+| 3 | near voice weaker above 150 Hz, +10 dB to the echo, 200 ms | 0.35 | 1.91 | -1.56 (-2.07 to -1.10), Mumble | 1.00 | passes |
+| 4 | near voice weaker above 150 Hz, +0 dB to the echo, 20 ms | 0.61 | 1.33 | -0.72 (-0.90 to -0.57), Mumble | 1.00 | passes |
+| 4 | near voice weaker above 150 Hz, +0 dB to the echo, 80 ms | 0.59 | 1.91 | -1.32 (-1.55 to -1.06), Mumble | 1.00 | passes |
+| 4 | near voice weaker above 150 Hz, +0 dB to the echo, 200 ms | 0.57 | 1.72 | -1.15 (-1.72 to -0.59), Mumble | 1.00 | passes |
+| 5 | near voice weaker above 150 Hz, -10 dB to the echo, 20 ms | 1.15 | 1.35 | -0.20 (-0.39 to -0.02), Mumble | 1.00 | passes |
+| 5 | near voice weaker above 150 Hz, -10 dB to the echo, 80 ms | 1.11 | 2.26 | -1.15 (-1.36 to -0.92), Mumble | 1.00 | passes |
+| 5 | near voice weaker above 150 Hz, -10 dB to the echo, 200 ms | 1.10 | 1.56 | -0.47 (-1.02 to +0.07), Mumble | 1.00 | passes |
+| 6 | echo left while both talk, -10 dB, 20 ms | -16.20 | -14.11 | -2.09 (-3.09 to -0.62), Mumble | 3.00 | passes |
+| 6 | echo left while both talk, -10 dB, 80 ms | -16.65 | -9.06 | -7.58 (-8.31 to -6.72), Mumble | 3.00 | passes |
+| 6 | echo left while both talk, -10 dB, 200 ms | -15.37 | -0.61 | +0.83 (-0.36 to +2.73), ours at 20 ms | 3.00 | passes |
+| 6 | echo left while both talk, +0 dB, 20 ms | -15.83 | -14.45 | -1.38 (-2.17 to -0.57), Mumble | 3.00 | passes |
+| 6 | echo left while both talk, +0 dB, 80 ms | -14.56 | -8.81 | -5.75 (-7.12 to -4.36), Mumble | 3.00 | passes |
+| 6 | echo left while both talk, +0 dB, 200 ms | -15.07 | -0.70 | +0.76 (-0.44 to +2.35), ours at 20 ms | 3.00 | passes |
+| 6 | echo left while both talk, +10 dB, 20 ms | -12.07 | -13.23 | +1.16 (-0.09 to +2.34), Mumble | 3.00 | passes |
+| 6 | echo left while both talk, +10 dB, 80 ms | -10.69 | -8.38 | -2.31 (-4.62 to +0.03), Mumble | 3.00 | passes |
+| 6 | echo left while both talk, +10 dB, 200 ms | -12.88 | -0.66 | -0.81 (-1.63 to +0.03), ours at 20 ms | 3.00 | passes |
+| 7 | seconds after a jump from 80 to 20 ms | 2.62 | 2.57 | +0.06 (-0.60 to +0.83), Mumble | 0.50 | **fails** |
+| 7 | seconds after a jump from 20 to 80 ms | 2.44 | 7.76 | -5.33 (-6.74 to -3.92), Mumble | 0.50 | passes |
+| 8 | headset, ViSQOL against no canceller | 0.00 | -1.10 | 0.00 (0.00 to 0.00), no canceller | -0.10 | passes |
+| 8 | headset, level of the voice | 0.00 | -1.43 | 0.00 (0.00 to 0.00), no canceller | ±0.50 | passes |
+| 8 | headset, 8 to 16 kHz of the voice | 0.00 | -0.75 | 0.00 (0.00 to 0.00), no canceller | ±1.00 | passes |
+| 8 | headset, 16 to 20 kHz of the voice | 0.00 | -1.66 | 0.00 (0.00 to 0.00), no canceller | ±1.00 | passes |
+| 9 | headset, game sound against the noise | -230.00 | -28.28 | -230.00 (-230.01 to -230.00), noise | -10.00 | passes |
+
+**Where ours is worse than Mumble:**
+
+- While both talk, with the voice 10 dB louder than the echo, at 20 ms: 12.07 dB of the echo is gone, and with Mumble 13.23. That is within the limit.
+- After the jump from 80 to 20 ms, by 0.06 s in the mean. That row fails because of its interval.
+- In what is only shown, [on the rooms for choosing](#ours-on-the-rooms-for-choosing): after the room changes it takes 7.14 s and not 4.86, and with clocks 300 ppm apart it leaves more echo while both talk (-3.20 and -3.92 dB).
+
+**What to know about it:**
+
+- **Ours lost more than Mumble on these rooms and sentences.** In row 1 at 20 ms ours went from -9.45 on the rooms for choosing to -6.42, and Mumble from -5.76 to -5.06. After the jump from 80 to 20 ms ours went from 2.11 to 2.62 s, and Mumble from 3.27 to 2.57. So the outcome on the rooms for choosing looked too good. That the choices made there fit those rooms too well is likely, but not shown.
+- **Mumble would not pass row 1 at 20 ms either:** it takes 5.06 dB away there. Because it is below 6 dB it is no bar, and then the rule asks 6 dB of ours alone.
+- **The planted fault of row 1 is coarse:** a filter that learns nothing in those 2 s. So the row shows whether enough echo is gone, and not how well the filter learns.
+- **Row 10 is not measured.** It needs the engine, and the canceller is not in it.
+
+**What it does not say:** anything about real loudspeakers, laptops or Bluetooth, or about devices that each have their own clock. The rooms are calculated, the speech is read aloud, and the Mumble here is a model with its own C code. Whether anybody hears the difference is not measured either.
+
 ### Ours on the rooms for choosing
 
-**Every row passes there. That is no verdict:** the settings were chosen on these rooms, and the rooms for the verdict are still closed. The same 680 pieces, commit f694b96. After the repairs of a review, commit 385c94c, every number and every sound for ViSQOL was the same to the last bit. "Bad end" is the worse end of the 95% interval, and that is what counts. Where Mumble takes less than 6 dB away it is no bar, and then the rule asks something of ours alone. [measured]
+**Every row passes there. That is no verdict:** the settings were chosen on these rooms, and on the rooms for the verdict two rows [fail](#the-verdict-not-passed). The same 680 pieces, commit f694b96. After the repairs of a review, commit 385c94c, every number and every sound for ViSQOL was the same to the last bit. "Bad end" is the worse end of the 95% interval, and that is what counts. Where Mumble takes less than 6 dB away it is no bar, and then the rule asks something of ours alone. [measured]
 
 | # | | Ours | Mumble | Held against the limit | Bad end | Limit |
 |---|---|---|---|---|---|---|

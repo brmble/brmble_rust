@@ -118,6 +118,8 @@ Six crates: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-client`, `
 - Sound that is lost during a call, for all three clients: none was found in one run of each on a calm PC. That looked at 20% of the time only, so it does not replace the gate for dropouts.
 - A busy PC, and another microphone and loudspeaker.
 
+**State of the echo cancellation in milestone 6** (2026-12-29): there is none in the engine. Our own canceller was held once against that of Mumble in calculated rooms, by a rule from before, and did **not pass**: two of nine rows failed, the echo in the first 2 s and the time after a jump of the delay ([outcome](../crates/brmble-testkit/README.md#the-verdict-not-passed)). The rule allows no second try on those rooms. What comes next is a choice of the owner.
+
 **An idea for milestone 6, not planned:** when the microphone loses sound, give the network of the noise suppression something better than silence, because now the noise comes back for a moment ([numbers](../crates/brmble-engine/README.md#noise-suppression)).
 
 **Another idea for milestone 6, not planned:** make the first moment after the press of a talk key softer, because the click of that key falls in it ([the first real ones](../crates/brmble-testkit/README.md)). Not now: how long that moment has to be depends on the delay of each microphone, somebody who speaks at once would lose the start of a word, and all we have is one person with 14 or 15 presses. If it comes, then as a choice of the user ("start sending so many ms after the press"), off by default, and after recordings of more people.

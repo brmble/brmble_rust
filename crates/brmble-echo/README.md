@@ -1,6 +1,6 @@
 # brmble-echo
 
-Takes the echo of the loudspeaker out of the microphone, for frames of 10 ms at 48 kHz. **Nothing uses it yet but the measurement** in [`brmble-testkit`](../brmble-testkit/README.md). Whether it goes into the engine is decided there, by [a rule](../brmble-testkit/echo/rule.md) that was written before.
+Takes the echo of the loudspeaker out of the microphone, for frames of 10 ms at 48 kHz. **It is not in the engine, and nothing uses it but the measurement** in [`brmble-testkit`](../brmble-testkit/README.md). [A rule](../brmble-testkit/echo/rule.md) that was written before decided that: on 2026-12-29 it [did not pass](../brmble-testkit/README.md#the-verdict-not-passed). It does not take enough echo away in the first 2 s, and after a jump of the delay from 80 to 20 ms it may take too long.
 
 | Part | What it does |
 |---|---|
