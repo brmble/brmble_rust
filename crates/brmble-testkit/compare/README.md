@@ -601,7 +601,8 @@ The exam ran once, on 2026-12-28 with commit 6fce28d, on eight machines of GitHu
 
 - **It is small in what rule 11 counts.** With A72 and M72 made on AMD as well, no count of a loss moves by more than 2 loud frames or moments, or by more than 4 silent frames. The largest are 94 to 92 frames above 12 dB and 9,691 to 9,687 silent ones, both of A72 on N6. [measured: runs 52422447479 and 52425259656]
 - **Single frames can differ a lot.** On AMD 0.8% of all frames that were sent are more than 0.1 dB off and 0.06% more than 1 dB. A few concealed ones are silent on one make and not on the other. [measured, same runs]
-- **Rule 11 would have the same outcome** [inferred from those counts, the rule was not computed again]. The scores of PLCMOS were not made again on one make, so nothing is known about those.
+- **Rule 11 would have the same outcome** [inferred from those counts, the rule was not computed again].
+- **The scores of PLCMOS hardly depend on it.** With all four cells made on one computer of AMD, no number that a rule about scores uses moves by more than 0.005. The low end of X34 minus A72 on N7 goes from 0.207 to 0.212. No mean of A72 on a kind of loss moves by more than 0.003, one of M72 by at most 0.001, and those of X34 and MX34 stay the same. A single clip of A72 moves by up to 0.24, in PLCMOS or ViSQOL. [measured after the exam, on 2026-12-29. The exam was not judged again]
 
 **It helps** (rule 1, PLCMOS of X34 minus that of the other):
 
@@ -668,7 +669,7 @@ SHA-256 24a577fe1dacb5562a4ada8029ca868390e0ca4380139aa6a782dad336c819ed  the fi
 
 The first version was written before there was any script. It could never give an answer, and the page says why, what changed and what that costs. The owner agreed to the change on 2026-12-28, before any real number. **Between 7fdb50e and 6607457 only two sentences differ, and nothing that decides.** The page said that speech is sent "above -45 dBFS", and now has the number that the program uses. And it says that a verdict only counts from the workflow.
 
-**The newest version changes check 7, after that check was not good.** The page says why and what had been seen by then. **The owner has not agreed to this version yet, and until then nothing of it runs.**
+**The newest version changes check 7, after that check was not good.** The page says why and what had been seen by then. The owner agreed to this version on 2026-12-29, before any L, S or T of X34 or MX34 had been seen.
 
 The hashes are of the file with line ends of one character, as in the repository. If it is another one now, the rule was changed afterwards.
 
