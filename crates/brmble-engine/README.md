@@ -357,18 +357,19 @@ If that comparison is not equal, it is done again with only the sound that had n
 | | Ours | Mumble |
 |---|---|---|
 | Shout of 1.3 s, the next sentence | -4.4 dB (-15) | -7.1 to -7.5 dB (-21) |
-| Shout of 6 s, the next sentence | -8.4 dB (-20) | -7.6 to -9.1 dB |
+| Shout of 6 s, the next sentence | -8.4 dB (-20) | -7.6 to -9.1 dB (-16) |
 | Laughter, the first 2 s after it | -1.3 dB (-6) | -2.0 to -2.7 dB (-9) |
 | Loud cough between sentences, soft voice, the first 2 s after it | -3.4 dB (-14) | -13.8 dB (-22) |
 | **Loud cough as the very first sound, soft voice, the first 3 s** | -11.6 dB (-20) | -5.4 dB (-13) |
 | **Very loud, then normal: the first 2 s** | -9.6 dB | -4.4 dB |
 | **Normal, then soft: the first 2 s** | -6.6 dB | -2.0 dB |
 | **Whispering 3 to 6 s after a normal voice** (level) | -37 and -45 dBFS | -23 and -29 dBFS |
-| Samples at full scale that it adds | 0 | up to 46 |
+| Samples at full scale that it adds | 0 | up to 70 |
+| Share of the shout, laughter or cough that is bent by more than a tenth | 0.0 to 0.8% (1.9%) | 0.0 to 0.6% (2.4%), without its filter against noise |
 
 In the bold rows it is worse than Mumble. The whispering is as loud as in Mumble after about 10 s. And there is a weakness: **after more than 5 s of very loud speech a normal voice can stay about 20 dB too soft for more than 12 s,** because the level from before is forgotten by then. That was one of ten talkers; Mumble had it back after 5 s.
 
-[measured on 2026-12-28 by a program outside this repository, with the source of Mumble's filter and its defaults, noise 30 dB below the voice, and ours without noise suppression. It was a version from before the last repairs of the guard and of the way back after a mute, so these rows have to run again. Sounds: AVID version 4 (Zenodo 10524873, CC BY 4.0), ten talkers; VocalSound (Zenodo 14722710, CC BY-SA 4.0), 25 times laughter and 29 coughs, 16 kHz; Thorsten-Voice emotional version 02 (OpenSLR 110, CC0), one talker who whispers.]
+[measured on 2026-12-29 by a program outside this repository, with the source of Mumble's filter and its defaults, noise 30 dB below the voice, and ours without noise suppression. Bent: moments of 5 ms with something that no gain explains that moves within 10 ms. Sounds: AVID version 4 (Zenodo 10524873, CC BY 4.0), ten talkers; VocalSound (Zenodo 14722710, CC BY-SA 4.0), 25 times laughter and 29 coughs, 16 kHz; Thorsten-Voice emotional version 02 (OpenSLR 110, CC0), one talker who whispers.]
 
 **Not measured yet:** the time that it takes on a calm PC. On one in use that was lost in the spread: -2 to 13 µs more per frame in three runs.
 
