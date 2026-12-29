@@ -56,8 +56,8 @@ for step in "${@:-speech calls starts reorder clips}"; do
         clips) # The scores: 24 minutes of each trace in 2 calls that say the same.
             mkdir -p "$WORK/sound"
             THREADS=2 sim --receivers $RECEIVERS --voice-activity --minutes 24 --runs 2 --out "$WORK/sound" \
-                "${TRACES[@]:1}" >/dev/null
-            "$PYTHON" "$HERE/score.py" "$WORK/speech.json" "$WORK/sound" "$OUT/clips.csv" \
+                "${TRACES[@]:1}" >"$WORK/scored.jsonl"
+            "$PYTHON" "$HERE/score.py" "$WORK/speech.json" "$WORK/sound" "$WORK/scored.jsonl" "$OUT/clips.csv" \
                 --workers $((THREADS - 1)) --visqol N1
             ;;
         *)

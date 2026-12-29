@@ -45,6 +45,41 @@ The receivers with the same length of packets get the same calls, so they can be
 
 The interval of a difference is a bootstrap over the 24 speakers, 4000 draws with a fixed seed. A speaker is drawn with all clips and both calls of each, because what one speaker says is not independent. Until 2026-12-28 the clips were drawn. Of the 24 intervals 16 became wider, and no end moved by more than 0.01.
 
+### Every clip was cut up to 10 ms too late
+
+**All scores that are published here come from clips that began up to 10 ms too late, and they stay as they are.** `brmble-sim` begins its sound with the first callback of the device, which comes a phase later than the speech. The delays in its log count from the start of the speech. `score.py` took them as places in the file. Now it takes the phase off, which it reads from what `brmble-sim` prints, and it stops if a call has none. `test_score.py` checks that with known phases, also with `brmble-sim` itself.
+
+The clip that was scored began too late by the phase of its call: 5 ms with one call, 2.5 and 7.5 ms with two, and 1 to 9 ms with five. On the same call that was the same for every cell. There is 100 ms around each clip, so no speech was cut off.
+
+**What it did to the scores.** The sound of the second exam and of the deciding cells of the trials was made again, and each clip was scored both ways. [measured, 2026-12-29, all on one computer with a processor of AMD. Cut as it was, it gave the published numbers of the exam again: no number in the table below by more than 0.005 off]
+
+- **ViSQOL did not notice.** It aligns the two sounds by itself. No mean moved by more than 0.0001 (N1 for four cells, N3-5 for M72 and MX34).
+- **PLCMOS did, without a direction.** One clip moves by 0.09 to 0.17 on average in the exam, and by up to 1.5. The mean of a cell on one kind of loss moves by at most 0.02 there, and in all 33 cases the interval includes zero.
+- **So PLCMOS depends on where exactly a clip begins.** A difference between two cells moved by up to 0.03 with the low-delay coder, and by up to 0.06 with the speech coder. The intervals over speakers do not show that. A difference that is closer to its limit than this says little.
+
+**No outcome changes.** Nothing was judged again. This is how far each published number was from its limit, and how much the same number moves when the phase is taken off:
+
+| | Closest to its limit | Published | Limit | Moves by |
+|---|---|---|---|---|
+| Second exam, rule 1 | Mean against M72 on N4 | +0.245 | 0.15 | -0.004 |
+| Rule 5 | Low end of ViSQOL on N3-5 | -0.041 | -0.10 | 0.000 |
+| Rule 5 | Low end of PLCMOS on N3-5 | -0.026 | -0.10 | +0.001 |
+| Rule 6 | Low end on N1 | -0.002 | -0.10 | 0.000 |
+| Rule 8 | Mean against A72 on N3-5 | +0.296 | 0.10 | 0.000 |
+| Rule 12 | Mean against A72 on N3-4 | +0.226 | 0 | +0.002 |
+| Rule 14 | Low end against A72 on N7 | +0.207 | -0.05 | +0.018 |
+| First trial, E43, rule 1 | Mean against M72 on N4 | +0.271 | 0.15 | +0.006 |
+| E43, rule 8: not on at 2% loss | Mean against A72 on N3-2 | +0.056 | 0.10 | +0.021 |
+| Concealment, rule 2 | Low end of PLCMOS on N1 | -0.018 | -0.10 | -0.001 |
+| DRED, rule 1: no gain on N4 | Low end of D90 against A72 | -0.021 | 0 | -0.006 |
+
+**Three single numbers would be on the other side of their limit, all in cells that also failed for something else:**
+
+- **B72, the speech coder with FEC.** Its PLCMOS goes up by 0.04 on every trace but N6, and we do not know why. The low end on N1 goes from -0.135 to -0.073, so it would pass rule 6. It still fails rule 3, which is about delay: 4.0 ms longer than A72 on N1 and N2, with 1 ms allowed.
+- **G43, the guard.** Its mean against M72 on N4 goes from +0.149 to about +0.153 and would pass 0.15, and on N6 from +0.156 to about +0.127 and would not. On N5 it fails both ways. The guard also failed rules 1 and 4 of its own, and those have no scores.
+
+**Not made again:** E72, M34, MB72, E43 against M43 and A43, ViSQOL in the trials, and the comparison of `run.sh` with the speech that it had. With the speech of the trial the difference between `brmble` and `mumble-tuned` moves by -0.01 to +0.03. The lowest end of an interval is then -0.094, on N1, and was -0.079. That comparison is exploratory and no gate.
+
 ## The trial with lost packets
 
 Which way to send helps most when packets are lost. The result is in the [README of `brmble-testkit`](../README.md#sending-more-when-packets-are-lost).
