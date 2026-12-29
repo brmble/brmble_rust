@@ -12,8 +12,9 @@
 //! then makes a sound. If that file is anywhere, it does nothing: in this folder or another worktree, or in the
 //! history of any branch here or of `origin`. Then the rooms were opened, also if the run stopped halfway.
 //!
-//! `close` puts the table under it, or that the run broke off, which is no outcome. It only does so if the results are of this opening and the code is still the same. The file
-//! goes into the repository right after `open`, and once more after `close`, whatever it says.
+//! `close` puts the table under it, or that the run broke off, which is no outcome. It does nothing if the results
+//! are of another opening, or if the code is not the same any more. The file goes into the repository right after
+//! `open`, and once more after `close`, whatever it says.
 //!
 //! All of it runs on one machine. Opus gives other bytes on an AMD than on an Intel processor.
 
