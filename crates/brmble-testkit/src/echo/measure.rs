@@ -219,7 +219,7 @@ fn median(values: &mut [f64]) -> Option<f64> {
     values.sort_by(f64::total_cmp);
     let middle = values.len() / 2;
     let upper = *values.get(middle)?;
-    let even = values.len() % 2 == 0;
+    let even = values.len().is_multiple_of(2);
     Some(if even {
         (values[middle - 1] + upper) / 2.0
     } else {
@@ -651,7 +651,7 @@ mod tests {
     #[test]
     fn a_jump_with_nobody_before_or_after_it_gives_no_number() {
         let sound = |talks: Range<usize>| -> Vec<f32> {
-            let at = |n: usize| if n % 2 == 0 { 0.1 } else { -0.1 };
+            let at = |n: usize| if n.is_multiple_of(2) { 0.1 } else { -0.1 };
             let sound = (0..LENGTH).map(|n| if talks.contains(&n) { at(n) } else { 0.0 });
             sound.collect()
         };
