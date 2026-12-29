@@ -84,6 +84,7 @@ pub struct TestUser {
     pub hash: UserHash,
     pub client: Client,
     pub events: Events,
+    pub texts: Texts,
     pub receiver: VoiceReceiver,
     /// `None` while a [`Talker`] has it.
     sender: Option<VoiceSender>,
@@ -103,6 +104,7 @@ impl TestUser {
             hash,
             client: started.client,
             events: started.events,
+            texts: started.texts,
             receiver: started.voice_receiver,
             sender: Some(started.voice_sender),
             seen: vec![],
@@ -242,6 +244,24 @@ impl TestUser {
         }
     }
 
+    /// Writes to the channel with this number.
+    pub fn write(&self, channel: u32, text: &str) -> TextId {
+        self.client
+            .send_text(TextTarget::Channel(channel), text.into())
+    }
+
+    /// Waits for the next text of somebody else.
+    pub fn reads(&mut self) -> ReceivedText {
+        let deadline = Instant::now() + SOON;
+        loop {
+            if let Some(text) = self.texts.try_recv() {
+                return text;
+            }
+            assert!(Instant::now() < deadline, "{} reads nothing", self.name);
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// Waits for speech of `name`, and checks that it is intact.
     pub fn hears(&mut self, name: &str) -> VoicePacket {
         let deadline = Instant::now() + SOON;
@@ -290,6 +310,50 @@ pub fn warm_up(users: &mut [TestUser; 2], route: Route) {
     }
     thread::sleep(Duration::from_millis(300));
     users.iter_mut().for_each(TestUser::forget_voice);
+}
+
+/// Two people write to each other, and one of them mutes in the middle of a lot of text. The server drops
+/// what is too much without a word, so a mute that others see is one that it did not drop.
+pub fn text_goes_both_ways(server: &Server) {
+    let mut anna = TestUser::online(server, "anna");
+    let mut ben = TestUser::online(server, "ben");
+    let id = anna.sees("ben", |_| true);
+    ben.sees("anna", |_| true);
+
+    anna.write(ROOT_CHANNEL, "1 < 2 & \"é\"\nhttps://a.example/?b=1&c=2");
+    let text = ben.reads();
+    assert_eq!(text.text, "1 < 2 & \"é\"\nhttps://a.example/?b=1&c=2");
+    assert_eq!(text.place, TextPlace::Channel(ROOT_CHANNEL));
+    let author = text.from.unwrap();
+    assert_eq!(
+        (author.name.as_str(), author.hash),
+        ("anna", Some(anna.hash))
+    );
+
+    let hash = Some(ben.hash);
+    let to_ben = TextTarget::User { session: id, hash };
+    anna.client.send_text(to_ben, "psst".into());
+    let text = ben.reads();
+    assert_eq!(
+        (text.text.as_str(), text.place),
+        ("psst", TextPlace::Private)
+    );
+
+    for round in 0..3 {
+        for n in 0..4 {
+            anna.write(ROOT_CHANNEL, &format!("{round} {n}"));
+        }
+        for muted in [true, false, true] {
+            anna.client.set_self_mute(muted);
+            ben.sees("anna", |anna| anna.self_mute == muted);
+        }
+        for n in 0..4 {
+            assert_eq!(ben.reads().text, format!("{round} {n}"));
+        }
+        anna.client.set_self_mute(false);
+        ben.sees("anna", |anna| !anna.self_mute);
+    }
+    assert_eq!((anna.texts.missed(), ben.texts.missed()), (0, 0));
 }
 
 /// Bytes that tell who said it and when. The first one makes it 20 ms of Opus.

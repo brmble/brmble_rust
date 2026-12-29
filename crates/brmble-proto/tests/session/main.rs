@@ -5,4 +5,5 @@ mod connecting;
 mod garbage;
 mod rig;
 mod sending;
+mod texts;
 mod transport;

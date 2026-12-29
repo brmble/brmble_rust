@@ -11,6 +11,7 @@ pub mod copies;
 pub mod crypt;
 pub mod packet;
 mod session;
+pub mod text;
 
 pub use session::*;
 

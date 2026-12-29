@@ -67,6 +67,8 @@ pub struct Server {
     pub forbidden: Vec<u32>,
     /// Loses every `UserState` without an answer, like a server that limits our rate.
     pub ignores_changes: bool,
+    /// HTML for everybody who logs in.
+    pub welcome: String,
     /// Channel for somebody who logs in.
     pub entrance: u32,
 
@@ -92,6 +94,8 @@ pub struct Server {
     // Observations.
     pub logins: u32,
     pub rate_limited: u32,
+    /// Texts of ours that it did not drop.
+    pub texts: Vec<(Time, messages::TextMessage)>,
     /// Voice of ours that the server understood over UDP.
     pub understood: usize,
     /// Datagrams of ours that it decrypted, but not in the format that it expected.
@@ -115,6 +119,7 @@ impl Server {
             channels: vec![ROOT, LOBBY, TEAM],
             forbidden: vec![],
             ignores_changes: false,
+            welcome: String::new(),
             entrance: ROOT,
             crypt: CryptState::new(&[0; 16], [0; 16], [0; 16]),
             wiretap: CryptState::new(&[0; 16], [0; 16], [0; 16]),
@@ -131,6 +136,7 @@ impl Server {
             bucket_since: Time::ZERO,
             logins: 0,
             rate_limited: 0,
+            texts: vec![],
             understood: 0,
             not_understood: 0,
         }
@@ -226,6 +232,7 @@ impl Server {
             messages::ServerSync {
                 session: Some(US),
                 max_bandwidth: Some(self.max_bandwidth),
+                welcome_text: Some(self.welcome.clone().into()),
                 ..Default::default()
             }
             .into(),
@@ -617,6 +624,12 @@ impl Rig {
                 // Without a session it is about the sender.
                 assert_eq!(*state.session.get_or_insert(US), US);
                 self.server.change_state(now, state).into_iter().collect()
+            }
+            ControlMessage::TextMessage(text) => {
+                if !self.server.rate_limit(now) {
+                    self.server.texts.push((now, text));
+                }
+                vec![]
             }
             ControlMessage::CryptSetup(setup) => match setup.client_nonce {
                 Some(nonce) => {

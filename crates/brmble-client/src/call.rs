@@ -72,8 +72,8 @@ pub use brmble_engine::playout::{Level, PlayoutConfig};
 use crate::talk_key::{Key, Keyboard};
 use crate::voice::Standing;
 use crate::{
-    Client, ClientConfig, Clock, Credentials, Events, Fingerprint, Snapshot, Started, Time,
-    TransmitMode,
+    Client, ClientConfig, Clock, Credentials, Events, Fingerprint, Snapshot, Started, TextId,
+    TextTarget, Texts, Time, TransmitMode,
 };
 use bluetooth::Guard;
 use key::{Ends, TalkKey};
@@ -146,6 +146,8 @@ pub struct StartedCall {
     pub call: Call,
     /// What happens on the server. Keep reading them, see [`Events`].
     pub events: Events,
+    /// What others write. Who does not want it can drop this.
+    pub texts: Texts,
     /// What happens with the devices.
     pub devices: Receiver<(Direction, DeviceEvent)>,
 }
@@ -290,6 +292,7 @@ impl Call {
         let Started {
             client,
             events,
+            texts,
             voice_sender,
             voice_receiver,
         } = Client::start(client)?;
@@ -371,6 +374,7 @@ impl Call {
             started: StartedCall {
                 call,
                 events,
+                texts,
                 devices,
             },
             sending,
@@ -399,6 +403,11 @@ impl Call {
     /// See [`Client::join_channel`].
     pub fn join_channel(&self, channel: u32) {
         self.client().join_channel(channel);
+    }
+
+    /// See [`Client::send_text`].
+    pub fn send_text(&self, target: TextTarget, text: String) -> TextId {
+        self.client().send_text(target, text)
     }
 
     /// See [`Client::set_credentials`].
