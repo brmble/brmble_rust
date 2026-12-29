@@ -291,7 +291,7 @@ By seed, 217 to 222: 0, 0, 4, 1, 1 and 3.
 - A proof passes if nothing is missed, no search is broken off and no scene is without packets.
 - A packet at a wrong place is always in the report, with its level. It fails the proof only if a listener hears something of it that is louder than **-60 dB**: its highest sample against full scale. At -60 dB or below it does not.
 
-What a listener hears of a packet is its own 10 ms and the first 2.5 ms of the next one, because Opus lets them overlap.
+What a listener hears of a packet is its own 10 ms and the first 2.5 ms of the next one, because Opus lets them overlap. The levels above are over the whole utterance. Measured in this way the loudest of the 22 is 25 and not 26, and the others are the same.
 
 **This limit was chosen after the outcome.** The loudest of the 22 was known then: 26 of 32,768, which is -62 dB. So the limit lies just above what was seen, and all 22 would pass by it. That is why they count for nothing here: the proof with seeds 217 to 222 failed by the rule of then and stays failed, and the new rule is tried with scenes that nobody has seen, once.
 
