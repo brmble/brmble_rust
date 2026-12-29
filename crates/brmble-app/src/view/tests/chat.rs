@@ -369,6 +369,16 @@ fn the_field_names_who_gets_it_now(cx: &mut TestAppContext) {
         ]
     };
     assert_eq!(shown(&mut bench), with("Basil"));
+    // The line of a text for him too.
+    let to = Person {
+        session: FENNEL,
+        hash: hash.unwrap(),
+        name: "Fennel".into(),
+    };
+    bench.chat().say_to(HERE, Some(to), "yes".into(), None);
+    bench.goes_on();
+    let says = bench.says("message-2");
+    assert!(says.starts_with("You, only to Basil: yes"), "{says}");
 
     // Two of them, in two channels, and then in the same one.
     let other = bench.model.users.get_mut(&40).unwrap();
