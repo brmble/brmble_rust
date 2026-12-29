@@ -115,6 +115,54 @@ fn both_parts_added_up_are_what_came_out() {
     assert!(error < -90.0, "{error} dB");
 }
 
+/// The loudest sample of the near part, and the power of the sum of the parts less what came out, against that of
+/// the near part, in dB.
+fn loudest_and_error(near: &[f32], echo: &[f32]) -> (f32, f64) {
+    let mut canceller = Canceller::new(&EchoCanceller3Config::default());
+    let mut parts = Parts::default();
+    let (mut loudest, mut wrong, mut power) = (0.0f32, 0.0, 0.0);
+    for n in 0..near.len() / FRAME {
+        let (near, echo) = (frame(near, n), frame(echo, n));
+        let sound: Frame = std::array::from_fn(|k| near[k] + echo[k]);
+        let out = canceller.run(&[0.0; FRAME], &sound);
+        let (near, echo) = parts.run(&canceller, &near, &echo);
+        for k in 0..FRAME {
+            loudest = loudest.max(near[k].abs());
+            wrong += f64::from(near[k] + echo[k] - out[k]).powi(2);
+            power += f64::from(near[k]).powi(2);
+        }
+    }
+    (loudest, 10.0 * (wrong / power).log10())
+}
+
+#[test]
+fn loud_parts_that_take_each_other_away_are_not_cut_off() {
+    let near: Vec<f32> = Noise::sound(4, 96_000, 9_000)
+        .iter()
+        .map(|x| 20.0 * x)
+        .collect();
+    let rest = Noise::sound(5, 96_000, 7_000);
+    let echo: Vec<f32> = near
+        .iter()
+        .zip(&rest)
+        .map(|(near, rest)| 0.1 * rest - near)
+        .collect();
+    let (loudest, error) = loudest_and_error(&near, &echo);
+    assert!(loudest > 1.5, "{loudest}");
+    assert!(error < -100.0, "{error} dB");
+}
+
+#[test]
+fn a_canceller_that_cuts_off_does_not_add_up() {
+    let near: Vec<f32> = Noise::sound(4, 96_000, 9_000)
+        .iter()
+        .map(|x| 20.0 * x)
+        .collect();
+    let (loudest, error) = loudest_and_error(&near, &vec![0.0; 96_000]);
+    assert!(loudest > 1.5, "{loudest}");
+    assert!(error > -40.0, "{error} dB");
+}
+
 #[test]
 fn a_sound_without_a_reference_comes_out_that_much_later() {
     let sound = Noise::sound(3, 2 * 48_000, 5_000);

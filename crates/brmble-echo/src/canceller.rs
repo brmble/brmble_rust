@@ -159,10 +159,15 @@ struct Part {
 
 impl Part {
     fn new() -> Self {
+        let mut filter = SuppressionFilter::new(RATE, 1);
+        // The canceller cuts off what is too loud in the sum. A part can be louder than that sum, and then
+        // cutting it off would hide in both parts at once. If the canceller did cut something off, the parts do
+        // not add up to what came out, and whoever adds them up sees it.
+        filter.clamp = false;
         Self {
             path: Path::new(),
             fft: Aec3Fft::new(),
-            filter: SuppressionFilter::new(RATE, 1),
+            filter,
             before: [[0.0; BLOCK_SIZE]; 2],
         }
     }

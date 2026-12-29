@@ -154,6 +154,7 @@ pub(crate) struct SuppressionFilter {
     fft: Aec3Fft,
     vector_math: VectorMath,
     e_output_old: Vec<Vec<[f32; FFT_LENGTH_BY_2]>>,
+    pub(crate) clamp: bool, // Brmble
 }
 
 impl SuppressionFilter {
@@ -167,6 +168,7 @@ impl SuppressionFilter {
             fft: Aec3Fft::new(),
             vector_math: VectorMath::new(backend),
             e_output_old: vec![vec![[0.0; FFT_LENGTH_BY_2]; num_capture_channels]; num_bands],
+            clamp: true, // Brmble
         }
     }
 
@@ -269,7 +271,8 @@ impl SuppressionFilter {
             }
 
             // Clamp output of all bands.
-            for b in 0..e.num_bands() {
+            let bands = if self.clamp { e.num_bands() } else { 0 }; // Brmble, and in the next line
+            for b in 0..bands {
                 let e_band = e.view_mut(b, ch);
                 for sample in &mut e_band[..FFT_LENGTH_BY_2] {
                     *sample = sample.clamp(-32768.0, 32767.0);
