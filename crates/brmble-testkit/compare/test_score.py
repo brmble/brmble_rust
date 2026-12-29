@@ -65,6 +65,47 @@ def a_known_phase():
             assert {late(*each) for each in cuts(path, CLIPS, 0)[0]} == {-round(phase * 48)}, phase
 
 
+def every_job_gets_the_phase_of_its_own_call():
+    """What main() hands out. The calls are in another order than the files, and no two have the same phase."""
+    calls = [("N4", "mumble-tuned", 1), ("N0", "brmble", 1), ("N4", "brmble", 0), ("N0", "mumble-tuned", 0),
+             ("N4", "brmble", 1), ("N0", "brmble", 0), ("N4", "mumble-tuned", 0), ("N0", "mumble-tuned", 1)]
+    phases = {call: 1000 * number + 666 for number, call in enumerate(calls, 1)}
+    given = {}
+
+    class Pool:
+        """Keeps the jobs in the place of the processes, and scores nothing."""
+
+        def __init__(self, _):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def map(self, function, jobs):
+            assert function is score.score
+            given.update({path.name: phase for path, _, phase, _ in jobs})
+            return []
+
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder)
+        (work / "sound").mkdir()
+        for trace, receiver, call in calls:
+            (work / "sound" / f"{trace}.{receiver}.{call}.wav").touch()
+        lines = [{"trace": trace, "receiver": receiver, "run": call, "phase_us": phase}
+                 for (trace, receiver, call), phase in phases.items()]
+        # The line of all calls together has no phase.
+        lines.append({"trace": "N0", "receiver": "brmble", "run": None, "phase_us": None})
+        (work / "calls.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+        (work / "speech.json").write_text(json.dumps({"clips": CLIPS}), encoding="utf-8")
+        arguments = ["", *(str(work / name) for name in ("speech.json", "sound", "calls.jsonl", "out"))]
+        with patch.object(sys, "argv", arguments), patch.object(score, "ProcessPoolExecutor", Pool):
+            score.main()
+    assert given == {".".join(map(str, call)) + ".wav": phase / 1000 for call, phase in phases.items()}, given
+
+
 def the_simulator():
     """The phases are those that brmble-sim prints, and its sound is where they say."""
     ending = ".exe" if os.name == "nt" else ""
@@ -105,6 +146,6 @@ def the_simulator():
 
 
 if __name__ == "__main__":
-    for test in (a_known_phase, the_simulator):
+    for test in (a_known_phase, every_job_gets_the_phase_of_its_own_call, the_simulator):
         test()
         print(f"{test.__name__}: good", flush=True)
