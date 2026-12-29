@@ -146,8 +146,8 @@ for cell in "${@:-A72 X34 M72 MX34 E72w line test}"; do
             if [ "$cell" = E72w ]; then
                 "$PYTHON" "$HERE/exam.py" losses "$trace" $((MINUTES * runs)) >"$OUT/$cell.$name.losses.json"
             else
-                "$PYTHON" "$HERE/score.py" "$SPEECH.json" "$sound" "$OUT/$cell.$name.csv" --workers "$THREADS" \
-                    --visqol "$visqol"
+                "$PYTHON" "$HERE/score.py" "$SPEECH.json" "$sound" "$OUT/$cell.$name.jsonl" "$OUT/$cell.$name.csv" \
+                    --workers "$THREADS" --visqol "$visqol"
                 rm "$sound"/*.wav "$sound"/*.log
                 rmdir "$sound"
             fi

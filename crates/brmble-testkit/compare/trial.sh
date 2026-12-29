@@ -73,8 +73,8 @@ for name in "${@:-A72 M72 E72 B72 S72 E72w E43 A43 M43 B43 S43 MB72 MB43 L72}"; 
         "$BIN/brmble-sim" --speech "$SPEECH.wav" --lead-ms 5 --threads 2 --voice-activity --minutes 48 --runs 2 \
             --receivers "$receiver" $options --json --out "$sound" "${TRACES[@]}" >"$OUT/$name.jsonl"
         if [ "${name%-deep}" != E72w ]; then
-            "$PYTHON" "$HERE/score.py" "$SPEECH.json" "$sound" "$OUT/$name.part" --workers "$THREADS" \
-                --visqol "${VISQOL:-N1}"
+            "$PYTHON" "$HERE/score.py" "$SPEECH.json" "$sound" "$OUT/$name.jsonl" "$OUT/$name.part" \
+                --workers "$THREADS" --visqol "${VISQOL:-N1}"
             mv "$OUT/$name.part" "$OUT/$name.csv"
         fi
         # Without loss two ways to conceal must sound the same.
