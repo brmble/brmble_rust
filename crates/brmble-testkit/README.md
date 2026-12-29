@@ -602,7 +602,7 @@ That is of the file with line ends of one character, as in the repository. If it
 
 ### What Mumble does, on the rooms for choosing
 
-There is no canceller of ours in this yet. These numbers are the bar, and they show whether the measure works. Measured with the model of Mumble that decides, on 10 speakers and 6 rooms. Echo in dB of the echo at the microphone, so lower is better.
+These numbers are the bar, and they show whether the measure works. Measured with the model of Mumble that decides, on 10 speakers and 6 rooms. Echo in dB of the echo at the microphone, so lower is better.
 
 | # | First sound of the echo after | 20 ms | 80 ms | 200 ms |
 |---|---|---|---|---|
@@ -624,6 +624,64 @@ There is no canceller of ours in this yet. These numbers are the bar, and they s
 - **Its filter reaches 120 ms, 20 ms of which go to its own queue.** So with 200 ms, as a slow output or Bluetooth has, it takes nothing away that counts, and still makes the near voice weaker.
 - **With a headset it does harm**, although there is no echo: the voice gets 1.4 dB weaker and loses a point of ViSQOL. By itself it would not pass row 8.
 - **In echo it makes little difference which of its versions decides.** The defaults leave at most 0.5 dB less echo, and make the near voice 0.6 to 0.9 dB weaker still. The filter alone leaves 5.4 dB more after 5 s.
+
+### Ours with its own default settings: it fails
+
+[`brmble-echo`](../brmble-echo/README.md), AEC3 with nothing set by us, on the rooms for choosing. [measured, 10 speakers, 6 rooms] "Against Mumble" is ours less Mumble; what Mumble has is in the tables above. Where Mumble is no bar, ours is held against itself at 20 ms, as the rule says.
+
+| # | | 20 ms | 80 ms | 200 ms | |
+|---|---|---|---|---|---|
+| 1 | Echo left in the first 2 s, dB | -28.36 | -26.47 | -26.31 | **fails** at 80 and 200 ms: +1.88 (up to +6.20) and +2.05 (up to +4.98) against 20 ms, 3 allowed |
+| 2 | Echo left after 5 s, dB | -37.17 | -37.56 | -36.27 | passes |
+| 3 | Near voice weaker, 10 dB louder than the echo, against Mumble | +1.51 | +1.21 | +1.16 | **fails**, 1 allowed |
+| 4 | The same, equally loud | +3.69 | +3.33 | +3.08 | **fails** |
+| 5 | The same, 10 dB softer | +6.49 | +5.45 | +5.46 | **fails** |
+| 6 | Echo left while both talk, near voice 10 dB louder, dB | -11.96 | -12.14 | -11.88 | **fails** at 20 ms: +4.16 against Mumble, 3 allowed |
+| 6 | The same, the other two levels | -33.51, -21.60 | -33.80, -22.27 | -33.77, -22.12 | passes |
+
+| # | | |
+|---|---|---|
+| 7 | Time after a jump from 80 to 20 ms, and from 20 to 80 ms | **5.11 s (fails)**, 6.49 s |
+| 8 | Headset: ViSQOL | **-2.81 (-2.97 to -2.65), fails** |
+| 8 | Headset: level, 8-16 kHz, 16-20 kHz | **-1.36 dB, -11.11 dB, -13.18 dB, all three fail** |
+| 9 | Headset: game sound against the noise of the microphone | -230 dB, passes: nothing is left |
+
+**It takes far more echo away than Mumble, and presses the voice down to get there.** With a headset it is worse than Mumble, which would not pass row 8 either.
+
+**Why.** Each cause was looked for with one change at a time, in a copy that is not here. None of these is a choice of settings.
+
+| Changed | Row 2, 20 ms | Rows 3, 4, 5, 20 ms | Row 6, near louder, 20 ms | ViSQOL | 8-16 kHz |
+|---|---|---|---|---|---|
+| Nothing | -19.11 | +1.51, +3.69, +6.49 | +4.16 | -2.81 | -11.11 dB |
+| First guess of the echo ten times lower (`default_gain` 0.1) | -19.11 | +1.51, +3.69, +6.49 | +4.16 | -2.86 | -11.10 dB |
+| Assumes no echo at all once it has seen that there is none (in the original 40 dB below the reference) | -19.11 | +1.51, +3.69, +6.49 | +4.16 | -1.62 | -2.75 dB |
+| No limit to how much it trusts its filter (`erle.max_l`, `max_h` 100) | -16.16 | +1.30, +3.34, +6.09 | +4.74 | -2.81 | -11.11 dB |
+| Only the filter, no suppression | +9.37 | -1.10, -0.71, open | +9.81 | -0.34 | -1.06 dB |
+| No reference: only the split into three bands and back | | -1.10, -0.72, open | | -0.02 | -1.05 dB |
+| **A:** the second and third change, and a filter of 100 ms instead of 52 | -16.70 | +0.63, +2.54, +5.28 | +4.80 | -1.40 | -2.77 dB |
+| **B:** A, and always the gentler of its two sets of thresholds | -8.20 | +0.48, +2.10, +4.49 | +4.99 | -1.45 | -2.76 dB |
+| **C:** A, and only suppresses echo that it thinks is 5 to 10 dB above the voice | +3.23 | -0.73, +0.01, +0.67 | +7.04 | -1.33 | -2.38 dB |
+
+Rows 2 to 6 are ours less Mumble; the margins are 1 dB for rows 2 to 5 and 3 dB for row 6.
+
+- **The filter takes too little away, and that is the main cause.** By itself it leaves -8.7 dB of the echo at every delay, against -12.6 dB for the filter of Mumble at 20 ms (-5.6 at 80). It is 52 ms long and works below 8 kHz only. With 100 ms it leaves -12.2 dB below 4 kHz, where that of Mumble leaves -13.8 (three rooms, 20 ms, both talking). What stays is pressed down, and that takes the voice along. So the thresholds only trade rows 3 to 5 for rows 2 and 6, and no round so far had both.
+- **With a headset the voice is gone for the first two seconds**, 70 dB down with both speakers that were looked at. Until a filter fits, it assumes that an echo is there. After six seconds it knows better, and still counts with an echo 40 dB below the game. The frequency between 4 and 8 kHz that is pressed down most decides everything above 8 kHz. [read]
+- **The split into bands fails row 8 by itself:** 8 to 16 kHz gets 1.05 dB weaker, and 1.00 is allowed. No setting changes that.
+
+**The planted fault of row 1 is not seen in ours.** With filters that learn at a quarter of the speed it leaves -11.14 dB in the first 2 s, and passes: the suppression alone is enough for the 6 dB that are asked. So this row proves nothing about how fast ours learns.
+
+**One of the pieces is too loud.** The echo of one speaker, 10 dB above the voice, has peaks of 1.18 times full scale. A canceller that suppresses little lets those through and cuts them off, and then rows 5 and 6 are open by the rule. That is the "open" in the table above.
+
+What does not decide, at 80 ms, both equally loud:
+
+| | Echo after 5 s, ours and Mumble | Echo while both talk | Near voice weaker |
+|---|---|---|---|
+| The clocks differ by 20 ppm | -38.70, -10.82 | -22.00, -9.82 | 4.93, 1.87 |
+| 100 ppm | -36.22, -7.89 | -14.49, -6.90 | 4.54, 2.32 |
+| 300 ppm | -26.43, -4.29 | -8.65, -3.92 | 3.44, 2.61 |
+| One of eight channels | -35.60, -8.00 | -21.14, -9.55 | 4.20, 1.53 |
+
+After a change of the room ours is back in 4.57 s and Mumble in 4.86 s: no difference found (-1.08 to +0.50). **Delay:** 9.0 ms with ours, 30.0 ms with Mumble. **Time per frame** [measured, three runs, others used 12 to 23% of one core]: p50 28 to 33 µs and p99.9 62 to 82 µs with ours, p50 80 to 104 µs and p99.9 152 to 173 µs with Mumble.
 
 ### What moved since the first measurement
 
