@@ -687,6 +687,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "brmble-chat"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "brmble-cli"
 version = "0.1.0"
 dependencies = [
