@@ -19,8 +19,6 @@ const MOST: usize = 2 * MAX_OPEN;
 const SEARCH: usize = 100;
 /// A page counts as so many at least, or empty ones would go on without end.
 const PAGE: usize = 10;
-/// Positions of ours that stay after they left.
-const MAX_TOLD: usize = 8;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
@@ -70,8 +68,6 @@ pub(crate) struct Room {
     /// He read up to here before the server named a position that we do not have. So a number never goes up because
     /// of a position.
     known: Option<String>,
-    /// The last ones that left here. One without an answer can still arrive, and take the server back.
-    told: VecDeque<String>,
     /// It is settled what is from before the first start.
     has_begun: bool,
     /// How many events came while we looked for the position.
@@ -142,16 +138,6 @@ impl Room {
         (is_newer && self.refused.as_deref() != Some(ours)).then_some(ours)
     }
 
-    /// This one leaves now.
-    pub fn tells(&mut self, id: &str) {
-        if !self.told.iter().any(|told| told == id) {
-            self.told.push_back(id.to_owned());
-        }
-        if self.told.len() > MAX_TOLD {
-            self.told.pop_front();
-        }
-    }
-
     /// The server took this position.
     pub fn told(&mut self, id: &str) {
         // It named one that is too new for us, and nobody knows which of the two came last. The next answer tells.
@@ -176,14 +162,14 @@ impl Room {
         self.ours = newer.map(|read| self.entries[read].id.clone());
     }
 
-    /// The server is behind what we know, and it was us. So it has to hear the newer one again.
-    fn compare(&mut self) {
+    /// If the server is behind what we know because of one of `ours`, it has to hear the newer one again.
+    pub fn compare(&mut self, ours: &VecDeque<String>) {
         let Some(server) = &self.server else { return };
         let place = self.place(&server.id);
         let is_known = place.is_some() || server.is_settled;
         let read = self.read_until().filter(|read| Some(*read) > place);
         if is_known
-            && self.told.contains(&server.id)
+            && ours.contains(&server.id)
             && let Some(read) = read
         {
             self.ours = Some(self.entries[read].id.clone());
@@ -201,11 +187,10 @@ impl Room {
         self.refused = Some(id);
     }
 
-    pub fn unread(&self, us: &str) -> Unread {
+    /// None of these is ours: who writes has read what was there.
+    pub fn unread(&self) -> Unread {
         let read = self.read_until();
-        let is_counted = |entry: &&Entry| {
-            matches!(entry.what, What::Message { .. }) && entry.author.user.as_deref() != Some(us)
-        };
+        let is_counted = |entry: &&Entry| matches!(entry.what, What::Message { .. });
         let mut new = self
             .entries
             .iter()
@@ -260,7 +245,6 @@ impl Room {
         if let Some(server) = &mut self.server {
             server.is_settled = true;
         }
-        self.compare();
     }
 
     /// `is_first` is whether we asked from the start, and not for what came after something.
@@ -270,21 +254,17 @@ impl Room {
             let (old, new) = (self.read_until(), self.place(&id));
             // The newest counts. A step back is one that somebody else did not mean, or an answer that is late.
             let is_back = new.is_some() && new < old;
-            // If it was us, the server really is there: ours was still on its way when another client went further.
-            if !is_back || self.told.contains(&id) {
-                self.remember();
-                self.server = Some(Position {
-                    id,
-                    is_settled: false,
-                });
-                if new.is_some() && !is_back {
-                    self.ours = None;
-                }
+            self.remember();
+            self.server = Some(Position {
+                id,
+                is_settled: false,
+            });
+            if new.is_some() && !is_back {
+                self.ours = None;
             }
         } else if is_first {
             self.begin();
         }
-        self.compare();
         self.trim(is_open);
     }
 
@@ -399,7 +379,6 @@ impl Room {
             self.seen(&own);
         }
         self.begin();
-        self.compare();
     }
 
     pub fn trim(&mut self, is_open: bool) {

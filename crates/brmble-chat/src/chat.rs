@@ -14,6 +14,8 @@ use crate::room::{Entry, Room, Unread};
 pub const MAX_TEXT: usize = 16 * 1024;
 /// Messages that are not with the server yet.
 const MAX_OUTGOING: usize = 20;
+/// Read positions that stay after they left.
+const MAX_POSITIONS: usize = 50;
 /// Text of all rooms together, in bytes. The oldest goes first.
 const MAX_BYTES: usize = 16 << 20;
 /// Names of users that stay.
@@ -232,6 +234,8 @@ pub struct Chat {
     name: String,
     login: Option<Login>,
     needs_token: bool,
+    /// A strange room came while the token was asked. The answer can be from before that room.
+    needs_another: bool,
     /// The last token was refused, and nothing worked since then.
     is_doubtful: bool,
     asked_token: Option<Time>,
@@ -256,6 +260,9 @@ pub struct Chat {
     outgoing: Vec<Outgoing>,
     sent: u64,
     told: Option<Time>,
+    /// The last read positions that left. One without an answer can still arrive, and take the server back, also after
+    /// the room was gone for a while.
+    positions: VecDeque<String>,
     closes: bool,
     tickets: u64,
     asked: BTreeMap<Kind, (Ticket, Request)>,
@@ -281,6 +288,7 @@ impl Chat {
             name,
             login: None,
             needs_token: true,
+            needs_another: false,
             is_doubtful: false,
             asked_token: None,
             stop: None,
@@ -297,6 +305,7 @@ impl Chat {
             outgoing: Vec::new(),
             sent: 0,
             told: None,
+            positions: VecDeque::new(),
             closes: false,
             tickets: 0,
             asked: BTreeMap::new(),
@@ -486,10 +495,8 @@ impl Chat {
     }
 
     pub fn unread(&self, conversation: &Conversation) -> Unread {
-        let place = self.place(conversation).zip(self.login.as_ref());
-        place
-            .map(|(place, login)| place.room.unread(&login.user))
-            .unwrap_or_default()
+        let place = self.place(conversation);
+        place.map(|place| place.room.unread()).unwrap_or_default()
     }
 
     /// The oldest first.
@@ -614,8 +621,10 @@ impl Chat {
             drop(places);
             if let Some((room, event)) = news {
                 self.told = Some(now);
-                if let Some(place) = self.places.get_mut(&room) {
-                    place.room.tells(&event);
+                self.positions.retain(|told| *told != event);
+                self.positions.push_back(event.clone());
+                if self.positions.len() > MAX_POSITIONS {
+                    self.positions.pop_front();
                 }
                 return Some(Request::Read { room, event });
             }
@@ -863,6 +872,7 @@ impl Chat {
             self.since = None;
             self.synced.clear();
             self.asked.clear();
+            self.positions.clear();
         }
         let channels = login
             .channels
@@ -898,7 +908,10 @@ impl Chat {
         self.synced.retain(|room| places.contains_key(room));
         self.add_names(login.names.clone());
         self.login = Some(login);
-        self.needs_token = false;
+        self.needs_token = mem::take(&mut self.needs_another);
+        // If one of them goes, it is strange once more.
+        self.strangers
+            .retain(|room| !self.places.contains_key(room));
         self.keep_from_others();
         self.look_for_rooms();
         self.ask_access();
@@ -990,13 +1003,19 @@ impl Chat {
         for (id, news) in sync.rooms {
             self.on_room(&id, news, is_first, &us);
         }
+        for place in self.places.values_mut() {
+            place.room.compare(&self.positions);
+        }
         if is_first {
             self.synced = asked.iter().cloned().collect();
         }
         self.since = Some(sync.next);
         for id in others {
             let is_strange = !self.places.contains_key(&id) && self.strangers.len() < MAX_STRANGE;
-            self.needs_token |= is_strange && self.strangers.insert(id);
+            if is_strange && self.strangers.insert(id) {
+                self.needs_another |= self.asked.contains_key(&Kind::Token);
+                self.needs_token = true;
+            }
         }
         self.forget();
         // What the server stored and never shows would stay here for good.
@@ -1088,6 +1107,7 @@ impl Chat {
         if let Some(place) = self.places.get_mut(id).filter(|place| place.is_allowed) {
             place.wants_older = false;
             place.room.on_page(page, from, &us);
+            place.room.compare(&self.positions);
             place
                 .room
                 .trim(self.open.as_ref() == Some(&place.conversation));

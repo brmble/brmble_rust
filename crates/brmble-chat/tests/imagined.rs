@@ -993,6 +993,40 @@ fn a_waiting_message_goes_to_no_other_room() {
     );
 }
 
+/// The answer with the rooms is from before the new one, and comes after the first sign of it.
+#[test]
+fn a_new_room_during_the_question_for_rooms_is_not_missed() {
+    use Step::*;
+    let mut world = World::new();
+    let steps = [
+        TheyWrite(0, 1),
+        Ask,
+        Answer(0),
+        Tick(60),
+        Say(2),
+        Ask,
+        Ask,
+        Answer(0),
+        Ask,
+        Answer(1),
+        Ask,
+        Arrive(1),
+        Answer(0),
+        Ask,
+        Ask,
+    ];
+    for step in steps {
+        world.does(step);
+    }
+    // Its answer is on the way back.
+    let token = find(&world, |request| matches!(request, Request::Token { .. })).unwrap();
+    assert!(world.asked[token].answer.is_some());
+    world.does(NewRoom(ROOM));
+    world.does(Answer(2));
+    world.rests();
+    world.is_right();
+}
+
 /// What was there has to come again, because each room belongs to another channel now.
 #[test]
 fn two_channels_can_change_places() {
