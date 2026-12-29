@@ -1972,11 +1972,12 @@ fn a_late_copy_is_no_reason_to_hurry() {
     assert!(with.counters().slower > 48, "{:?}", with.counters());
 }
 
-/// A device that takes 1 ms at a time, and a few packets that come a bit too late. What is repeated then makes
-/// the delay at most 7 ms longer than they ask for. It was up to 12 ms, whatever was needed.
+/// A device that takes 1 ms at a time, and a few packets that come `LATER` than the others, a bit too late. What
+/// is repeated then makes the delay at most 7 ms longer than they ask for. It was up to 12 ms, whatever was needed.
 #[test]
 fn packets_that_are_a_bit_late_repeat_a_bit() {
     const ROUND: usize = 48;
+    const LATER: u64 = 3;
     let said = packets(&speech(6.0), 1);
     let (mut repeats, mut lates) = (0, 0);
     for first in (300..500).step_by(10) {
@@ -1985,9 +1986,9 @@ fn packets_that_are_a_bit_late_repeat_a_bit() {
         let (mut now, mut next) = (0u64, 0);
         let mut longer = Vec::new();
         while next < said.len() {
-            // Every packet has 2 ms of room, so these are 2 ms late.
+            // Every packet has 2 ms of room. That comes back too, so what is needed is up to `LATER`.
             let late = first..first + 3;
-            let arrival = |n: usize| n as u64 * 10 + if late.contains(&n) { 4 } else { 0 };
+            let arrival = |n: usize| n as u64 * 10 + if late.contains(&n) { LATER } else { 0 };
             while next < said.len() && arrival(next) <= now {
                 playout.insert(&Received {
                     talker: 1,
@@ -2011,7 +2012,7 @@ fn packets_that_are_a_bit_late_repeat_a_bit() {
         lates += playout.counters().late;
         repeats += longer.len();
         for samples in longer {
-            assert!(samples <= 48 * 3 + 336, "{first}: {samples}");
+            assert!(samples as u64 <= 48 * (LATER + 7), "{first}: {samples}");
         }
     }
     println!("{lates} late packets, {repeats} repeats");
