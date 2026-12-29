@@ -37,6 +37,7 @@ uv run harness selftest --offline --split calibration
 | `harness record --variant tuned default --split calibration --per-speaker 3 --parallel 8` | Three recordings of every speaker, eight side by side: the input of `calibrate` |
 | `harness report DIR` | Spread over repeated runs, Mumble against Mumble |
 | `harness compare --commit COMMIT` | Brmble in the place of official Mumble, in all four combinations. See [below](#brmble-in-the-place-of-mumble) |
+| `harness mute --commit COMMIT` | Does anybody hear what is said while the app says that you are muted? See [mute/](mute/README.md) |
 | `harness analyse FILE.wav [--reference IN.wav]` | All signal measures of one file as JSON, with the time of every event |
 | `harness trial gap_10ms codec-40k-10ms/p250/0` | Repeat one case of the self-test |
 | `harness calibrate DIR DIR [--write]` | New limits, from recordings of the calibration and the evaluation speakers. Writing them is an owner decision |
