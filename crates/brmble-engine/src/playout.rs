@@ -80,18 +80,12 @@ impl DelayConfig {
     ///
     /// How long a packet has to wait moves in steps of a round. With rounds as long as a packet every step
     /// matters. With shorter ones most steps are smaller than what is worth a change of the speed.
-    ///
-    /// Long rounds have some room of their own: a packet waits half a round on average. Short ones have not, so
-    /// what `up` can take is added to the margin there.
     pub fn for_rounds(self, length: Duration) -> Self {
         if length >= Duration::from_millis(10) {
             return self;
         }
-        let up = Duration::from_millis(1);
-        let short = length < Duration::from_millis(5);
         Self {
-            margin: self.margin + if short { up } else { Duration::ZERO },
-            up,
+            up: Duration::from_millis(1),
             down: Duration::from_millis(2),
             ..self
         }

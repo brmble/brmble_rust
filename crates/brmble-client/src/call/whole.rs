@@ -642,6 +642,22 @@ fn a_short_hold_up_is_no_delay_a_second_later() {
     }
 }
 
+/// The engine knows how much the loudspeaker takes at a time. With 7 ms it then leaves small differences alone,
+/// so what these two clocks drift apart, 1 ms in 10 s, is made up for half as often.
+#[test]
+fn clocks_that_drift_apart_change_the_speed_now_and_then() {
+    let (microphone, speaker) = devices();
+    let voice = sound::speech(20.0);
+    let mut path = Path::new(Transmit::Continuous, microphone, speaker, repeated(voice));
+    path.run(ms(20_000), |_| Some(ms(1)));
+    let before = path.played.played().speed_changes;
+    path.run(ms(100_000), |_| Some(ms(1)));
+    let changes = path.played.played().speed_changes - before;
+    println!("{changes} changes of speed in 100 s");
+    assert!((2..=7).contains(&changes), "{changes}");
+    assert_eq!(flaws(&path), (0, 0));
+}
+
 /// Every word begins at once and whole. When nobody spoke for more than 30 s, it is forgotten when his
 /// packets come, and only how much that varies is still known. The first packet can then be one that waits
 /// less than most, and a later one comes too late. That is because of the network, but more because of a
