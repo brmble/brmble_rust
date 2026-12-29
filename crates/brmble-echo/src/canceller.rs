@@ -18,7 +18,7 @@ pub const FRAME: usize = 480;
 /// Samples from -1 to 1.
 pub type Frame = [f32; FRAME];
 /// How much later the sound comes out, in samples: two blocks of 4 ms, and the filters that split it into bands.
-pub const DELAY: usize = 2 * 3 * BLOCK_SIZE + 24;
+pub const DELAY: usize = 2 * 3 * BLOCK_SIZE + 46;
 
 const RATE: usize = 48_000;
 /// The canceller counts as if samples had 16 bits.

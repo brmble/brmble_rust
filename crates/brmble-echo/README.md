@@ -2,7 +2,7 @@
 
 AEC3, the echo canceller of WebRTC, for frames of 10 ms at 48 kHz. **Nothing uses it yet but the measurement** in [`brmble-testkit`](../brmble-testkit/README.md). Whether it goes into the engine is decided there, by [a rule](../brmble-testkit/echo/rule.md) that was written before the first number.
 
-- `Canceller` takes the echo of one sound out of another. What comes out is `DELAY` samples late, 8.5 ms.
+- `Canceller` takes the echo of one sound out of another. What comes out is `DELAY` samples late, 9.0 ms. [measured, `tests/copy.rs`]
 - `Parts` uses the decisions of the canceller again, on the voice and on the echo by themselves. So a measurement can tell how much of each is left.
 
 ## Why a copy
