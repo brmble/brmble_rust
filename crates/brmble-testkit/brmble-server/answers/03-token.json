@@ -1,0 +1,59 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/auth/token",
+    "body": {
+      "mumbleUsername": "anna"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": {
+    "matrix": {
+      "homeserverUrl": "https://127.0.0.1:8080",
+      "accessToken": "HIDDEN-1",
+      "userId": "@1:probe.test",
+      "botUserId": "@brmble:probe.test",
+      "roomMap": {
+        "1": "!Hz90oR8GVBbKqolh80:probe.test",
+        "0": "!vuktAooyXhtjMbacyq:probe.test"
+      },
+      "dmRoomMap": {},
+      "messageDeletion": {
+        "canModerate": false,
+        "maxAgeMs": 86400000
+      },
+      "customCompanions": {
+        "enabled": true,
+        "schemaVersion": 1,
+        "galleryRoomId": "!TXVjtRWmW05VDYJEHi:probe.test",
+        "trustedSender": "@brmble:probe.test",
+        "canModerate": false,
+        "selectedCompanionId": "floppy",
+        "maxActivePerUser": 10,
+        "maxActiveTotal": 100
+      }
+    },
+    "userMappings": {
+      "anna": "@1:probe.test"
+    },
+    "instanceId": "0530fd1a2a6a4705baea4f57a975df20",
+    "revision": 2,
+    "sessionMappings": {
+      "2": {
+        "matrixUserId": "@1:probe.test",
+        "mumbleName": "anna",
+        "companionId": "floppy",
+        "customCompanionId": null,
+        "certHash": "HIDDEN-2",
+        "isBrmbleClient": true
+      }
+    },
+    "registered": true,
+    "registeredName": "anna",
+    "passwordProtectedChannelIds": [],
+    "livekit": null
+  }
+}

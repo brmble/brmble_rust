@@ -1,0 +1,12 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/auth/token",
+    "body": {}
+  },
+  "status": 401,
+  "headers": {},
+  "body": {
+    "bytes": 0
+  }
+}

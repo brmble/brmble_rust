@@ -1,0 +1,84 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/_matrix/client/v3/rooms/%21Hz90oR8GVBbKqolh80%3Aprobe.test/messages?dir=b&limit=3&from=641"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "start": "641",
+    "end": "626",
+    "chunk": [
+      {
+        "content": {
+          "body": "number 49",
+          "msgtype": "m.text"
+        },
+        "event_id": "$cLZen8_6H6m82N456X4YWF-ellz2C4wCiMDpItmLcpY",
+        "origin_server_ts": 1798566229215,
+        "room_id": "!Hz90oR8GVBbKqolh80:probe.test",
+        "sender": "@1:probe.test",
+        "type": "m.room.message",
+        "unsigned": {
+          "age": 44,
+          "transaction_id": "c6fa1b55e780ca97"
+        }
+      },
+      {
+        "content": {
+          "body": "number 48",
+          "msgtype": "m.text"
+        },
+        "event_id": "$mPiusxNubTEe5wOPSs5je-KHynPVrhlE9GnKxnQQaLI",
+        "origin_server_ts": 1798566229211,
+        "room_id": "!Hz90oR8GVBbKqolh80:probe.test",
+        "sender": "@1:probe.test",
+        "type": "m.room.message",
+        "unsigned": {
+          "age": 48,
+          "transaction_id": "14db4463f6cd3453"
+        }
+      },
+      {
+        "content": {
+          "body": "number 47",
+          "msgtype": "m.text"
+        },
+        "event_id": "$PdP-UVXt55Gk1V3JuIydEjL0XL26nWjf7sHvMrjZAnk",
+        "origin_server_ts": 1798566229208,
+        "room_id": "!Hz90oR8GVBbKqolh80:probe.test",
+        "sender": "@1:probe.test",
+        "type": "m.room.message",
+        "unsigned": {
+          "age": 51,
+          "transaction_id": "5cb1bdcb97b9741f"
+        }
+      }
+    ],
+    "state": [
+      {
+        "content": {
+          "displayname": "anna",
+          "membership": "join"
+        },
+        "event_id": "$2Vs8raAlostqK6cEbNUPsAgMy2Xyq1aooU3D5tOYso4",
+        "origin_server_ts": 1798566222536,
+        "room_id": "!Hz90oR8GVBbKqolh80:probe.test",
+        "sender": "@1:probe.test",
+        "state_key": "@1:probe.test",
+        "type": "m.room.member",
+        "unsigned": {
+          "prev_content": {
+            "displayname": "anna",
+            "is_direct": false,
+            "membership": "invite"
+          },
+          "prev_sender": "@brmble:probe.test",
+          "replaces_state": "$cGgCGp-dTz791XGV23ie1cxbd2ijOlnq96BkkSljMJA"
+        }
+      }
+    ]
+  }
+}

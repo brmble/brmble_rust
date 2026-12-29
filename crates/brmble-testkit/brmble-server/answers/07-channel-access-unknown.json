@@ -1,0 +1,17 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/chat/channel-access",
+    "body": {
+      "channelIds": [
+        1,
+        999
+      ]
+    }
+  },
+  "status": 500,
+  "headers": {},
+  "body": {
+    "bytes": 0
+  }
+}

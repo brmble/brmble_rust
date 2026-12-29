@@ -1,0 +1,22 @@
+{
+  "request": {
+    "method": "PUT",
+    "path": "/_matrix/client/v3/rooms/%21Hz90oR8GVBbKqolh80%3Aprobe.test/send/m.room.message/7d2de254eea29a87",
+    "body": {
+      "msgtype": "m.text",
+      "body": "> hello\n\nyes",
+      "m.relates_to": {
+        "m.in_reply_to": {
+          "event_id": "$kpXgwT6gBBdu1_OrBx0F9W797q05jBWR8hnYIBN_1uQ"
+        }
+      }
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "event_id": "$a69bnHDWlw91RzWY94a3DrXBMi68mX7gW9PA0W4FLds"
+  }
+}
