@@ -202,5 +202,30 @@
  "not passed": "one or two of those gates have 4 or 5 misses, or 3 in the mixes, and nothing is worse. The owner chooses: the proof without any change, or no proof",
  "fail": "anything worse. No proof with this instrument",
  "rule": "It is judged once, and all 170 gates are published. Nothing changes between this and the proof: no limit, detector, injector, speech or gate. After it no unused speakers are left outside the 64 of the proof",
- "attempts": []
+ "attempts": [
+  {
+   "attempt": 1,
+   "result": "not passed",
+   "image": "m0rig:9a441b86b3bb",
+   "log": [
+    {
+     "at": "2026-12-29T09:25:48+0100",
+     "what": "started with 38dc912ff6e2b476487e23bda53f22f00629788b"
+    },
+    {
+     "at": "2026-12-29T12:35:56+0100",
+     "what": "ended"
+    }
+   ],
+   "instrument": "7a3b6af0f1eef6fbb24246cc77b14233157873ca1b8c4f010c784c865dfa2ed8",
+   "why": [
+    "found.codec-40k-10ms.swapped_packets_x5: 4 misses in 119, and 1 without a place"
+   ],
+   "gates": 170,
+   "failed": [],
+   "failed_elsewhere": [],
+   "invalid_runs": 0,
+   "recordings_sha256": "e27398dc9cf25df792af1aca793e8c9d1f27f7d44567e9abfd82856bda29e405"
+  }
+ ]
 }

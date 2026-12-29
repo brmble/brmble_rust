@@ -162,7 +162,7 @@ ViSQOL and PLCMOS must drop for a bad resampler and for noise. For clipping they
 
 ## Results
 
-**Nothing is proven yet.** The owner froze all of `limits.json` on 2026-12-27 ([what he agreed to](../docs/research/03-automated-audio-testing.md), section 8.4). **The rehearsal on 2026-12-28 was not good enough** ([see below](#rehearsal-on-evaluation-speech)), so the proof on unused speakers has not been run. The same day he agreed to another form of the proof, saw the new limits next to the old ones, and agreed to those as well ([the table he saw](../docs/research/03-automated-audio-testing.md), section 8.4, G). They are frozen, and they are in the file now. Three things he was told with it:
+**Nothing is proven yet.** The owner froze all of `limits.json` on 2026-12-27 ([what he agreed to](../docs/research/03-automated-audio-testing.md), section 8.4). **The rehearsal on 2026-12-28 was not good enough** ([see below](#rehearsal-on-evaluation-speech)), so the proof on unused speakers has not been run. **A second one on 2026-12-29 did not pass either,** by one miss ([see there](#second-rehearsal-on-the-last-ten-speakers)). On 2026-12-28 he agreed to another form of the proof, saw the new limits next to the old ones, and agreed to those as well ([the table he saw](../docs/research/03-automated-audio-testing.md), section 8.4, G). They are frozen, and they are in the file now. Three things he was told with it:
 
 - **The numbers in that table flatter.** They come from the recordings that set the limits. With each speaker left out of the limits that judge him, 0 of 204 good pieces of tuned Mumble fall outside, 1 of 204 of default Mumble, and 0 of 856 for the way Brmble sends.
 - **Beside the same speech the limit is 1.4 dB.** It was 1.1 dB with the ten calibration speakers only.
@@ -347,6 +347,39 @@ What the misses are, as far as the report shows them. It keeps the first five of
 **What it means for the proof** (computed; pieces count as independent): 17 misses in 512 are allowed. At the rate of the rehearsal each of the two failed gates would pass with a chance of about 1%, and at the rate of both series together with 13% and 29%.
 
 No limit was changed because of this. The 64 proof speakers are still unused. The 24 evaluation speakers have now shown their outcome: a limit that is changed because of it is not independent of them any more.
+
+### Second rehearsal, on the last ten speakers
+
+Judged once, on 2026-12-29, with the frozen limits and the instrument of commit `38dc912` (*measured*): 120 recordings, all valid and none repeated. **Not passed**, by the rule that was fixed before ([document 03](../docs/research/03-automated-audio-testing.md), section 8.4, G). A gate that decides may have 3 misses in 120 pieces, and one had 4. Of the 67 gates that decide 21 passed, none failed, and for 46 there were too few speakers to prove what was found. These are all misses of the gates for faults and controls:
+
+| Gate | Misses | Decides | |
+|---|---|---|---|
+| Five swapped packets are found, 40 kb/s with 10 ms | **4 of 119** | Yes | **One too many** |
+| A clipped word (2 dB) is found, 40 kb/s with 10 ms | 2 of 120 | Yes | |
+| A delay that stays after a stall is found, tuned Mumble | 2 of 120 | Yes | |
+| A dropout of 2 s is found, tuned Mumble | 1 of 120 | Yes | |
+| Untouched speech stays quiet, tuned Mumble | 1 of 120 | Yes | |
+| A dropout of 2 s is found, default Mumble | 2 of 120 | No | |
+| Untouched speech stays quiet, default Mumble | 1 of 120 | No | |
+| A dropout of 2 s is found, 72 kb/s | 1 of 120 | No | |
+
+The other gates of this kind have none, and neither has any mix of talkers. The scores and the counted false alarms are within their limits. The four missed pieces are of four speakers, and in each of them one of the five swaps was seen, where two are needed. One piece had no place for five swaps.
+
+**What follows is a choice of the owner:** the proof without any change, or no proof. The 64 proof speakers are still unused. [config/rehearsal.json](config/rehearsal.json) has the log.
+
+**The chance to pass the proof was given in two ways, and they are far apart** (*computed*; gates and pieces count as independent):
+
+| From which speech | The whole proof |
+|---|---|
+| This rehearsal only | 0.22 to 0.41 |
+| This rehearsal and the speech before it, with the formula of document 03 | 0.87 to 0.91 |
+
+- **The low one asks too much of ten speakers.** No miss in 120 pieces does not show that a gate is good enough for 512. There are 47 gates that decide and have no miss: 41 of them with 115 to 120 pieces, and 6 with 60 mixes of talkers. Each takes a little of the chance.
+- **The high one flatters.** For the swaps it knew only the ten calibration speakers, with 1 miss in 151 pieces. The detector was repaired on exactly that speech.
+- **The 24 evaluation speakers were missing in it.** Measured afterwards with the same frozen instrument, they have 5 misses in 144 pieces. So on the 34 speakers that the repair did not use, 9 of 263 pieces are missed, or 3.4%. The proof allows 17 of 512, or 3.3%.
+- **So this one gate passes with a chance of about 0.5,** as document 03 said beforehand for 4 misses. Worked out from the single swaps of each speaker it is 0.75 to 0.80. The whole proof cannot have a better chance than its weakest gate.
+
+**How long it took:** about 32 minutes for the recordings, in which the computer has to be quiet, and 2 hours and 38 minutes for the calculation with 6 workers. For the proof that makes about 2 hours and 20 minutes for its 512 recordings, and about 11 hours of calculation with 6 workers or 5 at best with 14 (*computed* from this run).
 
 ### Clipping
 
@@ -691,7 +724,7 @@ Every speaker has one task:
 | `calibration` | 10 | Limits, and all development |
 | `evaluation` | 24 | The first rehearsal, on 2026-12-28. Since then the limits for whole pieces. Also part of `false_alarms` |
 | `false_alarms` | 28 | Ten hours in which no sentence repeats: all speech of the evaluation speakers and of 4 of `rehearsal`. Only `harness false-alarms` may use it, and it gives totals |
-| `rehearsal` | 10 | The second rehearsal, and nothing else: all speakers that the other lists do not have. 43 to 49 sentences each, drawn on 2026-12-28 ([rule](../docs/research/03-automated-audio-testing.md), section 8.4, G) |
+| `rehearsal` | 10 | The second rehearsal, on 2026-12-29. That used them up: they can never prove anything again. All speakers that the other lists do not have. 43 to 49 sentences each, drawn on 2026-12-28 ([rule](../docs/research/03-automated-audio-testing.md), section 8.4, G) |
 | `proof` | 64 | The self-test, and nothing else. Each has 40 sentences: 20 of the first draw and 20 of a second one, made on 2026-12-27 for 512 pieces instead of 128 ([rule](../docs/research/03-automated-audio-testing.md), section 8.4) |
 
 ## The final proof
