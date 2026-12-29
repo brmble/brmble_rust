@@ -177,6 +177,22 @@ pub struct VoiceSender {
     network: Thread,
     gate: Arc<Gate>,
     standing: Arc<Standing>,
+    /// See [`VoiceSender::speak_with`].
+    permission: Option<u64>,
+    #[cfg(test)]
+    pub(crate) by_hand: ByHand,
+}
+
+/// What a test can do in the middle of [`VoiceSender::send`].
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct ByHand {
+    /// Runs when a packet is encoded and has no ticket yet.
+    pub before: Option<Box<dyn FnMut() + Send>>,
+    /// Gets all tickets.
+    pub tickets: Option<Arc<std::sync::Mutex<Vec<crate::gate::Ticket>>>>,
+    /// A deliberate fault: packets name no permission.
+    pub names_no_permission: bool,
 }
 
 /// Why a packet did not get to the network thread.
@@ -214,10 +230,22 @@ impl VoiceSender {
     /// The network thread drops the packet if voice is not possible at that moment, see
     /// [`Event::VoiceBlocked`](crate::Event::VoiceBlocked).
     pub fn send(&mut self, sequence: u64, opus: &[u8], last: bool) -> Result<(), SendError> {
+        #[cfg(test)]
+        if let Some(before) = &mut self.by_hand.before {
+            before();
+        }
+        let permission = self.permission;
+        #[cfg(test)]
+        let permission = permission.filter(|_| !self.by_hand.names_no_permission);
+        let ticket = self.gate.ticket_with(permission);
+        #[cfg(test)]
+        if let Some(tickets) = &self.by_hand.tickets {
+            tickets.lock().unwrap().push(ticket);
+        }
         let packet = OutgoingPacket {
             sequence,
             last,
-            ticket: self.gate.ticket(),
+            ticket,
             handed: Instant::now(),
             opus: Opus::new(opus).ok_or(SendError::TooLong)?,
         };
@@ -231,6 +259,22 @@ impl VoiceSender {
 
     pub(crate) fn standing(&self) -> &Arc<Standing> {
         &self.standing
+    }
+
+    /// From now on packets name this permission of the [`Gate`]. So what is made before the thread of a call heard that
+    /// the user may speak again stays here, however late that is.
+    pub(crate) fn speak_with(&mut self, permission: u64) {
+        self.permission = Some(permission);
+    }
+
+    /// See [`Gate::permission`].
+    pub(crate) fn newest_permission(&self) -> u64 {
+        self.gate.permission()
+    }
+
+    /// See [`Gate::left_and_made`].
+    pub(crate) fn left_and_made(&self) -> (u64, u64) {
+        self.gate.left_and_made()
     }
 }
 
@@ -512,6 +556,9 @@ impl VoiceSender {
             network,
             gate,
             standing,
+            permission: None,
+            #[cfg(test)]
+            by_hand: ByHand::default(),
         }
     }
 }

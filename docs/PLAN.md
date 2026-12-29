@@ -29,6 +29,7 @@ A Windows client that connects to the existing Mumble server and sends and recei
 | Brmble beside Opus alone | The harness may also compare Brmble with Opus alone, without a change to the limit of the detector. Agreed on 2026-12-27 with "ja dat mag" ("yes, that is allowed") ([03, section 8.4](research/03-automated-audio-testing.md), question D) |
 | Installing packages | `apt-get` inside Docker for test images, and `sudo apt-get install libpulse-dev` in the job on GitHub. Nothing else with `sudo` or `apt` (2026-12-27) |
 | Windows test PC | The owner's Windows PC may be used for testing, including the official Mumble client and the virtual audio devices already on it (2026-12-26) |
+| Platform code outside its crates | One exception: the client of the line test, `crates/brmble-line`, may keep Windows awake while it measures. That is one marked file with one call, and it is off again as soon as the measurement ends, stops or fails. The rest of that crate stays free of platform code (2026-12-28) |
 | Talk key | It works while another program is in front, through Raw Input: Brmble sees every key press and keeps nothing. No default key. A hold ends after 30 seconds of continuous silence, without a limit on the total time. A short local sound tells the user that Brmble closed the microphone by itself. The wheel button and the side buttons of a mouse can be the talk key too, only for who chooses one: Brmble then gets every movement and click of the mouse instead of the keys. **The buttons are built and reviewed, but not tried with a real mouse yet.** Whether a game hides the button is not known, and a moving mouse costs more work than our own proposed limits ([05](research/05-talk-key.md), 2026-12-27 and 2026-12-28) |
 
 Everything below is a proposal, including the choice of crates and the exact settings of tuned Mumble. Those are the files in `harness/rig/settings/`, and they are frozen in milestone 1.
@@ -73,12 +74,14 @@ Everything below is a proposal, including the choice of crates and the exact set
 3. **The test system must prove itself.** It has to detect every injected fault, and its false alarms are known, before its results count.
 4. **Thresholds are frozen after the baseline.** Changing one is a decision for the owner, never for the person or agent whose change fails. A bad result is never a reason to repeat a run, and repeats after a harness failure are limited.
 5. **Copied code keeps its own licence notice**, such as BSD-3 for Mumble and MIT for MumbleSharp. The first code commit adds a file with third-party notices and a licence check in CI (`cargo-deny`).
-6. **Only the device layer knows the platform.** CI checks that the portable crates compile for Android.
+6. **Only the device layer knows the platform.** CI checks that the portable crates compile for Android. The one exception is under "Decided by the owner".
 7. **The UI is testable from the start.** See "UI testing".
 
 ## Structure
 
 Six crates: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-client`, `brmble-testkit`, and `brmble-cli`, a program without UI for tests. Contents are in [02, section D.2](research/02-audio-stack.md). `brmble_client::call` joins the network, the engine and the devices, so a UI needs only that crate. The UI becomes a separate crate later.
+
+`brmble-line` stands apart: a client and a small server that measure which packets a real line loses. Nothing depends on it ([README](../crates/brmble-line/README.md)).
 
 ## Milestones
 
@@ -111,6 +114,18 @@ Six crates: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-client`, `
 - The loss at the start of a call: repair it in the product, and show on the real loudspeaker that it is gone. In the client of the harness it was gone in one run.
 - Sound that is lost during a call, for all three clients: none was found in one run of each on a calm PC. That looked at 20% of the time only, so it does not replace the gate for dropouts.
 - A busy PC, and another microphone and loudspeaker.
+
+**An idea for milestone 6, not planned:** when the microphone loses sound, give the network of the noise suppression something better than silence, because now the noise comes back for a moment ([numbers](../crates/brmble-engine/README.md#noise-suppression)).
+
+**Another idea for milestone 6, not planned:** make the first moment after the press of a talk key softer, because the click of that key falls in it ([the first real ones](../crates/brmble-testkit/README.md)). Not now: how long that moment has to be depends on the delay of each microphone, somebody who speaks at once would lose the start of a word, and all we have is one person with 14 or 15 presses. If it comes, then as a choice of the user ("start sending so many ms after the press"), off by default, and after recordings of more people.
+
+**And one for voice activation, not planned:** on a microphone that is silent between sounds, let the detector wait for eight frames instead of four. Then clicks of up to 60 ms do not open it, but every start leaves 40 ms later and about 5 of 100 more lose something. Only if somebody with voice activation and such a microphone complains, because a lost start of a word is worse than a click.
+
+**Three places where the automatic volume is worse than Mumble, with an idea for each, not planned** ([numbers](../crates/brmble-engine/README.md#automatic-volume)):
+
+- *A loud cough as the very first sound, before a soft voice.* Let the first level be a guess until there are 3 s of speech, so that softer speech replaces it after half a second instead of 1.5. The risk: the soft end of a first sentence then counts too soon.
+- *The first 2 s after somebody really becomes softer.* Go half of the way after half a second of softer speech, and the rest after 1.5 s. The risk: the gain moves at every soft end of a sentence.
+- *Whispering after a normal voice.* It counts as somebody further away, because only the level is compared. A whisper has no pitch and a voice in the room has, so 1.5 s of speech without any pitch could count at once. The risk: hiss that passes as speech.
 
 **DRED in milestone 5 is decided:** tried on 2026-12-28 with libopus 02ba31e, no. On N4 it gave no gain over what we send now, and on N5 a small one, with deep concealment on our side. Look again only if there is a reason ([numbers](../crates/brmble-testkit/compare/README.md#copies-inside-the-present-rate-and-dred)).
 

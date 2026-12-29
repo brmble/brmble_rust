@@ -213,6 +213,21 @@ impl Client {
         })
     }
 
+    /// See [`Gate::new_permission`].
+    pub(crate) fn new_permission(&self) {
+        self.gate.new_permission();
+    }
+
+    /// See [`Gate::permission`].
+    pub(crate) fn permission(&self) -> u64 {
+        self.gate.permission()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gate(&self) -> &Gate {
+        &self.gate
+    }
+
     /// Connects now. While waiting to reconnect this skips the wait; with a connection it does
     /// nothing.
     pub fn connect(&self) {

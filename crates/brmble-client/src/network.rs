@@ -255,11 +255,14 @@ impl State {
             );
             self.handle_outputs(None);
             match result {
-                Ok(()) => self
-                    .network
-                    .standing
-                    .queued
-                    .note(Time::ZERO, packet.handed.elapsed()),
+                Ok(()) => {
+                    let queued = &self.network.standing.queued;
+                    queued.note(Time::ZERO, packet.handed.elapsed());
+                    // In the tunnel it still waits, and older ones can wait there too. That side tells it itself.
+                    if !in_tunnel && backlog == 0 {
+                        gate.has_left(packet.ticket);
+                    }
+                }
                 Err(_) => self.voice_rejected += 1,
             }
         }
@@ -891,6 +894,39 @@ pub(crate) mod tests {
                 wait_until(|| fake.count(|seen| matches!(seen, Seen::Left(_))) == 1);
                 (start.elapsed(), heard(&fake))
             });
+        }
+    }
+
+    /// The volume of our voice depends on this, see [`Gate::has_left`].
+    #[test]
+    fn only_what_the_system_took_counts_as_left() {
+        let fake = FakeServer::start("").unwrap();
+        let mut anna = ByHand::online(&fake);
+        let gate = anna.state.network.gate.clone();
+        anna.say(1);
+        assert_eq!(gate.left_and_made(), (0, 1));
+        anna.state.send_voice();
+        assert_eq!(gate.left_and_made(), (1, 1));
+        // It waited while the user muted, and after that the session refuses voice.
+        anna.say(2);
+        gate.start_period();
+        anna.state.send_voice();
+        assert_eq!(gate.left_and_made(), (1, 2));
+
+        type Case<'a> = (fn(&Gate), u64);
+        let cases: [Case<'_>; 3] = [(|_| {}, 3), (Gate::keep_last, 3), (Gate::start_period, 0)];
+        for (silence, left) in cases {
+            let fake = FakeServer::start("").unwrap();
+            let (mut anna, hold) = ByHand::behind_in_the_tunnel(&fake);
+            let gate = anna.state.network.gate.clone();
+            (1..4).for_each(|number| anna.say(number));
+            anna.state.send_voice();
+            // All of it waits in the tunnel.
+            assert_eq!(gate.left_and_made(), (0, 3));
+            silence(&gate);
+            drop(hold);
+            wait_until(|| anna.state.link.as_ref().unwrap().tcp.backlog() == 0);
+            assert_eq!(gate.left_and_made(), (left, 3));
         }
     }
 

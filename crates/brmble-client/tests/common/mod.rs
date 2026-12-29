@@ -629,7 +629,7 @@ fn enter_as(stage: &Stage, server: &Server, name: &str, call: CallConfig) -> Per
     let person = stage.enter(config(server, name), call, microphone, speaker);
     let person = person.unwrap();
     wait_until("voice over UDP", || {
-        let now = person.call.client().snapshot();
+        let now = person.call.snapshot();
         now.voice_blocked.is_none() && now.statistics.route == Route::Udp
     });
     person

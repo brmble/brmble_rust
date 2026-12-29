@@ -160,10 +160,7 @@ pub fn talk(options: Options, backend: Arc<dyn Backend>) -> Result<(), Error> {
 /// Whether a check proves something, or what went wrong.
 fn verdict(options: &Options, me: &Peer, listener: &Peer, sounded: bool) -> Result<String, String> {
     let (from, to) = (me.call.report(), listener.call.report());
-    let snapshots = (
-        me.call.client().snapshot(),
-        listener.call.client().snapshot(),
-    );
+    let snapshots = (me.call.snapshot(), listener.call.snapshot());
     let utterances = from.sending.counters.utterances;
     let interrupted = match options.transmit {
         Transmit::Continuous => utterances.saturating_sub(1),
@@ -298,7 +295,7 @@ impl Peer {
     }
 
     fn report(&self) -> String {
-        report(&self.call.report(), &self.call.client().snapshot())
+        report(&self.call.report(), &self.call.snapshot())
     }
 
     /// Times that sound was missing at a device.
@@ -433,7 +430,7 @@ impl Peer {
         let mut channels = self.channels.iter();
         let channel = channels.find(|(_, name)| *name == wanted);
         let (id, _) = channel.ok_or_else(|| format!("there is no channel {}", clean(wanted)))?;
-        self.call.client().join_channel(*id);
+        self.call.join_channel(*id);
         Ok(())
     }
 }
@@ -564,7 +561,7 @@ fn converse(
         told += packets.len();
         untold += late - before - packets.len() as u64;
         for packet in &packets {
-            let ours = me.call.client().snapshot().own_session == Some(packet.speaker);
+            let ours = me.call.snapshot().own_session == Some(packet.speaker);
             let handed = me.call.handed_over(packet.sequence).filter(|_| ours);
             let what = show::late(packet, &hears.who(packet.speaker), handed);
             println!("late at {:.1} s: {what}", start.elapsed().as_secs_f64());
@@ -746,7 +743,7 @@ fn obey(line: &str, me: &Peer, keys: &mut Keys) -> Result<Then, Error> {
             call.set_level(*session, level);
         }
         "who" => {
-            let snapshot = call.client().snapshot();
+            let snapshot = call.snapshot();
             for (session, user) in &snapshot.users {
                 let channel = me.channels.get(&user.channel);
                 let state = match (user.deaf || user.self_deaf, user.mute || user.self_mute) {
