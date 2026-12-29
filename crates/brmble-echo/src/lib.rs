@@ -16,7 +16,7 @@ pub mod suppressor;
 use again::Again;
 use fft::dot;
 use filter::{Filter, PRE_EMPHASIS};
-use search::{LONGEST, Search};
+use search::{FARTHEST, LONGEST, Search};
 use suppressor::{BINS, Gains, HOP, Settings, Suppressor, Tools, Weave};
 
 /// 10 ms at 48 kHz.
@@ -61,6 +61,8 @@ const PROOF: f32 = 0.5;
 const TRIES: usize = 3;
 const PAST: usize = LONGEST + Filter::reach(BLOCKS) + (1 + HEARS_AGAIN) * FRAME;
 const SOUNDS: usize = (2 + HEARS_AGAIN) * FRAME;
+// Also at the longest delay the filter gets all of the past that it asks for.
+const _: () = assert!(FARTHEST - LEAD + Filter::reach(BLOCKS) + (1 + HEARS_AGAIN) * FRAME <= PAST);
 
 /// Whether the estimate of the echo is still in the microphone at all. If the echo suddenly comes at another time, it is
 /// not. A near voice does not matter: it has nothing to do with the estimate.
@@ -181,8 +183,9 @@ impl Canceller {
             self.move_to(new);
         } else if self.matches.lost > 0 && self.matches.good >= KNOWS {
             let new = self.again.look().map(|place| place + LEAD);
-            // At the same place it is the room that changed.
-            if let Some(new) = new.filter(|new| new.abs_diff(old) > SAME) {
+            // At the same place it is the room that changed. And it looks a little further than the search can follow.
+            let is_new = |new: &usize| new.abs_diff(old) > SAME && *new <= FARTHEST;
+            if let Some(new) = new.filter(is_new) {
                 // The votes were for the old place.
                 self.search.suppose(new);
                 let moved = self.moved;
@@ -254,8 +257,14 @@ impl Canceller {
                 let knows = self.matches.good >= KNOWS;
                 let learns = !knows || self.matches.lost == 0 || self.matches.lost > 50;
                 let estimate = self.filter.run(&reference, &sound, learns);
-                self.matches.run(&estimate, &sound);
+                if self.filter.has_reset() {
+                    // It knows nothing any more, so nothing confirms the echo.
+                    self.matches = Match::default();
+                } else {
+                    self.matches.run(&estimate, &sound);
+                }
                 match self.matches.lost {
+                    0 if self.filter.has_reset() => [0.0; FRAME],
                     0 => estimate,
                     lost => {
                         if lost % 500 == LOST {

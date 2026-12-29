@@ -62,6 +62,8 @@ pub struct Filter {
     adapted: bool,
     saturated: u32,
     strange: u32,
+    /// It forgot everything in the last block.
+    is_new: bool,
     /// The emphasis of the reference and the microphone, what takes it off the estimate, and that of `early`.
     memory: [f32; 4],
     /// How much of what it learns counts. Only for a planted fault.
@@ -123,6 +125,7 @@ impl Filter {
             adapted: false,
             saturated: 0,
             strange: 0,
+            is_new: false,
             memory: [0.0; 4],
             learning: 1.0,
             spectrum: vec![ZERO; BINS],
@@ -166,6 +169,11 @@ impl Filter {
         self.memory[..3].fill(0.0);
         (self.count, self.learned, self.adapted) = (0, 0.0, false);
         (self.saturated, self.strange) = (0, 0);
+    }
+
+    /// Whether the last block was so strange that it forgot everything.
+    pub fn has_reset(&self) -> bool {
+        self.is_new
     }
 
     /// How many samples of the past [`Filter::replace_reference`] needs.
@@ -258,6 +266,7 @@ impl Filter {
     /// learns from it if `learns` says so.
     pub fn run(&mut self, reference: &Frame, microphone: &Frame, learns: bool) -> Frame {
         self.count += 1;
+        self.is_new = false;
         let mut sound = [0.0; FRAME];
         for (x, now) in sound.iter_mut().zip(microphone) {
             *x = now - PRE_EMPHASIS * self.memory[1];
@@ -326,6 +335,7 @@ impl Filter {
         }
         if self.strange >= 50 {
             self.reset();
+            self.is_new = true;
             return out;
         }
         self.set_rate(left.max(WINDOW as f32 * 100.0), 2.0 * loud, cross, estimate);

@@ -44,8 +44,12 @@ const SURE: u16 = 20;
 const NONE: u16 = u16::MAX;
 const SILENCE: u16 = u16::MAX - 1;
 
-/// The longest delay that it can find, in samples of 48 kHz.
+/// How far it looks back, in samples of 48 kHz.
 pub const LONGEST: usize = REACH * DOWN;
+/// A filter with its peak in the last places of its stretch is not believed.
+const EDGE: usize = 10;
+/// The longest delay that it can say, in samples of 48 kHz.
+pub const FARTHEST: usize = (REACH - EDGE - 1) * DOWN;
 
 /// Sound at 4 kHz, from 0.8 to 1.7 kHz.
 #[derive(Debug)]
@@ -140,14 +144,14 @@ impl Search {
 
     /// Its guess was right.
     pub fn believe(&mut self, samples: usize) {
-        self.found = Some(samples / DOWN);
+        self.found = Some(samples.min(FARTHEST) / DOWN);
         self.same = 0;
     }
 
     /// The echo is here now, as somebody else found out. Only a sure answer is better.
     pub fn suppose(&mut self, samples: usize) {
         self.restart();
-        self.found = Some(samples / DOWN);
+        self.found = Some(samples.min(FARTHEST) / DOWN);
         self.is_sure = true;
     }
 
@@ -215,7 +219,7 @@ impl Search {
             let square = |h: f32| h * h;
             let peak = (0..TAPS).max_by(|a, b| square(filter[*a]).total_cmp(&square(filter[*b])));
             let delay = TAPS - 1 - peak.unwrap_or(0);
-            if learned && left < least && delay > 2 && delay < TAPS - 10 {
+            if learned && left < least && delay > 2 && delay < TAPS - EDGE {
                 least = left;
                 winner = (delay + n * SHIFT) as u16;
             }
@@ -225,9 +229,9 @@ impl Search {
 
     /// Those for a delay and for its neighbours.
     fn votes_for(&self, delay: usize) -> u16 {
-        self.votes[delay.saturating_sub(1)..(delay + 2).min(REACH)]
-            .iter()
-            .sum()
+        let to = delay.saturating_add(2).min(REACH);
+        let from = delay.saturating_sub(1).min(to);
+        self.votes[from..to].iter().sum()
     }
 
     fn vote(&mut self, winner: u16) {
@@ -321,6 +325,35 @@ mod tests {
             }
             let first = first.unwrap_or_else(|| panic!("it does not find {delay}"));
             assert!(first < delay / FRAME + 40, "{delay}: after {first} frames");
+        }
+    }
+
+    #[test]
+    fn it_can_be_told_any_delay() {
+        let (reference, voice) = (sound(1, 48_000), sound(2, 48_000));
+        for delay in [
+            0,
+            FARTHEST,
+            FARTHEST + 1,
+            LONGEST,
+            LONGEST + 312,
+            usize::MAX,
+        ] {
+            for believes in [true, false] {
+                let mut search = Search::new();
+                if believes {
+                    search.believe(delay);
+                } else {
+                    search.suppose(delay);
+                }
+                for winner in [0, REACH - 1] {
+                    search.vote(winner as u16);
+                }
+                for n in 0..100 {
+                    let found = search.run(&frame(&reference, n), &frame(&voice, n));
+                    assert!(found.is_some_and(|found| found <= FARTHEST), "{found:?}");
+                }
+            }
         }
     }
 

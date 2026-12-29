@@ -151,3 +151,112 @@ fn nothing_that_comes_in_makes_it_panic_or_stay_silent() {
     let less = power(&last) / power(&frame(&near, start));
     assert!(less > 0.5 && less < 2.0, "{less}");
 }
+
+/// The microphone for a reference of which the echo comes at another of these delays every two seconds.
+fn wanders(reference: &[f32], delays: &[usize]) -> Vec<f32> {
+    let at = |n: usize, late| n.checked_sub(late).map_or(0.0, |n: usize| reference[n]);
+    (0..reference.len())
+        .map(|n| {
+            let late = delays[n / (2 * RATE) % delays.len()];
+            0.3 * at(n, late) - 0.1 * at(n, late + 700)
+        })
+        .collect()
+}
+
+/// The search finds up to 26,748 samples, and what looks for a known room could once say up to 27,192.
+#[test]
+fn an_echo_at_the_end_of_what_it_can_find_or_past_it_breaks_nothing() {
+    let ends = [
+        26_000, 26_700, 26_748, 26_880, 26_960, 27_100, 27_192, 28_000,
+    ];
+    let mut heard_at_the_end = 0;
+    for far in ends {
+        for near in [0, 200, 4_000, 26_000] {
+            let reference = sound(1, 12 * RATE);
+            let microphone = wanders(&reference, &[near, near, far]);
+            let mut canceller = Canceller::default();
+            for start in (0..reference.len()).step_by(FRAME) {
+                let out = canceller.run(&frame(&reference, start), &frame(&microphone, start));
+                assert!(out.iter().all(|x| x.is_finite()));
+                heard_at_the_end += usize::from(canceller.delay() > Some(26_400));
+            }
+        }
+    }
+    assert!(heard_at_the_end > 100, "it never got there");
+}
+
+#[test]
+fn minutes_of_anything_do_not_make_it_panic() {
+    let mut state = 7u32;
+    let mut draw = |most: usize| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (u64::from(state) * most as u64 >> 32) as usize
+    };
+    let odd = [
+        f32::NAN,
+        f32::INFINITY,
+        -f32::INFINITY,
+        f32::MAX,
+        1.0,
+        -1.0,
+        0.0,
+    ];
+    let mut canceller = Canceller::default();
+    let mut found = 0;
+    for round in 0..40 {
+        let reference = sound(round, 6 * RATE);
+        let delays = [draw(30_000), 24_000 + draw(4_000), draw(2_000)];
+        let mut microphone = wanders(&reference, &delays);
+        if round % 3 == 0 {
+            let near = sound(round + 1, 6 * RATE);
+            microphone.iter_mut().zip(near).for_each(|(x, y)| *x += y);
+        }
+        for start in (0..reference.len()).step_by(FRAME) {
+            let mut both = [frame(&reference, start), frame(&microphone, start)];
+            // Now and then something strange, in one of them or in both.
+            if draw(60) == 0 {
+                let (which, what) = (draw(3), draw(odd.len() + 3));
+                for (n, frame) in both.iter_mut().enumerate() {
+                    if which != n {
+                        for (k, x) in frame.iter_mut().enumerate() {
+                            *x = match what.checked_sub(odd.len()) {
+                                None => odd[what],
+                                Some(0) => [1.0, -1.0][k % 2],
+                                Some(1) => odd[k % odd.len()],
+                                Some(_) => *x * 1e6,
+                            };
+                        }
+                    }
+                }
+            }
+            let out = canceller.run(&both[0], &both[1]);
+            assert!(out.iter().all(|x| x.is_finite()));
+            found += usize::from(canceller.delay().is_some());
+        }
+    }
+    assert!(found > 1_000, "it mostly had nothing to do: {found}");
+}
+
+/// The filter forgets everything when the reference is far too loud for it. Then nothing confirms the echo any more.
+#[test]
+fn when_the_filter_starts_again_the_voice_is_not_turned_down() {
+    let mut reference = sound(1, 8 * RATE);
+    let late = 4_080;
+    let mut echo = echo(&reference, late);
+    let mut near = sound(2, 8 * RATE);
+    near[..5 * RATE].fill(0.0);
+    // The echo of what came before is still there, so until the filter starts again all is well.
+    echo[5 * RATE + late..].fill(0.0);
+    for (n, x) in reference.iter_mut().enumerate().skip(5 * RATE) {
+        *x = [1.0, -1.0][n % 2];
+    }
+    let [heard, ..] = run(&reference, &near, &echo);
+    for n in 5 * RATE + RATE / 2..7 * RATE {
+        assert!(
+            (heard[n] - near[n]).abs() < 1e-5,
+            "{n}: {} {}",
+            heard[n],
+            near[n]
+        );
+    }
+}

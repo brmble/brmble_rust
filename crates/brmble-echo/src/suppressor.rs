@@ -286,6 +286,12 @@ impl Suppressor {
             let left = now[band].max(0.5 * (now[band] + before[band]));
             let power = if left > 0.0 { 1.0 - echo / left } else { 1.0 };
             let gain = power.max(least).sqrt();
+            // Whatever the settings are. In doubt the voice passes.
+            let gain = if power.is_finite() && gain.is_finite() {
+                gain.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
             // It opens at once and closes within some steps.
             self.gains[band] = if gain > self.gains[band] {
                 gain
@@ -314,5 +320,45 @@ fn spread(bands: &Bands, gains: &mut Gains) {
             let part = (at - middle(band)) / (middle(band + 1) - middle(band));
             bands[band] + part * (bands[band + 1] - bands[band])
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_gain_is_from_0_to_1_whatever_the_settings_are() {
+        let odd = [
+            f32::NAN,
+            f32::INFINITY,
+            -f32::INFINITY,
+            -20.0,
+            0.0,
+            1.5,
+            1e30,
+        ];
+        for (n, x) in (0..6).flat_map(|n| odd.map(|x| (n, x))) {
+            let mut settings = Settings::default();
+            let all = [
+                &mut settings.depth,
+                &mut settings.times,
+                &mut settings.above,
+                &mut settings.down,
+                &mut settings.up,
+                &mut settings.room,
+            ];
+            *all.into_iter().nth(n).unwrap() = x;
+            let mut suppressor = Suppressor::new(settings);
+            suppressor.set_delay(960);
+            for step in 0..300 {
+                let loud = [0.0, 30.0, 30_000.0][step / 7 % 3];
+                let sound: Frame = std::array::from_fn(|k| if k % 3 == 0 { loud } else { -loud });
+                let (out, gains) = suppressor.run(&sound, &sound.map(|x| 0.1 * x), true);
+                assert!(out.iter().all(|x| x.is_finite()), "{settings:?}");
+                let right = |gain: &f32| (0.0..=1.0).contains(gain);
+                assert!(gains.iter().flatten().all(right), "{settings:?}");
+            }
+        }
     }
 }
