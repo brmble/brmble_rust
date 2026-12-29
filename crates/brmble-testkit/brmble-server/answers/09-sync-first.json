@@ -1,0 +1,1281 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/_matrix/client/v3/sync?timeout=0&filter=%7B%22presence%22%3A%7B%22types%22%3A%5B%5D%7D%2C%22account_data%22%3A%7B%22types%22%3A%5B%5D%7D%2C%22room%22%3A%7B%22rooms%22%3A%5B%22%21Hz90oR8GVBbKqolh80%3Aprobe.test%22%5D%2C%22timeline%22%3A%7B%22limit%22%3A20%2C%22types%22%3A%5B%22m.room.message%22%2C%22m.room.redaction%22%2C%22m.reaction%22%5D%2C%22lazy_load_members%22%3Atrue%7D%2C%22state%22%3A%7B%22types%22%3A%5B%22m.room.member%22%5D%2C%22lazy_load_members%22%3Atrue%7D%2C%22ephemeral%22%3A%7B%22types%22%3A%5B%5D%7D%2C%22account_data%22%3A%7B%22types%22%3A%5B%5D%7D%7D%7D"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "next_batch": "316",
+    "rooms": {
+      "join": {
+        "!Hz90oR8GVBbKqolh80:probe.test": {
+          "summary": {
+            "m.heroes": [
+              "@brmble:probe.test"
+            ],
+            "m.joined_member_count": 2,
+            "m.invited_member_count": 0
+          },
+          "unread_notifications": {
+            "highlight_count": 0,
+            "notification_count": 0
+          },
+          "timeline": {
+            "limited": true,
+            "prev_batch": "177",
+            "events": [
+              {
+                "content": {
+                  "creator": "@brmble:probe.test",
+                  "room_version": "10"
+                },
+                "event_id": "$FigbDFvkaqa4rLVbvfYIedBy2Q37smE_HmFKBrMduiw",
+                "origin_server_ts": 1798566221827,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.create",
+                "unsigned": {
+                  "age": 3837
+                }
+              },
+              {
+                "content": {
+                  "displayname": "brmble 🏳️‍⚧️",
+                  "is_direct": false,
+                  "membership": "join"
+                },
+                "event_id": "$ZN9nROl39xhg5emXfIL1endCkUJA0S4ZxWvhQthsm7g",
+                "origin_server_ts": 1798566221828,
+                "sender": "@brmble:probe.test",
+                "state_key": "@brmble:probe.test",
+                "type": "m.room.member",
+                "unsigned": {
+                  "age": 3836
+                }
+              },
+              {
+                "content": {
+                  "events": {
+                    "m.room.encryption": 100,
+                    "m.room.history_visibility": 100,
+                    "m.room.power_levels": 100,
+                    "m.room.server_acl": 100,
+                    "m.room.tombstone": 100
+                  },
+                  "users": {
+                    "@brmble:probe.test": 100
+                  }
+                },
+                "event_id": "$FWX8XGKP3VKCNB6Q1ihLy5p01H8BLoN_kNg2xi3V6CE",
+                "origin_server_ts": 1798566221828,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.power_levels",
+                "unsigned": {
+                  "age": 3836
+                }
+              },
+              {
+                "content": {
+                  "join_rule": "invite"
+                },
+                "event_id": "$MSdubNl5TJInRGRTbJDcnJ1CKGdnGESkk4p65L02qyI",
+                "origin_server_ts": 1798566221828,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.join_rules",
+                "unsigned": {
+                  "age": 3836
+                }
+              },
+              {
+                "content": {
+                  "history_visibility": "shared"
+                },
+                "event_id": "$m0uXK-To2ZkGTcc_k7LjFXB_JdAPNXXrKbF_JJbiZq0",
+                "origin_server_ts": 1798566221828,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.history_visibility",
+                "unsigned": {
+                  "age": 3836
+                }
+              },
+              {
+                "content": {
+                  "guest_access": "can_join"
+                },
+                "event_id": "$L6SesyGSD7aW4xiaYCgXMmMNz0-WOyzh6nAqzlmf6uM",
+                "origin_server_ts": 1798566221829,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.guest_access",
+                "unsigned": {
+                  "age": 3835
+                }
+              },
+              {
+                "content": {
+                  "name": "Room"
+                },
+                "event_id": "$uo6tUbGBVorNhA85AOik68hv_ky4yQ_A5JISi32JjaE",
+                "origin_server_ts": 1798566221829,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.name",
+                "unsigned": {
+                  "age": 3835
+                }
+              },
+              {
+                "content": {
+                  "displayname": "anna",
+                  "is_direct": false,
+                  "membership": "invite"
+                },
+                "event_id": "$cGgCGp-dTz791XGV23ie1cxbd2ijOlnq96BkkSljMJA",
+                "origin_server_ts": 1798566222535,
+                "sender": "@brmble:probe.test",
+                "state_key": "@1:probe.test",
+                "type": "m.room.member",
+                "unsigned": {
+                  "age": 3129
+                }
+              },
+              {
+                "content": {
+                  "displayname": "anna",
+                  "membership": "join"
+                },
+                "event_id": "$2Vs8raAlostqK6cEbNUPsAgMy2Xyq1aooU3D5tOYso4",
+                "origin_server_ts": 1798566222536,
+                "sender": "@1:probe.test",
+                "state_key": "@1:probe.test",
+                "type": "m.room.member",
+                "unsigned": {
+                  "age": 3128,
+                  "prev_content": {
+                    "displayname": "anna",
+                    "is_direct": false,
+                    "membership": "invite"
+                  },
+                  "prev_sender": "@brmble:probe.test",
+                  "replaces_state": "$cGgCGp-dTz791XGV23ie1cxbd2ijOlnq96BkkSljMJA"
+                }
+              }
+            ]
+          },
+          "state": {
+            "events": [
+              {
+                "content": {
+                  "events": {
+                    "m.room.encryption": 100,
+                    "m.room.history_visibility": 100,
+                    "m.room.power_levels": 100,
+                    "m.room.server_acl": 100,
+                    "m.room.tombstone": 100
+                  },
+                  "users": {
+                    "@brmble:probe.test": 100
+                  }
+                },
+                "event_id": "$FWX8XGKP3VKCNB6Q1ihLy5p01H8BLoN_kNg2xi3V6CE",
+                "origin_server_ts": 1798566221828,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.power_levels",
+                "unsigned": {}
+              },
+              {
+                "content": {
+                  "history_visibility": "shared"
+                },
+                "event_id": "$m0uXK-To2ZkGTcc_k7LjFXB_JdAPNXXrKbF_JJbiZq0",
+                "origin_server_ts": 1798566221828,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.history_visibility",
+                "unsigned": {}
+              },
+              {
+                "content": {
+                  "displayname": "anna",
+                  "membership": "join"
+                },
+                "event_id": "$2Vs8raAlostqK6cEbNUPsAgMy2Xyq1aooU3D5tOYso4",
+                "origin_server_ts": 1798566222536,
+                "sender": "@1:probe.test",
+                "state_key": "@1:probe.test",
+                "type": "m.room.member",
+                "unsigned": {
+                  "prev_content": {
+                    "displayname": "anna",
+                    "is_direct": false,
+                    "membership": "invite"
+                  },
+                  "prev_sender": "@brmble:probe.test",
+                  "replaces_state": "$cGgCGp-dTz791XGV23ie1cxbd2ijOlnq96BkkSljMJA"
+                }
+              },
+              {
+                "content": {
+                  "name": "Room"
+                },
+                "event_id": "$uo6tUbGBVorNhA85AOik68hv_ky4yQ_A5JISi32JjaE",
+                "origin_server_ts": 1798566221829,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.name",
+                "unsigned": {}
+              },
+              {
+                "content": {
+                  "displayname": "brmble 🏳️‍⚧️",
+                  "is_direct": false,
+                  "membership": "join"
+                },
+                "event_id": "$ZN9nROl39xhg5emXfIL1endCkUJA0S4ZxWvhQthsm7g",
+                "origin_server_ts": 1798566221828,
+                "sender": "@brmble:probe.test",
+                "state_key": "@brmble:probe.test",
+                "type": "m.room.member",
+                "unsigned": {}
+              },
+              {
+                "content": {
+                  "join_rule": "invite"
+                },
+                "event_id": "$MSdubNl5TJInRGRTbJDcnJ1CKGdnGESkk4p65L02qyI",
+                "origin_server_ts": 1798566221828,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.join_rules",
+                "unsigned": {}
+              },
+              {
+                "content": {
+                  "guest_access": "can_join"
+                },
+                "event_id": "$L6SesyGSD7aW4xiaYCgXMmMNz0-WOyzh6nAqzlmf6uM",
+                "origin_server_ts": 1798566221829,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.guest_access",
+                "unsigned": {}
+              },
+              {
+                "content": {
+                  "creator": "@brmble:probe.test",
+                  "room_version": "10"
+                },
+                "event_id": "$FigbDFvkaqa4rLVbvfYIedBy2Q37smE_HmFKBrMduiw",
+                "origin_server_ts": 1798566221827,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.create",
+                "unsigned": {}
+              }
+            ]
+          }
+        },
+        "!TXVjtRWmW05VDYJEHi:probe.test": {
+          "summary": {
+            "m.heroes": [
+              "@brmble:probe.test"
+            ],
+            "m.joined_member_count": 2,
+            "m.invited_member_count": 0
+          },
+          "unread_notifications": {
+            "highlight_count": 0,
+            "notification_count": 0
+          },
+          "timeline": {
+            "limited": true,
+            "prev_batch": "261",
+            "events": [
+              {
+                "content": {
+                  "events": {
+                    "m.room.encryption": 100,
+                    "m.room.history_visibility": 100,
+                    "m.room.power_levels": 100,
+                    "m.room.server_acl": 100,
+                    "m.room.tombstone": 100
+                  },
+                  "users": {
+                    "@brmble:probe.test": 100
+                  }
+                },
+                "event_id": "$IQYO7r28Zt4umqhtPcbrscTJ7b8L0B9NLOT_R08GJxg",
+                "origin_server_ts": 1798566222550,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.power_levels",
+                "unsigned": {
+                  "age": 3115
+                }
+              },
+              {
+                "content": {
+                  "join_rule": "invite"
+                },
+                "event_id": "$pgKCkB9KUu5EJl2VfwUVTmhAh6hjXhw5xaMrB67dW9s",
+                "origin_server_ts": 1798566222550,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.join_rules",
+                "unsigned": {
+                  "age": 3115
+                }
+              },
+              {
+                "content": {
+                  "history_visibility": "shared"
+                },
+                "event_id": "$vax3vV5jBxinhot5iin3Z1chapGOxSIo1OwYACBFkD4",
+                "origin_server_ts": 1798566222550,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.history_visibility",
+                "unsigned": {
+                  "age": 3115
+                }
+              },
+              {
+                "content": {
+                  "guest_access": "can_join"
+                },
+                "event_id": "$T2I9v9n5E1lkiACtL8s4HBChR8usCQgxoYhOHPgHEI4",
+                "origin_server_ts": 1798566222551,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.guest_access",
+                "unsigned": {
+                  "age": 3114
+                }
+              },
+              {
+                "content": {
+                  "join_rule": "invite"
+                },
+                "event_id": "$uDckFOYgbRKZH4EUoBJsvQjXuQlklyBTOIQhUtPufqA",
+                "origin_server_ts": 1798566222551,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.join_rules",
+                "unsigned": {
+                  "age": 3114,
+                  "prev_content": {
+                    "join_rule": "invite"
+                  },
+                  "prev_sender": "@brmble:probe.test",
+                  "replaces_state": "$pgKCkB9KUu5EJl2VfwUVTmhAh6hjXhw5xaMrB67dW9s"
+                }
+              },
+              {
+                "content": {
+                  "history_visibility": "joined"
+                },
+                "event_id": "$8q_x8rvBaYvv8VQwYZZEiVenykeol2sYU-8mxEnKcZ0",
+                "origin_server_ts": 1798566222551,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.history_visibility",
+                "unsigned": {
+                  "age": 3114,
+                  "prev_content": {
+                    "history_visibility": "shared"
+                  },
+                  "prev_sender": "@brmble:probe.test",
+                  "replaces_state": "$vax3vV5jBxinhot5iin3Z1chapGOxSIo1OwYACBFkD4"
+                }
+              },
+              {
+                "content": {
+                  "ban": 100,
+                  "events_default": 100,
+                  "invite": 100,
+                  "kick": 100,
+                  "redact": 100,
+                  "state_default": 100,
+                  "users": {
+                    "@brmble:probe.test": 100
+                  },
+                  "users_default": 0
+                },
+                "event_id": "$kFoD_PBfPKl_uWyjFmScM-OVNVSvUTDwzbMitpbQPm4",
+                "origin_server_ts": 1798566222551,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.power_levels",
+                "unsigned": {
+                  "age": 3114,
+                  "prev_content": {
+                    "events": {
+                      "m.room.encryption": 100,
+                      "m.room.history_visibility": 100,
+                      "m.room.power_levels": 100,
+                      "m.room.server_acl": 100,
+                      "m.room.tombstone": 100
+                    },
+                    "users": {
+                      "@brmble:probe.test": 100
+                    }
+                  },
+                  "prev_sender": "@brmble:probe.test",
+                  "replaces_state": "$IQYO7r28Zt4umqhtPcbrscTJ7b8L0B9NLOT_R08GJxg"
+                }
+              },
+              {
+                "content": {
+                  "name": "Brmble Custom Companions"
+                },
+                "event_id": "$OqNoiK_j09vsb55uBUtDyadZ9gIfo1z_Tang5eNCo5M",
+                "origin_server_ts": 1798566222551,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.name",
+                "unsigned": {
+                  "age": 3114
+                }
+              },
+              {
+                "content": {
+                  "displayname": "anna",
+                  "is_direct": false,
+                  "membership": "invite"
+                },
+                "event_id": "$1UcN3gVoMw56XlB3Hky8RWreWRcdm2Tilk9Z9QKIKx8",
+                "origin_server_ts": 1798566222557,
+                "sender": "@brmble:probe.test",
+                "state_key": "@1:probe.test",
+                "type": "m.room.member",
+                "unsigned": {
+                  "age": 3108
+                }
+              },
+              {
+                "content": {
+                  "displayname": "anna",
+                  "membership": "join"
+                },
+                "event_id": "$yHUCiKSOV7Can86sMMizBzQ_HzIuMpZx4dpIQONAiWY",
+                "origin_server_ts": 1798566222558,
+                "sender": "@1:probe.test",
+                "state_key": "@1:probe.test",
+                "type": "m.room.member",
+                "unsigned": {
+                  "age": 3107,
+                  "prev_content": {
+                    "displayname": "anna",
+                    "is_direct": false,
+                    "membership": "invite"
+                  },
+                  "prev_sender": "@brmble:probe.test",
+                  "replaces_state": "$1UcN3gVoMw56XlB3Hky8RWreWRcdm2Tilk9Z9QKIKx8"
+                }
+              }
+            ]
+          },
+          "state": {
+            "events": [
+              {
+                "content": {
+                  "displayname": "brmble 🏳️‍⚧️",
+                  "is_direct": false,
+                  "membership": "join"
+                },
+                "event_id": "$fxXm1htTgU5L7So1bGgQKZss7HhQ0X4M4_M7neWQajU",
+                "origin_server_ts": 1798566222550,
+                "sender": "@brmble:probe.test",
+                "state_key": "@brmble:probe.test",
+                "type": "m.room.member",
+                "unsigned": {}
+              },
+              {
+                "content": {
+                  "displayname": "anna",
+                  "membership": "join"
+                },
+                "event_id": "$yHUCiKSOV7Can86sMMizBzQ_HzIuMpZx4dpIQONAiWY",
+                "origin_server_ts": 1798566222558,
+                "sender": "@1:probe.test",
+                "state_key": "@1:probe.test",
+                "type": "m.room.member",
+                "unsigned": {
+                  "prev_content": {
+                    "displayname": "anna",
+                    "is_direct": false,
+                    "membership": "invite"
+                  },
+                  "prev_sender": "@brmble:probe.test",
+                  "replaces_state": "$1UcN3gVoMw56XlB3Hky8RWreWRcdm2Tilk9Z9QKIKx8"
+                }
+              },
+              {
+                "content": {
+                  "name": "Brmble Custom Companions"
+                },
+                "event_id": "$OqNoiK_j09vsb55uBUtDyadZ9gIfo1z_Tang5eNCo5M",
+                "origin_server_ts": 1798566222551,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.name",
+                "unsigned": {}
+              },
+              {
+                "content": {
+                  "creator": "@brmble:probe.test",
+                  "room_version": "10"
+                },
+                "event_id": "$_eZf_pGPJRTYCIPUibqigsiLIZiU_Y7J1DIYpTLr4TE",
+                "origin_server_ts": 1798566222549,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.create",
+                "unsigned": {}
+              },
+              {
+                "content": {
+                  "history_visibility": "joined"
+                },
+                "event_id": "$8q_x8rvBaYvv8VQwYZZEiVenykeol2sYU-8mxEnKcZ0",
+                "origin_server_ts": 1798566222551,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.history_visibility",
+                "unsigned": {
+                  "prev_content": {
+                    "history_visibility": "shared"
+                  },
+                  "prev_sender": "@brmble:probe.test",
+                  "replaces_state": "$vax3vV5jBxinhot5iin3Z1chapGOxSIo1OwYACBFkD4"
+                }
+              },
+              {
+                "content": {
+                  "guest_access": "can_join"
+                },
+                "event_id": "$T2I9v9n5E1lkiACtL8s4HBChR8usCQgxoYhOHPgHEI4",
+                "origin_server_ts": 1798566222551,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.guest_access",
+                "unsigned": {}
+              },
+              {
+                "content": {
+                  "ban": 100,
+                  "events_default": 100,
+                  "invite": 100,
+                  "kick": 100,
+                  "redact": 100,
+                  "state_default": 100,
+                  "users": {
+                    "@brmble:probe.test": 100
+                  },
+                  "users_default": 0
+                },
+                "event_id": "$kFoD_PBfPKl_uWyjFmScM-OVNVSvUTDwzbMitpbQPm4",
+                "origin_server_ts": 1798566222551,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.power_levels",
+                "unsigned": {
+                  "prev_content": {
+                    "events": {
+                      "m.room.encryption": 100,
+                      "m.room.history_visibility": 100,
+                      "m.room.power_levels": 100,
+                      "m.room.server_acl": 100,
+                      "m.room.tombstone": 100
+                    },
+                    "users": {
+                      "@brmble:probe.test": 100
+                    }
+                  },
+                  "prev_sender": "@brmble:probe.test",
+                  "replaces_state": "$IQYO7r28Zt4umqhtPcbrscTJ7b8L0B9NLOT_R08GJxg"
+                }
+              },
+              {
+                "content": {
+                  "join_rule": "invite"
+                },
+                "event_id": "$uDckFOYgbRKZH4EUoBJsvQjXuQlklyBTOIQhUtPufqA",
+                "origin_server_ts": 1798566222551,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.join_rules",
+                "unsigned": {
+                  "prev_content": {
+                    "join_rule": "invite"
+                  },
+                  "prev_sender": "@brmble:probe.test",
+                  "replaces_state": "$pgKCkB9KUu5EJl2VfwUVTmhAh6hjXhw5xaMrB67dW9s"
+                }
+              }
+            ]
+          }
+        },
+        "!vuktAooyXhtjMbacyq:probe.test": {
+          "summary": {
+            "m.heroes": [
+              "@brmble:probe.test"
+            ],
+            "m.joined_member_count": 2,
+            "m.invited_member_count": 0
+          },
+          "unread_notifications": {
+            "highlight_count": 0,
+            "notification_count": 0
+          },
+          "timeline": {
+            "limited": true,
+            "prev_batch": "133",
+            "events": [
+              {
+                "content": {
+                  "creator": "@brmble:probe.test",
+                  "room_version": "10"
+                },
+                "event_id": "$XFOeE20W9DuRlHtJYEv1ZerEAEL2mqI3U7Pk_AFdKDA",
+                "origin_server_ts": 1798566221067,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.create",
+                "unsigned": {
+                  "age": 4598
+                }
+              },
+              {
+                "content": {
+                  "displayname": "brmble 🏳️‍⚧️",
+                  "is_direct": false,
+                  "membership": "join"
+                },
+                "event_id": "$qPOjCzQJY-os-ZNoEhyAwdT2CjOK4k0c55RQ0mrtmj4",
+                "origin_server_ts": 1798566221068,
+                "sender": "@brmble:probe.test",
+                "state_key": "@brmble:probe.test",
+                "type": "m.room.member",
+                "unsigned": {
+                  "age": 4597
+                }
+              },
+              {
+                "content": {
+                  "events": {
+                    "m.room.encryption": 100,
+                    "m.room.history_visibility": 100,
+                    "m.room.power_levels": 100,
+                    "m.room.server_acl": 100,
+                    "m.room.tombstone": 100
+                  },
+                  "users": {
+                    "@brmble:probe.test": 100
+                  }
+                },
+                "event_id": "$AGi4V3gEE2vYs3o0mZjuaXKlOxhOSS_maIRJKg7tFpI",
+                "origin_server_ts": 1798566221068,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.power_levels",
+                "unsigned": {
+                  "age": 4597
+                }
+              },
+              {
+                "content": {
+                  "join_rule": "invite"
+                },
+                "event_id": "$krXmnhP5fNa7t0BEmXCiUlMZNogreV19Vhi1FoPsiTA",
+                "origin_server_ts": 1798566221069,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.join_rules",
+                "unsigned": {
+                  "age": 4596
+                }
+              },
+              {
+                "content": {
+                  "history_visibility": "shared"
+                },
+                "event_id": "$MSOy5cU5EzZ_kBlcJl0uMSz8UfpE6cgVCfR2zrz9Wh0",
+                "origin_server_ts": 1798566221069,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.history_visibility",
+                "unsigned": {
+                  "age": 4596
+                }
+              },
+              {
+                "content": {
+                  "guest_access": "can_join"
+                },
+                "event_id": "$eupgSCZFJ57phhe06xlBWCHe8RNiJByL-E0WuS1rfJ0",
+                "origin_server_ts": 1798566221069,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.guest_access",
+                "unsigned": {
+                  "age": 4596
+                }
+              },
+              {
+                "content": {
+                  "name": "Root"
+                },
+                "event_id": "$So7981b7vtt2q0c0OyQ9deKYqzXhV7OQJEeeJbb_mNE",
+                "origin_server_ts": 1798566221069,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.name",
+                "unsigned": {
+                  "age": 4596
+                }
+              },
+              {
+                "content": {
+                  "displayname": "anna",
+                  "is_direct": false,
+                  "membership": "invite"
+                },
+                "event_id": "$PY_vPOyTQxtr81F1lnXdTbKMTB6krltISHY8Bt4HtTg",
+                "origin_server_ts": 1798566222537,
+                "sender": "@brmble:probe.test",
+                "state_key": "@1:probe.test",
+                "type": "m.room.member",
+                "unsigned": {
+                  "age": 3128
+                }
+              },
+              {
+                "content": {
+                  "displayname": "anna",
+                  "membership": "join"
+                },
+                "event_id": "$29eSM3INpR81ZykItnQmY6j-ikDc4srJB5O2JpsXVGo",
+                "origin_server_ts": 1798566222538,
+                "sender": "@1:probe.test",
+                "state_key": "@1:probe.test",
+                "type": "m.room.member",
+                "unsigned": {
+                  "age": 3127,
+                  "prev_content": {
+                    "displayname": "anna",
+                    "is_direct": false,
+                    "membership": "invite"
+                  },
+                  "prev_sender": "@brmble:probe.test",
+                  "replaces_state": "$PY_vPOyTQxtr81F1lnXdTbKMTB6krltISHY8Bt4HtTg"
+                }
+              }
+            ]
+          },
+          "state": {
+            "events": [
+              {
+                "content": {
+                  "displayname": "brmble 🏳️‍⚧️",
+                  "is_direct": false,
+                  "membership": "join"
+                },
+                "event_id": "$qPOjCzQJY-os-ZNoEhyAwdT2CjOK4k0c55RQ0mrtmj4",
+                "origin_server_ts": 1798566221068,
+                "sender": "@brmble:probe.test",
+                "state_key": "@brmble:probe.test",
+                "type": "m.room.member",
+                "unsigned": {}
+              },
+              {
+                "content": {
+                  "history_visibility": "shared"
+                },
+                "event_id": "$MSOy5cU5EzZ_kBlcJl0uMSz8UfpE6cgVCfR2zrz9Wh0",
+                "origin_server_ts": 1798566221069,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.history_visibility",
+                "unsigned": {}
+              },
+              {
+                "content": {
+                  "guest_access": "can_join"
+                },
+                "event_id": "$eupgSCZFJ57phhe06xlBWCHe8RNiJByL-E0WuS1rfJ0",
+                "origin_server_ts": 1798566221069,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.guest_access",
+                "unsigned": {}
+              },
+              {
+                "content": {
+                  "creator": "@brmble:probe.test",
+                  "room_version": "10"
+                },
+                "event_id": "$XFOeE20W9DuRlHtJYEv1ZerEAEL2mqI3U7Pk_AFdKDA",
+                "origin_server_ts": 1798566221067,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.create",
+                "unsigned": {}
+              },
+              {
+                "content": {
+                  "displayname": "anna",
+                  "membership": "join"
+                },
+                "event_id": "$29eSM3INpR81ZykItnQmY6j-ikDc4srJB5O2JpsXVGo",
+                "origin_server_ts": 1798566222538,
+                "sender": "@1:probe.test",
+                "state_key": "@1:probe.test",
+                "type": "m.room.member",
+                "unsigned": {
+                  "prev_content": {
+                    "displayname": "anna",
+                    "is_direct": false,
+                    "membership": "invite"
+                  },
+                  "prev_sender": "@brmble:probe.test",
+                  "replaces_state": "$PY_vPOyTQxtr81F1lnXdTbKMTB6krltISHY8Bt4HtTg"
+                }
+              },
+              {
+                "content": {
+                  "join_rule": "invite"
+                },
+                "event_id": "$krXmnhP5fNa7t0BEmXCiUlMZNogreV19Vhi1FoPsiTA",
+                "origin_server_ts": 1798566221069,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.join_rules",
+                "unsigned": {}
+              },
+              {
+                "content": {
+                  "events": {
+                    "m.room.encryption": 100,
+                    "m.room.history_visibility": 100,
+                    "m.room.power_levels": 100,
+                    "m.room.server_acl": 100,
+                    "m.room.tombstone": 100
+                  },
+                  "users": {
+                    "@brmble:probe.test": 100
+                  }
+                },
+                "event_id": "$AGi4V3gEE2vYs3o0mZjuaXKlOxhOSS_maIRJKg7tFpI",
+                "origin_server_ts": 1798566221068,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.power_levels",
+                "unsigned": {}
+              },
+              {
+                "content": {
+                  "name": "Root"
+                },
+                "event_id": "$So7981b7vtt2q0c0OyQ9deKYqzXhV7OQJEeeJbb_mNE",
+                "origin_server_ts": 1798566221069,
+                "sender": "@brmble:probe.test",
+                "state_key": "",
+                "type": "m.room.name",
+                "unsigned": {}
+              }
+            ]
+          }
+        }
+      }
+    },
+    "presence": {
+      "events": [
+        {
+          "type": "m.presence",
+          "content": {
+            "currently_active": true,
+            "displayname": "anna",
+            "presence": "online"
+          },
+          "sender": "@1:probe.test"
+        }
+      ]
+    },
+    "account_data": {
+      "events": [
+        {
+          "content": {
+            "global": {
+              "content": [
+                {
+                  "actions": [
+                    "notify",
+                    {
+                      "set_tweak": "sound",
+                      "value": "default"
+                    },
+                    {
+                      "set_tweak": "highlight"
+                    }
+                  ],
+                  "default": true,
+                  "enabled": true,
+                  "pattern": "1",
+                  "rule_id": ".m.rule.contains_user_name"
+                }
+              ],
+              "override": [
+                {
+                  "actions": [],
+                  "conditions": [],
+                  "default": true,
+                  "enabled": false,
+                  "rule_id": ".m.rule.master"
+                },
+                {
+                  "actions": [],
+                  "conditions": [
+                    {
+                      "key": "content.msgtype",
+                      "kind": "event_match",
+                      "pattern": "m.notice"
+                    }
+                  ],
+                  "default": true,
+                  "enabled": true,
+                  "rule_id": ".m.rule.suppress_notices"
+                },
+                {
+                  "actions": [
+                    "notify",
+                    {
+                      "set_tweak": "sound",
+                      "value": "default"
+                    },
+                    {
+                      "set_tweak": "highlight",
+                      "value": false
+                    }
+                  ],
+                  "conditions": [
+                    {
+                      "key": "type",
+                      "kind": "event_match",
+                      "pattern": "m.room.member"
+                    },
+                    {
+                      "key": "content.membership",
+                      "kind": "event_match",
+                      "pattern": "invite"
+                    },
+                    {
+                      "key": "state_key",
+                      "kind": "event_match",
+                      "pattern": "@1:probe.test"
+                    }
+                  ],
+                  "default": true,
+                  "enabled": true,
+                  "rule_id": ".m.rule.invite_for_me"
+                },
+                {
+                  "actions": [],
+                  "conditions": [
+                    {
+                      "key": "type",
+                      "kind": "event_match",
+                      "pattern": "m.room.member"
+                    }
+                  ],
+                  "default": true,
+                  "enabled": true,
+                  "rule_id": ".m.rule.member_event"
+                },
+                {
+                  "actions": [
+                    "notify",
+                    {
+                      "set_tweak": "sound",
+                      "value": "default"
+                    },
+                    {
+                      "set_tweak": "highlight"
+                    }
+                  ],
+                  "conditions": [
+                    {
+                      "key": "content.m\\.mentions.user_ids",
+                      "kind": "event_property_contains",
+                      "value": "@1:probe.test"
+                    }
+                  ],
+                  "default": true,
+                  "enabled": true,
+                  "rule_id": ".m.rule.is_user_mention"
+                },
+                {
+                  "actions": [
+                    "notify",
+                    {
+                      "set_tweak": "sound",
+                      "value": "default"
+                    },
+                    {
+                      "set_tweak": "highlight"
+                    }
+                  ],
+                  "conditions": [
+                    {
+                      "kind": "contains_display_name"
+                    }
+                  ],
+                  "default": true,
+                  "enabled": true,
+                  "rule_id": ".m.rule.contains_display_name"
+                },
+                {
+                  "actions": [
+                    "notify",
+                    {
+                      "set_tweak": "highlight"
+                    }
+                  ],
+                  "conditions": [
+                    {
+                      "key": "content.m\\.mentions.room",
+                      "kind": "event_property_is",
+                      "value": true
+                    },
+                    {
+                      "key": "room",
+                      "kind": "sender_notification_permission"
+                    }
+                  ],
+                  "default": true,
+                  "enabled": true,
+                  "rule_id": ".m.rule.is_room_mention"
+                },
+                {
+                  "actions": [
+                    "notify",
+                    {
+                      "set_tweak": "highlight"
+                    }
+                  ],
+                  "conditions": [
+                    {
+                      "key": "content.body",
+                      "kind": "event_match",
+                      "pattern": "@room"
+                    },
+                    {
+                      "key": "room",
+                      "kind": "sender_notification_permission"
+                    }
+                  ],
+                  "default": true,
+                  "enabled": true,
+                  "rule_id": ".m.rule.roomnotif"
+                },
+                {
+                  "actions": [
+                    "notify",
+                    {
+                      "set_tweak": "highlight"
+                    }
+                  ],
+                  "conditions": [
+                    {
+                      "key": "type",
+                      "kind": "event_match",
+                      "pattern": "m.room.tombstone"
+                    },
+                    {
+                      "key": "state_key",
+                      "kind": "event_match",
+                      "pattern": ""
+                    }
+                  ],
+                  "default": true,
+                  "enabled": true,
+                  "rule_id": ".m.rule.tombstone"
+                },
+                {
+                  "actions": [],
+                  "conditions": [
+                    {
+                      "key": "type",
+                      "kind": "event_match",
+                      "pattern": "m.reaction"
+                    }
+                  ],
+                  "default": true,
+                  "enabled": true,
+                  "rule_id": ".m.rule.reaction"
+                },
+                {
+                  "actions": [],
+                  "conditions": [
+                    {
+                      "key": "type",
+                      "kind": "event_match",
+                      "pattern": "m.room.server_acl"
+                    },
+                    {
+                      "key": "state_key",
+                      "kind": "event_match",
+                      "pattern": ""
+                    }
+                  ],
+                  "default": true,
+                  "enabled": true,
+                  "rule_id": ".m.rule.room.server_acl"
+                },
+                {
+                  "actions": [],
+                  "conditions": [
+                    {
+                      "key": "content.m\\.relates_to.rel_type",
+                      "kind": "event_property_is",
+                      "value": "m.replace"
+                    }
+                  ],
+                  "default": true,
+                  "enabled": true,
+                  "rule_id": ".m.rule.suppress_edits"
+                }
+              ],
+              "underride": [
+                {
+                  "actions": [
+                    "notify",
+                    {
+                      "set_tweak": "sound",
+                      "value": "ring"
+                    },
+                    {
+                      "set_tweak": "highlight",
+                      "value": false
+                    }
+                  ],
+                  "conditions": [
+                    {
+                      "key": "type",
+                      "kind": "event_match",
+                      "pattern": "m.call.invite"
+                    }
+                  ],
+                  "default": true,
+                  "enabled": true,
+                  "rule_id": ".m.rule.call"
+                },
+                {
+                  "actions": [
+                    "notify",
+                    {
+                      "set_tweak": "sound",
+                      "value": "default"
+                    },
+                    {
+                      "set_tweak": "highlight",
+                      "value": false
+                    }
+                  ],
+                  "conditions": [
+                    {
+                      "is": "2",
+                      "kind": "room_member_count"
+                    },
+                    {
+                      "key": "type",
+                      "kind": "event_match",
+                      "pattern": "m.room.encrypted"
+                    }
+                  ],
+                  "default": true,
+                  "enabled": true,
+                  "rule_id": ".m.rule.encrypted_room_one_to_one"
+                },
+                {
+                  "actions": [
+                    "notify",
+                    {
+                      "set_tweak": "sound",
+                      "value": "default"
+                    },
+                    {
+                      "set_tweak": "highlight",
+                      "value": false
+                    }
+                  ],
+                  "conditions": [
+                    {
+                      "is": "2",
+                      "kind": "room_member_count"
+                    },
+                    {
+                      "key": "type",
+                      "kind": "event_match",
+                      "pattern": "m.room.message"
+                    }
+                  ],
+                  "default": true,
+                  "enabled": true,
+                  "rule_id": ".m.rule.room_one_to_one"
+                },
+                {
+                  "actions": [
+                    "notify",
+                    {
+                      "set_tweak": "highlight",
+                      "value": false
+                    }
+                  ],
+                  "conditions": [
+                    {
+                      "key": "type",
+                      "kind": "event_match",
+                      "pattern": "m.room.message"
+                    }
+                  ],
+                  "default": true,
+                  "enabled": true,
+                  "rule_id": ".m.rule.message"
+                },
+                {
+                  "actions": [
+                    "notify",
+                    {
+                      "set_tweak": "highlight",
+                      "value": false
+                    }
+                  ],
+                  "conditions": [
+                    {
+                      "key": "type",
+                      "kind": "event_match",
+                      "pattern": "m.room.encrypted"
+                    }
+                  ],
+                  "default": true,
+                  "enabled": true,
+                  "rule_id": ".m.rule.encrypted"
+                }
+              ]
+            }
+          },
+          "type": "m.push_rules"
+        }
+      ]
+    },
+    "device_unused_fallback_key_types": null
+  }
+}

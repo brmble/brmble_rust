@@ -2,6 +2,7 @@
 
 mod bar;
 mod channels;
+mod chat;
 mod field;
 mod frame;
 mod key;
@@ -30,6 +31,7 @@ use gpui::{
 use crate::link::{Front, Intent};
 use crate::model::{Item, Model, Stage, Talk};
 use crate::words;
+use chat::ChatView;
 use field::Field;
 use key::Swallowed;
 use look::{BACKGROUND, FONT, INK};
@@ -183,6 +185,10 @@ struct View {
     /// The real state of a key or button. Tests have their own.
     is_down: fn(Input) -> Option<bool>,
 
+    chat: ChatView,
+    /// What the user writes for the others.
+    words: Entity<Field>,
+
     /// The person whose volume is open.
     adjusted: Option<u32>,
 
@@ -191,7 +197,7 @@ struct View {
     /// The button that chooses the talk key.
     key: FocusHandle,
     swallowed: Swallowed,
-    _subscriptions: [Subscription; 7],
+    _subscriptions: [Subscription; 10],
 }
 
 impl View {
@@ -209,7 +215,17 @@ impl View {
         };
         let address = field("connect-address", "Address of the server", false, cx);
         let password = field("connect-password", "Password of the server", true, cx);
+        let words = cx.new(|cx| Field::new("chat-text", "Message", false, cx).prose(chat::LONGEST));
+        let writing = words.read(cx).focus_handle().clone();
         let subscriptions = [
+            cx.on_focus(&writing, window, |this, window, cx| {
+                this.tell_writes(window, cx);
+            }),
+            cx.on_blur(&writing, window, |this, window, cx| {
+                this.tell_writes(window, cx);
+            }),
+            // The button to send is only there with a text.
+            cx.observe(&words, |_, _, cx| cx.notify()),
             cx.observe(&address, |this, _, cx| this.address_changed(cx)),
             cx.observe(&password, |this, _, cx| this.password_changed(cx)),
             cx.on_blur(&talk, window, |this, window, cx| {
@@ -257,6 +273,7 @@ impl View {
                         this.look(window, cx);
                     }
                     this.check_hold(cx);
+                    this.follow_chat(window, cx);
                 });
                 if looked.is_err() {
                     return;
@@ -287,6 +304,8 @@ impl View {
             talk,
             held: None,
             is_down: input::is_down,
+            chat: ChatView::default(),
+            words,
             adjusted: None,
             open_settings: stop(cx),
             settings: false,
@@ -352,12 +371,17 @@ impl View {
             self.page_scroll.reset();
             self.adjusted = None;
             self.people_scroll.reset();
+            if Page::from(&self.model.stage) != Page::Main {
+                self.chat.close();
+                self.words.update(cx, |field, cx| field.set("", cx));
+            }
             self.fill_in(cx);
             self.start(window, cx);
             if let Some(channel) = self.model.own_channel() {
                 self.cursor = Item::Channel(channel);
             }
         }
+        self.follow_chat(window, cx);
         cx.notify();
     }
 
@@ -513,7 +537,7 @@ impl Render for View {
                     .child(column)
                     .when(main, |row| row.child(self.side(narrow, window, cx))),
             )
-            .children(voice.map(|voice| self.bar(&voice, narrow, low, cx)))
+            .children(voice.map(|voice| self.bar(&voice, narrow, low, window, cx)))
     }
 }
 

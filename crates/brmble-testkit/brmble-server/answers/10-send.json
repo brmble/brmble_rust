@@ -1,0 +1,17 @@
+{
+  "request": {
+    "method": "PUT",
+    "path": "/_matrix/client/v3/rooms/%21Hz90oR8GVBbKqolh80%3Aprobe.test/send/m.room.message/7c894fd387762e42",
+    "body": {
+      "msgtype": "m.text",
+      "body": "hello <b> & é"
+    }
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "event_id": "$kpXgwT6gBBdu1_OrBx0F9W797q05jBWR8hnYIBN_1uQ"
+  }
+}

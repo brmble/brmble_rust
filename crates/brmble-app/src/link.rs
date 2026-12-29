@@ -36,9 +36,34 @@ impl fmt::Debug for Password {
     }
 }
 
+/// What somebody writes, on its way to the worker. It does not show up in messages for developers either.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Words(pub String);
+
+impl fmt::Debug for Words {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Words(..)")
+    }
+}
+
 /// What the user wants.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Intent {
+    /// A message for a channel. Each one has another `number`, so that none takes the place of another.
+    Say {
+        number: u64,
+        channel: u32,
+        words: Words,
+    },
+    /// Sends a message again that was not sent, by the number of its line.
+    SayAgain(u64),
+    /// Takes it away.
+    TakeBack(u64),
+    /// The user saw the chat of a channel up to this line.
+    Read {
+        channel: u32,
+        number: u64,
+    },
     /// Whether the account of the old client comes along.
     OldAccount(bool),
     Connect(Login, Password),
@@ -96,6 +121,9 @@ pub enum Intent {
 /// that comes back finds the last wish and not the whole way to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
+    Say(u64),
+    Line(u64),
+    Read(u32),
     Mute,
     Deafen,
     Talk,
@@ -118,6 +146,9 @@ enum Kind {
 impl Intent {
     fn kind(&self) -> Kind {
         match self {
+            Self::Say { number, .. } => Kind::Say(*number),
+            Self::SayAgain(number) | Self::TakeBack(number) => Kind::Line(*number),
+            Self::Read { channel, .. } => Kind::Read(*channel),
             Self::Mute(_) => Kind::Mute,
             Self::Deafen(_) => Kind::Deafen,
             Self::Press | Self::Release => Kind::Talk,
@@ -187,6 +218,9 @@ struct Shared {
     /// Goes up as long as somebody holds the talk button. 0 means that nobody does. It is a number and
     /// not a time, so that both sides need only their own clock.
     held: AtomicU64,
+    /// The user writes a message. The call looks at this itself, so it also counts while the worker stands
+    /// still.
+    writes: Arc<AtomicBool>,
     /// The number of the intent for the choice of a key that the user still wants, or 0, or [`TAKEN`].
     chooses: AtomicU64,
     /// What the call did until now, for a test that has to explain why it failed.
@@ -223,6 +257,7 @@ pub fn link(model: Model, now: Instant) -> (Front, Back, wake::Receiver<()>) {
         inbox: Mutex::new(Inbox::new()),
         closed: AtomicBool::new(false),
         held: AtomicU64::new(0),
+        writes: Arc::default(),
         chooses: AtomicU64::new(0),
         #[cfg(test)]
         report: Mutex::default(),
@@ -358,6 +393,11 @@ impl Front {
         }
         // Full means that it will look anyway. Without a worker the intent stays open, and that shows.
         let _ = self.bell.try_send(());
+    }
+
+    /// Whether the user writes a message now, see [`CallConfig::writes`](brmble_client::call::CallConfig::writes).
+    pub fn writes(&self, writes: bool) {
+        self.shared.writes.store(writes, Ordering::Release);
     }
 
     /// The talk button is still down. `false` if it is not down for the worker any more, because it did
@@ -515,6 +555,11 @@ impl Back {
             shared: self.shared.clone(),
             number,
         }
+    }
+
+    /// For the call: see [`Front::writes`].
+    pub fn writes(&self) -> Arc<AtomicBool> {
+        self.shared.writes.clone()
     }
 
     /// Whether somebody holds the talk button, as far as the window says. Ask this in every round.

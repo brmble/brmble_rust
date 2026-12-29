@@ -34,55 +34,60 @@ pub fn sign(state: PersonState) -> (Option<&'static str>, u32) {
 }
 
 impl View {
-    pub(super) fn people(&self, narrow: bool, low: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn people(&mut self, narrow: bool, low: bool, cx: &mut Context<Self>) -> Div {
         let channel = self.model.own_channel();
         let name = channel.map_or_else(String::new, |id| self.model.channel_name(id));
         let people = channel.map_or_else(Vec::new, |id| self.model.people(id));
         let count = count(people.len());
         let side = px(if narrow { 20. } else { 32. });
-        div()
+        let title = part("people-title", Role::Heading, format!("{name}, {count}"))
+            .aria_level(1)
             .flex_1()
             .min_w_0()
-            .min_h_0()
             .flex()
-            .flex_col()
+            .items_center()
+            .gap(px(12.))
             .child(
-                part("people-title", Role::Heading, format!("{name}, {count}"))
-                    .aria_level(1)
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(12.))
-                    .px(side)
-                    .py(px(if low { 8. } else { 12. }))
-                    .border_b_1()
-                    .border_color(rgb(LINE))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(18.))
-                            .line_height(px(32.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(name.clone()),
-                    )
-                    .child(div().flex_none().text_color(rgb(INK_SOFT)).child(count)),
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(18.))
+                    .line_height(px(32.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(name.clone()),
             )
-            .child(scrolls(
-                self.people_scroll.handle(),
-                part("people", Role::List, format!("People in {name}"))
-                    .track_scroll(self.people_scroll.handle())
-                    .size_full()
-                    .overflow_y_scroll()
-                    .px(side)
-                    .py(px(if low { 8. } else { 16. }))
-                    .children(people.iter().map(|(session, _)| {
-                        let open = self.adjusted == Some(*session) && self.can_adjust(*session);
-                        div()
-                            .child(self.person(*session, low, cx))
-                            .children(open.then(|| self.volume(*session, cx)))
-                    })),
-            ))
+            .child(div().flex_none().text_color(rgb(INK_SOFT)).child(count));
+        let column = div().flex_1().min_w_0().min_h_0().flex().flex_col().child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(12.))
+                .px(side)
+                .py(px(if low { 8. } else { 12. }))
+                .border_b_1()
+                .border_color(rgb(LINE))
+                .child(title)
+                .child(self.tabs(cx)),
+        );
+        if self.chat.open {
+            return column.child(self.chat(&name, narrow, low, cx));
+        }
+        column.child(scrolls(
+            self.people_scroll.handle(),
+            part("people", Role::List, format!("People in {name}"))
+                .track_scroll(self.people_scroll.handle())
+                .size_full()
+                .overflow_y_scroll()
+                .px(side)
+                .py(px(if low { 8. } else { 16. }))
+                .children(people.iter().map(|(session, _)| {
+                    let open = self.adjusted == Some(*session) && self.can_adjust(*session);
+                    div()
+                        .child(self.person(*session, low, cx))
+                        .children(open.then(|| self.volume(*session, cx)))
+                })),
+        ))
     }
 
     fn person(&self, session: u32, low: bool, cx: &mut Context<Self>) -> Part {

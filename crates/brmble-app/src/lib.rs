@@ -7,6 +7,7 @@
 //! | [`link`] | Intents to the worker, models and signs of life back |
 //! | [`worker`], [`files`] | The real client, and everything on the disk |
 //! | [`accounts`] | Who we are on a server |
+//! | [`chat`] | What people wrote since we came, in memory only, and what of it is new |
 //! | [`sound`] | Devices to choose from, why one does not work, how loud somebody is |
 //! | [`key`] | What the talk key does, why the microphone closed, how a choice ended |
 //! | `keyboard` | An imagined keyboard, for tests and the feature `driver` only |
@@ -22,6 +23,7 @@ compile_error!(
 );
 
 pub mod accounts;
+pub mod chat;
 pub mod demo;
 pub mod files;
 pub mod key;

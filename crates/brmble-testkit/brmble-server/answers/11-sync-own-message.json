@@ -1,0 +1,35 @@
+{
+  "body": {
+    "next_batch": "321",
+    "rooms": {
+      "join": {
+        "!Hz90oR8GVBbKqolh80:probe.test": {
+          "unread_notifications": {
+            "highlight_count": 0,
+            "notification_count": 0
+          },
+          "timeline": {
+            "prev_batch": "321",
+            "events": [
+              {
+                "content": {
+                  "body": "hello <b> & é",
+                  "msgtype": "m.text"
+                },
+                "event_id": "$kpXgwT6gBBdu1_OrBx0F9W797q05jBWR8hnYIBN_1uQ",
+                "origin_server_ts": 1798566225673,
+                "sender": "@1:probe.test",
+                "type": "m.room.message",
+                "unsigned": {
+                  "age": 8,
+                  "transaction_id": "7c894fd387762e42"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "device_unused_fallback_key_types": null
+  }
+}

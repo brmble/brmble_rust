@@ -8,8 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use brmble_client::*;
-use brmble_proto::control::messages::UserState;
-use brmble_testkit::fake_server::{FakeServer, Seen};
+use brmble_proto::control::messages::{TextMessage, UserState};
+use brmble_testkit::fake_server::{FakeServer, Seen, WELCOME};
 use brmble_testkit::relay::Relay;
 use common::call::{self, Case};
 use common::*;
@@ -396,6 +396,67 @@ fn item_09_nothing_leaves_once_muting_returned() {
     }
     let muted = |sequence| matches!(sequence % 10, 1 | 2);
     assert_eq!(heard(&muted), 0, "speech of a muted user");
+}
+
+#[test]
+fn text_goes_both_ways() {
+    let (fake, server) = start();
+    common::text_goes_both_ways(&server);
+    assert_eq!(fake.count(|seen| matches!(seen, Seen::Text { .. })), 14);
+    assert_eq!(fake.count(|seen| matches!(seen, Seen::Dropped(_))), 0);
+}
+
+#[test]
+fn the_welcome_text_arrives() {
+    let (_fake, server) = start();
+    let mut anna = TestUser::start(config(&server, "anna"));
+    anna.wait("welcome", SOON, |event| {
+        *event == Event::Welcome(WELCOME.into())
+    });
+}
+
+/// Nobody reads what others write, and it does not stop. Voice, events and commands go on as before.
+#[test]
+fn limits_a_flood_of_text_disturbs_nobody() {
+    const TEXTS: u64 = 5000;
+    let (fake, server) = start();
+    let mut users = ["anna", "ben"].map(|name| TestUser::online(&server, name));
+    warm_up(&mut users, Route::Udp);
+    let [anna, ben] = &mut users;
+    let session = fake.session_of("anna").unwrap();
+    let text = TextMessage {
+        channel_id: Some(0),
+        message: "<b>a &lt;".repeat(1000).into(),
+        ..Default::default()
+    };
+    let huge = TextMessage {
+        message: vec![b'<'; 300 * 1024],
+        ..text.clone()
+    };
+    let talker = ben.talk();
+    anna.hears_over_udp("ben");
+    fake.tell(session, vec![huge.into()]);
+    for _ in 0..TEXTS / 50 {
+        fake.tell(session, vec![text.clone().into(); 50]);
+    }
+    let deadline = Instant::now() + SOON;
+    let mut before = anna.hears("ben").sequence;
+    while anna.texts.missed() < TEXTS + 1 - 64 {
+        assert!(Instant::now() < deadline, "{} missed", anna.texts.missed());
+        let asked = Instant::now();
+        anna.client.snapshot();
+        assert!(asked.elapsed() < secs(1));
+        let sequence = anna.hears("ben").sequence;
+        assert_eq!(sequence, before + 2, "a packet is missing");
+        before = sequence;
+    }
+    ben.stop(talker);
+    let mut read = 0;
+    while let Some(text) = anna.texts.try_recv() {
+        assert!(text.text.starts_with("a <a <"));
+        read += 1;
+    }
+    assert_eq!((read, anna.texts.missed()), (64, TEXTS + 1 - 64));
 }
 
 /// Every question of 6 bytes asks for an answer of 24. Without a limit they fill our memory.

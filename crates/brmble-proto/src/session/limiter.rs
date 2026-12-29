@@ -41,6 +41,17 @@ impl RateLimiter {
         true
     }
 
+    /// Whether all places are free. It only looks: every message that the server counts makes it forget
+    /// a part of a second, and one that is not sent must not do that here.
+    pub fn is_empty(&self, now: Time) -> bool {
+        self.used == 0 || self.empty_at() <= now
+    }
+
+    /// When all places are free, if nothing takes one before.
+    pub fn empty_at(&self) -> Time {
+        self.since + PERIOD * self.used
+    }
+
     /// When the next place becomes free, after [`take`](Self::take) returned false.
     pub fn free_at(&self) -> Time {
         self.since + PERIOD
@@ -78,20 +89,35 @@ mod tests {
         /// Whatever the user does, the server never drops a message, even with 50 ms of jitter.
         #[test]
         fn server_never_limits_us(
-            steps in prop::collection::vec((0..3000u64, 0..50u64), 1..400),
+            steps in prop::collection::vec((0..3000u64, 0..50u64, any::<bool>()), 1..400),
         ) {
             let mut ours = RateLimiter::new(Time::ZERO);
             let mut server = ServerBucket { tokens: 0, since: 0 };
             let mut now = 0;
             let mut arrival = 0;
-            for (gap, delay) in steps {
+            for (gap, delay, is_text) in steps {
                 now += gap;
-                if ours.take(Duration::from_millis(now)) {
+                let time = Duration::from_millis(now);
+                if (!is_text || ours.is_empty(time)) && ours.take(time) {
                     arrival = arrival.max(now + delay);
                     prop_assert!(server.accepts(arrival));
                 }
             }
         }
+    }
+
+    #[test]
+    fn all_places_are_free_when_promised() {
+        let mut limiter = RateLimiter::new(Time::ZERO);
+        assert!(limiter.is_empty(Time::ZERO));
+        for _ in 0..3 {
+            assert!(limiter.take(Duration::from_millis(300)));
+        }
+        let empty = limiter.empty_at();
+        assert!(!limiter.is_empty(empty - Duration::from_millis(1)));
+        assert!(limiter.is_empty(empty));
+        // Four changes fit now, so three after a text.
+        assert_eq!((0..9).filter(|_| limiter.take(empty)).count(), 4);
     }
 
     #[test]

@@ -496,8 +496,9 @@ fn main_button(id: &'static str, name: &'static str) -> Part {
         .child(name)
 }
 
-pub fn other_button(id: impl Into<SharedString>, name: &'static str) -> Part {
-    button(id, name, FOCUS, BACKGROUND, HOVER)
+pub fn other_button(id: impl Into<SharedString>, name: impl Into<SharedString>) -> Part {
+    let name = name.into();
+    button(id, name.clone(), FOCUS, BACKGROUND, HOVER)
         .border_color(rgb(INK_SOFT))
         .text_color(rgb(INK))
         .child(name)

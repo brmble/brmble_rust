@@ -11,8 +11,9 @@ use std::collections::BTreeMap;
 use std::io;
 use std::mem;
 use std::net::IpAddr;
+use std::sync::atomic::AtomicBool;
 #[cfg(test)]
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -25,14 +26,15 @@ use brmble_client::storage::{Protector, Secret};
 use brmble_client::talk_key::{Choosing, Key, Keyboard, NotChosen};
 use brmble_client::{
     Channel, ClientConfig, Clock, DenyType, Event, Events, Fingerprint, JoinError, OfflineReason,
-    ROOT_CHANNEL, Route, ServerAddress, Time, TransmitMode, User, UserHash, VoiceBlocked,
-    VoiceSettings,
+    ROOT_CHANNEL, Route, ServerAddress, TextTarget, Texts, Time, TransmitMode, User, UserHash,
+    VoiceBlocked, VoiceSettings,
 };
 use futures::channel::mpsc::Receiver;
 
+use crate::chat::Sending;
 use crate::files::{Access, Done, Files, Job, Kept, Opened, Place};
 use crate::key::{Choice, KeyWatch, Unchosen};
-use crate::link::{Asked, Back, Closed, Front, Intent, Password, link};
+use crate::link::{Asked, Back, Closed, Front, Intent, Password, Words, link};
 use crate::model::{Login, Model, Stage, Strictness, Talk, Voice};
 use crate::notice::Notice;
 use crate::sound::{self, Devices, KeptDevice, Lister, Side, Watch};
@@ -52,6 +54,8 @@ const LEVEL: Duration = Duration::from_millis(100);
 const AGAIN: Duration = Duration::from_millis(100);
 /// How often the list of devices is read while somebody looks at it.
 const LIST: Duration = Duration::from_secs(2);
+/// Texts that one round reads.
+const TEXTS: usize = 64;
 /// Every connection starts in the tunnel, so only a longer time is worth a message.
 const TUNNEL: Duration = Duration::from_secs(10);
 /// A server can send names of megabytes. Nobody can read more than this.
@@ -100,6 +104,7 @@ pub fn start(options: Options) -> io::Result<(Front, Receiver<()>, Worker)> {
         state.unanswered = options.unanswered;
     }
     let (front, back, changes) = link(state.model.clone(), Instant::now());
+    state.keys.writes = back.writes();
     let thread = thread::Builder::new().name("brmble-app".into());
     let thread = thread.spawn(move || state.run(back))?;
     Ok((front, changes, Worker(thread)))
@@ -137,6 +142,8 @@ struct State {
 #[derive(Default)]
 struct Keys {
     keyboard: Option<Arc<dyn Keyboard>>,
+    /// The user writes a message.
+    writes: Arc<AtomicBool>,
     key: Option<Key>,
     /// Comes with the intent to choose a key.
     asked: Option<Asked>,
@@ -163,6 +170,9 @@ struct Sound {
 struct Call {
     voice: brmble_client::call::Call,
     events: Events,
+    texts: Texts,
+    /// How many texts got lost, as far as the model knows.
+    missed: u64,
     devices: mpsc::Receiver<(Direction, DeviceEvent)>,
     key: KeyWatch,
     line: Line,
@@ -344,6 +354,7 @@ impl State {
             self.on_done(done);
         }
         let more = self.read_events(now);
+        self.read_texts();
         self.tell_levels(now);
         self.list_devices(now);
         self.read_choice(now);
@@ -369,6 +380,41 @@ impl State {
             }
         }
         false
+    }
+
+    /// What others wrote. The queue has an end, so this has one too.
+    fn read_texts(&mut self) {
+        let online = self.model.stage == Stage::Online;
+        let here = self.model.own_channel().filter(|_| online);
+        if !self.model.chat.is_in(here) {
+            let chat = Arc::make_mut(&mut self.model.chat);
+            match here {
+                Some(channel) => chat.enter(channel),
+                None => chat.leave(),
+            }
+        }
+        let Some(call) = &mut self.call else {
+            return;
+        };
+        for _ in 0..TEXTS {
+            let Some(text) = call.texts.try_recv() else {
+                break;
+            };
+            Arc::make_mut(&mut self.model.chat).receive(text);
+        }
+        let missed = call.texts.missed();
+        if missed > call.missed {
+            Arc::make_mut(&mut self.model.chat).miss(missed - call.missed);
+            call.missed = missed;
+        }
+    }
+
+    fn say(&mut self, channel: u32, words: String) {
+        let online = self.model.stage == Stage::Online;
+        let call = self.call.as_ref().filter(|_| online);
+        let target = TextTarget::Channel(channel);
+        let id = call.map(|call| call.voice.send_text(target, words.clone()));
+        Arc::make_mut(&mut self.model.chat).say(channel, words, id);
     }
 
     /// Somebody is there. Whoever we know has the volume of the last time.
@@ -820,12 +866,16 @@ impl State {
                 let StartedCall {
                     call: voice,
                     events,
+                    texts,
                     devices,
+                    ..
                 } = started;
                 voice.connect();
                 self.call = Some(Call {
                     voice,
                     events,
+                    texts,
+                    missed: 0,
                     devices,
                     key: KeyWatch::default(),
                     line: Line::new(),
@@ -860,6 +910,7 @@ impl State {
             },
             bluetooth: self.kept.headsets.ids(),
             keyboard: self.keys.keyboard.clone(),
+            writes: self.keys.writes.clone(),
             ..usual
         }
     }
@@ -922,6 +973,23 @@ impl State {
             return;
         }
         match intent {
+            Intent::Say {
+                channel,
+                words: Words(words),
+                ..
+            } => self.say(channel, words),
+            Intent::SayAgain(number) => {
+                let back = Arc::make_mut(&mut self.model.chat).take_back(number);
+                if let Some((channel, words)) = back {
+                    self.say(channel, words);
+                }
+            }
+            Intent::TakeBack(number) => {
+                Arc::make_mut(&mut self.model.chat).take_back(number);
+            }
+            Intent::Read { channel, number } => {
+                Arc::make_mut(&mut self.model.chat).read(channel, number);
+            }
             Intent::OldAccount(true) => {
                 self.model.stage = Stage::Starting;
                 self.files.send(Job::TakeOver(self.kept.clone()));
@@ -1236,10 +1304,15 @@ fn apply(
                 &mut line.channels
             };
             channels.remove(&id);
+            if online {
+                Arc::make_mut(&mut model.chat).retain(|channel| channel != id);
+            }
         }
         Event::Online { session } => {
             model.users = mem::take(&mut line.users);
             model.channels = mem::take(&mut line.channels);
+            let channels = &model.channels;
+            Arc::make_mut(&mut model.chat).retain(|channel| channels.contains_key(&channel));
             line.forget_levels();
             model.me = session;
             model.server = server_name(model, server);
@@ -1265,7 +1338,11 @@ fn apply(
             line.tunnel.get_or_insert(now);
         }
         Event::Route(Route::Udp) => line.tunnel = None,
-        Event::BandwidthLimit(_) | Event::Copies(_) => {}
+        Event::BandwidthLimit(_) | Event::Copies(_) | Event::Welcome(_) => {}
+        Event::TextSent(id) => Arc::make_mut(&mut model.chat).answer(id, Sending::Sent),
+        Event::TextNotSent { id, error } => {
+            Arc::make_mut(&mut model.chat).answer(id, Sending::Failed(error));
+        }
         Event::PermissionDenied {
             kind,
             permission,

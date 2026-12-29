@@ -48,7 +48,7 @@ mod sending;
 pub(crate) mod whole;
 
 use std::io;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -72,8 +72,8 @@ pub use brmble_engine::playout::{Level, PlayoutConfig};
 use crate::talk_key::{Key, Keyboard};
 use crate::voice::Standing;
 use crate::{
-    Client, ClientConfig, Clock, Credentials, Events, Fingerprint, Snapshot, Started, Time,
-    TransmitMode,
+    Client, ClientConfig, Clock, Credentials, Events, Fingerprint, Snapshot, Started, TextId,
+    TextTarget, Texts, Time, TransmitMode,
 };
 use bluetooth::Guard;
 use key::{Ends, TalkKey};
@@ -107,6 +107,10 @@ pub struct CallConfig {
     /// Where the talk key comes from: [`talk_key::keyboard`](crate::talk_key::keyboard). `None` if this
     /// program does not need one. No key is read before [`Call::set_talk_key`].
     pub keyboard: Option<Arc<dyn Keyboard>>,
+    /// The program sets this while the user writes in one of its windows. As long as such a window is in
+    /// front, a talk key that [types](crate::talk_key::KeyKind::Types) then only does that. Otherwise the
+    /// first letter would open the microphone. A hold from before goes on.
+    pub writes: Arc<AtomicBool>,
 }
 
 impl Default for CallConfig {
@@ -124,6 +128,7 @@ impl Default for CallConfig {
             volume: 1.0,
             bluetooth: Vec::new(),
             keyboard: None,
+            writes: Arc::default(),
         }
     }
 }
@@ -146,6 +151,8 @@ pub struct StartedCall {
     pub call: Call,
     /// What happens on the server. Keep reading them, see [`Events`].
     pub events: Events,
+    /// What others write. Who does not want it can drop this.
+    pub texts: Texts,
     /// What happens with the devices.
     pub devices: Receiver<(Direction, DeviceEvent)>,
 }
@@ -290,6 +297,7 @@ impl Call {
         let Started {
             client,
             events,
+            texts,
             voice_sender,
             voice_receiver,
         } = Client::start(client)?;
@@ -348,7 +356,7 @@ impl Call {
             playing: to_playing.clone(),
         };
         let call = Self {
-            talk_key: TalkKey::new(config.keyboard, ends, mode, wishes.silent()),
+            talk_key: TalkKey::new(config.keyboard, config.writes, ends, mode, wishes.silent()),
             client: Some(client),
             backend,
             board,
@@ -371,6 +379,7 @@ impl Call {
             started: StartedCall {
                 call,
                 events,
+                texts,
                 devices,
             },
             sending,
@@ -399,6 +408,11 @@ impl Call {
     /// See [`Client::join_channel`].
     pub fn join_channel(&self, channel: u32) {
         self.client().join_channel(channel);
+    }
+
+    /// See [`Client::send_text`].
+    pub fn send_text(&self, target: TextTarget, text: String) -> TextId {
+        self.client().send_text(target, text)
     }
 
     /// See [`Client::set_credentials`].
@@ -833,7 +847,6 @@ impl Drop for Call {
 /// The thread of the microphone by hand, so that it can stand still.
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
     use brmble_device::fake::{Fake, Spec};
