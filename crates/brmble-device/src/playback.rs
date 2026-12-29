@@ -173,6 +173,18 @@ struct Lack {
     /// That was less than a period of ours, and the device may have wanted more than in the rounds
     /// before.
     unsure: bool,
+    /// The system says that the device ran out of sound, see [`PlaybackOut::ran_dry`].
+    dry: bool,
+}
+
+/// Silence that was found.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Silence {
+    frames: u64,
+    /// After sound, and not so soon after the last new one that it has the same reason.
+    new: bool,
+    /// Our buffer never was empty. Only the system noticed, this many rounds ago.
+    told: Option<u32>,
 }
 
 /// Finds silence by what the device took from its buffer.
@@ -247,6 +259,7 @@ impl Taken {
             drained,
             nothing: took == 0,
             unsure: owed > 0 || drained && seen < self.period && round < self.period,
+            dry: false,
         }
     }
 }
@@ -273,6 +286,9 @@ struct Starvation {
     new: u32,
     /// The device has played something since the last silence.
     played: bool,
+    /// The system said that there was silence, and nothing else showed it yet: the rounds since then, and
+    /// the least that the device was behind in them.
+    dry: Option<(u32, f64)>,
 }
 
 impl Starvation {
@@ -295,6 +311,7 @@ impl Starvation {
             silent: u32::MAX,
             new: u32::MAX,
             played: true,
+            dry: None,
         }
     }
 
@@ -303,15 +320,13 @@ impl Starvation {
     fn begin(&mut self) {
         self.new = u32::MAX;
         self.played = false;
+        self.dry = None;
     }
 
     /// Notes that the device was `at` this place, and what its buffer told. `told` says that the
     /// device gave that place. Less than `least` frames is an error of the time stamps or a step,
     /// unless there is a reason to look closer.
-    ///
-    /// Returns the frames of silence, and whether it is a new one: after sound, and not so soon after
-    /// the last new one that it has the same reason.
-    fn note(&mut self, at: Playing, told: bool, lack: Lack, least: usize) -> Option<(u64, bool)> {
+    fn note(&mut self, at: Playing, told: bool, lack: Lack, least: usize) -> Option<Silence> {
         let count = |rounds: &mut u32, now: bool| {
             *rounds = if now { 0 } else { rounds.saturating_add(1) };
         };
@@ -323,7 +338,7 @@ impl Starvation {
         self.played |= !lack.nothing;
         // What only the position shows can be the rest of the last one.
         let rest = lack.silence == 0 && self.silent <= Self::ROUNDS;
-        let new = self.played && self.new > Self::ROUNDS && !rest;
+        let mut new = self.played && self.new > Self::ROUNDS && !rest;
         let mut frames = lack.silence as f64;
 
         let since = at.time.saturating_sub(self.last).as_secs_f64();
@@ -357,13 +372,47 @@ impl Starvation {
             frames += more.round();
             self.rest = 0;
         }
+        // Without a position a late thread looks like silence too. So what the system said is measured for
+        // some rounds, and the round counts in which this thread was the least late.
+        let measured = if frames > 0.0 {
+            // That is the silence that the system meant.
+            self.dry = None;
+            None
+        } else if lack.dry {
+            // The next one ends the measurement of the one before. Otherwise one of them would be lost.
+            let before = self.dry.replace((0, more));
+            before.map(|(rounds, behind)| (rounds + 1, behind))
+        } else {
+            self.dry = self.dry.map(|(n, behind)| (n + 1, behind.min(more)));
+            self.dry.take_if(|(rounds, _)| *rounds >= Self::ROUNDS)
+        };
+        let mut told = None;
+        if let Some((rounds, behind)) = measured {
+            // It began when the system said it, and not now.
+            let before = |since: u32| since.saturating_sub(rounds) > Self::ROUNDS;
+            // It can also be one that was counted just before the system said it. Then no time is missing.
+            let counted = !before(self.silent);
+            if !counted || behind >= least {
+                new = self.played && before(self.new) && !counted;
+                // There was silence, also if it was too short for the clock.
+                frames = behind.round().max(1.0);
+                self.behind += frames;
+                self.dry = self.dry.map(|(n, behind)| (n, behind - frames));
+                told = Some(rounds);
+            }
+        }
         if frames > 0.0 {
-            self.silent = 0;
+            let since = told.unwrap_or(0);
+            self.silent = since;
             self.played = false;
             if new {
-                self.new = 0;
+                self.new = since;
             }
-            return Some((frames as u64, new));
+            return Some(Silence {
+                frames: frames as u64,
+                new,
+                told,
+            });
         }
         // A device never gets ahead by itself. If it seems so, an earlier time stamp was wrong, so
         // that is corrected faster.
@@ -423,6 +472,8 @@ pub struct PlaybackOut {
     since_late: u32,
     /// Whether the last silence was because the playout thread was late, and not this one.
     by_engine: bool,
+    /// See [`PlaybackOut::ran_dry`], for the next round.
+    dry: bool,
     filled: Arc<Filled>,
     /// Frames in the buffer of the device when this thread last left it, and those that the device
     /// took since its last call.
@@ -502,6 +553,13 @@ impl PlaybackOut {
         if self.more {
             self.since_longer = 0;
         }
+    }
+
+    /// The system says that the device had nothing to play. For a system that passes our sound on, and can
+    /// be late with that: then the device runs out while a part is still under way, and `queued` never is
+    /// 0. Call it before [`PlaybackOut::plan`]. It may also be a silence that `queued` shows.
+    pub fn ran_dry(&mut self) {
+        self.dry = true;
     }
 
     /// After [`PlaybackOut::write`]: call [`PlaybackOut::release`] this much later. Nothing if the
@@ -602,12 +660,13 @@ impl PlaybackOut {
         });
         let round = frames_to_time(self.taken_by_device.round as u64, self.rate);
         let quick = now.saturating_sub(last) < round / 4;
-        let lack = self.taken_by_device.note(took, drained, quick);
+        let mut lack = self.taken_by_device.note(took, drained, quick);
+        lack.dry = std::mem::take(&mut self.dry);
         let least = self.fill.period / 2;
         let found = self.starvation.note(at, playing.is_some(), lack, least);
         self.rounds_taken.rotate_right(1);
         self.rounds_taken[0] = took;
-        let Some((frames, new)) = found.filter(|_| self.begun) else {
+        let Some(Silence { frames, new, told }) = found.filter(|_| self.begun) else {
             let close = self.fill.is_close(queued + self.waiting);
             let close = std::mem::take(&mut self.close) || close;
             if self.caution.round(now, close, self.fill.is_raised()) {
@@ -617,10 +676,11 @@ impl PlaybackOut {
             return;
         };
         if new {
-            self.by_engine = self.since_late > Starvation::ROUNDS;
+            // If there still was sound of the engine in the buffer, that was not late.
+            self.by_engine = self.since_late > Starvation::ROUNDS && told.is_none();
         }
         // The first long round found what short ones need. Nobody was late.
-        let expected = self.since_longer <= Starvation::ROUNDS;
+        let expected = self.since_longer.saturating_sub(told.unwrap_or(0)) <= Starvation::ROUNDS;
         let counters = &self.counters;
         let (times, amount) = if self.by_engine {
             (&counters.underruns, &counters.missed)
@@ -826,6 +886,7 @@ pub(crate) fn connect(
         last: None,
         since_late: u32::MAX,
         by_engine: false,
+        dry: false,
         filled,
         standing: 0,
         took: 0,
@@ -1218,6 +1279,7 @@ mod tests {
         silence: 0,
         drained: true,
         unsure: false,
+        dry: false,
     };
 
     /// Plays 10 ms rounds. `position` gives the frame and the time in ms for each. The buffer is
@@ -1229,9 +1291,9 @@ mod tests {
             let (frame, time) = position(round);
             let time = Duration::from_secs_f64((1_000.0 + time) / 1e3);
             let at = Playing { frame, time };
-            if let Some((more, new)) = starvation.note(at, told, EMPTY, 240) {
-                frames += more;
-                times += u32::from(new);
+            if let Some(silence) = starvation.note(at, told, EMPTY, 240) {
+                frames += silence.frames;
+                times += u32::from(silence.new);
             }
         }
         (frames, times)
@@ -1289,6 +1351,173 @@ mod tests {
             assert_eq!(first.silence + rest.silence, 480 - ready, "{ready}");
             // And never again.
             assert_eq!(taken.note(480, false, false).silence, 0, "{ready}");
+        }
+    }
+
+    /// Rounds of 1 ms without a position. After half a second the device is silent for `silent` frames, which
+    /// the system tells `told` rounds later. This thread is late in the round `late` after the silence, by 2 ms.
+    fn unseen(silent: u64, told: Option<u64>, late: Option<u64>) -> Vec<Silence> {
+        let mut starvation = Starvation::new(48_000);
+        let round = |n: u64| {
+            let after = n.checked_sub(500);
+            let late = after.is_some() && after == late;
+            let frames = n * 48 + after.map_or(0, |_| silent) + u64::from(late) * 96;
+            let at = Playing {
+                frame: n * 48,
+                time: Duration::from_secs(1) + frames_to_time(frames, 48_000),
+            };
+            let lack = Lack {
+                dry: after.is_some() && after == told,
+                ..Lack::default()
+            };
+            starvation.note(at, false, lack, 24)
+        };
+        (0..2_000).filter_map(round).collect()
+    }
+
+    /// The system passed our sound on too late, so our buffer never was empty.
+    #[test]
+    fn silence_that_only_the_system_saw_is_counted_once() {
+        for silent in [24, 48, 100, 144, 480] {
+            for told in 0..4 {
+                for late in [None, Some(0), Some(1), Some(2), Some(5)] {
+                    let found = unseen(silent, Some(told), late);
+                    let [one] = found[..] else {
+                        panic!("{silent}, {told}, {late:?}: {found:?}");
+                    };
+                    assert!(one.new && one.told.is_some());
+                    // Until it is told, a little of it counts as drift.
+                    let error = one.frames.abs_diff(silent);
+                    assert!(error <= 1, "{silent}, {told}, {late:?}: {found:?}");
+                }
+            }
+        }
+        // Too short for the clock, but the system knows.
+        assert_eq!(unseen(0, Some(0), None).len(), 1);
+        // Nobody says that there was silence, so this thread was late.
+        assert_eq!(unseen(480, None, None), []);
+    }
+
+    /// Rounds of 1 ms without a position. The device is silent for that many frames in each of these rounds,
+    /// and the system says so.
+    fn holes(holes: &[(u64, u64)]) -> Vec<Silence> {
+        let mut starvation = Starvation::new(48_000);
+        let round = |n: u64| {
+            let silent = holes.iter().filter(|(at, _)| *at <= n);
+            let frames = n * 48 + silent.map(|(_, frames)| frames).sum::<u64>();
+            let at = Playing {
+                frame: n * 48,
+                time: Duration::from_secs(1) + frames_to_time(frames, 48_000),
+            };
+            let lack = Lack {
+                dry: holes.iter().any(|(at, _)| *at == n),
+                ..Lack::default()
+            };
+            starvation.note(at, false, lack, 24)
+        };
+        (0..2_000).filter_map(round).collect()
+    }
+
+    /// The first one is still being measured. They are too close to be two, but all of it was silent.
+    #[test]
+    fn a_second_hole_during_the_first_is_not_forgotten() {
+        for (first, second) in [(100, 150), (30, 480), (480, 30)] {
+            for apart in 1..4 {
+                let found = holes(&[(500, first), (500 + apart, second)]);
+                let new = found.iter().filter(|silence| silence.new).count();
+                let frames: u64 = found.iter().map(|silence| silence.frames).sum();
+                assert_eq!(new, 1, "{first}, {second}, {apart}: {found:?}");
+                let error = frames.abs_diff(first + second);
+                assert!(error <= 2, "{first}, {second}, {apart}: {found:?}");
+            }
+        }
+        // It goes on and on, and is told while it does.
+        let storm: Vec<_> = (0..100).map(|n| (500 + 2 * n, 48)).collect();
+        let found = holes(&storm);
+        let frames: u64 = found.iter().map(|silence| silence.frames).sum();
+        assert!(found.len() > 90 && frames.abs_diff(4_800) < 50, "{found:?}");
+    }
+
+    /// As for every other silence, more than three rounds apart are two. The first one was measured only just
+    /// before the second.
+    #[test]
+    fn a_second_hole_soon_after_the_first_is_another_one() {
+        for apart in 4..12 {
+            let found = holes(&[(500, 100), (500 + apart, 150)]);
+            let [one, two] = found[..] else {
+                panic!("{apart}: {found:?}");
+            };
+            assert!(one.new && two.new, "{apart}: {found:?}");
+            let errors = [one.frames.abs_diff(100), two.frames.abs_diff(150)];
+            assert!(errors.iter().all(|error| *error <= 1), "{apart}: {found:?}");
+        }
+    }
+
+    /// The first long round after short ones finds too little, and that is no reason to keep more ready. A
+    /// hole that only the system saw is counted some rounds later, and that changes nothing about it.
+    #[test]
+    fn an_expected_hole_that_only_the_system_saw_makes_nothing_longer() {
+        for (told_at, target) in [(100, 480), (150, 960)] {
+            let counters = Arc::new(Counters::default());
+            let (mut outbox, mut inbox) = crate::link::mailbox();
+            let wake = || Arc::new(Wake::new());
+            let info = info(48, 1056);
+            let mut half = connect(&info, counters.clone(), wake(), wake(), &mut outbox).unwrap();
+            assert!(inbox.advance());
+            let link = inbox.current.as_mut().unwrap();
+            let mut queued = half.before_start();
+            let mut now = Duration::from_secs(1);
+            for n in 0..200 {
+                let round = if n < 100 { 48 } else { 480 };
+                now += info.time(round);
+                if n == 100 {
+                    half.set_rounds(480, Duration::ZERO);
+                }
+                if n == told_at {
+                    half.ran_dry();
+                    now += Duration::from_millis(5);
+                }
+                while link.samples.push(0.5).is_ok() {}
+                // Something is always on its way, so it never seems empty.
+                queued = queued.saturating_sub(round).max(20);
+                let count = half.plan(Call::Round, queued, None, now);
+                half.write(&mut vec![0; count * 8], queued, None, now);
+                queued += count;
+            }
+            let stats = counters.read();
+            let counted = (stats.late, stats.underruns);
+            assert_eq!((counted, half.fill.target), ((1, 0), target), "{stats:?}");
+        }
+    }
+
+    /// The buffer showed it, and the system says it too, before that or after it.
+    #[test]
+    fn silence_that_the_system_saw_as_well_is_counted_once() {
+        for told in 0..4 {
+            for shown in 0..4 {
+                let mut starvation = Starvation::new(48_000);
+                let mut found = Vec::new();
+                for n in 0..1_000u64 {
+                    let after = n.checked_sub(500);
+                    let empty = after == Some(shown);
+                    let lack = Lack {
+                        silence: if empty { 48 } else { 0 },
+                        drained: empty,
+                        dry: after == Some(told),
+                        ..Lack::default()
+                    };
+                    let frames = n * 48 + after.map_or(0, |_| 48);
+                    let at = Playing {
+                        frame: n * 48,
+                        time: Duration::from_secs(1) + frames_to_time(frames, 48_000),
+                    };
+                    found.extend(starvation.note(at, false, lack, 24));
+                }
+                let [one] = found[..] else {
+                    panic!("{told}, {shown}: {found:?}");
+                };
+                assert_eq!((one.frames, one.told), (48, None), "{told}, {shown}");
+            }
         }
     }
 
