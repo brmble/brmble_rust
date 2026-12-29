@@ -811,6 +811,7 @@ dependencies = [
  "neteq",
  "nix",
  "nnnoiseless",
+ "opusic-sys",
  "prost",
  "rcgen",
  "realfft",

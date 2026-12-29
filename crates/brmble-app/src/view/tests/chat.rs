@@ -1,17 +1,18 @@
 //! The chat: what is new, what counts as read, and what leaves when somebody writes.
 
 use brmble_client::talk_key::KeyKind;
-use brmble_client::{Author, ReceivedText, TextError, TextFrom, TextId, TextPlace};
+use brmble_client::{Author, ReceivedText, TextError, TextFrom, TextId, TextPlace, UserHash};
 use std::sync::atomic::Ordering;
 
 use super::*;
-use crate::chat::{Chat, Sending};
+use crate::chat::{Chat, Person, Sending};
 use crate::key::KeyNow;
 use crate::link::Words;
 
 /// The channel of the made-up server that we are in.
 const HERE: u32 = 2;
 const LOBBY: u32 = 1;
+const FENNEL: u32 = 1;
 
 fn text(place: TextPlace, text: &str) -> ReceivedText {
     ReceivedText {
@@ -73,6 +74,32 @@ impl Bench<'_> {
         said.collect()
     }
 
+    /// The same with the one who gets it alone.
+    fn said_to(&mut self) -> Vec<(Option<u32>, String)> {
+        let said = self
+            .intents()
+            .into_iter()
+            .filter_map(|intent| match intent {
+                Intent::Say { to, words, .. } => Some((to.map(|to| to.session), words.0)),
+                _ => None,
+            });
+        said.collect()
+    }
+
+    /// Fennel writes something only for us.
+    fn whispers(&mut self, words: &str, hash: Option<UserHash>) {
+        let from = TextFrom::User(Author {
+            session: FENNEL,
+            name: "Fennel".into(),
+            hash,
+        });
+        self.chat().receive(ReceivedText {
+            from,
+            ..text(TextPlace::Private, words)
+        });
+        self.goes_on();
+    }
+
     /// The window does not know it yet.
     fn model_moves_to(&mut self, channel: u32) {
         let me = self.model.me;
@@ -106,7 +133,9 @@ impl Bench<'_> {
             .parts()
             .into_iter()
             .filter(|id| id == "chat-new" || id.matches('-').count() == 1 && id != "chat-text")
-            .filter(|id| !["chat-send", "chat-start", "chat-below"].contains(&id.as_str()))
+            .filter(|id| {
+                !["chat-send", "chat-start", "chat-below", "chat-to"].contains(&id.as_str())
+            })
             .map(|id| (self.bounds(id.clone()).top(), id))
             .collect();
         lines.sort_by(|one, other| one.0.partial_cmp(&other.0).unwrap());
@@ -212,6 +241,207 @@ fn another_channel_with_the_same_number_gets_no_draft(cx: &mut TestAppContext) {
     assert_eq!(bench.written(), "");
     bench.cx.simulate_keystrokes("enter");
     assert_eq!(bench.said(), []);
+}
+
+#[gpui::test]
+fn an_answer_goes_only_to_the_one_who_asked(cx: &mut TestAppContext) {
+    let mut bench = bench(cx);
+    let here = bench.message_to(HERE);
+    let hash = bench.model.users[&FENNEL].hash;
+    bench.whispers("are you there?", hash);
+    bench.click("show-chat");
+    bench.cx.simulate_input("for all");
+    assert!(!bench.has("chat-to"));
+
+    bench.click("message-1-answer");
+    bench.goes_on();
+    assert_eq!(bench.says("chat-to"), "Only Fennel gets this");
+    assert_eq!(bench.says("chat-text"), "Message only to Fennel");
+    assert_eq!(bench.written(), "", "that was for the channel");
+    bench.cx.simulate_input("only for you");
+    bench.goes_on();
+    assert_eq!(bench.says("chat-send"), "Send only to Fennel");
+    bench.cx.simulate_keystrokes("enter");
+    assert_eq!(bench.said_to(), [(Some(FENNEL), "only for you".to_owned())]);
+
+    // He stays the one until the user says something else, also in another channel.
+    bench.cx.simulate_input("more");
+    bench.moves_to(LOBBY);
+    assert_eq!(
+        (bench.says("chat-text"), bench.written()),
+        ("Message only to Fennel".into(), "more".into())
+    );
+    bench.moves_to(HERE);
+    bench.click("chat-to-channel");
+    bench.goes_on();
+    assert_eq!(
+        (bench.says("chat-text"), bench.written()),
+        (here, "for all".into())
+    );
+    assert!(!bench.has("chat-to"));
+    bench.cx.simulate_keystrokes("enter");
+    assert_eq!(bench.said_to(), [(None, "for all".to_owned())]);
+    // And his draft is still for him.
+    bench.click("message-1-answer");
+    bench.goes_on();
+    assert_eq!(bench.written(), "more");
+}
+
+/// In the middle of a sentence. The rest of it must not go to the channel.
+#[gpui::test]
+fn nobody_gets_an_answer_to_somebody_who_left(cx: &mut TestAppContext) {
+    let mut bench = bench(cx);
+    let hash = bench.model.users[&FENNEL].hash;
+    bench.whispers("are you there?", hash);
+    bench.click("show-chat");
+    bench.click("message-1-answer");
+    bench.goes_on();
+    bench.cx.simulate_input("only ");
+    let fennel = bench.model.users.remove(&FENNEL).unwrap();
+    // The window may know it or not.
+    bench.cx.simulate_input("for ");
+    bench.goes_on();
+    bench.cx.simulate_input("you");
+    bench.cx.simulate_keystrokes("enter");
+    assert_eq!(bench.said_to(), []);
+    let gone = "Fennel is not here any more, so this cannot be sent";
+    assert_eq!(
+        (bench.says("chat-to"), bench.written()),
+        (gone.into(), "only for you".into())
+    );
+    assert_eq!(bench.says("chat-text"), "Fennel is gone");
+    assert!(!bench.has("chat-send") && !bench.has("message-1-answer"));
+
+    // Somebody else has his session and his name.
+    let mut other = fennel.clone();
+    other.hash = Some(UserHash([99; 20]));
+    bench.model.users.insert(FENNEL, other);
+    bench.goes_on();
+    bench.cx.simulate_keystrokes("enter");
+    assert_eq!(
+        (bench.said_to(), bench.says("chat-to")),
+        (
+            vec![],
+            "This Fennel is not here any more, and the Fennel who is here is somebody else, so this cannot be sent".into()
+        )
+    );
+
+    // It is him again, with another session.
+    bench.model.users.insert(40, fennel);
+    bench.goes_on();
+    bench.cx.simulate_keystrokes("enter");
+    let only = bench.says("chat-to");
+    assert!(
+        only.starts_with("Only Fennel in ") && only.contains("certificate"),
+        "{only}"
+    );
+    assert_eq!(bench.said_to().len(), 1);
+    bench.cx.simulate_input("private");
+    bench.model.users.remove(&40);
+    bench.goes_on();
+    bench.click("chat-to-channel");
+    bench.goes_on();
+    assert_eq!(bench.written(), "", "the channel does not get it either");
+}
+
+/// He has another name now, and somebody else took the old one.
+#[gpui::test]
+fn the_field_names_who_gets_it_now(cx: &mut TestAppContext) {
+    let mut bench = bench(cx);
+    let hash = bench.model.users[&FENNEL].hash;
+    bench.whispers("are you there?", hash);
+    bench.click("show-chat");
+    bench.click("message-1-answer");
+    bench.goes_on();
+    let mut other = bench.model.users[&FENNEL].clone();
+    other.hash = Some(UserHash([99; 20]));
+    bench.model.users.get_mut(&FENNEL).unwrap().name = "Basil".into();
+    bench.model.users.insert(40, other);
+    bench.goes_on();
+    bench.cx.simulate_input("only for you");
+    bench.goes_on();
+    let shown = |bench: &mut Bench| ["chat-text", "chat-to", "chat-send"].map(|id| bench.says(id));
+    let with = |name: &str| {
+        [
+            format!("Message only to {name}"),
+            format!("Only {name} gets this"),
+            format!("Send only to {name}"),
+        ]
+    };
+    assert_eq!(shown(&mut bench), with("Basil"));
+    // The line of a text for him too.
+    let to = Person {
+        session: FENNEL,
+        hash: hash.unwrap(),
+        name: "Fennel".into(),
+    };
+    bench.chat().say_to(HERE, Some(to), "yes".into(), None);
+    bench.goes_on();
+    let says = bench.says("message-2");
+    assert!(says.starts_with("You, only to Basil: yes"), "{says}");
+
+    // Two of them, in two channels, and then in the same one.
+    let other = bench.model.users.get_mut(&40).unwrap();
+    (other.name, other.channel) = ("basil".into(), LOBBY);
+    let place = bench.model.users[&FENNEL].channel;
+    assert_ne!(place, LOBBY);
+    let place = bench.model.channel_name(place);
+    bench.goes_on();
+    assert_eq!(shown(&mut bench), with(&format!("Basil in {place}")));
+    bench.model.users.get_mut(&40).unwrap().channel = bench.model.users[&FENNEL].channel;
+    bench.goes_on();
+    let digits: String = hash.unwrap().0[..4]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let name = format!("Basil in {place}, with certificate {digits}");
+    assert_eq!(shown(&mut bench), with(&name));
+    bench.cx.simulate_keystrokes("enter");
+    assert_eq!(bench.said_to(), [(Some(FENNEL), "only for you".to_owned())]);
+}
+
+#[gpui::test]
+fn who_cannot_be_told_apart_gets_no_answer(cx: &mut TestAppContext) {
+    let mut bench = bench(cx);
+    bench.whispers("who am I?", None);
+    bench.click("show-chat");
+    bench.goes_on();
+    let says = bench.says("message-1");
+    assert!(
+        says.ends_with("Private message. You cannot answer: who wrote this has no certificate, so Brmble cannot be sure who would get it"),
+        "{says}"
+    );
+    assert!(!bench.has("message-1-answer"));
+}
+
+/// "Change" brings a text back to the one it was for.
+#[gpui::test]
+fn a_private_text_that_comes_back_stays_private(cx: &mut TestAppContext) {
+    let mut bench = bench(cx);
+    let to = Person {
+        session: FENNEL,
+        hash: bench.model.users[&FENNEL].hash.unwrap(),
+        name: "Fennel".into(),
+    };
+    bench
+        .chat()
+        .say_to(HERE, Some(to), "only for you".into(), None);
+    bench.chat().say(HERE, "for all".into(), None);
+    bench.click("show-chat");
+    bench.goes_on();
+    assert_eq!(
+        bench.says("message-1"),
+        "You, only to Fennel: only for you. Not sent: there was no connection"
+    );
+    bench.click("message-1-change");
+    bench.goes_on();
+    bench.cx.simulate_keystrokes("enter");
+    assert_eq!(bench.said_to(), [(Some(FENNEL), "only for you".to_owned())]);
+    bench.click("message-2-change");
+    bench.goes_on();
+    assert!(!bench.has("chat-to"));
+    bench.cx.simulate_keystrokes("enter");
+    assert_eq!(bench.said_to(), [(None, "for all".to_owned())]);
 }
 
 /// A letter as a talk key, and he writes.
@@ -438,6 +668,7 @@ fn enter_sends_what_is_in_the_field(cx: &mut TestAppContext) {
     let say = |number, words: &str| Intent::Say {
         number,
         channel: HERE,
+        to: None,
         words: Words(words.into()),
     };
     // Both are there, and in this order: a later one does not replace the first.

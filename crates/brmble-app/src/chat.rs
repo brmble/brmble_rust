@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
-use brmble_client::{Channel, ReceivedText, TextError, TextFrom, TextId, TextPlace};
+use brmble_client::{Channel, ReceivedText, TextError, TextFrom, TextId, TextPlace, UserHash};
 
 use crate::words::{clean, start};
 
@@ -35,6 +35,22 @@ pub struct Chat {
     replaced: u64,
 }
 
+/// Somebody who gets a message that nobody else gets. The server gives a session to somebody else later, so the hash
+/// says who was meant.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Person {
+    pub session: u32,
+    pub hash: UserHash,
+    /// Fit to be shown.
+    pub name: String,
+}
+
+impl fmt::Debug for Person {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Person").field(&self.session).finish()
+    }
+}
+
 /// One line. A change makes another one of it, so whoever has it can compare it quickly.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Line {
@@ -58,8 +74,12 @@ pub enum What {
         cut: bool,
         /// Not for the channel, only for us.
         private: bool,
+        /// Who gets an answer to a private one. `None` if nobody can tell who he is.
+        from: Option<Person>,
     },
     Ours {
+        /// `None` is the channel.
+        to: Option<Person>,
         text: String,
         id: Option<TextId>,
         state: Sending,
@@ -176,6 +196,11 @@ impl Chat {
         let Some(channel) = place.or(self.here) else {
             return;
         };
+        let private = text.place == TextPlace::Private;
+        let author = match &text.from {
+            TextFrom::User(author) if private => author.hash.map(|hash| (author.session, hash)),
+            _ => None,
+        };
         let name = match text.from {
             TextFrom::User(author) => match start(&clean(&author.name), 100) {
                 name if name.is_empty() => "Somebody without a name".into(),
@@ -184,12 +209,18 @@ impl Chat {
             TextFrom::Server => "The server".into(),
             TextFrom::Unknown => "Somebody who is not here".into(),
         };
+        let from = author.map(|(session, hash)| Person {
+            session,
+            hash,
+            name: name.clone(),
+        });
         let what = What::Theirs {
             name,
+            from,
             text: text.text,
             pictures: text.pictures,
             cut: text.cut,
-            private: text.place == TextPlace::Private,
+            private,
         };
         self.add(channel, what);
     }
@@ -213,11 +244,24 @@ impl Chat {
 
     /// We wrote this, and the client gave it this id.
     pub fn say(&mut self, channel: u32, text: String, id: Option<TextId>) {
+        self.say_to(channel, None, text, id);
+    }
+
+    /// The same for one person. It is shown in the channel where we are.
+    pub fn say_to(&mut self, channel: u32, to: Option<Person>, text: String, id: Option<TextId>) {
         let state = match id {
             Some(_) => Sending::Waits,
             None => Sending::Failed(TextError::Offline),
         };
-        self.add(channel, What::Ours { text, id, state });
+        self.add(
+            channel,
+            What::Ours {
+                to,
+                text,
+                id,
+                state,
+            },
+        );
     }
 
     pub fn answer(&mut self, wanted: TextId, state: Sending) {
@@ -229,10 +273,11 @@ impl Chat {
         }
     }
 
-    /// Takes a message away that was not sent, and gives its channel and text.
-    pub fn take_back(&mut self, number: u64) -> Option<(u32, String)> {
+    /// Takes a message away that was not sent, and gives its channel, who gets it, and its text.
+    pub fn take_back(&mut self, number: u64) -> Option<(u32, Option<Person>, String)> {
         let line = self.lines.iter().find(|line| line.number == number)?;
         let What::Ours {
+            to,
             text,
             state: Sending::Failed(_),
             ..
@@ -240,7 +285,7 @@ impl Chat {
         else {
             return None;
         };
-        let back = (line.channel, text.clone());
+        let back = (line.channel, to.clone(), text.clone());
         self.remove(number);
         Some(back)
     }
@@ -565,7 +610,7 @@ mod tests {
         let mut chat = Chat::default();
         chat.say(1, "first".into(), None);
         let number = chat.lines(1).next().unwrap().number;
-        assert_eq!(chat.take_back(number), Some((1, "first".into())));
+        assert_eq!(chat.take_back(number), Some((1, None, "first".into())));
         assert_eq!(chat.take_back(number), None);
         hello(&mut chat, 1);
         let number = chat.lines(1).next().unwrap().number;
