@@ -309,6 +309,14 @@ That the files were fixed before the tools can be seen in the history of this re
 
 Before the first of them one recording outside the plan was made, only to see that the recorder works. It was valid, nobody judged it, and it was thrown away.
 
+**The opening and the verdict were rehearsed, and that counts for nothing** (2026-12-29, *measured*). It was done with copies of 60 recordings of the first session, 52 of the good program and 8 of broken ones (faults 1, 3, 4, 6, 7 and 8), with a plan and a file of frozen versions that were thrown away afterwards. In the copies the version of the judge was replaced by the hash of that plan, and the two `final` recordings got the name `second`. The recordings of the second session were not used. What it found:
+
+- **The first try gave no verdict.** The container refused what had been opened outside of it, because Windows sorts names in another way, and so the same code had another hash there. Only that order was repaired, and there is a test for it now.
+- **A session could be opened twice.** Now it cannot.
+- After that everything went through, from the opening to the verdict. All three rules were true for these copies, and the report about the 52 is the same as before.
+- **It refuses what it has to refuse:** the plan of the rehearsal for the real session (tried with a copy of its list of files, not with the recordings), the real plan for the rehearsal, a verdict before the opening, one changed byte in a recording and a changed file of the harness (both before and after the opening), a second opening, a report that was changed, and a report of another version.
+- **The verdict took 4.7 hours** with two processors, of which 4.4 for the two recordings of fault 8. Many packets there have no explanation, and for those the search tries every start. Faults 2 and 5 were not in it, because there are no recordings of them that fit.
+
 **What is recorded:** again 52 recordings, with the same kinds and the same numbers, but at other moments. A kind first gets the sentences that it did not have in the first session. Only a third of all sentences is fit for a command, so those are not enough: 206 of the 340 commands come in a new sentence, and the others at least 0.2 s from the command that was in it before. The ten mutes right after somebody began to speak are all in sentences that had such a mute before, because hardly any other is fit for one. The new one is at least 50 ms earlier or later.
 
 **And ten recordings of programs that are broken on purpose,** with the numbers that they have here. They only say whether the tools find the fault.
