@@ -392,9 +392,11 @@ def probe(answers, administrator, folder):
         check("without tags and with the line break", found[0]["content"]["body"] == expected, found[0])
     in_mumble["anna"].write(ROOM, "from a marked client")
     in_mumble["ben"].write(ROOM, "after it")
+    # Two questions: a sum could not tell which of the two came.
     found = anna.finds(None, room, since, says("after it"))
-    found += anna.finds(None, room, since, says("from a marked client"), seconds=2)
-    check("text of a client with a token is not copied", len(found) == 1, found)
+    check("the next text of plain Mumble comes once", len(found) == 1, found)
+    found = anna.finds(None, room, since, says("from a marked client"), seconds=2)
+    check("text of a client with a token is not copied", not found, found)
 
     # What is more than one line of text.
     original = first["event_id"]
