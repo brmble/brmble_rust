@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import zlib
 from pathlib import Path
 from urllib.parse import quote
@@ -48,7 +49,8 @@ def docker(*args, check=True, environment=None):
 
 
 def start_servers():
-    marker = json.dumps({"apiUrl": f"https://{HOST}:{PORT}"}, separators=(",", ":"))
+    # Mumble takes double quotes out of its settings. The old client reads both forms.
+    marker = f"{{'apiUrl':'https://{HOST}:{PORT}'}}"
     ice, appservice, administrator = (secrets.token_hex(32) for _ in range(3))
     docker("network", "create", RUN)
     # Values come from the environment, so no list of processes shows them.
@@ -331,8 +333,11 @@ def probe(answers, administrator, folder):
     for person in in_mumble.values():
         person.enter(ROOM)
     channel = str(boss.channels[ROOM])
-    marker = re.search(r"<!--brmble:(\{.*?\})-->", in_mumble["anna"].welcome)
-    check("the welcome text has the address of the API", marker and "apiUrl" in json.loads(marker[1]))
+    welcome = in_mumble["anna"].welcome
+    answers.keep("welcome", {"text": welcome})
+    # The pattern of the old client.
+    marker = re.search(r"""<!--brmble:\{[^}]*?['"]apiUrl['"]\s*:\s*['"]([^'"]+)['"]""", welcome)
+    check("the welcome text has the address of the API", marker, welcome)
 
     # Logging in.
     status, _ = User(answers).ask("token-without-certificate", "POST", "/auth/token", {})
@@ -562,6 +567,7 @@ def main():
         probe(answers, administrator, folder)
     except Exception as error:  # the log says where it came from
         answers.check(f"the probe reached its end: {type(error).__name__}", False, error)
+        traceback.print_exc()
         for name in (f"{RUN}-mumble", f"{RUN}-brmble"):
             state = docker("inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", name, check=False)
             print(f"     {name}: {answers.clean(state).strip()}")
