@@ -392,7 +392,7 @@ In the bold rows it is worse than Mumble. The whispering is as loud as in Mumble
 
 ### Place for echo cancellation
 
-`capture/processing.rs` is where echo cancellation goes. It is empty. `sonora` 0.3.0 would add about 9 ms, measured as the shift with the best correlation over 20 s of speech, and 51 µs per frame (median). The delay is not exact, because the filter changes the shape of the sound. It should be off unless it is needed.
+`capture/processing.rs` is where echo cancellation goes. It is empty, and stays so in phase 1: [ours did not pass](../brmble-testkit/README.md#the-verdict-not-passed). `sonora` 0.3.0 would add about 9 ms, measured as the shift with the best correlation over 20 s of speech, and 51 µs per frame (median). The delay is not exact, because the filter changes the shape of the sound. It should be off unless it is needed.
 
 ### How this was measured
 
