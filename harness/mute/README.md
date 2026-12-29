@@ -7,7 +7,7 @@ This lets the app talk to official Mumble, mutes it while somebody speaks, and l
 - **The judge: green.** In 52 recordings no command was over a limit. 684 of the 700 commands were judged. The last speech that left came at most 0.5 ms after "You are muted".
 - **The account: unknown, and it stays unknown.** It found nothing that was not allowed. But 60 of the 97,392 packets were not explained, 5 of them near a time that was closed, and there not one was allowed. The cause was found afterwards: a start that the search missed, in 2 recordings.
 
-Both tools get a next version, and that needs new recordings: [the second session](#the-second-session). It is recorded, and nobody has opened it. The tools are not final yet: in the last proof of their search [nothing was missed, but nine packets were at a wrong place](#does-the-search-find-every-start), so it failed. What a proof has to show about the place is not decided yet.
+Both tools get a next version, and that needs new recordings: [the second session](#the-second-session). It is recorded, and nobody has opened it. The tools are not final yet: in the last proof of their search [nothing was missed, but nine packets were at a wrong place](#does-the-search-find-every-start), so it failed, and stays failed. After that [the owner decided](#the-rule-about-a-wrong-place) what a proof has to show about the place, and it is tried once more with new scenes.
 
 **Known to be over the limit of that session, and hardly tested by its 52 recordings:** a mute right after somebody began to speak can lose more than 40 ms of what was said *before* the command. In a recording made to test the judge it was 67 ms. On a virtual clock it can happen until at most 0.32 s after the first packet, and costs at most 102.5 ms. That is the latest and the most that was found, and no proven maximum. Nobody hears anything from after the mute because of it. The owner made **an exception** for it on 2026-12-28, after these recordings: in the first 0.3 s it may be 100 ms. A mute can still fall just outside of that, see [below](#a-mute-right-after-somebody-began-to-speak).
 
@@ -284,7 +284,20 @@ By seed, 217 to 222: 0, 0, 4, 1, 1 and 3.
 
 **This version over the 52 recordings of the first session,** again only as a report, says the same as the one before (*measured*): all 97,392 packets are explained and none is unknown, so the stricter rule after an unknown packet was never used there. The judge finds no command over a limit.
 
-*Not decided yet:* what a proof has to show about the place. Until then there is no new proof, and neither tool is final.
+### The rule about a wrong place
+
+**The owner decided this on 2026-12-29, after the outcome above was known:**
+
+- A proof passes if nothing is missed, no search is broken off and no scene is without packets.
+- A packet at a wrong place is always in the report, with its level. It fails the proof only if a listener hears something of it that is louder than **-60 dB**: its highest sample against full scale. At -60 dB or below it does not.
+
+What a listener hears of a packet is its own 10 ms and the first 2.5 ms of the next one, because Opus lets them overlap.
+
+**This limit was chosen after the outcome.** The loudest of the 22 was known then: 26 of 32,768, which is -62 dB. So the limit lies just above what was seen, and all 22 would pass by it. That is why they count for nothing here: the proof with seeds 217 to 222 failed by the rule of then and stays failed, and the new rule is tried with scenes that nobody has seen, once.
+
+**What it gives up:** the proof does not say any more that the account finds where the program took every sound from. It says that every packet is explained, and that nobody hears more than -60 dB of one that is explained by another place. So the claim is smaller as well: nobody hears what is said while muted.
+
+**The outcome with seeds 223 to 228:** *not done yet.* The rule and the test for it were committed before.
 
 ## The second session
 
@@ -340,7 +353,7 @@ Before the first of them one recording outside the plan was made, only to see th
 
 If the judge is red or the account found something in the 52, the outcome is red. In every other case there is no verdict. A recording that the machine spoilt is made again. After three tries it counts as missing, and then there is no verdict. Every try stays in the report. A program that stops is such a sign as well, and it could be the program's own fault, so the report names the reason of each. A bad outcome is never a reason to make one again, and both checks run once.
 
-**What it can say then:** nobody hears what is said while the app says that you are muted, or after the talk key, for this commit, in Linux with the virtual devices of PulseAudio, over UDP and over the tunnel, with noise suppression and copies off. It says nothing about which sound the program looked at without anybody hearing it, see [above](#what-the-account-does-not-know-and-why-nobody-can-hear-it).
+**What it can say then:** nobody hears what is said while the app says that you are muted, for this commit, in Linux with the virtual devices of PulseAudio, over UDP and over the tunnel, with noise suppression and copies off. It says nothing about which sound the program looked at without anybody hearing it, see [above](#what-the-account-does-not-know-and-why-nobody-can-hear-it).
 
 ## What cannot be judged
 

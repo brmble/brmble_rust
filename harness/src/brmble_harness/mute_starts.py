@@ -138,6 +138,22 @@ def sent(base):
     return mic, found
 
 
+# A packet at a wrong place fails the proof only if a listener hears something of it that is louder than this: its
+# highest sample against full scale. The owner decided that on 2026-12-29, after the 22 of before were seen, of which
+# the loudest was at -62 dB. See README.md.
+LIMIT_DB = -60
+OVERLAP = SR // 400  # so much of a packet comes out together with the next one
+
+
+def heard(sound, n):
+    """The highest sample of what a listener hears of packet n, in all that comes out of its utterance."""
+    return float(np.max(np.abs(sound[n * FRAME : (n + 1) * FRAME + OVERLAP])))
+
+
+def too_loud(peak):
+    return bool(peak > undb(LIMIT_DB))
+
+
 def elsewhere(piece, place, mic):
     """Is a packet from another place than the program says? None, "wrong", or why nobody can tell the two apart: every
     byte is the same at both. `place` is that of the packet after its cut.
@@ -178,13 +194,18 @@ def search(base):
         took = time.perf_counter() - began
         missed = [n for n, piece in enumerate(pieces) if piece.how != "same"]
         # The last packet has an end somewhere in it, and nobody else knows where.
-        other = Counter()
+        other, wrong = Counter(), []
         for n, (piece, place) in enumerate(zip(pieces[:-1], places, strict=False)):
             if piece.how == "same" and piece.sounds:
                 kind = elsewhere(piece, place, mic)
                 # Every byte is the same, and still something else went in.
                 changed = kind != "wrong" and trace.known[n] and same_input(trace, n, places, mic) is False
                 other["changed" if changed else kind] += 1
+                if kind == "wrong":
+                    peak = heard(utterance.sound, n)
+                    level = round(float(db(peak**2)), 1) if peak else None
+                    wrong.append({"packet": n, "peak": round(peak * 32768, 1), "db": level})
+                    other["loud"] += too_loud(peak)
 
         cuts = [b - a - FRAME for a, b in zip(places, places[1:], strict=False)]
         start = trace.start
@@ -195,6 +216,8 @@ def search(base):
                 "packets": len(pieces),
                 "missed": len(missed),
                 "wrong": other["wrong"],
+                "loud": other["loud"],
+                "wrong_packets": wrong,
                 "zeros": other["zeros"],
                 "repeats": other["repeats"],
                 "changed": other["changed"],
@@ -221,7 +244,7 @@ def run(folder, program, scenes, jobs=1):
 
 
 # Any of these in one utterance, and the proof failed.
-BAD = ("missed", "wrong", "gave_up")
+BAD = ("missed", "loud", "gave_up")
 ALIKE = ("zeros", "repeats", "changed")
 
 
@@ -234,7 +257,7 @@ def summary(scenes, rows):
         return {
             "utterances": len(rows),
             "packets": sum(r["packets"] for r in rows),
-            **{what: sum(r[what] > 0 for r in rows) for what in BAD + ALIKE},
+            **{what: sum(r[what] > 0 for r in rows) for what in ("wrong", *BAD, *ALIKE)},
             "tried": max((r["tried"] for r in rows), default=0),
             "followed": max((r["followed"] for r in rows), default=0),
             "seconds": max((r["seconds"] for r in rows), default=0),
@@ -261,6 +284,7 @@ def summary(scenes, rows):
         "all": counts(rows),
         "groups": {name: counts(group) for name, group in groups.items()},
         "bad": [r | about[r["scene"]] for r in bad],
+        "wrong": [r | about[r["scene"]] for r in rows if r["wrong"]],
         "alike": [r | about[r["scene"]] for r in rows if any(r[what] for what in ALIKE)],
         "rows": rows,
     }
@@ -274,12 +298,32 @@ def merged(results):
     return summary(scenes, rows) | {k: results[0][k] for k in ("tool", "encoder")} | {"about": scenes}
 
 
+def _wrong(rows):
+    """Every packet at a wrong place, whether it fails the proof or not."""
+    head = ("Utterance", "Packets", "Which", "Highest sample of 32,768", "Level, dB", f"Louder than {LIMIT_DB} dB")
+    packets = [
+        (
+            f"{r['scene']}:{r['number']}",
+            r["packets"],
+            wrong["packet"],
+            wrong["peak"],
+            "nothing" if wrong["db"] is None else wrong["db"],
+            "**yes**" if too_loud(wrong["peak"] / 32768) else "no",
+        )
+        for r in rows
+        for wrong in r["wrong_packets"]
+    ]
+    said = f"All {len(packets)} packets at a wrong place, with what a listener hears of them:"
+    return f"{said}\n\n{_table(head, packets)}"
+
+
 def markdown(r):
     columns = {
         "utterances": "Utterances",
         "packets": "Packets",
         "missed": "Not found",
         "wrong": "Wrong place",
+        "loud": f"Of those, louder than {LIMIT_DB} dB",
         "gave_up": "Search broken off",
         "zeros": "Another place, only zeros between",
         "repeats": "Another place, the very same sound",
@@ -295,6 +339,7 @@ def markdown(r):
         r["empty"] and f"**Scenes without any packet:** {', '.join(r['empty'])}.",
         _table(("What", *columns.values()), rows),
         "\n".join(f"- {json.dumps(row)}" for row in r["bad"][:50]),
+        r["wrong"] and _wrong(r["wrong"]),
         r["alike"] and "Another place with the very same packets, which counts as found:",
         "\n".join(f"- {json.dumps(row)}" for row in r["alike"][:50]),
     ]

@@ -46,6 +46,30 @@ def test_a_start_at_another_place_than_the_program_says_is_wrong(scene):
     assert '"wrong": 29' in mute_starts.markdown(r)
 
 
+@pytest.mark.parametrize(("highest", "loud"), [(0, False), (26, False), (32, False), (33, True)])
+def test_a_wrong_place_fails_only_if_a_listener_hears_it(scene, monkeypatch, highest, loud):
+    """32 of 32,768 is at -60.2 dB, and 33 at -59.9 dB."""
+    heard = iter([highest / 32768, *[0.0] * 28])
+    monkeypatch.setattr(mute_starts, "heard", lambda sound, n: next(heard))
+    r = scene(said=1.001)
+    assert r["status"] == ("NOT all found" if loud else "all found")
+    # It is always in the report, with its level.
+    assert r["all"]["wrong"] == 1 and r["all"]["loud"] == loud and len(r["wrong"][0]["wrong_packets"]) == 29
+    first = r["wrong"][0]["wrong_packets"][0]
+    assert first == {"packet": 0, "peak": highest, "db": {0: None, 26: -62.0, 32: -60.2, 33: -59.9}[highest]}
+    text = mute_starts.markdown(r)
+    assert "All 29 packets at a wrong place" in text and text.count("**yes**") == loud
+
+
+def test_what_a_listener_hears_of_a_packet():
+    """Its own 10 ms, and the 2.5 ms that come out together with the next packet."""
+    for at, there in [(479, False), (480, True), (959, True), (1079, True), (1080, False)]:
+        sound = np.zeros(4 * FRAME)
+        sound[at] = -0.5
+        assert mute_starts.heard(sound, 1) == (0.5 if there else 0)
+    assert not mute_starts.too_loud(10 ** (-60.01 / 20)) and mute_starts.too_loud(10 ** (-59.99 / 20))
+
+
 def test_only_places_that_the_bytes_tell_apart_can_be_wrong():
     mic = voices(2)
     mic[60_000:70_000] = 0
