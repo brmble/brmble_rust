@@ -640,6 +640,8 @@ Everything was measured again on 2026-12-29, after two rows had changed and some
 
 Only ViSQOL moved by more than its interval, also in the other versions. That is another measure now: with noise, a canceller got points for taking noise away. The defaults of Mumble went from +0.49 to -1.14 and the filter alone from -0.02 to -0.89.
 
+Then the rule for pieces that are louder than a microphone can record came, and Mumble was measured once more, before ours made any sound. 144 of the 2,140 numbers of the version that decides moved, most in rows 5 and 6 with the voice 10 dB softer than the echo. No mean moved by more than 0.02. The tables above are from before that. [measured]
+
 ### Does the measure see a fault
 
 Each fault fails its rows, on real speech and in `tests/echo.rs` on speech that is made. In every run the parts add up to what came out, within the limit of the rule. What to know about it:

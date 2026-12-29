@@ -32,12 +32,14 @@ const SPEED: f32 = 0.7;
 const LEFT: f32 = 0.2;
 /// The reference has to be at least this loud, in samples of 16 bits. As in AEC3.
 const SOFTEST: f32 = 150.0;
-/// The votes of the last second count.
-const VOTES: usize = 200;
+/// The votes of the last 0.6 s in which the reference was loud enough.
+const VOTES: usize = 120;
 /// So many for a first answer, and so many for one that is sure. As in AEC3.
 const FIRST: u16 = 5;
 const SURE: u16 = 20;
+/// A step in which no filter succeeded, and one in which none could.
 const NONE: u16 = u16::MAX;
+const SILENCE: u16 = u16::MAX - 1;
 
 /// The longest delay that it can find, in samples of 48 kHz.
 pub const LONGEST: usize = REACH * DOWN;
@@ -122,6 +124,14 @@ impl Search {
         }
     }
 
+    /// Begins anew, as quick and as easily convinced as at first. What it found stays until it finds something else.
+    pub fn restart(&mut self) {
+        self.filters.iter_mut().for_each(|filter| filter.fill(0.0));
+        self.votes.fill(0);
+        self.ring.fill(NONE);
+        (self.is_sure, self.same) = (false, 0);
+    }
+
     /// Hears 10 ms of both. Gives by how many samples the echo comes later, if there is one. The samples are as 16
     /// bits have them.
     pub fn run(&mut self, reference: &Frame, microphone: &Frame) -> Option<usize> {
@@ -141,12 +151,7 @@ impl Search {
     }
 
     /// Lets all filters learn from 5 ms. Gives the delay of the one that leaves the least, if that is little.
-    fn step(
-        &mut self,
-        reference: &[f32; STEP],
-        microphone: &[f32; STEP],
-        cut_off: bool,
-    ) -> Option<usize> {
+    fn step(&mut self, reference: &[f32; STEP], microphone: &[f32; STEP], cut_off: bool) -> u16 {
         for x in reference {
             self.past[self.at] = *x;
             self.past[self.at + ROOM] = *x;
@@ -154,7 +159,7 @@ impl Search {
         }
         let loud = dot(microphone, microphone);
         let mut least = LEFT * loud;
-        let mut winner = None;
+        let (mut winner, mut heard) = (NONE, false);
         for (n, filter) in self.filters.iter_mut().enumerate() {
             // The stretch of the reference for the first sample of this step.
             let end = self.at + ROOM - STEP + 1 - n * SHIFT;
@@ -175,15 +180,16 @@ impl Search {
                     power += f64::from(new * new) - f64::from(x[0] * x[0]);
                 }
             }
+            heard |= learned;
             let square = |h: f32| h * h;
             let peak = (0..TAPS).max_by(|a, b| square(filter[*a]).total_cmp(&square(filter[*b])));
             let delay = TAPS - 1 - peak.unwrap_or(0);
             if learned && left < least && delay > 2 && delay < TAPS - 10 {
                 least = left;
-                winner = Some(delay + n * SHIFT);
+                winner = (delay + n * SHIFT) as u16;
             }
         }
-        winner
+        if heard { winner } else { SILENCE }
     }
 
     /// Those for a delay and for its neighbours.
@@ -193,15 +199,20 @@ impl Search {
             .sum()
     }
 
-    fn vote(&mut self, winner: Option<usize>) {
-        let Some(winner) = winner else {
+    fn vote(&mut self, winner: u16) {
+        // While the reference is silent nothing is learned, and nothing is forgotten.
+        if winner == SILENCE {
             return;
-        };
-        let old = std::mem::replace(&mut self.ring[self.next], winner as u16);
+        }
+        let old = std::mem::replace(&mut self.ring[self.next], winner);
         self.next = (self.next + 1) % VOTES;
         if old != NONE {
             self.votes[usize::from(old)] -= 1;
         }
+        if winner == NONE {
+            return;
+        }
+        let winner = usize::from(winner);
         self.votes[winner] += 1;
         // Only what just got a vote can have become the first.
         let votes = self.votes_for(winner);
@@ -217,7 +228,7 @@ impl Search {
         self.is_sure |= votes > SURE;
         self.same += 1;
         // They begin again now and then, so that they are quick when the delay changes.
-        if self.is_sure && self.same > VOTES / 2 {
+        if self.is_sure && self.same > 100 {
             self.same = 0;
             self.filters.iter_mut().for_each(|filter| filter.fill(0.0));
         }

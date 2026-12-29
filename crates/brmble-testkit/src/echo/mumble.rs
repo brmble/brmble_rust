@@ -483,7 +483,11 @@ mod tests {
             let block = |sound: &[f32]| -> Block { std::array::from_fn(|n| sound[start + n]) };
             let (far, near) = (block(&reference), block(&microphone));
             let (out, _) = theirs.run(&far, &near, &SILENCE);
-            let estimate = ours.run(&far.map(|x| x * 32_768.0), &near.map(|x| x * 32_768.0));
+            let estimate = ours.run(
+                &far.map(|x| x * 32_768.0),
+                &near.map(|x| x * 32_768.0),
+                true,
+            );
             for n in 0..BLOCK {
                 let mine = near[n] * 32_768.0 - estimate[n];
                 wrong += f64::from(mine - out[n]).powi(2);

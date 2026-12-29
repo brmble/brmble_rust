@@ -198,8 +198,9 @@ impl Filter {
         self.share.iter_mut().for_each(|x| *x = 0.99 * *x / sum);
     }
 
-    /// Learns from a block, and gives its estimate of the echo in `microphone`. Both have samples as 16 bits do.
-    pub fn run(&mut self, reference: &Frame, microphone: &Frame) -> Frame {
+    /// Learns from a block, and gives its estimate of the echo in `microphone`. Both have samples as 16 bits do. It only
+    /// learns from it if `learns` says so.
+    pub fn run(&mut self, reference: &Frame, microphone: &Frame, learns: bool) -> Frame {
         let count = self.blocks + 1;
         self.count += 1;
         let mut sound = [0.0; FRAME];
@@ -235,7 +236,7 @@ impl Filter {
         if self.adapted {
             self.adjust_share();
         }
-        self.learn();
+        self.learn(learns);
 
         apply(
             &self.background,
@@ -293,9 +294,9 @@ impl Filter {
     }
 
     /// One step of the background filter, and keeps some of its blocks from wrapping around.
-    fn learn(&mut self) {
+    fn learn(&mut self, learns: bool) {
         let count = self.blocks + 1;
-        if self.saturated == 0 {
+        if self.saturated == 0 && learns {
             for (j, block) in self.background.iter_mut().enumerate() {
                 let spectrum = &self.spectra[(self.newest + j + 1) % count];
                 let share = self.learning * self.share[j];
@@ -310,9 +311,8 @@ impl Filter {
                     w.im += rate * (x.re * e.im - x.im * e.re);
                 }
             }
-        } else {
-            self.saturated -= 1;
         }
+        self.saturated = self.saturated.saturating_sub(1);
         for (j, block) in self.background.iter_mut().enumerate() {
             if j == 0 || self.count % (self.blocks - 1) == j - 1 {
                 self.fft.back(block, &mut self.sound);

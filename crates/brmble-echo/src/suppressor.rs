@@ -46,8 +46,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             depth: 12.0,
-            times: 1.5,
-            above: 6.0,
+            times: 2.0,
+            above: 9.0,
             down: 0.5,
             up: 0.05,
             room: 0.84,
