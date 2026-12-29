@@ -13,7 +13,7 @@ cargo test --workspace
 ## Rules
 
 - Code, comments, commits, PRs and issues are in English.
-- `brmble-proto`, `brmble-chat` and `brmble-engine` do no I/O, read no clock and start no threads. Time, packets and samples come in as arguments.
+- `brmble-proto` and `brmble-engine` do no I/O, read no clock and start no threads. Time, packets and samples come in as arguments.
 - Platform code lives only in the backends of `brmble-device` and in marked parts of `brmble-client`. The other crates must compile for Android.
 - Audio threads never allocate, lock, log or block.
 - Everything received from the network is untrusted: check size and form before use, and never panic on it.

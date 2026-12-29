@@ -6,7 +6,7 @@ use std::mem;
 use std::time::Duration;
 
 use crate::Time;
-use crate::answers::{self, Login, Page, Refusal, RoomNews, Shape, Sync, What};
+use crate::answers::{self, Event, Login, Page, Refusal, RoomNews, Shape, Sync, What};
 use crate::request::{Request, Ticket, Transaction};
 use crate::room::{Entry, Room, Unread};
 
@@ -541,7 +541,8 @@ impl Chat {
         mem::take(&mut self.changed)
     }
 
-    /// Each message once, when the server has it.
+    /// Each message once, when the server has it. **Take these before the next answer goes in**: that one can say that
+    /// the place of a conversation is another one now, and then the text would go to whoever is there.
     pub fn take_stored(&mut self) -> Vec<Stored> {
         mem::take(&mut self.stored)
     }
@@ -1035,7 +1036,7 @@ impl Chat {
         );
         self.add_names(names);
         for event in &news.events {
-            self.arrives(&event.id, event.transaction.as_deref());
+            self.arrives(id, event);
         }
         let Some(place) = self.places.get_mut(id) else {
             return;
@@ -1046,13 +1047,15 @@ impl Chat {
     }
 
     /// A message is among the others now. If it is ours, it does not wait any more.
-    fn arrives(&mut self, id: &str, transaction: Option<&str>) {
+    fn arrives(&mut self, room: &str, event: &Event) {
         let Some(login) = &self.login else { return };
         // One that was for somebody else stays, or the users of plain Mumble who are here now would get it.
         let is_it = |it: &Outgoing| {
-            let is_same = it.event.as_deref() == Some(id)
-                || transaction.is_some_and(|name| it.transaction.is(name));
-            is_same && !is_moved(it, login, &self.places)
+            let is_same = it.event.as_deref() == Some(&event.id)
+                || (event.transaction.as_deref()).is_some_and(|name| it.transaction.is(name));
+            // Others can write any transaction into theirs.
+            let is_ours = it.room == room && event.author.user.as_deref() == Some(&it.account);
+            is_same && is_ours && !is_moved(it, login, &self.places)
         };
         if let Some(place) = self.outgoing.iter().position(is_it) {
             let message = self.outgoing.remove(place);

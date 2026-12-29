@@ -61,6 +61,9 @@ pub(crate) struct Room {
     entries: VecDeque<Entry>,
     /// The first entry is the first event of the room.
     is_whole: bool,
+    /// An answer said that there is more, and had nothing that we can keep. Then this is where older messages begin,
+    /// if anybody knows, until something comes after it.
+    gap: Option<Option<String>>,
     /// The newest position of the server that we know.
     server: Option<Position>,
     /// The user read further than that, up to here. The server has to hear it.
@@ -198,7 +201,8 @@ impl Room {
             .filter(is_counted);
         let first = new.next().map(|entry| entry.id.clone());
         let count = usize::from(first.is_some()) + new.count();
-        let more = read.is_none() && !self.is_whole && !self.entries.is_empty();
+        let has_some = !self.entries.is_empty() || self.gap.is_some();
+        let more = read.is_none() && !self.is_whole && has_some;
         Unread {
             // Who gave up does not know that there is nothing.
             count: count.max(usize::from(more && self.gave_up())),
@@ -215,18 +219,25 @@ impl Room {
     /// what the user looks at stays, and what is older does not come.
     pub fn older(&self) -> Option<&str> {
         let has_place = !self.is_whole && self.entries.len() < MAX_OPEN;
-        let first = self.entries.front().filter(|_| has_place)?;
-        first.before.as_deref()
+        let before = match self.entries.front() {
+            Some(first) => &first.before,
+            None => self.gap.as_ref()?,
+        };
+        before.as_deref().filter(|_| has_place)
     }
 
     /// The server does not give what is older than this place. The room can begin somewhere else by now.
     pub fn lose_older(&mut self, from: &str) {
-        if let Some(first) = self
-            .entries
-            .front_mut()
-            .filter(|it| it.before.as_deref() == Some(from))
-        {
-            first.before = None;
+        if self.older() == Some(from) {
+            self.begin_at(None);
+        }
+    }
+
+    /// What is older than all that we have begins there.
+    fn begin_at(&mut self, before: Option<String>) {
+        match self.entries.front_mut() {
+            Some(first) => first.before = before,
+            None => self.gap = Some(before),
         }
     }
 
@@ -249,7 +260,9 @@ impl Room {
 
     /// `is_first` is whether we asked from the start, and not for what came after something.
     pub fn on_news(&mut self, news: RoomNews, is_first: bool, us: &str, is_open: bool) {
-        self.add(news.events, news.limited || is_first, news.before, us);
+        // The first answer has all that we know, but one without anything is only a gap if it says so.
+        let may_have_gap = news.limited || (is_first && !news.events.is_empty());
+        self.add(news.events, may_have_gap, news.before, us);
         if let Some(id) = news.fully_read {
             let (old, new) = (self.read_until(), self.place(&id));
             // The newest counts. A step back is one that somebody else did not mean, or an answer that is late.
@@ -263,25 +276,29 @@ impl Room {
                 self.ours = None;
             }
         } else if is_first {
-            self.begin();
+            self.begin(self.entries.back().map(|entry| entry.id.clone()));
         }
         self.trim(is_open);
     }
 
-    /// The server knows no position. Then everything from before we came counts as read.
-    fn begin(&mut self) {
+    /// The server knows no position. Then everything from before we came counts as read, and that is up to `last`.
+    fn begin(&mut self, last: Option<String>) {
         if self.has_begun || self.server.is_some() {
             return;
         }
         let start = if !self.is_new {
-            self.entries.back()
+            if last.is_none() && self.has_older() {
+                // It is before the gap.
+                return;
+            }
+            last
         } else if self.is_whole {
             // All of it is new. The position goes to the start, or the next start would count it as read.
-            self.entries.front()
+            self.entries.front().map(|entry| entry.id.clone())
         } else {
             return;
         };
-        if let Some(id) = start.map(|entry| entry.id.clone()) {
+        if let Some(id) = start {
             self.seen(&id);
         }
         self.has_begun = true;
@@ -290,15 +307,24 @@ impl Room {
     /// Puts the events where the server has them, each one once.
     fn add(&mut self, events: Vec<Event>, may_have_gap: bool, before: Option<String>, us: &str) {
         let overlaps = events.iter().any(|event| self.has(&event.id));
-        if may_have_gap && !overlaps && !events.is_empty() {
+        if may_have_gap && !overlaps {
             // Between what we have and this there are messages that we do not have. A number that ignores those
             // would be too low, so the search for the position starts anew.
             self.remember();
             self.entries.clear();
             self.is_whole = false;
             self.searched = 0;
+            self.gap = None;
+            if events.is_empty() {
+                self.gap = Some(before);
+                return;
+            }
         }
         let mut before = before;
+        if !events.is_empty() && self.entries.is_empty() {
+            // Nothing that we know of is between the gap and these.
+            before = before.or(self.gap.take().flatten());
+        }
         // Those before the first one that we have go in front of it.
         let first = events.iter().find_map(|event| self.place(&event.id));
         let mut next = first.unwrap_or(self.entries.len());
@@ -359,6 +385,7 @@ impl Room {
         self.searched += page.events.len().max(PAGE);
         // One that gives the same place again would go on without end.
         let before = page.before.filter(|before| before != from);
+        let last = page.events.last().map(|event| event.id.clone());
         let mut own = None;
         for event in page.events.into_iter().rev() {
             if self.has(&event.id) {
@@ -372,13 +399,11 @@ impl Room {
             self.entries.push_front(entry);
         }
         self.is_whole |= page.is_start;
-        if let Some(first) = self.entries.front_mut() {
-            first.before = before;
-        }
+        self.begin_at(before);
         if let Some(own) = own {
             self.seen(&own);
         }
-        self.begin();
+        self.begin(last);
     }
 
     pub fn trim(&mut self, is_open: bool) {

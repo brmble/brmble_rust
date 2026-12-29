@@ -15,9 +15,15 @@ The chat of a Brmble server, without I/O. `Chat` says which request to send now,
 
 ## What it is ready for
 
-- An answer has fewer messages of a room than were asked. The rest comes from `/messages`.
+- An answer has fewer messages of a room than were asked, or none although it says that there are some. The rest comes from `/messages`.
+- An answer has far more of them than were asked. The newest stay, and the others count as a gap.
+- An event has the transaction of one of our messages, but is in another room or from somebody else. Ours goes on waiting.
 - An answer has rooms or events that nobody asked for. They are left out before anything of them is kept.
 - One channel that does not exist spoils the answer about the rights in all others. The chat then asks for each half apart.
+
+## What it does not do
+
+- A request that was given up can still arrive. If it is a read position, the chat notices that the server went back and sends the newer one again. It does not notice it if all of this comes together: the room went to another channel, the request ran into its time limit, another client read further, and only then the request arrives. Then some messages are new once more.
 
 ## Tests
 

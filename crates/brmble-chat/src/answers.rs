@@ -17,6 +17,8 @@ const MAX_ROOMS: usize = 2000;
 const MAX_NAMES: usize = 10_000;
 /// Events of one room in one answer. We ask for 50 at most.
 const MAX_EVENTS: usize = 1000;
+/// New events of a room in one answer. A room keeps more than these, so the way to the older ones stays.
+const MAX_NEW: usize = 250;
 
 /// Any value. `None` if it is missing, or of another shape than `T`.
 struct Loose<T>(Option<T>);
@@ -414,12 +416,22 @@ fn without_quote(body: &str) -> &str {
         .unwrap_or(body)
 }
 
-fn events(raw: Option<Vec<&RawValue>>, bot: &str) -> Vec<Event> {
-    let events = raw.unwrap_or_default().into_iter();
-    events
-        .filter_map(|raw| Event::read(raw, bot))
-        .take(MAX_EVENTS)
-        .collect()
+/// As many as `most` of the newest, the oldest first, and whether there were more.
+fn newest<'a>(
+    newest_first: impl Iterator<Item = &'a RawValue>,
+    most: usize,
+    bot: &str,
+) -> (Vec<Event>, bool) {
+    let mut all = newest_first.filter_map(|raw| Event::read(raw, bot));
+    let mut events: Vec<Event> = all.by_ref().take(most).collect();
+    events.reverse();
+    (events, all.next().is_some())
+}
+
+fn names(members: Option<Vec<&RawValue>>, bot: &str) -> Vec<(String, String)> {
+    let members = members.unwrap_or_default().into_iter().rev();
+    let (members, _) = newest(members, MAX_EVENTS, bot);
+    members.into_iter().filter_map(|it| it.renames).collect()
 }
 
 /// What is new in one room.
@@ -503,15 +515,19 @@ impl Sync {
             };
             let mut news = RoomNews::default();
             if let Some(timeline) = room.timeline.0 {
-                news.events = events(timeline.events.0, bot);
-                news.limited = timeline.limited.0 == Some(true);
-                news.before = timeline.prev_batch.0.filter(|token| is_token(token));
+                let events = timeline.events.0.unwrap_or_default().into_iter().rev();
+                let (events, has_more) = newest(events, MAX_NEW, bot);
+                news.events = events;
+                news.limited = has_more || timeline.limited.0 == Some(true);
+                // Nobody told the place before those that we keep. The end of the answer is one after them, and from
+                // there a page finds the others.
+                news.before = if has_more {
+                    Some(next.clone())
+                } else {
+                    timeline.prev_batch.0.filter(|token| is_token(token))
+                };
             }
-            let members = events(room.state.0.map(|state| state.events), bot);
-            news.names = members
-                .into_iter()
-                .filter_map(|event| event.renames)
-                .collect();
+            news.names = names(room.state.0.map(|state| state.events), bot);
             let data = room
                 .account_data
                 .0
@@ -559,17 +575,15 @@ impl Page {
             state: Loose<Vec<&'a RawValue>>,
         }
         let answer: Answer = parse(body)?;
-        let mut found = events(Some(answer.chunk), bot);
-        found.reverse();
-        let members = events(answer.state.0, bot);
+        let (events, has_more) = newest(answer.chunk.into_iter(), MAX_EVENTS, bot);
+        // The place in the answer is before those that did not fit, so there is no way to them.
+        let end = answer.end.as_ref().filter(|_| !has_more);
+        let before = end.and_then(|end| end.0.clone());
         Ok(Self {
-            events: found,
-            is_start: answer.end.is_none(),
-            before: answer.end.and_then(|end| end.0).filter(|end| is_token(end)),
-            names: members
-                .into_iter()
-                .filter_map(|event| event.renames)
-                .collect(),
+            events,
+            is_start: answer.end.is_none() && !has_more,
+            before: before.filter(|end| is_token(end)),
+            names: names(answer.state.0, bot),
         })
     }
 }

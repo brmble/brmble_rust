@@ -85,6 +85,10 @@ struct Server {
     /// the message.
     races: bool,
     odd: VecDeque<Odd>,
+    /// The next answers say that there is more, and give no event.
+    blanks: usize,
+    /// As many events of a room as an answer has, and a page.
+    most: (usize, usize),
     /// It gave a page after which nobody can go on.
     is_stuck: bool,
 }
@@ -99,6 +103,8 @@ impl Server {
             allowed: [true; TALKS],
             races: false,
             odd: VecDeque::new(),
+            blanks: 0,
+            most: (10, 50),
             is_stuck: false,
         };
         for _ in 0..TALKS {
@@ -201,6 +207,8 @@ impl Server {
         let since: u64 = since.map_or(0, |since| since[1..].parse().unwrap());
         let next = format!("s{}", self.now);
         let mut join = serde_json::Map::new();
+        let is_blank = self.blanks > 0;
+        self.blanks = self.blanks.saturating_sub(1);
         for room in 0..self.rooms.len() {
             let events = &self.rooms[room].events;
             let end = events.len();
@@ -208,14 +216,15 @@ impl Server {
                 .iter()
                 .position(|event| event.at > since)
                 .unwrap_or(end);
-            let start = new.max(end.saturating_sub(10));
+            let most = if is_blank { 0 } else { self.most.0 };
+            let start = new.max(end.saturating_sub(most));
             let timeline: Vec<Value> = (start..end).map(|event| self.shown(room, event)).collect();
             if self.races && room == 0 {
                 let event = self.writes(room, THEM);
                 self.old_client_reads(room, event);
             }
             let mut answer = json!({});
-            if !timeline.is_empty() {
+            if new < end {
                 answer["timeline"] = json!({ "events": timeline, "limited": start > new, "prev_batch": format!("p{start}") });
             }
             if let Some((event, _)) =
@@ -250,8 +259,13 @@ impl Server {
             }
             None => {}
         }
-        let end = from[1..].trim_end_matches('.').parse::<usize>().unwrap();
-        let start = end.saturating_sub(50);
+        let mut end = from[1..].trim_end_matches('.').parse::<usize>().unwrap();
+        // It is the end of an answer of `/sync`, and not a place in the room.
+        if from.starts_with('s') {
+            let is_before = |event: &&Event| event.at <= end as u64;
+            end = self.rooms[room].events.iter().filter(is_before).count();
+        }
+        let start = end.saturating_sub(self.most.1);
         let chunk: Vec<Value> = (start..end)
             .rev()
             .map(|event| self.shown(room, event))
@@ -505,8 +519,10 @@ impl World {
         self.after();
         for (talk, (lines, count)) in before.into_iter().enumerate() {
             let now = self.seen(talk);
+            // It gave up, and does not know that there is nothing.
+            let gave_up = self.server.is_stuck && (count, now.1) == (0, 1);
             assert!(
-                lines != now.0 || now.1 <= count,
+                lines != now.0 || now.1 <= count || gave_up,
                 "{} are new without a new message, and not {count}",
                 now.1
             );
@@ -825,6 +841,7 @@ enum Step {
     /// The two channels change places. No strange room tells the chat, so the next token has to.
     SwapRooms,
     OddPage(Odd),
+    BlankSync,
     Restart,
 }
 
@@ -852,6 +869,7 @@ fn step() -> impl Strategy<Value = Step> {
         1 => talk.prop_map(Step::NewRoom),
         1 => Just(Step::SwapRooms),
         1 => prop_oneof![3 => Just(Odd::Empty), 1 => Just(Odd::Again)].prop_map(Step::OddPage),
+        1 => Just(Step::BlankSync),
         1 => Just(Step::Restart),
     ]
 }
@@ -921,6 +939,7 @@ impl World {
                 }
             }
             Step::OddPage(odd) => self.server.odd.push_back(odd),
+            Step::BlankSync => self.server.blanks += 1,
             Step::Restart => self.restart(),
         }
         self.after();
@@ -1009,6 +1028,115 @@ fn a_waiting_message_goes_to_no_other_room() {
         (world.moved().len(), world.server.messages(new).len()),
         (1, 0)
     );
+}
+
+/// Others can write anything into an event, also the transaction of somebody else.
+#[test]
+fn only_our_own_message_ends_the_wait() {
+    let mut world = quiet();
+    world.says(ROOM);
+    all_asked(&mut world);
+    let send = find(&world, |request| matches!(request, Request::Send { .. })).unwrap();
+    let path = world.asked[send].request.http().path;
+    let transaction = path.rsplit('/').next().unwrap().to_owned();
+    world.loses(send, false);
+    for (room, sender) in [(ROOM, THEM), (1, ACCOUNTS[0])] {
+        let content = json!({ "msgtype": "m.text", "body": "not that one" });
+        let transaction = Some(transaction.clone());
+        world
+            .server
+            .add(room, "m.room.message", sender, content, transaction);
+        let sync = find(&world, |request| matches!(request, Request::Sync { .. })).unwrap();
+        world.comes_back(sync);
+        all_asked(&mut world);
+        assert_eq!(world.chat.outgoing().len(), 1, "that is from {sender}");
+    }
+    world.rests();
+    world.is_right();
+    assert_eq!(world.server.messages(ROOM).len(), 2, "it got there");
+}
+
+/// More than we keep, although we asked for a few.
+#[test]
+fn a_large_answer_loses_nothing_without_saying_so() {
+    let here = conversation(ROOM);
+    let mut world = quiet();
+    all_asked(&mut world);
+    world.server.most.0 = 5000;
+    for _ in 0..1200 {
+        world.server.writes(ROOM, THEM);
+    }
+    world.rests();
+    let unread = world.chat.unread(&here);
+    assert!(unread.more && unread.count >= 200, "{unread:?}");
+    let newest = world.server.messages(ROOM).pop().map(|it| id(ROOM, it));
+    assert_eq!(world.seen(ROOM).0.pop(), newest);
+    // And the way back has all of them.
+    world.chat.open(Some(here.clone()));
+    for _ in 0..40 {
+        world.chat.older(&here);
+        world.rests();
+    }
+    let all: Vec<String> = world
+        .server
+        .messages(ROOM)
+        .into_iter()
+        .map(|it| id(ROOM, it))
+        .collect();
+    assert_eq!(world.seen(ROOM).0, all);
+    world.is_right();
+}
+
+#[test]
+fn a_large_page_is_not_the_start_of_the_room() {
+    let here = conversation(ROOM);
+    let mut world = quiet();
+    world.restart();
+    world.chat.open(Some(here.clone()));
+    world.server.most.1 = 5000;
+    for _ in 0..1500 {
+        world.server.writes(ROOM, THEM);
+    }
+    world.rests();
+    let unread = world.chat.unread(&here);
+    assert!(unread.more && unread.count >= 1000, "{unread:?}");
+}
+
+/// It says that something is missing, and nothing about what.
+#[test]
+fn an_answer_without_events_can_be_a_gap() {
+    let mut world = quiet();
+    all_asked(&mut world);
+    for _ in 0..5 {
+        world.server.writes(ROOM, THEM);
+    }
+    world.server.blanks = 1;
+    let sync = find(&world, |request| matches!(request, Request::Sync { .. })).unwrap();
+    world.comes_back(sync);
+    let unread = world.chat.unread(&conversation(ROOM));
+    assert!(unread.more, "nobody knows how many there are");
+    world.server.writes(ROOM, THEM);
+    world.rests();
+    world.is_right();
+    assert_eq!(world.seen(ROOM).1, 6);
+}
+
+/// The same at the first start, when everything from before counts as read.
+#[test]
+fn the_first_start_can_begin_with_a_gap() {
+    let mut world = World::new();
+    for _ in 0..5 {
+        world.server.writes(ROOM, THEM);
+    }
+    world.server.blanks = 1;
+    while !world.server.blanks.eq(&0) {
+        all_asked(&mut world);
+        world.comes_back(0);
+    }
+    world.server.writes(ROOM, THEM);
+    world.rests();
+    world.is_right();
+    assert_eq!(world.seen(ROOM).1, 1);
 }
 
 /// The answer with the rooms is from before the new one, and comes after the first sign of it.
