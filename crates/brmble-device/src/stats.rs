@@ -11,7 +11,7 @@ pub struct Stats {
     pub rounds: u64,
     pub frames: u64,
     /// Times that the audio thread was so late that the device ran out of sound, and how many frames
-    /// of silence the device played there. Playback only.
+    /// of silence the device played there. Also if the system passed our sound on too late. Playback only.
     pub late: u64,
     pub starved: u64,
     /// Times that the device itself lost sound, and how much. Capture only.

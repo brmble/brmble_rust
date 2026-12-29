@@ -4,6 +4,7 @@ use std::future::Future;
 use std::io;
 use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel, sync_channel};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, JoinHandle, Thread};
@@ -13,13 +14,14 @@ use brmble_engine::playout::Level;
 use brmble_proto::control::messages::permission_denied::DenyType;
 use brmble_proto::copies::CopyNews;
 use brmble_proto::{
-    Channel, Config, Credentials, Fingerprint, JoinError, OfflineReason, Route, Statistics, Time,
-    TransmitMode, User, VoiceBlocked, VoiceSettings,
+    Channel, Config, Credentials, Fingerprint, JoinError, OfflineReason, Route, Statistics,
+    TextError, TextId, TextTarget, Time, TransmitMode, User, VoiceBlocked, VoiceSettings,
 };
 use tokio::sync::mpsc;
 
 use crate::gate::Gate;
 use crate::network::{Command, EVENTS, Network};
+use crate::texts::{Texts, text_queue};
 use crate::voice::{
     LevelsInForce, Standing, VoiceReceiver, VoiceSender, incoming_queue, outgoing_queue,
 };
@@ -112,6 +114,16 @@ pub enum Event {
         /// Untrusted text.
         reason: Option<String>,
     },
+    /// The welcome text of the server, after [`Event::Online`]. Untrusted HTML, which
+    /// [`from_html`](brmble_proto::text::from_html) makes readable.
+    Welcome(String),
+    /// A text of ours is on its way to the server, which does not confirm it. If it refuses, that comes
+    /// as [`Event::PermissionDenied`]. A text that leaves right before the connection breaks can be lost.
+    TextSent(TextId),
+    TextNotSent {
+        id: TextId,
+        error: TextError,
+    },
     /// What the server tells about our packets, about every five seconds, and whether
     /// [copies](brmble_engine::codec::copies) help. They are only sent if
     /// [`CallConfig::copies`](crate::call::CallConfig::copies) allows it.
@@ -149,12 +161,15 @@ pub struct Client {
     clock: Clock,
     gate: Arc<Gate>,
     levels: Arc<LevelsInForce>,
+    next_text: AtomicU64,
 }
 
 /// A started client and its queues, each for one thread.
 pub struct Started {
     pub client: Client,
     pub events: Events,
+    /// What others write. Who does not want it can drop this.
+    pub texts: Texts,
     /// For the encoder thread.
     pub voice_sender: VoiceSender,
     /// For the playout thread.
@@ -172,6 +187,7 @@ impl Client {
         let (from_network, voice_receiver) = incoming_queue();
         let levels = voice_receiver.levels().clone();
         let (event_sender, events) = mpsc::channel(EVENTS);
+        let (text_sender, texts) = text_queue();
         let network = Network {
             server: config.server,
             identity: config.identity,
@@ -182,6 +198,7 @@ impl Client {
             outgoing: to_network,
             incoming: from_network,
             events: event_sender,
+            texts: text_sender,
             runtime: tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(1)
                 .thread_name("brmble-tls")
@@ -206,8 +223,10 @@ impl Client {
                 clock,
                 gate: gate.clone(),
                 levels,
+                next_text: AtomicU64::new(0),
             },
             events: Events(events),
+            texts,
             voice_sender: VoiceSender::new(outgoing, thread, gate, standing),
             voice_receiver,
         })
@@ -291,6 +310,15 @@ impl Client {
     /// Goes to a channel, now or after the next connection.
     pub fn join_channel(&self, channel: u32) {
         self.command(Command::JoinChannel(channel));
+    }
+
+    /// Sends plain text, about one a second at most, and never in the way of a mute or a change of
+    /// channel. [`Event::TextSent`] or [`Event::TextNotSent`] tells what came of it. The server does not
+    /// send it back. This is for what a person types, and not for a program that writes without end.
+    pub fn send_text(&self, target: TextTarget, text: String) -> TextId {
+        let id = TextId(self.next_text.fetch_add(1, Relaxed));
+        self.command(Command::SendText { id, target, text });
+        id
     }
 
     /// How loud somebody is for us, for whoever takes [`Incoming::Level`](crate::Incoming::Level). It
