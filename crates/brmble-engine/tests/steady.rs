@@ -29,6 +29,17 @@ fn play(
     count: usize,
     late: impl Fn(usize) -> Duration,
 ) -> Vec<Counters> {
+    play_held_up(delay, round, count, late, None)
+}
+
+/// The same, and from packet `held.0` on all rounds come `held.1` samples later, which the engine gets to know.
+fn play_held_up(
+    delay: DelayConfig,
+    round: usize,
+    count: usize,
+    late: impl Fn(usize) -> Duration,
+    held: Option<(usize, u64)>,
+) -> Vec<Counters> {
     let packets = common::encode(
         EncoderConfig::mumble(40_000),
         &common::speech(5.0),
@@ -41,12 +52,16 @@ fn play(
     .unwrap();
     let mut out = vec![0.0; round];
     let (mut made, mut counted) = (0, Vec::new());
-    let begin = Duration::from_secs(1);
+    let mut begin = Duration::from_secs(1);
     for n in 0..count {
-        let arrival = begin + PACKET * n as u32 + late(n);
+        let arrival = Duration::from_secs(1) + PACKET * n as u32 + late(n);
         while begin + time(made) < arrival {
             playout.render(&mut out, begin + time(made), Budget::UNLIMITED);
             made += round as u64;
+        }
+        if let Some((_, samples)) = held.filter(|held| held.0 == n) {
+            begin += time(samples);
+            playout.shift_rounds(samples as i64);
         }
         playout.insert(&Received {
             talker: 1,
@@ -102,6 +117,20 @@ fn a_late_packet_changes_the_speed_only_if_it_has_to() {
         let much = play(fitted(ROUND), ROUND, 2_000, once(2_000));
         assert!(changes(&much, 1_000, 1_002) > 0, "{phase}");
         assert_eq!(much[1_999].plain, much[LEARN].plain, "{phase}");
+    }
+}
+
+/// A correction that goes on is over when something else changed meanwhile and now there is a bit too much. It does
+/// not turn round for what would not start one.
+#[test]
+fn a_correction_does_not_turn_round_for_a_small_difference() {
+    const ROUND: usize = 48;
+    // From here on there are 2 ms too little, and 20 packets later the rounds come later by more than what is left.
+    let late = |n: usize| Duration::from_millis(if n >= 1_000 { 2 } else { 0 });
+    for shift in (96..=192).step_by(12) {
+        let counted = play_held_up(fitted(ROUND), ROUND, 1_300, late, Some((1_020, shift)));
+        assert_eq!(changes(&counted, 999, 1_020), 1, "{shift}");
+        assert_eq!(changes(&counted, 1_020, 1_299), 0, "{shift}");
     }
 }
 
