@@ -2,6 +2,7 @@
 
 use brmble_client::TextError;
 
+use super::sound::wait_until;
 use super::*;
 use crate::chat::What;
 use crate::link::Words;
@@ -110,6 +111,8 @@ fn a_message_without_a_connection_says_so_and_goes_later() {
     let wanted = ["Sent: before", "away", "Sent: between"];
     program.wait("the message", |model| lines(model) == wanted);
     let left = |seen: &Seen| matches!(seen, Seen::Text { html, .. } if html == "between");
+    // It left, and the server reads it a moment later.
+    wait_until("the text", || server.count(left) > 0);
     assert_eq!(server.count(left), 1);
     program.close();
 }
