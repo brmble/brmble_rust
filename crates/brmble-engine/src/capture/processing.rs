@@ -1,4 +1,4 @@
-//! The place for echo cancellation. Milestone 6 fills it; until then the sound passes unchanged. The other
+//! The place for echo cancellation. Phase 1 has none, so the sound passes unchanged. The other
 //! two are not here but behind the permission: noise suppression in `suppression.rs` and the automatic volume
 //! in `volume.rs`.
 //!

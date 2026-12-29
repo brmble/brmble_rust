@@ -353,10 +353,12 @@ A milestone is judged only on what it has built. From then on its gates stay act
 | 3 | Drift, recovery, dropout counters, gain, response, clipping for one talker, allocations and time budget in the simulator. The cells of 7.3 with the headless client, except delay; N4-N6 only as non-inferior | Buffer margin 0, concealment off, drift correction off, resampler replaced |
 | 4 | Delay on N1 and N2; dropouts and underruns in one hour on the Windows device path | The same |
 | 5 | The three "better" cells; delay on N4; clipping with 8 talkers at once | Also FEC off (seen on N4) and limiter removed (seen with 8 loud talkers) |
-| 6 | Section 7.5 | Also noise suppression off and echo cancellation off |
+| 6 | Section 7.5, without the rows for echo and double talk | Also noise suppression off. Echo cancellation off only counts once there is one |
 | 7 | Everything, on Windows, at full sample size | All |
 
 ### 7.5 Noise, echo and level (milestone 6)
+
+**The rows for echo and double talk are not asked in phase 1** (2026-12-29): it has no echo cancellation, because [ours did not pass](../../crates/brmble-testkit/README.md#the-verdict-not-passed). In that point phase 1 is behind official Mumble for users with loudspeakers.
 
 All numbers are a [proposal]. Both clients run with their processing on; Mumble with its defaults, including echo cancellation, which needs its own settings file because the rig switches it off now. The harness mixes the signals into the virtual microphone. For echo it feeds each client's own output back through a room response.
 
@@ -364,13 +366,13 @@ All numbers are a [proposal]. Both clients run with their processing on; Mumble 
 |---|---|---|
 | Clean speech | The normal speech set | ViSQOL non-inferior, margin 0.10 |
 | Noise | Speech with fan, keyboard and babble noise at 5 and 15 dB | DNSMOS overall **and** speech quality non-inferior, margin 0.10 each; word error rate at most 1 percentage point higher |
-| Echo, only the far end talks | Three room responses, delay 20, 80 and 200 ms | AECMOS echo score non-inferior, margin 0.10 |
-| Double talk | The same rooms, both ends talk | AECMOS echo score **and** degradation score non-inferior, margin 0.10 each |
+| Echo, only the far end talks. **Not asked in phase 1** | Three room responses, delay 20, 80 and 200 ms | AECMOS echo score non-inferior, margin 0.10 |
+| Double talk. **Not asked in phase 1** | The same rooms, both ends talk | AECMOS echo score **and** degradation score non-inferior, margin 0.10 each |
 | Level | Speech at -40, -26 and -12 dBFS | Spread of the output level over the three inputs at most 1 dB more than Mumble; 0 clipped samples; noise in pauses at most 1 dB louder |
 
 **"0 clipped samples" in the row "Level" means added ones**, as in section 7.2 (explanation of 2026-12-28; the limit is the same). The peaks of the calibration voices are 15 to 21 dB above their level [measured]. At -12 dBFS the input is clipped before a client gets it, so no client could pass another reading.
 
-**Decision:** milestone 6 is done when every row passes. Better noise suppression does not make up for more echo or damaged speech. Sample sizes follow section 7.1, with the spread measured from Mumble against Mumble under the same conditions and the number of gates in this table. AECMOS and DNSMOS have not been tried on the rig, so their spread is unknown, and the margins may change before they are frozen.
+**Decision:** milestone 6 is done when every row that phase 1 asks for passes. Better noise suppression does not make up for more echo or damaged speech. Sample sizes follow section 7.1, with the spread measured from Mumble against Mumble under the same conditions and the number of gates in this table. AECMOS and DNSMOS have not been tried on the rig, so their spread is unknown, and the margins may change before they are frozen.
 
 ---
 

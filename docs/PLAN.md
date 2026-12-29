@@ -6,6 +6,8 @@ Status: proposal, revised after review on 2026-12-26. This is the only place for
 
 A Windows client that connects to the existing Mumble server and sends and receives voice at a quality and latency at least equal to the official Mumble client tuned for low latency. This is proven by automated measurements, not by human listeners.
 
+**One known point in which phase 1 is behind official Mumble: it has no echo cancellation.** With a headset that makes no difference. With loudspeakers others can hear themselves, and official Mumble can reduce that. So for a user with loudspeakers nobody may say that phase 1 is at least equal.
+
 ## Decided by the owner
 
 | Topic | Decision |
@@ -19,6 +21,7 @@ A Windows client that connects to the existing Mumble server and sends and recei
 | Design | Letterbox (mockup 3) is the base for the first version. Console (mockup 4) stays open |
 | Logo | The existing Brmble logo, unchanged |
 | Latency tolerance | On Windows, at most 5 ms slower than tuned Mumble, with 95% confidence, on a good network and with Wi-Fi jitter. Under burst loss at most 15 ms, and only if speech is then clearly better, because recovering a lost packet means waiting for the next one. Faster stays the target (2026-12-26) |
+| Echo cancellation | One round for a canceller of our own, held against Mumble by a rule from before. If it does not pass, phase 1 goes without echo cancellation. It [did not pass](../crates/brmble-testkit/README.md#the-verdict-not-passed) (2026-12-29) |
 | Clipping | Only our own detector decides. ViSQOL and PLCMOS do not have to drop for clipping and are reported as information. The pass criterion stays: 0 clipped samples added (2026-12-26, confirmed after the injector was corrected: it had cut 0.1% of the samples, against 2.1% in the first trial, and at the right strength ViSQOL does drop, by at least 0.47 behind the codecs and 0.34 in recordings of Mumble) |
 | Licence | Apache-2.0 for this repository (2026-12-26) |
 | Limits of the harness | Three changes. (A) For a bad resampler with default Mumble, ViSQOL is only reported. (B) The limits for speech that is too quiet or too dull get 0.5 dB of room. (C) About 5.5% of the speech is not judged by `mismatch`, because our own test signal disturbs it. Agreed on 2026-12-27 with "Alles Ja" ("yes to all") to the advice. The owner saw a summary of the three points, without the numbers behind them, such as the 0.5 dB, or the drop of 0.075 where 0.1 is demanded ([03, section 8.4](research/03-automated-audio-testing.md)) |
@@ -97,7 +100,7 @@ Six crates: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-client`, `
 | 4 | **Windows audio devices**, including device changes | One hour without dropouts on the real device path; latency gates pass on a good network and with Wi-Fi jitter | 1 for the comparison, 3 to pass |
 | 4b | *Proposal:* **thin test app**: connect, channel list, mute, device picker | Usable by the team; opt-in technical statistics, no audio | 3, 4 |
 | 5 | **Loss and loud mixes**: FEC and DRED on observed loss, limiter; protobuf UDP with version 1.5 | Better than Mumble under burst loss, no worse on a clean link; FEC trial repeated with 10 ms packets first | 3, 4 |
-| 6 | **Noise suppression, echo cancellation, automatic gain** | Every row of [03, section 7.5](research/03-automated-audio-testing.md) passes: clean speech, noise, echo, double talk, level | 5 |
+| 6 | **Noise suppression, automatic gain** | The rows of [03, section 7.5](research/03-automated-audio-testing.md) that phase 1 asks for pass: clean speech, noise, level. Echo cancellation comes later, and with it the rows for echo and double talk | 5 |
 | 7 | **Final comparison** with the official client on Windows | All blocking gates pass; phase 1 accepted | 1-6 |
 | 8 | **First app**: Letterbox UI with connect, channels and voice controls | UI flows pass with `gpui-driver`; muting is confirmed by the audio harness | 7 to release |
 | 9 | Chat, direct messages, screen share and the other existing features | Planned separately | 8 |
@@ -118,7 +121,7 @@ Six crates: `brmble-proto`, `brmble-engine`, `brmble-device`, `brmble-client`, `
 - Sound that is lost during a call, for all three clients: none was found in one run of each on a calm PC. That looked at 20% of the time only, so it does not replace the gate for dropouts.
 - A busy PC, and another microphone and loudspeaker.
 
-**State of the echo cancellation in milestone 6** (2026-12-29): there is none in the engine. Our own canceller was held once against that of Mumble in calculated rooms, by a rule from before, and did **not pass**: two of nine rows failed, the echo in the first 2 s and the time after a jump of the delay ([outcome](../crates/brmble-testkit/README.md#the-verdict-not-passed)). The rule allows no second try on those rooms. What comes next is a choice of the owner.
+**Echo cancellation is not in phase 1** (2026-12-29). Our own canceller was held once against that of Mumble in calculated rooms, by a rule from before, and did **not pass**: two of nine rows failed, the echo in the first 2 s and the time after a jump of the delay ([outcome](../crates/brmble-testkit/README.md#the-verdict-not-passed)). The owner had chosen before that phase 1 then goes without. For a user with a headset that changes nothing. With loudspeakers others can hear themselves, and official Mumble can reduce that. A new round, later, needs new rooms for the verdict and a new decision of the owner. The crate `brmble-echo` stays, and nothing uses it.
 
 **An idea for milestone 6, not planned:** when the microphone loses sound, give the network of the noise suppression something better than silence, because now the noise comes back for a moment ([numbers](../crates/brmble-engine/README.md#noise-suppression)).
 

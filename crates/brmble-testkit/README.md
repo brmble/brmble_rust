@@ -632,7 +632,7 @@ These numbers are the bar, and they show whether the measure works. Measured wit
 **Our canceller fails two rows, so it does not go into the engine.** The rooms for the verdict were opened once, on 2026-12-29, with commit bf6c125. The rule allows no second try on them, and no setting is changed to pass them. [`echo/verdict.md`](echo/verdict.md) has the settings, and the same table for all versions of Mumble. [measured]
 
 - **Row 1 fails at 20 ms: too much echo is left in the first 2 s.** Ours takes 6.42 dB away in the mean, but the bad end of the interval is 5.25 and the rule asks for 6. At 80 and 200 ms the row passes.
-- **Row 7 fails from 80 to 20 ms: after that jump it may take too long until the echo is gone again.** In the mean ours is as fast as Mumble (2.62 and 2.57 s), but the bad end is 0.83 s slower and the rule allows 0.5. The other way around it passes, 5.33 s faster.
+- **Row 7 fails from 80 to 20 ms: after that jump it may take too long until the echo is gone again.** In the mean ours is 0.06 s slower than Mumble (2.62 and 2.57 s), which the rule allows. The row fails because of the interval: its bad end is 0.83 s slower, and 0.5 is allowed. The other way around it passes, 5.33 s faster.
 - Rows 2 to 6, 8 and 9 pass.
 
 | # | | Ours | Mumble | Held against the limit (95%) | Limit | |
