@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from brmble_harness import mute_report, mute_rig, mute_young, rig
+from brmble_harness import mute_report, mute_rig, mute_session, mute_young, rig
 from brmble_harness.mute import Event
 
 GOOD = {
@@ -24,12 +24,30 @@ def session(root, runs=None, **changed):
         (folder / "run.json").write_text(json.dumps(run))
 
 
+def opened(root):
+    """As a session by the plan is after `mute-session --open`. Nothing else may look at recordings by the plan."""
+    tries = [
+        {
+            "folder": path.parent.parent.name,
+            "try": path.parent.name,
+            "valid": True,
+            "files": mute_session._hashes(path.parent),
+        }
+        for path in root.glob("*/try*/run.json")
+    ]
+    sealed = {"plan": mute_session.plan_hash(), "tries": tries}
+    (root / mute_session.SEALED).write_text(json.dumps(sealed))
+    (root / mute_session.OPENED).write_text(json.dumps(mute_session.tools()))
+
+
 @pytest.fixture
 def report(tmp_path, monkeypatch):
     """report(change, **run): the report about a whole session. `change` gets the events of every recording."""
 
     def make(change=lambda folder, events: events, runs=None, **run):
         session(tmp_path, runs, **run)
+        if run.get("tool") == mute_session.plan_hash():
+            opened(tmp_path)
         monkeypatch.setattr(mute_rig, "read", lambda folder: folder)
 
         def judge(folder):
@@ -131,6 +149,31 @@ def test_no_verdict(report, run, why):
     r = report(**run)
     assert r["status"] == "no verdict"
     assert any(why in reason for reason in r["no_verdict_because"])
+
+
+def test_recordings_by_the_plan_of_the_session_can_be_green_whatever_the_judge_is_now(report):
+    """They were made before the judge was final, so they have the hash of their plan in place of that of the judge."""
+    r = report(tool=mute_session.plan_hash(), young="another")
+    assert r["status"] == "green" and not r["no_verdict_because"]
+    assert r["tool"] == [mute_session.plan_hash()] and r["judge"] == mute_rig.tool() != mute_session.plan_hash()
+
+
+def test_recordings_by_another_plan_are_no_verdict(report, monkeypatch, tmp_path):
+    before = mute_session.plan_hash()
+    other = tmp_path / "plan.json"
+    other.write_text(mute_session.PLAN.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    monkeypatch.setattr(mute_session, "PLAN", other)
+    r = report(tool=before)
+    assert r["status"] == "no verdict" and "another version of the judge" in " ".join(r["no_verdict_because"])
+
+
+def test_one_recording_that_is_not_by_the_plan_is_no_verdict(report, tmp_path):
+    assert report(tool=mute_session.plan_hash())["status"] == "green"
+    path = next(tmp_path.glob("**/run.json"))
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"tool": mute_rig.tool()}))
+    opened(tmp_path)
+    r = mute_report.report(tmp_path)
+    assert r["status"] == "no verdict" and "another version of the judge" in " ".join(r["no_verdict_because"])
 
 
 def test_a_part_of_the_plan():

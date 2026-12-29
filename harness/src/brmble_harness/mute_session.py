@@ -249,8 +249,11 @@ def tools():
 
 
 def open_sealed(root):
-    """From here on the judge and the account may look at the recordings, with the versions in FROZEN and no other."""
+    """From here on the judge and the account may look at the recordings, with the versions in FROZEN and no other. This
+    can be done once."""
     root = Path(root).resolve()
+    if (root / OPENED).exists():
+        raise rig.RigError(f"{root} was opened already, and it opens only once")
     if not FROZEN.exists() or json.loads(FROZEN.read_text(encoding="utf-8")) != tools():
         raise rig.RigError(f"the judge, the account and the plan have to be those of {FROZEN.name}")
     sealed = json.loads((root / SEALED).read_text())

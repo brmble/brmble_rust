@@ -181,6 +181,8 @@ def test_what_is_sealed_cannot_be_looked_at(session, monkeypatch):
     mute_session.refuse_sealed(session.root / "good")
     with pytest.raises(rig.RigError, match="was opened"):
         mute_session.record(session.root)
+    with pytest.raises(rig.RigError, match="opens only once"):
+        mute_session.open_sealed(session.root)
     # And not with the next version of the judge either.
     monkeypatch.setattr(mute_rig, "tool", lambda: "another")
     with pytest.raises(rig.RigError, match="is sealed"):
