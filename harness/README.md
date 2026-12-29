@@ -484,7 +484,7 @@ What may be said with it: in our simulator, without real sound devices, on 30 te
 | Brmble to Mumble | 4.50 | +0.46 (+0.36 to +0.56) | 4.22 | +0.33 (+0.28 to +0.40) | +0.1 dB | -5.3 dB (-5.7 to -5.0) |
 | Brmble to Brmble | 4.49 | +0.46 (+0.36 to +0.54) | 4.17 | +0.27 (+0.23 to +0.33) | +0.1 dB | -5.3 dB (-5.7 to -5.0) |
 
-The delay, from the ten recordings of each combination that were made one at a time, with the lowest and the highest recording. The difference is that of the means, with its 95% interval. In the other 30 of each, three at a time, it is the same to within 1 ms.
+The delay, from the ten recordings of each combination that were made one at a time, with the lowest and the highest recording. The difference is that of the means, with its 95% interval. In the other 30 of each, three at a time, the differences of the means are the same to within 1 ms. The medians themselves differ more: Brmble to Mumble has 48.0 ms there.
 
 | Talker to listener | Median delay | Difference from Mumble to Mumble |
 |---|---|---|
@@ -504,7 +504,7 @@ The delay, from the ten recordings of each combination that were made one at a t
 **Where Brmble is worse:**
 
 - **A Brmble talker is 5.3 dB softer.** Its automatic volume is off by default. The scores do not show this, because every clip is brought to one level first.
-- **A listening Brmble is less steady on a busy computer.** It holds only a few milliseconds of sound, so it has to change its delay when packets or its own thread come late. Mumble holds more, and hardly shows this (the reason is *inferred*).
+- **A listening Brmble is less steady when three recordings run at a time.** It holds only a few milliseconds of sound, so it has to change its delay when packets or its own thread come late. Mumble holds more, and hardly shows this (the reason is *inferred*).
 
 | What was found | Listener is Mumble, one at a time | Listener is Brmble, one at a time | Listener is Mumble, three at a time | Listener is Brmble, three at a time |
 |---|---|---|---|---|
@@ -515,15 +515,31 @@ The delay, from the ten recordings of each combination that were made one at a t
 | Jumps of the delay | 0 | 0 | 0 | **6** |
 | Gaps | 0 | 0 | 0 | 0 |
 | Loudspeaker of the listener reports a dropout | not counted by Mumble | 1 recording | not counted by Mumble | **14 recordings** |
+| Loudspeaker of a talking Brmble reports a dropout | 0 of 10 recordings | 0 of 10 | 4 of 30 | 4 of 30 |
 | Frames of 10 ms that the listener filled in | not counted by Mumble | 0 | not counted by Mumble | 12, in 11 recordings |
 
-- **It comes with the load, not with the text.** The ten texts that were recorded both ways have 2 mismatches one at a time and 41 three at a time, with a listening Brmble. The computer was 23 to 28% busy with one recording and 40 to 50% with three. The log of Brmble shows it too: 0 to 3 changes of speed in a call when it was alone, and up to 11 with three at a time.
+- **It comes with several recordings at a time, not with the text** (*measured*). That the load of the computer causes it is *inferred*. The ten texts that were recorded both ways have 2 mismatches one at a time and 41 three at a time, with a listening Brmble. The computer was 23 to 28% busy with one recording and 40 to 50% with three. The log of Brmble shows it too: 0 to 3 changes of speed in a call when it was alone, and up to 11 with three at a time.
+- **Devices of Brmble that reported a dropout themselves, by combination:** 3 from Mumble to Brmble, all at the listener. 4 from Brmble to Mumble, all at the talker. 16 from Brmble to Brmble: 12 at the listener and 4 at the talker. The loudspeaker of the talker is not recorded. No microphone reported one.
 - **The scores do not show it.** For those ten texts they are the same both ways to within 0.02. Whether people hear it is not known.
 - **It is not known if this got worse in newer versions.** The series of 26 recordings below, with the same small blocks, was made one at a time only. The first results, with several at a time, had blocks of 10 ms and a less busy computer.
 - **Nor is it known on a real sound device.** Here Brmble plays in rounds of 1 ms, because the virtual device asks for small blocks.
 - **Outside the ranges of Mumble:** the drift in 7 of 30 recordings from Mumble to Brmble and in 13 of 30 from Brmble to Brmble, at most 210 millionths. The changes of the delay probably cause this (*inferred*). Sound above the voice band in 2, 1 and 4 of 30, in the order of the table. The cause of that was not looked for.
 
-**What follows from it:** the steadiness of a listening Brmble on a busy computer has to be looked at in the engine and its sound backend. The harness only shows that it is there.
+**Brmble beside Opus alone looks much worse than before.** In a good network, Brmble to Brmble should give exactly what Opus alone makes of the same speech. Now 48,213 of 82,801 packets with sound (58.2%) differ from it by more than -30 dB. In the first 40 recordings that was 0.9%. More than -10 dB, as a lost or changed packet does, is 31,964 now and was 3 then. (The report itself says 31,895. It counts a text only once if both sessions have it.)
+
+Most of that comes from the way of measuring. `bare.py` lays the whole recording beside Opus with one delay, so after a change of delay everything counts as different. So it was measured once more with a delay that follows. Each packet got its delay only from the packets beside it, so a damaged packet cannot hide itself (*measured* afterwards on the same recordings; not a part of the harness):
+
+| Brmble to Brmble | Over -30 dB, one delay | Over -10 dB, one delay | Over -30 dB, delay follows | Over -10 dB, delay follows |
+|---|---|---|---|---|
+| One at a time, 10 recordings | 13.9% (0.4 to 51.5% per recording) | 0.3% | 1.2% | 5 packets (0.02%) |
+| Three at a time, 30 recordings | 73.8% (28 to 99%) | 52% (464 to 2,020 packets per recording) | **19.9%** | **1,106 packets (1.8%)** |
+
+- **What it says:** most of the speech is what Opus makes of it, only a little earlier or later. But with three at a time not everything is explained.
+- **Where the rest is:** in four of those recordings 362 of the 363 packets over -10 dB lie within about 60 ms of a place where the delay moves. That is where Brmble plays faster or slower, or cuts or repeats sound. So the sound itself is changed there (*inferred*). A part can also be the measure, because a packet in which the delay moves has no single delay.
+- **What it does not say:** whether anybody hears that. A small shift in time already gives a large difference in this measure. The scores are the same.
+- **The first 40 recordings are no fair comparison:** the sound device had blocks of 10 ms for a listening Brmble then, and 0.5 ms now, and the computer was less busy.
+
+**What follows from it:** the steadiness of a listening Brmble with several recordings at a time has to be looked at in the engine and its sound backend. The harness only shows that it is there.
 
 ### First results, at 40 kb/s in a good network
 
