@@ -418,6 +418,13 @@ fn events_that_are_not_read_slow_the_server_down() {
     const CHANGES: usize = 40_000;
     /// The last of so many changes has a number, as the name. The others are as small as they can be.
     const NUMBERED: usize = 1000;
+    /// The client stops after about 12,000 events that nobody read. More than this never fits.
+    const STOPS: usize = 12_000;
+    const ROOM: usize = 16 * 1024;
+    let number = |user: &User| match user.name.as_str() {
+        "anna" => 0,
+        name => name.parse::<usize>().unwrap(),
+    };
     let (fake, server) = start();
     let mut anna = TestUser::online(&server, "anna");
     anna.catch_up();
@@ -431,7 +438,23 @@ fn events_that_are_not_read_slow_the_server_down() {
         };
         fake.tell(session, vec![change.into()]);
     }
-    thread::sleep(Duration::from_millis(500));
+
+    // Until it handles nothing more, although it still runs and answers.
+    let deadline = Instant::now() + SOON;
+    let (mut handled, mut since) = (0, Instant::now());
+    while handled * NUMBERED < STOPS || since.elapsed() < Duration::from_secs(1) {
+        assert!(Instant::now() < deadline, "still busy after {handled}");
+        thread::sleep(Duration::from_millis(50));
+        let now = number(&anna.client.snapshot().users[&session]);
+        if now != handled {
+            (handled, since) = (now, Instant::now());
+        }
+    }
+    assert!(
+        handled * NUMBERED <= ROOM,
+        "the server did not have to wait"
+    );
+
     let (mut changes, mut newest, mut asked) = (0, 0, None);
     // For the next change. Reports keep coming, also if a change got lost.
     let mut deadline = Instant::now() + SOON;
@@ -441,10 +464,7 @@ fn events_that_are_not_read_slow_the_server_down() {
             Some(Event::User { session: who, user }) if who == session => {
                 deadline = Instant::now() + SOON;
                 changes += 1;
-                let number = match user.name.as_str() {
-                    "anna" => 0,
-                    name => name.parse().unwrap(),
-                };
+                let number = number(&user);
                 // The user is as after all that arrived together, so the number can be ahead.
                 assert!(
                     number >= newest.max(changes / NUMBERED),
