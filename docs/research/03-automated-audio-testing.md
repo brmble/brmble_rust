@@ -1210,7 +1210,7 @@ What was agreed:
 
 If the last one fails, no limit is changed. Then another collection gets the same check, and the owner hears it. When really 1% of the pieces falls outside, this passes with a chance of 0.96, at 3% with 0.63 and at 5% with 0.30 (computed, pieces independent).
 
-**Proposed, not agreed: the numbers that the first three demands do not have.** Written before any sound of SLR83 was heard or measured. Every limit comes by a rule from the 60 pieces of the ten calibration speakers of VCTK, who are used up. So this asks whether SLR83 is as clean as what the harness was made with. There are two sorts. **Of each piece:** hum, holes, clipping and noise. The limit is the worst of the 60 plus a margin, and all 72 pieces have to be within it. **Of the median of the 72:** how the collection was stored. The limit lies halfway between the median of the 60 pieces and that of the same pieces with the damage planted in them. A limit on every piece was tried first, on VCTK only, and it was empty: speakers differ so much there that speech stored at 16 kHz would have passed. The code is `collection.py`, the command `harness collection`.
+**The numbers that the first three demands did not have. Agreed by the owner on 2026-12-30,** before any sound of SLR83 was heard or measured. If the collection does not meet them, it is not used without him. He also agreed to freeze all limits again after the review, with `left_over_db` = 4.9 as the only new one. If the review changes a limit or one of these numbers, this yes does not cover it. Every limit comes by a rule from the 60 pieces of the ten calibration speakers of VCTK, who are used up. So this asks whether SLR83 is as clean as what the harness was made with. There are two sorts. **Of each piece:** hum, holes, clipping and noise. The limit is the worst of the 60 plus a margin, and all 72 pieces have to be within it. **Of the median of the 72:** how the collection was stored. The limit lies halfway between the median of the 60 pieces and that of the same pieces with the damage planted in them. A limit on every piece was tried first, on VCTK only, and it was empty: speakers differ so much there that speech stored at 16 kHz would have passed. The code is `collection.py`, the command `harness collection`.
 
 | Demand | Measure, on the files as they are stored | Limit | Reason, and where it comes from |
 |---|---|---|---|
@@ -1223,7 +1223,7 @@ If the last one fails, no limit is changed. Then another collection gets the sam
 
 What the rule gives (*measured*, 60 pieces of VCTK, with the speech at -26 dBFS):
 
-| Measure | Good speech | With the damage | Proposed limit |
+| Measure | Good speech | With the damage | Limit |
 |---|---|---|---|
 | Follows the voice, median | 11.6 dB | 1.6 dB | at least 6.6 dB |
 | Edge at 8 kHz, median | 2.6 dB | 11.2 dB | at most 6.8 dB |

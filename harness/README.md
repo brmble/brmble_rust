@@ -28,7 +28,7 @@ uv run harness selftest --offline --split calibration
 |---|---|
 | `harness proof` | The final proof, once. See [below](#the-final-proof) |
 | `harness rehearsal` | The same on other speakers, before it. The rules say which list is next. See [below](#the-final-proof) |
-| `harness collection --recordings DIR` | Whether SLR83 has something that disturbs a measure, on its 6 speakers of `check`. It refuses before the freeze and the count, and as long as its limits are not agreed ([rule](../docs/research/03-automated-audio-testing.md), section 8.4, H) |
+| `harness collection --recordings DIR` | Whether SLR83 has something that disturbs a measure, on its 6 speakers of `check`. It refuses before the freeze and the count. Its limits were agreed on 2026-12-30 ([rule](../docs/research/03-automated-audio-testing.md), section 8.4, H) |
 | `harness second-limit` | Makes the limit of the second detector again by its rule, and compares |
 | `harness selftest --recordings DIR` | The self-test with recordings that exist already |
 | `harness selftest --split calibration` | The self-test on calibration speakers, while developing. Ten speakers are too few to pass |
