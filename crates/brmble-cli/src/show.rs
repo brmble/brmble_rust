@@ -440,7 +440,7 @@ mod tests {
         }
         report.sending.counters = Default::default();
         report.receiving.counters = Default::default();
-        (report, started.call.client().snapshot())
+        (report, started.call.snapshot())
     }
 
     #[test]

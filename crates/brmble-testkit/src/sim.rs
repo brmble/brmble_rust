@@ -22,6 +22,7 @@ mod log;
 mod microphone;
 mod mumble;
 mod neteq;
+mod replay;
 mod sound;
 mod speex;
 mod talk;
@@ -39,6 +40,7 @@ pub use log::{Kind, Log, Percentiles, Report};
 pub use microphone::{Act, Microphone, Recording, Sent, record};
 pub use mumble::Mumble;
 pub use neteq::NetEq;
+pub use replay::{Replay, Switched};
 pub use sound::{read_wav, write_wav};
 pub use talk::{Clock, Packet, Speech, Talker, spurts};
 

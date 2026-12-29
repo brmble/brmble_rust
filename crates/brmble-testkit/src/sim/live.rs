@@ -434,6 +434,32 @@ struct Person {
     reports: Vec<News>,
 }
 
+/// A talker who says nothing and gets the answers of a real server.
+pub(super) struct Listener(Person);
+
+impl Listener {
+    pub fn new() -> Result<Self, Error> {
+        let nothing = Speech::new(vec![0.0; FRAME_SAMPLES], Duration::from_millis(10));
+        Person::new(&nothing, 0, When::Switch).map(Self)
+    }
+
+    /// The answer is here at the first look after it came, as in every call.
+    pub fn hear(&mut self, now: Duration, reported: &Reported) {
+        let answer = (reported.answered, reported.asked, reported.counted);
+        self.0.answers.push_back(answer);
+        self.0.hear(now);
+    }
+
+    /// No call of the simulator has this: no TCP, no new keys and no new connection.
+    pub fn begin_again(&mut self) {
+        self.0.switch = CopySwitch::default();
+    }
+
+    pub fn sends_copies(&self, now: Duration) -> bool {
+        self.0.sends_copies(now)
+    }
+}
+
 impl Person {
     fn new(speech: &Speech, number: usize, when: When) -> Result<Person, Error> {
         let (audio, spurts) = speech.said_by(number);
@@ -477,6 +503,11 @@ impl Person {
             let here = before.max(at + delay(network, at));
             self.answers.push_back((here, asked, counted));
         }
+        self.hear(now);
+    }
+
+    /// Takes what is back by now.
+    fn hear(&mut self, now: Duration) {
         self.trips.retain(|(arrival, trip)| {
             if *arrival <= now {
                 self.copies.round_trip(*trip);
@@ -495,7 +526,8 @@ impl Person {
                 counted,
             });
             let last = std::mem::replace(&mut self.last_report, counted);
-            let good = f64::from(counted.good - last.good);
+            // A real server can begin to count again.
+            let good = f64::from(counted.good.saturating_sub(last.good));
             let lost = f64::from(counted.lost.saturating_sub(last.lost));
             let mut trips = std::mem::take(&mut self.fresh_trips);
             trips.sort_unstable();

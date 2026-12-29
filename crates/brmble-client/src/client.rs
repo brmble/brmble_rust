@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use brmble_engine::playout::Level;
 use brmble_proto::control::messages::permission_denied::DenyType;
+use brmble_proto::copies::CopyNews;
 use brmble_proto::{
     Channel, Config, Credentials, Fingerprint, JoinError, OfflineReason, Route, Statistics, Time,
     TransmitMode, User, VoiceBlocked, VoiceSettings,
@@ -111,6 +112,10 @@ pub enum Event {
         /// Untrusted text.
         reason: Option<String>,
     },
+    /// What the server tells about our packets, about every five seconds, and whether
+    /// [copies](brmble_engine::codec::copies) help. They are only sent if
+    /// [`CallConfig::copies`](crate::call::CallConfig::copies) allows it.
+    Copies(CopyNews),
 }
 
 /// The state of a client at one moment.
@@ -206,6 +211,21 @@ impl Client {
             voice_sender: VoiceSender::new(outgoing, thread, gate, standing),
             voice_receiver,
         })
+    }
+
+    /// See [`Gate::new_permission`].
+    pub(crate) fn new_permission(&self) {
+        self.gate.new_permission();
+    }
+
+    /// See [`Gate::permission`].
+    pub(crate) fn permission(&self) -> u64 {
+        self.gate.permission()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gate(&self) -> &Gate {
+        &self.gate
     }
 
     /// Connects now. While waiting to reconnect this skips the wait; with a connection it does

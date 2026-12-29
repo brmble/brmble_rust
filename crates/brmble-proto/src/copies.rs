@@ -12,6 +12,8 @@
 //! So between two answers at least the time from when the first one came until we asked for the second one has passed.
 //! Only that time counts. Whatever is not known well enough means no copies.
 
+use std::fmt;
+use std::str::FromStr;
 use std::time::Duration;
 
 use crate::Time;
@@ -55,7 +57,119 @@ pub struct CopySwitch {
     calm: Duration,
 }
 
+/// What a sender heard, and what the rule made of it. As text it is one line, so that a real call can be looked at
+/// afterwards and given to the same rule again.
+///
+/// It has times since the client was started and numbers, and never a name or an address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyNews {
+    /// The server answered while voice went over UDP.
+    Reported(Reported),
+    /// What was counted until here says nothing any more, and no answer said so: voice goes over TCP, the encryption
+    /// began again, or the connection ended.
+    Anew { at: Time },
+    /// Copies begin or end.
+    Switched { at: Time, on: bool },
+}
+
+/// Every line begins with this.
+const LINE: &str = "copies:";
+
+impl fmt::Display for CopyNews {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // To the nanosecond, so that the same rule decides the same.
+        let seconds = |time: Time| format!("{}.{:09}", time.as_secs(), time.subsec_nanos());
+        match self {
+            Self::Reported(reported) => {
+                let CryptStats {
+                    good,
+                    late,
+                    lost,
+                    resync,
+                } = reported.counted;
+                let (asked, answered) = (seconds(reported.asked), seconds(reported.answered));
+                write!(
+                    f,
+                    "{LINE} asked {asked} answered {answered} good {good} late {late} lost {lost} resync {resync}"
+                )
+            }
+            Self::Anew { at } => write!(f, "{LINE} anew {}", seconds(*at)),
+            Self::Switched { at, on: true } => write!(f, "{LINE} on {}", seconds(*at)),
+            Self::Switched { at, on: false } => write!(f, "{LINE} off {}", seconds(*at)),
+        }
+    }
+}
+
+/// This line is not one of [`CopyNews`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoCopyNews;
+
+impl fmt::Display for NoCopyNews {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("this line says nothing about copies")
+    }
+}
+
+impl std::error::Error for NoCopyNews {}
+
+impl FromStr for CopyNews {
+    type Err = NoCopyNews;
+
+    fn from_str(line: &str) -> Result<Self, NoCopyNews> {
+        fn time(text: &str) -> Option<Time> {
+            let (seconds, nanos) = text.split_once('.')?;
+            let digits = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
+            let nanos = Some(nanos).filter(|nanos| nanos.len() == 9 && digits(nanos))?;
+            Some(Time::new(seconds.parse().ok()?, nanos.parse().ok()?))
+        }
+        fn read(line: &str) -> Option<CopyNews> {
+            let words: Vec<&str> = line.strip_prefix(LINE)?.split_whitespace().collect();
+            Some(match words[..] {
+                [
+                    "asked",
+                    asked,
+                    "answered",
+                    answered,
+                    "good",
+                    good,
+                    "late",
+                    late,
+                    "lost",
+                    lost,
+                    "resync",
+                    resync,
+                ] => CopyNews::Reported(Reported {
+                    asked: time(asked)?,
+                    answered: time(answered)?,
+                    counted: CryptStats {
+                        good: good.parse().ok()?,
+                        late: late.parse().ok()?,
+                        lost: lost.parse().ok()?,
+                        resync: resync.parse().ok()?,
+                    },
+                }),
+                ["anew", at] => CopyNews::Anew { at: time(at)? },
+                ["on", at] => CopyNews::Switched {
+                    at: time(at)?,
+                    on: true,
+                },
+                ["off", at] => CopyNews::Switched {
+                    at: time(at)?,
+                    on: false,
+                },
+                _ => return None,
+            })
+        }
+        read(line.trim()).ok_or(NoCopyNews)
+    }
+}
+
 impl CopySwitch {
+    /// Nothing was reported yet.
+    pub(crate) fn is_new(&self) -> bool {
+        self.since.is_none()
+    }
+
     pub fn is_on(&self, now: Time) -> bool {
         self.on && self.since.is_some_and(|since| !since.is_old(now))
     }
@@ -322,6 +436,52 @@ mod tests {
         for answer in 1..=3 {
             call.counted.lost = call.counted.lost.wrapping_sub(15);
             assert_eq!(call.after(5.0, NOTHING), answer < 3);
+        }
+    }
+
+    #[test]
+    fn a_line_says_all_of_it_and_nothing_else_is_one() {
+        let counted = CryptStats {
+            good: 1234,
+            late: 5,
+            lost: u32::MAX,
+            resync: 0,
+        };
+        let reported = |asked, answered| {
+            CopyNews::Reported(Reported {
+                asked,
+                answered,
+                counted,
+            })
+        };
+        let at = Time::new(75, 1);
+        let line = "copies: asked 10.000000000 answered 75.000000001 good 1234 late 5 lost 4294967295 resync 0";
+        assert_eq!(reported(seconds(10.0), at).to_string(), line);
+        for news in [
+            reported(seconds(10.0), at),
+            reported(Time::ZERO, Time::MAX),
+            CopyNews::Anew { at },
+            CopyNews::Switched { at, on: true },
+            CopyNews::Switched { at, on: false },
+        ] {
+            assert_eq!(news.to_string().parse(), Ok(news));
+            assert_eq!(format!("  {news}\r\n").parse(), Ok(news));
+        }
+        for other in [
+            "",
+            "copies:",
+            "copies: on",
+            "copies: on 75",
+            "copies: on 75.1",
+            "copies: on 75.+00000001",
+            "copies: on -75.000000001",
+            "copies: on 75.000000001 or not",
+            "copies: maybe 75.000000001",
+            "anna: copies: on 75.000000001",
+            &line.replace("1234", "4294967296"),
+            &line.replace("late", "lately"),
+        ] {
+            assert_eq!(other.parse::<CopyNews>(), Err(NoCopyNews), "{other}");
         }
     }
 

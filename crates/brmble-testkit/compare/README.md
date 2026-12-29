@@ -651,13 +651,31 @@ Against M72 all these intervals are below 0, and c, e and f hold everywhere. The
 
 ## Above 8 kHz
 
-The exam could not say whether somebody hears the difference above 8 kHz while copies are on, and copies stay off until that is known. **What is compared for that, and by which rule, is in [`above-8-khz.md`](above-8-khz.md).** It was written before there was any script for it or any number:
+The exam could not say whether somebody hears the difference above 8 kHz while copies are on, and copies stay off until that is known. **What is compared for that, and by which rule, is in [`above-8-khz.md`](above-8-khz.md).** All versions are from before any real number:
 
 ```text
-SHA-256 24a577fe1dacb5562a4ada8029ca868390e0ca4380139aa6a782dad336c819ed
+SHA-256 894ebf8badbba3983665644e64952b34f33f35b0eb5a933a28595e6822979ae0  the rule, since 2026-12-28
+SHA-256 37be8dba5aa1ec8e06e2a95213d7a69c5b39fe23690be52577be00b1df67322f  the same rule, commit 7fdb50e
+SHA-256 24a577fe1dacb5562a4ada8029ca868390e0ca4380139aa6a782dad336c819ed  the first version, commit 67c69e7
 ```
 
-That is of the file with line ends of one character, as in the repository. If it is another one now, the rule was changed afterwards.
+The first version was written before there was any script. It could never give an answer, and the page says why, what changed and what that costs. The owner agreed to the change on 2026-12-28, before any real number. **Between the last two only two sentences differ, and nothing that decides.** The page said that speech is sent "above -45 dBFS", and now has the number that the program uses. And it says that a verdict only counts from the workflow. The hashes are of the file with line ends of one character, as in the repository. If it is another one now, the rule was changed afterwards.
+
+**The scripts came after the rule, and nothing of the exam's speech was measured with them yet.** `above.py` measures and decides, `above_checks.py` has the checks, `above_visqol.py` the second witness, and `above_run.py` runs all of it in two steps:
+
+```sh
+python above_run.py HARNESS WORK checks
+python above_run.py HARNESS WORK verdict   # and the names of checks that were not good
+```
+
+- **HARNESS and WORK** are as for `exam.sh`, and the traces are those of `exam_traces.py`. N3-3 is made from N3-5 here.
+- **The first step cannot give a number of X34 or MX34.** It asks for their sound on one trace only and looks at its place in time. The function that measures refuses both until the second step, and that one refuses without the first.
+- **The second step prints nothing before it has all numbers,** so a run that breaks down has shown none.
+- **On GitHub** the workflow `Above 8 kHz` does the two steps, only by hand and only on `main`. `verdict` wants the number of the run of `checks`, the hash that it printed, and the names of the checks that were not good. It has not run yet.
+- **A verdict only counts from that workflow;** one that was made by hand does not. It keeps the outcome as an artifact before it prints it, and it runs no second time. The outcome goes to `results/above-8-khz.json`, because artifacts are deleted after 90 days. With that file there both the workflow and the script refuse another one.
+- **What is no number is no pass.** If a score, a difference or an end of an interval is not finite the outcome is undecided, unless an average is above its margin somewhere else.
+- **In the part with playout,** which has no say, frames are left out in which one of the two skipped or repeated something, and the report says how many. Many of those are where packets were lost, so both look better there than they sounded.
+- **`test_above.py`** tries this on sound that `made_up.py` makes. However X34 sounds there, the first step prints and writes the same.
 
 ## The switch in the client
 
@@ -686,6 +704,33 @@ These also mean no copies, and the count begins again: a new connection, voice o
 **In a real call the last packet of an utterance can be without its copy.** After a mute only that packet may still leave, and a copy in it would bring back one that was just thrown away. The same goes for a key that we hear of late and for a stricter rule, if they take back sound that was already here. Nobody mutes in the simulator, so there the last packet always has one.
 
 **One difference was a fault of the client.** When the format changes, X34 forgets the packets that it kept for copies, and the client did not. They are of 72 kb/s, so the first two packets with a copy had 138 bytes and not 90. That is repaired, and it never happened to anybody, because nothing sent copies.
+
+### A real call once more
+
+`brmble talk --show-copies` prints a line for each answer of the server and for each change of the switch, also when no copies are sent:
+
+```text
+copies: asked 10.000000000 answered 10.040300000 good 934 late 2 lost 66 resync 0
+copies: on 10.040300000
+copies: anew 61.200000000
+```
+
+The times count from the start of the program. `anew` says that the count began again without an answer: voice over TCP, new keys, or the end of the connection. **There is no name and no address in these lines,** so they can be kept when the rest of the log cannot. No other line begins with `copies:`, whatever name somebody has.
+
+```console
+$ cargo run --release -p brmble-testkit --example replay -- LOG.txt
+10 answers of the server
+the call: on after 3, off after 6
+the rule: on after 3, off after 6
+the simulator: on after 3, off after 6
+all the same
+```
+
+This gives the same answers to the rule alone and to a talker of the simulator, and says whether all three change at the same answers. So it shows two things that the 40 cases above cannot: whether the client gives the rule what a real server says at the right moment, and whether the simulator does the same with real answers. It says nothing about sound.
+
+The simulator looks every 10 ms, so it hears an answer up to 10 ms later than the call did. An answer that close to one of the limits in time can differ without a fault.
+
+**No log of the rig was done again this way yet.** The tests do it with made-up calls, with a call over the fake server, and with the official server when one is there.
 
 ### Listeners who do not know copies
 

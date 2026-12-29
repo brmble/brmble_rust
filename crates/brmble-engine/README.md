@@ -146,7 +146,7 @@ Nothing leaves that the user did not allow, to the sample. `capture/permission.r
 - under push-to-talk only from 20 ms before a press until its release, or until the end of the word after it;
 - by the rule that held then: what was said with the key up does not leave after a change to voice activation.
 
-Each sample is asked about when it goes from the time line of the recording (`line.rs`) to the sound that waits for the encoder (`tape.rs`). Looking back, catching up, filling long packets and fading over gaps all come after that, so they have nothing else to work with. A piece that may not leave is silence, and the sound around it fades out and in.
+Each sample is asked about when it goes from the time line of the recording (`line.rs`) to the sound that waits for the encoder (`tape.rs`). Looking back, catching up, filling long packets, fading over gaps and the automatic volume all come after that, so they have nothing else to work with. A piece that may not leave is silence, and the sound around it fades out and in.
 
 What the user did can reach `Capture` late or in the wrong order, and a clock can be wrong: after sleep, or with another device. So privacy does not depend on the time that comes with it:
 
@@ -166,7 +166,7 @@ Every utterance ends with a packet that is marked as the last, has real sound in
 
 ### Voice activation
 
-The detector compares five frequency bands with their own quietest moment of the last two seconds. Only the difference counts, so it needs no threshold from the user and works the same with a quiet microphone. A voice has to stand out for 40 ms, so the click of a key does not open the microphone.
+The detector compares five frequency bands with their own quietest moment of the last two seconds. Only the difference counts, so it needs no threshold from the user and works the same with a quiet microphone. A voice has to stand out for 40 ms. That keeps out clicks that are short or not much louder than the room, and not the others. With noise at -60 dBFS no click of a mouse opened the microphone, but a loud one of a key did: 15 of 40 of 32 ms, and all from 45 ms. **On a microphone that is silent between sounds nearly every click of 32 ms or longer opens it,** because there every bit of it stands out: 33 to 40 of 40, of 25 ms 6 to 26, and of 16 ms none (measured, with made clicks that have the sound and the level of the first real ones in the [test kit](../brmble-testkit/README.md)). A gate or a noise filter in front of Brmble makes such silence, and some microphones have one inside.
 
 That is late, so sending starts further back. From then on one packet leaves per 10 ms, with the number that belongs to that moment, so a receiver sees nothing unusual; the sound in them is behind. It catches up by leaving out pitch periods and pieces of noise. The delay is 48 ms at first (median; at most 100 ms). It is below 5 ms after 0.1 s (median) and 0.32 s (p95).
 
@@ -309,16 +309,76 @@ The default is **72 kb/s in packets of 10 ms**, always with the low-delay coding
 
 If that comparison is not equal, it is done again with only the sound that had not left when it was forbidden, and that has to be equal to the last bit. What had left is measured from the packets, and in doubt it had not. In 16,000 random series this was needed 19 times with the suppression, and never without it. In 12,000 more, in which more sound waits than the line remembers, it was never needed. [measured] The test fails if it is needed more than once in 50 series, or if the comparison misses sound that the engine keeps on purpose (`Faults::keep_some`, `Faults::keep_all`).
 
-### Place for echo cancellation and gain
+### Automatic volume
 
-`capture/processing.rs` is where echo cancellation and gain control go, in that order. It is empty. What the candidates would add, measured as the shift with the best correlation over 20 s of speech:
+`CaptureConfig::automatic_volume` and `set_automatic_volume` switch it. **It is off by default.** It makes a soft talker as loud as a loud one, to about -18.7 dBFS of active speech. Mumble brings the same voices to about -18.4. The gain is between -20 and +29 dB, and `Capture::gain` gives it.
 
-| Candidate | Delay | Time per frame, median |
+- **It costs no delay.** It works on the finished packet, right before the encoder. Peaks do not get above -1 dBFS: it has the whole packet in hand, so it turns down before a peak comes.
+- **A peak right at the start of a packet comes too early for that,** because the packet before it has left. Then the gain goes straight down to the peak, by at most 20 dB in 1 ms, and what is still too high gets a flat top. It never makes a step, because that is a click. `tests/volume.rs` tries a peak at 40 places, evenly over the packet, for packets of 10, 20 and 60 ms.
+- **Just switched on, the first 10 ms may still be above -1 dBFS.** The limit comes down evenly in that time, because at once it would be a step in a sound at full scale.
+- **It hears only what leaves.** So no sound that may not leave has any influence on it, however long ago it was, and sound that is taken back never got there. The detector that opens the microphone hears everything and remembers it, so the volume does not ask it anything. It has a second one, which gets the packets.
+- **After a mute it goes back to before what may not have left.** It hears a packet when that is made, and after that the packet can still be thrown away: the user mutes while it waits for the network, and a part of it can be from after the mute. The program says with `Capture::all_left_but` how many packets may still wait, and `Capture::mute` forgets all of those. So after a mute the level is mostly one or two packets older. If the program never says it, the volume begins anew after every mute.
+  - The release of the talk key does not go back, because nothing is thrown away there: what was made still leaves.
+  - An allowed packet that is lost because a queue or the line is full counts as one that was lost on the way.
+  - Not of the volume, but near it: the encoder starts fresh with every utterance, so nothing in it goes over a mute. But the closing packet of a mute can still leave, and it is made with the encoder's memory of the packets just before it, also if those are thrown away.
+- **It opens and closes nothing.** Voice activation and the meter keep hearing the microphone as it is.
+- **The gain is steady while somebody speaks on.** It follows an average of the power of speech that fades with 10 s of speech: what is 10 s old counts for about a third of what is new, what is 30 s old for a twentieth, and nothing ever for exactly zero. The gain goes up by at most 12 dB per second. In a pause it stays where it is, so it does not raise the noise of the room between the words.
+- **A change that lasts has a way of its own:** half a second of speech that is 6 dB louder, or one and a half seconds that are 4 dB softer. If the loud part was only a shout, the old level comes back.
+- **What does not count as a voice:** steady sounds, sounds shorter than 0.15 s, such as clicks, and frames of which a part is silent, such as those that fade, or have a hole or a part that may not leave. Some microphones give silence between sounds, and there every click stands out. Without that rule twenty clicks of 60 ms, with nobody speaking, brought the gain to 29 dB. [measured]
+- **Somebody else in the room is a voice too.** Speech that is more than 16 dB softer than the level of the user has to go on for 6.5 s before it counts, and when the user is back, so is his level.
+- **Switching counts at once.** The gain moves to or from 0 dB by at most 0.6 dB per frame, so there is no click. Another microphone starts at 0 dB.
+
+**It raises the noise of the room as much as the voice.** Who sends in the pauses too, with a held key or `Continuous`, should have the [noise suppression](#noise-suppression) on as well: Mumble has a filter against noise on by default.
+
+| | Ours | Ours with noise suppression | Mumble 1.5.939, tuned |
+|---|---|---|---|
+| Level after 15 s, voice at -40, -26 and -12 dBFS | -18.7, -18.7, -18.6 | -18.8, -18.8, -18.7 | -18.5, -18.4, -18.1 |
+| Difference between those three | 0.1 dB | 0.1 dB | 0.4 dB |
+| Movement of the gain with a steady talker | 0.3 dB | 0.3 dB | 8 dB |
+| First 3 s at -40 dBFS | -22.4 | -22.3 | -25.8 |
+| 12 dB softer from one moment to the next: the gain stays within 1 dB after | 4.7 s | 4.1 s | Never rests. It is there for the first time after 4.3 s |
+| 12 dB louder: the gain is within 3 dB for the first time after | 1.2 s | 1.2 s | 1.8 s |
+| After a shout of 1 s, 15 dB louder: gain too low by, 1 to 3 s later | 2.4 dB | 2.1 dB | 3.2 dB |
+| Somebody else speaks in the pauses, 12, 20 and 26 dB softer: how far below the user that stays | 12, 21, 26 dB | 11, 19, 26 dB | 5, 13, 20 dB, with its filter against noise |
+| Clicks that the guard against peaks makes, per minute | 0.01 | - | 1.1 |
+| Moments of 5 ms in which it bends the voice by more than a tenth, per minute | 0.5 | - | 0.4 |
+| Delay | 0 | 10 ms, of the suppression | 10 ms |
+
+[measured, by a program outside this repository: ten calibration speakers of the audio harness, means; made steady noise 30 dB below the voice; everything sent. Movement: from the 1st to the 99th percentile within speech, after 15 s. Clicks: sound above 9 kHz, louder than -60 dBFS in 5 ms, from voices without anything above 7 kHz; 70 minutes, soft voices, and voices that become 12 or 15 dB louder. Bent: what no gain that moves within 10 ms explains. Mumble is the source of its filter with its settings, not the program itself, and differs from recordings of it by up to 2.2 dB. **So this says how it works, and is no proof that it is as good as Mumble.** That takes recordings of both, which are not made yet.]
+
+**What is not as good:**
+
+- The flat tops are at -1 dBFS, so a count of samples at full scale does not see them.
+- With the noise suppression on, two of the ten voices had one more short jump of more than 3 dB, 7 and 14 s after they became 12 dB louder.
+- If a cough or a chair is the very first sound, that sets the level. The first 3 s of the voice were then up to 10 dB too loud, as in Mumble. After a loud cough and with a soft voice (-40 dBFS) they were 8 dB too soft, against 2 dB in Mumble. In the middle of a conversation it hardly matters: only a loud cough with a soft voice made the next sentence softer, by 5 dB, against 11 dB in Mumble. [measured, with made coughs and a made chair]
+
+**Real shouts, laughter, coughs and whispering.** How far the voice after it is from where it is without it: the middle, and the worst in brackets.
+
+| | Ours | Mumble |
 |---|---|---|
-| Echo cancellation, `sonora` 0.3.0 | About 9 ms | 51 µs |
-| Gain control, `sonora` | 0 | 22 µs |
+| Shout of 1.3 s, the next sentence | -4.4 dB (-15) | -7.1 to -7.5 dB (-21) |
+| Shout of 6 s, the next sentence | -8.4 dB (-20) | -7.6 to -9.1 dB |
+| Laughter, the first 2 s after it | -1.3 dB (-6) | -2.0 to -2.7 dB (-9) |
+| Loud cough between sentences, soft voice, the first 2 s after it | -3.4 dB (-14) | -13.8 dB (-22) |
+| **Loud cough as the very first sound, soft voice, the first 3 s** | -11.6 dB (-20) | -5.4 dB (-13) |
+| **Very loud, then normal: the first 2 s** | -9.6 dB | -4.4 dB |
+| **Normal, then soft: the first 2 s** | -6.6 dB | -2.0 dB |
+| **Whispering 3 to 6 s after a normal voice** (level) | -37 and -45 dBFS | -23 and -29 dBFS |
+| Samples at full scale that it adds | 0 | up to 46 |
 
-The delay of echo cancellation is less exact, because the filter changes the shape of the sound. Each part should be off unless it is needed.
+In the bold rows it is worse than Mumble. The whispering is as loud as in Mumble after about 10 s. And there is a weakness: **after more than 5 s of very loud speech a normal voice can stay about 20 dB too soft for more than 12 s,** because the level from before is forgotten by then. That was one of ten talkers; Mumble had it back after 5 s.
+
+[measured on 2026-12-28 by a program outside this repository, with the source of Mumble's filter and its defaults, noise 30 dB below the voice, and ours without noise suppression. It was a version from before the last repairs of the guard and of the way back after a mute, so these rows have to run again. Sounds: AVID version 4 (Zenodo 10524873, CC BY 4.0), ten talkers; VocalSound (Zenodo 14722710, CC BY-SA 4.0), 25 times laughter and 29 coughs, 16 kHz; Thorsten-Voice emotional version 02 (OpenSLR 110, CC0), one talker who whispers.]
+
+**Not measured yet:** the time that it takes on a calm PC. On one in use that was lost in the spread: -2 to 13 µs more per frame in three runs.
+
+**The first Brmble had this wrong** (brmble/brmble#457, "choppy"). It gave each 10 ms its own gain, without looking at the one before. With the same voices that gain jumped by up to 12 dB from one block to the next, and the pauses came 12 dB closer to the voice [measured]. `tests/volume.rs` has that rule as a deliberate fault (`Faults::gain_per_frame`), and it has to be found.
+
+`tests/permission.rs` runs all its series with the volume too. And for three minutes, with a held key and with `Continuous`, shouts, whispers or hiss come while nothing may leave: the packets are the same to the last bit as with silence there. With a volume that hears what the microphone hears (`Faults::volume_hears_all`) that test fails. Another one throws packets away, as at a mute that the thread of the microphone hears of late: whatever was in them, the packets after it are the same to the last bit. It fails if the volume does not go back (`Faults::volume_keeps_unsent`), and if the program says that they left.
+
+### Place for echo cancellation
+
+`capture/processing.rs` is where echo cancellation goes. It is empty. `sonora` 0.3.0 would add about 9 ms, measured as the shift with the best correlation over 20 s of speech, and 51 µs per frame (median). The delay is not exact, because the filter changes the shape of the sound. It should be off unless it is needed.
 
 ### How this was measured
 
@@ -485,7 +545,7 @@ The playout adds the talkers with their volume in `f32`, which has unlimited hea
 - **With talkers at -12 dBFS peak it does nothing**, also with eight.
 - **A volume above 100% can make one talker louder than full scale.** There is nothing to know before the first such peak, so that one gets a flat top. The gain then stays down for the next ones.
 - An echo canceller needs the sound after this step as its reference.
-- **Open: talkers who are always equally loud**, as after an automatic gain that never rests. Two of them at -12 dBFS RMS each, with their peaks rounded off, are turned down by up to 4.8 dB, and by more than 1 dB for 17.7% of the samples on average and 34.2% at most. Nothing is cut off; without the limiter 19 of these 20 mixes have clipping. This was measured with speech that was levelled for it, not with the automatic gain of Mumble. It has to be looked at before the final comparison.
+- **Open: talkers who are always equally loud**, as after an automatic gain that never rests. Two of them at -12 dBFS RMS each, with their peaks rounded off, are turned down by up to 4.8 dB, and by more than 1 dB for 17.7% of the samples on average and 34.2% at most. Nothing is cut off; without the limiter 19 of these 20 mixes have clipping. This was measured with speech that was levelled for it, not with the automatic gain of Mumble. It has to be looked at before the final comparison. [Our own](#automatic-volume) brings everybody to about -18.7 dBFS, some 6 dB softer than in that measurement.
 
 Samples with a gain below -1 dB in each of the 20 mixes, in percent [measured, the same run]:
 
@@ -545,6 +605,7 @@ Its cost cannot be spread or avoided through the documented interface of libopus
 | `tests/packets.rs` | Broken, unusual and stereo packets |
 | `tests/playout.rs` | Order, copies, wrapped and absurd numbers, ends of speech, places for talkers, volume, the budget, the output queue; and random series of packets and calls, which must never panic, grow or give invalid samples |
 | `tests/capture.rs` | Any size of block, first and last sound of a word, numbers, key, mute, lost sound, changes of format; and random series of events, after which no rule may be broken |
-| `tests/permission.rs` | Nothing leaves that was not allowed, with and without noise suppression, see [above](#what-may-leave) |
+| `tests/permission.rs` | Nothing leaves that was not allowed, with and without noise suppression, and with the automatic volume, see [above](#what-may-leave) |
 | `tests/suppression.rs` | The same bits as RNNoise when everything may leave, the time in each packet, switching |
+| `tests/volume.rs` | The automatic volume: equally loud, steady, no peaks, changes, shouts, somebody further away, switching, and that it opens nothing |
 | `tests/no_alloc.rs` | No allocation after construction. Only the Linux build also counts allocations inside libopus. |

@@ -46,6 +46,9 @@ OPTIONS
                       `loss` while the server misses much of what we send, or `always` for a test.
                       A packet does not get larger, so both have less quality. Listeners with a
                       client that does not know this hear the lower quality, and nothing else changes
+  --show-copies       tell what the server says about our packets, about every five seconds, and when
+                      copies begin and end by that, also if `--copies` sends none. These lines have
+                      times since the start and numbers, and no names or addresses
   --suppress-noise    make steady noise softer in what is sent, such as that of a fan. Clicks of keys
                       stay. It adds 10 ms of delay, and is off without this
   --mute              start muted
@@ -111,6 +114,7 @@ pub struct Options {
     /// The best that we send. The server can make it less.
     pub format: Format,
     pub copies: SendCopies,
+    pub show_copies: bool,
     pub suppress_noise: bool,
     pub mute: bool,
     pub sound: Sound,
@@ -150,7 +154,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, E
     let mut copies = SendCopies::default();
     let (mut time, mut identity, mut certificate) = (None, None, None);
     let (mut mute, mut allow_bluetooth, mut audible) = (false, false, false);
-    let mut suppress_noise = false;
+    let (mut suppress_noise, mut show_copies) = (false, false);
     while let Some(argument) = arguments.next()? {
         match argument {
             Long("server") => server = Some(parse_server(&arguments.value()?.string()?)?),
@@ -171,6 +175,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, E
                 format.frames_per_packet = parse_packet(&arguments.value()?.string()?)?;
             }
             Long("copies") => copies = parse_copies(&arguments.value()?.string()?)?,
+            Long("show-copies") => show_copies = true,
             Long("suppress-noise") => suppress_noise = true,
             Long("mute") => mute = true,
             Long("audible") if check => audible = true,
@@ -226,6 +231,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, E
         }),
         format,
         copies,
+        show_copies,
         suppress_noise,
         mute,
         sound,
@@ -474,6 +480,8 @@ mod tests {
         let talk = "talk --server a --name b --from x.wav";
         assert!(!options(talk).suppress_noise);
         assert!(options(&format!("{talk} --suppress-noise")).suppress_noise);
+        assert!(!options(talk).show_copies);
+        assert!(options(&format!("{talk} --show-copies")).show_copies);
         assert!(read(&format!("{talk} --suppress-noise=yes")).is_err());
     }
 
