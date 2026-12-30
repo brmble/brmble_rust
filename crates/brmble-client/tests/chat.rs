@@ -173,7 +173,8 @@ fn what_is_new_is_known_after_a_restart() {
     // Older ones only come when somebody wants them.
     bench.chat.older(HERE);
     bench.until("all are there", |bench| bench.texts().len() == 36);
-    assert!(!bench.view().unwrap().has_older);
+    let view = bench.view().unwrap();
+    assert!(view.is_start && !view.has_older && !view.waits_for_older);
     // The old client reads it.
     bench.server.read(1, &bench.user());
     bench.until("nothing is new", |bench| bench.unread() == 0);
@@ -189,11 +190,16 @@ fn another_conversation_has_a_number_and_no_lines() {
     bench.until("it counts", |bench| {
         view(bench).is_some_and(|view| view.unread.count == 1)
     });
-    assert_eq!(view(&bench).unwrap().lines, []);
+    let closed = view(&bench).unwrap();
+    assert_eq!(closed.lines, []);
     bench.chat.open(Some(other.clone()));
     bench.until("it has lines", |bench| {
         view(bench).unwrap().lines.len() == 1
     });
+    assert_eq!(
+        closed.newest.as_ref(),
+        Some(&view(&bench).unwrap().lines[0].id)
+    );
     assert_eq!(bench.view().unwrap().lines, []);
 }
 

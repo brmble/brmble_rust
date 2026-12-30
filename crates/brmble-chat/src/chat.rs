@@ -322,14 +322,38 @@ impl Chat {
     /// does not exist.
     pub fn set_channels(&mut self, channels: BTreeSet<u32>) {
         if channels != self.channels {
-            self.channels = channels;
+            let mut before = mem::replace(&mut self.channels, channels);
             self.channels.remove(&ROOT);
+            before.retain(|channel| !self.channels.contains(channel));
+            self.forget_rooms(&before);
             let channels = &self.channels;
             self.roomless
                 .retain(|channel, _| channels.contains(channel));
             self.look_for_rooms();
             self.ask_access();
         }
+    }
+
+    /// These channels are gone. If one of the numbers comes back, it can be another channel with a room of its own, so
+    /// the server has to say that again.
+    fn forget_rooms(&mut self, gone: &BTreeSet<u32>) {
+        let is_gone =
+            |place: &Place| channel(&place.conversation).is_some_and(|it| gone.contains(&it));
+        let places = self.places.iter().filter(|(_, place)| is_gone(place));
+        let places: Vec<_> = places.map(|(room, _)| room.clone()).collect();
+        for room in places {
+            self.synced.remove(&room);
+            let place = self.places.remove(&room);
+            self.changed.extend(place.map(|place| place.conversation));
+        }
+        // An answer that is on its way can still have the old rooms.
+        if !gone.is_empty() && self.asked.remove(&Kind::Token).is_some() {
+            (self.needs_token, self.asked_token) = (true, None);
+        }
+        if let Some(login) = &mut self.login {
+            login.channels.retain(|channel, _| !gone.contains(channel));
+        }
+        self.keep_from_others();
     }
 
     /// The rights can be others now: the server said so, or the user went to another channel. Until the answer
@@ -383,8 +407,13 @@ impl Chat {
 
     /// The user scrolled to the start of what is there.
     pub fn older(&mut self, conversation: &Conversation) {
-        if let Some(place) = self.place_mut(conversation) {
-            place.wants_older = place.room.older().is_some();
+        let Some(place) = self.place_mut(conversation) else {
+            return;
+        };
+        let before = place.wants_older;
+        place.wants_older = place.room.older().is_some();
+        if place.wants_older != before {
+            self.changed.insert(conversation.clone());
         }
     }
 
@@ -535,6 +564,26 @@ impl Chat {
     pub fn has_older(&self, conversation: &Conversation) -> bool {
         self.place(conversation)
             .is_some_and(|place| place.room.has_older())
+    }
+
+    /// Nothing was written before the first of [`Chat::lines`]. Without older ones and without this, they are lost.
+    pub fn begins_here(&self, conversation: &Conversation) -> bool {
+        self.place(conversation)
+            .is_some_and(|place| place.room.is_whole())
+    }
+
+    /// After [`Chat::older`], until they are here.
+    pub fn waits_for_older(&self, conversation: &Conversation) -> bool {
+        self.place(conversation)
+            .is_some_and(|place| place.wants_older && place.room.has_older())
+    }
+
+    /// The id of the last of [`Chat::lines`], also of a conversation that nobody looks at.
+    pub fn newest(&self, conversation: &Conversation) -> Option<&str> {
+        let place = self.place(conversation)?;
+        let is_shown = |entry: &&Entry| matches!(entry.what, What::Deleted | What::Message { .. });
+        let newest = place.room.entries().filter(is_shown).last();
+        newest.map(|entry| entry.id.as_str())
     }
 
     pub fn outgoing(&self) -> &[Outgoing] {
@@ -856,6 +905,7 @@ impl Chat {
                 {
                     place.wants_older = false;
                     place.room.lose_older(from);
+                    self.changed.insert(place.conversation.clone());
                 }
             }
             _ => return self.again(now, &request, None),

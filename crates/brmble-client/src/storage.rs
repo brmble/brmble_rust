@@ -34,6 +34,10 @@ const VERSION: u8 = 1;
 /// A temporary file this old belongs to a save that never ended. A save takes milliseconds.
 const LEFT_BEHIND: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// The first part of the name of an entry.
+const CERTIFICATE: &str = "certificate";
+const CHAT_CERTIFICATE: &str = "chat-certificate";
+
 /// A password. Never shows itself in logs, and clears its memory.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Secret(Zeroizing<String>);
@@ -128,7 +132,7 @@ pub trait Protector: Send + Sync {
 
 /// What the client keeps, in any store.
 ///
-/// The three things for a server are found by its address, in which capitals do not matter.
+/// What belongs to a server is found by its address, in which capitals do not matter.
 pub struct Secrets(Box<dyn SecretStore>);
 
 impl Secrets {
@@ -183,7 +187,24 @@ impl Secrets {
         &self,
         server: &ServerAddress,
     ) -> Result<Option<Fingerprint>, StorageError> {
-        let Some(content) = self.0.load(&server_name("certificate", server))? else {
+        self.certificate(CERTIFICATE, server)
+    }
+
+    /// The same for the chat of that server, which has a certificate of its own. For
+    /// [`ChatConfig::certificate`](crate::chat::ChatConfig::certificate).
+    pub fn chat_certificate(
+        &self,
+        server: &ServerAddress,
+    ) -> Result<Option<Fingerprint>, StorageError> {
+        self.certificate(CHAT_CERTIFICATE, server)
+    }
+
+    fn certificate(
+        &self,
+        what: &str,
+        server: &ServerAddress,
+    ) -> Result<Option<Fingerprint>, StorageError> {
+        let Some(content) = self.0.load(&server_name(what, server))? else {
             return Ok(None);
         };
         let hash = content.as_slice().try_into();
@@ -202,9 +223,27 @@ impl Secrets {
         server: &ServerAddress,
         certificate: Fingerprint,
     ) -> Result<Fingerprint, StorageError> {
-        let name = server_name("certificate", server);
+        self.pin(CERTIFICATE, server, certificate)
+    }
+
+    /// The same at [`Certificate::First`](crate::chat::Certificate::First).
+    pub fn pin_chat_certificate(
+        &self,
+        server: &ServerAddress,
+        certificate: Fingerprint,
+    ) -> Result<Fingerprint, StorageError> {
+        self.pin(CHAT_CERTIFICATE, server, certificate)
+    }
+
+    fn pin(
+        &self,
+        what: &str,
+        server: &ServerAddress,
+        certificate: Fingerprint,
+    ) -> Result<Fingerprint, StorageError> {
+        let name = server_name(what, server);
         while !self.0.save_new(&name, &certificate.0)? {
-            if let Some(existing) = self.server_certificate(server)? {
+            if let Some(existing) = self.certificate(what, server)? {
                 return Ok(existing);
             }
         }
@@ -219,7 +258,17 @@ impl Secrets {
         certificate: Fingerprint,
     ) -> Result<(), StorageError> {
         self.0
-            .save(&server_name("certificate", server), &certificate.0)
+            .save(&server_name(CERTIFICATE, server), &certificate.0)
+    }
+
+    /// The same together with [`Chat::trust`](crate::chat::Chat::trust).
+    pub fn replace_chat_certificate(
+        &self,
+        server: &ServerAddress,
+        certificate: Fingerprint,
+    ) -> Result<(), StorageError> {
+        self.0
+            .save(&server_name(CHAT_CERTIFICATE, server), &certificate.0)
     }
 
     pub fn password(&self, server: &ServerAddress) -> Result<Option<Secret>, StorageError> {
@@ -344,11 +393,12 @@ impl Secrets {
         self.0.save(CHOSEN_PROFILES, &content)
     }
 
-    /// Forgets the password, the channel passwords and the certificate of a server. Who we are there
-    /// stays, and so does what came from the old client.
+    /// Forgets the password, the channel passwords and the certificates of a server and of its chat. Who we
+    /// are there stays, and so does what came from the old client.
     pub fn forget_server(&self, server: &ServerAddress) -> Result<(), StorageError> {
         self.save_password(server, None)?;
         self.save_channel_passwords(server, &[])?;
+        self.0.remove(&server_name(CHAT_CERTIFICATE, server))?;
         self.0.remove(&server_name("certificate", server))
     }
 }

@@ -241,6 +241,10 @@ impl Room {
         }
     }
 
+    pub fn is_whole(&self) -> bool {
+        self.is_whole
+    }
+
     pub fn has_older(&self) -> bool {
         self.older().is_some()
     }

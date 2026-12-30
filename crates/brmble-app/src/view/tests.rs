@@ -2,6 +2,8 @@
 
 #[path = "tests/chat.rs"]
 mod chat;
+#[path = "tests/kept.rs"]
+mod kept;
 #[path = "tests/key.rs"]
 mod key;
 #[path = "tests/talk.rs"]
@@ -322,6 +324,14 @@ fn expect_side_and_bar(model: &Model, add: &mut impl FnMut(&str, Role, &str)) {
         // The root channel hides only people: its channels are always there.
         if people || (model.channels.values().any(below) && *id != ROOT_CHANNEL) {
             add(&format!("channel-{id}-fold"), Role::Button, &channel.name);
+        }
+        let new = model.chat.new_in(*id);
+        if new.is_some() {
+            add(
+                &format!("channel-{id}-new"),
+                Role::Button,
+                new.text().as_str(),
+            );
         }
     }
     for (session, user) in &model.users {

@@ -1076,6 +1076,110 @@ fn a_waiting_message_goes_to_no_other_room() {
     );
 }
 
+/// Mumble gives the number of a channel that is gone to the next new one, and that has a room of its own.
+#[test]
+fn a_number_that_comes_back_does_not_bring_its_old_room() {
+    let mut chat = Chat::new("us".into());
+    let mut now = Duration::from_secs(10);
+    // What it asks for, with an answer to the first two kinds. The room of channel 2 is this one.
+    let ask = |chat: &mut Chat, now, room: &str| {
+        let mut asked = Vec::new();
+        while let Some((ticket, request)) = chat.next(now) {
+            let answer = match &request {
+                Request::Token { .. } => json!({ "matrix": {
+                    "homeserverUrl": "https://a.test", "accessToken": "t", "userId": US,
+                    "roomMap": { "1": "!one:a.test", "2": room },
+                } }),
+                Request::Access { channels } => {
+                    let rights = channels.iter();
+                    let rights: BTreeMap<_, _> = rights
+                        .map(|channel| (channel.to_string(), json!({ "canRead": true })))
+                        .collect();
+                    json!({ "channels": rights })
+                }
+                _ => {
+                    asked.push(request);
+                    continue;
+                }
+            };
+            chat.on_answer(now, ticket, 200, answer.to_string().as_bytes());
+        }
+        asked
+    };
+    let two = || Conversation::Channel(2);
+    let is_for = |room: &str, asked: &[Request]| {
+        asked.iter().any(|request| match request {
+            Request::Send { room: it, .. } => it == room,
+            Request::Sync { rooms, .. } => rooms.iter().any(|it| it == room),
+            _ => false,
+        })
+    };
+    chat.set_channels(BTreeSet::from([1, 2]));
+    let asked = ask(&mut chat, now, "!old:a.test");
+    assert!(is_for("!old:a.test", &asked));
+    chat.send(now, two(), "for the old one", Transaction::new([1; 16]))
+        .unwrap();
+
+    chat.set_channels(BTreeSet::from([1]));
+    assert_eq!(
+        chat.outgoing()[0].sending,
+        Sending::Failed(NotSent::Moved),
+        "it is over"
+    );
+    chat.set_channels(BTreeSet::from([1, 2]));
+    // The server can still name the old room, and nobody asked it yet.
+    let asked = ask(&mut chat, now, "!old:a.test");
+    assert!(!is_for("!old:a.test", &asked), "{asked:?}");
+    let sent = chat.send(now, two(), "too early", Transaction::new([2; 16]));
+    assert_eq!(sent, Err(NotSent::NoRoom));
+
+    now += Duration::from_secs(60);
+    ask(&mut chat, now, "!new:a.test");
+    chat.send(now, two(), "for the new one", Transaction::new([3; 16]))
+        .unwrap();
+    let asked = ask(&mut chat, now, "!new:a.test");
+    assert!(is_for("!new:a.test", &asked) && !is_for("!old:a.test", &asked));
+}
+
+/// The answer to the question for rooms is from before the channel went, and comes after that.
+#[test]
+fn an_answer_that_is_too_old_brings_no_old_room() {
+    let mut chat = Chat::new("us".into());
+    let now = Duration::from_secs(10);
+    let token = |room: &str| {
+        let token = json!({ "matrix": {
+            "homeserverUrl": "https://a.test", "accessToken": "t", "userId": US,
+            "roomMap": { "1": "!one:a.test", "2": room },
+        } });
+        token.to_string()
+    };
+    chat.set_channels(BTreeSet::from([1, 2]));
+    let (old, request) = chat.next(now).unwrap();
+    assert!(matches!(request, Request::Token { .. }));
+    chat.set_channels(BTreeSet::from([1]));
+    chat.set_channels(BTreeSet::from([1, 2]));
+    chat.on_answer(now, old, 200, token("!old:a.test").as_bytes());
+    assert_eq!(chat.account(), None, "it is thrown away");
+
+    let (new, request) = chat.next(now).unwrap();
+    assert!(matches!(request, Request::Token { .. }));
+    chat.on_answer(now, new, 200, token("!new:a.test").as_bytes());
+    let (ticket, request) = chat.next(now).unwrap();
+    assert!(matches!(request, Request::Access { .. }));
+    let yes = json!({ "channels": { "1": { "canRead": true }, "2": { "canRead": true } } });
+    chat.on_answer(now, ticket, 200, yes.to_string().as_bytes());
+    let two = Conversation::Channel(2);
+    chat.send(now, two, "hello", Transaction::new([1; 16]))
+        .unwrap();
+    let mut sent = None;
+    while let Some((_, request)) = chat.next(now) {
+        if let Request::Send { room, .. } = request {
+            sent = Some(room);
+        }
+    }
+    assert_eq!(sent.as_deref(), Some("!new:a.test"));
+}
+
 /// Others can write anything into an event, also the transaction of somebody else.
 #[test]
 fn only_our_own_message_ends_the_wait() {
@@ -1375,6 +1479,37 @@ fn a_refusal_for_an_old_place_takes_no_new_one_away() {
     all_asked(&mut world);
     let page = find(&world, |request| matches!(request, Request::Page { .. }));
     assert!(page.is_some());
+}
+
+/// The window says so meanwhile.
+#[test]
+fn older_messages_are_on_their_way_until_they_are_here() {
+    let mut world = quiet();
+    for _ in 0..30 {
+        world.server.writes(ROOM, US);
+    }
+    world.restart();
+    let here = conversation(ROOM);
+    world.chat.open(Some(here.clone()));
+    world.rests();
+    world.chat.take_changed();
+    let state = |world: &World| {
+        let chat = &world.chat;
+        (
+            chat.has_older(&here),
+            chat.waits_for_older(&here),
+            chat.begins_here(&here),
+        )
+    };
+    assert_eq!(state(&world), (true, false, false));
+    let newest = world.seen(ROOM).0.last().cloned();
+    assert_eq!(world.chat.newest(&here), newest.as_deref());
+    world.chat.older(&here);
+    assert!(world.chat.take_changed().contains(&here));
+    assert_eq!(state(&world), (true, true, false));
+    world.rests();
+    assert_eq!(state(&world), (false, false, true));
+    assert_eq!(world.seen(ROOM).0.len(), 30);
 }
 
 /// He scrolls back for hours. What he looks at stays, and so does the newest.

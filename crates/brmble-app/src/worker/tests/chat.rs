@@ -4,25 +4,28 @@ use brmble_client::{TextError, UserHash};
 
 use super::sound::wait_until;
 use super::*;
-use crate::chat::{Person, What};
+use crate::chat::{Person, Seen as Shown, What};
 use crate::link::Words;
 
-fn say(program: &mut Program, number: u64, words: &str) {
-    let channel = program.model().own_channel().unwrap();
+pub fn say(program: &mut Program, number: u64, words: &str) {
+    let model = program.model();
+    let channel = model.own_channel().unwrap();
     program.send(Intent::Say {
         number,
         channel,
+        owner: model.chat.owner(channel),
         to: None,
         words: Words(words.into()),
     });
 }
 
 /// The chat of our channel, one letter for the kind of each line and then its text.
-fn lines(model: &Model) -> Vec<String> {
+pub fn lines(model: &Model) -> Vec<String> {
     let channel = model.own_channel().unwrap();
     let line = |what: &What| match what {
         What::Away => "away".into(),
         What::Missed(count) => format!("missed {count}"),
+        What::Deleted { name } => format!("{name} deleted"),
         What::Theirs {
             name,
             text,
@@ -67,24 +70,16 @@ fn a_message_goes_to_the_others_and_to_no_file() {
     }
     let wanted = words.map(|words| format!("Rook: {words}"));
     let model = fennel.wait("three messages", |model| lines(model) == wanted);
-    assert_eq!(model.new_messages(), 3);
+    assert_eq!(model.new_messages().count, 3);
     let wanted = words.map(|words| format!("Sent: {words}"));
     let model = rook.wait("three signs that they left", |model| lines(model) == wanted);
-    assert_eq!(model.new_messages(), 0, "our own are not new");
+    assert_eq!(model.new_messages().count, 0, "our own are not new");
 
     let channel = model.own_channel().unwrap();
-    let last = fennel
-        .model()
-        .chat
-        .lines(channel)
-        .next_back()
-        .unwrap()
-        .number;
-    fennel.send(Intent::Read {
-        channel,
-        number: last,
-    });
-    fennel.wait("read", |model| model.new_messages() == 0);
+    let chat = &fennel.model().chat;
+    let seen = Shown::of(chat.lines(channel));
+    fennel.send(Intent::Read { channel, seen });
+    fennel.wait("read", |model| model.new_messages().count == 0);
     rook.close();
     fennel.close();
     for (path, content) in ours.files().into_iter().chain(theirs.files()) {
@@ -163,6 +158,7 @@ fn an_answer_reaches_one_person() {
     let say = |to: Person, number, words: &str| Intent::Say {
         number,
         channel,
+        owner: 0,
         to: Some(to),
         words: Words(words.into()),
     };

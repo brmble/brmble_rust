@@ -14,7 +14,7 @@ use brmble_client::call::Level;
 use brmble_client::{Fingerprint, UserHash};
 use futures::channel::mpsc as wake;
 
-use crate::chat::Person;
+use crate::chat::{Person, Seen};
 use crate::model::{Login, Model, Strictness};
 use crate::notice::Notice;
 
@@ -56,6 +56,8 @@ pub enum Intent {
         number: u64,
         /// Where it is shown, also if it is for a person.
         channel: u32,
+        /// Whose number that was when he wrote it, see [`Chat::owner`](crate::chat::Chat::owner).
+        owner: u64,
         to: Option<Person>,
         words: Words,
     },
@@ -63,11 +65,19 @@ pub enum Intent {
     SayAgain(u64),
     /// Takes it away.
     TakeBack(u64),
-    /// The user saw the chat of a channel up to this line.
+    /// The user saw this in the chat of a channel.
     Read {
         channel: u32,
-        number: u64,
+        seen: Seen,
     },
+    /// The user looks at the chat of this channel, or with `None` at that of the one we are in.
+    LookAt(Option<u32>),
+    /// He is at the start of what is there of this channel.
+    Older(u32),
+    /// Asks the chat of the server once more.
+    RetryChat,
+    /// Trusts the other certificate of the chat that the user saw.
+    TrustChat(Fingerprint),
     /// Whether the account of the old client comes along.
     OldAccount(bool),
     Connect(Login, Password),
@@ -134,6 +144,9 @@ enum Kind {
     Say(u64),
     Line(u64),
     Read(u32),
+    LookAt,
+    Older(u32),
+    Chat,
     Mute,
     Deafen,
     Talk,
@@ -161,6 +174,9 @@ impl Intent {
             Self::Say { number, .. } => Kind::Say(*number),
             Self::SayAgain(number) | Self::TakeBack(number) => Kind::Line(*number),
             Self::Read { channel, .. } => Kind::Read(*channel),
+            Self::LookAt(_) => Kind::LookAt,
+            Self::Older(channel) => Kind::Older(*channel),
+            Self::RetryChat | Self::TrustChat(_) => Kind::Chat,
             Self::Mute(_) => Kind::Mute,
             Self::Deafen(_) => Kind::Deafen,
             Self::Press | Self::Release => Kind::Talk,

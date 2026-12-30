@@ -227,6 +227,8 @@ struct View {
     held: Option<Hold>,
     /// The real state of a key or button. Tests have their own.
     is_down: fn(Input) -> Option<bool>,
+    /// What people call this time, in milliseconds since 1970. Tests have their own.
+    when: fn(u64) -> String,
 
     chat: ChatView,
     /// What the user writes for the others.
@@ -347,6 +349,7 @@ impl View {
             talk,
             held: None,
             is_down: input::is_down,
+            when: chat::when,
             chat: ChatView::default(),
             words,
             adjusted: None,
