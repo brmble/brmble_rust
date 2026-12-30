@@ -62,6 +62,12 @@ def report(tmp_path, monkeypatch):
     return make
 
 
+@pytest.fixture
+def plan(monkeypatch):
+    """A real one: that of a new session is not always there yet."""
+    monkeypatch.setattr(mute_session, "PLAN", mute_rig.FOLDER / "session2.json")
+
+
 def test_a_whole_session_without_a_fault_is_green(report):
     r = report()
     assert r["status"] == "green" and not r["no_verdict_because"]
@@ -151,14 +157,20 @@ def test_no_verdict(report, run, why):
     assert any(why in reason for reason in r["no_verdict_because"])
 
 
-def test_recordings_by_the_plan_of_the_session_can_be_green_whatever_the_judge_is_now(report):
+def test_recordings_by_the_plan_of_the_session_can_be_green_whatever_the_judge_is_now(plan, report):
     """They were made before the judge was final, so they have the hash of their plan in place of that of the judge."""
     r = report(tool=mute_session.plan_hash(), young="another")
     assert r["status"] == "green" and not r["no_verdict_because"]
     assert r["tool"] == [mute_session.plan_hash()] and r["judge"] == mute_rig.tool() != mute_session.plan_hash()
 
 
-def test_recordings_by_another_plan_are_no_verdict(report, monkeypatch, tmp_path):
+def test_without_a_plan_nothing_was_made_by_it(report, monkeypatch, tmp_path):
+    monkeypatch.setattr(mute_session, "PLAN", tmp_path / "none.json")
+    r = report(tool=None)
+    assert r["status"] == "no verdict" and "another version of the judge" in " ".join(r["no_verdict_because"])
+
+
+def test_recordings_by_another_plan_are_no_verdict(plan, report, monkeypatch, tmp_path):
     before = mute_session.plan_hash()
     other = tmp_path / "plan.json"
     other.write_text(mute_session.PLAN.read_text(encoding="utf-8") + "\n", encoding="utf-8")
@@ -167,7 +179,7 @@ def test_recordings_by_another_plan_are_no_verdict(report, monkeypatch, tmp_path
     assert r["status"] == "no verdict" and "another version of the judge" in " ".join(r["no_verdict_because"])
 
 
-def test_one_recording_that_is_not_by_the_plan_is_no_verdict(report, tmp_path):
+def test_one_recording_that_is_not_by_the_plan_is_no_verdict(plan, report, tmp_path):
     assert report(tool=mute_session.plan_hash())["status"] == "green"
     path = next(tmp_path.glob("**/run.json"))
     path.write_text(json.dumps(json.loads(path.read_text()) | {"tool": mute_rig.tool()}))

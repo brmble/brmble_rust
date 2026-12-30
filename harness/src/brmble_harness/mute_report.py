@@ -147,7 +147,8 @@ def report(root, jobs=1):
     if trials:
         why.append(f"these recordings test the tool and count for nothing ({', '.join(trials)})")
     # What was recorded by a plan of before does not depend on the judge. The seal says which one may look at it.
-    by_plan = tools == {mute_session.plan_hash()}
+    # Without a plan nothing was, also not what does not say by what it was made.
+    by_plan = tools == {mute_session.plan_hash()} and tools != {None}
     if tools != {mute_rig.tool()} and not by_plan:
         why.append("they were made with another version of the judge or of the plan")
     if not by_plan and {run["young"] for _, run in found if run["kind"] == YOUNG_KIND} - {mute_young.tool()}:
@@ -171,7 +172,7 @@ def report(root, jobs=1):
         "no_verdict_because": why,
         "limits": LIMITS["status"],
         "judge": mute_rig.tool(),
-        "tool": sorted(tools),
+        "tool": sorted(tools, key=str),
         "brmble": [json.loads(build) for build in sorted(builds)],
         "sessions": share,
         "combinations": parts,
