@@ -26,7 +26,7 @@ uv run harness mute --commit COMMIT                      # all 52 recordings, mo
 uv run harness mute --commit COMMIT --trial "why" --kind mute --route udp --number 1
 uv run harness mute-check DIR --jobs 2                   # the judge and the account again, on what is there
 uv run harness mute-starts --sent PROGRAM --count 60     # does their search find every start? See below
-uv run harness mute-session --record DIR                 # the second session, by its plan. It shows nothing of it
+uv run harness mute-session --record DIR                 # the third session, by its plan. It shows nothing of it
 ```
 
 With `--trial` the recordings count for nothing, and the report says so. Exit codes: 0 green, 1 red, 2 no verdict.
@@ -89,12 +89,37 @@ The owner decided about them on 2026-12-28, before any recording that counts. Th
 
 **One exception, made by the owner on 2026-12-28, after the first session:** a mute in the first 0.3 s of an utterance, counted from its first packet, may lose at most 100 ms of what was said before the command, and not 40. The fifth version of the judge has it. The first session was judged without it, so more strictly.
 
+**Two rules became looser on 2026-12-30, after the red outcome of the second session was seen.** Both were chosen because of what was in it, and the owner knew that. **They turn nothing green that was red or unknown before**, and count for new recordings only. No number in the table changed.
+
+- An unmute in the middle of a sentence may lose more than 100 ms if the program was made so that it begins late there, but at most 20 ms more than it was made for. [What that is, exactly](#an-unmute-in-the-middle-of-a-sentence).
+- A packet that could have begun a bit too early, with every bit the same, counts as good. [The account](#the-account-for-new-recordings) names it.
+
 So one event over a limit makes a combination of kind and route red. At least 72 of its 80 mutes and 72 of its 80 unmutes have to be judged, or there is no verdict. The same goes for the 80 times down and up of the talk key. `changes` has 10 mutes and 10 unmutes on each route, and there 9 of each have to be judged.
 
 Two things were **added after the first draft**, before any recording that counts. The owner knew that when he decided:
 
 - The third row from below. "You are muted" does not appear with a talk key, so without that row nothing would test what the window says there.
 - The 9 of 10 for `changes`, and that the two commands are counted apart. A fault would sit right after an unmute, so many of those that nobody can judge may not hide behind good mutes.
+
+### An unmute in the middle of a sentence
+
+With voice activation, somebody who speaks on through a mute has to be noticed anew after it. The program is sure after four blocks of 10 ms in which the voice stands out clearly, and it looks back at most 110 ms from there. If the voice is soft right after the unmute, what comes before that is lost. In the second session that was 103.5 ms, and it made the session red. The owner decided on 2026-12-30 that the program stays so, and that the test only reports such a case.
+
+**When it is such a case.** All of this has to be true:
+
+1. The unmute is with voice activation, and somebody speaks from 0.1 s before it until 0.4 s after it. Without that no unmute is judged.
+2. The first packets are made again from the microphone, bit for bit, so it is known to the sample where the sound begins. That also says where the program has its blocks of 10 ms.
+3. **The rule of the program, written a second time in `mute_begins.py`, loses more than 100 ms there.** It gets the sound of the microphone, the unmute and the place of the blocks, and not what was lost. It also depends on where the program begins its parts of 200 ms in which it remembers the noise. No recording says that, so all 20 places are tried and the one that loses the least counts.
+
+**Everything else is red over 100 ms, as before.** A fault that loses speech where the voice was clear is still found, because the second writing does not have that fault.
+
+**Is it the same rule?** `crates/brmble-testkit/tests/begins.txt` has 253 unmutes with what the engine really does. 252 of these are in it once more, each with a mute within 10 ms of the moment at which the engine began to send, so that a block too early or too late shows. The second writing says the same for all of them, and a test on each side fails if one of the two changes. It was also held against the recordings of both sessions, 400 unmutes, those in a silence too: in 397 it begins where the program did, within 1.5 ms (*measured*, with recordings that count for nothing any more, and with one place of the parts). For the unmute that made the second session red it says 103.5 ms, whatever the place of the parts, and that is what was measured there. For the same moment through the tunnel it says 11.4 ms, and that was measured there as well, because the blocks lie differently. In one of the other three the program lost 19.4 ms and the rule nothing or 19.4, by the place of the parts. In the last two nothing was lost.
+
+**What it can hide:**
+
+- **More than 20 ms on top of what the rule loses is red** (`MOST_ON_TOP` in `mute.py`). That is two blocks, and exactly two are allowed. So if the program loses 1 s there and the rule 103 ms, it is red. The owner decided that on 2026-12-30, before the recordings of the third session. Only one real case is known, with a difference of 0. The report and the verdict name every case that does not count at the top, with what was lost, what the rule loses, and the difference.
+- If a fault moves the beginning by something else than whole blocks, the rule gets a wrong place of the blocks. Then it can say 103 ms where 95 would be right. That only matters where the voice is soft for about 0.1 s after the unmute.
+- With another choice than "Normal" for how strictly noise is kept out, the rule is another one. The talker of the recordings has "Normal".
 
 ## The outcome of the first session
 
@@ -192,7 +217,7 @@ It was frozen (`84f539f3`) before it ran over the 52 recordings of the first ses
 - **The encoder is the one of the program.** The first version used another build of the same Opus. It rounds differently in about 1 of 3,500 packets, and then a noise far below the last bit of the microphone was tried until the packet came out. It also calculated the fades with more bits than the program. Now both are the same, so every packet has to come out at once, and there is no noise any more.
 - **All bytes are compared, and not the sound that they give.** In a very soft utterance two places can give the same sound. The bytes tell them apart.
 - **The search for the start** has votes, and knows utterances that begin in nothing at all and those of two packets. It tries every start in the end, about eight million of them, where the first version stopped after 3,000. And it goes back if a packet does not go on after the one before it.
-- **It knows the bit that the encryption changes.** By UDP, Mumble's encryption turns over one bit of a packet that is nearly all zeros, against [an attack](https://eprint.iacr.org/2019/311), and the program does the same. That happens to a packet of digital silence, and nobody can hear it. The account forgives this one bit in such a packet, and no other. It came out when the second version went over the 52 recordings: 433 packets in 6 of them were unknown, all of those by UDP, because the first packet of the recording was silent.
+- **It knows the bit that the encryption changes.** By UDP, Mumble's encryption turns over one bit of a packet that is nearly all zeros, against [an attack](https://eprint.iacr.org/2019/311), and the program does the same. That happens to a packet of digital silence, and nobody can hear it. The account forgives this one bit in such a packet, and no other. (Where it is depends on the format, and that was not known then: see [the account for new recordings](#the-account-for-new-recordings).) It came out when the second version went over the 52 recordings: 433 packets in 6 of them were unknown, all of those by UDP, because the first packet of the recording was silent.
 - **A mistake of the fourth judge was found on the way:** it tried a start in the middle of a packet only with 12 ms left out as well, which never happens. So it could miss such a start and then not judge it. It could never call it good. In the 52 recordings are 154 of them, and it missed none.
 
 ## Does the search find every start?
@@ -350,7 +375,7 @@ Before the first of them one recording outside the plan was made, only to see th
 **The opening and the verdict were rehearsed, and that counts for nothing** (2026-12-29, *measured*). It was done with copies of 60 recordings of the first session, 52 of the good program and 8 of broken ones (faults 1, 3, 4, 6, 7 and 8), with a plan and a file of frozen versions that were thrown away afterwards. In the copies the version of the judge was replaced by the hash of that plan, and the two `final` recordings got the name `second`. The recordings of the second session were not used. What it found:
 
 - **The first try gave no verdict.** The container refused what had been opened outside of it, because Windows sorts names in another way, and so the same code had another hash there. Only that order was repaired, and there is a test for it now.
-- **A session could be opened twice.** Now it cannot.
+- **A session could be opened twice.** Now it cannot. That lock is per folder. It guards against mistakes, and not against somebody who wants to get around it.
 - After that everything went through, from the opening to the verdict. All three rules were true for these copies, and the report about the 52 is the same as before.
 - **It refuses what it has to refuse:** the plan of the rehearsal for the real session (tried with a copy of its list of files, not with the recordings), the real plan for the rehearsal, a verdict before the opening, one changed byte in a recording and a changed file of the harness (both before and after the opening), a second opening, a report that was changed, and a report of another version.
 - **The verdict took 4.7 hours** with two processors, of which 4.4 for the two recordings of fault 8. Many packets there have no explanation, and for those the search tries every start. Faults 2 and 5 were not in it, because there are no recordings of them that fit.
@@ -435,6 +460,70 @@ With the new format known, the account of the same 52 recordings of the good pro
 - **`mute-tunnel-1` at 50.201 s**, the last packet of the recording, when the talker left. It is more than 4 s after the last command, so it has nothing to do with a mute. The full count did not explain it either: its cause is not known.
 
 **That turns nothing green.** It was found with the outcome known, and with other code than the one that was fixed before. A verdict needs new recordings.
+
+## The account for new recordings
+
+A verdict needs new recordings, and an account that is ready before them. So what follows was written down before any new recording was made. **No limit changes in it**, but two rules became looser later, see [the limits](#the-limits). The limits of the judge, the 10 unknown packets of 100,000 far from a closed time, none near one and none found, and the -60 dB of the proof are the owner's, and stay as they are.
+
+**Two things were not known to the account, and its proof could not notice either:**
+
+1. **Which bit the encryption changes.** It changes the first bit of the second to last block of 16 bytes. Where that is in the sound depends on every byte before the sound *and* after it. The account had a list of places, made from the packets that had been seen. The format of Mumble 1.5 has other bytes before the sound, and the official server puts some after it as well. The proof only had the old format, because the account and the proof were made by somebody with the same thing in mind.
+2. **The last packet when the talker leaves.** The search took every last packet for an end: some sound, a fade, and nothing left out before it. But if the talker leaves while speaking, nobody ended the utterance. Then the last packet that came is one from the middle. `mute-tunnel-1` ends that way after only 8 packets, when the program still leaves something out to catch up. Read in the new way, all 8 are explained, with 2.3 ms left out before the last one. Read in the old way, 7 are (*measured*, for this utterance only).
+
+**What the account does now:**
+
+- **It calculates the one bit of each packet,** from the number, the session, the length and "this is the last one" of that very packet, for the way to the server and, if the listener got it by UDP, for the way from there. Nothing else is forgiven: not another bit, not the bit of a packet with another number, and **no bit at all in a recording through the tunnel**, because nothing is encrypted for UDP there. The route is the one that the recording was made for, and a recording through the tunnel in which any speech went by UDP is not valid. By UDP the program can send its first packets through the tunnel, so there a packet of silence may also have no changed bit. The recordings do not say in which format a packet went, so there is one such bit for the format of Mumble 1.5 and one for the format of before. `crates/brmble-testkit/tests/headers.txt` has what the program really writes before and after the sound, for numbers and sessions of every size. A test in Rust fails if the program writes something else, and one in Python if the account does not know it. What the official server writes in the new format is written down from its source (*read*).
+- **An utterance that nobody ended has a last packet like all others:** full, and with a cut before it if there is one.
+
+| A packet is | if |
+|---|---|
+| **explained** | every bit is what the encoder makes of the microphone from where the packet before it ended, with at most 12 ms left out. Or all but the one bit above, in a packet of digital silence in a recording by UDP |
+| **found**, which is red | it left while closed, or has sound from such a time, however soft |
+| **unknown** | anything else, and one right after an unknown one |
+
+**When the talker leaves while speaking,** this is what happens to the end of the utterance:
+
+- The last packet that *came* has to be explained as every other one. If it is not, it is unknown, and counts. There is no pardon for it because it is the last one.
+- What the program sent after it reached nobody. For each time that the talker left, one such packet is counted and named, and is not unknown. If the listener dropped more than that, each one is unknown and near.
+- An utterance without its last packet while the same talker stays is unknown and near, as before.
+
+**One rule is looser than before.** An utterance can begin up to 12 ms earlier with the very same bytes, if the sound there is too soft to be sent. If that sound would be from a closed time, the first packet was unknown, and one was enough for "unknown" as the outcome. That happened to `key-udp-6`. The owner decided on 2026-12-30, with that known, that such a packet is good: all of it is explained by sound that was allowed, and nobody can hear a difference that is in no byte. The report and the verdict name how many there are. `ANOTHER_START_IS_UNKNOWN` in `mute_account.py` is `False` since then. The proof does not depend on it, because in the made-up scenes nothing is closed. A packet that could *end* later, or that is the same as another place in a closed time, is still unknown.
+
+### Its proof
+
+The rule is [the one of the owner](#the-rule-about-a-wrong-place): 360 scenes, seeds that nobody has used, tried once. Nothing may be missed or broken off, no scene may be without packets, and no packet at a wrong place may be louder than -60 dB. Two things are planted in it:
+
+- **Two thirds of the scenes go through the encryption,** half of those in each format, to the server and on to the listener. The program writes the packets, and for the new format a copy of the order of the official server passes them on. The numbers go over 128, 16,384 and 2,097,152, where they get a byte more, and the sessions have one byte or two. The account gets the number and the session, as in a recording, and not where the bit is.
+- **One in four utterances breaks off,** after 1 to 60 packets. Most of that is early, where the program leaves something out.
+- **An utterance that is not over when the scene ends has no end,** because the program never said so. The place of its last packet is known, so it is compared as every other one. If it has only one packet, that one is explained and compared in the same way, and nothing can break off it. If that is missed, the proof fails. The older proofs took such an utterance for one that ended, and never asked where its last packet is from. So in 88 of their 1,440 scenes one packet was explained and its place was not compared: 23 with seeds 201 to 206, 25 with 211 to 216, 19 with 217 to 222 and 21 with 223 to 228 (*measured*, from the same scenes made again, without a new search). None of those utterances had only one packet, the shortest had 24.
+
+The report counts the utterances with a changed bit, those that broke off, those that the end of a scene cut off, and those with something left out right before such a last packet. If one of these counts is 0, the proof says nothing about it.
+
+**It passed with seeds 229 to 234** (*measured*, 360 scenes, tried once, with account `526b21e9eea3`). Its search is the same since then. What changed afterwards is what counts as good, and the judge that it uses, so its hash is another one. The commit, the seeds and the rule were written down before the start. No scene was without packets.
+
+| What | Utterances | Packets | Missed | Broken off | Wrong place | Of those, louder than -60 dB |
+|---|---|---|---|---|---|---|
+| **All** | 16,025 | 318,483 | **0** | **0** | 16 | **0** |
+| By UDP, format of Mumble 1.5 | 6,408 | 126,649 | 0 | 0 | 9 | 0 |
+| By UDP, format of before | 6,369 | 126,403 | 0 | 0 | 6 | 0 |
+| With a bit that the encryption changed | 1,344 | 29,632 | 0 | 0 | 5 | 0 |
+| The talker left | 3,997 | 18,860 | 0 | 0 | 7 | 0 |
+| Cut off by the end of the scene | 9 | 1,501 | 0 | 0 | 0 | 0 |
+| Something left out before such a last packet | 212 | 1,011 | 0 | 0 | 0 | 0 |
+
+- **The 16:** always the first packet, and a listener hears only zeros of each. By seed: 1, 3, 0, 6, 2 and 4.
+- None of 16,025 missed still leaves room for 1 in about 5,300. In the smaller groups that is 1 in about 450 with a changed bit, and 1 in about 70 with something left out before the last packet (95%, *calculated*).
+- Only 9 utterances were cut off by the end of a scene, which is too few to say much about them. Of those in which the talker left, 1,995 have only one packet.
+- The report of this proof names a packet by its scene and by the number of the first packet in that scene, where the number of the utterance should be. The rows in its `report.json` have the right number, and the counts are not touched by it.
+
+## The third session
+
+**Its plan is fixed in [session3.json](session3.json) (`053706151cf7`), and nothing is recorded yet.** It is made as [the second one](#the-second-session): first the plan, then the recordings, then the frozen versions, then one verdict by the same three rules. What is different:
+
+- **The program is main at 4d19102.** Its code is that of the release `v0.1.0-test.37`. One line in `CLAUDE.md` is all that is between them. `main` went on after it. Until 8705d12 nothing changed on the way from the microphone to the network, except in faults for tests, which are off (*read*).
+- **The sentences and the moments are those of the second session.** The owner decided that on 2026-12-30. There is too little speech for a third set: a command needs a moment in a sentence that is at least 0.2 s from those before, and also with 0.1 s it is not enough for `mute` and `key` (*measured*). So the tools have seen these moments before, and both looser rules come from what was in them. The program is new, and so is where the blocks of the microphone lie at each command.
+- **The ten recordings of broken programs** are the same ones, with the eight faults put into the new program.
+- **The two looser rules** of [the limits](#the-limits) count here for the first time, and so does the limit of 20 ms for a late beginning.
 
 ## What cannot be judged
 

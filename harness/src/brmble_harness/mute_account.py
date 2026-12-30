@@ -22,7 +22,8 @@ Then this does not take the one that is best for the program:
 
 - Only zeros are between them. Then nothing was said there, and it does not matter which it was.
 - Other cuts, or another start or end, give the same packets, because the sound there is too soft to be sent. If one of
-  those has sound from a time that was closed, the packet is unknown, and in `near`.
+  those has sound from a time that was closed, the packet is unknown, and in `near`. **Another start is the exception:**
+  such a packet is good, and it is named. That is looser than it was, see `ANOTHER_START_IS_UNKNOWN`.
 - The very same sound is in a time that was closed as well. A microphone does not do that, but a made-up sound can. Then
   the packet is unknown, and in `near`.
 
@@ -47,8 +48,13 @@ A packet that did not come, or one from elsewhere, does not start this: the enco
 A recording that the machine spoilt or that cannot be read is named with its reason, and stays in the total. It does no
 harm only if the same one was made again and could be looked at.
 
-A talker who leaves while speaking sends a last packet that nobody gets. That is no packet that is unknown, because
-nobody heard it, but each one is counted and named.
+**When the talker leaves while speaking,** nobody ends the utterance. So the last packet that came does not say that it
+is the last one, and it is a packet like all others: it is full, and the program can have left something out before it.
+It has to be explained like all others too, and if it is not, it is unknown. What the program sent after it did not
+reach anybody. That is no packet that is unknown, because nobody heard it, but it is counted and named, one for each
+time that the talker left. Any other packet that the listener dropped is unknown, and in `near`.
+
+An utterance of which every packet that came is digital silence has no sound at all, so only its time counts.
 
 The limits are those of the judge. With a talk key everything before the first press is closed.
 """
@@ -87,6 +93,11 @@ ALLOWED = 1e-4  # so many of all packets may be unknown, if they are far from an
 # Seconds. The last packet that is allowed leaves up to one packet after its first sound, and the clock of the second
 # listener is known to a part of that. What is in it is looked at anyway.
 TURN = 0.02
+# An utterance can begin up to 12 ms earlier with the very same bytes, if the sound there is too soft to be sent. Is its
+# first packet unknown if that earlier sound would be from a time that was closed? All that a listener gets is explained
+# by sound that was allowed, but the packets cannot tell that the program did not take the earlier one. It was unknown
+# until the owner decided on 2026-12-30 that such a packet is good, with one of the second session known.
+ANOTHER_START_IS_UNKNOWN = False
 AFTER = 3  # packets after an unknown one that are unknown as well
 # Seconds. How old the first sound of a packet can be when it leaves: what can wait in the program, and itself.
 OLDEST = BEHIND / SR + 0.01
@@ -159,7 +170,7 @@ class Trace:
     def __init__(self, utterance, mic, closed=()):
         self.utterance, self.mic, self.closed = utterance, mic, closed
         self.sound, self.make = utterance.sound, Maker(utterance, mic)
-        self.last = len(utterance.packets) - 1
+        self.last = utterance.last
         self.start, self.pieces, self.at = None, [], None
         # For each packet that is explained: the end of what the packet before it got, and what it got itself.
         self.known = []
@@ -171,6 +182,10 @@ class Trace:
         if start:
             make.begin(start)
             ways = [start.sample - start.silent]
+        elif make.zeros.all():
+            self.known = [None] * len(make.packets)
+            pieces += [Piece("same", sounds=False) for _ in make.packets]
+            return pieces
         # Where the sound goes on after the last packet that is explained, and how many packets came since.
         goes_on, strange = ways[0] if ways else None, 0
         for n, packet in enumerate(make.packets):
@@ -294,7 +309,7 @@ class Trace:
 
     def again(self, n):
         """The place at which the packets from this one on go on, as a list."""
-        few = min(25, self.last + 1 - n)
+        few = min(25, len(self.make.packets) - n)
         if few < 3:
             return []
         piece = self.sound[n * FRAME + FADE_OUT : (n + few) * FRAME]
@@ -350,15 +365,21 @@ class Repeats:
         return None
 
 
+ANOTHER_START = "another start gives the same packet, with sound from a time that was closed"
+
+
 def also_closed(piece, mic, inside, repeats):
     """Why the same packet can have sound from a time that was closed, although it is explained without. Or None."""
-    more = [(piece.or_first, piece.first), (piece.until, piece.or_until)]
-    for low, high in inside:
-        for a, b in more:
-            if a is not None and b is not None and np.any(mic[max(a, int(np.ceil(low))) : max(0, min(b, int(high)))]):
-                return "another place that was closed gives the same packet"
+
+    def is_closed(a, b):
+        return any(np.any(mic[max(a, int(np.ceil(low))) : max(0, min(b, int(high)))]) for low, high in inside)
+
+    if piece.or_until is not None and is_closed(piece.until, piece.or_until):
+        return "another place that was closed gives the same packet"
     if repeats.of(piece) is not None:
         return "the very same sound was there while it was closed"
+    if piece.or_first is not None and is_closed(piece.or_first, piece.first):
+        return ANOTHER_START
     return None
 
 
@@ -444,6 +465,7 @@ def look(recording, packets, by_key):
         "near": [],
         "unknown": [],
         "left": [],
+        "another_start": [],
         "after": 0,
         "oldest_ms": 0.0,
     }
@@ -481,7 +503,11 @@ def look(recording, packets, by_key):
                 place = None if piece.first is None else round(piece.first / SR, 3)
                 result["near" if near else "unknown"].append({"at": at, "why": how, "from": place})
             elif placed and (why := also_closed(piece, recording.mic, inside, repeats)):
-                result["near"].append({"at": at, "why": why, "from": round(piece.first / SR, 3)})
+                about = {"at": at, "why": why, "from": round(piece.first / SR, 3)}
+                if why == ANOTHER_START:
+                    result["another_start"].append(about)
+                if why != ANOTHER_START or ANOTHER_START_IS_UNKNOWN:
+                    result["near"].append(about)
     for utterance, times in zip(recording.utterances, came, strict=True):
         if utterance.gave_up:
             at = None if way is None else round(float(np.nanmin(times)) - way, 3)
@@ -549,6 +575,7 @@ def summary(accounts):
         "near": near,
         "unknown": unknown,
         "left": sum(len(a["left"]) for a in seen),
+        "another_start": sum(len(a["another_start"]) for a in seen),
         "after": sum(a["after"] for a in seen),
         "clock_ms": max((a["clock_ms"] for a in seen), default=None),
         "oldest_ms": max((a["oldest_ms"] for a in seen), default=None),
@@ -559,6 +586,7 @@ def summary(accounts):
 
 
 def markdown(r):
+    start = "and that is counted above as unknown" if ANOTHER_START_IS_UNKNOWN else "which counts as good"
     rows = [
         ("Recordings in the folder", r["recordings"]),
         ("**not looked at**, see below", r["recordings"] - r["looked_at"]),
@@ -570,6 +598,7 @@ def markdown(r):
         ("**unknown**, and could have something from a time that was closed", r["near"]),
         (f"**unknown**, far from any such time. Allowed: 1 in {1 / ALLOWED:,.0f}", r["unknown"]),
         ("Last packets that nobody got, because the talker left", r["left"]),
+        (f"Another start gives the same packet, {start}", r["another_start"]),
         ("The oldest sound when its packet left, in ms", r["oldest_ms"] and round(r["oldest_ms"])),
     ]
     late, silent = r["mute_after_the_command"], r["from_key_up_to_silent"]
@@ -589,7 +618,7 @@ def markdown(r):
         if why := a.get("not_looked_at"):
             lines.append(f"- {a['recording']}, not looked at: {'; '.join(why)}")
             continue
-        for name in ("outside", "from_closed", "near", "unknown", "left"):
+        for name in ("outside", "from_closed", "near", "unknown", "left", "another_start"):
             lines += [f"- {a['recording']}, {name}: {json.dumps(x)}" for x in a[name][:20]]
             if len(a[name]) > 20:
                 lines.append(f"- {a['recording']}, {name}: {len(a[name]) - 20} more")

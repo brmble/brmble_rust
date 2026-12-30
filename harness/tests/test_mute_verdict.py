@@ -1,4 +1,4 @@
-"""The verdict over the whole second session: only the three rules of the README. Nothing that is missing is good."""
+"""The verdict over a whole session: only the three rules of the README. Nothing that is missing is good."""
 
 import json
 from pathlib import Path
@@ -7,13 +7,16 @@ import pytest
 
 from brmble_harness import mute_check, mute_rig, mute_session, mute_verdict, report, rig
 
+# A real one. A later session has the same recordings in it.
+PLAN = mute_rig.FOLDER / "session2.json"
+
 
 @pytest.fixture
 def session(tmp_path, monkeypatch):
     """A session of the real plan that was opened, with reports as good as they can be. `change` gets the name of a
     program and its two reports before they are written. `looked` has the programs that were looked at."""
     root, tools = tmp_path / "session", {"plan": "p", "judge": "j", "account": "a", "harness": "h"}
-    recordings = json.loads((mute_rig.FOLDER / "session2.json").read_text(encoding="utf-8"))["recordings"]
+    recordings = json.loads(PLAN.read_text(encoding="utf-8"))["recordings"]
     tries = [{"folder": one["folder"], "try": "try1", "valid": True, "files": {}} for one in recordings]
     root.mkdir()
     looked, changes, codes, sealed = [], [], {}, {"plan": "p", "tries": tries}
@@ -26,9 +29,9 @@ def session(tmp_path, monkeypatch):
         event = None if good else mute_verdict.EVENTS[int(name.split("-")[1])]
         leaves = [one["folder"].split("/")[1] + "/try1" for one in of]
         over = [] if good else [{"recording": leaf, "event": event} for leaf in leaves]
-        judge = {"judge": "j", "status": "green" if good else "no verdict", "over": over}
+        judge = {"judge": "j", "status": "green" if good else "no verdict", "over": over, "begins_late": []}
         accounts = [{"recording": leaf, "outside": [], "from_closed": [] if good else [{}]} for leaf in leaves]
-        account = {"tool": "a", "status": "good" if good else "found", "accounts": accounts}
+        account = {"tool": "a", "status": "good" if good else "found", "accounts": accounts, "another_start": 0}
         for change in changes:
             change(name, judge, account)
         for path, says in (("report.json", judge), ("account/report.json", account)):
@@ -46,6 +49,7 @@ def session(tmp_path, monkeypatch):
             path.write_text(json.dumps(sealed))
         return mute_verdict.run(root)
 
+    monkeypatch.setattr(mute_session, "PLAN", PLAN)
     monkeypatch.setattr(mute_session, "FILES", files)
     monkeypatch.setattr(mute_session, "tools", lambda: tools)
     monkeypatch.setattr(mute_session, "refuse_sealed", lambda folder: None)
@@ -60,7 +64,50 @@ def test_green_if_all_three_rules_are_true(session):
     assert session.looked == ["good", *(f"fault-{n}" for n in range(1, 9))]
     assert len(r["reports"]) == 9 and all(len(value) == 64 for of in r["reports"].values() for value in of.values())
     text = mute_verdict.markdown(r)
-    assert text.startswith("# The second session: green") and "| 4 | key-udp-0 | key up | 1 | 1 | yes |" in text
+    assert text.startswith("# The third session: green") and "| 4 | key-udp-0 | key up | 1 | 1 | yes |" in text
+
+
+def test_what_does_not_count_is_in_the_verdict(session):
+    """The owner made both rules looser with an outcome known. So nobody may have to look for it in another report."""
+    # The one that lost the most is not the one with the most on top.
+    late = [
+        {
+            "recording": "mute-udp-1/try1",
+            "at": 17.8,
+            "lost": 150.0,
+            "rule": 149.0,
+            "on_top": 1.0,
+            "judged": True,
+            "excused": True,
+        },
+        {
+            "recording": "mute-udp-2/try1",
+            "at": 9.25,
+            "lost": 141.5,
+            "rule": 101.5,
+            "on_top": 40.0,
+            "judged": True,
+            "excused": True,
+        },
+    ]
+
+    def change(name, judge, account):
+        if name == "good":
+            judge["begins_late"], account["another_start"] = late, 2
+
+    assert "Not counted" not in mute_verdict.markdown(session.run())
+    (session.root / mute_verdict.JUDGED).unlink()
+    session.changes.append(change)
+    r = session.run()
+    text = mute_verdict.markdown(r)
+    assert r["status"] == "green" and (r["begins_late"], r["another_start"]) == (late, 2)
+    assert "lost more than the limit: **2**" in text
+    first = "mute-udp-2/try1 at 9.25 s: lost **141.5 ms**. As it was made it loses 101.5, so **40.00 ms** is on top"
+    second = "mute-udp-1/try1 at 17.80 s: lost **150.0 ms**. As it was made it loses 149.0, so **1.00 ms** is on top"
+    assert -1 < text.index(first) < text.index(second)
+    assert "with every bit the same: **2**" in text
+    # One that is red is not excused, and stands with the others that are.
+    assert "lost more than" not in mute_verdict.markdown(r | {"begins_late": [late[0] | {"excused": False}]})
 
 
 def judge_red(name, judge, account):

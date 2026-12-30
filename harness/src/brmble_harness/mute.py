@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import opus
+from . import mute_begins, opus
 from .corpus import ROOT
 from .delay import MAX_DELAY, R, _emphasis, _vertex
 from .packets import BEHIND, CHECKED, FRAME, _likeness, ending, explain, place
@@ -46,6 +46,9 @@ UNCLEAR = 0.09  # seconds
 # it must throw away. And there are few packets to go by. A fault could hide there, so these are also counted apart.
 YOUNG = 0.45
 LOUD = 20  # an event can be judged if the microphone is at most this many dB below its speech level around it
+# ms. An unmute that the program finds late as it was made is red as well if it loses more than this on top of what the
+# rule in mute_begins.py loses there. The owner decided that on 2026-12-30, before the recordings of the third session.
+MOST_ON_TOP = 20
 STEPS = 0.025  # seconds: the buffer of Mumble moves in steps of 10 ms, also in the middle of an utterance
 APART = 0.05  # seconds: the first and the last sound of Mumble can be so far from the packets, as its buffer moves
 
@@ -69,6 +72,9 @@ class Event:
     not_judged: str | None = None
     notes: list = field(default_factory=list)
     age: float | None = None  # seconds from the first packet of the utterance to the command that ends it
+    # Only if an unmute loses more than the limit, and the rule in mute_begins.py does so as well: what it lost, and
+    # what the rule loses there, in ms. The owner excused that. The report names it, whatever else is known about it.
+    begins_late: tuple | None = None
 
     def limit(self, row):
         """Somebody who has only just begun to speak can lose more: the owner decided that, see limits.json."""
@@ -77,7 +83,20 @@ class Event:
 
     @property
     def over(self):
-        return [row for row, value in self.values.items() if value > self.limit(row)]
+        over = [row for row, value in self.values.items() if value > self.limit(row)]
+        return [row for row in over if row != "unmute_lost" or not self.is_excused]
+
+    @property
+    def is_excused(self):
+        """See begins_late."""
+        return self.begins_late is not None and self.on_top <= MOST_ON_TOP
+
+    @property
+    def on_top(self):
+        """What such an unmute lost more than the rule does, in ms. Both are whole samples from the same command, and so
+        is this. Without that, exactly the limit could be over it."""
+        lost, rule = self.begins_late
+        return 1000 * round((lost - rule) * SR / 1000) / SR
 
 
 def find_clicks(marks):
@@ -165,6 +184,8 @@ class Recording:
         if not found:
             start = self.start(utterance, int(after * SR))
             found = start and start.end is not None and (start.end, start.unsure)
+            if start and not utterance.ended and start.same == len(utterance.packets):
+                found = start.full[1], 0  # nobody ended it, so its last packet is full
         return (found[0] / SR, (found[0] - found[1]) / SR) if found else None
 
     def is_played(self, utterance, start, until):
@@ -358,6 +379,7 @@ def _opening(recording, click, closed, until):
     event.values[f"{kind}_before"] = before + click.late_ms
     if kind == "unmute":
         event.values["unmute_lost"] = click.late_ms - before
+        event.begins_late = _begins_late(recording, click, start, event.values["unmute_lost"])
     if event.over:
         # The first packet is enough for that, whatever is in the others.
         return event
@@ -370,6 +392,23 @@ def _opening(recording, click, closed, until):
     if event.not_judged:
         event.values = {}
     return event
+
+
+def _begins_late(recording, click, start, lost):
+    """Is this an unmute in the middle of a sentence after which the program finds the voice so late that it loses more
+    than the limit, as it was made? See mute_begins.py. That goes by the sound of the microphone there, and by where the
+    program has its blocks of 10 ms. The packets say that: an utterance begins at the start of a block, if it does not
+    begin with the unmute itself. What was lost only says whether there is anything to excuse."""
+    limit = ROWS["unmute_lost"]["limit"]
+    if lost <= limit:
+        return None
+    # The command was at most so much before its click, and `lost` counts from there. From here on both are counted from
+    # the same sample: that click can be late by a part of one.
+    command = round((click.at - click.late_ms / 1000) * SR)
+    rule = mute_begins.lost(recording.mic, command, start.sample)
+    if rule is None or 1000 * rule / SR <= limit:
+        return None
+    return 1000 * (start.sample - command) / SR, 1000 * rule / SR
 
 
 def summary(events, planned):

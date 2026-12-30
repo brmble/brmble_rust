@@ -34,8 +34,6 @@ MOST = None  # The tests of other things stop after so many, see tests/conftest.
 VOTES = 12  # so many packets after the first one say where that one ends
 
 BLOCK = 15  # bytes that are zero in a block of 16 that the encryption changes
-# Bytes before a packet of Opus: the type, perhaps who speaks, its number (1 or 2) and its size (1 or 2).
-HEADERS = range(3, 7)
 
 LOUDER = 100  # times the power, which is 20 dB: such a sound is no candidate for a packet
 A_CUT = 10  # so much better a start with one more cut has to fit. One packet of speech is worth hundreds
@@ -68,23 +66,91 @@ def _left_out(x, cut):
     return x[cut:]
 
 
-def comes_as(packet):
-    """The forms in which a packet can come: as it was made, or with the bit that the encryption of UDP changes. If the
-    second to last block of 16 bytes has nothing but zeros before its last byte, its first bit goes over, against the
-    attack of section 4.1 of https://eprint.iacr.org/2019/311. See `ocb_encrypt` in crates/brmble-proto/src/crypt.rs.
-    Mumble does the same. So this is for a packet of digital silence, and nobody can hear it."""
-    forms = [packet]
-    if BLOCK * b"\0" in packet:
-        for header in HEADERS:
-            at = ((header + len(packet) - 1) // 16 - 1) * 16 - header
-            if at >= 0 and not any(packet[at : at + BLOCK]):
-                forms.append(packet[:at] + b"\1" + packet[at + 1 :])
-    return forms
+def _size(number):
+    """Bytes of a number, 7 bits in each. In the format of before this holds for less than 2^28."""
+    return max(1, -(-number.bit_length() // 7))
+
+
+# What a packet of UDP has before and after its sound, in bytes. Only our own program talks in a recording, and only the
+# official server passes it on. Both choose the format by the version of the other side. The table in
+# crates/brmble-testkit/tests/headers.txt holds this against what they write.
+
+
+def _talker(number, session, last, length):
+    """Brmble in the format of Mumble 1.5: the type, for whom, the number and the size, and "this is the last one"."""
+    return 1 + 2 + 1 + _size(number) + 1 + _size(length), 3 * last
+
+
+def _server(number, session, last, length):
+    """The server in that format. It leaves out a number that is 0, and says after the sound how it was sent."""
+    return 1 + 1 + _size(session) + (number > 0) * (1 + _size(number)) + 1 + _size(length), 3 * last + 2
+
+
+def _old_talker(number, session, last, length):
+    """The format of before has the last one as a bit of the size."""
+    return 1 + _size(number) + _size(length | last << 13), 0
+
+
+def _old_server(number, session, last, length):
+    return 1 + _size(session) + _size(number) + _size(length | last << 13), 0
+
+
+FORMATS = {"new": (_talker, _server), "old": (_old_talker, _old_server)}
+
+
+def _changed(packet, header, end):
+    """What the encryption of UDP makes of a packet with so many bytes before and after it. If the second to last block
+    of 16 bytes has nothing but zeros before its last byte, its first bit goes over, against the attack of section 4.1
+    of https://eprint.iacr.org/2019/311. See `ocb_encrypt` in crates/brmble-proto/src/crypt.rs. Mumble does the same. So
+    this is for a packet of digital silence, and nobody can hear it."""
+    at = ((header + len(packet) + end - 1) // 16 - 1) * 16 - header
+    # What is before and after the packet is never zero, so a block that has some of it does not change.
+    if at < 0 or at + BLOCK > len(packet) or any(packet[at : at + BLOCK]):
+        return packet
+    return packet[:at] + b"\1" + packet[at + 1 :]
+
+
+class Came(bytes):
+    """A packet as it came, and `made`: what else it can have been when it was made.
+
+    The number of a packet, its session and whether it is the last one say what is before and after it, and that says
+    which bit the encryption changes. So nothing is forgiven but that very bit, in each format one. `hops` is how many
+    of the two ways can have been by UDP: 0 for a recording through the tunnel, where no bit changes at all, 1 for the
+    way to the server, and 2 if the listener got the packet by UDP as well."""
+
+    made: tuple = ()
+
+    @classmethod
+    def as_it_is(cls, packet, number, session, last, hops):
+        came = cls(packet)
+        if BLOCK * b"\0" in packet.replace(b"\1", b"\0"):
+            came.made = tuple(cls._before(packet, number, session, last, hops))
+        return came
+
+    @staticmethod
+    def _before(packet, number, session, last, hops):
+        for ways in FORMATS.values():
+            headers = [way(number, session, last, len(packet)) for way in ways[:hops]]
+            # The bits that can have gone over: back to zero, and then forward again to see that it gives this packet.
+            ones = {at for at in range(len(packet)) if packet[at] == 1}
+            ones &= {((header + len(packet) + end - 1) // 16 - 1) * 16 - header for header, end in headers}
+            for some in itertools.chain.from_iterable(itertools.combinations(sorted(ones), n + 1) for n in range(2)):
+                made = bytearray(packet)
+                for at in some:
+                    made[at] = 0
+                made = bytes(made)
+                for encrypted in (headers[:1], headers[1:], headers):
+                    on = made
+                    for header, end in encrypted:
+                        on = _changed(on, header, end)
+                    if encrypted and on == packet:
+                        yield made
+                        break
 
 
 def is_from(came, made):
     """Did the packet that came leave as this one?"""
-    return came == made or (came is not None and BLOCK * b"\0" in made and came in comes_as(made))
+    return came == made or made in getattr(came, "made", ())
 
 
 def endings(before, sound, count):
@@ -111,12 +177,20 @@ class Utterance:
     came: float  # seconds on the clock of the second listener: when the first packet came, if none was held up
     begin: int | None = None  # the sample of the microphone at which it would begin without silence and without cuts
     sent: int = 0  # about the sample that the microphone gave when the first packet was sent
+    # Without it nobody ended the utterance, as if the talker leaves while speaking. The last packet that came is one
+    # like all others then: it is full, and something can be left out before it.
+    ended: bool = True
     gave_up: bool = False  # a search in it ran out of PATIENCE, so there can be ways that nobody tried
     sound: np.ndarray = field(init=False, repr=False)  # decoded without a buffer
 
     def __post_init__(self):
         self.sound = opus.decode(self.packets)
         self.bitrate = 800 * max(len(packet) for packet in self.packets if packet)
+
+    @property
+    def last(self):
+        """The number of the packet that ends it. If nobody did, that is one that never came."""
+        return len(self.packets) - self.ended
 
 
 @dataclass
@@ -160,8 +234,8 @@ class Start:
         return np.concatenate(parts)
 
 
-def utterances(received, name="A"):
-    """The packets of one speaker, from the records of the second listener."""
+def utterances(received, route, name="A"):
+    """The packets of one speaker, from the records of the second listener. `route` is that of the recording."""
     groups, before = [], None
     for packet in received:
         if packet["name"] != name:
@@ -175,13 +249,15 @@ def utterances(received, name="A"):
     for group in groups:
         sent = [None] * (group[-1]["sequence"] - group[0]["sequence"] + 1)
         for packet in group:
-            sent[packet["sequence"] - group[0]["sequence"]] = bytes.fromhex(packet["opus"])
+            hops = {"tunnel": 0, "udp": 1 + packet.get("udp", False)}[route]
+            about = *(packet[key] for key in ("sequence", "session", "last")), hops
+            sent[packet["sequence"] - group[0]["sequence"]] = Came.as_it_is(bytes.fromhex(packet["opus"]), *about)
         # The last packet can be empty: then it only says that it is the last.
         sent = sent if sent[-1] else sent[:-1]
         if sent:
             # They leave in a steady rhythm, so the one that was held up least says when all of them left.
             came = min(packet["at_us"] / 1e6 - (packet["sequence"] - group[0]["sequence"]) / 100 for packet in group)
-            found.append(Utterance(sent, came))
+            found.append(Utterance(sent, came, ended=group[-1]["last"]))
     return found
 
 
@@ -235,8 +311,8 @@ def _goes_on(utterance, mic, low, count):
     The first packet of an utterance is often so soft that thousands of places are more like it than the right one. But
     a packet begins where the one before it ended, or up to LONGEST samples later. So the packets after it have a vote:
     this goes from the last one back to the first, and keeps for every place the best way to go on."""
-    last = len(utterance.sound) // FRAME - 1
-    votes = min(VOTES, last)
+    last = utterance.last
+    votes = min(VOTES, len(utterance.packets) - 1)
     held, half = opus.lookahead(64000), FRAME - FADE  # the first half of a packet can be a fade
     x = np.zeros(count + (votes + 1) * FRAME)
     near = mic[low : low + len(x)]
@@ -256,7 +332,7 @@ def _goes_on(utterance, mic, low, count):
         if packet + 1 < last:
             behind = np.maximum(behind, _best_from(behind, LONGEST) - A_CUT)
         behind, straight = behind + fits, straight + fits
-    if last == 1:
+    if last == 1 or not votes:
         return behind, straight
     return np.maximum(behind, _best_from(behind, LONGEST) - A_CUT), straight
 
@@ -275,6 +351,14 @@ def _best_from(values, further):
     return maximum_filter1d(padded, size, origin=-(size // 2), mode="nearest")[: len(values)]
 
 
+def _first_sound(utterance):
+    """What comes out of the first packet. Its end only comes out together with the next one. If the talker left before
+    that one came, the decoder makes it up. That is good enough here, because the bytes say in the end what is right."""
+    size = opus.lookahead(64000) + FRAME
+    sound = utterance.sound if len(utterance.sound) >= size else opus.decode([*utterance.packets, None])
+    return sound[:size]
+
+
 def _by_likeness(utterance, mic):
     """Every start of the first packet that can be, the one that looks most like it first: (place, cut, silence).
 
@@ -291,7 +375,7 @@ def _by_likeness(utterance, mic):
     x = np.zeros(count + LONGEST + FRAME)
     near = mic[low : low + len(x)]
     x[: len(near)] = near
-    x, came = _emphasized(x), _emphasized(utterance.sound[: held + FRAME])[held:]
+    x, came = _emphasized(x), _emphasized(_first_sound(utterance))[held:]
     squares, fade_in, energy = x**2, np.append(_rise(FADE_IN), np.ones(FRAME + LONGEST)), np.sum(came**2)
     likes = np.full((LONGEST + FRAME, count), -np.inf, dtype=np.float32)
 
@@ -357,7 +441,7 @@ class Maker:
 
     def __init__(self, utterance, mic, start=None):
         self.utterance, self.sound, self.mic, self.start = utterance, utterance.sound, mic, start
-        self.packets = utterance.packets
+        self.packets, self.last = utterance.packets, utterance.last
         self.coder = opus.Coder(utterance.bitrate)
         # Such a one was made from nothing but zeros, so it says next to nothing about where it is from. If the sound is
         # only too soft to hear, its bytes still tell.
@@ -449,7 +533,7 @@ class Maker:
                 while ways and ways[0].n < n:
                     ways = _different(self._on(ways, ways[0].n, None if all_cuts else root), self.mic)
                 self.open[root, all_cuts] = ways
-                on = map(self._last, ways) if n == len(self.packets) - 1 else self._on(ways, n)
+                on = map(self._last, ways) if n == self.last else self._on(ways, n)
                 if last := next(filter(None, on), None):
                     return self._take(last)
         return None
@@ -505,7 +589,7 @@ class Maker:
 
     def _last(self, way):
         """The same for the last packet: nothing is left out before it, and it ends somewhere."""
-        n = len(self.packets) - 1
+        n = self.last
         for place in self._last_places(way):
             if _counts(self.packets[n], way.coder, way.before, self.tape(place, FRAME)):
                 return Way(n + 1, way.coder, way.before, 0, 0, way, place)
@@ -514,17 +598,20 @@ class Maker:
     def latest(self):
         """How far each of the last packets can reach: {packet: sample}, over all ways that give the very same packets.
         For after the last packet, if that one is the same. Another way can only be here if nothing after it tells."""
-        last, found = len(self.packets) - 1, {}
+        last, found = self.last, {}
         ways = [self.past[-min(SURE, len(self.past))]] if self.past else []
         while ways and ways[0].n < last:
             ways = _different(self._on(ways, ways[0].n), self.mic)
         for way in ways:
-            for place in reversed(self._last_places(way)):
-                if counts := _counts(self.packets[last], way.coder, way.before, self.tape(place, FRAME)):
-                    break
+            if self.utterance.ended:
+                for place in reversed(self._last_places(way)):
+                    if counts := _counts(self.packets[last], way.coder, way.before, self.tape(place, FRAME)):
+                        break
+                else:
+                    continue
+                found[last] = max(found.get(last, 0), place + counts[-1])
             else:
-                continue
-            found[last] = max(found.get(last, 0), place + counts[-1])
+                place = way.high  # where the packet after the last one that came would go on
             while step := way.back(place):
                 found[way.n - 1] = max(found.get(way.n - 1, 0), place)
                 way, place, _ = step
@@ -632,7 +719,7 @@ def _in_nothing(utterance, mic):
     for a, b in reversed(list(itertools.pairwise(edges.tolist()))):
         if b - a > FADE_IN:
             yield Start(low + a + 1, FRAME - 1, spread=b - a - 2)
-    if len(make.packets) != 2 and (len(make.packets) < 2 or make.zeros[1]):
+    if make.last != 1 and (len(make.packets) < 2 or make.zeros[1]):
         return
     for sample in reversed(range(len(x) - FRAME)):
         loud = np.flatnonzero(np.abs(x[sample : sample + FADE_IN]) * _rise(FADE_IN) > SOFTEST)
@@ -641,7 +728,7 @@ def _in_nothing(utterance, mic):
             frames = start.samples(mic, 2)
             coder.step(frames[:FRAME])
             # The last packet fades out, so that one tells in _follow.
-            if len(make.packets) == 2 or make.is_same(1, frames[FRAME:], coder):
+            if make.last == 1 or make.is_same(1, frames[FRAME:], coder):
                 yield start
 
 
@@ -655,7 +742,7 @@ def _looking_back(utterance, mic):
         if not make.is_same(0, frame := start.samples(mic, 1), new):
             continue
         # The last packet fades out, so that one tells in _follow.
-        if len(make.packets) < 3:
+        if make.last < 2:
             yield start
             continue
         coder = new.copy()
@@ -765,7 +852,7 @@ def _anywhere(utterance, mic, earliest):
         # In a pause the low sound hides everything else. But a start without a fade is a jump, and that hides
         # everything if the low sound is gone. So both count.
         for times in (0, 1, 2):
-            x, came = _emphasized(sound, times), _emphasized(utterance.sound[: held + FRAME], times)[held:]
+            x, came = _emphasized(sound, times), _emphasized(_first_sound(utterance), times)[held:]
             likes = _slide(x, came * shape) / np.sqrt(np.maximum(_slide(x**2, shape**2), 1e-15))
             for place in np.argsort(-likes)[:ELSEWHERE].tolist():
                 if (place, fade_in) in tried:
@@ -783,7 +870,7 @@ def explain(utterance, mic, earliest):
     zeros = Maker(utterance, mic).zeros
     if len(zeros) == 1 and zeros[0]:
         return None  # there is nothing in it, so nothing says where it is from
-    if zeros[:-1].all() and not zeros[-1]:
+    if zeros[:-1].all() and not zeros[-1] and utterance.ended:
         alone = _alone(utterance, mic)
         if alone or len(zeros) == 1:
             return alone  # one packet has too little for the other searches
@@ -801,7 +888,7 @@ def explain(utterance, mic, earliest):
         _follow(start, utterance, mic)
         if start.same and (best is None or start.same > best.same):
             best = start
-        if start.end is not None:
+        if start.same == len(zeros):
             break
     return best
 
@@ -809,7 +896,7 @@ def explain(utterance, mic, earliest):
 def earliest(utterance, mic, start):
     """The first sample that can be in the packets, if another start gives the very same ones. The packets after the
     first one say where that one ends, so only what is before that can differ: silence, or more that was left out."""
-    count, new = min(len(utterance.packets) - 1, start.same, SURE), opus.Coder(utterance.bitrate)
+    count, new = min(utterance.last, start.same, SURE), opus.Coder(utterance.bitrate)
     if count < 1 or is_from(utterance.packets[0], new.would(np.zeros(FRAME, np.float32))):
         return start.sample  # before such a packet there is nothing but zeros
     on, cuts = start.sample - start.silent + start.cuts.get(0, 0), {n: cut for n, cut in start.cuts.items() if n}
@@ -842,7 +929,7 @@ def _change(found, path, silent):
 def _follow(found, utterance, mic):
     """Goes on from a start as far as the packets can be made again, and finds the cuts and the end."""
     make, at = Maker(utterance, mic, found), found.sample - found.silent
-    last, silent = len(make.packets) - 1, int(np.argmin(np.append(make.zeros, False)))
+    last, silent = make.last, int(np.argmin(np.append(make.zeros, False)))
     for n in range(last):
         cut = make.cut(n, at, found.cuts.get(n, 0))
         if cut is None:
@@ -856,6 +943,8 @@ def _follow(found, utterance, mic):
             found.cuts.pop(n, None)
         make.step(make.frame(at, cut), n, at)
         at, found.same = at + cut + FRAME, n + 1
+    if not utterance.ended:
+        return
     counts = make.ends(at)
     if not counts and (path := make.another_way(last)):
         _change(found, path, silent)
@@ -888,7 +977,7 @@ def ending(utterance, mic, after, until):
     for back in sorted({min(back, most) for back in (100, 60, 40, 25, *range(20, 400, 9))}, key=lambda n: abs(n - 60)):
         coder = opus.Coder(utterance.bitrate)
         for n in range(back, 0, -1):
-            same = coder.step(mic[last - n * FRAME : last - (n - 1) * FRAME]) == packets[-1 - n]
+            same = is_from(packets[-1 - n], coder.step(mic[last - n * FRAME : last - (n - 1) * FRAME]))
         before, sound = (np.float32(mic[a:b]) for a, b in ((last - FADE_OUT, last), (last, last + FRAME)))
         if same and (counts := _counts(packets[-1], coder, before, sound)):
             return last + counts[-1], counts[-1] - counts[0]

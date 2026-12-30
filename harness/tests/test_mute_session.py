@@ -320,9 +320,13 @@ def test_nothing_is_recorded_if_something_differs_from_the_plan(session, monkeyp
     assert not session.made
 
 
-def test_the_plan_in_the_repository():
+PLANS = [path for path in sorted(mute_rig.FOLDER.glob("session*.json")) if path.stem[7:].isdigit()]
+
+
+@pytest.mark.parametrize("path", PLANS, ids=lambda path: path.stem)
+def test_the_plan_in_the_repository(path):
     """What the README promises: 52 recordings of the program and ten of broken ones."""
-    fixed = json.loads((mute_rig.FOLDER / "session2.json").read_text(encoding="utf-8"))
+    fixed = json.loads(path.read_text(encoding="utf-8"))
     programs = [one["program"] for one in fixed["recordings"]]
     assert programs.count("good") == 52 and len(programs) == 62
     assert {name: programs.count(name) for name in set(programs) - {"good"}} == {
@@ -331,3 +335,19 @@ def test_the_plan_in_the_repository():
     assert len({one["folder"] for one in fixed["recordings"]}) == 62
     assert len({program["sha256"] for program in fixed["programs"].values()}) == 9
     assert len({program["encoder"] for program in fixed["programs"].values()}) == 1
+
+
+def test_a_session_without_a_plan_says_so(tmp_path, monkeypatch):
+    """Everything else of the harness still works then, and no recording is taken for one of that session."""
+    monkeypatch.setattr(mute_session, "PLAN", tmp_path / "none.json")
+    (tmp_path / "run.json").write_text("{}")
+    mute_session.refuse_sealed(tmp_path)
+    assert mute_session.plan_hash() is None
+    with pytest.raises(rig.RigError, match="has no plan yet"):
+        mute_session.check_plan()
+
+
+def test_the_plan_of_the_second_session_is_not_this_one():
+    """It was judged once, by tools of before, and its list of files does not open anything any more."""
+    assert mute_session.NUMBER == 3 and "session3" in mute_session.PLAN.name
+    assert "session3" in mute_session.FILES.name and "session3" in mute_session.FROZEN.name

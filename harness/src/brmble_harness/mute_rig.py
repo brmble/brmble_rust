@@ -222,7 +222,7 @@ def tool():
     package = rig.ROOT / "src" / "brmble_harness"
     files = [
         package / f"{name}.py"
-        for name in ("mute", "mute_rig", "packets", "delay", "signals", "opus", "corpus", "material")
+        for name in ("mute", "mute_begins", "mute_rig", "packets", "delay", "signals", "opus", "corpus", "material")
     ]
     # The same on every system, whatever git does with line ends there.
     parts = [path.read_text(encoding="utf-8").encode() for path in (*files, FOLDER / "limits.json")]
@@ -314,8 +314,10 @@ def packets(out):
 CLICK = re.compile(r"^click (.+) ([\d.]+) ([\d.]+)$", re.M)
 
 
-def read(out):
-    """A recording, with the name of every click from what the talker says."""
+def read(out, route=None):
+    """A recording, with the name of every click from what the talker says. The route is in its run.json, if that is
+    there already."""
+    route = route or json.loads((out / "run.json").read_text())["route"]
     x, _ = sf.read(out / "rec.wav", always_2d=True)
     said = [(name, float(at), float(late)) for name, at, late in CLICK.findall((out / "talker.log").read_text())]
     found = find_clicks(x[:, 2])
@@ -327,7 +329,7 @@ def read(out):
         if not -1 <= 1000 * (at - begin - told) <= late + 10:
             raise rig.RigError(f"{out.name}: the click for {name} is at {at - begin:.4f} s, and not at {told:.4f} s")
     clicks = [Click(name, at, late) for at, (name, _, late) in zip(found, said, strict=True)]
-    return Recording(x[:, 0], x[:, 1], clicks, utterances(packets(out).get("received", [])))
+    return Recording(x[:, 0], x[:, 1], clicks, utterances(packets(out).get("received", []), route))
 
 
 VOICE_BYTES = 60  # a ping is shorter, and a packet of speech at the lowest bit rate that we use is longer
@@ -376,7 +378,7 @@ def invalid_reasons(run, out):
 def wrong_route(run, out):
     """The speech has to go the way that the recording is about."""
     try:
-        heard = np.count_nonzero(read(out).ear) / SR
+        heard = np.count_nonzero(read(out, run["route"]).ear) / SR
     except rig.RigError as e:
         return [str(e)]
     udp = by_udp(out)

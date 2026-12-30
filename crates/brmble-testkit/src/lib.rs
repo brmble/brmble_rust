@@ -7,6 +7,7 @@ pub mod echo;
 pub mod fake_chat;
 pub mod fake_server;
 pub mod network;
+pub mod official_server;
 pub mod path;
 pub mod peer;
 pub mod profiles;

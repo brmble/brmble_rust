@@ -8,7 +8,7 @@ from made_up import PATH, UNMUTE, heard, key, mute, recording, sent, voices
 
 from brmble_harness import mute_account, mute_rig, opus
 from brmble_harness.mute import BITRATE, Click, judge
-from brmble_harness.packets import FRAME, Utterance, _likeness, earliest, explain
+from brmble_harness.packets import FORMATS, FRAME, Utterance, _changed, _likeness, earliest, explain, utterances
 from brmble_harness.signals import SR, db
 
 NOTHING = {"mute_after_the_command": [], "from_key_up_to_silent": []}
@@ -26,7 +26,7 @@ def records(r, lost=()):
                     "sequence": n,
                     "at_us": 1e6 * (utterance.came + (n + 1) / 100),
                     "opus": "00",
-                    "last": n == count - 1,
+                    "last": utterance.ended and n == count - 1,
                     "session": 1,
                 }
                 for n in range(count)
@@ -234,11 +234,15 @@ def test_a_packet_that_can_be_from_a_closed_time_as_well_is_unknown():
     inside = [(piece.until, 60_000)]
     assert "another place" in mute_account.also_closed(piece, mic, inside, mute_account.Repeats(mic, inside))
     first = mute_account.Piece("same", 48_100, 48_480, or_first=48_000)
-    assert "another place" in mute_account.also_closed(first, mic, [(0, 48_050)], mute_account.Repeats(mic, []))
+    assert "another start" in mute_account.also_closed(first, mic, [(0, 48_050)], mute_account.Repeats(mic, []))
     assert mute_account.also_closed(first, mic, [(0, 48_000)], mute_account.Repeats(mic, [])) is None
 
 
-def test_the_account_asks_how_far_every_piece_can_reach(monkeypatch):
+@pytest.mark.parametrize("strict", [True, False])
+def test_the_account_asks_how_far_every_piece_can_reach(monkeypatch, strict):
+    """The rule about another start says nothing about another end."""
+    monkeypatch.setattr(mute_account, "ANOTHER_START_IS_UNKNOWN", strict)
+
     def widen(trace):
         trace.pieces[-1].or_until = trace.pieces[-1].until + 4800
         return trace.pieces
@@ -247,6 +251,105 @@ def test_the_account_asks_how_far_every_piece_can_reach(monkeypatch):
     monkeypatch.setattr(mute_account.Trace, "widen", widen)
     whole, found = account(mute())
     assert whole["status"] == "unknown" and "another place" in found["near"][0]["why"]
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_another_start_that_was_closed(monkeypatch, strict):
+    """The owner decided that it is good, with one of the second session known. The report names it either way."""
+    assert not mute_account.ANOTHER_START_IS_UNKNOWN
+    monkeypatch.setattr(mute_account, "ANOTHER_START_IS_UNKNOWN", strict)
+
+    def widen(trace):
+        trace.pieces[0].or_first = trace.pieces[0].first - 1000
+        return trace.pieces
+
+    monkeypatch.setattr(mute_account.Trace, "widen", widen)
+    whole, found = account(mute())
+    assert whole["status"] == ("unknown" if strict else "good") and whole["another_start"] == 1
+    assert found["near"] == (found["another_start"] if strict else [])
+    assert ("counted above as unknown" in (text := mute_account.markdown(whole))) == strict
+    assert ("which counts as good" in text) != strict and "- made up, another_start: " in text
+
+
+@pytest.mark.parametrize("route", ["udp", "tunnel"])
+def test_a_changed_bit_in_a_recording_through_the_tunnel_is_unknown(route):
+    """Nothing is encrypted for UDP there, so nothing can have changed it."""
+    mic = voices(8)
+    mic[round((UNMUTE - 0.01) * SR) : round((UNMUTE + 0.045) * SR)] = 0
+    r = mute(mic=mic)
+    rows, packets = [], [bytes(packet) for packet in r.utterances[1].packets]
+    for n, packet in enumerate(packets):
+        about = {"sequence": n, "session": 1, "last": n == len(packets) - 1}
+        packet = _changed(packet, *FORMATS["new"][0](*about.values(), len(packet)))
+        rows.append(about | {"name": "A", "udp": False, "at_us": 10_000 * n, "opus": packet.hex()})
+    [came] = utterances(rows, route)
+    assert came.packets[0] != packets[0] and list(came.packets[10:]) == packets[10:]
+    came.came, came.sent = r.utterances[1].came, r.utterances[1].sent
+    r.utterances[1] = came
+    whole, found = account(r)
+    assert whole["status"] == ("good" if route == "udp" else "unknown") and not whole["from_closed"]
+    assert found["how"].get("unknown", 0) > 0 or route == "udp"
+
+
+def test_the_route_of_a_recording_reaches_its_packets(tmp_path, monkeypatch):
+    seen = []
+    (tmp_path / "talker.log").write_text("")
+    (tmp_path / "run.json").write_text(json.dumps({"route": "tunnel"}))
+    monkeypatch.setattr(mute_rig.sf, "read", lambda *_, **how: (np.ones((SR, 3)), SR))
+    monkeypatch.setattr(mute_rig, "find_clicks", lambda x: [])
+    monkeypatch.setattr(mute_rig, "packets", lambda out: {})
+    monkeypatch.setattr(mute_rig, "utterances", lambda received, route: seen.append(route) or [])
+    mute_rig.read(tmp_path)
+    mute_rig.read(tmp_path, "udp")
+    assert seen == ["tunnel", "udp"]
+
+
+def leaves(count, **last):
+    """Somebody speaks after a mute, and the talker leaves after so many packets."""
+    r = mute(**last)
+    r.utterances[1] = another(r, r.utterances[1].packets[:count])
+    r.utterances[1].ended = False
+    return r
+
+
+@pytest.mark.parametrize("count", [1, 2, 8, 60])
+def test_a_talker_who_leaves_while_speaking(count):
+    """Early in an utterance the program still leaves something out, also right before the last packet that came."""
+    whole, found = account(leaves(count, cuts={0: 576, count - 1: 480} if count > 1 else {}))
+    assert whole["status"] == "good" and whole["left"] == 1 and found["how"]["same"] == found["packets"]
+
+
+def test_closed_sound_in_the_last_packet_of_a_talker_who_leaves_is_found():
+    r = leaves(8)
+    coder = opus.Coder(BITRATE)
+    x = np.float32(r.mic[round(UNMUTE * SR) :][: 8 * FRAME]).copy()
+    x[:120] *= opus.rise(120)
+    x[7 * FRAME :] = r.mic[round(3 * SR) :][:FRAME]
+    r.utterances[1] = another(r, [coder.step(frame) for frame in x.reshape(-1, FRAME)])
+    r.utterances[1].ended = False
+    whole, found = account(r)
+    assert whole["status"] == "found" and found["from_closed"][0]["from"] == 3.0
+
+
+def test_the_last_packet_of_a_talker_who_leaves_gets_no_pardon():
+    r = leaves(8)
+    r.utterances[1].packets[7] = r.utterances[0].packets[20]
+    r.utterances[1] = another(r, r.utterances[1].packets)
+    r.utterances[1].ended = False
+    whole, found = account(r)
+    assert whole["status"] in ("unknown", "found") and found["how"]["same"] == found["packets"] - 1
+
+
+def test_an_utterance_of_nothing_but_silence_only_counts_with_its_time():
+    """The talker left before any sound came."""
+    r = leaves(1)
+    r.utterances[1] = another(r, [opus.Coder(BITRATE).step(np.zeros(FRAME, np.float32))])
+    r.utterances[1].ended = False
+    assert account(r)[0]["status"] == "good"
+    # The same packet in the middle of the mute.
+    r.utterances[1].came -= 1
+    whole, found = account(r)
+    assert whole["status"] == "found" and found["outside"] and not found["from_closed"]
 
 
 def after_unknown_ones(monkeypatch, *numbers):
@@ -378,6 +481,7 @@ def test_the_earliest_start_that_gives_the_same_packets():
         ({"unknown": 2}, "good, except for the packets that are named"),
         ({"unknown": 3}, "unknown"),
         ({"near": 1}, "unknown"),
+        ({"another_start": 1, "left": 1}, "good"),
         ({"outside": 1, "unknown": 90}, "found"),
         ({"from_closed": 1}, "found"),
         ({"packets": 0}, "unknown"),
@@ -387,7 +491,8 @@ def test_the_outcome_of_all_recordings_together(counts, status):
     empty = {"packets": 20_000, "how": {"same": 20_000}, "after": 0, "clock_ms": 1.0, "oldest_ms": 100.0}
     empty["clicks"] = NOTHING
     lists = {
-        name: [{"at": 1.0}] * counts.get(name, 0) for name in ("outside", "from_closed", "near", "unknown", "left")
+        name: [{"at": 1.0}] * counts.get(name, 0)
+        for name in ("outside", "from_closed", "near", "unknown", "left", "another_start")
     }
     account = {"recording": "made up", **empty, **lists} | ({"packets": 0} if counts.get("packets") == 0 else {})
     assert mute_account.summary([account])["status"] == status
