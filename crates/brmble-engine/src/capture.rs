@@ -713,13 +713,14 @@ impl Capture {
         self.processing.run(&mut frame);
         self.line.change_frame(&frame);
         let breaks_off = self.switch_suppression(send);
-        let heard = &frame;
         #[cfg(feature = "faults")]
-        let heard = match self.config.faults.other_ears {
-            true => &suppression::made(self.counters.frames),
-            false => heard,
-        };
-        self.suppression.hear(heard);
+        if self.config.faults.other_ears {
+            self.suppression.hear_made(self.counters.frames);
+        } else {
+            self.suppression.hear(&frame);
+        }
+        #[cfg(not(feature = "faults"))]
+        self.suppression.hear(&frame);
         #[cfg(feature = "faults")]
         if self.config.faults.volume_hears_all {
             self.volume.hear(&frame);
