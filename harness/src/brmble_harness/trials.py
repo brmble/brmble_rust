@@ -4,6 +4,7 @@ A fault that has a time only counts as found when the event is at that time. A f
 move a run measure outside the range that calibration recordings of the same kind showed.
 """
 
+import math
 import zlib
 
 import numpy as np
@@ -177,11 +178,51 @@ RUN_FAULTS = {
     "noise_minus_50dbfs": ("noise_floor_dbfs", "high"),
 }
 LEVEL_WAYS = {"by itself": "level_change_db", "beside the same speech": "level_beside_db"}
+LOSS_EVERYWHERE = "quiet_4db"  # planted in every piece of both variants, it proves the median of level_of_all()
 CLICK_S = 0.005  # a click this near to a skip belongs to it. The next packet is 10 ms away
 
 
-def judge(name, marks, m, kind):
-    """(found, evidence). `kind` holds the run ranges for this sort of recording."""
+def piece_name(run, part):
+    """A piece of a recording by what was planned: two sessions may have folders with the same name."""
+    return f"{run['variant']} {run['seed']} r{run['repeat']}/{part}"
+
+
+def by_piece(rows):
+    """{piece: dB} of [(piece, dB)]. A name that is there twice would hide a piece from the median."""
+    rows = list(rows)
+    if len(out := dict(rows)) != len(rows):
+        raise rig.RigError(f"{len(rows)} pieces have only {len(out)} names, so nobody knows what their median says")
+    return out
+
+
+def level_of_all(untouched, softer, kind):
+    """The level of all pieces of one profile together: their median has to be within the range of a piece.
+
+    Mumble has a volume control of its own, so one piece outside the range says nothing (docs/research/03, section 8.4,
+    H). But a loss that is the same in both recordings of a speech cannot be seen beside the same speech, and this sees
+    it, unless it is in fewer than half of the pieces. `untouched` and `softer` are {piece: dB}, the second with
+    LOSS_EVERYWHERE. Without a value a piece counts against us: as silent, and as a loss that nobody saw.
+    """
+    low, high = kind["level_min_db"], kind["level_max_db"]
+    middle = float(np.median([-math.inf if v is None else v for v in untouched.values()])) if untouched else math.nan
+    lost = float(np.median([math.inf if v is None else v for v in softer.values()])) if softer else math.nan
+    return {
+        "low": low,
+        "high": high,
+        "pieces": len(untouched),
+        "median_db": middle if math.isfinite(middle) else None,
+        "ok": low <= middle <= high,
+        "softer_median_db": lost if math.isfinite(lost) else None,
+        "softer_is_seen": len(softer) == len(untouched) and lost < low,
+        "outside": {k: v for k, v in untouched.items() if v is None or not low <= v <= high},
+    }
+
+
+def judge(name, marks, m, kind, untouched_db=None):
+    """(found, evidence). `kind` holds the run ranges for this sort of recording.
+
+    `untouched_db` is the level of this piece before a fault of the level was planted in it.
+    """
     if name == "none":
         # Events in a recording of Mumble may be real, so there only the run measures can be false.
         bad = [] if kind["events_may_be_real"] else [e for e in m["events"] if e["kind"] != "mismatch"]
@@ -191,7 +232,10 @@ def judge(name, marks, m, kind):
         alarms = run_alarms(m, kind)
         # Neither can its cut-off peaks. They are counted for each side, and outside recordings they are false.
         real = {k: alarms.pop(k) for k in REAL if k in alarms} if kind["events_may_be_real"] else {}
-        return bool(bad or alarms), {"events": bad[:3], "run": alarms, "real": real}
+        # Nor can what its volume control does. It is published, and level_of_all() judges all pieces together.
+        if kind["events_may_be_real"] and alarms.get("level_change_db", {}).get("value") is not None:
+            real["level_change_db"] = alarms.pop("level_change_db")
+        return bool(bad or alarms), {"events": bad[:3], "run": alarms, "real": real, "level_db": m["level_change_db"]}
     if name in RUN_FAULTS:
         measure, side = RUN_FAULTS[name]
         alarm = run_alarms(m, kind).get(measure)
@@ -207,9 +251,15 @@ def judge(name, marks, m, kind):
             and (known[way]["value"] > known[way]["high"] if loud else known[way]["value"] < known[way]["low"])
             for way in LEVEL_WAYS
         }
+        # A recording of Mumble that was outside the range before says nothing about the range. It is counted apart, and
+        # there the other way has to find the loss. Behind a codec no piece may be outside, so nothing is apart there.
+        inside = not kind["events_may_be_real"] or (
+            untouched_db is not None and kind["level_min_db"] <= untouched_db <= kind["level_max_db"]
+        )
+        ways["by itself"] &= inside
         # Either warns for a real loss. At 6 dB both have to, because that is what proves each of them.
-        found = all(ways.values()) if name == "quiet_6db" else any(ways.values())
-        return found, {"ways": ways, "run": alarms}
+        found = all(ways.values()) if name == "quiet_6db" and inside else any(ways.values())
+        return found, {"ways": ways, "run": alarms, "level_db": m["level_change_db"], "apart": not inside}
     if name in ("gap_10ms", "gap_10ms_x5"):
         hits = [[e for e in _near(m, ("gap",), k["at_s"], 0.012, 0.012) if 5 <= e["ms"] <= 20] for k in marks]
         return all(hits), {"found": sum(map(bool, hits)), "of": len(marks)}
@@ -275,25 +325,25 @@ def inject(case, name, key, base_events, lim):
     return y, marks, analysis.analyse(case.ref, y, lim, case.codec, case.places, case.second)[1]
 
 
-def fault_trial(case, name, key, lim, ranges, base_events, heard=True, same_speech_db=None):
+def fault_trial(case, name, key, lim, ranges, clean, same_speech_db=None):
     """Inject one fault and judge it. Trials are placed away from events the recording already had.
 
     `same_speech_db` is the level of the same speech without the fault, from another recording. Whoever leaves it out
     gets an alarm where it is needed, so it cannot be forgotten.
 
-    A fault cannot be put into silence. Without output (`heard`) every trial is a failed measurement: a fault is
-    not found, and a control is not quiet.
+    `clean` are the measures of this piece without a fault. A fault cannot be put into silence. Without output there
+    every trial is a failed measurement: a fault is not found, and a control is not quiet.
     """
-    if not heard:
+    if not has_output(clean):
         return {"fault": name, "key": key, "found": name in CONTROLS, "marks": [], "evidence": NO_OUTPUT}
     try:
-        _, marks, m = inject(case, name, key, base_events, lim)
+        _, marks, m = inject(case, name, key, clean["events"], lim)
     except ValueError as e:
         return {"fault": name, "key": key, "skipped": str(e)}
     if name in NEED_THE_SAME_SPEECH:
         known = has_output(m) and None not in (m["level_change_db"], same_speech_db)
         m["level_beside_db"] = m["level_change_db"] - same_speech_db if known else None
-    found, evidence = judge(name, marks, m, ranges)
+    found, evidence = judge(name, marks, m, ranges, clean["level_change_db"])
     return {"fault": name, "key": key, "found": bool(found), "marks": marks[:5], "evidence": evidence}
 
 
