@@ -144,6 +144,7 @@ fn history(numbers: RangeInclusive<i32>, word: &str) -> service::View {
         name: Some("Juno".into()),
         is_ours: false,
         text: Some(format!("{word} {number}")),
+        file: None,
         is_cut: false,
         is_edited: false,
         reply_to: None,

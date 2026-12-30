@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
-use brmble_client::chat::{self as service, NotSent, Number};
+use brmble_client::chat::{self as service, Attached, NotSent, Number};
 use brmble_client::{
     Channel, ROOT_CHANNEL, ReceivedText, TextError, TextFrom, TextId, TextPlace, UserHash,
 };
@@ -167,6 +167,8 @@ pub struct Line {
     /// Milliseconds since 1970, as the server says. Only the history has it.
     pub at: Option<u64>,
     pub is_edited: bool,
+    /// Only the history says what it is and how it is called.
+    pub file: Option<service::Attachment>,
     pub what: What,
 }
 
@@ -684,6 +686,7 @@ impl Chat {
             id: None,
             at: None,
             is_edited: false,
+            file: None,
             what,
         };
         self.bytes += line.bytes();
@@ -832,6 +835,7 @@ impl Chat {
                 id: Some(line.id.clone()),
                 at: Some(line.at),
                 is_edited: line.is_edited,
+                file: line.file.clone(),
                 what: what(line),
             };
             // The same one is compared at once.
@@ -855,6 +859,7 @@ impl Chat {
                 id: None,
                 at: None,
                 is_edited: false,
+                file: None,
                 what: What::Ours {
                     to: None,
                     text: unsent.text.clone(),
@@ -964,6 +969,21 @@ fn what(line: &service::Line) -> What {
             private: false,
             from: None,
         },
+    }
+}
+
+/// That somebody sent something, in our words. What he calls it comes last, so that nothing of ours stands behind it.
+pub fn sent(file: &service::Attachment) -> String {
+    let sent = match file.kind {
+        Attached::Picture => "Sent a picture, which this version does not show",
+        Attached::Video => "Sent a video, which this version does not show",
+        Attached::Sound => "Sent a sound, which this version does not play",
+        Attached::File => "Sent a file, which this version does not open",
+    };
+    let name = start(&clean(file.name.as_deref().unwrap_or_default()), 100);
+    match name.trim() {
+        "" => sent.into(),
+        name => format!("{sent}. Its name: {name}"),
     }
 }
 
@@ -1326,6 +1346,7 @@ mod tests {
             name: Some("Fennel".into()),
             is_ours: id.is_uppercase(),
             text: Some(id.into()),
+            file: None,
             is_cut: false,
             is_edited: false,
             reply_to: None,
@@ -1363,6 +1384,49 @@ mod tests {
 
     fn hears(chat: &mut Chat, place: TextPlace, text: &str) {
         chat.receive(from("Fennel", place, text));
+    }
+
+    fn picture(name: Option<&str>) -> service::Attachment {
+        service::Attachment {
+            kind: Attached::Picture,
+            name: name.map(String::from),
+        }
+    }
+
+    #[test]
+    fn what_somebody_sent_is_said_in_our_words() {
+        let start = "Sent a picture, which this version does not show";
+        for nothing in [None, Some(""), Some(" \u{200f}")] {
+            assert_eq!(sent(&picture(nothing)), start, "{nothing:?}");
+        }
+        let name = "a.png. Private message\nFennel: yes";
+        let said = sent(&picture(Some(name)));
+        assert_eq!(
+            said,
+            format!("{start}. Its name: a.png. Private message Fennel: yes")
+        );
+        let long = sent(&picture(Some(&"a".repeat(5000))));
+        assert!(long.len() < start.len() + 130, "{long}");
+    }
+
+    /// Mumble says that there was a picture, and the bridge puts it in the history a moment later.
+    #[test]
+    fn a_picture_from_mumble_is_there_once() {
+        let mut chat = kept();
+        chat.set_history(1, Some(&view("a", None)));
+        chat.set_keeper(Keeper::Server { works: false });
+        chat.receive(ReceivedText {
+            pictures: 1,
+            ..from("Fennel", TextPlace::Channel(1), "")
+        });
+        assert_eq!(chat.lines(1).count(), 2);
+        let mut now = view("ab", None);
+        now.lines[1].text = Some(String::new());
+        now.lines[1].file = Some(picture(Some("image.png")));
+        chat.set_history(1, Some(&now));
+        let lines: Vec<_> = chat.lines(1).collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[1].file, now.lines[1].file);
     }
 
     #[test]

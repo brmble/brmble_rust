@@ -28,6 +28,7 @@ fn view((first, last): (i32, i32), new: Option<i32>, has_older: bool) -> service
         name: Some("Juno".into()),
         is_ours: false,
         text: Some(format!("line {number}")),
+        file: None,
         is_cut: false,
         is_edited: false,
         reply_to: None,
@@ -383,6 +384,34 @@ fn a_message_says_when_it_was_and_what_became_of_it(cx: &mut TestAppContext) {
     }
     let buttons = |name: &str| says.iter().filter(|said| *said == name).count();
     assert_eq!((buttons("Send again"), buttons("Change")), (2, 3));
+}
+
+/// Its name is behind our words, and not in the place of a text.
+#[gpui::test]
+fn a_picture_is_not_a_text(cx: &mut TestAppContext) {
+    let mut kept = Kept::new(cx);
+    let mut now = view((1, 3), None, false);
+    for (line, is_ours) in now.lines.iter_mut().zip([false, true]) {
+        line.text = Some(String::new());
+        line.is_ours = is_ours;
+        line.file = Some(service::Attachment {
+            kind: service::Attached::Picture,
+            name: Some("image.png".into()),
+        });
+    }
+    kept.chat().set_history(HERE, Some(&now));
+    kept.bench.publish();
+    kept.bench.click("show-chat");
+    kept.bench.wait(LOOK);
+    let says = kept.bench.nodes().into_iter();
+    let says: Vec<_> = says
+        .filter_map(|(_, node)| Some(node["label"].as_str()?.to_owned()))
+        .collect();
+    let sent = "Sent a picture, which this version does not show. Its name: image.png";
+    for who in ["Juno", "You"] {
+        let wanted = format!("{who}, at 0: {sent}");
+        assert!(says.contains(&wanted), "{wanted}: {says:?}");
+    }
 }
 
 /// It is there from the start, and the server says a moment later what it has. The window hears of that before it draws
