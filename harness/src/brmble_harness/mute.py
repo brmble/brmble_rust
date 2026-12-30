@@ -89,11 +89,14 @@ class Event:
     @property
     def is_excused(self):
         """See begins_late."""
-        if self.begins_late is None:
-            return False
+        return self.begins_late is not None and (MOST_ON_TOP is None or self.on_top <= MOST_ON_TOP)
+
+    @property
+    def on_top(self):
+        """What such an unmute lost more than the rule does, in ms. Both are whole samples from the same command, and so
+        is this. Without that, exactly the limit could be over it."""
         lost, rule = self.begins_late
-        # It is lost in whole blocks, so the difference can be the limit itself, but for how a number is kept.
-        return MOST_ON_TOP is None or round(lost - rule, 3) <= MOST_ON_TOP
+        return 1000 * round((lost - rule) * SR / 1000) / SR
 
 
 def find_clicks(marks):
@@ -399,9 +402,13 @@ def _begins_late(recording, click, start, lost):
     limit = ROWS["unmute_lost"]["limit"]
     if lost <= limit:
         return None
-    # The command was at most so much before its click, and `lost` counts from there.
-    rule = mute_begins.lost(recording.mic, round((click.at - click.late_ms / 1000) * SR), start.sample)
-    return (lost, 1000 * rule / SR) if rule is not None and 1000 * rule / SR > limit else None
+    # The command was at most so much before its click, and `lost` counts from there. From here on both are counted from
+    # the same sample: that click can be late by a part of one.
+    command = round((click.at - click.late_ms / 1000) * SR)
+    rule = mute_begins.lost(recording.mic, command, start.sample)
+    if rule is None or 1000 * rule / SR <= limit:
+        return None
+    return 1000 * (start.sample - command) / SR, 1000 * rule / SR
 
 
 def summary(events, planned):

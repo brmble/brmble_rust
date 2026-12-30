@@ -179,8 +179,8 @@ def test_the_report_names_what_does_not_count(monkeypatch, tmp_path, more):
     assert (named["lost"], named["rule"]) == pytest.approx((LATE + more, LATE), abs=0.03)
     text = mute_report.markdown(whole)
     assert "1 times more speech was lost after an unmute than the limit, and it does not count" in text
-    assert f"**{more:.1f} ms**" in text and f"**{LATE + more:.1f}**" in text
-    assert f"| **{LATE + more:.1f}** | {LATE:.1f} | **{more:.1f}** | yes | no |" in text
+    assert f"**{more:.2f} ms**" in text and f"**{LATE + more:.1f}**" in text
+    assert f"| **{LATE + more:.1f}** | {LATE:.1f} | **{more:.2f}** | yes | no |" in text
     assert text.index("does not count") < text.index("## Mute while speaking")
 
 
@@ -200,6 +200,19 @@ def test_an_upper_limit_would_count_what_is_on_top_of_the_rule(monkeypatch, tmp_
     text = mute_report.markdown(whole)
     assert [x["excused"] for x in whole["begins_late"]] == [not red] and len(whole["over"]) == red
     assert f"## {int(not red)} times more speech" in text and "More than 20 ms on top of that is red." in text
+
+
+@pytest.mark.parametrize(("samples", "red"), [(960, False), (961, True)])
+@pytest.mark.parametrize("late_ms", [0.0, 1.005, 1.995])
+def test_a_click_that_is_late_by_a_part_of_a_sample_moves_no_limit(monkeypatch, tmp_path, late_ms, samples, red):
+    """The rule is made up here, from the start and the command that it gets: with the real one the difference is always
+    whole blocks, and never 961 samples."""
+    monkeypatch.setattr(mute, "MOST_ON_TOP", 20)
+    monkeypatch.setattr(mute_begins, "lost", lambda mic, at, first: first - at - samples)
+    event = unmute(SOFT, 125, late_ms=late_ms)
+    assert event.on_top == 1000 * samples / SR and event.over == (["unmute_lost"] if red else [])
+    [named] = report([event], monkeypatch, tmp_path)["begins_late"]
+    assert named["on_top"] == event.on_top and named["excused"] is not red
 
 
 def test_one_that_cannot_be_judged_is_named_as_well(monkeypatch, tmp_path):

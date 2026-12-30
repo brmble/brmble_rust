@@ -120,6 +120,7 @@ def report(root, jobs=1):
                 "at": e.at,
                 "lost": e.begins_late[0],
                 "rule": e.begins_late[1],
+                "on_top": e.on_top,
                 "judged": not e.not_judged,
                 "excused": e.is_excused,
             }
@@ -142,7 +143,7 @@ def report(root, jobs=1):
         sorted(name for name in there if name not in planned or there.count(name) > 1),
     )
     trials = sorted({run["trial"] for _, run in found if run["trial"]})
-    tools, builds = {run["tool"] for _, run in found}, {json.dumps(run["brmble"]) for _, run in found}
+    tools, builds = {run.get("tool") for _, run in found}, {json.dumps(run["brmble"]) for _, run in found}
     why = []
     if trials:
         why.append(f"these recordings test the tool and count for nothing ({', '.join(trials)})")
@@ -151,7 +152,7 @@ def report(root, jobs=1):
     by_plan = tools == {mute_session.plan_hash()} and tools != {None}
     if tools != {mute_rig.tool()} and not by_plan:
         why.append("they were made with another version of the judge or of the plan")
-    if not by_plan and {run["young"] for _, run in found if run["kind"] == YOUNG_KIND} - {mute_young.tool()}:
+    if not by_plan and {run.get("young") for _, run in found if run["kind"] == YOUNG_KIND} - {mute_young.tool()}:
         why.append("the mutes right after somebody began to speak were made with another plan")
     if len(builds) > 1:
         why.append("they are of more than one build of Brmble")
@@ -201,18 +202,18 @@ def _young(young):
 
 def _begins_late(late):
     """At the top of the report, because nothing else says that more was lost there than the limit."""
-    longest = max(late, key=lambda x: x["lost"] - x["rule"])
+    longest = max(x["on_top"] for x in late)
     rows = [
         (
             x["recording"],
             f"{x['at']:.2f}",
             f"**{x['lost']:.1f}**",
             f"{x['rule']:.1f}",
-            f"**{x['lost'] - x['rule']:.1f}**",
+            f"**{x['on_top']:.2f}**",
             "yes" if x["judged"] else "**no**",
             "no" if x["excused"] else "**yes**",
         )
-        for x in sorted(late, key=lambda x: x["rule"] - x["lost"])
+        for x in sorted(late, key=lambda x: -x["on_top"])
     ]
     excused, most = sum(x["excused"] for x in late), mute.MOST_ON_TOP
     limit = "There is no limit for these." if most is None else f"More than {most} ms on top of that is red."
@@ -220,7 +221,7 @@ def _begins_late(late):
         f"## {excused} times more speech was lost after an unmute than the limit, and it does not count\n\n"
         "Somebody spoke on through the mute, and softly right after it. As it was made, the program then begins late. "
         f"The owner decided that it stays so, with such a case known. **{limit}** The most that "
-        f"was lost on top of what the program is made for: **{longest['lost'] - longest['rule']:.1f} ms**.\n\n"
+        f"was lost on top of what the program is made for: **{longest:.2f} ms**.\n\n"
         + _table(
             ("Recording", "Unmute, in s", "Lost, in ms", "As it was made", "On top of that", "Judged otherwise", "Red"),
             rows,
@@ -240,7 +241,7 @@ def markdown(r):
     parts = [
         f"# Mute and the talk key: {r['status']}",
         f"Brmble {builds} talks to official Mumble. Judge: {r['judge'][:12]}. "
-        f"Recorded by: {', '.join(tool[:12] for tool in r['tool'])}. "
+        f"Recorded by: {', '.join(tool[:12] if tool else 'no version' for tool in r['tool'])}. "
         f"Limits: {r['limits']}.",
     ]
     if r["no_verdict_because"]:

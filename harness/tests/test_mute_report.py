@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from brmble_harness import mute_report, mute_rig, mute_session, mute_young, rig
+from brmble_harness import cli, mute_report, mute_rig, mute_session, mute_young, rig
 from brmble_harness.mute import Event
 
 GOOD = {
@@ -46,7 +46,7 @@ def report(tmp_path, monkeypatch):
 
     def make(change=lambda folder, events: events, runs=None, **run):
         session(tmp_path, runs, **run)
-        if run.get("tool") == mute_session.plan_hash():
+        if run.get("tool") and run["tool"] == mute_session.plan_hash():
             opened(tmp_path)
         monkeypatch.setattr(mute_rig, "read", lambda folder: folder)
 
@@ -168,6 +168,22 @@ def test_without_a_plan_nothing_was_made_by_it(report, monkeypatch, tmp_path):
     monkeypatch.setattr(mute_session, "PLAN", tmp_path / "none.json")
     r = report(tool=None)
     assert r["status"] == "no verdict" and "another version of the judge" in " ".join(r["no_verdict_because"])
+
+
+@pytest.mark.parametrize("key", ["tool", "young"])
+@pytest.mark.parametrize("is_there", [True, False])
+def test_the_command_gives_a_report_about_recordings_without_a_version(report, monkeypatch, tmp_path, key, is_there):
+    monkeypatch.setattr(mute_session, "PLAN", tmp_path / "none.json")
+    report(**{key: None})
+    for path in [] if is_there else tmp_path.glob("**/run.json"):
+        run = json.loads(path.read_text())
+        del run[key]
+        path.write_text(json.dumps(run))
+    out = tmp_path / "out"
+    assert cli.main(["mute", "--recordings", str(tmp_path), "--out", str(out)]) == cli.NOTHING_PROVEN
+    text = (out / "report.md").read_text(encoding="utf-8")
+    assert ("Recorded by: no version." in text) == (key == "tool")
+    assert json.loads((out / "report.json").read_text(encoding="utf-8"))["status"] == "no verdict"
 
 
 def test_recordings_by_another_plan_are_no_verdict(plan, report, monkeypatch, tmp_path):

@@ -71,8 +71,24 @@ def test_what_does_not_count_is_in_the_verdict(session):
     """The owner made both rules looser with an outcome known. So nobody may have to look for it in another report."""
     # The one that lost the most is not the one with the most on top.
     late = [
-        {"recording": "mute-udp-1/try1", "at": 17.8, "lost": 150.0, "rule": 149.0, "judged": True, "excused": True},
-        {"recording": "mute-udp-2/try1", "at": 9.25, "lost": 141.5, "rule": 101.5, "judged": True, "excused": True},
+        {
+            "recording": "mute-udp-1/try1",
+            "at": 17.8,
+            "lost": 150.0,
+            "rule": 149.0,
+            "on_top": 1.0,
+            "judged": True,
+            "excused": True,
+        },
+        {
+            "recording": "mute-udp-2/try1",
+            "at": 9.25,
+            "lost": 141.5,
+            "rule": 101.5,
+            "on_top": 40.0,
+            "judged": True,
+            "excused": True,
+        },
     ]
 
     def change(name, judge, account):
@@ -86,8 +102,8 @@ def test_what_does_not_count_is_in_the_verdict(session):
     text = mute_verdict.markdown(r)
     assert r["status"] == "green" and (r["begins_late"], r["another_start"]) == (late, 2)
     assert "lost more than the limit: **2**" in text
-    first = "mute-udp-2/try1 at 9.25 s: lost **141.5 ms**. As it was made it loses 101.5, so **40.0 ms** is on top"
-    second = "mute-udp-1/try1 at 17.80 s: lost **150.0 ms**. As it was made it loses 149.0, so **1.0 ms** is on top"
+    first = "mute-udp-2/try1 at 9.25 s: lost **141.5 ms**. As it was made it loses 101.5, so **40.00 ms** is on top"
+    second = "mute-udp-1/try1 at 17.80 s: lost **150.0 ms**. As it was made it loses 149.0, so **1.00 ms** is on top"
     assert -1 < text.index(first) < text.index(second)
     assert "with every bit the same: **2**" in text
     # One that is red is not excused, and stands with the others that are.

@@ -108,10 +108,10 @@ def _named(r):
     late, lines = [x for x in r["begins_late"] if x["excused"]], []
     if late:
         lines.append(f"- Unmutes in the middle of a sentence that lost more than the limit: **{len(late)}**.")
-        for x in sorted(late, key=lambda x: x["rule"] - x["lost"]):
+        for x in sorted(late, key=lambda x: -x["on_top"]):
             lines.append(
                 f"  - {x['recording']} at {x['at']:.2f} s: lost **{x['lost']:.1f} ms**. As it was made it loses "
-                f"{x['rule']:.1f}, so **{x['lost'] - x['rule']:.1f} ms** is on top of that."
+                f"{x['rule']:.1f}, so **{x['on_top']:.2f} ms** is on top of that."
             )
     if r["another_start"]:
         lines.append(
