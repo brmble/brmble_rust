@@ -265,6 +265,9 @@ pub struct Faults {
     pub ducks: bool,
     /// Every packet is up to 0.1% softer for how loud that was which waited to be sent and was taken back last.
     pub ducks_for_taken_back: bool,
+    /// The automatic volume makes every packet up to 0.5% louder or softer by what was in the pauses: sound that might
+    /// leave when it came, and that nobody heard, because voice activation found no speech in it.
+    pub volume_hears_pauses: bool,
     /// Instead of the automatic volume every 10 ms get the gain that they need by themselves, as in the first
     /// Brmble.
     pub gain_per_frame: bool,
@@ -375,6 +378,10 @@ pub struct Capture {
     /// The highest sample that was taken back last, for another one.
     #[cfg(feature = "faults")]
     taken_back: f32,
+    /// Of each frame that voice activation did not send the first sample, and what is older counts less. The next
+    /// utterance can still begin with the last ones. For [`Faults::volume_hears_pauses`].
+    #[cfg(feature = "faults")]
+    paused: f32,
     #[cfg(feature = "faults")]
     ears: ears::Ears,
     tape: Tape,
@@ -458,6 +465,8 @@ impl Capture {
             kept_back: [0.0; FRAME_SAMPLES],
             #[cfg(feature = "faults")]
             taken_back: 0.0,
+            #[cfg(feature = "faults")]
+            paused: 0.0,
             #[cfg(feature = "faults")]
             ears: ears::Ears::Own,
             stamps: Stamps::default(),
@@ -746,6 +755,10 @@ impl Capture {
                 #[cfg(feature = "faults")]
                 if !self.config.faults.shouts || frame.iter().any(|s| s.abs() > 1.0) {
                     self.kept_back = frame;
+                }
+                #[cfg(feature = "faults")]
+                if self.permission.rule(self.line.newest()) == Some(Transmit::VoiceActivation) {
+                    self.paused = 0.9 * self.paused + frame[0];
                 }
                 return;
             };
@@ -1148,6 +1161,11 @@ impl Capture {
         }
         // Only now, when nothing of it can be taken back any more.
         self.volume.run(sound);
+        #[cfg(feature = "faults")]
+        if self.config.faults.volume_hears_pauses && self.config.automatic_volume {
+            let factor = 1.0 + 0.005 * self.paused.clamp(-1.0, 1.0);
+            sound.iter_mut().for_each(|sample| *sample *= factor);
+        }
         let sound = &*sound;
         self.unused = now.sequence.saturating_add(now.frames as u64);
         #[cfg(feature = "faults")]
