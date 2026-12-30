@@ -238,7 +238,11 @@ def test_a_packet_that_can_be_from_a_closed_time_as_well_is_unknown():
     assert mute_account.also_closed(first, mic, [(0, 48_000)], mute_account.Repeats(mic, [])) is None
 
 
-def test_the_account_asks_how_far_every_piece_can_reach(monkeypatch):
+@pytest.mark.parametrize("strict", [True, False])
+def test_the_account_asks_how_far_every_piece_can_reach(monkeypatch, strict):
+    """The rule about another start says nothing about another end."""
+    monkeypatch.setattr(mute_account, "ANOTHER_START_IS_UNKNOWN", strict)
+
     def widen(trace):
         trace.pieces[-1].or_until = trace.pieces[-1].until + 4800
         return trace.pieces

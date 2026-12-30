@@ -232,6 +232,20 @@ def test_only_a_packet_of_silence_can_have_changed():
     assert not is_from(None, sound) and is_from(Came.as_it_is(sound, 500, 1, False, 2), sound)
 
 
+def test_a_bit_in_a_block_with_sound_is_not_forgiven():
+    """The place alone is not enough: the encryption only changes a block that has nothing but zeros."""
+    # Number 500 has 8 bytes before the sound to the server in the new format, so its block begins at byte 72.
+    for other in range(73, 87):
+        packet = bytearray(90)
+        packet[other] = 5
+        made = bytes(packet)
+        packet[72] = 1
+        assert not is_from(Came.as_it_is(bytes(packet), 500, 1, False, 2), made)
+    changed = bytearray(90)
+    changed[72] = 1
+    assert is_from(Came.as_it_is(bytes(changed), 500, 1, False, 2), bytes(90))
+
+
 @pytest.mark.parametrize("kind", ["new", "old"])
 def test_an_utterance_that_begins_with_changed_packets(kind):
     mic = voices(3)
