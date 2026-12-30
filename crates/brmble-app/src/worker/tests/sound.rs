@@ -453,23 +453,23 @@ fn whoever_speaks_is_shown_and_heard() {
     program.close();
 }
 
+/// A disk that hangs while it saves the password.
+struct Hangs(Mutex<()>);
+impl Protector for Hangs {
+    fn protect(&self, plain: &[u8], purpose: &[u8]) -> Result<Vec<u8>, String> {
+        let is_password = plain.ends_with(PASSWORD.as_bytes());
+        let _turn = is_password.then(|| self.0.lock().unwrap());
+        Hidden.protect(plain, purpose)
+    }
+
+    fn unprotect(&self, hidden: &[u8], purpose: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
+        Hidden.unprotect(hidden, purpose)
+    }
+}
+
 /// The window is gone, and nobody can mute or let go of a button any more.
 #[test]
 fn nobody_is_heard_after_the_window_is_closed() {
-    /// A disk that hangs while it saves the password.
-    struct Hangs(Mutex<()>);
-    impl Protector for Hangs {
-        fn protect(&self, plain: &[u8], purpose: &[u8]) -> Result<Vec<u8>, String> {
-            let is_password = plain.ends_with(PASSWORD.as_bytes());
-            let _turn = is_password.then(|| self.0.lock().unwrap());
-            Hidden.protect(plain, purpose)
-        }
-
-        fn unprotect(&self, hidden: &[u8], purpose: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
-            Hidden.unprotect(hidden, purpose)
-        }
-    }
-
     let (data, server) = (Folder::new(), FakeServer::start(PASSWORD).unwrap());
     // Then voice goes through TCP, where the end of an utterance can wait for its turn. The test with the
     // window has UDP.
@@ -498,11 +498,41 @@ fn nobody_is_heard_after_the_window_is_closed() {
     assert!(took < Duration::from_secs(2), "{took:?}");
 
     // All of that did not wait for the disk.
-    assert!(!worker.0.is_finished());
+    assert!(!worker.thread.is_finished());
     drop(hanging);
     worker.finish();
     assert!(!desk.fake.is_open(&desk.microphone));
     assert!(!desk.fake.is_open(&desk.loudspeaker));
+}
+
+/// Windows waits for nothing after this, and it does not wait for a disk that hangs either.
+#[test]
+fn the_call_ends_with_the_session_while_the_window_is_there() {
+    let (data, server) = (Folder::new(), FakeServer::start(PASSWORD).unwrap());
+    let desk = Desk::new();
+    let disk = Arc::new(Hangs(Mutex::new(())));
+    let hanging = disk.0.lock().unwrap();
+    let mut program = Program::at(&desk, &data, None, false, disk.clone());
+    program.connect(&place(server.address()), PASSWORD);
+    let me = program.wait_for(Stage::Online).me;
+    program.send(Intent::PushToTalk(true));
+    program.wait_for_voice(VoiceState::HoldKey(None));
+    desk.say(speech());
+    program.send(Intent::Press);
+    program.wait_for_voice(VoiceState::Sending);
+    program.wait("voice", |_| !voice(&server, me).is_empty());
+    let Program { front, worker, .. } = program;
+    let ends = Instant::now();
+    worker.finish_with_session();
+    let took = ends.elapsed();
+    assert!(took < Duration::from_secs(4), "Windows waits 5 s: {took:?}");
+    assert!(!desk.fake.is_open(&desk.microphone));
+    assert!(!desk.fake.is_open(&desk.loudspeaker));
+    wait_until("the end", || {
+        server.count(|seen| *seen == Seen::Left(me)) == 1
+    });
+    assert_ends_at_once(&desk, &server, me, ends);
+    drop((front, hanging));
 }
 
 /// Whoever chose the talk button is not on the air because of a file. The settings that say so are

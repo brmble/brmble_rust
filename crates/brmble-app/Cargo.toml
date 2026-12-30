@@ -45,6 +45,8 @@ gpui_platform = "=0.3.0"
 unicode-segmentation = "1"
 
 [target.'cfg(windows)'.dev-dependencies]
+# For the messages at the end of a session, see tests/window.rs.
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 gpui = { version = "=0.3.0", default-features = false, features = ["test-support"] }
 # For the icon, see tests/icon.rs. GPUI has the first two as well.
 image = { version = "0.25", default-features = false, features = ["ico", "png"] }
