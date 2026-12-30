@@ -180,6 +180,8 @@ struct Lack {
     unsure: bool,
     /// The system says that the device ran out of sound, see [`PlaybackOut::ran_dry`].
     dry: bool,
+    /// What the device took in a round until now.
+    round: usize,
 }
 
 /// Silence that was found.
@@ -203,8 +205,12 @@ struct Silence {
 struct Measured {
     /// Rounds since it began.
     rounds: u32,
-    /// The least that the device was behind in them.
+    /// How far the device was behind then.
+    first: f64,
+    /// The least that it was behind since then.
     behind: f64,
+    /// What the device took in a round then.
+    round: f64,
     /// The system said that there was silence, and nothing else showed it. Otherwise the device only seemed to be
     /// behind after an empty buffer, and that proves nothing.
     told: bool,
@@ -285,6 +291,7 @@ impl Taken {
             nothing: took == 0,
             unsure: owed > 0 || drained && seen < self.period && round < self.period,
             dry: false,
+            round,
         }
     }
 }
@@ -408,7 +415,9 @@ impl Starvation {
         }
         let begins = |told| Measured {
             rounds: 0,
+            first: more,
             behind: more,
+            round: lack.round as f64,
             told,
             again: false,
         };
@@ -447,7 +456,9 @@ impl Starvation {
         let (mut ago, mut unseen) = (0, false);
         if let Some(Measured {
             rounds,
+            first,
             behind,
+            round,
             told,
             ..
         }) = done
@@ -456,7 +467,10 @@ impl Starvation {
             let before = |since: u32| since.saturating_sub(rounds) > Self::ROUNDS;
             // It can also be one that was counted just before that. Then only its rest is missing, if any.
             let counted = !before(self.silent);
-            if behind >= least || told && !counted {
+            // What the device had taken lasts for a round, and before that there is no silence. The rounds can have got
+            // shorter since then, and with them the least that counts.
+            let lasted = first + least >= round;
+            if behind >= least && (told || lasted) || told && !counted {
                 new = self.played && before(self.new) && !counted;
                 // The system knows of silence that was too short for the clock.
                 frames = behind.round().max(1.0);
@@ -1448,6 +1462,7 @@ mod tests {
         drained: true,
         unsure: false,
         dry: false,
+        round: 480,
     };
 
     /// Plays 10 ms rounds. `position` gives the frame and the time in ms for each. The buffer is
@@ -1743,11 +1758,14 @@ mod tests {
         steps: usize,
     }
 
-    /// PulseAudio, which tells no position. It takes 10 ms at a time, and after 0.3 s 1 ms if `gets_short`, which it
+    const LONG: usize = 480;
+    const SHORT: usize = 48;
+
+    /// PulseAudio, which tells no position. It takes so many frames at a time, and after 0.3 s the second number, which it
     /// tells 0.3 ms after the first of those. The audio thread sees each round `late(n)` microseconds after it, where
-    /// `n` counts from the first short round, or from the one at 0.3 s. The engine is always in time. Nobody but the device
-    /// itself knows what it played, and if it had too little `says` tells whether it says so.
-    fn pulse(gets_short: bool, says: bool, late: impl Fn(i64) -> u64) -> Heard {
+    /// `n` counts from the first round after 0.3 s. The engine is always in time. Nobody but the device itself knows what
+    /// it played, and if it had too little `says` tells whether it says so.
+    fn pulse(rounds: [usize; 2], says: bool, late: impl Fn(i64) -> u64) -> Heard {
         const CHANGE: u64 = 1_300_000;
         let counters = Arc::new(Counters::default());
         let (mut outbox, mut inbox) = crate::link::mailbox();
@@ -1756,7 +1774,14 @@ mod tests {
         let mut half = connect(&info, counters.clone(), wake(), wake(), &mut outbox).unwrap();
         assert!(inbox.advance());
         let link = inbox.current.as_mut().unwrap();
-        let round = |at: u64| if gets_short && at >= CHANGE { 48 } else { 480 };
+        let round = |at: u64| rounds[usize::from(at >= CHANGE)];
+        let tell = |half: &mut PlaybackOut, round: usize| {
+            let latency = if round == SHORT { 500 } else { 0 };
+            half.set_rounds(round as u32, Duration::from_micros(latency));
+        };
+        if rounds[0] != LONG {
+            tell(&mut half, rounds[0]);
+        }
         let mut queue = half.before_start();
         let (mut standing, mut told) = (queue, false);
         let (mut holes, mut silent, mut dry, mut was_silent) = (0, 0, false, false);
@@ -1797,10 +1822,10 @@ mod tests {
                 }
             };
             turn(&mut half, Call::Round, &mut queue, now);
-            if gets_short && !told && now >= CHANGE {
+            if rounds[0] != rounds[1] && !told && now >= CHANGE {
                 told = true;
                 now += 300;
-                half.set_rounds(48, Duration::from_micros(500));
+                tell(&mut half, rounds[1]);
             }
             turn(&mut half, Call::Filled, &mut queue, now);
             seen = now;
@@ -1814,12 +1839,14 @@ mod tests {
     }
 
     /// How late this thread was for one round, in microseconds, and which round that was.
-    fn late_once() -> impl Iterator<Item = (bool, bool, i64, u64)> {
-        [true, false].into_iter().flat_map(|short| {
-            [true, false].into_iter().flat_map(move |says| {
-                (0..12).flat_map(move |at| (0..160).map(move |by| (short, says, at, by * 100)))
+    fn late_once() -> impl Iterator<Item = ([usize; 2], bool, i64, u64)> {
+        [[LONG, SHORT], [LONG, LONG]]
+            .into_iter()
+            .flat_map(|rounds| {
+                [true, false].into_iter().flat_map(move |says| {
+                    (0..12).flat_map(move |at| (0..160).map(move |by| (rounds, says, at, by * 100)))
+                })
             })
-        })
     }
 
     /// Until the sound that was ready is used up, a late thread costs nothing. That must not count as a hole, and must
@@ -1828,10 +1855,10 @@ mod tests {
     #[test]
     fn a_late_thread_is_no_hole_as_long_as_there_is_sound() {
         let mut quiet = 0;
-        for (short, says, at, by) in late_once() {
-            let heard = pulse(short, says, |n| if n == at { by } else { 0 });
+        for (rounds, says, at, by) in late_once() {
+            let heard = pulse(rounds, says, |n| if n == at { by } else { 0 });
             if heard.holes == 0 {
-                let what = format!("{short}, {says}, round {at}, {by} us: {heard:?}");
+                let what = format!("{rounds:?}, {says}, round {at}, {by} us: {heard:?}");
                 assert!(heard.stats.is_clean() && heard.steps == 0, "{what}");
                 quiet += 1;
             }
@@ -1845,7 +1872,7 @@ mod tests {
     #[test]
     fn short_rounds_at_another_moment_are_no_hole() {
         for by in (0..1_000).step_by(20) {
-            let heard = pulse(true, false, |n| if n >= 0 { by } else { 0 });
+            let heard = pulse([LONG, SHORT], false, |n| if n >= 0 { by } else { 0 });
             assert_eq!(heard.holes, 0, "{by} us: {heard:?}");
             assert!(
                 heard.stats.is_clean() && heard.steps == 0,
@@ -1858,10 +1885,10 @@ mod tests {
     #[test]
     fn a_hole_by_a_late_thread_is_counted_without_a_position() {
         let (mut holes, mut most) = (0, 0);
-        for (short, says, at, by) in late_once() {
-            let heard = pulse(short, says, |n| if n == at { by } else { 0 });
+        for (rounds, says, at, by) in late_once() {
+            let heard = pulse(rounds, says, |n| if n == at { by } else { 0 });
             if heard.holes > 0 {
-                let what = format!("{short}, {says}, round {at}, {by} us: {heard:?}");
+                let what = format!("{rounds:?}, {says}, round {at}, {by} us: {heard:?}");
                 let stats = &heard.stats;
                 assert_eq!(
                     (heard.holes, stats.late + stats.underruns),
@@ -1876,5 +1903,41 @@ mod tests {
         println!("{holes} holes, their length was at most {most} frames wrong");
         assert!(holes > 1_000);
         assert!(most <= 24, "{most}");
+    }
+
+    /// Both at once: late in one round, also in one before the change, and from the change on at another moment. The clock
+    /// alone can not tell all of it: this thread came less than half a short round before the end of the sound, and the
+    /// moment moved by more than that. Then a hole may be counted that was none, but nowhere else.
+    #[test]
+    fn a_late_thread_and_another_moment_are_no_hole_together() {
+        let all = [[LONG, SHORT], [SHORT, LONG], [LONG, LONG], [SHORT, SHORT]];
+        let (mut quiet, mut unknown, mut holes) = (0, 0, 0);
+        for (rounds, says) in all.into_iter().flat_map(|r| [(r, true), (r, false)]) {
+            for (at, by) in (-4..8).flat_map(|at| (0..80).map(move |by| (at, by * 200))) {
+                for moved in [300, 700] {
+                    let late = |by: u64| {
+                        move |n| if n == at { by } else { 0 } + if n >= 0 { moved } else { 0 }
+                    };
+                    let heard = pulse(rounds, says, late(by));
+                    let counted = heard.stats.late + heard.stats.underruns;
+                    let what = format!("{rounds:?}, {says}, {at}, {by}, {moved} us: {heard:?}");
+                    if heard.holes > 0 {
+                        // Two that are so close have one reason.
+                        let close = rounds == [SHORT, LONG] && heard.holes == 2 && counted == 1;
+                        assert!(counted == heard.holes || close, "{what}");
+                        holes += 1;
+                    } else if counted == 0 {
+                        assert!(heard.stats.is_clean() && heard.steps == 0, "{what}");
+                        quiet += 1;
+                    } else {
+                        let nearly = pulse(rounds, says, late(by + 500)).holes > 0;
+                        assert!(nearly && moved > 500 && counted == 1, "{what}");
+                        unknown += 1;
+                    }
+                }
+            }
+        }
+        println!("{holes} times a hole, {quiet} times none, {unknown} times one that was none");
+        assert!(holes > 2_000 && quiet > 2_000);
     }
 }
