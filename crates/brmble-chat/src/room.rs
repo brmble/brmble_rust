@@ -4,7 +4,7 @@
 //! nothing to us have their place, because the read position can be at any of them.
 
 use std::collections::{HashMap, VecDeque};
-use std::fmt;
+use std::{fmt, mem};
 
 use crate::answers::{Author, Event, Page, RoomNews, What};
 use crate::text::Plain;
@@ -26,6 +26,7 @@ pub(crate) struct Entry {
     pub author: Author,
     pub at: u64,
     pub what: What,
+    is_ours: bool,
     /// The place in the order just before this one. Only the first of an answer knows it.
     before: Option<String>,
 }
@@ -97,6 +98,29 @@ impl Room {
         }
     }
 
+    /// Nothing that somebody wrote stays, only how far it was read. The server can lack that still, and then all that
+    /// is written until we come back would count as read.
+    pub fn empty(&mut self) {
+        self.remember();
+        self.lose_start();
+        let old = mem::take(self);
+        *self = Self {
+            ours: old.ours,
+            known: old.known,
+            has_begun: old.has_begun,
+            is_new: old.is_new,
+            refused: old.refused,
+            ..Self::default()
+        };
+    }
+
+    /// What is here goes before the first position is known. Then nobody can tell any more what is from before the first
+    /// start, so nothing is: rather too much that is new than too little.
+    fn lose_start(&mut self) {
+        let was_here = !self.entries.is_empty() || self.gap.is_some();
+        self.is_new |= was_here && !self.has_begun;
+    }
+
     pub fn entries(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter()
     }
@@ -118,8 +142,30 @@ impl Room {
         marks.filter_map(|id| self.place(id)).max()
     }
 
+    /// The user saw this, and with it all before it.
+    pub fn read(&mut self, id: &str) {
+        self.seen(id);
+        self.pass_ours();
+    }
+
+    /// Our own messages are not new, up to the first one of somebody else that is.
+    fn pass_ours(&mut self) {
+        let start = match self.read_until() {
+            Some(read) => read + 1,
+            None if self.is_whole => 0,
+            // Before what we have there can be something new.
+            None => return,
+        };
+        let messages = self.entries.iter().skip(start);
+        let messages = messages.filter(|entry| matches!(entry.what, What::Message { .. }));
+        let last = messages.take_while(|entry| entry.is_ours).last();
+        if let Some(id) = last.map(|entry| entry.id.clone()) {
+            self.seen(&id);
+        }
+    }
+
     /// The user saw this. An older one than before changes nothing.
-    pub fn seen(&mut self, id: &str) {
+    fn seen(&mut self, id: &str) {
         let Some(place) = self.place(id) else { return };
         if self.read_until().is_none_or(|read| place > read) {
             self.ours = Some(id.to_owned());
@@ -190,10 +236,10 @@ impl Room {
         self.refused = Some(id);
     }
 
-    /// None of these is ours: who writes has read what was there.
     pub fn unread(&self) -> Unread {
         let read = self.read_until();
-        let is_counted = |entry: &&Entry| matches!(entry.what, What::Message { .. });
+        let is_counted =
+            |entry: &&Entry| matches!(entry.what, What::Message { .. }) && !entry.is_ours;
         let mut new = self
             .entries
             .iter()
@@ -266,7 +312,7 @@ impl Room {
     pub fn on_news(&mut self, news: RoomNews, is_first: bool, us: &str, is_open: bool) {
         // The first answer has all that we know, but one without anything is only a gap if it says so.
         let may_have_gap = news.limited || (is_first && !news.events.is_empty());
-        self.add(news.events, may_have_gap, news.before, us);
+        self.add(news.events, may_have_gap, news.before, is_first, us);
         if let Some(id) = news.fully_read {
             let (old, new) = (self.read_until(), self.place(&id));
             // The newest counts. A step back is one that somebody else did not mean, or an answer that is late.
@@ -282,6 +328,7 @@ impl Room {
         } else if is_first {
             self.begin(self.entries.back().map(|entry| entry.id.clone()));
         }
+        self.pass_ours();
         self.trim(is_open);
     }
 
@@ -309,12 +356,20 @@ impl Room {
     }
 
     /// Puts the events where the server has them, each one once.
-    fn add(&mut self, events: Vec<Event>, may_have_gap: bool, before: Option<String>, us: &str) {
+    fn add(
+        &mut self,
+        events: Vec<Event>,
+        may_have_gap: bool,
+        before: Option<String>,
+        is_first: bool,
+        us: &str,
+    ) {
         let overlaps = events.iter().any(|event| self.has(&event.id));
         if may_have_gap && !overlaps {
             // Between what we have and this there are messages that we do not have. A number that ignores those
             // would be too low, so the search for the position starts anew.
             self.remember();
+            self.lose_start();
             self.entries.clear();
             self.is_whole = false;
             self.searched = 0;
@@ -328,7 +383,7 @@ impl Room {
         // Those before the first one that we have go in front of it.
         let first = events.iter().find_map(|event| self.place(&event.id));
         let mut next = first.unwrap_or(self.entries.len());
-        let mut own = Vec::new();
+        let mut elsewhere = Vec::new();
         for event in events {
             if let Some(place) = self.place(&event.id) {
                 if before.is_some() && place == 0 {
@@ -338,22 +393,22 @@ impl Room {
                 next = place + 1;
                 continue;
             }
-            let entry = self.entry(event, before.take());
-            if is_own(&entry, us) {
-                own.push(entry.id.clone());
+            if is_from_elsewhere(&event, is_first, us) {
+                elsewhere.push(event.id.clone());
             }
+            let entry = self.entry(event, before.take(), us);
             self.is_whole |= next == 0 && entry.what == What::Start;
             self.entries.insert(next, entry);
             next += 1;
         }
-        // Who writes has read what was there.
-        for id in own {
+        // Who writes there has read there what was before it.
+        for id in elsewhere {
             self.seen(&id);
         }
     }
 
     /// Applies what the event does to others, and what others did to it.
-    fn entry(&mut self, event: Event, before: Option<String>) -> Entry {
+    fn entry(&mut self, event: Event, before: Option<String>, us: &str) -> Entry {
         if let What::Deletion { of } = &event.what
             && let Some(place) = self.place(of)
         {
@@ -365,6 +420,7 @@ impl Room {
             .iter()
             .any(|entry| matches!(&entry.what, What::Deletion { of } if *of == event.id));
         Entry {
+            is_ours: event.author.user.as_deref() == Some(us),
             id: event.id,
             author: event.author,
             at: event.at,
@@ -386,24 +442,25 @@ impl Room {
         // One that gives the same place again would go on without end.
         let before = page.before.filter(|before| before != from);
         let last = page.events.last().map(|event| event.id.clone());
-        let mut own = None;
+        let mut elsewhere = None;
         for event in page.events.into_iter().rev() {
             if self.has(&event.id) {
                 continue;
             }
-            let entry = self.entry(event, None);
-            if own.is_none() && is_own(&entry, us) {
-                own = Some(entry.id.clone());
+            if elsewhere.is_none() && is_from_elsewhere(&event, true, us) {
+                elsewhere = Some(event.id.clone());
             }
+            let entry = self.entry(event, None, us);
             self.is_whole |= entry.what == What::Start;
             self.entries.push_front(entry);
         }
         self.is_whole |= page.is_start;
         self.begin_at(before);
-        if let Some(own) = own {
-            self.seen(&own);
+        if let Some(id) = elsewhere {
+            self.seen(&id);
         }
         self.begin(last);
+        self.pass_ours();
     }
 
     pub fn trim(&mut self, is_open: bool) {
@@ -482,8 +539,14 @@ fn text_of(entry: &Entry) -> Option<&Plain> {
     }
 }
 
-fn is_own(entry: &Entry, us: &str) -> bool {
-    matches!(entry.what, What::Message { .. }) && entry.author.user.as_deref() == Some(us)
+/// Whether it is ours and this program did not send it. **What this program sent says nothing about what is before it:**
+/// somebody else can have written just then, in a channel that the user does not look at any more. In a history nobody
+/// can tell the two apart, except for what the bridge brought.
+fn is_from_elsewhere(event: &Event, is_history: bool, us: &str) -> bool {
+    matches!(event.what, What::Message { .. })
+        && event.author.user.as_deref() == Some(us)
+        && event.transaction.is_none()
+        && (!is_history || event.author.name.is_some())
 }
 
 #[cfg(test)]
