@@ -350,8 +350,7 @@ impl Slow {
         slow.until("the chat", |state| {
             state.model.own_channel() == Some(LOBBY) && state.model.chat.is_kept(TEAM)
         });
-        wait_until("the socket", || slow.1.chat.sockets() >= 1);
-        slow.0.pass(Instant::now());
+        slow.until("the socket", State::is_live);
         slow
     }
 

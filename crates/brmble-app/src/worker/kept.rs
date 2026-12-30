@@ -340,6 +340,12 @@ impl State {
         self.kept_chat().is_some_and(Chat::has_stored)
     }
 
+    /// Copies leave from now on.
+    #[cfg(test)]
+    pub(super) fn is_live(&self) -> bool {
+        self.call.as_ref().is_some_and(|call| call.kept.is_live)
+    }
+
     fn hear_chat(&mut self, now: Instant) {
         let chat = self.kept_chat();
         if let Some(news) = chat.and_then(|chat| chat.news(Duration::ZERO)) {
