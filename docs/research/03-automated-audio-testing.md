@@ -1280,7 +1280,7 @@ The chance to pass was computed before the choice: 0.88 when 1% of the pieces is
 
 **What the agreement did not say: whether the median also decides in the rehearsals and in the proof.** We took the stricter reading. It decides for tuned Mumble, as everything in that profile, and for default Mumble it is published. So 69 of 174 gates decide, where it was 67 of 170, and the declarations of the coming rehearsals and of the proof name the two new ones. What that costs (*computed*): with whole speakers drawn again from the ten of VCTK or from the six of SLR83, 20,000 times each, the two gates failed in none, for a rehearsal (30 speakers with 4 pieces), for the proof (64 with 8) and for the check (5 with 12). So it takes nothing from the chance to pass that this could show. It says little about a voice that is unlike these sixteen.
 
-The detectors and `limits.json` did not change, so the count of false alarms still holds. The freeze has to be made again, because the limits of the check and the plan of the rehearsal are other ones: until then nobody can hear the five speakers. **The order:** this code, a review, the freeze, the 60 recordings, the check, the first rehearsal.
+The detectors and `limits.json` did not change, so the count of false alarms still holds. The freeze had to be made again, because the limits of the check and the plan of the rehearsal are other ones, and before that nobody could hear the five speakers. It was made on 2026-12-30, after the review. **The order:** this code, a review, the freeze, the 60 recordings, the check, the first rehearsal.
 
 ## 9. The loop for an AI coding agent
 
