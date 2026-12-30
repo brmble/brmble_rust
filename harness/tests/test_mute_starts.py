@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from made_up import sent, voices
 
-from brmble_harness import mute_starts
+from brmble_harness import mute, mute_starts, opus
 from brmble_harness.mute_account import Piece
 from brmble_harness.packets import FRAME, _left_out
 from brmble_harness.signals import SR
@@ -15,11 +15,12 @@ SCENE = {"scene": "calm-1-000", "kind": "calm", "other_speech": True, "udp": "ne
 
 
 @pytest.fixture
-def scene(tmp_path):
+def scene(tmp_path, monkeypatch):
     """scene(said, change): one utterance from 1.0 to 1.3 s, as examples/sent.rs writes it down. `said` is the second
-    at which it says that the sound begins, and `change` gets the packets."""
+    at which it says that the sound begins, and `change` gets the packets. One in so many utterances is `broken` off."""
 
-    def make(said=1.0, change=lambda packets: packets):
+    def make(said=1.0, change=lambda packets: packets, route="tunnel 0 1", broken=10**9):
+        monkeypatch.setattr(mute_starts, "BROKEN", broken)
         mic = np.float32(voices(2))
         mic.astype("<f4").tofile(tmp_path / f"{SCENE['scene']}.f32")
         packets = change(sent(mic, [(1.0, 1.3)]))
@@ -28,6 +29,7 @@ def scene(tmp_path):
             for n, packet in enumerate(packets)
         ]
         (tmp_path / f"{SCENE['scene']}.sent").write_text("".join(lines))
+        (tmp_path / f"{SCENE['scene']}.plan").write_text(f"{route}\n")
         return mute_starts.summary([SCENE], mute_starts.search(str(tmp_path / SCENE["scene"])))
 
     return make
@@ -150,6 +152,38 @@ def test_a_scene_that_was_empty_once_stays_empty_in_all_of_them_together(scene):
 def test_a_search_that_was_broken_off_is_not_found(scene):
     r = scene()
     assert mute_starts.summary([SCENE], [r["rows"][0] | {"gave_up": 1}])["status"] == "NOT all found"
+
+
+def test_a_scene_that_breaks_off_is_compared_up_to_its_last_packet(scene, monkeypatch):
+    monkeypatch.setattr(mute_starts, "LEFT", (5,))
+    r = scene(broken=1)
+    assert r["status"] == "all found" and r["all"]["packets"] == 5
+    assert r["groups"]["broken off, as if the talker left"]["utterances"] == 1
+    assert len(scene(said=1.001, broken=1)["wrong"][0]["wrong_packets"]) == 5
+
+
+def test_only_the_bit_of_this_very_packet_is_forgiven(scene):
+    """The route, the number and the session of a scene are in the first line of its plan."""
+    nothing = opus.Coder(mute.BITRATE).step(np.zeros(FRAME, np.float32))
+
+    def silent(place):
+        changed = bytearray(nothing)
+        changed[place] ^= 1
+        return lambda packets: [bytes(changed)]
+
+    # A packet with number 0 that is the last one: 7 bytes before the sound and 3 after it to the server.
+    for route, place, right in [("new 0 1", 73, True), ("new 0 1", 74, False), ("tunnel 0 1", 73, False)]:
+        assert (scene(change=silent(place), route=route)["status"] == "all found") == right
+
+
+def test_all_kinds_of_numbers_get_a_scene(tmp_path, monkeypatch):
+    sound = np.zeros(SR), [0.5, 9, 20, 30], {"gain_db": 0, "under": "nothing"}
+    monkeypatch.setattr(mute_starts, "_sounds", lambda *_: sound)
+    monkeypatch.setattr(mute_starts, "recorded", lambda: {"a"})
+    monkeypatch.setattr(mute_starts.corpus, "utterances", lambda split: [{"name": "a"}, {"name": "b"}])
+    scenes = mute_starts.make(tmp_path, 360, 7)
+    heads = {(tmp_path / f"{scene['scene']}.plan").read_text().splitlines()[0] for scene in scenes}
+    assert len(heads) == len(mute_starts.ROUTES) * len(mute_starts.NUMBERS) * len(mute_starts.SESSIONS)
 
 
 @pytest.mark.parametrize("kind", mute_starts.KINDS)

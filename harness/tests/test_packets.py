@@ -1,6 +1,8 @@
 """The search for the start of an utterance, for the kinds of start that an earlier version missed. The real proof is
 `harness mute-starts`, with thousands of starts of the program itself."""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 from made_up import recording, sent, voices
@@ -9,16 +11,14 @@ from brmble_harness import mute_account, opus, packets
 from brmble_harness.mute import BITRATE, Click, judge
 from brmble_harness.packets import (
     BEHIND,
-    BLOCK,
-    ENDS,
     FADE_OUT,
+    FORMATS,
     FRAME,
-    HEADERS,
     LONGEST,
+    Came,
     Start,
     Utterance,
     _by_likeness,
-    comes_as,
     endings,
     explain,
     is_from,
@@ -166,44 +166,136 @@ def test_only_zeros_count_as_zeros():
     assert not np.any(opus.decode(packets))
 
 
-def place(header, size, end=0):
-    """The byte that the encryption changes: the first one of the second to last block of 16 bytes."""
-    blocks = [range(at, min(at + 16, header + size + end)) for at in range(0, header + size + end, 16)]
-    return blocks[-2][0] - header
+def written():
+    """What the program and the official server really write, from the test in crates/brmble-testkit/tests/headers.rs:
+    (format, is it to the listener, number, session, last, length, bytes before the sound, bytes after it)."""
+    table = Path(__file__).parents[2] / "crates/brmble-testkit/tests/headers.txt"
+    for line in table.read_text(encoding="utf-8").splitlines()[1:]:
+        kind, to, *numbers = line.split()
+        yield kind, to == "listener", *map(int, numbers)
 
 
-@pytest.mark.parametrize(("header", "end"), [*((header, 0) for header in HEADERS), (7, 3), (8, 3), (9, 3)])
-def test_the_bit_that_the_encryption_changes(header, end):
-    """Every silent packet in the recordings by UDP had it, and none by TCP. It says nothing about the sound."""
+def test_the_account_knows_what_is_before_and_after_the_sound():
+    """In the second session it did not know the format of Mumble 1.5, and nothing noticed that before."""
+    count = 0
+    for kind, to_listener, number, session, last, length, before, after in written():
+        assert FORMATS[kind][to_listener](number, session, bool(last), length) == (before, after)
+        count += 1
+    assert count == 2 * 2 * 9 * 4 * 2 * 6
+
+
+def on_its_way(packet, *headers):
+    """The packet after the encryption of UDP, once for each (before, after). In another way than packets.py does it."""
+    for before, after in headers:
+        whole = before * b"\xff" + packet + after * b"\xff"
+        blocks = [whole[at : at + 16] for at in range(0, len(whole), 16)]
+        if len(blocks) > 1 and not any(blocks[-2][:15]):
+            blocks[-2] = b"\1" + blocks[-2][1:]
+        packet = b"".join(blocks)[before : before + len(packet)]
+    return packet
+
+
+def test_the_bit_that_the_encryption_changes():
+    """For every kind of packet: only this very bit, and only for this number, this session and this end. Every silent
+    packet in the recordings by UDP had it, and none by TCP. It says nothing about the sound."""
+    nothing, places, two = opus.Coder(BITRATE).step(np.zeros(FRAME, np.float32)), set(), 0
+    rows = {row[:6]: row[6:] for row in written() if row[5] == len(nothing) == 90}
+    for (kind, to_listener, *about), header in rows.items():
+        if to_listener:
+            continue
+        number, session, last, _ = about
+        by_tcp = on_its_way(nothing, header)
+        by_udp = on_its_way(nothing, header, rows[kind, True, *about])
+        for came, udp in ((by_tcp, False), (by_tcp, True), (by_udp, True), (nothing, True)):
+            assert is_from(Came.as_it_is(came, number, session, bool(last), udp), nothing)
+            places |= {at for at in range(3, 90) if came[at]}
+        two += sum(by_udp[3:]) == 2
+        # Any other bit, and the right one of another packet, is not forgiven.
+        right = {on_its_way(nothing, rows[other, False, *about]) for other in ("new", "old")} | {nothing}
+        for at in range(3, 90):
+            for bit in range(8):
+                other = bytearray(nothing)
+                other[at] ^= 1 << bit
+                other = Came.as_it_is(bytes(other), number, session, bool(last), False)
+                assert is_from(other, nothing) == (bytes(other) in right)
+    # The places of the format of before, and those of the new one, which the second session had.
+    assert {61, 60, 59, 58} | {73, 72, 71} <= places and two
+
+
+def test_only_a_packet_of_silence_can_have_changed():
+    sound = opus.Coder(BITRATE).step(np.float32(voices(1)[FRAME : 2 * FRAME]))
+    for at in range(len(sound)):
+        other = bytearray(sound)
+        other[at] ^= 1
+        assert not is_from(Came.as_it_is(bytes(other), 500, 1, False, True), sound)
+    assert not is_from(None, sound) and is_from(Came.as_it_is(sound, 500, 1, False, True), sound)
+
+
+@pytest.mark.parametrize("kind", ["new", "old"])
+def test_an_utterance_that_begins_with_changed_packets(kind):
     mic = voices(3)
     mic[: round(1.045 * SR) + 7] = 0
     packets, nothing = sent(mic, [(1.0, 1.5)]), opus.Coder(BITRATE).step(np.zeros(FRAME, np.float32))
-    changed = bytearray(nothing)
-    changed[place(header, len(nothing), end)] ^= 1
-    assert packets[:4] == [nothing] * 4 and is_from(bytes(changed), nothing)
-    utterance = Utterance([bytes(changed) if packet == nothing else packet for packet in packets], 1.0)
-    utterance.sent = SR + FRAME
+    assert packets[:4] == [nothing] * 4
+    # The size of the number changes after the second one.
+    came = []
+    for n, packet in enumerate(packets):
+        about = 126 + n, 1, n == len(packets) - 1
+        changed = on_its_way(packet, *(way(*about, len(packet)) for way in FORMATS[kind]))
+        assert (changed != packet) == (packet == nothing)
+        came.append(Came.as_it_is(changed, *about, True))
+    utterance = Utterance(came, 1.0, sent=SR + FRAME)
     start = explain(utterance, mic, 0)
     assert start.same == len(packets) and start.end
+    # The same packets under other numbers are not explained.
+    moved = [Came.as_it_is(bytes(packet), 16_500 + n, 1, False, True) for n, packet in enumerate(came)]
+    start = explain(Utterance(moved, 1.0, sent=SR + FRAME), mic, 0)
+    assert start is None or start.same < len(packets)
 
 
-def test_no_other_change_is_forgiven():
-    coder = opus.Coder(BITRATE)
-    nothing, sound = coder.step(np.zeros(FRAME, np.float32)), coder.step(np.float32(voices(1)[FRAME : 2 * FRAME]))
-    right = {place(header, len(nothing), end) for header in HEADERS for end in ENDS}
-    right = {at for at in right if at + BLOCK <= len(nothing)}
-    assert len(comes_as(nothing)) == 1 + len(right) and comes_as(sound) == [sound]
-    # Those of the old format, and with a number of one and of two bytes those of the new one.
-    assert {61, 60, 59, 58} | {73, 72} <= right and len(nothing) == 90
-    for packet, places in ((nothing, right), (sound, set())):
-        for at in range(len(packet)):
-            for bit in range(8):
-                changed = bytearray(packet)
-                changed[at] ^= 1 << bit
-                assert is_from(bytes(changed), packet) == (bit == 0 and at in places)
-    both = bytearray(nothing)
-    both[60] = both[61] = 1
-    assert not is_from(bytes(both), nothing) and not is_from(None, nothing)
+BROKEN = [
+    (1, {}),
+    (2, {}),
+    (2, {0: 576, 1: 300}),
+    (8, {0: 576, 1: 96, 3: 200, 7: 480}),
+    (8, {0: 576, 7: 1}),
+    (30, {0: 400}),
+]
+
+
+@pytest.mark.parametrize(("count", "cuts"), BROKEN)
+def test_an_utterance_that_breaks_off(count, cuts):
+    """The talker leaves while speaking. The last packet that came is one like all others, and the program can have left
+    something out before it. One such packet was not explained in the second session."""
+    mic = voices(3)
+    _, utterance = found(mic, SR, 80_000, cuts=cuts)
+    broken = Utterance(utterance.packets[:count], 1.0, sent=utterance.sent, ended=False)
+    start = explain(broken, mic, max(0, broken.sent - 5 * SR))
+    assert start.same == count and start.end is None
+    assert start.full == (count, SR + sum(cuts.values()) + count * FRAME)
+    trace = mute_account.Trace(broken, mic)
+    pieces = trace.run()
+    assert {piece.how for piece in pieces} == {"same"} and pieces[-1].until == start.full[1]
+    assert trace.widen()[-1].or_until >= pieces[-1].until
+    # The judge knows its last sound as well.
+    r = recording([], [], mic, seconds=3)
+    assert r.sent_until(broken, 0.9, 2.0)[0] == pytest.approx(start.full[1] / SR, abs=1e-4)
+
+
+def test_the_end_of_an_utterance_leaves_nothing_out():
+    """If the packet does say that it is the last one, nothing is forgiven that the program does not do there."""
+    mic = voices(3)
+    _, utterance = found(mic, SR, 80_000, cuts={0: 576, 7: 480})
+    start = explain(Utterance(utterance.packets[:8], 1.0, sent=utterance.sent), mic, 0)
+    assert start.same == 7
+
+
+def test_a_broken_off_packet_of_an_ended_utterance_is_not_explained():
+    """And without that sign it has to be full: an end that fades out is none of its packets."""
+    mic = voices(3)
+    _, utterance = found(mic, SR, SR + 30 * FRAME + 200)
+    broken = Utterance(utterance.packets, 1.0, sent=utterance.sent, ended=False)
+    assert explain(broken, mic, 0).same == 30
 
 
 @pytest.mark.parametrize("samples", [1, 40, 121, 240, 360])

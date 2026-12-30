@@ -1,58 +1,79 @@
 //! What is before and after the sound in a packet decides which bit the encryption of UDP changes in a silent one. The
-//! account in `harness/mute` forgives that bit only at the places that it knows. In the second session it did not know
-//! the format of Mumble 1.5, and nothing noticed that before.
+//! account in `harness/mute` calculates that bit. In the second session it did not know the format of Mumble 1.5, and
+//! nothing noticed that before.
+//!
+//! So [headers.txt](headers.txt) has what is really written, and both sides are held against it: the writers here, and the
+//! account in `harness/tests/test_packets.py`. To make it again: `BRMBLE_WRITE_HEADERS=1 cargo test -p brmble-testkit --test
+//! headers`.
+
+use std::fmt::Write;
+use std::path::Path;
 
 use brmble_proto::packet::{Legacy, Packet, PacketFormat, Protobuf, TARGET_NORMAL, Voice};
+use brmble_testkit::official_server;
 
-const SEARCH: &str = include_str!("../../../harness/src/brmble_harness/packets.py");
+/// Where the size of a number changes, in both formats.
+const NUMBERS: [u64; 9] = [
+    0, 1, 127, 128, 16_383, 16_384, 2_097_151, 2_097_152, 3_000_000,
+];
+const LENGTHS: [usize; 6] = [50, 90, 120, 127, 128, 200];
 
-/// The numbers after `name = ` in the search of the account.
-fn numbers(name: &str) -> [usize; 2] {
-    let line = SEARCH
-        .lines()
-        .find_map(|line| line.strip_prefix(name))
-        .expect("the search has it");
-    let code = line.split('#').next().unwrap();
-    let found: Vec<usize> = code
-        .split(|letter: char| !letter.is_ascii_digit())
-        .filter_map(|number| number.parse().ok())
-        .collect();
-    found.try_into().expect("two numbers")
-}
-
-#[test]
-fn the_account_knows_every_header_that_we_write() {
-    let [first, after] = numbers("HEADERS = range");
-    let ends = numbers("ENDS = ");
-    // A byte that is nowhere else, so that the sound can be found.
-    let opus = [0xf7; 90];
-    let mut seen = Vec::new();
-    for (format, speaker) in [
-        (&Protobuf::Client as &dyn PacketFormat, None),
-        (&Protobuf::Server, Some(1)),
-        (&Legacy::Client, None),
-        (&Legacy::Server, Some(1)),
-    ] {
-        // Until the end of a recording, and a few hours more.
-        for sequence in [0, 1, 127, 128, 16_383, 16_384, 1_000_000] {
-            for last in [false, true] {
-                let bytes = format
-                    .encode(&Packet::Voice(Voice {
-                        speaker,
-                        target: TARGET_NORMAL,
-                        sequence,
-                        last,
-                        opus: &opus,
-                    }))
-                    .unwrap();
-                let header = bytes.windows(90).position(|part| part == opus).unwrap();
-                let end = bytes.len() - header - opus.len();
-                assert!((first..after).contains(&header), "{sequence}: {header}");
-                assert!(ends.contains(&end), "{sequence}, {last}: {end}");
-                seen.push(header);
+fn table() -> String {
+    let mut table = String::from("format to number session last length before after\n");
+    for (format, by_server) in [("new", false), ("new", true), ("old", false), ("old", true)] {
+        for sequence in NUMBERS {
+            for session in [1, 127, 128, 300] {
+                for last in [false, true] {
+                    for length in LENGTHS {
+                        // A byte that is nowhere else, so that the sound can be found.
+                        let opus = vec![0xf7; length];
+                        let voice = Voice {
+                            speaker: by_server.then_some(session),
+                            target: TARGET_NORMAL,
+                            sequence,
+                            last,
+                            opus: &opus,
+                        };
+                        let bytes = match (format, by_server) {
+                            ("new", false) => Protobuf::Client.encode(&Packet::Voice(voice)),
+                            ("new", true) => Ok(official_server::voice(&voice)),
+                            (_, false) => Legacy::Client.encode(&Packet::Voice(voice)),
+                            (_, true) => Legacy::Server.encode(&Packet::Voice(voice)),
+                        }
+                        .unwrap();
+                        // What we do not write ourselves has to be good for our reader at least.
+                        if by_server && format == "new" {
+                            let read = Protobuf::Client.decode(&bytes);
+                            assert_eq!(read, Ok(Packet::Voice(voice)));
+                        }
+                        let is_sound = |part: &[u8]| part == opus;
+                        let before = bytes.windows(length).position(is_sound).unwrap();
+                        let after = bytes.len() - before - length;
+                        let to = if by_server { "listener" } else { "server" };
+                        let _ = writeln!(
+                            table,
+                            "{format} {to} {sequence} {session} {} {length} {before} {after}",
+                            u8::from(last)
+                        );
+                    }
+                }
             }
         }
     }
-    // The check sees both formats.
-    assert!(seen.contains(&4) && seen.contains(&7) && seen.contains(&8));
+    table
+}
+
+#[test]
+fn the_table_has_what_is_written() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/headers.txt");
+    let now = table();
+    if std::env::var_os("BRMBLE_WRITE_HEADERS").is_some() {
+        std::fs::write(&path, &now).unwrap();
+    }
+    let kept = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        kept == now,
+        "What we write before or after the sound has changed. The account of the mute test has to know that first: see the \
+         top of this file"
+    );
 }

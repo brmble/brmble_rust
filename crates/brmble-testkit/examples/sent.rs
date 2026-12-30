@@ -3,9 +3,11 @@
 //! microphone at which it left, its number, whether it is the last, the sample of the microphone that comes first in
 //! it, and the packet itself in hex. Opens no device and no network. For harness/src/brmble_harness/mute_starts.py.
 //!
-//! With `--udp new` or `--udp old` before the names, every packet is written as it comes out of the encryption of UDP,
-//! once from the talker to the server and once from there to the listener. That can change a bit of a silent packet.
-//! Which one depends on what is before the sound in a packet: the format of Mumble 1.5, or the one of before.
+//! The first line of BASE.plan says how the packets travel: `new 15000 200` or `old 0 1` by UDP, in the format of Mumble
+//! 1.5 or in the one of before, and `tunnel 0 1` without. Then the number that the first packet would have at the start of
+//! the scene, and the session of the talker. By UDP every packet is written as it comes out of the encryption, once from the
+//! talker to the server and once from there to the listener. That can change a bit of a silent packet. Which one depends on
+//! what is before and after the sound in a packet, so that is written as the program and the official server do it.
 
 use std::fmt::Write;
 use std::time::Duration;
@@ -13,6 +15,9 @@ use std::time::Duration;
 use brmble_engine::capture::{Capture, CaptureConfig, Input, KeyConfig, Outgoing, Transmit};
 use brmble_proto::crypt::CryptState;
 use brmble_proto::packet::{Legacy, Packet, PacketFormat, Protobuf, TARGET_NORMAL, Voice};
+use brmble_testkit::official_server;
+
+type Error = Box<dyn std::error::Error>;
 
 const WARM: usize = 300; // blocks of silence before the sound, as the talker waits for it
 
@@ -20,40 +25,51 @@ const WARM: usize = 300; // blocks of silence before the sound, as the talker wa
 struct Udp {
     talker: CryptState,
     server: CryptState,
-    /// How the talker and the server write.
-    formats: [&'static dyn PacketFormat; 2],
+    is_new: bool,
+    session: u32,
 }
 
 impl Udp {
-    fn new(formats: [&'static dyn PacketFormat; 2]) -> Self {
+    fn new(is_new: bool, session: u32) -> Self {
         let state = || CryptState::new(&[7; 16], [1; 16], [1; 16]);
         Self {
             talker: state(),
             server: state(),
-            formats,
+            is_new,
+            session,
         }
     }
 
-    fn carry(&mut self, packet: &Outgoing<'_>) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-        let mut voice = Voice {
+    fn carry(&mut self, number: u64, packet: &Outgoing<'_>) -> Result<Vec<u8>, Error> {
+        let voice = Voice {
             speaker: None,
             target: TARGET_NORMAL,
-            sequence: packet.sequence,
+            sequence: number,
             last: packet.last,
             opus: packet.opus,
         };
-        let [client, server] = self.formats;
+        // What the talker writes and the server reads, and what the listener reads.
+        let (client, server): (&dyn PacketFormat, &dyn PacketFormat) = if self.is_new {
+            (&Protobuf::Client, &Protobuf::Server)
+        } else {
+            (&Legacy::Client, &Legacy::Server)
+        };
         // Both ends have the same key and nonce here, so that one state can do both.
         let sent = self.talker.encrypt(&client.encode(&Packet::Voice(voice))?);
         let came = self.talker.decrypt(&sent).map_err(|_| "not decrypted")?;
         let Packet::Voice(at_server) = server.decode(&came)? else {
             return Err("no voice".into());
         };
-        voice = Voice {
-            speaker: Some(1),
+        let voice = Voice {
+            speaker: Some(self.session),
             ..at_server
         };
-        let sent = self.server.encrypt(&server.encode(&Packet::Voice(voice))?);
+        let written = if self.is_new {
+            official_server::voice(&voice)
+        } else {
+            server.encode(&Packet::Voice(voice))?
+        };
+        let sent = self.server.encrypt(&written);
         let came = self.server.decrypt(&sent).map_err(|_| "not decrypted")?;
         let Packet::Voice(at_listener) = client.decode(&came)? else {
             return Err("no voice".into());
@@ -62,17 +78,8 @@ impl Udp {
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut bases: Vec<_> = std::env::args().skip(1).collect();
-    let by_udp = bases.first().is_some_and(|first| first == "--udp");
-    let formats: Option<[&'static dyn PacketFormat; 2]> = match bases.get(1).map(String::as_str) {
-        _ if !by_udp => None,
-        Some("new") => Some([&Protobuf::Client, &Protobuf::Server]),
-        Some("old") => Some([&Legacy::Client, &Legacy::Server]),
-        _ => return Err("--udp new or --udp old".into()),
-    };
-    for base in bases.drain(2 * usize::from(by_udp)..) {
-        let mut udp = formats.map(Udp::new);
+fn main() -> Result<(), Error> {
+    for base in std::env::args().skip(1) {
         let bytes = std::fs::read(format!("{base}.f32"))?;
         let mut speech: Vec<f32> = bytes
             .as_chunks::<4>()
@@ -82,6 +89,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .collect();
         speech.resize(speech.len().next_multiple_of(480), 0.0);
         let plan = std::fs::read_to_string(format!("{base}.plan"))?;
+        let (way, plan) = plan.split_once('\n').ok_or("an empty plan")?;
+        let way: Vec<_> = way.split(' ').collect();
+        let [route, first, session] = way[..] else {
+            return Err("the plan does not say how the packets travel".into());
+        };
+        let first: u64 = first.parse()?;
+        let mut udp = match route {
+            "new" | "old" => Some(Udp::new(route == "new", session.parse()?)),
+            "tunnel" => None,
+            _ => return Err(format!("unknown route {route}").into()),
+        };
         let mut plan = plan
             .lines()
             .filter_map(|line| line.split_once(' '))
@@ -102,14 +120,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut send = |packet: Outgoing<'_>| {
                 let recorded =
                     (packet.recorded.as_nanos() as f64 * 48e3 / 1e9).round() as i64 - start;
-                let _ = write!(
-                    lines,
-                    "{left} {} {} {recorded} ",
-                    packet.sequence,
-                    u8::from(packet.last)
-                );
+                let number = (first + packet.sequence).saturating_sub(WARM as u64);
+                let last = u8::from(packet.last);
+                let _ = write!(lines, "{left} {number} {last} {recorded} ");
                 let opus = match &mut udp {
-                    Some(udp) => udp.carry(&packet).expect("every packet is a good one"),
+                    Some(udp) => udp
+                        .carry(number, &packet)
+                        .expect("every packet is a good one"),
                     None => packet.opus.to_vec(),
                 };
                 for byte in opus {

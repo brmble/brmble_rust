@@ -17,6 +17,14 @@ The hard starts are made on purpose:
 
 Half of the scenes have only speech that was in none of the recordings with which the search was made, those of the
 first session. Many have a gain, a hum or a steady noise, and many have digital silence between the sentences.
+
+Two things are planted, because the account did not know them once and nothing noticed it before a real session:
+
+- **What is before and after the sound in a packet** decides which bit the encryption of UDP changes in a silent one. So
+  two thirds of the scenes go through that encryption, to the server and on to the listener, in both formats, with
+  numbers of one to four bytes and sessions of one and two.
+- **An utterance that breaks off,** because the talker leaves. Its last packet is like all others then. One in four
+  loses what comes after one of its packets.
 """
 
 import json
@@ -30,13 +38,22 @@ from pathlib import Path
 import numpy as np
 
 from . import corpus, mute_account, mute_rig, mute_young, opus
-from .packets import FADE_OUT, FRAME, Utterance, _left_out, _piece
+from .packets import FADE_OUT, FRAME, Came, Utterance, _left_out, _piece
 from .report import _table
 from .signals import SR, db, undb
 
 KINDS = ("calm", "soon", "soon", "key", "tiny", "one")
 SECONDS = 38  # of speech and pauses in a scene
 SOFT = -60  # dB: a first packet below this is very soft
+
+# How the packets of a scene travel: the format of UDP, or None for the tunnel. All of them, always.
+ROUTES = ("new", "old", None)
+# The number of the first packet that a scene can have. The size of a number in a packet changes at 128, 16,384 and
+# 2,097,152, so the first one has a scene of 38 seconds go over one of these.
+NUMBERS = (0, 15_000, 2_096_000)
+SESSIONS = (1, 200)  # of one byte and of two
+BROKEN = 4  # one utterance in so many breaks off
+LEFT = (1, 2, 3, 5, 8, 13, 25, 60)  # after so many packets. Early, because the program leaves something out there
 
 
 def _sounds(rng, names, noise):
@@ -113,9 +130,11 @@ def make(folder, count, seed):
         name = f"{kind}-{seed}-{k:03d}"
         x.astype("<f4").tofile(folder / f"{name}.f32")
         plan = "".join(f"{at:.6f} {what}\n" for at, what in _commands(kind, rng, begins))
-        (folder / f"{name}.plan").write_text(plan, newline="\n")
-        udp = ROUTES[k // (2 * len(KINDS)) % len(ROUTES)]
-        scenes.append({"scene": name, "kind": kind, "other_speech": new, "udp": udp, **about})
+        udp, dice = ROUTES[k // (2 * len(KINDS)) % len(ROUTES)], random.Random(f"packets of {name}")
+        number, session = dice.choice(NUMBERS), dice.choice(SESSIONS)
+        head = f"{udp or 'tunnel'} {number} {session}\n"
+        (folder / f"{name}.plan").write_text(head + plan, newline="\n")
+        scenes.append({"scene": name, "kind": kind, "other_speech": new, "udp": udp, "number": number, **about})
     return scenes
 
 
@@ -123,15 +142,22 @@ def sent(base):
     """The microphone, and (utterance, the true place of every packet after its cut) for all that left in a scene."""
     # In a recording there is something before it as well. The program heard this silence too.
     mic = np.concatenate([np.zeros(SR), np.fromfile(f"{base}.f32", "<f4").astype(float)])
-    groups, dice = [[]], random.Random(Path(base).name)
+    groups, dice, breaks = [[]], random.Random(Path(base).name), random.Random(f"{Path(base).name} breaks off")
+    route, _, session = Path(f"{base}.plan").read_text().splitlines()[0].split()
     for line in Path(f"{base}.sent").read_text().splitlines():
-        left, _, last, recorded, packet = line.split()
-        groups[-1].append((int(left) + SR, int(recorded) + SR, bytes.fromhex(packet)))
+        left, number, last, recorded, packet = line.split()
+        packet = bytes.fromhex(packet)
+        if route != "tunnel":
+            packet = Came.as_it_is(packet, int(number), int(session), last == "1", by_udp=True)
+        groups[-1].append((int(left) + SR, int(recorded) + SR, packet))
         if last == "1":
             groups.append([])
     found = []
     for group in filter(None, groups):
-        utterance = Utterance([packet for *_, packet in group], group[0][0] / SR)
+        ended = len(group) == 1 or breaks.randrange(BROKEN) > 0
+        if not ended:
+            group = group[: min(breaks.choice(LEFT), len(group) - 1)]
+        utterance = Utterance([packet for *_, packet in group], group[0][0] / SR, ended=ended)
         # In a recording nobody knows it better than this.
         utterance.sent = group[0][0] + dice.randint(-300, 600)
         found.append((utterance, [place for _, place, _ in group]))
@@ -193,9 +219,9 @@ def search(base):
         pieces = trace.run()
         took = time.perf_counter() - began
         missed = [n for n, piece in enumerate(pieces) if piece.how != "same"]
-        # The last packet has an end somewhere in it, and nobody else knows where.
+        # The last packet has an end somewhere in it, and nobody else knows where. Without an end it is like all others.
         other, wrong = Counter(), []
-        for n, (piece, place) in enumerate(zip(pieces[:-1], places, strict=False)):
+        for n, (piece, place) in enumerate(zip(pieces[: utterance.last], places, strict=False)):
             if piece.how == "same" and piece.sounds:
                 kind = elsewhere(piece, place, mic)
                 # Every byte is the same, and still something else went in.
@@ -214,6 +240,8 @@ def search(base):
                 "scene": Path(base).name,
                 "number": number,
                 "packets": len(pieces),
+                "ended": utterance.ended,
+                "bits": sum(bool(getattr(packet, "made", ())) for packet in utterance.packets),
                 "missed": len(missed),
                 "wrong": other["wrong"],
                 "loud": other["loud"],
@@ -223,6 +251,7 @@ def search(base):
                 "changed": other["changed"],
                 "gave_up": int(utterance.gave_up),
                 "level_db": round(float(db(np.mean(utterance.sound[:FRAME] ** 2) + 1e-12))),
+                "cut_at_the_end": bool(not utterance.ended and cuts and cuts[-1]),
                 "cuts_in_a_row": next((n for n, cut in enumerate(cuts) if not cut), len(cuts)),
                 "tried": start.tried if start else 0,
                 "followed": start.followed if start else 0,
@@ -235,9 +264,7 @@ def search(base):
 def run(folder, program, scenes, jobs=1):
     """Lets the program send the scenes, and searches all packets."""
     bases = [str(Path(folder) / scene["scene"]) for scene in scenes]
-    for udp in ROUTES:
-        if some := [base for base, scene in zip(bases, scenes, strict=True) if scene["udp"] == udp]:
-            subprocess.run([str(program), *(["--udp", udp] if udp else []), *some], check=True)
+    subprocess.run([str(program), *bases], check=True)
     with ProcessPoolExecutor(jobs) as pool:
         rows = [row for part in pool.map(search, bases) for row in part]
     return summary(scenes, rows)
@@ -246,11 +273,6 @@ def run(folder, program, scenes, jobs=1):
 # Any of these in one utterance, and the proof failed.
 BAD = ("missed", "loud", "gave_up")
 ALIKE = ("zeros", "repeats", "changed")
-
-
-# The format of a scene that goes through the encryption of UDP, which can change a bit of a silent packet, and None for
-# the tunnel. Both formats, always: the place of that bit depends on them, and once only the old one was tried.
-ROUTES = ("new", "old", None)
 
 
 def summary(scenes, rows, empty=()):
@@ -274,6 +296,9 @@ def summary(scenes, rows, empty=()):
         "speech that was in no recording": [r for r in rows if about[r["scene"]]["other_speech"]],
         "by UDP, in the format of Mumble 1.5": [r for r in rows if about[r["scene"]]["udp"] == "new"],
         "by UDP, in the format of before": [r for r in rows if about[r["scene"]]["udp"] == "old"],
+        "with a bit that the encryption changed": [r for r in rows if r["bits"]],
+        "broken off, as if the talker left": [r for r in rows if not r["ended"]],
+        "of those, with something left out before the last packet": [r for r in rows if r["cut_at_the_end"]],
         "one packet": [r for r in rows if r["packets"] == 1],
         "two to four packets": [r for r in rows if 1 < r["packets"] < 5],
         "a first packet without any sound": [r for r in rows if r["level_db"] <= -115],

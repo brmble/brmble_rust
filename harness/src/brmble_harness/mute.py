@@ -165,6 +165,8 @@ class Recording:
         if not found:
             start = self.start(utterance, int(after * SR))
             found = start and start.end is not None and (start.end, start.unsure)
+            if start and not utterance.ended and start.same == len(utterance.packets):
+                found = start.full[1], 0  # nobody ended it, so its last packet is full
         return (found[0] / SR, (found[0] - found[1]) / SR) if found else None
 
     def is_played(self, utterance, start, until):
