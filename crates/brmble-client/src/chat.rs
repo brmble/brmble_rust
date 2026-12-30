@@ -352,6 +352,8 @@ struct Worker {
     asked: JoinSet<Answered>,
     /// The question that waits for something new. A newer one takes its place.
     sync: Option<AbortHandle>,
+    /// The same for a page of older messages. When the rights change nobody waits for it any more.
+    page: Option<AbortHandle>,
     socket: Option<AbortHandle>,
     socket_sender: mpsc::Sender<SocketNews>,
     socket_news: mpsc::Receiver<SocketNews>,
@@ -383,6 +385,7 @@ impl Worker {
             random: SystemRandom::new(),
             asked: JoinSet::new(),
             sync: None,
+            page: None,
             socket: None,
             socket_sender,
             socket_news,
@@ -441,7 +444,11 @@ impl Worker {
             return;
         }
         while let Some((ticket, request)) = self.core.next(self.clock.now()) {
-            let is_sync = matches!(request, Request::Sync { .. });
+            let last = match request {
+                Request::Sync { .. } => Some(&mut self.sync),
+                Request::Page { .. } => Some(&mut self.page),
+                _ => None,
+            };
             let token = self.core.token().map(str::to_owned);
             let host = self.host.clone();
             let work = async move {
@@ -449,7 +456,7 @@ impl Worker {
                 (ticket, answer)
             };
             let work = self.asked.spawn(work);
-            if is_sync && let Some(old) = self.sync.replace(work) {
+            if let Some(old) = last.and_then(|last| last.replace(work)) {
                 old.abort();
             }
         }
@@ -490,8 +497,8 @@ impl Worker {
         match news {
             SocketNews::Open => {
                 self.is_live = true;
-                // What changed while it was away, nobody told us.
-                self.core.ask_access();
+                // What changed while it was away, nobody told us. At the start the history is on its way now.
+                self.core.check_access();
             }
             SocketNews::Text(text) => self.core.on_push(&text),
             SocketNews::Closed => self.is_live = false,
@@ -506,7 +513,7 @@ impl Worker {
         self.is_stopped = true;
         // Each of them ends its connection.
         self.asked = JoinSet::new();
-        self.sync = None;
+        (self.sync, self.page) = (None, None);
         self.end_socket();
         self.show_certificate(Certificate::Other(certificate));
     }

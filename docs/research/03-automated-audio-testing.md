@@ -1282,6 +1282,25 @@ The chance to pass was computed before the choice: 0.88 when 1% of the pieces is
 
 The detectors and `limits.json` did not change, so the count of false alarms still holds. The freeze had to be made again, because the limits of the check and the plan of the rehearsal are other ones, and before that nobody could hear the five speakers. It was made on 2026-12-30, after the review. **The order:** this code, a review, the freeze, the 60 recordings, the check, the first rehearsal.
 
+**The outcome of the second check on 2026-12-30: it failed. SLR83 is dropped.** By point 7 there is no third repair, and no rehearsal starts with this collection. One piece of 60 has one event of the clipping detector in the file itself, and the limit is 0. All 60 recordings were valid, and it was judged once ([check-2.json](../../harness/config/check-2.json)).
+
+| Demand | Limit | Measured | Met |
+|---|---|---|---|
+| **Clipping** | 0 in each piece | **1 event in 1 of 60 pieces, `som09334/2`** | **No** |
+| Frozen ranges, behind Opus and in recordings of Mumble | at most 1 of 60 outside | 0 in each of the five profiles | Yes |
+| Median of the level | 2.4 to 8.0 dB tuned, 2.5 to 7.9 dB default | 3.98 and 3.97 dB | Yes |
+| The same with 4 dB less planted everywhere | under 2.4 and 2.5 dB | -0.02 and -0.03 dB | Yes |
+| Hum | not over 9.6 dB and over -77.6 dBFS in the same line | no piece. The loudest line that stands out is at -104.4 dBFS | Yes |
+| Holes | at most 2% | 0 in every piece | Yes |
+| Noise | at most -63.7 dBFS in each piece | worst -83.5 dBFS | Yes |
+| Follows the voice, median | at least 6.6 dB | 40.0 dB | Yes |
+| Edge at 8, 11 and 16 kHz, median | at most 6.8, 9.5 and 7.1 dB | 2.3, 3.0 and 2.0 dB | Yes |
+
+- **Everything else held.** That does not change the outcome.
+- **Published, as agreed: seven pieces are outside the range of the level by themselves,** the same seven with tuned and with default Mumble. All are too soft, from -0.7 to 2.3 dB (tuned). They are of three speakers, and their names are in the file.
+- **By the rules of the first check this one would have failed on more.** Seven of 60 pieces outside is more than was allowed then, and in 25 pieces a line of the mains stands out by more than 9.6 dB.
+- **Both checks failed on something in single pieces of the source.** What follows from that for another collection is not decided.
+
 ## 9. The loop for an AI coding agent
 
 One command, three sizes. [proposal]

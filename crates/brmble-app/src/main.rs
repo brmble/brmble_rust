@@ -39,6 +39,8 @@ fn main() -> ExitCode {
 
 #[cfg(windows)]
 fn run() -> Result<(), String> {
+    use std::cell::Cell;
+    use std::rc::Rc;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -60,7 +62,7 @@ fn run() -> Result<(), String> {
     let failed = |error| format!("the worker does not start: {error}");
     if let Some(scene) = options.demo {
         let (front, changes) = demo::start(scene).map_err(failed)?;
-        view::run(front, changes, options.size, || {});
+        view::run(front, changes, options.size, || {}, || {});
         return Ok(());
     }
     let told = options.told;
@@ -86,7 +88,7 @@ fn run() -> Result<(), String> {
                 ..Model::default()
             };
             let (front, _, changes) = link::link(model, std::time::Instant::now());
-            view::run(front, changes, options.size, shown);
+            view::run(front, changes, options.size, shown, || {});
             return Ok(());
         }
     };
@@ -113,9 +115,19 @@ fn run() -> Result<(), String> {
         updates: update::options(told, begin),
     })
     .map_err(failed)?;
-    view::run(front, changes, options.size, shown);
-    // Only now nothing of this version is needed any more.
-    if let Some(swap) = worker.finish() {
+    let worker = Rc::new(Cell::new(Some(worker)));
+    let session_ends = {
+        let worker = worker.clone();
+        move || {
+            if let Some(worker) = worker.take() {
+                worker.finish_with_session();
+            }
+        }
+    };
+    view::run(front, changes, options.size, shown, session_ends);
+    // Only now nothing of this version is needed any more. After the end of a session there is no worker here, and so
+    // no new version.
+    if let Some(swap) = worker.take().and_then(worker::Worker::finish) {
         swap();
     }
     Ok(())

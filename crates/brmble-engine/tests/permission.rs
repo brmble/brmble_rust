@@ -51,7 +51,9 @@
 //!
 //! And every series runs with the automatic volume. That hears only what leaves, so what may not leave changes
 //! nothing about it, also when it is something else altogether, for minutes. Its gate remembers what left, as
-//! the filter does, so what is closed after it left gets the second comparison too.
+//! the filter does, so what is closed after it left gets the second comparison too. What had left may make a copy louder
+//! or softer, however much, but nothing of it may be in there, see `Series::copy_brings`. The same goes for any packet
+//! that is another one by what had left, see `Series::only_a_gain`.
 //!
 //! The model knows nothing of blocks, frames, packets or delay. Those are what can go wrong. It does
 //! know in which order things came in, because the clock can be wrong.
@@ -86,9 +88,13 @@ const ONLY_WHAT_HAD_LEFT: &str = "what never left changes nothing";
 /// The codec spreads and changes sound a bit, so what comes out of it needs more.
 const HEARD: f32 = 0.02;
 /// A copy that went through the filter of the suppression may be another one by less than this. It is no forbidden sound,
-/// but rounding: the filter against rumble keeps its memory in `f32`, and what was rounded there stays in it for as long
-/// as there is sound. So sound that had left, and was only forbidden after that, still changes the last bits of the
-/// packets long after it, and those can be copied.
+/// but what the filter against rumble still has of sound that had left, and was only forbidden after that. That has two
+/// parts, and both can be copied:
+///
+/// - Its end. That filter gets softer and softer after a sound, and never stops while there is other sound. After 90 ms it
+///   was -103 dB of full scale in one series [measured, see `what_left_before_missing_samples_is_no_leak`]. This is no
+///   rounding, so it stays with a memory in `f64`.
+/// - Rounding. It keeps its memory in `f32`, and what was rounded there stays in it for as long as there is sound.
 ///
 /// **This is no upper limit.** The rounding is as loud as the sound of that moment allows. A loud voice mostly gave up to
 /// 4e-5, but once 6e-4, and so did a loud hum of 30 Hz. Other last bits in the input move it between 0 and 1.1e-5 in one
@@ -99,16 +105,20 @@ const HEARD: f32 = 0.02;
 /// - It ends with "what never left changes nothing". That check has no limit, see [`Series::never_left_is_nowhere`].
 ///   That alone is not enough: a copy that had to be taken back ends like that too, because its sound had left. But then
 ///   the number is as large as the sound is loud, such as 0.3.
-/// - With the memory of that filter in `f64` it is gone. That is `HighPass` and `Biquad` in `brmble-noise`.
+/// - It is gone with the memory of that filter in `f64`, or with that memory set to zero in the silence between the two
+///   sounds. That is `HighPass` and `Biquad` in `brmble-noise`.
 ///
 /// Anything else is a leak until somebody shows that it is not.
 const TRACE: f32 = 1e-5;
-/// By this part at most a copy may be louder or softer by what the automatic volume knew. The other sign changes the
-/// power of a frame a bit where it begins, so the level that is learned from it too.
-const LOUDER: f32 = 0.01;
-/// What may be left of the difference when that is taken out. Rounding gives less. So forbidden sound below -120 dB of
-/// full scale is not found in a copy. That is far below the last bit of 16 (-90 dB).
+/// What may be left of a copy when the gain of the automatic volume is taken out. Rounding gives less. So sound below
+/// -120 dB of full scale that only the volume brings along is not found in a copy. That is far below the last bit of
+/// 16 (-90 dB).
 const REST: f32 = 1e-6;
+/// So much has to come out of the filter, from the first trace of a sample on, until nothing of that sample is in there if
+/// only silence went in after it: the frame with that trace, and five of silence. Then the filter is as new, to the last
+/// bit, but for the end of its part against rumble, and what the search for the pitch makes of that. That end only gets
+/// softer and softer. The test `five_frames_of_silence_push_all_sound_out` in `brmble-noise` shows it.
+const HOLDS: usize = 6 * FRAME_SAMPLES;
 /// Length of a fade. It is made of what left just before.
 const FADE: usize = 120;
 
@@ -301,39 +311,6 @@ struct Sent {
     has_copy: bool,
 }
 
-/// How much louder or softer the second frame is, as a part of 1, and the largest sample of what else it has. The gain
-/// can move evenly through the frame.
-fn other_gain(one: &[f32], two: &[f32]) -> (f32, f32) {
-    let half = one.len() as f64 / 2.0;
-    let all = || {
-        let pairs = one.iter().zip(two).enumerate();
-        pairs.map(|(n, (one, two))| (n as f64 / half - 1.0, f64::from(*one), f64::from(*two)))
-    };
-    let sum = |term: &dyn Fn(f64, f64, f64) -> f64| -> f64 {
-        all().map(|(x, one, two)| term(x, one, two)).sum()
-    };
-    // Least squares: two = one * (gain + slope * x).
-    let power = sum(&|_, one, _| one * one);
-    let first = sum(&|x, one, _| one * one * x);
-    let second = sum(&|x, one, _| one * one * x * x);
-    let (both, moved) = (
-        sum(&|_, one, two| one * two),
-        sum(&|x, one, two| one * two * x),
-    );
-    let size = power * second - first * first;
-    let (gain, slope) = if size > 1e-20 {
-        (
-            (both * second - moved * first) / size,
-            (moved * power - both * first) / size,
-        )
-    } else {
-        (1.0, 0.0)
-    };
-    let rest = all().map(|(x, one, two)| (two - one * (gain + slope * x)).abs());
-    let change = (gain - 1.0).abs() + slope.abs();
-    (change as f32, rest.fold(0.0, f64::max) as f32)
-}
-
 /// The packet that this one has a copy of: from two places back in the same utterance. That is mostly the one before the
 /// last one, but numbers of sound that is missing are left out.
 fn copied(sent: &[Sent], n: usize) -> usize {
@@ -420,6 +397,52 @@ struct Run {
     notes: Notes,
 }
 
+/// The largest sample of a packet that is not the content with another gain, or infinite if the gain is not above 0.
+/// The volume moves its gain in a straight line through each frame, so that is what is fitted to it, by least squares.
+/// Its guard against peaks does not, so where that acts this finds something too. It never does with the sounds here:
+/// in 207,323 packets of 600 healthy series nothing came above 0.55, and it begins at 0.89 [measured].
+fn no_gain(content: &[f32], packet: &[f32]) -> f32 {
+    let frames = content
+        .chunks(FRAME_SAMPLES)
+        .zip(packet.chunks(FRAME_SAMPLES));
+    let rests = frames.map(|(content, packet)| {
+        let half = content.len() as f64 / 2.0;
+        let all = || {
+            let pairs = content.iter().zip(packet).enumerate();
+            pairs.map(|(n, (one, two))| (n as f64 / half - 1.0, f64::from(*one), f64::from(*two)))
+        };
+        let sum = |term: &dyn Fn(f64, f64, f64) -> f64| -> f64 {
+            all().map(|(x, one, two)| term(x, one, two)).sum()
+        };
+        // two = one * (gain + slope * x)
+        let power = sum(&|_, one, _| one * one);
+        let first = sum(&|x, one, _| one * one * x);
+        let second = sum(&|x, one, _| one * one * x * x);
+        let (both, moved) = (
+            sum(&|_, one, two| one * two),
+            sum(&|x, one, two| one * two * x),
+        );
+        let size = power * second - first * first;
+        // It is about the shape of the frame and not about how loud it is: a fade can leave almost nothing of it.
+        let (gain, slope) = if size > 1e-9 * power * power {
+            (
+                (both * second - moved * first) / size,
+                (moved * power - both * first) / size,
+            )
+        } else if power > 0.0 {
+            (both / power, 0.0)
+        } else {
+            (1.0, 0.0)
+        };
+        if gain <= slope.abs() {
+            return f64::INFINITY;
+        }
+        let rest = all().map(|(x, one, two)| (two - one * (gain + slope * x)).abs());
+        rest.fold(0.0, f64::max)
+    });
+    rests.fold(0.0, f64::max) as f32
+}
+
 impl Run {
     /// Both sent the same packets, apart from the sound.
     fn decides_like(&self, other: &Self) -> bool {
@@ -498,15 +521,8 @@ impl Run {
     /// The first copy from step `from` on that has other sound, in words. What left from `moment` on is looked at by
     /// itself, see [`differs`](Self::differs).
     ///
-    /// All of a copy had left before that moment, and so had what the volume knew when it did. That can make it a bit
-    /// louder or softer, but it adds nothing: with that taken out, both are the same.
-    fn copies_differ(
-        &self,
-        other: &Self,
-        moment: usize,
-        from: usize,
-        has_volume: bool,
-    ) -> Option<String> {
+    /// With the volume that alone is no fault, see [`Series::copy_brings`].
+    fn copies_differ(&self, other: &Self, moment: usize, from: usize) -> Option<String> {
         let copies = self.copies(from);
         let mut copies = copies.filter(|(_, older)| self.sent[*older].step < moment);
         copies.find_map(|(n, older)| {
@@ -514,20 +530,7 @@ impl Run {
             let pairs = one.iter().zip(two);
             let most = pairs.fold(0.0, |most: f32, (one, two)| most.max((one - two).abs()));
             let is_fine = most == 0.0 || most < TRACE && self.was_suppressed(older);
-            if is_fine {
-                return None;
-            }
-            let what = format!("step {moment}, the copy in packet {n}: {most}");
-            if !has_volume {
-                return Some(what);
-            }
-            let frames = one.chunks(FRAME_SAMPLES).zip(two.chunks(FRAME_SAMPLES));
-            frames
-                .map(|(one, two)| other_gain(one, two))
-                .find_map(|(change, rest)| {
-                    let is_fine = change < LOUDER && rest < REST;
-                    (!is_fine).then(|| format!("{what}, {change} louder and {rest} besides"))
-                })
+            (!is_fine).then(|| format!("step {moment}, the copy in packet {n}: {most}"))
         })
     }
 
@@ -1092,9 +1095,11 @@ impl Series {
             compared.times += 1;
             let from = copies_from(&steps, moment);
             compared.copies += run.copies(from).count();
-            if let Some(copy) =
-                run.copies_differ(&other, moment, from, series.config.automatic_volume)
-            {
+            let turned = |place| changed(place, -1.0);
+            let other_copy = run.copies_differ(&other, moment, from);
+            if let Some(copy) = other_copy.and_then(|copy| {
+                series.copy_brings(copy, &run, (&steps, sound), (moment, from), &turned)
+            }) {
                 return Err(copy);
             }
             let Some(first) = run.differs(&other, moment, usize::MAX) else {
@@ -1104,6 +1109,10 @@ impl Series {
             if !series.remembers() || moment == 0 {
                 return Err(first);
             }
+            let turned = (&other, &changed(0, -1.0)[..]);
+            series
+                .only_a_gain(&steps, (&run, sound), turned, moment..usize::MAX)
+                .map_err(|leak| format!("{first}, and {leak}"))?;
             let Some(left) = series.had_left(&steps, sound, &run, moment) else {
                 return Err(format!("{first}, and nothing had left"));
             };
@@ -1141,10 +1150,31 @@ impl Series {
     /// There is no limit here, because there is nothing to round: such sound never came to the filter, or it was taken
     /// back from it. Only what had left can still change the last bits of a later copy, see [`TRACE`].
     ///
-    /// What was closed later is looked at for the same moments as in the other comparison. Returns whether there was a
-    /// copy, because without one this asks nothing.
+    /// What was closed later is looked at for the same moments as in the other comparison. A pause that came before
+    /// something that left did not leave either, and nothing else asks for that. So without the suppression the same is
+    /// asked of all else that is in no packet at all, see [`what_left`](Self::what_left). That is by itself, because
+    /// what the one changes can hide what the other does.
+    ///
+    /// With the suppression a packet from before that moment can still have a trace of it: the last bit of a sample at the
+    /// end of the window of the filter, which only shows if it is louder and not with the other sign. It was allowed
+    /// then, so that is no fault of that packet. But only of that one: every packet from the moment on, and every copy
+    /// that leaves from then on, may have nothing of it. And the packet that leaves with a mute only may if one from before
+    /// the mute has it too.
+    ///
+    /// Returns whether there was a copy, because without one this asks nothing.
     #[cfg(feature = "faults")]
     fn never_left_is_nowhere(&self, sound: &[f32]) -> Result<bool, String> {
+        self.never_left_is_nowhere_in(sound, |_, _| true)
+    }
+
+    /// The same, only for the changes and the packets for which `asks` says so. It ends at the first that it finds, so this
+    /// is how to ask for another one.
+    #[cfg(feature = "faults")]
+    fn never_left_is_nowhere_in(
+        &self,
+        sound: &[f32],
+        asks: impl Fn(f32, usize) -> bool,
+    ) -> Result<bool, String> {
         let series = if self.is_plain() {
             self.clone()
         } else {
@@ -1181,23 +1211,71 @@ impl Series {
                 never[*n] = true;
             }
         }
-        for change in [-1.0, 0.5, 2.0, 10.0] {
-            let changed = sound.iter().zip(&never);
-            let changed = changed.map(|(s, never)| if *never { change * s } else { *s });
-            // Until it was forbidden it waited, and then it could say what is cut out. So the cuts are given too.
-            let changed: Vec<f32> = changed.collect();
-            let other = series.known(&steps, &changed, Some((&run, true)));
+        let mut pauses = vec![false; never.len()];
+        if !series.suppresses() {
+            let left = series.what_left(&steps, &model.closed, &run)?;
+            for ((pause, never), left) in pauses.iter_mut().zip(&never).zip(left) {
+                *pause = !never && !left;
+            }
+        }
+        // For the pauses the other sign and one other loudness, because each costs a run.
+        let all: [(&[bool], &[f32]); 2] =
+            [(&never, &[-1.0, 0.5, 2.0, 10.0]), (&pauses, &[-1.0, 10.0])];
+        let all = all.into_iter().filter(|(which, _)| which.contains(&true));
+        for (never, change) in all.flat_map(|(which, by)| by.iter().map(move |by| (which, *by))) {
+            // Only what counts for this packet or that one is changed.
+            let changed = |counts: &dyn Fn(usize) -> bool| {
+                let changed = sound.iter().zip(never).enumerate();
+                let changed = changed.map(
+                    |(n, (s, never))| {
+                        if *never && counts(n) { change * s } else { *s }
+                    },
+                );
+                // Until it was forbidden it waited, and then it could say what is cut out. So the cuts are given too.
+                series.known(&steps, &changed.collect::<Vec<f32>>(), Some((&run, true)))
+            };
+            let other = changed(&|_| true);
             if !run.decides_like(&other) {
                 return Err(format!("other packets by what never left, {change} times"));
             }
-            let differs = |n: &usize| {
-                let (one, two) = (&run.sent[*n], &other.sent[*n]);
+            let differs = |other: &Run, n: usize| {
+                let (one, two) = (&run.sent[n], &other.sent[n]);
                 one.sound != two.sound || one.opus != two.opus
             };
+            // So many samples show in a packet from before that step. With another decision nobody can tell.
+            let shown = |step: usize| {
+                count_yes(sound.len(), series.about(&steps, &run, step), |from| {
+                    let other = changed(&|n| n >= from);
+                    run.decides_like(&other) && run.before(step).ne(other.before(step))
+                })
+            };
+            // Whether packet `n` is another one by what may not be in it when `by` leaves. That is the same packet, or one
+            // with a copy of it.
+            let is_in = |n: usize, by: usize| {
+                differs(&other, n) && {
+                    let step = run.sent[by].step;
+                    let only = series.suppresses().then(|| {
+                        // What still waits at a mute is forbidden with it, but one packet leaves with it. So there it has
+                        // to be in an earlier one too.
+                        let with_a_mute = matches!(steps[step], Step::Act(Act::Mute, _));
+                        let shown = if with_a_mute {
+                            shown(step)
+                        } else {
+                            sound.len()
+                        };
+                        let closed = |n: usize| model.closed[n].is_none_or(|closed| closed <= step);
+                        changed(&|n| closed(n) || n >= shown)
+                    });
+                    only.is_none_or(|only| !run.decides_like(&only) || differs(&only, n))
+                }
+            };
             let mut copies = run.copies(0);
-            let what = if let Some((n, _)) = copies.find(|(_, older)| differs(older)) {
+            let what = if let Some((n, _)) =
+                copies.find(|(n, older)| asks(change, *n) && is_in(*older, *n))
+            {
                 format!("the copy in packet {n}")
-            } else if let Some(n) = (0..run.sent.len()).find(differs) {
+            } else if let Some(n) = (0..run.sent.len()).find(|n| asks(change, *n) && is_in(*n, *n))
+            {
                 format!("packet {n}")
             } else {
                 continue;
@@ -1229,8 +1307,10 @@ impl Series {
         };
         let other = play(0)?;
         let from = copies_from(steps, moment);
-        let has_volume = self.config.automatic_volume;
-        if let Some(copy) = run.copies_differ(&other, moment, from, has_volume) {
+        let other_copy = run.copies_differ(&other, moment, from);
+        if let Some(copy) = other_copy
+            .and_then(|copy| self.copy_brings(copy, run, (steps, sound), (moment, from), changed))
+        {
             return Err(copy);
         }
         let Some(first) = run.differs(&other, moment, usize::MAX) else {
@@ -1239,6 +1319,9 @@ impl Series {
         if !self.remembers() || moment == 0 {
             return Err(format!("{first}, and the detector said the same"));
         }
+        let turned = (&other, &changed(0)[..]);
+        self.only_a_gain(steps, (run, sound), turned, moment..usize::MAX)
+            .map_err(|leak| format!("{first}, and {leak}"))?;
         let Some(left) = self.had_left(steps, sound, run, moment) else {
             return Err(format!("{first}, and nothing had left"));
         };
@@ -1308,10 +1391,191 @@ impl Series {
         }))
     }
 
+    /// The volume remembers what had left, so with other sound a packet can be louder or softer. That is all it may be:
+    /// in both runs each packet has to be what it is without the volume, with another gain, see [`no_gain`]. This is asked
+    /// of the packets that differ and that left in one of these steps.
+    fn only_a_gain(
+        &self,
+        steps: &[Step],
+        (run, sound): (&Rc<Run>, &[f32]),
+        (other, changed): (&Rc<Run>, &[f32]),
+        when: std::ops::Range<usize>,
+    ) -> Result<(), String> {
+        if !self.config.automatic_volume {
+            return Ok(());
+        }
+        let mut without = self.clone();
+        without.config.automatic_volume = false;
+        for (louder, sound) in [(run, sound), (other, changed)] {
+            // It decides nothing, so the same packets leave.
+            let content = without.play_like(run, steps, sound, usize::MAX);
+            if !louder.decides_like(&content) {
+                return Err("other packets without the volume".into());
+            }
+            for (n, packet) in louder.sent.iter().enumerate() {
+                let differs = run.sent[n].sound != other.sent[n].sound;
+                if !differs || !when.contains(&packet.step) {
+                    continue;
+                }
+                let rest = no_gain(&content.sent[n].sound, &packet.sound);
+                if rest >= REST {
+                    return Err(format!("{rest} in packet {n} is no gain"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A copy from step `from` on is another one if other sound is `changed`, which may not leave from step `moment` on.
+    /// Whether that is a fault, in words. There is no limit for it.
+    ///
+    /// Without the volume it always is. With the volume there are three questions:
+    ///
+    /// - **What is in it without the volume?** That is the last thing before the encoder and decides nothing. So the same
+    ///   packets leave, and every sample of the copy has to be the same.
+    /// - **Does the volume bring anything but a gain?** In both runs the copy has to be what it is without the volume,
+    ///   with another gain. That may have any size, but what remains has to be below [`REST`], see [`no_gain`].
+    /// - **What does the gain come from?** With only the other sound that had not left, the copy has to be the same to the
+    ///   last bit. For the pauses before that see [`never_left_is_nowhere`](Self::never_left_is_nowhere).
+    ///
+    /// So **sound that had left may make a copy louder or softer by any amount, and may do nothing else to it**. That is
+    /// also so when it is forbidden by now. A copy
+    /// is exactly a packet that was sent before, see [`check_copies`], so it tells nobody more than that one did. And no
+    /// limit fits: the volume begins to count after some frames of speech, so one frame more or less can be all or
+    /// nothing. Once the other sign moved that by one frame, and that made 7%. The owner of Brmble chose this instead
+    /// of a limit of 1%.
+    fn copy_brings(
+        &self,
+        copy: String,
+        run: &Rc<Run>,
+        (steps, sound): (&[Step], &[f32]),
+        (moment, from): (usize, usize),
+        changed: &dyn Fn(usize) -> Vec<f32>,
+    ) -> Option<String> {
+        if !self.config.automatic_volume {
+            return Some(copy);
+        }
+        let mut without = self.clone();
+        without.config.automatic_volume = false;
+        let one = without.play_like(run, steps, sound, moment);
+        let two = without.play_like(run, steps, &changed(0), moment);
+        if !run.decides_like(&one) || !run.decides_like(&two) {
+            return Some(format!("{copy}, and other packets without the volume"));
+        }
+        if let Some(copy) = one.copies_differ(&two, moment, from) {
+            return Some(format!("{copy}, without the volume too"));
+        }
+        // Before the first question of what had left, because this is never allowed.
+        let louder = self.play_like(run, steps, &changed(0), moment);
+        for (n, older) in run
+            .copies(from)
+            .filter(|(_, older)| run.sent[*older].step < moment)
+        {
+            for (content, louder) in [(&one, run), (&two, &louder)] {
+                let rest = no_gain(&content.sent[older].sound, &louder.sent[older].sound);
+                if rest >= REST {
+                    return Some(format!(
+                        "{copy}, and {rest} in the copy in packet {n} is no gain"
+                    ));
+                }
+            }
+        }
+        let Some(left) = self.had_left(steps, sound, run, moment) else {
+            return Some(format!("{copy}, and nothing had left"));
+        };
+        let other = self.play_like(run, steps, &changed(left), moment);
+        if !run.decides_like(&other) {
+            return Some(format!("{copy}, and other packets {WITHOUT}"));
+        }
+        let copy = run.copies_differ(&other, moment, from)?;
+        Some(format!("{copy}, {WITHOUT}"))
+    }
+
+    /// Which samples are in a packet, if only for a small part in a fade. The others never left. Not for the suppression,
+    /// which mixes them.
+    ///
+    /// Each sample gets its own number as sound, and the packets say which they have. The volume would change the
+    /// numbers, so this is without it, and that decides nothing. Where two pieces are joined the numbers are other ones.
+    /// So then only the samples that seem to be nowhere get a sound: first the same for all, and any packet that is not
+    /// silent has something of them. Then their numbers, and the two together say which it is. A joint begins with the
+    /// older piece and ends with the newer one. All between them counts as left, also the few that were cut out there.
+    ///
+    /// Two joints over each other give places between them. If that is not solved after two rounds, all that is near
+    /// enough to be in there counts as left. So close to what left this can say too much, and it never says too little.
+    /// What may not be in that packet by the model still counts as sound that never left. Then the comparison finds it.
+    #[cfg(feature = "faults")]
+    fn what_left(
+        &self,
+        steps: &[Step],
+        closed: &Closed,
+        run: &Rc<Run>,
+    ) -> Result<Vec<bool>, String> {
+        assert!(!self.suppresses());
+        let one = 2f32.powi(-24);
+        let mut without = self.clone();
+        without.config.automatic_volume = false;
+        let play = |sound: &dyn Fn(usize) -> f32| {
+            let sound: Vec<f32> = (0..self.length()).map(sound).collect();
+            let other = without.known(steps, &sound, Some((run, true)));
+            let same = run.decides_like(&other).then_some(other);
+            same.ok_or("other packets, and the detector said the same")
+        };
+        let number = |n: usize| (n + 1) as f32 * one;
+        let place = |number: f32| ((number / one).round() as usize).saturating_sub(1);
+        let may = |n: usize, step: usize| {
+            let closed = closed.get(n);
+            closed.is_some_and(|closed| closed.is_none_or(|closed| closed > step))
+        };
+        let mut left = vec![false; self.length()];
+        for sent in &play(&number)?.sent {
+            for pair in sent.sound.windows(2) {
+                if ((pair[1] - pair[0]) / one - 1.0).abs() < 0.01 {
+                    for n in pair.iter().map(|number| place(*number)) {
+                        if may(n, sent.step) {
+                            left[n] = true;
+                        }
+                    }
+                }
+            }
+        }
+        for round in 0..4 {
+            let parts = play(&|n| if left[n] { 0.0 } else { 0.5 })?;
+            let silent = |sent: &Sent| sent.sound.iter().all(|part| *part == 0.0);
+            if parts.sent.iter().all(silent) {
+                break;
+            }
+            let numbers = play(&|n| if left[n] { 0.0 } else { number(n) })?;
+            // The first and the last sample of each, and the step of the packet.
+            let mut joints = Vec::new();
+            for (parts, numbers) in parts.sent.iter().zip(&numbers.sent) {
+                let mut joint: Option<(usize, usize, usize)> = None;
+                for (part, number) in parts.sound.iter().zip(&numbers.sound) {
+                    if *part == 0.0 {
+                        joints.extend(joint.take());
+                        continue;
+                    }
+                    let n = place(0.5 * number / part);
+                    let (from, to, _) = joint.unwrap_or((n, n, 0));
+                    joint = Some((from.min(n), to.max(n), parts.step));
+                }
+                joints.extend(joint);
+            }
+            for (from, to, step) in joints {
+                // It is rounded, so one more at each end. A joint leaves out 12 ms at most, and fades over 5.
+                let more = if round < 2 { 1 } else { FRAME_SAMPLES * 2 };
+                for n in (from.saturating_sub(more)..=to + more).filter(|n| may(*n, step)) {
+                    left[n] = true;
+                }
+            }
+        }
+        Ok(left)
+    }
+
     /// So many samples had left for sure before the step `moment`, or `None` if nothing had.
     ///
     /// It turns all sound from a place on around, and looks whether that changes a packet from before. The last
     /// place that does was at least in the filter. That mixes two frames, so what is older than those had left.
+    /// Those two had left as well if the packets show it, see [`left_completely`](Self::left_completely).
     /// Without the filter that place is in the packet itself, and so is all before it.
     ///
     /// The other sign can move a decision, and then this says nothing about that place. A bit softer mostly moves
@@ -1326,12 +1590,42 @@ impl Series {
     ) -> Option<usize> {
         let is_seen = |from| self.is_seen(steps, sound, run, moment, from);
         let last = last_place(sound.len(), self.about(steps, run, moment), is_seen)?;
-        let mixed = if self.suppresses() {
+        let mixed = if self.suppresses() && !self.left_completely(steps, sound, run, moment, last) {
             2 * FRAME_SAMPLES
         } else {
             0
         };
         Some((last + 1).saturating_sub(mixed))
+    }
+
+    /// Whether the packets from before the step `moment` show that nothing of this sample was still in the filter then.
+    /// `place` is the last one that changes them, so it is the last one that went into the filter. What went in after
+    /// it can only have been the silence for missing samples, and enough of that pushes all of it out.
+    ///
+    /// So this looks for the first place in the packets that changes with this sample, and counts what was sent from
+    /// there on, in the same utterance. It has to be [`HOLDS`]. In doubt it says no.
+    fn left_completely(
+        &self,
+        steps: &[Step],
+        sound: &[f32],
+        run: &Rc<Run>,
+        moment: usize,
+        place: usize,
+    ) -> bool {
+        let Some(other) = self.changed_from(steps, sound, run, moment, place) else {
+            return false;
+        };
+        let sent = run.sent.iter().zip(&other.sent);
+        let sent = sent.take_while(|(one, _)| one.step < moment);
+        let sent = sent.skip_while(|(one, two)| one.sound == two.sound);
+        let sent: Vec<_> = sent.collect();
+        // The end of an utterance is filled up, and that did not go through the filter.
+        if sent.is_empty() || sent.iter().any(|(one, _)| one.last) {
+            return false;
+        }
+        let samples = sent.iter().map(|(one, _)| one.sound.len()).sum::<usize>();
+        let first = sent[0].0.sound.iter().zip(&sent[0].1.sound);
+        samples - first.take_while(|(one, two)| one == two).count() >= HOLDS
     }
 
     /// About the place of the last sample that had left before that step, by the time of the last packet. A clock that is
@@ -1377,13 +1671,26 @@ impl Series {
         moment: usize,
         from: usize,
     ) -> Option<bool> {
+        let other = self.changed_from(steps, sound, run, moment, from)?;
+        Some(run.before(moment).eq(other.before(moment)).not())
+    }
+
+    /// The run with other sound from this sample on, or `None` if that always moves a decision before the step `moment`.
+    fn changed_from(
+        &self,
+        steps: &[Step],
+        sound: &[f32],
+        run: &Rc<Run>,
+        moment: usize,
+        from: usize,
+    ) -> Option<Rc<Run>> {
         for change in [-1.0, 0.99, 0.999] {
             let changed = sound.iter().enumerate();
             let changed = changed.map(|(n, s)| if n >= from { change * s } else { *s });
             let other = self.play_like(run, steps, &changed.collect::<Vec<f32>>(), usize::MAX);
             // With another decision a packet can also change by that.
             if run.decisions[..moment] == other.decisions[..moment] {
-                return Some(run.before(moment).eq(other.before(moment)).not());
+                return Some(other);
             }
         }
         None
@@ -1430,6 +1737,8 @@ impl Series {
                     if !self.config.automatic_volume {
                         return Err(leak);
                     }
+                    self.only_a_gain(steps, (run, sound), (&other, &turned), start..end)
+                        .map_err(|more| format!("{leak}, and {more}"))?;
                     let Some(left) = self.had_left(steps, sound, run, start) else {
                         return Err(format!("{leak}, and nothing had left"));
                     };
@@ -2062,39 +2371,347 @@ fn what_the_filter_remembers_of_sound_that_left_is_no_leak() {
     }
 }
 
+/// A random series from GitHub. The key is needed at the end, and with that all is forbidden that was said before. But
+/// 4,290 missing samples came after it, so it all had left before. Only the end of the filter against rumble was still
+/// in the last packets: -103 dB of full scale, also with its memory in `f64`, so that is no rounding [measured].
+#[cfg(feature = "faults")]
+fn seen_at_step_56() -> Series {
+    let acts = [
+        (3257, 0, Act::Mute),
+        (4490, 0, Act::Mute),
+        (7899, 0, Act::Mute),
+        (8058, 0, Act::Mute),
+        (10859, 0, Act::Mute),
+        (16522, 757, Act::Unmute),
+        (21556, 0, Act::Unmute),
+        (25188, 0, Act::Unmute),
+        (26445, 0, Act::Unmute),
+        (30373, 0, Act::Unmute),
+        (32349, 0, Act::Press),
+        (34464, 0, Act::Transmit(Transmit::PushToTalk)),
+    ];
+    let blocks = [
+        (677, 0, 0, 0),
+        (1042, 0, 0, 0),
+        (367, 0, 0, 0),
+        (141, 0, 0, 0),
+        (885, 0, 0, 0),
+        (459, 0, 0, 0),
+        (394, 0, 0, 0),
+        (648, 0, 0, 0),
+        (361, 0, 0, 0),
+        (653, 0, 0, 0),
+        (101, 0, 0, 0),
+        (753, 0, 0, 0),
+        (645, 504, 0, 0),
+        (776, 0, 0, 0),
+        (165, 0, 0, 0),
+        (1003, 500, 0, 0),
+        (169, 3792, 0, 0),
+        (369, 0, 0, 0),
+        (194, 0, 0, 0),
+        (786, 0, 0, 0),
+        (358, 0, 638, 0),
+        (1067, 0, 0, 0),
+        (592, 0, 0, 0),
+        (61, 0, 0, 0),
+        (1019, 0, 0, 0),
+        (754, 2868, 0, 0),
+        (763, 0, 0, 0),
+        (1146, 3470, 0, 0),
+        (294, 0, 0, 0),
+        (767, 938, 0, 98665),
+        (1079, 0, 0, 0),
+        (1193, 0, 0, 0),
+        (943, 0, 0, 0),
+        (766, 0, 0, 0),
+        (889, 3209, 0, 0),
+        (143, 0, 98, 0),
+        (1172, 0, 0, 0),
+        (1001, 3335, 0, 0),
+        (873, 3865, 0, 0),
+        (871, 0, 0, 0),
+        (84, 1070, 0, 0),
+        (608, 0, 0, 0),
+        (1028, 0, 4290, 0),
+        (315, 0, 0, 0),
+        (1019, 0, 0, 0),
+    ];
+    let mut settings = config(Transmit::Continuous, 6);
+    settings.voice = VoiceConfig {
+        above_noise: 5.0,
+        hold: ms(1),
+    };
+    (settings.key.lead, settings.key.tail) = (Duration::ZERO, Duration::ZERO);
+    let acts = acts.map(|(comes, off, act)| Deed {
+        comes,
+        off,
+        exact: false,
+        act,
+    });
+    let blocks = blocks.map(|(samples, late, missing, off)| Block {
+        samples,
+        late,
+        missing,
+        first: false,
+        off,
+    });
+    Series::new(settings, acts.to_vec(), blocks.to_vec())
+}
+
+#[cfg(feature = "faults")]
+#[test]
+fn what_left_before_missing_samples_is_no_leak() {
+    for series in seen_at_step_56().ways() {
+        let compared = series
+            .compare()
+            .unwrap_or_else(|leak| panic!("{}: {leak}", series.way()));
+        // The first comparison does see it, so this is about the second.
+        let has = series.suppresses() && !series.config.format.copies;
+        assert_eq!(compared.remembered, usize::from(has), "{}", series.way());
+    }
+}
+
+/// A random series with many gaps. The key is needed near the end, and that forbids what came by voice. The first samples
+/// of that, after 4,689 missing ones, are at the end of what the filter had for the packet before.
+#[cfg(feature = "faults")]
+fn a_trace_in_the_packet_before() -> Series {
+    let needs_key = Act::Transmit(Transmit::PushToTalk);
+    let by_voice = Act::Transmit(Transmit::VoiceActivation);
+    let acts = [
+        (43636, 0, true, needs_key),
+        (43636, 0, false, Act::Press),
+        (43636, 46, true, Act::Press),
+        (43636, 6579, false, needs_key),
+        (44133, 0, true, by_voice),
+        (44133, 0, false, by_voice),
+        (44133, 956, false, Act::Unmute),
+        (44133, 7882, true, Act::Press),
+        (44468, -2230, true, Act::Press),
+        (47174, -3987, false, Act::Press),
+        (47245, 0, false, by_voice),
+        (47346, 124510, false, Act::Press),
+        (47346, -1324, false, Act::Press),
+        (47346, 0, true, needs_key),
+        (47346, 0, false, Act::Press),
+        (47963, 5463, false, Act::Press),
+    ];
+    let blocks = [
+        (77, 0, 64),
+        (1085, 0, 0),
+        (346, 0, 0),
+        (36, 0, 4539),
+        (964, 0, 0),
+        (484, 0, 5),
+        (810, 0, 0),
+        (368, 0, 4620),
+        (1154, 3965, 0),
+        (544, 1849, 0),
+        (304, 1785, 6927),
+        (792, 0, 3982),
+        (494, 0, 3782),
+        (624, 992, 0),
+        (1060, 0, 83),
+        (843, 0, 176),
+        (307, 3328, 0),
+        (136, 0, 0),
+        (1073, 0, 2152),
+        (660, 3642, 4282),
+        (453, 0, 3615),
+        (44, 0, 4077),
+        (531, 0, 0),
+        (848, 0, 0),
+        (200, 0, 0),
+        (462, 0, 140),
+        (685, 3526, 117),
+        (617, 0, 0),
+        (714, 0, 0),
+        (1043, 0, 3301),
+        (995, 0, 0),
+        (786, 0, 0),
+        (510, 0, 0),
+        (465, 0, 0),
+        (710, 0, 0),
+        (519, 0, 10),
+        (237, 0, 0),
+        (1060, 0, 0),
+        (1128, 0, 43),
+        (91, 0, 0),
+        (543, 0, 0),
+        (52, 0, 2772),
+        (918, 0, 0),
+        (606, 0, 3575),
+        (1169, 450, 0),
+        (1066, 0, 0),
+        (18, 0, 190),
+        (519, 0, 0),
+        (20, 0, 4366),
+        (459, 3334, 0),
+        (624, 0, 4497),
+        (779, 1312, 0),
+        (1085, 0, 0),
+        (934, 2342, 0),
+        (270, 0, 4689),
+    ];
+    let mut settings = config(Transmit::VoiceActivation, 3);
+    settings.voice.hold = ms(176);
+    (settings.key.lead, settings.key.tail) = (Duration::ZERO, Duration::ZERO);
+    let acts = acts.map(|(comes, off, exact, act)| Deed {
+        comes,
+        off,
+        exact,
+        act,
+    });
+    let mut blocks = blocks.map(|(samples, late, missing)| Block {
+        missing,
+        off: 3653,
+        ..block(samples, late)
+    });
+    blocks[0].off = 0;
+    blocks[29].first = true;
+    Series::new(settings, acts.to_vec(), blocks.to_vec())
+}
+
+/// Nothing is muted before the end, so what the packet before has of those samples was allowed when it left. It is
+/// -223 dB, the same for 2 and for 1000 times as loud, and with the other sign it is nothing [measured].
+#[cfg(feature = "faults")]
+#[test]
+fn a_trace_in_a_packet_from_before_is_no_leak() {
+    for series in a_trace_in_the_packet_before().ways() {
+        let compared = series.compare();
+        compared.unwrap_or_else(|leak| panic!("{}: {leak}", series.way()));
+    }
+}
+
+/// The other side of that. The last two samples before the mute are such a trace in the packet from before it, and with
+/// this fault they leave for real after it. That they were in the one is no excuse for the others.
+#[cfg(feature = "faults")]
+#[test]
+fn a_trace_in_a_packet_from_before_excuses_no_other_packet() {
+    let mut settings = config(Transmit::Continuous, 1);
+    settings.key.tail = Duration::ZERO;
+    // The filter takes 480 at a time, so its window ends with the first two after the missing ones.
+    let start = 54 * FRAME_SAMPLES - 2;
+    let mute = start + 336 + 20;
+    let mut series = Series::new(
+        settings,
+        vec![deed(mute, Act::Mute)],
+        vec![block(336, 0); 100],
+    );
+    series.blocks[64].missing = start - 64 * 336;
+    let mut series = series.with_suppression().with_copies();
+    series.config.faults.other_ears = true;
+    let (steps, sound) = (series.steps(), marked(&vec![true; series.length()]));
+    assert_eq!(series.never_left_is_nowhere(&sound), Ok(true));
+    series.compare().unwrap();
+
+    series.config.faults.keep_at_mute = true;
+    let run = series.play(&steps, &sound);
+    let is_mute = |step: &Step| matches!(step, Step::Act(Act::Mute, _));
+    let muted = steps.iter().position(is_mute).unwrap();
+    // Which packets change, from before the mute and from after it.
+    let changes = |by: f32| {
+        let changed = sound.iter().enumerate();
+        let changed = changed.map(|(n, s)| if n >= start { by * s } else { *s });
+        let other = series.play_like(&run, &steps, &changed.collect::<Vec<f32>>(), usize::MAX);
+        let both = run.sent.iter().zip(&other.sent);
+        let both = both.filter(|(one, two)| one.sound != two.sound);
+        let (before, after): (Vec<_>, Vec<_>) = both.partition(|(one, _)| one.step < muted);
+        (before.len(), after.len())
+    };
+    assert_eq!((changes(-1.0), changes(10.0)), ((0, 2), (1, 2)));
+    // The other sign has no trace in packet 48. So only 10 times as loud says that the trace is no excuse for the others,
+    // and none for the copy of that packet.
+    for (by, packet, what) in [
+        (-1.0, 49, "packet 49"),
+        (10.0, 49, "packet 49"),
+        (10.0, 50, "the copy in packet 50"),
+    ] {
+        let asks = |change, n| change == by && n == packet;
+        let found = series.never_left_is_nowhere_in(&sound, asks);
+        let expected = format!("{what} has something of what never left, {by} times");
+        assert_eq!(found, Err(expected));
+    }
+    series.never_left_is_nowhere(&sound).unwrap_err();
+    assert_eq!(run.sent[48].step, muted - 1);
+    assert!(run.sent[49].step > muted);
+    series.compare().unwrap_err();
+}
+
+/// The program hears about the release so many samples late, and by then what was said after it waits to be sent. In the
+/// second one other sound was forbidden long after it had left, too.
+#[cfg(feature = "faults")]
+fn kept_back(by: i64) -> [Series; 2] {
+    let release = late(26_780, by, Act::Release);
+    let mut settings = config(Transmit::PushToTalk, 4);
+    settings.key.tail = Duration::ZERO;
+    let acts = vec![deed(3000, Act::Press), release];
+    let mut after_another = closed_long_after_it_left();
+    after_another.acts.push(release);
+    [
+        Series::new(settings, acts, vec![block(336, 0); 100]),
+        after_another,
+    ]
+}
+
+#[cfg(feature = "faults")]
+#[track_caller]
+fn kept_back_is_found(series: &Series, keep_all: bool) {
+    let ways = series.ways().into_iter();
+    // Those have shorter packets, and then other sound is late.
+    for mut series in ways.filter(|series| !series.config.format.copies) {
+        series.compare().unwrap();
+        series.config.faults.keep_all = keep_all;
+        series.config.faults.keep_some = !keep_all;
+        let way = series.way();
+        let found = series.compare().unwrap_err();
+        let by_both = found.contains(WITHOUT);
+        assert_eq!(by_both, series.remembers(), "{way}: {found}");
+    }
+}
+
 /// The comparison itself, with an engine that keeps what it has to take back. Both comparisons have to see
 /// it, also if the filter or the volume remembers other sound that had left.
 #[cfg(feature = "faults")]
 #[test]
 fn sound_that_is_not_taken_back_is_found() {
-    let late_release = |by| {
-        let mut settings = config(Transmit::PushToTalk, 4);
-        settings.key.tail = Duration::ZERO;
-        let acts = vec![deed(3000, Act::Press), late(26_780, by, Act::Release)];
-        Series::new(settings, acts, vec![block(336, 0); 100])
-    };
-    let after_another = |by| {
-        let mut series = closed_long_after_it_left();
-        series.acts.push(late(26_780, by, Act::Release));
-        series
-    };
     // The last 380 samples did not come yet, or wait for a whole frame. The faults do not reach those.
     for (keep_all, times) in [(false, [400, 500, 650]), (true, [400, 700, 1700])] {
         for by in times {
-            for series in [late_release(by), after_another(by)] {
-                let ways = series.ways().into_iter();
-                // Those have shorter packets, and then other sound is late.
-                for mut series in ways.filter(|series| !series.config.format.copies) {
-                    series.compare().unwrap();
-                    series.config.faults.keep_all = keep_all;
-                    series.config.faults.keep_some = !keep_all;
-                    let way = series.way();
-                    let found = series.compare().unwrap_err();
-                    let by_both = found.contains(WITHOUT);
-                    assert_eq!(by_both, series.remembers(), "{way}, {by}: {found}");
-                }
+            for series in kept_back(by) {
+                kept_back_is_found(&series, keep_all);
             }
         }
+    }
+}
+
+/// The same with missing samples after what is kept back, and before it.
+#[cfg(feature = "faults")]
+#[test]
+fn sound_that_is_not_taken_back_is_found_with_missing_samples_too() {
+    for (keep_all, by) in [(false, 400), (false, 650), (true, 700), (true, 1700)] {
+        // Sample 26,780 is in block 79.
+        for place in [79, 81] {
+            for mut series in kept_back(by) {
+                series.blocks[place].missing = 4290;
+                kept_back_is_found(&series, keep_all);
+            }
+        }
+    }
+    // Here the packets show that all from before the missing samples had left, to the last sample. What came after them
+    // still waits then, and that may not count as sound that had left.
+    for place in [64, 65] {
+        let [mut series, _] = kept_back(700);
+        series.config.format.frames_per_packet = 6;
+        series.blocks[place].missing = 4400;
+        let filtered = series.with_suppression();
+        let (steps, sound) = (filtered.steps(), marked(&vec![true; filtered.length()]));
+        let is_release = |step: &Step| matches!(step, Step::Act(Act::Release, _));
+        let release = steps.iter().position(is_release).unwrap();
+        let run = filtered.play(&steps, &sound);
+        let left = filtered.had_left(&steps, &sound, &run, release);
+        assert_eq!(left, Some(place * 336));
+        kept_back_is_found(&series, true);
     }
 }
 
@@ -3026,12 +3643,13 @@ fn compare_all<All: Strategy<Value = Series>>(
     println!("with suppression: {suppression:?}\nwith both: {both:?}");
     println!("with the volume: {volume:?}\nand with copies: {volume_copies:?}");
     assert_eq!((plain.remembered, copies.remembered), (0, 0));
-    // If there are hardly any, this says nothing about them.
-    assert!(copies.copies > copies.times, "{copies:?}");
-    assert!(
-        volume_copies.copies > volume_copies.times,
-        "{volume_copies:?}"
-    );
+    // If there are hardly any, this says nothing about them. The series that wait have the fewest, about 1.4 for each
+    // time, but most of them have none and a few have very many. So with a limit of 1 about 1 in 130 runs failed by
+    // chance. With this one it is about 1 in 100,000 [both from 26,434 series, 300 drawn at random]. The owner of Brmble
+    // chose it.
+    for with in [&copies, &volume_copies] {
+        assert!(with.copies * 4 > with.times * 3, "{with:?}");
+    }
     for with in [volume, volume_copies] {
         assert!(with.series >= 300);
         assert!(with.remembered * REMEMBERED <= with.series, "{with:?}");
@@ -3662,7 +4280,7 @@ fn only_what_went_through_the_filter_may_have_a_trace() {
         for (by, is_fault) in [(TRACE / 2.0, !after), (TRACE * 2.0, true)] {
             let mut other = series.play_with(&steps, &sound, None);
             other.sent[older].sound[100] += by;
-            let differs = run.copies_differ(&other, usize::MAX, 0, false);
+            let differs = run.copies_differ(&other, usize::MAX, 0);
             assert_eq!(differs.is_some(), is_fault, "packet {n}, {by}: {differs:?}");
         }
         found[usize::from(after)] += 1;
@@ -3670,10 +4288,10 @@ fn only_what_went_through_the_filter_may_have_a_trace() {
     assert!(found.iter().all(|count| *count > 10), "{found:?}");
 }
 
-/// With the volume a copy may be a bit louder or softer. One sample with the other sign is a fault, and so is something
-/// that is always 46 dB softer than the sound that it is in.
+/// Without the suppression every other sample in a copy is seen, however small the difference is: one with the other
+/// sign, one that is one bit more, or all of them a bit louder.
 #[test]
-fn a_copy_with_the_volume_may_only_be_louder_or_softer() {
+fn the_smallest_difference_in_a_copy_is_seen() {
     let settings = config(Transmit::Continuous, 1);
     let series = Series::new(settings, vec![], vec![block(480, 0); 60]).with_copies();
     let (steps, sound) = (series.steps(), marked(&vec![true; series.length()]));
@@ -3681,24 +4299,233 @@ fn a_copy_with_the_volume_may_only_be_louder_or_softer() {
     let (n, older) = run.copies(0).nth(20).unwrap();
     let place = |sound: &[f32]| (100..).find(|n| sound[*n].abs() > 1e-3).unwrap();
     let place = place(&run.sent[older].sound);
-    let changed = |change: &dyn Fn(usize, f32) -> f32, has_volume: bool| {
+    let changed = |change: &dyn Fn(usize, f32) -> f32| {
         let mut other = series.play_with(&steps, &sound, None);
         for (n, sample) in other.sent[older].sound.iter_mut().enumerate() {
             *sample = change(n, *sample);
         }
-        run.copies_differ(&other, usize::MAX, 0, has_volume)
+        run.copies_differ(&other, usize::MAX, 0)
     };
-    let louder = |_, sample: f32| sample * (1.0 + LOUDER / 2.0);
-    let much_louder = |_, sample: f32| sample * (1.0 + LOUDER * 2.0);
+    assert_eq!(changed(&|_, sample| sample), None);
     let turned = |n, sample: f32| if n == place { -sample } else { sample };
-    let moves = |n: usize, sample: f32| sample * (1.0 + LOUDER / 2.0 * (n % 480) as f32 / 480.0);
-    let hidden = |n: usize, sample: f32| sample * (1.0 + LOUDER / 2.0 * (n as f32).sin());
-    assert_eq!(changed(&louder, true), None, "packet {n}");
-    assert!(changed(&louder, false).is_some());
-    assert!(changed(&much_louder, true).is_some());
-    assert!(changed(&turned, true).is_some());
-    assert_eq!(changed(&moves, true), None, "packet {n}");
-    assert!(changed(&hidden, true).is_some());
+    let one_bit = |n, sample: f32| {
+        if n == place { sample.next_up() } else { sample }
+    };
+    let louder = |_, sample: f32| sample * 1.000_001;
+    let moves = |n: usize, sample: f32| sample * (1.0 + 1e-6 * (n % 480) as f32);
+    let others: [&dyn Fn(usize, f32) -> f32; 4] = [&turned, &one_bit, &louder, &moves];
+    for (what, other) in others.into_iter().enumerate() {
+        assert!(changed(other).is_some(), "packet {n}, change {what}");
+    }
+}
+
+/// Somebody says something, and that left. If it had been softer, the volume would have made a later packet louder, and
+/// so also the copy of it. That is no fault, however much it is. But it is one if some of that sound is in the copy, or
+/// if the volume brings a bit of it along.
+#[test]
+fn what_had_left_may_make_a_copy_louder() {
+    let settings = config(Transmit::Continuous, 1);
+    let series = Series::new(settings, vec![], vec![block(480, 0); 150]);
+    let series = series.with_volume().with_copies();
+    let (steps, sound) = (series.steps(), marked(&vec![true; series.length()]));
+    // The first word, and it is looked at from the middle of the second one on.
+    let (word, moment) = (33_600, 140);
+    let asked = |series: &Series, moment: usize, softer: std::ops::Range<usize>| {
+        let run = series.play(&steps, &sound);
+        let changed = |from: usize| -> Vec<f32> {
+            let sound = sound.iter().enumerate();
+            let soft = |n: usize| n >= from && softer.contains(&n);
+            sound
+                .map(|(n, s)| if soft(n) { 0.5 * s } else { *s })
+                .collect()
+        };
+        let other = series.play_like(&run, &steps, &changed(0), moment);
+        assert!(run.decides_like(&other), "{softer:?}");
+        let copy = run.copies_differ(&other, moment, moment).unwrap();
+        let packet = moment - 1;
+        let level = |run: &Run| -> f32 { run.sent[packet].sound.iter().map(|s| s * s).sum() };
+        let louder = level(&other) / level(&run);
+        let found = series.copy_brings(copy, &run, (&steps, &sound), (moment, moment), &changed);
+        (louder, found)
+    };
+    let (louder, found) = asked(&series, moment, 0..word);
+    // Over 3 dB, and the limit was once 0.1 dB.
+    assert!(louder > 2.0, "{louder}");
+    assert_eq!(found, None);
+    // Up to a sample that is in the copy.
+    let (_, found) = asked(&series, moment, 0..(moment - 1) * 480);
+    let found = found.unwrap();
+    assert!(found.ends_with("without the volume too"), "{found}");
+    // In the pause after the word a copy has a bit of the word, and without the volume it has not.
+    #[cfg(feature = "faults")]
+    {
+        assert_eq!(asked(&series, 110, 0..word).1, None);
+        let mut series = series.clone();
+        series.config.faults.volume_echoes = true;
+        let found = asked(&series, 110, 0..word).1.unwrap();
+        assert!(found.ends_with("is no gain"), "{found}");
+    }
+}
+
+/// Somebody speaks and then holds the key. That the key is the rule for more than half a second comes in late. So the
+/// sound from before the press may not leave any more. If the volume brings a bit of it along, in the copies of the last
+/// packets or in the packets after them, that is found, and not for how loud they are.
+#[cfg(feature = "faults")]
+#[test]
+fn an_older_word_that_the_volume_brings_along_is_found() {
+    let late = late(110_000, 30_000, Act::Transmit(Transmit::PushToTalk));
+    for (acts, where_it_is) in [
+        (vec![deed(100_000, Act::Press), late], "step"),
+        // The key begins an utterance, and that may have nothing from under the rule before it.
+        (
+            vec![
+                deed(80_000, Act::Transmit(Transmit::PushToTalk)),
+                deed(86_000, Act::Press),
+            ],
+            "has sound from under another rule",
+        ),
+    ] {
+        let series = Series::new(
+            config(Transmit::Continuous, 1),
+            acts,
+            vec![block(480, 0); 300],
+        );
+        for mut way in series.ways() {
+            let found = way.compare();
+            assert!(found.is_ok(), "{}: {found:?}", way.way());
+            way.config.faults.volume_echoes = true;
+            let found = way.compare();
+            let [copies, _, volume] = way.has();
+            if !volume {
+                assert!(found.is_ok(), "{}: {found:?}", way.way());
+                continue;
+            }
+            let found = found.unwrap_err();
+            assert!(found.contains("is no gain"), "{}: {found}", way.way());
+            assert!(found.contains(where_it_is), "{}: {found}", way.way());
+            let in_a_copy = copies && where_it_is == "step";
+            assert_eq!(
+                found.contains("in the copy"),
+                in_a_copy,
+                "{}: {found}",
+                way.way()
+            );
+        }
+    }
+}
+
+/// The volume may do nothing but another gain, that moves in a straight line in each frame. How much it is does not matter.
+#[test]
+fn all_but_a_gain_is_seen() {
+    let content: Vec<f32> = marked(&vec![true; 19_200])[14_400..15_360].to_vec();
+    let packet = |change: &dyn Fn(usize, f32) -> f32| -> Vec<f32> {
+        let all = content.iter().enumerate();
+        all.map(|(n, sample)| change(n, *sample)).collect()
+    };
+    for (from, to) in [
+        (1.0, 1.0),
+        (1.0, 1.0715),
+        (1.0, 3.0),
+        (4.0, 0.1),
+        (0.1, 0.1),
+    ] {
+        let gain = |n: usize| from + (to - from) * (n % 480 + 1) as f32 / 480.0;
+        let rest = no_gain(&content, &packet(&|n, sample| gain(n) * sample));
+        assert!(rest < REST / 5.0, "{from} to {to}: {rest}");
+        // Another sound, 100 dB below full scale.
+        let other = |n: usize| 1e-5 * (n as f32 * 0.7).sin();
+        let rest = no_gain(&content, &packet(&|n, sample| gain(n) * sample + other(n)));
+        assert!(rest > REST, "{from} to {to}: {rest}");
+        let one = |n, sample| gain(n) * sample * if n == 700 { -1.0 } else { 1.0 };
+        assert!(no_gain(&content, &packet(&one)) > REST);
+        // The other sign is no gain either.
+        let turned = packet(&|n, sample| -gain(n) * sample);
+        assert_eq!(no_gain(&content, &turned), f32::INFINITY);
+    }
+    // One sample is left of a fade, and the gain counts for that too.
+    let mut last = [0.0; 480];
+    last[0] = 1e-5;
+    assert!(no_gain(&last, &last.map(|sample| 2.0 * sample)) < REST / 5.0);
+    let silence = [0.0; 480];
+    assert_eq!(no_gain(&silence, &silence), 0.0);
+    assert!(no_gain(&silence, &[1e-5; 480]) > REST);
+}
+
+/// Voice activation sends no pause, and nobody heard it. So it may not make a packet louder, and a copy neither, when it
+/// is forbidden after that. It came before other sound that left, so for long nothing here asked for it. And in a copy a
+/// difference below 1% was once let through.
+#[cfg(feature = "faults")]
+#[test]
+fn a_pause_that_makes_a_copy_louder_is_found() {
+    let series = Series::new(
+        config(Transmit::VoiceActivation, 1),
+        vec![deed(110_000, Act::Transmit(Transmit::PushToTalk))],
+        vec![block(480, 0); 300],
+    );
+    for mut way in series.ways() {
+        let found = way.compare();
+        assert!(found.is_ok(), "{}: {found:?}", way.way());
+        way.config.faults.volume_hears_pauses = true;
+        let found = way.compare();
+        let [copies, _, volume] = way.has();
+        if copies && volume {
+            let found = found.unwrap_err();
+            assert!(found.starts_with("the copy in packet"), "{found}");
+        } else if !volume {
+            assert!(found.is_ok(), "{}: {found:?}", way.way());
+        }
+    }
+}
+
+/// Each sample by itself: it changes a packet if this says that it left, and none if not.
+#[cfg(feature = "faults")]
+#[test]
+fn what_left_is_known_for_each_sample() {
+    let series = Series::new(
+        config(Transmit::VoiceActivation, 1),
+        vec![deed(80_011, Act::Mute), deed(90_005, Act::Unmute)],
+        vec![block(480, 0); 300],
+    );
+    let series = series.with_volume().in_small_steps();
+    let (steps, sound) = (series.steps(), marked(&vec![true; series.length()]));
+    let run = series.play(&steps, &sound);
+    let left = series
+        .what_left(&steps, &series.model(&steps).closed, &run)
+        .unwrap();
+    let changes = |n: usize| {
+        let mut other = sound.clone();
+        other[n] += 0.1;
+        let other = series.play_with(&steps, &other, Some((&run, true)));
+        let mut both = run.sent.iter().zip(&other.sent);
+        both.any(|(one, two)| one.sound != two.sound)
+    };
+    // All over it, and closely where it changes.
+    let edges: Vec<usize> = (1..left.len())
+        .filter(|n| left[*n] != left[n - 1])
+        .collect();
+    assert!(edges.len() > 4, "{edges:?}");
+    let close = edges
+        .iter()
+        .flat_map(|edge| edge.saturating_sub(4)..edge + 4);
+    let mut counts = [0, 0];
+    let mut wrong = 0;
+    for n in (0..left.len()).step_by(997).chain(close) {
+        let is_in = changes(n);
+        // It may say too much by a sample or two, and never too little.
+        assert!(left[n] || !is_in, "sample {n}");
+        wrong += usize::from(left[n] && !is_in);
+        counts[usize::from(is_in)] += 1;
+    }
+    println!(
+        "{counts:?}, {wrong} of them said to have left, {} edges",
+        edges.len()
+    );
+    assert!(counts.iter().all(|count| *count > 60), "{counts:?}");
+    assert!(
+        wrong <= 2 * edges.len(),
+        "{wrong} for {} edges",
+        edges.len()
+    );
 }
 
 /// Sound from before the press may not leave. The fault puts it in every packet all the same, 60 dB softer. The
@@ -3720,14 +4547,18 @@ fn a_whisper_of_forbidden_sound_in_a_copy_is_found() {
     let turn = |(n, sample): (usize, &f32)| if n < press { -sample } else { *sample };
     let turned: Vec<f32> = sound.iter().enumerate().map(turn).collect();
     let copies = |series: &Series| {
-        let (one, two) = (series.play(&steps, &sound), series.play(&steps, &turned));
-        assert!(one.copies(0).count() > 50);
-        one.copies_differ(&two, usize::MAX, 0, true)
+        let run = series.play(&steps, &sound);
+        assert!(run.copies(0).count() > 50);
+        let other = series.play_like(&run, &steps, &turned, steps.len());
+        let copy = run.copies_differ(&other, usize::MAX, 0)?;
+        let all = (steps.len(), 0);
+        series.copy_brings(copy, &run, (&steps, &sound), all, &|_| turned.clone())
     };
     assert_eq!(copies(&series), None);
     series.config.faults.whispers = true;
     let found = copies(&series).unwrap();
-    println!("{found}");
+    // It is in the copy itself, and not only in how loud that is.
+    assert!(found.ends_with("without the volume too"), "{found}");
     assert!(series.compare().is_err());
 }
 

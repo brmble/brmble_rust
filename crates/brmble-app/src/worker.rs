@@ -35,7 +35,7 @@ use futures::channel::mpsc::Receiver;
 use crate::chat::{self, Person, Sending};
 use crate::files::{Access, Done, Files, Job, Kept, Opened, Place};
 use crate::key::{Choice, KeyWatch, Unchosen};
-use crate::link::{Asked, Back, Closed, Front, Intent, Password, Words, link};
+use crate::link::{Asked, Back, Closed, Ending, Front, Intent, Password, Words, link};
 use crate::model::{Login, Looks, Model, Stage, Strictness, Talk, Voice};
 use crate::notice::Notice;
 use crate::sound::{self, Devices, KeptDevice, Lister, Side, Watch};
@@ -75,6 +75,8 @@ const NO_UPDATES: &str =
 const ENTER: u32 = 4;
 /// How long the program waits at its end for the connection and the files.
 const FAREWELL: Duration = Duration::from_secs(10);
+/// The same at the end of a session. Windows ends a program that takes 5 seconds for that.
+const LAST_MOMENT: Duration = Duration::from_secs(3);
 
 pub struct Options {
     pub place: Place,
@@ -94,20 +96,34 @@ pub struct Options {
 }
 
 /// The thread of the worker. Its side of the window has to be gone before [`finish`](Self::finish).
-pub struct Worker(JoinHandle<Option<Swap>>);
+pub struct Worker {
+    thread: JoinHandle<Option<Swap>>,
+    ending: Ending,
+}
 
 impl Worker {
     /// Waits until the connection is closed and everything is saved, but not without end. Gives the new
     /// version that the user wants now. If something is not saved yet, there is none.
     pub fn finish(self) -> Option<Swap> {
-        let end = Instant::now() + FAREWELL;
-        while !self.0.is_finished() {
+        self.wait(FAREWELL)
+    }
+
+    /// The session of Windows ends, or an installer closes the program. The window is still there, and the program
+    /// is gone right after this. **So this gives no new version**, also if the user wanted one a moment ago.
+    pub fn finish_with_session(self) {
+        self.ending.end();
+        self.wait(LAST_MOMENT);
+    }
+
+    fn wait(self, limit: Duration) -> Option<Swap> {
+        let end = Instant::now() + limit;
+        while !self.thread.is_finished() {
             if Instant::now() >= end {
                 return None;
             }
             thread::sleep(Duration::from_millis(5));
         }
-        self.0.join().ok().flatten()
+        self.thread.join().ok().flatten()
     }
 }
 
@@ -115,9 +131,10 @@ pub fn start(options: Options) -> io::Result<(Front, Receiver<()>, Worker)> {
     let mut state = prepare(options)?;
     let (front, back, changes) = link(state.model.clone(), Instant::now());
     state.keys.writes = back.writes();
+    let ending = front.ending();
     let thread = thread::Builder::new().name("brmble-app".into());
     let thread = thread.spawn(move || state.run(back))?;
-    Ok((front, changes, Worker(thread)))
+    Ok((front, changes, Worker { thread, ending }))
 }
 
 fn prepare(options: Options) -> io::Result<State> {

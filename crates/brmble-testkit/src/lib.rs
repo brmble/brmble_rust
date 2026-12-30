@@ -16,3 +16,4 @@ pub mod relay;
 pub mod sim;
 pub mod suppression;
 pub mod trace;
+pub mod window;
