@@ -15,7 +15,8 @@
 //!
 //! - **With what the detector said in the first run**, see `Capture::give_the_detector`. Then all is decided the same,
 //!   and all packets have to be equal up to the end. What may not leave when it comes in is also half, twice and ten
-//!   times as loud there, because the other sign is just as loud. This needs the feature `faults`.
+//!   times as loud there, because the other sign is just as loud. This needs the feature `faults`. The test kit asks for
+//!   that, so all tests of the workspace together have it, and `the_ci_has_the_faults` fails if that ever changes.
 //! - **With what it hears.** That has to be equal up to the first packet of another form. If only the sound of a packet
 //!   is another one, then the detector moved a start or an end within it, and that is shown, see [`Series::explain`].
 //!   And as long as the volume gets the same, it has to make the same of it, whatever the detector says.
@@ -1067,6 +1068,8 @@ impl Series {
     ///   detector is all that makes the difference, and no sample in either of them is one that may not leave.
     /// - The volume got other sound because of that. So up to there the volume has to make the same.
     ///
+    /// Without the feature `faults` nothing can show the first of these, so there such a packet is a failure.
+    ///
     /// Returns what the detector moved like that, as in [`Compared::moved`].
     fn explain(
         &self,
@@ -1091,15 +1094,16 @@ impl Series {
         let Some(first) = one.differs(two, moment, one.sends_otherwise_from(two)) else {
             return Ok(None);
         };
-        // Without the feature nothing can show it, and then it is only counted.
-        #[cfg(not(feature = "faults"))]
-        drop(first);
-        #[cfg(feature = "faults")]
-        for (this, sound) in [(one, changed), (two, sound)] {
-            let same = without.play_like(this, steps, sound, moment);
-            if !this.decides_like(&same) || this.differs(&same, moment, usize::MAX).is_some() {
-                return Err(format!("{first}, and it is not the detector"));
-            }
+        // Without the feature the detector hears for itself, and that shows nothing.
+        let is_the_detector = cfg!(feature = "faults")
+            && [(one, changed), (two, sound)].iter().all(|(this, sound)| {
+                let same = without.play_like(this, steps, sound, moment);
+                this.decides_like(&same) && this.differs(&same, moment, usize::MAX).is_none()
+            });
+        if !is_the_detector {
+            return Err(format!(
+                "{first}, and nothing shows that it is the detector"
+            ));
         }
         let pairs = one.sent.iter().zip(&two.sent);
         let mut pairs = pairs.map(|(one, two)| one.step >= moment && one.sound != two.sound);
@@ -2867,6 +2871,15 @@ fn what_had_left_is_measured_also_where_the_other_sign_moves_a_decision() {
     }
 }
 
+/// Without the feature the comparison proves less, and nobody would notice that. It is on when the whole workspace is
+/// tested, because the test kit asks for it.
+#[cfg(not(feature = "faults"))]
+#[test]
+fn the_ci_has_the_faults() {
+    let is_ci = std::env::var_os("GITHUB_ACTIONS").is_some();
+    assert!(!is_ci, "the tests of the engine need the feature `faults`");
+}
+
 /// A mute from one word to the next.
 #[cfg(feature = "faults")]
 fn muted_between_words() -> Series {
@@ -2938,8 +2951,11 @@ fn while_muted(series: &Series) -> (Vec<&'static str>, Vec<&'static str>) {
         }
         let packets = |run: &Run| {
             let sent = run.sent.iter();
-            sent.map(|sent| (sent.step, sent.sequence, sent.last, sent.opus.clone()))
-                .collect::<Vec<_>>()
+            let sent = sent.map(|sent| {
+                let form = (sent.step, sent.sequence, sent.recorded, sent.last);
+                (form, sent.sound.clone(), sent.opus.clone())
+            });
+            sent.collect::<Vec<_>>()
         };
         if packets(&run) != packets(&other) {
             leaks.push(name);
