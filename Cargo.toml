@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 brmble-proto = { path = "crates/brmble-proto" }
+brmble-chat = { path = "crates/brmble-chat" }
 brmble-engine = { path = "crates/brmble-engine" }
 brmble-echo = { path = "crates/brmble-echo" }
 brmble-noise = { path = "crates/brmble-noise" }

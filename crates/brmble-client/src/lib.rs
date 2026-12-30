@@ -13,11 +13,14 @@
 //! | `brmble-udp` | One per connection. Receives datagrams and notes when they arrived |
 //! | `brmble-tls` | Name lookup, TCP and TLS |
 //!
+//! [`chat`] stands apart from all of that. It is the chat of a Brmble server, on a thread and connections of its own.
+//!
 //! The client itself keeps nothing between two starts. [`storage`] does that, and [`old_client`] reads
 //! what the existing client had stored. Both read and write files, so do not call them from audio
 //! threads.
 
 pub mod call;
+pub mod chat;
 mod client;
 mod clock;
 mod gate;

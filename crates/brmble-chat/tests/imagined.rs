@@ -368,6 +368,8 @@ struct World {
     sent: BTreeMap<SendId, Origin>,
     stored: Vec<SendId>,
     said: u8,
+    /// What a window shows that only looks again when it is told that something changed.
+    window: Vec<(Vec<String>, usize)>,
 }
 
 fn new_chat() -> Chat {
@@ -392,6 +394,7 @@ impl World {
             sent: BTreeMap::new(),
             stored: Vec::new(),
             said: 0,
+            window: vec![(Vec::new(), 0); TALKS],
         }
     }
 
@@ -405,6 +408,7 @@ impl World {
         self.heard.clear();
         self.sent.clear();
         self.stored.clear();
+        self.window = vec![(Vec::new(), 0); TALKS];
         self.server.is_stuck = false;
     }
 
@@ -623,6 +627,13 @@ impl World {
     }
 
     fn after(&mut self) {
+        let changed = self.chat.take_changed();
+        for talk in 0..TALKS {
+            if changed.contains(&conversation(talk)) {
+                self.window[talk] = self.seen(talk);
+            }
+            assert_eq!(self.window[talk], self.seen(talk), "nobody told");
+        }
         for stored in self.chat.take_stored() {
             let (account, rooms) = self.known.unwrap();
             let talk = (0..TALKS)
@@ -1012,6 +1023,33 @@ fn a_waiting_message_goes_to_no_other_account() {
     world.rests();
     assert_eq!(world.server.messages(ROOM).len(), 0);
     assert_eq!(world.chat.take_back(id).unwrap().text, "ours 1");
+}
+
+/// The other account does not have this conversation at all.
+#[test]
+fn a_conversation_of_another_account_is_gone_and_that_is_told() {
+    let mut chat = new_chat();
+    let mut now = Duration::from_secs(1000);
+    let mut log_in = |chat: &mut Chat, user: &str, direct: Value| {
+        now += Duration::from_secs(60);
+        let (ticket, request) = chat.next(now).unwrap();
+        assert!(matches!(request, Request::Token { .. }), "{request:?}");
+        let answer = json!({ "matrix": {
+            "homeserverUrl": "https://a.test", "accessToken": user, "userId": user, "botUserId": "@bot:a.test",
+            "roomMap": {}, "dmRoomMap": direct,
+        } });
+        chat.on_answer(now, ticket, 200, answer.to_string().as_bytes());
+        now
+    };
+    let now = log_in(&mut chat, ACCOUNTS[0], json!({ THEM: name(2) }));
+    let private = conversation(2);
+    assert!(chat.take_changed().contains(&private));
+    let (ticket, _) = chat.next(now).unwrap();
+    // The token is worth nothing any more.
+    chat.on_answer(now, ticket, 401, b"{\"errcode\":\"M_UNKNOWN_TOKEN\"}");
+    log_in(&mut chat, ACCOUNTS[1], json!({}));
+    assert!(chat.take_changed().contains(&private));
+    assert_eq!(chat.conversations().count(), 0);
 }
 
 #[test]

@@ -489,6 +489,11 @@ impl Chat {
         self.login.as_ref().map(|login| login.token.as_str())
     }
 
+    /// Who we are on this server. If that changes, nothing of the account before is here any more.
+    pub fn account(&self) -> Option<&str> {
+        self.login.as_ref().map(|login| login.user.as_str())
+    }
+
     pub fn conversations(&self) -> impl Iterator<Item = &Conversation> {
         let allowed = self.places.values().filter(|place| place.is_allowed);
         allowed.map(|place| &place.conversation)
@@ -863,10 +868,11 @@ impl Chat {
 
     fn on_token(&mut self, body: &[u8]) -> Result<(), Shape> {
         let login = Login::parse(body)?;
-        let is_same = self
-            .login
-            .as_ref()
-            .is_some_and(|old| old.user == login.user);
+        let is_same = self.account() == Some(&login.user);
+        // Also those that go now.
+        let before = self.places.values();
+        self.changed
+            .extend(before.map(|place| place.conversation.clone()));
         if !is_same {
             self.places.clear();
             self.names.clear();
@@ -901,8 +907,7 @@ impl Chat {
             });
             places.insert(id.clone(), place);
         }
-        let gone = mem::replace(&mut self.places, places).into_values();
-        self.changed.extend(gone.map(|place| place.conversation));
+        self.places = places;
         self.changed
             .extend(self.places.values().map(|place| place.conversation.clone()));
         let places = &self.places;
