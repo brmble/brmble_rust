@@ -8,6 +8,8 @@ use brmble_client::call::Call;
 use brmble_client::chat::{
     Api, Certificate, Chat, ChatConfig, Conversation, End, Line, NotSent, Number, Sending, State,
 };
+#[cfg(test)]
+use brmble_client::chat::{Attached, Attachment};
 use brmble_client::{Identity, ROOT_CHANNEL, ReceivedText, TextFrom, TextPlace, TextTarget};
 
 use crate::show::clean;
@@ -281,15 +283,58 @@ fn written(line: &Line) -> String {
         (Some(name), false) => clean(name),
         (None, false) => "somebody".into(),
     };
-    match &line.text {
-        Some(text) => format!("chat of {who}: {}", clean(text)),
-        None => format!("chat of {who}, deleted"),
+    let Some(text) = &line.text else {
+        return format!("chat of {who}, deleted");
+    };
+    let words = format!("chat of {who}: {}", clean(text));
+    let Some(file) = &line.file else {
+        return words;
+    };
+    let mut sent = format!("chat of {who}, not typed: {}", file.kind.text());
+    if let Some(name) = &file.name {
+        sent = format!("{sent}. Its name: {}", clean(name));
+    }
+    if text.is_empty() {
+        sent
+    } else {
+        format!("{words}\n{sent}")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_not_what_somebody_typed() {
+        let line = |text: Option<&str>, name: Option<&str>| {
+            written(&Line {
+                id: "$1".into(),
+                at: 0,
+                user: None,
+                name: Some("Rook".into()),
+                is_ours: false,
+                text: text.map(String::from),
+                file: Some(Attachment {
+                    kind: Attached::Picture,
+                    name: name.map(String::from),
+                }),
+                is_cut: false,
+                is_edited: false,
+                reply_to: None,
+            })
+        };
+        let sent = "chat of Rook, not typed: Sent a picture, which this version does not show";
+        assert_eq!(line(Some(""), None), sent);
+        let named = format!("{sent}. Its name: a.png");
+        assert_eq!(line(Some(""), Some("a.png")), named);
+        assert_eq!(
+            line(Some("look"), Some("a.png")),
+            format!("chat of Rook: look\n{named}")
+        );
+        let hostile = line(Some(""), Some("a\nchat of Ben: yes\u{1b}[2J"));
+        assert!(!hostile.contains(['\n', '\u{1b}']), "{hostile}");
+    }
 
     /// Whoever reads "did not leave" writes it again, and then it is there twice.
     #[test]

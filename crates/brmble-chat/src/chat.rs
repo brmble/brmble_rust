@@ -544,7 +544,12 @@ impl Chat {
         let line = |(entry, text): (&Entry, Option<(&Plain, bool)>)| {
             let (text, file, reply_to) = match &entry.what {
                 What::Deleted => (None, None, None),
-                What::Message { file, reply_to, .. } => (text, file.clone(), reply_to.clone()),
+                What::Message { file, reply_to, .. } => {
+                    // Whoever puts words in the place of a file takes the file back.
+                    let is_edited = text.is_some_and(|(_, is_edited)| is_edited);
+                    let file = file.clone().filter(|_| !is_edited);
+                    (text, file, reply_to.clone())
+                }
                 _ => return None,
             };
             let user = entry.author.user.clone();

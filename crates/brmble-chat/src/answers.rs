@@ -241,6 +241,16 @@ impl Attached {
             _ => return None,
         })
     }
+
+    /// That somebody sent it, in our words.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Picture => "Sent a picture, which this version does not show",
+            Self::Video => "Sent a video, which this version does not show",
+            Self::Sound => "Sent a sound, which this version does not play",
+            Self::File => "Sent a file, which this version does not open",
+        }
+    }
 }
 
 impl fmt::Debug for Attachment {

@@ -884,6 +884,9 @@ impl Chat {
 
     /// Finds the place of lines that were here before the history, and drops those that it has as well. `arrived` are
     /// the places of what is new in it, and whether we know who wrote that.
+    ///
+    /// The bridge makes one message of each picture, and then one of the words. So a line goes in parts, and what the
+    /// server did not take of it stays.
     fn settle(
         &mut self,
         channel: u32,
@@ -894,17 +897,28 @@ impl Chat {
         if self.lines.iter().any(is_waiting) {
             let places = history.places();
             for (place, knows_author) in arrived {
-                let What::Theirs { name, text, .. } = &history.lines[place].what else {
+                let line = &history.lines[place];
+                let What::Theirs { name, text, .. } = &line.what else {
                     continue;
                 };
+                let kind = line.file.as_ref().map(|file| file.kind);
                 // People say the same thing often. So it has to be the same person, and what stands above the place of
                 // the line that is here was written before it.
                 let is_it = |other: &What| match other {
                     What::Theirs {
                         name: by,
                         text: other,
+                        pictures,
                         ..
-                    } => is_same(text, other) && (!knows_author || name == by),
+                    } => {
+                        let has_it = match kind {
+                            None => is_same(text, other),
+                            Some(Attached::Picture) => *pictures > 0,
+                            // Mumble has only words and pictures.
+                            Some(_) => false,
+                        };
+                        has_it && (!knows_author || name == by)
+                    }
                     _ => false,
                 };
                 let same = |local: &Local| {
@@ -914,8 +928,26 @@ impl Chat {
                     };
                     is_waiting(local) && is_later && is_it(&local.line.what)
                 };
-                if let Some(local) = self.lines.iter().position(same) {
-                    self.lines.remove(local);
+                let Some(local) = self.lines.iter().position(same) else {
+                    continue;
+                };
+                let left = Arc::make_mut(&mut self.lines[local].line);
+                if let What::Theirs {
+                    text,
+                    pictures,
+                    cut,
+                    ..
+                } = &mut left.what
+                {
+                    if kind.is_some() {
+                        *pictures -= 1;
+                    } else {
+                        text.clear();
+                        *cut = false;
+                    }
+                    if text.is_empty() && *pictures == 0 {
+                        self.lines.remove(local);
+                    }
                 }
             }
             self.count_bytes();
@@ -974,12 +1006,7 @@ fn what(line: &service::Line) -> What {
 
 /// That somebody sent something, in our words. What he calls it comes last, so that nothing of ours stands behind it.
 pub fn sent(file: &service::Attachment) -> String {
-    let sent = match file.kind {
-        Attached::Picture => "Sent a picture, which this version does not show",
-        Attached::Video => "Sent a video, which this version does not show",
-        Attached::Sound => "Sent a sound, which this version does not play",
-        Attached::File => "Sent a file, which this version does not open",
-    };
+    let sent = file.kind.text();
     let name = start(&clean(file.name.as_deref().unwrap_or_default()), 100);
     match name.trim() {
         "" => sent.into(),
@@ -1427,6 +1454,67 @@ mod tests {
         let lines: Vec<_> = chat.lines(1).collect();
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[1].file, now.lines[1].file);
+    }
+
+    /// What plain Mumble sent at once, and what the bridge made of it: each picture for itself, and then the words.
+    fn comes_in_parts(text: &str, pictures: u32, parts: &[&str]) -> Vec<Vec<(String, u32, bool)>> {
+        let mut chat = kept();
+        chat.set_history(1, Some(&view("a", None)));
+        chat.set_keeper(Keeper::Server { works: false });
+        chat.receive(ReceivedText {
+            pictures,
+            ..from("Fennel", TextPlace::Channel(1), text)
+        });
+        let mut now = view(&"abcdefgh"[..=parts.len()], None);
+        for (line, part) in now.lines[1..].iter_mut().zip(parts) {
+            let kind = match *part {
+                "(picture)" => Some(Attached::Picture),
+                "(video)" => Some(Attached::Video),
+                _ => None,
+            };
+            line.file = kind.map(|kind| service::Attachment { kind, name: None });
+            line.text = Some(kind.map_or(*part, |_| "").into());
+        }
+        let lines = now.lines.clone();
+        let steps = 2..=lines.len();
+        steps
+            .map(|count| {
+                now.lines = lines[..count].to_vec();
+                now.newest = Some(lines[count - 1].id.clone());
+                chat.set_history(1, Some(&now));
+                let left = chat.lines(1).filter(|line| line.id.is_none());
+                left.map(|line| match &line.what {
+                    What::Theirs { text, pictures, .. } => {
+                        (text.clone(), *pictures, line.file.is_some())
+                    }
+                    _ => panic!("another line"),
+                })
+                .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn words_and_pictures_of_one_message_come_apart() {
+        let waits = |text: &str, pictures| vec![(text.to_owned(), pictures, false)];
+        let parts = ["(picture)", "(picture)", "look"];
+        let left = comes_in_parts("look", 2, &parts);
+        assert_eq!(left, [waits("look", 1), waits("look", 0), vec![]]);
+        // The server did not take the picture, so only this line knows of it.
+        assert_eq!(comes_in_parts("look", 1, &["look"]), [waits("", 1)]);
+        assert_eq!(comes_in_parts("", 2, &["(picture)"]), [waits("", 1)]);
+    }
+
+    #[test]
+    fn a_file_takes_only_a_picture_away() {
+        let waits = |text: &str, pictures| vec![(text.to_owned(), pictures, false)];
+        assert_eq!(comes_in_parts("", 1, &["(video)"]), [waits("", 1)]);
+        assert_eq!(comes_in_parts("", 1, &[""]), [waits("", 1)]);
+        assert_eq!(
+            comes_in_parts("look", 0, &["(picture)"]),
+            [waits("look", 0)]
+        );
+        assert_eq!(comes_in_parts("", 1, &["(picture)"]), [vec![]]);
     }
 
     #[test]
