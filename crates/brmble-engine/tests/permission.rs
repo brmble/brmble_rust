@@ -1083,12 +1083,22 @@ impl Series {
         let pairs = model.closed.iter().zip(&model.came);
         let never = pairs.map(|(closed, came)| closed.is_some_and(|closed| closed <= *came));
         let mut never: Vec<bool> = never.collect();
+        // The window of the filter is almost nothing at its end. So the last samples of a frame that it had can be in a
+        // packet by less than the other sign shows: one was, at -198 dB. The next frame begins within this.
+        let unseen = if series.suppresses() {
+            FRAME_SAMPLES
+        } else {
+            0
+        };
         for moment in Self::moments(&model).into_iter().skip(1) {
             let closes = |n: &usize| model.closed[*n] == Some(moment);
             let closes: Vec<usize> = (0..sound.len()).filter(closes).collect();
             // In doubt it had not left, as in `last_place`.
             let left = |n: &usize| series.is_seen(&steps, sound, &run, moment, *n) == Some(true);
-            for n in &closes[closes.partition_point(left)..] {
+            let Some(first) = closes.get(closes.partition_point(left)) else {
+                continue;
+            };
+            for n in closes.iter().filter(|n| **n >= first + unseen) {
                 never[*n] = true;
             }
         }
