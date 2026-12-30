@@ -9,12 +9,13 @@ from brmble_harness import calibrate, cli, corpus, faults, material, report, rig
 
 PROFILES = selftest.profiles(with_rig=True)
 SPEAKERS = [f"p{i}" for i in range(64)]
+RANGES = {f"rig-{v}": {"level_min_db": 2.4, "level_max_db": 8.0} for v in trials.VARIANTS}
 
 
 def result(profile, fault, speaker, number=0, found=None):
     good = fault not in trials.CONTROLS if found is None else found
     return {"profile": profile, "fault": fault, "unit": speaker, "key": (profile, speaker, number), "found": good,
-            "marks": [], "evidence": {}}  # fmt: skip
+            "marks": [], "evidence": {"level_db": 1.4 if fault == trials.LOSS_EVERYWHERE else 5.4}}  # fmt: skip
 
 
 @pytest.fixture(scope="module")
@@ -36,7 +37,7 @@ def perfect():
 @pytest.fixture(autouse=True)
 def frozen(monkeypatch):
     rates = {c: {"kinds": {k: {"upper_95_per_hour": 0.3} for k in calibrate.KINDS}} for c in trials.OFFLINE}
-    monkeypatch.setattr(selftest, "limits", lambda: {"false_alarms": {"codecs": rates}})
+    monkeypatch.setattr(selftest, "limits", lambda: {"false_alarms": {"codecs": rates}, "ranges": RANGES})
 
 
 def failed(data, with_rig=True):
@@ -73,7 +74,7 @@ def test_two_profiles_decide_with_everything_in_them():
     """docs/research/03, section 8.4, G. Nobody can take a fault out of the list, or put another profile in, unseen."""
     assert selftest.DECIDING == ("rig-tuned", "codec-40k-10ms")
     sorts = [sort for _, sort, profile, _ in selftest.expected(with_rig=True) if profile in selftest.DECIDING]
-    assert {s: sorts.count(s) for s in ("fault", "drop", "alarms")} == {"fault": 52, "drop": 8, "alarms": 7}
+    assert {s: sorts.count(s) for s in set(sorts)} == {"fault": 52, "drop": 8, "alarms": 7, "level": 2}
     for p in PROFILES:
         named = {what for _, sort, profile, what in selftest.expected(with_rig=True) if (sort, profile) == ("fault", p)}
         assert named == (set(faults.FAULTS) | set(trials.TALKERS)) - trials.INFORMATION and len(named) == 26
@@ -98,9 +99,48 @@ def test_the_other_profiles_are_published_and_change_no_verdict(perfect, profile
     assert gate["id"] == f"found.{profile}.skip_10ms" and gate["decides"] == decides
     assert selftest.status(judged) == ("fail" if decides else "pass")
     text = report.selftest_md(whole(weak, judged))
-    assert f"**{profile}: {selftest.BLIND}:** skip_10ms (123/128)" in text and "Of 170 gates 67 decide" in text
+    assert f"**{profile}: {selftest.BLIND}:** skip_10ms (123/128)" in text and "Of 174 gates 69 decide" in text
     assert ("## Failed gates" in text) == decides and ("## Failed, and only published" in text) != decides
     assert report.ONLY_TUNED in text
+
+
+@pytest.mark.parametrize("profile", RANGES)
+def test_a_loss_in_every_recording_fails_the_median_of_the_level(perfect, profile):
+    """Every other gate still passes: both variants lost the same, so beside the same speech there is nothing to see."""
+
+    def lost(db, fault, of=1.0):
+        few = set(SPEAKERS[: int(of * len(SPEAKERS))])
+        return perfect | {"results": [
+            r | {"evidence": {"level_db": r["evidence"]["level_db"] - db}}
+            if (r["profile"], r["fault"]) == (profile, fault) and r["unit"] in few else r
+            for r in perfect["results"]
+        ]}  # fmt: skip
+
+    assert failed(lost(4, "none")) == [f"level.{profile}.median"]
+    assert failed(lost(-4, trials.LOSS_EVERYWHERE)) == [f"level.{profile}.median_sees_4db"]
+    # Fewer than half is not seen. The report says who is outside, and that this is so.
+    some = lost(4, "none", of=0.25)
+    assert failed(some) == []
+    levels = selftest.levels(some["results"])
+    assert len(levels[profile]["outside"]) == 32
+    text = report.selftest_md(whole(some, selftest.gates(some["results"], some["clean"], some["drops"], True)) | {
+        "levels": levels})  # fmt: skip
+    assert "does not see a loss" in text and f"{profile}: {profile}/p3/1 (1.40 dB)" in text
+
+
+def test_a_recording_without_a_level_counts_against_the_median(perfect):
+    rows = [r | {"evidence": "no output"} if r["profile"] == "rig-tuned" and r["fault"] == "none" else r
+            for r in perfect["results"]]  # fmt: skip
+    assert "level.rig-tuned.median" in failed(perfect | {"results": rows})
+    rows = [r for r in perfect["results"] if (r["profile"], r["fault"]) != ("rig-tuned", trials.LOSS_EVERYWHERE)]
+    assert "level.rig-tuned.median_sees_4db" in failed(perfect | {"results": rows})
+
+
+def test_the_pieces_that_are_apart_are_counted_in_the_table(perfect):
+    rows = [r | {"evidence": {"ways": {"by itself": r["unit"] != "p1"}, "apart": r["unit"] == "p1", "level_db": 1.0}}
+            if (r["profile"], r["fault"]) == ("rig-tuned", "quiet_6db") else r for r in perfect["results"]]  # fmt: skip
+    t = selftest.tabulate(rows)["rig-tuned", "quiet_6db"]
+    assert t["apart"] == 2 and report._rate(t) == "128/128 (by itself 126, 2 apart)"
 
 
 def test_the_label_has_the_limit_of_the_gates_and_also_holds_for_what_is_only_reported(perfect):
@@ -218,7 +258,7 @@ def test_skipped_trials_do_not_count(perfect):
 def test_one_score_is_only_reported():
     """Everything else about a bad resampler still decides, in every profile."""
     ids = {i for i, *_ in selftest.expected(with_rig=True)}
-    assert len(ids) == 170 and "visqol.drops_for.rig-default.bad_resampler" not in ids
+    assert len(ids) == 174 and "visqol.drops_for.rig-default.bad_resampler" not in ids
     assert {f"visqol.drops_for.{p}.bad_resampler" for p in PROFILES if p != "rig-default"} <= ids
     assert {f"plcmos.drops_for.{p}.bad_resampler" for p in PROFILES} <= ids
     assert {f"found.{p}.bad_resampler" for p in PROFILES} <= ids

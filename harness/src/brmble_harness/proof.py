@@ -12,7 +12,6 @@ config/false-alarms.json. Until there is a verdict, `closed` keeps everybody els
 
 import hashlib
 import json
-import re
 import subprocess
 from collections import Counter
 
@@ -164,19 +163,22 @@ def next_rehearsal():
     return split
 
 
+DROPPED = "This collection is not used any more, and there is no third check"
+
+
 def _require_check(d, instrument):
-    """The check of the collection was passed with this instrument and the declared limits, or the owner decided."""
+    """The check of the collection was passed with this instrument and the declared limits.
+
+    Nothing opens a rehearsal after a second check that failed: then the collection is not used any more.
+    """
     c, name = declared(closed.CHECK), path(closed.CHECK).name
-    if re.search(r"\b20\d\d-\d\d-\d\d\b", str(c.get("owner_decision") or "")):
-        return
     last = (c["attempts"] or [{}])[-1]
     want = {"result": "pass", "instrument": instrument, "limits_sha256": d["collection_limits_sha256"]}
     failed = [a for a in c["attempts"] if a["result"] != "pass"]
     if failed or not d["collection_limits_sha256"] or any(last.get(k) != v for k, v in want.items()):
         raise ProofError(
             f"{name} has {'a check that failed' if failed else 'no pass with this instrument and these limits'}. "
-            "Run: harness collection --recordings DIR. Only the owner lets a rehearsal go on without a pass: write "
-            f"what he decided, with the date, as owner_decision in {name}"
+            + (DROPPED if failed else "Run: harness collection --recordings DIR")
         )
 
 

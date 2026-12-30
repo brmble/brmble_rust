@@ -1,0 +1,7 @@
+{
+ "purpose": "Every outcome of the second check of SLR83, on its five speakers that nobody had used. The first one failed and stays that: see check.json",
+ "command": "uv run harness collection --recordings DIR",
+ "rule": "No rehearsal with this collection starts without a pass here, with the instrument and the limits of the rehearsal. After one outcome that is no pass there is no other, and nothing in this file changes that: SLR83 is dropped, and there is no third repair",
+ "agreed": "2026-12-30, by the owner, after the outcome of the first check was seen, and against what was agreed before it: that no limit would change. Of an untouched recording of Mumble the level by itself is only published, the median of all pieces has to be within the range of a piece, and hum has to be louder than -77.6 dBFS too. One check with the five speakers, 60 pieces, at most 1 outside in each profile",
+ "attempts": []
+}

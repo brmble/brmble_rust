@@ -259,20 +259,19 @@ def trial(args):
         other = trials.same_speech(runs.values())[folder, key[1]]
         beside = trials.recorded_level(*other) if other else None
     clean = trials.clean(case, lim["detectors"])
-    base = clean["events"]
     if not trials.has_output(clean):
         print(f"{args.key}: {trials.NO_OUTPUT}")
         return FAILED
-    got = trials.fault_trial(case, args.fault, key, lim["detectors"], lim["ranges"][kind], base, same_speech_db=beside)
+    got = trials.fault_trial(case, args.fault, key, lim["detectors"], lim["ranges"][kind], clean, beside)
     if "skipped" in got:
         print(f"{args.key}: no place for {args.fault}: {got['skipped']}")
         return NOTHING_PROVEN
-    y, marks, measured = trials.inject(case, args.fault, key, base, lim["detectors"])
+    y, marks, measured = trials.inject(case, args.fault, key, clean["events"], lim["detectors"])
     out = Path(args.out or _stamp("trial"))
     out.mkdir(parents=True, exist_ok=True)
     for name, x in (("input", case.ref), ("clean", case.deg), ("fault", y)):
         sf.write(out / f"{name}.wav", x, 48000, subtype="PCM_16")
-    full = got | {"marks": marks, "events_before": base, "measures": measured}
+    full = got | {"marks": marks, "events_before": clean["events"], "measures": measured}
     (out / "trial.json").write_text(json.dumps(report.rounded(full), indent=1))
     print(json.dumps(report.rounded(got), indent=1))
     print(out)
@@ -336,7 +335,7 @@ def collection(args):
     out.mkdir(parents=True, exist_ok=True)
     (out / "collection.json").write_text(json.dumps(r, indent=1) + "\n", encoding="utf-8", newline="\n")
     print(
-        json.dumps({k: r[k] for k in ("beyond", "stored_otherwise", "medians", "outside")}, indent=1),
+        json.dumps({k: r[k] for k in ("beyond", "stored_otherwise", "medians", "outside", "level")}, indent=1),
         f"{r['result']}: {out}",
         sep="\n",
     )
@@ -394,7 +393,7 @@ def parser():
 
     s = add("record", record, "record official Mumble in the rig, in real time")
     s.add_argument("--variant", nargs="+", default=["tuned"])
-    s.add_argument("--split", choices=("calibration", "evaluation", "check", "proof"), default="evaluation")
+    s.add_argument("--split", choices=("calibration", "evaluation", *closed.CHECKS, "proof"), default="evaluation")
     s.add_argument("--per-speaker", type=int, metavar="N", help="N recordings of every speaker, not mixed speech")
     s.add_argument("--seeds", type=int, default=10, help="different inputs per variant")
     s.add_argument("--repeats", type=int, default=2, help="runs per input")
@@ -484,7 +483,9 @@ def parser():
     s.add_argument("recordings", nargs="+", help="folders with recordings of the calibration and evaluation speakers")
     s.add_argument("--write", action="store_true")
 
-    s = add("collection", collection, "whether SLR83 has something that disturbs a measure, on its speakers of `check`")
+    s = add(
+        "collection", collection, "whether SLR83 has something that disturbs a measure, on its speakers of `check-2`"
+    )
     how = s.add_mutually_exclusive_group(required=True)
     how.add_argument("--recordings", help="six recordings of each of these speakers with every variant of Mumble")
     how.add_argument("--calibration", action="store_true", help="what they are held against, from used speech of VCTK")

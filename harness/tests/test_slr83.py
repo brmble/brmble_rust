@@ -1,6 +1,7 @@
 """The draw of the rehearsals from SLR83, without the web and without sound."""
 
 import importlib.util
+import json
 import random
 from collections import Counter
 from pathlib import Path
@@ -49,6 +50,26 @@ def test_too_few_lines_draw_nothing():
     files = {n: {"name": n, "samples": 6 * 48000} for t in texts.values() for n in t}
     with pytest.raises(SystemExit):
         make.lines("rehearsal-3", texts, 4, texts, files, random.Random(1))
+
+
+def drawn(monkeypatch, tmp_path, committed):
+    entries = {"rehearsal-3": [{"name": "a"}], "check": [{"name": "b"}]}
+    monkeypatch.setattr(make, "MANIFEST", tmp_path / "slr83.json")
+    monkeypatch.setattr(make, "_draw", lambda folder: (entries, ["som1"], {}, {}, "the same random numbers"))
+    monkeypatch.setattr(make, "lines", lambda name, who, n, texts, files, rng: [{"name": f"{who}{n}{rng}", "size": 1}])
+    make.write(committed(entries))
+    make.draw_second_check(tmp_path)
+    return json.loads(make.MANIFEST.read_text())["splits"]
+
+
+def test_the_second_check_is_drawn_once_and_after_the_same_first_draw(monkeypatch, tmp_path):
+    got = drawn(monkeypatch, tmp_path, lambda entries: entries)
+    assert got["check-2"] == [{"name": "['som1']12the same random numbers", "size": 1}]
+    assert got["check"] == [{"name": "b"}]
+    with pytest.raises(SystemExit, match="drawn already"):
+        make.draw_second_check(tmp_path)
+    with pytest.raises(SystemExit, match="does not come out as it is committed"):
+        drawn(monkeypatch, tmp_path, lambda entries: entries | {"check": [{"name": "c"}]})
 
 
 def test_the_same_words_are_the_same_text():

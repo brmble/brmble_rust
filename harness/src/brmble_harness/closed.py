@@ -25,8 +25,10 @@ ONCE = ("proof", *REHEARSALS)  # splits that are used once, each by one command
 COUNTED = "false_alarms"  # the split of that count. It starts with other sentences of the evaluation speakers
 COMMANDS = {"proof": "harness proof", COUNTED: "harness false-alarms"} | dict.fromkeys(REHEARSALS, "harness rehearsal")
 # Speakers of SLR83 to look at that collection with. They open after the freeze and the count. What came out is in
-# config/check.json.
-CHECK = "check"
+# config/check.json and config/check-2.json. The first check failed. The owner agreed to a second one on 2026-12-30,
+# once, with speakers that were not used.
+CHECK = "check-2"
+CHECKS = ("check", CHECK)
 COUNT = "false_alarms_now"  # in limits.json: the count that is held against the frozen `false_alarms`
 NOT_PASSED = "not passed"  # only a rehearsal can end like this: the owner chooses
 VERDICTS = ("pass", "fail", NOT_PASSED)
@@ -126,7 +128,7 @@ def next_list():
 
 def _need_the_freeze():
     """The order of docs/research/03, section 8.4, H: review, freeze, count, this check, rehearsal."""
-    from . import proof  # it uses this module
+    from . import collection, proof  # they use this module
 
     lim, name = json.loads(config.PATH.read_text()), f"the speakers of `{CHECK}` are looked at after the freeze"
     if COUNT not in lim or next_list()["limits_sha256"] != limits_sha256():
@@ -135,6 +137,10 @@ def _need_the_freeze():
         proof.require_count(lim)
     except ProofError as e:
         raise ProofError(f"{name} and a count that holds: {e}") from None
+    d = next_list()
+    same_limits = d["collection_limits_sha256"] == collection.limits_sha256(collection.limits())
+    if not same_limits or d["plan"] != proof.plan(d["split"]):
+        raise ProofError(f"{name}, and that declares the limits of the check and the plan of the rehearsal")
 
 
 def _open_now(split):
@@ -147,7 +153,7 @@ def may_be_heard(names):
     for name in names:
         lists = [s for s, those in _lists().items() if name in those]
         speaker = name.split("_")[0]
-        if speaker in corpus.speakers(CHECK):
+        if any(speaker in corpus.speakers(s) for s in CHECKS):
             _need_the_freeze()
         # A sentence that no list has is closed as well when its speaker is kept.
         lists = lists or [s for s in ONCE if speaker in corpus.speakers(s)]
@@ -164,7 +170,7 @@ def allow(split, speakers=()):
     """
     if split == COUNTED:
         raise ProofError(f"this speech is only for the count of false alarms: by `{COMMANDS[COUNTED]}`")
-    if split == CHECK or set(speakers) & set(corpus.speakers(CHECK)):
+    if split in CHECKS or any(set(speakers) & set(corpus.speakers(s)) for s in CHECKS):
         _need_the_freeze()
     for kept in ONCE:
         if (split == kept or set(speakers) & set(corpus.speakers(kept))) and not verdict(declared(kept)):
