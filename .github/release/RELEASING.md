@@ -5,7 +5,7 @@ Every Brmble since the first signed release takes what the key signs and puts it
 | Who | What |
 |---|---|
 | The one who releases | starts the run, checks what comes out, asks the owner |
-| The owner | says yes or no in the environment `release`, or lets somebody click that for him after he said yes to this version |
+| The owner | says yes or no in the environment `release`, or lets somebody else click that, after the owner's yes to this version |
 
 Nobody needs to see the secret half of the key, and nobody can read it back from GitHub. The public half is in `crates/brmble-app/src/update.rs`, and nowhere else.
 
@@ -13,7 +13,7 @@ Nobody needs to see the secret half of the key, and nobody can read it back from
 
 1. **CI of the last commit on `main` is green.** Actions, "Test release", "Run workflow", on `main`. The run refuses another branch and a commit without a green CI. Its number is the version: run 35 makes `v0.1.0-test.35`.
 2. **`build` is green, and the run waits at `sign`.** Look at the commit of the run, and at the size of the zip in the log of the step "Pack". Download the artifact `release` if something has to be tried by hand: that program is the real one.
-3. **Ask the owner:** "May Brmble 0.1.0-test.35, commit `abc1234`, be signed and published?", with what is new in it. Without his yes the run stays where it is, or is rejected. Both publish nothing.
+3. **Ask the owner:** "May Brmble 0.1.0-test.35, commit `abc1234`, be signed and published?", with what is new in it. Without the owner's yes the run stays where it is, or is rejected. Both publish nothing.
 4. **After the approval** `sign`, `verify` and `publish` run by themselves, in a few minutes.
 5. **Check what everybody can download now.** In an empty folder, with the bash of Git for Windows:
 
@@ -43,14 +43,14 @@ gh api "repos/brmble/brmble_rust/commits/$tag" --jq .sha    # the commit of step
 | The signature is wrong, or the key in the program is another one | `verify` is red and `publish` does not run |
 | The files are not the ones that were signed | `verify` is red. `publish` compares them once more, before it asks GitHub for anything |
 | Two runs are started | Two versions with two numbers, and each needs its own approval |
-| The jobs of a run are started again after its release | GitHub refuses the tag, which exists. `publish` is red, and the release stays as it is |
-| `publish` stops halfway | There can be a tag without a complete release. No program takes a release without its `.update`. Start a new run, which gets the next number, and then delete that tag, and its release if there is one |
+| The jobs of a run are started again after its release | GitHub refuses the tag, which exists. `publish` is red, and nothing changes. It is the same if the release was deleted, **as long as its tag is there** |
+| `publish` stops halfway | There can be a tag without a complete release. No program takes a release without its `.update`. Start a new run, which gets the next number. **Only when that version is out,** delete the tag of this one, and its release if there is one. In the other order somebody who starts `publish` again would put this version out after all, and it would be the highest |
 
 ## The first signed release
 
 A version from before it, up to `test.34`, has no key and never looks for another one. So **everybody has to download this one by hand**, as before.
 
-1. Release it as above. If `verify` says that it would not take the update, the two halves of the key do not belong together, and nothing went out. Then the secret is removed, a new key is made with `make-key.sh`, and its public half comes into the program. **That is only free of cost before the first signed release.** After it, everybody would have to download by hand once more.
+1. Release it as above. If `verify` is red, nothing went out. **First read in its log what the program said.** A name, size, hash or version that is not right, or a zip that cannot be unpacked, is a fault in the files or in the workflow, and the key stays. Only if it says "its signature is not right", the two halves of the key do not belong together. Then the secret is removed, a new key is made with `make-key.sh`, and its public half comes into the program. **That is only free of cost before the first signed release.** After it, everybody would have to download by hand once more.
 2. Unzip it into a new folder and keep the old one. Both use the same settings, so close the old one first.
 3. Look: there is no message about a new version. The settings have "New versions of Brmble", and it says that the last answer came just now. Connect, speak and listen for a minute.
 
@@ -73,7 +73,7 @@ If B did not start, A comes back within about a minute and says so. That is no f
 
 There is no way to a lower version: a program only takes a higher one. So:
 
-1. **Stop it from spreading:** delete the release. `gh release delete TAG --cleanup-tag --yes`. From then on nobody is offered it. Who has it already keeps it.
+1. **Stop it from spreading:** delete the release. `gh release delete TAG --yes`. From then on nobody is offered it. Who has it already keeps it. **The tag stays:** the signed files are still in the run, and only the tag stops `publish` from putting them out again, without a new approval, if somebody starts that job once more.
 2. **Repair it:** undo the change on `main`, and make the next release. Its number is higher, so everybody gets it, also those who have the bad one.
 3. **If the bad version cannot update itself any more,** those who have it need the next one by hand. That is why the first real update is tried before more people get a signed version.
 4. **By hand, for one person:** close Brmble and unzip the older version into a new folder. The settings stay.

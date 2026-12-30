@@ -211,7 +211,26 @@ fn nothing_is_published_without_a_signed_file_for_this_very_zip() {
     assert_eq!(folder.publish(""), (vec![], false));
 }
 
-/// Somebody starts the last job again, or a release with this number is there already.
+/// Somebody starts the last job again. That needs no new approval, and the signed files are still there.
+#[test]
+fn a_release_that_was_deleted_stays_away_as_long_as_its_tag_is_there() {
+    let folder = signed_release("deleted");
+    assert!(folder.publish("").1);
+    // The release is deleted, and its tag is not. So GitHub refuses to make that one.
+    fs::remove_file(folder.0.join("asked")).unwrap();
+    let (asked, went_well) = folder.publish("api repos/a/b/git/refs ");
+    assert!(!went_well && asked.len() == 1, "{asked:?}");
+    assert!(
+        asked[0].contains(&format!("ref=refs/tags/{TAG} ")),
+        "{asked:?}"
+    );
+    // Without its tag the same files go out once more.
+    fs::remove_file(folder.0.join("asked")).unwrap();
+    let (asked, went_well) = folder.publish("");
+    assert!(went_well && asked.len() == 2, "{asked:?}");
+}
+
+/// A release with this number is there already, or GitHub refuses the release after its tag.
 #[test]
 fn a_tag_that_is_there_stays_as_it_is() {
     let folder = signed_release("again");
