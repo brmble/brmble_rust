@@ -1244,6 +1244,26 @@ With 6 of these 10 speakers in place of all, in all 210 choices: good speech fai
 
 **The order:** these rules, the lists, the files, the code with its limit, a review, the freeze, the one count, the check of the 6 speakers, the first rehearsal. Every step that fails its demand stops the rest.
 
+**The outcome on 2026-12-30: the check failed.** So no rehearsal starts, and what comes next is for the owner. No limit was changed. The count of false alarms before it did hold: the second detector adds 2 events in 10.4 hours, and no detector is allowed more in one hour than before ([limits.json](../../harness/config/limits.json)). All 72 recordings of the check were valid on the first try.
+
+| Demand | Limit | Measured | Met |
+|---|---|---|---|
+| Follows the voice, median | at least 6.6 dB | 41.3 dB | Yes |
+| Edge at 8, 11 and 16 kHz, median | at most 6.8, 9.5 and 7.1 dB | 3.8, 2.7 and 2.3 dB | Yes |
+| **Hum** | at most 9.6 dB in each piece | **31 of 72 pieces above it, worst 16.7 dB** | **No** |
+| Holes, clipping | at most 2%, and 0 | 0 in every piece | Yes |
+| Noise | at most -63.7 dBFS in each piece | worst -79.4 dBFS | Yes |
+| Frozen ranges behind Opus | at most 2 of 72 outside | 0 in each of the three | Yes |
+| **Frozen ranges in recordings of Mumble** | at most 2 of 72 outside | **3 with tuned and 3 with default Mumble** | **No** |
+
+Afterwards these six speakers were looked at again, only to understand it. The outcome stays as it is.
+
+- **There is real hum of the mains, and it is very soft** (*measured*). In three speakers the strongest line is at 100 Hz in all 12 pieces, and it is there in the pauses too. The same measure beside the frequencies of the mains gives less for them: medians of 3.2 to 6.2 dB, against 10.7 to 14.0. In their 30 pieces above the limit the line is at -109 to -103 dBFS with the speech at -26 dBFS, so at least 77 dB under the voice. A louder line, at -82 dBFS and 98 Hz, is in one piece of a speaker without hum. It stands out by only 4.4 dB, so it is not over the limit and probably his voice (*inferred*). A fourth speaker is over the limit in one piece. His strongest line lies at 118 to 122 Hz, another one from piece to piece, so that is probably his voice (*inferred*).
+- **The measure compares with what lies around the line, and these files are quiet** (*measured*). Their floor is near -90 dBFS, against -62 dBFS in the calibration pieces, where the strongest line was not softer. There the noise covers it: the worst of those 60 pieces has 6.6 dB.
+- **The three pieces are the same in both variants of Mumble, and all are too soft** (*measured*). Mumble makes this speech 4.6 dB louder in the middle (tuned), and these three only 1.6 to 2.0 dB, where the range begins at 2.4. With default Mumble it is 1.4 to 2.2 dB, and the range begins at 2.5. Behind Opus alone no piece is outside. So it comes from the volume control of Mumble, which is always on (*inferred*). What in the speech causes it is not known.
+- **The two have nothing to do with each other** (*measured*): the correlation of the hum with the level is -0.08 and -0.11, and the speaker with the most hum has no piece outside.
+- **What it would mean for a rehearsal** (*computed*, from 3 of 72, so rough): the gate on untouched recordings of tuned Mumble allows 3 misses in 120. It would get more than that with a chance of about 0.74.
+
 ## 9. The loop for an AI coding agent
 
 One command, three sizes. [proposal]

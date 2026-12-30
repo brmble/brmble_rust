@@ -35,7 +35,8 @@ pub fn sign(state: PersonState) -> (Option<&'static str>, u32) {
 
 impl View {
     pub(super) fn people(&mut self, narrow: bool, low: bool, cx: &mut Context<Self>) -> Div {
-        let channel = self.model.own_channel();
+        let own = self.model.own_channel();
+        let channel = own.filter(|_| !self.chat.open).or(self.chat_channel());
         let name = channel.map_or_else(String::new, |id| self.model.channel_name(id));
         let people = channel.map_or_else(Vec::new, |id| self.model.people(id));
         let count = count(people.len());

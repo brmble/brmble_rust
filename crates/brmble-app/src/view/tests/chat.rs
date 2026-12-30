@@ -43,8 +43,8 @@ impl Bench<'_> {
     fn goes_on(&mut self) {
         for _ in 0..3 {
             for intent in self.intents() {
-                if let Intent::Read { channel, number } = intent {
-                    self.chat().read(channel, number);
+                if let Intent::Read { channel, seen } = intent {
+                    self.chat().read(channel, seen);
                 }
             }
             self.publish();
@@ -668,6 +668,7 @@ fn enter_sends_what_is_in_the_field(cx: &mut TestAppContext) {
     let say = |number, words: &str| Intent::Say {
         number,
         channel: HERE,
+        owner: 0,
         to: None,
         words: Words(words.into()),
     };

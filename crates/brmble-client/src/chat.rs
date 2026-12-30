@@ -20,7 +20,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub use brmble_chat::{Api, Conversation, Line, MAX_TEXT, NotSent, Sending, State, Stop, Unread};
+pub use brmble_chat::{
+    Api, Attached, Attachment, Conversation, Line, MAX_TEXT, NotSent, Sending, State, Stop, Unread,
+};
 use brmble_chat::{Chat as Core, Request, SendId, Ticket, Transaction};
 use ring::rand::{SecureRandom, SystemRandom};
 use tokio::sync::mpsc;
@@ -52,7 +54,7 @@ pub struct ChatConfig {
 
 /// Our own number of a message, given before anybody knows whether it can leave.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Number(u64);
+pub struct Number(pub u64);
 
 /// A message of ours that is not among the others yet.
 #[derive(Clone, PartialEq, Eq)]
@@ -75,11 +77,20 @@ impl fmt::Debug for Unsent {
 /// One conversation as it is now.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct View {
+    /// The server keeps this conversation, and we may read it. Without that there are only messages of ours here that
+    /// did not arrive.
+    pub has_room: bool,
     /// The oldest first. Only of the conversation that is open, see [`Chat::open`].
     pub lines: Vec<Line>,
     pub unread: Unread,
+    /// The id of the last line, also if [`View::lines`] is empty because nobody looks.
+    pub newest: Option<String>,
     /// [`Chat::older`] can bring more.
     pub has_older: bool,
+    /// Those are on their way.
+    pub waits_for_older: bool,
+    /// There is nothing older. If there is neither, what is older cannot be shown.
+    pub is_start: bool,
     pub unsent: Vec<Unsent>,
 }
 
@@ -242,6 +253,11 @@ impl Chat {
         shown.news.stored.clear();
         shown.news.certificate = None;
         Some(news)
+    }
+
+    /// Whether the next news tells that the server took a message.
+    pub fn has_stored(&self) -> bool {
+        !self.board.lock().news.stored.is_empty()
     }
 
     /// `None` if there is no such conversation, or if we may not read it.
@@ -668,13 +684,17 @@ impl Worker {
         }
         let is_open = self.open.as_ref() == Some(conversation);
         Some(View {
+            has_room: is_there,
             lines: if is_open {
                 self.core.lines(conversation)
             } else {
                 Vec::new()
             },
             unread: self.core.unread(conversation),
+            newest: self.core.newest(conversation).map(str::to_owned),
             has_older: self.core.has_older(conversation),
+            waits_for_older: self.core.waits_for_older(conversation),
+            is_start: self.core.begins_here(conversation),
             unsent,
         })
     }

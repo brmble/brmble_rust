@@ -117,6 +117,7 @@ def ready(tmp_path, monkeypatch):
     """A repository in which everything is frozen, and a rig and a self-test that only note that they ran."""
     lim = json.loads(config.PATH.read_text())
     lim.pop("not_final", None)
+    lim.pop(proof.COUNT, None)  # a later count belongs to the first one, and that is a made-up one here
     lim["false_alarms"] = rates(6) | {"detectors_sha256": calibrate.detectors_sha256(lim["detectors"])}
     monkeypatch.setattr(config, "PATH", tmp_path / "limits.json")
     config.PATH.write_text(json.dumps(lim))

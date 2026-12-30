@@ -6,6 +6,9 @@
 //!
 //! GitHub sees our network address and which file we want. We say that we are Brmble, and nothing else:
 //! no version, no name, nothing of this PC. Nothing is kept between two questions.
+//!
+//! Windows can ask the issuer of the certificate whether it was withdrawn. That goes over plain `http` on
+//! port 80, by Windows itself, and the issuer sees our network address too.
 
 use std::fmt;
 use std::io::{self, Read};

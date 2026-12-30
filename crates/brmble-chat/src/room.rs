@@ -3,7 +3,7 @@
 //! **The order is that of the server**, never that of the times, which every sender can choose. Also events that say
 //! nothing to us have their place, because the read position can be at any of them.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 
 use crate::answers::{Author, Event, Page, RoomNews, What};
@@ -241,6 +241,10 @@ impl Room {
         }
     }
 
+    pub fn is_whole(&self) -> bool {
+        self.is_whole
+    }
+
     pub fn has_older(&self) -> bool {
         self.older().is_some()
     }
@@ -418,22 +422,30 @@ impl Room {
         self.is_whole = false;
     }
 
-    /// The text of a message after its edits. The bridge can edit nothing, so the user is enough.
-    pub fn text<'a>(&'a self, entry: &'a Entry) -> Option<(&'a Plain, bool)> {
-        let What::Message { text, .. } = &entry.what else {
-            return None;
-        };
-        let edits = self.entries.iter().rev();
-        let edit = edits
-            .take_while(|other| other.id != entry.id)
-            .find_map(|other| match &other.what {
-                // Nobody changes what somebody else said.
-                What::Edit { of, text } if *of == entry.id && other.author == entry.author => {
-                    Some(text)
+    /// All that is here, the oldest first, and each message with its text after its edits. The bridge can edit nothing,
+    /// so the user is enough. This goes through them once: it runs for every change of an open room, and somebody who
+    /// went far back has many of them.
+    pub fn texts(&self) -> Vec<(&Entry, Option<(&Plain, bool)>)> {
+        // From the newest to the oldest, so these are the edits that come after a message, and the last one counts.
+        let mut edits: HashMap<_, &Plain> = HashMap::new();
+        let mut texts = Vec::with_capacity(self.entries.len());
+        for entry in self.entries.iter().rev() {
+            let text = match &entry.what {
+                What::Message { text, .. } => {
+                    // Nobody changes what somebody else said.
+                    let edit = edits.get(&(entry.id.as_str(), &entry.author)).copied();
+                    Some((edit.unwrap_or(text), edit.is_some()))
+                }
+                What::Edit { of, text } => {
+                    edits.entry((of.as_str(), &entry.author)).or_insert(text);
+                    None
                 }
                 _ => None,
-            });
-        Some((edit.unwrap_or(text), edit.is_some()))
+            };
+            texts.push((entry, text));
+        }
+        texts.reverse();
+        texts
     }
 
     pub fn bytes(&self) -> usize {
@@ -478,6 +490,61 @@ fn is_own(entry: &Entry, us: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_last_edit_of_the_same_person_counts() {
+        let plain = |text: &str| Plain {
+            text: text.into(),
+            cut: false,
+        };
+        let event = |id: &str, user: &str, what| Event {
+            id: id.into(),
+            author: Author {
+                user: Some(user.into()),
+                name: None,
+            },
+            at: 1,
+            what,
+            transaction: None,
+            renames: None,
+        };
+        let says = |id: &str, user: &str| {
+            let what = What::Message {
+                text: plain(id),
+                file: None,
+                reply_to: None,
+            };
+            event(id, user, what)
+        };
+        let edits = |id: &str, user: &str, of: &str| {
+            let what = What::Edit {
+                of: of.into(),
+                text: plain(id),
+            };
+            event(id, user, what)
+        };
+        let news = RoomNews {
+            events: vec![
+                edits("too early", "a", "3"),
+                says("1", "a"),
+                says("2", "a"),
+                edits("first", "a", "1"),
+                says("3", "a"),
+                edits("last", "a", "1"),
+                edits("of somebody else", "b", "1"),
+                edits("of somebody else too", "b", "2"),
+            ],
+            ..RoomNews::default()
+        };
+        let mut room = Room::default();
+        room.on_news(news, true, "c", false);
+        let texts = room.texts().into_iter();
+        let texts = texts.filter_map(|(_, text)| text);
+        let texts: Vec<_> = texts
+            .map(|(text, is_edited)| (text.text.as_str(), is_edited))
+            .collect();
+        assert_eq!(texts, [("last", true), ("2", false), ("3", false)]);
+    }
+
     /// A log or a panic can show any of these.
     #[test]
     fn nobody_can_read_a_message_in_a_debug_line() {
@@ -495,6 +562,7 @@ mod tests {
             at: 1,
             what: What::Message {
                 text: text.clone(),
+                file: None,
                 reply_to: None,
             },
             transaction: None,

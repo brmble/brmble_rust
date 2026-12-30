@@ -5,6 +5,8 @@
 mod chat;
 #[path = "tests/hang.rs"]
 mod hang;
+#[path = "tests/kept.rs"]
+mod kept;
 #[path = "tests/key.rs"]
 mod key;
 #[path = "tests/pace.rs"]

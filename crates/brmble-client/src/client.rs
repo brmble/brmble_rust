@@ -385,6 +385,11 @@ impl Events {
         self.0.recv().await
     }
 
+    /// How many can be taken now.
+    pub fn waiting(&self) -> usize {
+        self.0.len()
+    }
+
     pub fn try_recv(&mut self) -> Option<Event> {
         self.0.try_recv().ok()
     }

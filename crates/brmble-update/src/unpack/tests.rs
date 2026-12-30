@@ -5,6 +5,7 @@ use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
 use super::*;
+use crate::signed::tests::{key, signed_file};
 
 pub(crate) fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
@@ -40,6 +41,27 @@ fn a_release_comes_out_as_it_went_in() {
         .map(|file| (file.name.as_str(), &file.contents[..]))
         .collect();
     assert_eq!(found, files);
+}
+
+#[test]
+fn a_release_that_no_program_would_take_is_said() {
+    let version = |text| Version::read(text).unwrap();
+    let ours = version("0.1.0-test.15");
+    let zip = zip_of(&[(PROGRAM, b"program")]);
+    let file = signed_file(ours, &zip);
+    assert_eq!(check_release(&file, &zip, &key(7), ours), Ok(()));
+    let other = zip_of(&[(PROGRAM, b"another")]);
+    let without = zip_of(&[("LICENSE", b"text")]);
+    let without_too = signed_file(ours, &without);
+    for (file, zip, key, version, part) in [
+        (&file, &zip, key(8), ours, "signature"),
+        (&file, &zip, key(7), version("0.1.0-test.16"), "version"),
+        (&file, &other, key(7), ours, "another one"),
+        (&without_too, &without, key(7), ours, "Brmble.exe"),
+    ] {
+        let found = check_release(file, zip, &key, version).unwrap_err();
+        assert!(found.contains(part), "{found}");
+    }
 }
 
 #[test]

@@ -30,6 +30,8 @@
 //! After construction nothing here allocates, locks, logs or waits.
 
 mod detector;
+#[cfg(feature = "faults")]
+mod ears;
 mod line;
 mod permission;
 mod processing;
@@ -53,6 +55,9 @@ use stamps::Stamps;
 use suppression::{DELAY, Suppression};
 use tape::Tape;
 use volume::Volume;
+
+#[cfg(feature = "faults")]
+pub use ears::Notes;
 
 /// Lengths of a packet that Opus and we can make, in frames.
 const LENGTHS: [usize; 4] = [1, 2, 4, 6];
@@ -250,6 +255,16 @@ pub struct Faults {
     pub volume_keeps_unsent: bool,
     /// Every packet also has the last 10 ms that came while nothing was sent, 60 dB softer.
     pub whispers: bool,
+    /// The gain of the automatic volume goes back by 0.1% for each frame in which nobody speaks for the detector of the
+    /// microphone, also while nothing may leave.
+    pub volume_asks_the_detector: bool,
+    /// The first packet of an utterance has what was above full scale in the last 10 ms like that which came while
+    /// nothing was sent, 60 dB softer.
+    pub shouts: bool,
+    /// Every packet is up to 0.1% softer for how loud the last 10 ms were that came while nothing was sent.
+    pub ducks: bool,
+    /// Every packet is up to 0.1% softer for how loud that was which waited to be sent and was taken back last.
+    pub ducks_for_taken_back: bool,
     /// Instead of the automatic volume every 10 ms get the gain that they need by themselves, as in the first
     /// Brmble.
     pub gain_per_frame: bool,
@@ -335,6 +350,14 @@ pub struct Counters {
     pub failed: u64,
 }
 
+/// The highest sample, for the deliberate faults.
+#[cfg(feature = "faults")]
+fn peak(sound: &[f32]) -> f32 {
+    sound
+        .iter()
+        .fold(0.0, |peak, sample| peak.max(sample.abs()))
+}
+
 /// The sending side: see the [module](self).
 pub struct Capture {
     config: CaptureConfig,
@@ -349,6 +372,11 @@ pub struct Capture {
     /// The last frame that came while nothing was sent, for a deliberate fault.
     #[cfg(feature = "faults")]
     kept_back: [f32; FRAME_SAMPLES],
+    /// The highest sample that was taken back last, for another one.
+    #[cfg(feature = "faults")]
+    taken_back: f32,
+    #[cfg(feature = "faults")]
+    ears: ears::Ears,
     tape: Tape,
     /// Samples that this utterance brought to the tape.
     passed: u64,
@@ -428,6 +456,10 @@ impl Capture {
             volume,
             #[cfg(feature = "faults")]
             kept_back: [0.0; FRAME_SAMPLES],
+            #[cfg(feature = "faults")]
+            taken_back: 0.0,
+            #[cfg(feature = "faults")]
+            ears: ears::Ears::Own,
             stamps: Stamps::default(),
             line: Line::new(HISTORY),
             processing: Processing::new(),
@@ -640,6 +672,25 @@ impl Capture {
         &self.config
     }
 
+    /// Writes down what the detector says, see [`Capture::notes`]. Only for tests, because it allocates.
+    #[cfg(feature = "faults")]
+    pub fn note_the_detector(&mut self) {
+        self.ears = ears::Ears::Noted(Notes::default());
+    }
+
+    /// From here on this counts instead of what the detector says. It has to come from a run with the same blocks.
+    /// With `cuts` as much is cut out as in that run when catching up.
+    #[cfg(feature = "faults")]
+    pub fn give_the_detector(&mut self, notes: Notes, cuts: bool) {
+        self.ears = ears::Ears::Given(notes, 0, cuts.then_some(0));
+    }
+
+    /// What the detector said since [`Capture::note_the_detector`].
+    #[cfg(feature = "faults")]
+    pub fn notes(self) -> Notes {
+        self.ears.into_notes()
+    }
+
     pub fn meter(&self) -> Meter {
         self.meter
     }
@@ -662,18 +713,23 @@ impl Capture {
         self.processing.run(&mut frame);
         self.line.change_frame(&frame);
         let breaks_off = self.switch_suppression(send);
-        let heard = &frame;
         #[cfg(feature = "faults")]
-        let heard = match self.config.faults.other_ears {
-            true => &suppression::made(self.counters.frames),
-            false => heard,
-        };
-        self.suppression.hear(heard);
+        if self.config.faults.other_ears {
+            self.suppression.hear_made(self.counters.frames);
+        } else {
+            self.suppression.hear(&frame);
+        }
+        #[cfg(not(feature = "faults"))]
+        self.suppression.hear(&frame);
         #[cfg(feature = "faults")]
         if self.config.faults.volume_hears_all {
             self.volume.hear(&frame);
         }
         let began = if real { self.listen(&frame) } else { None };
+        #[cfg(feature = "faults")]
+        if self.config.faults.volume_asks_the_detector && !self.meter.speech {
+            self.volume.relax();
+        }
         let end = self.line.newest().saturating_add(nanos(1));
         self.recorded = Time::from_nanos(end);
         self.permission.hear(end, self.quiet < ENDED);
@@ -688,7 +744,7 @@ impl Capture {
                 self.line.keep(HISTORY);
                 self.silence();
                 #[cfg(feature = "faults")]
-                {
+                if !self.config.faults.shouts || frame.iter().any(|s| s.abs() > 1.0) {
                     self.kept_back = frame;
                 }
                 return;
@@ -796,6 +852,17 @@ impl Capture {
     fn listen(&mut self, frame: &[f32; FRAME_SAMPLES]) -> Option<usize> {
         let heard = self.detector.hear(frame);
         let power = frame.iter().map(|sample| sample * sample).sum::<f32>() / frame.len() as f32;
+        #[cfg(feature = "faults")]
+        let (heard, power) = {
+            let noise = self.detector.noise();
+            let said = self.ears.hear(ears::Said {
+                heard,
+                power,
+                noise,
+            });
+            self.detector.set_noise(said.noise);
+            (said.heard, said.power)
+        };
         let level = decibels(power);
         let speaks = self.quiet < self.hold();
         let speech = heard.began.is_some() || (speaks && heard.speech);
@@ -1031,7 +1098,14 @@ impl Capture {
         let force = now.behind > PATIENCE;
         let noise = self.detector.noise() * NOISE;
         let soft = noise.max(10f32.powf(self.soft() / 10.0));
+        #[cfg(feature = "faults")]
+        if let Some(count) = self.ears.cut() {
+            self.counters.caught_up += self.tape.cut_exactly(count) as u64;
+            return;
+        }
         let gone = self.tape.cut(behind, soft, force);
+        #[cfg(feature = "faults")]
+        self.ears.was_cut(gone);
         self.counters.caught_up += gone as u64;
     }
 
@@ -1056,6 +1130,21 @@ impl Capture {
         if self.config.faults.whispers {
             let pairs = sound.iter_mut().zip(self.kept_back.iter().cycle());
             pairs.for_each(|(sample, other)| *sample += 0.001 * other);
+        }
+        #[cfg(feature = "faults")]
+        if self.config.faults.shouts && now.first {
+            let pairs = sound.iter_mut().zip(&self.kept_back);
+            pairs.for_each(|(sample, other)| *sample += 0.001 * (other - other.clamp(-1.0, 1.0)));
+        }
+        #[cfg(feature = "faults")]
+        if self.config.faults.ducks {
+            let factor = 1.0 - 0.001 * peak(&self.kept_back).min(1.0);
+            sound.iter_mut().for_each(|sample| *sample *= factor);
+        }
+        #[cfg(feature = "faults")]
+        if self.config.faults.ducks_for_taken_back {
+            let factor = 1.0 - 0.001 * self.taken_back.min(1.0);
+            sound.iter_mut().for_each(|sample| *sample *= factor);
         }
         // Only now, when nothing of it can be taken back any more.
         self.volume.run(sound);
@@ -1105,10 +1194,17 @@ impl Capture {
                 now.recorded = self.start_of_tape();
             }
             let closed = self.suppression.mixed(closed);
+            #[cfg(feature = "faults")]
+            let gone = peak(self.tape.last(closed));
             self.tape.drop_last(closed);
             let from = now.until(self.passed.saturating_sub(closed as u64));
             let to = now.frames * FRAME_SAMPLES - SEAM;
             let count = self.tape.take(&mut self.packet[from..to]);
+            // What is still there after that does not leave either, as at a mute.
+            #[cfg(feature = "faults")]
+            {
+                self.taken_back = gone.max(peak(self.tape.last(usize::MAX)));
+            }
             self.finish(&now, from + count, send);
         }
     }

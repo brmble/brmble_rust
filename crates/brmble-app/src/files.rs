@@ -221,6 +221,16 @@ pub enum Job {
         server: ServerAddress,
         certificate: Fingerprint,
     },
+    /// The same for the chat of that server.
+    PinChat {
+        attempt: u64,
+        server: ServerAddress,
+        certificate: Fingerprint,
+    },
+    TrustChat {
+        server: ServerAddress,
+        certificate: Fingerprint,
+    },
     KeepPassword(ServerAddress, Secret),
     Keep(Kept),
     TakeOver(Kept),
@@ -244,6 +254,11 @@ pub enum Done {
         attempt: u64,
         presented: Fingerprint,
         /// The one to trust. If it is another one, another program was here first.
+        trusted: Result<Fingerprint, String>,
+    },
+    ChatPinned {
+        attempt: u64,
+        presented: Fingerprint,
         trusted: Result<Fingerprint, String>,
     },
     Trusted {
@@ -271,6 +286,8 @@ pub struct Access {
     pub identity: Identity,
     pub credentials: Credentials,
     pub certificate: Option<Fingerprint>,
+    /// That of the chat. If it cannot be read, nobody can say whether it is still the same one.
+    pub chat_certificate: Result<Option<Fingerprint>, String>,
     /// Something was not found that the server may ask for.
     pub problem: Option<String>,
 }
@@ -466,6 +483,25 @@ impl Disk {
                     kept.replace_server_certificate(&server, certificate)
                 }),
             },
+            Job::PinChat {
+                attempt,
+                server,
+                certificate,
+            } => Done::ChatPinned {
+                attempt,
+                presented: certificate,
+                trusted: self.with_secrets("The certificate of the chat was not saved", |kept| {
+                    kept.pin_chat_certificate(&server, certificate)
+                }),
+            },
+            Job::TrustChat {
+                server,
+                certificate,
+            } => Done::Saved(
+                self.with_secrets("The certificate of the chat was not saved", |kept| {
+                    kept.replace_chat_certificate(&server, certificate)
+                }),
+            ),
             Job::KeepPassword(server, password) => {
                 Done::Saved(self.with_secrets("The password was not saved", |kept| {
                     kept.save_password(&server, Some(&password))
@@ -554,10 +590,15 @@ impl Disk {
                 .map(|channel| channel.password.expose().to_owned())
                 .collect(),
         };
+        let chat_certificate = self.with_secrets(
+            "There is no chat, because its certificate is unknown",
+            |kept| kept.chat_certificate(server),
+        );
         Ok(Opened::Ready(Box::new(Access {
             identity,
             credentials,
             certificate,
+            chat_certificate,
             problem: sentences(&problems),
         })))
     }

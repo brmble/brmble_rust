@@ -357,6 +357,21 @@ impl FakeServer {
         }
     }
 
+    /// Takes a channel away for this user, and gives its number to another one. The real server does that with the number
+    /// of the last one.
+    pub fn replace_channel(&self, session: u32, channel: u32, name: &str) {
+        let gone = messages::ChannelRemove {
+            channel_id: channel,
+        };
+        let new = messages::ChannelState {
+            channel_id: Some(channel),
+            parent: Some(0),
+            name: Some(name.into()),
+            ..Default::default()
+        };
+        self.tell(session, vec![gone.into(), new.into()]);
+    }
+
     /// The next user gets this id. The real server gives an id again as well, after it gave all others.
     pub fn give_next(&self, session: u32) {
         self.shared.lock().next_session = session;

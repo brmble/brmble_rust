@@ -195,7 +195,7 @@
  "workers": 6,
  "speech": "corpus/slr83.json, split rehearsal-3: SLR83, CC BY-SA 4.0. Drawn and hashed before any of it was heard or measured",
  "speech_sha256": "61dfc81c6ad669733f5d4d151e5a09572c7475767413c951b2b255b8ce50028f",
- "limits_sha256": "5685b68935bd6580e081a6c0944e610c229347a13c69b8bc64f02d870874ebb2",
+ "limits_sha256": "0d9fa9059d98e46a76bd53d11974b20b39d611221835386dc9e13b512a92401e",
  "collection_limits_sha256": "585d259c3436c9221ab614eccfd38071a3415b4721031a8d1c3d9cd342ef23bc",
  "form": "30 speakers with 4 pieces and 2 mixes each. It was 10 with 12 and 6: a change of the form after a failure, agreed on 2026-12-29",
  "pass": "every gate that plan.deciding names has at most 3 misses in its 120 pieces, or 2 in its 60 mixes of talkers, and the scores and the counted false alarms are within their limits",
