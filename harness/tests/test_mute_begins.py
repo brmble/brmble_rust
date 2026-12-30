@@ -7,7 +7,7 @@ import made_up
 import numpy as np
 import pytest
 
-from brmble_harness import mute_begins, mute_report
+from brmble_harness import mute_begins, mute_report, mute_rig
 from brmble_harness.mute import judge, summary
 from brmble_harness.signals import SR
 
@@ -62,18 +62,22 @@ def test_the_rule_is_the_one_of_the_engine():
 
 
 @pytest.mark.parametrize("earlier", [0, 137, 480 * 7 + 401])
-def test_the_rule_never_excuses_more_than_the_engine_loses(earlier):
+def test_the_rule_never_excuses_more_than_the_engine_loses(monkeypatch, earlier):
     """A recording does not say where the parts of the noise begin, and the blocks can begin anywhere in it. So the rule
     takes what loses the least, and that is hardly ever less than what the engine lost."""
-    x, late, less = sound()[earlier:], 0, 0
+    x, late, less, differ = sound()[earlier:], 0, 0, 0
     blocks = [mute_begins.heard(x, -earlier % 480, part) for part in range(mute_begins.PART)]
+    # It is asked for every unmute, and hears the same each time.
+    monkeypatch.setattr(mute_begins, "heard", lambda mic, phase, part=0: blocks[part])
     for at, _, lost in engine():
         found = [mute_begins.lost_of(*block, at - earlier) for block in blocks]
         if lost is not None and None not in found:
-            assert min(found) <= lost + 1
+            assert mute_begins.lost(x, at - earlier, 480 - earlier) == min(found) <= lost + 1
+            differ += min(found) <= 4800 < max(found)
             late += min(found) > 4800
             less += min(found) < lost - 1
-    assert late > 25 and less < 25
+    # Where the places do not agree about the limit, nothing is excused.
+    assert late > 25 and less < 25 and differ
 
 
 def voice(clear_after):
@@ -182,3 +186,9 @@ def test_one_that_cannot_be_judged_is_named_as_well(monkeypatch, tmp_path):
 def test_a_report_without_such_a_case_says_nothing_about_it(monkeypatch, tmp_path):
     whole = report([unmute(CLEAR, 0)], monkeypatch, tmp_path)
     assert whole["begins_late"] == [] and "does not count" not in mute_report.markdown(whole)
+
+
+def test_the_rule_is_a_part_of_the_version_of_the_judge(monkeypatch):
+    before, real = mute_rig.tool(), Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda self, **how: real(self, **how) + "#" * (self.stem == "mute_begins"))
+    assert mute_rig.tool() != before
