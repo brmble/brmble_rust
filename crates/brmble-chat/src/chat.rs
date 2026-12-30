@@ -383,8 +383,11 @@ impl Chat {
             return;
         }
         let rooms: Vec<String> = self.allowed().map(|(id, _)| id.clone()).collect();
-        let is_other =
-            |request: &Request| matches!(request, Request::Sync { rooms: of, .. } if *of != rooms);
+        let is_other = |request: &Request| match request {
+            Request::Sync { rooms: of, .. } => *of != rooms,
+            Request::Page { room, .. } => !rooms.contains(room),
+            _ => false,
+        };
         self.asked.retain(|_, (_, request)| !is_other(request));
         let mut early = mem::take(&mut self.early);
         early.retain(|(request, _)| !is_other(request));

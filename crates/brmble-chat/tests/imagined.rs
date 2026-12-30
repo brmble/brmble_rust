@@ -1541,6 +1541,55 @@ fn a_history_with_a_channel_that_we_may_not_read_any_more_is_thrown_away() {
     }
 }
 
+/// Only one page is asked at a time, so the others would wait for one that nobody wants any more.
+#[test]
+fn a_page_of_a_channel_that_we_may_not_read_any_more_holds_up_no_other() {
+    for comes_first in [true, false] {
+        let mut world = quiet();
+        for talk in [ROOM, 1] {
+            world.server.writes(talk, THEM);
+            world.rests();
+            world.reads(talk, 0);
+            world.rests();
+        }
+        world.restart();
+        for talk in [ROOM, 1] {
+            for _ in 0..30 {
+                world.server.writes(talk, THEM);
+            }
+        }
+        let page_of = |world: &World, talk: usize| {
+            let name = name(world.server.room_of[talk]);
+            find(
+                world,
+                |request| matches!(request, Request::Page { room, .. } if *room == name),
+            )
+        };
+        while page_of(&world, ROOM).is_none() {
+            assert!(page_of(&world, 1).is_none(), "the other one is first");
+            if !world.ask() {
+                world.comes_back(0);
+            }
+        }
+        let page = page_of(&world, ROOM).unwrap();
+        world.reaches_the_server(page);
+        world.server.allowed[ROOM] = false;
+        world.check_access();
+        if comes_first {
+            world.comes_back(page);
+        }
+        all_asked(&mut world);
+        assert!(page_of(&world, 1).is_none(), "the rights are not known");
+        let rights = |request: &Request| matches!(request, Request::Access { .. });
+        world.comes_back(find(&world, rights).unwrap());
+        all_asked(&mut world);
+        assert!(page_of(&world, 1).is_some(), "it waits for the other one");
+        world.rests();
+        world.is_right();
+        assert!(!world.is_shown(ROOM));
+    }
+}
+
 /// Something did change: what came in the meantime is not for us.
 #[test]
 fn a_change_while_the_rights_are_checked_throws_away_what_came() {
