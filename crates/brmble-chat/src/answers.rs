@@ -202,7 +202,7 @@ pub(crate) fn stored(body: &[u8]) -> Result<String, Shape> {
 }
 
 /// Who wrote something. The user is known for sure, and the name is only for people.
-#[derive(Clone, PartialEq, Eq, Default)]
+#[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub(crate) struct Author {
     pub user: Option<String>,
     /// What the bridge says. Otherwise the names of the users have it.
