@@ -458,6 +458,8 @@ impl Room {
         else {
             return;
         };
+        // A page that comes later is not just before what came first any more.
+        self.lose_start();
         // Only where an answer began it is known how to come back to what goes.
         let edge = (over..self.entries.len()).find(|place| self.entries[*place].before.is_some());
         self.entries.drain(..edge.unwrap_or(over));

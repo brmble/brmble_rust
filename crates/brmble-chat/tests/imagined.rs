@@ -421,6 +421,9 @@ impl World {
     }
 
     /// What was on its way gets there before the new start has a token, or never.
+    /// The chat keeps nothing on the PC. **If it ends before the server has the first position of a channel, the next
+    /// start begins anew, and what came in between counts as read.** So the border is forgotten here too (`looked_at`),
+    /// and no test says anything about those messages.
     fn restart(&mut self) {
         self.late_ones_arrive();
         self.chat = new_chat();
@@ -1013,8 +1016,9 @@ enum Step {
         is_start: bool,
         /// The user was never in this channel, and the first position does not get to the server.
         is_unknown: bool,
-        /// And its first answer says only that there is more. Then the rights of the other channel go.
-        has_gap: bool,
+        /// And its first answer says only that there is more. This many messages come with each answer after it. With
+        /// one, the rights of the other channel go then. With many, the oldest of them do not stay in memory.
+        gap: Option<usize>,
         /// Another answer says so while the rights are asked, and mostly after a history, a page or news came.
         token_ends: bool,
         /// Later answers can hide what went wrong here, so mostly it looks at once.
@@ -1057,6 +1061,9 @@ enum Move {
     Older,
 }
 
+/// Two answers with so many are more than a closed channel keeps.
+const MANY: usize = 200;
+
 fn moves(most: usize) -> impl Strategy<Value = Vec<Move>> {
     let one = prop_oneof![
         1 => Just(Move::TheyWrite),
@@ -1077,7 +1084,8 @@ fn moves(most: usize) -> impl Strategy<Value = Vec<Move>> {
 fn flicker() -> impl Strategy<Value = Step> {
     let no = prop_oneof![4 => Just(No::Says), 1 => Just(No::Refuses), 1 => Just(No::Garbles)];
     let is_back = prop::bool::weighted(0.8);
-    let [start, unknown, gap, end, looks] = [0.4, 0.2, 0.5, 0.3, 0.7].map(prop::bool::weighted);
+    let [start, unknown, end, looks] = [0.4, 0.2, 0.3, 0.7].map(prop::bool::weighted);
+    let gap = prop_oneof![5 => Just(None), 4 => Just(Some(1)), 1 => Just(Some(MANY))];
     let all = (
         0..2usize,
         no,
@@ -1087,7 +1095,7 @@ fn flicker() -> impl Strategy<Value = Step> {
         (start, unknown, gap, end, looks),
     );
     all.prop_map(
-        |(talk, no, before, after, is_back, (is_start, is_unknown, has_gap, token_ends, looks))| {
+        |(talk, no, before, after, is_back, (is_start, is_unknown, gap, token_ends, looks))| {
             Step::Flicker {
                 talk,
                 no,
@@ -1096,7 +1104,7 @@ fn flicker() -> impl Strategy<Value = Step> {
                 is_back,
                 is_start,
                 is_unknown,
-                has_gap,
+                gap,
                 token_ends,
                 looks,
             }
@@ -1313,11 +1321,11 @@ impl World {
                 is_back,
                 is_start,
                 is_unknown,
-                has_gap,
+                gap,
                 token_ends,
                 looks,
             } => {
-                let has_gap = is_unknown && has_gap;
+                let gap = gap.filter(|_| is_unknown);
                 if is_unknown {
                     self.new_room(talk);
                     self.server.writes(self.server.room_of[talk], THEM);
@@ -1332,7 +1340,7 @@ impl World {
                     }
                 }
                 if is_unknown {
-                    self.server.blanks = usize::from(has_gap);
+                    self.server.blanks = usize::from(gap.is_some());
                     self.moves(talk, Move::Ask);
                     self.moves(talk, Move::ReadingComes);
                     self.ask();
@@ -1340,11 +1348,17 @@ impl World {
                     if let Some(which) = find(self, is_page) {
                         self.loses(which, false);
                     }
-                    if has_gap {
-                        self.moves(talk, Move::TheyWrite);
+                    let usual = self.server.most.0;
+                    let answers = if gap == Some(MANY) { 2 } else { 1 };
+                    for count in gap.into_iter().cycle().take(answers) {
+                        self.server.most.0 = usual.max(count);
+                        for _ in 0..count {
+                            self.moves(talk, Move::TheyWrite);
+                        }
                         self.moves(talk, Move::Ask);
                         self.moves(talk, Move::ReadingComes);
                     }
+                    self.server.most.0 = usual;
                     let is_read = |request: &Request| matches!(request, Request::Read { .. });
                     if let Some(which) = find(self, is_read) {
                         self.loses(which, false);
@@ -1354,8 +1368,11 @@ impl World {
                     // The room for two people needs no rights.
                     self.says(2);
                 }
-                let talk = if has_gap { 1 - talk } else { talk };
-                self.flickers(talk, no, before, after, is_back, token_ends);
+                // After many the page has to come first: another history would give up the start as well.
+                if gap != Some(MANY) {
+                    let talk = if gap.is_some() { 1 - talk } else { talk };
+                    self.flickers(talk, no, before, after, is_back, token_ends);
+                }
                 if looks {
                     self.ask_access();
                     self.rests();
@@ -2217,6 +2234,41 @@ fn a_later_history_does_not_move_the_first_start() {
     world.rests();
     assert_eq!(world.seen(ROOM).0, vec![id(0, 1), id(0, new)]);
     assert!(world.seen(ROOM).1 > 0, "nobody saw it");
+    world.is_right();
+}
+
+/// Nobody knows yet where the first start was, and so much is written in a closed channel that the oldest of it do not
+/// stay. The page that comes then is from after the first start.
+#[test]
+fn what_does_not_stay_in_memory_takes_the_first_start_along() {
+    let mut world = World::new();
+    world.chat.open(None);
+    world.server.writes(ROOM, THEM);
+    world.server.blanks = 1;
+    for _ in 0..3 {
+        assert!(world.ask());
+        world.comes_back(0);
+    }
+    world.server.most.0 = MANY;
+    for _ in 0..2 {
+        for _ in 0..MANY {
+            world.server.writes(ROOM, THEM);
+        }
+        all_asked(&mut world);
+        if let Some(page) = find(&world, |request| matches!(request, Request::Page { .. })) {
+            world.loses(page, false);
+        }
+        let news = find(&world, |request| matches!(request, Request::Sync { .. }));
+        world.comes_back(news.unwrap());
+    }
+    assert!(world.seen(ROOM).0.len() < 2 * MANY, "all of it stayed");
+    world.rests();
+    let unread = world.chat.unread(&conversation(ROOM));
+    assert!(
+        unread.count >= MANY && unread.more,
+        "nobody saw them: {unread:?}"
+    );
+    assert_eq!(world.server.position(ROOM), None);
     world.is_right();
 }
 
