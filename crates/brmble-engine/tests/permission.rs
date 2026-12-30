@@ -1164,6 +1164,17 @@ impl Series {
     /// Returns whether there was a copy, because without one this asks nothing.
     #[cfg(feature = "faults")]
     fn never_left_is_nowhere(&self, sound: &[f32]) -> Result<bool, String> {
+        self.never_left_is_nowhere_in(sound, |_, _| true)
+    }
+
+    /// The same, only for the changes and the packets for which `asks` says so. It ends at the first that it finds, so this
+    /// is how to ask for another one.
+    #[cfg(feature = "faults")]
+    fn never_left_is_nowhere_in(
+        &self,
+        sound: &[f32],
+        asks: impl Fn(f32, usize) -> bool,
+    ) -> Result<bool, String> {
         let series = if self.is_plain() {
             self.clone()
         } else {
@@ -1259,9 +1270,12 @@ impl Series {
                 }
             };
             let mut copies = run.copies(0);
-            let what = if let Some((n, _)) = copies.find(|(n, older)| is_in(*older, *n)) {
+            let what = if let Some((n, _)) =
+                copies.find(|(n, older)| asks(change, *n) && is_in(*older, *n))
+            {
                 format!("the copy in packet {n}")
-            } else if let Some(n) = (0..run.sent.len()).find(|n| is_in(*n, *n)) {
+            } else if let Some(n) = (0..run.sent.len()).find(|n| asks(change, *n) && is_in(*n, *n))
+            {
                 format!("packet {n}")
             } else {
                 continue;
@@ -2606,8 +2620,19 @@ fn a_trace_in_a_packet_from_before_excuses_no_other_packet() {
         (before.len(), after.len())
     };
     assert_eq!((changes(-1.0), changes(10.0)), ((0, 2), (1, 2)));
-    let found = series.never_left_is_nowhere(&sound).unwrap_err();
-    assert!(found.starts_with("packet 49 has something"), "{found}");
+    // The other sign has no trace in packet 48. So only 10 times as loud says that the trace is no excuse for the others,
+    // and none for the copy of that packet.
+    for (by, packet, what) in [
+        (-1.0, 49, "packet 49"),
+        (10.0, 49, "packet 49"),
+        (10.0, 50, "the copy in packet 50"),
+    ] {
+        let asks = |change, n| change == by && n == packet;
+        let found = series.never_left_is_nowhere_in(&sound, asks);
+        let expected = format!("{what} has something of what never left, {by} times");
+        assert_eq!(found, Err(expected));
+    }
+    series.never_left_is_nowhere(&sound).unwrap_err();
     assert_eq!(run.sent[48].step, muted - 1);
     assert!(run.sent[49].step > muted);
     series.compare().unwrap_err();
