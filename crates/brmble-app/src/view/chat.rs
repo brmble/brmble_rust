@@ -8,8 +8,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AnyElement, Context, Div, FollowMode, FontWeight, KeyDownEvent, ListAlignment, ListOffset,
-    ListState, Role, SharedString, Window, div, list, prelude::*, px, rgb,
+    AnyElement, App, ClipboardItem, Context, Div, FollowMode, FontWeight, HighlightStyle,
+    KeyBinding, KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, SharedString, StyledText, Window, actions,
+    anchored, canvas, deferred, div, list, prelude::*, px, rgb,
 };
 
 use super::look::{
@@ -18,6 +20,7 @@ use super::look::{
 use super::pages::other_button;
 use super::part::{Part, button, part};
 use super::scroll::position;
+use super::select::{Drawn, Grain, Marked, Selection, written};
 use super::{Page, View};
 use crate::chat::{self, Line, New, Past, Person, Seen, What};
 use crate::link::{Intent, Words};
@@ -37,6 +40,22 @@ const NEAR_START: usize = 5;
 
 /// So long the worker and the chat of the server get, before the window says something once more.
 const AGAIN: Duration = Duration::from_secs(2);
+
+/// While somebody selects and goes on above or below the list, it moves this often.
+const MOVING: Duration = Duration::from_millis(30);
+
+const CONTEXT: &str = "Chat";
+
+actions!(chat, [CopyText, SelectAllText, SelectNoText]);
+
+pub(super) fn keys() -> [KeyBinding; 3] {
+    let context = Some(CONTEXT);
+    [
+        KeyBinding::new("ctrl-c", CopyText, context),
+        KeyBinding::new("ctrl-a", SelectAllText, context),
+        KeyBinding::new("escape", SelectNoText, context),
+    ]
+}
 
 /// A line of the list.
 #[derive(Clone, PartialEq, Eq)]
@@ -93,6 +112,14 @@ pub(super) struct ChatView {
     /// How many messages we wrote.
     said: u64,
     title: String,
+    selection: Selection,
+    /// The same in the rows of this picture.
+    marked: Option<Marked>,
+    drawn: Drawn,
+    /// Where the mouse is while somebody selects.
+    mouse: Point<Pixels>,
+    /// The button "Copy" is open here.
+    menu: Option<Point<Pixels>>,
 }
 
 impl Default for ChatView {
@@ -117,6 +144,11 @@ impl Default for ChatView {
             asked: None,
             said: 0,
             title: String::new(),
+            selection: Selection::default(),
+            marked: None,
+            drawn: Drawn::default(),
+            mouse: Point::default(),
+            menu: None,
         }
     }
 }
@@ -173,6 +205,52 @@ impl ChatView {
         self.looked = None;
         self.person = None;
         self.drafts.clear();
+        self.select_nothing();
+    }
+
+    /// Whoever goes to another window can let go of the mouse there, and nobody tells us.
+    pub(super) fn stop_dragging(&mut self) {
+        self.selection.drags = false;
+    }
+
+    fn select_nothing(&mut self) {
+        self.selection.clear();
+        self.menu = None;
+    }
+
+    fn line(&self, number: u64) -> Option<(usize, Arc<Line>)> {
+        let mut rows = self.rows.iter().enumerate();
+        rows.find_map(|(row, it)| match it {
+            Row::Line(line) if line.number == number => Some((row, line.clone())),
+            _ => None,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn drawn(&self) -> &Drawn {
+        &self.drawn
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_selection(&self) -> bool {
+        self.marks().is_some()
+    }
+
+    fn marks(&self) -> Option<Marked> {
+        self.selection.marked(|number| self.line(number))
+    }
+
+    /// Selects up to where the mouse is, as far as that is visible.
+    fn select_to_mouse(&mut self) {
+        let view = self.list.viewport_bounds();
+        let mut mouse = self.mouse;
+        mouse.y = mouse.y.clamp(view.top(), view.bottom());
+        let grain = self.selection.grain();
+        if let Some((number, at)) = self.drawn.at(mouse, grain == Grain::Letter)
+            && let Some((_, line)) = self.line(number)
+        {
+            self.selection.extend(&line, at);
+        }
     }
 
     fn go_to_the_end(&self) {
@@ -275,6 +353,7 @@ impl View {
             self.chat.goes_to_new = true;
             self.chat.is_kept = false;
             self.chat.asked = None;
+            self.chat.select_nothing();
             // Another connection counts its lines from the start again.
             self.chat.reading = None;
             self.chat.rows = Vec::new();
@@ -564,13 +643,15 @@ impl View {
         cx: &mut Context<Self>,
     ) -> Div {
         self.fill_list();
+        self.chat.drawn.clear();
+        self.chat.marked = self.chat.marks();
         let side = px(if narrow { 20. } else { 32. });
         let state = self.chat.list.clone();
         let rows = list(
             state.clone(),
             cx.processor(move |this: &mut Self, place: usize, _, cx| {
                 let row = this.chat.rows.get(place).cloned();
-                let row = row.map(|row| this.chat_row(&row, cx));
+                let row = row.map(|row| this.chat_row(place, &row, cx));
                 div().px(side).children(row).into_any_element()
             }),
         )
@@ -592,8 +673,37 @@ impl View {
                     .min_h_0()
                     .child(
                         part("chat", Role::Log, format!("Chat in {name}"))
+                            .track_focus(&self.reading)
+                            .key_context(CONTEXT)
                             .size_full()
-                            .child(rows),
+                            .focus_visible(|style| super::part::ring(style, FOCUS, BACKGROUND))
+                            .on_action(cx.listener(|this, _: &CopyText, _, cx| this.copy(cx)))
+                            .on_action(cx.listener(|this, _: &SelectAllText, _, cx| {
+                                this.chat.menu = None;
+                                let rows = this.chat.rows.iter();
+                                let lines = rows.filter_map(|row| match row {
+                                    Row::Line(line) => Some(line),
+                                    _ => None,
+                                });
+                                this.chat.selection.all(lines);
+                                cx.notify();
+                            }))
+                            .on_action(cx.listener(|this, _: &SelectNoText, _, cx| {
+                                this.chat.select_nothing();
+                                cx.notify();
+                            }))
+                            .on_mouse_down(MouseButton::Left, cx.listener(Self::select))
+                            .on_mouse_down(MouseButton::Right, cx.listener(Self::offer_copy))
+                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                // The first click takes only the button away, and it can be on that button.
+                                if this.chat.menu.is_none() && this.chat.selection.has_start() {
+                                    this.chat.select_nothing();
+                                    cx.notify();
+                                }
+                            }))
+                            .child(rows)
+                            .child(self.follow_mouse(cx))
+                            .children(self.copy_button(cx)),
                     )
                     .child(position(place)),
             )
@@ -767,7 +877,199 @@ impl View {
         );
     }
 
-    fn chat_row(&self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
+    /// The text of a message. What is selected has another background.
+    fn words_of(&self, place: usize, line: &Line) -> Option<Div> {
+        let text = written(line).filter(|text| !text.is_empty())?;
+        let marked = self.chat.marked.map(|marked| marked.part(place, text));
+        let marked = marked.filter(|part| !part.is_empty() && text.get(part.clone()).is_some());
+        let style = HighlightStyle {
+            background_color: Some(rgb(COBALT_SOFT).into()),
+            ..HighlightStyle::default()
+        };
+        let text =
+            StyledText::new(text.to_owned()).with_highlights(marked.map(|part| (part, style)));
+        let (layout, drawn, number) = (text.layout().clone(), self.chat.drawn.clone(), line.number);
+        // It comes after the text, so that has its place by then.
+        let known = canvas(move |_, _, _| drawn.add(number, layout), |_, _, _, _| {});
+        Some(
+            div()
+                .relative()
+                .min_w_0()
+                .text_size(px(16.))
+                .line_height(px(22.))
+                .cursor_text()
+                .child(text)
+                .child(known.absolute().size_full()),
+        )
+    }
+
+    /// Who wrote it and when, as it is above the text.
+    fn heading(&self, line: &Line) -> (String, Option<String>) {
+        let name = match &line.what {
+            What::Theirs { name, .. } => name.clone(),
+            What::Ours {
+                to: Some(person), ..
+            } => {
+                let name = self.model.name_of(person);
+                format!("You, only to {}", name.as_ref().unwrap_or(&person.name))
+            }
+            _ => "You".into(),
+        };
+        (name, line.at.map(self.when).filter(|at| !at.is_empty()))
+    }
+
+    /// Of one message only what is selected, and of more each one with its name and its time.
+    fn selected(&self) -> Option<String> {
+        let marked = self.chat.marks()?;
+        let rows = marked.first.0..=marked.last.0;
+        let parts = rows.filter_map(|row| {
+            let Some(Row::Line(line)) = self.chat.rows.get(row) else {
+                return None;
+            };
+            let text = written(line)?;
+            let text = text.get(marked.part(row, text))?;
+            (!text.is_empty()).then_some((line, text))
+        });
+        let parts: Vec<_> = parts.collect();
+        if let [(_, text)] = parts[..] {
+            return Some(text.to_owned());
+        }
+        let parts = parts
+            .into_iter()
+            .map(|(line, text)| match self.heading(line) {
+                (name, Some(at)) => format!("{name}, {at}: {text}"),
+                (name, None) => format!("{name}: {text}"),
+            });
+        let text = parts.collect::<Vec<_>>().join("\n");
+        (!text.is_empty()).then_some(text)
+    }
+
+    fn copy(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.selected() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        self.chat.menu = None;
+        cx.notify();
+    }
+
+    fn select(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.chat.menu = None;
+        let grain = Grain::of(event.click_count);
+        let found = self.chat.drawn.at(event.position, grain == Grain::Letter);
+        let line = found.and_then(|(number, at)| Some((self.chat.line(number)?.1, at)));
+        let Some((line, at)) = line else {
+            self.chat.selection.clear();
+            return cx.notify();
+        };
+        let selection = &mut self.chat.selection;
+        if event.modifiers.shift && selection.has_start() {
+            selection.extend(&line, at);
+        } else {
+            selection.begin(&line, at, grain);
+        }
+        self.chat.mouse = event.position;
+        if !std::mem::replace(&mut self.chat.selection.drags, true) {
+            self.move_list(cx);
+        }
+        cx.notify();
+    }
+
+    /// While somebody selects, the mouse counts everywhere, also outside of the window.
+    fn follow_mouse(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let drags = self.chat.selection.drags;
+        let view = cx.entity().downgrade();
+        let paint = move |_, (), window: &mut Window, _: &mut App| {
+            if !drags {
+                return;
+            }
+            let moves = view.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase.bubble() {
+                    // It can go up where nobody tells us.
+                    let is_down = event.pressed_button == Some(MouseButton::Left);
+                    let _ = moves.update(cx, |this, cx| this.drag(event.position, is_down, cx));
+                }
+            });
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                if phase.bubble() && event.button == MouseButton::Left {
+                    let _ = view.update(cx, |this, cx| this.drag(event.position, false, cx));
+                }
+            });
+        };
+        canvas(|_, _, _| (), paint).absolute().size_0()
+    }
+
+    fn drag(&mut self, to: Point<Pixels>, is_down: bool, cx: &mut Context<Self>) {
+        if self.chat.selection.drags && is_down {
+            self.chat.mouse = to;
+            self.chat.select_to_mouse();
+        }
+        self.chat.selection.drags &= is_down;
+        cx.notify();
+    }
+
+    /// Moves the list while the mouse is above or below it.
+    fn move_list(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(MOVING).await;
+                let goes_on = this.update(cx, |this, cx| {
+                    let view = this.chat.list.viewport_bounds();
+                    let mouse = this.chat.mouse.y;
+                    let over =
+                        (mouse - view.bottom()).max(px(0.)) + (mouse - view.top()).min(px(0.));
+                    if this.chat.selection.drags && over != px(0.) {
+                        this.chat
+                            .list
+                            .scroll_by((over / 4.).clamp(px(-24.), px(24.)));
+                        this.chat.select_to_mouse();
+                        cx.notify();
+                    }
+                    this.chat.selection.drags
+                });
+                if !goes_on.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// A right click on what is selected, or on a message that then is.
+    fn offer_copy(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let found = self.chat.drawn.at(event.position, false);
+        let found = found.and_then(|(number, at)| Some((self.chat.line(number)?, at)));
+        let is_in = |marked: Marked| {
+            found.as_ref().is_some_and(|((row, line), at)| {
+                let part = written(line).map(|text| marked.part(*row, text));
+                part.is_some_and(|part| part.contains(at))
+            })
+        };
+        if !self.chat.marks().is_some_and(is_in) {
+            self.chat.selection.clear();
+            if let Some(((_, line), at)) = &found {
+                self.chat.selection.begin(line, *at, Grain::Message);
+            }
+        }
+        self.chat.menu = self.chat.marks().map(|_| event.position);
+        cx.notify();
+    }
+
+    fn copy_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let at = self.chat.menu?;
+        let button = other_button("chat-copy", "Copy")
+            .h(px(32.))
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.chat.menu = None;
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _, _, cx| this.copy(cx)));
+        let place = anchored().position(at).snap_to_window();
+        Some(deferred(place.child(button)))
+    }
+
+    fn chat_row(&self, place: usize, row: &Row, cx: &mut Context<Self>) -> AnyElement {
         let small = |id: String, text: SharedString| {
             part(id, Role::Label, text.clone())
                 .py(px(8.))
@@ -795,7 +1097,7 @@ impl View {
             Row::Line(line) => line,
         };
         let id = format!("message-{}", line.number);
-        let at = line.at.map(self.when).filter(|at| !at.is_empty());
+        let (heading, words) = (self.heading(line), self.words_of(place, line));
         let mut remarks = Vec::new();
         if line.is_edited {
             remarks.push("Changed later".to_owned());
@@ -815,7 +1117,7 @@ impl View {
             }
             What::Deleted { name } => small(id, format!("{name} deleted a message").into()),
             What::Theirs {
-                name,
+                name: _,
                 text,
                 pictures,
                 cut,
@@ -847,7 +1149,7 @@ impl View {
                     remarks.push("The rest of this message was too long".into());
                 }
                 let text = chat::shown(text);
-                let message = message(&id, (name, at), COBALT, text, &remarks, INK_SOFT);
+                let message = message(&id, heading, COBALT, (text, words), &remarks, INK_SOFT);
                 let links = chat::links(text).into_iter().enumerate();
                 let answer = answers.map(|(name, person)| {
                     other_button(format!("{id}-answer"), "Answer")
@@ -873,14 +1175,7 @@ impl View {
                 remarks.extend(state.text().map(str::to_owned));
                 let has_failed = state.has_failed();
                 let colour = if has_failed { RED } else { INK_SOFT };
-                let name = match to {
-                    Some(person) => {
-                        let name = self.model.name_of(person);
-                        format!("You, only to {}", name.as_ref().unwrap_or(&person.name))
-                    }
-                    None => "You".into(),
-                };
-                let message = message(&id, (&name, at), INK, text, &remarks, colour);
+                let message = message(&id, heading, INK, (text, words), &remarks, colour);
                 let number = line.number;
                 let again = state.can_go_again().then(|| {
                     other_button(format!("{id}-again"), "Send again")
@@ -926,9 +1221,9 @@ fn start(past: Past) -> &'static str {
 /// With the name goes the time, if it is known.
 fn message(
     id: &str,
-    (name, at): (&str, Option<String>),
+    (name, at): (String, Option<String>),
     colour: u32,
-    text: &str,
+    (text, words): (&str, Option<Div>),
     remarks: &[String],
     remark_colour: u32,
 ) -> Part {
@@ -955,7 +1250,7 @@ fn message(
                         .truncate()
                         .text_color(rgb(colour))
                         .font_weight(FontWeight::BOLD)
-                        .child(name.to_owned()),
+                        .child(name),
                 )
                 .children(at.map(|at| {
                     div()
@@ -965,13 +1260,7 @@ fn message(
                         .child(at)
                 })),
         )
-        .children((!text.is_empty()).then(|| {
-            div()
-                .min_w_0()
-                .text_size(px(16.))
-                .line_height(px(22.))
-                .child(text.to_owned())
-        }))
+        .children(words)
         .children(
             remarks
                 .iter()

@@ -60,6 +60,8 @@ What works
   them. You stay in your own channel, so nobody there notices. The first new one is under a line "New".
   A message counts as read once you saw the end of that chat, with Brmble in front.
   A message that was not sent says why, and you can send it again or change it.
+  New: select text in the chat with the mouse and copy it with Ctrl+C, also over several messages. Two clicks take a
+  word, three the whole message, and Ctrl+A everything that is loaded. A right click gives "Copy".
   If your talk key is a letter or another key that types, it does not send your voice while you write in Brmble.
 
 What does not work yet
