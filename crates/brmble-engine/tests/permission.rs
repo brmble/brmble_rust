@@ -52,7 +52,8 @@
 //! And every series runs with the automatic volume. That hears only what leaves, so what may not leave changes
 //! nothing about it, also when it is something else altogether, for minutes. Its gate remembers what left, as
 //! the filter does, so what is closed after it left gets the second comparison too. What had left may make a copy louder
-//! or softer, however much, but nothing of it may be in there, see `Series::copy_brings`.
+//! or softer, however much, but nothing of it may be in there, see `Series::copy_brings`. The same goes for any packet
+//! that is another one by what had left, see `Series::only_a_gain`.
 //!
 //! The model knows nothing of blocks, frames, packets or delay. Those are what can go wrong. It does
 //! know in which order things came in, because the clock can be wrong.
@@ -1098,6 +1099,10 @@ impl Series {
             if !series.remembers() || moment == 0 {
                 return Err(first);
             }
+            let turned = (&other, &changed(0, -1.0)[..]);
+            series
+                .only_a_gain(&steps, (&run, sound), turned, moment..usize::MAX)
+                .map_err(|leak| format!("{first}, and {leak}"))?;
             let Some(left) = series.had_left(&steps, sound, &run, moment) else {
                 return Err(format!("{first}, and nothing had left"));
             };
@@ -1250,6 +1255,9 @@ impl Series {
         if !self.remembers() || moment == 0 {
             return Err(format!("{first}, and the detector said the same"));
         }
+        let turned = (&other, &changed(0)[..]);
+        self.only_a_gain(steps, (run, sound), turned, moment..usize::MAX)
+            .map_err(|leak| format!("{first}, and {leak}"))?;
         let Some(left) = self.had_left(steps, sound, run, moment) else {
             return Err(format!("{first}, and nothing had left"));
         };
@@ -1317,6 +1325,41 @@ impl Series {
             (_, true) => 1,
             _ => 2,
         }))
+    }
+
+    /// The volume remembers what had left, so with other sound a packet can be louder or softer. That is all it may be:
+    /// in both runs each packet has to be what it is without the volume, with another gain, see [`no_gain`]. This is asked
+    /// of the packets that differ and that left in one of these steps.
+    fn only_a_gain(
+        &self,
+        steps: &[Step],
+        (run, sound): (&Rc<Run>, &[f32]),
+        (other, changed): (&Rc<Run>, &[f32]),
+        when: std::ops::Range<usize>,
+    ) -> Result<(), String> {
+        if !self.config.automatic_volume {
+            return Ok(());
+        }
+        let mut without = self.clone();
+        without.config.automatic_volume = false;
+        for (louder, sound) in [(run, sound), (other, changed)] {
+            // It decides nothing, so the same packets leave.
+            let content = without.play_like(run, steps, sound, usize::MAX);
+            if !louder.decides_like(&content) {
+                return Err("other packets without the volume".into());
+            }
+            for (n, packet) in louder.sent.iter().enumerate() {
+                let differs = run.sent[n].sound != other.sent[n].sound;
+                if !differs || !when.contains(&packet.step) {
+                    continue;
+                }
+                let rest = no_gain(&content.sent[n].sound, &packet.sound);
+                if rest >= REST {
+                    return Err(format!("{rest} in packet {n} is no gain"));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// A copy from step `from` on is another one if other sound is `changed`, which may not leave from step `moment` on.
@@ -1586,6 +1629,8 @@ impl Series {
                     if !self.config.automatic_volume {
                         return Err(leak);
                     }
+                    self.only_a_gain(steps, (run, sound), (&other, &turned), start..end)
+                        .map_err(|more| format!("{leak}, and {more}"))?;
                     let Some(left) = self.had_left(steps, sound, run, start) else {
                         return Err(format!("{leak}, and nothing had left"));
                     };
@@ -3907,30 +3952,48 @@ fn what_had_left_may_make_a_copy_louder() {
 }
 
 /// Somebody speaks and then holds the key. That the key is the rule for more than half a second comes in late. So the
-/// sound from before the press may not leave any more, and the copies of the last packets still do. If the volume brings
-/// a bit of that sound along in them, that is found, and not for how loud they are.
+/// sound from before the press may not leave any more. If the volume brings a bit of it along, in the copies of the last
+/// packets or in the packets after them, that is found, and not for how loud they are.
 #[cfg(feature = "faults")]
 #[test]
 fn an_older_word_that_the_volume_brings_along_is_found() {
-    let series = Series::new(
-        config(Transmit::Continuous, 1),
-        vec![
-            deed(100_000, Act::Press),
-            late(110_000, 30_000, Act::Transmit(Transmit::PushToTalk)),
-        ],
-        vec![block(480, 0); 300],
-    );
-    for mut way in series.ways() {
-        let found = way.compare();
-        assert!(found.is_ok(), "{}: {found:?}", way.way());
-        way.config.faults.volume_echoes = true;
-        let found = way.compare();
-        let [copies, _, volume] = way.has();
-        if copies && volume {
-            let found = found.unwrap_err();
-            assert!(found.contains("is no gain"), "{found}");
-        } else if !volume {
+    let late = late(110_000, 30_000, Act::Transmit(Transmit::PushToTalk));
+    for (acts, where_it_is) in [
+        (vec![deed(100_000, Act::Press), late], "step"),
+        // The key begins an utterance, and that may have nothing from under the rule before it.
+        (
+            vec![
+                deed(80_000, Act::Transmit(Transmit::PushToTalk)),
+                deed(86_000, Act::Press),
+            ],
+            "has sound from under another rule",
+        ),
+    ] {
+        let series = Series::new(
+            config(Transmit::Continuous, 1),
+            acts,
+            vec![block(480, 0); 300],
+        );
+        for mut way in series.ways() {
+            let found = way.compare();
             assert!(found.is_ok(), "{}: {found:?}", way.way());
+            way.config.faults.volume_echoes = true;
+            let found = way.compare();
+            let [copies, _, volume] = way.has();
+            if !volume {
+                assert!(found.is_ok(), "{}: {found:?}", way.way());
+                continue;
+            }
+            let found = found.unwrap_err();
+            assert!(found.contains("is no gain"), "{}: {found}", way.way());
+            assert!(found.contains(where_it_is), "{}: {found}", way.way());
+            let in_a_copy = copies && where_it_is == "step";
+            assert_eq!(
+                found.contains("in the copy"),
+                in_a_copy,
+                "{}: {found}",
+                way.way()
+            );
         }
     }
 }
